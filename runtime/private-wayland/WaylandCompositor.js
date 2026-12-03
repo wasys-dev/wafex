@@ -614,11 +614,13 @@ export function createWaylandCompositor({
   }
 
   function setKeyboardFocus(surfaceId) {
-    seat.keyboardFocus = surfaceId | 0;
+    const id = surfaceId | 0;
+    seat.keyboardFocus = id > 0 && surfaces.has(id) ? id : 0;
   }
 
   function setPointerFocus(surfaceId) {
-    seat.pointerFocus = surfaceId | 0;
+    const id = surfaceId | 0;
+    seat.pointerFocus = id > 0 && surfaces.has(id) ? id : 0;
   }
 
   function dispatchInputEvent(ev) {
@@ -878,6 +880,8 @@ export function createWaylandCompositor({
     clipboard.dataByMime.clear();
     seat.keyboardFocus = 0;
     seat.pointerFocus = 0;
+    seat.pointerX = 0;
+    seat.pointerY = 0;
     seat.modifiers = 0;
     seat.pressedKeys.clear();
     lastSurfaceId = -1;

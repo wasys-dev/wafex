@@ -8,6 +8,7 @@ import {
   createWaylandCompositor,
 } from "../runtime/private-wayland/WaylandCompositor.js";
 import { createGpuDisplayPresenter } from "../runtime/private-display/GpuDisplayPresenter.js";
+import { createDisplayImports } from "../runtime/private-display/DisplayImports.js";
 
 function fnv1a(bytes) {
   let h = 0x811c9dc5;
@@ -556,4 +557,76 @@ test("WaylandCompositor + GpuDisplayPresenter 2-round teardown leaves zero leake
     assert.equal(livePrograms, 0);
     assert.equal(listeners.size, 0);
   }
+});
+
+test("WaylandCompositor rejects stale seat focus, drops uncommitted callbacks on destroy, and DisplayImports.retire() survives throwing onSurfaceDestroy", () => {
+  const memory = new WebAssembly.Memory({ initial: 4 });
+  let destroyCalls = 0;
+  let throwOnDestroy = false;
+  const display = createDisplayImports({
+    memory,
+    onSurfaceDestroy: () => {
+      destroyCalls += 1;
+      if (throwOnDestroy && destroyCalls === 1) {
+        throw new Error("boom in teardown listener");
+      }
+    },
+  });
+
+  const compositor = createWaylandCompositor({ display: display.imports.fex_disp_v1 });
+  const pool = compositor.createShmPool(0n, 32 * 32 * 4);
+  const buf = compositor.createShmBuffer(pool, 0, 32, 32, 32 * 4, WL_SHM_FORMAT_ARGB8888);
+  const s1 = compositor.createSurface();
+  const s2 = compositor.createSurface();
+
+  let uncommittedFired = false;
+  compositor.frame(s1, () => {
+    uncommittedFired = true;
+  });
+  compositor.attach(s1, buf);
+  compositor.commit(s1);
+  assert.equal(uncommittedFired, true);
+
+  let danglingFired = false;
+  compositor.frame(s2, () => {
+    danglingFired = true;
+  });
+
+  compositor.setKeyboardFocus(s1);
+  compositor.setPointerFocus(s1);
+  assert.equal(compositor.seat.keyboardFocus, s1);
+  assert.equal(compositor.seat.pointerFocus, s1);
+
+  compositor.dispatchInputEvent({ type: 4, x: 12, y: 34, modifiers: 5 });
+  assert.equal(compositor.seat.pointerX, 12);
+  assert.equal(compositor.seat.pointerY, 34);
+
+  // Destroy s1 and verify stale focus assignment is rejected
+  compositor.destroySurface(s1);
+  assert.equal(compositor.seat.keyboardFocus, 0);
+  assert.equal(compositor.seat.pointerFocus, 0);
+  compositor.setKeyboardFocus(s1);
+  compositor.setPointerFocus(s1);
+  assert.equal(compositor.seat.keyboardFocus, 0);
+  assert.equal(compositor.seat.pointerFocus, 0);
+
+  // Full compositor destroy resets seat pointer coords and drops uncommitted callbacks
+  compositor.destroy();
+  assert.equal(danglingFired, false);
+  assert.equal(compositor.seat.pointerX, 0);
+  assert.equal(compositor.seat.pointerY, 0);
+  assert.equal(compositor.seat.modifiers, 0);
+
+  // DisplayImports.retire() must clean up all surfaces even if onSurfaceDestroy throws
+  const h1 = display.imports.fex_disp_v1.surface_create(8, 8, 1, 0n, 32);
+  const h2 = display.imports.fex_disp_v1.surface_create(8, 8, 1, 0n, 32);
+  assert.equal(h1 > 0 && h2 > 0, true);
+  destroyCalls = 0;
+  throwOnDestroy = true;
+  display.retire();
+  display.retire();
+  assert.equal(destroyCalls, 2);
+  assert.equal(display.getSurface(h1), undefined);
+  assert.equal(display.getSurface(h2), undefined);
+  assert.equal(display.pushEvent({ type: 1 }), false);
 });

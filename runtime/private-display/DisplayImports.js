@@ -604,11 +604,14 @@ export function createDisplayImports({
     if (!surface) return -EBADF;
     surfaces.delete(id);
     surface.cachedBuffer = null;
+    surface.shmBuffer = null;
     surface.shmView = null;
     surface.shmU32 = null;
     surface.rgbaBuffer = null;
     surface.rgbaU32 = null;
     surface.rgbaSubarray = null;
+    surface.writeSrcBuffer = null;
+    surface.writeSrcU32 = null;
     if (id === lastSurfaceId) {
       lastSurfaceId = -1;
       lastSurface = null;
@@ -858,12 +861,19 @@ export function createDisplayImports({
     for (const [handle, surface] of surfaces.entries()) {
       surfaces.delete(handle);
       surface.cachedBuffer = null;
+      surface.shmBuffer = null;
       surface.shmView = null;
       surface.shmU32 = null;
       surface.rgbaBuffer = null;
       surface.rgbaU32 = null;
       surface.rgbaSubarray = null;
-      onSurfaceDestroy?.({ handle });
+      surface.writeSrcBuffer = null;
+      surface.writeSrcU32 = null;
+      try {
+        onSurfaceDestroy?.({ handle });
+      } catch {
+        // Ignore teardown callback errors so remaining surfaces/caches still clean up.
+      }
     }
     lastSurfaceId = -1;
     lastSurface = null;
