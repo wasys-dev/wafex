@@ -7879,3 +7879,56 @@ test("VulkanWebGPUExecutor hits fast GPUBindGroup cache inside RTT render pass w
   assert.equal(ex.getStats().bindGroupCacheHits >= 1, true);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor skips MSAA VK_CMD_RESOLVE_IMAGE for non-resolvable uint/sint/32float formats", () => {
+  const resolvePasses = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        resolvePasses.push(desc);
+        return { end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    // 1,2: MSAA/1x rgba32float (109), 3,4: MSAA/1x rgba32uint (107), 5,6: MSAA/1x rgba8unorm (37)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 16, height: 16, depthOrLayers: 1, vkFormat: 109, usage: 0x10, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 16, height: 16, depthOrLayers: 1, vkFormat: 109, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 16, height: 16, depthOrLayers: 1, vkFormat: 107, usage: 0x10, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 4, width: 16, height: 16, depthOrLayers: 1, vkFormat: 107, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 5, width: 16, height: 16, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 6, width: 16, height: 16, depthOrLayers: 1, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 1, dstImageId: 2, width: 16, height: 16, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 3, dstImageId: 4, width: 16, height: 16, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 5, dstImageId: 6, width: 16, height: 16, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(resolvePasses.length, 1);
+  ex.destroy();
+});

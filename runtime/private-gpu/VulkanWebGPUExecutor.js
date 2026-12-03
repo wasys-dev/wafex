@@ -5566,10 +5566,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 Boolean(srcFmt && dstFmt) &&
                 srcFmt.replace(/-srgb$/, "") === dstFmt.replace(/-srgb$/, "");
               const formatOk = !srcFmt || !dstFmt || srcFmt === dstFmt || srgbPairOk;
+              const isResolvableFmt =
+                !/(?:uint|sint)$/.test(srcFmt || "") &&
+                !/^(?:r|rg|rgba)32float$/.test(srcFmt || "");
               const sizeOk = !(srcMipW > 0 && dstMipW > 0) || (srcMipW === dstMipW && srcMipH === dstMipH);
               if (
                 dstSamplesOk &&
                 formatOk &&
+                isResolvableFmt &&
                 sizeOk &&
                 typeof srcTex.createView === "function" &&
                 (dstIsSwapchain || typeof dstTex.createView === "function")
