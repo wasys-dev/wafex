@@ -277,28 +277,78 @@ static void dump_procs(int elapsed, pid_t app_pid) {
   closedir(d);
 }
 
-static void stream_pipe(int fd, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
+struct pipe_reader {
+  int fd;
+  char partial[2048];
+  size_t partial_len;
+};
+
+static void process_pipe_line(const char* line, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
+  if (saw_work_area &&
+      (strstr(line, "get_work_area") || strstr(line, "manage_desktop") ||
+       strstr(line, "load_graphics_driver"))) *saw_work_area = 1;
+  if (saw_rpcss && (strstr(line, "start_rpcss") || strstr(line, "desktop_wnd_proc got msg"))) *saw_rpcss = 1;
+  if (is_app) {
+    g_last_app_output = time(NULL);
+    if (g_swapchain_marker && strstr(line, g_swapchain_marker)) g_saw_swapchain = 1;
+    if (g_done_marker && strstr(line, g_done_marker)) g_saw_present_frames_ok = 1;
+  }
+  log_line("[%s] %s", prefix, line);
+}
+
+static void stream_pipe(struct pipe_reader* pr, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
   char buf[4096];
   ssize_t n;
-  while ((n = read(fd, buf, sizeof(buf) - 1)) > 0) {
+  while ((n = read(pr->fd, buf, sizeof(buf) - 1)) > 0) {
     buf[n] = 0;
-    char* line = buf;
-    while (line && *line) {
-      char* nl = strchr(line, '\n');
-      if (nl) *nl = 0;
-      if (saw_work_area &&
-          (strstr(line, "get_work_area") || strstr(line, "manage_desktop") ||
-           strstr(line, "load_graphics_driver"))) *saw_work_area = 1;
-      if (saw_rpcss && (strstr(line, "start_rpcss") || strstr(line, "desktop_wnd_proc got msg"))) *saw_rpcss = 1;
-      if (is_app) {
-        g_last_app_output = time(NULL);
-        if (g_swapchain_marker && strstr(line, g_swapchain_marker)) g_saw_swapchain = 1;
-        if (g_done_marker && strstr(line, g_done_marker)) g_saw_present_frames_ok = 1;
+    char* cur = buf;
+    while (cur && *cur) {
+      char* nl = strchr(cur, '\n');
+      if (!nl) {
+        size_t rem = strlen(cur);
+        if (pr->partial_len + rem < sizeof(pr->partial)) {
+          memcpy(pr->partial + pr->partial_len, cur, rem);
+          pr->partial_len += rem;
+          pr->partial[pr->partial_len] = '\0';
+        } else {
+          if (pr->partial_len > 0) {
+            process_pipe_line(pr->partial, prefix, saw_work_area, saw_rpcss, is_app);
+            pr->partial_len = 0;
+            pr->partial[0] = '\0';
+          }
+          process_pipe_line(cur, prefix, saw_work_area, saw_rpcss, is_app);
+        }
+        break;
       }
-      log_line("[%s] %s", prefix, line);
-      if (!nl) break;
-      line = nl + 1;
+      *nl = 0;
+      if (pr->partial_len > 0) {
+        size_t seg_len = (size_t)(nl - cur);
+        if (pr->partial_len + seg_len < sizeof(pr->partial)) {
+          memcpy(pr->partial + pr->partial_len, cur, seg_len);
+          pr->partial_len += seg_len;
+          pr->partial[pr->partial_len] = '\0';
+          process_pipe_line(pr->partial, prefix, saw_work_area, saw_rpcss, is_app);
+        } else {
+          process_pipe_line(pr->partial, prefix, saw_work_area, saw_rpcss, is_app);
+          process_pipe_line(cur, prefix, saw_work_area, saw_rpcss, is_app);
+        }
+        pr->partial_len = 0;
+        pr->partial[0] = '\0';
+      } else {
+        process_pipe_line(cur, prefix, saw_work_area, saw_rpcss, is_app);
+      }
+      cur = nl + 1;
     }
+  }
+}
+
+static void flush_pipe_reader(struct pipe_reader* pr, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
+  stream_pipe(pr, prefix, saw_work_area, saw_rpcss, is_app);
+  if (pr->partial_len > 0) {
+    pr->partial[pr->partial_len] = '\0';
+    process_pipe_line(pr->partial, prefix, saw_work_area, saw_rpcss, is_app);
+    pr->partial_len = 0;
+    pr->partial[0] = '\0';
   }
 }
 
@@ -361,19 +411,18 @@ int main(void) {
     _exit(127);
   }
   close(xw_pipe[1]);
+  struct pipe_reader xw_reader = {xw_pipe[0], {0}, 0};
   log_line("DXVK_XWAYLAND_PID=%d", xw_pid);
 
   /* Pre-launch persistent wineserver64 in parallel with Xwayland startup */
   if (!env_flag_enabled("FEX_USE_WASM64_WINESERVER") && access("/usr/lib/wine/wineserver64", X_OK) == 0) {
     pid_t ws_pid = fork();
     if (ws_pid == 0) {
-      if (!debug_mode) {
-        int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) {
-          dup2(devnull, STDOUT_FILENO);
-          dup2(devnull, STDERR_FILENO);
-          close(devnull);
-        }
+      int out_fd = debug_mode && g_console_fd >= 0 ? g_console_fd : open("/dev/null", O_WRONLY);
+      if (out_fd >= 0) {
+        dup2(out_fd, STDOUT_FILENO);
+        dup2(out_fd, STDERR_FILENO);
+        if (out_fd != g_console_fd) close(out_fd);
       }
       execl("/usr/lib/wine/wineserver64", "wineserver64", "-p", (char*)NULL);
       _exit(127);
@@ -382,7 +431,7 @@ int main(void) {
 
   int xw_ready = 0;
   for (int i = 0; i < 600; ++i) {
-    stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
+    stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     if (has_x0()) {
       xw_ready = 1;
       log_line("DXVK_XWAYLAND_READY=1 elapsed=%.2fs", i * 0.05);
@@ -416,6 +465,7 @@ int main(void) {
     _exit(127);
   }
   close(exp_pipe[1]);
+  struct pipe_reader exp_reader = {exp_pipe[0], {0}, 0};
   log_line("DXVK_EXPLORER_PID=%d", exp_pid);
 
   struct timespec exp_t0, now;
@@ -427,8 +477,8 @@ int main(void) {
   int exp_next_proc = 30;
   int explorer_ready = 0;
   for (;;) {
-    stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
-    stream_pipe(exp_pipe[0], "EXPLORER", &saw_work_area, &saw_rpcss, 0);
+    stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+    stream_pipe(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
     int exp_st = 0;
     if (waitpid(exp_pid, &exp_st, WNOHANG) == exp_pid) {
       log_line("DXVK_EXPLORER_READY=0 reason=explorer-exited status=%d",
@@ -443,9 +493,9 @@ int main(void) {
     }
     if (saw_work_area || saw_rpcss) {
       if (saw_rpcss) {
-        usleep(200000);
-        stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
-        stream_pipe(exp_pipe[0], "EXPLORER", &saw_work_area, &saw_rpcss, 0);
+        usleep(100000);
+        stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+        stream_pipe(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
         log_line("DXVK_EXPLORER_READY=1 reason=rpcss elapsed=%ds", e);
         explorer_ready = 1;
         break;
@@ -454,8 +504,8 @@ int main(void) {
         if (!sleep_started) {
           sleep_started = 1;
           sleep_start_sec = now.tv_sec;
-        } else if ((int)(now.tv_sec - sleep_start_sec) >= 3) {
-          log_line("DXVK_EXPLORER_READY=1 reason=sleep3 elapsed=%ds", e);
+        } else if ((int)(now.tv_sec - sleep_start_sec) >= 2) {
+          log_line("DXVK_EXPLORER_READY=1 reason=sleep2 elapsed=%ds", e);
           explorer_ready = 1;
           break;
         }
@@ -467,7 +517,7 @@ int main(void) {
       log_line("DXVK_EXPLORER_READY=0 timeout=%ds saw_work_area=%d", e, saw_work_area);
       break;
     }
-    usleep(200000);
+    usleep(100000);
   }
 
   /* Behavioral Wine+X11 readiness check in the same prefix and DISPLAY=:0 */
@@ -493,8 +543,8 @@ int main(void) {
       struct timespec pt0, pnow;
       clock_gettime(CLOCK_MONOTONIC, &pt0);
       for (;;) {
-        stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
-        stream_pipe(exp_pipe[0], "EXPLORER", NULL, NULL, 0);
+        stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+        stream_pipe(&exp_reader, "EXPLORER", NULL, NULL, 0);
         char pbuf[1024];
         ssize_t pn;
         while ((pn = read(probe_pipe[0], pbuf, sizeof(pbuf) - 1)) > 0) {
@@ -540,17 +590,17 @@ int main(void) {
       struct timespec dt0, dnow;
       clock_gettime(CLOCK_MONOTONIC, &dt0);
       while (!saw_rpcss) {
-        stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
-        stream_pipe(exp_pipe[0], "EXPLORER", NULL, &saw_rpcss, 0);
+        stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+        stream_pipe(&exp_reader, "EXPLORER", NULL, &saw_rpcss, 0);
         if (saw_rpcss) break;
         clock_gettime(CLOCK_MONOTONIC, &dnow);
-        if ((int)(dnow.tv_sec - dt0.tv_sec) >= 5) break;
+        if ((int)(dnow.tv_sec - dt0.tv_sec) >= 3) break;
         if (explorer_is_sleeping()) {
-          usleep(200000);
-          stream_pipe(exp_pipe[0], "EXPLORER", NULL, &saw_rpcss, 0);
+          usleep(100000);
+          stream_pipe(&exp_reader, "EXPLORER", NULL, &saw_rpcss, 0);
           break;
         }
-        usleep(100000);
+        usleep(50000);
       }
     }
     wine_ready = 1;
@@ -594,6 +644,7 @@ int main(void) {
     _exit(127);
   }
   close(app_pipe[1]);
+  struct pipe_reader app_reader = {app_pipe[0], {0}, 0};
   g_last_app_output = time(NULL);
   log_line("DXVK_APP_PID=%d", app_pid);
 
@@ -606,9 +657,9 @@ int main(void) {
   int main_frozen_streak = 0;
 
   for (;;) {
-    stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
-    stream_pipe(exp_pipe[0], "EXPLORER", NULL, NULL, 0);
-    stream_pipe(app_pipe[0], "APP", NULL, NULL, 1);
+    stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+    stream_pipe(&exp_reader, "EXPLORER", NULL, NULL, 0);
+    stream_pipe(&app_reader, "APP", NULL, NULL, 1);
 
     clock_gettime(CLOCK_MONOTONIC, &now);
     int elapsed = (int)(now.tv_sec - t0.tv_sec);
@@ -630,7 +681,7 @@ int main(void) {
                  elapsed, silent_sec, main_frozen_streak);
         kill(app_pid, SIGTERM);
         usleep(200000);
-        stream_pipe(app_pipe[0], "APP", NULL, NULL, 0);
+        flush_pipe_reader(&app_reader, "APP", NULL, NULL, 0);
         log_line("DXVK_RUNNER_FAIL reason=stall");
         return 125;
       }
@@ -642,9 +693,9 @@ int main(void) {
       app_exited = 1;
       app_status = WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st);
       usleep(200000);
-      stream_pipe(xw_pipe[0], "XWAYLAND", NULL, NULL, 0);
-      stream_pipe(exp_pipe[0], "EXPLORER", NULL, NULL, 0);
-      stream_pipe(app_pipe[0], "APP", NULL, NULL, 1);
+      flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+      flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
+      flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);
       log_line("DXVK_APP_EXIT=%d elapsed=%ds", app_status, elapsed);
       break;
     }
@@ -652,7 +703,7 @@ int main(void) {
       log_line("DXVK_RUNNER_TIMEOUT elapsed=%ds", elapsed);
       kill(app_pid, SIGTERM);
       usleep(200000);
-      stream_pipe(app_pipe[0], "APP", NULL, NULL, 0);
+      flush_pipe_reader(&app_reader, "APP", NULL, NULL, 0);
       log_line("DXVK_RUNNER_FAIL reason=timeout");
       return 124;
     }

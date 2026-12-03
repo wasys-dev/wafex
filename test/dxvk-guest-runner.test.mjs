@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const GUEST_RUNNER_C = path.join(REPO_ROOT, "scripts", "dxvk-guest-runner.c");
+const D3D11_TRIANGLE_C = path.join(REPO_ROOT, "test", "fixtures", "d3d11-triangle-win64.c");
+
+test("dxvk-guest-runner.c compiles cleanly with gcc -static -O2 -Wall -Wextra -Werror", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-runner-w116-"));
+  const outBin = path.join(dir, "dxvk-guest-runner");
+  try {
+    execFileSync("gcc", ["-static", "-O2", "-Wall", "-Wextra", "-Werror", GUEST_RUNNER_C, "-o", outBin], {
+      stdio: "pipe",
+    });
+    assert.ok(fs.existsSync(outBin));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("dxvk-guest-runner.c keeps d3d9/d3d11 markers consistent, uses line-buffered pipe_reader, and keeps stdout strict", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  const d3d11Src = fs.readFileSync(D3D11_TRIANGLE_C, "utf8");
+
+  assert.match(src, /\{"d3d9-triangle",\s*"C:\\\\windows\\\\system32\\\\d3d9-triangle\.exe",\s*"C:\\\\windows\\\\system32\\\\d3d9_triangle\.exe",\s*"DX9_FRAME0_OK",\s*"DX9_FRAMES_OK"\}/);
+  assert.match(src, /\{"d3d11-triangle",\s*"C:\\\\windows\\\\system32\\\\d3d11-triangle\.exe",\s*"C:\\\\windows\\\\system32\\\\d3d11_triangle\.exe",\s*"DX11_SWAPCHAIN_OK",\s*"DX11_FRAMES_OK"\}/);
+  assert.match(d3d11Src, /DX11_SWAPCHAIN_OK/);
+  assert.match(d3d11Src, /DX11_FRAMES_OK/);
+
+  assert.match(src, /struct pipe_reader/);
+  assert.match(src, /flush_pipe_reader\(&app_reader/);
+  assert.match(src, /reason=sleep2/);
+  assert.match(src, /fputs\("DXVK_RUNNER_PASS\\n", stdout\);/);
+
+  const stdoutRefs = src.match(/\bstdout\b/g) || [];
+  assert.equal(stdoutRefs.length, 2, "only fputs/fflush for DXVK_RUNNER_PASS should reference stdout");
+});
