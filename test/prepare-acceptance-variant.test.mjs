@@ -2221,6 +2221,38 @@ test("prepare-acceptance-variant.py supports --bc3 and d3d11-scene --bcn/--bc3/-
     const injectedBytes = debugfsCat(sceneBc3Img, "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe");
     assert.equal(injectedBytes.toString("ascii"), "MZ-MOCK-SCENE-BC3-DYNVB");
 
+    const sceneBc3FastDry = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "scene-bc3-fast-dry.ext4"),
+          "--profile",
+          "d3d11-scene",
+          "--bc3",
+          "--dynamic-vb",
+          "--fast-boot",
+          "--dry-run",
+        ],
+        { env, encoding: "utf8" },
+      ),
+    );
+    assert.equal(sceneBc3FastDry.dryRun, true);
+    assert.equal(sceneBc3FastDry.bc3, true);
+    assert.equal(sceneBc3FastDry.dynamicVb, true);
+    assert.equal(sceneBc3FastDry.fastBoot, true);
+    assert.equal(sceneBc3FastDry.fastFontconfig, true);
+    assert.equal(sceneBc3FastDry.fastWineX11, true);
+    assert.equal(sceneBc3FastDry.builtProfileManifest.useBc3, true);
+    assert.equal(sceneBc3FastDry.builtProfileManifest.dynamicVb, true);
+    assert.equal(sceneBc3FastDry.builtProfileManifest.textureFormat, "DXGI_FORMAT_BC3_UNORM");
+    assert.ok(sceneBc3FastDry.plannedWrites.includes("/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe"));
+    assert.ok(sceneBc3FastDry.plannedWrites.includes("/etc/fonts/fonts.conf"));
+    assert.ok(sceneBc3FastDry.plannedWrites.includes("/usr/local/bin/wine-x11-run"));
+
     const cubeBc3Dry = JSON.parse(
       execFileSync(
         "python3",
