@@ -17,6 +17,7 @@ EXPORTS
   GetProcAddress@8
   GetStdHandle@4
   LoadLibraryA@4
+  Sleep@4
   TerminateProcess@8
   WriteFile@20
 """
@@ -52,6 +53,10 @@ PROBE_C = r"""#include <stddef.h>
 #define WOW64_D3D11_DRAW 0
 #endif
 
+#ifndef WOW64_HOLD_MS
+#define WOW64_HOLD_MS 0
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -77,6 +82,7 @@ __declspec(dllimport) HINSTANCE __stdcall GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) void* __stdcall GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
 __declspec(dllimport) HMODULE __stdcall LoadLibraryA(LPCSTR lpLibFileName);
+__declspec(dllimport) void __stdcall Sleep(DWORD dwMilliseconds);
 __declspec(dllimport) BOOL __stdcall TerminateProcess(HANDLE hProcess, UINT uExitCode);
 __declspec(dllimport) BOOL __stdcall WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 
@@ -370,7 +376,7 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 1);
     ExitProcess(1);
   }
-  HWND hwnd = CreateWindowExA(0, cls_name, "FEX WoW64 D3D9 Draw", 0x80000000u, 0, 0, 256, 256, NULL, NULL, hinst, NULL);
+  HWND hwnd = CreateWindowExA(0, cls_name, "FEX WoW64 D3D9 Draw", 0x90000000u, 0, 0, 256, 256, NULL, NULL, hinst, NULL);
   if (!hwnd) {
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=createwin\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
@@ -503,11 +509,14 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 15);
     ExitProcess(15);
   }
+  static const char ok_msg[] = "WOW64_D3D9_DRAW_OK\n";
+  print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
+#if WOW64_HOLD_MS > 0
+  Sleep((DWORD)WOW64_HOLD_MS);
+#endif
   dev->lpVtbl->Release(dev);
   d3d9->lpVtbl->Release(d3d9);
   DestroyWindow(hwnd);
-  static const char ok_msg[] = "WOW64_D3D9_DRAW_OK\n";
-  print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
 #elif WOW64_D3D11
   HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
   if (!d3d11_mod) {
@@ -556,7 +565,7 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 1);
     ExitProcess(1);
   }
-  HWND hwnd = CreateWindowExA(0, cls_name, "FEX WoW64 D3D11 Draw", 0x80000000u, 0, 0, 256, 256, NULL, NULL, hinst, NULL);
+  HWND hwnd = CreateWindowExA(0, cls_name, "FEX WoW64 D3D11 Draw", 0x90000000u, 0, 0, 256, 256, NULL, NULL, hinst, NULL);
   if (!hwnd) {
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=createwin\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
@@ -673,14 +682,17 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 11);
     ExitProcess(11);
   }
+  static const char ok_msg[] = "WOW64_D3D11_DRAW_OK\n";
+  print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
+#if WOW64_HOLD_MS > 0
+  Sleep((DWORD)WOW64_HOLD_MS);
+#endif
   rtv->lpVtbl->Release(rtv);
   backbuf->lpVtbl->Release(backbuf);
   ctx->lpVtbl->Release(ctx);
   dev->lpVtbl->Release(dev);
   sc->lpVtbl->Release(sc);
   DestroyWindow(hwnd);
-  static const char ok_msg[] = "WOW64_D3D11_DRAW_OK\n";
-  print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
 #else
   static const char msg[] = "WOW64_PROBE_OK\n";
   print_lit(msg, (DWORD)(sizeof(msg) - 1));
@@ -717,9 +729,12 @@ def main() -> None:
     mode.add_argument("--d3d9-draw", action="store_true", help="Include 32-bit d3d9.dll 256x256 triangle draw + readback probe")
     mode.add_argument("--d3d11", action="store_true", help="Include 32-bit d3d11.dll D3D11CreateDevice probe")
     mode.add_argument("--d3d11-draw", action="store_true", help="Include 32-bit d3d11.dll 256x256 ClearRenderTargetView + Present + readback probe")
+    parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms after *_DRAW_OK before destroying window and exiting")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
+    if args.hold_ms < 0:
+        parser.error("--hold-ms must be >= 0")
 
     out_path = pathlib.Path(args.output).resolve()
     if not args.dry_run and out_path.exists() and out_path.is_dir():
@@ -768,6 +783,7 @@ def main() -> None:
                 f"-DWOW64_D3D9_DRAW={1 if args.d3d9_draw else 0}",
                 f"-DWOW64_D3D11={1 if args.d3d11 else 0}",
                 f"-DWOW64_D3D11_DRAW={1 if args.d3d11_draw else 0}",
+                f"-DWOW64_HOLD_MS={int(args.hold_ms)}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -804,6 +820,7 @@ def main() -> None:
             "d3d9Draw": bool(args.d3d9_draw),
             "d3d11": bool(args.d3d11),
             "d3d11Draw": bool(args.d3d11_draw),
+            "holdMs": int(args.hold_ms),
             "marker": (
                 "WOW64_GUI_PROBE_OK" if args.gui
                 else ("WOW64_D3D9_DRAW_OK" if args.d3d9_draw
