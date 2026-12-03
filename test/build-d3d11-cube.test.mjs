@@ -22,6 +22,11 @@ function assertValidPe32Plus(exePath) {
   assert.equal(machine, 0x8664); // AMD64
   const optMagic = bytes.readUInt16LE(peOff + 24);
   assert.equal(optMagic, 0x20b); // PE32+
+  const subsystem = bytes.readUInt16LE(peOff + 24 + 68);
+  assert.equal(subsystem, 3); // IMAGE_SUBSYSTEM_WINDOWS_CUI
+  const dllCharacteristics = bytes.readUInt16LE(peOff + 24 + 70);
+  assert.ok((dllCharacteristics & 0x0040) !== 0, "expected IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE");
+  assert.ok((dllCharacteristics & 0x0100) !== 0, "expected IMAGE_DLLCHARACTERISTICS_NX_COMPAT");
 }
 
 test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects invalid options", () => {
@@ -31,7 +36,7 @@ test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects inval
     const drawMf = path.join(tmpDir, "draw.json");
     execFileSync(
       "python3",
-      [BUILD_SCRIPT, "--output", drawExe, "--dry-run", "--manifest-out", drawMf],
+      [BUILD_SCRIPT, "--output", drawExe, "--size", "320", "--dry-run", "--manifest-out", drawMf],
       { stdio: "pipe" },
     );
     assert.equal(fs.existsSync(drawExe), false);
@@ -43,6 +48,8 @@ test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects inval
     assert.equal(mfDraw.noDraw, false);
     assert.equal(mfDraw.vertexCount, 24);
     assert.equal(mfDraw.indexCount, 36);
+    assert.deepEqual(mfDraw.windowSize, [320, 320]);
+    assert.deepEqual(mfDraw.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 320 });
     assert.deepEqual(mfDraw.textureSize, [64, 64]);
     assert.equal(mfDraw.depthFormat, "DXGI_FORMAT_D32_FLOAT");
     assert.deepEqual(mfDraw.clearRgb, [16, 32, 64]);
@@ -53,8 +60,22 @@ test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects inval
       });
     });
 
+    for (const badSize of ["32", "8192"]) {
+      assert.throws(() => {
+        execFileSync("python3", [BUILD_SCRIPT, "--output", drawExe, "--size", badSize, "--dry-run"], {
+          stdio: "pipe",
+        });
+      });
+    }
+
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", drawExe, "--manifest-out", drawExe], {
+        stdio: "pipe",
+      });
+    });
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", drawExe, "--manifest-out", tmpDir, "--dry-run"], {
         stdio: "pipe",
       });
     });
@@ -69,7 +90,7 @@ test("build-d3d11-cube.py --dry-run emits consistent manifests and rejects inval
 
 test("d3d11-cube-win64.c declares exact COM vtable slots and D3D11_NO_DRAW / D3D11_HOLD_MS guards", () => {
   const src = fs.readFileSync(FIXTURE_C, "utf8");
-  assert.match(src, /0x90000000u,\s*\/\*\s*WS_POPUP \| WS_VISIBLE\s*\*\/\s*\n\s*0,\s*0,\s*256,\s*256/);
+  assert.match(src, /0x90000000u,\s*\/\*\s*WS_POPUP \| WS_VISIBLE\s*\*\/\s*\n\s*0,\s*0,\s*D3D11_WINDOW_SIZE,\s*D3D11_WINDOW_SIZE/);
   assert.match(src, /samp_desc\.MaxAnisotropy\s*=\s*1;/);
   assert.match(src, /#ifndef D3D11_NO_DRAW/);
   assert.match(src, /#if !D3D11_NO_DRAW[\s\S]*?DrawIndexed\(ctx,\s*36,\s*0,\s*0\)/);

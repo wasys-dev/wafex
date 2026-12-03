@@ -57,11 +57,14 @@ def main() -> None:
     parser.add_argument("--output", required=True, help="Output .exe path")
     parser.add_argument("--no-draw", action="store_true", help="Skip DrawIndexed(36, 0, 0) call")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms before exiting")
+    parser.add_argument("--size", type=int, default=256, help="Square window/swapchain/depth size in pixels (64..4096)")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
     if args.hold_ms < 0:
         parser.error("--hold-ms must be >= 0")
+    if args.size < 64 or args.size > 4096:
+        parser.error("--size must be in [64, 4096]")
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     src_path = repo_root / "test" / "fixtures" / "d3d11-cube-win64.c"
@@ -80,6 +83,7 @@ def main() -> None:
     defines = {
         "D3D11_NO_DRAW": 1 if args.no_draw else 0,
         "D3D11_HOLD_MS": int(args.hold_ms),
+        "D3D11_WINDOW_SIZE": int(args.size),
     }
 
     if not args.dry_run:
@@ -112,6 +116,7 @@ def main() -> None:
                 "-mno-stack-arg-probe",
                 f"-DD3D11_NO_DRAW={defines['D3D11_NO_DRAW']}",
                 f"-DD3D11_HOLD_MS={defines['D3D11_HOLD_MS']}",
+                f"-DD3D11_WINDOW_SIZE={defines['D3D11_WINDOW_SIZE']}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -152,6 +157,7 @@ def main() -> None:
             "clearColor": [16.0 / 255.0, 32.0 / 255.0, 64.0 / 255.0, 1.0],
             "vertexCount": 24,
             "indexCount": 36,
+            "windowSize": [int(args.size), int(args.size)],
             "textureSize": [64, 64],
             "depthFormat": "DXGI_FORMAT_D32_FLOAT",
         }

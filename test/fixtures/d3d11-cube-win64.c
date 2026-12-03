@@ -9,6 +9,10 @@
 #define D3D11_HOLD_MS 0
 #endif
 
+#ifndef D3D11_WINDOW_SIZE
+#define D3D11_WINDOW_SIZE 256
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -521,7 +525,7 @@ void mainCRTStartup(void) {
   HWND hwnd = CreateWindowExA(
       0, cls_name, "FEX D3D11 Cube",
       0x90000000u, /* WS_POPUP | WS_VISIBLE */
-      0, 0, 256, 256,
+      0, 0, D3D11_WINDOW_SIZE, D3D11_WINDOW_SIZE,
       NULL, NULL, hinst, NULL);
   if (!hwnd) {
     fail_hr("CREATEWIN", (HRESULT)0x80004005u, 1);
@@ -542,8 +546,8 @@ void mainCRTStartup(void) {
 
   DXGI_SWAP_CHAIN_DESC scd;
   memset(&scd, 0, sizeof(scd));
-  scd.BufferDesc.Width = 256;
-  scd.BufferDesc.Height = 256;
+  scd.BufferDesc.Width = D3D11_WINDOW_SIZE;
+  scd.BufferDesc.Height = D3D11_WINDOW_SIZE;
   scd.BufferDesc.RefreshRate.Numerator = 60;
   scd.BufferDesc.RefreshRate.Denominator = 1;
   scd.BufferDesc.Format = 87; /* DXGI_FORMAT_B8G8R8A8_UNORM */
@@ -589,8 +593,8 @@ void mainCRTStartup(void) {
   /* Depth texture (256x256, DXGI_FORMAT_D32_FLOAT = 40) + DSV + DepthStencilState */
   D3D11_TEXTURE2D_DESC depth_desc;
   memset(&depth_desc, 0, sizeof(depth_desc));
-  depth_desc.Width = 256;
-  depth_desc.Height = 256;
+  depth_desc.Width = D3D11_WINDOW_SIZE;
+  depth_desc.Height = D3D11_WINDOW_SIZE;
   depth_desc.MipLevels = 1;
   depth_desc.ArraySize = 1;
   depth_desc.Format = 40; /* DXGI_FORMAT_D32_FLOAT */
@@ -851,7 +855,7 @@ void mainCRTStartup(void) {
   print_str("DX11_CUBE_SHADERS_OK\n");
 
   const float clear_color[4] = {16.0f / 255.0f, 32.0f / 255.0f, 64.0f / 255.0f, 1.0f};
-  const D3D11_VIEWPORT vp = {0.0f, 0.0f, 256.0f, 256.0f, 0.0f, 1.0f};
+  const D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)D3D11_WINDOW_SIZE, (float)D3D11_WINDOW_SIZE, 0.0f, 1.0f};
   const UINT stride = sizeof(CubeVertex);
   const UINT offset = 0;
 
