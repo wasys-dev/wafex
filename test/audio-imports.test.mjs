@@ -653,3 +653,67 @@ test("AudioImports rejects negative/NaN sampleRate, channelCount > 16, zero capa
   assert.equal(api.stream_close(h), -9);
   audio.retire();
 });
+
+test("AudioImports and WebAudioPlayer release streams, AudioContext, and buffers across multi-round restarts", () => {
+  const origAudioCtx = globalThis.AudioContext;
+  let ctxClosed = 0;
+
+  globalThis.AudioContext = class MockAudioContext {
+    constructor() {
+      this.state = "running";
+      this.sampleRate = 48000;
+      this.currentTime = 0;
+      this.destination = {};
+    }
+    createBuffer(channels, frames, sampleRate) {
+      return {
+        numberOfChannels: channels,
+        length: frames,
+        sampleRate,
+        getChannelData: () => new Float32Array(frames),
+      };
+    }
+    createBufferSource() {
+      return {
+        buffer: null,
+        connect() {},
+        start() {},
+        stop() {},
+        disconnect() {},
+      };
+    }
+    close() {
+      this.state = "closed";
+      ctxClosed++;
+      return Promise.resolve();
+    }
+  };
+
+  try {
+    for (let round = 0; round < 2; round++) {
+      const memory = new WebAssembly.Memory({ initial: 2 });
+      const player = createWebAudioPlayer();
+      const audio = createAudioImports({
+        memory,
+        onStreamOpen: player.onStreamOpen,
+        onStreamClose: player.onStreamClose,
+      });
+      const api = audio.imports.fex_audio_v1;
+      const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+      assert.ok(h > 0);
+      assert.equal(player.getStats().streams, 0); // created lazily on enqueuePcm
+      player.enqueuePcm({ handle: h, sampleRate: 48000, channels: 2, samples: new Float32Array(64) });
+      assert.equal(player.getStats().streams, 1);
+
+      audio.retire();
+      player.close();
+      assert.equal(audio.getStream(h), undefined);
+      assert.equal(player.getStats().streams, 0);
+      assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+    }
+    assert.equal(ctxClosed, 2);
+  } finally {
+    if (origAudioCtx === undefined) delete globalThis.AudioContext;
+    else globalThis.AudioContext = origAudioCtx;
+  }
+});

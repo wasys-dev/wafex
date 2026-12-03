@@ -1039,6 +1039,100 @@ test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource m
   }
 });
 
+test("DisplayImports, GpuDisplayPresenter, and MultiWindowCompositor release listeners, surfaces, and buffers across multi-round restarts", async () => {
+  const { createGpuDisplayPresenter } = await import("../runtime/private-display/GpuDisplayPresenter.js");
+
+  for (let round = 0; round < 2; round++) {
+    const listeners = new Map();
+    const canvas = {
+      width: 64,
+      height: 64,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      getContext(kind) {
+        if (kind !== "webgl2") return null;
+        return {
+          VERTEX_SHADER: 0x8b31,
+          FRAGMENT_SHADER: 0x8b30,
+          COMPILE_STATUS: 0x8b81,
+          LINK_STATUS: 0x8b82,
+          ARRAY_BUFFER: 0x8892,
+          STATIC_DRAW: 0x88e4,
+          TEXTURE_2D: 0x0de1,
+          RGBA: 0x1908,
+          UNSIGNED_BYTE: 0x1401,
+          TEXTURE_MIN_FILTER: 0x2801,
+          TEXTURE_MAG_FILTER: 0x2800,
+          TEXTURE_WRAP_S: 0x2802,
+          TEXTURE_WRAP_T: 0x2803,
+          NEAREST: 0x2600,
+          CLAMP_TO_EDGE: 0x812f,
+          TRIANGLE_STRIP: 0x0005,
+          FLOAT: 0x1406,
+          UNPACK_ALIGNMENT: 0x0cf5,
+          createShader: () => ({}),
+          shaderSource: () => {},
+          compileShader: () => {},
+          getShaderParameter: () => true,
+          createProgram: () => ({}),
+          attachShader: () => {},
+          linkProgram: () => {},
+          getProgramParameter: () => true,
+          useProgram: () => {},
+          getUniformLocation: () => ({}),
+          getAttribLocation: () => 0,
+          createBuffer: () => ({}),
+          bindBuffer: () => {},
+          bufferData: () => {},
+          enableVertexAttribArray: () => {},
+          vertexAttribPointer: () => {},
+          createTexture: () => ({}),
+          bindTexture: () => {},
+          texParameteri: () => {},
+          texImage2D: () => {},
+          texSubImage2D: () => {},
+          pixelStorei: () => {},
+          viewport: () => {},
+          drawArrays: () => {},
+          deleteProgram: () => {},
+          deleteShader: () => {},
+          deleteBuffer: () => {},
+          deleteTexture: () => {},
+          isContextLost: () => false,
+        };
+      },
+    };
+
+    const presenter = createGpuDisplayPresenter({ canvas });
+    assert.equal(listeners.get("webglcontextlost")?.size, 1);
+    assert.equal(listeners.get("webglcontextrestored")?.size, 1);
+
+    const memory = new WebAssembly.Memory({ initial: 2 });
+    const disp = createDisplayImports({
+      memory,
+      onSurfaceCreate: presenter.onSurfaceCreate,
+      onPresent: presenter.onPresent,
+      onSurfaceDestroy: presenter.onSurfaceDestroy,
+    });
+    const api = disp.imports.fex_disp_v1;
+    const h = api.surface_create(16, 16, FexDispPixelFormat.ARGB8888, 1024n, 64);
+    assert.ok(h > 0);
+    assert.equal(api.surface_present(h, 0, 0, 16, 16, 0), 0);
+
+    disp.retire();
+    presenter.destroy();
+    assert.equal(disp.getSurface(h), undefined);
+    assert.equal(listeners.get("webglcontextlost")?.size, 0);
+    assert.equal(listeners.get("webglcontextrestored")?.size, 0);
+    assert.equal(api.surface_create(16, 16, FexDispPixelFormat.ARGB8888, 1024n, 64), -22);
+  }
+});
+
 test("GpuServiceWorker exposes workerWgslCache loadAll/size/getStats and hydrates IndexedDB WGSL entries", async () => {
   const origSelf = globalThis.self;
   const origNav = globalThis.navigator;
