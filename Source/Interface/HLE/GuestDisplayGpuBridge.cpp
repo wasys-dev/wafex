@@ -249,6 +249,38 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
   const uint64_t Arg5 = Frame->State.gregs[FEXCore::X86State::REG_R9];
 
   int64_t Result = -ENOSYS;
+  if (Nr == FEX_SYS_DISP_SURFACE_CREATE) {
+    const uint32_t Width = static_cast<uint32_t>(Arg0);
+    const uint32_t Height = static_cast<uint32_t>(Arg1);
+    const uint32_t StrideBytes = static_cast<uint32_t>(Arg4);
+    const uint64_t ByteLen = static_cast<uint64_t>(StrideBytes) * Height;
+    if (Width == 0 || Height == 0 || static_cast<uint64_t>(StrideBytes) < static_cast<uint64_t>(Width) * 4ull ||
+        ByteLen > (64ull * 1024ull * 1024ull)) {
+      Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EINVAL);
+      return true;
+    }
+    if (Arg3 == 0) {
+      Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EFAULT);
+      return true;
+    }
+  } else if (Nr == FEX_SYS_DISP_POLL_EVENTS) {
+    if (Arg1 == 0) {
+      Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EFAULT);
+      return true;
+    }
+  } else if (Nr == FEX_SYS_GPU_CONTEXT_CREATE) {
+    const uint32_t CmdRingBytes = static_cast<uint32_t>(Arg2);
+    const uint32_t StagingBytes = static_cast<uint32_t>(Arg4);
+    if (CmdRingBytes == 0) {
+      Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EINVAL);
+      return true;
+    }
+    if (Arg1 == 0 || (StagingBytes != 0 && Arg3 == 0)) {
+      Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EFAULT);
+      return true;
+    }
+  }
+
   std::lock_guard<std::mutex> Lock(g_bridge_mutex);
 
   switch (Nr) {
@@ -259,10 +291,6 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
       const uint64_t ShmGuestPtr = Arg3;
       const uint32_t StrideBytes = static_cast<uint32_t>(Arg4);
       const uint64_t ByteLen = static_cast<uint64_t>(StrideBytes) * Height;
-      if (Width == 0 || Height == 0 || StrideBytes < Width * 4 || ByteLen > (64ull * 1024ull * 1024ull)) {
-        Result = -EINVAL;
-        break;
-      }
       TranslatedRegion Region;
       if (!BindGuestRegion(Frame, ShmGuestPtr, static_cast<size_t>(ByteLen), false, Region)) {
         Result = -EFAULT;

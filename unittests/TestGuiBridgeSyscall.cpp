@@ -153,6 +153,40 @@ int main() {
   assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
   assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
 
+  // Fast-fail validation: 32-bit width*4 overflow, null shm/ring, zero cmd ring bytes.
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_CREATE;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 0x40000001u; // Width*4 wraps in 32-bit!
+  Frame.State.gregs[FEXCore::X86State::REG_RSI] = 1;
+  Frame.State.gregs[FEXCore::X86State::REG_RDX] = FEX_DISP_FORMAT_ABGR8888;
+  Frame.State.gregs[FEXCore::X86State::REG_R10] = reinterpret_cast<uint64_t>(FB.data());
+  Frame.State.gregs[FEXCore::X86State::REG_R8] = 64;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-22)); // -EINVAL
+
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_SURFACE_CREATE;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 64;
+  Frame.State.gregs[FEXCore::X86State::REG_RSI] = 64;
+  Frame.State.gregs[FEXCore::X86State::REG_R10] = 0; // null shm
+  Frame.State.gregs[FEXCore::X86State::REG_R8] = 64 * 4;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-14)); // -EFAULT
+
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_DISP_POLL_EVENTS;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+  Frame.State.gregs[FEXCore::X86State::REG_RSI] = 0; // null ring
+  Frame.State.gregs[FEXCore::X86State::REG_RDX] = 8;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-14)); // -EFAULT
+
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = FEX_SYS_GPU_CONTEXT_CREATE;
+  Frame.State.gregs[FEXCore::X86State::REG_RDI] = 1;
+  Frame.State.gregs[FEXCore::X86State::REG_RSI] = reinterpret_cast<uint64_t>(CmdRing);
+  Frame.State.gregs[FEXCore::X86State::REG_RDX] = 0; // zero CmdRingBytes
+  Frame.State.gregs[FEXCore::X86State::REG_R10] = 0;
+  Frame.State.gregs[FEXCore::X86State::REG_R8] = 0;
+  assert(FEX::HLE::TryHandleGuiBridgeSyscall(&Frame));
+  assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == static_cast<uint64_t>(-22)); // -EINVAL
+
   FEX::HLE::SetGuiBridgeHostDispatch(nullptr);
   return 0;
 }
