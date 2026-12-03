@@ -3225,3 +3225,61 @@ test("VulkanWebGPUExecutor clamps VK_CREATE_IMAGE_EXT, VK_CREATE_IMAGE_VIEW_EXT,
   assert.equal(copies.length, 1);
   assert.deepEqual(copies[0].size, { width: 6, height: 4, depthOrArrayLayers: 1 });
 });
+
+test("VulkanWebGPUExecutor enforces 4B alignment, zero-size guards, and bounds clamping on VK_CREATE_BUFFER, VK_UPLOAD_STAGING, and VK_CMD_COPY_BUFFER", () => {
+  const createdBuffers = [];
+  const writes = [];
+  const bufCopies = [];
+  const mockDev = {
+    queue: {
+      writeBuffer: (buf, offset, data) => writes.push({ bufId: buf.id, offset, bytes: new Uint8Array(data) }),
+      submit: () => {},
+    },
+    createBuffer: (desc) => {
+      const b = { id: createdBuffers.length + 1, ...desc, destroy: () => {} };
+      createdBuffers.push(b);
+      return b;
+    },
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) =>
+        bufCopies.push({ srcId: src.id, srcOff, dstId: dst.id, dstOff, size }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    // Zero-size buffer -> clamped to 4B
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 0, usage: 0x10 },
+    // 10-byte buffer -> aligned to 12B
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 10, usage: 0x10 },
+    // Zero-byte staging upload -> skipped
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 0, data: new Uint8Array(0) },
+    // Unaligned offset=2, length=5 -> padded to offset=0, length=8 ([0, 0, 11, 22, 33, 44, 55, 0])
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 2, data: new Uint8Array([11, 22, 33, 44, 55]) },
+    // Out-of-bounds staging upload (dstOffset >= 12) -> skipped writeBuffer
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 16, data: new Uint8Array([1, 2, 3, 4]) },
+    // Same-buffer copy -> skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 2, dstBufferId: 2, srcOffset: 0, dstOffset: 4, sizeBytes: 4 },
+    // Copy 2->1 with oversized sizeBytes=64 -> clamped to dstLimit (4B)
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 2, dstBufferId: 1, srcOffset: 0, dstOffset: 0, sizeBytes: 64 },
+  ]);
+
+  assert.equal(createdBuffers[0].size, 4);
+  assert.equal(createdBuffers[1].size, 12);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].offset, 0);
+  assert.equal(writes[0].bytes.byteLength, 8);
+  assert.deepEqual(Array.from(writes[0].bytes), [0, 0, 11, 22, 33, 44, 55, 0]);
+  assert.equal(bufCopies.length, 1);
+  assert.deepEqual(bufCopies[0], { srcId: 2, srcOff: 0, dstId: 1, dstOff: 0, size: 4 });
+});

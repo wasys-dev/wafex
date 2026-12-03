@@ -2894,7 +2894,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (usage === (0x0008 | 0x0004)) {
             usage = 0x0100 | 0x0080 | 0x0040 | 0x0020 | 0x0010 | 0x0008 | 0x0004;
           }
-          const alignedSize = Math.max(4, (cmd.sizeBytes + 3) & ~3);
+          const rawSize = Math.max(0, Number(cmd.sizeBytes) || 0);
+          const alignedSize = Math.max(4, Math.ceil(rawSize / 4) * 4);
           const buf = device.createBuffer({
             size: alignedSize,
             usage,
@@ -2908,20 +2909,44 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
           const buf = state.buffers.get(cmd.bufferId);
-          if (buf) device.queue.writeBuffer(buf, cmd.dstOffset, copyNonShared(cmd.data));
-          const bufSize = Math.max(
-            state.bufferSizes.get(cmd.bufferId) || 0,
-            cmd.dstOffset + cmd.data.byteLength,
-          );
-          if (bufSize <= 64 * 1024 * 1024) {
-            let shadow = state.bufferShadow.get(cmd.bufferId);
+          const dataLen = cmd.data?.byteLength || 0;
+          const dstOff = Math.max(0, cmd.dstOffset || 0);
+          const bufLimit = state.bufferSizes.get(cmd.bufferId) || 0;
+          const bufSize = Math.max(bufLimit, dstOff + dataLen);
+          let shadow = state.bufferShadow.get(cmd.bufferId);
+          if (dataLen > 0 && bufSize <= 64 * 1024 * 1024) {
             if (!shadow || shadow.byteLength < bufSize) {
               const grown = new Uint8Array(bufSize);
               if (shadow) grown.set(shadow);
               shadow = grown;
               state.bufferShadow.set(cmd.bufferId, shadow);
             }
-            shadow.set(cmd.data, cmd.dstOffset);
+            shadow.set(cmd.data, dstOff);
+          }
+          if (buf && dataLen > 0 && (bufLimit <= 0 || dstOff < bufLimit)) {
+            const uploadBytes = bufLimit > 0 ? Math.min(dataLen, bufLimit - dstOff) : dataLen;
+            if ((dstOff & 3) === 0 && (uploadBytes & 3) === 0) {
+              const slice = uploadBytes === dataLen ? cmd.data : cmd.data.subarray(0, uploadBytes);
+              device.queue.writeBuffer(buf, dstOff, copyNonShared(slice));
+            } else {
+              const alignedOff = dstOff - (dstOff % 4);
+              const leadPad = dstOff - alignedOff;
+              let alignedEnd = Math.ceil((dstOff + uploadBytes) / 4) * 4;
+              if (bufLimit > 0) alignedEnd = Math.min(alignedEnd, bufLimit - (bufLimit % 4));
+              const alignedLen = alignedEnd - alignedOff;
+              if (alignedLen > 0) {
+                const padded = new Uint8Array(alignedLen);
+                if (shadow && shadow.byteLength > alignedOff) {
+                  const sEnd = Math.min(shadow.byteLength, alignedEnd);
+                  if (sEnd > alignedOff) padded.set(shadow.subarray(alignedOff, sEnd), 0);
+                }
+                const copyCount = Math.min(uploadBytes, alignedLen - leadPad);
+                if (copyCount > 0) {
+                  padded.set(cmd.data.subarray(0, copyCount), leadPad);
+                }
+                device.queue.writeBuffer(buf, alignedOff, padded);
+              }
+            }
           }
           break;
         }
@@ -4696,7 +4721,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             let copySize = (cmd.sizeBytes + 3) & ~3;
             if (srcLimit > 0) copySize = Math.min(copySize, Math.max(0, (srcLimit - srcOff) & ~3));
             if (dstLimit > 0) copySize = Math.min(copySize, Math.max(0, (dstLimit - dstOff) & ~3));
-            if (copySize > 0) {
+            if (srcBuf !== dstBuf && copySize > 0) {
               ensureEncoder().copyBufferToBuffer?.(
                 srcBuf,
                 srcOff,
