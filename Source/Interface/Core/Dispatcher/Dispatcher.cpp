@@ -515,10 +515,10 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
   }
 
   auto* Thread = Frame->Thread;
+  const bool ProcessIs64Bit = static_cast<const Context::ContextImpl*>(Thread->CTX)->Config.Is64BitMode;
   // Bypass the RIP-only tail cache while executing in WoW64 compat32 mode
   // (CS=0x23) inside a 64-bit process so blocks cannot alias across modes.
-  if (Thread->CTX->Config.Is64BitMode &&
-      !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, Thread->CTX->Config.Is64BitMode)) {
+  if (ProcessIs64Bit && !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, ProcessIs64Bit)) {
     return 0;
   }
   const auto RIP = Frame->State.rip;

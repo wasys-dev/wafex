@@ -1785,3 +1785,111 @@ test("summarize-acceptance-runs.py renders per-profile badges for d3d11-scene, d
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts wasm://wasm/... trap stack lines into failure diagnostics", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-wasm-trap-"));
+  try {
+    const trapJson = path.join(dir, "trap.summary.json");
+    const jsonOut = path.join(dir, "agg.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      trapJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: false,
+        app_exit: -11,
+        rounds_count: 1,
+        gpu_presents: 0,
+        failures: ["round 1: app_exit is -11, expected 0"],
+        rounds: [
+          {
+            round: 1,
+            console_text: [
+              "RuntimeError: memory access out of bounds",
+              "    at libasound-host.so.snd_pcm_info_set_subdevice (wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3)",
+              "    at wasm://wasm/daaefef6:wasm-function[1]:0x4f",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, trapJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.deepEqual(agg.rows[0].wasm_traps, [
+      "at libasound-host.so.snd_pcm_info_set_subdevice (wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3)",
+      "at wasm://wasm/daaefef6:wasm-function[1]:0x4f",
+    ]);
+    assert.match(md, /  - wasm_trap: `at libasound-host\.so\.snd_pcm_info_set_subdevice \(wasm:\/\/wasm\/libasound-host\.so-00031e2a:wasm-function\[160\]:0x7ba3\)`/);
+    assert.match(md, /  - wasm_trap: `at wasm:\/\/wasm\/daaefef6:wasm-function\[1\]:0x4f`/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("summarize-acceptance-runs.py aggregates 2-round d3d11-scene with audio-probe WASM trap diagnostics", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-scene-trap-"));
+  try {
+    const sceneJson = path.join(dir, "d3d11-scene-r2.summary.json");
+    const audioTrapJson = path.join(dir, "audio-trap.summary.json");
+    const jsonOut = path.join(dir, "agg.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      sceneJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 12,
+        bc3: true,
+        dynamicVb: true,
+        timing: { xwayland_s: 6.5, explorer_s: 120.0, app_s: 340.0 },
+        codeCacheStats: { hits: 1800, misses: 200, stores: 200, entries: 2000 },
+        rounds: [
+          { round: 1, app_exit: 0, gpu_presents: 6, nonBgCount: 37102, nonBgBBox: [10, 10, 245, 245], pixel_ok: true },
+          { round: 2, app_exit: 0, gpu_presents: 6, nonBgCount: 37102, nonBgBBox: [10, 10, 245, 245], pixel_ok: true },
+        ],
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      audioTrapJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: false,
+        app_exit: -11,
+        rounds_count: 1,
+        gpu_presents: 0,
+        failures: [],
+        log_text: "    at libasound-host.so.snd_pcm_info_set_subdevice (wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3)\n",
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, sceneJson, audioTrapJson, "--include-round-details", "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.total, 2);
+    assert.equal(agg.passed, 1);
+    assert.equal(agg.failed, 1);
+    assert.match(md, /\| d3d11-scene-r2\.summary \| d3d11-scene \| accept \| - \| 2 \| 0 \| 12 \| 37102,37102 \| 6\.50\/120\.00\/340\.00 \| 1800\/200\/200\/2000 \| PASS \|/);
+    assert.match(md, /- `audio-trap\.summary`: failed\n  - wasm_trap: `at libasound-host\.so\.snd_pcm_info_set_subdevice/);
+    assert.match(md, /`d3d11-scene:PASS\(presents=12,nonBg=37102,37102,bc3,dynamicVb\)`/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

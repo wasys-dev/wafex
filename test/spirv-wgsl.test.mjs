@@ -393,3 +393,53 @@ test("SpirvToWgsl handles vec2 VectorShuffle, int Undef shuffle, CompositeInsert
   assert.match(wgsl, /\(1\.0 != 2\.0\)/);
   assert.match(wgsl, /select\(2\.0, 1\.0,/);
 });
+
+test("SpirvToWgsl translates derivatives, logical ops, CopyObject, and GLSL step/trunc/atan2", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const floatBits = (f) => {
+    const buf = new ArrayBuffer(4);
+    new Float32Array(buf)[0] = f;
+    return new Uint32Array(buf)[0];
+  };
+  const words = [
+    0x07230203, 0x00010000, 0, 32, 0,
+    ...op(17, 1), // OpCapability Shader
+    ...op(11, 1, 0x534c4c47, 0x6474732e, 0x3035342e, 0), // OpExtInstImport %1 "GLSL.std.450"
+    ...op(14, 0, 1), // OpMemoryModel Logical GLSL450
+    ...op(15, 4, 2, 0x6e69616d, 0), // OpEntryPoint Fragment %2 "main"
+    ...op(16, 2, 7), // OpExecutionMode %2 OriginUpperLeft
+    ...op(19, 3), // %3 = void
+    ...op(33, 4, 3), // %4 = fn() -> void
+    ...op(20, 5), // %5 = bool
+    ...op(22, 6, 32), // %6 = f32
+    ...op(23, 7, 5, 2), // %7 = vec2<bool>
+    ...op(41, 5, 8), // %8 = true
+    ...op(42, 5, 9), // %9 = false
+    ...op(43, 6, 10, floatBits(0.5)), // %10 = 0.5
+    ...op(44, 7, 11, 8, 9), // %11 = vec2<bool>(true, false)
+    ...op(54, 3, 2, 0, 4), // OpFunction %3 %2 None %4
+    ...op(248, 12), // OpLabel %12
+    ...op(207, 6, 13, 10), // OpDPdx
+    ...op(208, 6, 14, 10), // OpDPdy
+    ...op(209, 6, 15, 10), // OpFwidth
+    ...op(167, 5, 16, 8, 9), // OpLogicalAnd
+    ...op(168, 5, 17, 16), // OpLogicalNot
+    ...op(154, 5, 18, 11), // OpAny
+    ...op(83, 6, 19, 13), // OpCopyObject
+    ...op(12, 6, 20, 1, 48, 10, 19), // step(0.5, t0)
+    ...op(12, 6, 21, 1, 3, 20), // trunc(t...)
+    ...op(12, 6, 22, 1, 25, 14, 15), // atan2(dy, fw)
+    ...op(253), // OpReturn
+    ...op(56), // OpFunctionEnd
+  ];
+  const wgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(words).buffer));
+  assert.match(wgsl, /dpdx\(0\.5\)/);
+  assert.match(wgsl, /dpdy\(0\.5\)/);
+  assert.match(wgsl, /fwidth\(0\.5\)/);
+  assert.match(wgsl, /\(true && false\)/);
+  assert.match(wgsl, /\(!\w+\)/);
+  assert.match(wgsl, /any\(/);
+  assert.match(wgsl, /step\(0\.5,/);
+  assert.match(wgsl, /trunc\(/);
+  assert.match(wgsl, /atan2\(/);
+});

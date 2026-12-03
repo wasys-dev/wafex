@@ -39,6 +39,44 @@ bool WriteGuest(T* guest_ptr, const T& val) {
   if (!guest_ptr) return false;
   return FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(guest_ptr), &val, sizeof(T));
 }
+
+template <typename T, typename Fn>
+int MutateGuestStruct(T* guest_ptr, Fn&& fn) {
+  T local{};
+  if (!ReadGuest(guest_ptr, &local)) return -EFAULT;
+  const int rc = fn(&local);
+  if (rc == 0 && !WriteGuest(guest_ptr, local)) return -EFAULT;
+  return rc;
+}
+
+template <typename ValT, typename Fn>
+int HwParamsSetNear(snd_pcm_hw_params_t* params, ValT* val, int* dir, Fn&& fn) {
+  snd_pcm_hw_params_t local{};
+  ValT lval = 0;
+  int ldir = 0;
+  if (!ReadGuest(params, &local) || !ReadGuest(val, &lval)) return -EFAULT;
+  if (dir && !ReadGuest(dir, &ldir)) return -EFAULT;
+  const int rc = fn(&local, &lval, dir ? &ldir : nullptr);
+  if (rc == 0) {
+    if (!WriteGuest(params, local) || !WriteGuest(val, lval)) return -EFAULT;
+    if (dir && !WriteGuest(dir, ldir)) return -EFAULT;
+  }
+  return rc;
+}
+
+template <typename ValT, typename Fn>
+int HwParamsGetValDir(const snd_pcm_hw_params_t* params, ValT* val, int* dir, Fn&& fn) {
+  snd_pcm_hw_params_t local{};
+  if (!ReadGuest(params, &local)) return -EFAULT;
+  ValT lval = 0;
+  int ldir = 0;
+  const int rc = fn(&local, &lval, dir ? &ldir : nullptr);
+  if (rc == 0) {
+    if (val && !WriteGuest(val, lval)) return -EFAULT;
+    if (dir && !WriteGuest(dir, ldir)) return -EFAULT;
+  }
+  return rc;
+}
 } // namespace
 
 static int fexfn_impl_libasound_snd_pcm_open(snd_pcm_t** pcmp, const char* name,
@@ -93,109 +131,93 @@ static int fexfn_impl_libasound_snd_pcm_hw_params_malloc(snd_pcm_hw_params_t** p
   return rc;
 }
 static void fexfn_impl_libasound_snd_pcm_hw_params_free(snd_pcm_hw_params_t* obj) { ::snd_pcm_hw_params_free(obj); }
-static int fexfn_impl_libasound_snd_pcm_hw_params_any(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) { return ::snd_pcm_hw_params_any(pcm, params); }
-static int fexfn_impl_libasound_snd_pcm_hw_params_set_access(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_access_t access) { return ::snd_pcm_hw_params_set_access(pcm, params, access); }
-static int fexfn_impl_libasound_snd_pcm_hw_params_set_format(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_format_t val) { return ::snd_pcm_hw_params_set_format(pcm, params, val); }
-static int fexfn_impl_libasound_snd_pcm_hw_params_set_channels(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int val) { return ::snd_pcm_hw_params_set_channels(pcm, params, val); }
-static int fexfn_impl_libasound_snd_pcm_hw_params_set_rate(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int val, int dir) { return ::snd_pcm_hw_params_set_rate(pcm, params, val, dir); }
+static int fexfn_impl_libasound_snd_pcm_hw_params_any(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
+  if (!params) return -EINVAL;
+  snd_pcm_hw_params_t local{};
+  const int rc = ::snd_pcm_hw_params_any(pcm, &local);
+  if (rc == 0 && !WriteGuest(params, local)) return -EFAULT;
+  return rc;
+}
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_access(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_access_t access) {
+  return MutateGuestStruct(params, [&](snd_pcm_hw_params_t* p) {
+    return ::snd_pcm_hw_params_set_access(pcm, p, access);
+  });
+}
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_format(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_format_t val) {
+  return MutateGuestStruct(params, [&](snd_pcm_hw_params_t* p) {
+    return ::snd_pcm_hw_params_set_format(pcm, p, val);
+  });
+}
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_channels(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int val) {
+  return MutateGuestStruct(params, [&](snd_pcm_hw_params_t* p) {
+    return ::snd_pcm_hw_params_set_channels(pcm, p, val);
+  });
+}
+static int fexfn_impl_libasound_snd_pcm_hw_params_set_rate(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int val, int dir) {
+  return MutateGuestStruct(params, [&](snd_pcm_hw_params_t* p) {
+    return ::snd_pcm_hw_params_set_rate(pcm, p, val, dir);
+  });
+}
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_set_rate_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
-  unsigned int lval = 0;
-  int ldir = 0;
-  if (!ReadGuest(val, &lval)) return -EFAULT;
-  if (dir) (void)ReadGuest(dir, &ldir);
-  const int rc = ::snd_pcm_hw_params_set_rate_near(pcm, params, &lval, dir ? &ldir : nullptr);
-  if (rc == 0) {
-    (void)WriteGuest(val, lval);
-    if (dir) (void)WriteGuest(dir, ldir);
-  }
-  return rc;
+  return HwParamsSetNear(params, val, dir, [&](snd_pcm_hw_params_t* p, unsigned int* v, int* d) {
+    return ::snd_pcm_hw_params_set_rate_near(pcm, p, v, d);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val) {
-  snd_pcm_uframes_t lval = 0;
-  if (!ReadGuest(val, &lval)) return -EFAULT;
-  const int rc = ::snd_pcm_hw_params_set_buffer_size_near(pcm, params, &lval);
-  if (rc == 0) (void)WriteGuest(val, lval);
-  return rc;
+  return HwParamsSetNear(params, val, nullptr, [&](snd_pcm_hw_params_t* p, snd_pcm_uframes_t* v, int*) {
+    return ::snd_pcm_hw_params_set_buffer_size_near(pcm, p, v);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_set_period_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val, int* dir) {
-  snd_pcm_uframes_t lval = 0;
-  int ldir = 0;
-  if (!ReadGuest(val, &lval)) return -EFAULT;
-  if (dir) (void)ReadGuest(dir, &ldir);
-  const int rc = ::snd_pcm_hw_params_set_period_size_near(pcm, params, &lval, dir ? &ldir : nullptr);
-  if (rc == 0) {
-    (void)WriteGuest(val, lval);
-    if (dir) (void)WriteGuest(dir, ldir);
-  }
-  return rc;
+  return HwParamsSetNear(params, val, dir, [&](snd_pcm_hw_params_t* p, snd_pcm_uframes_t* v, int* d) {
+    return ::snd_pcm_hw_params_set_period_size_near(pcm, p, v, d);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_set_buffer_time_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
-  unsigned int lval = 0;
-  int ldir = 0;
-  if (!ReadGuest(val, &lval)) return -EFAULT;
-  if (dir) (void)ReadGuest(dir, &ldir);
-  const int rc = ::snd_pcm_hw_params_set_buffer_time_near(pcm, params, &lval, dir ? &ldir : nullptr);
-  if (rc == 0) {
-    (void)WriteGuest(val, lval);
-    if (dir) (void)WriteGuest(dir, ldir);
-  }
-  return rc;
+  return HwParamsSetNear(params, val, dir, [&](snd_pcm_hw_params_t* p, unsigned int* v, int* d) {
+    return ::snd_pcm_hw_params_set_buffer_time_near(pcm, p, v, d);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_set_period_time_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
-  unsigned int lval = 0;
-  int ldir = 0;
-  if (!ReadGuest(val, &lval)) return -EFAULT;
-  if (dir) (void)ReadGuest(dir, &ldir);
-  const int rc = ::snd_pcm_hw_params_set_period_time_near(pcm, params, &lval, dir ? &ldir : nullptr);
-  if (rc == 0) {
-    (void)WriteGuest(val, lval);
-    if (dir) (void)WriteGuest(dir, ldir);
-  }
-  return rc;
+  return HwParamsSetNear(params, val, dir, [&](snd_pcm_hw_params_t* p, unsigned int* v, int* d) {
+    return ::snd_pcm_hw_params_set_period_time_near(pcm, p, v, d);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_get_buffer_size(const snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val) {
-  snd_pcm_uframes_t lval = 0;
-  const int rc = ::snd_pcm_hw_params_get_buffer_size(params, &lval);
-  if (rc == 0 && val && !WriteGuest(val, lval)) return -EFAULT;
-  return rc;
+  return HwParamsGetValDir(params, val, nullptr, [](const snd_pcm_hw_params_t* p, snd_pcm_uframes_t* v, int*) {
+    return ::snd_pcm_hw_params_get_buffer_size(p, v);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_get_period_size(const snd_pcm_hw_params_t* params, snd_pcm_uframes_t* frames, int* dir) {
-  snd_pcm_uframes_t lf = 0;
-  int ldir = 0;
-  const int rc = ::snd_pcm_hw_params_get_period_size(params, &lf, dir ? &ldir : nullptr);
-  if (rc == 0) {
-    if (frames && !WriteGuest(frames, lf)) return -EFAULT;
-    if (dir && !WriteGuest(dir, ldir)) return -EFAULT;
-  }
-  return rc;
+  return HwParamsGetValDir(params, frames, dir, [](const snd_pcm_hw_params_t* p, snd_pcm_uframes_t* v, int* d) {
+    return ::snd_pcm_hw_params_get_period_size(p, v, d);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_get_channels(const snd_pcm_hw_params_t* params, unsigned int* val) {
-  unsigned int lval = 0;
-  const int rc = ::snd_pcm_hw_params_get_channels(params, &lval);
-  if (rc == 0 && val && !WriteGuest(val, lval)) return -EFAULT;
-  return rc;
+  return HwParamsGetValDir(params, val, nullptr, [](const snd_pcm_hw_params_t* p, unsigned int* v, int*) {
+    return ::snd_pcm_hw_params_get_channels(p, v);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_get_rate(const snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
-  unsigned int lval = 0;
-  int ldir = 0;
-  const int rc = ::snd_pcm_hw_params_get_rate(params, &lval, dir ? &ldir : nullptr);
-  if (rc == 0) {
-    if (val && !WriteGuest(val, lval)) return -EFAULT;
-    if (dir && !WriteGuest(dir, ldir)) return -EFAULT;
-  }
-  return rc;
+  return HwParamsGetValDir(params, val, dir, [](const snd_pcm_hw_params_t* p, unsigned int* v, int* d) {
+    return ::snd_pcm_hw_params_get_rate(p, v, d);
+  });
 }
 
-static int fexfn_impl_libasound_snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) { return ::snd_pcm_hw_params(pcm, params); }
+static int fexfn_impl_libasound_snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
+  snd_pcm_hw_params_t local{};
+  if (!ReadGuest(params, &local)) return -EFAULT;
+  return ::snd_pcm_hw_params(pcm, &local);
+}
 
 static size_t fexfn_impl_libasound_snd_pcm_sw_params_sizeof(void) { return ::snd_pcm_sw_params_sizeof(); }
 static int fexfn_impl_libasound_snd_pcm_sw_params_malloc(snd_pcm_sw_params_t** ptr) {
@@ -208,10 +230,28 @@ static int fexfn_impl_libasound_snd_pcm_sw_params_malloc(snd_pcm_sw_params_t** p
   return rc;
 }
 static void fexfn_impl_libasound_snd_pcm_sw_params_free(snd_pcm_sw_params_t* obj) { ::snd_pcm_sw_params_free(obj); }
-static int fexfn_impl_libasound_snd_pcm_sw_params_current(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) { return ::snd_pcm_sw_params_current(pcm, params); }
-static int fexfn_impl_libasound_snd_pcm_sw_params_set_start_threshold(snd_pcm_t* pcm, snd_pcm_sw_params_t* params, snd_pcm_uframes_t val) { return ::snd_pcm_sw_params_set_start_threshold(pcm, params, val); }
-static int fexfn_impl_libasound_snd_pcm_sw_params_set_avail_min(snd_pcm_t* pcm, snd_pcm_sw_params_t* params, snd_pcm_uframes_t val) { return ::snd_pcm_sw_params_set_avail_min(pcm, params, val); }
-static int fexfn_impl_libasound_snd_pcm_sw_params(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) { return ::snd_pcm_sw_params(pcm, params); }
+static int fexfn_impl_libasound_snd_pcm_sw_params_current(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) {
+  if (!params) return -EINVAL;
+  snd_pcm_sw_params_t local{};
+  const int rc = ::snd_pcm_sw_params_current(pcm, &local);
+  if (rc == 0 && !WriteGuest(params, local)) return -EFAULT;
+  return rc;
+}
+static int fexfn_impl_libasound_snd_pcm_sw_params_set_start_threshold(snd_pcm_t* pcm, snd_pcm_sw_params_t* params, snd_pcm_uframes_t val) {
+  return MutateGuestStruct(params, [&](snd_pcm_sw_params_t* p) {
+    return ::snd_pcm_sw_params_set_start_threshold(pcm, p, val);
+  });
+}
+static int fexfn_impl_libasound_snd_pcm_sw_params_set_avail_min(snd_pcm_t* pcm, snd_pcm_sw_params_t* params, snd_pcm_uframes_t val) {
+  return MutateGuestStruct(params, [&](snd_pcm_sw_params_t* p) {
+    return ::snd_pcm_sw_params_set_avail_min(pcm, p, val);
+  });
+}
+static int fexfn_impl_libasound_snd_pcm_sw_params(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) {
+  snd_pcm_sw_params_t local{};
+  if (!ReadGuest(params, &local)) return -EFAULT;
+  return ::snd_pcm_sw_params(pcm, &local);
+}
 
 static size_t fexfn_impl_libasound_snd_pcm_info_sizeof(void) { return ::snd_pcm_info_sizeof(); }
 static int fexfn_impl_libasound_snd_pcm_info_malloc(snd_pcm_info_t** ptr) {
@@ -224,7 +264,13 @@ static int fexfn_impl_libasound_snd_pcm_info_malloc(snd_pcm_info_t** ptr) {
   return rc;
 }
 static void fexfn_impl_libasound_snd_pcm_info_free(snd_pcm_info_t* obj) { ::snd_pcm_info_free(obj); }
-static int fexfn_impl_libasound_snd_pcm_info(snd_pcm_t* pcm, snd_pcm_info_t* info) { return ::snd_pcm_info(pcm, info); }
+static int fexfn_impl_libasound_snd_pcm_info(snd_pcm_t* pcm, snd_pcm_info_t* info) {
+  if (!info) return -EINVAL;
+  snd_pcm_info_t local{};
+  const int rc = ::snd_pcm_info(pcm, &local);
+  if (rc == 0 && !WriteGuest(info, local)) return -EFAULT;
+  return rc;
+}
 
 static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_uframes_t size) {
   if (!pcm || !buffer) return -EINVAL;
@@ -305,19 +351,30 @@ static int fexfn_impl_libasound_snd_ctl_pcm_next_device(snd_ctl_t* ctl, int* dev
 }
 
 static int fexfn_impl_libasound_snd_ctl_pcm_info(snd_ctl_t* ctl, snd_pcm_info_t* info) {
-  return ::snd_ctl_pcm_info(ctl, info);
+  return MutateGuestStruct(info, [&](snd_pcm_info_t* p) {
+    return ::snd_ctl_pcm_info(ctl, p);
+  });
 }
 
 static void fexfn_impl_libasound_snd_pcm_info_set_device(snd_pcm_info_t* obj, unsigned int val) {
-  ::snd_pcm_info_set_device(obj, val);
+  (void)MutateGuestStruct(obj, [&](snd_pcm_info_t* p) {
+    ::snd_pcm_info_set_device(p, val);
+    return 0;
+  });
 }
 
 static void fexfn_impl_libasound_snd_pcm_info_set_subdevice(snd_pcm_info_t* obj, unsigned int val) {
-  ::snd_pcm_info_set_subdevice(obj, val);
+  (void)MutateGuestStruct(obj, [&](snd_pcm_info_t* p) {
+    ::snd_pcm_info_set_subdevice(p, val);
+    return 0;
+  });
 }
 
 static void fexfn_impl_libasound_snd_pcm_info_set_stream(snd_pcm_info_t* obj, snd_pcm_stream_t val) {
-  ::snd_pcm_info_set_stream(obj, val);
+  (void)MutateGuestStruct(obj, [&](snd_pcm_info_t* p) {
+    ::snd_pcm_info_set_stream(p, val);
+    return 0;
+  });
 }
 
 static const char* fexfn_impl_libasound_snd_pcm_info_get_name(const snd_pcm_info_t* obj) {
@@ -325,72 +382,48 @@ static const char* fexfn_impl_libasound_snd_pcm_info_get_name(const snd_pcm_info
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_get_channels_min(const snd_pcm_hw_params_t* params, unsigned int* val) {
-  unsigned int lval = 0;
-  const int rc = ::snd_pcm_hw_params_get_channels_min(params, &lval);
-  if (rc == 0 && val && !WriteGuest(val, lval)) return -EFAULT;
-  return rc;
+  return HwParamsGetValDir(params, val, nullptr, [](const snd_pcm_hw_params_t* p, unsigned int* v, int*) {
+    return ::snd_pcm_hw_params_get_channels_min(p, v);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_get_channels_max(const snd_pcm_hw_params_t* params, unsigned int* val) {
-  unsigned int lval = 0;
-  const int rc = ::snd_pcm_hw_params_get_channels_max(params, &lval);
-  if (rc == 0 && val && !WriteGuest(val, lval)) return -EFAULT;
-  return rc;
+  return HwParamsGetValDir(params, val, nullptr, [](const snd_pcm_hw_params_t* p, unsigned int* v, int*) {
+    return ::snd_pcm_hw_params_get_channels_max(p, v);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_get_rate_min(const snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
-  unsigned int lval = 0;
-  int ldir = 0;
-  const int rc = ::snd_pcm_hw_params_get_rate_min(params, &lval, dir ? &ldir : nullptr);
-  if (rc == 0) {
-    if (val && !WriteGuest(val, lval)) return -EFAULT;
-    if (dir && !WriteGuest(dir, ldir)) return -EFAULT;
-  }
-  return rc;
+  return HwParamsGetValDir(params, val, dir, [](const snd_pcm_hw_params_t* p, unsigned int* v, int* d) {
+    return ::snd_pcm_hw_params_get_rate_min(p, v, d);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_get_rate_max(const snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
-  unsigned int lval = 0;
-  int ldir = 0;
-  const int rc = ::snd_pcm_hw_params_get_rate_max(params, &lval, dir ? &ldir : nullptr);
-  if (rc == 0) {
-    if (val && !WriteGuest(val, lval)) return -EFAULT;
-    if (dir && !WriteGuest(dir, ldir)) return -EFAULT;
-  }
-  return rc;
+  return HwParamsGetValDir(params, val, dir, [](const snd_pcm_hw_params_t* p, unsigned int* v, int* d) {
+    return ::snd_pcm_hw_params_get_rate_max(p, v, d);
+  });
 }
 
 static void fexfn_impl_libasound_snd_pcm_hw_params_get_format_mask(snd_pcm_hw_params_t* params, snd_pcm_format_mask_t* mask) {
-  if (!mask) return;
-  const size_t mask_bytes = ::snd_pcm_format_mask_sizeof();
-  if (mask_bytes == 0) return;
-  uint8_t stack_mask[64] = {};
-  HostBuf<uint8_t> heap_mask;
-  uint8_t* ptr = stack_mask;
-  if (mask_bytes > sizeof(stack_mask)) {
-    heap_mask = AllocHostBuf<uint8_t>(mask_bytes);
-    if (!heap_mask) return;
-    ptr = heap_mask.get();
-  }
-  ::snd_pcm_hw_params_get_format_mask(params, reinterpret_cast<snd_pcm_format_mask_t*>(ptr));
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(mask), ptr, mask_bytes);
+  if (!params || !mask) return;
+  snd_pcm_hw_params_t local_params{};
+  if (!ReadGuest(params, &local_params)) return;
+  snd_pcm_format_mask_t local_mask{};
+  ::snd_pcm_hw_params_get_format_mask(&local_params, &local_mask);
+  (void)WriteGuest(mask, local_mask);
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_set_periods_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
-  unsigned int lval = 0;
-  int ldir = 0;
-  if (!ReadGuest(val, &lval)) return -EFAULT;
-  if (dir) (void)ReadGuest(dir, &ldir);
-  const int rc = ::snd_pcm_hw_params_set_periods_near(pcm, params, &lval, dir ? &ldir : nullptr);
-  if (rc == 0) {
-    (void)WriteGuest(val, lval);
-    if (dir) (void)WriteGuest(dir, ldir);
-  }
-  return rc;
+  return HwParamsSetNear(params, val, dir, [&](snd_pcm_hw_params_t* p, unsigned int* v, int* d) {
+    return ::snd_pcm_hw_params_set_periods_near(pcm, p, v, d);
+  });
 }
 
 static int fexfn_impl_libasound_snd_pcm_sw_params_set_stop_threshold(snd_pcm_t* pcm, snd_pcm_sw_params_t* params, snd_pcm_uframes_t val) {
-  return ::snd_pcm_sw_params_set_stop_threshold(pcm, params, val);
+  return MutateGuestStruct(params, [&](snd_pcm_sw_params_t* p) {
+    return ::snd_pcm_sw_params_set_stop_threshold(pcm, p, val);
+  });
 }
 
 static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_readi(snd_pcm_t* pcm, void* buffer, snd_pcm_uframes_t size) {

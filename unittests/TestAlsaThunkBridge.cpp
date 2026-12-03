@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -251,6 +252,36 @@ void TestOversizedWriteiClampsToRingCapacityAndDrains() {
   assert(snd_pcm_close(pcm) == 0);
 }
 
+void TestPodStructSizesAndGuestValueCopyMarshaling() {
+  static_assert(std::is_trivially_copyable_v<snd_pcm_hw_params_t>);
+  static_assert(std::is_trivially_copyable_v<snd_pcm_sw_params_t>);
+  static_assert(std::is_trivially_copyable_v<snd_pcm_info_t>);
+  static_assert(std::is_trivially_copyable_v<snd_pcm_format_mask_t>);
+
+  assert(snd_pcm_hw_params_sizeof() == sizeof(snd_pcm_hw_params_t));
+  assert(snd_pcm_sw_params_sizeof() == sizeof(snd_pcm_sw_params_t));
+  assert(snd_pcm_info_sizeof() == sizeof(snd_pcm_info_t));
+  assert(snd_pcm_format_mask_sizeof() == sizeof(snd_pcm_format_mask_t));
+
+  // Simulate guest stack-allocated snd_pcm_info_t (alloca using snd_pcm_info_sizeof()).
+  std::vector<uint8_t> info_buf(snd_pcm_info_sizeof(), 0);
+  auto* info = reinterpret_cast<snd_pcm_info_t*>(info_buf.data());
+  snd_pcm_info_set_device(info, 0);
+  snd_pcm_info_set_subdevice(info, 0);
+  snd_pcm_info_set_stream(info, SND_PCM_STREAM_PLAYBACK);
+  assert(info->device == 0 && info->subdevice == 0 && info->stream == SND_PCM_STREAM_PLAYBACK);
+
+  snd_ctl_t* ctl = nullptr;
+  assert(snd_ctl_open(&ctl, "hw:0", 0) == 0 && ctl != nullptr);
+  assert(snd_ctl_pcm_info(ctl, info) == 0);
+  assert(std::strcmp(snd_pcm_info_get_name(info), "FEX Virtual PCM") == 0);
+
+  // Changing device to non-existent 1 must return -ENOENT.
+  snd_pcm_info_set_device(info, 1);
+  assert(snd_ctl_pcm_info(ctl, info) < 0);
+  assert(snd_ctl_close(ctl) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -258,5 +289,6 @@ int main() {
   TestHwParamsAndFloatLEWraparound();
   TestCardEnumerationAndWineAlsaHelpers();
   TestOversizedWriteiClampsToRingCapacityAndDrains();
+  TestPodStructSizesAndGuestValueCopyMarshaling();
   return 0;
 }

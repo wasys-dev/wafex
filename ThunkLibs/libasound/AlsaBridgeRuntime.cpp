@@ -127,34 +127,8 @@ struct _snd_pcm {
   uint32_t ring_capacity = 65536u;
 };
 
-struct _snd_pcm_hw_params {
-  snd_pcm_access_t access = SND_PCM_ACCESS_RW_INTERLEAVED;
-  snd_pcm_format_t format = SND_PCM_FORMAT_S16_LE;
-  unsigned int channels = 2;
-  unsigned int rate = 44100;
-  snd_pcm_uframes_t buffer_size = 16384;
-  snd_pcm_uframes_t period_size = 1024;
-};
-
-struct _snd_pcm_sw_params {
-  snd_pcm_uframes_t start_threshold = 1;
-  snd_pcm_uframes_t avail_min = 1;
-};
-
-struct _snd_pcm_info {
-  int card = 0;
-  unsigned int device = 0;
-  unsigned int subdevice = 0;
-  snd_pcm_stream_t stream = SND_PCM_STREAM_PLAYBACK;
-  std::string name = "FEX Virtual PCM";
-};
-
 struct _snd_ctl {
   int card = 0;
-};
-
-struct _snd_pcm_format_mask {
-  uint32_t bits = 0;
 };
 
 namespace {
@@ -553,7 +527,9 @@ int snd_pcm_sw_params(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) {
 size_t snd_pcm_info_sizeof(void) { return sizeof(snd_pcm_info_t); }
 int snd_pcm_info_malloc(snd_pcm_info_t** ptr) {
   if (!ptr) return -EINVAL;
-  *ptr = new snd_pcm_info_t();
+  auto* obj = new snd_pcm_info_t{};
+  std::snprintf(obj->name, sizeof(obj->name), "%s", "FEX Virtual PCM");
+  *ptr = obj;
   return 0;
 }
 void snd_pcm_info_free(snd_pcm_info_t* obj) { delete obj; }
@@ -563,7 +539,7 @@ int snd_pcm_info(snd_pcm_t* pcm, snd_pcm_info_t* info) {
   info->device = 0;
   info->subdevice = 0;
   info->stream = pcm->stream;
-  info->name = "FEX Virtual PCM";
+  std::snprintf(info->name, sizeof(info->name), "%s", "FEX Virtual PCM");
   return 0;
 }
 
@@ -580,7 +556,7 @@ void snd_pcm_info_set_stream(snd_pcm_info_t* obj, snd_pcm_stream_t val) {
 }
 
 const char* snd_pcm_info_get_name(const snd_pcm_info_t* obj) {
-  return obj ? obj->name.c_str() : "";
+  return (obj && obj->name[0] != '\0') ? obj->name : "FEX Virtual PCM";
 }
 
 int snd_card_next(int* card) {
@@ -630,7 +606,7 @@ int snd_ctl_pcm_info(snd_ctl_t* ctl, snd_pcm_info_t* info) {
   if (!ctl || !info) return -EINVAL;
   if (info->device != 0) return -ENOENT;
   info->card = ctl->card;
-  info->name = "FEX Virtual PCM";
+  std::snprintf(info->name, sizeof(info->name), "%s", "FEX Virtual PCM");
   return 0;
 }
 
