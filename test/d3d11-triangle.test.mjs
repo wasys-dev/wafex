@@ -104,3 +104,42 @@ test("d3d11-triangle-win64.c COM vtables declare exact D3D11/DXGI slot indices",
   assert.match(ctx[44], /\(\*RSSetViewports\)/);
   assert.match(ctx[50], /\(\*ClearRenderTargetView\)/);
 });
+
+test("build-d3d11-triangle.py rejects --output == --manifest-out collisions and directory targets", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d11-tri-err-"));
+  try {
+    const collidePath = path.join(tmpDir, "collide.exe");
+
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [BUILD_SCRIPT, "--output", collidePath, "--manifest-out", collidePath],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--manifest-out must differ from --output/.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(collidePath), false);
+
+    assert.throws(
+      () => {
+        execFileSync("python3", [BUILD_SCRIPT, "--output", tmpDir], { stdio: "pipe" });
+      },
+      (err) => /--output must not be a directory/.test(String(err.stderr)),
+    );
+
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [BUILD_SCRIPT, "--output", collidePath, "--manifest-out", tmpDir, "--dry-run"],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--manifest-out must not be a directory/.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

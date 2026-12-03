@@ -69,6 +69,14 @@ def main() -> None:
     if not src_path.is_file():
         raise FileNotFoundError(f"Missing D3D11 triangle source fixture: {src_path}")
     out_path = pathlib.Path(args.output).resolve()
+    if not args.dry_run and out_path.exists() and out_path.is_dir():
+        parser.error(f"--output must not be a directory: {out_path}")
+    manifest_path = pathlib.Path(args.manifest_out).resolve() if args.manifest_out else None
+    if manifest_path is not None:
+        if manifest_path.exists() and manifest_path.is_dir():
+            parser.error(f"--manifest-out must not be a directory: {manifest_path}")
+        if not args.dry_run and manifest_path == out_path:
+            parser.error(f"--manifest-out must differ from --output: {manifest_path}")
 
     defines = {
         "D3D11_NO_DRAW": 1 if args.no_draw else 0,
@@ -126,8 +134,7 @@ def main() -> None:
             ]
             subprocess.run(link_cmd, check=True)
 
-    if args.manifest_out:
-        manifest_path = pathlib.Path(args.manifest_out).resolve()
+    if manifest_path is not None:
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         out_bytes = None if args.dry_run else out_path.read_bytes()
         manifest = {
