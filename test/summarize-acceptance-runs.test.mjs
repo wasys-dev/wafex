@@ -252,3 +252,65 @@ test("summarize-acceptance-runs.py --include-round-details renders per-round bre
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py enforces --expect-profile-rounds and rejects empty --log-glob cleanly", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-expect-"));
+  try {
+    const d3d9Path = path.join(dir, "d3d9.json");
+    const d3d11Path = path.join(dir, "d3d11.json");
+    fs.writeFileSync(
+      d3d9Path,
+      JSON.stringify({ mode: "accept", profile: "d3d9-triangle", ok: true, app_exit: 0, rounds_count: 2, gpu_presents: 20 }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      d3d11Path,
+      JSON.stringify({ mode: "accept", profile: "d3d11-triangle", ok: true, app_exit: 0, rounds_count: 2, gpu_presents: 24 }),
+      "utf8",
+    );
+
+    const okRes = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        d3d9Path,
+        d3d11Path,
+        "--expect-profile-rounds",
+        "d3d9-triangle=2",
+        "--expect-profile-rounds",
+        "d3d11-triangle=2",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(okRes.status, 0);
+
+    const missingProfileRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, d3d9Path, "--expect-profile-rounds", "d3d11-triangle=2", "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(missingProfileRes.status, 1);
+    assert.match(missingProfileRes.stderr, /missing expected profile d3d11-triangle/);
+    const aggMissing = JSON.parse(missingProfileRes.stdout);
+    assert.equal(aggMissing.all_ok, false);
+    assert.equal(aggMissing.expectation_failures.length, 1);
+
+    const emptyGlobRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, "--log-glob", path.join(dir, "*.nonexistent.log")],
+      { encoding: "utf8" },
+    );
+    assert.equal(emptyGlobRes.status, 2);
+    assert.match(emptyGlobRes.stderr, /--log-glob matched no files:/);
+
+    const badSpecRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, d3d9Path, "--expect-profile-rounds", "bad-format"],
+      { encoding: "utf8" },
+    );
+    assert.equal(badSpecRes.status, 2);
+    assert.match(badSpecRes.stderr, /--expect-profile-rounds must be <profile>=<rounds>/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

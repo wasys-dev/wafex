@@ -196,6 +196,38 @@ def expand_log_globs(patterns: list[str]) -> list[str]:
     return matched
 
 
+def parse_expected_profile_rounds(specs: list[str]) -> dict[str, int]:
+    expected: dict[str, int] = {}
+    for spec in specs:
+        if "=" not in spec:
+            raise ValueError(f"--expect-profile-rounds must be <profile>=<rounds>, got {spec!r}")
+        profile, raw_rounds = spec.split("=", 1)
+        profile = profile.strip()
+        if not profile:
+            raise ValueError(f"--expect-profile-rounds missing profile name in {spec!r}")
+        try:
+            rounds_n = int(raw_rounds)
+        except ValueError as exc:
+            raise ValueError(f"--expect-profile-rounds invalid integer in {spec!r}") from exc
+        if rounds_n < 1:
+            raise ValueError(f"--expect-profile-rounds rounds must be >= 1, got {spec!r}")
+        expected[profile] = rounds_n
+    return expected
+
+
+def check_profile_rounds(rows: list[dict[str, object]], expected: dict[str, int]) -> list[str]:
+    failures: list[str] = []
+    for profile, min_rounds in expected.items():
+        matching = [row for row in rows if row.get("profile") == profile]
+        if not matching:
+            failures.append(f"missing expected profile {profile} (rounds >= {min_rounds})")
+            continue
+        if not any(isinstance(row.get("rounds"), int) and row["rounds"] >= min_rounds and row.get("ok") is True for row in matching):
+            best = max(row["rounds"] for row in matching if isinstance(row.get("rounds"), int))
+            failures.append(f"profile {profile}: no passing run with rounds >= {min_rounds} (best rounds={best})")
+    return failures
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -218,6 +250,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Include per-round gpu_presents, app_exit, nonBgCount, nonBgBBox, and pixel_ok details",
     )
     parser.add_argument(
+        "--expect-profile-rounds",
+        action="append",
+        default=[],
+        help="Require at least one passing run for <profile>=<n> rounds (repeatable)",
+    )
+    parser.add_argument(
         "--require-all-ok",
         action="store_true",
         help="Exit with status 1 if any summarized run has ok != true",
@@ -229,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        expected_rounds = parse_expected_profile_rounds(args.expect_profile_rounds)
         specs = [*args.inputs, *expand_log_globs(args.log_glob)]
         if not specs:
             raise ValueError("provide at least one input path or --log-glob pattern")
@@ -238,15 +277,26 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     agg = summarize_runs(entries, include_round_details=args.include_round_details)
-    output = (
-        json.dumps(agg, indent=2) + "\n"
-        if args.as_json
-        else format_markdown_report(entries, title=args.title, include_round_details=args.include_round_details)
-    )
+    expectation_failures = check_profile_rounds(agg["rows"], expected_rounds)
+    if expectation_failures:
+        agg["expectation_failures"] = expectation_failures
+        agg["all_ok"] = False
+
+    if args.as_json:
+        output = json.dumps(agg, indent=2) + "\n"
+    else:
+        output = format_markdown_report(entries, title=args.title, include_round_details=args.include_round_details)
+        if expectation_failures:
+            extra = ["", "## Expectation Failures", *(f"- {msg}" for msg in expectation_failures), ""]
+            output += "\n".join(extra)
+
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(output, encoding="utf-8")
     sys.stdout.write(output)
+    if expectation_failures:
+        print("summarize-acceptance-runs: " + "; ".join(expectation_failures), file=sys.stderr)
+        return 1
     if args.require_all_ok and not agg["all_ok"]:
         return 1
     return 0
