@@ -114,6 +114,23 @@ _WINESERVER_TIMEOUT_RE = re.compile(
     r"\b(?:DXVK_WINESERVER_READY=0[^\r\n]*timeout|wineserver-wasm64[^\r\n]*timeout|timed?\s*out[^\r\n]*wineserver-wasm64)",
     re.IGNORECASE,
 )
+_RUNNER_START_PROFILE_RE = re.compile(r"\bDXVK_RUNNER_START\b[^\r\n]*?\bprofile=([A-Za-z0-9_-]+)")
+
+
+def detect_runner_profile_mismatch(text_or_lines: str | list[str], expected_profile: str | None) -> str | None:
+    if not expected_profile:
+        return None
+    lines = text_or_lines.splitlines() if isinstance(text_or_lines, str) else text_or_lines
+    for line in lines:
+        m = _RUNNER_START_PROFILE_RE.search(line)
+        if m:
+            actual = m.group(1)
+            if actual != expected_profile:
+                return (
+                    f"runner profile mismatch: DXVK_RUNNER_START reported profile={actual!r}, "
+                    f"expected --profile {expected_profile!r}"
+                )
+    return None
 _DXVK_TIMING_RE = re.compile(
     r"\bDXVK_TIMING\s+xwayland_s=([0-9]+(?:\.[0-9]+)?)\s+explorer_s=([0-9]+(?:\.[0-9]+)?)\s+app_s=([0-9]+(?:\.[0-9]+)?)"
 )
@@ -517,6 +534,21 @@ def evaluate_acceptance(
         failures.append("run timed out")
     if stalled:
         failures.append("run stalled")
+    explicit_mismatch = payload.get("profile_mismatch")
+    if isinstance(explicit_mismatch, str) and explicit_mismatch:
+        failures.append(explicit_mismatch)
+    else:
+        combined_mismatch_src = [
+            str(payload.get("console_text") or ""),
+            str(payload.get("log_text") or ""),
+        ]
+        if isinstance(payload.get("rounds"), list):
+            for r in payload["rounds"]:
+                if isinstance(r, dict) and r.get("console_text"):
+                    combined_mismatch_src.append(str(r["console_text"]))
+        detected_mismatch = detect_runner_profile_mismatch("\n".join(combined_mismatch_src), profile)
+        if detected_mismatch:
+            failures.append(detected_mismatch)
 
     page_errors = payload.get("page_errors")
     if not isinstance(page_errors, list) or len(page_errors) > 0:
@@ -1680,6 +1712,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         print("CHROME_DISPLAY: headless-new (Xvfb unavailable)", flush=True)
 
     timed_out = False
+    profile_mismatch_error: str | None = None
     cdp_port = _pick_free_port()
     user_data_dir = Path(tempfile.mkdtemp(prefix="fex-chrome-accept-"))
     chrome_cmd = build_chrome_launch_command(cdp_port, user_data_dir, use_xvfb, low_mem=args.chrome_low_mem)
@@ -1718,6 +1751,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             live_start = time.monotonic()
 
             def on_console(msg):
+                nonlocal profile_mismatch_error
                 line = msg.text
                 console_lines.append(line)
                 if log_f is not None:
@@ -1725,6 +1759,11 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     log_f.flush()
                 for milestone in extract_milestone_lines(line, time.monotonic() - live_start):
                     print(milestone, flush=True)
+                if profile_mismatch_error is None:
+                    mismatch = detect_runner_profile_mismatch(line, args.profile)
+                    if mismatch:
+                        profile_mismatch_error = mismatch
+                        print(f"PROFILE_MISMATCH_FAIL: {mismatch}", file=sys.stderr, flush=True)
 
             def capture_canvas_png(dest_path: Path) -> bool:
                 try:
@@ -1800,6 +1839,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                             except Exception as inp_err:
                                 print(f"INPUT_PROBE_CDP_WARN: {inp_err}", file=sys.stderr, flush=True)
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
+                    if profile_mismatch_error is not None:
+                        break
                     if res.startswith(("PASS", "FAIL")):
                         break
                     if time.time() - start >= max_wait:
@@ -1924,6 +1965,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     }
     if st.get("ins") is not None:
         payload["input_status"] = st.get("ins") or ""
+    if profile_mismatch_error is not None:
+        payload["profile_mismatch"] = profile_mismatch_error
     if host_mem_summary is not None:
         payload["host_mem"] = host_mem_summary
     ok, failures, summary = evaluate_acceptance(

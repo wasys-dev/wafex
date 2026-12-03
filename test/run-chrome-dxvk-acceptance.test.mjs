@@ -3334,3 +3334,46 @@ print(json.dumps(lines))
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py detects DXVK_RUNNER_START profile mismatch and fails fast in evaluate_acceptance", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-prof-mismatch-"));
+  try {
+    const pyCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+same = mod.detect_runner_profile_mismatch("DXVK_RUNNER_START mode=dxvk profile=audio-probe pe=foo marker=AUDIO_PROBE_OK", "audio-probe")
+diff = mod.detect_runner_profile_mismatch("DXVK_RUNNER_START mode=dxvk profile=d3d11-triangle pe=bar marker=DX11_FRAME0_OK", "audio-probe")
+print(json.dumps({"same": same, "diff": diff}))
+`;
+    const parsed = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+    assert.equal(parsed.same, null);
+    assert.match(parsed.diff, /runner profile mismatch: DXVK_RUNNER_START reported profile='d3d11-triangle', expected --profile 'audio-probe'/);
+
+    const mismatchJson = path.join(dir, "mismatch.json");
+    fs.writeFileSync(
+      mismatchJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        app_exit: 0,
+        audio_status: "state=running frames=64",
+        console_text: "DXVK_RUNNER_START mode=dxvk profile=d3d11-triangle pe=C:\\\\d3d11.exe\nAUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_OK\nDXVK_APP_EXIT=0\n",
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--profile", "audio-probe", "--self-test-eval", mismatchJson],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /runner profile mismatch: DXVK_RUNNER_START reported profile='d3d11-triangle', expected --profile 'audio-probe'/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
