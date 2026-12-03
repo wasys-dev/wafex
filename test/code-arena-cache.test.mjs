@@ -3284,3 +3284,59 @@ test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero dup
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache lazy hydration with words:null validates unaligned and aligned bytesEqual on first getOrCompile()", async () => {
+  const mod = makeWasm64Module(17n);
+  const hash = hashWasmBytes(mod);
+  // Store with non-zero byteOffset (unaligned) to exercise bytesEqual fallback with words:null
+  const backing = new Uint8Array(mod.byteLength + 3);
+  backing.set(mod, 3);
+  const unalignedRowBytes = backing.subarray(3);
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = {
+                  result: [{ hash, abiKey: "", bytes: unalignedRowBytes }],
+                  onsuccess: null,
+                  onerror: null,
+                };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({ dbName: "w157-lazy-words-null" });
+    await cache.ready;
+    assert.equal(cache.getStats().hydratedEntries, 1);
+    assert.equal(cache.getStats().retainedBytes, mod.byteLength);
+
+    const compiled = cache.getOrCompile(mod);
+    assert.ok(compiled instanceof WebAssembly.Module);
+    assert.equal(cache.getStats().hits, 1);
+    assert.equal(cache.getStats().lazyMaterializations, 1);
+    assert.equal(cache.getStats().retainedBytes, 0);
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

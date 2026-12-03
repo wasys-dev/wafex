@@ -300,15 +300,12 @@ export function createPersistentCodeCache({
             if (mem.has(key)) {
               continue;
             }
-            const wordCount = rawBytes.byteLength >>> 2;
             const entry = {
               module: null,
               lazy: true,
               abiKey: expectedAbiKey,
               bytes: rawBytes,
-              words: (rawBytes.byteOffset & 3) === 0 && wordCount > 0
-                ? new Uint32Array(rawBytes.buffer, rawBytes.byteOffset, wordCount)
-                : null,
+              words: null,
               byteLength: rawBytes.byteLength,
             };
             mem.set(key, entry);
@@ -317,10 +314,12 @@ export function createPersistentCodeCache({
             }
             totalBytes += entry.byteLength;
             retainedBytes += entry.byteLength;
+            hydratedEntries++;
+          }
+          if (hydratedEntries > 0) {
             lastKey = null;
             lastEntry = null;
             lastLen = -1;
-            hydratedEntries++;
           }
           if (earlyKeys) {
             for (let i = 0; i < earlyKeys.length; i++) {
