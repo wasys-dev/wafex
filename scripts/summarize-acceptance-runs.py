@@ -477,7 +477,89 @@ def build_parser() -> argparse.ArgumentParser:
         metavar=("BASELINE_LOG", "OPTIMIZED_LOG"),
         help="Optional baseline and optimized boot logs to embed a cold-boot comparison table",
     )
+    parser.add_argument(
+        "--baseline-summary",
+        type=Path,
+        help="Optional baseline summary JSON (single --json-out or aggregated --out-json) for explorer_s/app_s speedup comparison",
+    )
     return parser
+
+
+def _safe_float(val: object) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    return None
+
+
+def load_baseline_summary(path: Path) -> dict[str, dict[str, float]]:
+    if not path.is_file():
+        raise ValueError(f"--baseline-summary file not found: {path}")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"--baseline-summary must be a JSON object: {path}")
+    by_profile: dict[str, dict[str, float]] = {}
+    rows = raw.get("rows")
+    if isinstance(rows, list):
+        for r in rows:
+            if isinstance(r, dict) and isinstance(r.get("profile"), str) and isinstance(r.get("timing"), dict):
+                by_profile[r["profile"]] = r["timing"]
+    elif isinstance(raw.get("profile"), str) and isinstance(raw.get("timing"), dict):
+        by_profile[raw["profile"]] = raw["timing"]
+    return by_profile
+
+
+def compute_baseline_comparison(
+    rows: list[dict[str, object]],
+    baseline_by_profile: dict[str, dict[str, float]],
+) -> list[dict[str, object]]:
+    comp_rows: list[dict[str, object]] = []
+    for row in rows:
+        profile = str(row.get("profile") or "")
+        cur_timing = row.get("timing")
+        base_timing = baseline_by_profile.get(profile)
+        if not isinstance(cur_timing, dict) or not isinstance(base_timing, dict):
+            continue
+        base_exp = _safe_float(base_timing.get("explorer_s"))
+        cur_exp = _safe_float(cur_timing.get("explorer_s"))
+        base_app = _safe_float(base_timing.get("app_s"))
+        cur_app = _safe_float(cur_timing.get("app_s"))
+        exp_speedup = round(base_exp / cur_exp, 3) if (base_exp is not None and cur_exp is not None and cur_exp > 0) else None
+        app_speedup = round(base_app / cur_app, 3) if (base_app is not None and cur_app is not None and cur_app > 0) else None
+        comp_rows.append(
+            {
+                "run": row.get("run"),
+                "profile": profile,
+                "baseline_explorer_s": base_exp,
+                "explorer_s": cur_exp,
+                "explorer_speedup": exp_speedup,
+                "baseline_app_s": base_app,
+                "app_s": cur_app,
+                "app_speedup": app_speedup,
+            }
+        )
+    return comp_rows
+
+
+def format_baseline_comparison_markdown(comp_rows: list[dict[str, object]]) -> str:
+    if not comp_rows:
+        return ""
+    lines = [
+        "## Baseline Timing Comparison",
+        "",
+        "| run | profile | baseline_explorer_s | explorer_s | explorer_speedup | baseline_app_s | app_s | app_speedup |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for r in comp_rows:
+        b_exp = "-" if r["baseline_explorer_s"] is None else f"{r['baseline_explorer_s']:.2f}s"
+        c_exp = "-" if r["explorer_s"] is None else f"{r['explorer_s']:.2f}s"
+        s_exp = "-" if r["explorer_speedup"] is None else f"{r['explorer_speedup']:.2f}x"
+        b_app = "-" if r["baseline_app_s"] is None else f"{r['baseline_app_s']:.2f}s"
+        c_app = "-" if r["app_s"] is None else f"{r['app_s']:.2f}s"
+        s_app = "-" if r["app_speedup"] is None else f"{r['app_speedup']:.2f}x"
+        lines.append(
+            f"| {r['run']} | {r['profile']} | {b_exp} | {c_exp} | {s_exp} | {b_app} | {c_app} | {s_app} |"
+        )
+    return "\n".join(lines)
 
 
 def _load_boot_compare(baseline_path: str | Path, optimized_path: str | Path) -> tuple[dict[str, object], str]:
@@ -504,6 +586,7 @@ def render_markdown_with_expectations(
     expectation_failures: list[str],
     sort_by: str = "input",
     boot_compare_md: str | None = None,
+    baseline_compare_md: str | None = None,
 ) -> str:
     md_output = format_markdown_report(
         entries,
@@ -518,6 +601,8 @@ def render_markdown_with_expectations(
         else:
             extra = [f"**Expectations:** PASS ({spec_list})", ""]
         md_output += "\n" + "\n".join(extra)
+    if baseline_compare_md:
+        md_output = md_output.rstrip("\n") + "\n\n" + baseline_compare_md.rstrip("\n") + "\n"
     if boot_compare_md:
         md_output = md_output.rstrip("\n") + "\n\n" + boot_compare_md.rstrip("\n") + "\n"
     return md_output
@@ -528,6 +613,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     boot_compare_data: dict[str, object] | None = None
     boot_compare_md: str | None = None
+    baseline_by_profile: dict[str, dict[str, float]] | None = None
     try:
         expected_rounds = parse_expected_profile_rounds(args.expect_profile_rounds)
         out_specs = [
@@ -549,6 +635,8 @@ def main(argv: list[str] | None = None) -> int:
         entries = [load_summary_entry(spec) for spec in specs]
         if args.boot_compare:
             boot_compare_data, boot_compare_md = _load_boot_compare(args.boot_compare[0], args.boot_compare[1])
+        if args.baseline_summary is not None:
+            baseline_by_profile = load_baseline_summary(args.baseline_summary)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"summarize-acceptance-runs: {exc}", file=sys.stderr)
         return 2
@@ -556,6 +644,11 @@ def main(argv: list[str] | None = None) -> int:
     agg = summarize_runs(entries, include_round_details=args.include_round_details, sort_by=args.sort_by)
     if boot_compare_data is not None:
         agg["boot_compare"] = boot_compare_data
+    baseline_compare_md: str | None = None
+    if baseline_by_profile is not None:
+        baseline_comp = compute_baseline_comparison(agg["rows"], baseline_by_profile)
+        agg["baseline_comparison"] = baseline_comp
+        baseline_compare_md = format_baseline_comparison_markdown(baseline_comp)
     expectation_failures = check_profile_rounds(agg["rows"], expected_rounds)
     if expectation_failures:
         agg["expectation_failures"] = expectation_failures
@@ -569,6 +662,7 @@ def main(argv: list[str] | None = None) -> int:
         expectation_failures=expectation_failures,
         sort_by=args.sort_by,
         boot_compare_md=boot_compare_md,
+        baseline_compare_md=baseline_compare_md,
     )
     json_output = json.dumps(agg, indent=2) + "\n"
     output = json_output if args.as_json else md_output

@@ -1463,3 +1463,99 @@ test("summarize-acceptance-runs.py aggregates codeCacheStats, wineserver mode/el
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py --baseline-summary computes explorer_s/app_s speedups across all 8 profiles", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-baseline-"));
+  try {
+    const baselineAgg = path.join(dir, "baseline-agg.json");
+    fs.writeFileSync(
+      baselineAgg,
+      JSON.stringify({
+        rows: [
+          { profile: "d3d9-triangle", timing: { xwayland_s: 4.0, explorer_s: 20.0, app_s: 100.0 } },
+          { profile: "d3d9-cube", timing: { xwayland_s: 4.0, explorer_s: 24.0, app_s: 120.0 } },
+          { profile: "d3d11-triangle", timing: { xwayland_s: 4.0, explorer_s: 20.0, app_s: 110.0 } },
+          { profile: "d3d11-cube", timing: { xwayland_s: 4.0, explorer_s: 30.0, app_s: 150.0 } },
+          { profile: "d3d11-scene", timing: { xwayland_s: 4.0, explorer_s: 32.0, app_s: 160.0 } },
+          { profile: "input-probe", timing: { xwayland_s: 2.0, explorer_s: 10.0, app_s: 20.0 } },
+          { profile: "wow64-probe", timing: { xwayland_s: 2.0, explorer_s: 10.0, app_s: 25.0 } },
+          { profile: "audio-probe", timing: { xwayland_s: 2.0, explorer_s: 10.0, app_s: 18.0 } },
+        ],
+      }),
+      "utf8",
+    );
+
+    const mkRun = (profile, explorerS, appS, gpuPresents = 10) => {
+      const p = path.join(dir, `${profile}.json`);
+      fs.writeFileSync(
+        p,
+        JSON.stringify({
+          mode: "accept",
+          profile,
+          ok: true,
+          app_exit: 0,
+          rounds_count: 1,
+          gpu_presents: gpuPresents,
+          timing: { xwayland_s: 1.5, explorer_s: explorerS, app_s: appS },
+        }),
+        "utf8",
+      );
+      return p;
+    };
+
+    const inputs = [
+      mkRun("d3d9-triangle", 5.0, 25.0),
+      mkRun("d3d9-cube", 6.0, 30.0),
+      mkRun("d3d11-triangle", 5.0, 27.5),
+      mkRun("d3d11-cube", 6.0, 30.0),
+      mkRun("d3d11-scene", 8.0, 40.0),
+      mkRun("input-probe", 2.5, 5.0, 0),
+      mkRun("wow64-probe", 2.5, 5.0, 0),
+      mkRun("audio-probe", 2.5, 4.5, 0),
+    ];
+
+    const mdOut = path.join(dir, "baseline-cmp.md");
+    const jsonOut = path.join(dir, "baseline-cmp.json");
+    const res = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        ...inputs,
+        "--baseline-summary",
+        baselineAgg,
+        "--require-all-ok",
+        "--markdown-out",
+        mdOut,
+        "--out-json",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.all_ok, true);
+    assert.equal(agg.baseline_comparison.length, 8);
+
+    const d11CubeCmp = agg.baseline_comparison.find((c) => c.profile === "d3d11-cube");
+    assert.equal(d11CubeCmp.explorer_speedup, 5);
+    assert.equal(d11CubeCmp.app_speedup, 5);
+
+    assert.match(md, /## Baseline Timing Comparison/);
+    assert.match(md, /\| run \| profile \| baseline_explorer_s \| explorer_s \| explorer_speedup \| baseline_app_s \| app_s \| app_speedup \|/);
+    assert.match(md, /\| d3d11-cube \| d3d11-cube \| 30\.00s \| 6\.00s \| 5\.00x \| 150\.00s \| 30\.00s \| 5\.00x \|/);
+    assert.match(md, /\| audio-probe \| audio-probe \| 10\.00s \| 2\.50s \| 4\.00x \| 18\.00s \| 4\.50s \| 4\.00x \|/);
+
+    // Missing --baseline-summary file exits with status 2
+    const badRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, inputs[0], "--baseline-summary", path.join(dir, "missing.json")],
+      { encoding: "utf8" },
+    );
+    assert.equal(badRes.status, 2);
+    assert.match(badRes.stderr, /--baseline-summary file not found:/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
