@@ -902,6 +902,14 @@ int main(void) {
   for (;;) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
+    if (ws_pid > 0) {
+      int ws_st = 0;
+      if (waitpid(ws_pid, &ws_st, WNOHANG) == ws_pid) {
+        if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
+        log_line("DXVK_WINESERVER_EXITED status=%d phase=explorer", decode_wait_status(ws_st));
+        ws_pid = -1;
+      }
+    }
     stream_pipe(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
     int exp_st = 0;
     if (waitpid(exp_pid, &exp_st, WNOHANG) == exp_pid) {
@@ -1091,6 +1099,14 @@ int main(void) {
   for (;;) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
+    if (ws_pid > 0) {
+      int ws_st = 0;
+      if (waitpid(ws_pid, &ws_st, WNOHANG) == ws_pid) {
+        if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
+        log_line("DXVK_WINESERVER_EXITED status=%d phase=app", decode_wait_status(ws_st));
+        ws_pid = -1;
+      }
+    }
     stream_pipe(&exp_reader, "EXPLORER", NULL, NULL, 0);
     stream_pipe(&app_reader, "APP", NULL, NULL, 1);
 
