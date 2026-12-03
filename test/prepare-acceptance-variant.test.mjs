@@ -1151,3 +1151,43 @@ test("prepare-acceptance-variant.py supports --profile d3d9-cube --negative no-d
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py supports --profile wow64-probe and --profile input-probe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-probes-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    for (const [profile, exeName] of [
+      ["wow64-probe", "wow64_probe.exe"],
+      ["input-probe", "input_probe.exe"],
+    ]) {
+      const pePath = path.join(tmpDir, exeName);
+      const peBytes = Buffer.from(`MZ-${profile}`);
+      fs.writeFileSync(pePath, peBytes);
+      const outImg = path.join(tmpDir, `${profile}.ext4`);
+      const stdout = execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--profile",
+          profile,
+          "--inject",
+          pePath,
+        ],
+        { encoding: "utf8" },
+      );
+      const summary = JSON.parse(stdout);
+      assert.equal(summary.profile, profile);
+      assert.equal(debugfsCat(outImg, "/etc/dxvk-runner-profile").toString("utf8"), `${profile}\n`);
+      assert.equal(
+        debugfsCat(outImg, `/tmp/wineprefix/drive_c/windows/system32/${exeName}`).equals(peBytes),
+        true,
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

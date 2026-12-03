@@ -29,6 +29,8 @@ PROFILE_DEFAULT_TARGETS = {
     "d3d9-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d9_cube.exe",
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe",
     "d3d11-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe",
+    "wow64-probe": "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe",
+    "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input_probe.exe",
 }
 
 PROFILE_STALE_HYPHEN_PES = {
@@ -36,6 +38,8 @@ PROFILE_STALE_HYPHEN_PES = {
     "d3d9-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d9-cube.exe",
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe",
     "d3d11-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d11-cube.exe",
+    "wow64-probe": "/tmp/wineprefix/drive_c/windows/system32/wow64-probe.exe",
+    "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input-probe.exe",
 }
 
 PROFILE_BUILD_SCRIPTS = {

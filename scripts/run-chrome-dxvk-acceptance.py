@@ -67,11 +67,18 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
         "DX11_CUBE_FRAME0_OK",
         "DX11_CUBE_FRAMES_OK",
     ],
+    "wow64-probe": [
+        "WOW64_PROBE_OK",
+    ],
+    "input-probe": [
+        "INPUT_PROBE_OK",
+    ],
 }
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 CUBE_PROFILES = {"d3d9-cube", "d3d11-cube"}
 PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
+PROBE_PROFILES = {"wow64-probe", "input-probe"}
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
 _DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
@@ -329,13 +336,15 @@ def _evaluate_single_round(
 def evaluate_acceptance(
     payload: dict[str, object],
     required_markers: list[str],
-    require_gpu_presents: int,
+    require_gpu_presents: int | None = None,
     mode: str = "accept",
     profile: str = "d3d11-probe",
     expect_negative: str | None = None,
     expected_rounds: int | None = None,
     gpu_trace: bool = False,
 ) -> tuple[bool, list[str], dict[str, object]]:
+    if require_gpu_presents is None:
+        require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
     failures: list[str] = []
     geom_failures: list[str] = []
     rounds_missing_geom_failure: list[int] = []
@@ -468,7 +477,9 @@ def evaluate_acceptance(
             failures.append(f"gpu_presents={gpu_presents} < required {require_gpu_presents}")
 
         canvas_non_zero = payload.get("canvas_non_zero")
-        if not isinstance(canvas_non_zero, int) or isinstance(canvas_non_zero, bool) or canvas_non_zero <= 0:
+        if profile not in PROBE_PROFILES and (
+            not isinstance(canvas_non_zero, int) or isinstance(canvas_non_zero, bool) or canvas_non_zero <= 0
+        ):
             failures.append(f"canvas_non_zero={canvas_non_zero!r}, expected > 0")
 
         if profile in PIXEL_PROFILES and mode == "accept" and "geometry_check" in payload:
@@ -658,11 +669,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Required stage marker (repeatable; defaults to DXVK 5-stage markers)",
     )
-    parser.add_argument("--require-gpu-presents", type=int, default=1, help="Minimum #gpu-status presents count")
+    parser.add_argument(
+        "--require-gpu-presents",
+        type=int,
+        default=None,
+        help="Minimum #gpu-status presents count (default: 0 for wow64-probe/input-probe, 1 otherwise)",
+    )
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-probe"],
+        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-probe", "wow64-probe", "input-probe"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )
@@ -1164,6 +1180,8 @@ def main(argv: list[str] | None = None) -> int:
     rounds_explicit = any(a == "--rounds" or a.startswith("--rounds=") for a in raw_argv)
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.require_gpu_presents is None:
+        args.require_gpu_presents = 0 if args.profile in PROBE_PROFILES else 1
     required_markers = args.require_markers if args.require_markers else list(PROFILE_REQUIRED_MARKERS[args.profile])
 
     if args.self_test_eval is not None:

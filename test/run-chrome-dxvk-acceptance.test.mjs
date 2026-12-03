@@ -1640,3 +1640,88 @@ write_png(${JSON.stringify(clearPng)}, "clear")
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py supports wow64-probe and input-probe profiles without pixel check or gpu_presents", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-probe-profiles-"));
+  try {
+    for (const [profile, marker] of [
+      ["wow64-probe", "WOW64_PROBE_OK"],
+      ["input-probe", "INPUT_PROBE_OK"],
+    ]) {
+      const passJson = path.join(dir, `${profile}-pass.json`);
+      fs.writeFileSync(
+        passJson,
+        JSON.stringify({
+          result: "PASS",
+          timed_out: false,
+          stalled: false,
+          canvas_non_zero: 0,
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: [marker],
+              gpu_presents_delta: 0,
+              machine_closed: true,
+              timed_out: false,
+              stalled: false,
+              page_errors: [],
+              console_text: `${marker}\nDXVK_APP_EXIT=0\n::vm-test::pass\n`,
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const passRes = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", passJson, "--profile", profile, "--mode", "accept"],
+        { encoding: "utf8" },
+      );
+      assert.equal(passRes.status, 0, `${profile} pass stderr=${passRes.stderr}`);
+      const passSummary = JSON.parse(passRes.stdout);
+      assert.equal(passSummary.ok, true);
+      assert.equal(passSummary.profile, profile);
+      assert.equal(passSummary.gpu_presents, 0);
+      assert.equal(passSummary.rounds[0].pixel_ok, null);
+      assert.equal(passSummary.rounds[0].geometry_ok, null);
+
+      const failJson = path.join(dir, `${profile}-fail.json`);
+      fs.writeFileSync(
+        failJson,
+        JSON.stringify({
+          result: "PASS",
+          timed_out: false,
+          stalled: false,
+          canvas_non_zero: 0,
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: [],
+              gpu_presents_delta: 0,
+              machine_closed: true,
+              timed_out: false,
+              stalled: false,
+              page_errors: [],
+              console_text: "DXVK_APP_EXIT=0\n::vm-test::pass\n",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const failRes = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", failJson, "--profile", profile, "--mode", "accept"],
+        { encoding: "utf8" },
+      );
+      assert.equal(failRes.status, 1);
+      assert.match(failRes.stderr, new RegExp(`missing required marker: ${marker}`));
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
