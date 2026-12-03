@@ -718,6 +718,11 @@ def main() -> None:
         help="Forward --bcn (DXGI_FORMAT_BC1_UNORM) when auto-building --profile d3d11-cube.",
     )
     parser.add_argument(
+        "--dynamic-vb",
+        action="store_true",
+        help="Forward --dynamic-vb when auto-building --profile d3d11-scene or d3d9-cube.",
+    )
+    parser.add_argument(
         "--pre-check",
         action="store_true",
         help="Inspect ext4 free blocks/inodes via debugfs stats and fail fast if headroom is insufficient.",
@@ -782,6 +787,8 @@ def main() -> None:
             args.profile = "d3d11-cube"
         elif args.profile != "d3d11-cube":
             raise ValueError("--bcn requires --profile d3d11-cube")
+    if args.dynamic_vb and args.profile not in ("d3d11-scene", "d3d9-cube"):
+        raise ValueError("--dynamic-vb requires --profile d3d11-scene or d3d9-cube")
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
     if (negative_mode or args.input_probe_external or args.bcn or args.profile in ("audio-probe", "wow64-probe", "d3d11-scene", "d3d9-cube")) and args.profile in PROFILE_STALE_HYPHEN_PES:
@@ -866,10 +873,19 @@ def main() -> None:
                 dry_run=args.dry_run,
             )
             injections.append((built_wow64_pe, PROFILE_DEFAULT_TARGETS["wow64-probe"], "0100755"))
+        profile_extra_args: list[str] = []
+        if args.bcn:
+            profile_extra_args.append("--bcn")
+        if args.dynamic_vb:
+            profile_extra_args.append("--dynamic-vb")
         if (
             (
                 args.profile in ("d3d11-scene", "d3d9-cube")
-                and (args.dry_run or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile]))
+                and (
+                    args.dry_run
+                    or args.dynamic_vb
+                    or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile])
+                )
             )
             or (args.profile == "d3d11-cube" and args.bcn)
         ) and not negative_mode and not any(
@@ -880,7 +896,7 @@ def main() -> None:
                 tmp_dir,
                 no_draw=False,
                 dry_run=args.dry_run,
-                extra_args=["--bcn"] if args.bcn else None,
+                extra_args=profile_extra_args or None,
             )
             injections.append((built_prof_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
         if include_wow64:
@@ -906,7 +922,7 @@ def main() -> None:
                 args.profile,
                 tmp_dir,
                 dry_run=args.dry_run,
-                extra_args=["--bcn"] if args.bcn else None,
+                extra_args=profile_extra_args or None,
             )
             injections.append((built_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
 
@@ -996,6 +1012,7 @@ def main() -> None:
         "preCheck": pre_check_report,
         "inputProbeExternal": bool(args.input_probe_external),
         "bcn": bool(args.bcn),
+        "dynamicVb": bool(args.dynamic_vb),
         "wow64Mode": args.wow64_mode if args.profile == "wow64-probe" else None,
         "builtInputProbeManifest": built_input_probe_manifest,
         "builtAudioProbeManifest": built_audio_probe_manifest,
