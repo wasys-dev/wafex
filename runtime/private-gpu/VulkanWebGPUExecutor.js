@@ -151,6 +151,7 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_END_QUERY: 0x143,
   VK_CMD_WRITE_TIMESTAMP: 0x144,
   VK_CMD_COPY_QUERY_POOL_RESULTS: 0x145,
+  VK_CMD_NEXT_SUBPASS: 0x146,
 });
 
 const VK_FORMAT_TO_WEBGPU = Object.freeze({
@@ -1246,6 +1247,12 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         dstBufferId: view.getUint32(offset + 20, true),
         dstOffset: Number(view.getBigUint64(offset + 24, true)),
         stride: sizeBytes >= 40 ? Number(view.getBigUint64(offset + 32, true)) : 8,
+      };
+    case FexGpuVulkanOpcode.VK_CMD_NEXT_SUBPASS:
+      return {
+        type,
+        flags,
+        contents: sizeBytes >= 12 ? view.getUint32(offset + 8, true) : 0,
       };
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
@@ -2959,6 +2966,16 @@ export function createVulkanWebGPUExecutor({
         }
       }
     };
+    const invalidateComputeStorageShadows = () => {
+      if (state.bufferShadow.size === 0 || computeBoundDescriptorSets.size === 0) return;
+      for (const rec of computeBoundDescriptorSets.values()) {
+        const entries = rec?.bg?.entriesByBinding;
+        if (!(entries instanceof Map)) continue;
+        for (const e of entries.values()) {
+          if (e?.isStorage && e.bufferId) state.bufferShadow.delete(e.bufferId);
+        }
+      }
+    };
     const ensureCompute = () => {
       endRender();
       if (!computePass) {
@@ -3429,16 +3446,17 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER: {
           const buf = getBufferFast(cmd.bufferId);
-          const bufLimit = state.bufferSizes.get(cmd.bufferId) || 0;
+          const bufLimit = state.bufferSizes.get(cmd.bufferId) || buf?.size || 0;
           const rawOff = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
-          const dstOff = rawOff & ~3;
+          const dstOff = rawOff - (rawOff % 4);
           const rawSize = cmd.sizeBytes;
           const isWhole = rawSize === 0xffffffff || rawSize >= 0xffffffffffff;
-          let fillSize = isWhole
-            ? Math.max(0, (bufLimit - dstOff) & ~3)
-            : (Number.isFinite(rawSize) ? Math.max(0, Math.trunc(rawSize)) & ~3 : 0);
+          const avail = Math.max(0, bufLimit - dstOff);
+          const alignedAvail = avail - (avail % 4);
+          const truncSize = Number.isFinite(rawSize) ? Math.max(0, Math.trunc(rawSize)) : 0;
+          let fillSize = isWhole ? alignedAvail : (truncSize - (truncSize % 4));
           if (bufLimit > 0) {
-            fillSize = Math.min(fillSize, Math.max(0, (bufLimit - dstOff) & ~3));
+            fillSize = Math.min(fillSize, alignedAvail);
           }
           if (fillSize > 0) {
             const fillVal = cmd.data >>> 0;
@@ -3469,6 +3487,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
             }
             if (buf) {
+              endCompute();
+              endRender();
               const enc = ensureEncoder();
               if (fillVal === 0 && typeof enc?.clearBuffer === "function") {
                 enc.clearBuffer(buf, dstOff, fillSize);
@@ -4893,23 +4913,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (renderPass) applyScissorToPass(renderPass, cmdScissor);
           break;
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH:
-          if (activeComputePipeline && cmd.groupX > 0 && cmd.groupY > 0 && cmd.groupZ > 0) {
+          if (
+            activeComputePipeline &&
+            Number.isFinite(cmd.groupX) &&
+            Number.isFinite(cmd.groupY) &&
+            Number.isFinite(cmd.groupZ) &&
+            cmd.groupX > 0 &&
+            cmd.groupY > 0 &&
+            cmd.groupZ > 0
+          ) {
             const maxWg = device.limits?.maxComputeWorkgroupsPerDimension || 65535;
-            ensureCompute().dispatchWorkgroups(
-              Math.min(maxWg, cmd.groupX >>> 0),
-              Math.min(maxWg, cmd.groupY >>> 0),
-              Math.min(maxWg, cmd.groupZ >>> 0),
-            );
-            if (state.bufferShadow.size > 0 && cmdBoundDescriptorSets.size > 0) {
-              for (const rec of cmdBoundDescriptorSets.values()) {
-                const entries = rec?.bg?.entriesByBinding;
-                if (!(entries instanceof Map)) continue;
-                for (const e of entries.values()) {
-                  if (e?.isStorage && e.bufferId) state.bufferShadow.delete(e.bufferId);
-                }
+            const gx = Math.min(maxWg, Math.trunc(cmd.groupX));
+            const gy = Math.min(maxWg, Math.trunc(cmd.groupY));
+            const gz = Math.min(maxWg, Math.trunc(cmd.groupZ));
+            if (gx > 0 && gy > 0 && gz > 0) {
+              const pass = ensureCompute();
+              if (typeof pass.dispatchWorkgroups === "function") {
+                pass.dispatchWorkgroups(gx, gy, gz);
               }
+              invalidateComputeStorageShadows();
+              didDrawSincePush = true;
             }
-            didDrawSincePush = true;
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
@@ -4984,22 +5008,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf && activeComputePipeline) {
-            const baseOff = Number.isFinite(cmd.offset) ? (Math.max(0, Math.floor(cmd.offset)) & ~3) : 0;
-            const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
+            const rawOff = Number.isFinite(cmd.offset) ? Math.max(0, Math.trunc(cmd.offset)) : 0;
+            const baseOff = rawOff - (rawOff % 4);
+            const bufSize = state.bufferSizes.get(cmd.bufferId) || buf.size || 0;
             if (bufSize === 0 || bufSize >= baseOff + 12) {
               const pass = ensureCompute();
               if (typeof pass.dispatchWorkgroupsIndirect === "function") {
                 pass.dispatchWorkgroupsIndirect(buf, baseOff);
               }
-              if (state.bufferShadow.size > 0 && cmdBoundDescriptorSets.size > 0) {
-                for (const rec of cmdBoundDescriptorSets.values()) {
-                  const entries = rec?.bg?.entriesByBinding;
-                  if (!(entries instanceof Map)) continue;
-                  for (const e of entries.values()) {
-                    if (e?.isStorage && e.bufferId) state.bufferShadow.delete(e.bufferId);
-                  }
-                }
-              }
+              invalidateComputeStorageShadows();
               didDrawSincePush = true;
             }
           }
@@ -5089,6 +5106,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const dstBuf = getBufferFast(cmd.dstBufferId);
           if (srcTex && dstBuf && cmd.width > 0 && cmd.height > 0) {
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
+            if ((srcMeta?.samples || 1) > 1 || srcMeta?.format?.includes("24plus")) {
+              break;
+            }
             const is3d = srcTex.dimension === "3d";
             const isCompressed = srcMeta ? srcMeta.isCompressed : (cmd.flags & 1) !== 0;
             const mipLevel = Math.min(
@@ -5146,6 +5166,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 copySize,
               );
               didRecordEncoderWork = true;
+              state.bufferShadow.delete(cmd.dstBufferId);
             } else {
               const needed = alignedBpr * totalRows;
               if (!state.readbackScratch || state.readbackScratchSize < needed) {
@@ -5171,9 +5192,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               for (let z = 0; z < copyD; z++) {
                 for (let row = 0; row < minRows; row++) {
                   const linearRow = z * rowsPerImage + row;
-                  const dstOff = (dstOffset + linearRow * rawBpr) & ~3;
+                  const rawDstOff = dstOffset + linearRow * rawBpr;
+                  const dstOff = rawDstOff - (rawDstOff % 4);
                   const maxAvail = Number.isFinite(dstBufSize)
-                    ? Math.max(0, (dstBufSize - dstOff) & ~3)
+                    ? Math.max(0, dstBufSize - dstOff - ((dstBufSize - dstOff) % 4))
                     : rowCopyBytes;
                   const copyLen = Math.min(rowCopyBytes, maxAvail);
                   if (copyLen > 0) {
@@ -5262,46 +5284,59 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const maxLayers = tex ? Math.max(1, meta?.depthOrLayers || 1) : 1;
           const baseMip = Math.min(Math.max(0, cmd.baseMipLevel || 0), maxMips - 1);
           const baseLayer = Math.min(Math.max(0, cmd.baseArrayLayer || 0), maxLayers - 1);
+          const rawLevels =
+            cmd.levelCount === 0xffffffff ? maxMips - baseMip : Math.max(1, cmd.levelCount || 1);
+          const rawLayers =
+            cmd.layerCount === 0xffffffff ? maxLayers - baseLayer : Math.max(1, cmd.layerCount || 1);
+          const levels = tex ? Math.max(1, Math.min(rawLevels, maxMips - baseMip)) : 1;
+          const layers = tex ? Math.max(1, Math.min(rawLayers, maxLayers - baseLayer)) : 1;
           const depthVal = Number.isFinite(cmd.depth) ? Math.max(0.0, Math.min(1.0, cmd.depth)) : 1.0;
           const viewMeta = state.imageViewMeta.get(cmd.imageId);
-          const view = tex?.createView
-            ? (baseMip === 0 && baseLayer === 0 && maxLayers === 1 && !viewMeta?.aspect
-                ? (resolveImageView(cmd.imageId) ?? tex.createView())
-                : tex.createView({
-                    dimension: "2d",
-                    baseMipLevel: baseMip,
-                    mipLevelCount: 1,
-                    baseArrayLayer: baseLayer,
-                    arrayLayerCount: 1,
-                  }))
-            : ensureDepthView(256, 256);
-          try {
-            const pass = ensureEncoder().beginRenderPass({
-              colorAttachments: [],
-              depthStencilAttachment: {
-                view,
-                ...(hasDepth
-                  ? {
-                      depthClearValue: depthVal,
-                      depthLoadOp: "clear",
-                      depthStoreOp: "store",
-                    }
-                  : {}),
-                ...(hasStencil
-                  ? {
-                      stencilClearValue: cmd.stencil >>> 0,
-                      stencilLoadOp: "clear",
-                      stencilStoreOp: "store",
-                    }
-                  : {}),
-              },
-            });
-            pass.end();
-            didRecordEncoderWork = true;
-            if (tex) markImageWritten(cmd.imageId);
-          } catch {
-            // Ignore invalid depth clear pass.
+          const enc = ensureEncoder();
+          for (let m = 0; m < levels; m++) {
+            for (let l = 0; l < layers; l++) {
+              const curMip = baseMip + m;
+              const curLayer = baseLayer + l;
+              const view = tex?.createView
+                ? (curMip === 0 && curLayer === 0 && maxLayers === 1 && !viewMeta?.aspect
+                    ? (resolveImageView(cmd.imageId) ?? tex.createView())
+                    : tex.createView({
+                        dimension: "2d",
+                        baseMipLevel: curMip,
+                        mipLevelCount: 1,
+                        baseArrayLayer: curLayer,
+                        arrayLayerCount: 1,
+                      }))
+                : ensureDepthView(256, 256);
+              try {
+                const pass = enc.beginRenderPass({
+                  colorAttachments: [],
+                  depthStencilAttachment: {
+                    view,
+                    ...(hasDepth
+                      ? {
+                          depthClearValue: depthVal,
+                          depthLoadOp: "clear",
+                          depthStoreOp: "store",
+                        }
+                      : {}),
+                    ...(hasStencil
+                      ? {
+                          stencilClearValue: cmd.stencil >>> 0,
+                          stencilLoadOp: "clear",
+                          stencilStoreOp: "store",
+                        }
+                      : {}),
+                  },
+                });
+                pass.end();
+                didRecordEncoderWork = true;
+              } catch {
+                // Ignore invalid depth clear pass.
+              }
+            }
           }
+          if (tex) markImageWritten(cmd.imageId);
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS: {
@@ -5822,6 +5857,50 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_END_RENDERING:
           endRender();
           break;
+        case FexGpuVulkanOpcode.VK_CMD_NEXT_SUBPASS: {
+          if (!renderPass || !activeRenderPassDesc) break;
+          const savedDesc = activeRenderPassDesc;
+          const savedPipeEntry = activeGraphicsPipelineEntry;
+          const savedSets = new Map(passBoundDescriptorSets);
+          const savedRpImages = activeRenderPassImageIds;
+          const savedRpFormat = activeRenderPassFormat;
+          const savedRpFormats = activeRenderPassFormats;
+          const savedRpSampleCount = activeRenderPassSampleCount;
+          const savedRpDepthFormat = activeRenderPassDepthFormat;
+          endRender();
+          const reopenDesc = {
+            colorAttachments: (savedDesc.colorAttachments || []).map((att) =>
+              att ? { ...att, loadOp: "load" } : null,
+            ),
+            ...(savedDesc.depthStencilAttachment
+              ? {
+                  depthStencilAttachment: {
+                    ...savedDesc.depthStencilAttachment,
+                    depthLoadOp: "load",
+                    ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                      ? { stencilLoadOp: "load" }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(savedDesc.occlusionQuerySet ? { occlusionQuerySet: savedDesc.occlusionQuerySet } : {}),
+          };
+          beginRenderPassSafe(reopenDesc);
+          activeRenderPassFormat = savedRpFormat;
+          activeRenderPassFormats = savedRpFormats;
+          activeRenderPassSampleCount = savedRpSampleCount;
+          activeRenderPassDepthFormat = savedRpDepthFormat;
+          activeRenderPassImageIds = savedRpImages;
+          for (const imgId of savedRpImages) markImageWritten(imgId);
+          for (const [sIdx, rec] of savedSets.entries()) {
+            passBoundDescriptorSets.set(sIdx, rec);
+          }
+          activeGraphicsPipelineEntry = savedPipeEntry;
+          if (renderPass && savedPipeEntry) {
+            resolveDynamicGraphicsPipeline(renderPass, savedPipeEntry);
+          }
+          break;
+        }
         case FexGpuVulkanOpcode.VK_CMD_PIPELINE_BARRIER2:
           if (computePass) {
             endCompute();

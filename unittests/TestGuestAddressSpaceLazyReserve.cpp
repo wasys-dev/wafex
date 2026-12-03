@@ -353,6 +353,14 @@ int main() {
     CHECK(RoundedLazy->Length == 8192ULL);
     CHECK((RoundedLazy->GuestBase & 4095ULL) == 0);
     CHECK(RoundedLazy->GuestBase + RoundedLazy->Length <= (1ULL << 32));
+
+    // Wave 154c regression: Protection != 0 with GuestAddressLimit != 0 (MAP_32BIT) must
+    // preserve *SelectedAddress instead of overwriting GuestBase with HostBase (> 4 GiB).
+    auto Map32Bit = FEX::HLE::PrepareWasmAnonymousMapping(
+      AddressSpace, 0x10000000ULL, 4096ULL, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, false, false, false, 1ULL << 32);
+    CHECK(Map32Bit.has_value());
+    CHECK((Map32Bit->GuestBase & 4095ULL) == 0);
+    CHECK(Map32Bit->GuestBase + Map32Bit->Length <= (1ULL << 32));
   }
 
   return 0;

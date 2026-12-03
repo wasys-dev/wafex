@@ -221,7 +221,7 @@ PrepareWasmAnonymousMapping(FEXCore::CPU::WasmGuestAddressSpace& AddressSpace, s
   }
 
   std::uint64_t HostBase = Backing->HostBase();
-  if (!ExactAddress) {
+  if (!ExactAddress && !NeedsGuestPlacement) {
     GuestBase = HostBase;
   }
 
