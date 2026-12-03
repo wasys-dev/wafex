@@ -2112,3 +2112,60 @@ struct VsIn {
   assert.equal(vertexBinds.length, 1);
   assert.equal(vertexBinds[0].off, 32);
 });
+
+test("VulkanWebGPUExecutor clamps VK_CMD_CLEAR_ATTACHMENTS depth/aspectMask=0 and VK_CMD_COPY_BUFFER_TO_IMAGE mip/layer bounds", () => {
+  const passDescs = [];
+  const copyBufCalls = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      copyBufferToTexture: (src, dst, size) => copyBufCalls.push({ src, dst, size }),
+      beginRenderPass: (desc) => {
+        passDescs.push(desc);
+        return {
+          setPipeline: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, size: 4096, usage: 0x04 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 20, width: 64, height: 64, depthOrLayers: 2, mipLevels: 3, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
+    // Out-of-bounds mipLevel (9 -> 2) and arrayLayer (5 -> 1) and oversized copy (64 -> 16 at mip 2)
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 20, bufferOffset: 0, width: 64, height: 64, bytesPerRow: 256, mipLevel: 9, arrayLayer: 5, flags: 0 },
+    // Zero-size copy must be ignored
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 20, bufferOffset: 0, width: 0, height: 16, bytesPerRow: 0, mipLevel: 0, arrayLayer: 0, flags: 0 },
+    // aspectMask=0 clear outside pass must be skipped
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 0, colorAttachment: 0, r: 1, g: 0, b: 0, a: 1, depth: 0.5 },
+    // Outside-pass depth clear with out-of-range depth (2.5 -> 1.0) + color clear
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 3, colorAttachment: 0, r: 0.25, g: 0.5, b: 0.75, a: 1.0, depth: 2.5 },
+  ]);
+
+  assert.equal(copyBufCalls.length, 1);
+  assert.equal(copyBufCalls[0].dst.mipLevel, 2);
+  assert.equal(copyBufCalls[0].dst.origin.z, 1);
+  assert.deepEqual(copyBufCalls[0].size, [16, 16, 1]);
+
+  assert.equal(passDescs.length, 1);
+  assert.equal(passDescs[0].depthStencilAttachment.depthClearValue, 1.0);
+  assert.deepEqual(ex.getStats().lastClearColor, { r: 0.25, g: 0.5, b: 0.75, a: 1.0 });
+});

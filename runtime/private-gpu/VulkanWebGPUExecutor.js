@@ -2228,7 +2228,7 @@ export function createVulkanWebGPUExecutor({
         return;
       }
       const hasDyn = (flags & 2) !== 0;
-      const dynOff = hasDyn ? (dynamicOffset | 0) : null;
+      const dynOff = hasDyn ? (dynamicOffset >>> 0) : null;
       if (targetPass === renderPass) {
         const cached = passLastBindGroups.get(setIndex);
         if (cached) {
@@ -3032,26 +3032,32 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE: {
           const buf = state.buffers.get(cmd.bufferId);
           const tex = state.images.get(cmd.imageId);
-          if (buf && tex) {
+          if (buf && tex && cmd.width > 0 && cmd.height > 0) {
             const meta = state.imageMeta.get(cmd.imageId);
+            const mipLevel = Math.min(cmd.mipLevel || 0, Math.max(0, (meta?.mipLevels || 1) - 1));
+            const mipW = meta?.width ? Math.max(1, meta.width >> mipLevel) : cmd.width;
+            const mipH = meta?.height ? Math.max(1, meta.height >> mipLevel) : cmd.height;
+            const copyW = Math.max(1, Math.min(cmd.width, mipW));
+            const copyH = Math.max(1, Math.min(cmd.height, mipH));
+            const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (meta?.depthOrLayers || 1) - 1));
             const isCompressed = Boolean(meta?.isCompressed || (cmd.flags & 1) !== 0);
             const blockBytes =
               meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
             const rawBpr =
               cmd.bytesPerRow ||
               (isCompressed
-                ? Math.max(1, Math.ceil(cmd.width / 4)) * blockBytes
-                : cmd.width * 4);
+                ? Math.max(1, Math.ceil(copyW / 4)) * blockBytes
+                : copyW * 4);
             const rowsPerImage = isCompressed
-              ? Math.max(1, Math.ceil(cmd.height / 4))
-              : Math.max(1, cmd.height);
+              ? Math.max(1, Math.ceil(copyH / 4))
+              : copyH;
             const copySize = isCompressed
-              ? [Math.max(4, (cmd.width + 3) & ~3), Math.max(4, (cmd.height + 3) & ~3), 1]
-              : [Math.max(1, cmd.width), Math.max(1, cmd.height), 1];
+              ? [Math.max(4, (copyW + 3) & ~3), Math.max(4, (copyH + 3) & ~3), 1]
+              : [copyW, copyH, 1];
             const dst = {
               texture: tex,
-              mipLevel: cmd.mipLevel || 0,
-              origin: { x: 0, y: 0, z: cmd.arrayLayer || 0 },
+              mipLevel,
+              origin: { x: 0, y: 0, z: arrayLayer },
             };
             const shadow = state.bufferShadow.get(cmd.bufferId);
             const neededBytes = rawBpr * rowsPerImage;
@@ -4014,15 +4020,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS: {
+          const clearColor = (cmd.aspectMask & 1) !== 0;
+          const clearDepth = (cmd.aspectMask & 2) !== 0;
+          if (!clearColor && !clearDepth) break;
           const savedDesc = activeRenderPassDesc;
           const savedPipeEntry = activeGraphicsPipelineEntry;
           const savedSets = new Map(passBoundDescriptorSets);
           const savedRpImages = activeRenderPassImageIds;
           endCompute();
           endRender();
-          const clearColor = (cmd.aspectMask & 1) !== 0;
-          const clearDepth = (cmd.aspectMask & 2) !== 0;
           const sanitizedClear = sanitizeClearColor(cmd);
+          const depthVal = Number.isFinite(cmd.depth) ? Math.max(0.0, Math.min(1.0, cmd.depth)) : 1.0;
+          if (clearColor && (cmd.colorAttachment || 0) === 0) {
+            state.stats.lastClearColor = sanitizedClear;
+          }
           const enc = ensureEncoder();
           if (savedDesc) {
             const colorAttachments = (savedDesc.colorAttachments || []).map((att, idx) =>
@@ -4039,7 +4050,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 ? {
                     ...savedDesc.depthStencilAttachment,
                     depthLoadOp: "clear",
-                    depthClearValue: cmd.depth,
+                    depthClearValue: depthVal,
                   }
                 : { ...savedDesc.depthStencilAttachment, depthLoadOp: "load" }
               : undefined;
@@ -4076,7 +4087,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const colorAttachments = clearColor
               ? [
                   {
-                    view: canvasContext?.getCurrentTexture?.().createView?.() ?? {},
+                    view: getFrameSwapchainView(),
                     loadOp: "clear",
                     clearValue: sanitizedClear,
                     storeOp: "store",
@@ -4085,9 +4096,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               : [];
             const depthStencilAttachment = clearDepth
               ? {
-                  view: ensureDepthTexture(canvas?.width || 256, canvas?.height || 256).createView(),
+                  view: ensureDepthView(canvas?.width || 256, canvas?.height || 256),
                   depthLoadOp: "clear",
-                  depthClearValue: cmd.depth,
+                  depthClearValue: depthVal,
                   depthStoreOp: "store",
                 }
               : undefined;
