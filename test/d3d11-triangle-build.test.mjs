@@ -67,8 +67,15 @@ test('build-d3d11-triangle.py produces valid normal and --no-draw Win64 PE32+ bi
     });
     assertPe32Plus(drawExe);
     const mfDraw = JSON.parse(fs.readFileSync(drawManifest, 'utf8'));
+    assert.equal(mfDraw.format, 'PE32+');
+    assert.equal(mfDraw.machine, 'AMD64');
     assert.equal(mfDraw.noDraw, false);
-    assert.equal(mfDraw.vertices.length, 3);
+    assert.deepEqual(mfDraw.clearRgb, [16, 32, 64]);
+    assert.deepEqual(mfDraw.vertices, [
+      [0.0, 0.6875, 1.0, 0.0, 0.0, 1.0],
+      [0.6875, -0.6875, 0.0, 1.0, 0.0, 1.0],
+      [-0.6875, -0.6875, 0.0, 0.0, 1.0, 1.0],
+    ]);
 
     const noDrawExe = path.join(tmpDir, 'd3d11-triangle-nodraw.exe');
     const noDrawManifest = path.join(tmpDir, 'nodraw.json');

@@ -112,10 +112,13 @@ def main() -> None:
         manifest_path = pathlib.Path(args.manifest_out).resolve()
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest = {
+            "format": "PE32+",
+            "machine": "AMD64",
             "output": str(out_path),
             "sizeBytes": out_path.stat().st_size,
             "noDraw": bool(args.no_draw),
             "holdMs": int(args.hold_ms),
+            "clearRgb": [16, 32, 64],
             "clearColor": [16.0 / 255.0, 32.0 / 255.0, 64.0 / 255.0, 1.0],
             "vertices": [
                 [0.0, 0.6875, 1.0, 0.0, 0.0, 1.0],
