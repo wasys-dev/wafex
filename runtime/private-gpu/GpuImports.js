@@ -1773,7 +1773,9 @@ export function createGpuImports({
       magic !== FEX_GPU_RING_MAGIC ||
       version !== FEX_GPU_ABI_VERSION ||
       dataOffset < FEX_GPU_RING_HEADER_BYTES ||
+      (dataOffset & 3) !== 0 ||
       dataBytes === 0 ||
+      (dataBytes & 3) !== 0 ||
       dataOffset + dataBytes > ringBytes
     ) {
       return -EINVAL;
@@ -1824,6 +1826,13 @@ export function createGpuImports({
       activeBackend.destroyContext(ctx);
     } finally {
       contexts.delete(id);
+      ctx.cachedBuffer = null;
+      ctx.ringView = null;
+      ctx.ringU32 = null;
+      ctx.stagingView = null;
+      ctx.memory = null;
+      ctx.copyStagingFn = null;
+      ctx.sliceStagingFn = null;
       if (id === lastCtxId) {
         lastCtxId = -1;
         lastCtx = null;
@@ -1840,7 +1849,7 @@ export function createGpuImports({
 
     const wOff = writeOffset >>> 0;
     const uFlags = flags >>> 0;
-    if (wOff > ctx.dataBytes) return -EINVAL;
+    if (wOff > ctx.dataBytes || (wOff & 3) !== 0) return -EINVAL;
 
     const ctxMemory = ctx.memory ?? memory;
     if (!ctxMemory) return -EINVAL;
@@ -1861,7 +1870,7 @@ export function createGpuImports({
     const ringU32 = ctx.ringU32;
     const stagingView = ctx.stagingView;
     const readOffset = ringU32 ? ringU32[4] : ringView.getUint32(16, true);
-    if (readOffset > ctx.dataBytes) return -EINVAL;
+    if (readOffset > ctx.dataBytes || (readOffset & 3) !== 0) return -EINVAL;
 
     if (wOff === readOffset) {
       advanceRingHeader(ringView, ringU32, wOff, false);
@@ -1917,6 +1926,14 @@ export function createGpuImports({
         activeBackend.destroyContext(ctx);
       } catch {
         // Ignore teardown errors during retire().
+      } finally {
+        ctx.cachedBuffer = null;
+        ctx.ringView = null;
+        ctx.ringU32 = null;
+        ctx.stagingView = null;
+        ctx.memory = null;
+        ctx.copyStagingFn = null;
+        ctx.sliceStagingFn = null;
       }
     }
     try {
@@ -1927,6 +1944,10 @@ export function createGpuImports({
     contexts.clear();
     lastCtxId = -1;
     lastCtx = null;
+    stagingSlab.buffer = new Uint8Array(0);
+    stagingSlab.empty = stagingSlab.buffer;
+    stagingSlab.dv = null;
+    stagingSlab.cursor = 0;
   }
 
   return {

@@ -1716,3 +1716,41 @@ test("GpuImports retire() destroys WebGPUBackend vulkanExecutor resources across
   gpu.retire();
   assert.equal(destroyedTextures.length, 1);
 });
+
+test("GpuImports enforces 4-byte ring alignment bounds and tears down multi-context SharedArrayBuffer state cleanly", () => {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+  const gpu = createGpuImports({ memory });
+  const api = gpu.imports.fex_gpu_v1;
+  const dv = new DataView(memory.buffer);
+
+  // 1. Unaligned dataOffset / dataBytes in ring header must return -22 (-EINVAL)
+  dv.setUint32(1024 + 0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(1024 + 4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(1024 + 8, FEX_GPU_RING_HEADER_BYTES + 2, true); // unaligned dataOffset
+  dv.setUint32(1024 + 12, 256, true);
+  assert.equal(api.context_create(1, 1024n, 512, 4096n, 256), -22);
+
+  dv.setUint32(1024 + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(1024 + 12, 255, true); // unaligned dataBytes
+  assert.equal(api.context_create(1, 1024n, 512, 4096n, 256), -22);
+
+  // 2. Valid SharedArrayBuffer multi-context create + unaligned submit/readOffset guards
+  dv.setUint32(1024 + 12, 256, true);
+  dv.setUint32(1024 + 16, 0, true);
+  const c1 = api.context_create(1, 1024n, 512, 4096n, 256);
+  const c2 = api.context_create(2, 1024n, 512, 4096n, 256);
+  assert.ok(c1 > 0 && c2 > 0 && c1 !== c2);
+
+  assert.equal(api.submit(c1, 3, FexGpuSubmitFlags.NONE), -22); // unaligned wOff
+  dv.setUint32(1024 + 16, 5, true); // corrupt unaligned readOffset
+  assert.equal(api.submit(c1, 8, FexGpuSubmitFlags.NONE), -22);
+  dv.setUint32(1024 + 16, 0, true);
+
+  // 3. Destroy c1, then retire() cleans up remaining c2 and blocks further ops
+  assert.equal(api.context_destroy(c1), 0);
+  gpu.retire();
+  gpu.retire(); // idempotent
+  assert.equal(api.submit(c2, 0, FexGpuSubmitFlags.NONE), -9); // -EBADF
+  assert.equal(api.context_destroy(c2), -9);
+  assert.equal(api.context_create(3, 1024n, 512, 4096n, 256), -22);
+});
