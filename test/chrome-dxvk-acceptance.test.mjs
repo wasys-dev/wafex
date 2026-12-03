@@ -458,3 +458,137 @@ test("run-chrome-dxvk-acceptance.py --expect-negative no-draw passes only when p
     );
   }
 });
+
+function makeD3d11Round(round, overrides = {}) {
+  const markers = [
+    "DX11_CREATEWIN_OK",
+    "DX11_DEVICE_OK",
+    "DX11_SWAPCHAIN_OK",
+    "DX11_SHADERS_OK",
+    "DX11_FRAME0_OK",
+    "DX11_FRAMES_OK",
+  ];
+  return {
+    round,
+    result: "PASS",
+    app_exit: 0,
+    markers,
+    gpu_presents_delta: 12,
+    geometry_check: { ok: true, width: 256, height: 256, nonZero: 24000, nonBg: 15488, uniq: 42 },
+    machine_closed: true,
+    timed_out: false,
+    stalled: false,
+    page_errors: [],
+    console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+    ...overrides,
+  };
+}
+
+test("run-chrome-dxvk-acceptance.py --profile d3d11-triangle validates markers, per-round PNGs, and --expect-negative no-draw", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-accept-test-"));
+  try {
+    const r1Png = path.join(dir, "dx11.round1.png");
+    const r2ClearPng = path.join(dir, "dx11.round2.clear.png");
+    const genScript = `
+import pathlib, struct, zlib
+def write_png(path, draw_tri):
+    w = h = 256
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            r, g, b = 16, 32, 64
+            if draw_tri and 40 <= y <= 216:
+                t = (y - 40) / 176.0
+                x_left = 128 - 88 * t
+                x_right = 128 + 88 * t
+                if x_left <= x <= x_right:
+                    span = max(1.0, x_right - x_left)
+                    u = (x - x_left) / span
+                    r = int(round((1.0 - t) * 255))
+                    g = int(round((t * u) * 255))
+                    b = int(round((t * (1.0 - u)) * 255))
+            row.extend((r, g, b))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    def chunk(tag, data):
+        return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    pathlib.Path(path).write_bytes(png)
+
+write_png(${JSON.stringify(r1Png)}, True)
+write_png(${JSON.stringify(r2ClearPng)}, False)
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    // 1. Valid 2-round D3D11 triangle pass
+    const passPayload = {
+      result: "PASS",
+      timed_out: false,
+      stalled: false,
+      canvas_non_zero: 24000,
+      page_errors: [],
+      rounds: [
+        makeD3d11Round(1, { png_path: r1Png }),
+        makeD3d11Round(2, { png_path: r1Png }),
+      ],
+    };
+    const passRes = runSelfTestEval(passPayload, ["--profile", "d3d11-triangle", "--mode", "accept"]);
+    assert.equal(passRes.status, 0, passRes.stderr);
+    const passSum = JSON.parse(passRes.stdout);
+    assert.equal(passSum.profile, "d3d11-triangle");
+    assert.equal(passSum.rounds_count, 2);
+    assert.equal(passSum.gpu_presents, 24);
+    assert.equal(passSum.rounds[0].pixel_ok, true);
+    assert.equal(passSum.rounds[1].pixel_ok, true);
+
+    // 2. Missing each required DX11 marker fails
+    for (const marker of ["DX11_DEVICE_OK", "DX11_SWAPCHAIN_OK", "DX11_FRAME0_OK", "DX11_FRAMES_OK"]) {
+      const badMarker = {
+        ...passPayload,
+        rounds: [
+          makeD3d11Round(1, { png_path: r1Png }),
+          makeD3d11Round(2, {
+            png_path: r1Png,
+            markers: makeD3d11Round(2).markers.filter((m) => m !== marker),
+            console_text: makeD3d11Round(2).console_text.replace(marker, ""),
+          }),
+        ],
+      };
+      const r = runSelfTestEval(badMarker, ["--profile", "d3d11-triangle", "--mode", "accept"]);
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, new RegExp(`round 2: missing required marker: ${marker}`));
+    }
+
+    // 3. Clear-only PNG fails normal accept, passes --expect-negative no-draw
+    const clearOnly = {
+      ...passPayload,
+      rounds: [
+        makeD3d11Round(1, {
+          png_path: r2ClearPng,
+          geometry_check: { ok: false, width: 256, height: 256, nonZero: 65536, nonBg: 0, uniq: 1 },
+        }),
+      ],
+    };
+    assert.notEqual(runSelfTestEval(clearOnly, ["--profile", "d3d11-triangle", "--mode", "accept"]).status, 0);
+    const negRes = runSelfTestEval(clearOnly, [
+      "--profile",
+      "d3d11-triangle",
+      "--mode",
+      "accept",
+      "--expect-negative",
+      "no-draw",
+    ]);
+    assert.equal(negRes.status, 0, negRes.stderr);
+    assert.equal(JSON.parse(negRes.stdout).negative_matched, true);
+
+    // 4. Rendered D3D11 triangle under --expect-negative no-draw must fail
+    assert.notEqual(
+      runSelfTestEval(passPayload, ["--profile", "d3d11-triangle", "--expect-negative", "no-draw"]).status,
+      0,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
