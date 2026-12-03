@@ -59,6 +59,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     seen_milestones: set[str] = set()
 
     slow_by_sys_mod: dict[tuple[str, str], dict[str, Any]] = {}
+    slow_by_nr: dict[str, dict[str, Any]] = {}
     slow_by_sys: dict[str, int] = defaultdict(int)
     slow_by_mod: dict[str, int] = defaultdict(int)
     total_slow_sys_ms = 0
@@ -133,6 +134,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             entry = slow_by_sys_mod.setdefault(key, {"sys": sys_num, "module": mod, "ms": 0, "count": 0})
             entry["ms"] += ms
             entry["count"] += 1
+            nr_entry = slow_by_nr.setdefault(sys_num, {"sys": sys_num, "ms": 0, "count": 0, "max_ms": 0})
+            nr_entry["ms"] += ms
+            nr_entry["count"] += 1
+            if ms > nr_entry["max_ms"]:
+                nr_entry["max_ms"] = ms
             continue
 
         if m := RE_SPIN_SYS.search(line):
@@ -160,6 +166,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 total_mmap_eexist += 1
 
     slow_sys_list = sorted(slow_by_sys_mod.values(), key=lambda x: (-x["ms"], x["sys"], x["module"]))
+    slow_sys_by_nr_list = sorted(slow_by_nr.values(), key=lambda x: (-x["ms"], -x["count"], x["sys"]))
     spin_list = [
         {"module": mod, "hits": v["hits"], "syscalls": v["syscalls"]}
         for mod, v in sorted(spin_by_mod.items(), key=lambda kv: (-kv[1]["hits"], kv[0]))
@@ -168,10 +175,26 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         {"module": mod, "hits": v["hits"], "dt_ms": v["dt_ms"]}
         for mod, v in sorted(sample_by_mod.items(), key=lambda kv: (-kv[1]["hits"], kv[0]))
     ]
+    sample_top5 = sorted(sample_list, key=lambda x: (-x["dt_ms"], -x["hits"], x["module"]))[:5]
     mmap_tid_list = [
         {"tid": tid, "eexist_retries": cnt}
         for tid, cnt in sorted(mmap_eexist_by_tid.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
+    code_cache_summary: dict[str, Any] | None = None
+    if isinstance(code_cache_stats, dict):
+        code_cache_summary = {
+            k: code_cache_stats.get(k)
+            for k in (
+                "hits",
+                "misses",
+                "stores",
+                "entries",
+                "idbTransactions",
+                "idbCommittedTransactions",
+                "bytesSaved",
+            )
+            if k in code_cache_stats
+        }
 
     return {
         "stages": stages,
@@ -179,16 +202,20 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "slow_sys": {
             "total_ms": total_slow_sys_ms,
             "by_sys_module": slow_sys_list,
+            "by_nr": slow_sys_by_nr_list,
             "by_sys": dict(sorted(slow_by_sys.items(), key=lambda kv: (-kv[1], kv[0]))),
             "by_module": dict(sorted(slow_by_mod.items(), key=lambda kv: (-kv[1], kv[0]))),
         },
+        "slow_sys_by_nr": slow_sys_by_nr_list,
         "spin_sys": {
             "total_hits": sum(v["hits"] for v in spin_list),
             "by_module": spin_list,
         },
         "sample": {
             "total_hits": sum(v["hits"] for v in sample_list),
+            "total_dt_ms": sum(v["dt_ms"] for v in sample_list),
             "by_module": sample_list,
+            "top5": sample_top5,
         },
         "mmap": {
             "total_events": total_mmap_events,
@@ -197,6 +224,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         },
         "wineserver": wineserver_info,
         "code_cache_stats": code_cache_stats,
+        "code_cache_summary": code_cache_summary,
     }
 
 
@@ -279,6 +307,17 @@ def format_markdown_report(report: dict[str, Any]) -> str:
 
     lines += [
         "",
+        "### `[fex-slow-sys]` Top-5 Syscalls",
+        "| sys | ms | count | max_ms |",
+        "| ---: | ---: | ---: | ---: |",
+    ]
+    for row in report.get("slow_sys_by_nr", [])[:5]:
+        lines.append(f"| {row['sys']} | {row['ms']} | {row['count']} | {row['max_ms']} |")
+    if not report.get("slow_sys_by_nr"):
+        lines.append("| - | 0 | 0 | 0 |")
+
+    lines += [
+        "",
         f"### `[fex-sample]` Hotspots (total {report['sample']['total_hits']} hits)",
         "| module | hits | dt_ms |",
         "| --- | ---: | ---: |",
@@ -320,11 +359,29 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- wineprefix_stat: `{json.dumps(ws.get('wineprefix_stat'), sort_keys=True)}`",
         ]
     if report.get("code_cache_stats") is not None:
+        cc = report["code_cache_stats"]
         lines += [
             "",
             "### Code Cache Stats",
-            f"`{json.dumps(report['code_cache_stats'], sort_keys=True)}`",
+            f"`{json.dumps(cc, sort_keys=True)}`",
         ]
+        if isinstance(cc, dict) and any(
+            k in cc for k in ("idbTransactions", "idbCommittedTransactions", "bytesSaved")
+        ):
+            lines.append(
+                f"- idbTransactions=`{cc.get('idbTransactions')}`, "
+                f"idbCommittedTransactions=`{cc.get('idbCommittedTransactions')}`, "
+                f"bytesSaved=`{cc.get('bytesSaved')}`"
+            )
+    if report["sample"].get("top5"):
+        lines += [
+            "",
+            "### `[fex-sample]` Top-5 Modules (by dt_ms)",
+            "| module | dt_ms | hits |",
+            "| --- | ---: | ---: |",
+        ]
+        for row in report["sample"]["top5"]:
+            lines.append(f"| `{row['module']}` | {row['dt_ms']} | {row['hits']} |")
 
     return "\n".join(lines)
 

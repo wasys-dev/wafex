@@ -2512,11 +2512,21 @@ export function createVulkanWebGPUExecutor({
           entry.pipelineDesc.depthStencil &&
           entry.pipelineDesc.depthStencil.format !== activeRenderPassDepthFormat,
       );
+      const activeTopology = dynamicState.topology ?? entry.pipelineDesc.primitive?.topology ?? "triangle-list";
+      const isStripTopo = activeTopology === "triangle-strip" || activeTopology === "line-strip";
+      const stripIndexFmt =
+        isStripTopo && cmdBoundIndexBuffer.buf && cmdBoundIndexBuffer.indexFormat
+          ? cmdBoundIndexBuffer.indexFormat
+          : "";
+      const needsStripIndexOverride = Boolean(
+        stripIndexFmt && entry.pipelineDesc.primitive?.stripIndexFormat !== stripIndexFmt,
+      );
       const hasOverride =
         needsFormatOverride ||
         mrtTargetsMismatch ||
         needsSampleCountOverride ||
         needsDepthFormatOverride ||
+        needsStripIndexOverride ||
         hasDynamicStrides ||
         negViewportY ||
         stripDepthForColorPass ||
@@ -2546,9 +2556,6 @@ export function createVulkanWebGPUExecutor({
         }
         strideKey = parts.join(",");
       }
-      const activeTopology = dynamicState.topology ?? entry.pipelineDesc.primitive?.topology ?? "triangle-list";
-      const isStripTopo = activeTopology === "triangle-strip" || activeTopology === "line-strip";
-      const stripIndexFmt = isStripTopo && cmdBoundIndexBuffer.indexFormat ? cmdBoundIndexBuffer.indexFormat : "";
       const mrtKey = mrtTargetsMismatch ? activeRenderPassFormats.join(",") : "";
       const scKey = needsSampleCountOverride ? String(activeRenderPassSampleCount) : "";
       const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${mrtKey}|${scKey}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|be:${dynamicState.blendEnable}|wm:${dynamicState.colorWriteMask}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
@@ -3411,12 +3418,16 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const tex = state.images.get(cmd.imageId);
           if (buf && tex && cmd.width > 0 && cmd.height > 0) {
             const meta = state.imageMeta.get(cmd.imageId);
-            const mipLevel = Math.min(cmd.mipLevel || 0, Math.max(0, (meta?.mipLevels || 1) - 1));
+            const is3d = tex.dimension === "3d";
+            const mipLevel = Math.min(Math.max(0, cmd.mipLevel || 0), Math.max(0, (meta?.mipLevels || 1) - 1));
             const mipW = meta?.width ? Math.max(1, meta.width >> mipLevel) : cmd.width;
             const mipH = meta?.height ? Math.max(1, meta.height >> mipLevel) : cmd.height;
+            const rawD = meta?.depthOrLayers || 1;
+            const mipD = is3d ? Math.max(1, rawD >> mipLevel) : rawD;
             const copyW = Math.max(1, Math.min(cmd.width, mipW));
             const copyH = Math.max(1, Math.min(cmd.height, mipH));
-            const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (meta?.depthOrLayers || 1) - 1));
+            const arrayLayer = Math.min(Math.max(0, cmd.arrayLayer || 0), Math.max(0, mipD - 1));
+            const copyD = Math.max(1, Math.min(Math.max(1, cmd.depth || 1), mipD - arrayLayer));
             const isCompressed = meta ? meta.isCompressed : (cmd.flags & 1) !== 0;
             const blockBytes =
               meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
@@ -3429,8 +3440,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               : copyH;
             const rowsPerImage = Math.max(minRows, cmd.rowsPerImage || minRows);
             const copySize = isCompressed
-              ? [Math.max(4, (copyW + 3) & ~3), Math.max(4, (copyH + 3) & ~3), 1]
-              : [copyW, copyH, 1];
+              ? [Math.max(4, (copyW + 3) & ~3), Math.max(4, (copyH + 3) & ~3), copyD]
+              : [copyW, copyH, copyD];
             const dst = {
               texture: tex,
               mipLevel,
@@ -5371,12 +5382,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const sy = Math.max(0, cmd.srcY || 0);
             const dx = Math.max(0, cmd.dstX || 0);
             const dy = Math.max(0, cmd.dstY || 0);
+            const srcMip = Math.min(Math.max(0, cmd.srcMip || 0), Math.max(0, (srcMeta?.mipLevels || 1) - 1));
+            const dstMip = Math.min(Math.max(0, cmd.dstMip || 0), Math.max(0, (dstMeta?.mipLevels || 1) - 1));
+            const srcIs3d = srcTex.dimension === "3d";
+            const dstIs3d = !dstIsSwapchain && dstTex.dimension === "3d";
+            const rawSrcW = srcMeta?.width || srcTex.width || 0;
+            const rawSrcH = srcMeta?.height || srcTex.height || 0;
+            const rawDstW = dstMeta?.width || dstTex.width || 0;
+            const rawDstH = dstMeta?.height || dstTex.height || 0;
+            const srcW = rawSrcW > 0 ? Math.max(1, rawSrcW >> srcMip) : 0;
+            const srcH = rawSrcH > 0 ? Math.max(1, rawSrcH >> srcMip) : 0;
+            const dstW = rawDstW > 0 ? Math.max(1, rawDstW >> dstMip) : 0;
+            const dstH = rawDstH > 0 ? Math.max(1, rawDstH >> dstMip) : 0;
+            const rawSrcD = srcMeta?.depthOrLayers || 1;
+            const rawDstD = dstIsSwapchain ? 1 : (dstMeta?.depthOrLayers || 1);
+            const srcD = srcIs3d ? Math.max(1, rawSrcD >> srcMip) : rawSrcD;
+            const dstD = dstIs3d ? Math.max(1, rawDstD >> dstMip) : rawDstD;
+            const sz = Math.min(Math.max(0, cmd.srcZ || 0), Math.max(0, srcD - 1));
+            const dz = dstIsSwapchain ? 0 : Math.min(Math.max(0, cmd.dstZ || 0), Math.max(0, dstD - 1));
+            const copyD = Math.max(1, Math.min(Math.max(1, cmd.depth || 1), srcD - sz, dstD - dz));
             let copyW = cmd.width;
             let copyH = cmd.height;
-            const srcW = srcMeta?.width || srcTex.width || 0;
-            const srcH = srcMeta?.height || srcTex.height || 0;
-            const dstW = dstMeta?.width || dstTex.width || 0;
-            const dstH = dstMeta?.height || dstTex.height || 0;
             if (srcW > 0 && srcH > 0) {
               copyW = Math.min(copyW, srcW - sx);
               copyH = Math.min(copyH, srcH - sy);
@@ -5416,9 +5442,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
               if (!copied) {
                 ensureEncoder().copyTextureToTexture?.(
-                  { texture: srcTex, origin: { x: sx, y: sy, z: 0 } },
-                  { texture: dstTex, origin: { x: dx, y: dy, z: 0 } },
-                  { width: copyW, height: copyH, depthOrArrayLayers: 1 },
+                  { texture: srcTex, mipLevel: srcMip, origin: { x: sx, y: sy, z: sz } },
+                  { texture: dstTex, mipLevel: dstMip, origin: { x: dx, y: dy, z: dz } },
+                  { width: copyW, height: copyH, depthOrArrayLayers: copyD },
                 );
                 didRecordEncoderWork = true;
                 copied = true;

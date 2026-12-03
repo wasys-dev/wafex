@@ -38,6 +38,7 @@ __declspec(dllimport) void ExitProcess(UINT uExitCode);
 __declspec(dllimport) BOOL FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) HANDLE GetCurrentProcess(void);
 __declspec(dllimport) HANDLE GetStdHandle(DWORD nStdHandle);
+__declspec(dllimport) DWORD GetTickCount(void);
 __declspec(dllimport) void Sleep(DWORD dwMilliseconds);
 __declspec(dllimport) BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);
 __declspec(dllimport) BOOL WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
@@ -46,6 +47,7 @@ __declspec(dllimport) MMRESULT waveOutOpen(HWAVEOUT* phwo, UINT uDeviceID, const
 __declspec(dllimport) MMRESULT waveOutPrepareHeader(HWAVEOUT hwo, WAVEHDR* pwh, UINT cbwh);
 __declspec(dllimport) MMRESULT waveOutWrite(HWAVEOUT hwo, WAVEHDR* pwh, UINT cbwh);
 __declspec(dllimport) MMRESULT waveOutUnprepareHeader(HWAVEOUT hwo, WAVEHDR* pwh, UINT cbwh);
+__declspec(dllimport) MMRESULT waveOutReset(HWAVEOUT hwo);
 __declspec(dllimport) MMRESULT waveOutClose(HWAVEOUT hwo);
 
 void* memset(void* dst, int c, size_t n) {
@@ -132,17 +134,44 @@ void mainCRTStartup(void) {
   }
   print_str("AUDIO_PROBE_WRITE_OK\n");
 
-  for (int i = 0; i < 30 && !(wh.dwFlags & 1u /* WHDR_DONE */); ++i) {
+  DWORD t_start = GetTickCount();
+  DWORD wait_limit_ms = ((DWORD)AUDIO_PROBE_HOLD_MS > 2000u) ? (DWORD)AUDIO_PROBE_HOLD_MS : 2000u;
+  int whdr_done = 0;
+  for (;;) {
+    DWORD flags = *(volatile const DWORD*)&wh.dwFlags;
+    if (flags & 1u /* WHDR_DONE */) {
+      whdr_done = 1;
+      break;
+    }
+    if ((GetTickCount() - t_start) >= wait_limit_ms) {
+      break;
+    }
     Sleep(10);
   }
-
-  waveOutUnprepareHeader(hwo, &wh, (UINT)sizeof(wh));
-  waveOutClose(hwo);
-  print_str("AUDIO_PROBE_OK\n");
+  print_str(whdr_done ? "AUDIO_PROBE_WHDR_DONE=1\n" : "AUDIO_PROBE_WHDR_DONE=0\n");
 
 #if AUDIO_PROBE_HOLD_MS > 0
-  Sleep((DWORD)AUDIO_PROBE_HOLD_MS);
+  {
+    DWORD elapsed = GetTickCount() - t_start;
+    if (elapsed < (DWORD)AUDIO_PROBE_HOLD_MS) {
+      Sleep((DWORD)AUDIO_PROBE_HOLD_MS - elapsed);
+    }
+  }
 #endif
+
+  if (!whdr_done) {
+    waveOutReset(hwo);
+  }
+  mr = waveOutUnprepareHeader(hwo, &wh, (UINT)sizeof(wh));
+  if (mr != 0) {
+    waveOutClose(hwo);
+    fail_mm("UNPREPARE", mr, 4);
+  }
+  mr = waveOutClose(hwo);
+  if (mr != 0) {
+    fail_mm("CLOSE", mr, 5);
+  }
+  print_str("AUDIO_PROBE_OK\n");
 
   TerminateProcess(GetCurrentProcess(), 0);
   ExitProcess(0);
