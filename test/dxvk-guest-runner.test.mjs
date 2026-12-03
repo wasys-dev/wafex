@@ -229,3 +229,25 @@ test("dxvk-guest-runner.c trims fast-boot startup polling and sleep overhead", (
   assert.match(src, /sleep_ms >= 2000/);
   assert.match(src, /if \(!ws_ready \|\| debug_mode\) \{\s*dump_wineserver_tmp_dirs\(\);\s*\}/);
 });
+
+test("dxvk-guest-runner.c supports wineserver-wasm64 prelaunch, bind mount, exit monitoring, and all 9 profiles", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /execl\("\/usr\/local\/bin\/wineserver-wasm64",\s*"wineserver-wasm64",\s*"-f",\s*"-p"/);
+  assert.match(src, /DXVK_WINESERVER_BIND_MOUNT=1/);
+  assert.match(src, /DXVK_WINESERVER_RUN_SOCK_OK=1/);
+  assert.match(src, /DXVK_WINESERVER_EXITED status=%d phase=explorer/);
+  assert.match(src, /DXVK_WINESERVER_EXITED status=%d phase=app/);
+  for (const prof of [
+    "d3d11-probe",
+    "d3d9-triangle",
+    "d3d9-cube",
+    "d3d11-triangle",
+    "d3d11-cube",
+    "d3d11-scene",
+    "wow64-probe",
+    "input-probe",
+    "audio-probe",
+  ]) {
+    assert.ok(src.includes(`"${prof}"`), `missing profile ${prof}`);
+  }
+});

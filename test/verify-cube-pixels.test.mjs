@@ -119,6 +119,27 @@ test("verify-cube-pixels.py passes on 4-quadrant textured cube silhouette and re
     assert.equal(smallReport.ok, false);
     assert.equal(smallReport.colorsOk, true);
     assert.deepEqual(smallReport.failureReasons, ["insufficient-non-bg-pixels"]);
+
+    // 5. Alpha-blended + shaded BC3/d3d11-scene cube faces (channels ~120..145) pass
+    const shadedPng = path.join(tmpDir, "cube-shaded-bc3.png");
+    fs.writeFileSync(
+      shadedPng,
+      makePng(256, 256, (x, y) => {
+        if (x < 73 || x >= 183 || y < 73 || y >= 183) {
+          return [16, 32, 64];
+        }
+        if (x < 128 && y < 128) return [124, 22, 32]; // shaded/alpha-blended red
+        if (x >= 128 && y < 128) return [18, 128, 32]; // shaded/alpha-blended green
+        if (x < 128 && y >= 128) return [18, 28, 138]; // shaded/alpha-blended blue
+        return [124, 128, 32]; // shaded/alpha-blended yellow
+      }),
+    );
+    const shadedRes = spawnSync("python3", [VERIFY_CUBE_PY, shadedPng], { encoding: "utf8" });
+    assert.equal(shadedRes.status, 0);
+    const shadedReport = JSON.parse(shadedRes.stdout);
+    assert.equal(shadedReport.ok, true);
+    assert.equal(shadedReport.colorsOk, true);
+    assert.deepEqual(shadedReport.presentColors, ["red", "green", "blue", "yellow"]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

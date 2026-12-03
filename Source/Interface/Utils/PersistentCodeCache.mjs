@@ -99,6 +99,7 @@ export function createPersistentCodeCache({
   maxTotalBytes = Infinity,
   maxPendingWrites = undefined,
   maxPendingBytes = undefined,
+  onPersist = null,
   compileModule = (bytes) => new WebAssembly.Module(bytes),
 } = {}) {
   const cap = Math.max(1, maxEntries | 0);
@@ -147,6 +148,7 @@ export function createPersistentCodeCache({
 
   const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
   const hasIdb = Boolean(idb && typeof idb.open === "function");
+  const canPersist = hasIdb || typeof onPersist === "function";
   let dbPromise = null;
   let openedDb = null;
   let closed = false;
@@ -376,7 +378,7 @@ export function createPersistentCodeCache({
         lastEntry = null;
         lastLen = -1;
       }
-      if (hasIdb && !closed) {
+      if (canPersist && !closed) {
         deleteEntry(oldestKey);
       }
     }
@@ -438,7 +440,51 @@ export function createPersistentCodeCache({
     return trackIdbOp(txPromise);
   }
 
+  function forwardPersistBatch(doClear, ops) {
+    if (typeof onPersist !== "function") return false;
+    idbTransactions += 1;
+    try {
+      const payloadOps = new Array(ops.length);
+      for (let i = 0; i < ops.length; i++) {
+        const [hash, item] = ops[i];
+        payloadOps[i] =
+          item.op === "delete"
+            ? { hash, op: "delete" }
+            : { hash, op: "put", abiKey: expectedAbiKey, bytes: item.bytes };
+      }
+      onPersist({ dbName, clear: doClear, ops: payloadOps });
+      idbCommittedTransactions += 1;
+      for (let i = 0; i < ops.length; i++) {
+        const [hash, item] = ops[i];
+        if (item.op === "put" && item.bytes) {
+          const entry = mem.get(hash);
+          if (entry && entry.bytes === item.bytes) {
+            entry.bytes = null;
+            entry.words = null;
+            retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+          }
+          item.bytes = null;
+        }
+      }
+      return true;
+    } catch {
+      idbErrors += 1;
+      return false;
+    }
+  }
+
   async function drainQueuedWrites() {
+    if (typeof onPersist === "function") {
+      flushScheduled = false;
+      const doClear = queuedClear;
+      queuedClear = false;
+      const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : [];
+      queuedWrites.clear();
+      queuedBytes = 0;
+      if (!doClear && ops.length === 0) return;
+      forwardPersistBatch(doClear, ops);
+      return;
+    }
     const db = openedDb ?? (await openDb());
     flushScheduled = false;
     const doClear = queuedClear;
@@ -456,7 +502,7 @@ export function createPersistentCodeCache({
   }
 
   function scheduleBatchFlush() {
-    if (openedDb !== null && queuedWrites.size >= BATCH_FLUSH_THRESHOLD) {
+    if ((openedDb !== null || typeof onPersist === "function") && queuedWrites.size >= BATCH_FLUSH_THRESHOLD) {
       flushRemainingSync();
       return;
     }
@@ -518,7 +564,7 @@ export function createPersistentCodeCache({
       lastEntry = null;
       lastLen = -1;
     }
-    if (hasIdb && !closed) {
+    if (canPersist && !closed) {
       deleteEntry(key);
     }
   }
@@ -596,7 +642,7 @@ export function createPersistentCodeCache({
     lastLen = len;
     evictIfNeeded();
     stores++;
-    if (hasIdb && !closed) {
+    if (canPersist && !closed) {
       persistEntry(hash, owned);
     }
     return module;
@@ -664,13 +710,23 @@ export function createPersistentCodeCache({
     idbTransactions = 0;
     idbCommittedTransactions = 0;
     idbDroppedPendingOps = 0;
-    if (hasIdb && !closed) {
+    if (canPersist && !closed) {
       clearIdbStore();
     }
   }
 
   function flushRemainingSync() {
-    if (openedDb !== null && (queuedWrites.size > 0 || queuedClear)) {
+    if (queuedWrites.size === 0 && !queuedClear) return;
+    if (typeof onPersist === "function") {
+      const doClear = queuedClear;
+      queuedClear = false;
+      const ops = Array.from(queuedWrites.entries());
+      queuedWrites.clear();
+      queuedBytes = 0;
+      forwardPersistBatch(doClear, ops);
+      return;
+    }
+    if (openedDb !== null) {
       const doClear = queuedClear;
       queuedClear = false;
       const ops = Array.from(queuedWrites.entries());

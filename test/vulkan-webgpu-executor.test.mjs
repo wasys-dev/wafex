@@ -6090,3 +6090,82 @@ test("VulkanWebGPUExecutor omits RENDER_ATTACHMENT on VK_CREATE_IMAGE BCn and cl
   assert.equal(copyBufToTexCalls.length, 1);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor handles BC1..BC7 (incl. bc3-rgba-unorm) NPOT mipmapped 4x4 block alignment and forbids RENDER_ATTACHMENT/STORAGE_BINDING/MSAA", () => {
+  const createdTextures = [];
+  const copyBufToTexCalls = [];
+
+  const mockDev = {
+    features: new Set(["texture-compression-bc"]),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return { ...desc, createView: () => ({}), destroy: () => {} };
+    },
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: () => {},
+      copyBufferToTexture: (src, dst, size) => {
+        copyBufToTexCalls.push({ format: dst.texture.format, mipLevel: dst.mipLevel, src, size });
+      },
+      beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  // 1) All BC1..BC7 formats via VK_CREATE_IMAGE and VK_CREATE_IMAGE_EXT with usage=0x1f (incl. storage/render) and samples=4:
+  //    must NEVER have RENDER_ATTACHMENT (0x10), STORAGE_BINDING (0x08), or sampleCount > 1
+  const bcFormats = [131, 133, 135, 137, 139, 141, 143, 145];
+  const cmds = [
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    ...bcFormats.map((fmt, i) => ({
+      type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT,
+      imageId: i + 1,
+      width: 10,
+      height: 10,
+      depthOrLayers: 1,
+      mipLevels: 10, // oversized -> clamped to floor(log2(12))+1 = 4
+      imageType: 1,
+      vkFormat: fmt,
+      samples: 4,
+      usage: 0x1f,
+      flags: 0,
+    })),
+    // Also NPOT 10x10 bc3-rgba-unorm (137) via VK_CREATE_IMAGE + view + mip 0..3 COPY_BUFFER_TO_IMAGE
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 20, width: 10, height: 10, mipLevels: 10, samples: 4, format: 137, usage: 0x1f },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 20, imageId: 20 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 4096, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 20, width: 10, height: 10, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 20, width: 5, height: 5, mipLevel: 1, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 20, width: 2, height: 2, mipLevel: 2, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 20, width: 1, height: 1, mipLevel: 3, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+  ];
+  ex.executeBatch(cmds);
+
+  for (const t of createdTextures) {
+    if (!t.format?.startsWith("bc")) continue;
+    assert.deepEqual(t.size, [12, 12, 1]);
+    assert.equal(t.mipLevelCount, 4);
+    assert.equal(t.sampleCount, undefined);
+    assert.equal(t.usage & 0x10, 0);
+    assert.equal(t.usage & 0x08, 0);
+  }
+
+  assert.equal(copyBufToTexCalls.length, 4);
+  assert.deepEqual(copyBufToTexCalls[0].size, [12, 12, 1]);
+  assert.deepEqual(copyBufToTexCalls[1].size, [8, 8, 1]);
+  assert.deepEqual(copyBufToTexCalls[2].size, [4, 4, 1]);
+  assert.deepEqual(copyBufToTexCalls[3].size, [4, 4, 1]);
+  ex.destroy();
+});

@@ -21,6 +21,8 @@ RE_WINESERVER_SOCK = re.compile(r"\bDXVK_WINESERVER_SOCK=(\S+)")
 RE_WINEPREFIX_STAT = re.compile(r"\bDXVK_WINEPREFIX_STAT\s+(.*)")
 RE_CODE_CACHE_STATS = re.compile(r"\bCODE_CACHE_STATS:\s*(\{.*\}|\[.*\])")
 RE_CODE_CACHE_SUMMARY = re.compile(r"\bCODE_CACHE_SUMMARY:\s*(\{.*\})")
+RE_ACCEPTANCE_SUMMARY = re.compile(r"\bACCEPTANCE_SUMMARY:\s*(\{.*\})")
+RE_WINESERVER_MODE = re.compile(r"\bwineserver_mode=([A-Za-z0-9_-]+)")
 RE_HOST_MEM = re.compile(r"\bHOST_MEM:?\s+(.*)")
 RE_APP_EXIT = re.compile(r"\bDXVK_APP_EXIT=(-?\d+)\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_DXVK_TIMING = re.compile(
@@ -123,10 +125,24 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if m := RE_CODE_CACHE_SUMMARY.search(line):
             try:
                 parsed_cc_summary = json.loads(m.group(1))
-                if isinstance(parsed_cc_summary, dict) and not isinstance(code_cache_stats, dict):
-                    code_cache_stats = parsed_cc_summary
+                if isinstance(parsed_cc_summary, dict):
+                    if not isinstance(code_cache_stats, dict):
+                        code_cache_stats = parsed_cc_summary
+                    else:
+                        code_cache_stats = {**code_cache_stats, **parsed_cc_summary}
+                    if isinstance(parsed_cc_summary.get("wineserver_mode"), str) and parsed_cc_summary["wineserver_mode"]:
+                        wineserver_info["mode"] = parsed_cc_summary["wineserver_mode"]
             except json.JSONDecodeError:
                 pass
+        if m := RE_ACCEPTANCE_SUMMARY.search(line):
+            try:
+                parsed_acc = json.loads(m.group(1))
+                if isinstance(parsed_acc, dict) and isinstance(parsed_acc.get("wineserver_mode"), str) and parsed_acc["wineserver_mode"]:
+                    wineserver_info["mode"] = parsed_acc["wineserver_mode"]
+            except json.JSONDecodeError:
+                pass
+        if m := RE_WINESERVER_MODE.search(line):
+            wineserver_info["mode"] = m.group(1)
         if m := RE_HOST_MEM.search(line):
             kv = parse_kv_fields(m.group(1))
             hm_entry: dict[str, Any] = {}
@@ -241,10 +257,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "hitRate",
                 "idbTransactions",
                 "idbCommittedTransactions",
+                "idbDroppedPendingOps",
                 "bytesSaved",
+                "wineserver_mode",
             )
             if k in code_cache_stats
         }
+    if not wineserver_info.get("mode") and wineserver_info.get("reason") in ("wasm64", "x86_64", "auto"):
+        wineserver_info["mode"] = wineserver_info["reason"]
+    wineserver_mode = wineserver_info.get("mode")
 
     host_mem_summary: dict[str, Any] | None = None
     if host_mem_samples:
@@ -295,6 +316,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "wgsl_gpu_warning_count": wgsl_gpu_warnings,
         },
         "wineserver": wineserver_info,
+        "wineserver_mode": wineserver_mode,
         "code_cache_stats": code_cache_stats,
         "code_cache_summary": code_cache_summary,
         "host_mem": host_mem_summary,
@@ -381,17 +403,31 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 "tx",
             )
         )
+    if "idbDroppedPendingOps" in b_cc or "idbDroppedPendingOps" in o_cc:
+        rows.append(
+            metric_row(
+                "idb_dropped_pending_ops",
+                b_cc.get("idbDroppedPendingOps"),
+                o_cc.get("idbDroppedPendingOps"),
+                "ops",
+            )
+        )
     b_hm = baseline.get("host_mem") or {}
     o_hm = optimized.get("host_mem") or {}
     if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib")):
         rows.append(metric_row("mem_available_min_mib", b_hm.get("min_mem_available_mib"), o_hm.get("min_mem_available_mib"), "MiB"))
         rows.append(metric_row("swap_used_peak_mib", b_hm.get("peak_swap_used_mib"), o_hm.get("peak_swap_used_mib"), "MiB"))
         rows.append(metric_row("chrome_rss_peak_mib", b_hm.get("peak_chrome_rss_mib"), o_hm.get("peak_chrome_rss_mib"), "MiB"))
-    return {
+    comp: dict[str, Any] = {
         "baseline": baseline.get("path", "baseline"),
         "optimized": optimized.get("path", "optimized"),
         "rows": rows,
     }
+    b_ws_mode = baseline.get("wineserver_mode") or (baseline.get("wineserver") or {}).get("mode")
+    o_ws_mode = optimized.get("wineserver_mode") or (optimized.get("wineserver") or {}).get("mode")
+    if b_ws_mode is not None or o_ws_mode is not None:
+        comp["wineserver_mode"] = {"baseline": b_ws_mode, "optimized": o_ws_mode}
+    return comp
 
 
 def format_markdown_report(report: dict[str, Any]) -> str:
@@ -494,11 +530,11 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
 
     ws = report.get("wineserver") or {}
-    if any(ws.get(k) is not None for k in ("ready", "sock", "wineprefix_stat")):
+    if any(ws.get(k) is not None for k in ("ready", "sock", "wineprefix_stat", "mode")):
         lines += [
             "",
             "### Wineserver Diagnostics",
-            f"- ready: `{ws.get('ready')}` (elapsed_s=`{ws.get('elapsed_s')}`, reason=`{ws.get('reason')}`)",
+            f"- ready: `{ws.get('ready')}` (elapsed_s=`{ws.get('elapsed_s')}`, reason=`{ws.get('reason')}`, mode=`{ws.get('mode')}`)",
             f"- sock: `{ws.get('sock')}`",
             f"- wineprefix_stat: `{json.dumps(ws.get('wineprefix_stat'), sort_keys=True)}`",
         ]
@@ -510,13 +546,16 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"`{json.dumps(cc, sort_keys=True)}`",
         ]
         if isinstance(cc, dict) and any(
-            k in cc for k in ("idbTransactions", "idbCommittedTransactions", "bytesSaved")
+            k in cc for k in ("idbTransactions", "idbCommittedTransactions", "idbDroppedPendingOps", "bytesSaved")
         ):
-            lines.append(
+            cc_line = (
                 f"- idbTransactions=`{cc.get('idbTransactions')}`, "
                 f"idbCommittedTransactions=`{cc.get('idbCommittedTransactions')}`, "
                 f"bytesSaved=`{cc.get('bytesSaved')}`"
             )
+            if "idbDroppedPendingOps" in cc:
+                cc_line += f", idbDroppedPendingOps=`{cc.get('idbDroppedPendingOps')}`"
+            lines.append(cc_line)
     if report.get("host_mem"):
         hm = report["host_mem"]
         lines += [
@@ -552,6 +591,9 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         d = "-" if r["delta"] is None else f"{r['delta']:+.2f}" if isinstance(r["delta"], float) else f"{r['delta']:+d}"
         s = "-" if r["speedup"] is None else f"{r['speedup']:.2f}x"
         lines.append(f"| `{r['metric']}` | {b} | {o} | {d} | {s} |")
+    ws_mode = comp.get("wineserver_mode")
+    if isinstance(ws_mode, dict):
+        lines.append(f"\n- wineserver_mode: `{ws_mode.get('baseline')}` -> `{ws_mode.get('optimized')}`")
     return "\n".join(lines)
 
 

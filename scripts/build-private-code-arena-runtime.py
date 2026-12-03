@@ -1128,6 +1128,8 @@ def patch_compiled_worker_js(worker_text):
         and "maxTotalBytes" in worker_text
         and "flushSync" in worker_text
         and "maxEntries: 16384" in worker_text
+        and "code_cache_put" in worker_text
+        and "await_shared_code_cache_ready" in worker_text
     ):
         return worker_text, False
 
@@ -1158,6 +1160,14 @@ const get_shared_code_cache = () => {
                 dbName: "fex-wasm-code-cache",
                 maxEntries: 16384,
                 maxTotalBytes: 64 * 1024 * 1024,
+                onPersist: (batch) => {
+                    try {
+                        if (typeof postMessage === "function") {
+                            postMessage({ type: "code_cache_put", batch });
+                        }
+                    }
+                    catch { }
+                },
             });
         }
         catch {
@@ -1246,6 +1256,66 @@ const emit_code_cache_stats = (cache) => {
                 1,
             )
 
+    if "onPersist" not in patched and "maxTotalBytes: 64 * 1024 * 1024," in patched:
+        patched = patched.replace(
+            "maxTotalBytes: 64 * 1024 * 1024,",
+            """maxTotalBytes: 64 * 1024 * 1024,
+                onPersist: (batch) => {
+                    try {
+                        if (typeof postMessage === "function") {
+                            postMessage({ type: "code_cache_put", batch });
+                        }
+                    }
+                    catch { }
+                },""",
+            1,
+        )
+
+    if "await_shared_code_cache_ready" not in patched and "void get_shared_code_cache();" in patched:
+        patched = patched.replace(
+            "void get_shared_code_cache();",
+            """void get_shared_code_cache();
+const await_shared_code_cache_ready = async () => {
+    const cache = get_shared_code_cache();
+    if (!cache?.ready)
+        return;
+    try {
+        await Promise.race([
+            cache.ready,
+            new Promise((resolve) => setTimeout(resolve, 2000)),
+        ]);
+    }
+    catch { }
+};""",
+            1,
+        )
+
+    if "await await_shared_code_cache_ready();" not in patched:
+        if "message.port.onmessage = ({ data }) => {" in patched:
+            patched = patched.replace(
+                "message.port.onmessage = ({ data }) => {",
+                "message.port.onmessage = async ({ data }) => {",
+                1,
+            )
+        if "                start_with_shared_ack({" in patched:
+            patched = patched.replace(
+                "                start_with_shared_ack({",
+                "                await await_shared_code_cache_ready();\n                start_with_shared_ack({",
+                1,
+            )
+        if "    message(raw) {" in patched:
+            patched = patched.replace(
+                "    message(raw) {",
+                "    async message(raw) {",
+                1,
+            )
+        if "        start_with_shared_ack(message);" in patched:
+            patched = patched.replace(
+                "        start_with_shared_ack(message);",
+                "        await await_shared_code_cache_ready();\n        start_with_shared_ack(message);",
+                1,
+            )
+
     pub_anchor = "                    publish: (id, generation, bytes, size, count) => generatedImports().publish(id, generation, bytes, size, count),"
     if pub_anchor in patched:
         patched = patched.replace(
@@ -1263,14 +1333,65 @@ const emit_code_cache_stats = (cache) => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text:
+    if 'case "code_cache_stats":' in index_text and 'case "code_cache_put":' in index_text:
         return index_text, False
+    code_cache_put_case = """                        case "code_cache_put": {
+                            const batch = message.batch;
+                            if (batch && typeof indexedDB !== "undefined" && typeof indexedDB.open === "function") {
+                                if (!globalThis.__fexCodeCacheHostDbPromise) {
+                                    globalThis.__fexCodeCacheHostDbPromise = new Promise((resolve) => {
+                                        try {
+                                            const req = indexedDB.open(batch.dbName || "fex-wasm-code-cache", 1);
+                                            req.onupgradeneeded = () => {
+                                                const db = req.result;
+                                                if (!db.objectStoreNames.contains("modules")) {
+                                                    db.createObjectStore("modules", { keyPath: "hash" });
+                                                }
+                                            };
+                                            req.onsuccess = () => resolve(req.result);
+                                            req.onerror = () => { globalThis.__fexCodeCacheHostDbPromise = null; resolve(null); };
+                                            req.onblocked = () => { globalThis.__fexCodeCacheHostDbPromise = null; resolve(null); };
+                                        }
+                                        catch {
+                                            globalThis.__fexCodeCacheHostDbPromise = null;
+                                            resolve(null);
+                                        }
+                                    });
+                                }
+                                void globalThis.__fexCodeCacheHostDbPromise.then((db) => {
+                                    if (!db)
+                                        return;
+                                    try {
+                                        const tx = db.transaction("modules", "readwrite");
+                                        const store = tx.objectStore("modules");
+                                        if (batch.clear)
+                                            store.clear();
+                                        const ops = Array.isArray(batch.ops) ? batch.ops : [];
+                                        for (let i = 0; i < ops.length; i++) {
+                                            const op = ops[i];
+                                            if (op.op === "delete")
+                                                store.delete(op.hash);
+                                            else
+                                                store.put({ hash: op.hash, abiKey: op.abiKey || "", bytes: op.bytes });
+                                        }
+                                        if (typeof tx.commit === "function")
+                                            tx.commit();
+                                    }
+                                    catch { }
+                                });
+                            }
+                            break;
+                        }
+"""
+    if 'case "code_cache_stats":' in index_text:
+        stats_anchor = '                        case "code_cache_stats": {'
+        return index_text.replace(stats_anchor, code_cache_put_case + stats_anchor, 1), True
     worker_exit_anchor = '                        case "worker_exit": {'
     if worker_exit_anchor not in index_text:
         raise ValueError("index.js missing worker_exit switch case anchor")
     patched = index_text.replace(
         worker_exit_anchor,
-        """                        case "code_cache_stats": {
+        code_cache_put_case + """                        case "code_cache_stats": {
                             const sink = globalThis.__fexCodeCacheSink ?? globalThis.__fexDisplaySink;
                             sink?.(message);
                             break;
