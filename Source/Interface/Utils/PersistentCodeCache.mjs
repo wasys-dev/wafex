@@ -140,6 +140,8 @@ export function createPersistentCodeCache({
   let closePromise = null;
   let idbErrors = 0;
   let idbTransactions = 0;
+  let idbCommittedTransactions = 0;
+  const BATCH_FLUSH_THRESHOLD = 64;
   const pendingWrites = new Set();
   const queuedWrites = new Map();
   let queuedClear = false;
@@ -344,22 +346,15 @@ export function createPersistentCodeCache({
     }
   }
 
-  async function drainQueuedWrites() {
-    flushScheduled = false;
-    const doClear = queuedClear;
-    queuedClear = false;
-    const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : [];
-    queuedWrites.clear();
-    if (!doClear && ops.length === 0) return;
-    const db = await openDb();
-    if (!db) return;
+  function submitIdbBatch(db, doClear, ops) {
     idbTransactions += 1;
-    await new Promise((resolve) => {
+    const txPromise = new Promise((resolve) => {
       let settled = false;
       const done = (isError = false) => {
         if (settled) return;
         settled = true;
         if (isError) idbErrors += 1;
+        else idbCommittedTransactions += 1;
         resolve();
       };
       try {
@@ -383,9 +378,30 @@ export function createPersistentCodeCache({
         done(true);
       }
     });
+    return trackIdbOp(txPromise);
+  }
+
+  async function drainQueuedWrites() {
+    flushScheduled = false;
+    const doClear = queuedClear;
+    queuedClear = false;
+    const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : [];
+    queuedWrites.clear();
+    if (!doClear && ops.length === 0) return;
+    const db = await openDb();
+    if (!db) return;
+    await submitIdbBatch(db, doClear, ops);
   }
 
   function scheduleBatchFlush() {
+    if (openedDb !== null && queuedWrites.size >= BATCH_FLUSH_THRESHOLD) {
+      const doClear = queuedClear;
+      queuedClear = false;
+      const ops = Array.from(queuedWrites.entries());
+      queuedWrites.clear();
+      void submitIdbBatch(openedDb, doClear, ops);
+      return;
+    }
     if (flushScheduled) return;
     flushScheduled = true;
     const p = Promise.resolve().then(() => drainQueuedWrites());
@@ -563,6 +579,7 @@ export function createPersistentCodeCache({
     totalCompileMs = 0;
     lastCompileMs = 0;
     idbTransactions = 0;
+    idbCommittedTransactions = 0;
     if (hasIdb && !closed) {
       clearIdbStore();
     }
@@ -633,6 +650,8 @@ export function createPersistentCodeCache({
       lastCompileMs,
       idbErrors,
       idbTransactions,
+      idbCommittedTransactions,
+      idbPendingOps: queuedWrites.size,
       backend: hasIdb ? "indexeddb" : "memory",
       closed,
     };

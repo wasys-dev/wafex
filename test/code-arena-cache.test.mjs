@@ -1115,3 +1115,94 @@ test("PersistentCodeCache enforces maxTotalBytes byte budget and tracks totalByt
   await cache.close();
   assert.equal(cache.getStats().totalBytes, 0);
 });
+
+test("PersistentCodeCache flushes synchronous bursts >= 64 immediately and tracks idbTransactions, idbCommittedTransactions, and bytesSaved", async () => {
+  const store = new Map();
+  let rwTxCount = 0;
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction(_name, mode) {
+            if (mode === "readwrite") rwTxCount++;
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+              clear() {
+                store.clear();
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({
+      dbName: "w135-sync-burst",
+      maxEntries: 256,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await cache.ready;
+
+    // Compile 70 distinct modules in a single synchronous burst without yielding to microtasks
+    const mods = [];
+    for (let i = 0; i < 70; i++) {
+      const m = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]);
+      mods.push(m);
+      cache.getOrCompile(m);
+    }
+
+    // Before any await/microtask yield, the 64-op threshold must already have submitted 1 IDB tx
+    const sMid = cache.getStats();
+    assert.equal(sMid.stores, 70);
+    assert.equal(sMid.idbTransactions, 1);
+    assert.equal(sMid.idbPendingOps, 6);
+    assert.equal(rwTxCount, 1);
+
+    // Hit 2 modules (1 MRU hit + 1 mem.get() hit) and verify bytesSaved
+    cache.getOrCompile(mods[69]);
+    cache.getOrCompile(mods[0]);
+    assert.equal(cache.getStats().hits, 2);
+    assert.equal(cache.getStats().bytesSaved, mods[69].byteLength + mods[0].byteLength);
+
+    await cache.flush();
+    const sEnd = cache.getStats();
+    assert.equal(sEnd.idbTransactions, 2);
+    assert.equal(sEnd.idbCommittedTransactions, 2);
+    assert.equal(sEnd.idbPendingOps, 0);
+    assert.equal(store.size, 70);
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
