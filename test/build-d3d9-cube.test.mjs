@@ -21,6 +21,9 @@ function assertValidPe32Plus(exePath) {
   assert.equal(bytes.readUInt16LE(peOff + 4), 0x8664); // AMD64
   assert.equal(bytes.readUInt16LE(peOff + 24), 0x20b); // PE32+
   assert.equal(bytes.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
+  const dllCharacteristics = bytes.readUInt16LE(peOff + 24 + 70);
+  assert.ok((dllCharacteristics & 0x0040) !== 0, "expected IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE");
+  assert.ok((dllCharacteristics & 0x0100) !== 0, "expected IMAGE_DLLCHARACTERISTICS_NX_COMPAT");
 }
 
 test("build-d3d9-cube.py --dry-run emits consistent manifests and rejects invalid options", () => {
@@ -44,11 +47,19 @@ test("build-d3d9-cube.py --dry-run emits consistent manifests and rejects invali
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
     });
-    assert.throws(() => {
-      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--size", "32", "--dry-run"], { stdio: "pipe" });
-    });
+    for (const badSize of ["32", "8192"]) {
+      assert.throws(() => {
+        execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--size", badSize, "--dry-run"], { stdio: "pipe" });
+      });
+    }
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", exePath], { stdio: "pipe" });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", tmpDir, "--dry-run"], { stdio: "pipe" });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", tmpDir], { stdio: "pipe" });
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -62,6 +73,7 @@ test("d3d9-cube-win64.c declares D3D9_NO_DRAW guard, D3DFMT_D24S8, and DX9_CUBE_
   assert.match(src, /AutoDepthStencilFormat\s*=\s*75;/);
   for (const marker of [
     "DX9_CUBE_CREATEWIN_OK",
+    "DX9_CUBE_CREATE9_OK",
     "DX9_CUBE_DEVICE_OK",
     "DX9_CUBE_RESOURCES_OK",
     "DX9_CUBE_FRAME0_OK",

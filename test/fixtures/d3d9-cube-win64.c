@@ -321,8 +321,9 @@ void mainCRTStartup(void) {
   }
   IDirect3D9* d3d9 = pDirect3DCreate9(32u);
   if (!d3d9) {
-    fail_hr("DEVICE", (HRESULT)0x80004005u, 2);
+    fail_hr("CREATE9", (HRESULT)0x80004005u, 2);
   }
+  print_str("DX9_CUBE_CREATE9_OK\n");
 
   D3DPRESENT_PARAMETERS pp;
   memset(&pp, 0, sizeof(pp));
