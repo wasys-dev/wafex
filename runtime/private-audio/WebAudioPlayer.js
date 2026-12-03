@@ -104,7 +104,7 @@ export function createWebAudioPlayer(options = {}) {
         workletBlobUrl = URL.createObjectURL(blob);
         Promise.resolve(ctx.audioWorklet.addModule(workletBlobUrl))
           .then(() => {
-            if (closed || !ctx) return;
+            if (closed || !ctx || ctx.state === "closed") return;
             workletNode = new AudioWorkletNode(ctx, "fex-pcm-worklet", {
               numberOfInputs: 0,
               numberOfOutputs: 1,
@@ -148,6 +148,7 @@ export function createWebAudioPlayer(options = {}) {
   let peakRms = 0;
   let lastRms = 0;
   let closed = false;
+  let resumePromise = null;
 
   function emitState(ev) {
     if (typeof onStateChange === "function") {
@@ -231,8 +232,17 @@ export function createWebAudioPlayer(options = {}) {
     stream.framesEnqueued += frames;
 
     if (!stream.paused) {
-      if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function") {
-        Promise.resolve(ctx.resume()).catch(() => {});
+      if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function" && !resumePromise) {
+        const targetCtx = ctx;
+        try {
+          resumePromise = Promise.resolve(targetCtx.resume())
+            .catch(() => {})
+            .finally(() => {
+              resumePromise = null;
+            });
+        } catch {
+          resumePromise = null;
+        }
       }
       if (backend === "audioworklet" && workletReady && workletNode && workletNode.port) {
         workletPcmMsg.handle = handle;
@@ -246,7 +256,7 @@ export function createWebAudioPlayer(options = {}) {
         } finally {
           workletPcmMsg.samples = null;
         }
-      } else if (backend === "buffersource" && ctx) {
+      } else if (backend === "buffersource" && ctx && ctx.state !== "closed") {
         scheduleBufferSource(f32, sampleRate, channels, frames);
       }
       framesPlayed += frames;
@@ -332,10 +342,15 @@ export function createWebAudioPlayer(options = {}) {
     }
     nextStartTime = 0;
     if (ctx) {
-      if (ctx.state !== "closed" && typeof ctx.close === "function") {
-        Promise.resolve(ctx.close()).catch(() => {});
-      }
+      const targetCtx = ctx;
       ctx = null;
+      if (targetCtx.state !== "closed" && typeof targetCtx.close === "function") {
+        try {
+          Promise.resolve(targetCtx.close()).catch(() => {});
+        } catch {
+          // ignore sync close errors
+        }
+      }
     }
   }
 

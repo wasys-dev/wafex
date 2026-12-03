@@ -369,3 +369,72 @@ test("WebAudioPlayer handles addModule rejection after close and throwing AudioW
     URL.revokeObjectURL = origRevokeUrl;
   }
 });
+
+test("WebAudioPlayer deduplicates concurrent AudioContext.resume() calls and survives sync resume/close throws", async () => {
+  let resumeCalls = 0;
+  let resolveResume;
+  let throwSyncResume = false;
+  let bufferCreates = 0;
+
+  class RaceCtx {
+    constructor() {
+      this.state = "suspended";
+      this.currentTime = 0;
+    }
+    resume() {
+      resumeCalls += 1;
+      if (throwSyncResume) {
+        throw new Error("sync resume boom");
+      }
+      return new Promise((res) => {
+        resolveResume = () => {
+          this.state = "running";
+          res();
+        };
+      });
+    }
+    createBuffer(channels, frames) {
+      bufferCreates += 1;
+      return {
+        getChannelData: () => new Float32Array(frames),
+        numberOfChannels: channels,
+      };
+    }
+    createBufferSource() {
+      return {
+        buffer: null,
+        connect() {},
+        start() {},
+      };
+    }
+    close() {
+      throw new Error("sync close boom");
+    }
+  }
+
+  const player = createWebAudioPlayer({ audioContextCtor: RaceCtx });
+  const samples = new Float32Array([0.1, -0.1, 0.2, -0.2]);
+
+  // Multiple enqueuePcm calls while suspended & resume in flight must trigger only 1 resume()
+  player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples });
+  player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples });
+  await Promise.resolve();
+  assert.equal(resumeCalls, 1);
+
+  resolveResume();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Synchronous throw from resume() when suspended again must not crash enqueuePcm()
+  throwSyncResume = true;
+  // Simulate external suspend by creating a second player whose ctx.state stays suspended
+  const player2 = createWebAudioPlayer({ audioContextCtor: RaceCtx });
+  assert.equal(player2.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples }), 2);
+  await Promise.resolve();
+  assert.equal(resumeCalls, 2);
+
+  // Synchronous throw from close() must not escape player.close()
+  player.close();
+  player2.close();
+  assert.ok(bufferCreates >= 2);
+});
