@@ -189,6 +189,7 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "#include <sys/uio.h>\n"
         "#include <signal.h>\n"
         "#include <stdlib.h>\n"
+        "#include <string.h>\n"
         "#include <sys/mman.h>\n"
         "#include <fcntl.h>\n"
         "#include <time.h>\n"
@@ -238,6 +239,9 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "__attribute__((weak)) int fex_wasm64_user_shared_data_fd = -1;\n"
         "__attribute__((weak)) void *fex_wasm64_user_shared_data_ptr = NULL;\n"
         "__attribute__((weak)) size_t fex_wasm64_user_shared_data_size = 0;\n"
+        "__attribute__((weak)) unsigned long long fex_wasm64_user_shared_data_last_ns = 0;\n"
+        "__attribute__((weak)) unsigned char fex_wasm64_user_shared_data_shadow[4096];\n"
+        "__attribute__((weak)) int fex_wasm64_user_shared_data_shadow_valid = 0;\n"
         "static inline void *fex_wasm64_wineserver_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {\n"
         "  void *ptr = mmap(addr, length, prot, flags, fd, offset);\n"
         "  if (addr == NULL && prot == PROT_WRITE && (flags & MAP_SHARED) && offset == 0 && fd >= 0 && length > 0 && length <= 65536) {\n"
@@ -252,8 +256,31 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "  return ptr;\n"
         "}\n"
         "static inline void fex_wasm64_sync_user_shared_data(void) {\n"
-        "  if (fex_wasm64_user_shared_data_fd >= 0 && fex_wasm64_user_shared_data_ptr != NULL && fex_wasm64_user_shared_data_size > 0) {\n"
-        "    (void)pwrite(fex_wasm64_user_shared_data_fd, fex_wasm64_user_shared_data_ptr, fex_wasm64_user_shared_data_size, 0);\n"
+        "  if (fex_wasm64_user_shared_data_fd < 0 || fex_wasm64_user_shared_data_ptr == NULL || fex_wasm64_user_shared_data_size == 0) {\n"
+        "    return;\n"
+        "  }\n"
+        "  struct timespec ts;\n"
+        "  unsigned long long now_ns = 0;\n"
+        "  if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {\n"
+        "    now_ns = (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;\n"
+        "    if (fex_wasm64_user_shared_data_last_ns != 0 && now_ns >= fex_wasm64_user_shared_data_last_ns &&\n"
+        "        (now_ns - fex_wasm64_user_shared_data_last_ns) < 1000000ULL) {\n"
+        "      return;\n"
+        "    }\n"
+        "  }\n"
+        "  if (fex_wasm64_user_shared_data_shadow_valid &&\n"
+        "      fex_wasm64_user_shared_data_size <= sizeof(fex_wasm64_user_shared_data_shadow) &&\n"
+        "      memcmp(fex_wasm64_user_shared_data_shadow, fex_wasm64_user_shared_data_ptr, fex_wasm64_user_shared_data_size) == 0) {\n"
+        "    if (now_ns != 0) fex_wasm64_user_shared_data_last_ns = now_ns;\n"
+        "    return;\n"
+        "  }\n"
+        "  if (pwrite(fex_wasm64_user_shared_data_fd, fex_wasm64_user_shared_data_ptr, fex_wasm64_user_shared_data_size, 0) ==\n"
+        "      (ssize_t)fex_wasm64_user_shared_data_size) {\n"
+        "    if (fex_wasm64_user_shared_data_size <= sizeof(fex_wasm64_user_shared_data_shadow)) {\n"
+        "      memcpy(fex_wasm64_user_shared_data_shadow, fex_wasm64_user_shared_data_ptr, fex_wasm64_user_shared_data_size);\n"
+        "      fex_wasm64_user_shared_data_shadow_valid = 1;\n"
+        "    }\n"
+        "    if (now_ns != 0) fex_wasm64_user_shared_data_last_ns = now_ns;\n"
         "  }\n"
         "}\n"
         "static inline int fex_wasm64_wineserver_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout) {\n"
@@ -382,7 +409,7 @@ def main():
             "serverMapping": "MAP_SHARED on server dir tmpmap-XXXXXXXX",
             "nommuCrossWorkerCoherent": False,
             "sharedUserDataTimeoutMs": 16,
-            "writebackBridge": "pwrite(user_shared_data_fd) before epoll_wait/poll + calloc fallback on MAP_FAILED",
+            "writebackBridge": "pwrite(user_shared_data_fd) >=1ms/dirty-diff before epoll_wait/poll + calloc fallback on MAP_FAILED",
             "fallbackWhenMmapFails": "user_shared_data=NULL (TickCount/SystemTime frozen)",
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
