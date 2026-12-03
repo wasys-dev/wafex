@@ -130,6 +130,40 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
     assert.doesNotMatch(noDrawDisasm, /\(bad\)/);
     assert.doesNotMatch(noDrawDisasm, /-0x[0-9a-f]+\(%rsp\)/);
     assert.doesNotMatch(noDrawDisasm, /\$0x14,0x20\(%rsp\)/);
+
+    // --dry-run produces identical manifest sha256/sizeBytes without writing .exe
+    const dryExe = path.join(tmpDir, "d3d9-dry.exe");
+    const dryManifestPath = path.join(tmpDir, "dry.json");
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-d3d9-triangle.py"),
+        "--output",
+        dryExe,
+        "--manifest-out",
+        dryManifestPath,
+        "--no-draw",
+        "--hold-ms",
+        "150",
+        "--dry-run",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(fs.existsSync(dryExe), false, "--dry-run must not write output .exe");
+    const dryManifest = JSON.parse(fs.readFileSync(dryManifestPath, "utf8"));
+    assert.equal(dryManifest.dryRun, true);
+    assert.equal(dryManifest.noDraw, true);
+    assert.equal(dryManifest.holdMs, 150);
+    assert.equal(dryManifest.sizeBytes, dryManifest.bytes);
+    assert.equal(dryManifest.sha256, noDrawManifest.sha256);
+
+    assert.throws(() => {
+      execFileSync(
+        "python3",
+        [path.join(REPO_ROOT, "scripts/build-d3d9-triangle.py"), "--output", dryExe, "--hold-ms", "-1", "--dry-run"],
+        { stdio: "pipe" },
+      );
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

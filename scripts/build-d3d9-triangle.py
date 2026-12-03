@@ -558,8 +558,10 @@ def main():
                 {
                     "format": "PE32+",
                     "machine": "AMD64",
+                    "dryRun": bool(args.dry_run),
                     "subsystem": args.subsystem,
                     "bytes": len(pe),
+                    "sizeBytes": len(pe),
                     "sha256": hashlib.sha256(pe).hexdigest(),
                     "clearRgb": [16, 32, 64],
                     "clearColor": [16.0 / 255.0, 32.0 / 255.0, 64.0 / 255.0, 1.0],
