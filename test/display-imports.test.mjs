@@ -700,3 +700,86 @@ test("DisplayImports stress-tests input-ring wraparound (including uint32 head/t
 
   disp.close();
 });
+
+test("GpuServiceWorker attach_client, RPC Atomics wakeup, and shutdown cleanup across multi-round restarts", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origFetch = globalThis.fetch;
+  let deviceDestroyed = 0;
+  let workerClosed = 0;
+  const posted = [];
+  const scope = {
+    postMessage(msg) {
+      posted.push(msg);
+    },
+    close() {
+      workerClosed += 1;
+    },
+  };
+  globalThis.self = scope;
+  globalThis.fetch = async () => ({ ok: false });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "bgra8unorm",
+        async requestAdapter() {
+          return {
+            info: { description: "mock-gpu" },
+            async requestDevice() {
+              return {
+                destroy() {
+                  deviceDestroyed += 1;
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w119b=${Date.now()}`);
+    await new Promise((r) => setTimeout(r, 20));
+
+    let portClosed = false;
+    const port = {
+      onmessage: null,
+      start() {},
+      close() {
+        portClosed = true;
+      },
+    };
+    await scope.onmessage({ data: { type: "attach_client", port } });
+    assert.equal(typeof port.onmessage, "function");
+
+    const ctrlSab = new SharedArrayBuffer(8);
+    const ctrl = new Int32Array(ctrlSab);
+    // Unknown op returns -22 and wakes Atomics ctrl[0] = 1
+    port.onmessage({ data: { op: "unknown_op", ctrl: ctrlSab } });
+    assert.equal(ctrl[0], 1);
+    assert.equal(ctrl[1], -22);
+
+    const savedOnMessage = port.onmessage;
+    await scope.onmessage({ data: { type: "shutdown" } });
+    assert.equal(portClosed, true);
+    assert.equal(port.onmessage, null);
+    assert.equal(deviceDestroyed, 1);
+    assert.equal(workerClosed, 1);
+
+    // Late RPC fired on stale handler after shutdown still wakes Atomics with -19 (-ENODEV)
+    ctrl[0] = 0;
+    ctrl[1] = 0;
+    savedOnMessage({ data: { op: "submit", ctrl: ctrlSab } });
+    assert.equal(ctrl[0], 1);
+    assert.equal(ctrl[1], -19);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = origFetch;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});

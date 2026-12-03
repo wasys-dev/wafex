@@ -92,6 +92,13 @@ async function ensureInitialized() {
   if (!initPromise) {
     initPromise = (async () => {
       await prewarmResources();
+      if (shuttingDown) {
+        try {
+          prewarmedGpuDevice?.destroy?.();
+        } catch {}
+        prewarmedGpuDevice = null;
+        return null;
+      }
       const OffscreenCtor = globalThis.OffscreenCanvas;
       let wgpuCanvas;
       let glCanvas;
@@ -166,33 +173,42 @@ async function ensureInitialized() {
         nagaCompile: prewarmedNagaCompile,
         persistentCache: workerWgslCache,
         onSwapBuffers(ev) {
+          if (shuttingDown) return;
           if (ev.backend === "webgl2" && webgl2Ctx && glCanvas) {
             webgl2Ctx.flush?.();
             const bitmap = glCanvas.transferToImageBitmap();
-            self.postMessage(
-              {
-                type: "gpu_frame_bitmap",
-                bitmap,
-                backend: "webgl2",
-                detail: ev.detail || glDetail,
-                width: glCanvas.width,
-                height: glCanvas.height,
-              },
-              [bitmap],
-            );
+            try {
+              self.postMessage(
+                {
+                  type: "gpu_frame_bitmap",
+                  bitmap,
+                  backend: "webgl2",
+                  detail: ev.detail || glDetail,
+                  width: glCanvas.width,
+                  height: glCanvas.height,
+                },
+                [bitmap],
+              );
+            } catch {
+              bitmap.close?.();
+            }
           } else if (wgpuCanvas) {
             const bitmap = wgpuCanvas.transferToImageBitmap();
-            self.postMessage(
-              {
-                type: "gpu_frame_bitmap",
-                bitmap,
-                backend: "webgpu",
-                detail: ev.detail || prewarmedAdapterDetail || "webgpu",
-                width: wgpuCanvas.width,
-                height: wgpuCanvas.height,
-              },
-              [bitmap],
-            );
+            try {
+              self.postMessage(
+                {
+                  type: "gpu_frame_bitmap",
+                  bitmap,
+                  backend: "webgpu",
+                  detail: ev.detail || prewarmedAdapterDetail || "webgpu",
+                  width: wgpuCanvas.width,
+                  height: wgpuCanvas.height,
+                },
+                [bitmap],
+              );
+            } catch {
+              bitmap.close?.();
+            }
           }
         },
       });
@@ -218,6 +234,7 @@ let lastCtrlSab = null;
 let lastCtrlView = null;
 
 function handleRpc(bridge, req) {
+  if (!req || !req.ctrl) return;
   let ctrl;
   if (req.ctrl === lastCtrlSab && lastCtrlView !== null) {
     ctrl = lastCtrlView;
@@ -270,7 +287,7 @@ self.onmessage = async (event) => {
       return;
     }
     const bridge = await ensureInitialized();
-    if (shuttingDown) {
+    if (shuttingDown || !bridge) {
       try {
         msg.port.close();
       } catch {}
@@ -278,7 +295,20 @@ self.onmessage = async (event) => {
     }
     attachedPorts.add(msg.port);
     msg.port.onmessage = (ev) => {
-      if (ev.data) handleRpc(bridge, ev.data);
+      if (!ev.data) return;
+      if (shuttingDown || !gpuBridge) {
+        if (ev.data.ctrl) {
+          const ctrl =
+            ev.data.ctrl === lastCtrlSab && lastCtrlView !== null
+              ? lastCtrlView
+              : new Int32Array(ev.data.ctrl);
+          Atomics.store(ctrl, 1, -19);
+          Atomics.store(ctrl, 0, 1);
+          Atomics.notify(ctrl, 0);
+        }
+        return;
+      }
+      handleRpc(bridge, ev.data);
     };
     msg.port.start();
   } else if (msg.type === "shutdown") {
