@@ -368,8 +368,59 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def sanitize_opfs_name(disk_img: Path) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", disk_img.name).strip("._")
+    if not cleaned:
+        return "dxvk-accept.img"
+    return cleaned[:96]
+
+
+def resolve_live_paths(initramfs: Path, disk_img: Path | None) -> tuple[Path, Path | None]:
+    resolved_initramfs = initramfs.resolve()
+    if not resolved_initramfs.is_file():
+        raise ValueError("--initramfs must point to an existing file")
+    if resolved_initramfs.stat().st_size <= 0:
+        raise ValueError("--initramfs file must be non-empty")
+
+    resolved_disk: Path | None = None
+    if disk_img is not None:
+        resolved_disk = disk_img.resolve()
+        if not resolved_disk.is_file():
+            raise ValueError("--disk-img must point to an existing file")
+        disk_size = resolved_disk.stat().st_size
+        if disk_size <= 0 or (disk_size % 512) != 0:
+            raise ValueError("--disk-img must be non-empty and 512-byte sector-aligned")
+    return resolved_initramfs, resolved_disk
+
+
+def build_static_assets(
+    jit_root: Path,
+    swarm_root: Path,
+    runtime_dir: Path,
+    kernel_dir: Path,
+    initramfs_path: Path,
+    disk_img_path: Path | None,
+) -> dict[str, tuple[Path, str]]:
+    assets: dict[str, tuple[Path, str]] = {
+        "/": (runtime_dir / "fex-browser-runner.html", "text/html; charset=utf-8"),
+        "/index.html": (runtime_dir / "fex-browser-runner.html", "text/html; charset=utf-8"),
+        "/env-check.js": (jit_root / "runtime/private-display/BrowserEnvCheck.js", "application/javascript; charset=utf-8"),
+        "/naga_spv_wgsl.wasm": (swarm_root / "naga_spv_wgsl.wasm", "application/wasm"),
+        "/kernel/vmlinux.wasm": (kernel_dir / "vmlinux.wasm", "application/wasm"),
+        "/bytes.js": (kernel_dir / "node_modules/@lowland/bytes/dist/index.js", "application/javascript; charset=utf-8"),
+        "/initramfs.cpio": (initramfs_path, "application/octet-stream"),
+    }
+    if disk_img_path is not None:
+        assets["/disk.img"] = (disk_img_path, "application/octet-stream")
+    return assets
+
+
 def build_runner_url(port: int, args: argparse.Namespace) -> str:
-    disk_q = "&disk=opfs&opfsName=dxvk-accept.img&opfsReset=1" if args.disk_img is not None else ""
+    if args.disk_img is not None:
+        opfs_name = sanitize_opfs_name(args.disk_img)
+        disk_q = f"&disk=opfs&opfsName={opfs_name}&opfsReset=1"
+    else:
+        disk_q = ""
     gpu_trace_q = "&gpuTrace=1" if getattr(args, "gpu_trace", False) else ""
     return (
         f"http://127.0.0.1:{port}/"
@@ -470,17 +521,10 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     kernel_dir = swarm_root / "gui-smoke-runtime" / "kernel"
     kernel_dist = (kernel_dir / "dist").resolve()
 
-    static_assets: dict[str, tuple[Path, str]] = {
-        "/": (runtime_dir / "fex-browser-runner.html", "text/html; charset=utf-8"),
-        "/index.html": (runtime_dir / "fex-browser-runner.html", "text/html; charset=utf-8"),
-        "/env-check.js": (jit_root / "runtime/private-display/BrowserEnvCheck.js", "application/javascript; charset=utf-8"),
-        "/naga_spv_wgsl.wasm": (swarm_root / "naga_spv_wgsl.wasm", "application/wasm"),
-        "/kernel/vmlinux.wasm": (kernel_dir / "vmlinux.wasm", "application/wasm"),
-        "/bytes.js": (kernel_dir / "node_modules/@lowland/bytes/dist/index.js", "application/javascript; charset=utf-8"),
-        "/initramfs.cpio": (args.initramfs, "application/octet-stream"),
-    }
-    if args.disk_img is not None:
-        static_assets["/disk.img"] = (args.disk_img, "application/octet-stream")
+    initramfs_path, disk_img_path = resolve_live_paths(args.initramfs, args.disk_img)
+    static_assets = build_static_assets(
+        jit_root, swarm_root, runtime_dir, kernel_dir, initramfs_path, disk_img_path
+    )
 
     bytes_re = re.compile(rb'(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["\'])@lowland/bytes\2')
 
@@ -830,11 +874,13 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
-    if args.initramfs is None or not args.initramfs.is_file():
+    if args.initramfs is None:
         print("run-chrome-dxvk-acceptance: --initramfs must point to an existing file", file=sys.stderr)
         return 2
-    if args.disk_img is not None and not args.disk_img.is_file():
-        print("run-chrome-dxvk-acceptance: --disk-img must point to an existing file", file=sys.stderr)
+    try:
+        args.initramfs, args.disk_img = resolve_live_paths(args.initramfs, args.disk_img)
+    except ValueError as exc:
+        print(f"run-chrome-dxvk-acceptance: {exc}", file=sys.stderr)
         return 2
     if args.runtime_seconds < 1 or args.runtime_seconds > 2400:
         print("run-chrome-dxvk-acceptance: --runtime-seconds must be in 1..2400", file=sys.stderr)
