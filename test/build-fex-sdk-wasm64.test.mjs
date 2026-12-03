@@ -62,6 +62,7 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
   try {
     const { sdkRoot, fexSrc, muslSrc, mockBin, cmakeLog } = setupFixtures(tmpDir);
     const helpOut = execFileSync("bash", [SCRIPT_PATH, "--help"], { encoding: "utf8" });
+    assert.match(helpOut, /--private-gui-bridge ON\|OFF/);
     assert.match(helpOut, /--shared-guest-vfork ON\|OFF/);
     assert.match(helpOut, /--borrowed-fork-musl-source PATH/);
 
@@ -79,6 +80,8 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
         "ON",
         "--private-code-arena",
         "ON",
+        "--private-gui-bridge",
+        "ON",
         "--shared-guest-vfork",
         "ON",
         "--borrowed-fork-musl-source",
@@ -93,6 +96,7 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
     );
 
     const logText = fs.readFileSync(cmakeLog, "utf8");
+    assert.match(logText, /-DFEX_WASM_PRIVATE_GUI_BRIDGE:BOOL=ON\b/);
     assert.match(logText, /-DFEX_WASM_SHARED_GUEST_VFORK:BOOL=ON\b/);
     assert.match(
       logText,
@@ -150,6 +154,29 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
     );
     assert.equal(missingMappings.status, 2);
     assert.match(missingMappings.stderr, /--software-mappings ON and --private-code-arena ON/);
+
+    const badGuiBridge = spawnSync(
+      "bash",
+      [
+        SCRIPT_PATH,
+        "--sdk-root",
+        sdkRoot,
+        "--source-dir",
+        fexSrc,
+        "--build-dir",
+        buildDir,
+        "--private-gui-bridge",
+        "INVALID",
+        "--build-thunks",
+        "OFF",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(badGuiBridge.status, 2);
+    assert.match(badGuiBridge.stderr, /invalid private GUI bridge value/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(buildDir, { recursive: true, force: true });

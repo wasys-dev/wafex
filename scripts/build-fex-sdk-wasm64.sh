@@ -11,6 +11,7 @@ build_dir="${FEX_WASM64_BUILD_DIR:-/tmp/fex-wasm64-sdk-build}"
 build_thunks=ON
 software_mappings="${FEX_WASM_SOFTWARE_MAPPINGS:-OFF}"
 private_code_arena="${FEX_WASM_PRIVATE_CODE_ARENA:-OFF}"
+private_gui_bridge="${FEX_WASM_PRIVATE_GUI_BRIDGE:-OFF}"
 shared_guest_vfork="${FEX_WASM_SHARED_GUEST_VFORK:-OFF}"
 borrowed_fork_musl_source="${FEX_WASM_BORROWED_FORK_MUSL_SOURCE:-}"
 
@@ -20,6 +21,7 @@ Usage: build-fex-sdk-wasm64.sh --sdk-root PATH [--host-thunkgen PATH] \
                                [--max-memory-pages COUNT] [--build-thunks ON|OFF] \
                                [--software-mappings ON|OFF] \
                                [--private-code-arena ON|OFF] \
+                               [--private-gui-bridge ON|OFF] \
                                [--shared-guest-vfork ON|OFF] \
                                [--borrowed-fork-musl-source PATH] \
                                [--source-dir PATH] [--build-dir PATH]
@@ -100,6 +102,14 @@ while (($#)); do
     private_code_arena="$2"
     shift 2
     ;;
+  --private-gui-bridge)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    private_gui_bridge="$2"
+    shift 2
+    ;;
   --shared-guest-vfork)
     (($# >= 2)) || {
       usage >&2
@@ -159,6 +169,11 @@ fi
 if [[ $private_code_arena != ON && $private_code_arena != OFF ]]; then
   printf 'invalid private code arena value: %s (expected ON or OFF for --private-code-arena or FEX_WASM_PRIVATE_CODE_ARENA)\n' \
     "$private_code_arena" >&2
+  exit 2
+fi
+if [[ $private_gui_bridge != ON && $private_gui_bridge != OFF ]]; then
+  printf 'invalid private GUI bridge value: %s (expected ON or OFF for --private-gui-bridge or FEX_WASM_PRIVATE_GUI_BRIDGE)\n' \
+    "$private_gui_bridge" >&2
   exit 2
 fi
 if [[ $shared_guest_vfork != ON && $shared_guest_vfork != OFF ]]; then
@@ -355,6 +370,7 @@ fi
 printf 'Build FEX thunks: %s\n' "$build_thunks"
 printf 'Software mappings profile: %s\n' "$software_mappings"
 printf 'Private code arena profile: %s\n' "$private_code_arena"
+printf 'Private GUI bridge profile: %s\n' "$private_gui_bridge"
 printf 'Shared guest vfork profile: %s\n' "$shared_guest_vfork"
 if [[ -n $borrowed_fork_musl_source ]]; then
   printf 'Borrowed fork musl source: %s\n' "$borrowed_fork_musl_source"
@@ -370,6 +386,7 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DFEX_WASM_JIT_SOURCE_DIR:PATH="$script_dir/.." \
   -DFEX_WASM_SOFTWARE_MAPPINGS:BOOL="$software_mappings" \
   -DFEX_WASM_PRIVATE_CODE_ARENA:BOOL="$private_code_arena" \
+  -DFEX_WASM_PRIVATE_GUI_BRIDGE:BOOL="$private_gui_bridge" \
   -DFEX_WASM_SHARED_GUEST_VFORK:BOOL="$shared_guest_vfork" \
   "${borrowed_fork_option[@]}" \
   -DCMAKE_BUILD_TYPE:STRING=Release \

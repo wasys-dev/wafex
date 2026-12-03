@@ -202,6 +202,9 @@ elseif(FEX_WASM_FEXCORE_INCLUDE_DIRS)
   target_include_directories(FEXWasmCodeRuntime BEFORE PUBLIC
     ${FEX_WASM_FEXCORE_INCLUDE_DIRS}
   )
+  target_include_directories(FEXWasmCodeRuntime AFTER PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
 endif()
 
 # Compile the Wasm lowering sources as part of their consuming FEX or probe
