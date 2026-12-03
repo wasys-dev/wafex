@@ -3014,3 +3014,95 @@ test("PersistentCodeCache ready hydration cleans up excess rows beyond maxEntrie
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache Round 1 persist -> Round 2 lazy hydrate -> selective get() materialization decrements retainedBytes to 0", async () => {
+  const hostStore = new Map();
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...hostStore.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                hostStore.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                hostStore.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const mods = [1n, 2n, 3n, 4n].map((n) => makeWasm64Module(n));
+    const modBytes = mods[0].byteLength;
+
+    // Round 1: persist 4 modules
+    const c1 = createPersistentCodeCache({ dbName: "w154b-selective-get", maxEntries: 64 });
+    await c1.ready;
+    for (const m of mods) c1.getOrCompile(m);
+    await c1.close();
+    assert.equal(hostStore.size, 4);
+
+    // Round 2: lazy hydrate 4 modules, selectively materialize via get() then getOrCompile()
+    const c2 = createPersistentCodeCache({ dbName: "w154b-selective-get", maxEntries: 64 });
+    await c2.ready;
+    assert.equal(c2.getStats().hydratedEntries, 4);
+    assert.equal(c2.getStats().lazyMaterializations, 0);
+    assert.equal(c2.getStats().retainedBytes, modBytes * 4);
+
+    // Selectively materialize 2 entries via get()
+    assert.ok(c2.get(hashWasmBytes(mods[0])) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().lazyMaterializations, 1);
+    assert.equal(c2.getStats().retainedBytes, modBytes * 3);
+
+    assert.ok(c2.get(hashWasmBytes(mods[2])) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().lazyMaterializations, 2);
+    assert.equal(c2.getStats().retainedBytes, modBytes * 2);
+
+    // Repeat get() on already-materialized entry does not increment lazyMaterializations
+    assert.ok(c2.get(hashWasmBytes(mods[0])) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().lazyMaterializations, 2);
+    assert.equal(c2.getStats().retainedBytes, modBytes * 2);
+
+    // Materialize remaining 2 via getOrCompile() -> retainedBytes drops to 0
+    assert.ok(c2.getOrCompile(mods[1]) instanceof WebAssembly.Module);
+    assert.ok(c2.getOrCompile(mods[3]) instanceof WebAssembly.Module);
+    const s2 = c2.getStats();
+    assert.equal(s2.lazyMaterializations, 4);
+    assert.ok(s2.lazyMaterializeMs >= 0);
+    assert.equal(s2.retainedBytes, 0);
+    assert.equal(s2.totalBytes, modBytes * 4);
+    assert.equal(s2.hits, 2);
+    assert.equal(s2.bytesSaved, modBytes * 2);
+    await c2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

@@ -357,6 +357,20 @@ export function createPersistentCodeCache({
     hydratedMs = Math.max(0, nowMs() - hydrateStart);
   })();
 
+  function subRetainedBytes(entry) {
+    if (entry?.bytes) {
+      retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+    }
+  }
+
+  function releaseEntryBytes(entry) {
+    if (entry?.bytes) {
+      retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+      entry.bytes = null;
+      entry.words = null;
+    }
+  }
+
   function touchLru(hash, entry, isExisting = false) {
     if (hash === lastKey && entry === lastEntry) return;
     if (isExisting) {
@@ -368,7 +382,7 @@ export function createPersistentCodeCache({
     const prev = mem.get(hash);
     if (prev) {
       totalBytes -= prev.byteLength;
-      if (prev.bytes) retainedBytes = Math.max(0, retainedBytes - prev.byteLength);
+      subRetainedBytes(prev);
       mem.delete(hash);
     }
     mem.set(hash, entry);
@@ -390,7 +404,7 @@ export function createPersistentCodeCache({
       mem.delete(oldestKey);
       if (oldestEntry) {
         totalBytes = Math.max(0, totalBytes - oldestEntry.byteLength);
-        if (oldestEntry.bytes) retainedBytes = Math.max(0, retainedBytes - oldestEntry.byteLength);
+        subRetainedBytes(oldestEntry);
       }
       evictions++;
       if (oldestKey === lastKey) {
@@ -429,9 +443,7 @@ export function createPersistentCodeCache({
                 if (item.bytes) {
                   const entry = mem.get(hash);
                   if (entry && entry.bytes === item.bytes) {
-                    entry.bytes = null;
-                    entry.words = null;
-                    retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+                    releaseEntryBytes(entry);
                   }
                   item.bytes = null;
                 }
@@ -595,9 +607,7 @@ export function createPersistentCodeCache({
       idbDeduplicatedPuts += 1;
       const entry = mem.get(hash);
       if (entry && entry.bytes === bytes) {
-        entry.bytes = null;
-        entry.words = null;
-        retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+        releaseEntryBytes(entry);
       }
       return;
     }
@@ -609,7 +619,7 @@ export function createPersistentCodeCache({
     const prev = mem.get(key);
     if (prev) {
       totalBytes = Math.max(0, totalBytes - prev.byteLength);
-      if (prev.bytes) retainedBytes = Math.max(0, retainedBytes - prev.byteLength);
+      subRetainedBytes(prev);
     }
     mem.delete(key);
     evictions++;
@@ -642,9 +652,7 @@ export function createPersistentCodeCache({
     lazyMaterializeMs += Math.max(0, nowMs() - t0);
     entry.module = mod;
     entry.lazy = false;
-    entry.bytes = null;
-    entry.words = null;
-    retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
+    releaseEntryBytes(entry);
     return mod;
   }
 
