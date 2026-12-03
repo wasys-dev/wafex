@@ -2310,3 +2310,84 @@ test("assemble-wine-rootfs stages --d3d11-triangle into system32/d3d11_triangle.
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs supports --wineserver-wasm64 + --include-wow64 combo, WINESERVER passthrough, and rejects empty wineserver", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wine-rootfs-ws-wow64-"));
+  try {
+    const debDir = path.join(tmpDir, "debs");
+    fs.mkdirSync(debDir, { recursive: true });
+    const i386Pkg = path.join(tmpDir, "pkg-i386");
+    const i386Win = path.join(i386Pkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(i386Win, { recursive: true });
+    fs.writeFileSync(path.join(i386Win, "kernel32.dll"), "MZ-I386-KERNEL32");
+    fs.mkdirSync(path.join(i386Pkg, "DEBIAN"), { recursive: true });
+    fs.writeFileSync(
+      path.join(i386Pkg, "DEBIAN/control"),
+      "Package: libwine-i386-test\nVersion: 9.0\nArchitecture: i386\nMaintainer: test\nDescription: test\n",
+    );
+    execFileSync("dpkg-deb", ["--build", i386Pkg, path.join(debDir, "libwine_9.0_i386.deb")], { stdio: "pipe" });
+
+    const wsBin = path.join(tmpDir, "wineserver-wasm64");
+    fs.writeFileSync(wsBin, Buffer.from("\x00asm\x01\x00\x00\x00MOCK-WS"));
+    const workDir = path.join(tmpDir, "work");
+    const manifestPath = path.join(tmpDir, "manifest.json");
+
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+        "--work-dir",
+        workDir,
+        "--local-debs",
+        debDir,
+        "--include-wow64",
+        "--wineserver-wasm64",
+        wsBin,
+        "--manifest-out",
+        manifestPath,
+      ],
+      { stdio: "pipe" },
+    );
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.includeWow64, true);
+    assert.equal(manifest.wineserverWasm64, "usr/local/bin/wineserver-wasm64");
+    assert.ok(manifest.wow64PeFiles.includes("usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll"));
+
+    const wrapperPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
+    const customWs = execFileSync("sh", [wrapperPath, "WINESERVER"], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        WINELOADER: "/usr/bin/printenv",
+        FEX_USE_WASM64_WINESERVER: "1",
+        WINESERVER: "/custom/wineserver-override",
+      },
+    }).trim();
+    assert.equal(customWs, "/custom/wineserver-override");
+
+    const dllPath = execFileSync("sh", [wrapperPath, "WINEDLLPATH"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, WINELOADER: "/usr/bin/printenv" },
+    }).trim();
+    assert.match(dllPath, /\/usr\/lib\/i386-linux-gnu\/wine\/i386-windows/);
+
+    const emptyWs = path.join(tmpDir, "empty-ws");
+    fs.writeFileSync(emptyWs, "");
+    assert.throws(() => {
+      execFileSync(
+        "python3",
+        [
+          path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+          "--work-dir",
+          path.join(tmpDir, "work-bad"),
+          "--wineserver-wasm64",
+          emptyWs,
+        ],
+        { stdio: "pipe" },
+      );
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
