@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MIT
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-d3d11-scene.py");
+const FIXTURE_C = path.join(REPO_ROOT, "test", "fixtures", "d3d11-scene-win64.c");
+
+function assertValidPe32Plus(exePath) {
+  const bytes = fs.readFileSync(exePath);
+  assert.ok(bytes.byteLength >= 512, "PE32+ file too small");
+  assert.equal(bytes[0], 0x4d); // 'M'
+  assert.equal(bytes[1], 0x5a); // 'Z'
+  const peOff = bytes.readUInt32LE(0x3c);
+  assert.equal(bytes.toString("ascii", peOff, peOff + 4), "PE\0\0");
+  assert.equal(bytes.readUInt16LE(peOff + 4), 0x8664); // AMD64
+  assert.equal(bytes.readUInt16LE(peOff + 24), 0x20b); // PE32+
+  assert.equal(bytes.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
+}
+
+test("build-d3d11-scene.py --dry-run emits manifest and rejects invalid options", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d11-scene-dry-"));
+  try {
+    const exePath = path.join(tmpDir, "d3d11_scene.exe");
+    const mfPath = path.join(tmpDir, "manifest.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", exePath, "--size", "320", "--dry-run", "--manifest-out", mfPath],
+      { stdio: "pipe" },
+    );
+    assert.equal(fs.existsSync(exePath), false);
+    const mf = JSON.parse(fs.readFileSync(mfPath, "utf8"));
+    assert.equal(mf.format, "PE32+");
+    assert.equal(mf.machine, "AMD64");
+    assert.deepEqual(mf.windowSize, [320, 320]);
+    assert.deepEqual(mf.rttSize, [64, 64]);
+    assert.deepEqual(mf.features, ["rtt", "directional-light", "alpha-blend", "depth-buffer", "multi-draw"]);
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--hold-ms", "-1", "--dry-run"], { stdio: "pipe" });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--size", "32", "--dry-run"], { stdio: "pipe" });
+    });
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--manifest-out", exePath], { stdio: "pipe" });
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("d3d11-scene-win64.c declares BlendState, RTT, directional light, and DX11_SCENE_* markers", () => {
+  const src = fs.readFileSync(FIXTURE_C, "utf8");
+  assert.match(src, /CreateBlendState/);
+  assert.match(src, /OMSetBlendState/);
+  assert.match(src, /0x20u \| 0x08u/);
+  for (const marker of [
+    "DX11_SCENE_CREATEWIN_OK",
+    "DX11_SCENE_DEVICE_OK",
+    "DX11_SCENE_SWAPCHAIN_OK",
+    "DX11_SCENE_RESOURCES_OK",
+    "DX11_SCENE_SHADERS_OK",
+    "DX11_SCENE_FRAME0_OK",
+    "DX11_SCENE_FRAMES_OK",
+  ]) {
+    assert.ok(src.includes(marker), `missing marker ${marker}`);
+  }
+});
+
+test("build-d3d11-scene.py compiles positive and --no-draw Win64 PE32+ executables", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d11-scene-build-"));
+  try {
+    const posExe = path.join(tmpDir, "d3d11_scene.exe");
+    const posMf = path.join(tmpDir, "pos.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", posExe, "--manifest-out", posMf], { stdio: "pipe" });
+    assertValidPe32Plus(posExe);
+    const mfPos = JSON.parse(fs.readFileSync(posMf, "utf8"));
+    assert.equal(mfPos.noDraw, false);
+    assert.ok(mfPos.sizeBytes > 0);
+
+    const negExe = path.join(tmpDir, "d3d11_scene_nodraw.exe");
+    const negMf = path.join(tmpDir, "neg.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", negExe, "--no-draw", "--hold-ms", "50", "--manifest-out", negMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(negExe);
+    const mfNeg = JSON.parse(fs.readFileSync(negMf, "utf8"));
+    assert.equal(mfNeg.noDraw, true);
+    assert.equal(mfNeg.holdMs, 50);
+    assert.notEqual(mfPos.sha256, mfNeg.sha256);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
