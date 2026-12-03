@@ -68,6 +68,37 @@ def _extract_round_details(summary: dict[str, object]) -> list[dict[str, object]
 
 _WHDR_DONE_RE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 _AUDIO_STATUS_LINE_RE = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
+_WASM_TRAP_FRAME_RE = re.compile(r"\bat\s+(?:(.+?)\s+\((wasm://wasm/[^\s)]+)\)|(wasm://wasm/[^\s)]+))")
+
+
+def _extract_wasm_traps(summary: dict[str, object]) -> list[str]:
+    sources: list[str] = []
+    failures = summary.get("failures")
+    if isinstance(failures, list):
+        sources.extend(str(f) for f in failures)
+    if isinstance(summary.get("console_text"), str):
+        sources.append(summary["console_text"])
+    rounds = summary.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if isinstance(r, dict) and isinstance(r.get("console_text"), str):
+                sources.append(r["console_text"])
+    frames: list[str] = []
+    seen: set[str] = set()
+    for src in sources:
+        for line in src.splitlines():
+            m = _WASM_TRAP_FRAME_RE.search(line)
+            if not m:
+                continue
+            func_name = m.group(1).strip() if m.group(1) else None
+            loc = m.group(2) or m.group(3)
+            raw_frame = f"at {func_name} ({loc})" if func_name else f"at {loc}"
+            if raw_frame not in seen:
+                seen.add(raw_frame)
+                frames.append(raw_frame)
+                if len(frames) >= 8:
+                    return frames
+    return frames
 
 
 def _extract_wineserver_info(summary: dict[str, object]) -> dict[str, object] | None:
@@ -241,6 +272,9 @@ def extract_run_row(
         row["input_status"] = input_status.strip()
     if isinstance(input_summary, dict) and input_summary:
         row["input_summary"] = dict(input_summary)
+    wasm_traps = _extract_wasm_traps(summary)
+    if wasm_traps:
+        row["wasm_traps"] = wasm_traps
     return row
 
 
@@ -585,6 +619,8 @@ def format_markdown_report(
                     one_line = one_line[:237] + "..."
                 cleaned.append(one_line)
             lines.append(f"- `{row['run']}`: {'; '.join(cleaned)}")
+            for trap in row.get("wasm_traps") or []:
+                lines.append(f"  - wasm_trap: `{trap}`")
     dashboard = agg.get("category_dashboard") or []
     if dashboard:
         lines.extend(

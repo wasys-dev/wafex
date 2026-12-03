@@ -1785,3 +1785,51 @@ test("summarize-acceptance-runs.py renders per-profile badges for d3d11-scene, d
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts wasm://wasm/... trap stack lines into failure diagnostics", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-wasm-trap-"));
+  try {
+    const trapJson = path.join(dir, "trap.summary.json");
+    const jsonOut = path.join(dir, "agg.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      trapJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: false,
+        app_exit: -11,
+        rounds_count: 1,
+        gpu_presents: 0,
+        failures: ["round 1: app_exit is -11, expected 0"],
+        rounds: [
+          {
+            round: 1,
+            console_text: [
+              "RuntimeError: memory access out of bounds",
+              "    at libasound-host.so.snd_pcm_info_set_subdevice (wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3)",
+              "    at wasm://wasm/daaefef6:wasm-function[1]:0x4f",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, trapJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.deepEqual(agg.rows[0].wasm_traps, [
+      "at libasound-host.so.snd_pcm_info_set_subdevice (wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3)",
+      "at wasm://wasm/daaefef6:wasm-function[1]:0x4f",
+    ]);
+    assert.match(md, /  - wasm_trap: `at libasound-host\.so\.snd_pcm_info_set_subdevice \(wasm:\/\/wasm\/libasound-host\.so-00031e2a:wasm-function\[160\]:0x7ba3\)`/);
+    assert.match(md, /  - wasm_trap: `at wasm:\/\/wasm\/daaefef6:wasm-function\[1\]:0x4f`/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

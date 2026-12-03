@@ -51,6 +51,7 @@ RE_WGSL_GPU_WARN = re.compile(
     r"(?:\[(?:vulkan-webgpu|fex-webgpu|fex-gpu-worker)\].*\b(?:warn|warning|error|fail)\b|\bWGSL\b.*\b(?:warn|warning|error|fail)\b|validation error)",
     re.IGNORECASE,
 )
+RE_WASM_TRAP_FRAME = re.compile(r"\bat\s+(?:(.+?)\s+\((wasm://wasm/[^\s)]+)\)|(wasm://wasm/[^\s)]+))")
 
 RE_KV = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
 
@@ -132,6 +133,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     input_status_kv: dict[str, str] | None = None
     input_fail_markers: list[str] = []
     seen_input_telemetry = False
+    wasm_trap_frames: list[dict[str, str | None]] = []
+    seen_wasm_traps: set[str] = set()
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -335,8 +338,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
         if RE_UNCAPTURED_ERROR.search(line):
             uncaptured_errors += 1
-        if RE_WGSL_GPU_WARN.search(line):
+        if m := RE_WGSL_GPU_WARN.search(line):
             wgsl_gpu_warnings += 1
+        if m := RE_WASM_TRAP_FRAME.search(line):
+            func_name = m.group(1).strip() if m.group(1) else None
+            loc = m.group(2) or m.group(3)
+            raw_frame = f"at {func_name} ({loc})" if func_name else f"at {loc}"
+            if raw_frame not in seen_wasm_traps and len(wasm_trap_frames) < 20:
+                seen_wasm_traps.add(raw_frame)
+                wasm_trap_frames.append({"func": func_name, "location": loc, "raw": raw_frame, "ts_s": ts_s})
         if ("GPU_STATUS:" in line or "#gpu-status" in line or "[fex-webgpu]" in line or "[fex-gpu-worker]" in line) and (
             pm := RE_GPU_PRESENTS.search(line)
         ):
@@ -483,6 +493,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "host_mem": host_mem_summary,
         "audio_probe": audio_probe_summary,
         "input_probe": input_probe_summary,
+        "wasm_traps": wasm_trap_frames,
     }
 
 
@@ -808,6 +819,14 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- input_status: `{ip.get('input_status')}`")
         if ip.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(ip['fail_markers'])}`")
+    if report.get("wasm_traps"):
+        traps = report["wasm_traps"]
+        lines += [
+            "",
+            f"### WASM Trap Stack ({len(traps)})",
+        ]
+        for tf in traps:
+            lines.append(f"- `{tf['raw']}`")
     if report.get("code_cache_stats") is not None:
         cc = report["code_cache_stats"]
         lines += [

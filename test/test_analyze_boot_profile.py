@@ -879,6 +879,27 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         comp = mod.compare_reports(empty_rep, partial_rep)
         self.assertIn("## Boot Profile Comparison:", mod.format_compare_markdown(comp))
 
+    def test_wasm_trap_stack_extraction_and_markdown(self) -> None:
+        log = "\n".join(
+            [
+                "[+ 50.00s] RuntimeError: memory access out of bounds",
+                "    at libasound-host.so.snd_pcm_info_set_subdevice (wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3)",
+                "    at libasound-host.so.fexfn_unpack_libasound_snd_pcm_info_set_subdevice(fexfn_packed_args_libasound_snd_pcm_info_set_subdevice*) (wasm://wasm/libasound-host.so-00031e2a:wasm-function[88]:0x65c9)",
+                "    at wasm://wasm/daaefef6:wasm-function[1]:0x4f",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        traps = rep["wasm_traps"]
+        self.assertEqual(len(traps), 3)
+        self.assertEqual(traps[0]["func"], "libasound-host.so.snd_pcm_info_set_subdevice")
+        self.assertEqual(traps[0]["location"], "wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3")
+        self.assertIsNone(traps[2]["func"])
+        self.assertEqual(traps[2]["location"], "wasm://wasm/daaefef6:wasm-function[1]:0x4f")
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### WASM Trap Stack (3)", md)
+        self.assertIn("- `at libasound-host.so.snd_pcm_info_set_subdevice (wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3)`", md)
+        self.assertIn("- `at wasm://wasm/daaefef6:wasm-function[1]:0x4f`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
