@@ -279,6 +279,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--title", default="DXVK Acceptance Summary", help="Markdown report heading")
     parser.add_argument("--out", type=Path, help="Optional path to write the rendered report")
     parser.add_argument(
+        "--out-json",
+        type=Path,
+        help="Optional path to write the aggregated JSON report (even when stdout is Markdown)",
+    )
+    parser.add_argument(
         "--markdown-out",
         type=Path,
         help="Optional path to write the Markdown summary table and expectation status (even when --json is set)",
@@ -303,7 +308,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--require-all-ok",
+        "--fail-on-any",
         action="store_true",
+        dest="require_all_ok",
         help="Exit with status 1 if any summarized run has ok != true",
     )
     return parser
@@ -360,8 +367,12 @@ def main(argv: list[str] | None = None) -> int:
         expectation_failures=expectation_failures,
         sort_by=args.sort_by,
     )
-    output = json.dumps(agg, indent=2) + "\n" if args.as_json else md_output
+    json_output = json.dumps(agg, indent=2) + "\n"
+    output = json_output if args.as_json else md_output
 
+    if args.out_json is not None:
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(json_output, encoding="utf-8")
     if args.markdown_out is not None:
         args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
         args.markdown_out.write_text(md_output, encoding="utf-8")

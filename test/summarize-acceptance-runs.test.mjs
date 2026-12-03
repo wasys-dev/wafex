@@ -424,3 +424,56 @@ test("summarize-acceptance-runs.py --sort-by orders rows deterministically by ok
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py supports --out-json and --fail-on-any together with Markdown stdout", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-outjson-"));
+  try {
+    const passPath = path.join(dir, "pass.json");
+    const failPath = path.join(dir, "fail.json");
+    const outJsonPass = path.join(dir, "nested", "pass-agg.json");
+    const outJsonFail = path.join(dir, "nested", "fail-agg.json");
+
+    fs.writeFileSync(
+      passPath,
+      JSON.stringify({ mode: "accept", profile: "d3d11-triangle", ok: true, app_exit: 0, rounds_count: 2, gpu_presents: 20 }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      failPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d9-triangle",
+        ok: false,
+        app_exit: 1,
+        rounds_count: 1,
+        gpu_presents: 2,
+        failures: ["app_exit is 1"],
+      }),
+      "utf8",
+    );
+
+    const passRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, passPath, "--out-json", outJsonPass, "--fail-on-any"],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0);
+    assert.match(passRes.stdout, /# DXVK Acceptance Summary/);
+    const aggPass = JSON.parse(fs.readFileSync(outJsonPass, "utf8"));
+    assert.equal(aggPass.all_ok, true);
+    assert.equal(aggPass.passed, 1);
+
+    const failRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, passPath, failPath, "--out-json", outJsonFail, "--fail-on-any"],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    assert.match(failRes.stdout, /\*\*Total:\*\* 1\/2 passed \(1 failed\)/);
+    const aggFail = JSON.parse(fs.readFileSync(outJsonFail, "utf8"));
+    assert.equal(aggFail.all_ok, false);
+    assert.equal(aggFail.failed, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
