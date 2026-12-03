@@ -141,6 +141,7 @@ const OP = {
   U_MOD: 137,
   S_REM: 138,
   S_MOD: 139,
+  F_REM: 140,
   F_MOD: 141,
   VECTOR_TIMES_SCALAR: 142,
   MATRIX_TIMES_SCALAR: 143,
@@ -150,6 +151,8 @@ const OP = {
   DOT: 148,
   ANY: 154,
   ALL: 155,
+  IS_NAN: 156,
+  IS_INF: 157,
   LOGICAL_EQUAL: 164,
   LOGICAL_NOT_EQUAL: 165,
   LOGICAL_OR: 166,
@@ -222,6 +225,7 @@ const OP = {
   RETURN: 253,
   RETURN_VALUE: 254,
   ARRAY_LENGTH: 268,
+  DEMOTE_TO_HELPER_INVOCATION: 5380,
 };
 
 const STORAGE_CLASS = {
@@ -1277,6 +1281,7 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.U_MOD:
       case OP.S_REM:
       case OP.S_MOD:
+      case OP.F_REM:
       case OP.F_MOD:
         emitLet(w[1], w[0], `(${getVal(w[2])} % ${getVal(w[3])})`);
         break;
@@ -1289,6 +1294,18 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.ALL:
         emitLet(w[1], w[0], `all(${getVal(w[2])})`);
         break;
+      case OP.IS_NAN:
+      case OP.IS_INF: {
+        const resT = types.get(w[0]);
+        const uTy = resT?.kind === "vec" ? `vec${resT.count}<u32>` : "u32";
+        const cmpOp = inst.op === OP.IS_NAN ? ">" : "==";
+        emitLet(
+          w[1],
+          w[0],
+          `((bitcast<${uTy}>(${getVal(w[2])}) & ${uTy}(0x7fffffffu)) ${cmpOp} ${uTy}(0x7f800000u))`,
+        );
+        break;
+      }
       case OP.LOGICAL_EQUAL:
         emitLet(w[1], w[0], `(${getVal(w[2])} == ${getVal(w[3])})`);
         break;
@@ -1476,6 +1493,7 @@ export function translateSpirvToWgsl(bytes, _info) {
         break;
       }
       case OP.KILL:
+      case OP.DEMOTE_TO_HELPER_INVOCATION:
         lines.push("  discard;");
         break;
       case OP.RETURN:
