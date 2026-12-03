@@ -408,6 +408,10 @@ def evaluate_acceptance(
                 "geometry_ok": geom.get("ok") if isinstance(geom, dict) else None,
                 "pixel_ok": px.get("ok") if isinstance(px, dict) else None,
             }
+            if isinstance(px, dict) and "colorsOk" in px:
+                r_entry_summary["colorsOk"] = px.get("colorsOk")
+            if isinstance(px, dict) and isinstance(px.get("presentColors"), list):
+                r_entry_summary["presentColors"] = px.get("presentColors")
             if r_timing is not None:
                 r_entry_summary["timing"] = r_timing
             round_summaries.append(r_entry_summary)
