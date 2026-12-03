@@ -188,3 +188,67 @@ test("summarize-acceptance-runs.py extracts ACCEPTANCE_SUMMARY from .log files a
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py --include-round-details renders per-round breakdown table and JSON", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-rounds-"));
+  try {
+    const triJson = path.join(dir, "d3d11-2round.json");
+    fs.writeFileSync(
+      triJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-triangle",
+        expect_negative: null,
+        ok: false,
+        app_exit: 0,
+        rounds_count: 2,
+        rounds: [
+          {
+            round: 1,
+            app_exit: 0,
+            gpu_presents: 12,
+            nonBgCount: 15488,
+            nonBgBBox: [40, 40, 216, 216],
+            pixel_ok: true,
+          },
+          {
+            round: 2,
+            app_exit: 0,
+            gpu_presents: 10,
+            nonBgCount: 12000,
+            nonBgBBox: [40, 40, 200, 200],
+            pixel_ok: false,
+          },
+        ],
+        gpu_presents: 22,
+        failures: ["round 2: pixel_check failed"],
+      }),
+      "utf8",
+    );
+
+    const mdRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, `d3d11=${triJson}`, "--include-round-details"],
+      { encoding: "utf8" },
+    );
+    assert.equal(mdRes.status, 0);
+    assert.match(mdRes.stdout, /## Per-Round Details/);
+    assert.match(mdRes.stdout, /\| run \| round \| gpu_presents \| app_exit \| nonBgCount \| nonBgBBox \| pixel_ok \|/);
+    assert.match(mdRes.stdout, /\| d3d11 \| 1 \| 12 \| 0 \| 15488 \| \[40, 40, 216, 216\] \| PASS \|/);
+    assert.match(mdRes.stdout, /\| d3d11 \| 2 \| 10 \| 0 \| 12000 \| \[40, 40, 200, 200\] \| FAIL \|/);
+
+    const jsonRes = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, `d3d11=${triJson}`, "--include-round-details", "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(jsonRes.status, 0);
+    const parsed = JSON.parse(jsonRes.stdout);
+    assert.equal(parsed.rows[0].round_details.length, 2);
+    assert.equal(parsed.rows[0].round_details[0].pixel_ok, "PASS");
+    assert.equal(parsed.rows[0].round_details[1].nonBgBBox, "[40, 40, 200, 200]");
+    assert.equal(parsed.rows[0].round_details[1].pixel_ok, "FAIL");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

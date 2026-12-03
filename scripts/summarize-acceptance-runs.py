@@ -33,7 +33,34 @@ def _extract_non_bg_count(summary: dict[str, object]) -> str:
     return "-"
 
 
-def extract_run_row(summary: dict[str, object], label: str) -> dict[str, object]:
+def _extract_round_details(summary: dict[str, object]) -> list[dict[str, object]]:
+    rounds = summary.get("rounds")
+    if not isinstance(rounds, list):
+        return []
+    details: list[dict[str, object]] = []
+    for idx, r in enumerate(rounds):
+        if not isinstance(r, dict):
+            continue
+        bbox = r.get("nonBgBBox")
+        px_ok = r.get("pixel_ok")
+        details.append(
+            {
+                "round": r.get("round", idx + 1),
+                "gpu_presents": _fmt_val(r.get("gpu_presents")),
+                "app_exit": _fmt_val(r.get("app_exit")),
+                "nonBgCount": _fmt_val(r.get("nonBgCount")),
+                "nonBgBBox": json.dumps(bbox) if isinstance(bbox, list) else "-",
+                "pixel_ok": "PASS" if px_ok is True else ("FAIL" if px_ok is False else "-"),
+            }
+        )
+    return details
+
+
+def extract_run_row(
+    summary: dict[str, object],
+    label: str,
+    include_round_details: bool = False,
+) -> dict[str, object]:
     rounds = summary.get("rounds")
     rounds_count = summary.get("rounds_count")
     if not isinstance(rounds_count, int) or isinstance(rounds_count, bool):
@@ -41,7 +68,7 @@ def extract_run_row(summary: dict[str, object], label: str) -> dict[str, object]
     failures = summary.get("failures")
     failure_list = [str(f) for f in failures] if isinstance(failures, list) else []
     ok = summary.get("ok") is True
-    return {
+    row: dict[str, object] = {
         "run": label,
         "profile": _fmt_val(summary.get("profile")),
         "mode": _fmt_val(summary.get("mode")),
@@ -53,10 +80,16 @@ def extract_run_row(summary: dict[str, object], label: str) -> dict[str, object]
         "ok": ok,
         "failures": failure_list,
     }
+    if include_round_details:
+        row["round_details"] = _extract_round_details(summary)
+    return row
 
 
-def summarize_runs(entries: list[tuple[str, dict[str, object]]]) -> dict[str, object]:
-    rows = [extract_run_row(summary, label) for label, summary in entries]
+def summarize_runs(
+    entries: list[tuple[str, dict[str, object]]],
+    include_round_details: bool = False,
+) -> dict[str, object]:
+    rows = [extract_run_row(summary, label, include_round_details=include_round_details) for label, summary in entries]
     passed = sum(1 for row in rows if row["ok"])
     total = len(rows)
     return {
@@ -71,8 +104,9 @@ def summarize_runs(entries: list[tuple[str, dict[str, object]]]) -> dict[str, ob
 def format_markdown_report(
     entries: list[tuple[str, dict[str, object]]],
     title: str = "DXVK Acceptance Summary",
+    include_round_details: bool = False,
 ) -> str:
-    agg = summarize_runs(entries)
+    agg = summarize_runs(entries, include_round_details=include_round_details)
     rows = agg["rows"]
     lines = [
         f"# {title}",
@@ -87,6 +121,23 @@ def format_markdown_report(
             f"| {row['rounds']} | {row['app_exit']} | {row['gpu_presents']} | {row['nonBgCount']} | {ok_str} |"
         )
     lines.extend(["", f"**Total:** {agg['passed']}/{agg['total']} passed ({agg['failed']} failed)"])
+    if include_round_details:
+        detail_rows = [(row["run"], d) for row in rows for d in (row.get("round_details") or [])]
+        if detail_rows:
+            lines.extend(
+                [
+                    "",
+                    "## Per-Round Details",
+                    "",
+                    "| run | round | gpu_presents | app_exit | nonBgCount | nonBgBBox | pixel_ok |",
+                    "| --- | ---: | ---: | ---: | ---: | --- | --- |",
+                ]
+            )
+            for run_label, d in detail_rows:
+                lines.append(
+                    f"| {run_label} | {d['round']} | {d['gpu_presents']} | {d['app_exit']} "
+                    f"| {d['nonBgCount']} | {d['nonBgBBox']} | {d['pixel_ok']} |"
+                )
     failed_rows = [row for row in rows if not row["ok"] and row["failures"]]
     if failed_rows:
         lines.extend(["", "## Failures"])
@@ -162,6 +213,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", type=Path, help="Optional path to write the rendered report")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit aggregated JSON instead of Markdown")
     parser.add_argument(
+        "--include-round-details",
+        action="store_true",
+        help="Include per-round gpu_presents, app_exit, nonBgCount, nonBgBBox, and pixel_ok details",
+    )
+    parser.add_argument(
         "--require-all-ok",
         action="store_true",
         help="Exit with status 1 if any summarized run has ok != true",
@@ -181,11 +237,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"summarize-acceptance-runs: {exc}", file=sys.stderr)
         return 2
 
-    agg = summarize_runs(entries)
+    agg = summarize_runs(entries, include_round_details=args.include_round_details)
     output = (
         json.dumps(agg, indent=2) + "\n"
         if args.as_json
-        else format_markdown_report(entries, title=args.title)
+        else format_markdown_report(entries, title=args.title, include_round_details=args.include_round_details)
     )
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
