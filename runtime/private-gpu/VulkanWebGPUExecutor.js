@@ -3439,16 +3439,17 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER: {
           const buf = getBufferFast(cmd.bufferId);
-          const bufLimit = state.bufferSizes.get(cmd.bufferId) || 0;
+          const bufLimit = state.bufferSizes.get(cmd.bufferId) || buf?.size || 0;
           const rawOff = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
-          const dstOff = rawOff & ~3;
+          const dstOff = rawOff - (rawOff % 4);
           const rawSize = cmd.sizeBytes;
           const isWhole = rawSize === 0xffffffff || rawSize >= 0xffffffffffff;
-          let fillSize = isWhole
-            ? Math.max(0, (bufLimit - dstOff) & ~3)
-            : (Number.isFinite(rawSize) ? Math.max(0, Math.trunc(rawSize)) & ~3 : 0);
+          const avail = Math.max(0, bufLimit - dstOff);
+          const alignedAvail = avail - (avail % 4);
+          const truncSize = Number.isFinite(rawSize) ? Math.max(0, Math.trunc(rawSize)) : 0;
+          let fillSize = isWhole ? alignedAvail : (truncSize - (truncSize % 4));
           if (bufLimit > 0) {
-            fillSize = Math.min(fillSize, Math.max(0, (bufLimit - dstOff) & ~3));
+            fillSize = Math.min(fillSize, alignedAvail);
           }
           if (fillSize > 0) {
             const fillVal = cmd.data >>> 0;
@@ -3479,6 +3480,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
             }
             if (buf) {
+              endCompute();
+              endRender();
               const enc = ensureEncoder();
               if (fillVal === 0 && typeof enc?.clearBuffer === "function") {
                 enc.clearBuffer(buf, dstOff, fillSize);

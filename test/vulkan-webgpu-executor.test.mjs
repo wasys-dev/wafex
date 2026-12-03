@@ -7207,3 +7207,58 @@ test("VulkanWebGPUExecutor handles d3d11-scene --bc3 --dynamic-vb multi-frame al
   assert.equal(submitCalls, 3); // 1 flush before Frame 1 dynamic VB writeBuffer + Frame 1 & 2 submits
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor handles VK_CMD_FILL_BUFFER VK_WHOLE_SIZE inside active pass, 64-bit offset alignment, and UPDATE_BUFFER unaligned shadow", () => {
+  const clearBufCalls = [];
+  const writeBufCalls = [];
+  let rpEnded = false;
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      format: desc.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      clearBuffer: (buf, off, size) => {
+        assert.equal(rpEnded, true);
+        clearBufCalls.push({ off, size });
+      },
+      copyBufferToBuffer: () => {},
+      beginRenderPass: () => ({
+        end: () => {
+          rpEnded = true;
+        },
+      }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeBuffer: (buf, off, data) => writeBufCalls.push({ off, data: new Uint8Array(data) }),
+      submit: () => {},
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x05 },
+    // Unaligned UPDATE_BUFFER (offset=2, len=3) -> 4B-aligned writeBuffer [0..8) with shadow preservation
+    { type: FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, bufferId: 1, dstOffset: 2, data: new Uint8Array([0x11, 0x22, 0x33]) },
+    // Start render pass, then FILL_BUFFER with VK_WHOLE_SIZE (0xffffffffffff) and unaligned dstOffset=6 -> 4, size=60 -> must endRender before clearBuffer!
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER, bufferId: 1, dstOffset: 6, sizeBytes: 0xffffffffffff, data: 0 },
+  ]);
+
+  assert.equal(writeBufCalls[0].off, 0);
+  assert.deepEqual(Array.from(writeBufCalls[0].data), [0, 0, 0x11, 0x22, 0x33, 0, 0, 0]);
+  assert.deepEqual(clearBufCalls, [{ off: 4, size: 60 }]);
+  assert.deepEqual(Array.from(ex.state.bufferShadow.get(1).subarray(0, 8)), [0, 0, 0x11, 0x22, 0, 0, 0, 0]);
+  ex.destroy();
+});
