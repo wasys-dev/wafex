@@ -204,3 +204,40 @@ test("build-d3d11-scene.py compiles positive and --no-draw Win64 PE32+ executabl
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-d3d11-scene.py consecutive --bcn and --bc3 --dynamic-vb builds are deterministic with distinct sha256 per combo", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d11-scene-det-"));
+  try {
+    const combos = [
+      { name: "bcn", flags: ["--bcn"], tex: "DXGI_FORMAT_BC1_UNORM" },
+      { name: "bcn_dyn", flags: ["--bcn", "--dynamic-vb"], tex: "DXGI_FORMAT_BC1_UNORM" },
+      { name: "bc3", flags: ["--bc3"], tex: "DXGI_FORMAT_BC3_UNORM" },
+      { name: "bc3_dyn", flags: ["--bc3", "--dynamic-vb"], tex: "DXGI_FORMAT_BC3_UNORM" },
+      { name: "bcn_nodraw", flags: ["--bcn", "--no-draw"], tex: "DXGI_FORMAT_BC1_UNORM" },
+      { name: "bc3_dyn_nodraw", flags: ["--bc3", "--dynamic-vb", "--no-draw"], tex: "DXGI_FORMAT_BC3_UNORM" },
+    ];
+    const seenHashes = new Set();
+    for (const combo of combos) {
+      const exeA = path.join(tmpDir, `${combo.name}_a.exe`);
+      const exeB = path.join(tmpDir, `${combo.name}_b.exe`);
+      const mfA = path.join(tmpDir, `${combo.name}_a.json`);
+      const mfB = path.join(tmpDir, `${combo.name}_b.json`);
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exeA, ...combo.flags, "--manifest-out", mfA], { stdio: "pipe" });
+      execFileSync("python3", [BUILD_SCRIPT, "--output", exeB, ...combo.flags, "--manifest-out", mfB], { stdio: "pipe" });
+      assertValidPe32Plus(exeA);
+      assert.equal(
+        fs.readFileSync(exeA).equals(fs.readFileSync(exeB)),
+        true,
+        `consecutive ${combo.name} builds should be byte-for-byte deterministic`,
+      );
+      const a = JSON.parse(fs.readFileSync(mfA, "utf8"));
+      const b = JSON.parse(fs.readFileSync(mfB, "utf8"));
+      assert.equal(a.textureFormat, combo.tex);
+      assert.equal(a.sha256, b.sha256);
+      assert.equal(seenHashes.has(a.sha256), false, `expected distinct sha256 for ${combo.name}`);
+      seenHashes.add(a.sha256);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
