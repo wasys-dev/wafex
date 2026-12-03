@@ -161,6 +161,7 @@ const STORAGE_CLASS = {
   UNIFORM: 2,
   OUTPUT: 3,
   FUNCTION: 7,
+  PUSH_CONSTANT: 9,
   STORAGE_BUFFER: 12,
 };
 
@@ -396,7 +397,8 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.MEMBER_DECORATE: {
         const d = getMemberDeco(words[pos + 1], words[pos + 2]);
         const kind = words[pos + 3];
-        if (kind === DECORATION.BUILTIN) d.builtIn = words[pos + 4];
+        if (kind === DECORATION.NON_WRITABLE) d.nonWritable = true;
+        else if (kind === DECORATION.BUILTIN) d.builtIn = words[pos + 4];
         else if (kind === DECORATION.LOCATION) d.location = words[pos + 4];
         else if (kind === DECORATION.OFFSET) d.offset = words[pos + 4];
         break;
@@ -547,6 +549,31 @@ export function translateSpirvToWgsl(bytes, _info) {
   const interfaceOutputFields = [];
   const inputVarMap = new Map();
   const outputVarMap = new Map();
+  const usedGroups = new Set();
+
+  for (const v of vars.values()) {
+    if (
+      v.storageClass === STORAGE_CLASS.UNIFORM ||
+      v.storageClass === STORAGE_CLASS.STORAGE_BUFFER ||
+      v.storageClass === STORAGE_CLASS.UNIFORM_CONSTANT
+    ) {
+      usedGroups.add(getDeco(v.id).set ?? 0);
+    }
+  }
+
+  const emitStructIfNeeded = (pointeeTid, pointeeT) => {
+    if (pointeeT.kind === "struct" && !emittedStructs.has(pointeeTid)) {
+      emittedStructs.add(pointeeTid);
+      const sName = getStructName(pointeeTid);
+      lines.push(`struct ${sName} {`);
+      const mNames = memberNames.get(pointeeTid);
+      pointeeT.members.forEach((mTid, idx) => {
+        const mName = sanitizeIdent(mNames?.get(idx), `m${idx}`);
+        lines.push(`  ${mName}: ${formatType(mTid)},`);
+      });
+      lines.push(`};`);
+    }
+  };
 
   // Classify variables into WGSL bindings vs stage I/O structs.
   for (const v of vars.values()) {
@@ -558,23 +585,29 @@ export function translateSpirvToWgsl(bytes, _info) {
 
     if (v.storageClass === STORAGE_CLASS.UNIFORM || v.storageClass === STORAGE_CLASS.STORAGE_BUFFER) {
       const isStorage = v.storageClass === STORAGE_CLASS.STORAGE_BUFFER || pointeeDeco.bufferBlock;
-      if (pointeeT.kind === "struct" && !emittedStructs.has(pointeeTid)) {
-        emittedStructs.add(pointeeTid);
-        const sName = getStructName(pointeeTid);
-        lines.push(`struct ${sName} {`);
-        const mNames = memberNames.get(pointeeTid);
-        pointeeT.members.forEach((mTid, idx) => {
-          const mName = sanitizeIdent(mNames?.get(idx), `m${idx}`);
-          lines.push(`  ${mName}: ${formatType(mTid)},`);
-        });
-        lines.push(`};`);
-      }
+      emitStructIfNeeded(pointeeTid, pointeeT);
       const set = deco.set ?? 0;
       const binding = deco.binding ?? 0;
       const varName = sanitizeIdent(names.get(v.id), `buf_${v.id}`);
       v.wgslName = varName;
-      const addrSpace = isStorage ? (deco.nonWritable ? "storage, read" : "storage, read_write") : "uniform";
+      let isNonWritable = Boolean(deco.nonWritable);
+      if (isStorage && !isNonWritable && pointeeT.kind === "struct" && pointeeT.members.length > 0) {
+        isNonWritable = pointeeT.members.every((_, idx) => Boolean(getMemberDeco(pointeeTid, idx).nonWritable));
+      }
+      const addrSpace = isStorage ? (isNonWritable ? "storage, read" : "storage, read_write") : "uniform";
       lines.push(`@group(${set}) @binding(${binding}) var<${addrSpace}> ${varName}: ${formatType(pointeeTid)};`);
+    } else if (v.storageClass === STORAGE_CLASS.PUSH_CONSTANT) {
+      emitStructIfNeeded(pointeeTid, pointeeT);
+      let pushGroup = 0;
+      while (usedGroups.has(pushGroup)) {
+        pushGroup++;
+      }
+      usedGroups.add(pushGroup);
+      const varName = sanitizeIdent(names.get(v.id), `pc_${v.id}`);
+      v.wgslName = varName;
+      lines.push(
+        `/* fex_push_const */ @group(${pushGroup}) @binding(0) var<uniform> ${varName}: ${formatType(pointeeTid)};`
+      );
     } else if (v.storageClass === STORAGE_CLASS.INPUT || v.storageClass === STORAGE_CLASS.OUTPUT) {
       const isInput = v.storageClass === STORAGE_CLASS.INPUT;
       const targetFields = isInput ? interfaceInputFields : interfaceOutputFields;
@@ -927,4 +960,27 @@ export function translateSpirvToWgsl(bytes, _info) {
     }
   }
   return wgsl;
+}
+
+/**
+ * Parses WGSL resource declarations in either `@group(G) @binding(B)` or
+ * `@binding(B) @group(G)` order, including multi-line declarations and
+ * `var<storage, read_write>` / `fex_push_const` tagged declarations.
+ */
+export function parseWgslResourceBindings(wgsl) {
+  if (typeof wgsl !== "string" || wgsl.length === 0) return [];
+  const results = [];
+  const re =
+    /(?:(\/\*\s*fex_push_const\s*\*\/)\s*)?(?:@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*(\d+)\s*\)|@binding\s*\(\s*(\d+)\s*\)\s*@group\s*\(\s*(\d+)\s*\))\s*var(?:\s*<\s*([^>]+?)\s*>)?\s+([A-Za-z_]\w*)\s*:\s*([^;=]+)\s*;/g;
+  let m;
+  while ((m = re.exec(wgsl)) !== null) {
+    const isPushConstant = Boolean(m[1]);
+    const group = Number(m[2] !== undefined ? m[2] : m[5]);
+    const binding = Number(m[3] !== undefined ? m[3] : m[4]);
+    const addrSpace = m[6] ? m[6].replace(/\s+/g, " ").trim() : null;
+    const name = m[7];
+    const type = m[8].replace(/\s+/g, " ").trim();
+    results.push({ group, binding, addrSpace, name, type, isPushConstant });
+  }
+  return results;
 }

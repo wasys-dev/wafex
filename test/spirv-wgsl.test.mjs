@@ -229,3 +229,55 @@ void main() { frag_color = vec4(1.0, 0.25, 0.5, 1.0); }`,
   assert.equal(translateSpirvToWgsl(variant), lastWgsl);
   assert.equal(getCacheStats().hits, afterMisses.hits + 1);
 });
+
+test("SpirvToWgsl handles readonly vs read_write storage buffers, PushConstant group remap, and multi-line @binding/@group order", async () => {
+  const { parseWgslResourceBindings } = await import("../runtime/private-gpu/SpirvToWgsl.js");
+
+  // 1. readonly buffer -> var<storage, read> even in compute/vertex
+  const roSpv = compileGlslToSpirv(
+    `#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) readonly buffer InBuf { float vals[]; } in_buf;
+layout(set = 0, binding = 1) buffer OutBuf { float vals[]; } out_buf;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  out_buf.vals[i] = in_buf.vals[i] * 2.0;
+}`,
+    "comp",
+  );
+  const roWgsl = translateSpirvToWgsl(roSpv);
+  assert.match(roWgsl, /@group\(0\) @binding\(0\) var<storage, read> in_buf:/);
+  assert.match(roWgsl, /@group\(0\) @binding\(1\) var<storage, read_write> out_buf:/);
+
+  // 2. push_constant shader remaps to unused group (group(1) when group(0) is used)
+  const pcSpv = compileGlslToSpirv(
+    `#version 450
+layout(set = 0, binding = 0) uniform UBO { vec4 scale; } ubo;
+layout(push_constant) uniform PC { vec4 bias; } pc;
+layout(location = 0) out vec4 frag_color;
+void main() {
+  frag_color = ubo.scale + pc.bias;
+}`,
+    "frag",
+  );
+  const pcWgsl = translateSpirvToWgsl(pcSpv);
+  assert.match(pcWgsl, /@group\(0\) @binding\(0\) var<uniform> ubo:/);
+  assert.match(pcWgsl, /\/\* fex_push_const \*\/ @group\(1\) @binding\(0\) var<uniform> pc:/);
+
+  // 3. parseWgslResourceBindings handles @binding(B) @group(G) order and multi-line declarations
+  const sampleWgsl = `
+@binding(3) @group(2)
+var<storage, read_write> rw_buf : array<u32>;
+/* fex_push_const */
+@group(4)
+@binding(0)
+var<uniform> push_ubo : PushStruct;
+@binding(1) @group(0) var smp : sampler;
+`;
+  const parsed = parseWgslResourceBindings(sampleWgsl);
+  assert.deepEqual(parsed, [
+    { group: 2, binding: 3, addrSpace: "storage, read_write", name: "rw_buf", type: "array<u32>", isPushConstant: false },
+    { group: 4, binding: 0, addrSpace: "uniform", name: "push_ubo", type: "PushStruct", isPushConstant: true },
+    { group: 0, binding: 1, addrSpace: null, name: "smp", type: "sampler", isPushConstant: false },
+  ]);
+});
