@@ -2010,3 +2010,105 @@ test("VulkanWebGPUExecutor forwards uint16/uint32 VK_CMD_BIND_INDEX_BUFFER + VK_
   assert.equal(view3d.viewDesc.arrayLayerCount, undefined);
   assert.equal(view3d.viewDesc.mipLevelCount, 2);
 });
+
+test("VulkanWebGPUExecutor handles D3D11 R32G32B32/A32_SFLOAT vertex layout, VK_WHOLE_SIZE uniform buffers, and WGSL location filtering", () => {
+  const createdPipelines = [];
+  const createdBindGroups = [];
+  const vertexBinds = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: (desc) => {
+      createdBindGroups.push(desc);
+      return desc;
+    },
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { ...desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: () => {},
+        setVertexBuffer: (slot, buf, off) => vertexBinds.push({ slot, buf, off }),
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  // WGSL only consumes @location(0) vec3 and @location(1) vec4; location(2) in layout must be filtered out
+  const vsWgsl = `// WGSL
+struct VsIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) col: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> ubo: vec4<f32>;
+@vertex fn main(in: VsIn) -> @builtin(position) vec4<f32> {
+  return vec4<f32>(in.pos, 1.0) + in.col + ubo;
+}
+`;
+  const fsWgsl = `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`;
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 128, height: 128, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, size: 1024, usage: 0x20 }, // VB
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, size: 256, usage: 0x40 }, // UBO
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_SET_VERTEX_LAYOUT,
+      pipelineId: 50,
+      bindings: [{ binding: 0, stride: 28, inputRate: 0 }],
+      attributes: [
+        { location: 0, binding: 0, vkFormat: 106, offset: 0 }, // R32G32B32_SFLOAT
+        { location: 1, binding: 0, vkFormat: 109, offset: 12 }, // R32G32B32A32_SFLOAT
+        { location: 2, binding: 0, vkFormat: 64, offset: 28 }, // unused location filtered out
+      ],
+    },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 50, vsModuleId: 1, fsModuleId: 2 },
+    // Bind UBO with VK_WHOLE_SIZE (0xffffffff) at offset 64 -> must omit size instead of passing 4294967295
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 7, layoutId: 1, binding: 0, bufferId: 2, bufferOffset: 64, range: 0xffffffff, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 128, height: 128, flags: 0, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 50 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 7, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 32 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(vkVertexFormatToWebGpu(64), "unorm10-10-10-2");
+  assert.equal(vkVertexFormatToWebGpu(106), "float32x3");
+  assert.equal(vkVertexFormatToWebGpu(109), "float32x4");
+
+  assert.equal(createdPipelines.length, 1);
+  assert.deepEqual(createdPipelines[0].vertex.buffers, [
+    {
+      arrayStride: 28,
+      stepMode: "vertex",
+      attributes: [
+        { shaderLocation: 0, format: "float32x3", offset: 0 },
+        { shaderLocation: 1, format: "float32x4", offset: 12 },
+      ],
+    },
+  ]);
+
+  assert.equal(createdBindGroups.length, 1);
+  assert.deepEqual(createdBindGroups[0].entries, [
+    { binding: 0, resource: { buffer: createdBindGroups[0].entries[0].resource.buffer, offset: 64 } },
+  ]);
+  assert.equal(createdBindGroups[0].entries[0].resource.size, undefined);
+  assert.equal(vertexBinds.length, 1);
+  assert.equal(vertexBinds[0].off, 32);
+});

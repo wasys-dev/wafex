@@ -130,6 +130,7 @@ export const VK_VERTEX_FORMAT_TO_WEBGPU = {
   43: "unorm8x4",
   44: "unorm8x4-bgra",
   50: "unorm8x4-bgra",
+  64: "unorm10-10-10-2",
   77: "unorm16x2",
   78: "snorm16x2",
   81: "uint16x2",
@@ -2072,6 +2073,18 @@ export function createVulkanWebGPUExecutor({
       }
       pass.setBindGroup(pushGroup, bg);
     };
+    const buildBufferResource = (gpuBuf, e) => {
+      const offset = Math.max(0, e.offset || 0);
+      const rawRange = e.range;
+      if (rawRange > 0 && rawRange !== 0xffffffff && Number.isSafeInteger(rawRange)) {
+        const size =
+          typeof gpuBuf.size === "number"
+            ? Math.max(0, Math.min(rawRange, gpuBuf.size - offset))
+            : rawRange;
+        if (size > 0) return { buffer: gpuBuf, offset, size };
+      }
+      return { buffer: gpuBuf, offset };
+    };
     const applyDescriptorSetToPass = (
       targetPass,
       targetPipeline,
@@ -2151,13 +2164,9 @@ export function createVulkanWebGPUExecutor({
                 } else {
                   const gpuBuf = e && e.kind === "buffer" ? state.buffers.get(e.bufferId) : null;
                   if (gpuBuf) {
-                    const resource = {
-                      buffer: gpuBuf,
-                      offset: e.offset || 0,
-                      ...(e.range > 0 && Number.isSafeInteger(e.range) ? { size: e.range } : {}),
-                    };
+                    const resource = buildBufferResource(gpuBuf, e);
                     entries.push({ binding, resource });
-                    sigParts.push(`${binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
+                    sigParts.push(`${binding}:b:${e.bufferId}:${resource.offset}:${resource.size ?? 0}`);
                   } else {
                     const dummyBuf = getDummyBuffer();
                     if (dummyBuf) {
@@ -2186,15 +2195,9 @@ export function createVulkanWebGPUExecutor({
                 } else {
                   const gpuBuf = state.buffers.get(e.bufferId);
                   if (gpuBuf) {
-                    const resource = {
-                      buffer: gpuBuf,
-                      offset: e.offset || 0,
-                      ...(e.range > 0 && Number.isSafeInteger(e.range)
-                        ? { size: e.range }
-                        : {}),
-                    };
+                    const resource = buildBufferResource(gpuBuf, e);
                     entries.push({ binding: e.binding, resource });
-                    sigParts.push(`${e.binding}:b:${e.bufferId}:${e.offset || 0}:${e.range || 0}`);
+                    sigParts.push(`${e.binding}:b:${e.bufferId}:${resource.offset}:${resource.size ?? 0}`);
                   }
                 }
               }
@@ -3680,19 +3683,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf) {
-            cmdBoundVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes, bufferId: cmd.bufferId });
+            const offset = Math.max(0, cmd.offsetBytes || 0);
+            cmdBoundVertexBuffers.set(cmd.firstBinding, { buf, offset, bufferId: cmd.bufferId });
             if (renderPass) {
               const cached = passLastVertexBuffers.get(cmd.firstBinding);
               if (cached) {
-                if (cached.buf !== buf || cached.offset !== cmd.offsetBytes) {
+                if (cached.buf !== buf || cached.offset !== offset) {
                   cached.buf = buf;
-                  cached.offset = cmd.offsetBytes;
+                  cached.offset = offset;
                   cached.bufferId = cmd.bufferId;
-                  renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
+                  renderPass.setVertexBuffer(cmd.firstBinding, buf, offset);
                 }
               } else {
-                passLastVertexBuffers.set(cmd.firstBinding, { buf, offset: cmd.offsetBytes, bufferId: cmd.bufferId });
-                renderPass.setVertexBuffer(cmd.firstBinding, buf, cmd.offsetBytes);
+                passLastVertexBuffers.set(cmd.firstBinding, { buf, offset, bufferId: cmd.bufferId });
+                renderPass.setVertexBuffer(cmd.firstBinding, buf, offset);
               }
             }
           } else {
