@@ -5382,3 +5382,125 @@ test("VulkanWebGPUExecutor preserves compute pipeline, storageTexture bindGroups
     "endComputePass",
   ]);
 });
+
+test("VulkanWebGPUExecutor guards Query begin/end/writeTimestamp bounds & encoder-lock and aligns BC3/BC7 (137/138/145/146) 16B/block copies", () => {
+  const queryEvents = [];
+  const writeTexCalls = [];
+  const copyBufToTexCalls = [];
+  const copyTexToBufCalls = [];
+
+  const mockDev = {
+    features: new Set(["texture-compression-bc", "timestamp-query"]),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createQuerySet: ({ type, count }) => ({ type, count, destroy: () => {} }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: (dst, data, layout, size) => {
+        writeTexCalls.push({ format: dst.texture.format, dataLen: data.byteLength, layout, size });
+      },
+      submit: () => {},
+    },
+    createCommandEncoder: () => ({
+      copyBufferToTexture: (src, dst, size) => {
+        copyBufToTexCalls.push({ format: dst.texture.format, src, size });
+      },
+      copyTextureToBuffer: (src, dst, size) => {
+        copyTexToBufCalls.push({ format: src.texture.format, dst, size });
+      },
+      copyBufferToBuffer: () => {},
+      writeTimestamp: (_qs, idx) => queryEvents.push(`writeTimestamp:${idx}`),
+      resolveQuerySet: (_qs, first, count) => queryEvents.push(`resolveQuerySet:${first}+${count}`),
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        draw: () => {},
+        beginOcclusionQuery: (idx) => queryEvents.push(`beginOcclusion:${idx}`),
+        endOcclusionQuery: () => queryEvents.push("endOcclusion"),
+        end: () => queryEvents.push("endRenderPass"),
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    // 1) Query pools: occlusion (pool 1, count=4) and timestamp (pool 2, count=2)
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 1, opKind: 1, queryType: 0, queryCount: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 2, opKind: 1, queryType: 1, queryCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    // Valid beginQuery(1), duplicate beginQuery(2) ignored while active, Infinity/negative ignored
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 1, opKind: 4, firstQuery: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 1, opKind: 4, firstQuery: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 1, opKind: 4, firstQuery: Number.POSITIVE_INFINITY },
+    // writeTimestamp inside open renderPass must NOT call enc.writeTimestamp (encoder locked)
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 2, opKind: 6, firstQuery: 0, queryCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 1, opKind: 5, firstQuery: 1, queryCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    // writeTimestamp outside pass (valid index 1 vs out-of-range index 99 / negative)
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 2, opKind: 6, firstQuery: 1, queryCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 2, opKind: 6, firstQuery: 99, queryCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_QUERY_OP, poolId: 2, opKind: 6, firstQuery: -1, queryCount: 1 },
+
+    // 2) BC3 (137, 138) and BC7 (145, 146) 16x16 (4x4 blocks -> 4x4*16B = 256B, bytesPerRow=64 staging / 256 copy)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 16, height: 16, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 137, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 16, height: 16, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 138, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 16, height: 16, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 145, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 13, width: 16, height: 16, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 146, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 10, width: 16, height: 16, mipLevel: 0, flags: 1, data: new Uint8Array(256) },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 13, width: 16, height: 16, mipLevel: 0, flags: 1, data: new Uint8Array(256) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 20, sizeBytes: 4096, usage: 0x04 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 20, imageId: 11, width: 16, height: 16, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 20, imageId: 12, width: 16, height: 16, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 10, dstBufferId: 20, width: 16, height: 16, mipLevel: 0, arrayLayer: 0, dstOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 12, dstBufferId: 20, width: 16, height: 16, mipLevel: 0, arrayLayer: 0, dstOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+  ]);
+
+  assert.deepEqual(queryEvents, [
+    "beginOcclusion:1",
+    "endOcclusion",
+    "endRenderPass",
+    "resolveQuerySet:1+1",
+    "resolveQuerySet:0+1",
+    "writeTimestamp:1",
+    "resolveQuerySet:1+1",
+  ]);
+
+  assert.equal(writeTexCalls.length, 2);
+  assert.equal(writeTexCalls[0].format, "bc3-rgba-unorm");
+  assert.equal(writeTexCalls[0].layout.bytesPerRow, 64);
+  assert.equal(writeTexCalls[0].layout.rowsPerImage, 4);
+  assert.equal(writeTexCalls[1].format, "bc7-rgba-unorm-srgb");
+  assert.equal(writeTexCalls[1].layout.bytesPerRow, 64);
+  assert.equal(writeTexCalls[1].layout.rowsPerImage, 4);
+
+  assert.equal(copyBufToTexCalls.length, 2);
+  assert.equal(copyBufToTexCalls[0].format, "bc3-rgba-unorm-srgb");
+  assert.equal(copyBufToTexCalls[0].src.bytesPerRow, 256);
+  assert.equal(copyBufToTexCalls[0].src.rowsPerImage, 4);
+  assert.equal(copyBufToTexCalls[1].format, "bc7-rgba-unorm");
+  assert.equal(copyBufToTexCalls[1].src.bytesPerRow, 256);
+  assert.equal(copyBufToTexCalls[1].src.rowsPerImage, 4);
+
+  assert.equal(copyTexToBufCalls.length, 2);
+  assert.equal(copyTexToBufCalls[0].format, "bc3-rgba-unorm");
+  assert.equal(copyTexToBufCalls[0].dst.bytesPerRow, 256);
+  assert.equal(copyTexToBufCalls[0].dst.rowsPerImage, 4);
+  assert.equal(copyTexToBufCalls[1].format, "bc7-rgba-unorm");
+  assert.equal(copyTexToBufCalls[1].dst.bytesPerRow, 256);
+  assert.equal(copyTexToBufCalls[1].dst.rowsPerImage, 4);
+});

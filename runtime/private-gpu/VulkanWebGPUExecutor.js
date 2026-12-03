@@ -1935,6 +1935,7 @@ export function createVulkanWebGPUExecutor({
       if (computePass) {
         computePass.end();
         computePass = null;
+        resolvePendingQueries();
       }
     };
     const resolvePendingQueries = () => {
@@ -4633,17 +4634,26 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const dstBuf = getBufferFast(cmd.dstBufferId);
           if (srcTex && dstBuf && cmd.width > 0 && cmd.height > 0) {
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
+            const isCompressed = srcMeta ? srcMeta.isCompressed : (cmd.flags & 1) !== 0;
             const mipLevel = Math.min(cmd.mipLevel || 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
             const mipW = srcMeta?.width ? Math.max(1, srcMeta.width >> mipLevel) : cmd.width;
             const mipH = srcMeta?.height ? Math.max(1, srcMeta.height >> mipLevel) : cmd.height;
             const w = Math.max(1, Math.min(cmd.width, mipW));
             const h = Math.max(1, Math.min(cmd.height, mipH));
             const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
+            const blockBytes =
+              srcMeta?.format?.startsWith("bc1") || srcMeta?.format?.startsWith("bc4") ? 8 : 16;
             const texelBytes = webGpuTexelBytes(srcMeta?.format);
-            const minRowBytes = w * texelBytes;
+            const minRowBytes = isCompressed
+              ? Math.max(1, Math.ceil(w / 4)) * blockBytes
+              : w * texelBytes;
             const rawBpr = Math.max(minRowBytes, cmd.bytesPerRow || minRowBytes);
             const alignedBpr = (rawBpr + 255) & ~255;
-            const rowsPerImage = Math.max(h, cmd.rowsPerImage || h);
+            const minRows = isCompressed ? Math.max(1, Math.ceil(h / 4)) : h;
+            const rowsPerImage = Math.max(minRows, cmd.rowsPerImage || minRows);
+            const copySize = isCompressed
+              ? [Math.max(4, (w + 3) & ~3), Math.max(4, (h + 3) & ~3), 1]
+              : [w, h, 1];
             const dstOffset = Math.max(0, cmd.dstOffset || 0);
             const enc = ensureEncoder();
             const srcCopy = {
@@ -4660,11 +4670,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   bytesPerRow: alignedBpr,
                   rowsPerImage,
                 },
-                [w, h, 1],
+                copySize,
               );
               didRecordEncoderWork = true;
             } else {
-              const needed = alignedBpr * h;
+              const needed = alignedBpr * minRows;
               if (!state.readbackScratch || state.readbackScratchSize < needed) {
                 state.readbackScratch?.destroy?.();
                 state.readbackScratch = device.createBuffer({
@@ -4681,11 +4691,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   bytesPerRow: alignedBpr,
                   rowsPerImage,
                 },
-                [w, h, 1],
+                copySize,
               );
               const dstBufSize = state.bufferSizes.get(cmd.dstBufferId) || Infinity;
               const rowCopyBytes = (rawBpr + 3) & ~3;
-              for (let row = 0; row < h; row++) {
+              for (let row = 0; row < minRows; row++) {
                 const dstOff = (dstOffset + row * rawBpr) & ~3;
                 const maxAvail = Number.isFinite(dstBufSize)
                   ? Math.max(0, (dstBufSize - dstOff) & ~3)
@@ -5127,8 +5137,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               pool.values.fill(0n, first, end);
             }
           } else if (cmd.opKind === 4 && pool) {
-            const qIdx = cmd.firstQuery >>> 0;
-            if (qIdx < pool.count) {
+            const rawIdx = cmd.firstQuery ?? 0;
+            if (!Number.isFinite(rawIdx) || rawIdx < 0) break;
+            const qIdx = Math.floor(rawIdx) >>> 0;
+            if (qIdx < pool.count && !pool.active) {
               pool.active = true;
               pool.lastBeginQuery = qIdx;
               if (
@@ -5153,10 +5165,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               renderPass.endOcclusionQuery();
             }
             if (pool.querySet) {
-              const qFirst = (cmd.firstQuery ?? pool.lastBeginQuery ?? 0) >>> 0;
+              const rawFirst = cmd.firstQuery ?? pool.lastBeginQuery ?? 0;
+              if (!Number.isFinite(rawFirst) || rawFirst < 0) break;
+              const qFirst = Math.floor(rawFirst) >>> 0;
               if (qFirst < pool.count) {
                 const qCount = Math.min(Math.max(1, cmd.queryCount || 1), pool.count - qFirst);
-                if (!renderPass) {
+                if (!renderPass && !computePass) {
                   const enc = ensureEncoder();
                   if (typeof enc.resolveQuerySet === "function") {
                     enc.resolveQuerySet(
@@ -5174,17 +5188,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
             }
           } else if (cmd.opKind === 6 && pool) {
-            const qFirst = cmd.firstQuery >>> 0;
+            const rawFirst = cmd.firstQuery ?? 0;
+            if (!Number.isFinite(rawFirst) || rawFirst < 0) break;
+            const qFirst = Math.floor(rawFirst) >>> 0;
             if (qFirst < pool.count) {
               pool.values[qFirst] = BigInt(Date.now()) * 1000000n;
               if (pool.querySet) {
-                const enc = ensureEncoder();
-                if (pool.type === 1 && typeof enc.writeTimestamp === "function") {
-                  enc.writeTimestamp(pool.querySet, qFirst);
-                  didRecordEncoderWork = true;
-                }
                 const qCount = Math.min(Math.max(1, cmd.queryCount || 1), pool.count - qFirst);
-                if (!renderPass) {
+                if (!renderPass && !computePass) {
+                  const enc = ensureEncoder();
+                  if (pool.type === 1 && typeof enc.writeTimestamp === "function") {
+                    enc.writeTimestamp(pool.querySet, qFirst);
+                    didRecordEncoderWork = true;
+                  }
                   if (typeof enc.resolveQuerySet === "function") {
                     enc.resolveQuerySet(
                       pool.querySet,
