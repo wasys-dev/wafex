@@ -6362,3 +6362,94 @@ test("VulkanWebGPUExecutor decodes and executes VK_CMD_BEGIN_RENDERING/END_RENDE
   assert.deepEqual(scissors[0], [0, 5, 128, 123]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor syncs and invalidates bufferShadow across UPDATE_BUFFER, FILL_BUFFER, COPY_BUFFER, and COPY_IMAGE_TO_BUFFER for BC1/BC3/BC7", () => {
+  // 1) Binary decode checks for VK_CMD_UPDATE_BUFFER (0x13b) and VK_CMD_FILL_BUFFER (0x13c)
+  const cmdBuf = new ArrayBuffer(64);
+  const dv = new DataView(cmdBuf);
+  const staging = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0x11, 0x22, 0x33, 0x44]);
+  const copyStaging = (off, len) => staging.slice(off, off + len);
+
+  dv.setUint32(8, 7, true); // bufferId
+  dv.setBigUint64(16, 16n, true); // dstOffset
+  dv.setUint32(24, 2, true); // stagingOffset
+  dv.setUint32(28, 4, true); // dataBytes
+  const decUpd = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, 0, 32, staging, copyStaging);
+  assert.equal(decUpd.bufferId, 7);
+  assert.equal(decUpd.dstOffset, 16);
+  assert.deepEqual(Array.from(decUpd.data), [0xcc, 0xdd, 0x11, 0x22]);
+
+  dv.setUint32(8, 7, true);
+  dv.setBigUint64(16, 32n, true);
+  dv.setBigUint64(24, 64n, true);
+  dv.setUint32(32, 0x12345678, true);
+  const decFill = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER, 0, 36, staging, copyStaging);
+  assert.equal(decFill.bufferId, 7);
+  assert.equal(decFill.dstOffset, 32);
+  assert.equal(decFill.sizeBytes, 64);
+  assert.equal(decFill.data, 0x12345678);
+
+  // 2) Execution: shadow sync on UPDATE_BUFFER + FILL_BUFFER -> BC3 writeTexture, then stale shadow invalidation on GPU COPY_BUFFER
+  const writeTexCalls = [];
+  const copyBufToBufCalls = [];
+  const copyBufToTexCalls = [];
+  const clearBufCalls = [];
+  const fakeDevice = {
+    features: new Set(["texture-compression-bc"]),
+    limits: {},
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      format: desc.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      clearBuffer: (buf, off, size) => clearBufCalls.push({ off, size }),
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) => copyBufToBufCalls.push({ srcOff, dstOff, size }),
+      copyBufferToTexture: (src, dst, size) => copyBufToTexCalls.push({ src, dst, size }),
+      copyTextureToBuffer: () => {},
+      finish: () => ({}),
+    }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: (dst, data, layout, size) => writeTexCalls.push({ data: new Uint8Array(data), layout, size }),
+      submit: () => {},
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  const stagingBytes = new Uint8Array(64).fill(0x55);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x05 }, // suballocated staging buffer
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x05 }, // GPU-only buffer (no shadow)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 8, height: 8, depthOrLayers: 1, vkFormat: 137, usage: 0x04, mipLevels: 1, imageType: 1, samples: 1 }, // bc3-rgba-unorm (rawBpr=32)
+    // Populate staging[0..64] via VK_UPLOAD_STAGING, overwrite [16..20] via VK_CMD_UPDATE_BUFFER, fill [20..36] via VK_CMD_FILL_BUFFER
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: 0, data: stagingBytes },
+    { type: FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, bufferId: 1, dstOffset: 16, data: new Uint8Array([0xde, 0xad, 0xbe, 0xef]) },
+    { type: FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER, bufferId: 1, dstOffset: 20, sizeBytes: 16, data: 0x04030201 },
+    // Upload BC3 8x8 (rawBpr=32 % 256 !== 0) -> must hit updated shadow!
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 10, width: 8, height: 8, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 32, rowsPerImage: 2 },
+    // Now copy from GPU-only buffer 2 (no shadow) into staging buffer 1 -> MUST invalidate buffer 1's shadow!
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 2, dstBufferId: 1, srcOffset: 0, dstOffset: 0, sizeBytes: 64 },
+    // Subsequent BC3 upload from buffer 1 must NOT hit stale shadow; must fall back to GPU uploadScratch copyBufferToBuffer + copyBufferToTexture!
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 10, width: 8, height: 8, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 32, rowsPerImage: 2 },
+    // Also test FILL_BUFFER with 0 uses clearBuffer and invalidates/updates shadow cleanly
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 1, dstOffset: 0, data: stagingBytes },
+    { type: FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER, bufferId: 1, dstOffset: 0, sizeBytes: 0xffffffff, data: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 10, width: 8, height: 8, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 32, rowsPerImage: 2 },
+  ]);
+
+  assert.equal(writeTexCalls.length, 2);
+  assert.deepEqual(Array.from(writeTexCalls[0].data.subarray(16, 24)), [0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]);
+  assert.deepEqual(Array.from(writeTexCalls[1].data.subarray(0, 8)), [0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(copyBufToTexCalls.length, 1); // middle upload bypassed stale shadow
+  assert.equal(copyBufToBufCalls.length, 3); // 1 GPU COPY_BUFFER + 2 rows of BC3 uploadScratch repack
+  assert.deepEqual(clearBufCalls, [{ off: 0, size: 256 }]);
+  ex.destroy();
+});

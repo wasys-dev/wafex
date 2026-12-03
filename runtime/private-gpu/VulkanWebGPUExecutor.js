@@ -140,6 +140,8 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_SET_VIEWPORT_WITH_COUNT: 0x138,
   VK_CMD_SET_SCISSOR_WITH_COUNT: 0x139,
   VK_CMD_PIPELINE_BARRIER2: 0x13a,
+  VK_CMD_UPDATE_BUFFER: 0x13b,
+  VK_CMD_FILL_BUFFER: 0x13c,
 });
 
 const VK_FORMAT_TO_WEBGPU = Object.freeze({
@@ -1165,6 +1167,31 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         memoryBarrierCount: sizeBytes >= 16 ? view.getUint32(offset + 12, true) : 0,
         bufferBarrierCount: sizeBytes >= 20 ? view.getUint32(offset + 16, true) : 0,
         imageBarrierCount: sizeBytes >= 24 ? view.getUint32(offset + 20, true) : 0,
+      };
+    case FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER: {
+      const bufferId = view.getUint32(offset + 8, true);
+      const dstOffset = Number(view.getBigUint64(offset + 16, true));
+      const stagingOffset = view.getUint32(offset + 24, true);
+      const dataBytes = view.getUint32(offset + 28, true);
+      if (stagingOffset + dataBytes > stagingView.byteLength) {
+        throw new RangeError("VK_CMD_UPDATE_BUFFER staging out of bounds");
+      }
+      return {
+        type,
+        flags,
+        bufferId,
+        dstOffset,
+        data: copyStaging(stagingOffset, dataBytes),
+      };
+    }
+    case FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER:
+      return {
+        type,
+        flags,
+        bufferId: view.getUint32(offset + 8, true),
+        dstOffset: Number(view.getBigUint64(offset + 16, true)),
+        sizeBytes: Number(view.getBigUint64(offset + 24, true)),
+        data: view.getUint32(offset + 32, true),
       };
     default:
       throw new RangeError(`unknown fex_gpu_v1 Vulkan opcode: 0x${type.toString(16)}`);
@@ -3249,6 +3276,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           state.bufferShadow.delete(cmd.bufferId);
           break;
         }
+        case FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER:
         case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
           const buf = state.buffers.get(cmd.bufferId);
           const dataLen = cmd.data?.byteLength || 0;
@@ -3256,14 +3284,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const bufLimit = state.bufferSizes.get(cmd.bufferId) || 0;
           const bufSize = Math.max(bufLimit, dstOff + dataLen);
           let shadow = state.bufferShadow.get(cmd.bufferId);
-          if (dataLen > 0 && bufSize <= 64 * 1024 * 1024) {
-            if (!shadow || shadow.byteLength < bufSize) {
-              const grown = new Uint8Array(bufSize);
-              if (shadow) grown.set(shadow);
-              shadow = grown;
-              state.bufferShadow.set(cmd.bufferId, shadow);
+          if (dataLen > 0) {
+            if (bufSize <= 64 * 1024 * 1024) {
+              if (!shadow || shadow.byteLength < bufSize) {
+                const grown = new Uint8Array(bufSize);
+                if (shadow) grown.set(shadow);
+                shadow = grown;
+                state.bufferShadow.set(cmd.bufferId, shadow);
+              }
+              shadow.set(cmd.data, dstOff);
+            } else {
+              state.bufferShadow.delete(cmd.bufferId);
+              shadow = null;
             }
-            shadow.set(cmd.data, dstOff);
           }
           if (buf && dataLen > 0 && (bufLimit <= 0 || dstOff < bufLimit)) {
             if (didRecordEncoderWork) {
@@ -3290,6 +3323,69 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   padded.set(cmd.data.subarray(0, copyCount), leadPad);
                 }
                 device.queue.writeBuffer(buf, alignedOff, padded);
+              }
+            }
+          }
+          break;
+        }
+        case FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER: {
+          const buf = getBufferFast(cmd.bufferId);
+          const bufLimit = state.bufferSizes.get(cmd.bufferId) || 0;
+          const rawOff = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
+          const dstOff = rawOff & ~3;
+          const rawSize = cmd.sizeBytes;
+          const isWhole = rawSize === 0xffffffff || rawSize >= 0xffffffffffff;
+          let fillSize = isWhole
+            ? Math.max(0, (bufLimit - dstOff) & ~3)
+            : (Number.isFinite(rawSize) ? Math.max(0, Math.trunc(rawSize)) & ~3 : 0);
+          if (bufLimit > 0) {
+            fillSize = Math.min(fillSize, Math.max(0, (bufLimit - dstOff) & ~3));
+          }
+          if (fillSize > 0) {
+            const fillVal = cmd.data >>> 0;
+            const bufSize = Math.max(bufLimit, dstOff + fillSize);
+            let shadow = state.bufferShadow.get(cmd.bufferId);
+            if (shadow) {
+              if (bufSize <= 64 * 1024 * 1024) {
+                if (shadow.byteLength < bufSize) {
+                  const grown = new Uint8Array(bufSize);
+                  grown.set(shadow);
+                  shadow = grown;
+                  state.bufferShadow.set(cmd.bufferId, shadow);
+                }
+                const b0 = fillVal & 0xff;
+                const b1 = (fillVal >>> 8) & 0xff;
+                const b2 = (fillVal >>> 16) & 0xff;
+                const b3 = (fillVal >>> 24) & 0xff;
+                if (b0 === b1 && b1 === b2 && b2 === b3) {
+                  shadow.fill(b0, dstOff, dstOff + fillSize);
+                } else {
+                  const sv = new DataView(shadow.buffer, shadow.byteOffset, shadow.byteLength);
+                  for (let off = dstOff; off + 4 <= dstOff + fillSize; off += 4) {
+                    sv.setUint32(off, fillVal, true);
+                  }
+                }
+              } else {
+                state.bufferShadow.delete(cmd.bufferId);
+              }
+            }
+            if (buf) {
+              const enc = ensureEncoder();
+              if (fillVal === 0 && typeof enc?.clearBuffer === "function") {
+                enc.clearBuffer(buf, dstOff, fillSize);
+                didRecordEncoderWork = true;
+              } else {
+                if (didRecordEncoderWork) {
+                  flushEncoder();
+                }
+                const chunkBytes = Math.min(fillSize, 1024 * 1024);
+                const words = new Uint32Array(chunkBytes >>> 2);
+                words.fill(fillVal);
+                for (let written = 0; written < fillSize; written += chunkBytes) {
+                  const len = Math.min(chunkBytes, fillSize - written);
+                  const slice = len === chunkBytes ? words : words.subarray(0, len >>> 2);
+                  device.queue.writeBuffer(buf, dstOff + written, copyNonShared(slice));
+                }
               }
             }
           }
@@ -4691,6 +4787,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               Math.min(maxWg, cmd.groupY >>> 0),
               Math.min(maxWg, cmd.groupZ >>> 0),
             );
+            if (state.bufferShadow.size > 0 && cmdBoundDescriptorSets.size > 0) {
+              for (const rec of cmdBoundDescriptorSets.values()) {
+                const entries = rec?.bg?.entriesByBinding;
+                if (!(entries instanceof Map)) continue;
+                for (const e of entries.values()) {
+                  if (e?.isStorage && e.bufferId) state.bufferShadow.delete(e.bufferId);
+                }
+              }
+            }
             didDrawSincePush = true;
           }
           break;
@@ -4768,6 +4873,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               const pass = ensureCompute();
               if (typeof pass.dispatchWorkgroupsIndirect === "function") {
                 pass.dispatchWorkgroupsIndirect(buf, baseOff);
+              }
+              if (state.bufferShadow.size > 0 && cmdBoundDescriptorSets.size > 0) {
+                for (const rec of cmdBoundDescriptorSets.values()) {
+                  const entries = rec?.bg?.entriesByBinding;
+                  if (!(entries instanceof Map)) continue;
+                  for (const e of entries.values()) {
+                    if (e?.isStorage && e.bufferId) state.bufferShadow.delete(e.bufferId);
+                  }
+                }
               }
               didDrawSincePush = true;
             }
@@ -4929,6 +5043,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
               }
               didRecordEncoderWork = true;
+              state.bufferShadow.delete(cmd.dstBufferId);
             }
           }
           break;
@@ -5577,10 +5692,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               didRecordEncoderWork = true;
             }
             const srcShadow = state.bufferShadow.get(cmd.srcBufferId);
-            if (srcShadow && rawSrcOff < srcShadow.byteLength) {
-              const copyLen = Math.min(cmd.sizeBytes, srcShadow.byteLength - rawSrcOff);
+            if (srcShadow && rawSrcOff + cmd.sizeBytes <= srcShadow.byteLength) {
+              const copyLen = dstLimit > 0
+                ? Math.max(0, Math.min(cmd.sizeBytes, dstLimit - rawDstOff))
+                : cmd.sizeBytes;
               const dstBufSize = Math.max(
-                state.bufferSizes.get(cmd.dstBufferId) || 0,
+                dstLimit || 0,
                 rawDstOff + copyLen,
               );
               if (copyLen > 0 && dstBufSize <= 64 * 1024 * 1024) {
@@ -5595,7 +5712,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   srcShadow.subarray(rawSrcOff, rawSrcOff + copyLen),
                   rawDstOff,
                 );
+              } else if (dstBufSize > 64 * 1024 * 1024) {
+                state.bufferShadow.delete(cmd.dstBufferId);
               }
+            } else {
+              state.bufferShadow.delete(cmd.dstBufferId);
             }
           }
           break;
