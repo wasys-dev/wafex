@@ -633,7 +633,11 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 7);
     ExitProcess(7);
   }
+#if WOW64_NO_DRAW
+  static const float clear_color[4] = {16.0f / 255.0f, 32.0f / 255.0f, 64.0f / 255.0f, 1.0f};
+#else
   static const float clear_color[4] = {0.125f, 0.875f, 0.25f, 1.0f};
+#endif
   ctx->lpVtbl->ClearRenderTargetView(ctx, rtv, clear_color);
 
   D3D11_TEXTURE2D_DESC st_desc;
@@ -666,7 +670,11 @@ void mainCRTStartup(void) {
   uint32_t center = *(const uint32_t*)(rows + 128u * mapped.RowPitch + 128u * 4u);
   ctx->lpVtbl->Unmap(ctx, staging, 0u);
   staging->lpVtbl->Release(staging);
+#if WOW64_NO_DRAW
+  if ((center & 0x00FFFFFFu) == 0u || ((center >> 8) & 0xFFu) >= 0x40u) {
+#else
   if ((center & 0x00FFFFFFu) == 0u || ((center >> 8) & 0xFFu) < 0xC0u) {
+#endif
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=pixel\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 10);

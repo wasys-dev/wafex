@@ -296,6 +296,7 @@ def main():
             "cmsghdrBytes": 16,
             "scmRightsCmsgLenInt": 20,
             "scmRightsCmsgSpaceInt": 24,
+            "wineserverPageSize": 4096,
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }

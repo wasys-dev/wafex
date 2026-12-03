@@ -1211,6 +1211,10 @@ def main():
         staged_wineserver_wasm64 = None
         if args.wineserver_wasm64 is not None:
             ws_src = args.wineserver_wasm64.resolve(strict=True)
+            if not ws_src.is_file():
+                raise ValueError(f"--wineserver-wasm64 must be a regular file: {ws_src}")
+            if ws_src.stat().st_size == 0:
+                raise ValueError(f"--wineserver-wasm64 must not be empty: {ws_src}")
             ws_dst = rootfs / "usr/local/bin/wineserver-wasm64"
             ws_dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ws_src, ws_dst)

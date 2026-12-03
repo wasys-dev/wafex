@@ -297,6 +297,8 @@ export class GeneratedCodeArena {
       this.#importObject = null;
       this.#free.length = 0;
       this.#bytes = 0;
+      this.#tableLength = 0;
+      this.#nextSlot = 1;
       this.#memory = null;
       this.#helpers = null;
       this.#table = null;

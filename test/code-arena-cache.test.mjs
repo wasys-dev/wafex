@@ -2055,3 +2055,84 @@ test("PersistentCodeCache defaults maxEntries to 16384 and avoids eviction thras
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache releases raw Wasm bytes/words after IDB commit and during ready hydration while preserving totalBytes and hits", async () => {
+  const store = new Map();
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const m1 = makeWasm64Module(11n);
+    const m2 = makeWasm64Module(12n);
+
+    // Round 1: retainedBytes tracks in-memory raw bytes before IDB commit, then drops to 0 on commit
+    const c1 = createPersistentCodeCache({ dbName: "w144-release-bytes", maxEntries: 64 });
+    await c1.ready;
+    c1.getOrCompile(m1);
+    c1.getOrCompile(m2);
+    assert.equal(c1.getStats().retainedBytes, m1.byteLength + m2.byteLength);
+    assert.equal(c1.getStats().totalBytes, m1.byteLength + m2.byteLength);
+
+    await c1.flush();
+    assert.equal(c1.getStats().retainedBytes, 0);
+    assert.equal(c1.getStats().totalBytes, m1.byteLength + m2.byteLength);
+    assert.ok(c1.getOrCompile(m1) instanceof WebAssembly.Module);
+    assert.equal(c1.getStats().hits, 1);
+    assert.equal(c1.getStats().bytesSaved, m1.byteLength);
+    await c1.close();
+    assert.equal(c1.getStats().retainedBytes, 0);
+    assert.equal(c1.getStats().totalBytes, 0);
+
+    // Round 2: ready hydration releases rawBytes immediately (retainedBytes === 0) while preserving hits/bytesSaved
+    const c2 = createPersistentCodeCache({ dbName: "w144-release-bytes", maxEntries: 64 });
+    await c2.ready;
+    assert.equal(c2.getStats().hydratedEntries, 2);
+    assert.equal(c2.getStats().retainedBytes, 0);
+    assert.equal(c2.getStats().totalBytes, m1.byteLength + m2.byteLength);
+    assert.ok(c2.getOrCompile(m2) instanceof WebAssembly.Module);
+    assert.equal(c2.getStats().hits, 1);
+    assert.equal(c2.getStats().bytesSaved, m2.byteLength);
+    await c2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
