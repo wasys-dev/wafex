@@ -14,7 +14,9 @@ EXPORTS
   FlushFileBuffers@4
   GetCurrentProcess@0
   GetModuleHandleA@4
+  GetProcAddress@8
   GetStdHandle@4
+  LoadLibraryA@4
   TerminateProcess@8
   WriteFile@20
 """
@@ -34,6 +36,11 @@ PROBE_C = r"""#include <stddef.h>
 #define WOW64_GUI 0
 #endif
 
+#ifndef WOW64_D3D9
+#define WOW64_D3D9 0
+#endif
+
+typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
 typedef uint32_t DWORD;
@@ -42,6 +49,7 @@ typedef uintptr_t WPARAM;
 typedef intptr_t LPARAM;
 typedef intptr_t LRESULT;
 typedef void* HANDLE;
+typedef void* HMODULE;
 typedef void* HINSTANCE;
 typedef void* HWND;
 typedef void* HICON;
@@ -54,9 +62,24 @@ __declspec(dllimport) void __stdcall ExitProcess(UINT uExitCode);
 __declspec(dllimport) BOOL __stdcall FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) HANDLE __stdcall GetCurrentProcess(void);
 __declspec(dllimport) HINSTANCE __stdcall GetModuleHandleA(LPCSTR lpModuleName);
+__declspec(dllimport) void* __stdcall GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
+__declspec(dllimport) HMODULE __stdcall LoadLibraryA(LPCSTR lpLibFileName);
 __declspec(dllimport) BOOL __stdcall TerminateProcess(HANDLE hProcess, UINT uExitCode);
 __declspec(dllimport) BOOL __stdcall WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
+
+#if WOW64_D3D9
+typedef struct IDirect3D9 IDirect3D9;
+typedef struct IDirect3D9Vtbl {
+  HRESULT (__stdcall *QueryInterface)(IDirect3D9*, const void*, void**);
+  uint32_t (__stdcall *AddRef)(IDirect3D9*);
+  uint32_t (__stdcall *Release)(IDirect3D9*);
+} IDirect3D9Vtbl;
+struct IDirect3D9 {
+  const IDirect3D9Vtbl* lpVtbl;
+};
+typedef IDirect3D9* (__stdcall *PFN_Direct3DCreate9)(UINT SDKVersion);
+#endif
 
 #if WOW64_GUI
 typedef LRESULT (__stdcall *WNDPROC)(HWND, UINT, WPARAM, LPARAM);
@@ -127,6 +150,31 @@ void mainCRTStartup(void) {
   DestroyWindow(hwnd);
   static const char ok_msg[] = "WOW64_GUI_PROBE_OK\n";
   print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
+#elif WOW64_D3D9
+  HMODULE d3d9_mod = LoadLibraryA("d3d9.dll");
+  if (!d3d9_mod) {
+    static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 1);
+    ExitProcess(1);
+  }
+  PFN_Direct3DCreate9 pDirect3DCreate9 = (PFN_Direct3DCreate9)GetProcAddress(d3d9_mod, "Direct3DCreate9");
+  if (!pDirect3DCreate9) {
+    static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 2);
+    ExitProcess(2);
+  }
+  IDirect3D9* d3d9 = pDirect3DCreate9(32u);
+  if (!d3d9) {
+    static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL\n";
+    print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+    TerminateProcess(GetCurrentProcess(), 3);
+    ExitProcess(3);
+  }
+  d3d9->lpVtbl->Release(d3d9);
+  static const char ok_msg[] = "WOW64_D3D9_PROBE_OK\n";
+  print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
 #else
   static const char msg[] = "WOW64_PROBE_OK\n";
   print_lit(msg, (DWORD)(sizeof(msg) - 1));
@@ -157,7 +205,9 @@ def find_tool(label: str, names: tuple[str, ...], fallbacks: tuple[str, ...] = (
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build standalone Win32 (i386) PE32 WoW64 probe executable")
     parser.add_argument("--output", required=True, help="Output .exe path")
-    parser.add_argument("--gui", action="store_true", help="Include 32-bit user32.dll RegisterClassExA/CreateWindowExA GUI probe")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--gui", action="store_true", help="Include 32-bit user32.dll RegisterClassExA/CreateWindowExA GUI probe")
+    mode.add_argument("--d3d9", action="store_true", help="Include 32-bit d3d9.dll Direct3DCreate9(32) probe")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
@@ -205,6 +255,7 @@ def main() -> None:
                 "-fno-stack-protector",
                 "-mno-stack-arg-probe",
                 f"-DWOW64_GUI={1 if args.gui else 0}",
+                f"-DWOW64_D3D9={1 if args.d3d9 else 0}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -237,7 +288,8 @@ def main() -> None:
             "subsystem": "WINDOWS_CUI",
             "entryPoint": "mainCRTStartup",
             "gui": bool(args.gui),
-            "marker": "WOW64_GUI_PROBE_OK" if args.gui else "WOW64_PROBE_OK",
+            "d3d9": bool(args.d3d9),
+            "marker": "WOW64_GUI_PROBE_OK" if args.gui else ("WOW64_D3D9_PROBE_OK" if args.d3d9 else "WOW64_PROBE_OK"),
             "dryRun": bool(args.dry_run),
             "output": str(out_path),
             "sizeBytes": 0 if out_bytes is None else len(out_bytes),
