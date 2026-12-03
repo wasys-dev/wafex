@@ -1494,13 +1494,13 @@ static void fexfn_impl_libvulkan_fex_vkCmdCopyBufferToImage(VkCommandBuffer a, V
   if (!f || e == 0) {
     return;
   }
-  auto local_regs = AllocHostBuf<VkBufferImageCopy>(e);
-  if (!local_regs ||
-      !FEXWasmReadThunkArguments(local_regs.get(), reinterpret_cast<uint64_t>(f),
-                                 static_cast<size_t>(e) * sizeof(VkBufferImageCopy))) {
+  VkBufferImageCopy stack_regs[16];
+  HostBuf<VkBufferImageCopy> heap_regs;
+  const VkBufferImageCopy* regs_ptr = ReadGuestArray(f, e, stack_regs, heap_regs);
+  if (!regs_ptr) {
     return;
   }
-  ::fex_vkCmdCopyBufferToImage(a, b, c, d, e, local_regs.get());
+  ::fex_vkCmdCopyBufferToImage(a, b, c, d, e, regs_ptr);
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkWaitForFences(VkDevice a, uint32_t b, const VkFence* c, VkBool32 d, uint64_t e) {
@@ -1508,12 +1508,13 @@ static VkResult fexfn_impl_libvulkan_fex_vkWaitForFences(VkDevice a, uint32_t b,
     return ::fex_vkWaitForFences(a, 0, nullptr, d, e);
   }
   if (!c) return VK_ERROR_INITIALIZATION_FAILED;
-  auto local_fences = AllocHostBuf<VkFence>(b);
-  if (!local_fences ||
-      !FEXWasmReadThunkArguments(local_fences.get(), reinterpret_cast<uint64_t>(c), static_cast<size_t>(b) * sizeof(VkFence))) {
+  VkFence stack_fences[16];
+  HostBuf<VkFence> heap_fences;
+  const VkFence* fences_ptr = ReadGuestArray(c, b, stack_fences, heap_fences);
+  if (!fences_ptr) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  return ::fex_vkWaitForFences(a, b, local_fences.get(), d, e);
+  return ::fex_vkWaitForFences(a, b, fences_ptr, d, e);
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkResetFences(VkDevice a, uint32_t b, const VkFence* c) {
@@ -1521,12 +1522,13 @@ static VkResult fexfn_impl_libvulkan_fex_vkResetFences(VkDevice a, uint32_t b, c
     return ::fex_vkResetFences(a, 0, nullptr);
   }
   if (!c) return VK_ERROR_INITIALIZATION_FAILED;
-  auto local_fences = AllocHostBuf<VkFence>(b);
-  if (!local_fences ||
-      !FEXWasmReadThunkArguments(local_fences.get(), reinterpret_cast<uint64_t>(c), static_cast<size_t>(b) * sizeof(VkFence))) {
+  VkFence stack_fences[16];
+  HostBuf<VkFence> heap_fences;
+  const VkFence* fences_ptr = ReadGuestArray(c, b, stack_fences, heap_fences);
+  if (!fences_ptr) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  return ::fex_vkResetFences(a, b, local_fences.get());
+  return ::fex_vkResetFences(a, b, fences_ptr);
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkCreateFence(VkDevice a, const VkFenceCreateInfo* b, const void* c, VkFence* d) {
@@ -2552,17 +2554,15 @@ static void fexfn_impl_libvulkan_fex_vkCmdCopyBufferToImage2(
   if (!FEXWasmReadThunkArguments(&local_info, reinterpret_cast<uint64_t>(b), sizeof(local_info))) {
     return;
   }
-  HostBuf<VkBufferImageCopy2> local_regs;
+  VkBufferImageCopy2 stack_regs[16];
+  HostBuf<VkBufferImageCopy2> heap_regs;
   if (local_info.regionCount > 0 && local_info.pRegions) {
-    local_regs = AllocHostBuf<VkBufferImageCopy2>(local_info.regionCount);
-    if (!local_regs ||
-        !FEXWasmReadThunkArguments(local_regs.get(),
-                                   reinterpret_cast<uint64_t>(local_info.pRegions),
-                                   static_cast<size_t>(local_info.regionCount) *
-                                       sizeof(VkBufferImageCopy2))) {
+    const VkBufferImageCopy2* regs_ptr =
+        ReadGuestArray(local_info.pRegions, local_info.regionCount, stack_regs, heap_regs);
+    if (!regs_ptr) {
       return;
     }
-    local_info.pRegions = local_regs.get();
+    local_info.pRegions = regs_ptr;
   } else {
     local_info.pRegions = nullptr;
   }
@@ -2578,17 +2578,15 @@ static void fexfn_impl_libvulkan_fex_vkCmdCopyBuffer2(VkCommandBuffer a,
   if (!FEXWasmReadThunkArguments(&local_info, reinterpret_cast<uint64_t>(b), sizeof(local_info))) {
     return;
   }
-  HostBuf<VkBufferCopy2> local_regs;
+  VkBufferCopy2 stack_regs[16];
+  HostBuf<VkBufferCopy2> heap_regs;
   if (local_info.regionCount > 0 && local_info.pRegions) {
-    local_regs = AllocHostBuf<VkBufferCopy2>(local_info.regionCount);
-    if (!local_regs ||
-        !FEXWasmReadThunkArguments(local_regs.get(),
-                                   reinterpret_cast<uint64_t>(local_info.pRegions),
-                                   static_cast<size_t>(local_info.regionCount) *
-                                       sizeof(VkBufferCopy2))) {
+    const VkBufferCopy2* regs_ptr =
+        ReadGuestArray(local_info.pRegions, local_info.regionCount, stack_regs, heap_regs);
+    if (!regs_ptr) {
       return;
     }
-    local_info.pRegions = local_regs.get();
+    local_info.pRegions = regs_ptr;
   } else {
     local_info.pRegions = nullptr;
   }
@@ -2603,17 +2601,15 @@ static void fexfn_impl_libvulkan_fex_vkCmdBlitImage2(VkCommandBuffer a, const Vk
   if (!FEXWasmReadThunkArguments(&local_info, reinterpret_cast<uint64_t>(b), sizeof(local_info))) {
     return;
   }
-  HostBuf<VkImageBlit2> local_regs;
+  VkImageBlit2 stack_regs[16];
+  HostBuf<VkImageBlit2> heap_regs;
   if (local_info.regionCount > 0 && local_info.pRegions) {
-    local_regs = AllocHostBuf<VkImageBlit2>(local_info.regionCount);
-    if (!local_regs ||
-        !FEXWasmReadThunkArguments(local_regs.get(),
-                                   reinterpret_cast<uint64_t>(local_info.pRegions),
-                                   static_cast<size_t>(local_info.regionCount) *
-                                       sizeof(VkImageBlit2))) {
+    const VkImageBlit2* regs_ptr =
+        ReadGuestArray(local_info.pRegions, local_info.regionCount, stack_regs, heap_regs);
+    if (!regs_ptr) {
       return;
     }
-    local_info.pRegions = local_regs.get();
+    local_info.pRegions = regs_ptr;
   } else {
     local_info.pRegions = nullptr;
   }
