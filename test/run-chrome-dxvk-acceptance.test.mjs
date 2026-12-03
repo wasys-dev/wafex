@@ -1868,3 +1868,180 @@ write_png(${JSON.stringify(clearPng)}, "clear")
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py builds memory-bounded Chrome launch args and CDP input-probe sequence", () => {
+  const pyCheck = `
+import importlib.util, json
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+cmd_xvfb = mod.build_chrome_launch_command(9222, Path("/tmp/ud"), use_xvfb=True)
+cmd_headless = mod.build_chrome_launch_command(9223, Path("/tmp/ud2"), use_xvfb=False)
+seq = mod.build_input_probe_cdp_sequence({"x": 100.0, "y": 50.0, "width": 256.0, "height": 256.0})
+seq_default = mod.build_input_probe_cdp_sequence(None)
+
+class FakeLocator:
+    def bounding_box(self):
+        return {"x": 10.0, "y": 20.0, "width": 200.0, "height": 100.0}
+
+class FakePage:
+    def evaluate(self, js):
+        return True
+    def locator(self, sel):
+        assert sel == "#fex-display"
+        return FakeLocator()
+
+class FakeCdp:
+    def __init__(self):
+        self.calls = []
+    def send(self, method, params):
+        self.calls.append([method, params])
+
+cdp = FakeCdp()
+dispatched = mod.dispatch_input_probe_cdp(cdp, FakePage())
+print(json.dumps({
+    "cmd_xvfb": cmd_xvfb,
+    "cmd_headless": cmd_headless,
+    "seq": seq,
+    "seq_default": seq_default,
+    "dispatched": dispatched,
+    "cdp_calls": cdp.calls,
+}))
+`;
+  const res = execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" });
+  const data = JSON.parse(res);
+
+  assert.equal(data.cmd_xvfb.includes("--headless=new"), false);
+  assert.equal(data.cmd_headless.includes("--headless=new"), true);
+  for (const flag of [
+    "--enable-features=Vulkan",
+    "--enable-unsafe-webgpu",
+    "--disable-dev-shm-usage",
+    "--disable-extensions",
+    "--js-flags=--max-old-space-size=4096",
+  ]) {
+    assert.ok(data.cmd_xvfb.includes(flag), `missing flag ${flag}`);
+  }
+
+  assert.equal(data.seq.length, 5);
+  assert.deepEqual(
+    data.seq.map(([m, p]) => [m, p.type]),
+    [
+      ["Input.dispatchMouseEvent", "mouseMoved"],
+      ["Input.dispatchMouseEvent", "mousePressed"],
+      ["Input.dispatchMouseEvent", "mouseReleased"],
+      ["Input.dispatchKeyEvent", "keyDown"],
+      ["Input.dispatchKeyEvent", "keyUp"],
+    ],
+  );
+  assert.equal(data.seq[0][1].x, 228);
+  assert.equal(data.seq[0][1].y, 178);
+  assert.equal(data.seq_default[0][1].x, 640);
+  assert.equal(data.seq_default[0][1].y, 400);
+
+  assert.equal(data.dispatched, true);
+  assert.equal(data.cdp_calls.length, 5);
+  assert.equal(data.cdp_calls[0][1].x, 110);
+  assert.equal(data.cdp_calls[0][1].y, 70);
+  assert.equal(data.cdp_calls[3][1].code, "KeyA");
+});
+
+test("run-chrome-dxvk-acceptance.py collects codeCacheStats into round/summary JSON and tolerates missing __fexCodeCacheStats", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-cc-stats-"));
+  try {
+    const ccJson = path.join(dir, "cc-present.json");
+    fs.writeFileSync(
+      ccJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 24000,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+            codeCacheStats: { hits: 10, misses: 90, entries: 90, hydratedMs: 12.5 },
+          },
+          {
+            round: 2,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+            codeCacheStats: { hits: 85, misses: 15, entries: 105, hydratedMs: 4.2 },
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const evalRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", ccJson, "--profile", "wow64-probe", "--rounds", "2"],
+      { encoding: "utf8" },
+    );
+    assert.equal(evalRes.status, 0, evalRes.stderr);
+    const summary = JSON.parse(evalRes.stdout);
+    assert.equal(summary.ok, true);
+    assert.deepEqual(summary.rounds[0].codeCacheStats, { hits: 10, misses: 90, entries: 90, hydratedMs: 12.5 });
+    assert.deepEqual(summary.rounds[1].codeCacheStats, { hits: 85, misses: 15, entries: 105, hydratedMs: 4.2 });
+    assert.deepEqual(summary.codeCacheStats, { hits: 85, misses: 15, entries: 105, hydratedMs: 4.2 });
+
+    const pyHelperCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class PresentPage:
+    def evaluate(self, js):
+        return {"hits": 42, "misses": 3, "entries": 45}
+
+class ThrowingPage:
+    def evaluate(self, js):
+        raise RuntimeError("legacy runtime")
+
+class EmptyPage:
+    def evaluate(self, js):
+        return None
+
+present = mod.read_code_cache_stats_from_page(PresentPage())
+throwing = mod.read_code_cache_stats_from_page(ThrowingPage())
+empty = mod.read_code_cache_stats_from_page(EmptyPage())
+print(json.dumps({
+    "present": present,
+    "throwing": throwing,
+    "empty": empty,
+    "line": mod.format_code_cache_stats_line(present),
+    "none_line": mod.format_code_cache_stats_line(empty),
+}))
+`;
+    const helperRes = execFileSync("python3", ["-c", pyHelperCheck], { encoding: "utf8" });
+    const helperData = JSON.parse(helperRes);
+    assert.deepEqual(helperData.present, { hits: 42, misses: 3, entries: 45 });
+    assert.equal(helperData.throwing, null);
+    assert.equal(helperData.empty, null);
+    assert.equal(helperData.line, 'CODE_CACHE_STATS: {"entries": 45, "hits": 42, "misses": 3}');
+    assert.equal(helperData.none_line, null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

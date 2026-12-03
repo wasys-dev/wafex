@@ -260,6 +260,8 @@ def main():
         "serverDirContract": {
             "dirPattern": "/tmp/.wine-<uid>/server-<st_dev>-<st_ino>",
             "fallbackPattern": "/tmp/wine-XXXXXX/server-<st_dev>-<st_ino>",
+            "requiredWineDirMode": "0700",
+            "symlinkBridge": "/tmp/.wine-<uid>/server-<st_dev>-<st_ino> -> <actual_server_dir>",
             "requiresSocketWaitBeforeClient": True,
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),

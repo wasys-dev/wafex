@@ -1214,6 +1214,7 @@ export function createVulkanWebGPUExecutor({
     imageViewMeta: new Map(),
     samplers: new Map(),
     unnormalizedSamplers: new Set(),
+    comparisonSamplers: new Set(),
     setLayouts: new Map(),
     bindGroupLayoutCache: new Map(),
     vertexLayouts: new Map(),
@@ -2264,12 +2265,14 @@ export function createVulkanWebGPUExecutor({
                 const e = bg.entriesByBinding?.get(binding);
                 if (spec.kind === "sampler" || spec.kind === "comparisonSampler") {
                   const isCmp = spec.kind === "comparisonSampler";
+                  const hasSmp = e?.kind === "sampler" && state.samplers.has(e.samplerId);
+                  const cmpMatches = hasSmp && isCmp === state.comparisonSamplers.has(e.samplerId);
                   const smp =
-                    (e?.kind === "sampler" ? state.samplers.get(e.samplerId) : null) ??
+                    (cmpMatches ? state.samplers.get(e.samplerId) : null) ??
                     (isCmp ? getDummyComparisonSampler() : getDummySampler());
                   if (smp) {
                     entries.push({ binding, resource: smp });
-                    sigParts.push(`${binding}:${isCmp ? "sc" : "s"}:${e?.samplerId ?? "dummy"}`);
+                    sigParts.push(`${binding}:${isCmp ? "sc" : "s"}:${cmpMatches ? e.samplerId : "dummy"}`);
                   }
                 } else if (spec.kind === "texture" || spec.kind === "storageTexture") {
                   const isStorage = spec.kind === "storageTexture";
@@ -3122,8 +3125,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (texFormat === "rgba8unorm" || hasStorageUsage) {
             texUsage |= 0x0008; // STORAGE_BINDING
           }
+          const isBc = texFormat.startsWith("bc");
+          const imgW = isBc ? Math.max(4, (Math.max(1, cmd.width) + 3) & ~3) : Math.max(1, cmd.width);
+          const imgH = isBc ? Math.max(4, (Math.max(1, cmd.height) + 3) & ~3) : Math.max(1, cmd.height);
           const tex = createTextureWithViewFormats({
-            size: [Math.max(1, cmd.width), Math.max(1, cmd.height), 1],
+            size: [imgW, imgH, 1],
             format: texFormat,
             usage: texUsage,
             ...(cmd.mipLevels > 1 ? { mipLevelCount: cmd.mipLevels } : {}),
@@ -3134,11 +3140,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           state.imageMeta.set(cmd.imageId, {
             format: texFormat,
             vkFormat: cmd.format,
-            width: Math.max(1, cmd.width),
-            height: Math.max(1, cmd.height),
+            width: imgW,
+            height: imgH,
             depthOrLayers: 1,
             mipLevels: cmd.mipLevels || 1,
-            isCompressed: texFormat.startsWith("bc"),
+            isCompressed: isBc,
           });
           break;
         }
@@ -3163,8 +3169,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           const rawSamples = cmd.samples > 1 ? cmd.samples : (((cmd.flags >> 8) & 0xff) > 1 ? ((cmd.flags >> 8) & 0xff) : 1);
           const sampleCount = dimension === "2d" && rawSamples > 1 ? 4 : 1;
-          const width = Math.max(1, cmd.width || 1);
-          const height = dimension === "1d" ? 1 : Math.max(1, cmd.height || 1);
+          const rawW = Math.max(1, cmd.width || 1);
+          const rawH = dimension === "1d" ? 1 : Math.max(1, cmd.height || 1);
+          const width = isCompressed ? Math.max(4, (rawW + 3) & ~3) : rawW;
+          const height = isCompressed && dimension !== "1d" ? Math.max(4, (rawH + 3) & ~3) : rawH;
           const depthOrLayers = dimension === "1d" || sampleCount > 1 ? 1 : Math.max(1, cmd.depthOrLayers || 1);
           const mipLevels = dimension === "1d" || sampleCount > 1 ? 1 : Math.max(1, cmd.mipLevels || 1);
           const isCube = dimension === "2d" && (cmd.flags & 1) !== 0 && depthOrLayers >= 6;
@@ -3273,19 +3281,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         }
         case FexGpuVulkanOpcode.VK_CREATE_SAMPLER: {
-          const magFilter = cmd.magFilter === 0 ? "nearest" : "linear";
-          const minFilter = cmd.minFilter === 0 ? "nearest" : "linear";
-          const mipmapFilter = cmd.mipmapMode === 0 ? "nearest" : "linear";
+          const unfilterable = Boolean(cmd.unfilterable) || (cmd.flags & 4) !== 0;
+          const compareEnable = Boolean(cmd.compareEnable) || (cmd.flags & 2) !== 0;
+          const magFilter = unfilterable || cmd.magFilter === 0 ? "nearest" : "linear";
+          const minFilter = unfilterable || cmd.minFilter === 0 ? "nearest" : "linear";
+          const mipmapFilter = unfilterable || cmd.mipmapMode === 0 ? "nearest" : "linear";
           const mapAddr = (m) =>
             m === 0 ? "repeat" : m === 1 ? "mirror-repeat" : "clamp-to-edge";
           const addressModeU = mapAddr(cmd.addressModeU ?? 2);
           const addressModeV = mapAddr(cmd.addressModeV ?? cmd.addressModeU ?? 2);
           const addressModeW = mapAddr(cmd.addressModeW ?? cmd.addressModeU ?? 2);
           const allLinear = magFilter === "linear" && minFilter === "linear" && mipmapFilter === "linear";
+          const rawAniso = Number.isFinite(cmd.maxAnisotropy) ? cmd.maxAnisotropy : 1;
           const maxAnisotropy =
-            allLinear && cmd.maxAnisotropy > 1
-              ? Math.min(16, Math.max(1, Math.round(cmd.maxAnisotropy)))
+            !compareEnable && !unfilterable && allLinear && rawAniso > 1
+              ? Math.min(16, Math.max(1, Math.round(rawAniso)))
               : 1;
+          const compareOp = compareEnable ? (VK_COMPARE_OPS[cmd.compareOp] || "less-equal") : null;
           const sampler = device.createSampler?.({
             magFilter,
             minFilter,
@@ -3293,9 +3305,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             addressModeU,
             addressModeV,
             addressModeW,
+            ...(compareOp ? { compare: compareOp } : {}),
             ...(maxAnisotropy > 1 ? { maxAnisotropy } : {}),
           }) ?? {};
           state.samplers.set(cmd.samplerId, sampler);
+          if (compareOp) {
+            state.comparisonSamplers.add(cmd.samplerId);
+          } else {
+            state.comparisonSamplers.delete(cmd.samplerId);
+          }
           if ((cmd.flags & 1) !== 0) {
             state.unnormalizedSamplers.add(cmd.samplerId);
           } else {
@@ -3308,28 +3326,35 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (tex && cmd.width > 0 && cmd.height > 0 && cmd.data?.byteLength > 0 && typeof device.queue?.writeTexture === "function") {
             const meta = state.imageMeta.get(cmd.imageId);
             const isCompressed = meta ? meta.isCompressed : (cmd.flags & 1) !== 0;
+            const mipLevel = Math.min(cmd.mipLevel || 0, Math.max(0, (meta?.mipLevels || 1) - 1));
+            const mipW = meta?.width ? Math.max(1, meta.width >> mipLevel) : cmd.width;
+            const mipH = meta?.height ? Math.max(1, meta.height >> mipLevel) : cmd.height;
+            const copyW = Math.max(1, Math.min(cmd.width, mipW));
+            const copyH = Math.max(1, Math.min(cmd.height, mipH));
+            const arrayLayer = Math.min(cmd.arrayLayer || 0, Math.max(0, (meta?.depthOrLayers || 1) - 1));
             const rowsPerImage = isCompressed
-              ? Math.max(1, Math.ceil(cmd.height / 4))
-              : Math.max(1, cmd.height);
+              ? Math.max(1, Math.ceil(copyH / 4))
+              : copyH;
             const copySize = isCompressed
-              ? [Math.max(4, (cmd.width + 3) & ~3), Math.max(4, (cmd.height + 3) & ~3), 1]
-              : [Math.max(1, cmd.width), Math.max(1, cmd.height), 1];
+              ? [Math.max(4, (copyW + 3) & ~3), Math.max(4, (copyH + 3) & ~3), 1]
+              : [copyW, copyH, 1];
             const dst = {
               texture: tex,
-              mipLevel: cmd.mipLevel || 0,
-              origin: { x: 0, y: 0, z: cmd.arrayLayer || 0 },
+              mipLevel,
+              origin: { x: 0, y: 0, z: arrayLayer },
             };
             const blockBytes =
               meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
             const bytesPerRow = isCompressed
-              ? Math.max(1, Math.ceil(cmd.width / 4)) * blockBytes
-              : (cmd.bytesPerRow || Math.max(1, cmd.width) * 4);
+              ? Math.max(1, Math.ceil(copyW / 4)) * blockBytes
+              : (cmd.bytesPerRow || copyW * 4);
             const neededBytes = bytesPerRow * rowsPerImage;
             const rawData = copyNonShared(cmd.data);
-            const uploadData =
-              !isCompressed && rawData.byteLength < neededBytes
-                ? new Uint8Array(neededBytes)
-                : rawData;
+            let uploadData = rawData;
+            if (rawData.byteLength < neededBytes) {
+              uploadData = new Uint8Array(neededBytes);
+              if (isCompressed) uploadData.set(rawData);
+            }
             device.queue.writeTexture(
               dst,
               uploadData,
@@ -5190,10 +5215,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ) {
               break;
             }
-            const srcTexW = srcMeta?.width || srcTex.width || 0;
-            const srcTexH = srcMeta?.height || srcTex.height || 0;
-            const dstTexW = dstIsSwapchain ? (sc?.width || dstTex.width || 0) : (dstMeta?.width || dstTex.width || 0);
-            const dstTexH = dstIsSwapchain ? (sc?.height || dstTex.height || 0) : (dstMeta?.height || dstTex.height || 0);
+            const srcMip = Math.min(Math.max(0, cmd.srcMip || 0), Math.max(0, (srcMeta?.mipLevels || 1) - 1));
+            const dstMip = Math.min(Math.max(0, cmd.dstMip || 0), Math.max(0, (dstMeta?.mipLevels || 1) - 1));
+            const srcLayer = Math.min(Math.max(0, cmd.srcLayer || 0), Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
+            const dstLayer = dstIsSwapchain ? 0 : Math.min(Math.max(0, cmd.dstLayer || 0), Math.max(0, (dstMeta?.depthOrLayers || 1) - 1));
+            const rawSrcW = srcMeta?.width || srcTex.width || 0;
+            const rawSrcH = srcMeta?.height || srcTex.height || 0;
+            const rawDstW = dstIsSwapchain ? (sc?.width || dstTex.width || 0) : (dstMeta?.width || dstTex.width || 0);
+            const rawDstH = dstIsSwapchain ? (sc?.height || dstTex.height || 0) : (dstMeta?.height || dstTex.height || 0);
+            const srcTexW = rawSrcW > 0 ? Math.max(1, rawSrcW >> srcMip) : 0;
+            const srcTexH = rawSrcH > 0 ? Math.max(1, rawSrcH >> srcMip) : 0;
+            const dstTexW = rawDstW > 0 ? Math.max(1, rawDstW >> dstMip) : 0;
+            const dstTexH = rawDstH > 0 ? Math.max(1, rawDstH >> dstMip) : 0;
             if (
               (srcTexW > 0 && srcX >= srcTexW) ||
               (srcTexH > 0 && srcY >= srcTexH) ||
@@ -5246,8 +5279,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
             } else if (formatMatches && !flipX && !flipY) {
               ensureEncoder().copyTextureToTexture?.(
-                { texture: srcTex, origin: { x: srcX, y: srcY, z: 0 } },
-                { texture: dstTex, origin: { x: dstX, y: dstY, z: 0 } },
+                { texture: srcTex, mipLevel: srcMip, origin: { x: srcX, y: srcY, z: srcLayer } },
+                { texture: dstTex, mipLevel: dstMip, origin: { x: dstX, y: dstY, z: dstLayer } },
                 { width: Math.min(clampedSrcW, dstW), height: Math.min(clampedSrcH, dstH), depthOrArrayLayers: 1 },
               );
               didRecordEncoderWork = true;
@@ -5367,6 +5400,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.dummyComparisonSampler = null;
     state.samplers.clear();
     state.unnormalizedSamplers.clear();
+    state.comparisonSamplers.clear();
     for (const slot of state.pushConstantSlots) slot?.buffer?.destroy?.();
     state.pushConstantSlots = [];
     state.pushConstantBuffer = null;

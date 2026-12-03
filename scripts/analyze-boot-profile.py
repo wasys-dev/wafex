@@ -16,6 +16,10 @@ RE_PREFIX_TS = re.compile(r"\[\+\s*([0-9]+(?:\.[0-9]+)?)s\]")
 RE_XWAYLAND = re.compile(r"\bDXVK_XWAYLAND_READY=\d+\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_EXPLORER = re.compile(r"\bDXVK_EXPLORER_READY=\d+\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_WINE_READY = re.compile(r"\bWINE_READY_OK=\d+")
+RE_WINESERVER_READY = re.compile(r"\bDXVK_WINESERVER_READY=(\d+)\b(.*)")
+RE_WINESERVER_SOCK = re.compile(r"\bDXVK_WINESERVER_SOCK=(\S+)")
+RE_WINEPREFIX_STAT = re.compile(r"\bDXVK_WINEPREFIX_STAT\s+(.*)")
+RE_CODE_CACHE_STATS = re.compile(r"\bCODE_CACHE_STATS:\s*(\{.*\}|\[.*\])")
 RE_APP_EXIT = re.compile(r"\bDXVK_APP_EXIT=(-?\d+)\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_DXVK_TIMING = re.compile(
     r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
@@ -64,6 +68,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     mmap_eexist_by_tid: dict[str, int] = defaultdict(int)
     total_mmap_events = 0
     total_mmap_eexist = 0
+    wineserver_info: dict[str, Any] = {
+        "ready": None,
+        "elapsed_s": None,
+        "reason": None,
+        "sock": None,
+        "wineprefix_stat": None,
+    }
+    code_cache_stats: Any = None
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -75,6 +87,25 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             stages["explorer_s"] = float(m.group(1))
         if RE_WINE_READY.search(line) and stages["wine_ready_ts_s"] is None and ts_s is not None:
             stages["wine_ready_ts_s"] = ts_s
+        if m := RE_WINESERVER_READY.search(line):
+            wineserver_info["ready"] = m.group(1) == "1"
+            kv = parse_kv_fields(m.group(2))
+            if "elapsed" in kv:
+                try:
+                    wineserver_info["elapsed_s"] = float(kv["elapsed"].rstrip("s"))
+                except ValueError:
+                    pass
+            if "reason" in kv:
+                wineserver_info["reason"] = kv["reason"]
+        if m := RE_WINESERVER_SOCK.search(line):
+            wineserver_info["sock"] = m.group(1)
+        if m := RE_WINEPREFIX_STAT.search(line):
+            wineserver_info["wineprefix_stat"] = parse_kv_fields(m.group(1))
+        if m := RE_CODE_CACHE_STATS.search(line):
+            try:
+                code_cache_stats = json.loads(m.group(1))
+            except json.JSONDecodeError:
+                pass
         if m := RE_APP_EXIT.search(line):
             stages["app_exit_code"] = int(m.group(1))
             stages["app_s"] = float(m.group(2))
@@ -164,6 +195,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "total_eexist_retries": total_mmap_eexist,
             "eexist_by_tid": mmap_tid_list,
         },
+        "wineserver": wineserver_info,
+        "code_cache_stats": code_cache_stats,
     }
 
 
@@ -276,6 +309,22 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"| {row['tid']} | {row['eexist_retries']} |")
     if not report["mmap"]["eexist_by_tid"]:
         lines.append("| - | 0 |")
+
+    ws = report.get("wineserver") or {}
+    if any(ws.get(k) is not None for k in ("ready", "sock", "wineprefix_stat")):
+        lines += [
+            "",
+            "### Wineserver Diagnostics",
+            f"- ready: `{ws.get('ready')}` (elapsed_s=`{ws.get('elapsed_s')}`, reason=`{ws.get('reason')}`)",
+            f"- sock: `{ws.get('sock')}`",
+            f"- wineprefix_stat: `{json.dumps(ws.get('wineprefix_stat'), sort_keys=True)}`",
+        ]
+    if report.get("code_cache_stats") is not None:
+        lines += [
+            "",
+            "### Code Cache Stats",
+            f"`{json.dumps(report['code_cache_stats'], sort_keys=True)}`",
+        ]
 
     return "\n".join(lines)
 

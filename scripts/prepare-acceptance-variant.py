@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 
 PROFILE_DEFAULT_TARGETS = {
@@ -67,10 +68,59 @@ WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 WINE_USER_REG_TARGET = "/tmp/wineprefix/user.reg"
 
 WINESERVER_WASM64_WRAPPER = """#!/bin/sh
+has_f=0
 for a in "$@"; do
-  [ "$a" = "-f" ] && exec /usr/local/bin/wineserver-wasm64 "$@"
+  [ "$a" = "-f" ] && has_f=1 && break
 done
-exec /usr/local/bin/wineserver-wasm64 -f "$@"
+if [ "$has_f" -eq 0 ]; then
+  set -- -f "$@"
+fi
+ws_bin="${WINESERVER_WASM64_BIN:-/usr/local/bin/wineserver-wasm64}"
+prefix_dir="${WINEPREFIX:-/tmp/wineprefix}"
+tmp_root="${WINESERVER_TMP_ROOT:-/tmp}"
+uid_val="$(id -u 2>/dev/null || echo 0)"
+expected_wine_dir="$tmp_root/.wine-$uid_val"
+if [ -d "$prefix_dir" ] && command -v stat >/dev/null 2>&1; then
+  "$ws_bin" "$@" &
+  ws_pid=$!
+  dev_hex="$(stat -c '%D' "$prefix_dir" 2>/dev/null || true)"
+  ino_dec="$(stat -c '%i' "$prefix_dir" 2>/dev/null || true)"
+  if [ -n "$dev_hex" ] && [ -n "$ino_dec" ]; then
+    ino_hex="$(printf '%x' "$ino_dec" 2>/dev/null || true)"
+    expected_srv="server-${dev_hex}-${ino_hex}"
+    i=0
+    while [ "$i" -lt 200 ]; do
+      for sock in "$tmp_root"/.wine-*/server-*/socket "$tmp_root"/wine-*/server-*/socket; do
+        if [ -S "$sock" ] || [ -e "$sock" ]; then
+          actual_srv_dir="${sock%/socket}"
+          actual_wine_dir="${actual_srv_dir%/*}"
+          actual_srv_name="${actual_srv_dir##*/}"
+          chmod 0700 "$actual_wine_dir" 2>/dev/null || true
+          if [ "$actual_wine_dir" != "$expected_wine_dir" ] || [ "$actual_srv_name" != "$expected_srv" ]; then
+            mkdir -p "$expected_wine_dir/$expected_srv" 2>/dev/null || true
+            chmod 0700 "$expected_wine_dir" "$expected_wine_dir/$expected_srv" 2>/dev/null || true
+            ln -f "$sock" "$expected_wine_dir/$expected_srv/socket" 2>/dev/null || \
+              ln -sf "$sock" "$expected_wine_dir/$expected_srv/socket" 2>/dev/null || true
+            if [ -e "$actual_srv_dir/lock" ]; then
+              ln -f "$actual_srv_dir/lock" "$expected_wine_dir/$expected_srv/lock" 2>/dev/null || \
+                ln -sf "$actual_srv_dir/lock" "$expected_wine_dir/$expected_srv/lock" 2>/dev/null || true
+            fi
+          fi
+          wait "$ws_pid"
+          exit $?
+        fi
+      done
+      if ! kill -0 "$ws_pid" 2>/dev/null; then
+        break
+      fi
+      sleep 0.05 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+  fi
+  wait "$ws_pid"
+  exit $?
+fi
+exec "$ws_bin" "$@"
 """
 
 FAST_WINE_X11_RUN = """#!/bin/sh
@@ -206,6 +256,53 @@ def validate_wineserver_binary(ws_path: Path) -> None:
         raise ValueError(
             f"--wineserver-wasm64 must be a valid Wasm (\\0asm) or ELF binary: {ws_path}"
         )
+
+
+def extract_wow64_pe_from_debs(deb_paths: list[Path], stage_dir: Path) -> list[tuple[Path, str, str]]:
+    """Extract i386-windows Wine PE DLLs/binaries from .deb packages for WoW64 injection."""
+    out: list[tuple[Path, str, str]] = []
+    seen_names: set[str] = set()
+    for idx, deb_path in enumerate(deb_paths):
+        extract_root = stage_dir / f"deb-{idx}"
+        extract_root.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["dpkg-deb", "-x", str(deb_path), str(extract_root)], check=True)
+        for i386_dir in sorted(extract_root.glob("usr/lib/**/i386-windows")):
+            if not i386_dir.is_dir():
+                continue
+            for item in sorted(i386_dir.iterdir()):
+                if not item.is_file() or item.is_symlink():
+                    continue
+                if item.name in seen_names:
+                    continue
+                seen_names.add(item.name)
+                out.append((item, f"/usr/lib/x86_64-linux-gnu/wine/i386-windows/{item.name}", "0100755"))
+                out.append((item, f"/tmp/wineprefix/drive_c/windows/syswow64/{item.name}", "0100755"))
+    return out
+
+
+def extract_dxvk_x32_from_tarball(tarball_path: Path, stage_dir: Path) -> list[tuple[Path, str, str]]:
+    """Extract 32-bit DXVK DLLs (x32/*.dll) from a DXVK tarball for syswow64 injection."""
+    x32_dir = stage_dir / "dxvk-x32"
+    x32_dir.mkdir(parents=True, exist_ok=True)
+    out: list[tuple[Path, str, str]] = []
+    seen: set[str] = set()
+    with tarfile.open(tarball_path, "r:*") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            parts = Path(member.name).parts
+            if len(parts) >= 2 and parts[-2] == "x32" and parts[-1].lower().endswith(".dll"):
+                dll_name = parts[-1]
+                if dll_name in seen:
+                    continue
+                seen.add(dll_name)
+                src_fh = tf.extractfile(member)
+                if src_fh is None:
+                    continue
+                dst_file = x32_dir / dll_name
+                dst_file.write_bytes(src_fh.read())
+                out.append((dst_file, f"/tmp/wineprefix/drive_c/windows/syswow64/{dll_name}", "0100755"))
+    return out
 
 
 def dump_ext4_file(image_path: Path, ext4_path: str, host_dst: Path) -> None:
@@ -478,6 +575,23 @@ def main() -> None:
         help="Inject replacement wineserver64 (Wasm \\0asm or ELF) after backing up existing /usr/lib/wine/wineserver64.",
     )
     parser.add_argument(
+        "--wow64-deb",
+        type=Path,
+        action="append",
+        default=[],
+        help="Extract i386-windows Wine PE DLLs from .deb and inject into i386-windows and syswow64 (repeatable).",
+    )
+    parser.add_argument(
+        "--include-wow64",
+        action="store_true",
+        help="Enable WoW64 32-bit DLL injection (auto-detects dxvk-2.4.1.tar.gz x32/*.dll if --dxvk-tarball is omitted).",
+    )
+    parser.add_argument(
+        "--dxvk-tarball",
+        type=Path,
+        help="Optional DXVK tarball path from which x32/*.dll are extracted into syswow64 when WoW64 is enabled.",
+    )
+    parser.add_argument(
         "--pre-check",
         action="store_true",
         help="Inspect ext4 free blocks/inodes via debugfs stats and fail fast if headroom is insufficient.",
@@ -540,9 +654,27 @@ def main() -> None:
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
     fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot)
 
-    if not args.profile and not injections and not removals and not fast_fontconfig and not fast_wine_x11 and ws_src is None and not args.pre_check:
+    wow64_debs: list[Path] = []
+    for raw_deb in args.wow64_deb:
+        deb_p = raw_deb.resolve(strict=True)
+        if not deb_p.is_file():
+            raise ValueError(f"--wow64-deb must be a regular file: {deb_p}")
+        wow64_debs.append(deb_p)
+
+    include_wow64 = bool(args.include_wow64 or wow64_debs)
+    dxvk_tarball_path: Path | None = None
+    if args.dxvk_tarball is not None:
+        dxvk_tarball_path = args.dxvk_tarball.resolve(strict=True)
+        if not dxvk_tarball_path.is_file():
+            raise ValueError(f"--dxvk-tarball must be a regular file: {dxvk_tarball_path}")
+    elif include_wow64:
+        default_dxvk = Path(__file__).resolve().parent.parent / ".swarm-tmp/w78-deb-cache/dxvk-2.4.1.tar.gz"
+        if default_dxvk.is_file():
+            dxvk_tarball_path = default_dxvk
+
+    if not args.profile and not injections and not removals and not fast_fontconfig and not fast_wine_x11 and ws_src is None and not args.pre_check and not include_wow64:
         raise ValueError(
-            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --fast-wine-x11, --fast-boot, --wineserver-wasm64, or --pre-check"
+            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --fast-wine-x11, --fast-boot, --wineserver-wasm64, --wow64-deb, --include-wow64, or --pre-check"
         )
 
     # Fail fast before cloning if debugfs is unavailable or disk space is insufficient.
@@ -555,21 +687,38 @@ def main() -> None:
             f"Insufficient disk space in {out_path.parent} for cloned ext4 image: "
             f"need {required_bytes} bytes, only {free_bytes} bytes available"
         )
-    pre_check_report = None
-    if args.pre_check:
-        inj_bytes = sum(src_p.stat().st_size for src_p, _, _ in injections)
-        if ws_src is not None:
-            inj_bytes += ws_src.stat().st_size
-        inj_inodes = len(injections) + (2 if ws_src is not None else 0) + (2 if fast_fontconfig else 0) + (1 if fast_wine_x11 else 0) + (1 if args.profile else 0)
-        pre_check_report = inspect_ext4_free_space(base_path, required_bytes=inj_bytes, required_inodes=inj_inodes)
-        pre_check_report["hostFreeBytes"] = free_bytes
-        pre_check_report["baseSizeBytes"] = base_path.stat().st_size
 
     built_manifest = None
     removed_entries = []
     verified_entries = []
+    pre_check_report = None
+    wow64_staged_count = 0
+    dxvk_x32_staged: list[str] = []
     with tempfile.TemporaryDirectory(prefix="prep-variant-") as tmp:
         tmp_dir = Path(tmp)
+        if include_wow64:
+            wow64_stage = tmp_dir / "wow64-stage"
+            wow64_stage.mkdir(parents=True, exist_ok=True)
+            wow64_by_dst: dict[str, tuple[Path, str, str]] = {}
+            if wow64_debs:
+                for src_p, dst_p, mode_octal in extract_wow64_pe_from_debs(wow64_debs, wow64_stage):
+                    wow64_by_dst[dst_p] = (src_p, dst_p, mode_octal)
+                    wow64_staged_count += 1
+            if dxvk_tarball_path is not None:
+                for src_p, dst_p, mode_octal in extract_dxvk_x32_from_tarball(dxvk_tarball_path, wow64_stage):
+                    wow64_by_dst[dst_p] = (src_p, dst_p, mode_octal)
+                    dxvk_x32_staged.append(Path(dst_p).name)
+            injections.extend(wow64_by_dst.values())
+
+        if args.pre_check:
+            inj_bytes = sum(src_p.stat().st_size for src_p, _, _ in injections)
+            if ws_src is not None:
+                inj_bytes += ws_src.stat().st_size
+            inj_inodes = len(injections) + (2 if ws_src is not None else 0) + (2 if fast_fontconfig else 0) + (1 if fast_wine_x11 else 0) + (1 if args.profile else 0)
+            pre_check_report = inspect_ext4_free_space(base_path, required_bytes=inj_bytes, required_inodes=inj_inodes)
+            pre_check_report["hostFreeBytes"] = free_bytes
+            pre_check_report["baseSizeBytes"] = base_path.stat().st_size
+
         if negative_mode == "no-draw" and not injections:
             if args.profile not in PROFILE_BUILD_SCRIPTS:
                 raise ValueError(
@@ -649,6 +798,9 @@ def main() -> None:
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,
+        "includeWow64": include_wow64,
+        "wow64StagedCount": wow64_staged_count,
+        "dxvkX32Staged": dxvk_x32_staged,
         "preCheck": pre_check_report,
         "builtNegativeManifest": built_manifest,
         "plannedRemovals": removals,

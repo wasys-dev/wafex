@@ -15,6 +15,7 @@ EXPORTS
   GetCurrentProcess
   GetModuleHandleA
   GetStdHandle
+  GetTickCount64
   Sleep
   TerminateProcess
   WriteFile
@@ -29,7 +30,11 @@ EXPORTS
   PeekMessageA
   PostMessageA
   RegisterClassExA
+  SetFocus
+  SetForegroundWindow
+  ShowWindow
   TranslateMessage
+  UpdateWindow
 """
 
 INPUT_PROBE_C = r"""#include <stddef.h>
@@ -37,6 +42,14 @@ INPUT_PROBE_C = r"""#include <stddef.h>
 
 #ifndef INPUT_PROBE_HOLD_MS
 #define INPUT_PROBE_HOLD_MS 0
+#endif
+
+#ifndef INPUT_PROBE_SELF_POST
+#define INPUT_PROBE_SELF_POST 1
+#endif
+
+#ifndef INPUT_PROBE_TIMEOUT_MS
+#define INPUT_PROBE_TIMEOUT_MS 15000
 #endif
 
 typedef int32_t BOOL;
@@ -91,6 +104,7 @@ __declspec(dllimport) BOOL FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) HANDLE GetCurrentProcess(void);
 __declspec(dllimport) HINSTANCE GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) HANDLE GetStdHandle(DWORD nStdHandle);
+__declspec(dllimport) uint64_t GetTickCount64(void);
 __declspec(dllimport) void Sleep(DWORD dwMilliseconds);
 __declspec(dllimport) BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);
 __declspec(dllimport) BOOL WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
@@ -101,7 +115,11 @@ __declspec(dllimport) LRESULT DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam,
 __declspec(dllimport) BOOL DestroyWindow(HWND hWnd);
 __declspec(dllimport) BOOL PeekMessageA(MSG* lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg);
 __declspec(dllimport) BOOL PostMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+__declspec(dllimport) HWND SetFocus(HWND hWnd);
+__declspec(dllimport) BOOL SetForegroundWindow(HWND hWnd);
+__declspec(dllimport) BOOL ShowWindow(HWND hWnd, int nCmdShow);
 __declspec(dllimport) BOOL TranslateMessage(const MSG* lpMsg);
+__declspec(dllimport) BOOL UpdateWindow(HWND hWnd);
 __declspec(dllimport) LRESULT DispatchMessageA(const MSG* lpMsg);
 
 void* memset(void* dst, int c, size_t n) {
@@ -124,16 +142,28 @@ static volatile int g_got_mousemove = 0;
 static volatile int g_got_lbuttondown = 0;
 
 static LRESULT wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  if (msg == 0x0100u /* WM_KEYDOWN */ && wp == 0x41u /* 'A' */) {
-    g_got_keydown = 1;
+  if (msg == 0x0100u /* WM_KEYDOWN */) {
+    if (!g_got_keydown) {
+      g_got_keydown = 1;
+      static const char m[] = "INPUT_KEY_OK\n";
+      print_lit(m, (DWORD)(sizeof(m) - 1));
+    }
     return 0;
   }
-  if (msg == 0x0200u /* WM_MOUSEMOVE */ && (uint32_t)(lp & 0xffffu) == 64u && (uint32_t)((lp >> 16) & 0xffffu) == 48u) {
-    g_got_mousemove = 1;
+  if (msg == 0x0200u /* WM_MOUSEMOVE */) {
+    if (!g_got_mousemove) {
+      g_got_mousemove = 1;
+      static const char m[] = "INPUT_MOUSE_MOVE_OK\n";
+      print_lit(m, (DWORD)(sizeof(m) - 1));
+    }
     return 0;
   }
-  if (msg == 0x0201u /* WM_LBUTTONDOWN */ && (wp & 1u) != 0u && (uint32_t)(lp & 0xffffu) == 64u && (uint32_t)((lp >> 16) & 0xffffu) == 48u) {
-    g_got_lbuttondown = 1;
+  if (msg == 0x0201u /* WM_LBUTTONDOWN */ || msg == 0x0202u /* WM_LBUTTONUP */) {
+    if (!g_got_lbuttondown) {
+      g_got_lbuttondown = 1;
+      static const char m[] = "INPUT_MOUSE_CLICK_OK\n";
+      print_lit(m, (DWORD)(sizeof(m) - 1));
+    }
     return 0;
   }
   return DefWindowProcA(hwnd, msg, wp, lp);
@@ -146,6 +176,7 @@ void mainCRTStartup(void) {
   WNDCLASSEXA wc;
   memset(&wc, 0, sizeof(wc));
   wc.cbSize = sizeof(wc);
+  wc.style = 0x0003u; /* CS_HREDRAW | CS_VREDRAW */
   wc.lpfnWndProc = wnd_proc;
   wc.hInstance = hinst;
   wc.lpszClassName = cls_name;
@@ -156,14 +187,23 @@ void mainCRTStartup(void) {
     ExitProcess(1);
   }
 
-  HWND hwnd = CreateWindowExA(0, cls_name, "FEX Input Probe", 0x80000000u, 0, 0, 128, 128, NULL, NULL, hinst, NULL);
+  HWND hwnd = CreateWindowExA(
+      0, cls_name, "FEX Input Probe",
+      0x90000000u, /* WS_POPUP | WS_VISIBLE */
+      0, 0, 256, 256,
+      NULL, NULL, hinst, NULL);
   if (!hwnd) {
     static const char fail_msg[] = "INPUT_PROBE_FAIL=createwin\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 2);
     ExitProcess(2);
   }
+  ShowWindow(hwnd, 1);
+  UpdateWindow(hwnd);
+  SetForegroundWindow(hwnd);
+  SetFocus(hwnd);
 
+#if INPUT_PROBE_SELF_POST
   PostMessageA(hwnd, 0x0100u /* WM_KEYDOWN */, (WPARAM)0x41u, (LPARAM)1);
   PostMessageA(hwnd, 0x0200u /* WM_MOUSEMOVE */, (WPARAM)0, (LPARAM)((48u << 16) | 64u));
   PostMessageA(hwnd, 0x0201u /* WM_LBUTTONDOWN */, (WPARAM)1u, (LPARAM)((48u << 16) | 64u));
@@ -175,11 +215,26 @@ void mainCRTStartup(void) {
       DispatchMessageA(&msg);
     }
   }
+#else
+  static const char ready_msg[] = "INPUT_PROBE_READY\n";
+  print_lit(ready_msg, (DWORD)(sizeof(ready_msg) - 1));
+  const uint64_t start_ms = GetTickCount64();
+  MSG msg;
+  while (!g_got_keydown || !g_got_mousemove || !g_got_lbuttondown) {
+    while (PeekMessageA(&msg, NULL, 0, 0, 1 /* PM_REMOVE */)) {
+      TranslateMessage(&msg);
+      DispatchMessageA(&msg);
+    }
+    if (g_got_keydown && g_got_mousemove && g_got_lbuttondown) break;
+    if ((GetTickCount64() - start_ms) >= (uint64_t)INPUT_PROBE_TIMEOUT_MS) break;
+    Sleep(10);
+  }
+#endif
 
   DestroyWindow(hwnd);
 
   if (!g_got_keydown || !g_got_mousemove || !g_got_lbuttondown) {
-    static const char fail_msg[] = "INPUT_PROBE_FAIL=dispatch\n";
+    static const char fail_msg[] = "INPUT_PROBE_FAIL=timeout\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 3);
     ExitProcess(3);
@@ -217,11 +272,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build standalone Win64 Win32 input event-loop probe PE32+ executable")
     parser.add_argument("--output", required=True, help="Output .exe path")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms after INPUT_PROBE_OK before exiting")
+    parser.add_argument("--external", action="store_true", help="Wait for external WM_KEYDOWN/WM_MOUSEMOVE/WM_LBUTTONDOWN instead of self-posting")
+    parser.add_argument("--timeout-ms", type=int, default=15000, help="Timeout in ms when --external is used (>= 100)")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
     if args.hold_ms < 0:
         parser.error("--hold-ms must be >= 0")
+    if args.timeout_ms < 100:
+        parser.error("--timeout-ms must be >= 100")
 
     out_path = pathlib.Path(args.output).resolve()
     if not args.dry_run and out_path.exists() and out_path.is_dir():
@@ -232,6 +291,12 @@ def main() -> None:
             parser.error(f"--manifest-out must not be a directory: {manifest_path}")
         if not args.dry_run and manifest_path == out_path:
             parser.error(f"--manifest-out must differ from --output: {manifest_path}")
+
+    defines = {
+        "INPUT_PROBE_HOLD_MS": int(args.hold_ms),
+        "INPUT_PROBE_SELF_POST": 0 if args.external else 1,
+        "INPUT_PROBE_TIMEOUT_MS": int(args.timeout_ms),
+    }
 
     if not args.dry_run:
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -263,7 +328,9 @@ def main() -> None:
                 "-funwind-tables",
                 "-fno-stack-protector",
                 "-mno-stack-arg-probe",
-                f"-DINPUT_PROBE_HOLD_MS={int(args.hold_ms)}",
+                f"-DINPUT_PROBE_HOLD_MS={defines['INPUT_PROBE_HOLD_MS']}",
+                f"-DINPUT_PROBE_SELF_POST={defines['INPUT_PROBE_SELF_POST']}",
+                f"-DINPUT_PROBE_TIMEOUT_MS={defines['INPUT_PROBE_TIMEOUT_MS']}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -294,8 +361,11 @@ def main() -> None:
             "subsystem": "WINDOWS_CUI",
             "entryPoint": "mainCRTStartup",
             "marker": "INPUT_PROBE_OK",
+            "markers": ["INPUT_KEY_OK", "INPUT_MOUSE_MOVE_OK", "INPUT_MOUSE_CLICK_OK", "INPUT_PROBE_OK"],
+            "external": bool(args.external),
+            "timeoutMs": int(args.timeout_ms),
             "holdMs": int(args.hold_ms),
-            "defines": {"INPUT_PROBE_HOLD_MS": int(args.hold_ms)},
+            "defines": defines,
             "events": ["WM_KEYDOWN", "WM_MOUSEMOVE", "WM_LBUTTONDOWN"],
             "dryRun": bool(args.dry_run),
             "output": str(out_path),

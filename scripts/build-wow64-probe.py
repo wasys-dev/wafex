@@ -162,14 +162,14 @@ void mainCRTStartup(void) {
   wc.hInstance = hinst;
   wc.lpszClassName = cls_name;
   if (!RegisterClassExA(&wc)) {
-    static const char fail_msg[] = "WOW64_GUI_PROBE_FAIL\n";
+    static const char fail_msg[] = "WOW64_GUI_PROBE_FAIL=register\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 1);
     ExitProcess(1);
   }
   HWND hwnd = CreateWindowExA(0, cls_name, "FEX WoW64 Probe", 0x80000000u, 0, 0, 64, 64, NULL, NULL, hinst, NULL);
   if (!hwnd) {
-    static const char fail_msg[] = "WOW64_GUI_PROBE_FAIL\n";
+    static const char fail_msg[] = "WOW64_GUI_PROBE_FAIL=createwin\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 2);
     ExitProcess(2);
@@ -180,21 +180,21 @@ void mainCRTStartup(void) {
 #elif WOW64_D3D9
   HMODULE d3d9_mod = LoadLibraryA("d3d9.dll");
   if (!d3d9_mod) {
-    static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL\n";
+    static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL=loadlibrary\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 1);
     ExitProcess(1);
   }
   PFN_Direct3DCreate9 pDirect3DCreate9 = (PFN_Direct3DCreate9)GetProcAddress(d3d9_mod, "Direct3DCreate9");
   if (!pDirect3DCreate9) {
-    static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL\n";
+    static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL=getproc\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 2);
     ExitProcess(2);
   }
   IDirect3D9* d3d9 = pDirect3DCreate9(32u);
   if (!d3d9) {
-    static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL\n";
+    static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL=create9\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 3);
     ExitProcess(3);
@@ -205,14 +205,14 @@ void mainCRTStartup(void) {
 #elif WOW64_D3D11
   HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
   if (!d3d11_mod) {
-    static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL\n";
+    static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL=loadlibrary\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 1);
     ExitProcess(1);
   }
   PFN_D3D11CreateDevice pD3D11CreateDevice = (PFN_D3D11CreateDevice)GetProcAddress(d3d11_mod, "D3D11CreateDevice");
   if (!pD3D11CreateDevice) {
-    static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL\n";
+    static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL=getproc\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 2);
     ExitProcess(2);
@@ -226,7 +226,7 @@ void mainCRTStartup(void) {
     hr = pD3D11CreateDevice(NULL, 5u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
   }
   if (hr < 0 || !dev || !ctx) {
-    static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL\n";
+    static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL=createdevice\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 3);
     ExitProcess(3);

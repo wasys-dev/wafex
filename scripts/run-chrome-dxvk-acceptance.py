@@ -440,6 +440,9 @@ def evaluate_acceptance(
                 r_entry_summary["presentColors"] = px.get("presentColors")
             if r_timing is not None:
                 r_entry_summary["timing"] = r_timing
+            r_cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
+            if r_cc_stats is not None:
+                r_entry_summary["codeCacheStats"] = r_cc_stats
             round_summaries.append(r_entry_summary)
         app_exit = payload.get("app_exit", rounds[-1].get("app_exit") if isinstance(rounds[-1], dict) else None)
         gpu_presents = sum(
@@ -545,6 +548,13 @@ def evaluate_acceptance(
     }
     if top_timing is not None:
         summary["timing"] = top_timing
+    top_cc_stats = payload.get("codeCacheStats") if payload.get("codeCacheStats") is not None else payload.get("code_cache_stats")
+    if top_cc_stats is None:
+        round_cc_list = [rs["codeCacheStats"] for rs in round_summaries if rs.get("codeCacheStats") is not None]
+        if round_cc_list:
+            top_cc_stats = round_cc_list[-1]
+    if top_cc_stats is not None:
+        summary["codeCacheStats"] = top_cc_stats
     return len(failures) == 0, failures, summary
 
 
@@ -799,6 +809,114 @@ _CANVAS_STATS_JS = """() => {
 }"""
 
 
+def build_chrome_launch_command(cdp_port: int, user_data_dir: Path, use_xvfb: bool) -> list[str]:
+    chrome_args = [
+        "--enable-features=Vulkan",
+        "--enable-unsafe-webgpu",
+        "--ignore-gpu-blocklist",
+        "--unlimited-storage",
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-extensions",
+        "--disable-component-update",
+        "--disable-sync",
+        "--metrics-recording-only",
+        "--no-pings",
+        "--disable-domain-reliability",
+        "--js-flags=--max-old-space-size=4096",
+    ]
+    if not use_xvfb:
+        chrome_args.insert(0, "--headless=new")
+    return [
+        "/usr/bin/google-chrome",
+        f"--remote-debugging-port={cdp_port}",
+        f"--user-data-dir={user_data_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        *chrome_args,
+    ]
+
+
+def build_input_probe_cdp_sequence(canvas_box: dict[str, float] | None = None) -> list[tuple[str, dict[str, object]]]:
+    if isinstance(canvas_box, dict) and canvas_box.get("width", 0) > 0 and canvas_box.get("height", 0) > 0:
+        cx = float(canvas_box["x"]) + float(canvas_box["width"]) * 0.5
+        cy = float(canvas_box["y"]) + float(canvas_box["height"]) * 0.5
+    else:
+        cx, cy = 640.0, 400.0
+    return [
+        ("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy}),
+        ("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1}),
+        ("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1}),
+        (
+            "Input.dispatchKeyEvent",
+            {
+                "type": "keyDown",
+                "key": "a",
+                "code": "KeyA",
+                "text": "a",
+                "windowsVirtualKeyCode": 65,
+                "nativeVirtualKeyCode": 65,
+            },
+        ),
+        (
+            "Input.dispatchKeyEvent",
+            {
+                "type": "keyUp",
+                "key": "a",
+                "code": "KeyA",
+                "windowsVirtualKeyCode": 65,
+                "nativeVirtualKeyCode": 65,
+            },
+        ),
+    ]
+
+
+def read_code_cache_stats_from_page(page: object) -> object:
+    try:
+        raw = page.evaluate(
+            "() => (typeof window !== 'undefined' && window.__fexCodeCacheStats != null) ? JSON.parse(JSON.stringify(window.__fexCodeCacheStats)) : null"
+        )
+        if isinstance(raw, (dict, list)) and len(raw) > 0:
+            return raw
+    except Exception:
+        pass
+    return None
+
+
+def extract_round_code_cache_stats(r_entry: dict[str, object], page_stats: object = None, idx: int = 0) -> object:
+    existing = r_entry.get("codeCacheStats") if r_entry.get("codeCacheStats") is not None else r_entry.get("code_cache_stats")
+    if existing is not None:
+        return existing
+    if isinstance(page_stats, dict):
+        r_num = r_entry.get("round") or (idx + 1)
+        for key in (f"round{r_num}", str(r_num)):
+            if key in page_stats:
+                return page_stats[key]
+        return page_stats
+    if isinstance(page_stats, list) and 0 <= idx < len(page_stats):
+        return page_stats[idx]
+    return None
+
+
+def format_code_cache_stats_line(code_cache_stats: object) -> str | None:
+    if code_cache_stats is None:
+        return None
+    return f"CODE_CACHE_STATS: {json.dumps(code_cache_stats, sort_keys=True)}"
+
+
+def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
+    ready = page.evaluate(
+        "() => { const c = document.querySelector('#fex-display'); if (c && typeof c.focus === 'function') c.focus(); return !!(c && c.width > 0 && c.height > 0); }"
+    )
+    if not ready:
+        return False
+    box = page.locator("#fex-display").bounding_box()
+    for method, params in build_input_probe_cdp_sequence(box):
+        cdp_session.send(method, params)
+    return True
+
+
 def _start_isolated_xvfb() -> tuple[subprocess.Popen[bytes] | None, str | None]:
     xvfb_bin = shutil.which("Xvfb")
     if not xvfb_bin:
@@ -968,13 +1086,6 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         args.log_path.parent.mkdir(parents=True, exist_ok=True)
         log_f = args.log_path.open("w", encoding="utf-8", buffering=1)
 
-    chrome_args = [
-        "--enable-features=Vulkan",
-        "--enable-unsafe-webgpu",
-        "--ignore-gpu-blocklist",
-        "--unlimited-storage",
-        "--no-sandbox",
-    ]
     xvfb_proc, xvfb_display = _start_isolated_xvfb()
     use_xvfb = xvfb_display is not None
     if use_xvfb:
@@ -982,21 +1093,12 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         print("CHROME_DISPLAY:", xvfb_display, flush=True)
     else:
         launch_env = dict(os.environ)
-        chrome_args.insert(0, "--headless=new")
         print("CHROME_DISPLAY: headless-new (Xvfb unavailable)", flush=True)
 
     timed_out = False
     cdp_port = _pick_free_port()
     user_data_dir = Path(tempfile.mkdtemp(prefix="fex-chrome-accept-"))
-    chrome_cmd = [
-        "/usr/bin/google-chrome",
-        f"--remote-debugging-port={cdp_port}",
-        f"--user-data-dir={user_data_dir}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-background-networking",
-        *chrome_args,
-    ]
+    chrome_cmd = build_chrome_launch_command(cdp_port, user_data_dir, use_xvfb)
     chrome_proc = subprocess.Popen(
         chrome_cmd,
         env=launch_env,
@@ -1057,22 +1159,50 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 return False
 
             captured_rounds: dict[int, Path] = {}
+            round_code_cache_stats: dict[int, object] = {}
+            cdp_session = ctx.new_cdp_session(page)
+            injected_rounds: set[int] = set()
+            prev_done_count = 0
+            round_console_start = 0
             page.on("console", on_console)
             page.goto(url, wait_until="domcontentloaded")
             start = time.time()
             max_wait = args.runtime_seconds * args.rounds + 60
             try:
                 while True:
-                    if args.capture_png is not None:
-                        done_count = page.evaluate(
-                            "() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds().length : 0"
-                        )
-                        if isinstance(done_count, int):
+                    done_count = page.evaluate(
+                        "() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds().length : 0"
+                    )
+                    if isinstance(done_count, int):
+                        if done_count > prev_done_count:
+                            snap_cc = read_code_cache_stats_from_page(page)
+                            if snap_cc is not None:
+                                for r_num in range(prev_done_count + 1, done_count + 1):
+                                    round_code_cache_stats[r_num] = snap_cc
+                            prev_done_count = done_count
+                            round_console_start = len(console_lines)
+                            try:
+                                cdp_session.send("HeapProfiler.collectGarbage")
+                            except Exception:
+                                pass
+                        if args.capture_png is not None:
                             for r_num in range(1, done_count + 1):
                                 if r_num not in captured_rounds:
                                     r_path = round_png_path(args.capture_png, r_num)
                                     if capture_canvas_png(r_path):
                                         captured_rounds[r_num] = r_path
+                    if args.profile == "input-probe":
+                        cur_round = (done_count + 1) if isinstance(done_count, int) else 1
+                        if cur_round not in injected_rounds and any(
+                            ("INPUT_PROBE_CREATEWIN_OK" in ln or "WINE_READY_OK" in ln or "DXVK_EXPLORER_READY=1" in ln)
+                            for ln in console_lines[round_console_start:]
+                        ):
+                            try:
+                                if dispatch_input_probe_cdp(cdp_session, page):
+                                    injected_rounds.add(cur_round)
+                                    print(f"INPUT_PROBE_CDP_DISPATCHED round={cur_round}", flush=True)
+                            except Exception as inp_err:
+                                print(f"INPUT_PROBE_CDP_WARN: {inp_err}", file=sys.stderr, flush=True)
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
                     if res.startswith(("PASS", "FAIL")):
                         break
@@ -1091,6 +1221,17 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             tail_text = page.evaluate(
                 "() => typeof window.__fexReadConsoleTail === 'function' ? window.__fexReadConsoleTail() : ''"
             )
+            page_code_cache_stats = read_code_cache_stats_from_page(page)
+            if isinstance(rounds_data, list):
+                for idx, r_entry in enumerate(rounds_data):
+                    if not isinstance(r_entry, dict):
+                        continue
+                    r_num = int(r_entry.get("round") or (idx + 1))
+                    cc_stat = round_code_cache_stats.get(r_num)
+                    if cc_stat is None:
+                        cc_stat = extract_round_code_cache_stats(r_entry, page_code_cache_stats, idx)
+                    if cc_stat is not None:
+                        r_entry["codeCacheStats"] = cc_stat
             if args.capture_png is not None:
                 if isinstance(rounds_data, list):
                     for idx, r_entry in enumerate(rounds_data):
@@ -1109,6 +1250,18 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                             if args.profile in PIXEL_PROFILES:
                                 r_entry["pixel_check"] = verify_profile_png_file(r_path, args.profile)
                 capture_canvas_png(args.capture_png)
+            try:
+                cdp_session.detach()
+            except Exception:
+                pass
+            try:
+                page.close()
+            except Exception:
+                pass
+            try:
+                ctx.close()
+            except Exception:
+                pass
             try:
                 browser.close()
             except Exception:
@@ -1160,6 +1313,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         "canvas_non_zero": st.get("nonZero"),
         "page_errors": page_errors,
         "rounds": rounds_data if isinstance(rounds_data, list) else [],
+        "codeCacheStats": page_code_cache_stats,
     }
     ok, failures, summary = evaluate_acceptance(
         payload,
@@ -1175,6 +1329,9 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
     print("GPU_STATUS:", st.get("gs") or "", flush=True)
     print("PAGE_ERRORS:", json.dumps(page_errors), flush=True)
+    cc_line = format_code_cache_stats_line(summary.get("codeCacheStats"))
+    if cc_line is not None:
+        print(cc_line, flush=True)
     print("ACCEPTANCE_SUMMARY:", json.dumps(summary), flush=True)
     print("ACCEPTANCE_TABLE:", flush=True)
     print(format_acceptance_table(summary), flush=True)

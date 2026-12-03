@@ -214,6 +214,66 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertEqual(res_collide.returncode, 2)
             self.assertIn("--json-out must not point to input file", res_collide.stderr)
 
+    def test_d3d9_cube_d3d11_scene_wineserver_and_code_cache_stats(self) -> None:
+        mixed_log = "\n".join(
+            [
+                "[+  0.20s] Round 1: DXVK_XWAYLAND_READY=1 elapsed=0.20s",
+                "[+  0.25s] Round 1: DXVK_WINEPREFIX_STAT dev=fe00 ino=b8 uid=0 expected=server-fe00-b8",
+                "[+  0.26s] Round 1: DXVK_WINESERVER_READY=1 elapsed=0.01s",
+                "[+  0.27s] Round 1: DXVK_WINESERVER_SOCK=/tmp/.wine-0/server-fe00-b8/socket",
+                "[+  2.00s] Round 1: [APP] DX9_CUBE_CREATEWIN_OK",
+                "[+  2.10s] Round 1: [APP] DX9_CUBE_CREATE9_OK",
+                "[+  2.20s] Round 1: [APP] DX9_CUBE_DEVICE_OK",
+                "[+  2.30s] Round 1: [APP] DX9_CUBE_RESOURCES_OK",
+                "[+  2.40s] Round 1: [APP] DX9_CUBE_FRAME0_OK",
+                "[+  2.50s] Round 1: [APP] DX9_CUBE_FRAMES_OK",
+                "[+  3.00s] Round 2: [APP] DX11_SCENE_CREATEWIN_OK",
+                "[+  3.10s] Round 2: [APP] DX11_SCENE_DEVICE_OK",
+                "[+  3.20s] Round 2: [APP] DX11_SCENE_SWAPCHAIN_OK",
+                "[+  3.30s] Round 2: [APP] DX11_SCENE_RESOURCES_OK",
+                "[+  3.40s] Round 2: [APP] DX11_SCENE_SHADERS_OK",
+                "[+  3.50s] Round 2: [APP] DX11_SCENE_FRAME0_OK",
+                "[+  3.60s] Round 2: [APP] DX11_SCENE_FRAMES_OK",
+                'CODE_CACHE_STATS: {"entries": 120, "hits": 95, "misses": 25, "stores": 25}',
+                "[+  4.00s] Round 2: DXVK_APP_EXIT=0 elapsed=3.80s",
+            ]
+        )
+        report = mod.parse_boot_log_text(mixed_log)
+        self.assertEqual(
+            [m["name"] for m in report["milestones"]],
+            [
+                "DX9_CUBE_CREATEWIN_OK",
+                "DX9_CUBE_CREATE9_OK",
+                "DX9_CUBE_DEVICE_OK",
+                "DX9_CUBE_RESOURCES_OK",
+                "DX9_CUBE_FRAME0_OK",
+                "DX9_CUBE_FRAMES_OK",
+                "DX11_SCENE_CREATEWIN_OK",
+                "DX11_SCENE_DEVICE_OK",
+                "DX11_SCENE_SWAPCHAIN_OK",
+                "DX11_SCENE_RESOURCES_OK",
+                "DX11_SCENE_SHADERS_OK",
+                "DX11_SCENE_FRAME0_OK",
+                "DX11_SCENE_FRAMES_OK",
+            ],
+        )
+        self.assertEqual(report["wineserver"]["ready"], True)
+        self.assertEqual(report["wineserver"]["elapsed_s"], 0.01)
+        self.assertEqual(report["wineserver"]["sock"], "/tmp/.wine-0/server-fe00-b8/socket")
+        self.assertEqual(
+            report["wineserver"]["wineprefix_stat"],
+            {"dev": "fe00", "ino": "b8", "uid": "0", "expected": "server-fe00-b8"},
+        )
+        self.assertEqual(
+            report["code_cache_stats"],
+            {"entries": 120, "hits": 95, "misses": 25, "stores": 25},
+        )
+        md = mod.format_markdown_report(report)
+        self.assertIn("### Wineserver Diagnostics", md)
+        self.assertIn("/tmp/.wine-0/server-fe00-b8/socket", md)
+        self.assertIn("### Code Cache Stats", md)
+        self.assertIn('"hits": 95', md)
+
 
 if __name__ == "__main__":
     unittest.main()
