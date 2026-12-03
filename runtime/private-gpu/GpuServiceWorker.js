@@ -385,6 +385,8 @@ function handleRpc(bridge, req) {
         break;
       case "context_destroy":
         rc = fns.context_destroy(req.ctxHandle);
+        lastCtrlSab = null;
+        lastCtrlView = null;
         break;
       default:
         rc = -22;
@@ -479,6 +481,53 @@ self.onmessage = async (event) => {
       handleRpc(bridge, ev.data);
     };
     msg.port.start();
+  } else if (msg.type === "detach_client" && msg.port) {
+    attachedPorts.delete(msg.port);
+    try {
+      msg.port.onmessage = null;
+      msg.port.close();
+    } catch {}
+  } else if (msg.type === "reset") {
+    for (const port of attachedPorts) {
+      try {
+        port.onmessage = null;
+        port.close();
+      } catch {}
+    }
+    attachedPorts.clear();
+    lastCtrlSab = null;
+    lastCtrlView = null;
+    initPromise = null;
+    try {
+      activeWebgpuCtx?.unconfigure?.();
+    } catch {}
+    activeWebgpuCtx = null;
+    if (activeWgpuCanvas) {
+      try {
+        activeWgpuCanvas.width = 0;
+        activeWgpuCanvas.height = 0;
+      } catch {}
+      activeWgpuCanvas = null;
+    }
+    if (activeGlCanvas) {
+      try {
+        activeGlCanvas.width = 0;
+        activeGlCanvas.height = 0;
+      } catch {}
+      activeGlCanvas = null;
+    }
+    try {
+      gpuBridge?.retire();
+    } catch {}
+    gpuBridge = null;
+    try {
+      await prewarmedWgslCache.flush?.();
+    } catch {}
+    uncapturedErrorCount = 0;
+    lastUncapturedError = "";
+    try {
+      self.postMessage({ type: "gpu_reset_done" });
+    } catch {}
   } else if (msg.type === "shutdown") {
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {

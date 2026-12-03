@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
+import { FEX_GPU_ABI_VERSION, FEX_GPU_RING_MAGIC } from "../runtime/private-gpu/GpuImports.js";
 
 test("GpuServiceWorker requests BCn/timestamp features, sRGB viewFormats, tracks uncapturederror & device.lost, and cleans up on shutdown", async () => {
   const origSelf = globalThis.self;
@@ -114,6 +115,150 @@ test("GpuServiceWorker requests BCn/timestamp features, sRGB viewFormats, tracks
     ]);
     assert.equal(closed, true);
     assert.equal(destroyed, false); // already cleared on device.lost
+  } finally {
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("GpuServiceWorker reset and shutdown retire gpuBridge, release ring ctrl SABs, and destroy prewarmedGpuDevice", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+
+  const posted = [];
+  let deviceDestroyed = 0;
+  let unconfigured = 0;
+  let workerClosed = false;
+  const createdTextures = [];
+  const createdBuffers = [];
+
+  const mockDevice = {
+    features: new Set(["texture-compression-bc"]),
+    lost: new Promise(() => {}),
+    addEventListener() {},
+    removeEventListener() {},
+    createBuffer: (desc) => {
+      const b = { ...desc, destroyed: false, destroy() { this.destroyed = true; } };
+      createdBuffers.push(b);
+      return b;
+    },
+    createTexture: (desc) => {
+      const t = { ...desc, destroyed: false, createView: () => ({}), destroy() { this.destroyed = true; } };
+      createdTextures.push(t);
+      return t;
+    },
+    createSampler: (desc) => ({ ...desc }),
+    createShaderModule: ({ code }) => ({ code }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+    destroy() {
+      deviceDestroyed++;
+    },
+  };
+
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.OffscreenCanvas = class {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+    }
+    getContext(kind) {
+      if (kind !== "webgpu") return null;
+      return {
+        configure() {},
+        unconfigure() {
+          unconfigured++;
+        },
+        getCurrentTexture: () => ({ width: 256, height: 256, createView: () => ({}) }),
+      };
+    }
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "bgra8unorm",
+        requestAdapter: async () => ({
+          features: new Set(["texture-compression-bc"]),
+          info: { description: "Mock Reset Adapter" },
+          requestDevice: async () => mockDevice,
+        }),
+      },
+    },
+  });
+  globalThis.self = {
+    postMessage(msg) {
+      posted.push(msg);
+    },
+    close() {
+      workerClosed = true;
+    },
+    onmessage: null,
+  };
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w144b-reset=${Date.now()}`);
+    await new Promise((r) => setTimeout(r, 30));
+
+    let portClosed = false;
+    const port = {
+      onmessage: null,
+      start() {},
+      close() { portClosed = true; },
+    };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port } });
+    assert.equal(typeof port.onmessage, "function");
+
+    // Round 1 context_create + context_destroy via RPC port
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const hdr = new DataView(mem.buffer, 1024, 32);
+    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(8, 32, true);
+    hdr.setUint32(12, 4096 - 32, true);
+    const ctrl = new Int32Array(new SharedArrayBuffer(16));
+    port.onmessage({
+      data: {
+        op: "context_create",
+        dispHandle: 1,
+        cmdRingPtr: 1024n,
+        cmdRingBytes: 4096,
+        stagingPtr: 8192n,
+        stagingBytes: 4096,
+        memory: mem,
+        ctrl: ctrl.buffer,
+      },
+    });
+    const ctxHandle = Atomics.load(ctrl, 1);
+    assert.ok(ctxHandle > 0);
+    Atomics.store(ctrl, 0, 0);
+    port.onmessage({ data: { op: "context_destroy", ctxHandle, ctrl: ctrl.buffer } });
+    assert.equal(Atomics.load(ctrl, 1), 0);
+
+    // Multi-round reset retires gpuBridge without destroying prewarmedGpuDevice or closing worker
+    await globalThis.self.onmessage({ data: { type: "reset" } });
+    assert.equal(portClosed, true);
+    assert.equal(unconfigured, 1);
+    assert.equal(deviceDestroyed, 0);
+    assert.equal(workerClosed, false);
+    assert.ok(posted.some((m) => m.type === "gpu_reset_done"));
+
+    // Final shutdown destroys prewarmedGpuDevice and closes worker
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+    assert.equal(deviceDestroyed, 1);
+    assert.equal(workerClosed, true);
   } finally {
     globalThis.self = origSelf;
     if (origNav === undefined) delete globalThis.navigator;
