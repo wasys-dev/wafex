@@ -112,6 +112,46 @@ const VK_BC_FORMAT_TO_WEBGPU = Object.freeze({
   146: "bc7-rgba-unorm-srgb",
 });
 
+export const VK_VERTEX_FORMAT_TO_WEBGPU = {
+  16: "unorm8x2",
+  17: "snorm8x2",
+  20: "uint8x2",
+  21: "sint8x2",
+  37: "unorm8x4",
+  38: "snorm8x4",
+  41: "uint8x4",
+  42: "sint8x4",
+  43: "unorm8x4",
+  44: "unorm8x4-bgra",
+  50: "unorm8x4-bgra",
+  77: "unorm16x2",
+  78: "snorm16x2",
+  81: "uint16x2",
+  82: "sint16x2",
+  83: "float16x2",
+  91: "unorm16x4",
+  92: "snorm16x4",
+  95: "uint16x4",
+  96: "sint16x4",
+  97: "float16x4",
+  98: "uint32",
+  99: "sint32",
+  100: "float32",
+  101: "uint32x2",
+  102: "sint32x2",
+  103: "float32x2",
+  104: "uint32x3",
+  105: "sint32x3",
+  106: "float32x3",
+  107: "uint32x4",
+  108: "sint32x4",
+  109: "float32x4",
+};
+
+export function vkVertexFormatToWebGpu(vkFormat) {
+  return VK_VERTEX_FORMAT_TO_WEBGPU[vkFormat] || "float32x4";
+}
+
 export function vkFormatToWebGpu(vkFormat, device = null) {
   if (VK_FORMAT_TO_WEBGPU[vkFormat]) {
     return VK_FORMAT_TO_WEBGPU[vkFormat];
@@ -1378,15 +1418,18 @@ export function createVulkanWebGPUExecutor({
     let computePass = null;
     let activeGraphicsPipeline = null;
     let activeGraphicsPipelineEntry = null;
+    let cmdActiveGraphicsPipelineEntry = null;
     let passLastPipeline = null;
     const passLastBindGroups = new Map();
     const passBoundDescriptorSets = new Map();
+    const cmdBoundDescriptorSets = new Map();
     const passLastVertexBuffers = new Map();
     const cmdBoundVertexBuffers = new Map();
     let cmdViewport = null;
     let cmdScissor = null;
     let activeRenderPassImageIds = [];
     const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
+    const cmdBoundIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
     const dynOffsetScratch = [0];
     let activeComputePipeline = null;
     let activeComputePipelineEntry = null;
@@ -1474,7 +1517,12 @@ export function createVulkanWebGPUExecutor({
         didDrawSincePush = false;
         state.didDrawSincePush = false;
         shadowPushLen = 0;
+        cmdActiveGraphicsPipelineEntry = null;
+        cmdBoundDescriptorSets.clear();
         cmdBoundVertexBuffers.clear();
+        cmdBoundIndexBuffer.buf = null;
+        cmdBoundIndexBuffer.indexFormat = null;
+        cmdBoundIndexBuffer.offset = 0;
         cmdViewport = null;
         cmdScissor = null;
         activeRenderPassImageIds = [];
@@ -1543,11 +1591,29 @@ export function createVulkanWebGPUExecutor({
       try {
         renderPass = ensureEncoder().beginRenderPass(rpDesc);
         didRecordEncoderWork = true;
+        if (renderPass && cmdBoundDescriptorSets.size > 0) {
+          for (const [setIdx, rec] of cmdBoundDescriptorSets.entries()) {
+            passBoundDescriptorSets.set(setIdx, rec);
+          }
+        }
+        if (renderPass && !activeGraphicsPipelineEntry && cmdActiveGraphicsPipelineEntry) {
+          activeGraphicsPipelineEntry = cmdActiveGraphicsPipelineEntry;
+        }
         if (renderPass && cmdBoundVertexBuffers.size > 0 && typeof renderPass.setVertexBuffer === "function") {
           for (const [slot, rec] of cmdBoundVertexBuffers.entries()) {
             passLastVertexBuffers.set(slot, { buf: rec.buf, offset: rec.offset, bufferId: rec.bufferId ?? 0 });
             renderPass.setVertexBuffer(slot, rec.buf, rec.offset);
           }
+        }
+        if (renderPass && cmdBoundIndexBuffer.buf && typeof renderPass.setIndexBuffer === "function") {
+          passLastIndexBuffer.buf = cmdBoundIndexBuffer.buf;
+          passLastIndexBuffer.indexFormat = cmdBoundIndexBuffer.indexFormat;
+          passLastIndexBuffer.offset = cmdBoundIndexBuffer.offset;
+          renderPass.setIndexBuffer(
+            cmdBoundIndexBuffer.buf,
+            cmdBoundIndexBuffer.indexFormat,
+            cmdBoundIndexBuffer.offset,
+          );
         }
         if (renderPass && cmdViewport) applyViewportToPass(renderPass, cmdViewport);
         if (renderPass && cmdScissor) applyScissorToPass(renderPass, cmdScissor);
@@ -2951,25 +3017,6 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           };
           let vertexBuffers;
           if (customLayout && customLayout.bindings.length > 0) {
-            const VK_FORMAT_TO_GPU = {
-              37: "unorm8x4",
-              44: "unorm8x4-bgra",
-              51: "unorm8x4",
-              91: "sint32",
-              92: "uint32",
-              95: "float32",
-              98: "uint32",
-              99: "sint32",
-              100: "float32",
-              101: "uint32x2",
-              102: "sint32x2",
-              103: "float32x2",
-              105: "sint32x3",
-              106: "float32x3",
-              107: "uint32x4",
-              108: "sint32x4",
-              109: "float32x4",
-            };
             const vsLocs = parseVsInputLocations(vs?.wgsl);
             const slots = [];
             for (const b of customLayout.bindings) {
@@ -2982,7 +3029,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 stepMode: b.inputRate === 1 ? "instance" : "vertex",
                 attributes: attrs.map((a) => ({
                   shaderLocation: a.location,
-                  format: VK_FORMAT_TO_GPU[a.vkFormat] || "float32x4",
+                  format: vkVertexFormatToWebGpu(a.vkFormat),
                   offset: a.offset,
                 })),
               };
@@ -3371,9 +3418,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const pass = ensureCompute();
             pass.setPipeline(entry.pipeline);
             bindPushConstantsIfNeeded(pass, entry);
-          } else if (renderPass) {
-            activeGraphicsPipelineEntry = entry;
-            resolveDynamicGraphicsPipeline(renderPass, entry);
+          } else {
+            cmdActiveGraphicsPipelineEntry = entry;
+            if (renderPass) {
+              activeGraphicsPipelineEntry = entry;
+              resolveDynamicGraphicsPipeline(renderPass, entry);
+            }
           }
           break;
         }
@@ -3381,12 +3431,16 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const bg = getBindGroupFast(cmd.groupId);
           if (!bg) break;
           const isCompute = cmd.bindPoint === 1;
-          if (!isCompute && renderPass) {
-            passBoundDescriptorSets.set(cmd.setIndex, {
+          if (!isCompute) {
+            const rec = {
               bg,
               flags: cmd.flags,
               dynamicOffset: cmd.dynamicOffset,
-            });
+            };
+            cmdBoundDescriptorSets.set(cmd.setIndex, rec);
+            if (renderPass) {
+              passBoundDescriptorSets.set(cmd.setIndex, rec);
+            }
           }
           const targetPass = isCompute ? computePass : renderPass;
           const targetPipeline = isCompute ? activeComputePipeline : activeGraphicsPipeline;
@@ -3429,18 +3483,25 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER: {
           const buf = getBufferFast(cmd.bufferId);
-          if (renderPass && buf && typeof renderPass.setIndexBuffer === "function") {
+          if (buf) {
             const indexFormat = cmd.indexType === 1 ? "uint32" : "uint16";
-            if (
-              passLastIndexBuffer.buf !== buf ||
-              passLastIndexBuffer.indexFormat !== indexFormat ||
-              passLastIndexBuffer.offset !== cmd.offsetBytes
-            ) {
-              passLastIndexBuffer.buf = buf;
-              passLastIndexBuffer.indexFormat = indexFormat;
-              passLastIndexBuffer.offset = cmd.offsetBytes;
-              renderPass.setIndexBuffer(buf, indexFormat, cmd.offsetBytes);
+            cmdBoundIndexBuffer.buf = buf;
+            cmdBoundIndexBuffer.indexFormat = indexFormat;
+            cmdBoundIndexBuffer.offset = cmd.offsetBytes;
+            if (renderPass && typeof renderPass.setIndexBuffer === "function") {
+              if (
+                passLastIndexBuffer.buf !== buf ||
+                passLastIndexBuffer.indexFormat !== indexFormat ||
+                passLastIndexBuffer.offset !== cmd.offsetBytes
+              ) {
+                passLastIndexBuffer.buf = buf;
+                passLastIndexBuffer.indexFormat = indexFormat;
+                passLastIndexBuffer.offset = cmd.offsetBytes;
+                renderPass.setIndexBuffer(buf, indexFormat, cmd.offsetBytes);
+              }
             }
+          } else {
+            cmdBoundIndexBuffer.buf = null;
           }
           break;
         }
@@ -3721,6 +3782,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           endRender();
           const clearColor = (cmd.aspectMask & 1) !== 0;
           const clearDepth = (cmd.aspectMask & 2) !== 0;
+          const sanitizedClear = sanitizeClearColor(cmd);
           const enc = ensureEncoder();
           if (savedDesc) {
             const colorAttachments = (savedDesc.colorAttachments || []).map((att, idx) =>
@@ -3728,7 +3790,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 ? {
                     ...att,
                     loadOp: "clear",
-                    clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+                    clearValue: sanitizedClear,
                   }
                 : { ...att, loadOp: "load" },
             );
@@ -3776,7 +3838,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   {
                     view: canvasContext?.getCurrentTexture?.().createView?.() ?? {},
                     loadOp: "clear",
-                    clearValue: { r: cmd.r, g: cmd.g, b: cmd.b, a: cmd.a },
+                    clearValue: sanitizedClear,
                     storeOp: "store",
                   },
                 ]

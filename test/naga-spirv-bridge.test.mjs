@@ -10,6 +10,7 @@ import {
   createIndexedDbWgslCache,
   createNagaSpirvCompiler,
   lowerPushConstantsWgsl,
+  remapPushConstantGroupWgsl,
   splitCombinedImageSamplers,
 } from "../runtime/private-gpu/NagaSpirvBridge.js";
 import {
@@ -464,4 +465,21 @@ test("sanitizeSpirvForWebGpu rewrites PointSize and DemoteToHelperInvocation for
   const pcWgsl = compiler(new Uint8Array(new Uint32Array(pcWords).buffer));
   assert.match(pcWgsl, /@fragment/);
   assert.doesNotMatch(pcWgsl, /PointCoord/);
+});
+
+test("lowerPushConstantsWgsl avoids colliding with D3D11 @group(0)/@group(1) bindings and remaps cleanly", () => {
+  const wgsl = [
+    "@group(0) @binding(0) var<uniform> cb0 : vec4<f32>;",
+    "@group(1) @binding(0) var<uniform> cb1 : vec4<f32>;",
+    "var<push_constant> pc : vec4<f32>;",
+    "@vertex fn main() -> @builtin(position) vec4<f32> { return cb0 + cb1 + pc; }",
+  ].join("\n");
+
+  const lowered = lowerPushConstantsWgsl(wgsl);
+  assert.equal(lowered.pushConstantGroup, 2);
+  assert.match(lowered.wgsl, /\/\* fex_push_const \*\/ @group\(2\) @binding\(0\)/);
+
+  const remapped = remapPushConstantGroupWgsl(lowered.wgsl, 2, 3);
+  assert.match(remapped, /\/\* fex_push_const \*\/ @group\(3\) @binding\(0\)/);
+  assert.match(remapped, /\/\/ fex_push_group=3/);
 });

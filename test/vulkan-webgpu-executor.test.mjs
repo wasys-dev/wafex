@@ -6,6 +6,7 @@ import {
   FexGpuVulkanOpcode,
   createVulkanWebGPUExecutor,
   vkFormatToWebGpu,
+  vkVertexFormatToWebGpu,
 } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
 
 test("vkFormatToWebGpu maps DXVK swapchain formats B8G8R8A8_UNORM, R8G8B8A8_UNORM, and B8G8R8A8_SRGB", () => {
@@ -1262,4 +1263,125 @@ test("forwards VK_CMD_SET_SPEC_CONSTANTS to vertex/fragment constants and unflip
   assert.match(createdPipelines[0].vertex.module.code, /pos\.y = -\(_e36\);/);
   assert.match(createdPipelines[1].vertex.module.code, /pos\.y = \(_e36\);/);
   assert.deepEqual(createdPipelines[1].fragment.constants, { 12: 1, 1: 0x00e00000 });
+});
+
+test("vkVertexFormatToWebGpu maps D3D11 vertex attribute formats accurately", () => {
+  assert.equal(vkVertexFormatToWebGpu(37), "unorm8x4");
+  assert.equal(vkVertexFormatToWebGpu(44), "unorm8x4-bgra");
+  assert.equal(vkVertexFormatToWebGpu(83), "float16x2");
+  assert.equal(vkVertexFormatToWebGpu(91), "unorm16x4");
+  assert.equal(vkVertexFormatToWebGpu(97), "float16x4");
+  assert.equal(vkVertexFormatToWebGpu(100), "float32");
+  assert.equal(vkVertexFormatToWebGpu(103), "float32x2");
+  assert.equal(vkVertexFormatToWebGpu(104), "uint32x3");
+  assert.equal(vkVertexFormatToWebGpu(106), "float32x3");
+  assert.equal(vkVertexFormatToWebGpu(109), "float32x4");
+});
+
+test("VulkanWebGPUExecutor replays pre-pass bind groups/index buffers, preserves across clearAttachments, and forwards draw offsets", () => {
+  const createdPipelines = [];
+  const passEvents = [];
+  const mockDevice = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createShaderModule: (desc) => ({ desc }),
+    createBuffer: (desc) => ({ desc }),
+    createTexture: (desc) => ({ desc, createView: () => ({}) }),
+    createBindGroupLayout: (desc) => ({ desc }),
+    createPipelineLayout: (desc) => ({ desc }),
+    createBindGroup: (desc) => ({ desc }),
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return {
+        getBindGroupLayout: (idx) => ({ idx }),
+      };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: (rpDesc) => {
+        passEvents.push({ op: "beginRenderPass", rpDesc });
+        return {
+          setPipeline: (p) => passEvents.push({ op: "setPipeline", p }),
+          setBindGroup: (slot, bg) => passEvents.push({ op: "setBindGroup", slot, bg }),
+          setVertexBuffer: (slot, buf, off) => passEvents.push({ op: "setVertexBuffer", slot, buf, off }),
+          setIndexBuffer: (buf, fmt, off) => passEvents.push({ op: "setIndexBuffer", buf, fmt, off }),
+          setViewport: () => {},
+          setScissorRect: () => {},
+          draw: (vc, ic, fv, fi) => passEvents.push({ op: "draw", vc, ic, fv, fi }),
+          drawIndexed: (ic, inst, fi, vo, finst) =>
+            passEvents.push({ op: "drawIndexed", ic, inst, fi, vo, finst }),
+          end: () => passEvents.push({ op: "endRenderPass" }),
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDevice,
+    canvasContext: {
+      configure: () => {},
+      getCurrentTexture: () => ({ createView: () => ({ id: "scView" }) }),
+    },
+  });
+
+  const vsWgsl =
+    "// WGSL\n" +
+    "@group(0) @binding(0) var<uniform> ubo : vec4<f32>;\n" +
+    "@vertex fn main(@location(0) p: vec2<f32>, @location(1) c: vec4<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 0.0, 1.0) + ubo + c; }\n";
+  const fsWgsl =
+    "// WGSL\n" +
+    "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }\n";
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode(vsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: new TextEncoder().encode(fsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 256, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 11, sizeBytes: 256, usage: 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 12, sizeBytes: 256, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 1, entries: [{ binding: 0, kind: 0, resourceId: 12, offset: 0, range: 64 }] },
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_SET_VERTEX_LAYOUT,
+      pipelineId: 1,
+      bindings: [{ binding: 0, stride: 24, inputRate: 0 }],
+      attributes: [
+        { location: 0, binding: 0, vkFormat: 103, offset: 0 }, // R32G32_SFLOAT
+        { location: 1, binding: 0, vkFormat: 109, offset: 8 }, // R32G32B32A32_SFLOAT
+      ],
+    },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2 },
+    // Bind descriptor set, vertex buffer, and index buffer BEFORE beginRenderPass
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 1, flags: 0, dynamicOffset: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 10, offsetBytes: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 11, indexType: 1, offsetBytes: 8 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 1, r: Number.NaN, g: 0.25, b: 0.5, a: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 256, height: 256, flags: 0, loadOp: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 2, firstVertex: 1, firstInstance: 4 },
+    // ClearAttachments must preserve both descriptor set and index buffer across pass reopen
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_ATTACHMENTS, aspectMask: 1, colorAttachment: 0, r: 0, g: 0, b: 0, a: 1, depth: 1, stencil: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 2, firstIndex: 3, vertexOffset: -4, firstInstance: 5 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdPipelines.length, 1);
+  assert.deepEqual(createdPipelines[0].vertex.buffers[0], {
+    arrayStride: 24,
+    stepMode: "vertex",
+    attributes: [
+      { shaderLocation: 0, format: "float32x2", offset: 0 },
+      { shaderLocation: 1, format: "float32x4", offset: 8 },
+    ],
+  });
+
+  const bindGroups = passEvents.filter((e) => e.op === "setBindGroup");
+  assert.equal(bindGroups.length, 2); // initial pass + reopened pass after clearAttachments
+  const indexBinds = passEvents.filter((e) => e.op === "setIndexBuffer");
+  assert.equal(indexBinds.length, 2);
+  assert.equal(indexBinds[0].fmt, "uint32");
+  assert.equal(indexBinds[0].off, 8);
+
+  const drawEv = passEvents.find((e) => e.op === "draw");
+  assert.deepEqual(drawEv, { op: "draw", vc: 3, ic: 2, fv: 1, fi: 4 });
+  const drawIdxEv = passEvents.find((e) => e.op === "drawIndexed");
+  assert.deepEqual(drawIdxEv, { op: "drawIndexed", ic: 6, inst: 2, fi: 3, vo: -4, finst: 5 });
 });
