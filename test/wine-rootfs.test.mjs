@@ -113,3 +113,87 @@ test("assemble-wine-rootfs.py preserves --dxvk-runner-profile, DXVK d3d11.dll, a
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py rejects missing/empty/directory --d3d9-triangle, --dxvk-probe, and --dxvk-tarball inputs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wine-rootfs-errs-"));
+  try {
+    const emptyFile = path.join(tmpDir, "empty.bin");
+    const missingFile = path.join(tmpDir, "does-not-exist.exe");
+    fs.writeFileSync(emptyFile, Buffer.alloc(0));
+
+    // 1. Directory or empty --d3d9-triangle rejected
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [ASSEMBLE_SCRIPT, "--work-dir", path.join(tmpDir, "w1"), "--d3d9-triangle", tmpDir],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--d3d9-triangle must be a regular file/i.test(String(err.stderr)),
+    );
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [ASSEMBLE_SCRIPT, "--work-dir", path.join(tmpDir, "w2"), "--d3d9-triangle", emptyFile],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--d3d9-triangle must not be empty/i.test(String(err.stderr)),
+    );
+
+    // 2. Directory or empty --dxvk-probe rejected
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [ASSEMBLE_SCRIPT, "--work-dir", path.join(tmpDir, "w3"), "--dxvk-probe", tmpDir],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--dxvk-probe must be a regular file/i.test(String(err.stderr)),
+    );
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [ASSEMBLE_SCRIPT, "--work-dir", path.join(tmpDir, "w4"), "--dxvk-probe", emptyFile],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--dxvk-probe must not be empty/i.test(String(err.stderr)),
+    );
+
+    // 3. Directory, empty, or missing --dxvk-tarball rejected
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [ASSEMBLE_SCRIPT, "--work-dir", path.join(tmpDir, "w5"), "--dxvk-tarball", tmpDir],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--dxvk-tarball must be a regular file/i.test(String(err.stderr)),
+    );
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [ASSEMBLE_SCRIPT, "--work-dir", path.join(tmpDir, "w6"), "--dxvk-tarball", emptyFile],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--dxvk-tarball must not be empty/i.test(String(err.stderr)),
+    );
+    assert.throws(() => {
+      execFileSync(
+        "python3",
+        [ASSEMBLE_SCRIPT, "--work-dir", path.join(tmpDir, "w7"), "--dxvk-tarball", missingFile],
+        { stdio: "pipe" },
+      );
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

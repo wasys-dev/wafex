@@ -1188,6 +1188,11 @@ def main():
                 )
 
         dxvk_tarball_path = args.dxvk_tarball.resolve(strict=True) if args.dxvk_tarball is not None else None
+        if dxvk_tarball_path is not None:
+            if not dxvk_tarball_path.is_file():
+                raise ValueError(f"--dxvk-tarball must be a regular file: {dxvk_tarball_path}")
+            if dxvk_tarball_path.stat().st_size == 0:
+                raise ValueError(f"--dxvk-tarball must not be empty: {dxvk_tarball_path}")
         if dxvk_tarball_path is None and args.download_dxvk:
             cache_dir = work_dir / "cache"
             cache_dir.mkdir(parents=True, exist_ok=True)
@@ -1231,22 +1236,22 @@ def main():
             resolved = src_arg.resolve(strict=True)
             if not resolved.is_file():
                 raise ValueError(f"{flag_name} must be a regular file: {resolved}")
+            if resolved.stat().st_size == 0:
+                raise ValueError(f"{flag_name} must not be empty: {resolved}")
             return stage_file(resolved, rel_dst, 0o755)
 
-        staged_dxvk_probe = None
+        staged_dxvk_probe = stage_optional_pe(
+            args.dxvk_probe, "--dxvk-probe", "tmp/wineprefix/drive_c/dxvk_probe.exe"
+        )
         staged_dxvk_present = None
         staged_dxvk_config = None
-        if args.dxvk_probe is not None:
-            probe_src = args.dxvk_probe.resolve(strict=True)
-            staged_dxvk_probe = stage_file(probe_src, "tmp/wineprefix/drive_c/dxvk_probe.exe", 0o755)
-            if args.dxvk_present is None:
-                staged_dxvk_present = stage_file(
-                    probe_src, "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe", 0o755
-                )
+        if args.dxvk_probe is not None and args.dxvk_present is None:
+            staged_dxvk_present = stage_optional_pe(
+                args.dxvk_probe, "--dxvk-probe", "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
+            )
         if args.dxvk_present is not None:
-            present_src = args.dxvk_present.resolve(strict=True)
-            staged_dxvk_present = stage_file(
-                present_src, "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe", 0o755
+            staged_dxvk_present = stage_optional_pe(
+                args.dxvk_present, "--dxvk-present", "tmp/wineprefix/drive_c/windows/system32/dxvk_present.exe"
             )
         staged_d3d9_triangle = stage_optional_pe(
             args.d3d9_triangle, "--d3d9-triangle", "tmp/wineprefix/drive_c/windows/system32/d3d9_triangle.exe"
