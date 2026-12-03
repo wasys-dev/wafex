@@ -33,6 +33,7 @@ PROFILE_DEFAULT_TARGETS = {
     "d3d11-scene": "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe",
     "wow64-probe": "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe",
     "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input_probe.exe",
+    "audio-probe": "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe",
 }
 
 PROFILE_STALE_HYPHEN_PES = {
@@ -43,6 +44,7 @@ PROFILE_STALE_HYPHEN_PES = {
     "d3d11-scene": "/tmp/wineprefix/drive_c/windows/system32/d3d11-scene.exe",
     "wow64-probe": "/tmp/wineprefix/drive_c/windows/system32/wow64-probe.exe",
     "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input-probe.exe",
+    "audio-probe": "/tmp/wineprefix/drive_c/windows/system32/audio-probe.exe",
 }
 
 PROFILE_BUILD_SCRIPTS = {
@@ -537,6 +539,31 @@ def build_external_input_probe(work_tmp: Path, dry_run: bool = False) -> tuple[P
     return exe_path, manifest
 
 
+def build_audio_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
+    override = os.environ.get("BUILD_AUDIO_PROBE_SCRIPT", "").strip()
+    builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-audio-probe.py")
+    if not builder.is_file():
+        raise FileNotFoundError(f"Builder script for audio-probe not found: {builder}")
+
+    exe_path = work_tmp / "audio_probe.exe"
+    manifest_path = work_tmp / "audio_probe.json"
+    cmd = [
+        "python3",
+        str(builder),
+        "--output",
+        str(exe_path),
+        "--manifest-out",
+        str(manifest_path),
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+    subprocess.run(cmd, check=True)
+    if not dry_run:
+        validate_pe_file(exe_path, "built audio-probe PE")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return exe_path, manifest
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Clone a base ext4 image and inject Wave 119 PE / runner-profile overrides via debugfs.",
@@ -692,7 +719,7 @@ def main() -> None:
             raise ValueError("--input-probe-external requires --profile input-probe")
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
-    if (negative_mode or args.input_probe_external) and args.profile in PROFILE_STALE_HYPHEN_PES:
+    if (negative_mode or args.input_probe_external or args.profile == "audio-probe") and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
@@ -735,6 +762,7 @@ def main() -> None:
 
     built_manifest = None
     built_input_probe_manifest = None
+    built_audio_probe_manifest = None
     removed_entries = []
     verified_entries = []
     pre_check_report = None
@@ -747,6 +775,11 @@ def main() -> None:
         ):
             built_input_pe, built_input_probe_manifest = build_external_input_probe(tmp_dir, dry_run=args.dry_run)
             injections.append((built_input_pe, PROFILE_DEFAULT_TARGETS["input-probe"], "0100755"))
+        if args.profile == "audio-probe" and not any(
+            dst_p == PROFILE_DEFAULT_TARGETS["audio-probe"] for _, dst_p, _ in injections
+        ):
+            built_audio_pe, built_audio_probe_manifest = build_audio_probe(tmp_dir, dry_run=args.dry_run)
+            injections.append((built_audio_pe, PROFILE_DEFAULT_TARGETS["audio-probe"], "0100755"))
         if include_wow64:
             wow64_stage = tmp_dir / "wow64-stage"
             wow64_stage.mkdir(parents=True, exist_ok=True)
@@ -762,7 +795,7 @@ def main() -> None:
             injections.extend(wow64_by_dst.values())
 
         if args.pre_check:
-            inj_bytes = sum(src_p.stat().st_size for src_p, _, _ in injections)
+            inj_bytes = sum(src_p.stat().st_size if src_p.exists() else 0 for src_p, _, _ in injections)
             if ws_src is not None:
                 inj_bytes += ws_src.stat().st_size
             inj_inodes = len(injections) + (2 if ws_src is not None else 0) + (2 if fast_fontconfig else 0) + (1 if fast_wine_x11 else 0) + (1 if args.profile else 0)
@@ -855,6 +888,7 @@ def main() -> None:
         "preCheck": pre_check_report,
         "inputProbeExternal": bool(args.input_probe_external),
         "builtInputProbeManifest": built_input_probe_manifest,
+        "builtAudioProbeManifest": built_audio_probe_manifest,
         "builtNegativeManifest": built_manifest,
         "plannedRemovals": removals,
         "plannedWrites": planned_writes,

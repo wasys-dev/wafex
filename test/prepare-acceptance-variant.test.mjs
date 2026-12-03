@@ -1525,3 +1525,61 @@ test("prepare-acceptance-variant.py --input-probe-external and --profile wow64-p
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py supports --profile audio-probe with --dry-run and --pre-check", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-audio-probe-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const mockAudioBuilder = path.join(tmpDir, "mock-build-audio-probe.py");
+    fs.writeFileSync(
+      mockAudioBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-AUDIO-PROBE')",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'profile': 'audio-probe', 'format': 'PE32+'}))",
+      ].join("\n") + "\n",
+    );
+
+    const dryOut = path.join(tmpDir, "audio-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", dryOut, "--profile", "audio-probe", "--dry-run", "--pre-check"],
+        { encoding: "utf8", env: { ...process.env, BUILD_AUDIO_PROBE_SCRIPT: mockAudioBuilder } },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "audio-probe");
+    assert.equal(drySummary.preCheck.ok, true);
+    assert.equal(drySummary.builtAudioProbeManifest.profile, "audio-probe");
+    assert.deepEqual(drySummary.plannedRemovals, ["/tmp/wineprefix/drive_c/windows/system32/audio-probe.exe"]);
+    assert.deepEqual(drySummary.plannedWrites, [
+      "/etc/dxvk-runner-profile",
+      "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe",
+    ]);
+    assert.equal(fs.existsSync(dryOut), false);
+
+    const outImg = path.join(tmpDir, "audio-real.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--profile", "audio-probe", "--pre-check"],
+        { encoding: "utf8", env: { ...process.env, BUILD_AUDIO_PROBE_SCRIPT: mockAudioBuilder } },
+      ),
+    );
+    assert.equal(summary.profile, "audio-probe");
+    assert.equal(summary.preCheck.ok, true);
+    assert.equal(debugfsCat(outImg, "/etc/dxvk-runner-profile").toString("utf8"), "audio-probe\n");
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe").toString("utf8"),
+      "MZ-MOCK-AUDIO-PROBE",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
