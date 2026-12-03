@@ -666,6 +666,10 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         comp["audio_probe"] = {"baseline": baseline.get("audio_probe"), "optimized": optimized.get("audio_probe")}
     if baseline.get("input_probe") is not None or optimized.get("input_probe") is not None:
         comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
+    b_traps = len(baseline.get("wasm_traps") or [])
+    o_traps = len(optimized.get("wasm_traps") or [])
+    if b_traps > 0 or o_traps > 0:
+        comp["wasm_traps"] = {"baseline": b_traps, "optimized": o_traps, "delta": o_traps - b_traps}
     b_by_sys = (baseline.get("slow_sys") or {}).get("by_sys") or {}
     o_by_sys = (optimized.get("slow_sys") or {}).get("by_sys") or {}
     if b_by_sys or o_by_sys:
@@ -937,6 +941,9 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}` -> "
             f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}`"
         )
+    wt_comp = comp.get("wasm_traps")
+    if isinstance(wt_comp, dict):
+        lines.append(f"- wasm_traps: `{wt_comp.get('baseline')}` -> `{wt_comp.get('optimized')}` (delta `{wt_comp.get('delta'):+d}`)")
     top3 = comp.get("slow_sys_top3")
     if isinstance(top3, list) and top3:
         lines += [
