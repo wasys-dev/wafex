@@ -1179,6 +1179,7 @@ export function createVulkanWebGPUExecutor({
     images: new Map(),
     imageMeta: new Map(),
     imageViews: new Map(),
+    imageViewMeta: new Map(),
     samplers: new Map(),
     unnormalizedSamplers: new Set(),
     setLayouts: new Map(),
@@ -2578,6 +2579,14 @@ export function createVulkanWebGPUExecutor({
       if (texFormat === "bgra8unorm-srgb") return ["bgra8unorm"];
       if (texFormat === "rgba8unorm") return ["rgba8unorm-srgb"];
       if (texFormat === "rgba8unorm-srgb") return ["rgba8unorm"];
+      if (texFormat === "bc1-rgba-unorm") return ["bc1-rgba-unorm-srgb"];
+      if (texFormat === "bc1-rgba-unorm-srgb") return ["bc1-rgba-unorm"];
+      if (texFormat === "bc2-rgba-unorm") return ["bc2-rgba-unorm-srgb"];
+      if (texFormat === "bc2-rgba-unorm-srgb") return ["bc2-rgba-unorm"];
+      if (texFormat === "bc3-rgba-unorm") return ["bc3-rgba-unorm-srgb"];
+      if (texFormat === "bc3-rgba-unorm-srgb") return ["bc3-rgba-unorm"];
+      if (texFormat === "bc7-rgba-unorm") return ["bc7-rgba-unorm-srgb"];
+      if (texFormat === "bc7-rgba-unorm-srgb") return ["bc7-rgba-unorm"];
       return undefined;
     };
 
@@ -2611,8 +2620,11 @@ export function createVulkanWebGPUExecutor({
       linear,
       uvRect = null,
     ) => {
+      const srcFmt = state.imageMeta.get(srcImageId)?.format;
       if (
         !dstView ||
+        (dstFmt && dstFmt.startsWith("depth")) ||
+        (srcFmt && srcFmt.startsWith("depth")) ||
         typeof device.createShaderModule !== "function" ||
         typeof device.createSampler !== "function" ||
         typeof device.createBindGroup !== "function" ||
@@ -3036,6 +3048,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
           }
           state.imageViews.set(cmd.viewId, view);
+          state.imageViewMeta.set(cmd.viewId, {
+            format: formatAllowed ? mappedFmt : texFmt,
+            width: texMeta?.width,
+            height: texMeta?.height,
+          });
           if (state.mruImageViewId === cmd.viewId) state.mruImageViewId = -1;
           break;
         }
@@ -3615,7 +3632,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const offscreenView = isOffscreen ? resolveImageView(cmd.framebufferId) : null;
           const view = offscreenView ?? getFrameSwapchainView();
           const sc = getSwapchainFast(state.activeSwapchainId);
-          const offscreenMeta = offscreenView ? state.imageMeta.get(cmd.framebufferId) : null;
+          const offscreenMeta = offscreenView
+            ? (state.imageMeta.get(cmd.framebufferId) ?? state.imageViewMeta.get(cmd.framebufferId))
+            : null;
           activeRenderPassFormat = offscreenMeta?.format ?? sc?.wgpuFormat ?? format;
           const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
           const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
@@ -4749,6 +4768,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.bufferShadow.clear();
     state.images.clear();
     state.imageMeta.clear();
+    state.imageViews.clear();
+    state.imageViewMeta.clear();
     state.bindGroups.clear();
     state.bindGroupCache.clear();
     state.shaderModuleCache.clear();

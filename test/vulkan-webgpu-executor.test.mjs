@@ -2611,3 +2611,80 @@ test("VulkanWebGPUExecutor pads comparison samplers, 4B-aligns storage buffer si
   assert.deepEqual(vertexBinds, [{ slot: 0, off: 32 }]);
   assert.deepEqual(indexBinds, [{ fmt: "uint32", off: 16 }]);
 });
+
+test("VulkanWebGPUExecutor tracks sRGB view format on offscreen render passes, adds BC viewFormats, and skips blit on depth targets", () => {
+  const createdTextures = [];
+  const createdPipelines = [];
+  const copyCalls = [];
+  const blitPassDescs = [];
+  const mockDev = {
+    features: new Set(["texture-compression-bc"]),
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => {
+      const t = { ...desc, createView: (vd) => ({ desc, vd }), destroy: () => {} };
+      createdTextures.push(desc);
+      return t;
+    },
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { ...desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (s, d, sz) => copyCalls.push({ s, d, sz }),
+      beginRenderPass: (desc) => {
+        blitPassDescs.push(desc);
+        return {
+          setPipeline: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = new TextEncoder().encode(`// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`);
+  const fsWgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    // BC1 texture must receive bc1-rgba-unorm-srgb in viewFormats
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 131, usage: 0x04, flags: 0 },
+    // bgra8unorm texture with bgra8unorm-srgb render-target view (viewId=20)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 20, imageId: 11, vkFormat: 50, aspectMask: 1, viewType: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    // Two depth32float textures: scaled blit must NOT call blitTextureToTarget (colorAttachments)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 13, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 12, dstImageId: 13, srcX0: 0, srcY0: 0, srcX1: 64, srcY1: 64, dstX0: 0, dstY0: 0, dstX1: 32, dstY1: 32, flags: 0 },
+    // Render pass targeting viewId=20 (bgra8unorm-srgb) overrides pipeline target format
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 20, width: 64, height: 64, flags: 1, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  const bc1Tex = createdTextures.find((t) => t.format === "bc1-rgba-unorm");
+  assert.ok(bc1Tex);
+  assert.deepEqual(bc1Tex.viewFormats, ["bc1-rgba-unorm-srgb"]);
+  // Depth blit must not create a color-attachment blit render pass
+  assert.equal(blitPassDescs.length, 1); // only the draw render pass, no color blit pass
+  assert.equal(copyCalls.length, 1); // depth32float fell back to copyTextureToTexture
+  assert.equal(createdPipelines.some((p) => p.fragment?.targets?.[0]?.format === "bgra8unorm-srgb"), true);
+});
