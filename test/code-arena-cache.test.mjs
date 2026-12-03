@@ -935,6 +935,9 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.equal(out1.ok, true);
     assert.equal(out1.workerPatched, true);
     assert.equal(out1.runnerSynced, true);
+    const syncedRunner = fs.readFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "utf8");
+    assert.match(syncedRunner, /probeCodeCache\(2,\s*"prewarm"\)/);
+    assert.match(syncedRunner, /probeCodeCache\(2,\s*"post-round"\)/);
     const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
     assert.match(workerAfter, /createPersistentCodeCache/);
     assert.match(workerAfter, /void get_shared_code_cache\(\);/);
@@ -1309,6 +1312,7 @@ test("PersistentCodeCache Round 1 -> Round 2 hydration skips already-compiled ke
   const fs = await import("node:fs");
   const runnerHtml = fs.readFileSync(new URL("./fex-browser-runner.html", import.meta.url), "utf8");
   assert.match(runnerHtml, /dbName:\s*"fex-wasm-code-cache"[\s\S]*maxEntries:\s*2048[\s\S]*maxTotalBytes:\s*64 \* 1024 \* 1024/);
+  assert.match(runnerHtml, /probeCodeCache\(1,\s*"prewarm"\)[\s\S]*probeCodeCache\(1,\s*"post-round"\)[\s\S]*probeCodeCache\(2,\s*"prewarm"\)[\s\S]*probeCodeCache\(2,\s*"post-round"\)/);
 
   const m1 = makeWasm64Module(91n);
   const m2 = makeWasm64Module(92n);

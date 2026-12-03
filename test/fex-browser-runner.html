@@ -979,6 +979,7 @@ try {
   await probeCodeCache(1, "post-round");
   if (rounds >= 2) {
     globalThis.__fexResetRoundFps?.();
+    await probeCodeCache(2, "prewarm");
     await runRound(kernel, archive, 2, createDisk);
     await probeCodeCache(2, "post-round");
   }
