@@ -868,7 +868,7 @@ test("build-private-code-arena-runtime.py wires shared PersistentCodeCache into 
     "utf8",
   );
   assert.match(builderPy, /import\s*\{\s*createPersistentCodeCache\s*\}\s*from\s*"\.\/private-code-arena\/PersistentCodeCache\.js"/);
-  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*2048,\s*maxTotalBytes:\s*64 \* 1024 \* 1024/);
+  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*16384,\s*maxTotalBytes:\s*64 \* 1024 \* 1024/);
   assert.match(builderPy, /codeCache:\s*get_shared_code_cache\(\)/);
   assert.match(builderPy, /PersistentCodeCache\.d\.ts/);
   assert.match(builderPy, /shared_code_cache[\s\S]*cache\.close\(\)/);
@@ -946,9 +946,11 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(workerAfter, /emit_code_cache_stats/);
     assert.match(workerAfter, /cache\.flushSync\?\.\(\);\s*emit_code_cache_stats\(cache\)/);
     assert.match(workerAfter, /code_cache_publish_count/);
+    assert.match(workerAfter, /maxEntries:\s*16384/);
     assert.match(workerAfter, /maxTotalBytes:\s*64 \* 1024 \* 1024/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, "private-code-arena-build.json"), "utf8"));
+    assert.equal(manifestAfter.codeCacheMaxEntries, 16384);
     assert.equal(manifestAfter.codeCacheMaxTotalBytes, 64 * 1024 * 1024);
 
     // 2. Re-running is idempotent (workerPatched: false)
@@ -1954,6 +1956,100 @@ test("PersistentCodeCache coalesces multi-turn cold-boot writes before openDb() 
     assert.ok(store.has(hashWasmBytes(blocks[3])));
     assert.ok(store.has(hashWasmBytes(blocks[4])));
     await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
+
+test("PersistentCodeCache defaults maxEntries to 16384 and avoids eviction thrashing above 2048 blocks within maxTotalBytes", async () => {
+  const store = new Map();
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            let scheduled = false;
+            const completeSoon = () => {
+              if (!scheduled) {
+                scheduled = true;
+                queueMicrotask(() => tx.oncomplete?.());
+              }
+            };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+              put(row) {
+                store.set(row.hash, row);
+                completeSoon();
+              },
+              delete(key) {
+                store.delete(key);
+                completeSoon();
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    // Default maxEntries must be 16384; 2500 distinct blocks fit with 0 evictions under 64 MiB
+    const c1 = createPersistentCodeCache({
+      dbName: "w143-16k-entries",
+      maxTotalBytes: 64 * 1024 * 1024,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    assert.equal(c1.getStats().maxEntries, 16384);
+    await c1.ready;
+
+    const blocks = Array.from({ length: 2500 }, (_, i) =>
+      new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]),
+    );
+    for (const b of blocks) c1.getOrCompile(b);
+    c1.flushSync();
+    await c1.close();
+    const s1 = c1.getStats();
+    assert.equal(s1.stores, 2500);
+    assert.equal(s1.evictions, 0);
+    assert.equal(store.size, 2500);
+
+    // Round 2 hydrates all 2500 blocks with 0 evictions when within byte budget
+    const c2 = createPersistentCodeCache({
+      dbName: "w143-16k-entries",
+      maxTotalBytes: 64 * 1024 * 1024,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await c2.ready;
+    assert.equal(c2.getStats().hydratedEntries, 2500);
+    assert.equal(c2.getStats().entries, 2500);
+    assert.equal(c2.getStats().evictions, 0);
+    await c2.close();
+
+    // Tight byte budget (1000 * 10B = 10000B) still enforces maxTotalBytes eviction during hydration
+    const c3 = createPersistentCodeCache({
+      dbName: "w143-16k-entries",
+      maxTotalBytes: 10000,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await c3.ready;
+    const s3 = c3.getStats();
+    assert.equal(s3.entries, 1000);
+    assert.equal(s3.evictions, 1500);
+    assert.ok(s3.totalBytes <= 10000);
+    await c3.close();
   } finally {
     if (origIdb === undefined) delete globalThis.indexedDB;
     else globalThis.indexedDB = origIdb;

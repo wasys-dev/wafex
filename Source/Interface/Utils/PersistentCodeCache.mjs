@@ -95,7 +95,7 @@ function bytesEqual(a, b, aWords = null) {
 export function createPersistentCodeCache({
   dbName = "fex-code-cache-v1",
   abiKey = "",
-  maxEntries = 256,
+  maxEntries = 16384,
   maxTotalBytes = Infinity,
   maxPendingWrites = undefined,
   maxPendingBytes = undefined,
