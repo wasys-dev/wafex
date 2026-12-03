@@ -163,13 +163,15 @@ def parse_clear_rgb(spec: str | None) -> tuple[int, int, int]:
 
 
 def _classify_cube_color(r: int, g: int, b: int) -> str | None:
-    if r >= 130 and g >= 130 and (min(r, g) - b) >= 55:
+    # Allow alpha-blended (0.7) + directional-lit (0.75) BCn/scene faces (~120+)
+    # while keeping dominance margins strict enough to exclude gray/background.
+    if r >= 115 and g >= 115 and (min(r, g) - b) >= 55:
         return "yellow"
-    if r >= 130 and (r - max(g, b)) >= 45:
+    if r >= 115 and (r - max(g, b)) >= 45:
         return "red"
-    if g >= 130 and (g - max(r, b)) >= 45:
+    if g >= 115 and (g - max(r, b)) >= 45:
         return "green"
-    if b >= 130 and (b - max(r, g)) >= 45:
+    if b >= 115 and (b - max(r, g)) >= 45:
         return "blue"
     return None
 
