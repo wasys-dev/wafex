@@ -2045,3 +2045,330 @@ print(json.dumps({
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py supports audio-probe profile without gpu_presents and surfaces AUDIO_PROBE_*_FAIL & audio_status", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-audio-probe-"));
+  try {
+    const passJson = path.join(dir, "audio-pass.json");
+    fs.writeFileSync(
+      passJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        audio_status: "state=running frames=4410",
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "AUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passJson, "--profile", "audio-probe", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0, passRes.stderr);
+    const passSummary = JSON.parse(passRes.stdout);
+    assert.equal(passSummary.ok, true);
+    assert.equal(passSummary.profile, "audio-probe");
+    assert.equal(passSummary.gpu_presents, 0);
+    assert.equal(passSummary.audio_status, "state=running frames=4410");
+    assert.equal(passSummary.rounds[0].pixel_ok, null);
+
+    const failJson = path.join(dir, "audio-fail.json");
+    fs.writeFileSync(
+      failJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["AUDIO_PROBE_OPEN_FAIL=0x00000002"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "AUDIO_PROBE_OPEN_FAIL=0x00000002\nDXVK_APP_EXIT=0\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", failJson, "--profile", "audio-probe", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    assert.match(failRes.stderr, /diagnostic failure marker\(s\): AUDIO_PROBE_OPEN_FAIL=0x00000002/);
+    assert.match(failRes.stderr, /missing required marker: AUDIO_PROBE_OK/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run-chrome-dxvk-acceptance.py d3d11-scene & d3d9-cube surface DX11_SCENE_*_FAIL and clear-only no-draw colorsOk=false", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-scene-fail-"));
+  try {
+    const clearPng = path.join(dir, "clear.png");
+    const genScript = `
+import pathlib, struct, zlib
+w = h = 256
+row = bytes([0] + [16, 32, 64] * w)
+raw = row * h
+def chunk(tag, data):
+    return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+pathlib.Path(${JSON.stringify(clearPng)}).write_bytes(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    // d3d11-scene --expect-negative no-draw reports colorsOk=false and presentColors=[]
+    const sceneNegJson = path.join(dir, "scene-neg.json");
+    const sceneMarkers = [
+      "DX11_SCENE_CREATEWIN_OK",
+      "DX11_SCENE_DEVICE_OK",
+      "DX11_SCENE_SWAPCHAIN_OK",
+      "DX11_SCENE_RESOURCES_OK",
+      "DX11_SCENE_SHADERS_OK",
+      "DX11_SCENE_FRAME0_OK",
+      "DX11_SCENE_FRAMES_OK",
+    ];
+    fs.writeFileSync(
+      sceneNegJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 1,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: sceneMarkers,
+            gpu_presents_delta: 5,
+            geometry_check: { ok: false, width: 256, height: 256, nonZero: 0, nonBg: 0, uniq: 1 },
+            png_path: clearPng,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: [...sceneMarkers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const negRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", sceneNegJson, "--profile", "d3d11-scene", "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(negRes.status, 0, negRes.stderr);
+    const negSummary = JSON.parse(negRes.stdout);
+    assert.equal(negSummary.ok, true);
+    assert.equal(negSummary.negative_matched, true);
+    assert.equal(negSummary.rounds[0].colorsOk, false);
+    assert.deepEqual(negSummary.rounds[0].presentColors, []);
+
+    // DX11_SCENE_SHADERS_FAIL diagnostic marker fails acceptance cleanly
+    const sceneFailJson = path.join(dir, "scene-fail.json");
+    fs.writeFileSync(
+      sceneFailJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 1,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 1,
+            markers: ["DX11_SCENE_CREATEWIN_OK", "DX11_SCENE_SHADERS_FAIL=0x80070057"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "DX11_SCENE_CREATEWIN_OK\nDX11_SCENE_SHADERS_FAIL=0x80070057\nDXVK_APP_EXIT=1\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", sceneFailJson, "--profile", "d3d11-scene", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    assert.match(failRes.stderr, /diagnostic failure marker\(s\): DX11_SCENE_SHADERS_FAIL=0x80070057/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run-chrome-dxvk-acceptance.py supports all wow64-probe modes (console/gui/d3d9/d3d11) and WOW64_*_PROBE_FAIL", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-wow64-modes-"));
+  try {
+    for (const [mode, marker] of [
+      ["console", "WOW64_PROBE_OK"],
+      ["gui", "WOW64_GUI_PROBE_OK"],
+      ["d3d9", "WOW64_D3D9_PROBE_OK"],
+      ["d3d11", "WOW64_D3D11_PROBE_OK"],
+      ["d3d9-draw", "WOW64_D3D9_DRAW_OK"],
+      ["d3d11-draw", "WOW64_D3D11_DRAW_OK"],
+    ]) {
+      const passJson = path.join(dir, `wow64-${mode}.json`);
+      fs.writeFileSync(
+        passJson,
+        JSON.stringify({
+          result: "PASS",
+          timed_out: false,
+          stalled: false,
+          canvas_non_zero: 0,
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: [marker],
+              gpu_presents_delta: 0,
+              machine_closed: true,
+              timed_out: false,
+              stalled: false,
+              page_errors: [],
+              console_text: `${marker}\nDXVK_APP_EXIT=0\n::vm-test::pass\n`,
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      // Default --profile wow64-probe accepts any of the 4 mode markers
+      const autoRes = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", passJson, "--profile", "wow64-probe"],
+        { encoding: "utf8" },
+      );
+      assert.equal(autoRes.status, 0, `${mode} auto stderr=${autoRes.stderr}`);
+
+      // Explicit --wow64-mode strictly enforces that mode's marker
+      const strictRes = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", passJson, "--profile", "wow64-probe", "--wow64-mode", mode],
+        { encoding: "utf8" },
+      );
+      assert.equal(strictRes.status, 0, `${mode} strict stderr=${strictRes.stderr}`);
+    }
+
+    // Mismatched --wow64-mode d3d9 fails on gui marker
+    const guiJson = path.join(dir, "wow64-gui.json");
+    const mismatchRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", guiJson, "--profile", "wow64-probe", "--wow64-mode", "d3d9"],
+      { encoding: "utf8" },
+    );
+    assert.equal(mismatchRes.status, 1);
+    assert.match(mismatchRes.stderr, /missing required marker: WOW64_D3D9_PROBE_OK/);
+
+    // WOW64_D3D9_PROBE_FAIL diagnostic marker fails cleanly
+    const failJson = path.join(dir, "wow64-d3d9-fail.json");
+    fs.writeFileSync(
+      failJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 1,
+            markers: ["WOW64_D3D9_PROBE_FAIL=create9"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_D3D9_PROBE_FAIL=create9\nDXVK_APP_EXIT=1\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", failJson, "--profile", "wow64-probe", "--wow64-mode", "d3d9"],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    assert.match(failRes.stderr, /diagnostic failure marker\(s\): WOW64_D3D9_PROBE_FAIL=create9/);
+
+    // WOW64_D3D9_DRAW_FAIL=pixel diagnostic marker fails cleanly
+    const drawFailJson = path.join(dir, "wow64-d3d9-draw-fail.json");
+    fs.writeFileSync(
+      drawFailJson,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 1,
+            markers: ["WOW64_D3D9_DRAW_FAIL=pixel"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_D3D9_DRAW_FAIL=pixel\nDXVK_APP_EXIT=1\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const drawFailRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", drawFailJson, "--profile", "wow64-probe", "--wow64-mode", "d3d9-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(drawFailRes.status, 1);
+    assert.match(drawFailRes.stderr, /diagnostic failure marker\(s\): WOW64_D3D9_DRAW_FAIL=pixel/);
+    assert.match(drawFailRes.stderr, /missing required marker: WOW64_D3D9_DRAW_OK/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

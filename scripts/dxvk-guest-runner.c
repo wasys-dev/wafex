@@ -36,8 +36,10 @@ static const struct runner_profile k_profiles[] = {
   {"d3d9-cube", "C:\\windows\\system32\\d3d9_cube.exe", "C:\\windows\\system32\\d3d9-cube.exe", "DX9_CUBE_FRAME0_OK", "DX9_CUBE_FRAMES_OK"},
   {"d3d11-triangle", "C:\\windows\\system32\\d3d11-triangle.exe", "C:\\windows\\system32\\d3d11_triangle.exe", "DX11_SWAPCHAIN_OK", "DX11_FRAMES_OK"},
   {"d3d11-cube", "C:\\windows\\system32\\d3d11_cube.exe", "C:\\windows\\system32\\d3d11-cube.exe", "DX11_CUBE_SWAPCHAIN_OK", "DX11_CUBE_FRAMES_OK"},
+  {"d3d11-scene", "C:\\windows\\system32\\d3d11_scene.exe", "C:\\windows\\system32\\d3d11-scene.exe", "DX11_SCENE_SWAPCHAIN_OK", "DX11_SCENE_FRAMES_OK"},
   {"wow64-probe", "C:\\windows\\system32\\wow64_probe.exe", "C:\\windows\\system32\\wow64-probe.exe", "WOW64_PROBE_OK", "WOW64_PROBE_OK"},
   {"input-probe", "C:\\windows\\system32\\input_probe.exe", "C:\\windows\\system32\\input-probe.exe", "INPUT_PROBE_OK", "INPUT_PROBE_OK"},
+  {"audio-probe", "C:\\windows\\system32\\audio_probe.exe", "C:\\windows\\system32\\audio-probe.exe", "AUDIO_PROBE_OK", "AUDIO_PROBE_OK"},
 };
 
 static const struct runner_profile* resolve_runner_profile(void) {
@@ -507,6 +509,13 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
     g_last_app_output = time(NULL);
     if (g_swapchain_marker && strstr(line, g_swapchain_marker)) g_saw_swapchain = 1;
     if (g_done_marker && strstr(line, g_done_marker)) g_saw_present_frames_ok = 1;
+    if (g_done_marker && strcmp(g_done_marker, "WOW64_PROBE_OK") == 0 &&
+        (strstr(line, "WOW64_GUI_PROBE_OK") || strstr(line, "WOW64_D3D9_PROBE_OK") ||
+         strstr(line, "WOW64_D3D11_PROBE_OK") || strstr(line, "WOW64_D3D9_DRAW_OK") ||
+         strstr(line, "WOW64_D3D11_DRAW_OK"))) {
+      g_saw_swapchain = 1;
+      g_saw_present_frames_ok = 1;
+    }
     if (g_app_fail_marker[0] == '\0') {
       static const char* const k_fail_markers[] = {
           "DX11_CREATEWIN_FAIL",
@@ -522,6 +531,13 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "DX11_CUBE_SHADERS_FAIL",
           "DX11_CUBE_FRAME0_FAIL",
           "DX11_CUBE_PRESENT_FAIL",
+          "DX11_SCENE_CREATEWIN_FAIL",
+          "DX11_SCENE_DEVICE_FAIL",
+          "DX11_SCENE_SWAPCHAIN_FAIL",
+          "DX11_SCENE_RESOURCES_FAIL",
+          "DX11_SCENE_SHADERS_FAIL",
+          "DX11_SCENE_FRAME0_FAIL",
+          "DX11_SCENE_PRESENT_FAIL",
           "DX9_DEVICE_FAIL",
           "DX9_CLEAR_FAIL",
           "DX9_BEGINSCENE_FAIL",
@@ -539,6 +555,17 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "DX9_CUBE_ENDSCENE_FAIL",
           "DX9_CUBE_FRAME0_FAIL",
           "DX9_CUBE_PRESENT_FAIL",
+          "AUDIO_PROBE_OPEN_FAIL",
+          "AUDIO_PROBE_PREPARE_FAIL",
+          "AUDIO_PROBE_WRITE_FAIL",
+          "AUDIO_PROBE_UNPREPARE_FAIL",
+          "AUDIO_PROBE_CLOSE_FAIL",
+          "WOW64_PROBE_FAIL",
+          "WOW64_GUI_PROBE_FAIL",
+          "WOW64_D3D9_PROBE_FAIL",
+          "WOW64_D3D11_PROBE_FAIL",
+          "WOW64_D3D9_DRAW_FAIL",
+          "WOW64_D3D11_DRAW_FAIL",
       };
       for (size_t i = 0; i < sizeof(k_fail_markers) / sizeof(k_fail_markers[0]); ++i) {
         if (strstr(line, k_fail_markers[i])) {

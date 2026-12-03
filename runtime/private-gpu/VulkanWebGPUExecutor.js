@@ -162,6 +162,7 @@ export const VK_VERTEX_FORMAT_TO_WEBGPU = {
   43: "unorm8x4",
   44: "unorm8x4-bgra",
   50: "unorm8x4-bgra",
+  58: "unorm10-10-10-2",
   64: "unorm10-10-10-2",
   77: "unorm16x2",
   78: "snorm16x2",
@@ -2367,7 +2368,30 @@ export function createVulkanWebGPUExecutor({
         return;
       }
       const hasDyn = (flags & 2) !== 0;
-      const dynOff = hasDyn ? ((dynamicOffset >>> 0) & ~3) : null;
+      let dynOff = null;
+      if (hasDyn) {
+        const rawDyn = Number.isFinite(dynamicOffset) ? (dynamicOffset >>> 0) : 0;
+        let align = 4;
+        let maxDyn = Infinity;
+        if (bg.entriesByBinding instanceof Map) {
+          for (const e of bg.entriesByBinding.values()) {
+            if (e?.kind !== "buffer") continue;
+            const limitAlign = e.isStorage
+              ? device.limits?.minStorageBufferOffsetAlignment
+              : device.limits?.minUniformBufferOffsetAlignment;
+            if (limitAlign > align) align = limitAlign;
+            const bufSize = state.bufferSizes.get(e.bufferId) || 0;
+            if (bufSize > 0) {
+              const baseOff = Math.max(0, e.offset || 0);
+              const reqSize = e.range > 0 && e.range !== 0xffffffff ? e.range : 4;
+              const avail = Math.max(0, bufSize - baseOff - reqSize);
+              if (avail < maxDyn) maxDyn = avail;
+            }
+          }
+        }
+        const clamped = Number.isFinite(maxDyn) ? Math.min(rawDyn, maxDyn) : rawDyn;
+        dynOff = Math.floor(clamped / align) * align;
+      }
       if (targetPass === renderPass) {
         const cached = passLastBindGroups.get(setIndex);
         if (cached) {
@@ -3230,7 +3254,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               mappedFmt === texFmt ||
               Boolean(compatibleViewFormats(texFmt)?.includes(mappedFmt)));
           const maxMips = Math.max(1, texMeta?.mipLevels || 1);
-          const baseMipLevel = Math.min(cmd.baseMipLevel || 0, maxMips - 1);
+          const baseMipLevel = Math.min(Math.max(0, cmd.baseMipLevel || 0), maxMips - 1);
           const rawLevelCount =
             cmd.levelCount > 0 && cmd.levelCount !== 0xffffffff
               ? Math.min(cmd.levelCount, maxMips - baseMipLevel)
@@ -3238,14 +3262,31 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const isLayeredDim = dimension !== "3d";
           const maxLayers = isLayeredDim ? Math.max(1, texMeta?.depthOrLayers || 1) : 1;
           const baseArrayLayer = isLayeredDim
-            ? Math.min(cmd.baseArrayLayer || 0, maxLayers - 1)
+            ? Math.min(Math.max(0, cmd.baseArrayLayer || 0), maxLayers - 1)
             : 0;
-          const rawLayerCount =
+          let rawLayerCount =
             isLayeredDim && cmd.layerCount > 0 && cmd.layerCount !== 0xffffffff
               ? Math.min(cmd.layerCount, maxLayers - baseArrayLayer)
               : null;
-          if ((dimension === "cube" || dimension === "cube-array") && maxLayers - baseArrayLayer < 6) {
-            dimension = maxLayers > 1 ? "2d-array" : "2d";
+          if (dimension === "cube") {
+            const avail = maxLayers - baseArrayLayer;
+            if (avail < 6 || (rawLayerCount !== null && rawLayerCount < 6)) {
+              const rem = rawLayerCount !== null ? rawLayerCount : avail;
+              dimension = rem > 1 ? "2d-array" : "2d";
+            } else {
+              rawLayerCount = 6;
+            }
+          } else if (dimension === "cube-array") {
+            const avail = maxLayers - baseArrayLayer;
+            const aligned = rawLayerCount !== null ? Math.floor(rawLayerCount / 6) * 6 : Math.floor(avail / 6) * 6;
+            if (aligned < 6) {
+              dimension = avail > 1 ? "2d-array" : "2d";
+            } else if (rawLayerCount !== null) {
+              rawLayerCount = aligned;
+            }
+          }
+          if ((dimension === "2d" || dimension === "1d") && rawLayerCount !== null && rawLayerCount > 1) {
+            rawLayerCount = 1;
           }
           const viewDesc = {
             dimension,
@@ -4330,15 +4371,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT: {
           const buf = getBufferFast(cmd.bufferId);
-          if (buf && cmd.drawCount > 0 && typeof renderPass?.drawIndirect === "function") {
-            const stride = Math.max(16, (cmd.stride || 16) & ~3);
-            const baseOff = Math.max(0, cmd.offset || 0) & ~3;
+          if (buf && Number.isFinite(cmd.drawCount) && cmd.drawCount > 0 && typeof renderPass?.drawIndirect === "function") {
+            const stride = Math.max(16, (Number.isFinite(cmd.stride) ? (cmd.stride || 16) : 16) & ~3);
+            const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
             const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
             const maxDraws =
               bufSize > 0
                 ? (bufSize >= baseOff + 16 ? Math.floor((bufSize - baseOff - 16) / stride) + 1 : 0)
-                : cmd.drawCount;
-            const count = Math.min(cmd.drawCount, maxDraws);
+                : Math.trunc(cmd.drawCount);
+            const count = Math.min(Math.trunc(cmd.drawCount), maxDraws);
             if (count > 0) {
               runDrawSafe(() => {
                 for (let i = 0; i < count; i++) {
@@ -4353,18 +4394,19 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const buf = getBufferFast(cmd.bufferId);
           if (
             buf &&
+            Number.isFinite(cmd.drawCount) &&
             cmd.drawCount > 0 &&
             cmdBoundIndexBuffer.buf &&
             typeof renderPass?.drawIndexedIndirect === "function"
           ) {
-            const stride = Math.max(20, (cmd.stride || 20) & ~3);
-            const baseOff = Math.max(0, cmd.offset || 0) & ~3;
+            const stride = Math.max(20, (Number.isFinite(cmd.stride) ? (cmd.stride || 20) : 20) & ~3);
+            const baseOff = Math.max(0, Number.isFinite(cmd.offset) ? (cmd.offset || 0) : 0) & ~3;
             const bufSize = state.bufferSizes.get(cmd.bufferId) || 0;
             const maxDraws =
               bufSize > 0
                 ? (bufSize >= baseOff + 20 ? Math.floor((bufSize - baseOff - 20) / stride) + 1 : 0)
-                : cmd.drawCount;
-            const count = Math.min(cmd.drawCount, maxDraws);
+                : Math.trunc(cmd.drawCount);
+            const count = Math.min(Math.trunc(cmd.drawCount), maxDraws);
             if (count > 0) {
               runDrawSafe(() => {
                 if (
@@ -4607,8 +4649,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const hasStencil = fmt.includes("stencil");
           const maxMips = tex ? Math.max(1, meta?.mipLevels || 1) : 1;
           const maxLayers = tex ? Math.max(1, meta?.depthOrLayers || 1) : 1;
-          const baseMip = Math.min(cmd.baseMipLevel || 0, maxMips - 1);
-          const baseLayer = Math.min(cmd.baseArrayLayer || 0, maxLayers - 1);
+          const baseMip = Math.min(Math.max(0, cmd.baseMipLevel || 0), maxMips - 1);
+          const baseLayer = Math.min(Math.max(0, cmd.baseArrayLayer || 0), maxLayers - 1);
           const depthVal = Number.isFinite(cmd.depth) ? Math.max(0.0, Math.min(1.0, cmd.depth)) : 1.0;
           const view = tex?.createView
             ? (baseMip === 0 && baseLayer === 0
@@ -4684,14 +4726,24 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     depthLoadOp: "clear",
                     depthClearValue: depthVal,
                     ...(savedDesc.depthStencilAttachment.stencilLoadOp
-                      ? { stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load" }
+                      ? {
+                          stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load",
+                          ...(cmd.aspectMask & 4 && cmd.stencil !== undefined
+                            ? { stencilClearValue: cmd.stencil >>> 0 }
+                            : {}),
+                        }
                       : {}),
                   }
                 : {
                     ...savedDesc.depthStencilAttachment,
                     depthLoadOp: "load",
                     ...(savedDesc.depthStencilAttachment.stencilLoadOp
-                      ? { stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load" }
+                      ? {
+                          stencilLoadOp: (cmd.aspectMask & 4) !== 0 ? "clear" : "load",
+                          ...(cmd.aspectMask & 4 && cmd.stencil !== undefined
+                            ? { stencilClearValue: cmd.stencil >>> 0 }
+                            : {}),
+                        }
                       : {}),
                   }
               : undefined;

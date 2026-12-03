@@ -33,6 +33,7 @@ PROFILE_DEFAULT_TARGETS = {
     "d3d11-scene": "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe",
     "wow64-probe": "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe",
     "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input_probe.exe",
+    "audio-probe": "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe",
 }
 
 PROFILE_STALE_HYPHEN_PES = {
@@ -43,6 +44,7 @@ PROFILE_STALE_HYPHEN_PES = {
     "d3d11-scene": "/tmp/wineprefix/drive_c/windows/system32/d3d11-scene.exe",
     "wow64-probe": "/tmp/wineprefix/drive_c/windows/system32/wow64-probe.exe",
     "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input-probe.exe",
+    "audio-probe": "/tmp/wineprefix/drive_c/windows/system32/audio-probe.exe",
 }
 
 PROFILE_BUILD_SCRIPTS = {
@@ -480,33 +482,44 @@ def parse_inject_spec(spec: str, profile: str | None = None) -> tuple[Path, str]
     return src_path, dst_path
 
 
-def build_negative_pe(profile: str, work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
+def build_profile_pe(
+    profile: str,
+    work_tmp: Path,
+    no_draw: bool = False,
+    dry_run: bool = False,
+) -> tuple[Path, dict]:
     env_key, script_name = PROFILE_BUILD_SCRIPTS[profile]
     override = os.environ.get(env_key, "").strip()
     builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / script_name)
     if not builder.is_file():
         raise FileNotFoundError(f"Builder script for {profile} not found: {builder}")
 
-    exe_path = work_tmp / f"{profile}-nodraw.exe"
-    manifest_path = work_tmp / f"{profile}-nodraw.json"
+    suffix = "-nodraw" if no_draw else ""
+    exe_path = work_tmp / f"{profile}{suffix}.exe"
+    manifest_path = work_tmp / f"{profile}{suffix}.json"
     cmd = [
         "python3",
         str(builder),
         "--output",
         str(exe_path),
-        "--no-draw",
         "--manifest-out",
         str(manifest_path),
     ]
+    if no_draw:
+        cmd.append("--no-draw")
     if dry_run:
         cmd.append("--dry-run")
     subprocess.run(cmd, check=True)
     if not dry_run:
-        validate_pe_file(exe_path, f"built {profile} --no-draw PE")
+        validate_pe_file(exe_path, f"built {profile}{suffix} PE")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if not manifest.get("noDraw"):
+    if no_draw and not manifest.get("noDraw"):
         raise RuntimeError(f"Builder manifest for {profile} did not confirm noDraw=true: {manifest_path}")
     return exe_path, manifest
+
+
+def build_negative_pe(profile: str, work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
+    return build_profile_pe(profile, work_tmp, no_draw=True, dry_run=dry_run)
 
 
 def build_external_input_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
@@ -534,6 +547,58 @@ def build_external_input_probe(work_tmp: Path, dry_run: bool = False) -> tuple[P
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not manifest.get("external"):
         raise RuntimeError(f"Builder manifest for input-probe did not confirm external=true: {manifest_path}")
+    return exe_path, manifest
+
+
+def build_audio_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
+    override = os.environ.get("BUILD_AUDIO_PROBE_SCRIPT", "").strip()
+    builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-audio-probe.py")
+    if not builder.is_file():
+        raise FileNotFoundError(f"Builder script for audio-probe not found: {builder}")
+
+    exe_path = work_tmp / "audio_probe.exe"
+    manifest_path = work_tmp / "audio_probe.json"
+    cmd = [
+        "python3",
+        str(builder),
+        "--output",
+        str(exe_path),
+        "--manifest-out",
+        str(manifest_path),
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+    subprocess.run(cmd, check=True)
+    if not dry_run:
+        validate_pe_file(exe_path, "built audio-probe PE")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return exe_path, manifest
+
+
+def build_wow64_probe(work_tmp: Path, mode: str = "d3d11", dry_run: bool = False) -> tuple[Path, dict]:
+    override = os.environ.get("BUILD_WOW64_PROBE_SCRIPT", "").strip()
+    builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-wow64-probe.py")
+    if not builder.is_file():
+        raise FileNotFoundError(f"Builder script for wow64-probe not found: {builder}")
+
+    exe_path = work_tmp / "wow64_probe.exe"
+    manifest_path = work_tmp / "wow64_probe.json"
+    cmd = [
+        "python3",
+        str(builder),
+        "--output",
+        str(exe_path),
+        "--manifest-out",
+        str(manifest_path),
+    ]
+    if mode in ("gui", "d3d9", "d3d11", "d3d9-draw", "d3d11-draw"):
+        cmd.append(f"--{mode}")
+    if dry_run:
+        cmd.append("--dry-run")
+    subprocess.run(cmd, check=True)
+    if not dry_run:
+        validate_pe_file(exe_path, f"built wow64-probe ({mode}) PE")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     return exe_path, manifest
 
 
@@ -618,7 +683,13 @@ def main() -> None:
     parser.add_argument(
         "--include-wow64",
         action="store_true",
-        help="Enable WoW64 32-bit DLL injection (auto-detects dxvk-2.4.1.tar.gz x32/*.dll if --dxvk-tarball is omitted).",
+        help="Enable WoW64 32-bit DLL injection (auto-detects libwine_*_i386.deb and dxvk-2.4.1.tar.gz x32/*.dll if omitted).",
+    )
+    parser.add_argument(
+        "--wow64-mode",
+        choices=("console", "gui", "d3d9", "d3d11", "d3d9-draw", "d3d11-draw"),
+        default="d3d11",
+        help="Mode for auto-built wow64_probe.exe when --profile wow64-probe is used without --inject (default: d3d11).",
     )
     parser.add_argument(
         "--dxvk-tarball",
@@ -692,7 +763,7 @@ def main() -> None:
             raise ValueError("--input-probe-external requires --profile input-probe")
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
-    if (negative_mode or args.input_probe_external) and args.profile in PROFILE_STALE_HYPHEN_PES:
+    if (negative_mode or args.input_probe_external or args.profile in ("audio-probe", "wow64-probe", "d3d11-scene", "d3d9-cube")) and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
@@ -707,6 +778,16 @@ def main() -> None:
         wow64_debs.append(deb_p)
 
     include_wow64 = bool(args.include_wow64 or wow64_debs)
+    if include_wow64 and not wow64_debs:
+        for cand_dir in (
+            Path(__file__).resolve().parent.parent / ".swarm-tmp/w78-deb-cache/debs",
+            Path("/tmp/w132c-wow64-debs"),
+        ):
+            if cand_dir.is_dir():
+                found_debs = sorted(p for p in cand_dir.glob("libwine_*_i386.deb") if p.is_file())
+                if found_debs:
+                    wow64_debs.extend(found_debs)
+                    break
     dxvk_tarball_path: Path | None = None
     if args.dxvk_tarball is not None:
         dxvk_tarball_path = args.dxvk_tarball.resolve(strict=True)
@@ -734,7 +815,10 @@ def main() -> None:
         )
 
     built_manifest = None
+    built_profile_manifest = None
     built_input_probe_manifest = None
+    built_audio_probe_manifest = None
+    built_wow64_probe_manifest = None
     removed_entries = []
     verified_entries = []
     pre_check_report = None
@@ -747,6 +831,33 @@ def main() -> None:
         ):
             built_input_pe, built_input_probe_manifest = build_external_input_probe(tmp_dir, dry_run=args.dry_run)
             injections.append((built_input_pe, PROFILE_DEFAULT_TARGETS["input-probe"], "0100755"))
+        if args.profile == "audio-probe" and not any(
+            dst_p == PROFILE_DEFAULT_TARGETS["audio-probe"] for _, dst_p, _ in injections
+        ):
+            built_audio_pe, built_audio_probe_manifest = build_audio_probe(tmp_dir, dry_run=args.dry_run)
+            injections.append((built_audio_pe, PROFILE_DEFAULT_TARGETS["audio-probe"], "0100755"))
+        if args.profile == "wow64-probe" and not any(
+            dst_p == PROFILE_DEFAULT_TARGETS["wow64-probe"] for _, dst_p, _ in injections
+        ):
+            built_wow64_pe, built_wow64_probe_manifest = build_wow64_probe(
+                tmp_dir,
+                mode=args.wow64_mode,
+                dry_run=args.dry_run,
+            )
+            injections.append((built_wow64_pe, PROFILE_DEFAULT_TARGETS["wow64-probe"], "0100755"))
+        if (
+            args.profile in ("d3d11-scene", "d3d9-cube")
+            and not negative_mode
+            and not any(dst_p == PROFILE_DEFAULT_TARGETS[args.profile] for _, dst_p, _ in injections)
+            and (args.dry_run or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile]))
+        ):
+            built_prof_pe, built_profile_manifest = build_profile_pe(
+                args.profile,
+                tmp_dir,
+                no_draw=False,
+                dry_run=args.dry_run,
+            )
+            injections.append((built_prof_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
         if include_wow64:
             wow64_stage = tmp_dir / "wow64-stage"
             wow64_stage.mkdir(parents=True, exist_ok=True)
@@ -761,15 +872,6 @@ def main() -> None:
                     dxvk_x32_staged.append(Path(dst_p).name)
             injections.extend(wow64_by_dst.values())
 
-        if args.pre_check:
-            inj_bytes = sum(src_p.stat().st_size for src_p, _, _ in injections)
-            if ws_src is not None:
-                inj_bytes += ws_src.stat().st_size
-            inj_inodes = len(injections) + (2 if ws_src is not None else 0) + (2 if fast_fontconfig else 0) + (1 if fast_wine_x11 else 0) + (1 if args.profile else 0)
-            pre_check_report = inspect_ext4_free_space(base_path, required_bytes=inj_bytes, required_inodes=inj_inodes)
-            pre_check_report["hostFreeBytes"] = free_bytes
-            pre_check_report["baseSizeBytes"] = base_path.stat().st_size
-
         if negative_mode == "no-draw" and not injections:
             if args.profile not in PROFILE_BUILD_SCRIPTS:
                 raise ValueError(
@@ -777,6 +879,15 @@ def main() -> None:
                 )
             built_pe, built_manifest = build_negative_pe(args.profile, tmp_dir, dry_run=args.dry_run)
             injections.append((built_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
+
+        if args.pre_check:
+            inj_bytes = sum(src_p.stat().st_size if src_p.exists() else 0 for src_p, _, _ in injections)
+            if ws_src is not None:
+                inj_bytes += ws_src.stat().st_size
+            inj_inodes = len(injections) + (2 if ws_src is not None else 0) + (2 if fast_fontconfig else 0) + (1 if fast_wine_x11 else 0) + (1 if args.profile else 0)
+            pre_check_report = inspect_ext4_free_space(base_path, required_bytes=inj_bytes, required_inodes=inj_inodes)
+            pre_check_report["hostFreeBytes"] = free_bytes
+            pre_check_report["baseSizeBytes"] = base_path.stat().st_size
 
         if not args.dry_run:
             subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
@@ -854,7 +965,11 @@ def main() -> None:
         "dxvkX32Staged": dxvk_x32_staged,
         "preCheck": pre_check_report,
         "inputProbeExternal": bool(args.input_probe_external),
+        "wow64Mode": args.wow64_mode if args.profile == "wow64-probe" else None,
         "builtInputProbeManifest": built_input_probe_manifest,
+        "builtAudioProbeManifest": built_audio_probe_manifest,
+        "builtWow64ProbeManifest": built_wow64_probe_manifest,
+        "builtProfileManifest": built_profile_manifest,
         "builtNegativeManifest": built_manifest,
         "plannedRemovals": removals,
         "plannedWrites": planned_writes,

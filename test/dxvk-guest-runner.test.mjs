@@ -138,6 +138,57 @@ test("dxvk-guest-runner.c registers wow64-probe and input-probe profiles", () =>
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(src, /\{"wow64-probe",\s*"C:\\\\windows\\\\system32\\\\wow64_probe\.exe",\s*"C:\\\\windows\\\\system32\\\\wow64-probe\.exe",\s*"WOW64_PROBE_OK",\s*"WOW64_PROBE_OK"\}/);
   assert.match(src, /\{"input-probe",\s*"C:\\\\windows\\\\system32\\\\input_probe\.exe",\s*"C:\\\\windows\\\\system32\\\\input-probe\.exe",\s*"INPUT_PROBE_OK",\s*"INPUT_PROBE_OK"\}/);
+  for (const marker of [
+    "WOW64_GUI_PROBE_OK",
+    "WOW64_D3D9_PROBE_OK",
+    "WOW64_D3D11_PROBE_OK",
+    "WOW64_D3D9_DRAW_OK",
+    "WOW64_D3D11_DRAW_OK",
+    "WOW64_PROBE_FAIL",
+    "WOW64_GUI_PROBE_FAIL",
+    "WOW64_D3D9_PROBE_FAIL",
+    "WOW64_D3D11_PROBE_FAIL",
+    "WOW64_D3D9_DRAW_FAIL",
+    "WOW64_D3D11_DRAW_FAIL",
+  ]) {
+    assert.ok(src.includes(marker), `missing wow64 marker ${marker}`);
+  }
+});
+
+test("dxvk-guest-runner.c registers audio-probe profile and AUDIO_PROBE_*_FAIL markers", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /\{"audio-probe",\s*"C:\\\\windows\\\\system32\\\\audio_probe\.exe",\s*"C:\\\\windows\\\\system32\\\\audio-probe\.exe",\s*"AUDIO_PROBE_OK",\s*"AUDIO_PROBE_OK"\}/,
+  );
+  for (const marker of [
+    "AUDIO_PROBE_OPEN_FAIL",
+    "AUDIO_PROBE_PREPARE_FAIL",
+    "AUDIO_PROBE_WRITE_FAIL",
+    "AUDIO_PROBE_UNPREPARE_FAIL",
+    "AUDIO_PROBE_CLOSE_FAIL",
+  ]) {
+    assert.ok(src.includes(marker), `missing failure marker ${marker}`);
+  }
+});
+
+test("dxvk-guest-runner.c supports d3d11-scene profile and DX11_SCENE_*_FAIL markers", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /\{"d3d11-scene",\s*"C:\\\\windows\\\\system32\\\\d3d11_scene\.exe",\s*"C:\\\\windows\\\\system32\\\\d3d11-scene\.exe",\s*"DX11_SCENE_SWAPCHAIN_OK",\s*"DX11_SCENE_FRAMES_OK"\}/,
+  );
+  for (const marker of [
+    "DX11_SCENE_CREATEWIN_FAIL",
+    "DX11_SCENE_DEVICE_FAIL",
+    "DX11_SCENE_SWAPCHAIN_FAIL",
+    "DX11_SCENE_RESOURCES_FAIL",
+    "DX11_SCENE_SHADERS_FAIL",
+    "DX11_SCENE_FRAME0_FAIL",
+    "DX11_SCENE_PRESENT_FAIL",
+  ]) {
+    assert.ok(src.includes(marker), `missing failure marker ${marker}`);
+  }
 });
 
 test("dxvk-guest-runner.c supports d3d9-cube profile and DX9_CUBE_*_FAIL markers", () => {

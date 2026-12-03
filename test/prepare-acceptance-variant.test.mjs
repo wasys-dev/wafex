@@ -1525,3 +1525,247 @@ test("prepare-acceptance-variant.py --input-probe-external and --profile wow64-p
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py supports --profile audio-probe with --dry-run and --pre-check", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-audio-probe-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const mockAudioBuilder = path.join(tmpDir, "mock-build-audio-probe.py");
+    fs.writeFileSync(
+      mockAudioBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-AUDIO-PROBE')",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'profile': 'audio-probe', 'format': 'PE32+'}))",
+      ].join("\n") + "\n",
+    );
+
+    const dryOut = path.join(tmpDir, "audio-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", dryOut, "--profile", "audio-probe", "--dry-run", "--pre-check"],
+        { encoding: "utf8", env: { ...process.env, BUILD_AUDIO_PROBE_SCRIPT: mockAudioBuilder } },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "audio-probe");
+    assert.equal(drySummary.preCheck.ok, true);
+    assert.equal(drySummary.builtAudioProbeManifest.profile, "audio-probe");
+    assert.deepEqual(drySummary.plannedRemovals, ["/tmp/wineprefix/drive_c/windows/system32/audio-probe.exe"]);
+    assert.deepEqual(drySummary.plannedWrites, [
+      "/etc/dxvk-runner-profile",
+      "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe",
+    ]);
+    assert.equal(fs.existsSync(dryOut), false);
+
+    const outImg = path.join(tmpDir, "audio-real.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--profile", "audio-probe", "--pre-check"],
+        { encoding: "utf8", env: { ...process.env, BUILD_AUDIO_PROBE_SCRIPT: mockAudioBuilder } },
+      ),
+    );
+    assert.equal(summary.profile, "audio-probe");
+    assert.equal(summary.preCheck.ok, true);
+    assert.equal(debugfsCat(outImg, "/etc/dxvk-runner-profile").toString("utf8"), "audio-probe\n");
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe").toString("utf8"),
+      "MZ-MOCK-AUDIO-PROBE",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py auto-builds --profile wow64-probe --wow64-mode d3d9 with --dry-run and --pre-check", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-autobuild-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const mockWow64Builder = path.join(tmpDir, "mock-build-wow64-probe.py");
+    fs.writeFileSync(
+      mockWow64Builder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--gui', action='store_true')",
+        "p.add_argument('--d3d9', action='store_true')",
+        "p.add_argument('--d3d11', action='store_true')",
+        "p.add_argument('--d3d9-draw', action='store_true')",
+        "p.add_argument('--d3d11-draw', action='store_true')",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-WOW64-D3D9')",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'d3d9': bool(a.d3d9), 'd3d9Draw': bool(a.d3d9_draw), 'd3d11Draw': bool(a.d3d11_draw), 'format': 'PE32'}))",
+      ].join("\n") + "\n",
+    );
+
+    const dryOut = path.join(tmpDir, "wow64-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          dryOut,
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "d3d9",
+          "--dry-run",
+          "--pre-check",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_WOW64_PROBE_SCRIPT: mockWow64Builder } },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "wow64-probe");
+    assert.equal(drySummary.wow64Mode, "d3d9");
+    assert.equal(drySummary.preCheck.ok, true);
+    assert.equal(drySummary.builtWow64ProbeManifest.d3d9, true);
+    assert.deepEqual(drySummary.plannedRemovals, ["/tmp/wineprefix/drive_c/windows/system32/wow64-probe.exe"]);
+    assert.deepEqual(drySummary.plannedWrites, [
+      "/etc/dxvk-runner-profile",
+      "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe",
+    ]);
+    assert.equal(fs.existsSync(dryOut), false);
+
+    const outImg = path.join(tmpDir, "wow64-real.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--profile", "wow64-probe", "--wow64-mode", "d3d9", "--pre-check"],
+        { encoding: "utf8", env: { ...process.env, BUILD_WOW64_PROBE_SCRIPT: mockWow64Builder } },
+      ),
+    );
+    assert.equal(summary.profile, "wow64-probe");
+    assert.equal(summary.wow64Mode, "d3d9");
+    assert.equal(debugfsCat(outImg, "/etc/dxvk-runner-profile").toString("utf8"), "wow64-probe\n");
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe").toString("utf8"),
+      "MZ-MOCK-WOW64-D3D9",
+    );
+
+    const d11DrawSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "wow64-d11draw-dry.ext4"),
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "d3d11-draw",
+          "--dry-run",
+          "--pre-check",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_WOW64_PROBE_SCRIPT: mockWow64Builder } },
+      ),
+    );
+    assert.equal(d11DrawSummary.wow64Mode, "d3d11-draw");
+    assert.equal(d11DrawSummary.builtWow64ProbeManifest.d3d11Draw, true);
+    assert.equal(d11DrawSummary.preCheck.ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py auto-builds --profile d3d11-scene and --profile d3d9-cube with --dry-run and --pre-check", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-scene-cube-autobuild-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const mockSceneBuilder = path.join(tmpDir, "mock-build-d3d11-scene.py");
+    fs.writeFileSync(
+      mockSceneBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--manifest-out', required=True)",
+        "p.add_argument('--no-draw', action='store_true')",
+        "p.add_argument('--dry-run', action='store_true')",
+        "a = p.parse_args()",
+        "if not a.dry_run: pathlib.Path(a.output).write_bytes(b'MZ-MOCK-D3D11-SCENE' + (b'-NODRAW' if a.no_draw else b''))",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'noDraw': bool(a.no_draw), 'format': 'PE32+'}))",
+      ].join("\n") + "\n",
+    );
+
+    const dryOut = path.join(tmpDir, "scene-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", dryOut, "--profile", "d3d11-scene", "--dry-run", "--pre-check"],
+        { encoding: "utf8", env: { ...process.env, BUILD_D3D11_SCENE_SCRIPT: mockSceneBuilder } },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "d3d11-scene");
+    assert.equal(drySummary.preCheck.ok, true);
+    assert.equal(drySummary.builtProfileManifest.noDraw, false);
+    assert.deepEqual(drySummary.plannedWrites, [
+      "/etc/dxvk-runner-profile",
+      "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe",
+    ]);
+    assert.equal(fs.existsSync(dryOut), false);
+
+    const sceneOut = path.join(tmpDir, "scene-real.ext4");
+    const sceneSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", sceneOut, "--profile", "d3d11-scene", "--pre-check"],
+        { encoding: "utf8", env: { ...process.env, BUILD_D3D11_SCENE_SCRIPT: mockSceneBuilder } },
+      ),
+    );
+    assert.equal(sceneSummary.builtProfileManifest.noDraw, false);
+    assert.equal(
+      debugfsCat(sceneOut, "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe").toString("utf8"),
+      "MZ-MOCK-D3D11-SCENE",
+    );
+
+    const sceneNodrawDry = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          path.join(tmpDir, "scene-nodraw-dry.ext4"),
+          "--profile",
+          "d3d11-scene",
+          "--negative",
+          "no-draw",
+          "--dry-run",
+        ],
+        { encoding: "utf8", env: { ...process.env, BUILD_D3D11_SCENE_SCRIPT: mockSceneBuilder } },
+      ),
+    );
+    assert.equal(sceneNodrawDry.builtNegativeManifest.noDraw, true);
+
+    const d9CubeOut = path.join(tmpDir, "d9-cube-real.ext4");
+    execFileSync(
+      "python3",
+      [PREPARE_SCRIPT, "--base", baseImg, "--output", d9CubeOut, "--profile", "d3d9-cube"],
+      { stdio: "pipe", env: { ...process.env, BUILD_D3D9_CUBE_SCRIPT: mockSceneBuilder } },
+    );
+    assert.equal(
+      debugfsCat(d9CubeOut, "/tmp/wineprefix/drive_c/windows/system32/d3d9_cube.exe").toString("utf8"),
+      "MZ-MOCK-D3D11-SCENE",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
