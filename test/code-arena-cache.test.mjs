@@ -3399,3 +3399,46 @@ test("build-private-code-arena-runtime.py worker onPersist transfers ArrayBuffer
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("PersistentCodeCache monomorphic entries with words:null handle 20000+ cold compiles, unaligned hits, and onPersist release", async () => {
+  const persisted = new Map();
+  const cache = createPersistentCodeCache({
+    maxEntries: 24576,
+    maxTotalBytes: 192 * 1024 * 1024,
+    compileModule: (bytes) => ({ byteLength: bytes.byteLength }),
+    onPersist: ({ ops }) => {
+      for (const op of ops) {
+        if (op.op === "put") persisted.set(op.hash, op.bytes);
+        else if (op.op === "delete") persisted.delete(op.hash);
+      }
+    },
+  });
+  await cache.ready;
+
+  const buf = new Uint8Array(32);
+  buf[0] = 0x00;
+  buf[1] = 0x61;
+  buf[2] = 0x73;
+  buf[3] = 0x6d;
+  for (let i = 0; i < 20500; i++) {
+    buf[4] = i & 0xff;
+    buf[5] = (i >>> 8) & 0xff;
+    buf[6] = (i >>> 16) & 0xff;
+    cache.getOrCompile(buf);
+  }
+  cache.flushSync();
+  const s1 = cache.getStats();
+  assert.equal(s1.entries, 20500);
+  assert.equal(s1.misses, 20500);
+  assert.equal(s1.retainedBytes, 0);
+  assert.equal(persisted.size, 20500);
+
+  // Unaligned view hit against monomorphic entry
+  const unalignedBacking = new Uint8Array(35);
+  unalignedBacking.set(buf, 3);
+  const hitMod = cache.getOrCompile(unalignedBacking.subarray(3));
+  assert.deepEqual(hitMod, { byteLength: 32 });
+  assert.equal(cache.getStats().hits, 1);
+  assert.equal(cache.getStats().bytesSaved, 32);
+  await cache.close();
+});
