@@ -958,6 +958,37 @@ test("prepare-acceptance-variant.py --fast-boot injects fast wine-x11-run, fonts
     assert.match(userReg, /^"Graphics"="x11"$/m);
     assert.doesNotMatch(userReg, /wayland,x11/);
     assert.match(debugfsStat(outImg, "/tmp/wineprefix/user.reg"), /Mode:\s*0644/);
+
+    // --fast-boot --dry-run plans fonts.conf and wine-x11-run without creating output
+    const dryOut = path.join(tmpDir, "dry-fast-boot.ext4");
+    const dryJson = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", dryOut, "--fast-boot", "--dry-run"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(dryJson.dryRun, true);
+    assert.equal(dryJson.fastBoot, true);
+    assert.deepEqual(dryJson.plannedWrites, ["/etc/fonts/fonts.conf", "/usr/local/bin/wine-x11-run"]);
+    assert.equal(fs.existsSync(dryOut), false);
+
+    // When [Software\\Wine\\Drivers] is missing in user.reg, --fast-wine-x11 appends it cleanly
+    const seedMissingDrv = path.join(tmpDir, "seed-missing-drv");
+    fs.mkdirSync(path.join(seedMissingDrv, "tmp/wineprefix"), { recursive: true });
+    fs.writeFileSync(path.join(seedMissingDrv, "tmp/wineprefix/user.reg"), "WINE REGISTRY Version 2\n\n");
+    const missingDrvBase = path.join(tmpDir, "missing-drv-base.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedMissingDrv, "-m", "0", "-F", missingDrvBase, "4M"],
+      { stdio: "pipe" },
+    );
+    const missingDrvOut = path.join(tmpDir, "missing-drv-out.ext4");
+    execFileSync("python3", [PREPARE_SCRIPT, "--base", missingDrvBase, "--output", missingDrvOut, "--fast-wine-x11"], {
+      stdio: "pipe",
+    });
+    const appendedReg = debugfsCat(missingDrvOut, "/tmp/wineprefix/user.reg").toString("utf8");
+    assert.match(appendedReg, /\[Software\\\\Wine\\\\Drivers\]\n"Graphics"="x11"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -182,6 +182,8 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "proc",
         "sys",
         "tmp",
+        "tmp/dxvk-cache",
+        "tmp/fontconfig-cache",
         "usr/bin",
         "usr/lib/wine",
         "usr/lib/x86_64-linux-gnu",
@@ -192,6 +194,8 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "usr/share/wine/nls",
     ):
         (rootfs / rel).mkdir(parents=True, exist_ok=True)
+    for cache_dir in ("tmp/dxvk-cache", "tmp/fontconfig-cache"):
+        (rootfs / cache_dir).chmod(0o1777)
 
     staged_host, staged_guest = stage_thunks(rootfs, host_thunks, guest_thunks)
 
@@ -213,6 +217,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         'export WINEDEBUG="${WINEDEBUG:--all}"\n'
         'export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"\n'
         'export DXVK_LOG_PATH="${DXVK_LOG_PATH:-none}"\n'
+        'export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-/tmp/dxvk-cache}"\n'
         "if [ -f /etc/dxvk.conf ]; then\n"
         '  export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-/etc/dxvk.conf}"\n'
         "fi\n"

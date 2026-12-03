@@ -2040,8 +2040,12 @@ test("assemble-wine-rootfs pre-creates /tmp/.X11-unix with 01777 and exports DXV
 
     const tmpStat = fs.statSync(path.join(workDir, "rootfs/tmp"));
     const x11Stat = fs.statSync(path.join(workDir, "rootfs/tmp/.X11-unix"));
+    const dxvkCacheStat = fs.statSync(path.join(workDir, "rootfs/tmp/dxvk-cache"));
+    const fcCacheStat = fs.statSync(path.join(workDir, "rootfs/tmp/fontconfig-cache"));
     assert.equal(tmpStat.mode & 0o7777, 0o1777);
     assert.equal(x11Stat.mode & 0o7777, 0o1777);
+    assert.equal(dxvkCacheStat.mode & 0o7777, 0o1777);
+    assert.equal(fcCacheStat.mode & 0o7777, 0o1777);
 
     const fastRunPath = path.join(workDir, "rootfs/usr/local/bin/wine-fast-run");
     const defaultEnvOut = execFileSync(fastRunPath, [], {
@@ -2049,6 +2053,7 @@ test("assemble-wine-rootfs pre-creates /tmp/.X11-unix with 01777 and exports DXV
       env: { PATH: process.env.PATH, WINELOADER: "/usr/bin/env" },
     });
     assert.match(defaultEnvOut, /^DXVK_LOG_PATH=none$/m);
+    assert.match(defaultEnvOut, /^DXVK_STATE_CACHE_PATH=\/tmp\/dxvk-cache$/m);
 
     const customEnvOut = execFileSync(fastRunPath, [], {
       encoding: "utf8",
