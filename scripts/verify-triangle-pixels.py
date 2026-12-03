@@ -230,6 +230,8 @@ def verify_triangle_pixels(
             "ok": best_px is not None,
             "rgb": best_px,
             "target": [sx, sy],
+            "targetRgb": list(get_px(sx, sy)),
+            "searchRadius": search_rad,
             "bestOffset": best_offset,
         }
 
@@ -313,21 +315,44 @@ def main():
         default=None,
         help="Optional clear background R,G,B override (default: 16,32,64)",
     )
+    parser.add_argument(
+        "--expect-negative",
+        choices=("no-draw",),
+        default=None,
+        help="Expect a clear-only no-draw screenshot (exit 0 when cornersOk and nonBgCount==0)",
+    )
     parser.add_argument("--json-out", type=Path, help="Optional JSON report path.")
     args = parser.parse_args()
 
     try:
+        if args.json_out is not None:
+            if args.json_out.exists() and args.json_out.is_dir():
+                raise ValueError(f"--json-out points to a directory: {args.json_out}")
+            if args.json_out.resolve() == args.image.resolve():
+                raise ValueError("--json-out must not point to the input image")
         bg_color = parse_clear_rgb(args.clear_rgb, args.profile)
         width, height, rgb = load_image_rgb(args.image)
     except (OSError, ValueError, struct.error, zlib.error) as exc:
         print(f"verify-triangle-pixels: {exc}", file=sys.stderr)
         raise SystemExit(2)
     report = verify_triangle_pixels(width, height, rgb, bg_color=bg_color, profile=args.profile)
+    exit_ok = bool(report["ok"])
+    if args.expect_negative == "no-draw":
+        neg_matched = bool(
+            not report["ok"]
+            and report["cornersOk"]
+            and not report["centerOk"]
+            and not report["verticesOk"]
+            and report["nonBgCount"] == 0
+        )
+        report["expectNegative"] = "no-draw"
+        report["negativeMatched"] = neg_matched
+        exit_ok = neg_matched
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report))
-    raise SystemExit(0 if report["ok"] else 1)
+    raise SystemExit(0 if exit_ok else 1)
 
 
 if __name__ == "__main__":

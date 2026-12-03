@@ -303,3 +303,67 @@ test("verify-triangle-pixels.py supports --profile, --clear-rgb, centroid, and v
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("verify-triangle-pixels.py supports --expect-negative no-draw, targetRgb/searchRadius diagnostics, and --json-out guards", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-tri-neg-"));
+  const verifyPy = path.join(REPO_ROOT, "scripts/verify-triangle-pixels.py");
+  try {
+    const clearPng = path.join(tmpDir, "clear.png");
+    const triPng = path.join(tmpDir, "tri.png");
+    const negJson = path.join(tmpDir, "neg.json");
+    fs.writeFileSync(clearPng, makePng(256, 256, () => [16, 32, 64]));
+    fs.writeFileSync(
+      triPng,
+      makePng(256, 256, (x, y) => {
+        if (!pointInTri(x, y, 128, 40, 216, 216, 40, 216)) {
+          return [16, 32, 64];
+        }
+        const denom = (216 - 216) * (128 - 40) + (40 - 216) * (40 - 216);
+        const w0 = ((216 - 216) * (x - 40) + (40 - 216) * (y - 216)) / denom;
+        const w1 = ((216 - 40) * (x - 40) + (128 - 40) * (y - 216)) / denom;
+        const w2 = 1 - w0 - w1;
+        return [
+          Math.max(0, Math.min(255, Math.round(w0 * 255))),
+          Math.max(0, Math.min(255, Math.round(w1 * 255))),
+          Math.max(0, Math.min(255, Math.round(w2 * 255))),
+        ];
+      }),
+    );
+
+    // 1. Clear-only PNG passes --expect-negative no-draw and writes --json-out
+    const negPassRes = spawnSync(
+      "python3",
+      [verifyPy, clearPng, "--expect-negative", "no-draw", "--json-out", negJson],
+      { encoding: "utf8" },
+    );
+    assert.equal(negPassRes.status, 0);
+    const negReport = JSON.parse(fs.readFileSync(negJson, "utf8"));
+    assert.equal(negReport.ok, false);
+    assert.equal(negReport.expectNegative, "no-draw");
+    assert.equal(negReport.negativeMatched, true);
+    assert.deepEqual(negReport.vertices[0].targetRgb, [16, 32, 64]);
+    assert.equal(negReport.vertices[0].searchRadius, 24);
+
+    // 2. Drawn triangle fails --expect-negative no-draw
+    const negFailRes = spawnSync(
+      "python3",
+      [verifyPy, triPng, "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(negFailRes.status, 1);
+    const negFailReport = JSON.parse(negFailRes.stdout);
+    assert.equal(negFailReport.ok, true);
+    assert.equal(negFailReport.negativeMatched, false);
+
+    // 3. Rejects --json-out pointing to directory or input image
+    const dirRes = spawnSync("python3", [verifyPy, clearPng, "--json-out", tmpDir], { encoding: "utf8" });
+    assert.equal(dirRes.status, 2);
+    assert.match(dirRes.stderr, /--json-out points to a directory/);
+
+    const sameRes = spawnSync("python3", [verifyPy, clearPng, "--json-out", clearPng], { encoding: "utf8" });
+    assert.equal(sameRes.status, 2);
+    assert.match(sameRes.stderr, /--json-out must not point to the input image/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
