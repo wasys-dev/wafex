@@ -101,9 +101,79 @@ static int env_flag_enabled(const char* name) {
   return v && strcmp(v, "1") == 0;
 }
 
+static int remove_tree_no_follow(const char* path) {
+  struct stat st;
+  if (lstat(path, &st) != 0) return 0;
+  if (!S_ISDIR(st.st_mode)) {
+    return unlink(path) == 0 ? 1 : 0;
+  }
+  DIR* d = opendir(path);
+  if (!d) return 0;
+  int removed = 0;
+  struct dirent* e;
+  while ((e = readdir(d)) != NULL) {
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    char child[1024];
+    int n = snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
+    if (n > 0 && (size_t)n < sizeof(child)) {
+      removed += remove_tree_no_follow(child);
+    }
+  }
+  closedir(d);
+  if (rmdir(path) == 0) removed++;
+  return removed;
+}
+
+static void scrub_stale_tmp_sockets(void) {
+  int removed = 0;
+  DIR* d = opendir("/tmp");
+  if (d) {
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+      if (strcmp(e->d_name, "wineprefix") == 0) continue;
+      int is_xlock = (strncmp(e->d_name, ".X", 2) == 0 && strstr(e->d_name, "-lock") != NULL);
+      int is_wine = (strncmp(e->d_name, ".wine-", 6) == 0 || strncmp(e->d_name, "wine-", 5) == 0);
+      if (is_xlock || is_wine) {
+        char full[512];
+        int n = snprintf(full, sizeof(full), "/tmp/%s", e->d_name);
+        if (n > 0 && (size_t)n < sizeof(full)) {
+          removed += remove_tree_no_follow(full);
+        }
+      }
+    }
+    closedir(d);
+  }
+  mkdir("/tmp/.X11-unix", 01777);
+  chmod("/tmp/.X11-unix", 01777);
+  DIR* xd = opendir("/tmp/.X11-unix");
+  if (xd) {
+    struct dirent* e;
+    while ((e = readdir(xd)) != NULL) {
+      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+      if (e->d_name[0] == 'X') {
+        char full[512];
+        int n = snprintf(full, sizeof(full), "/tmp/.X11-unix/%s", e->d_name);
+        if (n > 0 && (size_t)n < sizeof(full)) {
+          removed += remove_tree_no_follow(full);
+        }
+      }
+    }
+    closedir(xd);
+  }
+  log_line("DXVK_TMP_SCRUBBED removed=%d", removed);
+}
+
+static void cleanup_children_and_sockets(pid_t exp_pid, pid_t xw_pid) {
+  if (exp_pid > 0) kill(exp_pid, SIGTERM);
+  if (xw_pid > 0) kill(xw_pid, SIGTERM);
+  (void)unlink("/tmp/.X0-lock");
+  (void)unlink("/tmp/.X11-unix/X0");
+}
+
 static int has_x0(void) {
   struct stat st;
-  return stat("/tmp/.X11-unix/X0", &st) == 0;
+  return stat("/tmp/.X11-unix/X0", &st) == 0 && S_ISSOCK(st.st_mode);
 }
 
 static int explorer_is_sleeping(void) {
@@ -383,6 +453,7 @@ int main(void) {
   (void)!chown("/tmp", 0, 0);
   chmod("/tmp", 01777);
   (void)!chown("/tmp/wineprefix", 0, 0);
+  scrub_stale_tmp_sockets();
 
   const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG");
   setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
@@ -432,6 +503,13 @@ int main(void) {
   int xw_ready = 0;
   for (int i = 0; i < 600; ++i) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+    int xw_st = 0;
+    if (waitpid(xw_pid, &xw_st, WNOHANG) == xw_pid) {
+      flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+      log_line("DXVK_RUNNER_FAIL reason=xwayland-exited status=%d",
+               WIFEXITED(xw_st) ? WEXITSTATUS(xw_st) : -WTERMSIG(xw_st));
+      return 125;
+    }
     if (has_x0()) {
       xw_ready = 1;
       log_line("DXVK_XWAYLAND_READY=1 elapsed=%.2fs", i * 0.05);
@@ -712,6 +790,7 @@ int main(void) {
 
   log_line("DXVK_RUNNER_DONE app_exited=%d app_status=%d saw_present=%d",
            app_exited, app_status, g_saw_present_frames_ok);
+  cleanup_children_and_sockets(exp_pid, xw_pid);
   if (app_exited && app_status == 0 && g_saw_present_frames_ok) {
     log_line("DXVK_RUNNER_PASS");
     fputs("DXVK_RUNNER_PASS\n", stdout);

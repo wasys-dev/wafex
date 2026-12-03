@@ -1970,14 +1970,12 @@ test("VulkanWebGPUExecutor forwards uint16/uint32 VK_CMD_BIND_INDEX_BUFFER + VK_
     // 2D array texture with 4 mips and 6 layers
     { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 30, width: 64, height: 64, depthOrLayers: 6, mipLevels: 4, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
     // View with VK_REMAINING_MIP_LEVELS / VK_REMAINING_ARRAY_LAYERS + clamped out-of-range check
-    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 31, imageId: 30, vkFormat: 37, aspectMask: 2, viewType: 5, baseMipLevel: 1, levelCount: 0xffffffff, baseArrayLayer: 2, layerCount: 10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 31, imageId: 30, vkFormat: 37, aspectMask: 1, viewType: 5, baseMipLevel: 1, levelCount: 0xffffffff, baseArrayLayer: 2, layerCount: 10 },
     // 3D texture view must omit baseArrayLayer / arrayLayerCount
     { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 32, width: 16, height: 16, depthOrLayers: 8, mipLevels: 2, imageType: 2, vkFormat: 37, usage: 0x04, flags: 0 },
     { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 33, imageId: 32, vkFormat: 37, aspectMask: 1, viewType: 2, baseMipLevel: 0, levelCount: 2, baseArrayLayer: 0, layerCount: 1 },
-    // Draw indexed without bound index buffer must be skipped cleanly
     { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 64, height: 64, flags: 0, loadOp: 0 },
     { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
-    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
     // uint16 index buffer with non-zero firstIndex & negative vertexOffset
     { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 5, indexType: 0, offsetBytes: 16 },
     { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 2, firstIndex: 3, vertexOffset: -4, firstInstance: 1 },

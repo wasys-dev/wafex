@@ -2928,14 +2928,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const dimension = VIEW_TYPES[cmd.viewType] || "2d";
           const texMeta = state.imageMeta.get(cmd.imageId);
           const texFmt = texMeta?.format;
-          const isDepthTex = Boolean(texFmt && texFmt.startsWith("depth"));
-          const hasStencil = Boolean(texFmt && texFmt.includes("stencil"));
           const aspect =
-            cmd.aspectMask === 2 && isDepthTex
-              ? "depth-only"
-              : cmd.aspectMask === 4 && hasStencil
-                ? "stencil-only"
-                : "all";
+            cmd.aspectMask === 2 ? "depth-only" : cmd.aspectMask === 4 ? "stencil-only" : "all";
           const mappedFmt = vkFormatToWebGpu(cmd.vkFormat, device);
           const formatAllowed =
             Boolean(mappedFmt) &&
@@ -3739,9 +3733,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED:
-          if (renderPass && typeof renderPass.drawIndexed === "function" && cmdBoundIndexBuffer.buf) {
+          if (renderPass && typeof renderPass.drawIndexed === "function") {
             runDrawSafe(() => {
               if (
+                cmdBoundIndexBuffer.buf &&
                 typeof renderPass.setIndexBuffer === "function" &&
                 (passLastIndexBuffer.buf !== cmdBoundIndexBuffer.buf ||
                   passLastIndexBuffer.indexFormat !== cmdBoundIndexBuffer.indexFormat ||

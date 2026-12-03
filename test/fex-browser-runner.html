@@ -586,6 +586,12 @@ function setupDisplayBridge(
     dispFirstPresentMs = 0;
     gpuRoundPresents = 0;
     gpuFirstPresentMs = 0;
+    if (displayEnabled && !presenter) {
+      const c2d = ensureCtx2d();
+      if (c2d && canvas.width > 0 && canvas.height > 0) {
+        c2d.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    }
   };
   const updateDisplayStatus = (handle, width, height, dispPresenter, fps = null) => {
     const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";

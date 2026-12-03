@@ -36,6 +36,10 @@ test("dxvk-guest-runner.c keeps d3d9/d3d11 markers consistent, uses line-buffere
   assert.match(src, /struct pipe_reader/);
   assert.match(src, /flush_pipe_reader\(&app_reader/);
   assert.match(src, /reason=sleep2/);
+  assert.match(src, /scrub_stale_tmp_sockets/);
+  assert.match(src, /DXVK_TMP_SCRUBBED/);
+  assert.match(src, /S_ISSOCK/);
+  assert.match(src, /reason=xwayland-exited/);
   assert.match(src, /fputs\("DXVK_RUNNER_PASS\\n", stdout\);/);
 
   const stdoutRefs = src.match(/\bstdout\b/g) || [];
