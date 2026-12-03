@@ -2748,9 +2748,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               state.images.delete(oldId);
               state.imageMeta.delete(oldId);
               state.imageViews.delete(oldId);
+              state.imageViewMeta.delete(oldId);
               if (state.mruImageId === oldId) {
                 state.mruImageId = -1;
                 state.mruImage = null;
+              }
+              if (state.mruImageViewId === oldId) {
+                state.mruImageViewId = -1;
+                state.mruImageView = null;
               }
             }
           }
@@ -3701,7 +3706,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS: {
           endCompute();
           endRender();
-          state.activeSwapchainId = cmd.swapchainId || state.activeSwapchainId;
+          if (cmd.swapchainId && (state.swapchains.has(cmd.swapchainId) || !state.activeSwapchainId)) {
+            state.activeSwapchainId = cmd.swapchainId;
+          }
           const isOffscreen = (cmd.flags & 1) !== 0 && cmd.framebufferId;
           const offscreenView = isOffscreen ? resolveImageView(cmd.framebufferId) : null;
           const view = offscreenView ?? getFrameSwapchainView();
@@ -3710,16 +3717,21 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const offscreenMeta = offscreenView
             ? (state.imageMeta.get(cmd.framebufferId) ?? state.imageViewMeta.get(cmd.framebufferId))
             : null;
+          const scTex = !offscreenView ? getFrameSwapchainTex() : null;
           activeRenderPassFormat = offscreenMeta?.format ?? sc?.wgpuFormat ?? format;
           const rpWidth = cmd.width > 0 ? cmd.width : (sc?.width || canvas?.width || 256);
           const rpHeight = cmd.height > 0 ? cmd.height : (sc?.height || canvas?.height || 256);
           activeRenderPassWidth = Math.max(
             1,
-            offscreenMeta?.width ? Math.min(offscreenMeta.width, cmd.width > 0 ? cmd.width : offscreenMeta.width) : rpWidth,
+            offscreenMeta?.width
+              ? Math.min(offscreenMeta.width, cmd.width > 0 ? cmd.width : offscreenMeta.width)
+              : (scTex?.width > 0 ? Math.min(rpWidth, scTex.width) : rpWidth),
           );
           activeRenderPassHeight = Math.max(
             1,
-            offscreenMeta?.height ? Math.min(offscreenMeta.height, cmd.height > 0 ? cmd.height : offscreenMeta.height) : rpHeight,
+            offscreenMeta?.height
+              ? Math.min(offscreenMeta.height, cmd.height > 0 ? cmd.height : offscreenMeta.height)
+              : (scTex?.height > 0 ? Math.min(rpHeight, scTex.height) : rpHeight),
           );
           const useDepth = renderPassUsesDepth(cmdIndex);
           const depthStencilAttachment = useDepth
@@ -4617,6 +4629,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_QUEUE_PRESENT: {
           const scId = cmd.swapchainId || state.activeSwapchainId;
           const sc = getSwapchainFast(scId);
+          if (cmd.swapchainId && !sc && state.swapchains.size > 0) {
+            break;
+          }
           const imgCount = sc?.minImageCount || 2;
           const slot = (cmd.imageIndex >>> 0) % imgCount;
           const scImageId = sc?.imageIds?.[slot] || 0;
@@ -4628,9 +4643,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             if (srcTex && dstTex) {
               endCompute();
               endRender();
-              const w = Math.max(1, Math.min(sc?.width || canvas?.width || 256, state.imageMeta.get(srcImageId)?.width || sc?.width || 256));
-              const h = Math.max(1, Math.min(sc?.height || canvas?.height || 256, state.imageMeta.get(srcImageId)?.height || sc?.height || 256));
               const srcMeta = state.imageMeta.get(srcImageId);
+              let w = Math.max(1, Math.min(sc?.width || canvas?.width || 256, srcMeta?.width || sc?.width || 256));
+              let h = Math.max(1, Math.min(sc?.height || canvas?.height || 256, srcMeta?.height || sc?.height || 256));
+              if (dstTex.width > 0) w = Math.max(1, Math.min(w, dstTex.width));
+              if (dstTex.height > 0) h = Math.max(1, Math.min(h, dstTex.height));
               const scFmt = sc?.wgpuFormat ?? format;
               if (sc?.supportsCopyDst !== false && (!srcMeta?.format || srcMeta.format === scFmt)) {
                 try {
@@ -4644,6 +4661,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               } else {
                 blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), scFmt, 0, 0, w, h, true);
               }
+              if (srcMeta?.isSwapchainImage) srcMeta.dirty = false;
             }
           }
           logGpuTrace(

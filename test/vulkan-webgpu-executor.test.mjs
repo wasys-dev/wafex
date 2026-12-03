@@ -3283,3 +3283,65 @@ test("VulkanWebGPUExecutor enforces 4B alignment, zero-size guards, and bounds c
   assert.equal(bufCopies.length, 1);
   assert.deepEqual(bufCopies[0], { srcId: 2, srcOff: 0, dstId: 1, dstOff: 0, size: 4 });
 });
+
+test("VulkanWebGPUExecutor guards swapchain resize, stale swapchainId in BEGIN_RENDER_PASS/QUEUE_PRESENT, and present copy bounds", () => {
+  let destroyedCount = 0;
+  let presents = 0;
+  const copies = [];
+  let currentTex = { width: 128, height: 96, createView: () => ({}) };
+  const canvas = { width: 64, height: 64 };
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: () => ({}),
+      destroy: () => {
+        destroyedCount++;
+      },
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({ end: () => {} }),
+      copyTextureToTexture: (src, dst, size) => copies.push({ src, dst, size }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => currentTex },
+    onPresent: () => {
+      presents++;
+    },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 10, dispHandle: 1, width: 64, height: 64, format: 44, minImageCount: 2 },
+    // Resize same swapchainId -> destroys the 2 old swapchain images & updates canvas size
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 10, dispHandle: 1, width: 200, height: 150, format: 44, minImageCount: 2 },
+    // Stale swapchainId=999 in BEGIN_RENDER_PASS must NOT overwrite activeSwapchainId=10
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 999, width: 200, height: 150, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    // Stale swapchainId=999 in QUEUE_PRESENT must be skipped
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 999, imageIndex: 0 },
+    // Mark slot 0 swapchain image (10+1=11) dirty via offscreen render pass, then present against smaller dstTex (128x96)
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 10, framebufferId: 11, width: 200, height: 150, flags: 1, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 10, imageIndex: 0 },
+    // Second present on same slot without new render pass must not re-copy (dirty reset to false)
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 10, imageIndex: 0 },
+  ]);
+
+  assert.equal(destroyedCount, 2);
+  assert.deepEqual(canvas, { width: 200, height: 150 });
+  assert.equal(ex.state.activeSwapchainId, 10);
+  assert.equal(presents, 2);
+  assert.equal(copies.length, 1);
+  assert.deepEqual(copies[0].size, { width: 128, height: 96, depthOrArrayLayers: 1 });
+  assert.equal(ex.state.imageMeta.get(11)?.dirty, false);
+});
