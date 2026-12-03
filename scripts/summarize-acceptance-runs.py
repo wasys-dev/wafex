@@ -85,11 +85,45 @@ def extract_run_row(
     return row
 
 
+SORT_CHOICES = ("input", "run", "profile", "rounds", "gpu_presents", "ok")
+
+
+def _int_or_neg1(val: object) -> int:
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        try:
+            return int(val)
+        except ValueError:
+            return -1
+    return -1
+
+
+def sort_rows(rows: list[dict[str, object]], sort_by: str) -> list[dict[str, object]]:
+    if sort_by == "input":
+        return list(rows)
+    if sort_by == "run":
+        return sorted(rows, key=lambda r: str(r.get("run", "")))
+    if sort_by == "profile":
+        return sorted(rows, key=lambda r: (str(r.get("profile", "")), str(r.get("run", ""))))
+    if sort_by == "rounds":
+        return sorted(rows, key=lambda r: (-_int_or_neg1(r.get("rounds")), str(r.get("run", ""))))
+    if sort_by == "gpu_presents":
+        return sorted(rows, key=lambda r: (-_int_or_neg1(r.get("gpu_presents")), str(r.get("run", ""))))
+    if sort_by == "ok":
+        return sorted(rows, key=lambda r: (bool(r.get("ok")), str(r.get("run", ""))))
+    raise ValueError(f"unsupported sort_by: {sort_by!r}")
+
+
 def summarize_runs(
     entries: list[tuple[str, dict[str, object]]],
     include_round_details: bool = False,
+    sort_by: str = "input",
 ) -> dict[str, object]:
-    rows = [extract_run_row(summary, label, include_round_details=include_round_details) for label, summary in entries]
+    rows = sort_rows(
+        [extract_run_row(summary, label, include_round_details=include_round_details) for label, summary in entries],
+        sort_by,
+    )
     passed = sum(1 for row in rows if row["ok"])
     total = len(rows)
     return {
@@ -105,8 +139,9 @@ def format_markdown_report(
     entries: list[tuple[str, dict[str, object]]],
     title: str = "DXVK Acceptance Summary",
     include_round_details: bool = False,
+    sort_by: str = "input",
 ) -> str:
-    agg = summarize_runs(entries, include_round_details=include_round_details)
+    agg = summarize_runs(entries, include_round_details=include_round_details, sort_by=sort_by)
     rows = agg["rows"]
     lines = [
         f"# {title}",
@@ -261,6 +296,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Require at least one passing run for <profile>=<n> rounds (repeatable)",
     )
     parser.add_argument(
+        "--sort-by",
+        choices=SORT_CHOICES,
+        default="input",
+        help="Sort report rows (default: input)",
+    )
+    parser.add_argument(
         "--require-all-ok",
         action="store_true",
         help="Exit with status 1 if any summarized run has ok != true",
@@ -274,8 +315,14 @@ def render_markdown_with_expectations(
     include_round_details: bool,
     expected_rounds: dict[str, int],
     expectation_failures: list[str],
+    sort_by: str = "input",
 ) -> str:
-    md_output = format_markdown_report(entries, title=title, include_round_details=include_round_details)
+    md_output = format_markdown_report(
+        entries,
+        title=title,
+        include_round_details=include_round_details,
+        sort_by=sort_by,
+    )
     if expected_rounds:
         spec_list = ", ".join(f"{profile}>={rounds_n}" for profile, rounds_n in expected_rounds.items())
         if expectation_failures:
@@ -299,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"summarize-acceptance-runs: {exc}", file=sys.stderr)
         return 2
 
-    agg = summarize_runs(entries, include_round_details=args.include_round_details)
+    agg = summarize_runs(entries, include_round_details=args.include_round_details, sort_by=args.sort_by)
     expectation_failures = check_profile_rounds(agg["rows"], expected_rounds)
     if expectation_failures:
         agg["expectation_failures"] = expectation_failures
@@ -311,6 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         include_round_details=args.include_round_details,
         expected_rounds=expected_rounds,
         expectation_failures=expectation_failures,
+        sort_by=args.sort_by,
     )
     output = json.dumps(agg, indent=2) + "\n" if args.as_json else md_output
 

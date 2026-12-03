@@ -378,3 +378,49 @@ test("summarize-acceptance-runs.py --markdown-out writes Markdown table and expe
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py --sort-by orders rows deterministically by ok, profile, rounds, and gpu_presents", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-sort-"));
+  try {
+    const p1 = path.join(dir, "a.json");
+    const p2 = path.join(dir, "b.json");
+    const p3 = path.join(dir, "c.json");
+    fs.writeFileSync(
+      p1,
+      JSON.stringify({ mode: "accept", profile: "d3d9-triangle", ok: true, rounds_count: 1, gpu_presents: 8 }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      p2,
+      JSON.stringify({ mode: "accept", profile: "d3d11-probe", ok: false, rounds_count: 2, gpu_presents: 30 }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      p3,
+      JSON.stringify({ mode: "accept", profile: "d3d11-triangle", ok: true, rounds_count: 2, gpu_presents: 16 }),
+      "utf8",
+    );
+
+    const byOk = JSON.parse(
+      spawnSync("python3", [SUMMARIZE_PY, p1, p2, p3, "--sort-by", "ok", "--json"], { encoding: "utf8" }).stdout,
+    );
+    assert.deepEqual(byOk.rows.map((r) => r.run), ["b", "a", "c"]);
+
+    const byProfile = JSON.parse(
+      spawnSync("python3", [SUMMARIZE_PY, p1, p2, p3, "--sort-by", "profile", "--json"], { encoding: "utf8" }).stdout,
+    );
+    assert.deepEqual(byProfile.rows.map((r) => r.profile), ["d3d11-probe", "d3d11-triangle", "d3d9-triangle"]);
+
+    const byPresents = JSON.parse(
+      spawnSync("python3", [SUMMARIZE_PY, p1, p2, p3, "--sort-by", "gpu_presents", "--json"], { encoding: "utf8" }).stdout,
+    );
+    assert.deepEqual(byPresents.rows.map((r) => r.run), ["b", "c", "a"]);
+
+    const byRounds = JSON.parse(
+      spawnSync("python3", [SUMMARIZE_PY, p1, p2, p3, "--sort-by", "rounds", "--json"], { encoding: "utf8" }).stdout,
+    );
+    assert.deepEqual(byRounds.rows.map((r) => r.run), ["b", "c", "a"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
