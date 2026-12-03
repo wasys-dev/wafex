@@ -2855,3 +2855,69 @@ test("VulkanWebGPUExecutor enforces copyBufferToImage/copyImageToBuffer row-leng
   assert.ok(cpy);
   assert.equal(cpy.sz, 8);
 });
+
+test("VulkanWebGPUExecutor clamps offscreen renderArea, matches depth size to offscreen target, and populates stencilLoadOp/StoreOp on depth-stencil MRT", () => {
+  const createdTextures = [];
+  const passDescs = [];
+  const viewports = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return { ...desc, createView: () => ({ tex: desc }), destroy: () => {} };
+    },
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        passDescs.push(desc);
+        return {
+          setPipeline: () => {},
+          setViewport: (x, y, w, h) => viewports.push({ x, y, w, h }),
+          setScissorRect: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = new TextEncoder().encode(`// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`);
+  const fsWgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 96, height: 48, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 96, height: 48, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 129, usage: 0x15, flags: 0 }, // depth24plus-stencil8
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, depthEnable: 1 },
+    // Offscreen pass with oversized cmd.width/height (512x512) -> clamped to 96x48, depth texture created at 96x48
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 10, width: 512, height: 512, flags: 1, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 0, width: 512, height: 512, minDepth: 0, maxDepth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    // MRT pass with depth24plus-stencil8 attachment (imageId=11) must populate stencilLoadOp/stencilStoreOp
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS_MRT, colorImageIds: [10], depthImageId: 11, width: 96, height: 48, flags: 2, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  const depthTex = createdTextures.find((t) => t.format === "depth24plus");
+  assert.ok(depthTex);
+  assert.deepEqual(depthTex.size, [96, 48, 1]);
+  assert.deepEqual(viewports[0], { x: 0, y: 0, w: 96, h: 48 });
+
+  assert.equal(passDescs.length, 2);
+  assert.equal(passDescs[1].depthStencilAttachment.stencilLoadOp, "clear");
+  assert.equal(passDescs[1].depthStencilAttachment.stencilStoreOp, "store");
+});

@@ -3645,19 +3645,26 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const isOffscreen = (cmd.flags & 1) !== 0 && cmd.framebufferId;
           const offscreenView = isOffscreen ? resolveImageView(cmd.framebufferId) : null;
           const view = offscreenView ?? getFrameSwapchainView();
+          if (!view) break;
           const sc = getSwapchainFast(state.activeSwapchainId);
           const offscreenMeta = offscreenView
             ? (state.imageMeta.get(cmd.framebufferId) ?? state.imageViewMeta.get(cmd.framebufferId))
             : null;
           activeRenderPassFormat = offscreenMeta?.format ?? sc?.wgpuFormat ?? format;
-          const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
-          const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
-          activeRenderPassWidth = Math.max(1, offscreenMeta?.width || rpWidth);
-          activeRenderPassHeight = Math.max(1, offscreenMeta?.height || rpHeight);
+          const rpWidth = cmd.width > 0 ? cmd.width : (sc?.width || canvas?.width || 256);
+          const rpHeight = cmd.height > 0 ? cmd.height : (sc?.height || canvas?.height || 256);
+          activeRenderPassWidth = Math.max(
+            1,
+            offscreenMeta?.width ? Math.min(offscreenMeta.width, cmd.width > 0 ? cmd.width : offscreenMeta.width) : rpWidth,
+          );
+          activeRenderPassHeight = Math.max(
+            1,
+            offscreenMeta?.height ? Math.min(offscreenMeta.height, cmd.height > 0 ? cmd.height : offscreenMeta.height) : rpHeight,
+          );
           const useDepth = renderPassUsesDepth(cmdIndex);
           const depthStencilAttachment = useDepth
             ? {
-                view: ensureDepthView(rpWidth, rpHeight),
+                view: ensureDepthView(activeRenderPassWidth, activeRenderPassHeight),
                 depthClearValue: 1.0,
                 depthLoadOp: "clear",
                 depthStoreOp: "store",
@@ -3696,12 +3703,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const hasDepth = (cmd.flags & 2) !== 0 || renderPassUsesDepth(cmdIndex);
           const sc = state.swapchains.get(state.activeSwapchainId);
           const firstColorId = cmd.colorImageIds?.[0];
-          const firstMeta = firstColorId ? state.imageMeta.get(firstColorId) : null;
+          const firstMeta = firstColorId
+            ? (state.imageMeta.get(firstColorId) ?? state.imageViewMeta.get(firstColorId))
+            : null;
           activeRenderPassFormat = firstMeta?.format ?? sc?.wgpuFormat ?? format;
-          const rpWidth = cmd.width || sc?.width || canvas?.width || 256;
-          const rpHeight = cmd.height || sc?.height || canvas?.height || 256;
-          activeRenderPassWidth = Math.max(1, firstMeta?.width || rpWidth);
-          activeRenderPassHeight = Math.max(1, firstMeta?.height || rpHeight);
+          const rpWidth = cmd.width > 0 ? cmd.width : (sc?.width || canvas?.width || 256);
+          const rpHeight = cmd.height > 0 ? cmd.height : (sc?.height || canvas?.height || 256);
+          activeRenderPassWidth = Math.max(
+            1,
+            firstMeta?.width ? Math.min(firstMeta.width, cmd.width > 0 ? cmd.width : firstMeta.width) : rpWidth,
+          );
+          activeRenderPassHeight = Math.max(
+            1,
+            firstMeta?.height ? Math.min(firstMeta.height, cmd.height > 0 ? cmd.height : firstMeta.height) : rpHeight,
+          );
           const clearValue = sanitizeClearColor(cmd);
           if (loadOp === "clear") {
             state.stats.lastClearColor = clearValue;
@@ -3724,9 +3739,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               storeOp: "store",
             });
           }
+          const resolvedDepthView = cmd.depthImageId ? resolveImageView(cmd.depthImageId) : null;
+          const depthMeta =
+            hasDepth && resolvedDepthView
+              ? (state.imageMeta.get(cmd.depthImageId) ?? state.imageViewMeta.get(cmd.depthImageId))
+              : null;
+          const depthHasStencil = Boolean(depthMeta?.format?.includes("stencil"));
           const depthView = hasDepth
-            ? (cmd.depthImageId ? resolveImageView(cmd.depthImageId) : null) ??
-              ensureDepthView(rpWidth, rpHeight)
+            ? (resolvedDepthView ?? ensureDepthView(activeRenderPassWidth, activeRenderPassHeight))
             : null;
           const depthStencilAttachment = depthView
             ? {
@@ -3734,6 +3754,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 depthClearValue: 1.0,
                 depthLoadOp: "clear",
                 depthStoreOp: "store",
+                ...(depthHasStencil
+                  ? {
+                      stencilClearValue: 0,
+                      stencilLoadOp: "clear",
+                      stencilStoreOp: "store",
+                    }
+                  : {}),
               }
             : undefined;
           const mrtDesc = {
