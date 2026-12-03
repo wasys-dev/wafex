@@ -572,7 +572,7 @@ int main(void) {
         dup2(out_fd, STDERR_FILENO);
         if (out_fd != g_console_fd) close(out_fd);
       }
-      execl("/usr/lib/wine/wineserver64", "wineserver64", "-p", (char*)NULL);
+      execl("/usr/lib/wine/wineserver64", "wineserver64", "-f", "-p", (char*)NULL);
       _exit(127);
     }
   }
