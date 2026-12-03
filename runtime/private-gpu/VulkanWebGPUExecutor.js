@@ -1966,7 +1966,9 @@ export function createVulkanWebGPUExecutor({
         }
         const t = typeStr.trim();
         let spec;
-        if (t.startsWith("sampler")) {
+        if (t.startsWith("sampler_comparison")) {
+          spec = { kind: "comparisonSampler" };
+        } else if (t.startsWith("sampler")) {
           spec = { kind: "sampler" };
         } else if (t.startsWith("texture_storage_1d")) {
           spec = { kind: "storageTexture", dim: "1d" };
@@ -2053,6 +2055,13 @@ export function createVulkanWebGPUExecutor({
       return state.dummySampler ?? null;
     };
 
+    const getDummyComparisonSampler = () => {
+      if (!state.dummyComparisonSampler && typeof device.createSampler === "function") {
+        state.dummyComparisonSampler = device.createSampler({ compare: "less" });
+      }
+      return state.dummyComparisonSampler ?? null;
+    };
+
     const getDummyBuffer = () => {
       if (!state.dummyBuffer && typeof device.createBuffer === "function") {
         state.dummyBuffer = device.createBuffer({
@@ -2099,10 +2108,11 @@ export function createVulkanWebGPUExecutor({
       const offset = Math.max(0, e.offset || 0);
       const rawRange = e.range;
       if (rawRange > 0 && rawRange !== 0xffffffff && Number.isSafeInteger(rawRange)) {
-        const size =
+        let size =
           typeof gpuBuf.size === "number"
             ? Math.max(0, Math.min(rawRange, gpuBuf.size - offset))
             : rawRange;
+        if (e.isStorage) size = size & ~3;
         if (size > 0) return { buffer: gpuBuf, offset, size };
       }
       return { buffer: gpuBuf, offset };
@@ -2174,11 +2184,14 @@ export function createVulkanWebGPUExecutor({
               for (const binding of sortedBindings) {
                 const spec = expectedSet.get(binding);
                 const e = bg.entriesByBinding?.get(binding);
-                if (spec.kind === "sampler") {
-                  const smp = (e?.kind === "sampler" ? state.samplers.get(e.samplerId) : null) ?? getDummySampler();
+                if (spec.kind === "sampler" || spec.kind === "comparisonSampler") {
+                  const isCmp = spec.kind === "comparisonSampler";
+                  const smp =
+                    (e?.kind === "sampler" ? state.samplers.get(e.samplerId) : null) ??
+                    (isCmp ? getDummyComparisonSampler() : getDummySampler());
                   if (smp) {
                     entries.push({ binding, resource: smp });
-                    sigParts.push(`${binding}:s:${e?.samplerId ?? "dummy"}`);
+                    sigParts.push(`${binding}:${isCmp ? "sc" : "s"}:${e?.samplerId ?? "dummy"}`);
                   }
                 } else if (spec.kind === "texture" || spec.kind === "storageTexture") {
                   const isStorage = spec.kind === "storageTexture";
@@ -3750,7 +3763,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS: {
           const buf = getBufferFast(cmd.bufferId);
           if (buf) {
-            const offset = Math.max(0, cmd.offsetBytes || 0);
+            const offset = Math.max(0, cmd.offsetBytes || 0) & ~3;
             cmdBoundVertexBuffers.set(cmd.firstBinding, { buf, offset, bufferId: cmd.bufferId });
             if (renderPass) {
               const cached = passLastVertexBuffers.get(cmd.firstBinding);
@@ -3775,7 +3788,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const buf = getBufferFast(cmd.bufferId);
           if (buf) {
             const indexFormat = cmd.indexType === 1 ? "uint32" : "uint16";
-            const offset = Math.max(0, cmd.offsetBytes || 0);
+            const offset = Math.max(0, cmd.offsetBytes || 0) & (cmd.indexType === 1 ? ~3 : ~1);
             cmdBoundIndexBuffer.buf = buf;
             cmdBoundIndexBuffer.indexFormat = indexFormat;
             cmdBoundIndexBuffer.offset = offset;
@@ -4724,6 +4737,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.dummyBuffer?.destroy?.();
     state.dummyBuffer = null;
     state.dummySampler = null;
+    state.dummyComparisonSampler = null;
     state.samplers.clear();
     state.unnormalizedSamplers.clear();
     for (const slot of state.pushConstantSlots) slot?.buffer?.destroy?.();

@@ -2531,3 +2531,83 @@ struct VsOut { @builtin(position) pos: vec4<f32> };
   assert.match(norm, /textureSample\(arrTex, smp, \(\(pos\.xy\) \/ vec2<f32>\(textureDimensions\(arrTex\)\)\), 0\)/);
   assert.match(norm, /textureSampleLevel\(depTex, smp, \(\(pos\.xy\) \/ vec2<f32>\(textureDimensions\(depTex\)\)\), 0\)/);
 });
+
+test("VulkanWebGPUExecutor pads comparison samplers, 4B-aligns storage buffer size, and aligns vertex/index offsets", () => {
+  const createdSamplers = [];
+  const createdBindGroups = [];
+  const vertexBinds = [];
+  const indexBinds = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: (desc) => {
+      const s = { ...desc };
+      createdSamplers.push(s);
+      return s;
+    },
+    createBindGroupLayout: () => ({}),
+    createBindGroup: (desc) => {
+      createdBindGroups.push(desc);
+      return desc;
+    },
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => ({ ...desc, getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: () => {},
+        setVertexBuffer: (slot, _buf, off) => vertexBinds.push({ slot, off }),
+        setIndexBuffer: (_buf, fmt, off) => indexBinds.push({ fmt, off }),
+        drawIndexed: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = new TextEncoder().encode(`// WGSL\n@vertex fn main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }\n`);
+  const fsWgsl = new TextEncoder().encode(`// WGSL
+@group(0) @binding(0) var<storage, read> ssbo: array<u32>;
+@group(0) @binding(1) var depTex: texture_depth_2d;
+@group(0) @binding(17) var cmpSmp: sampler_comparison;
+@fragment fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let d = textureSampleCompare(depTex, cmpSmp, pos.xy, 0.5);
+  return vec4<f32>(f32(ssbo[0]) * d);
+}
+`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x80 }, // vertex
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x40 }, // index
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 256, usage: 0x20 }, // storage
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+    // Only bind storage buffer with unaligned range 66 -> clamped/aligned to 64; depTex & cmpSmp omitted -> padded
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 5, layoutId: 1, binding: 0, bufferId: 3, bufferOffset: 0, range: 66, flags: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 64, height: 64, flags: 0, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 5, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 33 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, indexType: 1, offsetBytes: 18 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 3, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createdSamplers.some((s) => s.compare === "less"), true);
+  assert.equal(createdBindGroups.length, 1);
+  const ssboEntry = createdBindGroups[0].entries.find((e) => e.binding === 0);
+  assert.equal(ssboEntry.resource.size, 64);
+  const cmpEntry = createdBindGroups[0].entries.find((e) => e.binding === 17);
+  assert.equal(cmpEntry.resource.compare, "less");
+  assert.deepEqual(vertexBinds, [{ slot: 0, off: 32 }]);
+  assert.deepEqual(indexBinds, [{ fmt: "uint32", off: 16 }]);
+});
