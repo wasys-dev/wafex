@@ -246,12 +246,25 @@ export function createPersistentCodeCache({
           }
           const rows = Array.isArray(req.result) ? req.result : [];
           const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
-          for (const row of rows.slice(-cap)) {
+          const excessEnd = Math.max(0, rows.length - cap);
+          for (let i = 0; i < excessEnd; i++) {
+            const staleRow = rows[i];
+            rows[i] = null;
+            if (staleRow?.hash) {
+              evictions++;
+              if (canPersist && !closed) {
+                deleteEntry(staleRow.hash);
+              }
+            }
+          }
+          for (let i = excessEnd; i < rows.length; i++) {
+            const row = rows[i];
+            rows[i] = null;
             if (closed) break;
             const rowAbiKey = row?.abiKey ? String(row.abiKey) : "";
             if (row?.hash && rowAbiKey !== expectedAbiKey) {
               evictions++;
-              if (hasIdb && !closed) {
+              if (canPersist && !closed) {
                 deleteEntry(row.hash);
               }
               continue;
@@ -274,7 +287,7 @@ export function createPersistentCodeCache({
               if (row?.hash) {
                 compileErrors++;
                 evictions++;
-                if (hasIdb && !closed) {
+                if (canPersist && !closed) {
                   deleteEntry(row.hash);
                 }
               }
@@ -298,11 +311,6 @@ export function createPersistentCodeCache({
                 : null,
               byteLength: rawBytes.byteLength,
             };
-            const prev = mem.get(key);
-            if (prev) {
-              totalBytes -= prev.byteLength;
-              if (prev.bytes) retainedBytes = Math.max(0, retainedBytes - prev.byteLength);
-            }
             mem.set(key, entry);
             if (persistedHashes.size < MAX_PERSISTED_HASHES) {
               persistedHashes.add(key);

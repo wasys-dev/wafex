@@ -2937,3 +2937,80 @@ test("PersistentCodeCache recompile after maxTotalBytes eviction of lazy hydrate
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache ready hydration cleans up excess rows beyond maxEntries cap and preserves totalBytes/retainedBytes consistency at 16384 scale", async () => {
+  const blocks = Array.from({ length: 16400 }, (_, i) =>
+    new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]),
+  );
+  const store = new Map(
+    blocks.map((b) => {
+      const h = hashWasmBytes(b);
+      return [h, { hash: h, abiKey: "", bytes: b }];
+    }),
+  );
+  const deleted = [];
+  const onPersist = (batch) => {
+    for (const op of batch.ops) {
+      if (op.op === "delete") {
+        deleted.push(op.hash);
+        store.delete(op.hash);
+      }
+    }
+  };
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+            tx.objectStore = () => ({
+              getAll() {
+                const getReq = { result: [...store.values()], onsuccess: null, onerror: null };
+                queueMicrotask(() => getReq.onsuccess?.());
+                return getReq;
+              },
+            });
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({
+      dbName: "w154-16k-excess",
+      maxEntries: 16384,
+      maxTotalBytes: 64 * 1024 * 1024,
+      onPersist,
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await cache.ready;
+    cache.flushSync();
+
+    const s = cache.getStats();
+    assert.equal(s.hydratedEntries, 16384);
+    assert.equal(s.entries, 16384);
+    assert.equal(s.evictions, 16);
+    assert.equal(s.totalBytes, 16384 * 10);
+    assert.equal(s.retainedBytes, 16384 * 10);
+    assert.equal(deleted.length, 16);
+    assert.equal(store.size, 16384);
+
+    // Oldest 16 rows were deleted; newest 16384th row is present
+    assert.equal(cache.get(hashWasmBytes(blocks[0])), undefined);
+    assert.deepEqual(cache.get(hashWasmBytes(blocks[16399])), { len: 10 });
+    assert.equal(cache.getStats().retainedBytes, 16383 * 10);
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
