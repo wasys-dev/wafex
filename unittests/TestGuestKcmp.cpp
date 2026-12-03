@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <linux/kcmp.h>
 #include <sys/epoll.h>
 #include <unistd.h>
@@ -43,9 +44,17 @@ int main() {
   FEXCore::Core::CpuStateFrame Frame {};
   const std::int32_t SelfPid = static_cast<std::int32_t>(::getpid());
 
-  // 1. Null guest slot pointer for KCMP_EPOLL_TFD must fault before syscall.
+  // 1. Fast-fail checks: null Frame, invalid Type, null/wraparound KCMP_EPOLL_TFD slot.
+  assert(FEXWasmGuestKcmp64(nullptr, SelfPid, SelfPid, KCMP_FILE, 0, 0) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, -1, 0, 0) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
+  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD + 1, 0, 0) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
   const auto FaultRes = FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0, 0);
   assert(FaultRes == static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0, std::numeric_limits<std::uintptr_t>::max()) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
 
   // 2. KCMP_FILE and KCMP_EPOLL_TFD on live FDs (skip gracefully if kernel returns -ENOSYS).
   int PipeFD[2] {-1, -1};

@@ -52,6 +52,18 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestKcmp64(
   std::int32_t Type,
   std::uint64_t Idx1,
   std::uint64_t Idx2) {
+  if (Frame == nullptr) {
+    return ErrorResult(EFAULT);
+  }
+  if (Type < 0 || Type > KcmpEpollTfd) {
+    return ErrorResult(EINVAL);
+  }
+  if (Type == KcmpEpollTfd &&
+      (Idx2 == 0 || Idx2 > std::numeric_limits<std::uintptr_t>::max() ||
+       sizeof(X86KcmpEpollSlot) - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(Idx2))) {
+    return ErrorResult(EFAULT);
+  }
+
   FEXCore::CPU::WasmGuestExecutionScope GuestScope(Frame);
 
   X86KcmpEpollSlot Slot {};
