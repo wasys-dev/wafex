@@ -6551,3 +6551,106 @@ test("VulkanWebGPUExecutor isolates and resets BLEND_CONSTANTS, DEPTH_BIAS, DEPT
   assert.equal(createdPipelines[4].depthStencil.depthBias, undefined);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor handles CLEAR_COLOR/DEPTH_STENCIL_IMAGE array/cube/stencil8 views and mid-pass SET_PRIMITIVE_TOPOLOGY/CULL_MODE/FRONT_FACE", () => {
+  // 1) Binary decode checks for 0x13e..0x140
+  const buf = new ArrayBuffer(16);
+  const dv = new DataView(buf);
+  dv.setUint32(8, 4, true); // triangle-strip
+  const decTopo = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_SET_PRIMITIVE_TOPOLOGY, 0, 12, new Uint8Array(0), () => new Uint8Array(0));
+  assert.equal(decTopo.value, 4);
+  dv.setUint32(8, 1, true); // front / cw
+  const decCull = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_SET_CULL_MODE, 0, 12, new Uint8Array(0), () => new Uint8Array(0));
+  const decFf = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CMD_SET_FRONT_FACE, 0, 12, new Uint8Array(0), () => new Uint8Array(0));
+  assert.equal(decCull.value, 1);
+  assert.equal(decFf.value, 1);
+
+  const createViewCalls = [];
+  const renderPassDescs = [];
+  const createdPipelines = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return { _desc: desc };
+    },
+    createTexture: (desc) => ({
+      width: desc.size[0],
+      height: desc.size[1],
+      dimension: desc.dimension || "2d",
+      format: desc.format,
+      createView: (vdesc) => {
+        createViewCalls.push({ texFmt: desc.format, vdesc: vdesc || null });
+        return { _vdesc: vdesc || null };
+      },
+      destroy: () => {},
+    }),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        renderPassDescs.push(desc);
+        return {
+          setPipeline: () => {},
+          setIndexBuffer: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+    nagaCompile: () => ({ wgsl: "@vertex fn vs_main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); } @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }" }),
+  });
+
+  const validSpv = new Uint8Array(20);
+  new DataView(validSpv.buffer).setUint32(0, 0x07230203, true);
+  new DataView(validSpv.buffer).setUint32(4, 0x00010000, true);
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: validSpv, stageHint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: validSpv, stageHint: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 1, setLayoutIds: [] },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2 },
+    // 2d-array color texture (6 layers) -> CLEAR_COLOR_IMAGE at mip=0, layer=0 must create 2d view (not reuse array view)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 32, height: 32, depthOrLayers: 6, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 1, flags: 1 },
+    // 2d-array depth24plus-stencil8 texture (2 layers) + stencil8 texture
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 32, height: 32, depthOrLayers: 2, vkFormat: 129, usage: 0x20, mipLevels: 1, imageType: 1, samples: 1, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 12, width: 32, height: 32, depthOrLayers: 1, vkFormat: 127, usage: 0x20, mipLevels: 1, imageType: 1, samples: 1, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 10, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1, r: NaN, g: 0.5, b: 0.25, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, imageId: 11, aspectMask: 3, depth: -1, stencil: 0x55, baseMipLevel: 0, baseArrayLayer: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, imageId: 12, aspectMask: 2, depth: 0.5, stencil: 0xaa, baseMipLevel: 0, baseArrayLayer: 0 },
+    // Mid-pass dynamic topology, cullMode, frontFace switching WITHOUT re-binding pipeline
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_PRIMITIVE_TOPOLOGY, value: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_CULL_MODE, value: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_FRONT_FACE, value: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  // Array color & depth clears forced 2d single-layer views
+  assert.deepEqual(createViewCalls[0].vdesc, { dimension: "2d", baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 });
+  assert.deepEqual(createViewCalls[1].vdesc, { dimension: "2d", baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 });
+  // Clear render passes: color, depth24plus-stencil8 (clamped depth=0, stencil=0x55), stencil8 (no depthLoadOp)
+  assert.equal(renderPassDescs[0].colorAttachments[0].clearValue.r, 0);
+  assert.equal(renderPassDescs[1].depthStencilAttachment.depthClearValue, 0);
+  assert.equal(renderPassDescs[1].depthStencilAttachment.stencilClearValue, 0x55);
+  assert.equal(renderPassDescs[2].depthStencilAttachment.depthLoadOp, undefined);
+  assert.equal(renderPassDescs[2].depthStencilAttachment.stencilClearValue, 0xaa);
+  // Mid-pass dynamic state resolved final pipeline variant with triangle-strip, front, cw
+  const lastPipe = createdPipelines[createdPipelines.length - 1];
+  assert.equal(lastPipe.primitive.topology, "triangle-strip");
+  assert.equal(lastPipe.primitive.cullMode, "front");
+  assert.equal(lastPipe.primitive.frontFace, "cw");
+  ex.destroy();
+});
