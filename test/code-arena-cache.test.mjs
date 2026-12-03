@@ -3651,3 +3651,77 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir --update-runtime-on
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("PersistentCodeCache ready hydration batches excess-row deletes into a single IDB transaction", async () => {
+  const prevIdb = globalThis.indexedDB;
+  const store = new Map();
+  for (let i = 0; i < 364; i++) {
+    const bytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]);
+    const hash = `excess-row-${i}`;
+    store.set(hash, { hash, abiKey: "", bytes });
+  }
+  let rwTxCount = 0;
+  let deleteCount = 0;
+  globalThis.indexedDB = {
+    open() {
+      const req = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          createObjectStore() {},
+          close() {},
+          transaction(_name, mode) {
+            if (mode === "readwrite") rwTxCount++;
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              commit() {
+                queueMicrotask(() => tx.oncomplete?.());
+              },
+              objectStore() {
+                return {
+                  getAll() {
+                    const getReq = { result: Array.from(store.values()), onsuccess: null, onerror: null };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                  delete(key) {
+                    deleteCount++;
+                    store.delete(key);
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        },
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null,
+      };
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    },
+  };
+  try {
+    const cache = createPersistentCodeCache({
+      dbName: "excess-batch-delete-test",
+      maxEntries: 64,
+      compileModule: (b) => ({ byteLength: b.byteLength }),
+    });
+    await cache.ready;
+    await cache.flush();
+    const s = cache.getStats();
+    assert.equal(s.hydratedEntries, 64);
+    assert.equal(s.evictions, 300);
+    assert.equal(deleteCount, 300);
+    assert.equal(rwTxCount, 1);
+    assert.equal(s.idbTransactions, 1);
+    assert.equal(s.idbCommittedTransactions, 1);
+    assert.equal(store.size, 64);
+    await cache.close();
+  } finally {
+    globalThis.indexedDB = prevIdb;
+  }
+});

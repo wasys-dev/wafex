@@ -248,13 +248,15 @@ export function createPersistentCodeCache({
           const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
           const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
           const excessEnd = Math.max(0, rows.length - cap);
+          let queuedDeletes = false;
           for (let i = 0; i < excessEnd; i++) {
             const staleRow = rows[i];
             rows[i] = null;
             if (staleRow?.hash) {
               evictions++;
               if (canPersist && !closed) {
-                deleteEntry(staleRow.hash);
+                queueDelete(staleRow.hash);
+                queuedDeletes = true;
               }
             }
           }
@@ -266,7 +268,8 @@ export function createPersistentCodeCache({
             if (row?.hash && rowAbiKey !== expectedAbiKey) {
               evictions++;
               if (canPersist && !closed) {
-                deleteEntry(row.hash);
+                queueDelete(row.hash);
+                queuedDeletes = true;
               }
               continue;
             }
@@ -289,7 +292,8 @@ export function createPersistentCodeCache({
                 compileErrors++;
                 evictions++;
                 if (canPersist && !closed) {
-                  deleteEntry(row.hash);
+                  queueDelete(row.hash);
+                  queuedDeletes = true;
                 }
               }
               continue;
@@ -335,6 +339,9 @@ export function createPersistentCodeCache({
             }
           }
           evictIfNeeded();
+          if (queuedDeletes && canPersist && !closed) {
+            scheduleBatchFlush();
+          }
           resolve();
         };
         req.onerror = () => {
@@ -398,6 +405,7 @@ export function createPersistentCodeCache({
   }
 
   function evictIfNeeded() {
+    let evictedAny = false;
     while (mem.size > cap || (totalBytes > byteCap && mem.size > 0)) {
       const oldestKey = mem.keys().next().value;
       const oldestEntry = mem.get(oldestKey);
@@ -413,8 +421,12 @@ export function createPersistentCodeCache({
         lastLen = -1;
       }
       if (canPersist && !closed) {
-        deleteEntry(oldestKey);
+        queueDelete(oldestKey);
+        evictedAny = true;
       }
+    }
+    if (evictedAny && canPersist && !closed) {
+      scheduleBatchFlush();
     }
   }
 
@@ -591,9 +603,13 @@ export function createPersistentCodeCache({
     }
   }
 
-  function deleteEntry(hash) {
+  function queueDelete(hash) {
     persistedHashes.delete(hash);
     setQueuedOp(hash, { op: "delete" });
+  }
+
+  function deleteEntry(hash) {
+    queueDelete(hash);
     scheduleBatchFlush();
   }
 

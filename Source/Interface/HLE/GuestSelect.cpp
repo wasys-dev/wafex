@@ -4,6 +4,7 @@
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/UserMemory.h"
 
+#include <array>
 #include <bit>
 #include <cerrno>
 #include <cstddef>
@@ -35,11 +36,18 @@ static_assert(offsetof(struct timespec, tv_nsec) == 8);
 #endif
 
 namespace {
+constexpr std::size_t kStackFDSetWords = 16; // 1024 FDs (128 bytes)
 using OwnedBuffer = std::unique_ptr<void, decltype(&std::free)>;
 
 struct GuestFDSet {
-  std::uint64_t GuestAddress;
+  std::uint64_t GuestAddress {};
+  std::array<std::uint64_t, kStackFDSetWords> StackWords {};
   OwnedBuffer Buffer {nullptr, &std::free};
+  void* Data {};
+
+  void* HostPointer() const noexcept {
+    return Data;
+  }
 };
 
 std::uint64_t ErrorResult(int Error) noexcept {
@@ -55,11 +63,17 @@ int CopyGuestFDSetIn(GuestFDSet& Set, std::size_t Size) noexcept {
     return 0;
   }
 
-  void* Buffer = std::malloc(Size);
-  if (Buffer == nullptr) {
-    return ENOMEM;
+  void* Buffer {};
+  if (Size <= sizeof(Set.StackWords)) {
+    Buffer = Set.StackWords.data();
+  } else {
+    Buffer = std::malloc(Size);
+    if (Buffer == nullptr) {
+      return ENOMEM;
+    }
+    Set.Buffer.reset(Buffer);
   }
-  Set.Buffer.reset(Buffer);
+  Set.Data = Buffer;
   return FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), Size);
 }
 
@@ -68,7 +82,7 @@ int CopyGuestFDSetOut(GuestFDSet& Set, std::size_t Size) noexcept {
     return 0;
   }
 
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), Set.Buffer.get(), Size);
+  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), Set.Data, Size);
 }
 
 int CopyGuestTimevalIn(std::uint64_t GuestAddress, struct timeval& HostTimeout) noexcept {
@@ -185,8 +199,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSelect(FEXCore::Core
   // remaining timespec. Issue that syscall with our own timespec so the
   // kernel's timeout update is preserved for select's timeval ABI.
   errno = 0;
-  const long RawResult = ::syscall(static_cast<long>(SYS_pselect6), static_cast<long>(NFDS), HostAddress(ReadSet.Buffer.get()),
-                                   HostAddress(WriteSet.Buffer.get()), HostAddress(ExceptSet.Buffer.get()),
+  const long RawResult = ::syscall(static_cast<long>(SYS_pselect6), static_cast<long>(NFDS), HostAddress(ReadSet.HostPointer()),
+                                   HostAddress(WriteSet.HostPointer()), HostAddress(ExceptSet.HostPointer()),
                                    GuestTimeout == 0 ? 0L : HostAddress(&KernelTimeout), 0L);
   const int Result = RawResult == -1 ? -1 : static_cast<int>(RawResult);
   const int Error = Result == -1 ? (errno != 0 ? errno : EIO) : 0;
@@ -244,10 +258,12 @@ static_assert(offsetof(GuestSelectArgs32, Timeout) == 16);
 
 struct GuestFDSet32 {
   std::uint64_t GuestAddress {};
+  std::array<std::uint64_t, kStackFDSetWords> StackHostWords {};
   OwnedBuffer HostWords {nullptr, &std::free};
+  std::uint64_t* HostData {};
 
   void* HostPointer() const noexcept {
-    return GuestAddress == 0 ? nullptr : HostWords.get();
+    return GuestAddress == 0 ? nullptr : HostData;
   }
 };
 
@@ -258,30 +274,46 @@ int CopyGuestFDSet32In(GuestFDSet32& Set, std::size_t GuestWordCount, std::size_
 
   const std::size_t GuestSize = GuestWordCount * sizeof(std::uint32_t);
   const std::size_t HostSize = HostWordCount * sizeof(std::uint64_t);
-  OwnedBuffer GuestWords {std::malloc(GuestSize), &std::free};
-  if (!GuestWords) {
-    return ENOMEM;
+  std::array<std::uint32_t, kStackFDSetWords * 2> StackGuestWords {};
+  OwnedBuffer HeapGuestWords {nullptr, &std::free};
+  void* GuestBuf {};
+  if (GuestWordCount <= StackGuestWords.size()) {
+    GuestBuf = StackGuestWords.data();
+  } else {
+    GuestBuf = std::malloc(GuestSize);
+    if (!GuestBuf) {
+      return ENOMEM;
+    }
+    HeapGuestWords.reset(GuestBuf);
   }
-  OwnedBuffer HostWords {std::calloc(1, HostSize), &std::free};
-  if (!HostWords) {
-    return ENOMEM;
+
+  std::uint64_t* Host {};
+  if (HostWordCount <= Set.StackHostWords.size()) {
+    Set.StackHostWords.fill(0);
+    Host = Set.StackHostWords.data();
+  } else {
+    OwnedBuffer HeapHostWords {std::calloc(1, HostSize), &std::free};
+    if (!HeapHostWords) {
+      return ENOMEM;
+    }
+    Host = static_cast<std::uint64_t*>(HeapHostWords.get());
+    Set.HostWords = std::move(HeapHostWords);
   }
 
   const int CopyError = FEXWasmCopyFromUser(
-    GuestWords.get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), GuestSize);
+    GuestBuf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), GuestSize);
   if (CopyError != 0) {
     return CopyError;
   }
 
-  const auto* Guest = static_cast<const std::uint32_t*>(GuestWords.get());
-  auto* Host = static_cast<std::uint64_t*>(HostWords.get());
+  const auto* Guest = static_cast<const std::uint32_t*>(GuestBuf);
   for (std::size_t Index = 0; Index < HostWordCount; ++Index) {
     const std::size_t GuestIndex = Index * 2;
     const std::uint64_t Low = Guest[GuestIndex];
     const std::uint64_t High = GuestIndex + 1 < GuestWordCount ? Guest[GuestIndex + 1] : 0;
     Host[Index] = Low | (High << 32);
   }
-  Set.HostWords = std::move(HostWords);
+  Set.HostData = Host;
   return 0;
 }
 
@@ -290,18 +322,26 @@ int CopyGuestFDSet32Out(GuestFDSet32& Set, std::size_t GuestWordCount) noexcept 
     return 0;
   }
 
-  OwnedBuffer GuestWords {std::malloc(GuestWordCount * sizeof(std::uint32_t)), &std::free};
-  if (!GuestWords) {
-    return ENOMEM;
+  std::array<std::uint32_t, kStackFDSetWords * 2> StackGuestWords {};
+  OwnedBuffer HeapGuestWords {nullptr, &std::free};
+  void* GuestBuf {};
+  if (GuestWordCount <= StackGuestWords.size()) {
+    GuestBuf = StackGuestWords.data();
+  } else {
+    GuestBuf = std::malloc(GuestWordCount * sizeof(std::uint32_t));
+    if (!GuestBuf) {
+      return ENOMEM;
+    }
+    HeapGuestWords.reset(GuestBuf);
   }
 
-  const auto* Host = static_cast<const std::uint64_t*>(Set.HostWords.get());
-  auto* Guest = static_cast<std::uint32_t*>(GuestWords.get());
+  const auto* Host = Set.HostData;
+  auto* Guest = static_cast<std::uint32_t*>(GuestBuf);
   for (std::size_t Index = 0; Index < GuestWordCount; ++Index) {
     const std::uint64_t HostWord = Host[Index / 2];
     Guest[Index] = static_cast<std::uint32_t>(HostWord >> ((Index & 1) * 32));
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), GuestWords.get(),
+  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), GuestBuf,
                            GuestWordCount * sizeof(std::uint32_t));
 }
 

@@ -844,6 +844,14 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestFD COMMAND TestGuestFD)
 
+  add_executable(TestGuestSelect
+    unittests/TestGuestSelect.cpp
+    Source/Interface/HLE/GuestSelect.cpp)
+  target_include_directories(TestGuestSelect PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME GuestSelect COMMAND TestGuestSelect)
+
   add_executable(TestGuestIOBounce unittests/TestGuestIOBounce.cpp)
   target_include_directories(TestGuestIOBounce PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source

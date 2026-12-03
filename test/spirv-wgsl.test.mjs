@@ -672,3 +672,48 @@ test("SpirvToWgsl translates SpecConstants, OpArrayLength on SSBO, OpCopyMemory,
   assert.match(wgsl, /\(mat4x4<f32>\(.*\) \* vec4<f32>\(/);
   assert.match(wgsl, /\(mat4x4<f32>\(.*\) \* mat4x4<f32>\(/);
 });
+
+test("SpirvToWgsl translates OpFRem, OpIsNan/OpIsInf, OpDemoteToHelperInvocation, and SpecConstant fixed array length", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const floatBits = (f) => {
+    const buf = new ArrayBuffer(4);
+    new Float32Array(buf)[0] = f;
+    return new Uint32Array(buf)[0];
+  };
+  const words = [
+    0x07230203, 0x00010000, 0, 32, 0,
+    ...op(17, 1), // OpCapability Shader
+    ...op(14, 0, 1), // OpMemoryModel Logical GLSL450
+    ...op(15, 4, 1, 0x6e69616d, 0), // OpEntryPoint Fragment %1 "main"
+    ...op(16, 1, 7), // OriginUpperLeft
+    ...op(71, 10, 1, 0), // OpDecorate %10 SpecId 0
+    ...op(19, 2), // void
+    ...op(33, 3, 2), // fn() -> void
+    ...op(20, 4), // bool
+    ...op(21, 5, 32, 0), // u32
+    ...op(22, 6, 32), // f32
+    ...op(23, 7, 6, 4), // vec4<f32>
+    ...op(23, 8, 4, 4), // vec4<bool>
+    ...op(50, 5, 10, 4), // %10 = OpSpecConstant u32 4
+    ...op(28, 9, 6, 10), // %9 = OpTypeArray f32 %10
+    ...op(32, 11, 7, 9), // ptr Function array<f32, 4u>
+    ...op(43, 6, 12, floatBits(3.5)), // 3.5
+    ...op(43, 6, 13, floatBits(2.0)), // 2.0
+    ...op(44, 7, 14, 12, 12, 12, 12), // vec4<f32>(3.5...)
+    ...op(54, 2, 1, 0, 3),
+    ...op(59, 11, 15, 7), // local fixed array
+    ...op(248, 16),
+    ...op(140, 6, 17, 12, 13), // OpFRem
+    ...op(156, 4, 18, 17), // OpIsNan scalar
+    ...op(157, 8, 19, 14), // OpIsInf vec4
+    ...op(5380), // OpDemoteToHelperInvocation
+    ...op(253),
+    ...op(56),
+  ];
+  const wgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(words).buffer));
+  assert.match(wgsl, /var loc_15: array<f32, 4u>;/);
+  assert.match(wgsl, /\(3\.5 % 2\.0\)/);
+  assert.match(wgsl, /\(\(bitcast<u32>\(.*\) & u32\(0x7fffffffu\)\) > u32\(0x7f800000u\)\)/);
+  assert.match(wgsl, /\(\(bitcast<vec4<u32>>\(.*\) & vec4<u32>\(0x7fffffffu\)\) == vec4<u32>\(0x7f800000u\)\)/);
+  assert.match(wgsl, /discard;/);
+});
