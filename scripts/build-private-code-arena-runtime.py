@@ -1333,7 +1333,7 @@ const await_shared_code_cache_ready = async () => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostSeen" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1341,11 +1341,31 @@ def patch_compiled_index_js(index_text):
                                 if (!globalThis.__fexCodeCacheHostSeen) {
                                     globalThis.__fexCodeCacheHostSeen = new Set();
                                 }
+                                if (!globalThis.__fexCodeCacheHostDbs) {
+                                    globalThis.__fexCodeCacheHostDbs = new Map();
+                                }
+                                if (!globalThis.__fexCloseHostCodeCache) {
+                                    globalThis.__fexCloseHostCodeCache = () => {
+                                        globalThis.__fexCodeCacheHostSeen?.clear();
+                                        const dbs = globalThis.__fexCodeCacheHostDbs;
+                                        if (!dbs)
+                                            return;
+                                        for (const entry of dbs.values()) {
+                                            try {
+                                                entry.db?.close?.();
+                                            }
+                                            catch { }
+                                        }
+                                        dbs.clear();
+                                    };
+                                }
+                                const dbName = batch.dbName || "fex-wasm-code-cache";
                                 const seen = globalThis.__fexCodeCacheHostSeen;
                                 if (batch.clear)
                                     seen.clear();
                                 const rawOps = Array.isArray(batch.ops) ? batch.ops : [];
                                 const filtered = [];
+                                const newlySeen = [];
                                 for (let i = 0; i < rawOps.length; i++) {
                                     const op = rawOps[i];
                                     if (!op || !op.hash)
@@ -1355,42 +1375,87 @@ def patch_compiled_index_js(index_text):
                                         filtered.push(op);
                                     }
                                     else if (!seen.has(op.hash)) {
-                                        if (seen.size < 32768)
+                                        if (seen.size < 32768) {
                                             seen.add(op.hash);
+                                            newlySeen.push(op.hash);
+                                        }
                                         filtered.push(op);
                                     }
                                 }
+                                const rollbackSeen = (hashes) => {
+                                    for (let i = 0; i < hashes.length; i++)
+                                        seen.delete(hashes[i]);
+                                };
                                 if (batch.clear || filtered.length > 0) {
-                                    if (!globalThis.__fexCodeCacheHostDbPromise) {
-                                        globalThis.__fexCodeCacheHostDbPromise = new Promise((resolve) => {
+                                    const dbs = globalThis.__fexCodeCacheHostDbs;
+                                    let hostEntry = dbs.get(dbName);
+                                    if (!hostEntry) {
+                                        const entry = { db: null, promise: null };
+                                        entry.promise = new Promise((resolve) => {
                                             try {
-                                                const req = indexedDB.open(batch.dbName || "fex-wasm-code-cache", 1);
+                                                const req = indexedDB.open(dbName, 1);
                                                 req.onupgradeneeded = () => {
                                                     const db = req.result;
                                                     if (!db.objectStoreNames.contains("modules")) {
                                                         db.createObjectStore("modules", { keyPath: "hash" });
                                                     }
                                                 };
-                                                req.onsuccess = () => resolve(req.result);
-                                                req.onerror = () => { globalThis.__fexCodeCacheHostDbPromise = null; resolve(null); };
-                                                req.onblocked = () => { globalThis.__fexCodeCacheHostDbPromise = null; resolve(null); };
+                                                req.onsuccess = () => {
+                                                    const db = req.result;
+                                                    entry.db = db;
+                                                    db.onclose = () => {
+                                                        if (dbs.get(dbName) === entry)
+                                                            dbs.delete(dbName);
+                                                    };
+                                                    db.onversionchange = () => {
+                                                        try {
+                                                            db.close?.();
+                                                        }
+                                                        catch { }
+                                                        if (dbs.get(dbName) === entry)
+                                                            dbs.delete(dbName);
+                                                    };
+                                                    resolve(db);
+                                                };
+                                                req.onerror = () => {
+                                                    if (dbs.get(dbName) === entry)
+                                                        dbs.delete(dbName);
+                                                    resolve(null);
+                                                };
+                                                req.onblocked = () => {
+                                                    if (dbs.get(dbName) === entry)
+                                                        dbs.delete(dbName);
+                                                    resolve(null);
+                                                };
                                             }
                                             catch {
-                                                globalThis.__fexCodeCacheHostDbPromise = null;
+                                                if (dbs.get(dbName) === entry)
+                                                    dbs.delete(dbName);
                                                 resolve(null);
                                             }
                                         });
+                                        dbs.set(dbName, entry);
+                                        hostEntry = entry;
                                     }
-                                    void globalThis.__fexCodeCacheHostDbPromise.then((db) => {
-                                        if (!db)
+                                    void hostEntry.promise.then((db) => {
+                                        if (!db) {
+                                            rollbackSeen(newlySeen);
                                             return;
+                                        }
                                         const MAX_HOST_BATCH = 64;
                                         const chunks = filtered.length === 0 ? 1 : Math.ceil(filtered.length / MAX_HOST_BATCH);
                                         for (let c = 0; c < chunks; c++) {
                                             const start = c * MAX_HOST_BATCH;
                                             const end = Math.min(filtered.length, start + MAX_HOST_BATCH);
+                                            const chunkHashes = [];
+                                            for (let i = start; i < end; i++) {
+                                                if (filtered[i].op !== "delete")
+                                                    chunkHashes.push(filtered[i].hash);
+                                            }
                                             try {
                                                 const tx = db.transaction("modules", "readwrite");
+                                                tx.onerror = () => rollbackSeen(chunkHashes);
+                                                tx.onabort = () => rollbackSeen(chunkHashes);
                                                 const store = tx.objectStore("modules");
                                                 if (c === 0 && batch.clear)
                                                     store.clear();
@@ -1404,7 +1469,11 @@ def patch_compiled_index_js(index_text):
                                                 if (typeof tx.commit === "function")
                                                     tx.commit();
                                             }
-                                            catch { }
+                                            catch {
+                                                rollbackSeen(chunkHashes);
+                                                if (dbs.get(dbName) === hostEntry)
+                                                    dbs.delete(dbName);
+                                            }
                                         }
                                     });
                                 }

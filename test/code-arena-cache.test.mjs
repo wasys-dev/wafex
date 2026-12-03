@@ -2264,6 +2264,8 @@ test("PersistentCodeCache onPersist forwards batches synchronously during sync W
     assert.match(patchedIndex, /case "code_cache_put":/);
     assert.match(patchedIndex, /case "code_cache_stats":/);
     assert.match(patchedIndex, /__fexCodeCacheHostSeen/);
+    assert.match(patchedIndex, /__fexCodeCacheHostDbs/);
+    assert.match(patchedIndex, /__fexCloseHostCodeCache/);
     assert.match(patchedIndex, /tx\.commit\(\)/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2452,5 +2454,163 @@ test("PersistentCodeCache maintains consistent idbTransactions, idbCommittedTran
   } finally {
     if (origIdb === undefined) delete globalThis.indexedDB;
     else globalThis.indexedDB = origIdb;
+  }
+});
+
+test("patched index.js code_cache_put reuses single IDB connection across concurrent workers, rolls back seen on abort, and resets cleanly on __fexCloseHostCodeCache", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w149-host-idb-"));
+  const origIdb = globalThis.indexedDB;
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'export function handleMessage(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "c".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir], { encoding: "utf8" });
+
+    const { handleMessage } = await import(path.join(kernelDist, "index.js"));
+    const store = new Map();
+    let openCalls = 0;
+    let dbCloses = 0;
+    let abortNextTx = true;
+    const txDbs = [];
+
+    globalThis.indexedDB = {
+      open() {
+        openCalls++;
+        const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+        queueMicrotask(() => {
+          const db = {
+            objectStoreNames: { contains: () => true },
+            onclose: null,
+            onversionchange: null,
+            close() {
+              dbCloses++;
+              this.onclose?.();
+            },
+            transaction() {
+              txDbs.push(db);
+              const shouldAbort = abortNextTx;
+              abortNextTx = false;
+              const tx = { oncomplete: null, onerror: null, onabort: null, commit() {} };
+              const pending = [];
+              tx.objectStore = () => ({
+                put(row) {
+                  pending.push(row);
+                },
+                delete(hash) {
+                  store.delete(hash);
+                },
+                clear() {
+                  store.clear();
+                },
+              });
+              queueMicrotask(() => {
+                if (shouldAbort) {
+                  tx.onabort?.();
+                } else {
+                  for (const row of pending) store.set(row.hash, row);
+                  tx.oncomplete?.();
+                }
+              });
+              return tx;
+            },
+          };
+          req.result = db;
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    };
+
+    const bytesA = new Uint8Array([1, 2, 3, 4]);
+    const bytesB = new Uint8Array([5, 6, 7, 8]);
+
+    // Concurrent messages from 2 workers share 1 open() call; first tx aborts -> h1 rolled back from seen
+    handleMessage({
+      type: "code_cache_put",
+      batch: { dbName: "w149-host-db", clear: false, ops: [{ hash: "h1", op: "put", abiKey: "", bytes: bytesA }] },
+    });
+    handleMessage({
+      type: "code_cache_put",
+      batch: { dbName: "w149-host-db", clear: false, ops: [{ hash: "h2", op: "put", abiKey: "", bytes: bytesB }] },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(openCalls, 1);
+    assert.equal(store.has("h1"), false);
+    assert.equal(store.has("h2"), true);
+
+    // Re-sending h1 succeeds because aborted tx rolled back seen; h2 is deduplicated
+    handleMessage({
+      type: "code_cache_put",
+      batch: {
+        dbName: "w149-host-db",
+        clear: false,
+        ops: [
+          { hash: "h1", op: "put", abiKey: "", bytes: bytesA },
+          { hash: "h2", op: "put", abiKey: "", bytes: bytesB },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(openCalls, 1);
+    assert.equal(store.has("h1"), true);
+
+    // Page reset/close closes DB and clears seen; next round opens a fresh DB connection
+    globalThis.__fexCloseHostCodeCache();
+    assert.equal(dbCloses, 1);
+    handleMessage({
+      type: "code_cache_put",
+      batch: { dbName: "w149-host-db", clear: false, ops: [{ hash: "h2", op: "put", abiKey: "", bytes: bytesB }] },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(openCalls, 2);
+  } finally {
+    globalThis.__fexCloseHostCodeCache?.();
+    delete globalThis.__fexCodeCacheHostSeen;
+    delete globalThis.__fexCodeCacheHostDbs;
+    delete globalThis.__fexCloseHostCodeCache;
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
