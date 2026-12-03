@@ -256,3 +256,50 @@ test("verify-triangle-pixels.py handles missing/corrupt PNGs with exit 2 and sca
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("verify-triangle-pixels.py supports --profile, --clear-rgb, centroid, and vertex-region diagnostics", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-tri-diag-"));
+  const verifyPy = path.join(REPO_ROOT, "scripts/verify-triangle-pixels.py");
+  try {
+    const customPng = path.join(tmpDir, "custom-clear.png");
+    fs.writeFileSync(
+      customPng,
+      makePng(256, 256, (x, y) => {
+        if (!pointInTri(x, y, 128, 40, 216, 216, 40, 216)) {
+          return [0, 0, 0];
+        }
+        const denom = (216 - 216) * (128 - 40) + (40 - 216) * (40 - 216);
+        const w0 = ((216 - 216) * (x - 40) + (40 - 216) * (y - 216)) / denom;
+        const w1 = ((216 - 40) * (x - 40) + (128 - 40) * (y - 216)) / denom;
+        const w2 = 1 - w0 - w1;
+        return [
+          Math.max(0, Math.min(255, Math.round(w0 * 255))),
+          Math.max(0, Math.min(255, Math.round(w1 * 255))),
+          Math.max(0, Math.min(255, Math.round(w2 * 255))),
+        ];
+      }),
+    );
+
+    const d9Res = spawnSync(
+      "python3",
+      [verifyPy, customPng, "--profile", "d3d9-triangle", "--clear-rgb", "0,0,0"],
+      { encoding: "utf8" },
+    );
+    assert.equal(d9Res.status, 0);
+    const report = JSON.parse(d9Res.stdout);
+    assert.equal(report.ok, true);
+    assert.equal(report.profile, "d3d9-triangle");
+    assert.deepEqual(report.clearRgb, [0, 0, 0]);
+    assert.ok(Array.isArray(report.centroid) && report.centroid.length === 2);
+    assert.ok(Math.abs(report.centroid[0] - 128) < 1.5);
+    assert.ok(Math.abs(report.centroid[1] - 157) < 3.0);
+    assert.deepEqual(report.vertices[0].target, [128, 40]);
+    assert.ok(Array.isArray(report.vertices[0].bestOffset));
+
+    const badRgbRes = spawnSync("python3", [verifyPy, customPng, "--clear-rgb", "300,0,0"], { encoding: "utf8" });
+    assert.equal(badRgbRes.status, 2);
+    assert.match(badRgbRes.stderr, /--clear-rgb values must be in 0\.\.255/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

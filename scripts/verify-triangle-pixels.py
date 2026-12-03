@@ -146,14 +146,41 @@ def load_image_rgb(path: Path):
     return load_xwd_rgb(data)
 
 
-def verify_triangle_pixels(width: int, height: int, rgb: bytes):
+PROFILE_CLEAR_RGB: dict[str, tuple[int, int, int]] = {
+    "d3d9-triangle": BG_COLOR,
+    "d3d11-triangle": BG_COLOR,
+}
+
+
+def parse_clear_rgb(spec: str | None, profile: str) -> tuple[int, int, int]:
+    if spec is None:
+        return PROFILE_CLEAR_RGB[profile]
+    parts = [p.strip() for p in spec.split(",")]
+    if len(parts) != 3:
+        raise ValueError(f"--clear-rgb must be R,G,B, got {spec!r}")
+    vals = tuple(int(p) for p in parts)
+    if any(v < 0 or v > 255 for v in vals):
+        raise ValueError(f"--clear-rgb values must be in 0..255, got {spec!r}")
+    return vals  # type: ignore[return-value]
+
+
+def verify_triangle_pixels(
+    width: int,
+    height: int,
+    rgb: bytes,
+    bg_color: tuple[int, int, int] = BG_COLOR,
+    profile: str = "d3d11-triangle",
+):
     if width <= 0 or height <= 0 or len(rgb) < width * height * 3:
         return {
             "ok": False,
+            "profile": profile,
+            "clearRgb": list(bg_color),
             "width": width,
             "height": height,
             "nonBgCount": 0,
             "nonBgBBox": None,
+            "centroid": None,
             "cornersOk": False,
             "corners": [],
             "centerOk": False,
@@ -170,7 +197,7 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
         return rgb[off], rgb[off + 1], rgb[off + 2]
 
     def is_bg(px, tol=16):
-        return all(abs(px[i] - BG_COLOR[i]) <= tol for i in range(3))
+        return all(abs(px[i] - bg_color[i]) <= tol for i in range(3))
 
     corners_xy = ((4, 4), (width - 5, 4), (4, height - 5), (width - 5, height - 5))
     corners = [{"x": x, "y": y, "rgb": list(get_px(x, y)), "ok": is_bg(get_px(x, y))} for x, y in corners_xy]
@@ -179,22 +206,32 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
     cx = 128 if width == 256 else int(width * 128 / 256)
     cy = 150 if height == 256 else int(height * 150 / 256)
     center_rgb = get_px(cx, cy)
-    center_non_bg = max(abs(center_rgb[i] - BG_COLOR[i]) for i in range(3)) > 20
+    center_non_bg = max(abs(center_rgb[i] - bg_color[i]) for i in range(3)) > 20
+
+    search_rad = max(24, int(24 * min(width, height) / 256))
 
     def check_vertex(vx: int, vy: int, channel_idx: int, name: str):
         sx = int(vx * width / 256) if width != 256 else vx
         sy = int(vy * height / 256) if height != 256 else vy
         best_px = None
+        best_offset = None
         best_score = -999
-        for dy in range(-24, 25):
-            for dx in range(-24, 25):
+        for dy in range(-search_rad, search_rad + 1):
+            for dx in range(-search_rad, search_rad + 1):
                 px = get_px(sx + dx, sy + dy)
                 other_max = max(px[j] for j in range(3) if j != channel_idx)
                 score = px[channel_idx] - other_max
                 if px[channel_idx] >= 160 and score > 40 and score > best_score:
                     best_score = score
                     best_px = list(px)
-        return {"name": name, "ok": best_px is not None, "rgb": best_px}
+                    best_offset = [dx, dy]
+        return {
+            "name": name,
+            "ok": best_px is not None,
+            "rgb": best_px,
+            "target": [sx, sy],
+            "bestOffset": best_offset,
+        }
 
     v_top = check_vertex(128, 40, 0, "top_red")
     v_right = check_vertex(216, 216, 1, "right_green")
@@ -203,11 +240,13 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
     vertices_ok = all(v["ok"] for v in vertices)
 
     non_bg_count = 0
+    sum_x = 0
+    sum_y = 0
     min_x = width
     min_y = height
     max_x = -1
     max_y = -1
-    bg_r, bg_g, bg_b = BG_COLOR
+    bg_r, bg_g, bg_b = bg_color
     for y in range(height):
         row_off = y * width * 3
         for x in range(width):
@@ -218,6 +257,8 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
                 or abs(rgb[off + 2] - bg_b) > 20
             ):
                 non_bg_count += 1
+                sum_x += x
+                sum_y += y
                 if x < min_x:
                     min_x = x
                 if y < min_y:
@@ -227,6 +268,7 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
                 if y > max_y:
                     max_y = y
     non_bg_bbox = [min_x, min_y, max_x, max_y] if non_bg_count > 0 else None
+    centroid = [round(sum_x / non_bg_count, 1), round(sum_y / non_bg_count, 1)] if non_bg_count > 0 else None
 
     failure_reasons = []
     if not corners_ok:
@@ -240,10 +282,13 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
     ok = bool(corners_ok and center_non_bg and vertices_ok)
     return {
         "ok": ok,
+        "profile": profile,
+        "clearRgb": list(bg_color),
         "width": width,
         "height": height,
         "nonBgCount": non_bg_count,
         "nonBgBBox": non_bg_bbox,
+        "centroid": centroid,
         "cornersOk": corners_ok,
         "corners": corners,
         "centerOk": center_non_bg,
@@ -257,15 +302,27 @@ def verify_triangle_pixels(width: int, height: int, rgb: bytes):
 def main():
     parser = argparse.ArgumentParser(description="Verify D3D9/D3D11 triangle screenshot pixels.")
     parser.add_argument("image", type=Path, help="Input PNG or XWD screenshot path.")
+    parser.add_argument(
+        "--profile",
+        choices=("d3d9-triangle", "d3d11-triangle"),
+        default="d3d11-triangle",
+        help="Triangle profile (default: d3d11-triangle)",
+    )
+    parser.add_argument(
+        "--clear-rgb",
+        default=None,
+        help="Optional clear background R,G,B override (default: 16,32,64)",
+    )
     parser.add_argument("--json-out", type=Path, help="Optional JSON report path.")
     args = parser.parse_args()
 
     try:
+        bg_color = parse_clear_rgb(args.clear_rgb, args.profile)
         width, height, rgb = load_image_rgb(args.image)
     except (OSError, ValueError, struct.error, zlib.error) as exc:
         print(f"verify-triangle-pixels: {exc}", file=sys.stderr)
         raise SystemExit(2)
-    report = verify_triangle_pixels(width, height, rgb)
+    report = verify_triangle_pixels(width, height, rgb, bg_color=bg_color, profile=args.profile)
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
