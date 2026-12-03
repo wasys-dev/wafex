@@ -120,6 +120,40 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             )
             self.assertEqual(res_missing.returncode, 2)
 
+    def test_compare_regression_all_metrics_and_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base_path = Path(tmp) / "base.log"
+            opt_path = Path(tmp) / "opt.log"
+            base_path.write_text(SAMPLE_BASELINE, encoding="utf-8")
+            opt_path.write_text(SAMPLE_OPTIMIZED, encoding="utf-8")
+
+            res_cmp = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(base_path), str(opt_path), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cmp_payload = json.loads(res_cmp.stdout)
+            rows = {r["metric"]: r for r in cmp_payload["rows"]}
+            self.assertEqual(rows["xwayland_s"]["baseline"], 6.85)
+            self.assertEqual(rows["xwayland_s"]["optimized"], 5.0)
+            self.assertEqual(rows["xwayland_s"]["speedup"], 1.37)
+            self.assertEqual(rows["explorer_s"]["baseline"], 464.0)
+            self.assertEqual(rows["explorer_s"]["optimized"], 120.0)
+            self.assertEqual(rows["spin_sys_hits"]["baseline"], 1)
+            self.assertEqual(rows["spin_sys_hits"]["optimized"], 0)
+            self.assertEqual(rows["sample_hits"]["baseline"], 2)
+            self.assertEqual(rows["sample_hits"]["optimized"], 1)
+            self.assertEqual(rows["mmap_eexist_retries"]["baseline"], 2)
+            self.assertEqual(rows["mmap_eexist_retries"]["optimized"], 0)
+
+            res_bad_cmp = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(base_path), str(Path(tmp) / "nope.log")],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_bad_cmp.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
