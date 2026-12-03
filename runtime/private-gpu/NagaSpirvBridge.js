@@ -813,6 +813,46 @@ export function remapPushConstantGroupWgsl(wgsl, oldGroup, newGroup) {
   return patched;
 }
 
+const FEX_BITCAST_U32_F32_HELPER =
+  "fn _fex_bitcast_u32_f32(v: u32) -> f32 { var t: u32 = v; return bitcast<f32>(t); }\n";
+
+/**
+ * Rewrite constant `bitcast<f32>(<literal>)` expressions whose IEEE-754 bit
+ * pattern is NaN or +/-Inf (exponent bits `0x7f800000` all 1s) into a runtime
+ * function call so Chrome/Tint WGSL const-eval does not reject `0xFFFFFFFFu`
+ * DXVK undef/mask constants while preserving the exact bit pattern.
+ *
+ * @param {string} wgsl
+ * @returns {string}
+ */
+export function sanitizeNonFiniteBitcastWgsl(wgsl) {
+  if (typeof wgsl !== "string" || !wgsl.includes("bitcast<f32>(")) {
+    return wgsl;
+  }
+  let changed = false;
+  const rewritten = wgsl.replace(
+    /\bbitcast<f32>\(\s*(0x[0-9a-fA-F]+u?|-?\d+u?)\s*\)/g,
+    (full, lit) => {
+      const stripped = lit.endsWith("u") ? lit.slice(0, -1) : lit;
+      const num = stripped.startsWith("0x") || stripped.startsWith("0X")
+        ? Number.parseInt(stripped.slice(2), 16)
+        : Number.parseInt(stripped, 10);
+      if (!Number.isFinite(num)) return full;
+      const u32 = num >>> 0;
+      if ((u32 & 0x7f800000) !== 0x7f800000) {
+        return full;
+      }
+      changed = true;
+      return `_fex_bitcast_u32_f32(${u32}u)`;
+    },
+  );
+  if (!changed) return wgsl;
+  if (rewritten.includes("fn _fex_bitcast_u32_f32(")) {
+    return rewritten;
+  }
+  return FEX_BITCAST_U32_F32_HELPER + rewritten;
+}
+
 /**
  * Instantiate the zero-dependency naga-spv-wgsl Wasm module and return a
  * synchronous `nagaCompile(spvBytes)` callback compatible with
@@ -1065,7 +1105,7 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
       syncGlobalStats();
       throw new Error(text || `naga spv_to_wgsl failed with code ${rc}`);
     }
-    const wgsl = lowerPushConstantsWgsl(text).wgsl;
+    const wgsl = sanitizeNonFiniteBitcastWgsl(lowerPushConstantsWgsl(text).wgsl);
     const newEntry = { wgsl, bytes: origBytes, words: origWords, stageTag };
     lruCache.set(cacheKey, newEntry);
     lastKey = cacheKey;
@@ -1221,7 +1261,8 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1", { maxEntr
       }
       if (mem.has(hash)) {
         hits++;
-        const val = mem.get(hash);
+        const rawVal = mem.get(hash);
+        const val = typeof rawVal === "string" ? sanitizeNonFiniteBitcastWgsl(rawVal) : rawVal;
         touchLru(hash, val);
         return val;
       }
@@ -1240,7 +1281,8 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1", { maxEntr
           const tx = db.transaction("wgsl", "readonly");
           const req = tx.objectStore("wgsl").get(hash);
           req.onsuccess = () => {
-            const val = req.result?.wgsl;
+            const rawVal = req.result?.wgsl;
+            const val = typeof rawVal === "string" ? sanitizeNonFiniteBitcastWgsl(rawVal) : rawVal;
             if (typeof val === "string") mem.set(hash, val);
             finish(val);
           };
@@ -1346,9 +1388,10 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1", { maxEntr
             const rows = Array.isArray(req.result) ? req.result : [];
             for (const row of rows) {
               if (row && typeof row.hash === "string" && typeof row.wgsl === "string") {
-                mem.set(row.hash, row.wgsl);
+                const healed = sanitizeNonFiniteBitcastWgsl(row.wgsl);
+                mem.set(row.hash, healed);
                 if (targetMap && typeof targetMap.set === "function") {
-                  targetMap.set(row.hash, row.wgsl);
+                  targetMap.set(row.hash, healed);
                 }
                 count++;
               }

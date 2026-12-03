@@ -11,6 +11,7 @@ import {
   createNagaSpirvCompiler,
   lowerPushConstantsWgsl,
   remapPushConstantGroupWgsl,
+  sanitizeNonFiniteBitcastWgsl,
   sanitizeSpirvForWebGpu,
   splitCombinedImageSamplers,
 } from "../runtime/private-gpu/NagaSpirvBridge.js";
@@ -584,6 +585,80 @@ test("createNagaSpirvCompiler handles large SPIR-V memory.grow, invalid SPIR-V r
   }
 });
 
+test("sanitizeNonFiniteBitcastWgsl rewrites NaN/Inf literal bitcasts and heals cached IndexedDB WGSL", async () => {
+  const input =
+    "fn main() -> vec4<f32> {\n" +
+    "  let a = bitcast<f32>(4294967295u);\n" +
+    "  let b = bitcast<f32>(0x7f800000u);\n" +
+    "  let c = bitcast<f32>(-1);\n" +
+    "  let d = bitcast<f32>(1065353216u);\n" +
+    "  return vec4<f32>(a, b, c, d);\n" +
+    "}\n";
+  const out = sanitizeNonFiniteBitcastWgsl(input);
+  assert.ok(out.startsWith("fn _fex_bitcast_u32_f32(v: u32) -> f32"));
+  assert.ok(out.includes("_fex_bitcast_u32_f32(4294967295u)"));
+  assert.ok(out.includes("_fex_bitcast_u32_f32(2139095040u)"));
+  assert.ok(out.includes("let d = bitcast<f32>(1065353216u);"));
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out), out);
+  assert.equal(sanitizeNonFiniteBitcastWgsl("let x = 1.0;"), "let x = 1.0;");
+
+  const origIdb = globalThis.indexedDB;
+  const rows = new Map([["bad", { hash: "bad", wgsl: "let x = bitcast<f32>(4294967295u);" }]]);
+  globalThis.indexedDB = {
+    open() {
+      const req = { onsuccess: null, onerror: null, onupgradeneeded: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            return {
+              ...tx,
+              objectStore() {
+                return {
+                  get(key) {
+                    const g = { onsuccess: null, onerror: null };
+                    queueMicrotask(() => {
+                      g.result = rows.get(key);
+                      g.onsuccess?.();
+                      tx.oncomplete?.();
+                    });
+                    return g;
+                  },
+                  getAll() {
+                    const g = { onsuccess: null, onerror: null };
+                    queueMicrotask(() => {
+                      g.result = [...rows.values()];
+                      g.onsuccess?.();
+                      tx.oncomplete?.();
+                    });
+                    return g;
+                  },
+                };
+              },
+            };
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  try {
+    const c1 = createIndexedDbWgslCache("w136-heal-wgsl");
+    const got = await c1.get("bad");
+    assert.ok(got.includes("_fex_bitcast_u32_f32(4294967295u)"));
+    const hydrated = new Map();
+    await c1.loadAll(hydrated);
+    assert.ok(hydrated.get("bad").includes("_fex_bitcast_u32_f32(4294967295u)"));
+    await c1.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
+
 test("lowerPushConstantsWgsl and remapPushConstantGroupWgsl handle inline fex_push_const, @binding/@group order, and invalid group guards", () => {
   // 1. Inline /* fex_push_const */ without // fex_push_group=N (e.g. from SpirvToWgsl)
   const inlineWgsl = `/* fex_push_const */ @binding(0) @group(2) var<uniform> pc: vec4<f32>;`;
@@ -847,6 +922,80 @@ test("createIndexedDbWgslCache exposes getStats(), settles tx.onabort cleanly, a
       idbErrors: 0,
     });
     await c2.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
+
+test("sanitizeNonFiniteBitcastWgsl rewrites NaN/Inf literal bitcasts and heals cached IndexedDB WGSL", async () => {
+  const input =
+    "fn main() -> vec4<f32> {\n" +
+    "  let a = bitcast<f32>(4294967295u);\n" +
+    "  let b = bitcast<f32>(0x7f800000u);\n" +
+    "  let c = bitcast<f32>(-1);\n" +
+    "  let d = bitcast<f32>(1065353216u);\n" +
+    "  return vec4<f32>(a, b, c, d);\n" +
+    "}\n";
+  const out = sanitizeNonFiniteBitcastWgsl(input);
+  assert.ok(out.startsWith("fn _fex_bitcast_u32_f32(v: u32) -> f32"));
+  assert.ok(out.includes("_fex_bitcast_u32_f32(4294967295u)"));
+  assert.ok(out.includes("_fex_bitcast_u32_f32(2139095040u)"));
+  assert.ok(out.includes("let d = bitcast<f32>(1065353216u);"));
+  assert.equal(sanitizeNonFiniteBitcastWgsl(out), out);
+  assert.equal(sanitizeNonFiniteBitcastWgsl("let x = 1.0;"), "let x = 1.0;");
+
+  const origIdb = globalThis.indexedDB;
+  const rows = new Map([["bad", { hash: "bad", wgsl: "let x = bitcast<f32>(4294967295u);" }]]);
+  globalThis.indexedDB = {
+    open() {
+      const req = { onsuccess: null, onerror: null, onupgradeneeded: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            return {
+              ...tx,
+              objectStore() {
+                return {
+                  get(key) {
+                    const g = { onsuccess: null, onerror: null };
+                    queueMicrotask(() => {
+                      g.result = rows.get(key);
+                      g.onsuccess?.();
+                      tx.oncomplete?.();
+                    });
+                    return g;
+                  },
+                  getAll() {
+                    const g = { onsuccess: null, onerror: null };
+                    queueMicrotask(() => {
+                      g.result = [...rows.values()];
+                      g.onsuccess?.();
+                      tx.oncomplete?.();
+                    });
+                    return g;
+                  },
+                };
+              },
+            };
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  try {
+    const c1 = createIndexedDbWgslCache("w136-heal-wgsl");
+    const got = await c1.get("bad");
+    assert.ok(got.includes("_fex_bitcast_u32_f32(4294967295u)"));
+    const hydrated = new Map();
+    await c1.loadAll(hydrated);
+    assert.ok(hydrated.get("bad").includes("_fex_bitcast_u32_f32(4294967295u)"));
+    await c1.close();
   } finally {
     if (origIdb === undefined) delete globalThis.indexedDB;
     else globalThis.indexedDB = origIdb;
