@@ -675,6 +675,46 @@ void main() {
   assert.equal(outSynth.byteLength, 20); // header only, all 3 stripped
 });
 
+test("sanitizeSpirvForWebGpu zero-copy fast-path returns clean aligned/unaligned SPIR-V unchanged and matches rewrite equivalence", () => {
+  // 1. Clean SPIR-V (aligned and unaligned view) must return exact same Uint8Array zero-copy
+  const cleanSrc = `#version 450
+layout(location = 0) in vec3 inPos;
+void main() {
+  gl_Position = vec4(inPos, 1.0);
+}
+`;
+  const cleanSpv = compileGlslToSpirv(cleanSrc, "vert");
+  const cleanOut = sanitizeSpirvForWebGpu(cleanSpv);
+  assert.equal(cleanOut, cleanSpv);
+  assert.equal(cleanOut.buffer, cleanSpv.buffer);
+
+  const unalignedBuf = new Uint8Array(cleanSpv.byteLength + 1);
+  unalignedBuf.set(cleanSpv, 1);
+  const unalignedClean = unalignedBuf.subarray(1);
+  assert.equal(unalignedClean.byteOffset & 3, 1);
+  const unalignedOut = sanitizeSpirvForWebGpu(unalignedClean);
+  assert.equal(unalignedOut, unalignedClean);
+  assert.equal(unalignedOut.buffer, unalignedBuf.buffer);
+
+  // 2. Dirty SPIR-V (aligned vs unaligned) must produce byte-identical sanitized output
+  const dirtyWords = new Uint32Array([
+    0x07230203, 0x00010000, 0, 5, 0,
+    (2 << 16) | 17, 4427, // OpCapability DrawParameters
+    (3 << 16) | 71, 1, 18, // OpDecorate %1 Invariant
+    (4 << 16) | 71, 2, 32, 0, // OpDecorate %2 Index 0
+  ]);
+  const alignedDirty = new Uint8Array(dirtyWords.buffer);
+  const unalignedDirtyBuf = new Uint8Array(alignedDirty.byteLength + 3);
+  unalignedDirtyBuf.set(alignedDirty, 3);
+  const unalignedDirty = unalignedDirtyBuf.subarray(3);
+
+  const outAligned = sanitizeSpirvForWebGpu(alignedDirty);
+  const outUnaligned = sanitizeSpirvForWebGpu(unalignedDirty);
+  assert.notEqual(outAligned, alignedDirty);
+  assert.equal(outAligned.byteLength, 20);
+  assert.deepEqual(outUnaligned, outAligned);
+});
+
 test("createIndexedDbWgslCache exposes getStats(), settles tx.onabort cleanly, and persists across rounds", async () => {
   const { createIndexedDbWgslCache } = await import("../runtime/private-gpu/NagaSpirvBridge.js");
 

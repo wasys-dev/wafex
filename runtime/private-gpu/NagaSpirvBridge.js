@@ -351,13 +351,95 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     return spv;
   }
   const wordCountTotal = spv.byteLength >>> 2;
-  let words;
-  if ((spv.byteOffset & 3) === 0) {
-    words = new Uint32Array(spv.buffer, spv.byteOffset, wordCountTotal);
-    if (words[0] !== SPIRV_MAGIC) return spv;
-  } else {
-    const view = new DataView(spv.buffer, spv.byteOffset, spv.byteLength);
-    if (view.getUint32(0, true) !== SPIRV_MAGIC) return spv;
+  const isAligned = (spv.byteOffset & 3) === 0;
+  let words = isAligned ? new Uint32Array(spv.buffer, spv.byteOffset, wordCountTotal) : null;
+  const view = isAligned ? null : new DataView(spv.buffer, spv.byteOffset, spv.byteLength);
+  if ((words ? words[0] : view.getUint32(0, true)) !== SPIRV_MAGIC) {
+    return spv;
+  }
+
+  // Fast zero-allocation single-pass pre-scan: if no unsupported capability, extension,
+  // decoration, builtin, or demote op exists, return the original bytes zero-copy.
+  let needsRewrite = false;
+  {
+    let scanIdx = 5;
+    while (scanIdx < wordCountTotal) {
+      const header = words ? words[scanIdx] : view.getUint32(scanIdx * 4, true);
+      const wc = header >>> 16;
+      const op = header & 0xffff;
+      if (wc === 0 || scanIdx + wc > wordCountTotal) return spv;
+      if (op === OP_CAPABILITY && wc >= 2) {
+        const cap = words ? words[scanIdx + 1] : view.getUint32((scanIdx + 1) * 4, true);
+        if (
+          cap === CAP_DEMOTE_TO_HELPER_INVOCATION ||
+          cap === CAP_DRAW_PARAMETERS ||
+          cap === CAP_SHADER_NON_UNIFORM
+        ) {
+          needsRewrite = true;
+          break;
+        }
+      } else if (op === OP_EXTENSION && wc >= 2) {
+        let extName;
+        if (words) {
+          extName = decodeSpirvLiteralString(words, scanIdx + 1, scanIdx + wc);
+        } else {
+          let s = "";
+          for (let wi = scanIdx + 1; wi < scanIdx + wc; wi++) {
+            const w = view.getUint32(wi * 4, true);
+            for (let b = 0; b < 4; b++) {
+              const ch = (w >>> (b * 8)) & 0xff;
+              if (ch === 0) {
+                wi = scanIdx + wc;
+                break;
+              }
+              s += String.fromCharCode(ch);
+            }
+          }
+          extName = s;
+        }
+        if (
+          extName === "SPV_EXT_demote_to_helper_invocation" ||
+          extName === "SPV_KHR_shader_draw_parameters" ||
+          extName === "SPV_EXT_descriptor_indexing"
+        ) {
+          needsRewrite = true;
+          break;
+        }
+      } else if (op === OP_DECORATE && wc >= 3) {
+        const dec = words ? words[scanIdx + 2] : view.getUint32((scanIdx + 2) * 4, true);
+        if (dec === DEC_INVARIANT || dec === DEC_NON_UNIFORM) {
+          needsRewrite = true;
+          break;
+        }
+        if (wc >= 4) {
+          const arg = words ? words[scanIdx + 3] : view.getUint32((scanIdx + 3) * 4, true);
+          if ((dec === DEC_INDEX && arg === 0) || (dec === DEC_BUILTIN && UNSUPPORTED_WGSL_BUILTINS.has(arg))) {
+            needsRewrite = true;
+            break;
+          }
+        }
+      } else if (op === OP_MEMBER_DECORATE && wc >= 4) {
+        const dec = words ? words[scanIdx + 3] : view.getUint32((scanIdx + 3) * 4, true);
+        if (
+          dec === DEC_INVARIANT ||
+          dec === DEC_NON_UNIFORM ||
+          (wc >= 5 && dec === DEC_INDEX && (words ? words[scanIdx + 4] : view.getUint32((scanIdx + 4) * 4, true)) === 0)
+        ) {
+          needsRewrite = true;
+          break;
+        }
+      } else if (op === OP_DEMOTE_TO_HELPER_INVOCATION || op === OP_IS_HELPER_INVOCATION_EXT) {
+        needsRewrite = true;
+        break;
+      }
+      scanIdx += wc;
+    }
+  }
+  if (!needsRewrite) {
+    return spv;
+  }
+
+  if (!words) {
     words = new Uint32Array(wordCountTotal);
     for (let i = 0; i < wordCountTotal; i++) words[i] = view.getUint32(i * 4, true);
   }
