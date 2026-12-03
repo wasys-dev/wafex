@@ -154,6 +154,66 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             )
             self.assertEqual(res_bad_cmp.returncode, 2)
 
+    def test_cube_milestones_and_json_out_guards(self) -> None:
+        cube_log = "\n".join(
+            [
+                "[+  1.00s] Round 1: DXVK_TIMING xwayland_s=0.800 explorer_s=3.200 app_s=12.500",
+                "[+  2.00s] Round 1: [APP] DX11_CUBE_CREATEWIN_OK",
+                "[+  2.10s] Round 1: [APP] DX11_CUBE_DEVICE_OK",
+                "[+  2.20s] Round 1: [APP] DX11_CUBE_SWAPCHAIN_OK",
+                "[+  2.30s] Round 1: [APP] DX11_CUBE_RESOURCES_OK",
+                "[+  2.40s] Round 1: [APP] DX11_CUBE_SHADERS_OK",
+                "[+  2.50s] Round 1: [APP] DX11_CUBE_FRAME0_OK",
+                "[+  3.00s] Round 1: [APP] DX11_CUBE_FRAMES_OK",
+                "[+  3.10s] Round 1: DXVK_APP_EXIT=0 elapsed=12.500s",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "cube.log"
+            json_out = Path(tmp) / "nested" / "cube-report.json"
+            log_path.write_text(cube_log, encoding="utf-8")
+
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), str(log_path), "--markdown", "--json-out", str(json_out)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("DX11_CUBE_FRAMES_OK", res.stdout)
+            saved = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertEqual(saved["stages"]["xwayland_s"], 0.8)
+            self.assertEqual(saved["stages"]["explorer_s"], 3.2)
+            self.assertEqual(saved["stages"]["app_s"], 12.5)
+            self.assertEqual(
+                [m["name"] for m in saved["milestones"]],
+                [
+                    "DX11_CUBE_CREATEWIN_OK",
+                    "DX11_CUBE_DEVICE_OK",
+                    "DX11_CUBE_SWAPCHAIN_OK",
+                    "DX11_CUBE_RESOURCES_OK",
+                    "DX11_CUBE_SHADERS_OK",
+                    "DX11_CUBE_FRAME0_OK",
+                    "DX11_CUBE_FRAMES_OK",
+                ],
+            )
+
+            # Rejects directory --json-out and input-file collision
+            res_dir = subprocess.run(
+                [sys.executable, str(SCRIPT), str(log_path), "--json-out", tmp],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_dir.returncode, 2)
+            self.assertIn("--json-out points to a directory", res_dir.stderr)
+
+            res_collide = subprocess.run(
+                [sys.executable, str(SCRIPT), str(log_path), "--json-out", str(log_path)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_collide.returncode, 2)
+            self.assertIn("--json-out must not point to input file", res_collide.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

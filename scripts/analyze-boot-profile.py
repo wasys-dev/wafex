@@ -296,11 +296,25 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _validate_and_write_json_out(json_out: Path | None, input_paths: list[Path], payload: dict[str, Any]) -> None:
+    if json_out is None:
+        return
+    if json_out.exists() and json_out.is_dir():
+        raise ValueError(f"--json-out points to a directory: {json_out}")
+    resolved_out = json_out.resolve()
+    for inp in input_paths:
+        if resolved_out == inp.resolve():
+            raise ValueError(f"--json-out must not point to input file: {inp}")
+    json_out.parent.mkdir(parents=True, exist_ok=True)
+    json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze Chrome DXVK / FEX cold-boot logs.")
     parser.add_argument("logfile", nargs="?", help="Path to acceptance log file")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     parser.add_argument("--markdown", action="store_true", help="Emit Markdown output")
+    parser.add_argument("--json-out", type=Path, help="Optional path to write JSON report (even when emitting Markdown)")
     parser.add_argument("--compare", nargs=2, metavar=("BASELINE", "OPTIMIZED"), help="Compare two boot logs")
     args = parser.parse_args(argv)
 
@@ -311,6 +325,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"analyze-boot-profile: file not found: {p}", file=sys.stderr)
                 return 2
         comp = compare_reports(parse_boot_log_file(base_path), parse_boot_log_file(opt_path))
+        try:
+            _validate_and_write_json_out(args.json_out, [Path(base_path), Path(opt_path)], comp)
+        except (OSError, ValueError) as exc:
+            print(f"analyze-boot-profile: {exc}", file=sys.stderr)
+            return 2
         if args.json:
             print(json.dumps(comp, indent=2))
         else:
@@ -324,6 +343,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     report = parse_boot_log_file(args.logfile)
+    try:
+        _validate_and_write_json_out(args.json_out, [Path(args.logfile)], report)
+    except (OSError, ValueError) as exc:
+        print(f"analyze-boot-profile: {exc}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(report, indent=2))
     else:
