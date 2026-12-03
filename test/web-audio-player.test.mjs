@@ -521,3 +521,62 @@ test("WebAudioPlayer queues initial PCM chunks during async addModule and flushe
     URL.revokeObjectURL = origRevokeUrl;
   }
 });
+
+test("WebAudioPlayer pendingWorkletChunks enforces 64-chunk cap, closeStream purge, and paused skip", async () => {
+  const origNode = globalThis.AudioWorkletNode;
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+  const posted = [];
+  let resolveAdd;
+
+  globalThis.AudioWorkletNode = class {
+    constructor() {
+      this.port = {
+        postMessage: (m) => posted.push(m),
+        close() {},
+      };
+    }
+    connect() {}
+    disconnect() {}
+  };
+  URL.createObjectURL = () => "blob:mock-cap";
+  URL.revokeObjectURL = () => {};
+
+  try {
+    class PendingCtx {
+      constructor() {
+        this.state = "running";
+        this.destination = {};
+        this.audioWorklet = {
+          addModule: () => new Promise((res) => { resolveAdd = res; }),
+        };
+      }
+      close() {}
+    }
+    const p = createWebAudioPlayer({ audioContextCtor: PendingCtx });
+    const chunk = new Float32Array([0.1, -0.1]);
+
+    // Enqueue 70 chunks on stream 1 (exceeds 64 cap -> keeps 64), 2 on stream 2 (closed), 2 on stream 3 (paused)
+    for (let i = 0; i < 70; i += 1) {
+      p.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: chunk });
+    }
+    p.enqueuePcm({ handle: 2, sampleRate: 48000, channels: 2, samples: chunk });
+    p.enqueuePcm({ handle: 3, sampleRate: 48000, channels: 2, samples: chunk });
+    assert.equal(p.closeStream(2), true);
+    assert.equal(p.setPaused(3, true), true);
+
+    resolveAdd();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Only the 62 remaining stream-1 chunks in the 64-entry ring are flushed (stream 2 closed, stream 3 paused)
+    assert.equal(posted.length, 62);
+    assert.equal(p.getStats().framesPlayed, 62);
+    p.close();
+  } finally {
+    if (origNode === undefined) delete globalThis.AudioWorkletNode;
+    else globalThis.AudioWorkletNode = origNode;
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
+});
