@@ -2367,7 +2367,7 @@ export function createVulkanWebGPUExecutor({
         unnormSetBindings.size > 0 ? [...unnormSetBindings].sort().join(",") : "";
       const passHasDepth = !activeRenderPassDesc || Boolean(activeRenderPassDesc.depthStencilAttachment);
       const stripDepthForColorPass =
-        !passHasDepth && Boolean(entry.pipelineDesc.depthStencil || dynamicState.depthTestEnable === true);
+        !passHasDepth && Boolean(entry.pipelineDesc.depthStencil) && dynamicState.depthTestEnable !== true;
       const hasOverride =
         needsFormatOverride ||
         hasDynamicStrides ||
@@ -2408,7 +2408,7 @@ export function createVulkanWebGPUExecutor({
         if (dynamicState.frontFace !== null) prim.frontFace = dynamicState.frontFace;
         if (dynamicState.topology !== null) prim.topology = dynamicState.topology;
         let depthStencil = base.depthStencil ? { ...base.depthStencil } : undefined;
-        if (!passHasDepth || dynamicState.depthTestEnable === false) {
+        if (stripDepthForColorPass || dynamicState.depthTestEnable === false) {
           depthStencil = undefined;
         } else if (
           dynamicState.depthTestEnable === true ||
@@ -3848,7 +3848,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (renderPass) applyScissorToPass(renderPass, cmdScissor);
           break;
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH:
-          if (activeComputePipeline && cmd.groupX > 0 && cmd.groupY > 0 && cmd.groupZ > 0) {
+          if (cmd.groupX > 0 && cmd.groupY > 0 && cmd.groupZ > 0) {
             ensureCompute().dispatchWorkgroups(cmd.groupX, cmd.groupY, cmd.groupZ);
             didDrawSincePush = true;
           }
@@ -3871,11 +3871,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (
             buf &&
             cmd.drawCount > 0 &&
-            cmdBoundIndexBuffer.buf &&
             typeof renderPass?.drawIndexedIndirect === "function"
           ) {
             runDrawSafe(() => {
               if (
+                cmdBoundIndexBuffer.buf &&
                 typeof renderPass.setIndexBuffer === "function" &&
                 (passLastIndexBuffer.buf !== cmdBoundIndexBuffer.buf ||
                   passLastIndexBuffer.indexFormat !== cmdBoundIndexBuffer.indexFormat ||

@@ -645,6 +645,9 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   auto put_u32 = [&](size_t off, uint32_t v) {
     std::memcpy(pProperties->limits.raw + off, &v, sizeof(v));
   };
+  auto put_i32 = [&](size_t off, int32_t v) {
+    std::memcpy(pProperties->limits.raw + off, &v, sizeof(v));
+  };
   auto put_u64 = [&](size_t off, uint64_t v) {
     std::memcpy(pProperties->limits.raw + off, &v, sizeof(v));
   };
@@ -666,7 +669,7 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(64, 8u);         // maxBoundDescriptorSets
   put_u32(68, 16u);        // maxPerStageDescriptorSamplers
   put_u32(72, 15u);        // maxPerStageDescriptorUniformBuffers
-  put_u32(76, 16u);        // maxPerStageDescriptorStorageBuffers
+  put_u32(76, 64u);        // maxPerStageDescriptorStorageBuffers
   put_u32(80, 128u);       // maxPerStageDescriptorSampledImages
   put_u32(84, 64u);        // maxPerStageDescriptorStorageImages
   put_u32(88, 4u);         // maxPerStageDescriptorInputAttachments
@@ -674,16 +677,16 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(96, 64u);        // maxDescriptorSetSamplers
   put_u32(100, 64u);       // maxDescriptorSetUniformBuffers
   put_u32(104, 8u);        // maxDescriptorSetUniformBuffersDynamic
-  put_u32(108, 64u);       // maxDescriptorSetStorageBuffers
+  put_u32(108, 128u);      // maxDescriptorSetStorageBuffers
   put_u32(112, 4u);        // maxDescriptorSetStorageBuffersDynamic
   put_u32(116, 512u);      // maxDescriptorSetSampledImages
-  put_u32(120, 32u);       // maxDescriptorSetStorageImages
+  put_u32(120, 128u);      // maxDescriptorSetStorageImages
   put_u32(124, 4u);        // maxDescriptorSetInputAttachments
   put_u32(128, 32u);       // maxVertexInputAttributes
   put_u32(132, 32u);       // maxVertexInputBindings
   put_u32(136, 2047u);     // maxVertexInputAttributeOffset
   put_u32(140, 2048u);     // maxVertexInputBindingStride
-  put_u32(144, 64u);       // maxVertexOutputComponents
+  put_u32(144, 128u);      // maxVertexOutputComponents
   put_u32(148, 64u);       // maxTessellationGenerationLevel
   put_u32(152, 32u);       // maxTessellationPatchSize
   put_u32(156, 128u);      // maxTessellationControlPerVertexInputComponents
@@ -693,11 +696,11 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(172, 128u);      // maxTessellationEvaluationInputComponents
   put_u32(176, 128u);      // maxTessellationEvaluationOutputComponents
   put_u32(180, 32u);       // maxGeometryShaderInvocations
-  put_u32(184, 64u);       // maxGeometryInputComponents
+  put_u32(184, 128u);      // maxGeometryInputComponents
   put_u32(188, 128u);      // maxGeometryOutputComponents
   put_u32(192, 1024u);     // maxGeometryOutputVertices
   put_u32(196, 1024u);     // maxGeometryTotalOutputComponents
-  put_u32(200, 64u);       // maxFragmentInputComponents
+  put_u32(200, 128u);      // maxFragmentInputComponents
   put_u32(204, 8u);        // maxFragmentOutputAttachments
   put_u32(208, 1u);        // maxFragmentDualSrcAttachments
   put_u32(212, 72u);       // maxFragmentCombinedOutputResources
@@ -721,10 +724,18 @@ void fex_vkGetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
   put_u32(284, 16384u);    // maxViewportDimensions[1]
   put_f32(288, -32768.0f); // viewportBoundsRange[0]
   put_f32(292, 32767.0f);  // viewportBoundsRange[1]
+  put_u32(296, 8u);        // viewportSubPixelBits
   put_u64(304, 64ull);     // minMemoryMapAlignment
   put_u64(312, 256ull);    // minTexelBufferOffsetAlignment
   put_u64(320, 256ull);    // minUniformBufferOffsetAlignment
   put_u64(328, 256ull);    // minStorageBufferOffsetAlignment
+  put_i32(336, -8);        // minTexelOffset
+  put_u32(340, 7u);        // maxTexelOffset
+  put_i32(344, -32);       // minTexelGatherOffset
+  put_u32(348, 31u);       // maxTexelGatherOffset
+  put_f32(352, -0.5f);     // minInterpolationOffset
+  put_f32(356, 0.5f);      // maxInterpolationOffset
+  put_u32(360, 4u);        // subPixelInterpolationOffsetBits
   put_u32(364, 16384u);    // maxFramebufferWidth
   put_u32(368, 16384u);    // maxFramebufferHeight
   put_u32(372, 2048u);     // maxFramebufferLayers
@@ -2322,6 +2333,7 @@ VkResult fex_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevic
       {"VK_KHR_spirv_1_4", 1u},
       {"VK_EXT_line_rasterization", 1u},
       {"VK_EXT_extended_dynamic_state3", 2u},
+      {"VK_EXT_transform_feedback", 1u},
   };
   constexpr uint32_t kCount = sizeof(kExts) / sizeof(kExts[0]);
   if (!pProperties) {
@@ -2477,11 +2489,13 @@ void PopulateVulkanFeaturesPNext(void* pNext) {
       auto* lr = static_cast<VkPhysicalDeviceLineRasterizationFeaturesEXT*>(cur);
       std::memset(&lr->rectangularLines, 0, sizeof(VkBool32) * 6u);
       lr->rectangularLines = VK_TRUE;
+      lr->bresenhamLines = VK_TRUE;
+      lr->smoothLines = VK_TRUE;
     } else if (hdr->sType ==
                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT) {
       auto* tf = static_cast<VkPhysicalDeviceTransformFeedbackFeaturesEXT*>(cur);
-      tf->transformFeedback = VK_FALSE;
-      tf->geometryStreams = VK_FALSE;
+      tf->transformFeedback = VK_TRUE;
+      tf->geometryStreams = VK_TRUE;
     } else if (hdr->sType ==
                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES) {
       auto* yc = static_cast<VkPhysicalDeviceSamplerYcbcrConversionFeatures*>(cur);
@@ -3767,8 +3781,8 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
     case 103u: // R32G32_SFLOAT
     case 109u: // R32G32B32A32_SFLOAT
     case 122u: // B10G11R11_UFLOAT_PACK32
-      pFormatProperties->linearTilingFeatures = 0xDD83u;
-      pFormatProperties->optimalTilingFeatures = 0xDD83u;
+      pFormatProperties->linearTilingFeatures = 0xDD87u;
+      pFormatProperties->optimalTilingFeatures = 0xDD87u;
       pFormatProperties->bufferFeatures = 0x7Fu;
       break;
     case 124u: // D16_UNORM
@@ -3794,8 +3808,8 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
       pFormatProperties->bufferFeatures = 0u;
       break;
     default:
-      pFormatProperties->linearTilingFeatures = 0xDD83u;
-      pFormatProperties->optimalTilingFeatures = 0xDD83u;
+      pFormatProperties->linearTilingFeatures = 0xDD87u;
+      pFormatProperties->optimalTilingFeatures = 0xDD87u;
       pFormatProperties->bufferFeatures = 0x7Fu;
       break;
   }
@@ -4887,11 +4901,11 @@ VkResult fex_vkGetPhysicalDeviceImageFormatProperties2(
   if (!pImageFormatProperties) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  pImageFormatProperties->imageFormatProperties.maxExtent = {8192u, 8192u, 2048u};
-  pImageFormatProperties->imageFormatProperties.maxMipLevels = 14u;
-  pImageFormatProperties->imageFormatProperties.maxArrayLayers = 256u;
-  pImageFormatProperties->imageFormatProperties.sampleCounts = 1u;
-  pImageFormatProperties->imageFormatProperties.maxResourceSize = 256ull * 1024ull * 1024ull;
+  pImageFormatProperties->imageFormatProperties.maxExtent = {16384u, 16384u, 2048u};
+  pImageFormatProperties->imageFormatProperties.maxMipLevels = 15u;
+  pImageFormatProperties->imageFormatProperties.maxArrayLayers = 2048u;
+  pImageFormatProperties->imageFormatProperties.sampleCounts = 0xFu;
+  pImageFormatProperties->imageFormatProperties.maxResourceSize = 1024ull * 1024ull * 1024ull;
   return VK_SUCCESS;
 }
 

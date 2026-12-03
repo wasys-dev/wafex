@@ -1224,7 +1224,7 @@ int main() {
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES, &sbl_f, 0};
   VkPhysicalDeviceFeatures2 f2_w9{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &hqr_f, {}};
   fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w9);
-  CHECK(tf_f.transformFeedback == VK_FALSE && tf_f.geometryStreams == VK_FALSE);
+  CHECK(tf_f.transformFeedback == VK_TRUE && tf_f.geometryStreams == VK_TRUE);
   CHECK(sbl_f.scalarBlockLayout == VK_TRUE && hqr_f.hostQueryReset == VK_TRUE);
 
   VkPhysicalDeviceMemoryProperties2 mp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
@@ -1381,7 +1381,7 @@ int main() {
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, &m4_f_w39, VK_TRUE, VK_TRUE};
   VkPhysicalDeviceFeatures2 f2_w39{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &tf_f_w39, {}};
   fex_vkGetPhysicalDeviceFeatures2(phys, &f2_w39);
-  CHECK(m4_f_w39.maintenance4 == VK_TRUE && tf_f_w39.transformFeedback == VK_FALSE);
+  CHECK(m4_f_w39.maintenance4 == VK_TRUE && tf_f_w39.transformFeedback == VK_TRUE);
 
   VkPhysicalDeviceMaintenance4Properties m4_p_w39{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES, nullptr, 0};
   VkPhysicalDeviceDepthStencilResolveProperties dsr_p_w39{
@@ -1775,7 +1775,7 @@ int main() {
     for (const char* name : kRequiredExts) {
       CHECK(has_ext(name));
     }
-    CHECK(!has_ext("VK_EXT_transform_feedback"));
+    CHECK(has_ext("VK_EXT_transform_feedback"));
   }
 
   // Wave 67: Exact VkPhysicalDeviceLimits offsets/values & DXVK v2.4.1 format properties
@@ -1803,8 +1803,8 @@ int main() {
     CHECK(read_u32(96) == 64u);        // maxDescriptorSetSamplers
     CHECK(read_u32(136) == 2047u);     // maxVertexInputAttributeOffset
     CHECK(read_u32(140) == 2048u);     // maxVertexInputBindingStride
-    CHECK(read_u32(144) == 64u);       // maxVertexOutputComponents
-    CHECK(read_u32(200) == 64u);       // maxFragmentInputComponents
+    CHECK(read_u32(144) == 128u);      // maxVertexOutputComponents
+    CHECK(read_u32(200) == 128u);      // maxFragmentInputComponents
     CHECK(read_u32(204) == 8u);        // maxFragmentOutputAttachments
     CHECK(read_u32(216) == 32768u);    // maxComputeSharedMemorySize
     CHECK(read_u32(232) == 1024u);     // maxComputeWorkGroupInvocations
@@ -2172,8 +2172,8 @@ int main() {
     f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     f2.pNext = &tf_feat;
     fex_vkGetPhysicalDeviceFeatures2(phys, &f2);
-    CHECK(tf_feat.transformFeedback == VK_FALSE);
-    CHECK(tf_feat.geometryStreams == VK_FALSE);
+    CHECK(tf_feat.transformFeedback == VK_TRUE);
+    CHECK(tf_feat.geometryStreams == VK_TRUE);
     for (uint32_t idx : {15u, 16u, 17u, 27u, 30u, 31u, 32u, 54u}) {
       CHECK(f2.features.features[idx] == VK_TRUE);
     }
@@ -3252,8 +3252,38 @@ int main() {
 
     VkFormatProperties fp{};
     fex_vkGetPhysicalDeviceFormatProperties(phys, 44u, &fp);
-    CHECK((fp.optimalTilingFeatures & 0xDD83u) == 0xDD83u);
+    CHECK((fp.optimalTilingFeatures & 0xDD87u) == 0xDD87u);
     CHECK((fp.bufferFeatures & 0x7Fu) == 0x7Fu);
+
+    uint32_t ext_count = 0;
+    CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &ext_count, nullptr) == VK_SUCCESS);
+    std::vector<VkExtensionProperties> exts(ext_count);
+    CHECK(fex_vkEnumerateDeviceExtensionProperties(phys, nullptr, &ext_count, exts.data()) == VK_SUCCESS);
+    bool has_tf = false;
+    for (const auto& e : exts) {
+      if (std::strcmp(e.extensionName, "VK_EXT_transform_feedback") == 0) has_tf = true;
+    }
+    CHECK(has_tf);
+
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT tf_feat{};
+    tf_feat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
+    VkPhysicalDeviceFeatures2 f2{};
+    f2.pNext = &tf_feat;
+    fex_vkGetPhysicalDeviceFeatures2(phys, &f2);
+    CHECK(tf_feat.transformFeedback == 1u && tf_feat.geometryStreams == 1u);
+
+    VkPhysicalDeviceVulkan12Properties p12{};
+    p12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+    VkPhysicalDeviceProperties2 props2{};
+    props2.pNext = &p12;
+    fex_vkGetPhysicalDeviceProperties2(phys, &props2);
+    CHECK(p12.framebufferIntegerColorSampleCounts == 0xFu);
+
+    VkPhysicalDeviceImageFormatInfo2 ifi{};
+    VkImageFormatProperties2 ifp{};
+    CHECK(fex_vkGetPhysicalDeviceImageFormatProperties2(phys, &ifi, &ifp) == VK_SUCCESS);
+    CHECK(ifp.imageFormatProperties.sampleCounts == 0xFu);
+    CHECK(ifp.imageFormatProperties.maxExtent.width >= 16384u);
   }
 
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);

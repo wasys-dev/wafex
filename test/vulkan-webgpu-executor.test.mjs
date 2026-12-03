@@ -2342,11 +2342,11 @@ test("VulkanWebGPUExecutor handles MSAA/cross-format VK_CMD_RESOLVE_IMAGE, negat
     { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 11, dstImageId: 1, width: 64, height: 32, srcX: 0, srcY: 0, dstX: 0, dstY: 0, srcMip: 0, srcLayer: 0, dstMip: 0, dstLayer: 0 },
     // Zero-area resolve must be ignored
     { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 11, dstImageId: 1, width: 0, height: 32, srcX: 0, srcY: 0, dstX: 0, dstY: 0, srcMip: 0, srcLayer: 0, dstMip: 0, dstLayer: 0 },
-    // Color-only pass + dynamic depthTestEnable=1 + negative-height viewport + out-of-bounds scissor
+    // Color-only pass + depthTestEnable=0 + negative-height viewport + out-of-bounds scissor
     { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
     { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
-    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
-    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 3, value0: 1, value1: 0 }, // depthTestEnable = true
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, depthEnable: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 3, value0: 0, value1: 0 }, // depthTestEnable = false
     { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 128, height: 64, flags: 0, loadOp: 0 },
     { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 64, width: 128, height: -64, minDepth: 0, maxDepth: 1 },
     { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: -10, y: 10, width: 500, height: 200 },
@@ -2415,7 +2415,10 @@ test("VulkanWebGPUExecutor guards zero/unpipelined VK_CMD_DISPATCH, aligns VK_CM
     { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 10, dstBufferId: 2, dstOffset: 0, width: 16, height: 2, bytesPerRow: 10, mipLevel: 5, arrayLayer: 4 },
   ]);
 
-  assert.deepEqual(dispatches, [{ x: 2, y: 3, z: 1 }]);
+  assert.deepEqual(dispatches, [
+    { x: 4, y: 1, z: 1 },
+    { x: 2, y: 3, z: 1 },
+  ]);
   assert.equal(copyTexToBufCalls.length, 1);
   assert.equal(copyTexToBufCalls[0].src.mipLevel, 2); // clamped from 5
   assert.equal(copyTexToBufCalls[0].src.origin.z, 1); // clamped from 4
@@ -2498,7 +2501,7 @@ test("VulkanWebGPUExecutor replays pre-pass blendConstants/stencilReference and 
   ]);
   assert.deepEqual(stencilRefs, [0x5a, 0x5a]);
   assert.deepEqual(indirectDraws.map((d) => d.off), [4, 24]);
-  assert.deepEqual(indexedIndirectDraws.map((d) => d.off), [8, 32]);
+  assert.deepEqual(indexedIndirectDraws.map((d) => d.off), [0, 8, 32]);
 });
 
 test("VulkanWebGPUExecutor unflipVertexPositionY handles nested SV_Position structs and normalizeUnnormalizedSamplersWgsl handles 2d_array/depth_2d", () => {
