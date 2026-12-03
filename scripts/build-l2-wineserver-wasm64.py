@@ -211,6 +211,9 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "_Static_assert(sizeof(struct iovec) == 16 && offsetof(struct iovec, iov_len) == 8, \"wasm64 struct iovec layout\");\n"
         "_Static_assert(sizeof(struct timeval) == 16 && offsetof(struct timeval, tv_usec) == 8, \"wasm64 struct timeval layout\");\n"
         "_Static_assert(sizeof(struct stat) == 144, \"wasm64 struct stat size\");\n"
+        "_Static_assert(offsetof(struct stat, st_dev) == 0 && offsetof(struct stat, st_ino) == 8, \"wasm64 struct stat st_dev/st_ino offsets\");\n"
+        "_Static_assert(offsetof(struct stat, st_mode) == 16 && offsetof(struct stat, st_nlink) == 24, \"wasm64 struct stat st_mode/st_nlink offsets\");\n"
+        "_Static_assert(offsetof(struct stat, st_size) == 56, \"wasm64 struct stat.st_size offset\");\n"
         "_Static_assert(sizeof(struct statfs) == 120, \"wasm64 struct statfs size\");\n"
         "_Static_assert(sizeof(sigset_t) == 128, \"wasm64 sigset_t size\");\n"
         "struct user {\n"
@@ -330,8 +333,19 @@ def main():
             "iovecBytes": 16,
             "timevalBytes": 16,
             "statBytes": 144,
+            "statDevOffset": 0,
+            "statInoOffset": 8,
+            "statModeOffset": 16,
+            "statNlinkOffset": 24,
+            "statSizeOffset": 56,
             "statfsBytes": 120,
             "sigsetTBytes": 128,
+        },
+        "kuserSharedDataContract": {
+            "serverMapping": "MAP_SHARED on server dir tmpmap-XXXXXXXX",
+            "nommuCrossWorkerCoherent": False,
+            "sharedUserDataTimeoutMs": 16,
+            "fallbackWhenMmapFails": "user_shared_data=NULL (TickCount/SystemTime frozen)",
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }

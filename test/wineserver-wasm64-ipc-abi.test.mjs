@@ -41,8 +41,19 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
       iovecBytes: 16,
       timevalBytes: 16,
       statBytes: 144,
+      statDevOffset: 0,
+      statInoOffset: 8,
+      statModeOffset: 16,
+      statNlinkOffset: 24,
+      statSizeOffset: 56,
       statfsBytes: 120,
       sigsetTBytes: 128,
+    });
+    assert.deepEqual(dryJson.kuserSharedDataContract, {
+      serverMapping: "MAP_SHARED on server dir tmpmap-XXXXXXXX",
+      nommuCrossWorkerCoherent: false,
+      sharedUserDataTimeoutMs: 16,
+      fallbackWhenMmapFails: "user_shared_data=NULL (TickCount/SystemTime frozen)",
     });
 
     const compatCheck = execFileSync(
@@ -80,6 +91,9 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
     assert.match(compatCheck, /sizeof\(struct iovec\) == 16/);
     assert.match(compatCheck, /sizeof\(struct timeval\) == 16/);
     assert.match(compatCheck, /sizeof\(struct stat\) == 144/);
+    assert.match(compatCheck, /offsetof\(struct stat, st_dev\) == 0 && offsetof\(struct stat, st_ino\) == 8/);
+    assert.match(compatCheck, /offsetof\(struct stat, st_mode\) == 16 && offsetof\(struct stat, st_nlink\) == 24/);
+    assert.match(compatCheck, /offsetof\(struct stat, st_size\) == 56/);
     assert.match(compatCheck, /sizeof\(struct statfs\) == 120/);
     assert.match(compatCheck, /sizeof\(sigset_t\) == 128/);
     assert.match(compatCheck, /if \(name == _SC_PAGESIZE\) return 4096L;/);
