@@ -8,6 +8,7 @@ sdk_root="${FEX_WASM64_SDK_ROOT:-}"
 host_thunkgen="${FEX_HOST_THUNKGEN:-}"
 maximum_memory_pages="${FEX_WASM64_MAX_MEMORY_PAGES:-}"
 build_dir="${FEX_WASM64_BUILD_DIR:-/tmp/fex-wasm64-sdk-build}"
+install_prefix="${FEX_WASM64_INSTALL_PREFIX:-/usr/local}"
 build_thunks=ON
 software_mappings="${FEX_WASM_SOFTWARE_MAPPINGS:-OFF}"
 private_code_arena="${FEX_WASM_PRIVATE_CODE_ARENA:-OFF}"
@@ -24,7 +25,8 @@ Usage: build-fex-sdk-wasm64.sh --sdk-root PATH [--host-thunkgen PATH] \
                                [--private-gui-bridge ON|OFF] \
                                [--shared-guest-vfork ON|OFF] \
                                [--borrowed-fork-musl-source PATH] \
-                               [--source-dir PATH] [--build-dir PATH]
+                               [--source-dir PATH] [--build-dir PATH] \
+                               [--install-prefix PATH]
 
 Configure and build the full FEX wasm64/Linux source tree using a previously
 exported Linux64-ABI dynamic SDK. The SDK must contain wasm-linux-dlopen-cc/c++,
@@ -140,6 +142,14 @@ while (($#)); do
       exit 2
     }
     build_dir="$2"
+    shift 2
+    ;;
+  --install-prefix)
+    (($# >= 2)) || {
+      usage >&2
+      exit 2
+    }
+    install_prefix="$2"
     shift 2
     ;;
   -h | --help)
@@ -377,6 +387,7 @@ if [[ -n $borrowed_fork_musl_source ]]; then
 fi
 printf 'SDK maximum memory: %s pages (%s bytes)\n' "$maximum_memory_pages" "$memory_bytes"
 printf 'Build output: %s\n' "$build_dir"
+printf 'Install prefix: %s\n' "$install_prefix"
 
 cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$source_dir/Data/CMake/toolchain_wasm64.cmake" \
@@ -390,7 +401,7 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DFEX_WASM_SHARED_GUEST_VFORK:BOOL="$shared_guest_vfork" \
   "${borrowed_fork_option[@]}" \
   -DCMAKE_BUILD_TYPE:STRING=Release \
-  -DCMAKE_INSTALL_PREFIX:PATH=/tmp/fex-wasm64-sdk-install \
+  -DCMAKE_INSTALL_PREFIX:PATH="$install_prefix" \
   -DBUILD_TESTING:BOOL=OFF \
   -DBUILD_FEXCONFIG:BOOL=OFF \
   -DBUILD_THUNKS:BOOL="$build_thunks"
