@@ -116,12 +116,14 @@ const OP = {
   IMAGE_SAMPLE_DREF_IMPLICIT_LOD: 89,
   IMAGE_SAMPLE_DREF_EXPLICIT_LOD: 90,
   IMAGE_SAMPLE_PROJ_IMPLICIT_LOD: 91,
+  IMAGE_SAMPLE_PROJ_EXPLICIT_LOD: 92,
   IMAGE_FETCH: 95,
   IMAGE_WRITE: 99,
   IMAGE: 100,
   IMAGE_QUERY_SIZE_LOD: 103,
   IMAGE_QUERY_SIZE: 104,
   IMAGE_QUERY_LEVELS: 106,
+  IMAGE_QUERY_SAMPLES: 107,
   CONVERT_F_TO_U: 109,
   CONVERT_F_TO_S: 110,
   CONVERT_S_TO_F: 111,
@@ -1167,7 +1169,8 @@ export function translateSpirvToWgsl(bytes, _info) {
         emitLet(w[1], w[0], `textureSampleCompareLevel(${tex}, ${samp}, ${getVal(w[3])}, ${getVal(w[4])})`);
         break;
       }
-      case OP.IMAGE_SAMPLE_PROJ_IMPLICIT_LOD: {
+      case OP.IMAGE_SAMPLE_PROJ_IMPLICIT_LOD:
+      case OP.IMAGE_SAMPLE_PROJ_EXPLICIT_LOD: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
@@ -1178,7 +1181,12 @@ export function translateSpirvToWgsl(bytes, _info) {
           cType?.count === 3
             ? `(${cExpr}.xy / ${cExpr}.z)`
             : `(${cExpr}.xy / ${cExpr}.w)`;
-        emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${projCoord})`);
+        if (inst.op === OP.IMAGE_SAMPLE_PROJ_EXPLICIT_LOD) {
+          const lod = w.length >= 6 && (w[4] & 2) !== 0 ? getVal(w[5]) : "0.0";
+          emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${projCoord}, ${lod})`);
+        } else {
+          emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${projCoord})`);
+        }
         break;
       }
       case OP.IMAGE_FETCH: {
@@ -1212,6 +1220,14 @@ export function translateSpirvToWgsl(bytes, _info) {
         const tex = si ? si.tex : getVal(w[2]);
         const resWgsl = formatType(w[0]);
         const call = `textureNumLevels(${tex})`;
+        emitLet(w[1], w[0], resWgsl === "i32" ? `i32(${call})` : call);
+        break;
+      }
+      case OP.IMAGE_QUERY_SAMPLES: {
+        const si = sampledImageExprs.get(w[2]);
+        const tex = si ? si.tex : getVal(w[2]);
+        const resWgsl = formatType(w[0]);
+        const call = `textureNumSamples(${tex})`;
         emitLet(w[1], w[0], resWgsl === "i32" ? `i32(${call})` : call);
         break;
       }
@@ -1322,21 +1338,38 @@ export function translateSpirvToWgsl(bytes, _info) {
         emitLet(w[1], w[0], `(!${getVal(w[2])})`);
         break;
       case OP.SHIFT_LEFT_LOGICAL:
-        emitLet(w[1], w[0], `(${getVal(w[2])} << ${getVal(w[3])})`);
-        break;
       case OP.SHIFT_RIGHT_LOGICAL:
-      case OP.SHIFT_RIGHT_ARITHMETIC:
-        emitLet(w[1], w[0], `(${getVal(w[2])} >> ${getVal(w[3])})`);
+      case OP.SHIFT_RIGHT_ARITHMETIC: {
+        const resT = types.get(w[0]);
+        const sExpr = getVal(w[3]);
+        const sT = types.get(constants.get(w[3])?.typeId ?? exprTypes.get(w[3]));
+        let rhs;
+        if (resT?.kind === "vec") {
+          rhs = sT?.kind === "vec" && !sT.signed ? sExpr : `vec${resT.count}<u32>(${sExpr})`;
+        } else {
+          rhs = sT?.kind === "int" && !sT.signed ? sExpr : `u32(${sExpr})`;
+        }
+        const shiftOp = inst.op === OP.SHIFT_LEFT_LOGICAL ? "<<" : ">>";
+        emitLet(w[1], w[0], `(${getVal(w[2])} ${shiftOp} ${rhs})`);
         break;
+      }
       case OP.BITWISE_OR:
-        emitLet(w[1], w[0], `(${getVal(w[2])} | ${getVal(w[3])})`);
-        break;
       case OP.BITWISE_XOR:
-        emitLet(w[1], w[0], `(${getVal(w[2])} ^ ${getVal(w[3])})`);
+      case OP.BITWISE_AND: {
+        const resT = types.get(w[0]);
+        let lhs = getVal(w[2]);
+        let rhs = getVal(w[3]);
+        if (resT?.kind === "vec") {
+          const resWgsl = formatType(w[0]);
+          const lT = types.get(constants.get(w[2])?.typeId ?? exprTypes.get(w[2]));
+          const rT = types.get(constants.get(w[3])?.typeId ?? exprTypes.get(w[3]));
+          if (lT && lT.kind !== "vec") lhs = `${resWgsl}(${lhs})`;
+          if (rT && rT.kind !== "vec") rhs = `${resWgsl}(${rhs})`;
+        }
+        const bitOp = inst.op === OP.BITWISE_OR ? "|" : inst.op === OP.BITWISE_XOR ? "^" : "&";
+        emitLet(w[1], w[0], `(${lhs} ${bitOp} ${rhs})`);
         break;
-      case OP.BITWISE_AND:
-        emitLet(w[1], w[0], `(${getVal(w[2])} & ${getVal(w[3])})`);
-        break;
+      }
       case OP.NOT:
         emitLet(w[1], w[0], `(~${getVal(w[2])})`);
         break;
