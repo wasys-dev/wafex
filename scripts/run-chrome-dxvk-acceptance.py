@@ -820,9 +820,23 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         header += " dynamic_vb=true"
     if summary.get("chrome_low_mem") is True:
         header += " chrome_low_mem=true"
+    if summary.get("input_probe_external") is True:
+        header += " input_probe_external=true"
     ws_mode = summary.get("wineserver_mode")
     if isinstance(ws_mode, str) and ws_mode:
         header += f" wineserver_mode={ws_mode}"
+    audio_sum = summary.get("audio_summary")
+    if isinstance(audio_sum, dict):
+        if "frames" in audio_sum:
+            header += f" audio_frames={audio_sum['frames']}"
+        if "state" in audio_sum:
+            header += f" audio_state={audio_sum['state']}"
+    input_sum = summary.get("input_summary")
+    if isinstance(input_sum, dict):
+        if "events" in input_sum:
+            header += f" input_events={input_sum['events']}"
+        if "state" in input_sum:
+            header += f" input_state={input_sum['state']}"
     td = summary.get("timing_delta")
     if isinstance(td, dict) and td.get("app_s_delta") is not None:
         header += f" app_delta={td['app_s_delta']}s"

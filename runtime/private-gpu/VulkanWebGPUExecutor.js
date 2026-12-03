@@ -2057,11 +2057,19 @@ export function createVulkanWebGPUExecutor({
         activeRenderPassDesc = null;
       }
     };
-    const clearColorViewSafe = (enc, view, clearValue) => {
+    const clearColorViewSafe = (enc, view, clearValue, depthSlice) => {
       if (!view) return;
       try {
         const pass = enc.beginRenderPass({
-          colorAttachments: [{ view, clearValue, loadOp: "clear", storeOp: "store" }],
+          colorAttachments: [
+            {
+              view,
+              clearValue,
+              loadOp: "clear",
+              storeOp: "store",
+              ...(depthSlice !== undefined ? { depthSlice } : {}),
+            },
+          ],
         });
         pass.end();
         didRecordEncoderWork = true;
@@ -2896,7 +2904,10 @@ export function createVulkanWebGPUExecutor({
           let next = { ...t, ...(targetFmt ? { format: targetFmt } : {}) };
           const fmtToCheck = next.format || activeRenderPassFormat || "";
           const isInt = /(?:uint|sint)$/.test(fmtToCheck);
-          if (isInt || dynamicState.blendEnable === false) {
+          const isUnblendableFloat =
+            /^(?:r|rg|rgba)32float$/.test(fmtToCheck) &&
+            !device.features?.has?.("float32-blendable");
+          if (isInt || isUnblendableFloat || dynamicState.blendEnable === false) {
             delete next.blend;
           } else if (dynamicState.blendEnable === true && !next.blend) {
             next.blend = DEFAULT_ALPHA_BLEND;
@@ -4731,11 +4742,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
             markImageWritten(imgId);
             activeIds.push(imgId);
+            const viewIs3d =
+              state.imageViewMeta.get(imgId)?.dimension === "3d" ||
+              (!state.imageViews.has(imgId) && getImageFast(imgId)?.dimension === "3d");
             colorAttachments.push({
               view: resolved,
               clearValue,
               loadOp,
               storeOp,
+              ...(viewIs3d ? { depthSlice: 0 } : {}),
             });
             colorFormats.push(meta?.format ?? sc?.wgpuFormat ?? format);
           }
@@ -5377,19 +5392,42 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                       ...(is3d ? {} : { baseArrayLayer: baseLayer, arrayLayerCount: 1 }),
                     }))
               : getFrameSwapchainView();
-            clearColorViewSafe(enc, view, clearValue);
+            if (is3d) {
+              const mipDepth = Math.max(1, (meta?.depthOrLayers || tex?.depthOrArrayLayers || 1) >> baseMip);
+              for (let z = 0; z < mipDepth; z++) {
+                clearColorViewSafe(enc, view, clearValue, z);
+              }
+            } else {
+              clearColorViewSafe(enc, view, clearValue);
+            }
           } else {
             for (let m = 0; m < levels; m++) {
-              for (let l = 0; l < layers; l++) {
+              const curMip = baseMip + m;
+              if (is3d) {
                 const view = tex?.createView
                   ? tex.createView({
-                      dimension: is3d ? "3d" : "2d",
-                      baseMipLevel: baseMip + m,
+                      dimension: "3d",
+                      baseMipLevel: curMip,
                       mipLevelCount: 1,
-                      ...(is3d ? {} : { baseArrayLayer: baseLayer + l, arrayLayerCount: 1 }),
                     })
                   : getFrameSwapchainView();
-                clearColorViewSafe(enc, view, clearValue);
+                const mipDepth = Math.max(1, (meta?.depthOrLayers || tex?.depthOrArrayLayers || 1) >> curMip);
+                for (let z = 0; z < mipDepth; z++) {
+                  clearColorViewSafe(enc, view, clearValue, z);
+                }
+              } else {
+                for (let l = 0; l < layers; l++) {
+                  const view = tex?.createView
+                    ? tex.createView({
+                        dimension: "2d",
+                        baseMipLevel: curMip,
+                        mipLevelCount: 1,
+                        baseArrayLayer: baseLayer + l,
+                        arrayLayerCount: 1,
+                      })
+                    : getFrameSwapchainView();
+                  clearColorViewSafe(enc, view, clearValue);
+                }
               }
             }
           }
@@ -5478,6 +5516,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ? Math.max(0, Math.floor(cmd.colorAttachment))
             : 0;
           const savedDesc = activeRenderPassDesc;
+          if (savedDesc) {
+            const hasTargetColor = clearColor && Boolean(savedDesc.colorAttachments?.[colorAttIdx]);
+            const savedDs = savedDesc.depthStencilAttachment;
+            const canClearDepth = clearDepth && Boolean(savedDs && !savedDs.depthReadOnly && savedDs.depthLoadOp);
+            const canClearStencil = clearStencil && Boolean(savedDs && !savedDs.stencilReadOnly && savedDs.stencilLoadOp);
+            if (!hasTargetColor && !canClearDepth && !canClearStencil) break;
+          }
           const savedPipeEntry = activeGraphicsPipelineEntry;
           const savedSets = new Map(passBoundDescriptorSets);
           const savedRpImages = activeRenderPassImageIds;
@@ -5509,9 +5554,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const depthStencilAttachment = savedDesc.depthStencilAttachment
               ? {
                   ...savedDesc.depthStencilAttachment,
-                  depthLoadOp: clearDepth ? "clear" : "load",
-                  ...(clearDepth ? { depthClearValue: depthVal } : {}),
-                  ...(savedDesc.depthStencilAttachment.stencilLoadOp
+                  ...(savedDesc.depthStencilAttachment.depthLoadOp && !savedDesc.depthStencilAttachment.depthReadOnly
+                    ? {
+                        depthLoadOp: clearDepth ? "clear" : "load",
+                        ...(clearDepth ? { depthClearValue: depthVal } : {}),
+                      }
+                    : {}),
+                  ...(savedDesc.depthStencilAttachment.stencilLoadOp && !savedDesc.depthStencilAttachment.stencilReadOnly
                     ? {
                         stencilLoadOp: clearStencil ? "clear" : "load",
                         ...(clearStencil && cmd.stencil !== undefined
@@ -5534,7 +5583,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 ? {
                     depthStencilAttachment: {
                       ...savedDesc.depthStencilAttachment,
-                      ...(savedDesc.depthStencilAttachment.depthReadOnly ? {} : { depthLoadOp: "load" }),
+                      ...(savedDesc.depthStencilAttachment.depthLoadOp && !savedDesc.depthStencilAttachment.depthReadOnly
+                        ? { depthLoadOp: "load" }
+                        : {}),
                       ...(savedDesc.depthStencilAttachment.stencilLoadOp && !savedDesc.depthStencilAttachment.stencilReadOnly
                         ? { stencilLoadOp: "load" }
                         : {}),
@@ -6465,7 +6516,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   false,
                 );
               }
-              if (!copied && !crossBaseFormat) {
+              if (!copied && !crossBaseFormat && srcIs3d === dstIs3d) {
                 ensureEncoder().copyTextureToTexture?.(
                   { texture: srcTex, mipLevel: srcMip, origin: { x: sx, y: sy, z: sz } },
                   { texture: dstTex, mipLevel: dstMip, origin: { x: dx, y: dy, z: dz } },

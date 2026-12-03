@@ -3419,3 +3419,30 @@ print(json.dumps({"mismatch": mismatch, "match": match, "headroom_err": headroom
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py format_acceptance_table surfaces input_probe_external, audio_frames/state, and input_events/state", () => {
+  const pyCheck = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(mod.format_acceptance_table({
+  "ok": True,
+  "mode": "accept",
+  "profile": "input-probe",
+  "expect_negative": None,
+  "negative_matched": False,
+  "rounds_count": 1,
+  "gpu_presents": 0,
+  "failures": [],
+  "input_probe_external": True,
+  "input_summary": {"events": 4, "state": "ok"},
+  "audio_summary": {"frames": 128, "state": "running"},
+  "rounds": [],
+}))
+`;
+  const table = execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" });
+  assert.match(table, /input_probe_external=true/);
+  assert.match(table, /audio_frames=128 audio_state=running/);
+  assert.match(table, /input_events=4 input_state=ok/);
+});

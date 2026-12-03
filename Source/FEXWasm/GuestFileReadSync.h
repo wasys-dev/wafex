@@ -4,6 +4,7 @@
 #include <FEXCore/Utils/CompilerDefs.h>
 
 #include <cstdint>
+#include <sys/types.h>
 
 namespace FEXCore::Core {
 struct CpuStateFrame;
@@ -11,6 +12,13 @@ struct CpuStateFrame;
 
 namespace FEX::HLE {
 class SyscallHandler;
+
+struct GuestReadFileClassification {
+  bool HasMode {false};
+  mode_t Mode {0};
+  bool HasDirectIO {false};
+  bool IsDirectIO {false};
+};
 
 // Rechecks a borrowed descriptor immediately before the real read. Descriptor
 // or access-mode errors are delegated to the host syscall to preserve its
@@ -27,7 +35,8 @@ class SyscallHandler;
 // is a Linux negative errno encoded in uint64_t. The caller owns and must
 // close a nonnegative StableFD only when Borrowed is false.
 std::uint64_t FEXWasmPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
-                                               std::uint64_t Count, int& StableFD, bool& Borrowed) noexcept;
+                                               std::uint64_t Count, int& StableFD, bool& Borrowed,
+                                               GuestReadFileClassification* Classification = nullptr) noexcept;
 
 // Prepare an explicit pread operation whose regular-file source may have
 // guest-dirty shared mappings. On success, StableFD is either a stable
@@ -36,7 +45,8 @@ std::uint64_t FEXWasmPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Fr
 // it. A nonzero result is a Linux negative errno encoded in uint64_t. The
 // caller owns and must close a nonnegative StableFD only when Borrowed is false.
 std::uint64_t FEXWasmPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
-                                           std::int64_t Offset, std::uint64_t Count, int& StableFD, bool& Borrowed) noexcept;
+                                           std::int64_t Offset, std::uint64_t Count, int& StableFD, bool& Borrowed,
+                                           GuestReadFileClassification* Classification = nullptr) noexcept;
 
 // Prepare a sendfile operation whose input may have guest-dirty shared file
 // mappings. On success, StableInFD is either a stable duplicate, a borrowed
