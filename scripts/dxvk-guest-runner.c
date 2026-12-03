@@ -36,6 +36,8 @@ static const struct runner_profile k_profiles[] = {
   {"d3d9-cube", "C:\\windows\\system32\\d3d9_cube.exe", "C:\\windows\\system32\\d3d9-cube.exe", "DX9_CUBE_FRAME0_OK", "DX9_CUBE_FRAMES_OK"},
   {"d3d11-triangle", "C:\\windows\\system32\\d3d11-triangle.exe", "C:\\windows\\system32\\d3d11_triangle.exe", "DX11_SWAPCHAIN_OK", "DX11_FRAMES_OK"},
   {"d3d11-cube", "C:\\windows\\system32\\d3d11_cube.exe", "C:\\windows\\system32\\d3d11-cube.exe", "DX11_CUBE_SWAPCHAIN_OK", "DX11_CUBE_FRAMES_OK"},
+  {"wow64-probe", "C:\\windows\\system32\\wow64_probe.exe", "C:\\windows\\system32\\wow64-probe.exe", "WOW64_PROBE_OK", "WOW64_PROBE_OK"},
+  {"input-probe", "C:\\windows\\system32\\input_probe.exe", "C:\\windows\\system32\\input-probe.exe", "INPUT_PROBE_OK", "INPUT_PROBE_OK"},
 };
 
 static const struct runner_profile* resolve_runner_profile(void) {

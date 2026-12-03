@@ -131,6 +131,12 @@ test("dxvk-guest-runner.c pre-launches wineserver64 with -f -p and waits for win
   assert.match(src, /DXVK_WINESERVER_READY=1/);
 });
 
+test("dxvk-guest-runner.c registers wow64-probe and input-probe profiles", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /\{"wow64-probe",\s*"C:\\\\windows\\\\system32\\\\wow64_probe\.exe",\s*"C:\\\\windows\\\\system32\\\\wow64-probe\.exe",\s*"WOW64_PROBE_OK",\s*"WOW64_PROBE_OK"\}/);
+  assert.match(src, /\{"input-probe",\s*"C:\\\\windows\\\\system32\\\\input_probe\.exe",\s*"C:\\\\windows\\\\system32\\\\input-probe\.exe",\s*"INPUT_PROBE_OK",\s*"INPUT_PROBE_OK"\}/);
+});
+
 test("dxvk-guest-runner.c supports d3d9-cube profile and DX9_CUBE_*_FAIL markers", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(
