@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -91,6 +92,48 @@ test("build-dxvk-probe.py emits valid Win64 PE32+ DXVK probe executable and mani
     const firstMovRdi = textSection.indexOf(Buffer.from([0x48, 0x89, 0xc7]));
     assert.ok(firstMovRdi >= 0);
     assert.ok(textSection.indexOf(Buffer.from([0x48, 0x89, 0xc7]), firstMovRdi + 3) > firstMovRdi);
+    assert.equal(manifest.format, "PE32+");
+    assert.equal(manifest.dryRun, false);
+    assert.equal(manifest.sha256, crypto.createHash("sha256").update(pe).digest("hex"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("build-dxvk-probe.py --dry-run validates PE and emits consistent manifest across modes without writing .exe", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-dxvk-probe-dry-"));
+  try {
+    const script = path.join(REPO_ROOT, "scripts/build-dxvk-probe.py");
+    for (const [mode, expectedFormat, expectedMachine] of [
+      ["probe", "PE32+", "AMD64"],
+      ["d3d11-present", "PE32+", "AMD64"],
+      ["pe32-console", "PE32", "I386"],
+    ]) {
+      const dryExe = path.join(tmpDir, `${mode}-dry.exe`);
+      const dryMf = path.join(tmpDir, `${mode}-dry.json`);
+      const stdout = execFileSync(
+        "python3",
+        [script, "--mode", mode, "--output", dryExe, "--manifest-out", dryMf, "--dry-run"],
+        { encoding: "utf8" },
+      );
+      assert.equal(fs.existsSync(dryExe), false, `--dry-run must not write ${mode} .exe`);
+      const mfDry = JSON.parse(fs.readFileSync(dryMf, "utf8"));
+      const stdoutMf = JSON.parse(stdout);
+      assert.equal(mfDry.mode, mode);
+      assert.equal(mfDry.format, expectedFormat);
+      assert.equal(mfDry.machine, expectedMachine);
+      assert.equal(mfDry.dryRun, true);
+      assert.ok(mfDry.sizeBytes > 0);
+      assert.match(mfDry.sha256, /^[0-9a-f]{64}$/);
+      assert.equal(stdoutMf.sha256, mfDry.sha256);
+
+      // Verify --dry-run sha256 matches actual written PE bytes
+      const realExe = path.join(tmpDir, `${mode}-real.exe`);
+      execFileSync("python3", [script, "--mode", mode, "--output", realExe], { stdio: "pipe" });
+      const realPe = fs.readFileSync(realExe);
+      assert.equal(realPe.byteLength, mfDry.sizeBytes);
+      assert.equal(crypto.createHash("sha256").update(realPe).digest("hex"), mfDry.sha256);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

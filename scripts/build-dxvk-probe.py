@@ -8,6 +8,7 @@ Strictly L3 guest binary generator with zero Wine source code or headers.
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -1034,9 +1035,11 @@ def main():
     manifest = {
         "schemaVersion": 1,
         "mode": args.mode,
+        "format": "PE32" if args.mode == "pe32-console" else "PE32+",
         "dryRun": args.dry_run,
         "output": str(args.output.resolve()),
         "sizeBytes": len(pe_bytes),
+        "sha256": hashlib.sha256(pe_bytes).hexdigest(),
         "machine": machine,
         "subsystem": subsystem_name,
         "imports": imports,
