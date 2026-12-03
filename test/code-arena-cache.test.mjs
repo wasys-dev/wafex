@@ -3543,3 +3543,12 @@ test("PersistentCodeCache mixed selective get(), getOrCompile() hit/miss, set(),
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("build-private-code-arena-runtime.py await_shared_code_cache_ready clears 2s fallback timer on fast ready", async () => {
+  const fs = await import("node:fs");
+  const builderPy = fs.readFileSync(
+    new URL("../scripts/build-private-code-arena-runtime.py", import.meta.url),
+    "utf8",
+  );
+  assert.match(builderPy, /await_shared_code_cache_ready[\s\S]*clearTimeout\(timer\)/);
+});

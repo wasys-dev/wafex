@@ -1335,13 +1335,20 @@ const await_shared_code_cache_ready = async () => {
     const cache = get_shared_code_cache();
     if (!cache?.ready)
         return;
+    let timer;
     try {
         await Promise.race([
             cache.ready,
-            new Promise((resolve) => setTimeout(resolve, 2000)),
+            new Promise((resolve) => {
+                timer = setTimeout(resolve, 2000);
+            }),
         ]);
     }
     catch { }
+    finally {
+        if (timer !== undefined)
+            clearTimeout(timer);
+    }
 };""",
             1,
         )

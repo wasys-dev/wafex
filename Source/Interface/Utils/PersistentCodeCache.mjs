@@ -298,7 +298,7 @@ export function createPersistentCodeCache({
               abiPrefix && !String(row.hash).startsWith(abiPrefix)
                 ? toCacheKey(row.hash)
                 : row.hash;
-            if (mem.has(key)) {
+            if (earlyKeys && mem.has(key)) {
               continue;
             }
             const entry = {
