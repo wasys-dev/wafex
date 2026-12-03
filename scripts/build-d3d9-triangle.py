@@ -7,6 +7,7 @@ Strictly L3 guest binary generator with zero Wine source code or headers.
 """
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -559,6 +560,9 @@ def main():
                     "machine": "AMD64",
                     "subsystem": args.subsystem,
                     "bytes": len(pe),
+                    "sha256": hashlib.sha256(pe).hexdigest(),
+                    "clearRgb": [16, 32, 64],
+                    "clearColor": [16.0 / 255.0, 32.0 / 255.0, 64.0 / 255.0, 1.0],
                     "vertexStride": VERTEX_STRIDE,
                     "vertexBytes": VERTEX_BYTES,
                     "noDraw": args.no_draw,

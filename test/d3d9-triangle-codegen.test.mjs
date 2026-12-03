@@ -36,6 +36,8 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     assert.equal(manifest.format, "PE32+");
     assert.equal(manifest.machine, "AMD64");
+    assert.deepEqual(manifest.clearRgb, [16, 32, 64]);
+    assert.match(manifest.sha256, /^[0-9a-f]{64}$/);
     assert.equal(manifest.vertexStride, 20);
     assert.equal(manifest.vertexBytes, 60);
     assert.equal(manifest.noDraw, false);
@@ -70,7 +72,9 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
 
     // --no-draw + --hold-ms mode omits DrawPrimitiveUP stride push and preserves clean exit imports
     const noDrawExe = path.join(tmpDir, "d3d9-nodraw.exe");
+    const noDrawExe2 = path.join(tmpDir, "d3d9-nodraw-2.exe");
     const noDrawManifestPath = path.join(tmpDir, "nodraw.json");
+    const noDrawManifestPath2 = path.join(tmpDir, "nodraw-2.json");
     execFileSync(
       "python3",
       [
@@ -85,13 +89,34 @@ test("build-d3d9-triangle.py emits valid Win64 PE32+/AMD64 binary with D3D9 impo
       ],
       { encoding: "utf8" },
     );
+    execFileSync(
+      "python3",
+      [
+        path.join(REPO_ROOT, "scripts/build-d3d9-triangle.py"),
+        "--output",
+        noDrawExe2,
+        "--manifest-out",
+        noDrawManifestPath2,
+        "--no-draw",
+        "--hold-ms",
+        "150",
+      ],
+      { encoding: "utf8" },
+    );
     const noDrawBytes = fs.readFileSync(noDrawExe);
+    assert.equal(noDrawBytes.equals(fs.readFileSync(noDrawExe2)), true, "consecutive D3D9 --no-draw builds must be byte-for-byte deterministic");
     assert.equal(noDrawBytes.readUInt16LE(0), 0x5a4d);
     const noDrawLf = noDrawBytes.readUInt32LE(0x3c);
     assert.equal(noDrawBytes.readUInt16LE(noDrawLf + 4), 0x8664);
     assert.equal(noDrawBytes.readUInt16LE(noDrawLf + 24), 0x020b);
 
     const noDrawManifest = JSON.parse(fs.readFileSync(noDrawManifestPath, "utf8"));
+    const noDrawManifest2 = JSON.parse(fs.readFileSync(noDrawManifestPath2, "utf8"));
+    assert.equal(noDrawManifest.format, "PE32+");
+    assert.equal(noDrawManifest.machine, "AMD64");
+    assert.deepEqual(noDrawManifest.clearRgb, [16, 32, 64]);
+    assert.match(noDrawManifest.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(noDrawManifest.sha256, noDrawManifest2.sha256);
     assert.equal(noDrawManifest.noDraw, true);
     assert.equal(noDrawManifest.holdMs, 150);
     assert.ok(noDrawManifest.imports["KERNEL32.dll"].includes("TerminateProcess"));
