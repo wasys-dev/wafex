@@ -717,3 +717,59 @@ test("SpirvToWgsl translates OpFRem, OpIsNan/OpIsInf, OpDemoteToHelperInvocation
   assert.match(wgsl, /\(\(bitcast<vec4<u32>>\(.*\) & vec4<u32>\(0x7fffffffu\)\) == vec4<u32>\(0x7f800000u\)\)/);
   assert.match(wgsl, /discard;/);
 });
+
+test("SpirvToWgsl translates OpImageSampleProjExplicitLod, OpImageQuerySamples, bitwise vector-scalar coercion, and u32 shift coercion", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const floatBits = (f) => {
+    const buf = new ArrayBuffer(4);
+    new Float32Array(buf)[0] = f;
+    return new Uint32Array(buf)[0];
+  };
+  const words = [
+    0x07230203, 0x00010000, 0, 40, 0,
+    ...op(17, 1), // OpCapability Shader
+    ...op(14, 0, 1), // OpMemoryModel Logical GLSL450
+    ...op(15, 4, 1, 0x6e69616d, 0), // OpEntryPoint Fragment %1 "main"
+    ...op(16, 1, 7), // OriginUpperLeft
+    ...op(71, 20, 34, 0), // DescriptorSet 0
+    ...op(71, 20, 33, 0), // Binding 0
+    ...op(71, 21, 34, 0), // DescriptorSet 0
+    ...op(71, 21, 33, 1), // Binding 1
+    ...op(19, 2), // void
+    ...op(33, 3, 2), // fn() -> void
+    ...op(22, 4, 32), // f32
+    ...op(21, 5, 32, 1), // i32
+    ...op(21, 6, 32, 0), // u32
+    ...op(23, 7, 4, 4), // vec4<f32>
+    ...op(23, 8, 6, 2), // vec2<u32>
+    ...op(25, 9, 4, 1, 0, 0, 0, 1, 0), // 2D f32 image
+    ...op(27, 10, 9), // sampled 2D image
+    ...op(32, 11, 0, 10), // ptr UniformConstant %10
+    ...op(25, 12, 4, 1, 0, 0, 1, 1, 0), // MSAA 2D f32 image (ms=1)
+    ...op(32, 13, 0, 12), // ptr UniformConstant %12
+    ...op(59, 11, 20, 0), // %20 = sampled 2D
+    ...op(59, 13, 21, 0), // %21 = MSAA 2D
+    ...op(43, 4, 14, floatBits(1.0)), // 1.0
+    ...op(43, 5, 15, 3), // 3i
+    ...op(43, 6, 16, 0xff), // 255u
+    ...op(44, 7, 17, 14, 14, 14, 14), // vec4<f32>
+    ...op(44, 8, 18, 16, 16), // vec2<u32>
+    ...op(54, 2, 1, 0, 3),
+    ...op(248, 19),
+    ...op(61, 10, 22, 20), // OpLoad sampled 2D
+    ...op(61, 12, 23, 21), // OpLoad MSAA 2D
+    ...op(92, 7, 24, 22, 17, 2, 14), // OpImageSampleProjExplicitLod
+    ...op(107, 5, 25, 23), // OpImageQuerySamples -> i32(textureNumSamples(...))
+    ...op(199, 8, 26, 18, 16), // OpBitwiseAnd vec2<u32> & u32
+    ...op(196, 5, 27, 15, 15), // OpShiftLeftLogical i32 << i32 -> u32(3i)
+    ...op(194, 8, 28, 18, 15), // OpShiftRightLogical vec2<u32> >> i32 -> vec2<u32>(3i)
+    ...op(253),
+    ...op(56),
+  ];
+  const wgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(words).buffer));
+  assert.match(wgsl, /textureSampleLevel\(tex_20, tex_20_sampler, \(.*vec4<f32>\(.*\)\.xy \/ .*\.w\), 1\.0\)/);
+  assert.match(wgsl, /i32\(textureNumSamples\(tex_21\)\)/);
+  assert.match(wgsl, /\(vec2<u32>\(255u, 255u\) & vec2<u32>\(255u\)\)/);
+  assert.match(wgsl, /\(3i << u32\(3i\)\)/);
+  assert.match(wgsl, /\(vec2<u32>\(255u, 255u\) >> vec2<u32>\(3i\)\)/);
+});

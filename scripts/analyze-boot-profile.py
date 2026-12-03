@@ -78,6 +78,41 @@ def _safe_int(val: str | None, default: int = 0) -> int:
         return default
 
 
+def detect_warm_cache_hydration_timeout(code_cache_stats: Any) -> dict[str, Any] | None:
+    """Detect when Round 2 live workers have hydratedEntries == 0 while post-round has hydratedEntries > 0."""
+    if not isinstance(code_cache_stats, list) or not code_cache_stats:
+        return None
+    entries = [e for e in code_cache_stats if isinstance(e, dict)]
+    if not entries:
+        return None
+    r2_start = None
+    for idx, e in enumerate(entries):
+        if e.get("round") == 2:
+            r2_start = idx
+            break
+    scoped = entries[r2_start:] if r2_start is not None else entries
+    live_entries = [e for e in scoped if e.get("phase") == "live"]
+    post_entries = [e for e in scoped if e.get("phase") == "post-round"]
+    if not live_entries or not post_entries:
+        return None
+    max_post_hydrated = max((int(e.get("hydratedEntries") or 0) for e in post_entries), default=0)
+    if max_post_hydrated <= 0:
+        return None
+    if all(int(e.get("hydratedEntries") or 0) == 0 for e in live_entries):
+        max_post_ms = max((float(e.get("hydratedMs") or 0.0) for e in post_entries), default=0.0)
+        return {
+            "hydration_timeout": True,
+            "live_workers_zero_hydrated": len(live_entries),
+            "post_round_hydrated_entries": max_post_hydrated,
+            "post_round_hydrated_ms": round(max_post_ms, 1),
+            "message": (
+                f"warm-cache hydration timeout: {len(live_entries)} live worker(s) had hydratedEntries=0 "
+                f"while post-round hydrated {max_post_hydrated} entries in {round(max_post_ms, 1)}ms"
+            ),
+        }
+    return None
+
+
 def parse_boot_log_text(text: str) -> dict[str, Any]:
     stages: dict[str, Any] = {
         "xwayland_s": None,
@@ -477,6 +512,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "app_s_speedup": app_sp,
         }
 
+    code_cache_diag = detect_warm_cache_hydration_timeout(code_cache_stats)
+
     return {
         "stages": stages,
         "milestones": milestones,
@@ -514,6 +551,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "chrome_low_mem": chrome_low_mem,
         "code_cache_stats": code_cache_stats,
         "code_cache_summary": code_cache_summary,
+        "code_cache_diagnostics": code_cache_diag,
         "host_mem": host_mem_summary,
         "audio_probe": audio_probe_summary,
         "input_probe": input_probe_summary,
@@ -887,6 +925,9 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             if "lazyMaterializeMs" in cc:
                 cc_line += f", lazyMaterializeMs=`{cc.get('lazyMaterializeMs')}`"
             lines.append(cc_line)
+        cc_diag = report.get("code_cache_diagnostics")
+        if isinstance(cc_diag, dict) and cc_diag.get("hydration_timeout"):
+            lines.append(f"- WARNING: `{cc_diag['message']}`")
     if report.get("host_mem"):
         hm = report["host_mem"]
         lines += [

@@ -250,6 +250,7 @@ def stage_arena(source, output):
   maxEntries?: number;
   maxTotalBytes?: number;
   onPersist?: ((batch: { dbName: string; clear: boolean; ops: Array<Record<string, unknown>> }) => void) | null;
+  hydrateFromHost?: (() => Promise<Array<unknown> | null>) | null;
   compileModule?: (bytes: Uint8Array) => WebAssembly.Module;
 }): {
   backend: string;
@@ -1134,6 +1135,8 @@ def patch_compiled_worker_js(worker_text):
         and "code_cache_put" in worker_text
         and 'postMessage({ type: "code_cache_put", batch }, transfer)' in worker_text
         and "await_shared_code_cache_ready" in worker_text
+        and "setTimeout(resolve, 25000)" in worker_text
+        and "hydrateFromHost" in worker_text
     ):
         return worker_text, False
 
@@ -1164,6 +1167,32 @@ const get_shared_code_cache = () => {
                 dbName: "fex-wasm-code-cache",
                 maxEntries: 24576,
                 maxTotalBytes: 192 * 1024 * 1024,
+                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
+                    ? () => new Promise((resolve) => {
+                        try {
+                            const ch = new MessageChannel();
+                            let settled = false;
+                            const finish = (rows) => {
+                                if (settled)
+                                    return;
+                                settled = true;
+                                clearTimeout(timer);
+                                try {
+                                    ch.port1.onmessage = null;
+                                    ch.port1.close();
+                                }
+                                catch { }
+                                resolve(rows);
+                            };
+                            const timer = setTimeout(() => finish(null), 15000);
+                            ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
+                        }
+                        catch {
+                            resolve(null);
+                        }
+                    })
+                    : null,
                 onPersist: (batch) => {
                     try {
                         if (typeof postMessage === "function") {
@@ -1327,6 +1356,39 @@ const emit_code_cache_stats = (cache) => {
             1,
         )
 
+    if "hydrateFromHost" not in patched and "                onPersist: (batch) => {" in patched:
+        patched = patched.replace(
+            "                onPersist: (batch) => {",
+            """                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
+                    ? () => new Promise((resolve) => {
+                        try {
+                            const ch = new MessageChannel();
+                            let settled = false;
+                            const finish = (rows) => {
+                                if (settled)
+                                    return;
+                                settled = true;
+                                clearTimeout(timer);
+                                try {
+                                    ch.port1.onmessage = null;
+                                    ch.port1.close();
+                                }
+                                catch { }
+                                resolve(rows);
+                            };
+                            const timer = setTimeout(() => finish(null), 15000);
+                            ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
+                        }
+                        catch {
+                            resolve(null);
+                        }
+                    })
+                    : null,
+                onPersist: (batch) => {""",
+            1,
+        )
+
     if "await_shared_code_cache_ready" not in patched and "void get_shared_code_cache();" in patched:
         patched = patched.replace(
             "void get_shared_code_cache();",
@@ -1340,7 +1402,7 @@ const await_shared_code_cache_ready = async () => {
         await Promise.race([
             cache.ready,
             new Promise((resolve) => {
-                timer = setTimeout(resolve, 2000);
+                timer = setTimeout(resolve, 25000);
             }),
         ]);
     }
@@ -1352,6 +1414,8 @@ const await_shared_code_cache_ready = async () => {
 };""",
             1,
         )
+    if "timer = setTimeout(resolve, 2000);" in patched:
+        patched = patched.replace("timer = setTimeout(resolve, 2000);", "timer = setTimeout(resolve, 25000);", 1)
 
     if "await await_shared_code_cache_ready();" not in patched:
         if "message.port.onmessage = ({ data }) => {" in patched:
@@ -1396,7 +1460,7 @@ const await_shared_code_cache_ready = async () => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1410,6 +1474,7 @@ def patch_compiled_index_js(index_text):
                                 if (!globalThis.__fexCloseHostCodeCache) {
                                     globalThis.__fexCloseHostCodeCache = () => {
                                         globalThis.__fexCodeCacheHostSeen?.clear();
+                                        globalThis.__fexCodeCacheHostHydratePromises?.clear();
                                         const dbs = globalThis.__fexCodeCacheHostDbs;
                                         if (!dbs)
                                             return;
@@ -1550,6 +1615,142 @@ def patch_compiled_index_js(index_text):
                                     else
                                         void hostEntry.promise.then(submitHostBatch);
                                 }
+                            }
+                            break;
+                        }
+                        case "code_cache_hydrate_req": {
+                            const port = message.port;
+                            if (port && typeof port.postMessage === "function") {
+                                const respond = (rows) => {
+                                    try {
+                                        port.postMessage({ rows });
+                                    }
+                                    catch { }
+                                    finally {
+                                        try {
+                                            port.close?.();
+                                        }
+                                        catch { }
+                                    }
+                                };
+                                if (typeof indexedDB === "undefined" || typeof indexedDB.open !== "function") {
+                                    respond(null);
+                                    break;
+                                }
+                                const dbName = message.dbName || "fex-wasm-code-cache";
+                                if (!globalThis.__fexCodeCacheHostDbs) {
+                                    globalThis.__fexCodeCacheHostDbs = new Map();
+                                }
+                                if (!globalThis.__fexCodeCacheHostHydratePromises) {
+                                    globalThis.__fexCodeCacheHostHydratePromises = new Map();
+                                }
+                                if (!globalThis.__fexCloseHostCodeCache) {
+                                    globalThis.__fexCloseHostCodeCache = () => {
+                                        globalThis.__fexCodeCacheHostSeen?.clear();
+                                        globalThis.__fexCodeCacheHostHydratePromises?.clear();
+                                        const dbs = globalThis.__fexCodeCacheHostDbs;
+                                        if (!dbs)
+                                            return;
+                                        for (const entry of dbs.values()) {
+                                            try {
+                                                entry.db?.close?.();
+                                            }
+                                            catch { }
+                                        }
+                                        dbs.clear();
+                                    };
+                                }
+                                const hydratePromises = globalThis.__fexCodeCacheHostHydratePromises;
+                                let hydratePromise = hydratePromises.get(dbName);
+                                if (!hydratePromise) {
+                                    const dbs = globalThis.__fexCodeCacheHostDbs;
+                                    let hostEntry = dbs.get(dbName);
+                                    if (!hostEntry) {
+                                        const entry = { db: null, promise: null };
+                                        entry.promise = new Promise((resolve) => {
+                                            try {
+                                                const req = indexedDB.open(dbName, 1);
+                                                req.onupgradeneeded = () => {
+                                                    const db = req.result;
+                                                    if (!db.objectStoreNames.contains("modules")) {
+                                                        db.createObjectStore("modules", { keyPath: "hash" });
+                                                    }
+                                                };
+                                                req.onsuccess = () => {
+                                                    const db = req.result;
+                                                    entry.db = db;
+                                                    db.onclose = () => {
+                                                        if (dbs.get(dbName) === entry)
+                                                            dbs.delete(dbName);
+                                                    };
+                                                    db.onversionchange = () => {
+                                                        try {
+                                                            db.close?.();
+                                                        }
+                                                        catch { }
+                                                        if (dbs.get(dbName) === entry)
+                                                            dbs.delete(dbName);
+                                                    };
+                                                    resolve(db);
+                                                };
+                                                req.onerror = () => {
+                                                    if (dbs.get(dbName) === entry)
+                                                        dbs.delete(dbName);
+                                                    resolve(null);
+                                                };
+                                                req.onblocked = () => {
+                                                    if (dbs.get(dbName) === entry)
+                                                        dbs.delete(dbName);
+                                                    resolve(null);
+                                                };
+                                            }
+                                            catch {
+                                                if (dbs.get(dbName) === entry)
+                                                    dbs.delete(dbName);
+                                                resolve(null);
+                                            }
+                                        });
+                                        dbs.set(dbName, entry);
+                                        hostEntry = entry;
+                                    }
+                                    hydratePromise = (hostEntry.db ? Promise.resolve(hostEntry.db) : hostEntry.promise).then((db) => {
+                                        if (!db) {
+                                            if (hydratePromises.get(dbName) === hydratePromise)
+                                                hydratePromises.delete(dbName);
+                                            return null;
+                                        }
+                                        return new Promise((resolve) => {
+                                            try {
+                                                const tx = db.transaction("modules", "readonly");
+                                                const store = tx.objectStore("modules");
+                                                const req = store.getAll();
+                                                req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+                                                req.onerror = () => {
+                                                    if (hydratePromises.get(dbName) === hydratePromise)
+                                                        hydratePromises.delete(dbName);
+                                                    resolve(null);
+                                                };
+                                                tx.onerror = () => {
+                                                    if (hydratePromises.get(dbName) === hydratePromise)
+                                                        hydratePromises.delete(dbName);
+                                                    resolve(null);
+                                                };
+                                                tx.onabort = () => {
+                                                    if (hydratePromises.get(dbName) === hydratePromise)
+                                                        hydratePromises.delete(dbName);
+                                                    resolve(null);
+                                                };
+                                            }
+                                            catch {
+                                                if (hydratePromises.get(dbName) === hydratePromise)
+                                                    hydratePromises.delete(dbName);
+                                                resolve(null);
+                                            }
+                                        });
+                                    });
+                                    hydratePromises.set(dbName, hydratePromise);
+                                }
+                                void hydratePromise.then(respond);
                             }
                             break;
                         }
