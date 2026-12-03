@@ -821,6 +821,42 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertEqual(rows["slow_sys_ms"]["delta"], -6000)
             self.assertEqual(rows["slow_sys_0_ms"]["delta"], -6000)
 
+    def test_compare_wineserver_gpu_presents_audio_and_input_probe_deltas(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_WINESERVER_READY=1 elapsed=0.40s",
+                "wineserver_mode=x86_64",
+                "GPU_STATUS: presents=4",
+                "AUDIO_PROBE_OPEN_OK",
+                "AUDIO_PROBE_WHDR_DONE=0",
+                "INPUT_PROBE_CREATEWIN_OK",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_WINESERVER_READY=1 elapsed=0.04s",
+                "wineserver_mode=wasm64",
+                "GPU_STATUS: presents=12",
+                "AUDIO_PROBE_OPEN_OK",
+                "AUDIO_PROBE_WRITE_OK",
+                "AUDIO_PROBE_WHDR_DONE=1",
+                "AUDIO_PROBE_OK",
+                "INPUT_PROBE_CREATEWIN_OK",
+                "INPUT_PROBE_CDP_DISPATCHED round=1",
+                "INPUT_PROBE_OK",
+            ]
+        )
+        comp = mod.compare_reports(mod.parse_boot_log_text(base_log), mod.parse_boot_log_text(opt_log))
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertAlmostEqual(rows["wineserver_s"]["delta"], -0.36)
+        self.assertEqual(rows["gpu_presents"]["delta"], 8)
+        self.assertEqual(comp["wineserver_mode"], {"baseline": "x86_64", "optimized": "wasm64"})
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("| `wineserver_s` | 0.4s | 0.04s | -0.36 | 10.00x |", md)
+        self.assertIn("| `gpu_presents` | 4presents | 12presents | +8 | 0.33x |", md)
+        self.assertIn("- audio_probe: `probe_ok=False, whdr_done=False` -> `probe_ok=True, whdr_done=True`", md)
+        self.assertIn("- input_probe: `probe_ok=False, cdp_dispatched=False` -> `probe_ok=True, cdp_dispatched=True`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -621,6 +621,10 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     o_lm = optimized.get("chrome_low_mem") if optimized.get("chrome_low_mem") is not None else o_cc.get("chrome_low_mem")
     if b_lm is not None or o_lm is not None:
         comp["chrome_low_mem"] = {"baseline": b_lm, "optimized": o_lm}
+    if baseline.get("audio_probe") is not None or optimized.get("audio_probe") is not None:
+        comp["audio_probe"] = {"baseline": baseline.get("audio_probe"), "optimized": optimized.get("audio_probe")}
+    if baseline.get("input_probe") is not None or optimized.get("input_probe") is not None:
+        comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
     b_by_sys = (baseline.get("slow_sys") or {}).get("by_sys") or {}
     o_by_sys = (optimized.get("slow_sys") or {}).get("by_sys") or {}
     if b_by_sys or o_by_sys:
@@ -858,6 +862,22 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     lm = comp.get("chrome_low_mem")
     if isinstance(lm, dict):
         lines.append(f"- chrome_low_mem: `{lm.get('baseline')}` -> `{lm.get('optimized')}`")
+    ap_comp = comp.get("audio_probe")
+    if isinstance(ap_comp, dict):
+        b_ap = ap_comp.get("baseline") or {}
+        o_ap = ap_comp.get("optimized") or {}
+        lines.append(
+            f"- audio_probe: `probe_ok={b_ap.get('probe_ok')}, whdr_done={b_ap.get('whdr_done')}` -> "
+            f"`probe_ok={o_ap.get('probe_ok')}, whdr_done={o_ap.get('whdr_done')}`"
+        )
+    ip_comp = comp.get("input_probe")
+    if isinstance(ip_comp, dict):
+        b_ip = ip_comp.get("baseline") or {}
+        o_ip = ip_comp.get("optimized") or {}
+        lines.append(
+            f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}` -> "
+            f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}`"
+        )
     top3 = comp.get("slow_sys_top3")
     if isinstance(top3, list) and top3:
         lines += [
