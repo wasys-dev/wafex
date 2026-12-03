@@ -293,3 +293,59 @@ test("GpuDisplayPresenter + MultiWindowCompositor reject null/0x0/NaN resizes an
   assert.deepEqual(destroyed, [1, 1]);
   assert.equal(compositor.getWindowCount(), 0);
 });
+
+test("GpuDisplayPresenter + MultiWindowCompositor guard null events, NaN coords, non-buffer pixels, and stale close callbacks", () => {
+  const gl = makeMockWebGL2Context();
+  const presenter = createGpuDisplayPresenter({
+    canvas: { width: 0, height: 0, getContext: (k) => (k === "webgl2" ? gl : null) },
+  });
+
+  // Null event wrappers must return false without throwing
+  assert.equal(presenter.onSurfaceCreate(null), false);
+  assert.equal(presenter.onPresent(null), false);
+  assert.equal(presenter.onSurfaceDestroy(null), false);
+
+  assert.equal(presenter.disp_surface_create(1, 8, 8), true);
+  const validPx = new Uint8Array(4 * 4 * 4).fill(1);
+  // NaN / non-integer coords & sizes and non-TypedArray pixels must be rejected
+  assert.equal(presenter.disp_surface_present(1, Number.NaN, 0, 4, 4, validPx), false);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, Number.NaN, 4, validPx), false);
+  assert.equal(presenter.disp_surface_present(1, 0.5, 0, 4, 4, validPx), false);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 4, 4, {}), false);
+  assert.equal(presenter.getStats().presentCount, 0);
+
+  // Stale surface after disp_surface_destroy returns false
+  assert.equal(presenter.disp_surface_destroy(1), true);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 4, 4, validPx), false);
+  presenter.destroy();
+
+  const closeEvents = [];
+  const compositor = createMultiWindowCompositor({
+    onClose: (ev) => closeEvents.push(ev.handle),
+  });
+  assert.equal(compositor.onSurfaceCreate({ handle: 10, width: 8, height: 8 }), true);
+  assert.equal(compositor.onSurfaceCreate({ handle: 20, width: 8, height: 8 }), true);
+  assert.equal(compositor.getActiveHandle(), 20);
+
+  // NaN / non-integer coords & non-buffer pixels rejected without incrementing presents
+  assert.equal(compositor.onSurfacePresent({ handle: 20, x: Number.NaN, y: 0, width: 4, height: 4, pixels: validPx }), false);
+  assert.equal(compositor.onSurfacePresent({ handle: 20, x: 0, y: 0, width: 4, height: 4, pixels: {} }), false);
+  assert.equal(compositor.getWindow(20).presents, 0);
+
+  // Grab close button listener for handle 20, destroy 20, then fire stale click
+  const win20 = compositor.getWindow(20);
+  const closeBtn20 = win20.titleBar.children[1];
+  assert.equal(compositor.onSurfaceDestroy({ handle: 20 }), true);
+  assert.equal(compositor.getActiveHandle(), 10);
+  assert.equal(compositor.readPixels(20), null);
+  assert.equal(compositor.onSurfaceTitle(20, "stale"), false);
+
+  closeBtn20.listeners.click({});
+  assert.deepEqual(closeEvents, []);
+
+  // Idempotent destroy cleans remaining window
+  compositor.destroy();
+  compositor.destroy();
+  assert.equal(compositor.getWindowCount(), 0);
+  assert.equal(compositor.getActiveHandle(), null);
+});

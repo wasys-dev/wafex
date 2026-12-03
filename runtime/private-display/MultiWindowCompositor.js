@@ -111,6 +111,9 @@ export function createMultiWindowCompositor(options = {}) {
       if (e && typeof e.stopPropagation === "function") {
         e.stopPropagation();
       }
+      if (!windows.has(handle)) {
+        return;
+      }
       if (typeof onClose === "function") {
         onClose({ handle });
       }
@@ -167,9 +170,14 @@ export function createMultiWindowCompositor(options = {}) {
     const height = ev.height;
     const pixels = ev.pixels;
     const win = getWindowFast(handle);
+    const x = ev.x ?? 0;
+    const y = ev.y ?? 0;
     if (
       !win ||
       !pixels ||
+      typeof pixels.byteLength !== "number" ||
+      !Number.isInteger(x) ||
+      !Number.isInteger(y) ||
       !Number.isInteger(width) ||
       !Number.isInteger(height) ||
       width <= 0 ||
@@ -178,8 +186,6 @@ export function createMultiWindowCompositor(options = {}) {
     ) {
       return false;
     }
-    const x = ev.x ?? 0;
-    const y = ev.y ?? 0;
     win.presents += 1;
     const rowStart = y < 0 ? -y : 0;
     const rowEnd = Math.min(height, win.height - y);
@@ -281,7 +287,7 @@ export function createMultiWindowCompositor(options = {}) {
 
   function readPixels(handle = activeHandle) {
     const win = handle != null ? getWindowFast(handle) : null;
-    if (!win) {
+    if (!win || !win.pixels) {
       return null;
     }
     return new Uint8Array(win.pixels);

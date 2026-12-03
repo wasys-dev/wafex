@@ -274,6 +274,11 @@ export function createGpuDisplayPresenter(options = {}) {
     if (
       !surf ||
       !pixels ||
+      typeof pixels.byteLength !== "number" ||
+      !Number.isInteger(x) ||
+      !Number.isInteger(y) ||
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
       x < 0 ||
       y < 0 ||
       width <= 0 ||
@@ -405,12 +410,15 @@ export function createGpuDisplayPresenter(options = {}) {
     disp_surface_present,
     disp_surface_destroy,
     onSurfaceCreate(ev) {
+      if (!ev) return false;
       return disp_surface_create(ev.handle, ev.width, ev.height);
     },
     onPresent(ev) {
+      if (!ev) return false;
       return disp_surface_present(ev.handle, ev.x, ev.y, ev.width, ev.height, ev.pixels);
     },
     onSurfaceDestroy(ev) {
+      if (!ev) return false;
       return disp_surface_destroy(ev.handle);
     },
     getStats() {
