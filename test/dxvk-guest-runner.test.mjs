@@ -124,3 +124,25 @@ test("dxvk-guest-runner.c pre-launches wineserver64 with -f -p and waits for win
   assert.match(src, /has_wineserver_socket\(/);
   assert.match(src, /DXVK_WINESERVER_READY=1/);
 });
+
+test("dxvk-guest-runner.c supports d3d9-cube profile and DX9_CUBE_*_FAIL markers", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /\{"d3d9-cube",\s*"C:\\\\windows\\\\system32\\\\d3d9_cube\.exe",\s*"C:\\\\windows\\\\system32\\\\d3d9-cube\.exe",\s*"DX9_CUBE_FRAME0_OK",\s*"DX9_CUBE_FRAMES_OK"\}/,
+  );
+  for (const marker of [
+    "DX9_CUBE_CREATEWIN_FAIL",
+    "DX9_CUBE_CREATE9_FAIL",
+    "DX9_CUBE_DEVICE_FAIL",
+    "DX9_CUBE_RESOURCES_FAIL",
+    "DX9_CUBE_CLEAR_FAIL",
+    "DX9_CUBE_BEGINSCENE_FAIL",
+    "DX9_CUBE_DRAW_FAIL",
+    "DX9_CUBE_ENDSCENE_FAIL",
+    "DX9_CUBE_FRAME0_FAIL",
+    "DX9_CUBE_PRESENT_FAIL",
+  ]) {
+    assert.ok(src.includes(marker), `missing failure marker ${marker}`);
+  }
+});

@@ -42,6 +42,14 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
         "DX9_FRAME0_OK",
         "DX9_FRAMES_OK",
     ],
+    "d3d9-cube": [
+        "DX9_CUBE_CREATEWIN_OK",
+        "DX9_CUBE_CREATE9_OK",
+        "DX9_CUBE_DEVICE_OK",
+        "DX9_CUBE_RESOURCES_OK",
+        "DX9_CUBE_FRAME0_OK",
+        "DX9_CUBE_FRAMES_OK",
+    ],
     "d3d11-triangle": [
         "DX11_CREATEWIN_OK",
         "DX11_DEVICE_OK",
@@ -62,7 +70,7 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
 }
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
-CUBE_PROFILES = {"d3d11-cube"}
+CUBE_PROFILES = {"d3d9-cube", "d3d11-cube"}
 PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
@@ -654,7 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d11-triangle", "d3d11-cube", "d3d11-probe"],
+        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-probe"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )

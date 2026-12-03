@@ -1495,3 +1495,148 @@ write_png(${JSON.stringify(clearPng)}, False)
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py --self-test-eval d3d9-cube positive, mono fail, & --expect-negative no-draw (DX9_CUBE_*_OK)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx9-cube-pos-neg-"));
+  try {
+    const cubePng = path.join(dir, "cube.png");
+    const monoPng = path.join(dir, "mono.png");
+    const clearPng = path.join(dir, "clear.png");
+    const genScript = `
+import pathlib, struct, zlib
+def write_png(path, mode):
+    w = h = 256
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            r, g, b = 16, 32, 64
+            if mode != "clear" and 73 <= x < 183 and 73 <= y < 183:
+                if mode == "cube":
+                    if x < 128 and y < 128: r, g, b = 240, 20, 20
+                    elif x >= 128 and y < 128: r, g, b = 20, 240, 20
+                    elif x < 128 and y >= 128: r, g, b = 20, 20, 240
+                    else: r, g, b = 240, 240, 20
+                else:
+                    r, g, b = 240, 20, 20
+            row.extend((r, g, b))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    def chunk(tag, data):
+        return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    pathlib.Path(path).write_bytes(png)
+write_png(${JSON.stringify(cubePng)}, "cube")
+write_png(${JSON.stringify(monoPng)}, "mono")
+write_png(${JSON.stringify(clearPng)}, "clear")
+`;
+    execFileSync("python3", ["-c", genScript], { stdio: "pipe" });
+
+    const cubeMarkers = [
+      "DX9_CUBE_CREATEWIN_OK",
+      "DX9_CUBE_CREATE9_OK",
+      "DX9_CUBE_DEVICE_OK",
+      "DX9_CUBE_RESOURCES_OK",
+      "DX9_CUBE_FRAME0_OK",
+      "DX9_CUBE_FRAMES_OK",
+    ];
+    const makePayload = (pngPath, markers, nonBg, geomOk) => ({
+      result: "PASS",
+      timed_out: false,
+      stalled: false,
+      canvas_non_zero: nonBg > 0 ? 24000 : 1,
+      page_errors: [],
+      rounds: [
+        {
+          round: 1,
+          result: "PASS",
+          app_exit: 0,
+          markers,
+          gpu_presents_delta: 10,
+          geometry_check: { ok: geomOk, width: 256, height: 256, nonZero: nonBg, nonBg, uniq: geomOk ? 5 : 1 },
+          png_path: pngPath,
+          machine_closed: true,
+          timed_out: false,
+          stalled: false,
+          page_errors: [],
+          console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+        },
+      ],
+    });
+
+    // 1. Positive d3d9-cube --self-test-eval passes with verify-cube-pixels.py & exposes colorsOk/presentColors
+    const posJson = path.join(dir, "dx9-cube-pos.json");
+    fs.writeFileSync(posJson, JSON.stringify(makePayload(cubePng, cubeMarkers, 12100, true)), "utf8");
+    const posRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", posJson, "--profile", "d3d9-cube", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(posRes.status, 0);
+    const posSummary = JSON.parse(posRes.stdout);
+    assert.equal(posSummary.ok, true);
+    assert.equal(posSummary.profile, "d3d9-cube");
+    assert.equal(posSummary.rounds[0].pixel_ok, true);
+    assert.equal(posSummary.rounds[0].colorsOk, true);
+    assert.deepEqual(posSummary.rounds[0].presentColors, ["red", "green", "blue", "yellow"]);
+
+    // 2. Monochrome cube fails pixel_check for d3d9-cube
+    const monoJson = path.join(dir, "dx9-cube-mono.json");
+    fs.writeFileSync(monoJson, JSON.stringify(makePayload(monoPng, cubeMarkers, 12100, true)), "utf8");
+    const monoRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", monoJson, "--profile", "d3d9-cube", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(monoRes.status, 1);
+    assert.match(monoRes.stderr, /pixel_check failed \(d3d9-cube\):/);
+    assert.match(monoRes.stderr, /reasons=insufficient-cube-colors/);
+
+    // 3. Clear-only d3d9-cube passes --expect-negative no-draw when all 6 DX9_CUBE_*_OK markers are present
+    const negPassJson = path.join(dir, "dx9-cube-neg-pass.json");
+    fs.writeFileSync(negPassJson, JSON.stringify(makePayload(clearPng, cubeMarkers, 0, false)), "utf8");
+    const negPassRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", negPassJson, "--profile", "d3d9-cube", "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(negPassRes.status, 0);
+    const negPassSummary = JSON.parse(negPassRes.stdout);
+    assert.equal(negPassSummary.ok, true);
+    assert.equal(negPassSummary.negative_matched, true);
+    assert.equal(negPassSummary.rounds[0].pixel_ok, false);
+    assert.equal(negPassSummary.rounds[0].colorsOk, false);
+    assert.deepEqual(negPassSummary.rounds[0].presentColors, []);
+
+    // 4. Clear-only d3d9-cube missing DX9_CUBE_RESOURCES_OK fails --expect-negative no-draw
+    const negMissingJson = path.join(dir, "dx9-cube-neg-missing.json");
+    fs.writeFileSync(
+      negMissingJson,
+      JSON.stringify(makePayload(clearPng, ["DX9_CUBE_CREATEWIN_OK", "DX9_CUBE_CREATE9_OK", "DX9_CUBE_DEVICE_OK"], 0, false)),
+      "utf8",
+    );
+    const negMissingRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", negMissingJson, "--profile", "d3d9-cube", "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(negMissingRes.status, 1);
+    const negMissingSummary = JSON.parse(negMissingRes.stdout);
+    assert.equal(negMissingSummary.ok, false);
+    assert.match(negMissingSummary.failures.join("; "), /missing required marker: DX9_CUBE_RESOURCES_OK/);
+
+    // 5. Drawn cube fails --expect-negative no-draw
+    const negDrawRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", posJson, "--profile", "d3d9-cube", "--expect-negative", "no-draw"],
+      { encoding: "utf8" },
+    );
+    assert.equal(negDrawRes.status, 1);
+    const negDrawSummary = JSON.parse(negDrawRes.stdout);
+    assert.equal(negDrawSummary.ok, false);
+    assert.equal(negDrawSummary.negative_matched, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -33,6 +33,7 @@ struct runner_profile {
 static const struct runner_profile k_profiles[] = {
   {"d3d11-probe", "C:\\windows\\system32\\dxvk_present.exe", NULL, "DXVK_SWAPCHAIN_CALL", "DXVK_PRESENT_FRAMES_OK"},
   {"d3d9-triangle", "C:\\windows\\system32\\d3d9-triangle.exe", "C:\\windows\\system32\\d3d9_triangle.exe", "DX9_FRAME0_OK", "DX9_FRAMES_OK"},
+  {"d3d9-cube", "C:\\windows\\system32\\d3d9_cube.exe", "C:\\windows\\system32\\d3d9-cube.exe", "DX9_CUBE_FRAME0_OK", "DX9_CUBE_FRAMES_OK"},
   {"d3d11-triangle", "C:\\windows\\system32\\d3d11-triangle.exe", "C:\\windows\\system32\\d3d11_triangle.exe", "DX11_SWAPCHAIN_OK", "DX11_FRAMES_OK"},
   {"d3d11-cube", "C:\\windows\\system32\\d3d11_cube.exe", "C:\\windows\\system32\\d3d11-cube.exe", "DX11_CUBE_SWAPCHAIN_OK", "DX11_CUBE_FRAMES_OK"},
 };
@@ -454,6 +455,16 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "DX9_DRAW_FAIL",
           "DX9_ENDSCENE_FAIL",
           "DX9_PRESENT_FAIL",
+          "DX9_CUBE_CREATEWIN_FAIL",
+          "DX9_CUBE_CREATE9_FAIL",
+          "DX9_CUBE_DEVICE_FAIL",
+          "DX9_CUBE_RESOURCES_FAIL",
+          "DX9_CUBE_CLEAR_FAIL",
+          "DX9_CUBE_BEGINSCENE_FAIL",
+          "DX9_CUBE_DRAW_FAIL",
+          "DX9_CUBE_ENDSCENE_FAIL",
+          "DX9_CUBE_FRAME0_FAIL",
+          "DX9_CUBE_PRESENT_FAIL",
       };
       for (size_t i = 0; i < sizeof(k_fail_markers) / sizeof(k_fail_markers[0]); ++i) {
         if (strstr(line, k_fail_markers[i])) {
