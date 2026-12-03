@@ -422,3 +422,103 @@ test("assemble-wine-rootfs.py enforces d3d11.dll/dxgi.dll/d3d9.dll DXVK staging 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --profile d3d11-triangle --negative no-draw auto-builds and verifies noDraw manifest", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-d11-autobuild-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const staleImg = path.join(tmpDir, "stale-d11.ext4");
+    const stalePe = path.join(tmpDir, "stale.exe");
+    fs.writeFileSync(stalePe, Buffer.from("MZ-STALE-D3D11"));
+    execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        staleImg,
+        "--inject",
+        `${stalePe}:/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe`,
+      ],
+      { stdio: "pipe" },
+    );
+
+    const mockBuilder = path.join(tmpDir, "mock-build-d3d11.py");
+    fs.writeFileSync(
+      mockBuilder,
+      [
+        "import argparse, json, pathlib",
+        "p = argparse.ArgumentParser()",
+        "p.add_argument('--output', required=True)",
+        "p.add_argument('--no-draw', action='store_true')",
+        "p.add_argument('--manifest-out', required=True)",
+        "a = p.parse_args()",
+        "pathlib.Path(a.output).write_bytes(b'MZ-MOCK-D3D11-NODRAW')",
+        "pathlib.Path(a.manifest_out).write_text(json.dumps({'noDraw': bool(a.no_draw), 'format': 'PE32+'}))",
+      ].join("\n") + "\n",
+    );
+
+    const outImg = path.join(tmpDir, "w121-d11-nodraw.ext4");
+    const stdout = execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        staleImg,
+        "--output",
+        outImg,
+        "--profile",
+        "d3d11-triangle",
+        "--negative",
+        "no-draw",
+      ],
+      { encoding: "utf8", env: { ...process.env, BUILD_D3D11_SCRIPT: mockBuilder } },
+    );
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.profile, "d3d11-triangle");
+    assert.equal(summary.negative, true);
+    assert.equal(summary.negativeMode, "no-draw");
+    assert.equal(summary.builtNegativeManifest.noDraw, true);
+    assert.equal(summary.removedFiles[0].removed, true);
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe").toString("utf8"),
+      "MZ-MOCK-D3D11-NODRAW",
+    );
+    assert.equal(
+      debugfsStat(outImg, "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe").includes("Inode:"),
+      false,
+    );
+
+    // Builder returning noDraw=false is rejected before cloning
+    const badBuilder = path.join(tmpDir, "bad-build-d3d11.py");
+    fs.writeFileSync(
+      badBuilder,
+      fs.readFileSync(mockBuilder, "utf8").replace("bool(a.no_draw)", "False"),
+    );
+    const badOut = path.join(tmpDir, "bad-out.ext4");
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            PREPARE_SCRIPT,
+            "--base",
+            staleImg,
+            "--output",
+            badOut,
+            "--profile",
+            "d3d11-triangle",
+            "--negative",
+            "no-draw",
+          ],
+          { stdio: "pipe", env: { ...process.env, BUILD_D3D11_SCRIPT: badBuilder } },
+        );
+      },
+      (err) => /noDraw=true/i.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(badOut), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

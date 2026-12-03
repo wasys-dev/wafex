@@ -34,6 +34,11 @@ PROFILE_STALE_HYPHEN_PES = {
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe",
 }
 
+PROFILE_BUILD_SCRIPTS = {
+    "d3d9-triangle": ("BUILD_D3D9_SCRIPT", "build-d3d9-triangle.py"),
+    "d3d11-triangle": ("BUILD_D3D11_SCRIPT", "build-d3d11-triangle.py"),
+}
+
 SIZE_RE = re.compile(r"\bSize:\s*(\d+)\b")
 MODE_RE = re.compile(r"\bMode:\s*([0-7]+)\b")
 
@@ -176,13 +181,41 @@ def parse_inject_spec(spec: str, profile: str | None = None) -> tuple[Path, str]
     return src_path, dst_path
 
 
+def build_negative_pe(profile: str, work_tmp: Path) -> tuple[Path, dict]:
+    env_key, script_name = PROFILE_BUILD_SCRIPTS[profile]
+    override = os.environ.get(env_key, "").strip()
+    builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / script_name)
+    if not builder.is_file():
+        raise FileNotFoundError(f"Builder script for {profile} not found: {builder}")
+
+    exe_path = work_tmp / f"{profile}-nodraw.exe"
+    manifest_path = work_tmp / f"{profile}-nodraw.json"
+    subprocess.run(
+        [
+            "python3",
+            str(builder),
+            "--output",
+            str(exe_path),
+            "--no-draw",
+            "--manifest-out",
+            str(manifest_path),
+        ],
+        check=True,
+    )
+    validate_pe_file(exe_path, f"built {profile} --no-draw PE")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not manifest.get("noDraw"):
+        raise RuntimeError(f"Builder manifest for {profile} did not confirm noDraw=true: {manifest_path}")
+    return exe_path, manifest
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Clone a base ext4 image and inject Wave 119 PE / runner-profile overrides via debugfs.",
         epilog=(
             "D3D11 negative example: "
             "--base /tmp/base.ext4 --output /tmp/d11-nodraw.ext4 "
-            "--profile d3d11-triangle --inject /tmp/d3d11-triangle-nodraw.exe --negative"
+            "--profile d3d11-triangle --negative no-draw"
         ),
     )
     parser.add_argument("--base", type=Path, required=True, help="Base ext4 image path (never modified).")
@@ -211,8 +244,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--negative",
-        action="store_true",
-        help="Mark variant as a negative (--no-draw) test and remove any stale hyphenated PE for --profile.",
+        nargs="?",
+        const="no-draw",
+        default=None,
+        choices=("no-draw",),
+        help="Mark variant as a negative (--no-draw) test, auto-build --no-draw PE if none injected, and remove stale hyphenated PE.",
     )
     parser.add_argument("--json-out", type=Path, help="Optional JSON summary output path.")
     args = parser.parse_args()
@@ -258,14 +294,24 @@ def main() -> None:
     # Fail fast before cloning if debugfs is unavailable.
     find_debugfs()
 
-    subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
-    os.chmod(out_path, 0o644)
-
-    removed_entries = [remove_and_verify_file(out_path, rem_p) for rem_p in removals]
-    verified_entries = []
+    built_manifest = None
     with tempfile.TemporaryDirectory(prefix="prep-variant-") as tmp:
+        tmp_dir = Path(tmp)
+        if args.negative == "no-draw" and not injections:
+            if args.profile not in PROFILE_BUILD_SCRIPTS:
+                raise ValueError(
+                    "--negative no-draw auto-build requires --profile d3d9-triangle or d3d11-triangle"
+                )
+            built_pe, built_manifest = build_negative_pe(args.profile, tmp_dir)
+            injections.append((built_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
+
+        subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
+        os.chmod(out_path, 0o644)
+
+        removed_entries = [remove_and_verify_file(out_path, rem_p) for rem_p in removals]
+        verified_entries = []
         if args.profile:
-            profile_file = Path(tmp) / "dxvk-runner-profile"
+            profile_file = tmp_dir / "dxvk-runner-profile"
             profile_file.write_text(f"{args.profile}\n", encoding="utf-8")
             verified_entries.append(
                 write_and_verify_file(out_path, profile_file, "/etc/dxvk-runner-profile", "0100644")
@@ -278,6 +324,8 @@ def main() -> None:
         "output": str(out_path),
         "profile": args.profile,
         "negative": bool(args.negative),
+        "negativeMode": args.negative,
+        "builtNegativeManifest": built_manifest,
         "removedFiles": removed_entries,
         "verifiedFiles": verified_entries,
     }
