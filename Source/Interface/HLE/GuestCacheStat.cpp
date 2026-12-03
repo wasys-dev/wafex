@@ -59,6 +59,9 @@ std::uint64_t RunGuestCachestat(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   // Linux's cachestat obtains an fd reference before copying the range. This

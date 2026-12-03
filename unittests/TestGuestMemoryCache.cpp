@@ -147,5 +147,15 @@ int main() {
   assert(Cache.LastEntry0.GuestPage == 0);
   assert(Cache.LastEntry1.GuestPage == 0);
 
+  // Fast-fail zero-width, zero-identity, oversized-width, and unaligned Insert guards.
+  const uint64_t EpochNow = GlobalGuestMemoryEpoch.load();
+  Cache.Insert(GuestPage, HostPage, 3, Id1, EpochNow);
+  assert(Cache.Lookup(GuestPage + 0x10, 0, 1, Id1, EpochNow) == 0);
+  assert(Cache.Lookup(GuestPage + 0x10, 8, 1, 0, EpochNow) == 0);
+  assert(Cache.Lookup(GuestPage, static_cast<uint32_t>(WasmMemoryPageSize + 1), 1, Id1, EpochNow) == 0);
+  const uint64_t GuestPage3 = GuestPage + 2 * WasmMemoryPageSize;
+  Cache.Insert(GuestPage3 + 1, HostPage, 3, Id1, EpochNow);
+  assert(Cache.Lookup(GuestPage3 + 0x10, 8, 1, Id1, EpochNow) == 0);
+
   return 0;
 }

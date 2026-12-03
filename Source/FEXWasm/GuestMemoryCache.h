@@ -169,7 +169,7 @@ struct WasmMemoryPageCache {
 
   void Insert(uint64_t GuestPage, uint64_t HostPage, uint32_t Perms,
               uint64_t AddressSpaceIdentity, uint64_t Epoch) noexcept {
-    if (GuestPage == 0 || HostPage == 0 || Perms == 0 || AddressSpaceIdentity == 0) {
+    if (GuestPage == 0 || (GuestPage & WasmMemoryPageMask) != 0 || HostPage == 0 || Perms == 0 || AddressSpaceIdentity == 0) {
       return;
     }
     Sync(Epoch, AddressSpaceIdentity);
