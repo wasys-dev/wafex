@@ -243,6 +243,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--title", default="DXVK Acceptance Summary", help="Markdown report heading")
     parser.add_argument("--out", type=Path, help="Optional path to write the rendered report")
+    parser.add_argument(
+        "--markdown-out",
+        type=Path,
+        help="Optional path to write the Markdown summary table and expectation status (even when --json is set)",
+    )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit aggregated JSON instead of Markdown")
     parser.add_argument(
         "--include-round-details",
@@ -261,6 +266,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit with status 1 if any summarized run has ok != true",
     )
     return parser
+
+
+def render_markdown_with_expectations(
+    entries: list[tuple[str, dict[str, object]]],
+    title: str,
+    include_round_details: bool,
+    expected_rounds: dict[str, int],
+    expectation_failures: list[str],
+) -> str:
+    md_output = format_markdown_report(entries, title=title, include_round_details=include_round_details)
+    if expected_rounds:
+        spec_list = ", ".join(f"{profile}>={rounds_n}" for profile, rounds_n in expected_rounds.items())
+        if expectation_failures:
+            extra = [f"**Expectations:** FAIL ({spec_list})", "", "## Expectation Failures", *(f"- {msg}" for msg in expectation_failures), ""]
+        else:
+            extra = [f"**Expectations:** PASS ({spec_list})", ""]
+        md_output += "\n" + "\n".join(extra)
+    return md_output
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -282,14 +305,18 @@ def main(argv: list[str] | None = None) -> int:
         agg["expectation_failures"] = expectation_failures
         agg["all_ok"] = False
 
-    if args.as_json:
-        output = json.dumps(agg, indent=2) + "\n"
-    else:
-        output = format_markdown_report(entries, title=args.title, include_round_details=args.include_round_details)
-        if expectation_failures:
-            extra = ["", "## Expectation Failures", *(f"- {msg}" for msg in expectation_failures), ""]
-            output += "\n".join(extra)
+    md_output = render_markdown_with_expectations(
+        entries,
+        title=args.title,
+        include_round_details=args.include_round_details,
+        expected_rounds=expected_rounds,
+        expectation_failures=expectation_failures,
+    )
+    output = json.dumps(agg, indent=2) + "\n" if args.as_json else md_output
 
+    if args.markdown_out is not None:
+        args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        args.markdown_out.write_text(md_output, encoding="utf-8")
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(output, encoding="utf-8")

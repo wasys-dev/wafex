@@ -314,3 +314,67 @@ test("summarize-acceptance-runs.py enforces --expect-profile-rounds and rejects 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py --markdown-out writes Markdown table and expectation status alongside --json", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-mdout-"));
+  try {
+    const d3d9Path = path.join(dir, "d3d9.json");
+    const d3d11Path = path.join(dir, "d3d11.json");
+    const mdPassPath = path.join(dir, "nested", "pass-summary.md");
+    const mdFailPath = path.join(dir, "nested", "fail-summary.md");
+
+    fs.writeFileSync(
+      d3d9Path,
+      JSON.stringify({ mode: "accept", profile: "d3d9-triangle", ok: true, app_exit: 0, rounds_count: 2, gpu_presents: 20 }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      d3d11Path,
+      JSON.stringify({ mode: "accept", profile: "d3d11-triangle", ok: true, app_exit: 0, rounds_count: 1, gpu_presents: 12 }),
+      "utf8",
+    );
+
+    const passRes = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        d3d9Path,
+        d3d11Path,
+        "--expect-profile-rounds",
+        "d3d9-triangle=2",
+        "--json",
+        "--markdown-out",
+        mdPassPath,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0);
+    const passJson = JSON.parse(passRes.stdout);
+    assert.equal(passJson.all_ok, true);
+    const passMd = fs.readFileSync(mdPassPath, "utf8");
+    assert.match(passMd, /\| d3d9 \| d3d9-triangle \| accept \| - \| 2 \| 0 \| 20 \| - \| PASS \|/);
+    assert.match(passMd, /\*\*Expectations:\*\* PASS \(d3d9-triangle>=2\)/);
+
+    const failRes = spawnSync(
+      "python3",
+      [
+        SUMMARIZE_PY,
+        d3d9Path,
+        d3d11Path,
+        "--expect-profile-rounds",
+        "d3d11-triangle=2",
+        "--json",
+        "--markdown-out",
+        mdFailPath,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    const failMd = fs.readFileSync(mdFailPath, "utf8");
+    assert.match(failMd, /\*\*Expectations:\*\* FAIL \(d3d11-triangle>=2\)/);
+    assert.match(failMd, /## Expectation Failures/);
+    assert.match(failMd, /profile d3d11-triangle: no passing run with rounds >= 2 \(best rounds=1\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
