@@ -1551,7 +1551,7 @@ export function createVulkanWebGPUExecutor({
     let cmdStencilReference = null;
     let activeRenderPassImageIds = [];
     const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
-    const cmdBoundIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
+    const cmdBoundIndexBuffer = { buf: null, bufferId: 0, indexFormat: null, offset: 0 };
     const dynOffsetScratch = [0];
     let activeComputePipeline = null;
     let activeComputePipelineEntry = null;
@@ -1646,6 +1646,7 @@ export function createVulkanWebGPUExecutor({
         cmdBoundDescriptorSets.clear();
         cmdBoundVertexBuffers.clear();
         cmdBoundIndexBuffer.buf = null;
+        cmdBoundIndexBuffer.bufferId = 0;
         cmdBoundIndexBuffer.indexFormat = null;
         cmdBoundIndexBuffer.offset = 0;
         cmdViewport = null;
@@ -4101,6 +4102,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const indexFormat = cmd.indexType === 1 ? "uint32" : "uint16";
             const offset = Math.max(0, cmd.offsetBytes || 0) & (cmd.indexType === 1 ? ~3 : ~1);
             cmdBoundIndexBuffer.buf = buf;
+            cmdBoundIndexBuffer.bufferId = cmd.bufferId;
             cmdBoundIndexBuffer.indexFormat = indexFormat;
             cmdBoundIndexBuffer.offset = offset;
             if (renderPass && typeof renderPass.setIndexBuffer === "function") {
@@ -4117,6 +4119,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
           } else {
             cmdBoundIndexBuffer.buf = null;
+            cmdBoundIndexBuffer.bufferId = 0;
           }
           break;
         }
@@ -4140,6 +4143,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             cmdBoundIndexBuffer.buf &&
             typeof renderPass.drawIndexed === "function"
           ) {
+            const firstIndex = Number.isFinite(cmd.firstIndex)
+              ? (cmd.firstIndex < 0 ? 0 : Math.trunc(cmd.firstIndex))
+              : 0;
+            const firstInstance = Number.isFinite(cmd.firstInstance)
+              ? (cmd.firstInstance < 0 ? 0 : Math.trunc(cmd.firstInstance))
+              : 0;
+            const vertexOffset = Number.isFinite(cmd.vertexOffset) ? (cmd.vertexOffset | 0) : 0;
             runDrawSafe(() => {
               if (
                 cmdBoundIndexBuffer.buf &&
@@ -4160,9 +4170,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               renderPass.drawIndexed(
                 cmd.indexCount >>> 0,
                 cmd.instanceCount >>> 0,
-                Math.max(0, cmd.firstIndex | 0),
-                cmd.vertexOffset | 0,
-                Math.max(0, cmd.firstInstance | 0),
+                firstIndex,
+                vertexOffset,
+                firstInstance,
               );
             });
           }

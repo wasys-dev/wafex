@@ -3895,3 +3895,58 @@ test("VulkanWebGPUExecutor hardens VK_CMD_COPY_IMAGE, VK_CMD_CLEAR_COLOR_IMAGE, 
   assert.equal(createdBindGroups[1].entries[0].resource.size, 4);
   assert.deepEqual(indirectDispatches, [{ bufSize: 16, off: 4 }]);
 });
+
+test("VulkanWebGPUExecutor clamps negative/oversized viewport & scissor to active render target and guards VK_CMD_DRAW_INDEXED index buffer bounds", () => {
+  const vpCalls = [];
+  const scCalls = [];
+  const drawIdxCalls = [];
+  const setIbCalls = [];
+
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: () => ({}), destroy: () => {} }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: (x, y, w, h, minD, maxD) => vpCalls.push({ x, y, w, h, minD, maxD }),
+        setScissorRect: (x, y, w, h) => scCalls.push({ x, y, w, h }),
+        setIndexBuffer: (buf, fmt, off) => setIbCalls.push({ size: buf.size, fmt, off }),
+        drawIndexed: (ic, inc, fi, vo, fin) => drawIdxCalls.push({ ic, inc, fi, vo, fin }),
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 100, height: 80, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 16, usage: 0x40 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 100, height: 80, flags: 0, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    // Negative-origin viewport clamps origin to 0 and width/height to render target; oversized-origin clamps to (99, 79, 1, 1)
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: -20, y: -10, width: 120, height: 90, minDepth: 0, maxDepth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 200, y: 200, width: 50, height: 50, minDepth: 0, maxDepth: 1 },
+    // Negative-origin and oversized-origin scissors
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: -10, y: -5, width: 30, height: 20 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: 150, y: 120, width: 40, height: 40 },
+    // uint16 IB at offset 4: non-zero vertexOffset (-2), firstIndex (2), instanceCount (3), firstInstance (4)
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 2, offsetBytes: 4, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 6, instanceCount: 3, firstIndex: 2, vertexOffset: -2, firstInstance: 4 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(vpCalls, [
+    { x: 0, y: 0, w: 100, h: 80, minD: 0, maxD: 1 },
+    { x: 99, y: 79, w: 1, h: 1, minD: 0, maxD: 1 },
+  ]);
+  assert.deepEqual(scCalls, [
+    { x: 0, y: 0, w: 20, h: 15 },
+    { x: 99, y: 79, w: 1, h: 1 },
+  ]);
+  assert.deepEqual(setIbCalls, [{ size: 16, fmt: "uint16", off: 4 }]);
+  assert.deepEqual(drawIdxCalls, [{ ic: 6, inc: 3, fi: 2, vo: -2, fin: 4 }]);
+});
