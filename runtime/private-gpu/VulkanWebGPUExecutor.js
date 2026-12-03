@@ -2355,10 +2355,14 @@ export function createVulkanWebGPUExecutor({
       }
       const unnormKey =
         unnormSetBindings.size > 0 ? [...unnormSetBindings].sort().join(",") : "";
+      const passHasDepth = !activeRenderPassDesc || Boolean(activeRenderPassDesc.depthStencilAttachment);
+      const stripDepthForColorPass =
+        !passHasDepth && Boolean(entry.pipelineDesc.depthStencil || dynamicState.depthTestEnable === true);
       const hasOverride =
         needsFormatOverride ||
         hasDynamicStrides ||
         negViewportY ||
+        stripDepthForColorPass ||
         unnormSetBindings.size > 0 ||
         dynamicState.cullMode !== null ||
         dynamicState.frontFace !== null ||
@@ -2383,7 +2387,7 @@ export function createVulkanWebGPUExecutor({
         }
         strideKey = parts.join(",");
       }
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${dynamicState.depthTestEnable}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -2394,7 +2398,7 @@ export function createVulkanWebGPUExecutor({
         if (dynamicState.frontFace !== null) prim.frontFace = dynamicState.frontFace;
         if (dynamicState.topology !== null) prim.topology = dynamicState.topology;
         let depthStencil = base.depthStencil ? { ...base.depthStencil } : undefined;
-        if (dynamicState.depthTestEnable === false) {
+        if (!passHasDepth || dynamicState.depthTestEnable === false) {
           depthStencil = undefined;
         } else if (
           dynamicState.depthTestEnable === true ||
@@ -4161,57 +4165,95 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE: {
           endCompute();
           endRender();
-          const srcTex = state.images.get(cmd.srcImageId);
-          const dstTex = state.images.get(cmd.dstImageId);
-          if (srcTex && dstTex) {
+          const srcTex = getImageFast(cmd.srcImageId);
+          const dstIsSwapchain =
+            cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId);
+          const dstTex = dstIsSwapchain ? getFrameSwapchainTex() : getImageFast(cmd.dstImageId);
+          if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
             const srcMeta = state.imageMeta.get(cmd.srcImageId);
+            const dstMeta = state.imageMeta.get(cmd.dstImageId);
+            const srcMip = Math.min(cmd.srcMip || 0, Math.max(0, (srcMeta?.mipLevels || 1) - 1));
+            const dstMip = Math.min(cmd.dstMip || 0, Math.max(0, (dstMeta?.mipLevels || 1) - 1));
+            const srcLayer = Math.min(cmd.srcLayer || 0, Math.max(0, (srcMeta?.depthOrLayers || 1) - 1));
+            const dstLayer = Math.min(cmd.dstLayer || 0, Math.max(0, (dstMeta?.depthOrLayers || 1) - 1));
             if (
               (srcMeta?.samples || 1) > 1 &&
               typeof srcTex.createView === "function" &&
-              typeof dstTex.createView === "function"
+              (dstIsSwapchain || typeof dstTex.createView === "function")
             ) {
-              const srcView = srcTex.createView({
-                dimension: "2d",
-                baseMipLevel: cmd.srcMip,
-                mipLevelCount: 1,
-                baseArrayLayer: cmd.srcLayer,
-                arrayLayerCount: 1,
-              });
-              const dstView = dstTex.createView({
-                dimension: "2d",
-                baseMipLevel: cmd.dstMip,
-                mipLevelCount: 1,
-                baseArrayLayer: cmd.dstLayer,
-                arrayLayerCount: 1,
-              });
-              const pass = ensureEncoder().beginRenderPass({
-                colorAttachments: [
-                  { view: srcView, resolveTarget: dstView, loadOp: "load", storeOp: "store" },
-                ],
-              });
-              pass.end();
-              didRecordEncoderWork = true;
+              try {
+                const srcView = srcTex.createView({
+                  dimension: "2d",
+                  baseMipLevel: srcMip,
+                  mipLevelCount: 1,
+                  baseArrayLayer: srcLayer,
+                  arrayLayerCount: 1,
+                });
+                const dstView = dstIsSwapchain
+                  ? getFrameSwapchainView()
+                  : dstTex.createView({
+                      dimension: "2d",
+                      baseMipLevel: dstMip,
+                      mipLevelCount: 1,
+                      baseArrayLayer: dstLayer,
+                      arrayLayerCount: 1,
+                    });
+                const pass = ensureEncoder().beginRenderPass({
+                  colorAttachments: [
+                    { view: srcView, resolveTarget: dstView, loadOp: "load", storeOp: "store" },
+                  ],
+                });
+                pass.end();
+                didRecordEncoderWork = true;
+                if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
+              } catch {
+                // Ignore invalid MSAA resolve views.
+              }
             } else {
-              ensureEncoder().copyTextureToTexture?.(
-                {
-                  texture: srcTex,
-                  mipLevel: cmd.srcMip,
-                  origin: { x: cmd.srcX, y: cmd.srcY, z: cmd.srcLayer },
-                },
-                {
-                  texture: dstTex,
-                  mipLevel: cmd.dstMip,
-                  origin: { x: cmd.dstX, y: cmd.dstY, z: cmd.dstLayer },
-                },
-                {
-                  width: Math.max(1, cmd.width),
-                  height: Math.max(1, cmd.height),
-                  depthOrArrayLayers: 1,
-                },
-              );
-              didRecordEncoderWork = true;
+              const srcFmt = srcMeta?.format;
+              const scFmt = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat;
+              const dstFmt = dstIsSwapchain ? (scFmt ?? format) : (dstMeta?.format ?? scFmt ?? format);
+              const crossBaseFormat =
+                Boolean(srcFmt && dstFmt) && srcFmt.replace(/-srgb$/, "") !== dstFmt.replace(/-srgb$/, "");
+              let resolved = false;
+              if (crossBaseFormat) {
+                const dstView = dstIsSwapchain
+                  ? getFrameSwapchainView()
+                  : (resolveImageView(cmd.dstImageId) ?? dstTex.createView?.());
+                resolved = blitTextureToTarget(
+                  cmd.srcImageId,
+                  srcTex,
+                  dstView,
+                  dstFmt,
+                  cmd.dstX || 0,
+                  cmd.dstY || 0,
+                  cmd.width,
+                  cmd.height,
+                  false,
+                );
+              }
+              if (!resolved) {
+                ensureEncoder().copyTextureToTexture?.(
+                  {
+                    texture: srcTex,
+                    mipLevel: srcMip,
+                    origin: { x: cmd.srcX, y: cmd.srcY, z: srcLayer },
+                  },
+                  {
+                    texture: dstTex,
+                    mipLevel: dstMip,
+                    origin: { x: cmd.dstX, y: cmd.dstY, z: dstLayer },
+                  },
+                  {
+                    width: cmd.width,
+                    height: cmd.height,
+                    depthOrArrayLayers: 1,
+                  },
+                );
+                didRecordEncoderWork = true;
+              }
+              if (!dstIsSwapchain) markImageWritten(cmd.dstImageId);
             }
-            markImageWritten(cmd.dstImageId);
           }
           break;
         }

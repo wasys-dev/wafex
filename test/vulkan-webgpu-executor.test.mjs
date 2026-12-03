@@ -2288,3 +2288,80 @@ test("VulkanWebGPUExecutor avoids redundant createBindGroup across unchanged VK_
   assert.equal(createBindGroupCalls, 1);
   assert.ok(ex.getStats().bindGroupCacheHits >= 1);
 });
+
+test("VulkanWebGPUExecutor handles MSAA/cross-format VK_CMD_RESOLVE_IMAGE, negative-height viewport, scissor clamping, and color-only pass depth stripping", () => {
+  const resolvePasses = [];
+  const viewports = [];
+  const scissors = [];
+  const createdPipelines = [];
+  const copyCalls = [];
+  const mockDev = {
+    queue: { writeBuffer: () => {}, submit: () => {} },
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: (vd) => ({ tex: desc, vd }), destroy: () => {} }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createShaderModule: (desc) => ({ code: desc.code }),
+    createRenderPipeline: (desc) => {
+      const p = { ...desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(p);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (s, d, sz) => copyCalls.push({ s, d, sz }),
+      beginRenderPass: (desc) => {
+        resolvePasses.push(desc);
+        return {
+          setPipeline: () => {},
+          setViewport: (x, y, w, h, minD, maxD) => viewports.push({ x, y, w, h, minD, maxD }),
+          setScissorRect: (x, y, w, h) => scissors.push({ x, y, w, h }),
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const vsWgsl = new TextEncoder().encode(`// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`);
+  const fsWgsl = new TextEncoder().encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n`);
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ createView: () => ({ label: "sc" }) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 128, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 128, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x15, samples: 4, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 128, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x15, samples: 1, flags: 0 },
+    // MSAA resolve directly to swapchain (swapchainId=1) with out-of-range mip/layer clamped to 0
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 10, dstImageId: 1, width: 128, height: 64, srcX: 0, srcY: 0, dstX: 0, dstY: 0, srcMip: 3, srcLayer: 2, dstMip: 0, dstLayer: 0 },
+    // Cross-format non-MSAA resolve (rgba8unorm -> bgra8unorm swapchain) must blit instead of copyTextureToTexture
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 11, dstImageId: 1, width: 64, height: 32, srcX: 0, srcY: 0, dstX: 0, dstY: 0, srcMip: 0, srcLayer: 0, dstMip: 0, dstLayer: 0 },
+    // Zero-area resolve must be ignored
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 11, dstImageId: 1, width: 0, height: 32, srcX: 0, srcY: 0, dstX: 0, dstY: 0, srcMip: 0, srcLayer: 0, dstMip: 0, dstLayer: 0 },
+    // Color-only pass + dynamic depthTestEnable=1 + negative-height viewport + out-of-bounds scissor
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 3, value0: 1, value1: 0 }, // depthTestEnable = true
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 128, height: 64, flags: 0, loadOp: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 64, width: 128, height: -64, minDepth: 0, maxDepth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: -10, y: 10, width: 500, height: 200 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(copyCalls.length, 0);
+  // resolvePasses[0] is MSAA resolve, [1] is cross-format blit, [2] is color render pass
+  assert.ok(resolvePasses[0].colorAttachments[0].resolveTarget);
+  assert.equal(resolvePasses[0].colorAttachments[0].view.vd.baseMipLevel, 0);
+  assert.equal(resolvePasses[0].colorAttachments[0].view.vd.baseArrayLayer, 0);
+  assert.deepEqual(viewports[1], { x: 0, y: 0, w: 128, h: 64, minD: 0, maxD: 1 });
+  assert.deepEqual(scissors[1], { x: 0, y: 10, w: 128, h: 54 });
+  const colorPassPipe = createdPipelines[createdPipelines.length - 1];
+  assert.equal(colorPassPipe.depthStencil, undefined);
+});
