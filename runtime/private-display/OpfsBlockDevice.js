@@ -322,10 +322,10 @@ export async function createOpfsBlockDevice(options = {}) {
         let aborted = false;
         try {
           const hasSeed = seedBytes !== null || seedChunkReader !== null;
+          if ((reset || hasSeed) && typeof writable.truncate === "function") {
+            await writable.truncate(0);
+          }
           if (hasSeed) {
-            if (typeof writable.truncate === "function") {
-              await writable.truncate(0);
-            }
             if (seedBytes !== null) {
               for (let off = 0; off < seedBytes.byteLength; off += SEED_CHUNK_BYTES) {
                 const chunk = seedBytes.subarray(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));

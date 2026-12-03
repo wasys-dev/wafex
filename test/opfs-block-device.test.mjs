@@ -1766,3 +1766,176 @@ test("OpfsBlockDevice writable-stream recovers from interrupted seed without com
   assert.equal(probe[0], 0x22);
   await dev.close();
 });
+
+test("OpfsBlockDevice writable-stream reset:true zeroes existing data without seedBytes", async () => {
+  let committed = new Uint8Array(0);
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async getFile() {
+          return {
+            get size() {
+              return committed.byteLength;
+            },
+            slice(start, end) {
+              return {
+                async arrayBuffer() {
+                  return committed.slice(start, end).buffer;
+                },
+              };
+            },
+          };
+        },
+        async createWritable() {
+          let staging = committed.slice();
+          return {
+            async truncate(size) {
+              const next = new Uint8Array(size);
+              next.set(staging.subarray(0, Math.min(staging.byteLength, size)));
+              staging = next;
+            },
+            async write({ position = 0, data }) {
+              const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+              if (position + bytes.byteLength > staging.byteLength) {
+                const next = new Uint8Array(position + bytes.byteLength);
+                next.set(staging);
+                staging = next;
+              }
+              staging.set(bytes, position);
+            },
+            async close() {
+              committed = staging;
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const dev1 = await createOpfsBlockDevice({
+    name: "reset-writable.img",
+    capacity: 16384,
+    sectorSize: 512,
+    pageSize: 4096,
+    storageRoot,
+  });
+  await dev1.write(512, new Uint8Array(1024).fill(0xab));
+  await dev1.close();
+
+  // Reopen with reset:true and no seed must wipe old data to zeroes
+  const dev2 = await createOpfsBlockDevice({
+    name: "reset-writable.img",
+    capacity: 16384,
+    sectorSize: 512,
+    pageSize: 4096,
+    storageRoot,
+    reset: true,
+  });
+  const buf = new Uint8Array(1024);
+  await dev2.read(512, buf);
+  assert.ok(buf.every((b) => b === 0));
+  await dev2.close();
+});
+
+test("OpfsBlockDevice 3-round partial-chunk writes, explicit flush, and reset semantics under lock contention", async () => {
+  let backing = new Uint8Array(0);
+  let openHandles = 0;
+  let createCalls = 0;
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          createCalls += 1;
+          if (createCalls === 2 || createCalls === 4) {
+            const err = new Error("NoModificationAllowedError");
+            err.name = "NoModificationAllowedError";
+            throw err;
+          }
+          openHandles += 1;
+          let closed = false;
+          return {
+            getSize() {
+              return backing.byteLength;
+            },
+            truncate(sz) {
+              if (closed) throw new Error("closed");
+              const next = new Uint8Array(sz);
+              next.set(backing.subarray(0, Math.min(backing.byteLength, sz)));
+              backing = next;
+            },
+            read(target, { at = 0 } = {}) {
+              if (closed) throw new Error("closed");
+              const slice = backing.subarray(at, Math.min(backing.byteLength, at + target.byteLength));
+              target.set(slice, 0);
+              return slice.byteLength;
+            },
+            write(source, { at = 0 } = {}) {
+              if (closed) throw new Error("closed");
+              if (at + source.byteLength > backing.byteLength) {
+                const next = new Uint8Array(at + source.byteLength);
+                next.set(backing);
+                backing = next;
+              }
+              backing.set(source, at);
+              return source.byteLength;
+            },
+            flush() {},
+            close() {
+              if (!closed) {
+                closed = true;
+                openHandles -= 1;
+              }
+            },
+          };
+        },
+      };
+    },
+  };
+
+  // Round 1: unaligned cross-page partial-chunk write + explicit flush + close
+  const dev1 = await createOpfsBlockDevice({
+    name: "three-round.img",
+    capacity: 32768,
+    sectorSize: 512,
+    pageSize: 4096,
+    storageRoot,
+  });
+  await dev1.write(3584, new Uint8Array(1024).fill(0x41)); // spans page 0 tail + page 1 head
+  await dev1.flush();
+  assert.equal(dev1.getStats().dirtyPageCount, 0);
+  await dev1.close();
+  assert.equal(openHandles, 0);
+
+  // Round 2: reopen with lock contention, verify Round 1 bytes, write another span, close
+  const dev2 = await createOpfsBlockDevice({
+    name: "three-round.img",
+    capacity: 32768,
+    sectorSize: 512,
+    pageSize: 4096,
+    storageRoot,
+  });
+  const check = new Uint8Array(1024);
+  await dev2.read(3584, check);
+  assert.ok(check.every((b) => b === 0x41));
+  await dev2.write(8192, new Uint8Array(512).fill(0x52));
+  await dev2.close();
+  assert.equal(openHandles, 0);
+
+  // Round 3: reopen with reset:true under lock contention -> all bytes zeroed
+  const dev3 = await createOpfsBlockDevice({
+    name: "three-round.img",
+    capacity: 32768,
+    sectorSize: 512,
+    pageSize: 4096,
+    storageRoot,
+    reset: true,
+  });
+  await dev3.read(3584, check);
+  assert.ok(check.every((b) => b === 0));
+  const check2 = new Uint8Array(512);
+  await dev3.read(8192, check2);
+  assert.ok(check2.every((b) => b === 0));
+  await dev3.close();
+  assert.equal(openHandles, 0);
+  assert.equal(createCalls, 5);
+});
