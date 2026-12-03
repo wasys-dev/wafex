@@ -234,6 +234,11 @@ void mainCRTStartup(void) {
   DestroyWindow(hwnd);
 
   if (!g_got_keydown || !g_got_mousemove || !g_got_lbuttondown) {
+    char state_msg[] = "INPUT_PROBE_STATE=key:0,move:0,click:0\n";
+    if (g_got_keydown) state_msg[22] = '1';
+    if (g_got_mousemove) state_msg[29] = '1';
+    if (g_got_lbuttondown) state_msg[37] = '1';
+    print_lit(state_msg, (DWORD)(sizeof(state_msg) - 1));
     static const char fail_msg[] = "INPUT_PROBE_FAIL=timeout\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 3);

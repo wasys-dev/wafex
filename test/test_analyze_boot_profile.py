@@ -401,6 +401,48 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertEqual(rows["gpu_presents"]["optimized"], 10)
             self.assertEqual(rows["gpu_presents"]["delta"], 5)
 
+    def test_compare_code_cache_summary_and_wineserver_elapsed(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=40.0 app_s=100.0",
+                "DXVK_WINESERVER_READY=1 elapsed=12.50s reason=wasm64",
+                'CODE_CACHE_STATS: {"hits": 10, "misses": 90, "hitRate": 0.1, "bytesSaved": 1024, "idbCommittedTransactions": 1}',
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=4.0 explorer_s=20.0 app_s=50.0",
+                "DXVK_WINESERVER_READY=1 elapsed=0.25s reason=wasm64",
+                'CODE_CACHE_SUMMARY: {"hits": 90, "misses": 10, "hitRate": 0.9, "bytesSaved": 65536, "idbCommittedTransactions": 3}',
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "base.log"
+            op = Path(tmp) / "opt.log"
+            bp.write_text(base_log, encoding="utf-8")
+            op.write_text(opt_log, encoding="utf-8")
+
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertAlmostEqual(rows["wineserver_s"]["baseline"], 12.5)
+            self.assertAlmostEqual(rows["wineserver_s"]["optimized"], 0.25)
+            self.assertAlmostEqual(rows["wineserver_s"]["delta"], -12.25)
+            self.assertAlmostEqual(rows["code_cache_hit_rate"]["baseline"], 0.1)
+            self.assertAlmostEqual(rows["code_cache_hit_rate"]["optimized"], 0.9)
+            self.assertAlmostEqual(rows["code_cache_hit_rate"]["delta"], 0.8)
+            self.assertEqual(rows["code_cache_bytes_saved"]["baseline"], 1024)
+            self.assertEqual(rows["code_cache_bytes_saved"]["optimized"], 65536)
+            self.assertEqual(rows["code_cache_bytes_saved"]["delta"], 64512)
+            self.assertEqual(rows["code_cache_idb_committed"]["baseline"], 1)
+            self.assertEqual(rows["code_cache_idb_committed"]["optimized"], 3)
+            self.assertEqual(rows["code_cache_idb_committed"]["delta"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

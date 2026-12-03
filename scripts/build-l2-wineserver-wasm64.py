@@ -170,9 +170,17 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "#include <stddef.h>\n"
         "#include <sys/types.h>\n"
         "#include <sys/stat.h>\n"
-        "#include <sys/epoll.h>\n"
-        "#include <sys/socket.h>\n"
         "#ifdef __wasm__\n"
+        "#ifdef __x86_64__\n"
+        "#define FEX_WASM64_RESTORE_X86_64 1\n"
+        "#undef __x86_64__\n"
+        "#endif\n"
+        "#include <sys/epoll.h>\n"
+        "#ifdef FEX_WASM64_RESTORE_X86_64\n"
+        "#define __x86_64__ 1\n"
+        "#undef FEX_WASM64_RESTORE_X86_64\n"
+        "#endif\n"
+        "#include <sys/socket.h>\n"
         "_Static_assert(sizeof(dev_t) >= 4, \"dev_t width for Wine server-<dev>-<ino>\");\n"
         "_Static_assert(sizeof(ino_t) >= 4, \"ino_t width for Wine server-<dev>-<ino>\");\n"
         "_Static_assert(sizeof(struct epoll_event) == 16, \"wasm64 kernel struct epoll_event must be 16 bytes (unpacked)\");\n"
@@ -378,6 +386,7 @@ def main():
                     "--without-x",
                     "--without-freetype",
                     "--without-mingw",
+                    "ac_cv_func_epoll_create=yes",
                     f"CC={probe['compiler']}",
                     f"CFLAGS=-O2 -D_GNU_SOURCE -include {compat_header}",
                 ],

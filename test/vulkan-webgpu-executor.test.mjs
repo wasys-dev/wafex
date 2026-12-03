@@ -5589,3 +5589,150 @@ test("VulkanWebGPUExecutor handles stencil-only VK_CMD_CLEAR_ATTACHMENTS, empty 
   assert.equal(renderPasses[1].depthStencilAttachment.stencilLoadOp, "clear");
   assert.equal(renderPasses[1].depthStencilAttachment.stencilClearValue, 0x2a);
 });
+
+test("VulkanWebGPUExecutor handles mipmapped cubemap/array BC4 (139/140) and BC5 (141/142) copies in COPY_BUFFER_TO_IMAGE and COPY_IMAGE_TO_BUFFER", () => {
+  const writeTexCalls = [];
+  const copyBufToTexCalls = [];
+  const copyTexToBufCalls = [];
+
+  const mockDev = {
+    features: new Set(["texture-compression-bc"]),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: (dst, data, layout, size) => {
+        writeTexCalls.push({ format: dst.texture.format, mipLevel: dst.mipLevel, origin: dst.origin, dataLen: data.byteLength, layout, size });
+      },
+      submit: () => {},
+    },
+    createCommandEncoder: () => ({
+      copyBufferToTexture: (src, dst, size) => {
+        copyBufToTexCalls.push({ format: dst.texture.format, mipLevel: dst.mipLevel, origin: dst.origin, src, size });
+      },
+      copyTextureToBuffer: (src, dst, size) => {
+        copyTexToBufCalls.push({ format: src.texture.format, mipLevel: src.mipLevel, origin: src.origin, dst, size });
+      },
+      copyBufferToBuffer: () => {},
+      beginRenderPass: () => ({ setPipeline: () => {}, draw: () => {}, end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  // 16x16 cubemap (6 layers, 4 mips) BC4_SNORM (140, 8B/block) and 16x16 2d-array (4 layers, 4 mips) BC5_SNORM (142, 16B/block)
+  // Shadow buffer with enough bytes for multi-layer mip 3 (2x2 -> 4x4 physical, 1 block * 8B * 6 layers = 48B)
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 16, height: 16, depthOrLayers: 6, mipLevels: 4, imageType: 1, vkFormat: 140, usage: 0x04, flags: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 16, height: 16, depthOrLayers: 4, mipLevels: 4, imageType: 1, vkFormat: 142, usage: 0x04, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 4096, usage: 0x04 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 10, offset: 0, data: new Uint8Array(4096) },
+    // Mip 3 (2x2) across 6 cubemap faces on BC4_SNORM -> shadow writeTexture path with 48B (8B/row * 1 row * 6 faces), copySize=[4,4,6]
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 10, imageId: 1, width: 8, height: 8, mipLevel: 3, arrayLayer: 0, depth: 6, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    // Mip 1 (8x8) across 2 layers (layers 1..2) on BC5_SNORM -> 2*16B=32B/row * 2 rows * 2 layers = 128B, copySize=[8,8,2]
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 10, imageId: 2, width: 8, height: 8, mipLevel: 1, arrayLayer: 1, depth: 2, bufferOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+    // Readback mip 1 across 2 layers on BC5_SNORM (alignedBpr=256, rowsPerImage=2, copySize=[8,8,2])
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 2, dstBufferId: 10, width: 8, height: 8, mipLevel: 1, arrayLayer: 1, depth: 2, dstOffset: 0, bytesPerRow: 0, rowsPerImage: 0 },
+  ]);
+
+  assert.equal(writeTexCalls.length, 2);
+  assert.equal(writeTexCalls[0].format, "bc4-r-snorm");
+  assert.equal(writeTexCalls[0].mipLevel, 3);
+  assert.equal(writeTexCalls[0].dataLen, 48);
+  assert.equal(writeTexCalls[0].layout.bytesPerRow, 8);
+  assert.equal(writeTexCalls[0].layout.rowsPerImage, 1);
+  assert.deepEqual(writeTexCalls[0].size, [4, 4, 6]);
+
+  assert.equal(writeTexCalls[1].format, "bc5-rg-snorm");
+  assert.equal(writeTexCalls[1].mipLevel, 1);
+  assert.equal(writeTexCalls[1].origin.z, 1);
+  assert.equal(writeTexCalls[1].dataLen, 128);
+  assert.equal(writeTexCalls[1].layout.bytesPerRow, 32);
+  assert.equal(writeTexCalls[1].layout.rowsPerImage, 2);
+  assert.deepEqual(writeTexCalls[1].size, [8, 8, 2]);
+
+  assert.equal(copyTexToBufCalls.length, 1);
+  assert.equal(copyTexToBufCalls[0].format, "bc5-rg-snorm");
+  assert.equal(copyTexToBufCalls[0].mipLevel, 1);
+  assert.equal(copyTexToBufCalls[0].origin.z, 1);
+  assert.equal(copyTexToBufCalls[0].dst.bytesPerRow, 256);
+  assert.equal(copyTexToBufCalls[0].dst.rowsPerImage, 2);
+  assert.deepEqual(copyTexToBufCalls[0].size, [8, 8, 2]);
+});
+
+test("VulkanWebGPUExecutor handles sRGB MSAA resolve, mip/array blit dstView, depth blit guard, and sRGB cross-format COPY_IMAGE", () => {
+  const resolvePasses = [];
+  const blitPasses = [];
+  const copyTexCalls = [];
+  const dstViewDescs = [];
+
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (vDesc) => {
+        if (vDesc) dstViewDescs.push({ fmt: desc.format, vDesc });
+        return { ...(vDesc || {}), __texFmt: desc.format };
+      },
+      destroy: () => {},
+    }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, size) => copyTexCalls.push({ src, dst, size }),
+      beginRenderPass: (desc) => {
+        if (desc.colorAttachments?.[0]?.resolveTarget) resolvePasses.push(desc);
+        else blitPasses.push(desc);
+        return { setPipeline: () => {}, setBindGroup: () => {}, draw: () => {}, end: () => {} };
+      },
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    // 1) MSAA 4x bgra8unorm-srgb (50) -> 1x bgra8unorm (44) resolve must pass format: "bgra8unorm-srgb" on dstView
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 50, samples: 4, usage: 0x14, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, samples: 1, usage: 0x14, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_RESOLVE_IMAGE, srcImageId: 1, dstImageId: 2, width: 32, height: 32, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0 },
+    // 2) depth32float (126) scaled blit must be skipped (never rendered as color attachment)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 32, height: 32, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x24, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 4, width: 16, height: 16, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x24, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE, srcImageId: 3, dstImageId: 4, srcX0: 32, srcY0: 0, srcX1: 0, srcY1: 32, dstX0: 0, dstY0: 0, dstX1: 16, dstY1: 16, srcMip: 0, dstMip: 0, srcLayer: 0, dstLayer: 0, flags: 0 },
+    // 3) COPY_IMAGE rgba8unorm (37) -> bgra8unorm (44) mip 1 layer 2 must blit via 2d single-mip/layer dstView instead of copyTextureToTexture
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 5, width: 32, height: 32, depthOrLayers: 4, mipLevels: 3, imageType: 1, vkFormat: 37, usage: 0x05, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 6, width: 32, height: 32, depthOrLayers: 4, mipLevels: 3, imageType: 1, vkFormat: 44, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 5, dstImageId: 6, srcX: 0, srcY: 0, srcZ: 0, dstX: 0, dstY: 0, dstZ: 2, width: 16, height: 16, srcMip: 1, dstMip: 1, depth: 1 },
+  ]);
+
+  assert.equal(resolvePasses.length, 1);
+  assert.equal(resolvePasses[0].colorAttachments[0].resolveTarget.format, "bgra8unorm-srgb");
+
+  // Depth scaled blit skipped; COPY_IMAGE sRGB mismatch used blitPasses[0] instead of copyTextureToTexture
+  assert.equal(copyTexCalls.length, 0);
+  assert.equal(blitPasses.length, 1);
+  assert.equal(blitPasses[0].colorAttachments[0].view.baseMipLevel, 1);
+  assert.equal(blitPasses[0].colorAttachments[0].view.baseArrayLayer, 2);
+});

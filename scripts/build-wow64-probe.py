@@ -436,6 +436,7 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 8);
     ExitProcess(8);
   }
+#if !WOW64_NO_DRAW
   static const D3D9DrawVertex tri[3] = {
     { 128.0f,  32.0f, 0.5f, 1.0f, 0xFFFF2020u },
     { 224.0f, 224.0f, 0.5f, 1.0f, 0xFF20FF20u },
@@ -448,6 +449,7 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 9);
     ExitProcess(9);
   }
+#endif
   dev->lpVtbl->EndScene(dev);
 
   IDirect3DSurface9* backbuf = NULL;
@@ -484,7 +486,11 @@ void mainCRTStartup(void) {
   sysmem->lpVtbl->UnlockRect(sysmem);
   sysmem->lpVtbl->Release(sysmem);
   backbuf->lpVtbl->Release(backbuf);
+#if WOW64_NO_DRAW
+  if ((center & 0x00FFFFFFu) != (corner & 0x00FFFFFFu)) {
+#else
   if ((center & 0x00FFFFFFu) == 0u || (center & 0x00FFFFFFu) == (corner & 0x00FFFFFFu)) {
+#endif
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=pixel\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 14);
@@ -729,12 +735,15 @@ def main() -> None:
     mode.add_argument("--d3d9-draw", action="store_true", help="Include 32-bit d3d9.dll 256x256 triangle draw + readback probe")
     mode.add_argument("--d3d11", action="store_true", help="Include 32-bit d3d11.dll D3D11CreateDevice probe")
     mode.add_argument("--d3d11-draw", action="store_true", help="Include 32-bit d3d11.dll 256x256 ClearRenderTargetView + Present + readback probe")
+    parser.add_argument("--no-draw", action="store_true", help="Skip triangle DrawPrimitiveUP in --d3d9-draw (clear-only negative check)")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms after *_DRAW_OK before destroying window and exiting")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
     if args.hold_ms < 0:
         parser.error("--hold-ms must be >= 0")
+    if args.no_draw and not (args.d3d9_draw or args.d3d11_draw):
+        parser.error("--no-draw requires --d3d9-draw or --d3d11-draw")
 
     out_path = pathlib.Path(args.output).resolve()
     if not args.dry_run and out_path.exists() and out_path.is_dir():
@@ -783,6 +792,7 @@ def main() -> None:
                 f"-DWOW64_D3D9_DRAW={1 if args.d3d9_draw else 0}",
                 f"-DWOW64_D3D11={1 if args.d3d11 else 0}",
                 f"-DWOW64_D3D11_DRAW={1 if args.d3d11_draw else 0}",
+                f"-DWOW64_NO_DRAW={1 if args.no_draw else 0}",
                 f"-DWOW64_HOLD_MS={int(args.hold_ms)}",
                 "-c",
                 str(src_path),
@@ -820,6 +830,7 @@ def main() -> None:
             "d3d9Draw": bool(args.d3d9_draw),
             "d3d11": bool(args.d3d11),
             "d3d11Draw": bool(args.d3d11_draw),
+            "noDraw": bool(args.no_draw),
             "holdMs": int(args.hold_ms),
             "marker": (
                 "WOW64_GUI_PROBE_OK" if args.gui

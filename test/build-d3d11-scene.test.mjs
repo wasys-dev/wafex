@@ -114,6 +114,21 @@ test("build-d3d11-scene.py compiles positive and --no-draw Win64 PE32+ executabl
     assert.equal(mfDyn.dynamicVb, true);
     assert.deepEqual(mfDyn.defines, { D3D11_NO_DRAW: 0, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 1 });
     assert.notEqual(mfPos.sha256, mfDyn.sha256);
+
+    const dynNoDrawExe = path.join(tmpDir, "d3d11_scene_dynvb_nodraw.exe");
+    const dynNoDrawMf = path.join(tmpDir, "dyn_nodraw.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", dynNoDrawExe, "--dynamic-vb", "--no-draw", "--manifest-out", dynNoDrawMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(dynNoDrawExe);
+    const mfDynNoDraw = JSON.parse(fs.readFileSync(dynNoDrawMf, "utf8"));
+    assert.equal(mfDynNoDraw.dynamicVb, true);
+    assert.equal(mfDynNoDraw.noDraw, true);
+    assert.deepEqual(mfDynNoDraw.defines, { D3D11_NO_DRAW: 1, D3D11_HOLD_MS: 0, D3D11_WINDOW_SIZE: 256, D3D11_DYNAMIC_VB: 1 });
+    assert.notEqual(mfDynNoDraw.sha256, mfDyn.sha256);
+    assert.notEqual(mfDynNoDraw.sha256, mfNeg.sha256);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

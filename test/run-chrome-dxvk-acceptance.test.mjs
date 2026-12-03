@@ -2474,8 +2474,11 @@ import importlib.util, json
 spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+summary = json.loads(${JSON.stringify(JSON.stringify(summary))})
 print(json.dumps({
     "line": mod.format_code_cache_summary_line({"hitRate": 0.9, "round1HitRate": 0.2, "round2HitRate": 0.9, "hitRateDelta": 0.7}),
+    "line_with_summary": mod.format_code_cache_summary_line(summary["codeCacheSummary"], summary),
+    "table": mod.format_acceptance_table(summary),
     "empty": mod.format_code_cache_summary_line(None),
 }))
 `;
@@ -2484,6 +2487,8 @@ print(json.dumps({
       sumLineRes.line,
       'CODE_CACHE_SUMMARY: {"hitRate": 0.9, "hitRateDelta": 0.7, "round1HitRate": 0.2, "round2HitRate": 0.9}',
     );
+    assert.match(sumLineRes.line_with_summary, /"wineserver_mode": "wasm64"/);
+    assert.match(sumLineRes.table, /wineserver_mode=wasm64/);
     assert.equal(sumLineRes.empty, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2575,6 +2580,216 @@ print(json.dumps({
     assert.match(fmt.cc_line, /"bcn": true/);
     assert.match(fmt.cc_line, /"bc3": true/);
     assert.match(fmt.cc_line, /"dynamicVb": true/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run-chrome-dxvk-acceptance.py validates #audio-status for audio-probe and computes multi-round timing_delta", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-audio-tdelta-"));
+  try {
+    // 1. Unhealthy audio_status (frames=0 / state=closed / empty) fails audio-probe accept mode
+    for (const [label, badStatus, expectedErr] of [
+      ["zero-frames", "state=running frames=0", /audio_status frames=0, expected > 0/],
+      ["closed", "state=closed frames=4410", /audio_status unhealthy/],
+      ["empty", "", /audio_status is empty/],
+    ]) {
+      const p = path.join(dir, `audio-${label}.json`);
+      fs.writeFileSync(
+        p,
+        JSON.stringify({
+          result: "PASS",
+          timed_out: false,
+          stalled: false,
+          canvas_non_zero: 0,
+          audio_status: badStatus,
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+              gpu_presents_delta: 0,
+              machine_closed: true,
+              timed_out: false,
+              stalled: false,
+              page_errors: [],
+              console_text: "AUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_OK\nDXVK_APP_EXIT=0\n",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const res = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", p, "--profile", "audio-probe", "--mode", "accept"],
+        { encoding: "utf8" },
+      );
+      assert.equal(res.status, 1, `${label} should fail`);
+      assert.match(res.stderr, expectedErr);
+    }
+
+    // 2. Multi-round DXVK_TIMING computes timing_delta (round2 - round1) and speedup
+    const twoRoundPath = path.join(dir, "two-round-timing.json");
+    fs.writeFileSync(
+      twoRoundPath,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_PROBE_OK\nDXVK_TIMING xwayland_s=6.000 explorer_s=40.000 app_s=100.000\nDXVK_APP_EXIT=0\n",
+          },
+          {
+            round: 2,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["WOW64_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "WOW64_PROBE_OK\nDXVK_TIMING xwayland_s=3.000 explorer_s=10.000 app_s=25.000\nDXVK_APP_EXIT=0\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const tRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", twoRoundPath, "--profile", "wow64-probe", "--rounds", "2"],
+      { encoding: "utf8" },
+    );
+    assert.equal(tRes.status, 0, tRes.stderr);
+    const tSummary = JSON.parse(tRes.stdout);
+    assert.deepEqual(tSummary.timing_delta, {
+      round1_xwayland_s: 6,
+      round2_xwayland_s: 3,
+      xwayland_s_delta: -3,
+      xwayland_s_speedup: 2,
+      round1_explorer_s: 40,
+      round2_explorer_s: 10,
+      explorer_s_delta: -30,
+      explorer_s_speedup: 4,
+      round1_app_s: 100,
+      round2_app_s: 25,
+      app_s_delta: -75,
+      app_s_speedup: 4,
+    });
+
+    const tableOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `import importlib.util, json; spec=importlib.util.spec_from_file_location('a', ${JSON.stringify(ACCEPTANCE_PY)}); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.format_acceptance_table(json.loads(${JSON.stringify(JSON.stringify(tSummary))})))`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.match(tableOut, /app_delta=-75(?:\.0)?s app_speedup=4(?:\.0)?x/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run-chrome-dxvk-acceptance.py validates #input-status for input-probe", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-input-status-"));
+  try {
+    const passPath = path.join(dir, "input-pass.json");
+    fs.writeFileSync(
+      passPath,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 0,
+        input_status: "state=active events=5 keys=3 mouse=2",
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["INPUT_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "INPUT_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passPath, "--profile", "input-probe", "--mode", "accept"],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0, passRes.stderr);
+    const passSummary = JSON.parse(passRes.stdout);
+    assert.equal(passSummary.ok, true);
+    assert.equal(passSummary.input_status, "state=active events=5 keys=3 mouse=2");
+    assert.deepEqual(passSummary.input_summary, { state: "active", events: 5, keys: 3, mouse: 2 });
+
+    for (const [label, badStatus, expectedErr] of [
+      ["zero-events", "state=active events=0", /input_status events=0, expected > 0/],
+      ["zero-keys-mouse", "state=active keys=0 mouse=0", /input_status keys=0 mouse=0, expected > 0/],
+      ["error-state", "state=error events=2", /input_status unhealthy/],
+      ["empty", "", /input_status is empty/],
+    ]) {
+      const badPath = path.join(dir, `input-${label}.json`);
+      fs.writeFileSync(
+        badPath,
+        JSON.stringify({
+          result: "PASS",
+          timed_out: false,
+          stalled: false,
+          canvas_non_zero: 0,
+          input_status: badStatus,
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: ["INPUT_PROBE_OK"],
+              gpu_presents_delta: 0,
+              machine_closed: true,
+              timed_out: false,
+              stalled: false,
+              page_errors: [],
+              console_text: "INPUT_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const res = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", badPath, "--profile", "input-probe", "--mode", "accept"],
+        { encoding: "utf8" },
+      );
+      assert.equal(res.status, 1, `${label} should fail`);
+      assert.match(res.stderr, expectedErr);
+    }
+
+    const scriptSrc = fs.readFileSync(ACCEPTANCE_PY, "utf8");
+    assert.match(scriptSrc, /#input-status/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

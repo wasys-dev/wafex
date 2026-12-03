@@ -133,6 +133,8 @@ def main() -> None:
             "subsystem": "WINDOWS_CUI",
             "entryPoint": "mainCRTStartup",
             "markers": ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            "whdrDoneMarkers": ["AUDIO_PROBE_WHDR_DONE=1", "AUDIO_PROBE_WHDR_DONE=0"],
+            "failureStages": ["OPEN", "PREPARE", "WRITE", "UNPREPARE", "CLOSE"],
             "sampleRate": 44100,
             "channels": 1,
             "bitsPerSample": 16,

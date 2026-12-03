@@ -20,6 +20,7 @@ RE_WINESERVER_READY = re.compile(r"\bDXVK_WINESERVER_READY=(\d+)\b(.*)")
 RE_WINESERVER_SOCK = re.compile(r"\bDXVK_WINESERVER_SOCK=(\S+)")
 RE_WINEPREFIX_STAT = re.compile(r"\bDXVK_WINEPREFIX_STAT\s+(.*)")
 RE_CODE_CACHE_STATS = re.compile(r"\bCODE_CACHE_STATS:\s*(\{.*\}|\[.*\])")
+RE_CODE_CACHE_SUMMARY = re.compile(r"\bCODE_CACHE_SUMMARY:\s*(\{.*\})")
 RE_APP_EXIT = re.compile(r"\bDXVK_APP_EXIT=(-?\d+)\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_DXVK_TIMING = re.compile(
     r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
@@ -115,6 +116,13 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if m := RE_CODE_CACHE_STATS.search(line):
             try:
                 code_cache_stats = json.loads(m.group(1))
+            except json.JSONDecodeError:
+                pass
+        if m := RE_CODE_CACHE_SUMMARY.search(line):
+            try:
+                parsed_cc_summary = json.loads(m.group(1))
+                if isinstance(parsed_cc_summary, dict) and not isinstance(code_cache_stats, dict):
+                    code_cache_stats = parsed_cc_summary
             except json.JSONDecodeError:
                 pass
         if m := RE_APP_EXIT.search(line):
@@ -214,6 +222,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "misses",
                 "stores",
                 "entries",
+                "hitRate",
                 "idbTransactions",
                 "idbCommittedTransactions",
                 "bytesSaved",
@@ -316,6 +325,27 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 b_gpu.get("gpu_presents"),
                 o_gpu.get("gpu_presents"),
                 "presents",
+            )
+        )
+    b_ws = baseline.get("wineserver") or {}
+    o_ws = optimized.get("wineserver") or {}
+    if b_ws.get("elapsed_s") is not None or o_ws.get("elapsed_s") is not None:
+        rows.append(metric_row("wineserver_s", b_ws.get("elapsed_s"), o_ws.get("elapsed_s"), "s"))
+    b_cc = baseline.get("code_cache_summary") or (
+        baseline.get("code_cache_stats") if isinstance(baseline.get("code_cache_stats"), dict) else {}
+    )
+    o_cc = optimized.get("code_cache_summary") or (
+        optimized.get("code_cache_stats") if isinstance(optimized.get("code_cache_stats"), dict) else {}
+    )
+    if any(k in b_cc or k in o_cc for k in ("hitRate", "bytesSaved", "idbCommittedTransactions")):
+        rows.append(metric_row("code_cache_hit_rate", b_cc.get("hitRate"), o_cc.get("hitRate"), ""))
+        rows.append(metric_row("code_cache_bytes_saved", b_cc.get("bytesSaved"), o_cc.get("bytesSaved"), "B"))
+        rows.append(
+            metric_row(
+                "code_cache_idb_committed",
+                b_cc.get("idbCommittedTransactions"),
+                o_cc.get("idbCommittedTransactions"),
+                "tx",
             )
         )
     return {
