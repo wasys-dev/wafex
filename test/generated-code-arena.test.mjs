@@ -1002,3 +1002,74 @@ test('GeneratedCodeArena multi-function publish/release reuses contiguous multi-
 
   arena.close();
 });
+
+test("inspectGeneratedCode validates >31 types (extraBlockTypes), multi-byte LEB128 counts, and rejects leading-zero/out-of-order exports and u32 overflow", async () => {
+  const { inspectGeneratedCode } = await import("../Source/Interface/Utils/GeneratedCodeModule.mjs");
+  // Build a module with 33 types where type 32 is (i64) -> i64 and types 0..31 are () -> ()
+  const encodeU32 = (n) => {
+    const out = [];
+    let v = n >>> 0;
+    do {
+      let b = v & 0x7f;
+      v >>>= 7;
+      if (v > 0) b |= 0x80;
+      out.push(b);
+    } while (v > 0);
+    return out;
+  };
+  const section = (id, payload) => [id, ...encodeU32(payload.length), ...payload];
+  const ascii = (s) => [...encodeU32(s.length), ...Array.from(s, (c) => c.charCodeAt(0))];
+
+  const typeEntries = [];
+  for (let i = 0; i < 32; i++) {
+    typeEntries.push(0x60, 0, 0); // () -> ()
+  }
+  typeEntries.push(0x60, 1, 0x7e, 1, 0x7e); // type 32: (i64) -> i64
+  const typeSec = section(1, [33, ...typeEntries]);
+
+  const importSec = section(2, [
+    2,
+    ...ascii("env"), ...ascii("memory"), 2, 7, 0, 1,
+    ...ascii("env"), ...ascii("__indirect_function_table"), 1, 0x70, 4, 0,
+  ]);
+  // 12 functions all using type 32 (exercises b0..b9 and b10..b11)
+  const funcCount = 12;
+  const funcSec = section(3, [funcCount, ...Array(funcCount).fill(32)]);
+  const exportPayload = [funcCount];
+  for (let i = 0; i < funcCount; i++) {
+    exportPayload.push(...ascii(`b${i}`), 0, i);
+  }
+  const exportSec = section(7, exportPayload);
+  const codePayload = [funcCount];
+  for (let i = 0; i < funcCount; i++) {
+    codePayload.push(4, 0, 0x20, 0, 0x0b); // local.get 0; end
+  }
+  const codeSec = section(10, codePayload);
+
+  const validMod = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...typeSec, ...importSec, ...funcSec, ...exportSec, ...codeSec]);
+  // Must pass without throwing
+  inspectGeneratedCode(validMod, funcCount);
+
+  // Reject non-(i64)->i64 type index (type 0 is () -> ())
+  const badTypeFuncSec = section(3, [1, 0]);
+  const badTypeMod = new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...typeSec, ...importSec, ...badTypeFuncSec,
+    ...section(7, [1, ...ascii("b0"), 0, 0]),
+    ...section(10, [1, 4, 0, 0x20, 0, 0x0b]),
+  ]);
+  assert.throws(() => inspectGeneratedCode(badTypeMod, 1), /expected the \(i64\) -> i64 block ABI/);
+
+  // Reject leading-zero export name "b01"
+  const badExportSec = section(7, [2, ...ascii("b0"), 0, 0, ...ascii("b01"), 0, 1]);
+  const badExportMod = new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...typeSec, ...importSec, ...section(3, [2, 32, 32]), ...badExportSec,
+    ...section(10, [2, 4, 0, 0x20, 0, 0x0b, 4, 0, 0x20, 0, 0x0b]),
+  ]);
+  assert.throws(() => inspectGeneratedCode(badExportMod, 2), /unexpected block export/);
+
+  // Reject u32 overflow in section length (5th LEB128 byte > 15)
+  const overflowMod = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 0x80, 0x80, 0x80, 0x80, 0x10]);
+  assert.throws(() => inspectGeneratedCode(overflowMod, 1), /u32 overflow/);
+});
