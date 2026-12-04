@@ -9650,3 +9650,72 @@ test("VulkanWebGPUExecutor preserves >2GiB IB offsets, avoids copyNonShared allo
 
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor bounds entry.variants at 256 and bounds layout caches at 1024", () => {
+  const enc = new TextEncoder();
+  const vsCode = enc.encode(
+    `// WGSL\n@vertex fn main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }\n`,
+  );
+  const fsCode = enc.encode(
+    `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setVertexBuffer: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDev, canvas: { width: 16, height: 16 } });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsCode },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsCode },
+    { type: FexGpuVulkanOpcode.VK_CREATE_VERTEX_LAYOUT, layoutId: 5, strideBytes: 12, attributes: [{ location: 0, format: 106, offset: 0 }] },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2, vertexLayoutId: 5, depthEnable: true },
+  ]);
+  const entry = ex.state.pipelines.get(10);
+
+  // >256 distinct dynamic depthBias values bound entry.variants at 256
+  const varCmds = [
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 10 },
+  ];
+  for (let i = 1; i <= 260; i++) {
+    varCmds.push(
+      { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: i, clamp: 0, slopeFactor: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    );
+  }
+  varCmds.push({ type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS });
+  ex.executeBatch(varCmds);
+  assert.equal(entry.variants.size, 256);
+
+  // >1024 distinct descriptor set layouts / pipeline layouts bound caches at 1024
+  const layoutCmds = [];
+  for (let i = 0; i < 1030; i++) {
+    layoutCmds.push(
+      { type: FexGpuVulkanOpcode.VK_CREATE_DESCRIPTOR_SET_LAYOUT, layoutId: 100 + i, bindingCount: i + 1, flags: 0 },
+      { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 100 + i, setLayoutId: 100 + i, pushConstBytes: 16, flags: 0 },
+    );
+  }
+  ex.executeBatch(layoutCmds);
+  assert.equal(ex.state.bindGroupLayoutCache.size, 1024);
+  assert.equal(ex.state.pipelineLayoutCache.size, 1024);
+
+  ex.destroy();
+});
