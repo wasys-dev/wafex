@@ -1692,6 +1692,30 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         comp = mod.compare_reports(rep, mod.parse_boot_log_text(""))
         self.assertIn("- syscall_names: `202=futex, 435=clone3`", mod.format_compare_markdown(comp))
 
+    def test_fex_jit_trap_extraction_markdown_and_compare(self) -> None:
+        b_log = "\n".join(
+            [
+                "[+ 12.00s] [APP] [fex-jit-trap] firstSlot=1024 ord=6 funcs=12 frame=0x7ffffffedbc8 err=unreachable",
+                "[+ 12.10s] [APP] [fex-jit-trap] firstSlot=2048 ord=0 funcs=4 frame=0x7ffffffedaa0 err=memory access out of bounds",
+            ]
+        )
+        o_log = "[+ 10.00s] [APP] INPUT_PROBE_OK\n"
+        b_rep = mod.parse_boot_log_text(b_log)
+        o_rep = mod.parse_boot_log_text(o_log)
+        self.assertEqual(b_rep["jit_trap_count"], 2)
+        self.assertEqual(b_rep["jit_traps"][0]["first_slot"], 1024)
+        self.assertEqual(b_rep["jit_traps"][0]["ord"], 6)
+        self.assertEqual(b_rep["jit_traps"][0]["funcs"], 12)
+        self.assertEqual(b_rep["jit_traps"][0]["frame"], "0x7ffffffedbc8")
+        self.assertEqual(b_rep["jit_traps"][0]["err"], "unreachable")
+        self.assertEqual(b_rep["jit_traps"][1]["err"], "memory access out of bounds")
+        md = mod.format_markdown_report(b_rep)
+        self.assertIn("### JIT Traps (2)", md)
+        self.assertIn("firstSlot=1024 ord=6 funcs=12 frame=0x7ffffffedbc8 err=unreachable", md)
+        comp = mod.compare_reports(b_rep, o_rep)
+        self.assertEqual(comp["jit_traps"], {"baseline": 2, "optimized": 0, "delta": -2})
+        self.assertIn("- jit_traps: `2` -> `0` (delta `-2`)", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()

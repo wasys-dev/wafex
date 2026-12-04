@@ -62,6 +62,7 @@ RE_FEX_WL = re.compile(r"\[fex-wl(?:-guest)?\]\s+(.*)")
 RE_X_ERROR = re.compile(r"\bX Error of failed request:\s*(.+?)\s*$")
 RE_X_ERROR_OPCODE = re.compile(r"\bMajor opcode of failed request:\s*(.+?)\s*$")
 RE_X_ERROR_RESOURCE = re.compile(r"\bResource id in failed request:\s*(.+?)\s*$")
+RE_FEX_JIT_TRAP = re.compile(r"\[fex-jit-trap\]\s+(.*)")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
 RE_WGSL_GPU_WARN = re.compile(
@@ -426,6 +427,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wl_sids: set[int] = set()
     x_errors: list[dict[str, Any]] = []
     current_x_error: dict[str, Any] | None = None
+    jit_traps: list[dict[str, Any]] = []
+    jit_trap_count = 0
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -841,6 +844,23 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 current_x_error = None
             elif not any(tok in line for tok in ("Minor opcode of failed request:", "Serial number of failed request:", "Current serial number in output stream:")):
                 current_x_error = None
+        if m := RE_FEX_JIT_TRAP.search(line):
+            jit_trap_count += 1
+            raw_jt = m.group(1).strip()
+            prefix, err_sep, err_val = raw_jt.partition(" err=")
+            kv = parse_kv_fields(prefix if err_sep else raw_jt)
+            if len(jit_traps) < 20:
+                jit_traps.append(
+                    {
+                        "first_slot": _safe_int(kv["firstSlot"], 0) if "firstSlot" in kv else None,
+                        "ord": _safe_int(kv["ord"], 0) if "ord" in kv else None,
+                        "funcs": _safe_int(kv["funcs"], 0) if "funcs" in kv else None,
+                        "frame": kv.get("frame"),
+                        "err": err_val.strip() if err_sep else kv.get("err"),
+                        "raw": raw_jt,
+                        "ts_s": ts_s,
+                    }
+                )
 
     slow_sys_list = sorted(slow_by_sys_mod.values(), key=lambda x: (-x["ms"], x["sys"], x["module"]))
     slow_sys_by_nr_list = sorted(slow_by_nr.values(), key=lambda x: (-x["ms"], -x["count"], x["sys"]))
@@ -1145,6 +1165,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "startup_split": startup_split_summary,
         "wasm_trap_count": wasm_trap_count,
         "wasm_traps": wasm_trap_frames,
+        "jit_trap_count": jit_trap_count,
+        "jit_traps": jit_traps,
         "x_error_count": len(x_errors),
         "x_errors": x_errors,
         "x_error_warning": (
@@ -1528,6 +1550,10 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     o_xe = int(optimized.get("x_error_count") or len(optimized.get("x_errors") or []))
     if b_xe > 0 or o_xe > 0:
         comp["x_errors"] = {"baseline": b_xe, "optimized": o_xe, "delta": o_xe - b_xe}
+    b_jt = int(baseline.get("jit_trap_count") or len(baseline.get("jit_traps") or []))
+    o_jt = int(optimized.get("jit_trap_count") or len(optimized.get("jit_traps") or []))
+    if b_jt > 0 or o_jt > 0:
+        comp["jit_traps"] = {"baseline": b_jt, "optimized": o_jt, "delta": o_jt - b_jt}
     b_by_sys = (baseline.get("slow_sys") or {}).get("by_sys") or {}
     o_by_sys = (optimized.get("slow_sys") or {}).get("by_sys") or {}
     if b_by_sys or o_by_sys:
@@ -1803,6 +1829,14 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
         for tf in traps:
             lines.append(f"- `{tf['raw']}`")
+    if report.get("jit_traps"):
+        jts = report["jit_traps"]
+        lines += [
+            "",
+            f"### JIT Traps ({report.get('jit_trap_count', len(jts))})",
+        ]
+        for jt in jts:
+            lines.append(f"- `{jt['raw']}`")
     if report.get("x_errors"):
         xes = report["x_errors"]
         lines += [
@@ -1993,6 +2027,9 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     xe_comp = comp.get("x_errors")
     if isinstance(xe_comp, dict):
         lines.append(f"- x_errors: `{xe_comp.get('baseline')}` -> `{xe_comp.get('optimized')}` (delta `{xe_comp.get('delta'):+d}`)")
+    jt_comp = comp.get("jit_traps")
+    if isinstance(jt_comp, dict):
+        lines.append(f"- jit_traps: `{jt_comp.get('baseline')}` -> `{jt_comp.get('optimized')}` (delta `{jt_comp.get('delta'):+d}`)")
     top3 = comp.get("slow_sys_top3")
     if isinstance(top3, list) and top3:
         lines += [
