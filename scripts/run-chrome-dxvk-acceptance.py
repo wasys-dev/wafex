@@ -103,6 +103,7 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 CUBE_PROFILES = {"d3d9-cube", "d3d11-cube", "d3d11-scene"}
+D3D11_SCENE_INTERACTIVE_CLEAR_RGB = (25, 191, 89)
 PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
 PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe", "startup-split"}
 
@@ -288,17 +289,21 @@ def verify_triangle_png_file(png_path: Path) -> dict[str, object]:
         return {"ok": False, "error": str(exc), "path": str(png_path)}
 
 
-def verify_cube_png_file(png_path: Path) -> dict[str, object]:
+def verify_cube_png_file(png_path: Path, bg_color: tuple[int, int, int] | None = None) -> dict[str, object]:
     try:
         mod = _get_verify_cube_pixels_module()
         width, height, rgb = mod.load_image_rgb(png_path)
+        if bg_color is not None:
+            return mod.verify_cube_pixels(width, height, rgb, bg_color=bg_color)
         return mod.verify_cube_pixels(width, height, rgb)
     except Exception as exc:
         return {"ok": False, "error": str(exc), "path": str(png_path)}
 
 
-def verify_profile_png_file(png_path: Path, profile: str) -> dict[str, object]:
+def verify_profile_png_file(png_path: Path, profile: str, interactive: bool = False) -> dict[str, object]:
     if profile in CUBE_PROFILES:
+        if profile == "d3d11-scene" and interactive:
+            return verify_cube_png_file(png_path, bg_color=D3D11_SCENE_INTERACTIVE_CLEAR_RGB)
         return verify_cube_png_file(png_path)
     return verify_triangle_png_file(png_path)
 
@@ -465,6 +470,7 @@ def _evaluate_single_round(
     profile: str,
     failures: list[str],
     geom_failures: list[str] | None = None,
+    interactive: bool = False,
 ) -> None:
     prefix = f"round {r.get('round', idx + 1)}: "
     if r.get("result") != "PASS":
@@ -502,7 +508,7 @@ def _evaluate_single_round(
         _evaluate_geometry_check(r.get("geometry_check"), prefix, gf)
         pixel_check = r.get("pixel_check")
         if pixel_check is None and isinstance(r.get("png_path"), str) and r["png_path"]:
-            pixel_check = verify_profile_png_file(Path(r["png_path"]), profile)
+            pixel_check = verify_profile_png_file(Path(r["png_path"]), profile, interactive=interactive)
             r["pixel_check"] = pixel_check
         if pixel_check is not None:
             if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
@@ -595,7 +601,7 @@ def evaluate_acceptance(
                 seen_round_nums.add(r_num)
             round_geom_failures: list[str] = []
             _evaluate_single_round(
-                r, idx, effective_markers, require_gpu_presents, mode, profile, failures, round_geom_failures
+                r, idx, effective_markers, require_gpu_presents, mode, profile, failures, round_geom_failures, interactive=eff_interactive
             )
             geom_failures.extend(round_geom_failures)
             if len(round_geom_failures) == 0:
@@ -701,7 +707,7 @@ def evaluate_acceptance(
         if profile in PIXEL_PROFILES and mode == "accept":
             pixel_check = payload.get("pixel_check")
             if pixel_check is None and isinstance(payload.get("png_path"), str) and payload["png_path"]:
-                pixel_check = verify_profile_png_file(Path(payload["png_path"]), profile)
+                pixel_check = verify_profile_png_file(Path(payload["png_path"]), profile, interactive=eff_interactive)
                 payload["pixel_check"] = pixel_check
             if pixel_check is not None and (not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True):
                 err_detail = (
@@ -2192,7 +2198,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         if r_path is not None and r_path.is_file():
                             r_entry["png_path"] = str(r_path)
                             if args.profile in PIXEL_PROFILES:
-                                r_entry["pixel_check"] = verify_profile_png_file(r_path, args.profile)
+                                r_entry["pixel_check"] = verify_profile_png_file(r_path, args.profile, interactive=bool(args.interactive))
                 capture_canvas_png(args.capture_png)
             try:
                 cdp_session.detach()

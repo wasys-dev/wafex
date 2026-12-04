@@ -4068,3 +4068,56 @@ print(json.dumps({"results": results, "attempts": injected.get(1), "cdp_calls": 
   assert.equal(data.attempts, 8);
   assert.equal(data.cdp_calls, 8 * 5);
 });
+
+test("verify_profile_png_file checks active (25, 191, 89) background for interactive d3d11-scene", () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "fex-interactive-px-"));
+  try {
+    const pyCheck = `
+import importlib.util, json
+from pathlib import Path
+from PIL import Image
+
+spec = importlib.util.spec_from_file_location("run_chrome_dxvk_acceptance", ${JSON.stringify(SCRIPT)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+def make_scene(bg_rgb, path):
+    im = Image.new("RGB", (256, 256), bg_rgb)
+    # Draw 4 colored quadrants in the center so silhouette and colors checks pass
+    for y in range(64, 128):
+        for x in range(64, 128):
+            im.putpixel((x, y), (220, 30, 30))
+        for x in range(128, 192):
+            im.putpixel((x, y), (30, 220, 30))
+    for y in range(128, 192):
+        for x in range(64, 128):
+            im.putpixel((x, y), (30, 30, 220))
+        for x in range(128, 192):
+            im.putpixel((x, y), (220, 220, 30))
+    im.save(path)
+
+active_png = Path(${JSON.stringify(join(tmpDir, "active.png"))})
+idle_png = Path(${JSON.stringify(join(tmpDir, "idle.png"))})
+make_scene((25, 191, 89), active_png)
+make_scene((16, 32, 64), idle_png)
+
+res_active = mod.verify_profile_png_file(active_png, "d3d11-scene", interactive=True)
+res_idle_as_interactive = mod.verify_profile_png_file(idle_png, "d3d11-scene", interactive=True)
+res_idle = mod.verify_profile_png_file(idle_png, "d3d11-scene", interactive=False)
+print(json.dumps({
+    "active_ok": res_active.get("ok"),
+    "active_clear": res_active.get("clearRgb"),
+    "idle_as_interactive_ok": res_idle_as_interactive.get("ok"),
+    "idle_ok": res_idle.get("ok"),
+}))
+`;
+    const rawOut = execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }).trim().split(/\r?\n/);
+    const data = JSON.parse(rawOut[rawOut.length - 1]);
+    assert.equal(data.active_ok, true);
+    assert.deepEqual(data.active_clear, [25, 191, 89]);
+    assert.equal(data.idle_as_interactive_ok, false);
+    assert.equal(data.idle_ok, true);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
