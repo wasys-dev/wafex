@@ -351,6 +351,102 @@ void TestMultiExitSharedTailExit(const char* OutWasmPath) {
   }
 }
 
+void TestCompat32AddressSizeBlock() {
+  SyntheticIR Builder;
+  Builder.InitHeader();
+
+  auto SetReg = [&](FEXCore::IR::OrderedNodeWrapper Wrap, FEXCore::IR::RegClass Class, uint8_t Reg) {
+    auto* Node = reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + Wrap.NodeOffset);
+    Node->Reg = FEXCore::IR::PhysicalRegister(Class, Reg).Raw;
+  };
+
+  FEXCore::IR::IROp_CodeBlock* B0 = nullptr;
+  auto B0W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B0);
+  B0->EntryPoint = true;
+  B0->GuestBlockBoundary = true;
+  B0->GuestEntryOffset = 0;
+
+  FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+  auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin0);
+  B0->Begin = Begin0W;
+
+  FEXCore::IR::IROp_InlineConstant* Sel = nullptr;
+  auto SelW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i32Bit, 0, &Sel);
+  Sel->Constant = 0x23ULL;
+
+  FEXCore::IR::IROp_WasmLoadSegmentDescriptor* Seg = nullptr;
+  auto SegW = Builder.AppendOp(FEXCore::IR::IROps::OP_WASMLOADSEGMENTDESCRIPTOR, FEXCore::IR::OpSize::i64Bit, 1, &Seg);
+  Seg->Selector = SelW;
+  Seg->SegmentReg = 0x100; // FLAG_FS_PREFIX
+  SetReg(SegW, FEXCore::IR::RegClass::GPR, 0);
+
+  FEXCore::IR::IROp_InlineConstant* Base = nullptr;
+  auto BaseW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i32Bit, 0, &Base);
+  Base->Constant = 0x1000ULL;
+
+  FEXCore::IR::IROp_LoadMem* Load = nullptr;
+  auto LoadW = Builder.AppendOp(FEXCore::IR::IROps::OP_LOADMEM, FEXCore::IR::OpSize::i32Bit, 2, &Load);
+  Load->Class = FEXCore::IR::RegClass::GPR;
+  Load->Addr = BaseW;
+  Load->Offset = SegW;
+  Load->OffsetType = FEXCore::IR::MemOffsetType::UXTW;
+  Load->OffsetScale = 1;
+  Load->Align = FEXCore::IR::OpSize::i32Bit;
+  SetReg(LoadW, FEXCore::IR::RegClass::GPR, 1);
+
+  FEXCore::IR::IROp_StoreMem* Store = nullptr;
+  auto StoreW = Builder.AppendOp(FEXCore::IR::IROps::OP_STOREMEM, FEXCore::IR::OpSize::i32Bit, 3, &Store);
+  Store->Class = FEXCore::IR::RegClass::GPR;
+  Store->Value = LoadW;
+  Store->Addr = BaseW;
+  Store->Offset = SegW;
+  Store->OffsetType = FEXCore::IR::MemOffsetType::UXTW;
+  Store->OffsetScale = 1;
+  Store->Align = FEXCore::IR::OpSize::i32Bit;
+
+  FEXCore::IR::IROp_InlineEntrypointOffset* NextRIP = nullptr;
+  auto NextRIPW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET, FEXCore::IR::OpSize::i32Bit, 0, &NextRIP);
+  NextRIP->Offset = 0x10;
+
+  FEXCore::IR::IROp_ExitFunction* Exit0 = nullptr;
+  auto Exit0W = Builder.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, 1, &Exit0);
+  Exit0->NewRIP = NextRIPW;
+  Exit0->Hint = FEXCore::IR::BranchHint::None;
+
+  FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+  auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+  End0->BlockHeader = B0W;
+
+  Builder.LinkNext(Begin0W, SelW);
+  Builder.LinkNext(SelW, SegW);
+  Builder.LinkNext(SegW, BaseW);
+  Builder.LinkNext(BaseW, LoadW);
+  Builder.LinkNext(LoadW, StoreW);
+  Builder.LinkNext(StoreW, NextRIPW);
+  Builder.LinkNext(NextRIPW, Exit0W);
+  Builder.LinkNext(Exit0W, End0W);
+  Builder.LinkBlock(B0W, End0W);
+
+  FEXCore::CPU::WasmSystemImports Imports;
+  Imports.SegmentDescriptor = 10;
+  Imports.MemoryLoad = 20;
+  Imports.MemoryStore = 30;
+
+  const auto Res = FEXCore::CPU::CompileWasm64IR(
+    Builder.View(1, B0W), 0x100000ULL, false, std::nullopt, Imports, FEXCore::IR::OpSize::i32Bit);
+
+  assert(!Res.FunctionBody.empty());
+  assert(Res.GuestEntry == 0x100000ULL);
+  assert(Res.UsedImports.size() == 3);
+  assert(Res.UsedImports[0] == 10); // FEXWasmLoadSegmentDescriptor
+  assert(Res.UsedImports[1] == 20); // FEXWasmMemoryLoad
+  assert(Res.UsedImports[2] == 30); // FEXWasmMemoryStore
+  assert(CountPattern(Res.FunctionBody, {0x10, 0x00}) == 1);
+  assert(CountPattern(Res.FunctionBody, {0x10, 0x01}) == 1);
+  assert(CountPattern(Res.FunctionBody, {0x10, 0x02}) == 1);
+  assert(CountPattern(Res.FunctionBody, {0xa7, 0xad}) >= 2); // UXTW i32.wrap_i64 + i64.extend_i32_u
+}
+
 } // namespace
 
 int main(int Argc, char** Argv) {
@@ -363,6 +459,7 @@ int main(int Argc, char** Argv) {
   });
   TestSingleExitBudgetSingleLoadAndShortCircuit();
   TestMultiExitSharedTailExit(Argc >= 2 ? Argv[1] : nullptr);
+  TestCompat32AddressSizeBlock();
   std::puts("TestStepAIR: all pass");
   return 0;
 }
