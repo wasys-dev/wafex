@@ -283,6 +283,10 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
+    if not str(args.output).strip():
+        parser.error("--output must be non-empty")
+    if args.manifest_out and not str(args.manifest_out).strip():
+        parser.error("--manifest-out must be non-empty when provided")
     if args.timeout_ms is None:
         args.timeout_ms = 45000 if args.external else 15000
     if args.hold_ms < 0 or args.hold_ms > 0xFFFFFFFF:
@@ -291,13 +295,13 @@ def main() -> None:
         parser.error("--timeout-ms must be between 100 and 4294967295")
 
     out_path = pathlib.Path(args.output).resolve()
-    if not args.dry_run and out_path.exists() and out_path.is_dir():
+    if out_path.exists() and out_path.is_dir():
         parser.error(f"--output must not be a directory: {out_path}")
     manifest_path = pathlib.Path(args.manifest_out).resolve() if args.manifest_out else None
     if manifest_path is not None:
         if manifest_path.exists() and manifest_path.is_dir():
             parser.error(f"--manifest-out must not be a directory: {manifest_path}")
-        if not args.dry_run and manifest_path == out_path:
+        if manifest_path == out_path:
             parser.error(f"--manifest-out must differ from --output: {manifest_path}")
 
     defines = {
