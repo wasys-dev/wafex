@@ -3087,3 +3087,72 @@ test("OpfsBlockDevice exposes zeroPageReadHits and worker skippedZeroWrites in g
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockDevice multi-page read skips OPFS on knownZeroPages and avoids subarray on full cached pages", async () => {
+  const pageSize = 4096;
+  const capacity = 4 * pageSize;
+  const backing = new Uint8Array(capacity);
+  let syncReadCalls = 0;
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => capacity,
+            truncate() {},
+            read(dst, { at }) {
+              syncReadCalls += 1;
+              const slice = backing.subarray(at, at + dst.byteLength);
+              dst.set(slice, 0);
+              return slice.byteLength;
+            },
+            write(src, { at }) {
+              backing.set(src, at);
+              return src.byteLength;
+            },
+            flush() {},
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  const dev = await createOpfsBlockDevice({
+    name: "multi-page-zero-read.img",
+    capacity,
+    pageSize,
+    maxCachedBytes: 4 * pageSize,
+    storageRoot,
+    assumeZeroInit: true,
+  });
+
+  // 1. Multi-page uncached read across pages 0..2 skips syncHandle.read() synchronously
+  const out3 = new Uint8Array(3 * pageSize).fill(0xaa);
+  const readBytes = dev.read(0, out3);
+  assert.equal(readBytes, 3 * pageSize);
+  assert.equal(syncReadCalls, 0);
+  assert.equal(out3.every((b) => b === 0), true);
+  assert.equal(dev.getStats().zeroPageReadHits, 3);
+
+  // 2. Write pages 0..1 into cache, then multi-page full-page read avoids subarray()
+  await dev.write(0, new Uint8Array(2 * pageSize).fill(0x55));
+  const origSubarray = Uint8Array.prototype.subarray;
+  let fullPageSubarrayCalls = 0;
+  Uint8Array.prototype.subarray = function (...args) {
+    if (this.byteLength === pageSize && args[0] === 0 && args[1] === pageSize) {
+      fullPageSubarrayCalls += 1;
+    }
+    return origSubarray.apply(this, args);
+  };
+  try {
+    const out2 = new Uint8Array(2 * pageSize);
+    assert.equal(dev.read(0, out2), 2 * pageSize);
+    assert.equal(fullPageSubarrayCalls, 0);
+    assert.equal(out2.every((b) => b === 0x55), true);
+  } finally {
+    Uint8Array.prototype.subarray = origSubarray;
+  }
+
+  await dev.close();
+});
