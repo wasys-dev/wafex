@@ -48,6 +48,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPkeyFree64(
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMembarrier64(
   FEXCore::Core::CpuStateFrame* Frame, std::int32_t Cmd, std::uint32_t Flags) {
+  if (Frame == nullptr) {
+    return ErrorResult(EFAULT);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   if (Flags != 0) {
     return ErrorResult(EINVAL);
