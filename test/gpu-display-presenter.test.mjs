@@ -404,3 +404,48 @@ test("GpuDisplayPresenter preserves surface on resize during contextLost, comple
   assert.equal(compositor.getWindowCount(), 0);
   assert.equal(compositor.getActiveHandle(), null);
 });
+
+test("GpuDisplayPresenter reuses surface/texture on same-size create and caches alternating Canvas2D ImageData rects", () => {
+  // 1. WebGL2 same-dimension disp_surface_create reuses texture without delete/create
+  const gl = makeMockWebGL2Context();
+  const glCanvas = { width: 0, height: 0, getContext: (k) => (k === "webgl2" ? gl : null) };
+  const glPresenter = createGpuDisplayPresenter({ canvas: glCanvas });
+  assert.equal(glPresenter.disp_surface_create(1, 16, 16), true);
+  assert.equal(gl.calls.filter((c) => c[0] === "texImage2D").length, 1);
+  assert.equal(gl.calls.filter((c) => c[0] === "deleteTexture").length, 0);
+
+  assert.equal(glPresenter.disp_surface_create(1, 16, 16), true);
+  assert.equal(gl.calls.filter((c) => c[0] === "texImage2D").length, 1);
+  assert.equal(gl.calls.filter((c) => c[0] === "deleteTexture").length, 0);
+  glPresenter.destroy();
+
+  // 2. Canvas2D caches alternating dirty-rect and full-frame ImageData sizes
+  const ctx2d = makeMockCanvas2dContext();
+  const c2dCanvas = { width: 0, height: 0, getContext: (k) => (k === "2d" ? ctx2d : null) };
+  const origImageData = globalThis.ImageData;
+  let imageDataAllocs = 0;
+  globalThis.ImageData = class MockImageData {
+    constructor(w, h) {
+      imageDataAllocs += 1;
+      this.width = w;
+      this.height = h;
+      this.data = new Uint8ClampedArray(w * h * 4);
+    }
+  };
+  try {
+    const c2dPresenter = createGpuDisplayPresenter({ canvas: c2dCanvas, preferWebGL2: false });
+    assert.equal(c2dPresenter.disp_surface_create(1, 16, 16), true);
+    const full = new Uint8Array(16 * 16 * 4).fill(0x11);
+    const dirty = new Uint8Array(4 * 4 * 4).fill(0x22);
+    assert.equal(c2dPresenter.disp_surface_present(1, 0, 0, 16, 16, full), true);
+    assert.equal(c2dPresenter.disp_surface_present(1, 2, 2, 4, 4, dirty), true);
+    assert.equal(c2dPresenter.disp_surface_present(1, 0, 0, 16, 16, full), true);
+    assert.equal(c2dPresenter.disp_surface_present(1, 4, 4, 4, 4, dirty), true);
+    assert.equal(imageDataAllocs, 2);
+    assert.equal(ctx2d.puts.length, 4);
+    c2dPresenter.destroy();
+  } finally {
+    if (origImageData === undefined) delete globalThis.ImageData;
+    else globalThis.ImageData = origImageData;
+  }
+});
