@@ -938,9 +938,14 @@ import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-# Simulate an older already-patched index.js with 2048 dirtyThresh / 256 maxPre / unconditional forceRebuild
+# Simulate an older already-patched index.js with 8192 dirtyThresh / 1024 maxPre / 2048 maxMods / 4096 delete threshold
 p_cur, _ = m.patch_compiled_index_js(stub)
-p_old = p_cur.replace("rawDirtyThresh : 8192", "rawDirtyThresh : 2048").replace("Math.floor(rawMaxPre) : 1024", "Math.floor(rawMaxPre) : 256")
+p_old = (
+    p_cur.replace("rawDirtyThresh : 16384", "rawDirtyThresh : 8192")
+    .replace("Math.floor(rawMaxPre) : 4096", "Math.floor(rawMaxPre) : 1024")
+    .replace("Math.floor(rawMaxMods) : 4096", "Math.floor(rawMaxMods) : 2048")
+    .replace("deletedHashes?.size || 0) >= 8192", "deletedHashes?.size || 0) >= 4096")
+)
 p1, ch1 = m.patch_compiled_index_js(p_old)
 p2, ch2 = m.patch_compiled_index_js(p1)
 print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
@@ -949,9 +954,10 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
   assert.equal(upg.ch1, true);
   assert.equal(upg.ch2, false);
   assert.equal(upg.same12, true);
-  assert.ok(upg.p1.includes("rawDirtyThresh : 8192"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 1024"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 2048"));
+  assert.ok(upg.p1.includes("rawDirtyThresh : 16384"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 4096"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 4096"));
+  assert.ok(upg.p1.includes("deletedHashes?.size || 0) >= 8192"));
 
   // Verify < 4096 deletes do NOT set forceRebuild or trigger packedRebuilds
   const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
