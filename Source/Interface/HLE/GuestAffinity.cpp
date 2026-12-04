@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <limits>
 #include <memory>
@@ -30,6 +31,23 @@ struct FreeBuffer {
   }
 };
 using MallocBuffer = std::unique_ptr<std::byte, FreeBuffer>;
+
+constexpr std::size_t kStackCPUMaskBytes = 128;
+
+std::byte* AllocateCPUMaskBuffer(std::size_t Size, std::byte* StackBuffer, std::size_t StackCapacity, MallocBuffer& HeapBuffer,
+                                 bool ZeroInit = false) noexcept {
+  if (Size == 0) {
+    return nullptr;
+  }
+  if (Size <= StackCapacity) {
+    if (ZeroInit) {
+      std::memset(StackBuffer, 0, Size);
+    }
+    return StackBuffer;
+  }
+  HeapBuffer.reset(static_cast<std::byte*>(ZeroInit ? std::calloc(1, Size) : std::malloc(Size)));
+  return HeapBuffer.get();
+}
 
 uint64_t ErrorResult(int Error) noexcept {
   return static_cast<uint64_t>(-Error);
@@ -66,15 +84,17 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
   // returned byte count (the effective cpumask size); no host libc wrapper is
   // used because that wrapper returns zero instead of this count.
   std::size_t Capacity = std::min<std::size_t>(sizeof(unsigned long), KernelLength);
+  alignas(unsigned long) std::byte StackMask[kStackCPUMaskBytes];
+  MallocBuffer HeapMask {nullptr};
   for (;;) {
-    MallocBuffer HostMask {static_cast<std::byte*>(std::malloc(Capacity))};
-    if (!HostMask) {
+    std::byte* HostMask = AllocateCPUMaskBuffer(Capacity, StackMask, sizeof(StackMask), HeapMask);
+    if (HostMask == nullptr) {
       return ErrorResult(ENOMEM);
     }
 
     const long Result =
       FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(Capacity),
-                           static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
+                           static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
     if (Result < 0) {
       const int HostError = errno;
       if (HostError == EINVAL && Capacity < KernelLength) {
@@ -89,7 +109,7 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
     }
 
     if (Result != 0 &&
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask.get(), static_cast<std::size_t>(Result)) != 0) {
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, static_cast<std::size_t>(Result)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<uint64_t>(Result);
@@ -98,15 +118,17 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
 
 int QueryHostCPUMaskSize(uint32_t* MaskSize) noexcept {
   uint32_t Capacity = sizeof(unsigned long);
+  alignas(unsigned long) std::byte StackMask[kStackCPUMaskBytes];
+  MallocBuffer HeapMask {nullptr};
   for (;;) {
-    MallocBuffer HostMask {static_cast<std::byte*>(std::malloc(Capacity))};
-    if (!HostMask) {
+    std::byte* HostMask = AllocateCPUMaskBuffer(Capacity, StackMask, sizeof(StackMask), HeapMask);
+    if (HostMask == nullptr) {
       return ENOMEM;
     }
 
     const long Result =
       FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(::getpid()), static_cast<long>(Capacity),
-                           static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
+                           static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
     if (Result >= 0) {
       if (Result == 0 || static_cast<uint64_t>(Result) > Capacity) {
         return EIO;
@@ -261,13 +283,15 @@ uint64_t SchedGetAffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, ui
     }
   }
 
-  MallocBuffer HostMask {static_cast<std::byte*>(std::malloc(HostMaskSize))};
-  if (!HostMask) {
+  alignas(unsigned long) std::byte StackMask[kStackCPUMaskBytes];
+  MallocBuffer HeapMask {nullptr};
+  std::byte* HostMask = AllocateCPUMaskBuffer(HostMaskSize, StackMask, sizeof(StackMask), HeapMask);
+  if (HostMask == nullptr) {
     return ErrorResult(ENOMEM);
   }
   const long Result =
     FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
-                         static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
+                         static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -279,7 +303,7 @@ uint64_t SchedGetAffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, ui
   // compat_put_bitmap expands 32-bit words into host words, preserving the
   // same little-endian byte sequence; only retlen is copied to the guest.
   const std::size_t CopySize = std::min<std::size_t>(Size, HostMaskSize);
-  if (CopySize != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask.get(), CopySize) != 0) {
+  if (CopySize != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, CopySize) != 0) {
     return ErrorResult(EFAULT);
   }
   return CopySize;
@@ -297,8 +321,10 @@ uint64_t SchedSetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
     return ErrorResult(QueryError);
   }
 
-  MallocBuffer HostMask {static_cast<std::byte*>(std::calloc(1, HostMaskSize))};
-  if (!HostMask) {
+  alignas(unsigned long) std::byte StackMask[kStackCPUMaskBytes];
+  MallocBuffer HeapMask {nullptr};
+  std::byte* HostMask = AllocateCPUMaskBuffer(HostMaskSize, StackMask, sizeof(StackMask), HeapMask, true);
+  if (HostMask == nullptr) {
     return ErrorResult(ENOMEM);
   }
 
@@ -308,7 +334,7 @@ uint64_t SchedSetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
     CopySize = std::min<std::size_t>((static_cast<std::size_t>(Size) + 3) & ~std::size_t {3}, HostMaskSize);
   }
   if (CopySize != 0 &&
-      FEXWasmCopyFromUser(HostMask.get(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestMask)), CopySize) != 0) {
+      FEXWasmCopyFromUser(HostMask, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestMask)), CopySize) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -316,7 +342,7 @@ uint64_t SchedSetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
   // and CPU-availability checks after guest copyin has succeeded.
   const long Result =
     FEXWasm::HostSyscall(SYS_sched_setaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
-                         static_cast<long>(reinterpret_cast<uintptr_t>(HostMask.get())));
+                         static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);

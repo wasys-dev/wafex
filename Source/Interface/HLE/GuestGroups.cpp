@@ -126,13 +126,20 @@ FEXWasmGuestGetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
   // caller supplies a larger count. Keep the original Count for syscall
   // semantics while bounding the owned host buffer independently.
   const std::size_t Capacity = std::min<std::size_t>(static_cast<std::size_t>(Count), NGROUPS_MAX);
-  HostGroups Groups {static_cast<gid_t*>(std::malloc(Capacity * sizeof(gid_t)))};
-  if (!Groups) {
-    return ErrorResult(ENOMEM);
+  constexpr std::size_t kStackGroupCount = 32;
+  gid_t StackGroups[kStackGroupCount];
+  HostGroups HeapGroups {nullptr};
+  gid_t* GroupsPtr = StackGroups;
+  if (Capacity > kStackGroupCount) {
+    HeapGroups.reset(static_cast<gid_t*>(std::malloc(Capacity * sizeof(gid_t))));
+    if (!HeapGroups) {
+      return ErrorResult(ENOMEM);
+    }
+    GroupsPtr = HeapGroups.get();
   }
 
   errno = 0;
-  const long Result = RawGetgroups(Count, Groups.get());
+  const long Result = RawGetgroups(Count, GroupsPtr);
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -142,7 +149,7 @@ FEXWasmGuestGetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
   }
 
   const std::size_t Bytes = static_cast<std::size_t>(Result) * sizeof(gid_t);
-  if (Bytes != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestGroups)), Groups.get(), Bytes) != 0) {
+  if (Bytes != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestGroups)), GroupsPtr, Bytes) != 0) {
     return ErrorResult(EFAULT);
   }
   return static_cast<std::uint64_t>(Result);
@@ -169,13 +176,20 @@ FEXWasmGuestGetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
   }
 
   const std::size_t Capacity = std::min<std::size_t>(static_cast<std::size_t>(Count), NGROUPS_MAX);
-  HostGroups Groups {static_cast<gid_t*>(std::malloc(Capacity * sizeof(gid_t)))};
-  if (!Groups) {
-    return ErrorResult(ENOMEM);
+  constexpr std::size_t kStackGroupCount = 32;
+  gid_t StackGroups[kStackGroupCount];
+  HostGroups HeapGroups {nullptr};
+  gid_t* GroupsPtr = StackGroups;
+  if (Capacity > kStackGroupCount) {
+    HeapGroups.reset(static_cast<gid_t*>(std::malloc(Capacity * sizeof(gid_t))));
+    if (!HeapGroups) {
+      return ErrorResult(ENOMEM);
+    }
+    GroupsPtr = HeapGroups.get();
   }
 
   errno = 0;
-  const long Result = RawGetgroups(Count, Groups.get());
+  const long Result = RawGetgroups(Count, GroupsPtr);
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -187,7 +201,7 @@ FEXWasmGuestGetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
   const std::size_t GroupCount = static_cast<std::size_t>(Result);
   bool NeedsOverflowGID {};
   for (std::size_t Index = 0; Index < GroupCount; ++Index) {
-    NeedsOverflowGID |= Groups.get()[Index] > UINT16_MAX;
+    NeedsOverflowGID |= GroupsPtr[Index] > UINT16_MAX;
   }
   std::uint16_t OverflowGID {};
   if (NeedsOverflowGID) {
@@ -198,7 +212,7 @@ FEXWasmGuestGetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
   }
 
   for (std::size_t Index = 0; Index < GroupCount; ++Index) {
-    const gid_t Group = Groups.get()[Index];
+    const gid_t Group = GroupsPtr[Index];
     const std::uint16_t LegacyGroup = Group > UINT16_MAX ? OverflowGID : static_cast<std::uint16_t>(Group);
     const std::uint32_t EntryAddress = GuestGroups + static_cast<std::uint32_t>(Index * sizeof(LegacyGroup));
     if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(EntryAddress)), &LegacyGroup, sizeof(LegacyGroup)) != 0) {
