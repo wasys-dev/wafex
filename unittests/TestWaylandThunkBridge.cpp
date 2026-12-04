@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
+#include "FEXWasm/DisplayBridgeABI.h"
 #include "FEXWasm/WaylandBridgeABI.h"
 #include "ThunkLibs/libwayland-client/WaylandBridgeRuntime.h"
 #include "ThunkLibs/libwayland-client/WaylandThinABI.h"
+
+#include <cstddef>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -1930,6 +1933,37 @@ int main() {
     CHECK(stats.events_translated >= 4u);
 
     fex_wl_display_disconnect(dpy);
+  }
+
+  // Wave 188: verify FexDispEvent / FexWlEvent ABI wire layout matches DisplayImports.js
+  {
+    static_assert(sizeof(FexDispEvent) == 32, "FexDispEvent must be 32 bytes");
+    static_assert(offsetof(FexDispEvent, type) == 0);
+    static_assert(offsetof(FexDispEvent, timestamp_ms) == 4);
+    static_assert(offsetof(FexDispEvent, key_or_button) == 8);
+    static_assert(offsetof(FexDispEvent, modifiers) == 12);
+    static_assert(offsetof(FexDispEvent, x) == 16);
+    static_assert(offsetof(FexDispEvent, y) == 20);
+    static_assert(offsetof(FexDispEvent, dx) == 24);
+    static_assert(offsetof(FexDispEvent, dy) == 28);
+    static_assert(offsetof(FexDispEventRing, head) == 0);
+    static_assert(offsetof(FexDispEventRing, tail) == 4);
+    static_assert(offsetof(FexDispEventRing, capacity) == 8);
+    static_assert(offsetof(FexDispEventRing, events) == 16);
+    static_assert(sizeof(FexWlEvent) == 32, "FexWlEvent must be 32 bytes");
+    static_assert(offsetof(FexWlEvent, type) == 0);
+    static_assert(offsetof(FexWlEvent, timestamp_ms) == 4);
+    static_assert(offsetof(FexWlEvent, surface_id) == 8);
+    static_assert(offsetof(FexWlEvent, key_or_button) == 12);
+    static_assert(offsetof(FexWlEvent, state) == 16);
+    static_assert(offsetof(FexWlEvent, serial) == 20);
+    static_assert(offsetof(FexWlEvent, x) == 24);
+    static_assert(offsetof(FexWlEvent, y) == 28);
+    CHECK(FEX_DISP_EVENT_KEY_DOWN == 2u);
+    CHECK(FEX_DISP_EVENT_KEY_UP == 3u);
+    CHECK(FEX_DISP_EVENT_MOUSE_MOTION == 4u);
+    CHECK(FEX_DISP_EVENT_MOUSE_BUTTON_DOWN == 5u);
+    CHECK(FEX_DISP_EVENT_MOUSE_BUTTON_UP == 6u);
   }
 
   return 0;
