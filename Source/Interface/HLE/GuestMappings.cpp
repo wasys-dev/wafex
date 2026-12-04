@@ -6,8 +6,10 @@
 
 #include "FEXWasm/GuestAddressSpace.h"
 
+#include <array>
 #include <cerrno>
 #include <new>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -21,9 +23,19 @@ int FEXWasmPrepareGuestMappings(FEXCore::Context::Context* Context, const VMATra
 
   try {
     using Mapping = FEXCore::CPU::WasmGuestAddressSpace::Mapping;
-    std::vector<Mapping> Mappings;
-    Mappings.reserve(VMATracking.VMAs.size());
+    constexpr std::size_t kStackMappings = 64;
+    std::array<Mapping, kStackMappings> StackMappings {};
+    std::vector<Mapping> HeapMappings;
+    std::span<Mapping> Mappings;
+    const std::size_t Count = VMATracking.VMAs.size();
+    if (Count <= StackMappings.size()) {
+      Mappings = std::span<Mapping>(StackMappings.data(), Count);
+    } else {
+      HeapMappings.resize(Count);
+      Mappings = HeapMappings;
+    }
 
+    std::size_t Index = 0;
     for (const auto& [Base, VMA] : VMATracking.VMAs) {
       if (VMA.Base != Base) {
         return -EINVAL;
@@ -32,7 +44,7 @@ int FEXWasmPrepareGuestMappings(FEXCore::Context::Context* Context, const VMATra
       const uint32_t Protection = (VMA.Prot.Readable ? FEXCore::CPU::WasmGuestAddressSpace::Read : 0) |
                                   (VMA.Prot.Writable ? FEXCore::CPU::WasmGuestAddressSpace::Write : 0) |
                                   (VMA.Prot.Executable ? FEXCore::CPU::WasmGuestAddressSpace::Execute : 0);
-      Mappings.push_back({Base, VMA.Length, Protection});
+      Mappings[Index++] = {Base, VMA.Length, Protection};
     }
 
     auto* ContextImpl = static_cast<FEXCore::Context::ContextImpl*>(Context);

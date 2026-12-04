@@ -165,5 +165,34 @@ int main() {
   assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0x1000) == Err(ENOMEM));
   assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0) == 0);
 
+  // 13. WasmGuestAddressSpace::PrepareMappings boundary checks (empty, unaligned, overlapping, valid sorted publish).
+  {
+    FEXCore::CPU::WasmGuestAddressSpace SnapshotAS;
+    FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prep;
+    assert(SnapshotAS.PrepareMappings({}, Prep) == 0);
+    assert(SnapshotAS.PublishMappings(std::move(Prep)) == 0);
+    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Out;
+    assert(SnapshotAS.CaptureMappings(Out) == 0 && Out.empty());
+
+    const std::array<FEXCore::CPU::WasmGuestAddressSpace::Mapping, 1> Unaligned {
+      FEXCore::CPU::WasmGuestAddressSpace::Mapping {0x10001, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read},
+    };
+    assert(SnapshotAS.PrepareMappings(Unaligned, Prep) == -EINVAL);
+
+    const std::array<FEXCore::CPU::WasmGuestAddressSpace::Mapping, 2> Overlapping {
+      FEXCore::CPU::WasmGuestAddressSpace::Mapping {0x20000, 0x2000, FEXCore::CPU::WasmGuestAddressSpace::Read},
+      FEXCore::CPU::WasmGuestAddressSpace::Mapping {0x21000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read},
+    };
+    assert(SnapshotAS.PrepareMappings(Overlapping, Prep) == -EINVAL);
+
+    const std::array<FEXCore::CPU::WasmGuestAddressSpace::Mapping, 2> Valid {
+      FEXCore::CPU::WasmGuestAddressSpace::Mapping {0x20000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read},
+      FEXCore::CPU::WasmGuestAddressSpace::Mapping {0x22000, 0x2000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write},
+    };
+    assert(SnapshotAS.PrepareMappings(Valid, Prep) == 0);
+    assert(SnapshotAS.PublishMappings(std::move(Prep)) == 0);
+    assert(SnapshotAS.CaptureMappings(Out) == 0 && Out.size() == 2);
+  }
+
   return 0;
 }
