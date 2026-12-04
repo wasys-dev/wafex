@@ -4737,3 +4737,83 @@ test("run-chrome-dxvk-acceptance.py extract_startup_split_summary computes sub-s
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py extract_wow64_probe_summary parses WOW64_*_OK and [fex-compile-fail]", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-w231-"));
+  try {
+    const passEval = path.join(dir, "wow64-pass.eval.json");
+    const passOut = path.join(dir, "wow64-pass.summary.json");
+    fs.writeFileSync(
+      passEval,
+      JSON.stringify({
+        mode: "accept",
+        profile: "wow64-probe",
+        wow64_mode: "d3d11",
+        result: "PASS",
+        app_exit: 0,
+        page_errors: [],
+        markers: ["WOW64_CONSOLE_OK", "WOW64_GUI_OK", "WOW64_D3D9_OK", "WOW64_D3D11_OK", "WOW64_D3D11_PROBE_OK", "WOW64_PROBE_OK"],
+        console_text: [
+          "DXVK_RUNNER_START profile=wow64-probe marker=WOW64_PROBE_OK",
+          "WOW64_CONSOLE_OK",
+          "WOW64_GUI_OK",
+          "WOW64_D3D9_OK",
+          "WOW64_D3D11_OK",
+          "WOW64_D3D11_PROBE_OK",
+          "WOW64_PROBE_OK",
+          "DXVK_APP_EXIT=0",
+          "::vm-test::pass",
+        ].join("\n"),
+      }),
+      "utf8",
+    );
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passEval, "--profile", "wow64-probe", "--wow64-mode", "d3d11", "--json-out", passOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0, passRes.stderr);
+    const passSum = JSON.parse(fs.readFileSync(passOut, "utf8"));
+    assert.equal(passSum.ok, true);
+    assert.equal(passSum.wow64_probe.mode, "d3d11");
+    assert.equal(passSum.wow64_probe.probe_ok, true);
+    assert.equal(passSum.wow64_probe.console_ok, true);
+    assert.equal(passSum.wow64_probe.gui_ok, true);
+    assert.equal(passSum.wow64_probe.d3d9_ok, true);
+    assert.equal(passSum.wow64_probe.d3d11_ok, true);
+    assert.equal(passSum.wow64_probe.compile_fail_count, 0);
+
+    const failEval = path.join(dir, "wow64-fail.eval.json");
+    const failOut = path.join(dir, "wow64-fail.summary.json");
+    fs.writeFileSync(
+      failEval,
+      JSON.stringify({
+        mode: "accept",
+        profile: "wow64-probe",
+        result: "FAIL",
+        app_exit: 134,
+        page_errors: [],
+        markers: [],
+        console_text: [
+          "DXVK_RUNNER_START profile=wow64-probe marker=WOW64_PROBE_OK",
+          "[fex-compile-fail] tid=83 rip=0x7b012340 cs_idx=0x23 is64=0 bytes=55 89 e5",
+          "[fex-compile-fail] stage=CompileWasmBlock rip=0x7b012340 cs_idx=0x23 is64=0 wasm_status=missing_entrypoint",
+        ].join("\n"),
+      }),
+      "utf8",
+    );
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", failEval, "--profile", "wow64-probe", "--json-out", failOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    const failSum = JSON.parse(fs.readFileSync(failOut, "utf8"));
+    assert.equal(failSum.ok, false);
+    assert.equal(failSum.wow64_probe.probe_ok, false);
+    assert.equal(failSum.wow64_probe.compile_fail_count, 2);
+    assert.match(failSum.wow64_probe.compile_fails[0], /cs_idx=0x23/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
