@@ -143,6 +143,21 @@ const X86KernelTimespec64* CopyOptionalTimespec32(std::uint64_t GuestAddress, X8
   HostTimespec.Nanoseconds = GuestTimespec.Nanoseconds;
   return &HostTimespec;
 }
+
+constexpr std::size_t kStackMessageQueueBytes = 512;
+using MessageAllocation = std::unique_ptr<std::byte, decltype(&std::free)>;
+
+std::byte* AllocateMessageBuffer(std::size_t Size, std::byte* StackBuffer, std::size_t StackCapacity,
+                                 MessageAllocation& HeapBuffer) noexcept {
+  if (Size == 0) {
+    return nullptr;
+  }
+  if (Size <= StackCapacity) {
+    return StackBuffer;
+  }
+  HeapBuffer.reset(static_cast<std::byte*>(std::malloc(Size)));
+  return HeapBuffer.get();
+}
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqOpen64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName,
@@ -222,19 +237,19 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend64(FEXCor
   const auto* HostTimeout = CopyOptionalTimespec<X86KernelTimespec64>(GuestTimeout, Timeout);
 
   std::byte EmptyMessage {};
-  using MessageAllocation = std::unique_ptr<std::byte, decltype(&std::free)>;
+  std::byte StackMessage[kStackMessageQueueBytes];
   MessageAllocation HostMessage {nullptr, &std::free};
   const void* HostMessagePointer = &EmptyMessage;
   if (MessageLength != 0) {
     if (MessageLength > std::numeric_limits<std::size_t>::max()) {
       return ErrorResult(ENOMEM);
     }
-    HostMessage.reset(static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(MessageLength))));
-    if (!HostMessage) {
+    std::byte* BufferPtr = AllocateMessageBuffer(static_cast<std::size_t>(MessageLength), StackMessage, sizeof(StackMessage), HostMessage);
+    if (BufferPtr == nullptr) {
       return ErrorResult(ENOMEM);
     }
-    HostMessagePointer = CopyFromGuest(HostMessage.get(), GuestMessage, static_cast<std::size_t>(MessageLength)) ?
-                           static_cast<const void*>(HostMessage.get()) :
+    HostMessagePointer = CopyFromGuest(BufferPtr, GuestMessage, static_cast<std::size_t>(MessageLength)) ?
+                           static_cast<const void*>(BufferPtr) :
                            static_cast<const void*>(InvalidHostPointer<const std::byte>());
   }
 
@@ -260,16 +275,16 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedsend32(FEXCor
   const auto* HostTimeout = CopyOptionalTimespec32(GuestTimeout, Timeout);
 
   std::byte EmptyMessage {};
-  using MessageAllocation = std::unique_ptr<std::byte, decltype(&std::free)>;
+  std::byte StackMessage[kStackMessageQueueBytes];
   MessageAllocation HostMessage {nullptr, &std::free};
   const void* HostMessagePointer = &EmptyMessage;
   if (MessageLength != 0) {
-    HostMessage.reset(static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(MessageLength))));
-    if (!HostMessage) {
+    std::byte* BufferPtr = AllocateMessageBuffer(static_cast<std::size_t>(MessageLength), StackMessage, sizeof(StackMessage), HostMessage);
+    if (BufferPtr == nullptr) {
       return ErrorResult(ENOMEM);
     }
-    HostMessagePointer = CopyFromGuest(HostMessage.get(), GuestMessage, static_cast<std::size_t>(MessageLength)) ?
-                           static_cast<const void*>(HostMessage.get()) :
+    HostMessagePointer = CopyFromGuest(BufferPtr, GuestMessage, static_cast<std::size_t>(MessageLength)) ?
+                           static_cast<const void*>(BufferPtr) :
                            static_cast<const void*>(InvalidHostPointer<const std::byte>());
   }
 
@@ -295,18 +310,19 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive64(FEX
   const auto* HostTimeout = CopyOptionalTimespec<X86KernelTimespec64>(GuestTimeout, Timeout);
 
   std::byte EmptyMessage {};
-  using MessageAllocation = std::unique_ptr<std::byte, decltype(&std::free)>;
+  std::byte StackMessage[kStackMessageQueueBytes];
   MessageAllocation HostMessage {nullptr, &std::free};
   void* HostMessagePointer = &EmptyMessage;
+  std::byte* BufferPtr = nullptr;
   if (MessageCapacity != 0) {
     if (MessageCapacity > std::numeric_limits<std::size_t>::max()) {
       return ErrorResult(ENOMEM);
     }
-    HostMessage.reset(static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(MessageCapacity))));
-    if (!HostMessage) {
+    BufferPtr = AllocateMessageBuffer(static_cast<std::size_t>(MessageCapacity), StackMessage, sizeof(StackMessage), HostMessage);
+    if (BufferPtr == nullptr) {
       return ErrorResult(ENOMEM);
     }
-    HostMessagePointer = HostMessage.get();
+    HostMessagePointer = BufferPtr;
   }
 
   std::uint32_t Priority {};
@@ -328,7 +344,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive64(FEX
   if (HostPriority != nullptr && !CopyToGuest(GuestPriority, &Priority, sizeof(Priority))) {
     return ErrorResult(EFAULT);
   }
-  if (Result != 0 && !CopyToGuest(GuestMessage, HostMessage.get(), static_cast<std::size_t>(Result))) {
+  if (Result != 0 && !CopyToGuest(GuestMessage, BufferPtr, static_cast<std::size_t>(Result))) {
     return ErrorResult(EFAULT);
   }
   return static_cast<std::uint64_t>(Result);
@@ -346,15 +362,16 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive32(FEX
   const auto* HostTimeout = CopyOptionalTimespec32(GuestTimeout, Timeout);
 
   std::byte EmptyMessage {};
-  using MessageAllocation = std::unique_ptr<std::byte, decltype(&std::free)>;
+  std::byte StackMessage[kStackMessageQueueBytes];
   MessageAllocation HostMessage {nullptr, &std::free};
   void* HostMessagePointer = &EmptyMessage;
+  std::byte* BufferPtr = nullptr;
   if (MessageCapacity != 0) {
-    HostMessage.reset(static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(MessageCapacity))));
-    if (!HostMessage) {
+    BufferPtr = AllocateMessageBuffer(static_cast<std::size_t>(MessageCapacity), StackMessage, sizeof(StackMessage), HostMessage);
+    if (BufferPtr == nullptr) {
       return ErrorResult(ENOMEM);
     }
-    HostMessagePointer = HostMessage.get();
+    HostMessagePointer = BufferPtr;
   }
 
   std::uint32_t Priority {};
@@ -374,7 +391,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive32(FEX
   if (HostPriority != nullptr && !CopyToGuest(GuestPriority, &Priority, sizeof(Priority))) {
     return ErrorResult(EFAULT);
   }
-  if (Result != 0 && !CopyToGuest(GuestMessage, HostMessage.get(), static_cast<std::size_t>(Result))) {
+  if (Result != 0 && !CopyToGuest(GuestMessage, BufferPtr, static_cast<std::size_t>(Result))) {
     return ErrorResult(EFAULT);
   }
   return static_cast<std::uint64_t>(Result);
