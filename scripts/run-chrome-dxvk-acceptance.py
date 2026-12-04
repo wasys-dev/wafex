@@ -1708,6 +1708,66 @@ def read_input_probe_diagnostics(page: object) -> dict[str, object]:
         return {}
 
 
+def maybe_dispatch_input_probe(
+    *,
+    profile: str,
+    interactive: bool,
+    done_count: object,
+    console_lines: list[str],
+    round_console_start: int,
+    injected_attempts: dict[int, int],
+    last_push_count_by_round: dict[int, int],
+    not_ready_logged_rounds: set[int],
+    cdp_session: object,
+    page: object,
+) -> bool:
+    """Dispatch external CDP input if readiness marker is present for the current round."""
+    if not (profile == "input-probe" or (profile == "d3d11-scene" and interactive)):
+        return False
+    cur_round = (done_count + 1) if isinstance(done_count, int) else 1
+    cur_attempts = injected_attempts.get(cur_round, 0)
+    if not should_retry_input_probe(
+        console_lines,
+        round_console_start,
+        cur_attempts,
+        3,
+        interactive=interactive,
+    ):
+        return False
+    try:
+        if dispatch_input_probe_cdp(cdp_session, page):
+            inp_diag = read_input_probe_diagnostics(page)
+            push_count = inp_diag.get("pushCount")
+            ring_count = inp_diag.get("ringCount")
+            prev_push = last_push_count_by_round.get(cur_round, 0)
+            if isinstance(push_count, int):
+                last_push_count_by_round[cur_round] = push_count
+            next_attempts = cur_attempts + 1
+            injected_attempts[cur_round] = next_attempts
+            print(
+                f"INPUT_PROBE_CDP_DISPATCHED round={cur_round} "
+                f"attempt={next_attempts} "
+                f"pushCount={push_count} "
+                f"pushDelta={(push_count - prev_push) if isinstance(push_count, int) else 'na'} "
+                f"ringCount={ring_count} "
+                f"hasWayland={inp_diag.get('hasWaylandCompositor')}",
+                flush=True,
+            )
+            return True
+        if cur_round not in not_ready_logged_rounds:
+            not_ready_logged_rounds.add(cur_round)
+            c_info = inspect_input_probe_canvas(page)
+            print(
+                f"INPUT_PROBE_CDP_NOT_READY round={cur_round} "
+                f"width={c_info.get('width')} height={c_info.get('height')} "
+                f"hidden={c_info.get('hidden')} multiCanvasCount={c_info.get('multiCanvasCount')}",
+                flush=True,
+            )
+    except Exception as inp_err:
+        print(f"INPUT_PROBE_CDP_WARN: {inp_err}", file=sys.stderr, flush=True)
+    return False
+
+
 def _start_isolated_xvfb() -> tuple[subprocess.Popen[bytes] | None, str | None]:
     xvfb_bin = shutil.which("Xvfb")
     if not xvfb_bin:
@@ -2029,41 +2089,31 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                     r_path = round_png_path(args.capture_png, r_num)
                                     if capture_canvas_png(r_path):
                                         captured_rounds[r_num] = r_path
-                    if args.profile == "input-probe" or (args.profile == "d3d11-scene" and args.interactive):
-                        cur_round = (done_count + 1) if isinstance(done_count, int) else 1
-                        cur_attempts = injected_attempts.get(cur_round, 0)
-                        if should_retry_input_probe(console_lines, round_console_start, cur_attempts, 3, interactive=args.interactive):
-                            try:
-                                if dispatch_input_probe_cdp(cdp_session, page):
-                                    inp_diag = read_input_probe_diagnostics(page)
-                                    push_count = inp_diag.get("pushCount")
-                                    ring_count = inp_diag.get("ringCount")
-                                    prev_push = last_push_count_by_round.get(cur_round, 0)
-                                    if isinstance(push_count, int):
-                                        last_push_count_by_round[cur_round] = push_count
-                                    next_attempts = cur_attempts + 1
-                                    injected_attempts[cur_round] = next_attempts
-                                    print(
-                                        f"INPUT_PROBE_CDP_DISPATCHED round={cur_round} "
-                                        f"attempt={next_attempts} "
-                                        f"pushCount={push_count} "
-                                        f"pushDelta={(push_count - prev_push) if isinstance(push_count, int) else 'na'} "
-                                        f"ringCount={ring_count} "
-                                        f"hasWayland={inp_diag.get('hasWaylandCompositor')}",
-                                        flush=True,
-                                    )
-                                elif cur_round not in not_ready_logged_rounds:
-                                    not_ready_logged_rounds.add(cur_round)
-                                    c_info = inspect_input_probe_canvas(page)
-                                    print(
-                                        f"INPUT_PROBE_CDP_NOT_READY round={cur_round} "
-                                        f"width={c_info.get('width')} height={c_info.get('height')} "
-                                        f"hidden={c_info.get('hidden')} multiCanvasCount={c_info.get('multiCanvasCount')}",
-                                        flush=True,
-                                    )
-                            except Exception as inp_err:
-                                print(f"INPUT_PROBE_CDP_WARN: {inp_err}", file=sys.stderr, flush=True)
+                    maybe_dispatch_input_probe(
+                        profile=args.profile,
+                        interactive=args.interactive,
+                        done_count=done_count,
+                        console_lines=console_lines,
+                        round_console_start=round_console_start,
+                        injected_attempts=injected_attempts,
+                        last_push_count_by_round=last_push_count_by_round,
+                        not_ready_logged_rounds=not_ready_logged_rounds,
+                        cdp_session=cdp_session,
+                        page=page,
+                    )
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
+                    maybe_dispatch_input_probe(
+                        profile=args.profile,
+                        interactive=args.interactive,
+                        done_count=done_count,
+                        console_lines=console_lines,
+                        round_console_start=round_console_start,
+                        injected_attempts=injected_attempts,
+                        last_push_count_by_round=last_push_count_by_round,
+                        not_ready_logged_rounds=not_ready_logged_rounds,
+                        cdp_session=cdp_session,
+                        page=page,
+                    )
                     if profile_mismatch_error is not None:
                         break
                     if res.startswith(("PASS", "FAIL")):
@@ -2071,7 +2121,10 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     if time.time() - start >= max_wait:
                         timed_out = True
                         break
-                    time.sleep(2.0)
+                    if args.profile == "input-probe" or args.interactive:
+                        page.wait_for_timeout(500)
+                    else:
+                        time.sleep(2.0)
             except Exception as poll_err:
                 print(f"CHROME_POLL_ERROR: {poll_err}", file=sys.stderr, flush=True)
                 print(f"PAGE_ERRORS: {page_errors}", file=sys.stderr, flush=True)

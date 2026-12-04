@@ -3783,3 +3783,78 @@ print(json.dumps({
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py maybe_dispatch_input_probe runs before/after #result evaluate with 500ms wait_for_timeout", () => {
+  const pyCheck = `
+import contextlib, importlib.util, io, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class FakeLoc:
+    def bounding_box(self):
+        return {"x": 0.0, "y": 0.0, "width": 256.0, "height": 256.0}
+
+class FakePage:
+    def __init__(self, ready):
+        self.ready = ready
+    def evaluate(self, js):
+        if "ready:" in js or "multi-windows" in js:
+            return {"ready": self.ready, "selector": "#fex-display", "width": 256 if self.ready else 0, "height": 256 if self.ready else 0, "hidden": not self.ready, "multiCanvasCount": 0}
+        return {"inputStatus": "state=active", "pushCount": 5, "ringCount": 1, "hasWaylandCompositor": False, "inputState": None}
+    def locator(self, sel):
+        return FakeLoc()
+
+class FakeCdp:
+    def __init__(self):
+        self.calls = []
+    def send(self, m, p):
+        self.calls.append(m)
+
+cdp = FakeCdp()
+attempts = {}
+pushes = {}
+not_ready = set()
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    dispatched = mod.maybe_dispatch_input_probe(
+        profile="input-probe",
+        interactive=False,
+        done_count=0,
+        console_lines=["INPUT_PROBE_READY"],
+        round_console_start=0,
+        injected_attempts=attempts,
+        last_push_count_by_round=pushes,
+        not_ready_logged_rounds=not_ready,
+        cdp_session=cdp,
+        page=FakePage(True),
+    )
+    skipped_other = mod.maybe_dispatch_input_probe(
+        profile="d3d11-triangle",
+        interactive=False,
+        done_count=0,
+        console_lines=["INPUT_PROBE_READY"],
+        round_console_start=0,
+        injected_attempts={},
+        last_push_count_by_round={},
+        not_ready_logged_rounds=set(),
+        cdp_session=cdp,
+        page=FakePage(True),
+    )
+print(json.dumps({"dispatched": dispatched, "attempts": attempts, "pushes": pushes, "calls": len(cdp.calls), "skipped_other": skipped_other, "logs": buf.getvalue()}))
+`;
+  const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+  assert.equal(data.dispatched, true);
+  assert.equal(data.attempts["1"], 1);
+  assert.equal(data.pushes["1"], 5);
+  assert.equal(data.calls, 5);
+  assert.equal(data.skipped_other, false);
+  assert.match(data.logs, /INPUT_PROBE_CDP_DISPATCHED round=1 attempt=1 pushCount=5 pushDelta=5 ringCount=1/);
+
+  const accSrc = fs.readFileSync(ACCEPTANCE_PY, "utf8");
+  assert.match(
+    accSrc,
+    /maybe_dispatch_input_probe\([\s\S]*?res = page\.evaluate\([\s\S]*?maybe_dispatch_input_probe\(/,
+  );
+  assert.match(accSrc, /if args\.profile == "input-probe" or args\.interactive:\s+page\.wait_for_timeout\(500\)/);
+});
