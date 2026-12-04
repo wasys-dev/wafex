@@ -7,6 +7,8 @@ import { translateSpirvToWgsl } from "./SpirvToWgsl.js";
 const MAX_BIND_GROUP_CACHE = 4096;
 const MAX_RENDER_PIPELINE_CACHE = 1024;
 const MAX_SHADER_CACHE = 1024;
+const NON_PUSH_GROUP_STRIP_RE = /\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)\s*@binding\(\s*0\s*\)/g;
+const AT_GROUP_RE = /@group\s*\(/;
 const MAX_REMAPPED_SHADER_CACHE = 512;
 const MAX_SAMPLER_CACHE = 1024;
 const mapSamplerAddressMode = (m) =>
@@ -1554,6 +1556,7 @@ export function createVulkanWebGPUExecutor({
   const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
   const cmdBoundIndexBuffer = { buf: null, bufferId: 0, indexFormat: null, offset: 0 };
   const dynOffsetScratch = [0];
+  const unnormSetBindingsScratch = new Set();
   const cmdViewportScratch = { x: 0, y: 0, width: 0, height: 0, minDepth: 0, maxDepth: 1 };
   const cmdScissorScratch = { x: 0, y: 0, width: 0, height: 0 };
   const dynamicState = {
@@ -2903,20 +2906,22 @@ export function createVulkanWebGPUExecutor({
           entry.pipelineDesc.vertex?.buffers?.length > 0,
       );
       const negViewportY = Boolean(cmdViewport && cmdViewport.height < 0 && entry.vsWgsl);
-      const unnormSetBindings = new Set();
+      let unnormKey = "";
       if (state.unnormalizedSamplers.size > 0 && passBoundDescriptorSets.size > 0) {
+        unnormSetBindingsScratch.clear();
         for (const [setIndex, rec] of passBoundDescriptorSets.entries()) {
           const entries = rec.bg?.entriesByBinding;
           if (!entries) continue;
           for (const e of entries.values()) {
             if (e.kind === "sampler" && state.unnormalizedSamplers.has(e.samplerId)) {
-              unnormSetBindings.add(`${setIndex}:${e.binding}`);
+              unnormSetBindingsScratch.add(`${setIndex}:${e.binding}`);
             }
           }
         }
+        if (unnormSetBindingsScratch.size > 0) {
+          unnormKey = [...unnormSetBindingsScratch].sort().join(",");
+        }
       }
-      const unnormKey =
-        unnormSetBindings.size > 0 ? [...unnormSetBindings].sort().join(",") : "";
       const passHasDepth = !activeRenderPassDesc || Boolean(activeRenderPassDesc.depthStencilAttachment);
       const stripDepthForColorPass =
         !passHasDepth && Boolean(entry.pipelineDesc.depthStencil) && dynamicState.depthTestEnable !== true;
@@ -2944,7 +2949,7 @@ export function createVulkanWebGPUExecutor({
         hasDynamicStrides ||
         negViewportY ||
         stripDepthForColorPass ||
-        unnormSetBindings.size > 0 ||
+        unnormKey !== "" ||
         dynamicState.cullMode !== null ||
         dynamicState.frontFace !== null ||
         dynamicState.topology !== null ||
@@ -3104,25 +3109,25 @@ export function createVulkanWebGPUExecutor({
             vertex = { ...vertex, module: unflippedMod };
           }
         }
-        if (unnormSetBindings.size > 0 && typeof device.createShaderModule === "function") {
+        if (unnormKey !== "" && typeof device.createShaderModule === "function") {
           if (fragment && entry.fsWgsl) {
-            const patchedFs = normalizeUnnormalizedSamplersWgsl(entry.fsWgsl, unnormSetBindings);
+            const patchedFs = normalizeUnnormalizedSamplersWgsl(entry.fsWgsl, unnormSetBindingsScratch);
             if (patchedFs) {
               let patchedFsMod = state.remappedShaderModules.get(patchedFs);
               if (!patchedFsMod) {
                 patchedFsMod = device.createShaderModule({ code: patchedFs });
-                state.remappedShaderModules.set(patchedFs, patchedFsMod);
+                cacheSetBounded(state.remappedShaderModules, patchedFs, patchedFsMod, MAX_REMAPPED_SHADER_CACHE);
               }
               fragment = { ...fragment, module: patchedFsMod };
             }
           }
           if (vertex && activeVsWgsl) {
-            const patchedVs = normalizeUnnormalizedSamplersWgsl(activeVsWgsl, unnormSetBindings);
+            const patchedVs = normalizeUnnormalizedSamplersWgsl(activeVsWgsl, unnormSetBindingsScratch);
             if (patchedVs) {
               let patchedVsMod = state.remappedShaderModules.get(patchedVs);
               if (!patchedVsMod) {
                 patchedVsMod = device.createShaderModule({ code: patchedVs });
-                state.remappedShaderModules.set(patchedVs, patchedVsMod);
+                cacheSetBounded(state.remappedShaderModules, patchedVs, patchedVsMod, MAX_REMAPPED_SHADER_CACHE);
               }
               vertex = { ...vertex, module: patchedVsMod };
             }
@@ -3568,7 +3573,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               hash: compiled.hash,
               pushConstantGroup: compiled.pushConstantGroup ?? null,
             };
-            state.shaderModuleCache.set(compiled.hash, shaderEntry);
+            cacheSetBounded(state.shaderModuleCache, compiled.hash, shaderEntry, MAX_SHADER_CACHE);
             state.shaders.set(cmd.moduleId, shaderEntry);
           } catch (err) {
             state.shaders.delete(cmd.moduleId);
@@ -4693,7 +4698,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           });
           const hasNonPushGroup = (w) =>
             typeof w === "string" &&
-            /@group\s*\(/.test(w.replace(/\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s*\)\s*@binding\(\s*0\s*\)/g, ""));
+            AT_GROUP_RE.test(w.replace(NON_PUSH_GROUP_STRIP_RE, ""));
           const requiredVertexSlots = [];
           if (Array.isArray(pipelineDesc.vertex?.buffers)) {
             for (let slot = 0; slot < pipelineDesc.vertex.buffers.length; slot++) {

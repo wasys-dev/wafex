@@ -9426,3 +9426,77 @@ test("VulkanWebGPUExecutor bounds samplerCache at 1024 and deduplicates setIndex
   ex.destroy();
   assert.equal(ex.state.samplerCache.size, 0);
 });
+
+test("VulkanWebGPUExecutor avoids Set allocation in resolveDynamicGraphicsPipeline and bounds shaderModuleCache at 1024", () => {
+  const mockDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createSampler: () => ({}),
+    createTexture: (desc) => ({ desc, createView: () => ({ desc }), destroy: () => {} }),
+    createBuffer: (desc) => ({ size: desc.size, destroy: () => {} }),
+    createBindGroup: (desc) => ({ desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeTexture: () => {}, writeBuffer: () => {}, submit: () => {} },
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDevice });
+  const enc = new TextEncoder();
+  const vsCode = enc.encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n");
+  const fsCode = enc.encode("// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n");
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 16, height: 16, mipLevels: 1, format: 37, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsCode },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsCode },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 10, vsModuleId: 1, fsModuleId: 2 },
+  ]);
+
+  const OrigSet = globalThis.Set;
+  let setAllocs = 0;
+  globalThis.Set = class CountingSet extends OrigSet {
+    constructor(...args) {
+      setAllocs += 1;
+      super(...args);
+    }
+  };
+  try {
+    ex.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 16, height: 16, colorImageId: 1, clearColor: [0, 0, 0, 1] },
+      { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 10, bindPoint: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    ]);
+  } finally {
+    globalThis.Set = OrigSet;
+  }
+  assert.equal(setAllocs, 0);
+
+  // Verify shaderModuleCache is bounded at MAX_SHADER_CACHE (1024)
+  const shaderCmds = [];
+  for (let i = 0; i < 1030; i++) {
+    shaderCmds.push({
+      type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE,
+      moduleId: 100 + i,
+      code: enc.encode(`// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(${i}.0, 0.0, 0.0, 1.0); }\n`),
+    });
+  }
+  ex.executeBatch(shaderCmds);
+  assert.equal(ex.state.shaderModuleCache.size, 1024);
+
+  ex.destroy();
+  assert.equal(ex.state.shaderModuleCache.size, 0);
+});
