@@ -350,3 +350,29 @@ test("MultiWindowCompositor ignores negative x dirty rects and handles resize + 
   assert.equal(comp.getWindowCount(), 0);
   assert.deepEqual(Array.from(comp.getWindowIds()), []);
 });
+
+test("MultiWindowCompositor rejects operations after idempotent destroy()", () => {
+  const focusEvents = [];
+  const comp = createMultiWindowCompositor({
+    createPresenter: () => ({ destroy() {} }),
+    onFocus: (ev) => focusEvents.push(ev.handle),
+  });
+
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 4, height: 4 }), true);
+  assert.equal(comp.onSurfaceCreate({ handle: 2, width: 4, height: 4 }), true);
+  assert.deepEqual(focusEvents, [1, 2]);
+
+  // Destroying active window 2 promotes window 1
+  assert.equal(comp.onSurfaceDestroy({ handle: 2 }), true);
+  assert.equal(comp.getActiveHandle(), 1);
+
+  // destroy() is idempotent and blocks post-destroy operations
+  comp.destroy();
+  comp.destroy();
+  assert.deepEqual(focusEvents, [1, 2]);
+  assert.equal(comp.onSurfaceCreate({ handle: 3, width: 4, height: 4 }), false);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: 0, width: 4, height: 4, pixels: new Uint8Array(64) }), false);
+  assert.equal(comp.onSurfaceTitle(1, "After"), false);
+  assert.equal(comp.focusWindow(1), false);
+  assert.equal(comp.getWindowCount(), 0);
+});
