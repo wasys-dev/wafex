@@ -1152,3 +1152,82 @@ test("AudioImports shares streams across worker instances via sharedRegistrySab"
   audioB.retire();
   audioC.retire();
 });
+
+test("AudioImports sharedRegistrySab multi-worker edge cases: slot allocation/reuse, out-of-slots, invalid handles, generation bump, and callbacks", () => {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
+  const sharedRegistrySab = new SharedArrayBuffer(4096);
+  const openedA = [];
+  const openedC = [];
+  const chunksB = [];
+
+  const audioA = createAudioImports({
+    memory,
+    sharedRegistrySab,
+    maxStreams: 2,
+    onStreamOpen: (ev) => openedA.push(ev),
+  });
+  const audioB = createAudioImports({
+    memory,
+    sharedRegistrySab,
+    maxStreams: 2,
+    onPcmChunk: (c) => chunksB.push(c),
+  });
+  const audioC = createAudioImports({
+    memory,
+    sharedRegistrySab,
+    maxStreams: 2,
+    onStreamOpen: (ev) => openedC.push(ev),
+  });
+
+  const apiA = audioA.imports.fex_audio_v1;
+  const apiB = audioB.imports.fex_audio_v1;
+  const apiC = audioC.imports.fex_audio_v1;
+
+  // 1. Concurrent slot allocation across workers A and B + onStreamOpen callback
+  const h1 = apiA.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  const h2 = apiB.stream_open(44100, 1, FexAudioFormat.S16LE, 8192n, 256);
+  assert.equal(h1, 1);
+  assert.equal(h2, 2);
+  assert.equal(openedA.length, 1);
+  assert.equal(openedA[0].handle, 1);
+  assert.equal(openedA[0].sampleRate, 48000);
+
+  // 2. Out-of-slots (-ENOMEM = -12) across workers when maxStreams=2 is reached globally
+  assert.equal(apiC.stream_open(48000, 2, FexAudioFormat.F32LE, 12288n, 256), -12);
+  assert.equal(audioC.getStats().streamOpenCalls, 1);
+  assert.equal(audioC.getStats().streamOpenFailures, 1);
+
+  // 3. Invalid / out-of-range handles return -EBADF (-9) and increment writeNotifyEbadf
+  for (const badHandle of [0, -1, 999, 1.5]) {
+    assert.equal(apiB.stream_write_notify(badHandle, 8), -9);
+    assert.equal(apiB.stream_pause(badHandle, 1), -9);
+    assert.equal(apiB.stream_close(badHandle), -9);
+  }
+  assert.equal(audioB.getStats().writeNotifyEbadf, 4);
+
+  // 4. Worker B caches handle 1 (gen 1), Worker A closes handle 1, Worker C reopens slot 1 (gen 2) at 12288n
+  writeRingBytes(memory, 4096, 256, new Uint8Array(new Float32Array([0.25, -0.25]).buffer));
+  assert.equal(apiB.stream_write_notify(h1, 8), 8);
+  assert.equal(chunksB.length, 1);
+  assert.equal(chunksB[0].sampleRate, 48000);
+
+  assert.equal(apiA.stream_close(h1), 0);
+  const h1Reopened = apiC.stream_open(44100, 2, FexAudioFormat.F32LE, 12288n, 256);
+  assert.equal(h1Reopened, 1);
+  assert.equal(openedC.length, 1);
+  assert.equal(openedC[0].handle, 1);
+  assert.equal(openedC[0].sampleRate, 44100);
+
+  // Worker B detects generation bump on handle 1 and reads from the new ring (12288n, 44100 Hz)
+  writeRingBytes(memory, 12288, 256, new Uint8Array(new Float32Array([0.5, -0.5]).buffer));
+  assert.equal(apiB.stream_write_notify(1, 8), 8);
+  assert.equal(chunksB.length, 2);
+  assert.equal(chunksB[1].sampleRate, 44100);
+  assert.deepEqual(Array.from(chunksB[1].samples), [0.5, -0.5]);
+
+  assert.equal(apiC.stream_close(1), 0);
+  assert.equal(apiB.stream_close(h2), 0);
+  audioA.retire();
+  audioB.retire();
+  audioC.retire();
+});
