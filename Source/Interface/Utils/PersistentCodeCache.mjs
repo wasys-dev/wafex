@@ -688,6 +688,10 @@ export function createPersistentCodeCache({
             : null;
     if (!entries) return 0;
     const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
+    const now = idleEvictThresholdMs > 0 ? nowMs() : sampledNowMs;
+    if (idleEvictThresholdMs > 0) {
+      sampledNowMs = now;
+    }
     let installed = 0;
     let needsEvict = false;
     for (const pair of entries) {
@@ -704,7 +708,7 @@ export function createPersistentCodeCache({
         if (existing.module === null) {
           existing.module = mod;
           existing.lazy = false;
-          existing.lastUsedAt = sampledNowMs;
+          existing.lastUsedAt = now;
           nudger.track(mod);
           releaseEntryBytes(existing);
           installed += 1;
@@ -719,7 +723,7 @@ export function createPersistentCodeCache({
           packedU8: null,
           packedOff: 0,
           byteLength: 0,
-          lastUsedAt: sampledNowMs,
+          lastUsedAt: now,
         };
         mem.set(key, entry);
         nudger.track(mod);
