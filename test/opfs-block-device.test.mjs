@@ -2277,3 +2277,102 @@ test("OpfsBlockDevice concurrent read/write waits for in-flight dirty LRU evicti
     else globalThis.Worker = OriginalWorker;
   }
 });
+
+test("OpfsBlockDevice handles 4 GiB boundary offsets without 32-bit shift truncation", async () => {
+  const pageSize = 4096;
+  const sectorSize = 512;
+  const capacity = 4 * 1024 * 1024 * 1024; // 4 GiB (MAX_OPFS_DISK_BYTES)
+  const sparsePages = new Map();
+
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => capacity,
+            truncate() {},
+            read(dst, { at }) {
+              let done = 0;
+              while (done < dst.byteLength) {
+                const pos = at + done;
+                const p = Math.floor(pos / pageSize);
+                const off = pos - p * pageSize;
+                const chunk = Math.min(dst.byteLength - done, pageSize - off);
+                const page = sparsePages.get(p);
+                if (page) {
+                  dst.set(page.subarray(off, off + chunk), done);
+                } else {
+                  dst.fill(0, done, done + chunk);
+                }
+                done += chunk;
+              }
+              return dst.byteLength;
+            },
+            write(src, { at }) {
+              let done = 0;
+              while (done < src.byteLength) {
+                const pos = at + done;
+                const p = Math.floor(pos / pageSize);
+                const off = pos - p * pageSize;
+                const chunk = Math.min(src.byteLength - done, pageSize - off);
+                let page = sparsePages.get(p);
+                if (!page) {
+                  page = new Uint8Array(pageSize);
+                  sparsePages.set(p, page);
+                }
+                page.set(src.subarray(done, done + chunk), off);
+                done += chunk;
+              }
+              return src.byteLength;
+            },
+            flush() {},
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  const dev = await createOpfsBlockDevice({
+    name: "4gb-boundary.img",
+    capacity,
+    sectorSize,
+    pageSize,
+    maxCachedBytes: pageSize * 2,
+    storageRoot,
+  });
+
+  // Write page 0 first so we can verify high offsets near 4 GiB do not alias page 0.
+  await dev.write(0, new Uint8Array(pageSize).fill(0x11));
+
+  const offsetNear4GiB = capacity - pageSize * 2;
+  const offsetLastSector = capacity - sectorSize;
+
+  // Full-page write miss and partial-page write at the 4 GiB boundary.
+  await dev.write(offsetNear4GiB, new Uint8Array(pageSize).fill(0x44));
+  await dev.write(offsetLastSector, new Uint8Array(sectorSize).fill(0x55));
+
+  const stats = dev.getStats();
+  assert.equal(stats.evictions, 1);
+  assert.equal(stats.dirtySectorCount, pageSize / sectorSize + 1);
+
+  await dev.flush();
+  assert.equal(sparsePages.has(0), true);
+  assert.equal(sparsePages.has(Math.floor(offsetNear4GiB / pageSize)), true);
+  assert.equal(sparsePages.has(Math.floor(offsetLastSector / pageSize)), true);
+
+  const p0Out = new Uint8Array(pageSize);
+  const pNearOut = new Uint8Array(pageSize);
+  const pLastOut = new Uint8Array(sectorSize);
+  await dev.read(0, p0Out);
+  await dev.read(offsetNear4GiB, pNearOut);
+  await dev.read(offsetLastSector, pLastOut);
+
+  assert.equal(p0Out[0], 0x11);
+  assert.equal(pNearOut[0], 0x44);
+  assert.equal(pNearOut[pageSize - 1], 0x44);
+  assert.equal(pLastOut[0], 0x55);
+  assert.equal(pLastOut[sectorSize - 1], 0x55);
+
+  await dev.close();
+});
