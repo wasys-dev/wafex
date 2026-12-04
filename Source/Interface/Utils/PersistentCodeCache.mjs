@@ -323,6 +323,8 @@ export function createPersistentCodeCache({
       abiKey: expectedAbiKey,
       bytes: rawBytes,
       words: null,
+      packedU8: null,
+      packedOff: 0,
       byteLength: rawBytes.byteLength,
     };
     mem.set(key, entry);
@@ -417,6 +419,14 @@ export function createPersistentCodeCache({
     };
     const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
     const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
+    let expectedAbiBytes = null;
+    if (expectedAbiKey.length > 0) {
+      expectedAbiBytes = new Uint8Array(expectedAbiKey.length);
+      for (let k = 0; k < expectedAbiKey.length; k++) {
+        expectedAbiBytes[k] = expectedAbiKey.charCodeAt(k) & 0xff;
+      }
+    }
+    const expectedAbiLen = expectedAbiBytes ? expectedAbiBytes.byteLength : 0;
     const excessEnd = Math.max(0, rowCount - cap);
     let queuedDeletes = false;
     let off = 16;
@@ -440,9 +450,17 @@ export function createPersistentCodeCache({
         }
         continue;
       }
-      const rowAbiKey = abiLen > 0 ? decodeAscii(off, abiLen) : "";
+      let abiMatches = abiLen === expectedAbiLen;
+      if (abiMatches && expectedAbiLen > 0) {
+        for (let k = 0; k < expectedAbiLen; k++) {
+          if (u8[off + k] !== expectedAbiBytes[k]) {
+            abiMatches = false;
+            break;
+          }
+        }
+      }
       off += abiLen;
-      if (rowAbiKey !== expectedAbiKey) {
+      if (!abiMatches) {
         off = (off + bytesLen + 3) & ~3;
         if (hash) {
           evictions++;
@@ -453,11 +471,50 @@ export function createPersistentCodeCache({
         }
         continue;
       }
-      const bytes = u8.subarray(off, off + bytesLen);
+      const bytesOff = off;
       off = (off + bytesLen + 3) & ~3;
-      if (hydrateEntry(hash, rowAbiKey, bytes, earlyKeys, abiPrefix)) {
-        queuedDeletes = true;
+      if (
+        !hash ||
+        bytesLen < 8 ||
+        u8[bytesOff] !== 0x00 ||
+        u8[bytesOff + 1] !== 0x61 ||
+        u8[bytesOff + 2] !== 0x73 ||
+        u8[bytesOff + 3] !== 0x6d
+      ) {
+        if (hash) {
+          compileErrors++;
+          evictions++;
+          if (canPersist && !closed) {
+            queueDelete(hash);
+            queuedDeletes = true;
+          }
+        }
+        continue;
       }
+      const key =
+        abiPrefix && !hash.startsWith(abiPrefix)
+          ? toCacheKey(hash)
+          : hash;
+      if (earlyKeys && mem.has(key)) {
+        continue;
+      }
+      const entry = {
+        module: null,
+        lazy: true,
+        abiKey: expectedAbiKey,
+        bytes: null,
+        words: null,
+        packedU8: u8,
+        packedOff: bytesOff,
+        byteLength: bytesLen,
+      };
+      mem.set(key, entry);
+      if (persistedHashes.size < MAX_PERSISTED_HASHES) {
+        persistedHashes.add(key);
+      }
+      totalBytes += bytesLen;
+      retainedBytes += bytesLen;
+      hydratedEntries++;
     }
     finalizeHydration(earlyKeys, queuedDeletes);
   }
@@ -524,16 +581,18 @@ export function createPersistentCodeCache({
   })();
 
   function subRetainedBytes(entry) {
-    if (entry?.bytes) {
+    if (entry && (entry.bytes || entry.packedU8)) {
       retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
     }
   }
 
   function releaseEntryBytes(entry) {
-    if (entry?.bytes) {
+    if (entry && (entry.bytes || entry.packedU8)) {
       retainedBytes = Math.max(0, retainedBytes - entry.byteLength);
       entry.bytes = null;
       entry.words = null;
+      entry.packedU8 = null;
+      entry.packedOff = 0;
     }
   }
 
@@ -553,7 +612,7 @@ export function createPersistentCodeCache({
     }
     mem.set(hash, entry);
     totalBytes += entry.byteLength;
-    if (entry.bytes) retainedBytes += entry.byteLength;
+    if (entry.bytes || entry.packedU8) retainedBytes += entry.byteLength;
   }
 
   function trackIdbOp(promise) {
@@ -846,17 +905,32 @@ export function createPersistentCodeCache({
     }
   }
 
+  function entryBytesMatch(entry, bytes) {
+    if (entry.bytes) {
+      return bytesEqual(entry.bytes, bytes, entry.words);
+    }
+    if (entry.packedU8) {
+      return bytesEqual(
+        entry.packedU8.subarray(entry.packedOff, entry.packedOff + entry.byteLength),
+        bytes,
+        null,
+      );
+    }
+    return true;
+  }
+
   function materializeEntry(key, entry) {
     if (entry.module !== null) return entry.module;
-    if (!entry.lazy || !entry.bytes) {
+    if (!entry.lazy || (!entry.bytes && !entry.packedU8)) {
       evictEntry(key, true);
       return null;
     }
     const t0 = nowMs();
     let mod;
     try {
-      const compileBytes =
-        typeof SharedArrayBuffer !== "undefined" && entry.bytes.buffer instanceof SharedArrayBuffer
+      const compileBytes = entry.packedU8
+        ? entry.packedU8.slice(entry.packedOff, entry.packedOff + entry.byteLength)
+        : typeof SharedArrayBuffer !== "undefined" && entry.bytes.buffer instanceof SharedArrayBuffer
           ? new Uint8Array(entry.bytes)
           : entry.bytes;
       mod = compileModule(compileBytes);
@@ -884,7 +958,7 @@ export function createPersistentCodeCache({
       lastLen === len &&
       lastH1 === h1 &&
       lastH2 === h2 &&
-      (!lastEntry.bytes || bytesEqual(lastEntry.bytes, bytes, lastEntry.words))
+      entryBytesMatch(lastEntry, bytes)
     ) {
       const mod = lastEntry.module ?? materializeEntry(lastKey, lastEntry);
       if (mod !== null) {
@@ -898,7 +972,7 @@ export function createPersistentCodeCache({
     if (existing) {
       if ((existing.abiKey ?? "") !== expectedAbiKey || (existing.module == null && !existing.lazy)) {
         evictEntry(hash, existing.module == null);
-      } else if (!existing.bytes || bytesEqual(existing.bytes, bytes, existing.words)) {
+      } else if (entryBytesMatch(existing, bytes)) {
         const mod = existing.module ?? materializeEntry(hash, existing);
         if (mod !== null) {
           touchLru(hash, existing, true);
@@ -940,6 +1014,8 @@ export function createPersistentCodeCache({
       abiKey: expectedAbiKey,
       bytes: canPersist ? owned : null,
       words: null,
+      packedU8: null,
+      packedOff: 0,
       byteLength: owned.byteLength,
     };
     touchLru(hash, entry);
@@ -991,6 +1067,8 @@ export function createPersistentCodeCache({
       abiKey: expectedAbiKey,
       bytes: null,
       words: null,
+      packedU8: null,
+      packedOff: 0,
       byteLength,
     };
     touchLru(key, entry, false);

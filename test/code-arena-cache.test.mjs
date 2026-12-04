@@ -6304,3 +6304,70 @@ test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path 
     delete globalThis.__fexCodeCacheHostHydrateStats;
   }
 });
+
+test("PersistentCodeCache hydrateFromPackedBuffer byte-matches ABI, validates magic, and materializes lazily without subarray views", async () => {
+  const m0 = makeWasm64Module(101n);
+  const m1 = makeWasm64Module(102n);
+  const badMagic = new Uint8Array([0x01, 0x02, 0x03, 0x04, 1, 0, 0, 0]);
+  const abiKey = "abi-v1";
+  const rows = [
+    { hash: hashWasmBytes(m0), abi: abiKey, bytes: m0 },
+    { hash: hashWasmBytes(m1), abi: "abi-old", bytes: m1 }, // ABI mismatch -> evicted
+    { hash: "bad-magic", abi: abiKey, bytes: badMagic }, // bad magic -> evicted
+  ];
+  const enc = new TextEncoder();
+  const encoded = rows.map((r) => ({
+    hb: enc.encode(r.hash),
+    ab: enc.encode(r.abi),
+    rb: r.bytes,
+  }));
+  let totalBytes = 16;
+  for (const r of encoded) {
+    totalBytes += (12 + r.hb.byteLength + r.ab.byteLength + r.rb.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, encoded.length, true);
+  let off = 16;
+  for (const r of encoded) {
+    dv.setUint32(off, r.hb.byteLength, true);
+    dv.setUint32(off + 4, r.ab.byteLength, true);
+    dv.setUint32(off + 8, r.rb.byteLength, true);
+    off += 12;
+    u8.set(r.hb, off);
+    off += r.hb.byteLength;
+    u8.set(r.ab, off);
+    off += r.ab.byteLength;
+    u8.set(r.rb, off);
+    off += r.rb.byteLength;
+    off = (off + 3) & ~3;
+  }
+
+  let compiles = 0;
+  const cache = createPersistentCodeCache({
+    abiKey,
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: encoded.length }),
+    compileModule: (b) => {
+      compiles++;
+      assert.equal(b.buffer instanceof SharedArrayBuffer, false);
+      return new WebAssembly.Module(b);
+    },
+  });
+  await cache.ready;
+  const sReady = cache.getStats();
+  assert.equal(sReady.hydratedEntries, 1);
+  assert.equal(sReady.evictions, 2);
+  assert.equal(sReady.compileErrors, 1);
+  assert.equal(sReady.retainedBytes, m0.byteLength);
+  assert.equal(compiles, 0);
+
+  const mod0 = cache.getOrCompile(m0);
+  assert.ok(mod0 instanceof WebAssembly.Module);
+  assert.equal(compiles, 1);
+  assert.equal(cache.getStats().hits, 1);
+  assert.equal(cache.getStats().retainedBytes, 0);
+  await cache.close();
+});
