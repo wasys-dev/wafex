@@ -2323,3 +2323,44 @@ test("summarize-acceptance-runs.py renders swap_used_mib_delta and host_hydrate 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts hostHydrateStats from list-form codeCacheStats", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-cc-list-hh-"));
+  try {
+    const jsonPath = path.join(dir, "w178a-like.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 0,
+        codeCacheStats: [
+          { round: 1, phase: "live", hits: 100, misses: 200, totalCompileMs: 500.0 },
+          {
+            round: 1,
+            phase: "post-round",
+            entries: 24630,
+            hydratedEntries: 24630,
+            hostHydrateStats: { requests: 90, idbReads: 18, sharedHits: 72, lastRowCount: 24630, lastHydrateMs: 2002.9 },
+          },
+        ],
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 0 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--markdown-out", mdOut, "--out-json", jsonOut], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.rows[0].hostHydrateStats.requests, 90);
+    assert.equal(agg.rows[0].hostHydrateStats.lastRowCount, 24630);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| 90\/18\/72\/24630r\/2003ms \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
