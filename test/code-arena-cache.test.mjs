@@ -5674,3 +5674,32 @@ test("PersistentCodeCache fast-path hashWasmBytes, unaligned SAB bytesEqual, and
   assert.equal(seenBuffers.size, 1);
   await cache.close();
 });
+
+test("PersistentCodeCache getWholeBufferU32 handles aligned/unaligned slices and growable Wasm SharedArrayBuffer", async () => {
+  const mem = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const mod0 = makeWasm64Module(0n);
+  const view0 = new Uint8Array(mem.buffer, 64, mod0.byteLength);
+  view0.set(mod0);
+  const h0 = hashWasmBytes(view0);
+
+  // Unaligned slice of same bytes must produce identical hash
+  const unalignedBuf = new Uint8Array(mod0.byteLength + 3);
+  unalignedBuf.set(mod0, 3);
+  const unalignedView = unalignedBuf.subarray(3);
+  assert.equal(hashWasmBytes(unalignedView), h0);
+
+  const cache = createPersistentCodeCache({ compileModule: (b) => new WebAssembly.Module(b) });
+  await cache.ready;
+  const compiled = cache.getOrCompile(view0);
+  assert.ok(compiled instanceof WebAssembly.Module);
+
+  // Grow shared Wasm memory: cached whole-buffer Uint32Array must refresh cleanly
+  mem.grow(1);
+  const mod1 = makeWasm64Module(1n);
+  const view1 = new Uint8Array(mem.buffer, 65536 + 16, mod1.byteLength);
+  view1.set(mod1);
+  assert.equal(cache.getOrCompile(new Uint8Array(mem.buffer, 64, mod0.byteLength)), compiled);
+  assert.ok(cache.getOrCompile(view1) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().hits, 1);
+  await cache.close();
+});
