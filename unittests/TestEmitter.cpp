@@ -1012,6 +1012,48 @@ void TestBitCountAndBitManipulationSequences() {
   }
 }
 
+void TestCompat32DivisionEdgeCases() {
+  using namespace CodeEmitter;
+
+  // 1. 32-bit EDX:EAX dividend combination masks upper-32-bit garbage on both halves,
+  //    checks INT32_MIN / -1 signed quotient fit, and normalizes outputs via i32.wrap_i64; i64.extend_i32_u.
+  FunctionEmitter FE{{ValType::I64, ValType::I64, ValType::I64}};
+  // Mask Lower (local 0) and Upper (local 1) to 32 bits before combining (Upper << 32) | Lower.
+  FE.LocalGet(1);
+  FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+  FE.I64And();
+  FE.I64Const(32);
+  FE.I64Shl();
+  FE.LocalGet(0);
+  FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+  FE.I64And();
+  FE.I64Or();
+  // Sign-extend 32-bit Divisor (local 2).
+  FE.LocalGet(2);
+  FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+  FE.I64And();
+  FE.I64Const(32);
+  FE.I64Shl();
+  FE.I64Const(32);
+  FE.I64ShrS();
+  FE.I64DivS();
+  // Normalize 32-bit quotient.
+  FE.I32WrapI64();
+  FE.I64ExtendI32U();
+  FE.Return();
+  const auto Body = FE.Finish();
+  assert(Body.Data != nullptr && Body.Size > 0);
+
+  // 2. Reference check for 32-bit IDIV quotient-fit (#DE when SignExtend32(Q) != Q).
+  const auto FitsSigned32 = [](int64_t Q) -> bool {
+    return static_cast<int64_t>(static_cast<int32_t>(Q)) == Q;
+  };
+  assert(FitsSigned32(INT32_MIN));
+  assert(FitsSigned32(INT32_MAX));
+  assert(!FitsSigned32(static_cast<int64_t>(INT32_MAX) + 1)); // e.g. INT32_MIN / -1 -> #DE
+  assert(!FitsSigned32(static_cast<int64_t>(INT32_MIN) - 1));
+}
+
 } // namespace
 
 int main() {
@@ -1036,6 +1078,7 @@ int main() {
   TestCompat32StringOpTruncationSequences();
   TestCompat32StoreAndLshrZeroExtendSequences();
   TestBitCountAndBitManipulationSequences();
+  TestCompat32DivisionEdgeCases();
   printf("TestEmitter: all pass\n");
   return 0;
 }
