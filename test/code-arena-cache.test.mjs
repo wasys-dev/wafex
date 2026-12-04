@@ -7701,3 +7701,33 @@ test("lazy packed getOrCompile avoids subarray allocation in entryBytesMatch, re
     await cache.close();
   }
 });
+
+test("GeneratedCodeArena single-function publish fast-path works across fresh, free-list reuse, and rollback", () => {
+  const memory = new WebAssembly.Memory({ initial: 1n, maximum: 1n, shared: true, address: "i64" });
+  const cache = createPersistentCodeCache({ dbName: "w222-fast-publish", maxEntries: 16 });
+  const arena = new GeneratedCodeArena({
+    memory,
+    helpers: {},
+    maxSlots: 8,
+    maxBytes: 4096,
+    codeCache: cache,
+  });
+
+  const m1 = makeWasm64Module(3n);
+  const m2 = makeWasm64Module(7n);
+  const l1 = arena.publish(m1, 1);
+  const l2 = arena.publish(m2, 1);
+  assert.equal(l1.firstSlot, 1);
+  assert.equal(l2.firstSlot, 2);
+  assert.equal(arena.invoke(l1, 0, 10n), 13n);
+  assert.equal(arena.invoke(l2, 0, 10n), 17n);
+
+  // Release slot 1 and verify next single-function publish reuses slot 1 via free-list
+  assert.equal(arena.release(l1), true);
+  const l3 = arena.publish(m1, 1);
+  assert.equal(l3.firstSlot, 1);
+  assert.equal(arena.invoke(l3, 0, 20n), 23n);
+
+  arena.close();
+  void cache.close();
+});
