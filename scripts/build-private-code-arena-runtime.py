@@ -1141,6 +1141,9 @@ def patch_compiled_worker_js(worker_text):
         and "setTimeout(() => finish(null), 30000)" in worker_text
         and "let ch = null;" in worker_text
         and "module_requests_code_cache" in worker_text
+        and "await_shared_code_cache_ready(init?.module)" not in worker_text
+        and "await_shared_code_cache_ready(message?.module)" not in worker_text
+        and ("user?.module ?? " in worker_text or "await await_shared_code_cache_ready(" not in worker_text)
         and "supportsPacked" in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
     ):
@@ -1473,6 +1476,24 @@ const emit_code_cache_stats = (cache) => {
                     : null,"""
     if old_unhoisted_hydrate in patched:
         patched = patched.replace(old_unhoisted_hydrate, new_hoisted_hydrate, 1)
+    if 'ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);' in patched:
+        patched = patched.replace(
+            'ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);',
+            'ch.port1.onmessage = (ev) => {\n                                const d = ev?.data;\n                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);\n                            };',
+            1,
+        )
+    if 'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);' in patched:
+        patched = patched.replace(
+            'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);',
+            'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);',
+            1,
+        )
+    if 'finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count } : Array.isArray(d?.rows) ? d.rows : null);' in patched:
+        patched = patched.replace(
+            'finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count } : Array.isArray(d?.rows) ? d.rows : null);',
+            'finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);',
+            1,
+        )
     if "setTimeout(() => finish(null), 15000)" in patched:
         patched = patched.replace("setTimeout(() => finish(null), 15000)", "setTimeout(() => finish(null), 30000)", 1)
 
@@ -1518,12 +1539,24 @@ const await_shared_code_cache_ready = async (mod) => {
     if "await await_shared_code_cache_ready();" in patched:
         patched = patched.replace(
             "await await_shared_code_cache_ready();\n                start_with_shared_ack({",
-            "await await_shared_code_cache_ready(init?.module);\n                start_with_shared_ack({",
+            "await await_shared_code_cache_ready(init?.user?.module ?? init?.module);\n                start_with_shared_ack({",
             1,
         )
         patched = patched.replace(
             "await await_shared_code_cache_ready();\n        start_with_shared_ack(message);",
-            "await await_shared_code_cache_ready(message?.module);\n        start_with_shared_ack(message);",
+            "await await_shared_code_cache_ready(message?.user?.module ?? message?.module);\n        start_with_shared_ack(message);",
+            1,
+        )
+    if "await await_shared_code_cache_ready(init?.module);" in patched:
+        patched = patched.replace(
+            "await await_shared_code_cache_ready(init?.module);",
+            "await await_shared_code_cache_ready(init?.user?.module ?? init?.module);",
+            1,
+        )
+    if "await await_shared_code_cache_ready(message?.module);" in patched:
+        patched = patched.replace(
+            "await await_shared_code_cache_ready(message?.module);",
+            "await await_shared_code_cache_ready(message?.user?.module ?? message?.module);",
             1,
         )
     old_await_no_clear = """const await_shared_code_cache_ready = async () => {
@@ -1589,7 +1622,7 @@ const await_shared_code_cache_ready = async (mod) => {
         if "                start_with_shared_ack({" in patched:
             patched = patched.replace(
                 "                start_with_shared_ack({",
-                "                await await_shared_code_cache_ready(init?.module);\n                start_with_shared_ack({",
+                "                await await_shared_code_cache_ready(init?.user?.module ?? init?.module);\n                start_with_shared_ack({",
                 1,
             )
         if "    message(raw) {" in patched:
@@ -1601,7 +1634,7 @@ const await_shared_code_cache_ready = async (mod) => {
         if "        start_with_shared_ack(message);" in patched:
             patched = patched.replace(
                 "        start_with_shared_ack(message);",
-                "        await await_shared_code_cache_ready(message?.module);\n        start_with_shared_ack(message);",
+                "        await await_shared_code_cache_ready(message?.user?.module ?? message?.module);\n        start_with_shared_ack(message);",
                 1,
             )
 

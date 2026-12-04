@@ -817,7 +817,7 @@ export function createPersistentCodeCache({
       module,
       lazy: false,
       abiKey: expectedAbiKey,
-      bytes: owned,
+      bytes: canPersist ? owned : null,
       words: null,
       byteLength: owned.byteLength,
     };
@@ -863,14 +863,14 @@ export function createPersistentCodeCache({
   function set(hash, module, bytes = null) {
     if (closed) return;
     const key = toCacheKey(hash);
-    const owned = bytes instanceof Uint8Array ? new Uint8Array(bytes) : null;
+    const byteLength = bytes instanceof Uint8Array ? bytes.byteLength : 0;
     const entry = {
       module,
       lazy: false,
       abiKey: expectedAbiKey,
-      bytes: owned,
+      bytes: null,
       words: null,
-      byteLength: owned ? owned.byteLength : 0,
+      byteLength,
     };
     touchLru(key, entry, false);
     lastKey = key;

@@ -3975,7 +3975,9 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
       [
         'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
-        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
         "function init(context, helpers) {",
         "    return () =>",
         "                generatedCode = createGeneratedCodeImports({",
@@ -4124,7 +4126,9 @@ test("PersistentCodeCache hydrateFromHost evicts excess rows via onPersist and i
       [
         'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
-        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
         "function init(context, helpers) {",
         "    return () =>",
         "                generatedCode = createGeneratedCodeImports({",
@@ -4237,7 +4241,9 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
       [
         'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
-        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
         "function init(context, helpers) {",
         "    return () =>",
         "                generatedCode = createGeneratedCodeImports({",
@@ -4390,7 +4396,9 @@ test("index.js __fexCodeCacheHostHydrateStats tracks requests, idbReads, sharedH
       [
         'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
-        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
         "function init(context, helpers) {",
         "    return () =>",
         "                generatedCode = createGeneratedCodeImports({",
@@ -4698,7 +4706,9 @@ test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same 
       [
         'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
-        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
         "function init(context, helpers) {",
         "    return () =>",
         "                generatedCode = createGeneratedCodeImports({",
@@ -4836,7 +4846,9 @@ test("non-fex_jit_v1 workers skip code_cache_hydrate_req and supportsPacked shar
       [
         'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
-        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
         "function init(context, helpers) {",
         "    return () =>",
         "                generatedCode = createGeneratedCodeImports({",
@@ -4997,7 +5009,9 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
       [
         'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
         "const active_generated_code_retires = new Set();",
-        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
         "function init(context, helpers) {",
         "    return () =>",
         "                generatedCode = createGeneratedCodeImports({",
@@ -5291,4 +5305,163 @@ test("Blink WebIDL SharedArrayBuffer audit: inspectGeneratedCode and getOrCompil
   } finally {
     globalThis.TextDecoder = OrigTextDecoder;
   }
+});
+
+test("patch_compiled_worker_js passes init?.user?.module ?? init?.module to await_shared_code_cache_ready and upgrades Wave 180-183 worker.js", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w184-user-module-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    // First patch a clean unpatched worker.js, then downgrade it to Wave 180-183's init?.module / message?.module
+    const baseWorker = [
+      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+      "const active_generated_code_retires = new Set();",
+      "const retire_active_generated_code = () => {",
+      "    active_generated_code_retires.clear();",
+      "};",
+      "function init(context, helpers) {",
+      "    return () =>",
+      "                generatedCode = createGeneratedCodeImports({",
+      "                    memory: context.memory,",
+      "                    helpers,",
+      "                    maxSlots: 16384,",
+      "                    maxBytes: 128 * 1024 * 1024,",
+      "                    maxArenas: 4,",
+      "                });",
+      "}",
+      "function listen() {",
+      "    if (forwarded) {",
+      "        message.port.onmessage = ({ data }) => {",
+      "            const init = data;",
+      "                start_with_shared_ack({",
+      "                    ...init,",
+      "                });",
+      "        };",
+      "        return;",
+      "    }",
+      "        start_with_shared_ack(message);",
+      "}",
+    ].join("\n");
+    fs.writeFileSync(path.join(kernelDist, "worker.js"), baseWorker, "utf8");
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+    const w180Worker = fs
+      .readFileSync(path.join(kernelDist, "worker.js"), "utf8")
+      .replaceAll("init?.user?.module ?? init?.module", "init?.module")
+      .replaceAll("message?.user?.module ?? message?.module", "message?.module");
+    fs.writeFileSync(path.join(kernelDist, "worker.js"), w180Worker, "utf8");
+
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+
+    const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
+    assert.match(workerAfter, /await await_shared_code_cache_ready\(init\?\.user\?\.module \?\? init\?\.module\);/);
+    assert.match(workerAfter, /await await_shared_code_cache_ready\(message\?\.user\?\.module \?\? message\?\.module\);/);
+    assert.doesNotMatch(workerAfter, /await_shared_code_cache_ready\(init\?\.module\)/);
+    assert.doesNotMatch(workerAfter, /await_shared_code_cache_ready\(message\?\.module\)/);
+
+    // Idempotent second run
+    const out2 = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(out2.workerPatched, false);
+    assert.equal(out2.indexPatched, false);
+
+    // Functional check: init.user.module triggers ready wait for fex_jit_v1, skips for non-FEX (wineserver/sh)
+    const mMatch = workerAfter.match(/const module_requests_code_cache = [\s\S]*?;/);
+    assert.ok(mMatch);
+    const nonJitMod = new WebAssembly.Module(makeWasm64Module(0n));
+    const jitMod = new WebAssembly.Module(
+      Uint8Array.from([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...section(1, vector([[0x60, 0, 0]])),
+        ...section(2, vector([[...name("fex_jit_v1"), ...name("create"), 0, 0]])),
+      ]),
+    );
+    const checkMod = new Function(`${mMatch[0]}\nreturn module_requests_code_cache;`)();
+    const fexInitMsg = { user: { module: jitMod } };
+    const wineInitMsg = { user: { module: nonJitMod } };
+    assert.equal(checkMod(fexInitMsg?.user?.module ?? fexInitMsg?.module), true);
+    assert.equal(checkMod(wineInitMsg?.user?.module ?? wineInitMsg?.module), false);
+    assert.equal(checkMod(undefined), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("PersistentCodeCache releases raw wasmBytes immediately when !canPersist and in set(), and releases packed SAB refs on materialize/close", async () => {
+  const mod0 = makeWasm64Module(0n);
+  const mod1 = makeWasm64Module(1n);
+
+  // 1. !canPersist: getOrCompile and set() release raw wasmBytes immediately (retainedBytes === 0)
+  const memOnly = createPersistentCodeCache({
+    compileModule: (b) => new WebAssembly.Module(b),
+  });
+  await memOnly.ready;
+  const compiled0 = memOnly.getOrCompile(mod0);
+  assert.ok(compiled0 instanceof WebAssembly.Module);
+  assert.equal(memOnly.getStats().retainedBytes, 0);
+  assert.equal(memOnly.getStats().totalBytes, mod0.byteLength);
+  assert.equal(memOnly.getOrCompile(mod0), compiled0);
+  assert.equal(memOnly.getStats().hits, 1);
+
+  memOnly.set("manual-key", compiled0, mod1);
+  assert.equal(memOnly.getStats().retainedBytes, 0);
+  assert.equal(memOnly.getStats().totalBytes, mod0.byteLength + mod1.byteLength);
+  assert.equal(memOnly.get("manual-key"), compiled0);
+  await memOnly.close();
+
+  // 2. hydrateFromPackedBuffer: materializing all entries drops retainedBytes to 0 (releasing SAB views)
+  const textEnc = new TextEncoder();
+  const h0 = textEnc.encode(hashWasmBytes(mod0));
+  const recBytes = (12 + h0.byteLength + mod0.byteLength + 3) & ~3;
+  const sab = new SharedArrayBuffer(16 + recBytes);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, 1, true);
+  dv.setUint32(12, 0, true);
+  dv.setUint32(16, h0.byteLength, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, mod0.byteLength, true);
+  u8.set(h0, 28);
+  u8.set(mod0, 28 + h0.byteLength);
+
+  const packedCache = createPersistentCodeCache({
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: 1 }),
+    compileModule: (b) => new WebAssembly.Module(b),
+  });
+  await packedCache.ready;
+  assert.equal(packedCache.getStats().retainedBytes, mod0.byteLength);
+  assert.ok(packedCache.getOrCompile(mod0) instanceof WebAssembly.Module);
+  assert.equal(packedCache.getStats().retainedBytes, 0);
+  await packedCache.close();
 });
