@@ -885,7 +885,15 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
                 header += f" {key}={hm[key]}"
     cc_sum = summary.get("codeCacheSummary")
     if isinstance(cc_sum, dict):
-        for key in ("round1_idb_committed", "round2_hydrated", "lazyMaterializations", "lazyMaterializeMs"):
+        for key in (
+            "round1_idb_committed",
+            "round2_hydrated",
+            "lazyMaterializations",
+            "lazyMaterializeMs",
+            "gc_nudges",
+            "gc_uncollected",
+            "gc_idle_drops",
+        ):
             if cc_sum.get(key) is not None:
                 header += f" {key}={cc_sum[key]}"
     rounds = summary.get("rounds")
@@ -1340,10 +1348,57 @@ def _compute_hit_rate(cc: dict[str, object]) -> float | None:
     return None
 
 
+def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, object]:
+    nudges: list[int] = []
+    uncollected: list[int] = []
+    idle_drops: list[int] = []
+    lazy_ms: list[float] = []
+    lazy_mats: list[int] = []
+    for e in entries:
+        lm = e.get("lazyMaterializations")
+        if isinstance(lm, (int, float)) and not isinstance(lm, bool):
+            lazy_mats.append(int(lm))
+        lms = e.get("lazyMaterializeMs")
+        if isinstance(lms, (int, float)) and not isinstance(lms, bool):
+            lazy_ms.append(float(lms))
+        gs = e.get("gcStats")
+        if isinstance(gs, dict):
+            if isinstance(gs.get("nudges"), (int, float)) and not isinstance(gs.get("nudges"), bool):
+                nudges.append(int(gs["nudges"]))
+            if isinstance(gs.get("uncollected"), (int, float)) and not isinstance(gs.get("uncollected"), bool):
+                uncollected.append(int(gs["uncollected"]))
+            if isinstance(gs.get("idleModuleDrops"), (int, float)) and not isinstance(gs.get("idleModuleDrops"), bool):
+                idle_drops.append(int(gs["idleModuleDrops"]))
+    res: dict[str, object] = {}
+    if lazy_mats:
+        res["lazyMaterializations"] = max(lazy_mats)
+    if lazy_ms:
+        res["lazyMaterializeMs"] = max(lazy_ms)
+    if nudges:
+        res["gc_nudges"] = max(nudges)
+    if uncollected:
+        res["gc_uncollected"] = max(uncollected)
+    if idle_drops:
+        res["gc_idle_drops"] = max(idle_drops)
+    return res
+
+
 def summarize_code_cache_stats(
     code_cache_stats: object,
     round_summaries: list[dict[str, object]] | None = None,
 ) -> dict[str, object] | None:
+    if isinstance(code_cache_stats, list):
+        entries = [e for e in code_cache_stats if isinstance(e, dict)]
+        if not entries:
+            return None
+        out = _extract_gc_and_lazy_peaks(entries)
+        live = [e for e in entries if e.get("phase") == "live"]
+        post = [e for e in entries if e.get("phase") == "post-round"]
+        last = (live or post or entries)[-1]
+        for k in ("hits", "misses", "stores", "entries", "hydratedEntries", "bytesSaved", "hitRate"):
+            if k in last and k not in out:
+                out[k] = last[k]
+        return out or None
     if not isinstance(code_cache_stats, dict):
         return None
     out: dict[str, object] = {}
@@ -1363,6 +1418,15 @@ def summarize_code_cache_stats(
     ):
         if k in code_cache_stats:
             out[k] = code_cache_stats[k]
+    peak_entries: list[dict[str, object]] = [code_cache_stats]
+    if isinstance(round_summaries, list):
+        for rs in round_summaries:
+            if isinstance(rs, dict) and isinstance(rs.get("codeCacheStats"), dict):
+                peak_entries.append(rs["codeCacheStats"])
+    peaks = _extract_gc_and_lazy_peaks(peak_entries)
+    for pk in ("lazyMaterializeMs", "gc_nudges", "gc_uncollected", "gc_idle_drops"):
+        if pk in peaks:
+            out[pk] = peaks[pk]
     if "hitRate" not in out:
         hr = _compute_hit_rate(out)
         if hr is not None:

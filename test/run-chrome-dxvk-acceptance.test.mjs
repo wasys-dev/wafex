@@ -4121,3 +4121,78 @@ print(json.dumps({
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py extracts gcStats and max lazyMaterializeMs into summary.json and ACCEPTANCE_TABLE", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-gc-"));
+  try {
+    const evalJson = path.join(dir, "eval.json");
+    const jsonOut = path.join(dir, "summary.json");
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        ok: true,
+        result: "PASS",
+        page_errors: [],
+        codeCacheStats: [
+          {
+            round: 1,
+            phase: "live",
+            hits: 500,
+            misses: 100,
+            lazyMaterializations: 80,
+            lazyMaterializeMs: 120.5,
+            gcStats: { nudges: 2, uncollected: 14, idleModuleDrops: 5 },
+          },
+          {
+            round: 1,
+            phase: "live",
+            hits: 900,
+            misses: 50,
+            lazyMaterializations: 150,
+            lazyMaterializeMs: 345.75,
+            gcStats: { nudges: 4, uncollected: 22, idleModuleDrops: 11 },
+          },
+        ],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "AUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "audio-probe", "--json-out", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(summary.codeCacheSummary.lazyMaterializeMs, 345.75);
+    assert.equal(summary.codeCacheSummary.gc_nudges, 4);
+    assert.equal(summary.codeCacheSummary.gc_uncollected, 22);
+    assert.equal(summary.codeCacheSummary.gc_idle_drops, 11);
+
+    const fmtCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+summary = json.loads(${JSON.stringify(JSON.stringify(summary))})
+print(mod.format_acceptance_table(summary))
+`;
+    const table = execFileSync("python3", ["-c", fmtCheck], { encoding: "utf8" });
+    assert.match(table, /lazyMaterializeMs=345\.75 gc_nudges=4 gc_uncollected=22 gc_idle_drops=11/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
