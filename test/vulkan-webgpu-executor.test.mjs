@@ -9231,3 +9231,80 @@ test("VulkanWebGPUExecutor reuses batch scratch Maps and transferBuffer across U
   assert.equal(ex.state.frameSwapchainView, null);
   assert.equal(ex.state.depthBias, null);
 });
+
+test("VulkanWebGPUExecutor reuses viewport/scissor/VB scratch and guards out-of-range PUSH_CONSTANTS dstOffset", () => {
+  const viewports = [];
+  const scissors = [];
+  const vbSets = [];
+  const mockDevice = {
+    features: new Set(),
+    limits: { maxVertexBuffers: 8 },
+    createShaderModule: () => ({}),
+    createSampler: () => ({}),
+    createTexture: (desc) => ({ desc, createView: () => ({ desc }), destroy: () => {} }),
+    createBuffer: (desc) => ({ size: desc.size, destroy: () => {} }),
+    createBindGroup: (desc) => ({ desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: (x, y, w, h, minD, maxD) => viewports.push([x, y, w, h, minD, maxD]),
+        setScissorRect: (x, y, w, h) => scissors.push([x, y, w, h]),
+        setVertexBuffer: (slot, _buf, off) => vbSets.push([slot, off]),
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeTexture: () => {}, writeBuffer: () => {}, submit: () => {} },
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDevice });
+  const pcData = new Uint8Array(16).fill(0x2a);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 64, height: 64, mipLevels: 1, format: 37, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, colorImageId: 1, clearColor: [0, 0, 0, 1] },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 0, y: 0, width: 64, height: 64, minDepth: 0, maxDepth: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: 0, y: 0, width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 0 },
+    // Out-of-range dstOffset >= 65536 must not grow shadowPushData to 64 KiB
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 70000, data: pcData },
+    // In-range push constants without subarray allocation
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 0, data: pcData },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(ex.state.shadowPushData.byteLength, 256);
+  assert.equal(ex.state.shadowPushData[0], 0x2a);
+  assert.deepEqual(viewports, [[0, 0, 64, 64, 0, 1]]);
+  assert.deepEqual(scissors, [[0, 0, 64, 64]]);
+
+  // Repeated VB/viewport/scissor updates reuse cmdBoundVertexBuffers entry and scratch objects
+  const OrigSubarray = Uint8Array.prototype.subarray;
+  let subarrayCalls = 0;
+  Uint8Array.prototype.subarray = function (...args) {
+    subarrayCalls += 1;
+    return OrigSubarray.apply(this, args);
+  };
+  try {
+    ex.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 64, height: 64, colorImageId: 1, clearColor: [0, 0, 0, 1] },
+      { type: FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT, x: 4, y: 4, width: 32, height: 32, minDepth: 0, maxDepth: 1 },
+      { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: 4, y: 4, width: 32, height: 32 },
+      { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 1, offsetBytes: 16 },
+      { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    ]);
+  } finally {
+    Uint8Array.prototype.subarray = OrigSubarray;
+  }
+
+  assert.equal(subarrayCalls, 0);
+  assert.deepEqual(viewports[1], [4, 4, 32, 32, 0, 1]);
+  assert.deepEqual(scissors[1], [4, 4, 32, 32]);
+  assert.deepEqual(vbSets, [[0, 0], [0, 16]]);
+  ex.destroy();
+});
