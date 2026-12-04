@@ -28,6 +28,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <sys/syscall.h>
 #include <sys/stat.h>
@@ -110,9 +111,15 @@ int DuplicateHostFD(int FD) noexcept {
   return DuplicatedFD;
 }
 
-int DuplicateWritableRegularFileFD(int FD) noexcept {
+int DuplicateWritableRegularFileFD(int FD, std::optional<bool>* OutKnownDirectIO = nullptr) noexcept {
   struct stat OriginalStatus {};
-  if (::fstat(FD, &OriginalStatus) != 0 || !S_ISREG(OriginalStatus.st_mode)) {
+  if (::fstat(FD, &OriginalStatus) != 0) {
+    return -1;
+  }
+  if (!S_ISREG(OriginalStatus.st_mode)) {
+    if (OutKnownDirectIO != nullptr && !FEX::HLE::ShouldProbeDirectIOForMode(OriginalStatus.st_mode)) {
+      *OutKnownDirectIO = false;
+    }
     return -1;
   }
 
@@ -120,6 +127,9 @@ int DuplicateWritableRegularFileFD(int FD) noexcept {
   const int OriginalFlags = ::fcntl(FD, F_GETFL);
   if (OriginalFlags < 0) {
     return -1;
+  }
+  if (OutKnownDirectIO != nullptr) {
+    *OutKnownDirectIO = (OriginalFlags & O_DIRECT) != 0;
   }
 #ifdef O_PATH
   if ((OriginalFlags & O_PATH) != 0) {
@@ -209,8 +219,8 @@ std::size_t PaddingForLowBits(std::size_t CurrentLowBits, std::size_t DesiredLow
 
 int PrepareDirectIOLayout(int FD, const GuestIOVectorEntry* Entries, const iovec* DenseVectors, uint32_t VectorCount,
                           uint64_t SelectedTotal, std::byte* DensePayload, bool IsRead,
-                          DirectIOLayout& Layout) noexcept {
-  if (SelectedTotal == 0 || !IsDirectIORegularOrBlockFD(FD)) {
+                          DirectIOLayout& Layout, const bool* KnownDirectIO = nullptr) noexcept {
+  if (SelectedTotal == 0 || !(KnownDirectIO != nullptr ? *KnownDirectIO : IsDirectIORegularOrBlockFD(FD))) {
     return 0;
   }
 
@@ -305,10 +315,11 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
                            uint32_t VectorCount, uint64_t SelectedTotal, std::byte* Payload, bool IsPositioned,
                            int64_t Offset, bool IsV2, uint32_t Flags) {
   iovec CoalescedVector {Payload, static_cast<std::size_t>(SelectedTotal)};
+  std::optional<bool> KnownDirectIO;
   const auto PrepareCallVectors = [&](int CallFD, DirectIOLayout& DirectLayout, iovec*& CallVectors,
-                                      int& CallCount) noexcept {
+                                      int& CallCount, const std::optional<bool>& KnownDirect) noexcept {
     const int Result = PrepareDirectIOLayout(CallFD, Entries, HostVectors, VectorCount, SelectedTotal, Payload,
-                                             false, DirectLayout);
+                                             false, DirectLayout, KnownDirect.has_value() ? &*KnownDirect : nullptr);
     if (Result == 0) {
       FEX::HLE::SelectCoalescedWriteVectors(DirectLayout.Active, static_cast<std::size_t>(SelectedTotal),
                                             DirectLayout.Vectors.get(), HostVectors, static_cast<int>(VectorCount),
@@ -323,13 +334,13 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
   const bool CanSynchronizeUnpositionedWrite = SelectedTotal != 0 && Frame->WasmAddressSpace != nullptr &&
                                                HasKnownUnpositionedFlags && (IsCurrentPositionWrite || IsAppendWrite);
   if (CanSynchronizeUnpositionedWrite) {
-    const int DuplicatedFD = DuplicateWritableRegularFileFD(HostDescriptor);
+    const int DuplicatedFD = DuplicateWritableRegularFileFD(HostDescriptor, &KnownDirectIO);
     if (DuplicatedFD >= 0) {
       ScopedHostFD StableFD {DuplicatedFD};
       DirectIOLayout DirectLayout;
       iovec* CallVectors {};
       int CallCount {};
-      if (const int Result = PrepareCallVectors(StableFD.Get(), DirectLayout, CallVectors, CallCount); Result != 0) {
+      if (const int Result = PrepareCallVectors(StableFD.Get(), DirectLayout, CallVectors, CallCount, KnownDirectIO); Result != 0) {
         return ErrorResult(-Result);
       }
       auto* Handler = FEX::HLE::_SyscallHandler;
@@ -369,7 +380,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
     DirectIOLayout DirectLayout;
     iovec* CallVectors {};
     int CallCount {};
-    if (const int Result = PrepareCallVectors(HostDescriptor, DirectLayout, CallVectors, CallCount); Result != 0) {
+    if (const int Result = PrepareCallVectors(HostDescriptor, DirectLayout, CallVectors, CallCount, KnownDirectIO); Result != 0) {
       return ErrorResult(-Result);
     }
     errno = 0;
@@ -385,6 +396,28 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
   // Closing a temporary duplicate would discard the process's POSIX locks
   // on this inode. The trusted writable mapping scope keeps the original fd.
   const bool BorrowOriginalFD = FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(HostDescriptor);
+  if (!BorrowOriginalFD) {
+    struct stat PreStatus {};
+    if (::fstat(HostDescriptor, &PreStatus) == 0 && !S_ISREG(PreStatus.st_mode)) {
+      if (!FEX::HLE::ShouldProbeDirectIOForMode(PreStatus.st_mode)) {
+        KnownDirectIO = false;
+      }
+      DirectIOLayout DirectLayout;
+      iovec* CallVectors {};
+      int CallCount {};
+      if (const int Result = PrepareCallVectors(HostDescriptor, DirectLayout, CallVectors, CallCount, KnownDirectIO); Result != 0) {
+        return ErrorResult(-Result);
+      }
+      errno = 0;
+      const ssize_t Result = HostVectorIO(HostDescriptor, CallVectors, CallCount, false, IsPositioned,
+                                          Offset, IsV2, Flags);
+      if (Result < 0) {
+        const int HostError = errno;
+        return ErrorResult(HostError == 0 ? EIO : HostError);
+      }
+      return static_cast<uint64_t>(Result) <= SelectedTotal ? static_cast<uint64_t>(Result) : ErrorResult(EIO);
+    }
+  }
   int DuplicatedFD = -1;
   int StableDescriptor = HostDescriptor;
   if (!BorrowOriginalFD) {
@@ -412,7 +445,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
   DirectIOLayout DirectLayout;
   iovec* CallVectors {};
   int CallCount {};
-  if (const int Result = PrepareCallVectors(StableDescriptor, DirectLayout, CallVectors, CallCount); Result != 0) {
+  if (const int Result = PrepareCallVectors(StableDescriptor, DirectLayout, CallVectors, CallCount, KnownDirectIO); Result != 0) {
     return ErrorResult(-Result);
   }
   if (!S_ISREG(FileInfo.st_mode)) {
@@ -625,9 +658,10 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
 
   int StableFD = -1;
   bool BorrowedStableFD = false;
+  FEX::HLE::GuestReadFileClassification Classification {};
   if (SelectedTotal != 0 && (!IsPositioned || (IsV2 && Offset == -1 && Flags == 0))) {
     const std::uint64_t SyncResult = FEX::HLE::FEXWasmPrepareRegularFileReadSync(
-      Frame, FEX::HLE::_SyscallHandler, HostDescriptor, SelectedTotal, StableFD, BorrowedStableFD);
+      Frame, FEX::HLE::_SyscallHandler, HostDescriptor, SelectedTotal, StableFD, BorrowedStableFD, &Classification);
     if (SyncResult != 0) {
       return SyncResult;
     }
@@ -646,7 +680,8 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   }
   DirectIOLayout DirectLayout;
   if (const int Result = PrepareDirectIOLayout(ReadFD, Entries, HostVectors, VectorCount, SelectedTotal,
-                                               PayloadBase, true, DirectLayout);
+                                               PayloadBase, true, DirectLayout,
+                                               Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
       Result != 0) {
     return ErrorResult(-Result);
   }

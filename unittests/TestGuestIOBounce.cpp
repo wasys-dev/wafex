@@ -85,5 +85,12 @@ int main() {
   FEX::HLE::SelectCoalescedWriteVectors(false, 0, DirectVec, HostVec, 3, &Coalesced, SelectedVec, SelectedCount);
   assert(SelectedVec == HostVec && SelectedCount == 3);
 
+  // 7. Non-regular/non-block modes (pipes, sockets, chardevs) skip O_DIRECT fcntl probing.
+  assert(!FEX::HLE::ShouldProbeDirectIOForMode(S_IFIFO | 0600));
+  assert(!FEX::HLE::ShouldProbeDirectIOForMode(S_IFSOCK | 0600));
+  assert(!FEX::HLE::ShouldProbeDirectIOForMode(S_IFCHR | 0600));
+  assert(FEX::HLE::ShouldProbeDirectIOForMode(S_IFREG | 0600));
+  assert(FEX::HLE::ShouldProbeDirectIOForMode(S_IFBLK | 0600));
+
   return 0;
 }
