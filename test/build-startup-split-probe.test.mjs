@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const BUILDER = path.join(REPO_ROOT, "scripts", "build-startup-split-probe.py");
 
-function assertPe32PlusAmd64(exePath) {
+function assertPe32PlusAmd64(exePath, expectedSubsystem = 3) {
   const buf = fs.readFileSync(exePath);
   assert.equal(buf.subarray(0, 2).toString("ascii"), "MZ");
   const peOff = buf.readUInt32LE(0x3c);
@@ -19,6 +19,8 @@ function assertPe32PlusAmd64(exePath) {
   assert.equal(machine, 0x8664);
   const optMagic = buf.readUInt16LE(peOff + 24);
   assert.equal(optMagic, 0x20b);
+  const subsystem = buf.readUInt16LE(peOff + 24 + 68);
+  assert.equal(subsystem, expectedSubsystem);
   return buf;
 }
 
@@ -78,6 +80,32 @@ test("build-startup-split-probe.py --dry-run emits manifest without writing exec
     assert.equal(manifest.dryRun, true);
     assert.equal(manifest.executables.pe_noop.sizeBytes, null);
     assert.equal(manifest.executables.pe_win.sizeBytes, null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("build-startup-split-probe.py --win-subsystem windows emits Subsystem=2 for pe_win.exe while keeping pe_noop.exe Subsystem=3", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "startup-split-win-gui-"));
+  const outDir = path.join(dir, "out");
+  const manifestPath = path.join(dir, "manifest.json");
+  try {
+    execFileSync("python3", [BUILDER, "--output-dir", outDir, "--win-subsystem", "windows", "--manifest-out", manifestPath], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    const noopBuf = assertPe32PlusAmd64(path.join(outDir, "pe_noop.exe"), 3);
+    const winBuf = assertPe32PlusAmd64(path.join(outDir, "pe_win.exe"), 2);
+    assert.ok(noopBuf.includes(Buffer.from("GetStdHandle", "ascii")));
+    assert.ok(winBuf.includes(Buffer.from("GetStdHandle", "ascii")));
+    assert.ok(winBuf.includes(Buffer.from("WriteFile", "ascii")));
+    assert.ok(winBuf.includes(Buffer.from("FlushFileBuffers", "ascii")));
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.winSubsystem, "windows");
+    assert.equal(manifest.subsystem, "WINDOWS_GUI");
+    assert.equal(manifest.executables.pe_noop.subsystem, "WINDOWS_CUI");
+    assert.equal(manifest.executables.pe_win.subsystem, "WINDOWS_GUI");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

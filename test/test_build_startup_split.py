@@ -114,6 +114,20 @@ class BuildStartupSplitTests(unittest.TestCase):
         ):
             self.assertIn(token, runner_c)
 
+    def test_win_subsystem_cli_flag_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            res_gui = run_builder("--output-dir", tmp, "--win-subsystem", "windows", "--dry-run")
+            self.assertEqual(res_gui.returncode, 0, msg=res_gui.stderr)
+            manifest = json.loads(res_gui.stdout)
+            self.assertEqual(manifest["winSubsystem"], "windows")
+            self.assertEqual(manifest["subsystem"], "WINDOWS_GUI")
+            self.assertEqual(manifest["executables"]["pe_noop"]["subsystem"], "WINDOWS_CUI")
+            self.assertEqual(manifest["executables"]["pe_win"]["subsystem"], "WINDOWS_GUI")
+
+            res_bad = run_builder("--output-dir", tmp, "--win-subsystem", "invalid", "--dry-run")
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("invalid choice", res_bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
