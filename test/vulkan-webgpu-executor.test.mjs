@@ -9064,3 +9064,70 @@ var<push_constant> pc: vec4<f32>;
   assert.equal(gfxGetBglCalls, 1);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor bounds blitBindGroups at 4096 and clears on destroy()", () => {
+  const mockDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createSampler: () => ({}),
+    createTexture: (desc) => {
+      const view = { desc };
+      return { desc, createView: () => view };
+    },
+    createBuffer: (desc) => ({ size: desc.size, destroy: () => {} }),
+    createBindGroup: (desc) => ({ desc }),
+    createRenderPipeline: () => ({
+      getBindGroupLayout: () => ({}),
+    }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeTexture: () => {},
+      writeBuffer: () => {},
+      submit: () => {},
+    },
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDevice });
+  const cmds = [
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 16, height: 16, mipLevels: 1, format: 37, usage: 0x12 },
+  ];
+  for (let id = 100; id < 100 + 4100; id++) {
+    cmds.push({
+      type: FexGpuVulkanOpcode.VK_CREATE_IMAGE,
+      imageId: id,
+      width: 16,
+      height: 16,
+      mipLevels: 1,
+      format: 37,
+      usage: 0x06,
+    });
+    cmds.push({
+      type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE,
+      srcImageId: id,
+      dstImageId: 1,
+      srcX0: 0, srcY0: 0, srcX1: 16, srcY1: 16,
+      dstX0: 0, dstY0: 0, dstX1: 8, dstY1: 8,
+      filter: 1,
+    });
+  }
+  ex.executeBatch(cmds);
+
+  assert.equal(ex.state.blitBindGroups.size, 4096);
+  const keys = Array.from(ex.state.blitBindGroups.keys());
+  assert.equal(keys.length, 4096);
+
+  ex.destroy();
+  assert.equal(ex.state.blitBindGroups.size, 0);
+  assert.equal(ex.state.blitBindGroupLayouts.size, 0);
+});
