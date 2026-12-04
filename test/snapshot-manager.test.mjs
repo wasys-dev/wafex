@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { restoreMemorySnapshot, saveMemorySnapshot } from "../Source/Interface/Utils/SnapshotManager.mjs";
+import { createSnapshotStore } from "../Source/Interface/Utils/SnapshotStore.mjs";
+
+test("SnapshotManager saveMemorySnapshot and restoreMemorySnapshot hit restores guest memory", async () => {
+  const store = createSnapshotStore({ indexedDB: null });
+  await store.ready;
+
+  const memSize = 4096 * 8;
+  const srcMem = new Uint8Array(memSize);
+  srcMem[0] = 0x12;
+  srcMem[5 * 4096 + 99] = 0x34;
+
+  const diskState = { uid: "disk-uid-1", writeGeneration: 2, capacity: memSize * 4 };
+  const saved = await saveMemorySnapshot({
+    store,
+    diskId: "rootfs.img",
+    blockDeviceState: diskState,
+    memoryView: srcMem,
+    extraMeta: { fingerprint: "fp-w200" },
+  });
+  assert.equal(saved.saved, true);
+  assert.equal(saved.writeGeneration, 2);
+
+  const dstMem = new Uint8Array(memSize).fill(0xff);
+  const res = await restoreMemorySnapshot({
+    store,
+    diskId: "rootfs.img",
+    blockDeviceState: diskState,
+    memoryView: dstMem,
+    expectedFingerprint: "fp-w200",
+  });
+  assert.equal(res.restored, true);
+  assert.equal(res.stats.nonZeroPages, 2);
+  assert.equal(res.stats.memoryBytes, memSize);
+  assert.equal(dstMem[0], 0x12);
+  assert.equal(dstMem[4096], 0);
+  assert.equal(dstMem[5 * 4096 + 99], 0x34);
+
+  await store.close();
+});
+
+test("SnapshotManager restoreMemorySnapshot misses on missing record, writeGeneration, uid, and totalBytes mismatches", async () => {
+  const store = createSnapshotStore({ indexedDB: null });
+  await store.ready;
+
+  const memSize = 4096 * 4;
+  const srcMem = new Uint8Array(memSize);
+  srcMem[4096] = 0xaa;
+  const diskState = { uid: "uid-a", writeGeneration: 1, capacity: 1024 * 1024 };
+
+  // 1. Not found
+  const dstMem = new Uint8Array(memSize);
+  assert.deepEqual(
+    await restoreMemorySnapshot({ store, diskId: "missing.img", blockDeviceState: diskState, memoryView: dstMem }),
+    { restored: false, reason: "not-found" },
+  );
+
+  await saveMemorySnapshot({
+    store,
+    diskId: "disk.img",
+    blockDeviceState: diskState,
+    memoryView: srcMem,
+  });
+
+  // 2. writeGeneration mismatch
+  assert.deepEqual(
+    await restoreMemorySnapshot({
+      store,
+      diskId: "disk.img",
+      blockDeviceState: { ...diskState, writeGeneration: 2 },
+      memoryView: dstMem,
+    }),
+    { restored: false, reason: "write-generation-mismatch" },
+  );
+
+  // 3. uid mismatch
+  assert.deepEqual(
+    await restoreMemorySnapshot({
+      store,
+      diskId: "disk.img",
+      blockDeviceState: { ...diskState, uid: "uid-b" },
+      memoryView: dstMem,
+    }),
+    { restored: false, reason: "uid-mismatch" },
+  );
+
+  // 4. totalBytes mismatch
+  assert.deepEqual(
+    await restoreMemorySnapshot({
+      store,
+      diskId: "disk.img",
+      blockDeviceState: { ...diskState, capacity: 2 * 1024 * 1024 },
+      memoryView: dstMem,
+    }),
+    { restored: false, reason: "total-bytes-mismatch" },
+  );
+
+  await store.close();
+});
