@@ -949,17 +949,6 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     add_test(NAME SignalQueueDefer COMMAND TestSignalQueueDefer)
 
-    add_executable(TestGuestStatEmptyPath
-      unittests/TestGuestStatEmptyPath.cpp
-      Source/Interface/HLE/GuestStat.cpp)
-    target_include_directories(TestGuestStatEmptyPath PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/Source/Tools/LinuxEmulation
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/Source
-      ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    add_test(NAME GuestStatEmptyPath COMMAND TestGuestStatEmptyPath)
-
     add_executable(TestGuiBridgeSyscall
       unittests/TestGuiBridgeSyscall.cpp
       Source/Interface/HLE/GuestDisplayGpuBridge.cpp)
@@ -999,6 +988,18 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       $<$<CXX_COMPILER_ID:GNU>:-Wno-changes-meaning>
       -include x86intrin.h)
     add_test(NAME WineSehContext COMMAND TestWineSehContext)
+
+    add_executable(TestGuestStatEmptyPath
+      unittests/TestGuestStatEmptyPath.cpp
+      Source/Interface/HLE/GuestStat.cpp)
+    target_include_directories(TestGuestStatEmptyPath PRIVATE
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/Source/Tools/LinuxEmulation
+      ${_FEX_WASM_DIR}/External/fmt/include
+      ${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME GuestStatEmptyPath COMMAND TestGuestStatEmptyPath)
   endif()
 
   add_executable(TestSDL2ThunkBridge
