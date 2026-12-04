@@ -534,6 +534,7 @@ export function createPersistentCodeCache({
       hydrateDebug.skipReason = hydrateDebug.skipReason ?? "closed";
       return;
     }
+    const beforeHydrated = hydratedEntries;
     hydrateDebug.deltaCount += rows.length;
     const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
     const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
@@ -566,6 +567,15 @@ export function createPersistentCodeCache({
       }
     }
     finalizeHydration(earlyKeys, queuedDeletes);
+    if (
+      hydratedEntries > beforeHydrated &&
+      (hydrateDebug.skipReason === "all_early_keys" ||
+        hydrateDebug.skipReason === "no_entries_added" ||
+        hydrateDebug.skipReason === "empty_packed" ||
+        hydrateDebug.skipReason === "host_null")
+    ) {
+      hydrateDebug.skipReason = null;
+    }
   }
 
   function hydrateFromPackedBuffer(sab, count) {
@@ -858,24 +868,39 @@ export function createPersistentCodeCache({
     if (typeof hydrateFromHost === "function") {
       try {
         let hostResult = await hydrateFromHost();
-        if (hostResult && typeof hostResult === "object" && !Array.isArray(hostResult) && hostResult.sharedBuffer) {
-          hydrateFromPackedBuffer(hostResult.sharedBuffer, hostResult.count);
-          if (Array.isArray(hostResult.deltaRows) && hostResult.deltaRows.length > 0) {
-            hydrateFromRowList(hostResult.deltaRows);
+        if (hostResult && typeof hostResult === "object" && !Array.isArray(hostResult)) {
+          const rowList =
+            Array.isArray(hostResult.deltaRows) && hostResult.deltaRows.length > 0
+              ? hostResult.deltaRows
+              : Array.isArray(hostResult.rows) && hostResult.rows.length > 0
+                ? hostResult.rows
+                : null;
+          if (hostResult.sharedBuffer) {
+            hydrateFromPackedBuffer(hostResult.sharedBuffer, hostResult.count);
+            if (rowList) {
+              hydrateFromRowList(rowList);
+            }
+            if (hostResult.compiledModules) {
+              hydrateCompiledModules(hostResult.compiledModules);
+            }
+            hostResult = null;
+            hydratedMs = Math.max(0, nowMs() - hydrateStart);
+            return;
           }
-          if (hostResult.compiledModules) {
-            hydrateCompiledModules(hostResult.compiledModules);
+          if (rowList || hostResult.compiledModules) {
+            if (rowList) {
+              hydrateFromRowList(rowList);
+            }
+            if (hostResult.compiledModules) {
+              if (!rowList) {
+                hydrateDebug.skipReason = "compiled_only_no_shared_buffer";
+              }
+              hydrateCompiledModules(hostResult.compiledModules);
+            }
+            hostResult = null;
+            hydratedMs = Math.max(0, nowMs() - hydrateStart);
+            return;
           }
-          hostResult = null;
-          hydratedMs = Math.max(0, nowMs() - hydrateStart);
-          return;
-        }
-        if (hostResult && typeof hostResult === "object" && !Array.isArray(hostResult) && hostResult.compiledModules) {
-          hydrateDebug.skipReason = "compiled_only_no_shared_buffer";
-          hydrateCompiledModules(hostResult.compiledModules);
-          hostResult = null;
-          hydratedMs = Math.max(0, nowMs() - hydrateStart);
-          return;
         }
         if (Array.isArray(hostResult)) {
           hydrateFromRowList(hostResult);
@@ -1702,6 +1727,7 @@ export function createPersistentCodeCache({
     if (closed) return 0;
     const before = hydratedEntries;
     if (sharedBuffer) {
+      hydrateDebug.skipReason = null;
       hydrateFromPackedBuffer(sharedBuffer, count);
     }
     if (Array.isArray(deltaRows) && deltaRows.length > 0) {
@@ -1709,6 +1735,9 @@ export function createPersistentCodeCache({
     }
     if (compiledModules) {
       hydrateCompiledModules(compiledModules);
+    }
+    if (hydratedEntries > before) {
+      hydrateDebug.skipReason = null;
     }
     return hydratedEntries - before;
   }
