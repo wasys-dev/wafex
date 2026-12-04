@@ -1914,6 +1914,32 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("peak_chrome_rss_mib=4100.0, swap_used_mib_delta=100.0", md)
         self.assertIn("rss_delta=-2100.0 MiB, swap_delta_change=-400.0 MiB", md)
 
+    def test_wasm_errors_extraction_and_markdown(self):
+        extra_errs = "\n".join(f"RuntimeError: table index is out of bounds #{i}" for i in range(22))
+        log = "\n".join(
+            [
+                "[fex-code-arena] publish failed: CompileError WebAssembly.compile(): invalid block type",
+                "[fex-code-arena] publish failed: CompileError WebAssembly.compile(): invalid block type",
+                "RuntimeError: unreachable executed",
+                extra_errs,
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        wasms = rep["wasm_errors"]
+        self.assertEqual(len(wasms), 20)
+        self.assertEqual(
+            wasms[0],
+            "[fex-code-arena] publish failed: CompileError WebAssembly.compile(): invalid block type",
+        )
+        self.assertEqual(wasms[1], "RuntimeError: unreachable executed")
+        self.assertEqual(wasms[19], "RuntimeError: table index is out of bounds #17")
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Wasm Errors (20)", md)
+        self.assertIn(
+            "summary: count=`20`, first=`[fex-code-arena] publish failed: CompileError WebAssembly.compile(): invalid block type`",
+            md,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

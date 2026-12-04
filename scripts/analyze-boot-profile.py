@@ -438,6 +438,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     current_x_error: dict[str, Any] | None = None
     wine_errors: list[str] = []
     seen_wine_errors: set[str] = set()
+    wasm_errors: list[str] = []
+    seen_wasm_errors: set[str] = set()
     jit_traps: list[dict[str, Any]] = []
     jit_trap_count = 0
 
@@ -873,15 +875,22 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 current_x_error = None
             elif not any(tok in line for tok in ("Minor opcode of failed request:", "Serial number of failed request:", "Current serial number in output stream:")):
                 current_x_error = None
-        if len(wine_errors) < 20:
-            stripped_line = line.strip()
-            if stripped_line and any(
+        stripped_line = line.strip()
+        if stripped_line:
+            if len(wine_errors) < 20 and any(
                 tok in stripped_line
                 for tok in ("ShellExecuteEx failed:", "err:", "winediag:", "Application could not be started")
             ):
                 if stripped_line not in seen_wine_errors:
                     seen_wine_errors.add(stripped_line)
                     wine_errors.append(stripped_line)
+            if len(wasm_errors) < 20 and any(
+                tok in stripped_line
+                for tok in ("[fex-code-arena] publish failed:", "RuntimeError:")
+            ):
+                if stripped_line not in seen_wasm_errors:
+                    seen_wasm_errors.add(stripped_line)
+                    wasm_errors.append(stripped_line)
         if m := RE_FEX_JIT_TRAP.search(line):
             jit_trap_count += 1
             raw_jt = m.group(1).strip()
@@ -1225,6 +1234,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "x_error_count": len(x_errors),
         "x_errors": x_errors,
         "wine_errors": wine_errors,
+        "wasm_errors": wasm_errors,
         "x_error_warning": (
             {
                 "x_error": True,
@@ -1967,6 +1977,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- summary: count=`{len(wes)}`, first=`{wes[0]}`",
         ]
         for we in wes:
+            lines.append(f"- `{we}`")
+    if report.get("wasm_errors"):
+        wasms = report["wasm_errors"]
+        lines += [
+            "",
+            f"### Wasm Errors ({len(wasms)})",
+            f"- summary: count=`{len(wasms)}`, first=`{wasms[0]}`",
+        ]
+        for we in wasms:
             lines.append(f"- `{we}`")
     if report.get("code_cache_stats") is not None:
         cc = report["code_cache_stats"]
