@@ -427,11 +427,13 @@ export async function handleOpfsWorkerMessage(msg) {
         return;
       }
       if (arePagesKnownZero(offset, length)) {
+        const fileSize = syncHandle.getSize();
+        const zeroBytesRead = offset >= fileSize ? 0 : Math.min(length, fileSize - offset);
         const zeroOut = new ArrayBuffer(length);
         transferList[0] = zeroOut;
         try {
           self.postMessage(
-            { id, ok: true, buffer: zeroOut, bytesRead: length, skippedZeroRead: true },
+            { id, ok: true, buffer: zeroOut, bytesRead: zeroBytesRead, skippedZeroRead: true },
             transferList,
           );
         } finally {
