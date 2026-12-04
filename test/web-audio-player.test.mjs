@@ -741,3 +741,57 @@ test("FexPcmWorkletProcessor resets hasReceivedPcm on clear and honors per-handl
   assert.equal(proc.underruns, 0);
   assert.equal(proc.underrunFrames, 0);
 });
+
+test("WebAudioPlayer rejects NaN sampleRate/channels and FexPcmWorkletProcessor compacts queue without slice", () => {
+  const player = createWebAudioPlayer();
+  assert.equal(
+    player.enqueuePcm({ handle: 1, sampleRate: Number.NaN, channels: 2, samples: new Float32Array([0.1, 0.2]) }),
+    0,
+  );
+  assert.equal(
+    player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: Number.POSITIVE_INFINITY, samples: new Float32Array([0.1, 0.2]) }),
+    0,
+  );
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: new Float32Array([0.1, 0.2]) }), 1);
+  assert.equal(player.getStats().framesEnqueued, 1);
+  assert.equal(player.getStats().framesPlayed, 1);
+  player.close();
+
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
+  let Ctor = null;
+  class BaseProc {
+    constructor() {
+      this.posted = [];
+      this.port = { onmessage: null, postMessage: (msg) => this.posted.push(msg) };
+    }
+  }
+  new Function("AudioWorkletProcessor", "registerProcessor", `${m[1]}; return FexPcmWorkletProcessor;`)(
+    BaseProc,
+    (_n, cls) => {
+      Ctor = cls;
+    },
+  );
+  const proc = new Ctor();
+  const origSlice = Array.prototype.slice;
+  let sliceCalls = 0;
+  Array.prototype.slice = function (...args) {
+    sliceCalls += 1;
+    return origSlice.apply(this, args);
+  };
+  try {
+    for (let i = 0; i < 40; i += 1) {
+      proc.port.onmessage({
+        data: { type: "pcm", handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.25]) },
+      });
+    }
+    const outL = new Float32Array(40);
+    const outR = new Float32Array(40);
+    proc.process([], [[outL, outR]]);
+    assert.equal(sliceCalls, 0);
+    assert.equal(proc.queuedFrames, 0);
+    assert.ok(Math.abs(outL[39] - 0.25) < 1e-6);
+  } finally {
+    Array.prototype.slice = origSlice;
+  }
+});

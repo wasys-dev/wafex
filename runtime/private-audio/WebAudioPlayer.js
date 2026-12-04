@@ -136,10 +136,19 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
           this.queue[this.queueHead] = null;
           this.queueHead += 1;
           this.readIndex = 0;
-          if (this.queueHead >= 32 && this.queueHead * 2 >= this.queue.length) {
-            this.queue = this.queue.slice(this.queueHead);
-            this.queueChannels = this.queueChannels.slice(this.queueHead);
-            this.queueHandles = this.queueHandles.slice(this.queueHead);
+          if (this.queueHead >= this.queue.length) {
+            this.queue.length = 0;
+            this.queueChannels.length = 0;
+            this.queueHandles.length = 0;
+            this.queueHead = 0;
+          } else if (this.queueHead >= 32 && this.queueHead * 2 >= this.queue.length) {
+            const rem = this.queue.length - this.queueHead;
+            this.queue.copyWithin(0, this.queueHead);
+            this.queueChannels.copyWithin(0, this.queueHead);
+            this.queueHandles.copyWithin(0, this.queueHead);
+            this.queue.length = rem;
+            this.queueChannels.length = rem;
+            this.queueHandles.length = rem;
             this.queueHead = 0;
           }
         }
@@ -307,6 +316,8 @@ export function createWebAudioPlayer(options = {}) {
 
   function ensureStream(handle, sampleRate, channels) {
     if (handle === lastStreamHandle && lastStream !== null) {
+      lastStream.sampleRate = sampleRate;
+      lastStream.channels = channels;
       return lastStream;
     }
     let s = streams.get(handle);
@@ -321,6 +332,9 @@ export function createWebAudioPlayer(options = {}) {
       };
       streams.set(handle, s);
       emitState({ type: "open", handle, sampleRate, channels, backend });
+    } else {
+      s.sampleRate = sampleRate;
+      s.channels = channels;
     }
     lastStreamHandle = handle;
     lastStream = s;
@@ -383,7 +397,15 @@ export function createWebAudioPlayer(options = {}) {
   }
 
   function enqueuePcm({ handle = 1, sampleRate = 48000, channels = 2, samples } = {}) {
-    if (closed || !samples || samples.length === 0 || channels <= 0 || sampleRate <= 0) {
+    if (
+      closed ||
+      !samples ||
+      samples.length === 0 ||
+      !Number.isFinite(channels) ||
+      channels <= 0 ||
+      !Number.isFinite(sampleRate) ||
+      sampleRate <= 0
+    ) {
       return 0;
     }
     const f32 = samples instanceof Float32Array ? samples : new Float32Array(samples);
