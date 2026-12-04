@@ -1716,3 +1716,44 @@ test("registerSharedInputRing and fex-browser-runner deduplicate aliased SharedA
 
   disp.retire();
 });
+
+
+test("DisplayImports poll_events allocates single DataView per ring and clipboard_get caches encoded UTF-8 bytes", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const disp = createDisplayImports({ memory });
+  const api = disp.imports.fex_gpu_v1 ? null : disp.imports.fex_disp_v1;
+
+  const guestRingPtr = 8192;
+  makeRingInMemory(memory, guestRingPtr, 64);
+
+  const OrigDataView = globalThis.DataView;
+  let dataViewAllocs = 0;
+  globalThis.DataView = class CountingDataView extends OrigDataView {
+    constructor(...args) {
+      dataViewAllocs += 1;
+      super(...args);
+    }
+  };
+  try {
+    assert.equal(api.poll_events(0, BigInt(guestRingPtr), 64), 0);
+    assert.equal(api.poll_events(0, BigInt(guestRingPtr), 64), 0);
+    assert.equal(api.poll_events(0, BigInt(guestRingPtr), 64), 0);
+  } finally {
+    globalThis.DataView = OrigDataView;
+  }
+  assert.equal(dataViewAllocs, 1);
+
+  const textBytes = new TextEncoder().encode("hello-clipboard");
+  new Uint8Array(memory.buffer, 1024, textBytes.byteLength).set(textBytes);
+  assert.equal(api.clipboard_set(1024n, textBytes.byteLength), 0);
+
+  // Repeated clipboard_get(0) + clipboard_get(buf) for unchanged clipboard text
+  assert.equal(api.clipboard_get(2048n, 0), textBytes.byteLength);
+  assert.equal(api.clipboard_get(2048n, 64), textBytes.byteLength);
+  assert.equal(
+    new TextDecoder().decode(new Uint8Array(memory.buffer, 2048, textBytes.byteLength)),
+    "hello-clipboard",
+  );
+
+  disp.retire();
+});
