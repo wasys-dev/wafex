@@ -4,16 +4,21 @@
 
 const DEFAULT_DB_NAME = "fex-wasm-snapshots";
 const DEFAULT_STORE_NAME = "snapshots";
+const EMPTY_U8 = new Uint8Array(0);
 
 function normalizeSnapshotBytes(bytes) {
   if (bytes instanceof Uint8Array) {
     return new Uint8Array(bytes);
   }
   if (ArrayBuffer.isView(bytes)) {
-    return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice();
+    const out = new Uint8Array(bytes.byteLength);
+    out.set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+    return out;
   }
   if (bytes instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && bytes instanceof SharedArrayBuffer)) {
-    return new Uint8Array(bytes).slice();
+    const out = new Uint8Array(bytes.byteLength);
+    out.set(new Uint8Array(bytes));
+    return out;
   }
   throw new TypeError("SnapshotStore snapshotBytes must be a Uint8Array, ArrayBuffer, or TypedArray");
 }
@@ -56,7 +61,7 @@ function deserializeRecord(raw) {
         ? new Uint8Array(raw.snapshotBytes)
         : ArrayBuffer.isView(raw.snapshotBytes)
           ? new Uint8Array(raw.snapshotBytes.buffer, raw.snapshotBytes.byteOffset, raw.snapshotBytes.byteLength)
-          : new Uint8Array(0);
+          : EMPTY_U8;
   return {
     diskId: raw.diskId,
     uid: raw.uid,
@@ -171,26 +176,20 @@ export function createSnapshotStore({
     });
   }
 
-  async function evictOldestIfNeeded(keepDiskId) {
-    if (!Number.isFinite(capSnapshots) && !Number.isFinite(capTotalBytes)) return;
-    const rows = db
-      ? ((await runIdbTx("readonly", (store) => store.getAll())) ?? [])
-      : Array.from(mem.values());
-    if (!Array.isArray(rows) || rows.length === 0) return;
-
-    let totalCount = rows.length;
+  function selectVictimsToDelete(rows, keepDiskId) {
+    let totalCount = 0;
     let totalBytes = 0;
     const evictable = [];
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
+    for (const r of rows) {
       if (!r || typeof r !== "object") continue;
+      totalCount += 1;
       const bytesLen = r.snapshotBytes?.byteLength ?? 0;
       totalBytes += bytesLen;
       if (r.diskId !== keepDiskId) {
         evictable.push({ diskId: r.diskId, updatedAtMs: r.updatedAtMs ?? 0, bytesLen });
       }
     }
-    if (totalCount <= capSnapshots && totalBytes <= capTotalBytes) return;
+    if (totalCount <= capSnapshots && totalBytes <= capTotalBytes) return null;
 
     evictable.sort((a, b) => a.updatedAtMs - b.updatedAtMs);
     const toDelete = [];
@@ -201,20 +200,16 @@ export function createSnapshotStore({
       totalCount -= 1;
       totalBytes -= victim.bytesLen;
     }
-    if (toDelete.length === 0) return;
+    return toDelete.length > 0 ? toDelete : null;
+  }
 
-    if (db) {
-      await runIdbTx("readwrite", (store) => {
-        let lastReq;
-        for (let i = 0; i < toDelete.length; i++) {
-          lastReq = store.delete(toDelete[i]);
-        }
-        return lastReq;
-      });
-    } else {
-      for (let i = 0; i < toDelete.length; i++) {
-        mem.delete(toDelete[i]);
-      }
+  function evictMemIfNeeded(keepDiskId) {
+    if (!Number.isFinite(capSnapshots) && !Number.isFinite(capTotalBytes)) return;
+    if (mem.size <= capSnapshots && !Number.isFinite(capTotalBytes)) return;
+    const toDelete = selectVictimsToDelete(mem.values(), keepDiskId);
+    if (!toDelete) return;
+    for (let i = 0; i < toDelete.length; i++) {
+      mem.delete(toDelete[i]);
     }
   }
 
@@ -224,11 +219,42 @@ export function createSnapshotStore({
     ensureOpen();
     const record = normalizeRecord(rawRecord, now);
     if (db) {
-      await runIdbTx("readwrite", (store) => store.put(record));
+      const needsEvictCheck = Number.isFinite(capSnapshots) || Number.isFinite(capTotalBytes);
+      if (!needsEvictCheck) {
+        await runIdbTx("readwrite", (store) => store.put(record));
+      } else {
+        await new Promise((resolve, reject) => {
+          try {
+            const tx = db.transaction(storeName, "readwrite");
+            const store = tx.objectStore(storeName);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+            tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+            const putReq = store.put(record);
+            putReq.onerror = () => reject(putReq.error ?? new Error("IndexedDB request failed"));
+            putReq.onsuccess = () => {
+              const allReq = store.getAll();
+              allReq.onerror = () => reject(allReq.error ?? new Error("IndexedDB request failed"));
+              allReq.onsuccess = () => {
+                const rows = Array.isArray(allReq.result) ? allReq.result : [];
+                const toDelete = selectVictimsToDelete(rows, record.diskId);
+                if (toDelete) {
+                  for (let i = 0; i < toDelete.length; i++) {
+                    const delReq = store.delete(toDelete[i]);
+                    delReq.onerror = () => reject(delReq.error ?? new Error("IndexedDB request failed"));
+                  }
+                }
+              };
+            };
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
     } else {
       mem.set(record.diskId, record);
+      evictMemIfNeeded(record.diskId);
     }
-    await evictOldestIfNeeded(record.diskId);
     return record;
   }
 
@@ -251,10 +277,26 @@ export function createSnapshotStore({
     ensureOpen();
     if (typeof diskId !== "string" || !diskId) return false;
     if (db) {
-      const existing = await runIdbTx("readonly", (store) => store.get(diskId));
-      if (!existing) return false;
-      await runIdbTx("readwrite", (store) => store.delete(diskId));
-      return true;
+      return await new Promise((resolve, reject) => {
+        try {
+          let deleted = false;
+          const tx = db.transaction(storeName, "readwrite");
+          const store = tx.objectStore(storeName);
+          tx.oncomplete = () => resolve(deleted);
+          tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+          tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+          const getReq = store.get(diskId);
+          getReq.onerror = () => reject(getReq.error ?? new Error("IndexedDB request failed"));
+          getReq.onsuccess = () => {
+            if (!getReq.result) return;
+            deleted = true;
+            const delReq = store.delete(diskId);
+            delReq.onerror = () => reject(delReq.error ?? new Error("IndexedDB request failed"));
+          };
+        } catch (err) {
+          reject(err);
+        }
+      });
     }
     return mem.delete(diskId);
   }

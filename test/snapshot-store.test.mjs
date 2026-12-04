@@ -303,3 +303,85 @@ test("SnapshotStore + SnapshotCodec integration round-trip (encode -> put -> get
   assert.equal(Buffer.compare(Buffer.from(decoded.memory), Buffer.from(guestMem)), 0);
   await store.close();
 });
+
+test("SnapshotStore coalesces put+evict and deleteSnapshot into single IndexedDB transactions", async () => {
+  const backing = new Map();
+  let storeCreated = false;
+  let txCount = 0;
+  const mockIdb = {
+    open() {
+      const req = {
+        result: {
+          objectStoreNames: { contains: () => storeCreated },
+          createObjectStore() { storeCreated = true; },
+          close() {},
+          transaction() {
+            txCount += 1;
+            const tx = { oncomplete: null, onerror: null, onabort: null };
+            let pending = 0;
+            const done = () => { if (--pending === 0) queueMicrotask(() => tx.oncomplete?.()); };
+            tx.objectStore = () => ({
+              put(val) {
+                pending++;
+                const r = { result: val.diskId, onsuccess: null, onerror: null };
+                backing.set(val.diskId, structuredClone(val));
+                queueMicrotask(() => { r.onsuccess?.(); done(); });
+                return r;
+              },
+              get(key) {
+                pending++;
+                const r = { result: backing.get(key), onsuccess: null, onerror: null };
+                queueMicrotask(() => { r.onsuccess?.(); done(); });
+                return r;
+              },
+              getAll() {
+                pending++;
+                const r = { result: Array.from(backing.values()), onsuccess: null, onerror: null };
+                queueMicrotask(() => { r.onsuccess?.(); done(); });
+                return r;
+              },
+              delete(key) {
+                pending++;
+                const r = { result: undefined, onsuccess: null, onerror: null };
+                backing.delete(key);
+                queueMicrotask(() => { r.onsuccess?.(); done(); });
+                return r;
+              },
+            });
+            return tx;
+          },
+        },
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+        onblocked: null,
+      };
+      queueMicrotask(() => {
+        if (!storeCreated) req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  const store = createSnapshotStore({ indexedDB: mockIdb, maxSnapshots: 1 });
+  await store.ready;
+
+  // Put 1 (single tx)
+  await putSnapshot(store, { diskId: "d1", uid: "u1", writeGeneration: 0, totalBytes: 4096, snapshotBytes: new Uint8Array([1]).buffer, updatedAtMs: 10 });
+  assert.equal(txCount, 1);
+
+  // Put 2 with eviction of d1 (single tx, not 3)
+  await putSnapshot(store, { diskId: "d2", uid: "u2", writeGeneration: 0, totalBytes: 4096, snapshotBytes: new Uint8Array([2]), updatedAtMs: 20 });
+  assert.equal(txCount, 2);
+  assert.equal(backing.has("d1"), false);
+  assert.equal(backing.has("d2"), true);
+
+  // deleteSnapshot hit + miss (1 tx each, not 2)
+  assert.equal(await deleteSnapshot(store, "d2"), true);
+  assert.equal(txCount, 3);
+  assert.equal(await deleteSnapshot(store, "missing"), false);
+  assert.equal(txCount, 4);
+
+  await store.close();
+});
