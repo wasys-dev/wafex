@@ -192,7 +192,7 @@ export function registerSharedInputRing(ringSet, ring, tagMap = null) {
  * Returns true if enqueued, false if full.
  */
 export function pushEventToSharedRing(sab, event) {
-  if (!sab || sab.byteLength < FEX_DISP_EVENT_RING_HEADER_BYTES) return false;
+  if (!sab || sab.byteLength < FEX_DISP_EVENT_RING_HEADER_BYTES || !event || typeof event !== "object") return false;
   const { words, isSab: useAtomics } = getSharedRingViews(sab);
   const capacity = words[2] >>> 0;
   if (capacity === 0 || FEX_DISP_EVENT_RING_HEADER_BYTES + capacity * FEX_DISP_EVENT_BYTES > sab.byteLength) {
@@ -845,13 +845,16 @@ export function createDisplayImports({
       eventsDelivered += count;
     } else {
       if (sharedInputRing) {
-        sharedRingPopped += popEventsFromSharedRing(
-          sharedInputRing,
-          maxQueuedEvents,
-          eventQueue,
-          sharedInputWords,
-          sharedInputIsSab,
-        );
+        const room = Math.max(0, maxQueuedEvents - eventQueue.length);
+        if (room > 0) {
+          sharedRingPopped += popEventsFromSharedRing(
+            sharedInputRing,
+            room,
+            eventQueue,
+            sharedInputWords,
+            sharedInputIsSab,
+          );
+        }
       }
 
       count = Math.min(limit, capacity, eventQueue.length);
