@@ -1313,9 +1313,22 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.IMAGE_FETCH: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
+        let imgT = types.get(exprTypes.get(w[2]));
+        if (imgT?.kind === "sampled_image") imgT = types.get(imgT.imageType);
+        const coord = getVal(w[3]);
         const { lod, sample } = parseImageOperands(w, 4);
         const lodOrSample = sample ?? lod ?? "0";
-        emitLet(w[1], w[0], `textureLoad(${tex}, ${getVal(w[3])}, ${lodOrSample})`);
+        if (imgT?.sampled === 2) {
+          if (imgT.arrayed) {
+            emitLet(w[1], w[0], `textureLoad(${tex}, (${coord}).xy, (${coord}).z)`);
+          } else {
+            emitLet(w[1], w[0], `textureLoad(${tex}, ${coord})`);
+          }
+        } else if (imgT?.arrayed) {
+          emitLet(w[1], w[0], `textureLoad(${tex}, (${coord}).xy, (${coord}).z, ${lodOrSample})`);
+        } else {
+          emitLet(w[1], w[0], `textureLoad(${tex}, ${coord}, ${lodOrSample})`);
+        }
         break;
       }
       case OP.IMAGE_WRITE:
@@ -1324,10 +1337,12 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.IMAGE_QUERY_SIZE_LOD: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
+        let imgT = types.get(exprTypes.get(w[2]));
+        if (imgT?.kind === "sampled_image") imgT = types.get(imgT.imageType);
         const resT = types.get(w[0]);
         const resWgsl = formatType(w[0]);
         const call = `textureDimensions(${tex}, ${getVal(w[3])})`;
-        if (resT?.kind === "vec" && resT.count === 3) {
+        if (resT?.kind === "vec" && resT.count === 3 && imgT?.dim !== 2) {
           const elemT = formatType(resT.elem);
           emitLet(w[1], w[0], `${resWgsl}(vec2<${elemT}>(${call}), ${elemT}(textureNumLayers(${tex})))`);
         } else {
@@ -1338,10 +1353,12 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.IMAGE_QUERY_SIZE: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
+        let imgT = types.get(exprTypes.get(w[2]));
+        if (imgT?.kind === "sampled_image") imgT = types.get(imgT.imageType);
         const resT = types.get(w[0]);
         const resWgsl = formatType(w[0]);
         const call = `textureDimensions(${tex})`;
-        if (resT?.kind === "vec" && resT.count === 3) {
+        if (resT?.kind === "vec" && resT.count === 3 && imgT?.dim !== 2) {
           const elemT = formatType(resT.elem);
           emitLet(w[1], w[0], `${resWgsl}(vec2<${elemT}>(${call}), ${elemT}(textureNumLayers(${tex})))`);
         } else {

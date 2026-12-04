@@ -335,6 +335,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     spin_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "syscalls": 0})
     sample_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "dt_ms": 0})
     sample_sys_hits: dict[str, int] = defaultdict(int)
+    per_tid_stats: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {
+            "sample_hits": 0,
+            "sample_dt_ms": 0,
+            "sample_by_mod": defaultdict(int),
+            "slow_sys_hits": 0,
+            "slow_sys_ms": 0,
+            "slow_sys_by_mod": defaultdict(int),
+        }
+    )
     mmap_eexist_by_tid: dict[str, int] = defaultdict(int)
     mmap_eexist_by_mod: dict[str, int] = defaultdict(int)
     total_mmap_events = 0
@@ -755,9 +765,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             ms = _safe_int(kv.get("ms"), 0)
             sys_num = kv.get("sys", "?")
             mod = normalize_module(kv.get("mod"))
+            tid = kv.get("tid") or "?"
             total_slow_sys_ms += ms
             slow_by_sys[sys_num] += ms
             slow_by_mod[mod] += ms
+            tid_entry = per_tid_stats[tid]
+            tid_entry["slow_sys_hits"] += 1
+            tid_entry["slow_sys_ms"] += ms
+            tid_entry["slow_sys_by_mod"][mod] += ms
             key = (sys_num, mod)
             entry = slow_by_sys_mod.setdefault(key, {"sys": sys_num, "module": mod, "ms": 0, "count": 0})
             entry["ms"] += ms
@@ -787,8 +802,13 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             kv = parse_kv_fields(m.group(1))
             mod = normalize_module(kv.get("mod"))
             dt_ms = _safe_int(kv.get("dt_ms"), 0)
+            tid = kv.get("tid") or "?"
             sample_by_mod[mod]["hits"] += 1
             sample_by_mod[mod]["dt_ms"] += dt_ms
+            tid_entry = per_tid_stats[tid]
+            tid_entry["sample_hits"] += 1
+            tid_entry["sample_dt_ms"] += dt_ms
+            tid_entry["sample_by_mod"][mod] += dt_ms
             if kv.get("reason") == "1" and kv.get("sys"):
                 sample_sys_hits[kv["sys"]] += 1
             if current_split_phase in split_phase_stats:
@@ -943,6 +963,32 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         {"module": mod, "eexist_retries": cnt}
         for mod, cnt in sorted(mmap_eexist_by_mod.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
+    per_tid_breakdown: list[dict[str, Any]] = []
+    for tid, st in sorted(
+        per_tid_stats.items(),
+        key=lambda kv: (-(kv[1]["sample_dt_ms"] + kv[1]["slow_sys_ms"]), -kv[1]["sample_hits"], kv[0]),
+    ):
+        s_mods = [
+            {"module": mod, "dt_ms": val}
+            for mod, val in sorted(st["sample_by_mod"].items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        ss_mods = [
+            {"module": mod, "ms": val}
+            for mod, val in sorted(st["slow_sys_by_mod"].items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        per_tid_breakdown.append(
+            {
+                "tid": tid,
+                "sample_hits": st["sample_hits"],
+                "sample_dt_ms": st["sample_dt_ms"],
+                "top_sample_module": s_mods[0]["module"] if s_mods else None,
+                "sample_by_module": s_mods,
+                "slow_sys_hits": st["slow_sys_hits"],
+                "slow_sys_ms": st["slow_sys_ms"],
+                "top_slow_sys_module": ss_mods[0]["module"] if ss_mods else None,
+                "slow_sys_by_module": ss_mods,
+            }
+        )
     code_cache_summary: dict[str, Any] | None = None
     if isinstance(code_cache_stats, dict):
         code_cache_summary = {
@@ -1243,6 +1289,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "eexist_by_tid": mmap_tid_list,
             "eexist_by_module": mmap_mod_list,
         },
+        "per_tid_breakdown": per_tid_breakdown,
         "gpu": {
             "gpu_presents": gpu_presents,
             "uncapturederror_count": uncaptured_errors,
@@ -1898,6 +1945,54 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             "baseline": [m["name"] for m in (baseline.get("milestones") or []) if isinstance(m, dict) and "name" in m],
             "optimized": [m["name"] for m in (optimized.get("milestones") or []) if isinstance(m, dict) and "name" in m],
         }
+    b_tids = {str(r["tid"]): r for r in (baseline.get("per_tid_breakdown") or []) if isinstance(r, dict) and "tid" in r}
+    o_tids = {str(r["tid"]): r for r in (optimized.get("per_tid_breakdown") or []) if isinstance(r, dict) and "tid" in r}
+    if b_tids or o_tids:
+        tid_comp: list[dict[str, Any]] = []
+        for tid in sorted(
+            set(b_tids) | set(o_tids),
+            key=lambda t: (
+                -max(
+                    int((b_tids.get(t) or {}).get("sample_dt_ms") or 0)
+                    + int((b_tids.get(t) or {}).get("slow_sys_ms") or 0),
+                    int((o_tids.get(t) or {}).get("sample_dt_ms") or 0)
+                    + int((o_tids.get(t) or {}).get("slow_sys_ms") or 0),
+                ),
+                t,
+            ),
+        ):
+            b_r = b_tids.get(tid) or {}
+            o_r = o_tids.get(tid) or {}
+            b_sh = int(b_r.get("sample_hits") or 0)
+            o_sh = int(o_r.get("sample_hits") or 0)
+            b_sdt = int(b_r.get("sample_dt_ms") or 0)
+            o_sdt = int(o_r.get("sample_dt_ms") or 0)
+            b_ssh = int(b_r.get("slow_sys_hits") or 0)
+            o_ssh = int(o_r.get("slow_sys_hits") or 0)
+            b_sms = int(b_r.get("slow_sys_ms") or 0)
+            o_sms = int(o_r.get("slow_sys_ms") or 0)
+            tid_comp.append(
+                {
+                    "tid": tid,
+                    "baseline_sample_hits": b_sh,
+                    "optimized_sample_hits": o_sh,
+                    "sample_hits_delta": o_sh - b_sh,
+                    "baseline_sample_dt_ms": b_sdt,
+                    "optimized_sample_dt_ms": o_sdt,
+                    "sample_dt_ms_delta": o_sdt - b_sdt,
+                    "baseline_slow_sys_hits": b_ssh,
+                    "optimized_slow_sys_hits": o_ssh,
+                    "slow_sys_hits_delta": o_ssh - b_ssh,
+                    "baseline_slow_sys_ms": b_sms,
+                    "optimized_slow_sys_ms": o_sms,
+                    "slow_sys_ms_delta": o_sms - b_sms,
+                    "baseline_top_sample_module": b_r.get("top_sample_module"),
+                    "optimized_top_sample_module": o_r.get("top_sample_module"),
+                    "baseline_top_slow_sys_module": b_r.get("top_slow_sys_module"),
+                    "optimized_top_slow_sys_module": o_r.get("top_slow_sys_module"),
+                }
+            )
+        comp["per_tid_breakdown"] = tid_comp
     return comp
 
 
@@ -1970,6 +2065,20 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"| `{row['module']}` | {row['hits']} | {row['dt_ms']} |")
     if not report["sample"]["by_module"]:
         lines.append("| (none) | 0 | 0 |")
+    per_tid = report.get("per_tid_breakdown") or []
+    if per_tid:
+        lines += [
+            "",
+            "### Per-TID Breakdown",
+            "| tid | sample_hits | sample_dt_ms | top_sample_mod | slow_sys_hits | slow_sys_ms | top_slow_sys_mod |",
+            "| ---: | ---: | ---: | --- | ---: | ---: | --- |",
+        ]
+        for trow in per_tid[:15]:
+            lines.append(
+                f"| {trow['tid']} | {trow['sample_hits']} | {trow['sample_dt_ms']} | "
+                f"`{trow.get('top_sample_module') or '-'}` | {trow['slow_sys_hits']} | {trow['slow_sys_ms']} | "
+                f"`{trow.get('top_slow_sys_module') or '-'}` |"
+            )
     if report["sample"].get("by_sys"):
         lines += [
             "",
@@ -2436,6 +2545,22 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         top3_names = [f"{e['sys']}={syscall_name(e['sys'])}" for e in top3 if syscall_name(e["sys"])]
         if top3_names:
             lines.append(f"- syscall_names: `{', '.join(top3_names)}`")
+    tid_comp = comp.get("per_tid_breakdown")
+    if isinstance(tid_comp, list) and tid_comp:
+        lines += [
+            "",
+            "### Per-TID Breakdown",
+            "| tid | sample_dt_ms (B -> O, delta) | slow_sys_ms (B -> O, delta) | top_sample_mod | top_slow_sys_mod |",
+            "| ---: | --- | --- | --- | --- |",
+        ]
+        for trow in tid_comp[:15]:
+            s_mod = trow.get("optimized_top_sample_module") or trow.get("baseline_top_sample_module") or "-"
+            ss_mod = trow.get("optimized_top_slow_sys_module") or trow.get("baseline_top_slow_sys_module") or "-"
+            lines.append(
+                f"| {trow['tid']} | {trow['baseline_sample_dt_ms']}ms -> {trow['optimized_sample_dt_ms']}ms ({trow['sample_dt_ms_delta']:+d}ms) | "
+                f"{trow['baseline_slow_sys_ms']}ms -> {trow['optimized_slow_sys_ms']}ms ({trow['slow_sys_ms_delta']:+d}ms) | "
+                f"`{s_mod}` | `{ss_mod}` |"
+            )
     return "\n".join(lines)
 
 

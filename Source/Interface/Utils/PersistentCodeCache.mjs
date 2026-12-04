@@ -1553,42 +1553,45 @@ export function createPersistentCodeCache({
     }
     closePromise = (async () => {
       if (closed) return;
-      await flush();
-      closed = true;
-      cancelScheduledTimer();
-      queuedWrites.clear();
-      queuedBytes = 0;
-      queuedClear = false;
-      for (const entry of mem.values()) {
-        if (entry.module !== null) {
-          entry.module = null;
-          nudger.onRelease();
+      try {
+        await flush();
+      } finally {
+        closed = true;
+        cancelScheduledTimer();
+        queuedWrites.clear();
+        queuedBytes = 0;
+        queuedClear = false;
+        for (const entry of mem.values()) {
+          if (entry.module !== null) {
+            entry.module = null;
+            nudger.onRelease();
+          }
+          releaseEntryBytes(entry);
         }
-        releaseEntryBytes(entry);
-      }
-      mem.clear();
-      emittedCompiledHashes?.clear();
-      persistedHashes.clear();
-      cachedU32Buf = null;
-      cachedU32View = null;
-      totalBytes = 0;
-      retainedBytes = 0;
-      lastKey = null;
-      lastEntry = null;
-      lastH1 = 0;
-      lastH2 = 0;
-      lastLen = -1;
-      if (openedDb) {
-        const db = openedDb;
-        openedDb = null;
-        dbPromise = null;
-        try {
-          db.close?.();
-        } catch {
-          // ignore
+        mem.clear();
+        emittedCompiledHashes?.clear();
+        persistedHashes.clear();
+        cachedU32Buf = null;
+        cachedU32View = null;
+        totalBytes = 0;
+        retainedBytes = 0;
+        lastKey = null;
+        lastEntry = null;
+        lastH1 = 0;
+        lastH2 = 0;
+        lastLen = -1;
+        if (openedDb) {
+          const db = openedDb;
+          openedDb = null;
+          dbPromise = null;
+          try {
+            db.close?.();
+          } catch {
+            // ignore
+          }
+        } else {
+          dbPromise = null;
         }
-      } else {
-        dbPromise = null;
       }
     })();
     return closePromise;

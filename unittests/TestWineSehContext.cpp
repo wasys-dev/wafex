@@ -299,12 +299,69 @@ void TestCompat32WoW64SegmentTracking() {
   CHECK(Frame.State.cs_idx == 0x33);
   CHECK(Frame.State.rip == 0x7fff'9000'5678ULL);
 }
+
+void TestWow64CpuTransitionSequence() {
+  FEXCore::Core::CpuStateFrame Frame {};
+  FEX::HLE::ThreadStateObject Thread {};
+  Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = Thread.gdt;
+  Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] = nullptr;
+  FEX::HLE::FEXWasmInitializeThreadSegments(&Frame, &Thread, false, true);
+  Frame.State.gregs[FEXCore::X86State::REG_RSP] = 0x0000'0000'0010'0000ULL;
+  Frame.State.fs_idx = 0x00;
+
+  // 1. wow64cpu.dll: mov fs, reg (0x53 -> TEB32)
+  Frame.State.fs_idx = 0x53;
+  Frame.State.fs_cached = 0x7ffd'f000ULL;
+  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+
+  // 2. wow64cpu.dll: iretq to CS=0x23 compat32 entry (32-bit RIP, 32-bit RSP, SS=0x2b)
+  struct alignas(8) IretqFrame64 {
+    uint64_t Rip;
+    uint64_t Cs;
+    uint64_t Rflags;
+    uint64_t Rsp;
+    uint64_t Ss;
+  };
+  const IretqFrame64 IretFrame {
+    .Rip = 0xffff'0000'0045'1000ULL,
+    .Cs = 0x23ULL,
+    .Rflags = 0x202ULL,
+    .Rsp = 0x0000'0000'0019'ff00ULL,
+    .Ss = 0x2bULL,
+  };
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, static_cast<uint16_t>(IretFrame.Cs), IretFrame.Rip));
+  Frame.State.ss_idx = static_cast<uint16_t>(IretFrame.Ss);
+  Frame.State.gregs[FEXCore::X86State::REG_RSP] = IretFrame.Rsp;
+  CHECK(Frame.State.cs_idx == 0x23);
+  CHECK(Frame.State.cs_cached == 0);
+  CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, Frame.State.rip) == 0x0045'1000ULL);
+  CHECK(Frame.State.fs_idx == 0x53 && Frame.State.fs_cached == 0x7ffd'f000ULL);
+
+  // 3. 32-bit compat execution -> FF 2D [disp32] (ljmp *[disp32]) back to CS=0x33
+  const uint8_t LjmpInsn[6] = {0xff, 0x2d, 0x10, 0x20, 0x45, 0x00};
+  CHECK(LjmpInsn[0] == 0xff && LjmpInsn[1] == 0x2d);
+  struct __attribute__((packed)) FarPtr32 {
+    uint32_t Offset32;
+    uint16_t Selector;
+  };
+  const FarPtr32 Target64 {
+    .Offset32 = 0x7ff0'1234U,
+    .Selector = 0x33U,
+  };
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, Target64.Selector, Target64.Offset32));
+  CHECK(Frame.State.cs_idx == 0x33);
+  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, Frame.State.rip) == 0x7ff0'1234ULL);
+  CHECK(Frame.State.fs_idx == 0x53 && Frame.State.fs_cached == 0x7ffd'f000ULL);
+}
 } // namespace
 
 int main() {
   TestSignalFrame64OffsetsAndContents();
   TestThreadAreaAndSignalEntrySegments();
   TestCompat32WoW64SegmentTracking();
+  TestWow64CpuTransitionSequence();
   std::printf("TestWineSehContext: all checks passed\n");
   return 0;
 }

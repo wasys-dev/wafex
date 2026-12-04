@@ -3654,3 +3654,68 @@ test("prepare-acceptance-variant.py --app-winedebug overrides only WINEDEBUG=-al
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --minimal-fonts keeps only DejaVuSans.ttf, mirrors /var/cache/fontconfig, and supports --dry-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-minimal-fonts-test-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    const dejavuDir = path.join(seedDir, "usr/share/fonts/truetype/dejavu");
+    fs.mkdirSync(dejavuDir, { recursive: true });
+    const hostDejaVu = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    const fontPayload = fs.existsSync(hostDejaVu) ? fs.readFileSync(hostDejaVu) : Buffer.from("TTF-DUMMY");
+    fs.writeFileSync(path.join(dejavuDir, "DejaVuSans.ttf"), fontPayload);
+    for (const extra of ["DejaVuSans-Bold.ttf", "DejaVuSerif.ttf", "DejaVuSansMono.ttf"]) {
+      fs.writeFileSync(path.join(dejavuDir, extra), fontPayload);
+    }
+
+    const baseImg = path.join(tmpDir, "base.ext4");
+    const outImg = path.join(tmpDir, "out.ext4");
+    execFileSync("mke2fs", ["-t", "ext4", "-d", seedDir, "-b", "4096", baseImg, "16M"], { stdio: "ignore" });
+
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--minimal-fonts", "--dry-run"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.minimalFonts, true);
+    assert.equal(fs.existsSync(outImg), false);
+
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--fast-fontconfig", "--minimal-fonts"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(summary.minimalFonts, true);
+    assert.equal(summary.fastFontconfig, true);
+
+    const lsOut = execFileSync("debugfs", ["-R", "ls -l /usr/share/fonts/truetype/dejavu", outImg], {
+      encoding: "utf8",
+    });
+    assert.match(lsOut, /DejaVuSans\.ttf/);
+    assert.doesNotMatch(lsOut, /DejaVuSans-Bold\.ttf/);
+    assert.doesNotMatch(lsOut, /DejaVuSerif\.ttf/);
+    assert.doesNotMatch(lsOut, /DejaVuSansMono\.ttf/);
+
+    const fontsConf = debugfsCat(outImg, "/etc/fonts/fonts.conf").toString("utf8");
+    assert.match(fontsConf, /<cachedir>\/tmp\/fontconfig-cache<\/cachedir>/);
+    assert.match(fontsConf, /<cachedir>\/var\/cache\/fontconfig<\/cachedir>/);
+
+    if (fs.existsSync(hostDejaVu)) {
+      const tmpCaches = summary.fontconfigCacheFiles.filter((p) => p.startsWith("/tmp/fontconfig-cache/"));
+      const varCaches = summary.fontconfigCacheFiles.filter((p) => p.startsWith("/var/cache/fontconfig/"));
+      assert.ok(tmpCaches.length >= 1, `expected /tmp/fontconfig-cache entry, got ${JSON.stringify(summary.fontconfigCacheFiles)}`);
+      assert.equal(varCaches.length, tmpCaches.length);
+      for (const p of varCaches) {
+        const st = debugfsStat(outImg, p);
+        assert.match(st, /Type:\s*regular/);
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

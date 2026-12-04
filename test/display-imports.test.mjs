@@ -1985,3 +1985,34 @@ test("DisplayImports empty poll_events fast path performs zero Array allocations
 
   disp.retire();
 });
+
+test("DisplayImports guards null events in pushEventToSharedRing/pushEvent and caps sharedInputRing pop to maxQueuedEvents room", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const sharedRing = createSharedInputRing(16);
+  assert.equal(pushEventToSharedRing(sharedRing, null), false);
+  assert.equal(pushEventToSharedRing(sharedRing, "bad"), false);
+
+  const disp = createDisplayImports({ memory, sharedInputRing: sharedRing, maxQueuedEvents: 4 });
+  assert.equal(disp.pushEvent(null), false);
+  assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 1 }), true);
+  assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 2 }), true);
+
+  for (let k = 3; k <= 6; k++) {
+    assert.equal(pushEventToSharedRing(sharedRing, { type: FexDispEventType.KEY_DOWN, keyOrButton: k }), true);
+  }
+
+  const guestRingPtr = 4096;
+  makeRingInMemory(memory, guestRingPtr, 16);
+  // First poll: 2 already in eventQueue + room=2 popped from sharedInputRing = 4 total; deliver limit=3 -> 1 remains queued
+  assert.equal(disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 3), 3);
+  assert.equal(disp.getInputStats().sharedRingPopped, 2);
+  assert.equal(disp.getInputStats().queuedEvents, 1);
+
+  // Second poll: 1 in eventQueue + remaining 2 from sharedInputRing -> 3 delivered
+  assert.equal(disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 16), 3);
+  assert.equal(disp.getInputStats().sharedRingPopped, 4);
+  assert.equal(disp.getInputStats().eventsDelivered, 6);
+  assert.equal(disp.getInputStats().queuedEvents, 0);
+
+  disp.retire();
+});

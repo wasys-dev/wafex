@@ -61,6 +61,7 @@ FAST_FONTCONFIG_XML = """<?xml version="1.0"?>
 <fontconfig>
   <dir>/usr/share/fonts/truetype/dejavu</dir>
   <cachedir>/tmp/fontconfig-cache</cachedir>
+  <cachedir>/var/cache/fontconfig</cachedir>
 </fontconfig>
 """
 
@@ -602,18 +603,17 @@ def ensure_ext4_dir(image_path: Path, ext4_dir: str, mode_octal: str = "041777")
     run_debugfs_write(image_path, cmds)
 
 
-def prebuild_fontconfig_cache(image_path: Path, work_tmp: Path) -> list[Path]:
-    """Pre-generate binary fontconfig cache for /usr/share/fonts/truetype/dejavu."""
-    fc_cache_bin = shutil.which("fc-cache")
-    if not fc_cache_bin:
-        return []
-    font_dir_ext4 = "/usr/share/fonts/truetype/dejavu"
+DEJAVU_FONT_DIR_EXT4 = "/usr/share/fonts/truetype/dejavu"
+MINIMAL_FONT_KEEP = "DejaVuSans.ttf"
+
+
+def list_ext4_font_files(image_path: Path, font_dir_ext4: str = DEJAVU_FONT_DIR_EXT4) -> list[str]:
     if not ext4_path_exists(image_path, font_dir_ext4):
         return []
     ls_res = run_debugfs_read(image_path, f"ls -l {font_dir_ext4}")
     if ls_res.returncode != 0:
         return []
-    font_names = []
+    font_names: list[str] = []
     for line in ls_res.stdout.splitlines():
         parts = line.split()
         if not parts:
@@ -623,6 +623,25 @@ def prebuild_fontconfig_cache(image_path: Path, work_tmp: Path) -> list[Path]:
             continue
         if name.lower().endswith((".ttf", ".otf", ".ttc")):
             font_names.append(name)
+    return font_names
+
+
+def prune_minimal_fonts(image_path: Path, font_dir_ext4: str = DEJAVU_FONT_DIR_EXT4) -> list[dict]:
+    """Remove all font files in font_dir_ext4 except DejaVuSans.ttf."""
+    removed: list[dict] = []
+    for name in list_ext4_font_files(image_path, font_dir_ext4):
+        if name != MINIMAL_FONT_KEEP:
+            removed.append(remove_and_verify_file(image_path, f"{font_dir_ext4}/{name}"))
+    return removed
+
+
+def prebuild_fontconfig_cache(image_path: Path, work_tmp: Path) -> list[Path]:
+    """Pre-generate binary fontconfig cache for /usr/share/fonts/truetype/dejavu."""
+    fc_cache_bin = shutil.which("fc-cache")
+    if not fc_cache_bin:
+        return []
+    font_dir_ext4 = DEJAVU_FONT_DIR_EXT4
+    font_names = list_ext4_font_files(image_path, font_dir_ext4)
     if not font_names:
         return []
 
@@ -980,6 +999,11 @@ def main() -> None:
         help="Write minimal /etc/fonts/fonts.conf to eliminate per-process fontconfig XML scan overhead.",
     )
     parser.add_argument(
+        "--minimal-fonts",
+        action="store_true",
+        help="Keep only DejaVuSans.ttf in /usr/share/fonts/truetype/dejavu and rebuild fontconfig cache for it.",
+    )
+    parser.add_argument(
         "--fast-wine-x11",
         action="store_true",
         help="Inject optimized /usr/local/bin/wine-x11-run (no 1-byte read() spin) and pre-set Graphics=x11 in /tmp/wineprefix/user.reg.",
@@ -1153,6 +1177,7 @@ def main() -> None:
             raise ValueError("--app-winedebug must be a non-empty single-line Wine debug specification")
 
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
+    minimal_fonts = bool(args.minimal_fonts)
     fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug)
     audio_alsa = args.profile == "audio-probe"
 
@@ -1205,9 +1230,9 @@ def main() -> None:
                 dxvk_tarball_path = cand_dxvk
                 break
 
-    if not args.profile and not injections and not removals and not fast_fontconfig and not fast_wine_x11 and ws_src is None and not args.pre_check and not include_wow64:
+    if not args.profile and not injections and not removals and not fast_fontconfig and not minimal_fonts and not fast_wine_x11 and ws_src is None and not args.pre_check and not include_wow64:
         raise ValueError(
-            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --fast-wine-x11, --fast-boot, --wineserver-wasm64, --wow64-deb, --include-wow64, or --pre-check"
+            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --minimal-fonts, --fast-wine-x11, --fast-boot, --wineserver-wasm64, --wow64-deb, --include-wow64, or --pre-check"
         )
 
     # Fail fast before cloning if debugfs is unavailable or disk space is insufficient.
@@ -1388,6 +1413,8 @@ def main() -> None:
             ensure_ext4_capacity(out_path, total_inj_bytes)
 
             removed_entries = [remove_and_verify_file(out_path, rem_p) for rem_p in removals]
+            if minimal_fonts:
+                removed_entries.extend(prune_minimal_fonts(out_path))
             if args.profile:
                 profile_file = tmp_dir / "dxvk-runner-profile"
                 profile_file.write_text(f"{args.profile}\n", encoding="utf-8")
@@ -1401,10 +1428,14 @@ def main() -> None:
                     write_and_verify_file(out_path, fc_file, "/etc/fonts/fonts.conf", "0100644")
                 )
                 ensure_ext4_dir(out_path, "/tmp/fontconfig-cache", "041777")
+                ensure_ext4_dir(out_path, "/var/cache/fontconfig", "040755")
                 for cache_file in prebuild_fontconfig_cache(out_path, tmp_dir):
                     dst_cache = f"/tmp/fontconfig-cache/{cache_file.name}"
                     verified_entries.append(write_and_verify_file(out_path, cache_file, dst_cache, "0100644"))
                     fontconfig_cache_files.append(dst_cache)
+                    var_cache = f"/var/cache/fontconfig/{cache_file.name}"
+                    verified_entries.append(write_and_verify_file(out_path, cache_file, var_cache, "0100644"))
+                    fontconfig_cache_files.append(var_cache)
                 conf_avail = "/usr/share/fontconfig/conf.avail"
                 conf_avail_bak = "/usr/share/fontconfig/conf.avail.bak"
                 if ext4_path_exists(out_path, conf_avail) and not ext4_path_exists(out_path, conf_avail_bak):
@@ -1574,6 +1605,7 @@ def main() -> None:
         "negative": bool(negative_mode),
         "negativeMode": negative_mode,
         "fastFontconfig": fast_fontconfig,
+        "minimalFonts": minimal_fonts,
         "fontconfigCacheFiles": fontconfig_cache_files,
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),

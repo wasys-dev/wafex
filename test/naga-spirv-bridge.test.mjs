@@ -1334,3 +1334,52 @@ test("remapPushConstantGroupWgsl guards non-integer/unmatched inputs and splitCo
     globalThis.DataView = OrigDataView;
   }
 });
+
+test("NagaSpirvBridge compiles compute push_constant shader, sanitizes splat NaN/div0, and evicts memory WGSL cache", async () => {
+  const compiler = createNagaSpirvCompiler(fs.readFileSync(findNagaWasmPath()));
+  const cs = compileGlslToSpirv(
+    `#version 450
+    layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+    layout(set = 0, binding = 0) buffer Buf { vec4 data[]; };
+    layout(push_constant) uniform PC { vec4 val; } pc;
+    void main() {
+      data[gl_GlobalInvocationID.x] = pc.val;
+    }`,
+    "comp",
+  );
+  const wgsl = compiler(cs);
+  assert.match(wgsl, /@compute/);
+  assert.match(wgsl, /@workgroup_size\(8,\s*8,\s*1\)/);
+  assert.match(wgsl, /@group\(1\)\s*@binding\(0\)/);
+  const remapped = remapPushConstantGroupWgsl(wgsl, 1, 2);
+  assert.match(remapped, /@group\(2\)\s*@binding\(0\)/);
+  assert.match(remapped, /\/\/ fex_push_group=2/);
+
+  // sanitizeNonFiniteBitcastWgsl handles vec4 splat NaN + float/uint div0
+  const dirtyWgsl =
+    "fn f() -> vec4<f32> {\n" +
+    "  let a = bitcast<vec4<f32>>(vec4<u32>(0x7fc00000u));\n" +
+    "  let b = 0.0 / 0.0;\n" +
+    "  let c = 1u % 0u;\n" +
+    "  return a + vec4<f32>(b + f32(c));\n" +
+    "}\n";
+  const cleanWgsl = sanitizeNonFiniteBitcastWgsl(dirtyWgsl);
+  assert.match(cleanWgsl, /_fex_bitcast_u32x4_f32x4\(vec4<u32>\(2143289344u\)\)/);
+  assert.match(cleanWgsl, /_fex_div_f32\(0\.0, 0\.0\)/);
+  assert.match(cleanWgsl, /_fex_rem_u32\(1u, 0u\)/);
+
+  // createIndexedDbWgslCache memory fallback LRU eviction + loadAll
+  const cache = createIndexedDbWgslCache("test-mem-cache", { maxEntries: 2 });
+  assert.equal(cache.backend, "memory");
+  await cache.set("h1", "wgsl1");
+  await cache.set("h2", "wgsl2");
+  assert.equal(await cache.get("h1"), "wgsl1"); // promote h1 -> h2 is LRU
+  await cache.set("h3", "wgsl3"); // evicts h2
+  assert.equal(await cache.get("h2"), undefined);
+  assert.equal(cache.getStats().evictions, 1);
+  const loaded = new Map();
+  assert.equal(await cache.loadAll(loaded), 2);
+  assert.equal(loaded.get("h1"), "wgsl1");
+  assert.equal(loaded.get("h3"), "wgsl3");
+  await cache.close();
+});

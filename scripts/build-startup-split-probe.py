@@ -57,6 +57,7 @@ def compile_pe(
     out_path: pathlib.Path,
     obj_path: pathlib.Path,
     libs: list[pathlib.Path],
+    subsystem: str = "console",
 ) -> None:
     compile_cmd = [
         clang,
@@ -76,7 +77,7 @@ def compile_pe(
     link_cmd = [
         lld_link,
         "/Brepro",
-        "/subsystem:console",
+        f"/subsystem:{subsystem}",
         "/entry:mainCRTStartup",
         "/nodefaultlib",
         "/stack:0x200000,0x20000",
@@ -95,6 +96,12 @@ def main() -> None:
     parser.add_argument("--noop-output", default="", help="Optional explicit output path for pe_noop.exe")
     parser.add_argument("--win-output", default="", help="Optional explicit output path for pe_win.exe")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
+    parser.add_argument(
+        "--win-subsystem",
+        choices=("console", "windows"),
+        default="console",
+        help="PE subsystem for pe_win.exe (default: console)",
+    )
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
     for flag, val in (
@@ -155,21 +162,24 @@ def main() -> None:
             subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(k32_def), "-l", str(k32_lib)], check=True)
             subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(u32_def), "-l", str(u32_lib)], check=True)
 
-            compile_pe(clang, lld_link, noop_src, noop_out, tmp_dir / "pe_noop.obj", [k32_lib])
-            compile_pe(clang, lld_link, win_src, win_out, tmp_dir / "pe_win.obj", [k32_lib, u32_lib])
+            compile_pe(clang, lld_link, noop_src, noop_out, tmp_dir / "pe_noop.obj", [k32_lib], subsystem="console")
+            compile_pe(clang, lld_link, win_src, win_out, tmp_dir / "pe_win.obj", [k32_lib, u32_lib], subsystem=args.win_subsystem)
 
     noop_bytes = None if args.dry_run else noop_out.read_bytes()
     win_bytes = None if args.dry_run else win_out.read_bytes()
+    win_subsystem_name = "WINDOWS_GUI" if args.win_subsystem == "windows" else "WINDOWS_CUI"
     manifest = {
         "format": "PE32+",
         "machine": "AMD64",
-        "subsystem": "WINDOWS_CUI",
+        "subsystem": win_subsystem_name,
+        "winSubsystem": args.win_subsystem,
         "entryPoint": "mainCRTStartup",
         "dryRun": bool(args.dry_run),
         "executables": {
             "pe_noop": {
                 "path": str(noop_out),
                 "source": str(noop_src),
+                "subsystem": "WINDOWS_CUI",
                 "markers": ["SPLIT_NOOP_ENTRY"],
                 "sizeBytes": None if noop_bytes is None else len(noop_bytes),
                 "sha256": None if noop_bytes is None else hashlib.sha256(noop_bytes).hexdigest(),
@@ -177,6 +187,7 @@ def main() -> None:
             "pe_win": {
                 "path": str(win_out),
                 "source": str(win_src),
+                "subsystem": win_subsystem_name,
                 "markers": ["SPLIT_WIN_ENTRY", "SPLIT_WIN_CREATEWIN_OK", "SPLIT_WIN_FIRST_MSG_OK"],
                 "failureMarkers": ["SPLIT_WIN_FAIL"],
                 "sizeBytes": None if win_bytes is None else len(win_bytes),

@@ -847,6 +847,13 @@ def extract_run_row(
             if isinstance(aud_wait, (int, float)) and not isinstance(aud_wait, bool):
                 row["audio_wait_ms"] = int(aud_wait) if isinstance(aud_wait, int) else float(aud_wait)
     sp = summary.get("startup_split") if isinstance(summary.get("startup_split"), dict) else summary.get("startupSplit")
+    if not isinstance(sp, dict) and isinstance(rounds, list):
+        for r in reversed(rounds):
+            if isinstance(r, dict):
+                cand_sp = r.get("startup_split") if isinstance(r.get("startup_split"), dict) else r.get("startupSplit")
+                if isinstance(cand_sp, dict) and cand_sp:
+                    sp = cand_sp
+                    break
     if isinstance(sp, dict) and sp:
         sp_copy = dict(sp)
         noop_v = sp_copy.get("noop_ms")
@@ -871,17 +878,58 @@ def extract_run_row(
         row["dynamicVb"] = True
     if summary.get("input_probe_external") is True:
         row["input_probe_external"] = True
+    ip_obj = summary.get("input_probe") if isinstance(summary.get("input_probe"), dict) else summary.get("inputProbe")
+    if not isinstance(ip_obj, dict) and isinstance(rounds, list):
+        for r in reversed(rounds):
+            if isinstance(r, dict):
+                cand_ip = r.get("input_probe") if isinstance(r.get("input_probe"), dict) else r.get("inputProbe")
+                if isinstance(cand_ip, dict) and cand_ip:
+                    ip_obj = cand_ip
+                    break
     input_status = summary.get("input_status")
     if (not isinstance(input_status, str) or not input_status.strip()) and isinstance(rounds, list):
         for r in reversed(rounds):
             if isinstance(r, dict) and isinstance(r.get("input_status"), str) and r["input_status"].strip():
                 input_status = r["input_status"]
                 break
+    if (not isinstance(input_status, str) or not input_status.strip()) and isinstance(ip_obj, dict):
+        cand_status = ip_obj.get("status")
+        if isinstance(cand_status, str) and cand_status.strip():
+            input_status = cand_status
     input_summary = summary.get("input_summary")
+    if not isinstance(input_summary, dict) and isinstance(rounds, list):
+        for r in reversed(rounds):
+            if isinstance(r, dict) and isinstance(r.get("input_summary"), dict) and r["input_summary"]:
+                input_summary = r["input_summary"]
+                break
+    if not isinstance(input_summary, dict) and isinstance(ip_obj, dict) and ip_obj:
+        input_summary = {k: v for k, v in ip_obj.items() if k in ("events", "state", "rings", "keys", "mouse")}
     if isinstance(input_status, str) and input_status.strip():
         row["input_status"] = input_status.strip()
     if isinstance(input_summary, dict) and input_summary:
         row["input_summary"] = dict(input_summary)
+    if (
+        isinstance(ip_obj, dict)
+        or "input_status" in row
+        or "input_summary" in row
+        or row.get("input_probe_external") is True
+    ):
+        ip_out: dict[str, object] = {}
+        eff_status = row.get("input_status") or (
+            row["input_summary"].get("state") if isinstance(row.get("input_summary"), dict) else None
+        )
+        if isinstance(eff_status, str) and eff_status.strip():
+            ip_out["status"] = eff_status.strip()
+        if isinstance(row.get("input_summary"), dict) and row["input_summary"].get("events") is not None:
+            ip_out["events"] = row["input_summary"]["events"]
+        elif isinstance(ip_obj, dict) and ip_obj.get("events") is not None:
+            ip_out["events"] = ip_obj["events"]
+        if isinstance(ip_obj, dict) and ip_obj.get("probe_ok") is not None:
+            ip_out["probe_ok"] = ip_obj["probe_ok"]
+        if row.get("input_probe_external") is True:
+            ip_out["external"] = True
+        if ip_out:
+            row["input_probe"] = ip_out
     ip_warn = _detect_input_probe_warning(summary, row)
     if ip_warn is not None:
         row["input_probe_warning"] = ip_warn
