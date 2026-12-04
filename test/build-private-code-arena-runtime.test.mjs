@@ -1296,3 +1296,23 @@ print(json.dumps({
   assert.equal(res.hasAudioError, true);
   assert.equal(res.hasAudioStats, true);
 });
+
+test("fex-browser-runner.html cleans up host code cache, presenter, compositor, and audio resources on machine.close() and between rounds", () => {
+  const html = fs.readFileSync(RUNNER_HTML, "utf8");
+  // runRound finally must close host code cache and drop machine/device refs even if round throws
+  const runRoundStart = html.indexOf("async function runRound(");
+  const runRoundEnd = html.indexOf("function setupDisplayBridge(");
+  assert.ok(runRoundStart > 0 && runRoundEnd > runRoundStart, "expected runRound in fex-browser-runner.html");
+  const runRoundBody = html.slice(runRoundStart, runRoundEnd);
+  assert.match(runRoundBody, /devices\.length = 0;/);
+  assert.match(runRoundBody, /machine = null;/);
+  assert.match(runRoundBody, /globalThis\.__fexCloseHostCodeCache\?\.\(\);/);
+
+  // setupDisplayBridge must define __fexCleanupRoundResources and wire it into __fexResetRoundFps + final cleanup
+  assert.match(html, /globalThis\.__fexCleanupRoundResources = \(\{ final = false \} = \{\}\) => \{/);
+  assert.match(html, /presenter\.destroy\?\.\(\);\s*\} catch \{\}\s*presenter = null;/);
+  assert.match(html, /compositor\.destroy\?\.\(\);/);
+  assert.match(html, /audioPlayer\.close\?\.\(\);/);
+  assert.match(html, /globalThis\.__fexCleanupRoundResources\?\.\(\{ final: false \}\);/);
+  assert.match(html, /globalThis\.__fexCleanupRoundResources\?\.\(\{ final: true \}\);/);
+});

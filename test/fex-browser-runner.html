@@ -361,6 +361,13 @@ async function runRound(kernel, initcpio, round, createDisk) {
     } catch (error) {
       recordError(error);
     }
+    devices.length = 0;
+    machine = null;
+    startup = null;
+    bootConsole = null;
+    try {
+      globalThis.__fexCloseHostCodeCache?.();
+    } catch {}
   }
 
   const roundLines = Array.isArray(globalThis.__fexConsoleLog)
@@ -747,21 +754,49 @@ function setupDisplayBridge(
     const dt = nowMs - firstMs;
     return count > 1 && dt > 0 ? ((count - 1) * 1000 / dt).toFixed(1) : "0.0";
   };
-  globalThis.__fexResetRoundFps = () => {
-    dispRoundPresents = 0;
-    dispFirstPresentMs = 0;
-    gpuRoundPresents = 0;
-    gpuFirstPresentMs = 0;
+  globalThis.__fexCleanupRoundResources = ({ final = false } = {}) => {
     activeInputRings.clear();
     activeInputRingTags.clear();
     activeClipboardBuffer = null;
     updateInputStatus();
+    if (presenter) {
+      try {
+        presenter.destroy?.();
+      } catch {}
+      presenter = null;
+    }
+    if (compositor) {
+      if (final) {
+        try {
+          compositor.destroy?.();
+        } catch {}
+      } else if (typeof compositor.getWindowIds === "function" && typeof compositor.onSurfaceDestroy === "function") {
+        for (const winId of compositor.getWindowIds()) {
+          try {
+            compositor.onSurfaceDestroy({ handle: winId });
+          } catch {}
+        }
+      }
+      seenWindowHandles.clear();
+    }
+    if (final && audioPlayer) {
+      try {
+        audioPlayer.close?.();
+      } catch {}
+    }
     if (displayEnabled && !presenter) {
       const c2d = ensureCtx2d();
       if (c2d && canvas.width > 0 && canvas.height > 0) {
         c2d.clearRect(0, 0, canvas.width, canvas.height);
       }
     }
+  };
+  globalThis.__fexResetRoundFps = () => {
+    dispRoundPresents = 0;
+    dispFirstPresentMs = 0;
+    gpuRoundPresents = 0;
+    gpuFirstPresentMs = 0;
+    globalThis.__fexCleanupRoundResources?.({ final: false });
   };
   const updateDisplayStatus = (handle, width, height, dispPresenter, fps = null) => {
     const scanoutTag = dispPresenter ? ` scanout=${dispPresenter.backend}` : " scanout=canvas2d";
@@ -1186,6 +1221,7 @@ try {
     await probeCodeCache(2, "post-round");
   }
   globalThis.__fexCloseHostCodeCache?.();
+  globalThis.__fexCleanupRoundResources?.({ final: true });
   result.textContent = "PASS";
 } catch (error) {
   result.textContent = "FAIL: " + (error.stack ?? error);
