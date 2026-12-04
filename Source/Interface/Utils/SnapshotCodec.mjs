@@ -189,6 +189,8 @@ async function runTransformStream(StreamCtor, bytes) {
   const writer = stream.writable.getWriter();
   const reader = stream.readable.getReader();
   const writePromise = writer.write(input).then(() => writer.close());
+  // Prevent unhandledRejection if reader.read() fails first on corrupt deflate input.
+  writePromise.catch(() => {});
   const chunks = [];
   let total = 0;
   while (true) {

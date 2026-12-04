@@ -37,13 +37,19 @@ def load_png_rgb(data: bytes):
     while pos + 8 <= len(data):
         length, ctype = struct.unpack(">I4s", data[pos : pos + 8])
         pos += 8
+        if pos + length + 4 > len(data):
+            raise ValueError("truncated PNG chunk")
         chunk = data[pos : pos + length]
         pos += length + 4  # skip CRC
         if ctype == b"IHDR":
+            if len(chunk) != 13:
+                raise ValueError("invalid PNG IHDR length")
             width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk)
             if bit_depth != 8 or comp != 0 or filt != 0 or interlace != 0:
                 raise ValueError(f"unsupported PNG format: depth={bit_depth} interlace={interlace}")
         elif ctype == b"PLTE":
+            if len(chunk) == 0 or len(chunk) % 3 != 0:
+                raise ValueError("invalid PNG PLTE chunk length")
             palette = [tuple(chunk[i : i + 3]) for i in range(0, len(chunk), 3)]
         elif ctype == b"IDAT":
             idat.extend(chunk)
@@ -103,8 +109,12 @@ def load_png_rgb(data: bytes):
                 v = row[x * 2]
                 pixels[dst_base + x * 3 : dst_base + x * 3 + 3] = bytes((v, v, v))
         elif color_type == 3 and palette:
+            plen = len(palette)
             for x in range(width):
-                r, g, b = palette[row[x]]
+                idx = row[x]
+                if idx >= plen:
+                    raise ValueError(f"PNG palette index out of range: {idx} >= {plen}")
+                r, g, b = palette[idx]
                 pixels[dst_base + x * 3 : dst_base + x * 3 + 3] = bytes((r, g, b))
         prev_row = row
 
@@ -125,10 +135,16 @@ def load_xwd_rgb(data: bytes):
     bytes_per_line = fields[12]
     ncolors = fields[19]
     offset = header_size + ncolors * 12
-    pixels = bytearray(width * height * 3)
     step = bpp // 8
     if step not in (3, 4):
         raise ValueError(f"unsupported XWD bpp={bpp}")
+    if width <= 0 or height <= 0:
+        raise ValueError(f"invalid XWD dimensions {width}x{height}")
+    if bytes_per_line < width * step:
+        raise ValueError(f"invalid XWD bytes_per_line={bytes_per_line} for width={width} step={step}")
+    if height > 0 and offset + (height - 1) * bytes_per_line + width * step > len(data):
+        raise ValueError("truncated XWD pixel data")
+    pixels = bytearray(width * height * 3)
     for y in range(height):
         row_off = offset + y * bytes_per_line
         dst_base = y * width * 3
@@ -203,7 +219,9 @@ def verify_triangle_pixels(
     def is_bg(px, tol=16):
         return all(abs(px[i] - bg_color[i]) <= tol for i in range(3))
 
-    corners_xy = ((4, 4), (width - 5, 4), (4, height - 5), (width - 5, height - 5))
+    mx = min(4, max(0, (width - 1) // 2))
+    my = min(4, max(0, (height - 1) // 2))
+    corners_xy = ((mx, my), (width - 1 - mx, my), (mx, height - 1 - my), (width - 1 - mx, height - 1 - my))
     corners = [{"x": x, "y": y, "rgb": list(get_px(x, y)), "ok": is_bg(get_px(x, y))} for x, y in corners_xy]
     corners_ok = all(c["ok"] for c in corners)
 

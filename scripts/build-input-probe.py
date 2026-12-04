@@ -279,7 +279,7 @@ def verify_pe64_header(data: bytes) -> None:
     if len(data) < 0x40 or data[:2] != b"MZ":
         raise RuntimeError("Generated executable is missing MZ DOS header")
     e_lfanew = int.from_bytes(data[0x3C:0x40], "little")
-    if e_lfanew < 0x40 or e_lfanew + 26 > len(data):
+    if e_lfanew < 0x40 or e_lfanew + 94 > len(data):
         raise RuntimeError(f"Generated executable has invalid e_lfanew offset: {e_lfanew}")
     if data[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
         raise RuntimeError("Generated executable is missing PE signature")
@@ -289,6 +289,9 @@ def verify_pe64_header(data: bytes) -> None:
     opt_magic = int.from_bytes(data[e_lfanew + 24 : e_lfanew + 26], "little")
     if opt_magic != 0x020B:
         raise RuntimeError(f"Expected PE32+ optional magic 0x020b, got 0x{opt_magic:04x}")
+    subsystem = int.from_bytes(data[e_lfanew + 24 + 68 : e_lfanew + 24 + 70], "little")
+    if subsystem != 3:
+        raise RuntimeError(f"Expected WINDOWS_CUI subsystem 3, got {subsystem}")
 
 
 def main() -> None:

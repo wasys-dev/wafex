@@ -103,3 +103,51 @@ test("inspectGeneratedCode rejects malformed headers, bad counts, unexpected sec
   assert.throws(() => inspectGeneratedCode(buildModule({ exportNameFn: () => "b00" }), 1), /unexpected block export/);
   assert.throws(() => inspectGeneratedCode(buildModule({ exportNameFn: () => "c0" }), 1), /unexpected block export/);
 });
+
+test("inspectGeneratedCode enforces u64NonZero, u32 overflow, custom sections, out-of-order sections, and oversized export names", () => {
+  // Custom section (id=0) is allowed anywhere without breaking section order
+  const withCustom = buildModule({ extraSection: sec(0, [1, 2, 3, 4]) });
+  assert.doesNotThrow(() => inspectGeneratedCode(withCustom, 1));
+
+  // Duplicate / out-of-order section (e.g. second type section id=1 after code)
+  assert.throws(() => inspectGeneratedCode(buildModule({ extraSection: sec(1, [0]) }), 1), /duplicate or out-of-order section/);
+
+  // Non-zero table64 minimum (flags=4, min=1) rejected
+  assert.throws(
+    () =>
+      inspectGeneratedCode(
+        Uint8Array.from([
+          0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+          ...sec(1, vec([[0x60, 1, 0x7e, 1, 0x7e]])),
+          ...sec(2, vec([envImport("memory", 2, [7, 0, 2]), envImport("__indirect_function_table", 1, [0x70, 4, 1])])),
+          ...sec(3, vec([[0]])),
+          ...sec(7, vec([[...ascii("b0"), 0, 0]])),
+          ...sec(10, vec([vec([0, 0x0b])])),
+        ]),
+        1,
+      ),
+    /zero-minimum funcref table64/,
+  );
+
+  // u64 overflow in memory maximum (10th LEB128 byte > 1)
+  assert.throws(
+    () =>
+      inspectGeneratedCode(
+        buildModule({ memoryDesc: [7, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02] }),
+        1,
+      ),
+    /u64 overflow/,
+  );
+
+  // u32 overflow in section length (5th LEB128 byte > 15)
+  assert.throws(
+    () => inspectGeneratedCode(Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 0x80, 0x80, 0x80, 0x80, 0x10]), 1),
+    /u32 overflow/,
+  );
+
+  // Oversized (>11 char) block export name rejected
+  assert.throws(
+    () => inspectGeneratedCode(buildModule({ exportNameFn: () => "b12345678901" }), 1),
+    /unexpected block export/,
+  );
+});

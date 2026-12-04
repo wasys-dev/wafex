@@ -3342,3 +3342,67 @@ test("OpfsBlockDevice read-ahead skips knownZeroPages and clears prefetchedPages
 
   await dev.close();
 });
+
+test("OpfsBlockDevice mixed multi-page read skips OPFS I/O on uncached knownZeroPages", async () => {
+  const pageSize = 4096;
+  const capacity = 5 * pageSize;
+  const backing = new Uint8Array(capacity);
+
+  const syncReads = [];
+  const storageRoot = {
+    async getDirectoryHandle() {
+      return this;
+    },
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => backing.byteLength,
+            truncate: () => {},
+            flush: () => {},
+            close: () => {},
+            read(buf, { at = 0 } = {}) {
+              syncReads.push({ at, len: buf.byteLength });
+              const n = Math.min(buf.byteLength, backing.byteLength - at);
+              buf.set(backing.subarray(at, at + n));
+              return n;
+            },
+            write(buf, { at = 0 } = {}) {
+              backing.set(buf, at);
+              return buf.byteLength;
+            },
+          };
+        },
+      };
+    },
+  };
+
+  // maxCachedBytes = 2 pages so writing pages 0, 2, 3, 4 evicts pages 0 and 2 to backing while page 1 stays knownZeroPage
+  const dev = await createOpfsBlockDevice({
+    name: "mixed-zero-read.img",
+    capacity,
+    pageSize,
+    maxCachedBytes: 2 * pageSize,
+    storageRoot,
+    assumeZeroInit: true,
+  });
+  await dev.write(0, new Uint8Array(pageSize).fill(0x11));
+  await dev.write(2 * pageSize, new Uint8Array(pageSize).fill(0x22));
+  await dev.write(3 * pageSize, new Uint8Array(pageSize).fill(0x33));
+  await dev.write(4 * pageSize, new Uint8Array(pageSize).fill(0x44));
+
+  // Read across pages 0..2 in one multi-page read: page 1 is knownZeroPage -> only 2 OPFS reads (page 0 and page 2)
+  syncReads.length = 0;
+  const out = new Uint8Array(3 * pageSize);
+  assert.equal(await dev.read(0, out), 3 * pageSize);
+  assert.deepEqual(syncReads, [
+    { at: 0, len: pageSize },
+    { at: 2 * pageSize, len: pageSize },
+  ]);
+  assert.equal(dev.getStats().zeroPageReadHits, 1);
+  assert.equal(out[0], 0x11);
+  assert.equal(out[pageSize], 0x00);
+  assert.equal(out[2 * pageSize], 0x22);
+
+  await dev.close();
+});

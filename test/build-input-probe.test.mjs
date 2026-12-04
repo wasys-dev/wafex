@@ -18,14 +18,22 @@ function assertValidPe32Plus(exePath, { expectPostMessage = true } = {}) {
   const peOff = bytes.readUInt32LE(0x3c);
   assert.equal(bytes.toString("ascii", peOff, peOff + 4), "PE\0\0");
   assert.equal(bytes.readUInt16LE(peOff + 4), 0x8664); // AMD64
+  assert.ok(bytes.readUInt16LE(peOff + 20) >= 0xf0, "expected PE32+ SizeOfOptionalHeader >= 0xf0");
   assert.equal(bytes.readUInt16LE(peOff + 24), 0x20b); // PE32+
+  assert.ok(bytes.readUInt32LE(peOff + 24 + 16) > 0, "expected non-zero AddressOfEntryPoint");
   assert.equal(bytes.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
   assert.ok(bytes.includes(Buffer.from("INPUT_PROBE_OK\n")), "expected INPUT_PROBE_OK string");
+  assert.ok(bytes.includes(Buffer.from("KERNEL32.dll")), "expected KERNEL32.dll import");
   assert.ok(bytes.includes(Buffer.from("USER32.dll")), "expected USER32.dll import");
+  assert.ok(bytes.includes(Buffer.from("RegisterClassExA")), "expected RegisterClassExA import");
+  assert.ok(bytes.includes(Buffer.from("CreateWindowExA")), "expected CreateWindowExA import");
   if (expectPostMessage) {
     assert.ok(bytes.includes(Buffer.from("PostMessageA")), "expected PostMessageA import");
+  } else {
+    assert.equal(bytes.includes(Buffer.from("PostMessageA")), false, "expected no PostMessageA import in --external mode");
   }
   assert.ok(bytes.includes(Buffer.from("PeekMessageA")), "expected PeekMessageA import");
+  assert.ok(bytes.includes(Buffer.from("TranslateMessage")), "expected TranslateMessage import");
   assert.ok(bytes.includes(Buffer.from("DispatchMessageA")), "expected DispatchMessageA import");
 }
 
@@ -156,6 +164,39 @@ test("build-input-probe.py compiles valid PE32+ input_probe.exe with WM_KEYDOWN/
     assert.match(
       src,
       /if \(g_got_keydown && g_got_mousemove && g_got_lbuttondown\) break;[\s\S]*?INPUT_PROBE_OK\\n[\s\S]*?TerminateProcess\(GetCurrentProcess\(\), 0\);/,
+    );
+
+    const holdExe = path.join(tmpDir, "input_probe_hold.exe");
+    const holdMf = path.join(tmpDir, "hold_manifest.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--hold-ms", "25", "--output", holdExe, "--manifest-out", holdMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(holdExe, { expectPostMessage: true });
+    const parsedHoldMf = JSON.parse(fs.readFileSync(holdMf, "utf8"));
+    assert.equal(parsedHoldMf.holdMs, 25);
+    assert.equal(parsedHoldMf.defines.INPUT_PROBE_HOLD_MS, 25);
+    assert.equal(parsedHoldMf.defines.INPUT_PROBE_SELF_POST, 1);
+
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        `
+import importlib.util, pathlib
+spec = importlib.util.spec_from_file_location("bip", ${JSON.stringify(BUILD_SCRIPT)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+for bad in (b"", b"NOPE", b"MZ" + b"\\x00" * 62):
+    try:
+        mod.verify_pe64_header(bad)
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError:
+        pass
+`,
+      ],
+      { stdio: "pipe" },
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

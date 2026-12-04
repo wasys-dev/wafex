@@ -40,6 +40,12 @@ export async function saveMemorySnapshot({
     throw new TypeError("saveMemorySnapshot requires a Uint8Array memoryView");
   }
   const totalBytes = resolveDiskTotalBytes(blockDeviceState);
+  if (typeof blockDeviceState.uid !== "string" || blockDeviceState.uid.length === 0) {
+    throw new RangeError("saveMemorySnapshot requires a non-empty blockDeviceState.uid");
+  }
+  if (!Number.isSafeInteger(blockDeviceState.writeGeneration) || blockDeviceState.writeGeneration < 0) {
+    throw new RangeError("saveMemorySnapshot requires a non-negative safe integer blockDeviceState.writeGeneration");
+  }
   const shouldCompress = Boolean(compress || extraMeta?.compress);
   const encodeMeta = {
     ...extraMeta,
@@ -90,6 +96,12 @@ export async function restoreMemorySnapshot({
     throw new TypeError("restoreMemorySnapshot requires a Uint8Array memoryView");
   }
   const totalBytes = resolveDiskTotalBytes(blockDeviceState);
+  if (typeof blockDeviceState.uid !== "string" || blockDeviceState.uid.length === 0) {
+    throw new RangeError("saveMemorySnapshot requires a non-empty blockDeviceState.uid");
+  }
+  if (!Number.isSafeInteger(blockDeviceState.writeGeneration) || blockDeviceState.writeGeneration < 0) {
+    throw new RangeError("saveMemorySnapshot requires a non-negative safe integer blockDeviceState.writeGeneration");
+  }
   const record = await getSnapshot(store, diskId);
   if (!record) {
     return { restored: false, reason: "not-found" };

@@ -275,3 +275,77 @@ test("SnapshotManager saveMemorySnapshot avoids redundant Uint8Array copy via ta
 
   await store.close();
 });
+
+test("SnapshotManager validates blockDeviceState upfront, preserves memoryView on failed restore, and rejects after store.close()", async () => {
+  const store = createSnapshotStore({ indexedDB: null });
+  await store.ready;
+
+  const mem = new Uint8Array(4096);
+  mem.fill(0xaa);
+
+  await assert.rejects(
+    () =>
+      saveMemorySnapshot({
+        store,
+        diskId: "bad.img",
+        blockDeviceState: { uid: "", writeGeneration: 0, capacity: 4096 },
+        memoryView: mem,
+      }),
+    RangeError,
+  );
+  await assert.rejects(
+    () =>
+      saveMemorySnapshot({
+        store,
+        diskId: "bad.img",
+        blockDeviceState: { uid: "u1", writeGeneration: -1, capacity: 4096 },
+        memoryView: mem,
+      }),
+    RangeError,
+  );
+
+  // Save a valid snapshot, then verify failed restores leave target memoryView untouched.
+  await saveMemorySnapshot({
+    store,
+    diskId: "guard.img",
+    blockDeviceState: { uid: "u-guard", writeGeneration: 3, capacity: 4096 },
+    memoryView: mem,
+    extraMeta: { fingerprint: "fp-guard" },
+  });
+
+  const target = new Uint8Array(4096);
+  target.fill(0x55);
+  for (const [label, state, fp] of [
+    ["not-found", { uid: "u-guard", writeGeneration: 3, capacity: 4096 }, "fp-guard"],
+    ["uid-mismatch", { uid: "other", writeGeneration: 3, capacity: 4096 }, "fp-guard"],
+    ["write-generation-mismatch", { uid: "u-guard", writeGeneration: 4, capacity: 4096 }, "fp-guard"],
+    ["total-bytes-mismatch", { uid: "u-guard", writeGeneration: 3, capacity: 8192 }, "fp-guard"],
+    ["fingerprint-mismatch", { uid: "u-guard", writeGeneration: 3, capacity: 4096 }, "wrong-fp"],
+  ]) {
+    const res = await restoreMemorySnapshot({
+      store,
+      diskId: label === "not-found" ? "missing.img" : "guard.img",
+      blockDeviceState: state,
+      memoryView: target,
+      expectedFingerprint: fp,
+    });
+    assert.equal(res.restored, false);
+    assert.equal(res.reason, label);
+    assert.equal(target[0], 0x55);
+    assert.equal(target[4095], 0x55);
+  }
+
+  await store.close();
+  await assert.rejects(() => getSnapshotSummary({ store, diskId: "guard.img" }), /closed/);
+  await assert.rejects(() => invalidateMemorySnapshot({ store, diskId: "guard.img" }), /closed/);
+  await assert.rejects(
+    () =>
+      restoreMemorySnapshot({
+        store,
+        diskId: "guard.img",
+        blockDeviceState: { uid: "u-guard", writeGeneration: 3, capacity: 4096 },
+        memoryView: target,
+      }),
+    /closed/,
+  );
+});

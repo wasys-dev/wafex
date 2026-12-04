@@ -9790,3 +9790,71 @@ test("VulkanWebGPUExecutor detects RTT self-sampling through imageViewId and rep
   assert.equal(bgViews[bgViews.length - 1]?.isDummy, true);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor VK_CMD_BEGIN_RENDERING uses mip-shifted imageViewMeta size/sRGB format and tracks baseImageId for RTT", () => {
+  const enc = new TextEncoder();
+  const vsCode = enc.encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsCode = enc.encode(
+    `// WGSL\n@group(0) @binding(0) var tex0: texture_2d<f32>;\n@fragment fn main() -> @location(0) vec4<f32> { return textureLoad(tex0, vec2<i32>(0, 0), 0); }\n`,
+  );
+  const pipelineDescs = [];
+  const scissorCalls = [];
+  const bgViews = [];
+  const mockDev = {
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (vd) => ({ isDummy: desc.size?.[0] === 1 && desc.size?.[1] === 1, vd }),
+      destroy: () => {},
+    }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: (desc) => {
+      bgViews.push(desc.entries[0]?.resource);
+      return { desc };
+    },
+    createRenderPipeline: (desc) => {
+      pipelineDescs.push(desc);
+      return { getBindGroupLayout: () => ({}) };
+    },
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        setScissorRect: (x, y, w, h) => scissorCalls.push({ x, y, w, h }),
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDev });
+  ex.executeBatch([
+    // Base 16x16 rgba8unorm (VkFormat 37) with 2 mip levels
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 16, height: 16, mipLevels: 2, format: 37, usage: 0x14 },
+    // Mip-1 sRGB view (8x8 rgba8unorm-srgb, VkFormat 43)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 20, imageId: 10, viewType: 1, vkFormat: 43, aspectMask: 1, baseMipLevel: 1, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsCode },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsCode },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 30, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 40, layoutId: 0, entries: [{ binding: 0, kind: 2, imageViewId: 10 }] },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, colorImageIds: [20], depthImageId: 0, width: 16, height: 16, flags: 0, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR, x: 0, y: 0, width: 16, height: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 30 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 40, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+  ]);
+
+  // Scissor clamped to mip-1 8x8, pipeline target format is rgba8unorm-srgb, and RTT dummy view used
+  assert.deepEqual(scissorCalls.at(-1), { x: 0, y: 0, w: 8, h: 8 });
+  assert.equal(pipelineDescs.at(-1)?.fragment?.targets?.[0]?.format, "rgba8unorm-srgb");
+  assert.equal(bgViews.at(-1)?.isDummy, true);
+  ex.destroy();
+});

@@ -490,3 +490,103 @@ test("verify-triangle-pixels.py handles RGBA PNG, grayscale PNG, portrait 256x51
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("verify-triangle-pixels.py handles XWD, indexed PLTE bounds, and truncated PNG chunk cleanly", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-tri-xwd-"));
+  const verifyPy = path.join(REPO_ROOT, "scripts/verify-triangle-pixels.py");
+  try {
+    // 1. Valid 256x256 LSBFirst 32bpp XWD triangle
+    const w = 256;
+    const h = 256;
+    const header = Buffer.alloc(100);
+    header.writeUInt32BE(100, 0); // header_size
+    header.writeUInt32BE(7, 4); // file_version
+    header.writeUInt32BE(w, 16); // pixmap_width
+    header.writeUInt32BE(h, 20); // pixmap_height
+    header.writeUInt32BE(0, 28); // byte_order LSBFirst
+    header.writeUInt32BE(32, 44); // bits_per_pixel
+    header.writeUInt32BE(w * 4, 48); // bytes_per_line
+    const pix = Buffer.alloc(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let r = 16;
+        let g = 32;
+        let b = 64;
+        if (pointInTri(x, y, 128, 40, 216, 216, 40, 216)) {
+          const denom = (216 - 216) * (128 - 40) + (40 - 216) * (40 - 216);
+          const w0 = ((216 - 216) * (x - 40) + (40 - 216) * (y - 216)) / denom;
+          const w1 = ((216 - 40) * (x - 40) + (128 - 40) * (y - 216)) / denom;
+          const w2 = 1 - w0 - w1;
+          r = Math.max(0, Math.min(255, Math.round(w0 * 255)));
+          g = Math.max(0, Math.min(255, Math.round(w1 * 255)));
+          b = Math.max(0, Math.min(255, Math.round(w2 * 255)));
+        }
+        const off = (y * w + x) * 4;
+        pix[off] = b;
+        pix[off + 1] = g;
+        pix[off + 2] = r;
+        pix[off + 3] = 255;
+      }
+    }
+    const xwdPath = path.join(tmpDir, "tri.xwd");
+    fs.writeFileSync(xwdPath, Buffer.concat([header, pix]));
+    const xwdRes = spawnSync("python3", [verifyPy, xwdPath], { encoding: "utf8" });
+    assert.equal(xwdRes.status, 0);
+    assert.equal(JSON.parse(xwdRes.stdout).ok, true);
+
+    // 2. Truncated XWD exits 2 cleanly without traceback
+    const truncXwd = path.join(tmpDir, "trunc.xwd");
+    fs.writeFileSync(truncXwd, Buffer.concat([header, pix.subarray(0, 128)]));
+    const truncXwdRes = spawnSync("python3", [verifyPy, truncXwd], { encoding: "utf8" });
+    assert.equal(truncXwdRes.status, 2);
+    assert.match(truncXwdRes.stderr, /^verify-triangle-pixels: truncated XWD pixel data/);
+    assert.doesNotMatch(truncXwdRes.stderr, /Traceback/);
+
+    // 3. Indexed PNG with out-of-range palette index exits 2 cleanly without traceback
+    const mkChunk = (t, d) => {
+      const l = Buffer.alloc(4);
+      l.writeUInt32BE(d.length, 0);
+      const tb = Buffer.from(t, "ascii");
+      const c = Buffer.alloc(4);
+      c.writeUInt32BE(zlib.crc32(Buffer.concat([tb, d])) >>> 0, 0);
+      return Buffer.concat([l, tb, d, c]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(2, 0);
+    ihdr.writeUInt32BE(2, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 3; // indexed
+    const rawIdx = Buffer.from([0, 0, 5, 0, 0, 0]); // index 5 >= palette len 1
+    const badPltePng = path.join(tmpDir, "bad-plte.png");
+    fs.writeFileSync(
+      badPltePng,
+      Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        mkChunk("IHDR", ihdr),
+        mkChunk("PLTE", Buffer.from([16, 32, 64])),
+        mkChunk("IDAT", zlib.deflateSync(rawIdx)),
+        mkChunk("IEND", Buffer.alloc(0)),
+      ]),
+    );
+    const badPlteRes = spawnSync("python3", [verifyPy, badPltePng], { encoding: "utf8" });
+    assert.equal(badPlteRes.status, 2);
+    assert.match(badPlteRes.stderr, /^verify-triangle-pixels: PNG palette index out of range/);
+    assert.doesNotMatch(badPlteRes.stderr, /Traceback/);
+
+    // 4. Truncated PNG chunk length exits 2 cleanly
+    const truncChunkPng = path.join(tmpDir, "trunc-chunk.png");
+    const badLen = Buffer.alloc(8);
+    badLen.writeUInt32BE(9999, 0);
+    badLen.write("IHDR", 4, "ascii");
+    fs.writeFileSync(
+      truncChunkPng,
+      Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), badLen]),
+    );
+    const truncChunkRes = spawnSync("python3", [verifyPy, truncChunkPng], { encoding: "utf8" });
+    assert.equal(truncChunkRes.status, 2);
+    assert.match(truncChunkRes.stderr, /^verify-triangle-pixels: truncated PNG chunk/);
+    assert.doesNotMatch(truncChunkRes.stderr, /Traceback/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

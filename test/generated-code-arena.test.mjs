@@ -1073,3 +1073,30 @@ test("inspectGeneratedCode validates >31 types (extraBlockTypes), multi-byte LEB
   const overflowMod = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 0x80, 0x80, 0x80, 0x80, 0x10]);
   assert.throws(() => inspectGeneratedCode(overflowMod, 1), /u32 overflow/);
 });
+
+test("GeneratedCodeArena single-slot release fast-path coalesces free ranges and close() drops all arena refs", () => {
+  const memory = new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 2n, shared: true });
+  const arena = new GeneratedCodeArena({ memory, maxSlots: 8, maxBytes: 4096 });
+  const m1 = generatedModule([[0x20, 0, 0x42, 1, 0x7c]]);
+  const m2 = generatedModule([[0x20, 0, 0x42, 2, 0x7c]]);
+  const m3 = generatedModule([[0x20, 0, 0x42, 3, 0x7c]]);
+
+  const l1 = arena.publish(m1, 1);
+  const l2 = arena.publish(m2, 1);
+  const l3 = arena.publish(m3, 1);
+  assert.equal(l1.firstSlot, 1);
+  assert.equal(l2.firstSlot, 2);
+  assert.equal(l3.firstSlot, 3);
+
+  // Release slot 1, then slot 3 (tail reclaim -> nextSlot=3), then slot 2 (tail reclaim -> nextSlot=1)
+  assert.equal(arena.release(l1), true);
+  assert.equal(arena.release(l3), true);
+  assert.equal(arena.getStats().nextSlot, 3);
+  assert.equal(arena.release(l2), true);
+  assert.equal(arena.getStats().nextSlot, 1);
+  assert.equal(arena.getStats().freeRanges, 0);
+  assert.equal(arena.getStats().liveBytes, 0);
+
+  arena.close();
+  assert.equal(arena.getStats().closed, true);
+});

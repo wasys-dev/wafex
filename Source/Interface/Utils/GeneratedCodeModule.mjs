@@ -49,7 +49,7 @@ class Reader {
     if (len > this.remaining) invalid("truncated payload");
     const base = this.offset;
     const bytes = this.bytes;
-    if (len < 2 || bytes[base] !== 0x62) return false; // 'b'
+    if (len < 2 || len > 11 || bytes[base] !== 0x62) return false; // 'b' + up to 10 digits
     if (index < 10) {
       if (len !== 2 || bytes[base + 1] !== 48 + index) return false;
       this.offset = base + 2;

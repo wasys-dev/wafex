@@ -862,6 +862,14 @@ export async function createOpfsBlockDevice(options = {}) {
         }
         cacheHits += 1;
         touchPage(p, existing);
+      } else if (isKnownZeroPage(p)) {
+        if (runStart !== -1) {
+          await loadPageRun(runStart, p - 1, firstPage, lastPage);
+          runStart = -1;
+        }
+        await evictIfNeeded(firstPage, lastPage);
+        touchPage(p, { data: new Uint8Array(pageByteLength(p)), dirty: false });
+        zeroPageReadHits += 1;
       } else if (runStart === -1) {
         runStart = p;
       }

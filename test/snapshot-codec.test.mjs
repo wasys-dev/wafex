@@ -291,3 +291,20 @@ test("SnapshotCodec handles multi-page sparse SharedArrayBuffer with unaligned t
   assert.equal(targetView[31 * 4096 + 100], 0x56);
   assert.equal(targetView[64 * 4096 + 136], 0x78);
 });
+
+test("SnapshotCodec rejects corrupt compressed deflate payload cleanly without unhandled rejection", async () => {
+  const mem = new Uint8Array(4096);
+  mem[0] = 0x42;
+  const encoded = await encodeMemorySnapshotCompressed(mem, { fingerprint: "fp-corrupt" });
+  // Corrupt the deflate stream payload and recompute CRC-32 so it reaches inflatePayload().
+  const tampered = new Uint8Array(encoded);
+  tampered[tampered.byteLength - 1] ^= 0xff;
+  tampered[tampered.byteLength - 2] ^= 0xff;
+  const crc = computeCrc32(tampered, 24, tampered.byteLength);
+  tampered[20] = crc & 0xff;
+  tampered[21] = (crc >>> 8) & 0xff;
+  tampered[22] = (crc >>> 16) & 0xff;
+  tampered[23] = (crc >>> 24) & 0xff;
+
+  await assert.rejects(() => decodeMemorySnapshotCompressed(tampered));
+});
