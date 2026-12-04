@@ -37,13 +37,19 @@ def load_png_rgb(data: bytes):
     while pos + 8 <= len(data):
         length, ctype = struct.unpack(">I4s", data[pos : pos + 8])
         pos += 8
+        if pos + length + 4 > len(data):
+            raise ValueError("truncated PNG chunk")
         chunk = data[pos : pos + length]
         pos += length + 4
         if ctype == b"IHDR":
+            if len(chunk) != 13:
+                raise ValueError("invalid PNG IHDR length")
             width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk)
             if bit_depth != 8 or comp != 0 or filt != 0 or interlace != 0:
                 raise ValueError(f"unsupported PNG format: depth={bit_depth} interlace={interlace}")
         elif ctype == b"PLTE":
+            if len(chunk) == 0 or len(chunk) % 3 != 0:
+                raise ValueError("invalid PNG PLTE chunk length")
             palette = [tuple(chunk[i : i + 3]) for i in range(0, len(chunk), 3)]
         elif ctype == b"IDAT":
             idat.extend(chunk)
@@ -103,8 +109,12 @@ def load_png_rgb(data: bytes):
                 v = row[x * 2]
                 pixels[dst_base + x * 3 : dst_base + x * 3 + 3] = bytes((v, v, v))
         elif color_type == 3 and palette:
+            plen = len(palette)
             for x in range(width):
-                r, g, b = palette[row[x]]
+                idx = row[x]
+                if idx >= plen:
+                    raise ValueError(f"PNG palette index out of range: {idx} >= {plen}")
+                r, g, b = palette[idx]
                 pixels[dst_base + x * 3 : dst_base + x * 3 + 3] = bytes((r, g, b))
         prev_row = row
 
