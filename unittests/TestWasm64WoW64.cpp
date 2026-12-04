@@ -134,6 +134,28 @@ void TestWow64Compat32ModeAndIRCompile() {
   CHECK(Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] == 1);
   Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] = 0;
 
+  // Verify 32-bit callback stack alignment and LDT/GDT selector indexing invariants.
+  constexpr uint16_t LdtSelector = static_cast<uint16_t>((3U << 3) | (1U << 2) | 3U);
+  CHECK(((LdtSelector >> 2) & 1U) == FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT);
+  CHECK((LdtSelector >> 3) == 3U);
+  CHECK(((TlsSelector >> 2) & 1U) == FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT);
+  CHECK((TlsSelector >> 3) == 12U);
+  {
+    const auto RepoRoot = std::string(__FILE__).substr(0, std::string(__FILE__).rfind("unittests/"));
+    std::ifstream DispIn(RepoRoot + "Source/Interface/Core/Dispatcher/Dispatcher.cpp");
+    CHECK(DispIn.is_open());
+    const std::string DispSrc((std::istreambuf_iterator<char>(DispIn)), std::istreambuf_iterator<char>());
+    CHECK(DispSrc.find("const uint64_t StackAdjustment = Is64BitMode ? 16 : 12;") != std::string::npos);
+    CHECK(DispSrc.find("CallbackReturnAddress32 = static_cast<uint32_t>(CallbackReturnAddress);") != std::string::npos);
+
+    std::ifstream SegIn(RepoRoot + "Source/Interface/HLE/GuestSegmentDescriptor.cpp");
+    CHECK(SegIn.is_open());
+    const std::string SegSrc((std::istreambuf_iterator<char>(SegIn)), std::istreambuf_iterator<char>());
+    CHECK(SegSrc.find("DescriptorIndex >= 32") != std::string::npos);
+    CHECK(SegSrc.find("MaximumLDTDescriptorCount = 8192") != std::string::npos);
+    CHECK(SegSrc.find("Table != ThreadObject->ldt_entries") != std::string::npos);
+  }
+
   // 5. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
   const std::string FrontendPath =
     std::string(FEX_WASM_SOURCE_DIR) + "/FEXCore/Source/Interface/Core/Frontend.cpp";
