@@ -543,17 +543,21 @@ def main():
     parser.add_argument("--no-draw", action="store_true", help="Skip DrawPrimitiveUP while keeping Clear/BeginScene/EndScene/Present.")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N milliseconds before ExitProcess(0).")
     args = parser.parse_args()
+    if not str(args.output).strip():
+        parser.error("--output must be non-empty")
+    if args.manifest_out is not None and not str(args.manifest_out).strip():
+        parser.error("--manifest-out must be non-empty when provided")
     if args.hold_ms < 0 or args.hold_ms > 0xFFFFFFFF:
         parser.error("--hold-ms must be between 0 and 4294967295")
 
     out_path = args.output.resolve()
-    if not args.dry_run and out_path.exists() and out_path.is_dir():
+    if out_path.exists() and out_path.is_dir():
         parser.error(f"--output must not be a directory: {out_path}")
     manifest_path = args.manifest_out.resolve() if args.manifest_out else None
     if manifest_path is not None:
         if manifest_path.exists() and manifest_path.is_dir():
             parser.error(f"--manifest-out must not be a directory: {manifest_path}")
-        if not args.dry_run and manifest_path == out_path:
+        if manifest_path == out_path:
             parser.error(f"--manifest-out must differ from --output: {manifest_path}")
 
     sub_id = 2 if args.subsystem == "gui" else 3
