@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <memory>
 #include <sys/stat.h>
+#include <sys/uio.h>
 
 namespace FEX::HLE {
 
@@ -63,6 +64,22 @@ inline bool ShouldProbeDirectIOForMode(mode_t Mode) noexcept {
 /// Returns true for socket/FIFO descriptors that require IPC shared-mapping sync.
 inline bool IsGuestIpcMode(mode_t Mode) noexcept {
   return S_ISSOCK(Mode) || S_ISFIFO(Mode);
+}
+
+/// Selects a single coalesced iovec when non-direct write payload is contiguous.
+inline void SelectCoalescedWriteVectors(bool DirectActive, std::size_t SelectedTotal, iovec* DirectVectors,
+                                        iovec* HostVectors, int VectorCount, iovec* CoalescedVector,
+                                        iovec*& OutVectors, int& OutCount) noexcept {
+  if (DirectActive) {
+    OutVectors = DirectVectors;
+    OutCount = VectorCount;
+  } else if (SelectedTotal != 0 && CoalescedVector != nullptr) {
+    OutVectors = CoalescedVector;
+    OutCount = 1;
+  } else {
+    OutVectors = HostVectors;
+    OutCount = VectorCount;
+  }
 }
 
 } // namespace FEX::HLE
