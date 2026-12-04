@@ -129,6 +129,7 @@ export async function createOpfsBlockDevice(options = {}) {
     reset = false,
     uid: requestedUid = null,
     writeGeneration: initialWriteGeneration = 0,
+    assumeZeroInit = false,
   } = options;
 
   if (requestedUid !== null && (typeof requestedUid !== "string" || requestedUid.length === 0)) {
@@ -201,6 +202,51 @@ export async function createOpfsBlockDevice(options = {}) {
   let backend = "writable-stream";
   let seededFromInitial = false;
   let seedSkippedZeroChunks = 0;
+  const totalPages = Math.ceil(capacity / pageSize);
+  const knownZeroPages = new Uint32Array((totalPages + 31) >>> 5);
+  let zeroPageReadHits = 0;
+
+  function pageByteLength(pageIndex) {
+    const pageStart = pageIndex * pageSize;
+    return Math.min(pageSize, capacity - pageStart);
+  }
+
+  function isKnownZeroPage(pageIndex) {
+    return (knownZeroPages[pageIndex >>> 5] & (1 << (pageIndex & 31))) !== 0;
+  }
+
+  function markKnownZeroPage(pageIndex) {
+    knownZeroPages[pageIndex >>> 5] |= 1 << (pageIndex & 31);
+  }
+
+  function clearKnownZeroPage(pageIndex) {
+    knownZeroPages[pageIndex >>> 5] &= ~(1 << (pageIndex & 31));
+  }
+
+  function markKnownZeroSpan(offset, length) {
+    if (length <= 0) return;
+    const spanEnd = offset + length;
+    const firstFullPage = Math.ceil(offset / pageSize);
+    const lastPage = Math.floor((spanEnd - 1) / pageSize);
+    for (let p = firstFullPage; p <= lastPage; p++) {
+      if (p * pageSize + pageByteLength(p) <= spanEnd) {
+        markKnownZeroPage(p);
+      }
+    }
+  }
+
+  function clearKnownZeroSpan(offset, length) {
+    if (length <= 0) return;
+    const firstPage = Math.floor(offset / pageSize);
+    const lastPage = Math.floor((offset + length - 1) / pageSize);
+    for (let p = firstPage; p <= lastPage; p++) {
+      clearKnownZeroPage(p);
+    }
+  }
+
+  if (assumeZeroInit && seedBytes === null && seedReader === null) {
+    knownZeroPages.fill(0xffffffff);
+  }
 
   function workerCall(payload, transfer = []) {
     return new Promise((resolve, reject) => {
@@ -249,18 +295,25 @@ export async function createOpfsBlockDevice(options = {}) {
         writeGeneration: initialWriteGeneration,
       });
       syncWorkerSnapshotMeta(openRes);
+      if (!hasSeed && (reset || openRes.existingSize === 0)) {
+        knownZeroPages.fill(0xffffffff);
+      }
       if (openRes.needsSeed && hasSeed) {
         if (seedBytes !== null) {
           for (let off = 0; off < seedBytes.byteLength; off += SEED_CHUNK_BYTES) {
             const view = seedBytes.subarray(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));
             if (isAllZeroChunk(view)) {
               seedSkippedZeroChunks += 1;
+              markKnownZeroSpan(off, view.byteLength);
               continue;
             }
             const chunk = view.slice();
             const chunkLen = chunk.byteLength;
             const res = await workerCall({ op: "write", offset: off, buffer: chunk.buffer }, [chunk.buffer]);
             assertFullWrite(res.bytesWritten, chunkLen, off, "OpfsBlockDevice worker seed");
+          }
+          if (seedBytes.byteLength < capacity) {
+            markKnownZeroSpan(seedBytes.byteLength, capacity - seedBytes.byteLength);
           }
           seededFromInitial = true;
         } else if (seedReader !== null) {
@@ -272,6 +325,7 @@ export async function createOpfsBlockDevice(options = {}) {
             }
             if (isAllZeroChunk(chunk)) {
               seedSkippedZeroChunks += 1;
+              markKnownZeroSpan(off, chunkLen);
               continue;
             }
             const transferBuf =
@@ -320,6 +374,9 @@ export async function createOpfsBlockDevice(options = {}) {
       syncHandle = await createSyncAccessHandleWithRetry(fileHandle);
       const existingSize = syncHandle.getSize();
       const hasSeed = seedBytes !== null || seedReader !== null;
+      if (!hasSeed && (reset || existingSize === 0)) {
+        knownZeroPages.fill(0xffffffff);
+      }
       const needsSeed = hasSeed ? (reset || existingSize !== capacity) : (reset || existingSize > capacity);
       if (needsSeed) {
         try {
@@ -333,11 +390,15 @@ export async function createOpfsBlockDevice(options = {}) {
               const chunk = seedBytes.subarray(off, Math.min(seedBytes.byteLength, off + SEED_CHUNK_BYTES));
               if (isAllZeroChunk(chunk)) {
                 seedSkippedZeroChunks += 1;
+                markKnownZeroSpan(off, chunk.byteLength);
                 continue;
               }
               const written = syncHandle.write(chunk, { at: off });
               assertFullWrite(written, chunk.byteLength, off, "OpfsBlockDevice syncHandle seed");
               modified = true;
+            }
+            if (seedBytes.byteLength < capacity) {
+              markKnownZeroSpan(seedBytes.byteLength, capacity - seedBytes.byteLength);
             }
             seededFromInitial = true;
           } else if (seedReader !== null) {
@@ -349,6 +410,7 @@ export async function createOpfsBlockDevice(options = {}) {
               }
               if (isAllZeroChunk(chunk)) {
                 seedSkippedZeroChunks += 1;
+                markKnownZeroSpan(off, chunkLen);
                 continue;
               }
               const written = syncHandle.write(chunk, { at: off });
@@ -453,7 +515,6 @@ export async function createOpfsBlockDevice(options = {}) {
   seedReader = null;
 
   const maxPages = Math.max(1, Math.floor(maxCachedBytes / pageSize));
-  const totalPages = Math.ceil(capacity / pageSize);
   const isPow2Page = (pageSize & (pageSize - 1)) === 0;
   const pageMask = isPow2Page ? pageSize - 1 : 0;
   const pageCache = new Map();
@@ -500,11 +561,6 @@ export async function createOpfsBlockDevice(options = {}) {
     if (closed || closing) {
       throw new Error("OpfsBlockDevice is closed");
     }
-  }
-
-  function pageByteLength(pageIndex) {
-    const pageStart = pageIndex * pageSize;
-    return Math.min(pageSize, capacity - pageStart);
   }
 
   function touchPage(pageIndex, entry) {
@@ -702,7 +758,9 @@ export async function createOpfsBlockDevice(options = {}) {
     await evictIfNeeded(protectFirst, protectLast);
     const pageStart = pageIndex * pageSize;
     const len = pageByteLength(pageIndex);
-    const data = await readSpanFromOpfs(pageStart, len);
+    const data = isKnownZeroPage(pageIndex)
+      ? new Uint8Array(len)
+      : await readSpanFromOpfs(pageStart, len);
     const already = pageCache.get(pageIndex);
     if (already) {
       touchPage(pageIndex, already);
@@ -1024,6 +1082,13 @@ export async function createOpfsBlockDevice(options = {}) {
           }
           return len;
         }
+        if (isKnownZeroPage(firstPage)) {
+          target.fill(0);
+          zeroPageReadHits += 1;
+          reads += 1;
+          bytesRead += len;
+          return len;
+        }
         return ensurePagesLoaded(firstPage, firstPage).then(() => {
           ensureOpen();
           return applyRead(offset, target, false);
@@ -1049,6 +1114,7 @@ export async function createOpfsBlockDevice(options = {}) {
         return 0;
       }
       bumpWriteGenerationIfSealed();
+      clearKnownZeroSpan(offset, len);
       const firstPage = Math.floor(offset / pageSize);
       const lastPage = Math.floor((offset + len - 1) / pageSize);
       if (firstPage === lastPage) {
@@ -1093,11 +1159,15 @@ export async function createOpfsBlockDevice(options = {}) {
       const firstPage = Math.floor(offset / pageSize);
       const lastPage = Math.floor((offset + length - 1) / pageSize);
       if (allPagesCached(firstPage, lastPage)) {
-        return applyWriteZeroes(offset, length, true);
+        const res = applyWriteZeroes(offset, length, true);
+        markKnownZeroSpan(offset, length);
+        return res;
       }
       return ensurePagesLoaded(firstPage, lastPage).then(() => {
         ensureOpen();
-        return applyWriteZeroes(offset, length, false);
+        const res = applyWriteZeroes(offset, length, false);
+        markKnownZeroSpan(offset, length);
+        return res;
       });
     },
     async flush() {
@@ -1248,6 +1318,7 @@ export async function createOpfsBlockDevice(options = {}) {
         cacheMisses,
         mruPageHits,
         readAheadHits,
+        zeroPageReadHits,
         coalescedWrites,
         batchedReads,
         reads,

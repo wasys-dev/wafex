@@ -2885,3 +2885,87 @@ test("OpfsBlockDevice zero-length writes preserve writeGeneration/dirtySinceFlus
 
   await dev.close();
 });
+
+
+test("OpfsBlockDevice sparse knownZeroPages bitset skips backing reads on zero pages, clears on write, and sets on full-page writeZeroes", async () => {
+  const pageSize = 4096;
+  const capacity = pageSize * 4;
+  const backing = new Uint8Array(capacity);
+  backing.fill(0x5a, 0, pageSize); // page 0 has non-zero data on disk
+  let syncReadCalls = 0;
+
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => backing.byteLength,
+            truncate() {},
+            read(dst, { at }) {
+              syncReadCalls += 1;
+              dst.set(backing.subarray(at, at + dst.byteLength));
+              return dst.byteLength;
+            },
+            write(src, { at }) {
+              backing.set(src, at);
+              return src.byteLength;
+            },
+            flush() {},
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  // 1. Without assumeZeroInit on non-empty disk, reads hit syncHandle.read()
+  const conservativeDev = await createOpfsBlockDevice({
+    name: "zero-bitset-conservative.img",
+    capacity,
+    pageSize,
+    maxCachedBytes: pageSize * 2,
+    storageRoot,
+  });
+  const out = new Uint8Array(512);
+  await conservativeDev.read(pageSize, out);
+  assert.equal(syncReadCalls, 1);
+  assert.equal(conservativeDev.getStats().zeroPageReadHits, 0);
+
+  // Full-page writeZeroes marks page 1 as known-zero; after eviction, reading page 1 skips syncHandle.read()
+  await conservativeDev.writeZeroes(pageSize, pageSize);
+  await conservativeDev.write(2 * pageSize, new Uint8Array(pageSize).fill(0x11));
+  await conservativeDev.write(3 * pageSize, new Uint8Array(pageSize).fill(0x22));
+  const readsBeforeZeroHit = syncReadCalls;
+  const zeroProbe = new Uint8Array(512).fill(0xff);
+  await conservativeDev.read(pageSize, zeroProbe);
+  assert.equal(zeroProbe.every((b) => b === 0), true);
+  assert.equal(syncReadCalls, readsBeforeZeroHit);
+  assert.equal(conservativeDev.getStats().zeroPageReadHits, 1);
+
+  // Partial-page writeZeroes on page 0 must NOT mark page 0 as known-zero
+  await conservativeDev.writeZeroes(512, 512);
+  await conservativeDev.read(0, out);
+  assert.equal(out[0], 0x5a);
+  await conservativeDev.close();
+
+  // 2. With assumeZeroInit: true, uncached reads skip syncHandle.read() until written
+  syncReadCalls = 0;
+  const zeroInitDev = await createOpfsBlockDevice({
+    name: "zero-bitset-init.img",
+    capacity,
+    pageSize,
+    maxCachedBytes: pageSize * 2,
+    storageRoot,
+    assumeZeroInit: true,
+  });
+  await zeroInitDev.read(pageSize, zeroProbe);
+  assert.equal(zeroProbe.every((b) => b === 0), true);
+  assert.equal(syncReadCalls, 0);
+  assert.equal(zeroInitDev.getStats().zeroPageReadHits, 1);
+
+  // Writing non-zero to page 1 clears its known-zero bit
+  await zeroInitDev.write(pageSize, new Uint8Array(512).fill(0x7c));
+  await zeroInitDev.read(pageSize, out);
+  assert.equal(out[0], 0x7c);
+  await zeroInitDev.close();
+});
