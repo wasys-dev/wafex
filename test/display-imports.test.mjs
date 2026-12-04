@@ -1548,7 +1548,11 @@ test("fex-browser-runner clears activeInputRings, activeClipboardBuffer, and hos
   const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
   assert.match(
     runnerHtml,
-    /globalThis\.__fexResetRoundFps = \(\) => \{[\s\S]{0,200}?activeInputRings\.clear\(\);[\s\S]{0,120}?activeClipboardBuffer = null;/,
+    /globalThis\.__fexCleanupRoundResources = \(\{ final = false \} = \{\}\) => \{[\s\S]{0,200}?activeInputRings\.clear\(\);[\s\S]{0,120}?activeClipboardBuffer = null;/,
+  );
+  assert.match(
+    runnerHtml,
+    /globalThis\.__fexResetRoundFps = \(\) => \{[\s\S]{0,200}?globalThis\.__fexCleanupRoundResources\?\.\(\{ final: false \}\);/,
   );
   assert.match(
     runnerHtml,
