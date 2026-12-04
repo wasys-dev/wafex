@@ -6536,3 +6536,79 @@ test("inspectGeneratedCode validates without subarray allocations and enforces 6
   ]);
   assert.throws(() => inspectGeneratedCode(badU64Mod, 1), /u64 overflow/);
 });
+
+test("PersistentCodeCache hot hit path samples now() periodically and skips now() when idleModuleEvictMs is 0", async () => {
+  let clock = 1000;
+  let nowCalls = 0;
+  const now = () => {
+    nowCalls += 1;
+    return clock;
+  };
+  const m0 = makeWasm64Module(21n);
+  const m1 = makeWasm64Module(22n);
+
+  // 1. idleModuleEvictMs = 60_000: 10,000 hits should only call now() ~10,000/64 times.
+  const cache = createPersistentCodeCache({
+    idleModuleEvictMs: 60_000,
+    now,
+  });
+  await cache.ready;
+  cache.getOrCompile(m0);
+  cache.getOrCompile(m1);
+  const afterMissCalls = nowCalls;
+  for (let i = 0; i < 10_000; i++) {
+    cache.getOrCompile(i & 1 ? m0 : m1);
+  }
+  const hitNowCalls = nowCalls - afterMissCalls;
+  assert.ok(hitNowCalls >= 150 && hitNowCalls <= 165, `expected ~156 sampled now() calls, got ${hitNowCalls}`);
+  await cache.close();
+
+  // 2. idleModuleEvictMs = 0: 10,000 hits call now() 0 times.
+  nowCalls = 0;
+  const cacheNoIdle = createPersistentCodeCache({
+    idleModuleEvictMs: 0,
+    now,
+  });
+  await cacheNoIdle.ready;
+  cacheNoIdle.getOrCompile(m0);
+  const afterMissNoIdle = nowCalls;
+  for (let i = 0; i < 10_000; i++) {
+    cacheNoIdle.getOrCompile(m0);
+  }
+  assert.equal(nowCalls - afterMissNoIdle, 0);
+  await cacheNoIdle.close();
+});
+
+test("PersistentCodeCache hydrateCompiledModules installs shared WebAssembly.Module without recompile and tracks gcNudger", async () => {
+  const m0 = makeWasm64Module(31n);
+  const m1 = makeWasm64Module(32n);
+  const sharedMod0 = new WebAssembly.Module(m0);
+  const sharedMod1 = new WebAssembly.Module(m1);
+  const h0 = hashWasmBytes(m0);
+  const h1 = hashWasmBytes(m1);
+
+  let compiles = 0;
+  const cache = createPersistentCodeCache({
+    hydrateFromHost: async () => ({
+      compiledModules: new Map([
+        [h0, sharedMod0],
+        [h1, sharedMod1],
+      ]),
+    }),
+    compileModule: () => {
+      compiles += 1;
+      throw new Error("should not compile shared modules");
+    },
+  });
+  await cache.ready;
+
+  assert.equal(cache.getStats().hydratedEntries, 2);
+  assert.equal(cache.get(h0), sharedMod0);
+  assert.equal(cache.getOrCompile(m1), sharedMod1);
+  assert.equal(compiles, 0);
+  assert.equal(cache.getStats().lazyMaterializations, 0);
+  assert.equal(cache.getStats().hits, 1);
+
+  await cache.close();
+  assert.equal(cache.getStats().gcStats.released, 2);
+});

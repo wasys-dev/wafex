@@ -332,6 +332,7 @@ export function createPersistentCodeCache({
     typeof idleModuleEvictMs === "number" && Number.isFinite(idleModuleEvictMs) && idleModuleEvictMs > 0
       ? idleModuleEvictMs
       : 0;
+  let sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
 
   const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
   const hasIdb = Boolean(idb && typeof idb.open === "function");
@@ -658,6 +659,64 @@ export function createPersistentCodeCache({
     finalizeHydration(earlyKeys, queuedDeletes);
   }
 
+  function hydrateCompiledModules(compiledModules) {
+    if (closed || !compiledModules) return 0;
+    const entries =
+      compiledModules instanceof Map || Array.isArray(compiledModules)
+        ? compiledModules
+        : typeof compiledModules[Symbol.iterator] === "function"
+          ? compiledModules
+          : typeof compiledModules === "object"
+            ? Object.entries(compiledModules)
+            : null;
+    if (!entries) return 0;
+    const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
+    let installed = 0;
+    let needsEvict = false;
+    for (const pair of entries) {
+      if (closed) break;
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const rawHash = pair[0];
+      const mod = pair[1];
+      if (!rawHash || (typeof mod !== "object" && typeof mod !== "function") || mod === null) continue;
+      const hashStr = String(rawHash);
+      const key = abiPrefix && !hashStr.startsWith(abiPrefix) ? toCacheKey(hashStr) : hashStr;
+      const existing = mem.get(key);
+      if (existing) {
+        if ((existing.abiKey ?? "") !== expectedAbiKey) continue;
+        if (existing.module === null) {
+          existing.module = mod;
+          existing.lazy = false;
+          existing.lastUsedAt = sampledNowMs;
+          nudger.track(mod);
+          releaseEntryBytes(existing);
+          installed += 1;
+        }
+      } else {
+        const entry = {
+          module: mod,
+          lazy: false,
+          abiKey: expectedAbiKey,
+          bytes: null,
+          words: null,
+          packedU8: null,
+          packedOff: 0,
+          byteLength: 0,
+          lastUsedAt: sampledNowMs,
+        };
+        mem.set(key, entry);
+        nudger.track(mod);
+        hydratedEntries += 1;
+        installed += 1;
+        needsEvict = true;
+      }
+    }
+    if (needsEvict) {
+      evictIfNeeded();
+    }
+    return installed;
+  }
+
   const ready = (async () => {
     const hydrateStart = nowMs();
     if (typeof hydrateFromHost === "function") {
@@ -668,6 +727,15 @@ export function createPersistentCodeCache({
           if (Array.isArray(hostResult.deltaRows) && hostResult.deltaRows.length > 0) {
             hydrateFromRowList(hostResult.deltaRows);
           }
+          if (hostResult.compiledModules) {
+            hydrateCompiledModules(hostResult.compiledModules);
+          }
+          hostResult = null;
+          hydratedMs = Math.max(0, nowMs() - hydrateStart);
+          return;
+        }
+        if (hostResult && typeof hostResult === "object" && !Array.isArray(hostResult) && hostResult.compiledModules) {
+          hydrateCompiledModules(hostResult.compiledModules);
           hostResult = null;
           hydratedMs = Math.max(0, nowMs() - hydrateStart);
           return;
@@ -1093,7 +1161,10 @@ export function createPersistentCodeCache({
     lazyMaterializeMs += Math.max(0, nowMs() - t0);
     entry.module = mod;
     entry.lazy = false;
-    entry.lastUsedAt = nowMs();
+    if (idleEvictThresholdMs > 0) {
+      sampledNowMs = nowMs();
+      entry.lastUsedAt = sampledNowMs;
+    }
     nudger.onCompile(mod);
     releaseEntryBytes(entry);
     return mod;
@@ -1121,7 +1192,8 @@ export function createPersistentCodeCache({
 
   function maybeCheckIdleModules() {
     if (idleEvictThresholdMs > 0 && (++accessCount & 63) === 0) {
-      evictIdleModules(nowMs(), idleEvictThresholdMs);
+      sampledNowMs = nowMs();
+      evictIdleModules(sampledNowMs, idleEvictThresholdMs);
     }
   }
 
@@ -1142,7 +1214,7 @@ export function createPersistentCodeCache({
     ) {
       const mod = lastEntry.module ?? materializeEntry(lastKey, lastEntry);
       if (mod !== null) {
-        lastEntry.lastUsedAt = nowMs();
+        if (idleEvictThresholdMs > 0) lastEntry.lastUsedAt = sampledNowMs;
         hits++;
         bytesSaved += len;
         return mod;
@@ -1156,7 +1228,7 @@ export function createPersistentCodeCache({
       } else if (entryBytesMatch(existing, bytes)) {
         const mod = existing.module ?? materializeEntry(hash, existing);
         if (mod !== null) {
-          existing.lastUsedAt = nowMs();
+          if (idleEvictThresholdMs > 0) existing.lastUsedAt = sampledNowMs;
           touchLru(hash, existing, true);
           lastKey = hash;
           lastEntry = existing;
@@ -1201,7 +1273,7 @@ export function createPersistentCodeCache({
       packedU8: null,
       packedOff: 0,
       byteLength: owned.byteLength,
-      lastUsedAt: nowMs(),
+      lastUsedAt: idleEvictThresholdMs > 0 ? (sampledNowMs = nowMs()) : 0,
     };
     touchLru(hash, entry);
     lastKey = hash;
@@ -1227,7 +1299,7 @@ export function createPersistentCodeCache({
         return undefined;
       }
       const mod = lastEntry.module ?? materializeEntry(key, lastEntry);
-      if (mod !== null) lastEntry.lastUsedAt = nowMs();
+      if (mod !== null && idleEvictThresholdMs > 0) lastEntry.lastUsedAt = sampledNowMs;
       return mod === null ? undefined : mod;
     }
     const entry = mem.get(key);
@@ -1238,7 +1310,7 @@ export function createPersistentCodeCache({
     }
     const mod = entry.module ?? materializeEntry(key, entry);
     if (mod === null) return undefined;
-    entry.lastUsedAt = nowMs();
+    if (idleEvictThresholdMs > 0) entry.lastUsedAt = sampledNowMs;
     touchLru(key, entry, true);
     lastKey = key;
     lastEntry = entry;
@@ -1262,7 +1334,7 @@ export function createPersistentCodeCache({
       packedU8: null,
       packedOff: 0,
       byteLength,
-      lastUsedAt: nowMs(),
+      lastUsedAt: idleEvictThresholdMs > 0 ? (sampledNowMs = nowMs()) : 0,
     };
     touchLru(key, entry, false);
     lastKey = key;
@@ -1446,6 +1518,7 @@ export function createPersistentCodeCache({
     set,
     clear,
     evictIdleModules,
+    hydrateCompiledModules,
     flush,
     flushSync: flushRemainingSync,
     close,
