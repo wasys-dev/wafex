@@ -266,3 +266,41 @@ test("MultiWindowCompositor dirty-rect onSurfacePresent avoids per-row Uint8Arra
 
   comp.destroy();
 });
+
+test("MultiWindowCompositor clips negative y without subarray allocations and clears window refs on destroy", () => {
+  const comp = createMultiWindowCompositor({ createPresenter: () => ({ destroy() {} }) });
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 4, height: 4 }), true);
+  const win = comp.getWindow(1);
+
+  const frame = new Uint8Array(4 * 4 * 4);
+  for (let i = 0; i < 16; i++) {
+    frame[i * 4 + 0] = i + 1;
+    frame[i * 4 + 3] = 0xff;
+  }
+
+  const origSubarray = Uint8Array.prototype.subarray;
+  let subarrayCalls = 0;
+  Uint8Array.prototype.subarray = function (...args) {
+    subarrayCalls += 1;
+    return origSubarray.apply(this, args);
+  };
+  try {
+    // Clipped at y=-1 (full width) -> 0 subarray allocations
+    assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: -1, width: 4, height: 4, pixels: frame }), true);
+    assert.equal(subarrayCalls, 0);
+  } finally {
+    Uint8Array.prototype.subarray = origSubarray;
+  }
+
+  // Row 0 in window comes from row 1 of frame -> index 4 -> red=5
+  const snap = comp.readPixels(1);
+  assert.equal(snap[0], 5);
+
+  assert.equal(comp.onSurfaceDestroy({ handle: 1 }), true);
+  assert.equal(win.pixels, null);
+  assert.equal(win.presenter, null);
+  assert.equal(win.canvas, null);
+  assert.equal(win.wrapper, null);
+
+  comp.destroy();
+});
