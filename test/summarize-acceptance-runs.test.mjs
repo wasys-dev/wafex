@@ -2944,3 +2944,70 @@ test("summarize-acceptance-runs.py surfaces wine_errors count and first error li
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py surfaces wasm_errors count and first error line for failed runs", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-wasm-err-"));
+  try {
+    const failJson = path.join(dir, "d3d11-fail.summary.json");
+    const passJson = path.join(dir, "audio-pass.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      failJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: false,
+        app_exit: 1,
+        rounds_count: 1,
+        gpu_presents: 0,
+        failures: ["page_errors must be empty"],
+        rounds: [
+          {
+            round: 1,
+            app_exit: 1,
+            gpu_presents: 0,
+            wasm_errors: [
+              "error running user module: RuntimeError: unreachable",
+              "[fex-code-arena] publish failed: CompileError bad signature",
+            ],
+          },
+        ],
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      passJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 0,
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 0 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, failJson, passJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const failRow = agg.rows.find((r) => r.profile === "d3d11-scene");
+    assert.equal(failRow.wasm_error_count, 2);
+    assert.equal(failRow.first_wasm_error, "error running user module: RuntimeError: unreachable");
+    assert.deepEqual(failRow.wasm_errors, [
+      "error running user module: RuntimeError: unreachable",
+      "[fex-code-arena] publish failed: CompileError bad signature",
+    ]);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| wasm_errors \| ok \|/);
+    assert.match(md, /\| 2: error running user module: RuntimeError: unreachable \| FAIL \|/);
+    assert.match(md, /wasm_errors \(2\): first=`error running user module: RuntimeError: unreachable`/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
