@@ -215,7 +215,18 @@ export function createGpuDisplayPresenter(options = {}) {
       contextLost = true;
       return false;
     }
-    if (surfaces.has(handle)) {
+    const existing = surfaces.get(handle);
+    if (existing) {
+      if (
+        existing.width === width &&
+        existing.height === height &&
+        (backend !== "webgl2" || existing.texture)
+      ) {
+        ensureCanvasSize(width, height);
+        lastSurfaceHandle = handle;
+        lastSurface = existing;
+        return true;
+      }
       disp_surface_destroy(handle);
     }
     ensureCanvasSize(width, height);
@@ -344,15 +355,31 @@ export function createGpuDisplayPresenter(options = {}) {
       return recordPresent(x, y, width, height);
     }
     if (backend === "canvas2d" && ctx2d) {
-      let img = surf.cachedImageData;
-      if (!img || surf.cachedImageWidth !== width || surf.cachedImageHeight !== height) {
+      let img =
+        surf.cachedImageWidth === width && surf.cachedImageHeight === height
+          ? surf.cachedImageData
+          : null;
+      let cacheKey = null;
+      if (!img) {
+        cacheKey = `${width}x${height}`;
+        img = surf.cachedImageMap?.get(cacheKey) ?? null;
+      }
+      if (!img) {
         img = createImageDataForRect(ctx2d, uploadPixels, width, height);
-        surf.cachedImageData = img;
-        surf.cachedImageWidth = width;
-        surf.cachedImageHeight = height;
+        if (!surf.cachedImageMap) {
+          surf.cachedImageMap = new Map();
+        }
+        if (surf.cachedImageMap.size >= 4) {
+          const oldestKey = surf.cachedImageMap.keys().next().value;
+          surf.cachedImageMap.delete(oldestKey);
+        }
+        surf.cachedImageMap.set(cacheKey, img);
       } else {
         img.data.set(uploadPixels);
       }
+      surf.cachedImageData = img;
+      surf.cachedImageWidth = width;
+      surf.cachedImageHeight = height;
       ctx2d.putImageData(img, x, y);
       return recordPresent(x, y, width, height);
     }
@@ -376,6 +403,8 @@ export function createGpuDisplayPresenter(options = {}) {
       surf.texture = null;
     }
     surf.cachedImageData = null;
+    surf.cachedImageMap?.clear();
+    surf.cachedImageMap = null;
     surfaces.delete(handle);
     return true;
   }

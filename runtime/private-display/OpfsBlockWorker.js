@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
+// Sparse-extent & clean-flush hygiene adapted from pithings/unkernel (js/core/opfs-disk.ts, MIT);
+// see THIRD_PARTY_NOTICES.md.
 
 let fileHandle = null;
 let syncHandle = null;
+let dirtySinceFlush = false;
 let scratchBuffer = null;
 let cachedScratchLen = 0;
 let cachedScratchView = null;
@@ -83,6 +86,7 @@ async function createSyncAccessHandleWithRetry(handle, maxAttempts = 6) {
 function clearWorkerState() {
   syncHandle = null;
   fileHandle = null;
+  dirtySinceFlush = false;
   scratchBuffer = null;
   cachedScratchLen = 0;
   cachedScratchView = null;
@@ -94,13 +98,16 @@ export async function handleOpfsWorkerMessage(msg) {
 
   try {
     if (op === "open") {
-      const { name = "fex-disk.img", totalBytes, reset = false, deferFinalize = false } = msg;
+      const { name = "fex-disk.img", totalBytes, reset = false, deferFinalize = false, sparse = false } = msg;
       if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0) {
         throw new RangeError("OpfsBlockWorker open requires a positive totalBytes");
       }
       if (syncHandle) {
         try {
-          syncHandle.flush?.();
+          if (dirtySinceFlush) {
+            syncHandle.flush?.();
+            dirtySinceFlush = false;
+          }
         } catch {
           // ignore flush error before reopen
         } finally {
@@ -111,14 +118,16 @@ export async function handleOpfsWorkerMessage(msg) {
           }
           syncHandle = null;
           fileHandle = null;
+          dirtySinceFlush = false;
         }
       }
       const root = await navigator.storage.getDirectory();
       fileHandle = await root.getFileHandle(name, { create: true });
       syncHandle = await createSyncAccessHandleWithRetry(fileHandle);
+      dirtySinceFlush = false;
       try {
         const existingSize = syncHandle.getSize();
-        const needsSeed = Boolean(reset) || existingSize !== totalBytes;
+        const needsSeed = Boolean(reset) || (!sparse && existingSize !== totalBytes) || existingSize > totalBytes;
         if (needsSeed) {
           if (deferFinalize) {
             if (existingSize > 0) {
@@ -129,7 +138,11 @@ export async function handleOpfsWorkerMessage(msg) {
             if (reset && existingSize > 0) {
               syncHandle.truncate(0);
             }
-            syncHandle.truncate(totalBytes);
+            if (!sparse) {
+              syncHandle.truncate(totalBytes);
+            } else if (existingSize > totalBytes) {
+              syncHandle.truncate(totalBytes);
+            }
             syncHandle.flush();
           }
         }
@@ -150,7 +163,10 @@ export async function handleOpfsWorkerMessage(msg) {
     if (op === "close") {
       if (syncHandle) {
         try {
-          syncHandle.flush();
+          if (dirtySinceFlush) {
+            syncHandle.flush();
+            dirtySinceFlush = false;
+          }
         } finally {
           try {
             syncHandle.close();
@@ -174,9 +190,33 @@ export async function handleOpfsWorkerMessage(msg) {
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
         throw new RangeError("OpfsBlockWorker read requires non-negative safe integer offset and length");
       }
+      if (length === 0) {
+        const empty = new ArrayBuffer(0);
+        transferList[0] = empty;
+        try {
+          self.postMessage({ id, ok: true, buffer: empty, bytesRead: 0 }, transferList);
+        } finally {
+          transferList[0] = null;
+        }
+        return;
+      }
+      const fileSize = syncHandle.getSize();
+      if (offset >= fileSize) {
+        const zeroOut = new ArrayBuffer(length);
+        transferList[0] = zeroOut;
+        try {
+          self.postMessage({ id, ok: true, buffer: zeroOut, bytesRead: 0 }, transferList);
+        } finally {
+          transferList[0] = null;
+        }
+        return;
+      }
       const scratchView = getScratchView(length);
       readOpts.at = offset;
       const bytesRead = syncHandle.read(scratchView, readOpts);
+      if (bytesRead < length) {
+        scratchView.fill(0, Math.max(0, bytesRead), length);
+      }
       const out = scratchView.slice(0, length);
       transferList[0] = out.buffer;
       try {
@@ -207,17 +247,26 @@ export async function handleOpfsWorkerMessage(msg) {
           `OpfsBlockWorker short write at ${offset}: wrote ${bytesWritten} of ${view.byteLength} bytes`,
         );
       }
+      if (bytesWritten > 0) {
+        dirtySinceFlush = true;
+      }
       self.postMessage({ id, ok: true, bytesWritten });
       return;
     }
 
     if (op === "flush") {
+      let didTruncate = false;
       if (Number.isSafeInteger(msg.finalizeTotalBytes) && msg.finalizeTotalBytes > 0 &&
           syncHandle.getSize() !== msg.finalizeTotalBytes) {
         syncHandle.truncate(msg.finalizeTotalBytes);
+        didTruncate = true;
       }
-      syncHandle.flush();
-      self.postMessage({ id, ok: true });
+      const didFlush = dirtySinceFlush || didTruncate;
+      if (didFlush) {
+        syncHandle.flush();
+        dirtySinceFlush = false;
+      }
+      self.postMessage({ id, ok: true, skipped: !didFlush });
       return;
     }
 
@@ -226,10 +275,15 @@ export async function handleOpfsWorkerMessage(msg) {
       if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0) {
         throw new RangeError("OpfsBlockWorker finalizeSeed requires a positive totalBytes");
       }
+      let didTruncate = false;
       if (syncHandle.getSize() !== totalBytes) {
         syncHandle.truncate(totalBytes);
+        didTruncate = true;
       }
-      syncHandle.flush();
+      if (dirtySinceFlush || didTruncate) {
+        syncHandle.flush();
+        dirtySinceFlush = false;
+      }
       self.postMessage({ id, ok: true, size: syncHandle.getSize() });
       return;
     }

@@ -191,3 +191,41 @@ test("MultiWindowCompositor sets canvas tabIndex=0 and focuses canvas on create 
   assert.deepEqual(focusCalls, [1, 1, 2]);
   comp.destroy();
 });
+
+test("MultiWindowCompositor skips redundant DOM/zIndex/onFocus work on unchanged title or active focus", () => {
+  const focusEvents = [];
+  const comp = createMultiWindowCompositor({
+    createPresenter: () => null,
+    onFocus: (ev) => focusEvents.push(ev.handle),
+  });
+
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 8, height: 8, title: "Main" }), true);
+  const win = comp.getWindow(1);
+  const initialZ = win.zIndex;
+
+  let titleWrites = 0;
+  let storedTitle = win.titleEl.textContent;
+  Object.defineProperty(win.titleEl, "textContent", {
+    get: () => storedTitle,
+    set: (v) => {
+      titleWrites += 1;
+      storedTitle = v;
+    },
+  });
+
+  // Unchanged title skips DOM textContent write
+  assert.equal(comp.onSurfaceTitle(1, "Main"), true);
+  assert.equal(titleWrites, 0);
+  // Changed title updates once
+  assert.equal(comp.onSurfaceTitle(1, "Next"), true);
+  assert.equal(titleWrites, 1);
+  assert.equal(comp.onSurfaceTitle(1, "Next"), true);
+  assert.equal(titleWrites, 1);
+
+  // Focusing already-active window does not bump zIndex or re-fire onFocus
+  assert.equal(comp.focusWindow(1), true);
+  assert.equal(win.zIndex, initialZ);
+  assert.deepEqual(focusEvents, [1]);
+
+  comp.destroy();
+});
