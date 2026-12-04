@@ -1029,3 +1029,95 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(hostGlobals.__fexCodeCacheHostHydrateStats.packedRebuilds, rebuildsBefore);
 });
+
+test("patch_compiled_worker_js upgrades audio bridge with onStreamOpen and onError idempotently", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+w_audio = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+let shared_code_cache;
+const shared_compiled_modules = new Set();
+const get_shared_code_cache = () => {
+    if (!shared_code_cache) {
+        shared_code_cache = createPersistentCodeCache({
+            dbName: "fex-wasm-code-cache",
+            maxEntries: 24576,
+            maxTotalBytes: 192 * 1024 * 1024,
+            hydrateFromHost: () => new Promise((resolve) => {
+                let ch = null;
+                let timer;
+                const finish = (rows) => {};
+                ch = new MessageChannel();
+                timer = setTimeout(() => finish(null), 30000);
+                ch.port1.onmessage = (ev) => {
+                    const d = ev?.data;
+                    const compiledModules = d?.compiledModules ?? null;
+                    finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules } : Array.isArray(d?.rows) ? d.rows : null);
+                };
+                postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+            }),
+            onPersist: (batch) => {
+                try {
+                    if (typeof postMessage === "function") {
+                        postMessage({ type: "code_cache_put", batch }, transfer);
+                    }
+                } catch {}
+            },
+            onModuleCompiled: (hash, module) => {},
+        });
+    }
+    return shared_code_cache;
+};
+const module_requests_code_cache = (mod) => true;
+const await_shared_code_cache_ready = async (mod) => {
+    const cache = get_shared_code_cache();
+    await Promise.race([cache?.ready, new Promise((resolve) => setTimeout(resolve, 25000))]);
+    shared_code_cache = undefined;
+    cache.flushSync?.();
+    emit_code_cache_stats(cache);
+};
+// deferred until fex_jit_v1: void get_shared_code_cache();
+function emit_code_cache_stats(cache) {}
+audioBridge = createAudioImports({
+    memory: context.memory,
+    onPcmChunk(chunk) {
+        const owned = chunk.samples.slice();
+        const buf = owned.buffer;
+    },
+    onStreamClose(ev) {
+        postMessage({ type: "audio_close", handle: ev.handle });
+    },
+});
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                    codeCache: get_shared_code_cache(),
+                });
+'''
+w1, ch1 = m.patch_compiled_worker_js(w_audio)
+w2, ch2 = m.patch_compiled_worker_js(w1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same12": w1 == w2,
+    "hasOnStreamOpen": "onStreamOpen(ev)" in w1,
+    "hasAudioOpen": "audio_open" in w1,
+    "hasOnError": "onError(ev)" in w1,
+    "hasAudioError": "audio_error" in w1,
+}))
+`),
+  );
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same12, true);
+  assert.equal(res.hasOnStreamOpen, true);
+  assert.equal(res.hasAudioOpen, true);
+  assert.equal(res.hasOnError, true);
+  assert.equal(res.hasAudioError, true);
+});
