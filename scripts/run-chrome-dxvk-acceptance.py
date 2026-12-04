@@ -1588,6 +1588,28 @@ def should_dispatch_input_probe(console_lines: list[str], round_console_start: i
     )
 
 
+def has_input_probe_finished(console_lines: list[str], round_console_start: int = 0) -> bool:
+    """Return True once input_probe.exe has emitted a terminal result for this round."""
+    return any(
+        ("INPUT_PROBE_OK" in ln or "INPUT_PROBE_FAIL" in ln)
+        for ln in console_lines[round_console_start:]
+    )
+
+
+def should_retry_input_probe(
+    console_lines: list[str],
+    round_console_start: int = 0,
+    attempts: int = 0,
+    max_attempts: int = 3,
+) -> bool:
+    """Retry external CDP injection while input_probe.exe is ready and not yet finished."""
+    if attempts >= max_attempts:
+        return False
+    if has_input_probe_finished(console_lines, round_console_start):
+        return False
+    return should_dispatch_input_probe(console_lines, round_console_start)
+
+
 def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
     ready = page.evaluate(
         "() => { const c = document.querySelector('#fex-display'); if (c && typeof c.focus === 'function') c.focus(); return !!(c && c.width > 0 && c.height > 0); }"
@@ -1601,12 +1623,13 @@ def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
 
 
 def read_input_probe_diagnostics(page: object) -> dict[str, object]:
-    """Read optional browser input-probe counters (#input-status, __fexInputPushCount, __fexInputState)."""
+    """Read optional browser input-probe counters (#input-status, __fexInputPushCount, __fexInputRingCount, __fexInputState)."""
     try:
         raw = page.evaluate(
             """() => ({
   inputStatus: document.querySelector('#input-status')?.textContent || '',
   pushCount: typeof window.__fexInputPushCount === 'number' ? window.__fexInputPushCount : null,
+  ringCount: typeof window.__fexInputRingCount === 'function' ? window.__fexInputRingCount() : null,
   hasWaylandCompositor: !!globalThis.__fexWaylandCompositor,
   inputState: (globalThis.__fexInputState && typeof globalThis.__fexInputState === 'object')
     ? JSON.parse(JSON.stringify(globalThis.__fexInputState))
@@ -1888,7 +1911,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             host_mem_samples: list[dict[str, object]] = []
             host_mem_baseline = sample_host_mem(chrome_proc.pid)
             cdp_session = ctx.new_cdp_session(page)
-            injected_rounds: set[int] = set()
+            injected_attempts: dict[int, int] = {}
+            last_push_count_by_round: dict[int, int] = {}
             prev_done_count = 0
             prev_cc_len = 0
             round_console_start = 0
@@ -1939,14 +1963,24 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                         captured_rounds[r_num] = r_path
                     if args.profile == "input-probe":
                         cur_round = (done_count + 1) if isinstance(done_count, int) else 1
-                        if cur_round not in injected_rounds and should_dispatch_input_probe(console_lines, round_console_start):
+                        cur_attempts = injected_attempts.get(cur_round, 0)
+                        if should_retry_input_probe(console_lines, round_console_start, cur_attempts, 3):
                             try:
                                 if dispatch_input_probe_cdp(cdp_session, page):
-                                    injected_rounds.add(cur_round)
                                     inp_diag = read_input_probe_diagnostics(page)
+                                    push_count = inp_diag.get("pushCount")
+                                    ring_count = inp_diag.get("ringCount")
+                                    prev_push = last_push_count_by_round.get(cur_round, 0)
+                                    if isinstance(push_count, int):
+                                        last_push_count_by_round[cur_round] = push_count
+                                    next_attempts = cur_attempts + 1
+                                    injected_attempts[cur_round] = next_attempts
                                     print(
                                         f"INPUT_PROBE_CDP_DISPATCHED round={cur_round} "
-                                        f"pushCount={inp_diag.get('pushCount')} "
+                                        f"attempt={next_attempts} "
+                                        f"pushCount={push_count} "
+                                        f"pushDelta={(push_count - prev_push) if isinstance(push_count, int) else 'na'} "
+                                        f"ringCount={ring_count} "
                                         f"hasWayland={inp_diag.get('hasWaylandCompositor')}",
                                         flush=True,
                                     )

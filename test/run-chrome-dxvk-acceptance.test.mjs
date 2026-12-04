@@ -3238,6 +3238,10 @@ print(json.dumps({
     "at_win": mod.should_dispatch_input_probe(lines_win, 0),
     "next_round_before_win": mod.should_dispatch_input_probe([*lines_ready, "WINE_READY_OK"], 3),
     "next_round_at_ready": mod.should_dispatch_input_probe([*lines_ready, "WINE_READY_OK", "INPUT_PROBE_READY"], 3),
+    "retry_while_waiting": mod.should_retry_input_probe(lines_ready, 0, 1, 3),
+    "stop_at_max": mod.should_retry_input_probe(lines_ready, 0, 3, 3),
+    "stop_at_ok": mod.should_retry_input_probe([*lines_ready, "INPUT_PROBE_OK"], 0, 1, 3),
+    "stop_at_fail": mod.should_retry_input_probe([*lines_ready, "INPUT_PROBE_FAIL=timeout"], 0, 1, 3),
 }))
 `;
   const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
@@ -3250,6 +3254,10 @@ print(json.dumps({
   assert.equal(data.at_win, true);
   assert.equal(data.next_round_before_win, false);
   assert.equal(data.next_round_at_ready, true);
+  assert.equal(data.retry_while_waiting, true);
+  assert.equal(data.stop_at_max, false);
+  assert.equal(data.stop_at_ok, false);
+  assert.equal(data.stop_at_fail, false);
 
   const diagCheck = `
 import importlib.util, json
