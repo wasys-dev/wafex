@@ -1016,13 +1016,19 @@ export function createWebGPUBackend({
         }
       }
       if (vkCommands.length > 0) {
-        vulkanExecutor.executeBatch(vkCommands);
-        vkCommands.length = 0;
+        try {
+          vulkanExecutor.executeBatch(vkCommands);
+        } finally {
+          vkCommands.length = 0;
+        }
         if (glCommands.length === 0) return;
       }
       if (glCommands.length > 0 && glFallback && !state.hasWgslShader) {
-        glFallback.executeBatch(ctx, glCommands, flags);
-        glCommands.length = 0;
+        try {
+          glFallback.executeBatch(ctx, glCommands, flags);
+        } finally {
+          glCommands.length = 0;
+        }
         return;
       }
 
@@ -1422,9 +1428,12 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             state.shaders.set(cmd.shaderId, s);
             break;
           }
-          case FexGpuOpcode.CREATE_PROGRAM:
-            state.programs.set(cmd.programId, gl.createProgram());
+          case FexGpuOpcode.CREATE_PROGRAM: {
+            const prog = gl.createProgram();
+            if (!prog) break;
+            state.programs.set(cmd.programId, prog);
             break;
+          }
           case FexGpuOpcode.LINK_PROGRAM: {
             const p = state.programs.get(cmd.programId);
             const vs = state.shaders.get(cmd.vsId);
@@ -2014,6 +2023,7 @@ export function createGpuImports({
         decodeRingRange(ringView, ringU32, ctx.dataOffset, 0, wOff, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
       }
     } catch (err) {
+      stagingSlab.cursor = 0;
       console.warn("[fex-gpu-imports] decodeRingRange failed:", err?.message || String(err));
       return -EINVAL;
     }
