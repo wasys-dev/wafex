@@ -1599,11 +1599,12 @@ def should_dispatch_input_probe(
     interactive: bool = False,
 ) -> bool:
     """Only dispatch CDP input-probe events after the guest window itself is ready."""
+    lines = [ln for ln in console_lines[round_console_start:] if "DXVK_RUNNER_START" not in ln]
     if interactive:
-        return any("DX11_SCENE_INTERACTIVE_READY" in ln for ln in console_lines[round_console_start:])
+        return any("DX11_SCENE_INTERACTIVE_READY" in ln for ln in lines)
     return any(
         ("INPUT_PROBE_READY" in ln or "INPUT_PROBE_CREATEWIN_OK" in ln)
-        for ln in console_lines[round_console_start:]
+        for ln in lines
     )
 
 
@@ -1613,14 +1614,15 @@ def has_input_probe_finished(
     interactive: bool = False,
 ) -> bool:
     """Return True once the input probe has emitted a terminal result for this round."""
+    lines = [ln for ln in console_lines[round_console_start:] if "DXVK_RUNNER_START" not in ln]
     if interactive:
         return any(
-            ("DX11_SCENE_INTERACTIVE_INPUT_OK" in ln or "DX11_SCENE_INTERACTIVE_FAIL" in ln)
-            for ln in console_lines[round_console_start:]
+            re.search(r"(?:^|[\s\]])DX11_SCENE_INTERACTIVE_(?:INPUT_OK|FAIL)\b", ln)
+            for ln in lines
         )
     return any(
-        ("INPUT_PROBE_OK" in ln or "INPUT_PROBE_FAIL" in ln)
-        for ln in console_lines[round_console_start:]
+        re.search(r"(?:^|[\s\]])INPUT_PROBE_(?:OK|FAIL)\b", ln)
+        for ln in lines
     )
 
 

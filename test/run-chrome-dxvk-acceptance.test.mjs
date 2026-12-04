@@ -3874,3 +3874,34 @@ print(json.dumps({"dispatched": dispatched, "attempts": attempts, "pushes": push
   );
   assert.match(accSrc, /if args\.profile == "input-probe" or args\.interactive:\s+page\.wait_for_timeout\(500\)/);
 });
+
+test("has_input_probe_finished ignores DXVK_RUNNER_START marker=INPUT_PROBE_OK and only triggers on standalone markers", () => {
+  const pyCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+start_line = "Round 1: DXVK_RUNNER_START mode=dxvk profile=input-probe pe=C:\\\\windows\\\\system32\\\\input_probe.exe marker=INPUT_PROBE_OK"
+ready_line = "Round 1: [APP] INPUT_PROBE_READY"
+ok_line = "Round 1: [APP] INPUT_PROBE_OK"
+fail_line = "Round 1: [APP] INPUT_PROBE_FAIL=timeout"
+lines_ready = [start_line, ready_line]
+lines_ok = [start_line, ready_line, ok_line]
+lines_fail = [start_line, ready_line, fail_line]
+print(json.dumps({
+    "finished_ready": mod.has_input_probe_finished(lines_ready, 0),
+    "retry_ready": mod.should_retry_input_probe(lines_ready, 0, attempts=0, max_attempts=3),
+    "finished_ok": mod.has_input_probe_finished(lines_ok, 0),
+    "retry_ok": mod.should_retry_input_probe(lines_ok, 0, attempts=0, max_attempts=3),
+    "finished_fail": mod.has_input_probe_finished(lines_fail, 0),
+    "retry_fail": mod.should_retry_input_probe(lines_fail, 0, attempts=0, max_attempts=3),
+}))
+`;
+  const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+  assert.equal(data.finished_ready, false);
+  assert.equal(data.retry_ready, true);
+  assert.equal(data.finished_ok, true);
+  assert.equal(data.retry_ok, false);
+  assert.equal(data.finished_fail, true);
+  assert.equal(data.retry_fail, false);
+});
