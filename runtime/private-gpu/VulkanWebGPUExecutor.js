@@ -8,6 +8,8 @@ const MAX_BIND_GROUP_CACHE = 4096;
 const MAX_RENDER_PIPELINE_CACHE = 1024;
 const MAX_SHADER_CACHE = 1024;
 const MAX_REMAPPED_SHADER_CACHE = 512;
+const UINT_SINT_RE = /(?:uint|sint)$/;
+const stripSrgbSuffix = (fmt) => (fmt.endsWith("-srgb") ? fmt.slice(0, -5) : fmt);
 
 function cacheSetBounded(map, key, value, maxSize) {
   if (map.has(key)) {
@@ -4039,8 +4041,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE: {
-          const buf = state.buffers.get(cmd.bufferId);
-          const tex = state.images.get(cmd.imageId);
+          const buf = getBufferFast(cmd.bufferId);
+          const tex = getImageFast(cmd.imageId);
           if (buf && tex && cmd.width > 0 && cmd.height > 0) {
             const meta = state.imageMeta.get(cmd.imageId);
             const fmt = meta?.format;
@@ -4111,7 +4113,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               const shadowEnd = Math.min(shadow.byteLength, bufOff + rawBpr * totalRows);
               device.queue.writeTexture(
                 dst,
-                copyNonShared(shadow.subarray(bufOff, shadowEnd)),
+                copyNonShared(
+                  bufOff === 0 && shadowEnd === shadow.byteLength
+                    ? shadow
+                    : shadow.subarray(bufOff, shadowEnd),
+                ),
                 { bytesPerRow: rawBpr, rowsPerImage },
                 copySize,
               );
@@ -6666,7 +6672,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
             if (copyW > 0 && copyH > 0) {
               const crossBaseFormat =
-                Boolean(srcFmt && dstFmt) && srcFmt.replace(/-srgb$/, "") !== dstFmt.replace(/-srgb$/, "");
+                Boolean(srcFmt && dstFmt) && stripSrgbSuffix(srcFmt) !== stripSrgbSuffix(dstFmt);
               let copied = false;
               if (
                 crossBaseFormat &&
@@ -6675,8 +6681,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 !srcMeta?.isCompressed &&
                 !dstMeta?.isCompressed &&
                 (srcMeta?.samples || 1) === 1 &&
-                !/(?:uint|sint)$/.test(srcFmt || "") &&
-                !/(?:uint|sint)$/.test(dstFmt || "") &&
+                !UINT_SINT_RE.test(srcFmt || "") &&
+                !UINT_SINT_RE.test(dstFmt || "") &&
                 !srcIsDS &&
                 !dstIsDS
               ) {
