@@ -54,6 +54,7 @@ RE_SPLIT_WIN_FAIL = re.compile(r"\bSPLIT_WIN_FAIL\b(.*)$")
 RE_SLOW_SYS = re.compile(r"\[fex-slow-sys\]\s+(.*)")
 RE_SPIN_SYS = re.compile(r"\[fex-spin-sys\]\s+(.*)")
 RE_SAMPLE = re.compile(r"\[fex-sample\]\s+(.*)")
+RE_THR = re.compile(r"\[fex-thr\]\s+(.*)")
 RE_MMAP = re.compile(r"\[fex-mmap\]\s+(.*)")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
@@ -284,6 +285,22 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     startup_split_win_ms: int | None = None
     split_fail_markers: list[str] = []
     seen_startup_split = False
+    STARTUP_SPLIT_PHASES = ("explorer", "pe_noop", "pe_win_pre_createwin", "pe_win_post_createwin")
+    current_split_phase = "explorer"
+    split_phase_stats: dict[str, dict[str, Any]] = {
+        phase: {
+            "sample_hits": 0,
+            "sample_dt_ms": 0,
+            "sample_by_mod": defaultdict(lambda: {"hits": 0, "dt_ms": 0}),
+            "slow_sys_count": 0,
+            "slow_sys_ms": 0,
+            "slow_sys_by_nr": defaultdict(int),
+            "slow_sys_by_mod": defaultdict(int),
+            "thr_events": 0,
+            "thr_tids": set(),
+        }
+        for phase in STARTUP_SPLIT_PHASES
+    }
     wasm_trap_frames: list[dict[str, str | None]] = []
     seen_wasm_traps: set[str] = set()
 
@@ -484,6 +501,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             kv = parse_kv_fields(m.group(1))
             if "ts_ms" in kv:
                 split_noop_launch_ts_ms = _safe_int(kv["ts_ms"], 0)
+            current_split_phase = "pe_noop"
             seen_startup_split = True
         if RE_SPLIT_NOOP_ENTRY.search(line):
             split_noop_entry = True
@@ -503,6 +521,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             kv = parse_kv_fields(m.group(1))
             if "ts_ms" in kv:
                 split_win_launch_ts_ms = _safe_int(kv["ts_ms"], 0)
+            current_split_phase = "pe_win_pre_createwin"
             seen_startup_split = True
         if RE_SPLIT_WIN_ENTRY.search(line):
             split_win_entry = True
@@ -513,6 +532,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             split_win_createwin_ok = True
             if split_win_createwin_ts_s is None and ts_s is not None:
                 split_win_createwin_ts_s = ts_s
+            current_split_phase = "pe_win_post_createwin"
             seen_startup_split = True
         if RE_SPLIT_WIN_FIRST_MSG_OK.search(line):
             split_win_first_msg_ok = True
@@ -527,6 +547,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 split_win_exit_ts_ms = _safe_int(kv["ts_ms"], 0)
             if "dt_ms" in kv:
                 split_win_dt_ms = _safe_int(kv["dt_ms"], 0)
+            current_split_phase = "post_split"
             seen_startup_split = True
         if m := RE_STARTUP_SPLIT_OK.search(line):
             startup_split_ok = m.group(1) == "1"
@@ -561,6 +582,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             nr_entry["count"] += 1
             if ms > nr_entry["max_ms"]:
                 nr_entry["max_ms"] = ms
+            if current_split_phase in split_phase_stats:
+                ps = split_phase_stats[current_split_phase]
+                ps["slow_sys_count"] += 1
+                ps["slow_sys_ms"] += ms
+                ps["slow_sys_by_nr"][sys_num] += ms
+                ps["slow_sys_by_mod"][mod] += ms
             continue
 
         if m := RE_SPIN_SYS.search(line):
@@ -577,6 +604,22 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             dt_ms = _safe_int(kv.get("dt_ms"), 0)
             sample_by_mod[mod]["hits"] += 1
             sample_by_mod[mod]["dt_ms"] += dt_ms
+            if current_split_phase in split_phase_stats:
+                ps = split_phase_stats[current_split_phase]
+                ps["sample_hits"] += 1
+                ps["sample_dt_ms"] += dt_ms
+                ps["sample_by_mod"][mod]["hits"] += 1
+                ps["sample_by_mod"][mod]["dt_ms"] += dt_ms
+            continue
+
+        if m := RE_THR.search(line):
+            kv = parse_kv_fields(m.group(1))
+            tid = kv.get("tid")
+            if current_split_phase in split_phase_stats:
+                ps = split_phase_stats[current_split_phase]
+                ps["thr_events"] += 1
+                if tid:
+                    ps["thr_tids"].add(tid)
             continue
 
         if RE_UNCAPTURED_ERROR.search(line):
@@ -744,6 +787,49 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if (split_win_first_msg_ts_s is not None and split_win_createwin_ts_s is not None)
             else None
         )
+        phase_breakdown: dict[str, dict[str, Any]] = {}
+        for phase in STARTUP_SPLIT_PHASES:
+            ps = split_phase_stats[phase]
+            top_sample_mods = [
+                {"module": mod, "hits": v["hits"], "dt_ms": v["dt_ms"]}
+                for mod, v in sorted(ps["sample_by_mod"].items(), key=lambda kv: (-kv[1]["dt_ms"], -kv[1]["hits"], kv[0]))[:5]
+            ]
+            top_slow_mods = [
+                {"module": mod, "ms": ms}
+                for mod, ms in sorted(ps["slow_sys_by_mod"].items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+            ]
+            sorted_tids = sorted(ps["thr_tids"], key=lambda t: (0, int(t)) if t.isdigit() else (1, t))
+            phase_breakdown[phase] = {
+                "sample": {
+                    "hits": ps["sample_hits"],
+                    "dt_ms": ps["sample_dt_ms"],
+                    "top_modules": top_sample_mods,
+                },
+                "slow_sys": {
+                    "count": ps["slow_sys_count"],
+                    "total_ms": ps["slow_sys_ms"],
+                    "by_sys": dict(sorted(ps["slow_sys_by_nr"].items(), key=lambda kv: (-kv[1], kv[0]))),
+                    "top_modules": top_slow_mods,
+                },
+                "thr": {
+                    "events": ps["thr_events"],
+                    "tid_count": len(sorted_tids),
+                    "unique_tids": sorted_tids,
+                },
+            }
+        code_cache_xref: dict[str, Any] = {}
+        if isinstance(code_cache_by_round, dict):
+            for r_key, r_val in code_cache_by_round.items():
+                if isinstance(r_val, dict):
+                    code_cache_xref[r_key] = {
+                        "hits": r_val.get("hits", 0),
+                        "misses": r_val.get("misses", 0),
+                        "totalCompileMs": r_val.get("totalCompileMs", 0.0),
+                        "lazyMaterializations": r_val.get("lazyMaterializations", 0),
+                        "lazyMaterializeMs": r_val.get("lazyMaterializeMs", 0.0),
+                        "hydratedEntries": r_val.get("hydratedEntries", 0),
+                        "hydratedMs": r_val.get("hydratedMs", 0.0),
+                    }
         startup_split_summary = {
             "ok": startup_split_ok,
             "ts_ms": startup_split_ts_ms,
@@ -765,6 +851,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "win_createwin_from_entry_s": win_createwin_from_entry_s,
             "win_first_msg_from_createwin_s": win_first_msg_from_createwin_s,
             "fail_markers": split_fail_markers,
+            "phase_breakdown": phase_breakdown,
+            "code_cache_by_round": code_cache_xref or None,
         }
 
     return {
@@ -1181,6 +1269,33 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             )
         if sp.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(sp['fail_markers'])}`")
+        pb = sp.get("phase_breakdown")
+        if isinstance(pb, dict) and pb:
+            lines += [
+                "",
+                "#### Startup Split Phase Breakdown",
+                "| phase | sample (hits / dt_ms) | slow_sys (cnt / ms) | thr (events / tids) | top_sample_mods | top_slow_sys |",
+                "| --- | ---: | ---: | ---: | --- | --- |",
+            ]
+            for phase in ("explorer", "pe_noop", "pe_win_pre_createwin", "pe_win_post_createwin"):
+                p_data = pb.get(phase) or {}
+                sm = p_data.get("sample") or {}
+                ss = p_data.get("slow_sys") or {}
+                th = p_data.get("thr") or {}
+                top_mods = ", ".join(f"{m['module']}({m['dt_ms']}ms)" for m in (sm.get("top_modules") or [])[:3]) or "-"
+                top_sys = ", ".join(f"sys={s}({ms}ms)" for s, ms in list((ss.get("by_sys") or {}).items())[:3]) or "-"
+                lines.append(
+                    f"| `{phase}` | {sm.get('hits', 0)} / {sm.get('dt_ms', 0)}ms | "
+                    f"{ss.get('count', 0)} / {ss.get('total_ms', 0)}ms | "
+                    f"{th.get('events', 0)} / {th.get('tid_count', 0)} | {top_mods} | {top_sys} |"
+                )
+        cc_xref = sp.get("code_cache_by_round")
+        if isinstance(cc_xref, dict) and cc_xref:
+            parts = [
+                f"{rk}(hits={rv.get('hits', 0)},misses={rv.get('misses', 0)},compileMs={rv.get('totalCompileMs', 0)},lazyMatMs={rv.get('lazyMaterializeMs', 0)},hydrated={rv.get('hydratedEntries', 0)},hydratedMs={rv.get('hydratedMs', 0)})"
+                for rk, rv in cc_xref.items()
+            ]
+            lines.append(f"- code_cache_xref: `{', '.join(parts)}`")
     if report.get("wasm_traps"):
         traps = report["wasm_traps"]
         lines += [
