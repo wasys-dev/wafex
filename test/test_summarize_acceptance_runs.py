@@ -249,6 +249,71 @@ class SummarizeAcceptanceRunsTests(unittest.TestCase):
             self.assertIn("noop=14000ms/win=401000ms/ovh=387000ms/prewin=400.5s", md)
             self.assertIn("startup-split:PASS(noop=14000ms/win=401000ms/ovh=387000ms/prewin=400.5s)", md)
 
+    def test_surfaces_nested_input_probe_and_round_startup_split_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ip_path = Path(td) / "input-probe-nested.json"
+            sp_path = Path(td) / "startup-split-round.json"
+            ip_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "accept",
+                        "profile": "input-probe",
+                        "ok": True,
+                        "app_exit": 0,
+                        "rounds_count": 1,
+                        "gpu_presents": 0,
+                        "input_probe": {
+                            "status": "ok",
+                            "state": "ok",
+                            "events": 7,
+                            "probe_ok": True,
+                        },
+                        "rounds": [{"round": 1, "app_exit": 0, "gpu_presents": 0}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sp_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "accept",
+                        "profile": "startup-split",
+                        "ok": True,
+                        "app_exit": 0,
+                        "rounds_count": 1,
+                        "gpu_presents": 0,
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "app_exit": 0,
+                                "gpu_presents": 0,
+                                "startup_split": {"noop_ms": 5000, "win_ms": 22000},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            entries = [MOD.load_summary_entry(str(ip_path)), MOD.load_summary_entry(str(sp_path))]
+            agg = MOD.summarize_runs(entries)
+            rows = {r["profile"]: r for r in agg["rows"]}
+
+            ip_row = rows["input-probe"]
+            self.assertEqual(ip_row["input_probe"], {"status": "ok", "events": 7, "probe_ok": True})
+            self.assertEqual(ip_row["input_status"], "ok")
+            self.assertEqual(ip_row["input_summary"], {"state": "ok", "events": 7})
+
+            sp_row = rows["startup-split"]
+            self.assertEqual(sp_row["startup_split"]["noop_ms"], 5000)
+            self.assertEqual(sp_row["startup_split"]["win_ms"], 22000)
+            self.assertEqual(sp_row["startup_split"]["win_overhead_ms"], 17000)
+
+            md = MOD.format_markdown_report(entries)
+            self.assertIn("| input_probe | startup_split (noop/win/ovh) | ok |", md)
+            self.assertIn("events=7/state=ok", md)
+            self.assertIn("noop=5000ms/win=22000ms/ovh=17000ms", md)
+
 
 if __name__ == "__main__":
     unittest.main()
