@@ -237,6 +237,8 @@ const DECORATION = {
   BLOCK: 2,
   BUFFER_BLOCK: 3,
   BUILTIN: 11,
+  NO_PERSPECTIVE: 13,
+  FLAT: 14,
   NON_WRITABLE: 24,
   LOCATION: 30,
   BINDING: 33,
@@ -247,6 +249,9 @@ const DECORATION = {
 const BUILTIN_TO_WGSL = {
   0: "position",
   15: "frag_coord",
+  17: "front_facing",
+  18: "sample_index",
+  22: "frag_depth",
   26: "workgroup_id",
   27: "local_invocation_id",
   28: "global_invocation_id",
@@ -470,6 +475,8 @@ export function translateSpirvToWgsl(bytes, _info) {
           d.specId = words[pos + 3];
         } else if (kind === DECORATION.BLOCK) d.block = true;
         else if (kind === DECORATION.BUFFER_BLOCK) d.bufferBlock = true;
+        else if (kind === DECORATION.NO_PERSPECTIVE) d.noPerspective = true;
+        else if (kind === DECORATION.FLAT) d.flat = true;
         else if (kind === DECORATION.NON_WRITABLE) d.nonWritable = true;
         else if (kind === DECORATION.BUILTIN) {
           if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
@@ -491,6 +498,8 @@ export function translateSpirvToWgsl(bytes, _info) {
         const d = getMemberDeco(words[pos + 1], words[pos + 2]);
         const kind = words[pos + 3];
         if (kind === DECORATION.NON_WRITABLE) d.nonWritable = true;
+        else if (kind === DECORATION.NO_PERSPECTIVE) d.noPerspective = true;
+        else if (kind === DECORATION.FLAT) d.flat = true;
         else if (kind === DECORATION.BUILTIN) {
           if (wc < 5) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
           d.builtIn = words[pos + 4];
@@ -897,7 +906,12 @@ export function translateSpirvToWgsl(bytes, _info) {
           } else if (mDeco.location !== undefined) {
             const fName = sanitizeIdent(mNames?.get(idx), `loc_${mDeco.location}`);
             const fType = formatType(mTid);
-            const interp = isInterStage && isIntWgslType(fType) ? "@interpolate(flat) " : "";
+            const interp =
+              mDeco.flat || (isInterStage && isIntWgslType(fType))
+                ? "@interpolate(flat) "
+                : mDeco.noPerspective && !isIntWgslType(fType)
+                  ? "@interpolate(linear) "
+                  : "";
             targetFields.push(`  @location(${mDeco.location}) ${interp}${fName}: ${fType},`);
             memberFieldNames[idx] = fName;
           }
@@ -910,7 +924,7 @@ export function translateSpirvToWgsl(bytes, _info) {
           const bi = BUILTIN_TO_WGSL[deco.builtIn];
           if (!bi) throw new Error(`SpirvToWgsl: unsupported BuiltIn ${deco.builtIn}`);
           attr = `@builtin(${bi})`;
-          if (deco.builtIn === 42 || deco.builtIn === 43) {
+          if (deco.builtIn === 42 || deco.builtIn === 43 || deco.builtIn === 18) {
             u32BuiltIn = true;
           }
         } else {
@@ -919,9 +933,11 @@ export function translateSpirvToWgsl(bytes, _info) {
         const fName = sanitizeIdent(names.get(v.id), isInput ? `in_${v.id}` : `out_${v.id}`);
         const fieldType = isInput && u32BuiltIn ? "u32" : formatType(pointeeTid);
         const interp =
-          deco.builtIn === undefined && isInterStage && isIntWgslType(fieldType)
+          deco.builtIn === undefined && (deco.flat || (isInterStage && isIntWgslType(fieldType)))
             ? " @interpolate(flat)"
-            : "";
+            : deco.builtIn === undefined && deco.noPerspective && !isIntWgslType(fieldType)
+              ? " @interpolate(linear)"
+              : "";
         targetFields.push(`  ${attr}${interp} ${fName}: ${fieldType},`);
         targetMap.set(v.id, { isStruct: false, fieldName: fName, u32BuiltIn: isInput && u32BuiltIn });
       }
@@ -1059,6 +1075,9 @@ export function translateSpirvToWgsl(bytes, _info) {
         let curTypeId = base.typeId;
         for (let i = 3; i < w.length; i++) {
           const curT = types.get(curTypeId);
+          if (!curT) {
+            throw new Error(`SpirvToWgsl: AccessChain on unknown type %${curTypeId}`);
+          }
           if (curT.kind === "struct") {
             const idxConst = constants.get(w[i]);
             const mIdx = idxConst ? (idxConst.rawWords[0] >>> 0) : 0;

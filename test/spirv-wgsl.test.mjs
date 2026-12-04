@@ -1100,3 +1100,104 @@ test("SpirvToWgsl rejects truncated operand word counts, avoids extra Uint32Arra
     Map.prototype.get = origMapGet;
   }
 });
+
+test("SpirvToWgsl translates D3D9/D3D11 depth/stencil BuiltIns (FrontFacing, SampleId, FragDepth), Flat/NoPerspective interpolation, and dynamic SSBO/UB AccessChain", () => {
+  const op = (word0, ...args) => [word0 | ((1 + args.length) << 16), ...args];
+  const spv = new Uint8Array(
+    new Uint32Array([
+      0x07230203, 0x00010000, 0, 42, 0,
+      ...op(17, 1), // OpCapability Shader
+      ...op(14, 0, 1), // OpMemoryModel Logical GLSL450
+      // Fragment entryPoint (execModel=4, id=1, "main", interfaces 10,11,12,13,14,15)
+      ...op(15, 4, 1, 0x6e69616d, 0, 10, 11, 12, 13, 14, 15),
+      ...op(16, 1, 7), // OpExecutionMode OriginUpperLeft
+      // Decorations
+      ...op(71, 10, 11, 17), // BuiltIn FrontFacing
+      ...op(71, 11, 11, 18), // BuiltIn SampleId
+      ...op(71, 12, 30, 0),  // Location 0
+      ...op(71, 12, 14),     // Flat
+      ...op(71, 13, 30, 1),  // Location 1
+      ...op(71, 13, 13),     // NoPerspective
+      ...op(71, 14, 30, 0),  // Location 0 (output color)
+      ...op(71, 15, 11, 22), // BuiltIn FragDepth
+      // Dynamic SSBO (BufferBlock on struct 25, set 0, binding 2)
+      ...op(71, 25, 3),      // BufferBlock
+      ...op(72, 25, 0, 35, 0), // MemberDecorate Offset 0
+      ...op(71, 27, 34, 0),  // DescriptorSet 0
+      ...op(71, 27, 33, 2),  // Binding 2
+      // Types
+      ...op(19, 2),          // void
+      ...op(20, 3),          // bool
+      ...op(21, 4, 32, 1),   // i32
+      ...op(22, 5, 32),      // f32
+      ...op(23, 6, 5, 4),    // vec4<f32>
+      ...op(33, 7, 2),       // fn () -> void
+      ...op(32, 8, 1, 3),    // ptr Input bool
+      ...op(32, 9, 1, 4),    // ptr Input i32
+      ...op(32, 16, 1, 6),   // ptr Input vec4<f32>
+      ...op(32, 17, 3, 6),   // ptr Output vec4<f32>
+      ...op(32, 18, 3, 5),   // ptr Output f32
+      ...op(29, 24, 6),      // OpTypeRuntimeArray vec4<f32>
+      ...op(30, 25, 24),     // OpTypeStruct { rarray<vec4<f32>> }
+      ...op(32, 26, 2, 25),  // ptr Uniform struct 25 (BufferBlock -> storage, read_write)
+      ...op(32, 28, 2, 6),   // ptr Uniform vec4<f32>
+      // Constants
+      ...op(43, 4, 29, 0),   // i32 0
+      ...op(43, 5, 30, 0x3f000000), // f32 0.5
+      // Variables
+      ...op(59, 8, 10, 1),   // FrontFacing
+      ...op(59, 9, 11, 1),   // SampleId
+      ...op(59, 16, 12, 1),  // flat vec4<f32>
+      ...op(59, 16, 13, 1),  // noperspective vec4<f32>
+      ...op(59, 17, 14, 3),  // out color
+      ...op(59, 18, 15, 3),  // out FragDepth
+      ...op(59, 26, 27, 2),  // SSBO var
+      // Function body
+      ...op(54, 2, 1, 0, 7),
+      ...op(248, 31),
+      ...op(61, 3, 32, 10),  // load FrontFacing
+      ...op(61, 4, 33, 11),  // load SampleId -> i32(...)
+      ...op(65, 28, 34, 27, 29, 33), // AccessChain into SSBO[0][SampleId] -> %34
+      ...op(61, 6, 35, 34),  // load SSBO[SampleId]
+      ...op(62, 14, 35),     // store color
+      ...op(62, 15, 30),     // store FragDepth = 0.5
+      ...op(253),
+      ...op(56),
+    ]).buffer,
+  );
+
+  const wgsl = translateSpirvToWgsl(spv);
+  assert.match(wgsl, /@builtin\(front_facing\) .*?: bool/);
+  assert.match(wgsl, /@builtin\(sample_index\) .*?: u32/);
+  assert.match(wgsl, /@location\(0\) @interpolate\(flat\) .*?: vec4<f32>/);
+  assert.match(wgsl, /@location\(1\) @interpolate\(linear\) .*?: vec4<f32>/);
+  assert.match(wgsl, /@builtin\(frag_depth\) .*?: f32/);
+  assert.match(wgsl, /var<storage, read_write>/);
+  assert.match(wgsl, /i32\(in\./);
+  assert.match(wgsl, /\[.*\]/);
+
+  // Verify AccessChain on out-of-bounds struct member throws a clear SpirvToWgsl error
+  const badChainSpv = new Uint8Array(
+    new Uint32Array([
+      0x07230203, 0x00010000, 0, 20, 0,
+      ...op(17, 1),
+      ...op(14, 0, 1),
+      ...op(15, 5, 1, 0x6e69616d, 0),
+      ...op(16, 1, 17, 1, 1, 1),
+      ...op(19, 2),
+      ...op(21, 3, 32, 1),
+      ...op(30, 4, 3),
+      ...op(32, 5, 12, 4),
+      ...op(32, 6, 12, 3),
+      ...op(33, 7, 2),
+      ...op(43, 3, 8, 9), // member index 9 (OOB)
+      ...op(59, 5, 9, 12),
+      ...op(54, 2, 1, 0, 7),
+      ...op(248, 10),
+      ...op(65, 6, 11, 9, 8, 8), // extra index into undefined member type
+      ...op(253),
+      ...op(56),
+    ]).buffer,
+  );
+  assert.throws(() => translateSpirvToWgsl(badChainSpv), /AccessChain on unknown type/);
+});
