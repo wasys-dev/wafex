@@ -1821,10 +1821,11 @@ def summarize_host_mem(
 _SPLIT_NOOP_EXIT_DT_RE = re.compile(r"\bSPLIT_NOOP_EXIT\b[^\r\n]*\bdt_ms=(\d+)")
 _SPLIT_WIN_EXIT_DT_RE = re.compile(r"\bSPLIT_WIN_EXIT\b[^\r\n]*\bdt_ms=(\d+)")
 _STARTUP_SPLIT_OK_RE = re.compile(r"\bSTARTUP_SPLIT_OK\b([^\r\n]*)")
+_LOG_PREFIX_TS_RE = re.compile(r"\[\+\s*([0-9]+(?:\.[0-9]+)?)s\]")
 
 
 def extract_startup_split_summary(text: str, payload: dict[str, object] | None = None) -> dict[str, object] | None:
-    """Extract startup_split timing fields (noop_ms, win_ms, win_overhead_ms, ok) from payload/console text."""
+    """Extract startup_split timing fields (noop_ms, win_ms, win_overhead_ms, ok, and sub-stage ms) from payload/console text."""
     existing = None
     if isinstance(payload, dict):
         cand = payload.get("startup_split") if isinstance(payload.get("startup_split"), dict) else payload.get("startupSplit")
@@ -1845,7 +1846,38 @@ def extract_startup_split_summary(text: str, payload: dict[str, object] | None =
     if win_ms is None and (m_win := _SPLIT_WIN_EXIT_DT_RE.search(text)):
         win_ms = int(m_win.group(1))
 
-    if existing is None and noop_ms is None and win_ms is None and not ok_flag:
+    stage_ts_s: dict[str, float] = {}
+    stage_names = (
+        "SPLIT_NOOP_LAUNCH",
+        "SPLIT_NOOP_ENTRY",
+        "SPLIT_WIN_LAUNCH",
+        "SPLIT_WIN_ENTRY",
+        "SPLIT_WIN_CREATEWIN_OK",
+        "SPLIT_WIN_FIRST_MSG_OK",
+    )
+    for ln in text.splitlines():
+        if "DXVK_RUNNER_START" in ln:
+            continue
+        ts_m = _LOG_PREFIX_TS_RE.search(ln)
+        if not ts_m:
+            continue
+        ts_val = float(ts_m.group(1))
+        for st in stage_names:
+            if st not in stage_ts_s and re.search(rf"\b{st}\b", ln):
+                stage_ts_s[st] = ts_val
+
+    substage_pairs = (
+        ("split_noop_entry_ms", "SPLIT_NOOP_ENTRY", "SPLIT_NOOP_LAUNCH"),
+        ("split_win_pre_entry_ms", "SPLIT_WIN_ENTRY", "SPLIT_WIN_LAUNCH"),
+        ("split_win_createwin_ms", "SPLIT_WIN_CREATEWIN_OK", "SPLIT_WIN_ENTRY"),
+        ("split_win_first_msg_ms", "SPLIT_WIN_FIRST_MSG_OK", "SPLIT_WIN_CREATEWIN_OK"),
+    )
+    substages: dict[str, int] = {}
+    for field, end_tag, start_tag in substage_pairs:
+        if end_tag in stage_ts_s and start_tag in stage_ts_s:
+            substages[field] = round((stage_ts_s[end_tag] - stage_ts_s[start_tag]) * 1000)
+
+    if existing is None and noop_ms is None and win_ms is None and not ok_flag and not substages:
         return None
 
     out: dict[str, object] = existing if existing is not None else {}
@@ -1865,6 +1897,9 @@ def extract_startup_split_summary(text: str, payload: dict[str, object] | None =
         and not isinstance(w_val, bool)
     ):
         out["win_overhead_ms"] = w_val - n_val
+    for field, val in substages.items():
+        if out.get(field) is None:
+            out[field] = val
     return out
 
 
