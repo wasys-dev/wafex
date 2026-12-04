@@ -1858,3 +1858,32 @@ test("DisplayImports clipboard_set (SAB) and full clipboard_get avoid redundant 
 
   disp.retire();
 });
+
+test("DisplayImports poll_events clears full eventQueue without Array.prototype.splice allocations", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const disp = createDisplayImports({ memory });
+  const api = disp.imports.fex_disp_v1;
+  const guestRingPtr = 4096;
+  makeRingInMemory(memory, guestRingPtr, 16);
+
+  for (let i = 0; i < 4; i++) {
+    assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 10 + i }), true);
+  }
+
+  const origSplice = Array.prototype.splice;
+  let spliceCalls = 0;
+  Array.prototype.splice = function (...args) {
+    spliceCalls += 1;
+    return origSplice.apply(this, args);
+  };
+  try {
+    assert.equal(api.poll_events(0, BigInt(guestRingPtr), 16), 4);
+    assert.equal(spliceCalls, 0);
+    assert.equal(disp.getInputStats().queuedEvents, 0);
+    assert.equal(disp.getInputStats().eventsDelivered, 4);
+  } finally {
+    Array.prototype.splice = origSplice;
+  }
+
+  disp.retire();
+});

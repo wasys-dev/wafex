@@ -340,7 +340,7 @@ function copyDirtyRectPixels(src, width, height, strideBytes, format, rx, ry, rw
   if (rx + rw > width) rw = width - rx;
   if (ry + rh > height) rh = height - ry;
   if (rw <= 0 || rh <= 0) {
-    return new Uint8Array(0);
+    return EMPTY_U8;
   }
   const dstRowBytes = rw * 4;
   const needed = dstRowBytes * rh;
@@ -888,7 +888,11 @@ export function createDisplayImports({
             fullView.setInt32(off + 28, (ev.dy ?? 0) | 0, true);
           }
         }
-        eventQueue.splice(0, count);
+        if (count === eventQueue.length) {
+          eventQueue.length = 0;
+        } else {
+          eventQueue.splice(0, count);
+        }
       }
     }
 
