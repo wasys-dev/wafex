@@ -171,6 +171,40 @@ class BuildCubesTests(unittest.TestCase):
                     self.assertEqual(manifest["windowSize"], [size_val, size_val])
                     self.assertEqual(manifest["holdMs"], 4294967295)
 
+    def test_subsystem_cli_flag_manifest_and_pe_header_check(self) -> None:
+        def make_pe64_sub(subsystem: int) -> bytes:
+            buf = bytearray(0xA0)
+            buf[0:2] = b"MZ"
+            buf[0x3C:0x40] = (0x40).to_bytes(4, "little")
+            buf[0x40:0x44] = b"PE\x00\x00"
+            buf[0x44:0x46] = (0x8664).to_bytes(2, "little")
+            buf[0x58:0x5A] = (0x020B).to_bytes(2, "little")
+            buf[0x40 + 92 : 0x40 + 94] = subsystem.to_bytes(2, "little")
+            return bytes(buf)
+
+        for mod in (D3D9_MOD, D3D11_MOD):
+            mod.verify_pe64_header(make_pe64_sub(3), expected_subsystem=3)
+            mod.verify_pe64_header(make_pe64_sub(2), expected_subsystem=2)
+            with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ subsystem 2, got 3"):
+                mod.verify_pe64_header(make_pe64_sub(3), expected_subsystem=2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            for script in (D3D9_SCRIPT, D3D11_SCRIPT):
+                for sub_flag, expected_sub in ((None, "WINDOWS_CUI"), ("console", "WINDOWS_CUI"), ("windows", "WINDOWS_GUI")):
+                    m_path = tmp_path / f"{script.stem}_{sub_flag or 'default'}.json"
+                    args = [
+                        "--output", str(tmp_path / f"{script.stem}_{sub_flag or 'default'}.exe"),
+                        "--manifest-out", str(m_path),
+                        "--dry-run",
+                    ]
+                    if sub_flag is not None:
+                        args.extend(["--subsystem", sub_flag])
+                    res = run_builder(script, *args)
+                    self.assertEqual(res.returncode, 0, msg=res.stderr)
+                    manifest = json.loads(m_path.read_text(encoding="utf-8"))
+                    self.assertEqual(manifest["subsystem"], expected_sub)
+
 
 if __name__ == "__main__":
     unittest.main()
