@@ -3245,3 +3245,66 @@ test("prepare-acceptance-variant.py prebuild_fontconfig_cache preserves nanoseco
   assert.match(src, /nsec = \(extra >> 2\) & 0x3FFFFFFF/);
   assert.match(src, /os\.utime\(sysroot_fonts, ns=\(dir_mtime_ns, dir_mtime_ns\)\)/);
 });
+
+test("prepare-acceptance-variant.py --wayland-guest-thunk replaces libwayland-client.so.0 with mode 0755 and records manifest", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wayland-thunk-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    const libDir = path.join(seedDir, "usr/lib/x86_64-linux-gnu");
+    fs.mkdirSync(libDir, { recursive: true });
+    fs.writeFileSync(path.join(libDir, "libwayland-client.so.0.22.0"), Buffer.from("\x7fELF-old-upstream-lib"));
+    fs.symlinkSync("libwayland-client.so.0.22.0", path.join(libDir, "libwayland-client.so.0"));
+
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync("mke2fs", ["-q", "-t", "ext4", "-d", seedDir, baseImg, "16M"], { stdio: "pipe" });
+
+    const badThunk = path.join(tmpDir, "bad.so");
+    fs.writeFileSync(badThunk, "not-an-elf");
+    const badOut = path.join(tmpDir, "bad.ext4");
+    assert.throws(() => {
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", badOut, "--wayland-guest-thunk", badThunk],
+        { stdio: "pipe" },
+      );
+    });
+
+    const thunkBytes = Buffer.from("\x7fELF\x02\x01\x01\x00wayland-guest-thunk-v1");
+    const thunkPath = path.join(tmpDir, "libwayland-client-guest-thunk.so");
+    fs.writeFileSync(thunkPath, thunkBytes);
+
+    const outImg = path.join(tmpDir, "out.ext4");
+    const jsonOut = path.join(tmpDir, "manifest.json");
+    execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        outImg,
+        "--wayland-guest-thunk",
+        thunkPath,
+        "--json-out",
+        jsonOut,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const injected = debugfsCat(outImg, "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0");
+    assert.deepEqual(injected, thunkBytes);
+
+    const manifest = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(manifest.waylandGuestThunk, fs.realpathSync(thunkPath));
+    assert.ok(manifest.plannedWrites.includes("/usr/lib/x86_64-linux-gnu/libwayland-client.so.0"));
+    const verified = manifest.verifiedFiles.find(
+      (entry) => entry.ext4Path === "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0",
+    );
+    assert.ok(verified);
+    assert.equal(verified.mode, "0755");
+    assert.equal(verified.sizeBytes, thunkBytes.length);
+    assert.equal(verified.verified, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -67,6 +67,7 @@ FAST_FONTCONFIG_XML = """<?xml version="1.0"?>
 WINESERVER_TARGET = "/usr/lib/wine/wineserver64"
 WINESERVER_BACKUP = "/usr/lib/wine/wineserver64.x86_64.bak"
 WINESERVER_WASM64_TARGET = "/usr/local/bin/wineserver-wasm64"
+WAYLAND_GUEST_THUNK_TARGET = "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0"
 WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 WINE_USER_REG_TARGET = "/tmp/wineprefix/user.reg"
 WINE_SYSTEM_REG_TARGET = "/tmp/wineprefix/system.reg"
@@ -369,6 +370,18 @@ def validate_wineserver_binary(ws_path: Path) -> None:
     if magic not in (b"\x00asm", b"\x7fELF"):
         raise ValueError(
             f"--wineserver-wasm64 must be a valid Wasm (\\0asm) or ELF binary: {ws_path}"
+        )
+
+
+def validate_elf_shared_object(so_path: Path, flag: str) -> None:
+    size = so_path.stat().st_size
+    if size == 0:
+        raise ValueError(f"{flag} is empty (0 bytes): {so_path}")
+    with so_path.open("rb") as f:
+        magic = f.read(4)
+    if magic != b"\x7fELF":
+        raise ValueError(
+            f"{flag} must be a valid ELF shared object (\\x7fELF): {so_path}"
         )
 
 
@@ -982,6 +995,11 @@ def main() -> None:
         help="Inject replacement wineserver64 (Wasm \\0asm or ELF) after backing up existing /usr/lib/wine/wineserver64.",
     )
     parser.add_argument(
+        "--wayland-guest-thunk",
+        type=Path,
+        help="Optional guest Wayland thunk .so to replace /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 (mode 0755).",
+    )
+    parser.add_argument(
         "--wow64-deb",
         type=Path,
         action="append",
@@ -1083,6 +1101,17 @@ def main() -> None:
         if not ws_src.is_file():
             raise ValueError(f"--wineserver-wasm64 must be a regular file: {ws_src}")
         validate_wineserver_binary(ws_src)
+
+    wayland_thunk_src = None
+    if args.wayland_guest_thunk is not None:
+        raw_thunk = args.wayland_guest_thunk
+        if not raw_thunk.exists():
+            raise FileNotFoundError(f"--wayland-guest-thunk not found: {raw_thunk}")
+        wayland_thunk_src = raw_thunk.resolve(strict=True)
+        if not wayland_thunk_src.is_file():
+            raise ValueError(f"--wayland-guest-thunk must be a regular file: {wayland_thunk_src}")
+        validate_elf_shared_object(wayland_thunk_src, "--wayland-guest-thunk")
+        injections.append((wayland_thunk_src, WAYLAND_GUEST_THUNK_TARGET, "0100755"))
 
     if args.input_probe_external:
         if args.profile is None:
@@ -1455,6 +1484,7 @@ def main() -> None:
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,
+        "waylandGuestThunk": str(wayland_thunk_src) if wayland_thunk_src is not None else None,
         "includeWow64": include_wow64,
         "wow64StagedCount": wow64_staged_count,
         "dxvkX32Staged": dxvk_x32_staged,
