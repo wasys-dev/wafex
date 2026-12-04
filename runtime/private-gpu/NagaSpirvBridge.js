@@ -1105,9 +1105,6 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     } else if (spvBytes instanceof Uint8Array) {
       spv = spvBytes;
       byteLength = spv.byteLength;
-      if ((spv.byteOffset & 3) === 0 && byteLength >= 4) {
-        alignedU32 = new Uint32Array(spv.buffer, spv.byteOffset, byteLength >>> 2);
-      }
     } else if (spvBytes instanceof ArrayBuffer) {
       byteLength = spvBytes.byteLength;
       if (byteLength >= 4) {
@@ -1119,9 +1116,6 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     } else if (ArrayBuffer.isView(spvBytes)) {
       spv = new Uint8Array(spvBytes.buffer, spvBytes.byteOffset, spvBytes.byteLength);
       byteLength = spv.byteLength;
-      if ((spv.byteOffset & 3) === 0 && byteLength >= 4) {
-        alignedU32 = new Uint32Array(spv.buffer, spv.byteOffset, byteLength >>> 2);
-      }
     } else {
       throw new TypeError("nagaCompile: expected Uint8Array or ArrayBuffer");
     }

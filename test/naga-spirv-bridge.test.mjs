@@ -1228,3 +1228,25 @@ test("createIndexedDbWgslCache loadAll enforces maxEntries cap and createNagaSpi
   compiler(vs);
   assert.equal(compiler.getCacheStats().size, 1);
 });
+
+test("createNagaSpirvCompiler Uint8Array cache hits perform zero Uint32Array allocations", () => {
+  const compiler = createNagaSpirvCompiler(fs.readFileSync(findNagaWasmPath()));
+  const vs = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(0.0); }\n", "vert");
+  const expected = compiler(vs);
+  assert.equal(compiler.getCacheStats().misses, 1);
+
+  const OrigUint32Array = globalThis.Uint32Array;
+  let u32Allocs = 0;
+  globalThis.Uint32Array = function (...args) {
+    u32Allocs++;
+    return new OrigUint32Array(...args);
+  };
+  try {
+    assert.equal(compiler(vs), expected);
+    assert.equal(compiler(vs), expected);
+    assert.equal(u32Allocs, 0);
+  } finally {
+    globalThis.Uint32Array = OrigUint32Array;
+  }
+  assert.equal(compiler.getCacheStats().hits, 2);
+});
