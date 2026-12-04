@@ -1966,5 +1966,42 @@ int main() {
     CHECK(FEX_DISP_EVENT_MOUSE_BUTTON_UP == 6u);
   }
 
+  // Wave 193: verify ForwardPointerButton keymap-before-enter ordering and evdev+8=xkb keycodes
+  {
+    struct EvdevXkbPair {
+      uint32_t evdev;
+      const char* xkb_def;
+    };
+    const EvdevXkbPair kPairs[] = {
+        {1u, "<ESC> = 9;"},    {17u, "<AD02> = 25;"}, {28u, "<RTRN> = 36;"},
+        {30u, "<AC01> = 38;"}, {31u, "<AC02> = 39;"}, {32u, "<AC03> = 40;"},
+        {57u, "<SPCE> = 65;"}, {103u, "<UP> = 111;"}, {105u, "<LEFT> = 113;"},
+        {106u, "<RGHT> = 114;"}, {108u, "<DOWN> = 116;"},
+    };
+    std::string test_file(__FILE__);
+    const size_t pos = test_file.rfind("unittests/");
+    CHECK(pos != std::string::npos);
+    const std::string guest_path =
+        test_file.substr(0, pos) + "ThunkLibs/libwayland-client/libwayland-client_Guest.cpp";
+    FILE* fp = std::fopen(guest_path.c_str(), "rb");
+    CHECK(fp != nullptr);
+    std::string guest_src;
+    char buf[4096];
+    while (size_t n = std::fread(buf, 1, sizeof(buf), fp)) {
+      guest_src.append(buf, n);
+    }
+    std::fclose(fp);
+    for (const auto& pair : kPairs) {
+      CHECK(guest_src.find(pair.xkb_def) != std::string::npos);
+    }
+    const size_t btn_pos = guest_src.find("void ForwardPointerButton(");
+    CHECK(btn_pos != std::string::npos);
+    const size_t keymap_pos = guest_src.find("SendMinimalXkbKeymap(kb_target);", btn_pos);
+    const size_t enter_pos = guest_src.find("EmitKeyboardFocusTransition(kb_target, kb_leave, kb_enter, use_serial);", btn_pos);
+    CHECK(keymap_pos != std::string::npos);
+    CHECK(enter_pos != std::string::npos);
+    CHECK(keymap_pos < enter_pos);
+  }
+
   return 0;
 }

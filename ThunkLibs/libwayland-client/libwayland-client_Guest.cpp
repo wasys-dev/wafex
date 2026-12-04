@@ -1299,6 +1299,7 @@ void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t tim
     GuestWlProxy* kb_target = nullptr;
     GuestWlProxy* kb_leave = nullptr;
     GuestWlProxy* kb_enter = nullptr;
+    bool need_kb_keymap = false;
     {
       MutexGuard lock(&g_wl_guest_mutex);
       GuestWlProxy* ptr_surf = FindProxyLocked(px->pointer_entered_surface);
@@ -1315,10 +1316,17 @@ void ForwardPointerButton(void* data, wl_pointer*, uint32_t serial, uint32_t tim
             k->keyboard_entered_surface = ptr_surf;
             k->keyboard_entered = true;
             kb_enter = ptr_surf;
+            if (k->keymap_pending && k->listener[0]) {
+              k->keymap_pending = false;
+              need_kb_keymap = true;
+            }
             break;
           }
         }
       }
+    }
+    if (kb_target && need_kb_keymap) {
+      SendMinimalXkbKeymap(kb_target);
     }
     if (kb_target && (kb_leave || kb_enter)) {
       EmitKeyboardFocusTransition(kb_target, kb_leave, kb_enter, use_serial);
