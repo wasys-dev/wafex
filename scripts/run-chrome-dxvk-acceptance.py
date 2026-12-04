@@ -892,6 +892,20 @@ def evaluate_acceptance(
     )
     if startup_split_summary is not None:
         summary["startup_split"] = startup_split_summary
+    if profile == "wow64-probe":
+        wow64_probe_summary = extract_wow64_probe_summary(
+            "\n".join(
+                [
+                    str(payload.get("console_text") or ""),
+                    str(payload.get("log_text") or ""),
+                    *[str(rs.get("console_text") or "") for rs in round_summaries if isinstance(rs, dict)],
+                ]
+            ),
+            payload=payload,
+            wow64_mode=eff_wow64_mode,
+        )
+        if wow64_probe_summary is not None:
+            summary["wow64_probe"] = wow64_probe_summary
     host_mem = payload.get("host_mem") if isinstance(payload.get("host_mem"), dict) else payload.get("hostMem")
     if isinstance(host_mem, dict) and host_mem:
         summary["host_mem"] = host_mem
@@ -1901,6 +1915,74 @@ def extract_startup_split_summary(text: str, payload: dict[str, object] | None =
         if out.get(field) is None:
             out[field] = val
     return out
+
+
+_FEX_COMPILE_FAIL_RE = re.compile(r"\[fex-compile-fail\]\s+(.*)")
+
+
+def extract_wow64_probe_summary(
+    text: str,
+    payload: dict[str, object] | None = None,
+    wow64_mode: str | None = None,
+) -> dict[str, object] | None:
+    """Extract wow64-probe milestone booleans and [fex-compile-fail] diagnostics."""
+    existing = payload.get("wow64_probe") if isinstance(payload, dict) and isinstance(payload.get("wow64_probe"), dict) else None
+    if existing is not None:
+        return dict(existing)
+
+    marker_names = (
+        "WOW64_CONSOLE_OK",
+        "WOW64_GUI_OK",
+        "WOW64_GUI_PROBE_OK",
+        "WOW64_D3D9_OK",
+        "WOW64_D3D9_PROBE_OK",
+        "WOW64_D3D9_DRAW_OK",
+        "WOW64_D3D11_OK",
+        "WOW64_D3D11_PROBE_OK",
+        "WOW64_D3D11_DRAW_OK",
+        "WOW64_PROBE_OK",
+    )
+    found: set[str] = set()
+    if isinstance(payload, dict):
+        for m in payload.get("markers") or []:
+            if str(m) in marker_names:
+                found.add(str(m))
+        for r in payload.get("rounds") or []:
+            if isinstance(r, dict):
+                for m in r.get("markers") or []:
+                    if str(m) in marker_names:
+                        found.add(str(m))
+
+    compile_fails: list[str] = []
+    for ln in text.splitlines():
+        if m_cf := _FEX_COMPILE_FAIL_RE.search(ln):
+            raw_cf = m_cf.group(1).strip()
+            if raw_cf and len(compile_fails) < 16:
+                compile_fails.append(raw_cf)
+            continue
+        if "DXVK_RUNNER_START" in ln:
+            continue
+        for mname in marker_names:
+            if re.search(rf"\b{mname}\b", ln):
+                found.add(mname)
+
+    console_ok = "WOW64_CONSOLE_OK" in found
+    gui_ok = "WOW64_GUI_OK" in found or "WOW64_GUI_PROBE_OK" in found
+    d3d9_ok = "WOW64_D3D9_OK" in found or "WOW64_D3D9_PROBE_OK" in found or "WOW64_D3D9_DRAW_OK" in found
+    d3d11_ok = "WOW64_D3D11_OK" in found or "WOW64_D3D11_PROBE_OK" in found or "WOW64_D3D11_DRAW_OK" in found
+    probe_ok = "WOW64_PROBE_OK" in found or console_ok or gui_ok or d3d9_ok or d3d11_ok
+
+    return {
+        "mode": wow64_mode,
+        "probe_ok": probe_ok,
+        "console_ok": console_ok,
+        "gui_ok": gui_ok,
+        "d3d9_ok": d3d9_ok,
+        "d3d11_ok": d3d11_ok,
+        "markers": sorted(found),
+        "compile_fail_count": len(compile_fails),
+        "compile_fails": compile_fails,
+    }
 
 
 def should_dispatch_input_probe(
