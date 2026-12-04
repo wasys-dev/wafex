@@ -82,5 +82,32 @@ int main() {
   assert(SignalUnmaskedX87Flags(&Frame, 0x037B)); // Unmasked ZM
   assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
 
+  // 5. Pseudo-denormal (Exponent == 0, IntegerBit != 0) raises DE (not Unsupported); -0.0 / +Inf / QNaN do not trip preconditions.
+  ResetFlags(Frame);
+  assert(!CheckUnaryOperandPreconditions(&Frame, 0x037F, 0, IntegerBit, Unsupported));
+  assert(!Unsupported && Frame.State.flags[X87FLAG_DE_LOC] == 1 && Frame.State.flags[X87FLAG_IE_LOC] == 0);
+
+  ResetFlags(Frame);
+  assert(CheckUnaryOperandPreconditions(&Frame, 0x037D, 0, IntegerBit, Unsupported));
+  assert(!Unsupported && Frame.State.flags[X87FLAG_DE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(!CheckUnaryOperandPreconditions(&Frame, 0x0340, 0x8000, 0, Unsupported)); // -0.0
+  assert(!CheckUnaryOperandPreconditions(&Frame, 0x0340, 0x7fff, IntegerBit, Unsupported)); // +Inf
+  assert(!CheckUnaryOperandPreconditions(&Frame, 0x0340, 0x7fff, IntegerBit | (uint64_t {1} << 62), Unsupported)); // QNaN
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_DE_LOC] == 0);
+
+  // 6. SignalSoftFloatUnmasked(0) with all exceptions unmasked (FCW=0x0340) does not set ES/B;
+  //    SignalUnmaskedX87Flags with all exceptions masked (FCW=0x037F) returns false even when all 6 flags are set.
+  ResetFlags(Frame);
+  assert(!SignalSoftFloatUnmasked(&Frame, 0x0340, 0));
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 0 && Frame.State.flags[X87FLAG_B_LOC] == 0);
+
+  for (unsigned FlagLoc : {X87FLAG_IE_LOC, X87FLAG_DE_LOC, X87FLAG_ZE_LOC, X87FLAG_OE_LOC, X87FLAG_UE_LOC, X87FLAG_PE_LOC}) {
+    Frame.State.flags[FlagLoc] = 1;
+  }
+  assert(!SignalUnmaskedX87Flags(&Frame, 0x037F));
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 0 && Frame.State.flags[X87FLAG_B_LOC] == 0);
+
   return 0;
 }
