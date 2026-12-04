@@ -76,13 +76,12 @@ export function splitCombinedImageSamplers(spvBytes) {
       return spv;
     }
   } else {
-    const view = new DataView(spv.buffer, spv.byteOffset, spv.byteLength);
-    if (view.getUint32(0, true) !== SPIRV_MAGIC) {
+    if ((readU32LE(spv, 0) >>> 0) !== SPIRV_MAGIC) {
       return spv;
     }
     words = new Uint32Array(wordCountTotal);
-    for (let i = 0; i < wordCountTotal; i++) {
-      words[i] = view.getUint32(i * 4, true);
+    for (let i = 0, off = 0; i < wordCountTotal; i++, off += 4) {
+      words[i] = readU32LE(spv, off) >>> 0;
     }
   }
 
@@ -804,9 +803,10 @@ export function remapPushConstantGroupWgsl(wgsl, oldGroup, newGroup) {
   if (
     typeof wgsl !== "string" ||
     oldGroup === newGroup ||
-    newGroup === null ||
-    newGroup === undefined ||
-    newGroup < 0
+    !Number.isInteger(newGroup) ||
+    newGroup < 0 ||
+    !Number.isInteger(oldGroup) ||
+    oldGroup < 0
   ) {
     return wgsl;
   }
@@ -826,6 +826,9 @@ export function remapPushConstantGroupWgsl(wgsl, oldGroup, newGroup) {
       ),
       `/* fex_push_const */ @group(${newGroup}) @binding(0)\nvar<uniform>`,
     );
+    if (patched === wgsl) {
+      return wgsl;
+    }
   }
   if (PUSH_GROUP_TAG_RE.test(patched)) {
     patched = patched.replace(PUSH_GROUP_TAG_RE, `// fex_push_group=${newGroup}`);

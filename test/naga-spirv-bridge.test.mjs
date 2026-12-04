@@ -1304,3 +1304,33 @@ test("lowerPushConstantsWgsl avoids dynamic RegExp allocations and unaligned com
   assert.equal(compiler(unaligned), expected);
   assert.equal(compiler.getCacheStats().hits, 1);
 });
+
+test("remapPushConstantGroupWgsl guards non-integer/unmatched inputs and splitCombinedImageSamplers skips DataView on unaligned SPIR-V", () => {
+  const sampleWgsl = "@group(0) @binding(0) var<uniform> ubo: vec4<f32>;\n";
+  assert.equal(remapPushConstantGroupWgsl(sampleWgsl, 1, Number.NaN), sampleWgsl);
+  assert.equal(remapPushConstantGroupWgsl(sampleWgsl, 1, 1.5), sampleWgsl);
+  assert.equal(remapPushConstantGroupWgsl(sampleWgsl, Number.NaN, 2), sampleWgsl);
+  // Unmatched group 3 must not append a bogus // fex_push_group=5 tag
+  assert.equal(remapPushConstantGroupWgsl(sampleWgsl, 3, 5), sampleWgsl);
+
+  const vs = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(0.0); }\n", "vert");
+  const raw = new ArrayBuffer(vs.byteLength + 2);
+  const unaligned = new Uint8Array(raw, 2, vs.byteLength);
+  unaligned.set(vs);
+
+  const OrigDataView = globalThis.DataView;
+  let dvAllocs = 0;
+  globalThis.DataView = class CountingDataView extends OrigDataView {
+    constructor(...args) {
+      dvAllocs += 1;
+      super(...args);
+    }
+  };
+  try {
+    const res = splitCombinedImageSamplers(unaligned);
+    assert.equal(res, unaligned);
+    assert.equal(dvAllocs, 0);
+  } finally {
+    globalThis.DataView = OrigDataView;
+  }
+});
