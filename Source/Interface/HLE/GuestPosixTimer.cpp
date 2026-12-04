@@ -103,27 +103,39 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
+bool FitsGuestRange64(std::uint64_t Address, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return Address <= UINTPTR_MAX;
+  }
+  return Address <= UINTPTR_MAX && static_cast<std::uint64_t>(Size - 1) <= UINTPTR_MAX - Address;
+}
+
+bool FitsGuestRange32(std::uint64_t Address, std::size_t Size) noexcept {
+  constexpr std::uint64_t GuestAddressSpaceSize = std::uint64_t {1} << 32;
+  return Address <= UINT32_MAX && static_cast<std::uint64_t>(Size) <= GuestAddressSpaceSize - Address;
+}
+
 bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination,
                    std::size_t Size) noexcept {
-  return (Size == 0 || Address <= UINTPTR_MAX) &&
+  return FitsGuestRange64(Address, Size) &&
          FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
 bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource,
                  std::size_t Size) noexcept {
-  return (Size == 0 || Address <= UINTPTR_MAX) &&
+  return FitsGuestRange64(Address, Size) &&
          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 
 bool CopyFromGuest32(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination,
                      std::size_t Size) noexcept {
-  return (Size == 0 || Address <= UINT32_MAX) &&
+  return FitsGuestRange32(Address, Size) &&
          FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
 bool CopyToGuest32(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource,
                    std::size_t Size) noexcept {
-  return (Size == 0 || Address <= UINT32_MAX) &&
+  return FitsGuestRange32(Address, Size) &&
          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 

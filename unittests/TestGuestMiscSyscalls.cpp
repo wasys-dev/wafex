@@ -499,6 +499,8 @@ int main() {
     assert(PosixTimerSrc.find("Address <= UINT32_MAX") != std::string::npos);
     assert(PosixTimerSrc.find("sizeof(GuestSigevent64) == 64") != std::string::npos);
     assert(PosixTimerSrc.find("sizeof(GuestSigevent32) == 64") != std::string::npos);
+    assert(PosixTimerSrc.find("FitsGuestRange64") != std::string::npos);
+    assert(PosixTimerSrc.find("FitsGuestRange32") != std::string::npos);
 
     const std::string TimerFDSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestTimerFD.cpp");
     assert(TimerFDSrc.find("std::malloc") == std::string::npos);
