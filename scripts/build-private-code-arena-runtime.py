@@ -9,6 +9,7 @@ kernel index path is suitable for --kernel-js in run-linux-fex.sh.
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -21,6 +22,14 @@ PROJECT = Path(__file__).resolve().parents[1]
 NAMESPACE = "fex_jit_v1"
 IMPORTS = ("create", "destroy", "publish", "release", "invoke")
 ARENA_SOURCES = ("PersistentCodeCache", "GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
+OPTIONAL_ARENA_SOURCES = ("SnapshotCodec", "SnapshotStore")
+
+
+def active_arena_sources():
+    assets = PROJECT / "Source" / "Interface" / "Utils"
+    return list(ARENA_SOURCES) + [
+        name for name in OPTIONAL_ARENA_SOURCES if os.path.exists(assets / f"{name}.mjs")
+    ]
 DISP_NAMESPACE = "fex_disp_v1"
 DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events", "clipboard_set", "clipboard_get")
 DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter", "MultiWindowCompositor", "BrowserEnvCheck", "OpfsBlockDevice", "OpfsBlockWorker")
@@ -293,9 +302,9 @@ def stage_arena(source, output):
     )
     assets = PROJECT / "Source" / "Interface" / "Utils"
     output.mkdir(parents=True)
-    for name in ARENA_SOURCES:
+    for name in active_arena_sources():
         script = (assets / f"{name}.mjs").read_text(encoding="utf-8")
-        for dependency in ARENA_SOURCES:
+        for dependency in (*ARENA_SOURCES, *OPTIONAL_ARENA_SOURCES):
             script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
             script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
         (output / f"{name}.js").write_text(script, encoding="utf-8")
@@ -1117,7 +1126,7 @@ def stage_gpu(source, output):
 def render_arena_module(name):
     assets = PROJECT / "Source" / "Interface" / "Utils"
     script = (assets / f"{name}.mjs").read_text(encoding="utf-8")
-    for dependency in ARENA_SOURCES:
+    for dependency in (*ARENA_SOURCES, *OPTIONAL_ARENA_SOURCES):
         script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
         script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
     return script
@@ -1738,7 +1747,7 @@ const await_shared_code_cache_ready = async (mod) => {
 # tidemarksh/tidemark packages/engine/src/index.ts (MIT OR Apache-2.0, used under MIT);
 # see THIRD_PARTY_NOTICES.md.
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2347,6 +2356,7 @@ def patch_compiled_index_js(index_text):
                                             if (maxPre > 0) {
                                                 const startIdx = Math.max(0, rows.length - maxPre);
                                                 const toCompile = rows.slice(startIdx);
+                                                const tPrecompileStart = typeof performance?.now === "function" ? performance.now() : Date.now();
                                                 void (async () => {
                                                     if (!globalThis.__fexCodeCacheHostCompiledModules) {
                                                         globalThis.__fexCodeCacheHostCompiledModules = new Map();
@@ -2399,6 +2409,9 @@ def patch_compiled_index_js(index_text):
                                                         if (batchPromises.length > 0) {
                                                             await Promise.all(batchPromises);
                                                         }
+                                                    }
+                                                    if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) === gen) {
+                                                        hStats.precompileMs = Math.max(0, (typeof performance?.now === "function" ? performance.now() : Date.now()) - tPrecompileStart);
                                                     }
                                                 })();
                                             }
@@ -2578,8 +2591,9 @@ def sync_runtime_dir(args):
     if mirrored_arena.is_dir():
         arena_targets.append(mirrored_arena)
 
+    arena_modules = active_arena_sources()
     for target_dir in arena_targets:
-        for name in ARENA_SOURCES:
+        for name in arena_modules:
             dest = target_dir / f"{name}.js"
             content = render_arena_module(name)
             if not args.dry_run:
@@ -2642,7 +2656,7 @@ def sync_runtime_dir(args):
             check_targets = [
                 worker_js,
                 *([index_js] if index_patched else []),
-                *(code_arena_dir / f"{name}.js" for name in ARENA_SOURCES),
+                *(code_arena_dir / f"{name}.js" for name in arena_modules),
                 *runtime_check_targets,
             ]
             for target in check_targets:

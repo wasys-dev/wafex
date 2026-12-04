@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -547,6 +548,8 @@ print(p1)
   assert.ok(modMap.get("abi1:h-mid") instanceof WebAssembly.Module);
   assert.ok(modMap.get("abi1:h-new") instanceof WebAssembly.Module);
   assert.equal(hostGlobals.__fexCodeCacheHostHydrateStats.precompiledModules, 2);
+  assert.equal(typeof hostGlobals.__fexCodeCacheHostHydrateStats.precompileMs, "number");
+  assert.ok(hostGlobals.__fexCodeCacheHostHydrateStats.precompileMs >= 0);
 
   // 2. Subsequent hydrate_req gets compiledModules with compiledModuleShares >= 1
   const posted2 = [];
@@ -567,4 +570,50 @@ print(p1)
   hostGlobals.__fexCloseHostCodeCache();
   assert.equal(hostGlobals.__fexCodeCacheHostPrecompileGen, genBefore + 1);
   assert.equal(hostGlobals.__fexCodeCacheHostCompiledModules.size, 0);
+});
+
+test("sync_runtime_dir copies SnapshotCodec.js (and SnapshotStore.js if present) into temp runtime dir", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sync-runtime-snap-"));
+  try {
+    const runtimeDir = path.join(tmpDir, "rt");
+    const kernelDist = path.join(runtimeDir, "kernel", "dist");
+    const arenaDir = path.join(kernelDist, "private-code-arena");
+    const mirroredArena = path.join(runtimeDir, "runtime", "private-code-arena");
+    fs.mkdirSync(arenaDir, { recursive: true });
+    fs.mkdirSync(mirroredArena, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      `import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+`,
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'switch (message.type) {\n                        case "code_cache_stats": {\n                            break;\n                        }\n                    }\n',
+    );
+
+    const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+    const helpers = [...new Set([...cpp.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+    fs.writeFileSync(
+      path.join(runtimeDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "0".repeat(40), helpers }),
+    );
+
+    execFileSync("python3", [BUILD_SCRIPT, "--sync-runtime-dir", runtimeDir], { stdio: "pipe" });
+
+    assert.equal(fs.existsSync(path.join(arenaDir, "SnapshotCodec.js")), true);
+    assert.equal(fs.existsSync(path.join(mirroredArena, "SnapshotCodec.js")), true);
+    const hasSnapshotStore = fs.existsSync(path.join(REPO_ROOT, "Source/Interface/Utils/SnapshotStore.mjs"));
+    assert.equal(fs.existsSync(path.join(arenaDir, "SnapshotStore.js")), hasSnapshotStore);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

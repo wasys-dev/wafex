@@ -3483,3 +3483,93 @@ test("prepare-acceptance-variant.py --include-wow64 --fast-boot --wayland-guest-
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --profile wow64-probe --wow64-mode gui --include-wow64 --fast-boot --wayland-guest-thunk stages thunk and i386-windows without conflict", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-gui-thunk-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    fs.mkdirSync(path.join(seedDir, "tmp/wineprefix/drive_c/windows/system32"), { recursive: true });
+    fs.mkdirSync(path.join(seedDir, "etc"), { recursive: true });
+    fs.mkdirSync(path.join(seedDir, "usr/lib/x86_64-linux-gnu"), { recursive: true });
+    fs.mkdirSync(path.join(seedDir, "usr/local/bin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(seedDir, "tmp/wineprefix/user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers]\n"Graphics"="wayland,x11"\n',
+    );
+    fs.writeFileSync(path.join(seedDir, "tmp/wineprefix/system.reg"), "WINE REGISTRY Version 2\n");
+    fs.writeFileSync(path.join(seedDir, "usr/lib/x86_64-linux-gnu/libwayland-client.so.0"), Buffer.from("\x7fELF-old"));
+
+    const debDir = path.join(tmpDir, "debs");
+    const debPkg = path.join(tmpDir, "deb-pkg");
+    const i386Dir = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(debDir, { recursive: true });
+    fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(debPkg, "DEBIAN/control"),
+      "Package: libwine\nVersion: 9.0\nArchitecture: i386\nDescription: test\n",
+    );
+    fs.writeFileSync(path.join(i386Dir, "ntdll.dll"), "MZ-GUI-I386-NTDLL");
+    fs.writeFileSync(path.join(i386Dir, "user32.dll"), "MZ-GUI-I386-USER32");
+    execFileSync("dpkg-deb", ["--build", debPkg, path.join(debDir, "libwine_9.0_i386.deb")], { stdio: "pipe" });
+
+    const thunkBytes = Buffer.from("\x7fELF\x02\x01\x01\x00gui-wayland-thunk-stub");
+    const thunkPath = path.join(tmpDir, "stub-wayland-thunk.so");
+    fs.writeFileSync(thunkPath, thunkBytes);
+
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync("mke2fs", ["-q", "-t", "ext4", "-d", seedDir, baseImg, "32M"], { stdio: "pipe" });
+    const outImg = path.join(tmpDir, "out-gui.ext4");
+
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "gui",
+          "--include-wow64",
+          "--fast-boot",
+          "--wayland-guest-thunk",
+          thunkPath,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, PREPARE_VARIANT_WOW64_DEB_DIR: debDir },
+        },
+      ),
+    );
+
+    assert.equal(summary.profile, "wow64-probe");
+    assert.equal(summary.wow64Mode, "gui");
+    assert.equal(summary.includeWow64, true);
+    assert.equal(summary.fastBoot, true);
+    assert.equal(summary.waylandGuestThunk, fs.realpathSync(thunkPath));
+    assert.ok(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe").includes(
+        Buffer.from("WOW64_GUI_PROBE_OK\n"),
+      ),
+    );
+    assert.deepEqual(debugfsCat(outImg, "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0"), thunkBytes);
+    assert.equal(
+      debugfsCat(outImg, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll").toString("ascii"),
+      "MZ-GUI-I386-NTDLL",
+    );
+    assert.equal(
+      debugfsCat(outImg, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/user32.dll").toString("ascii"),
+      "MZ-GUI-I386-USER32",
+    );
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/user32.dll").toString("ascii"),
+      "MZ-GUI-I386-USER32",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
