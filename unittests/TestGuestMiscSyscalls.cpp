@@ -15,8 +15,13 @@
 #include <cassert>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
+#include <fcntl.h>
+#include <linux/limits.h>
 #include <linux/membarrier.h>
+#include <string>
 #include <sys/mman.h>
+#include <unistd.h>
 
 namespace FEXCore::CPU {
 WasmGuestExecutionScope::WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame* Frame) noexcept
@@ -359,6 +364,42 @@ int main() {
 
     std::byte* HeapClamped = SelectDirBatch(1024 * 1024, &Dummy, Stack, sizeof(Stack), Heap);
     assert(HeapClamped != nullptr && HeapClamped != Stack && Heap.get() == HeapClamped);
+  }
+
+  // 15. GuestProcMaps ReadMappingPath uses stack PATH_MAX buffer without heap vector.
+  {
+    char TempPath[] = "/tmp/fex-procmaps-test-XXXXXX";
+    const int FD = ::mkstemp(TempPath);
+    assert(FD >= 0);
+    char LinkPath[64];
+    const int LinkLen = std::snprintf(LinkPath, sizeof(LinkPath), "/proc/self/fd/%d", FD);
+    assert(LinkLen > 0 && static_cast<std::size_t>(LinkLen) < sizeof(LinkPath));
+    char Buffer[PATH_MAX];
+    const ssize_t ReadLen = ::readlink(LinkPath, Buffer, sizeof(Buffer));
+    assert(ReadLen > 0 && static_cast<std::size_t>(ReadLen) < sizeof(Buffer));
+    assert(std::string(Buffer, static_cast<std::size_t>(ReadLen)) == TempPath);
+    ::close(FD);
+    ::unlink(TempPath);
+
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string MapsPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/GuestProcMaps.cpp";
+    FILE* FP = std::fopen(MapsPath.c_str(), "rb");
+    assert(FP != nullptr);
+    std::string MapsSrc;
+    char Chunk[4096];
+    while (std::size_t N = std::fread(Chunk, 1, sizeof(Chunk), FP)) {
+      MapsSrc.append(Chunk, N);
+    }
+    std::fclose(FP);
+    const std::size_t FnPos = MapsSrc.find("int ReadMappingPath(");
+    assert(FnPos != std::string::npos);
+    const std::size_t FnEnd = MapsSrc.find("\n}\n", FnPos);
+    assert(FnEnd != std::string::npos);
+    const std::string FnBody = MapsSrc.substr(FnPos, FnEnd - FnPos);
+    assert(FnBody.find("char Buffer[PATH_MAX];") != std::string::npos);
+    assert(FnBody.find("std::vector<char>") == std::string::npos);
   }
 
   return 0;
