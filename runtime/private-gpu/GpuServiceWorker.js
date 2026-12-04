@@ -8,6 +8,7 @@ let prewarmedGpuFormat = "bgra8unorm";
 let prewarmedAdapterDetail = "";
 let prewarmedNagaCompile;
 let prewarmedWgslHydrated = 0;
+let prewarmedWgslLoaded = false;
 let prewarmReason = "not-started";
 let uncapturedErrorCount = 0;
 let lastUncapturedError = "";
@@ -25,6 +26,7 @@ const onUncapturedError = (ev) => {
 let gpuBridge = null;
 let gpuFns = null;
 let initPromise = null;
+let bridgeEpoch = 0;
 let shuttingDown = false;
 let shutdownPromise = null;
 let activeWebgpuCtx = null;
@@ -47,7 +49,9 @@ const wgslPutMsg = { type: "wgsl_cache_put", hash: "", wgsl: "" };
 
 async function prewarmResources() {
   const gNav = globalThis.navigator;
-  const gpuTask = gNav?.gpu?.requestAdapter
+  const gpuTask = prewarmedGpuDevice
+    ? Promise.resolve()
+    : gNav?.gpu?.requestAdapter
     ? gNav.gpu
         .requestAdapter({ powerPreference: "high-performance" })
         .catch(() => null)
@@ -123,7 +127,7 @@ async function prewarmResources() {
 
   const fetchFn = globalThis.fetch;
   const nagaTask =
-    typeof fetchFn === "function"
+    !prewarmedNagaCompile && typeof fetchFn === "function"
       ? fetchFn("/naga_spv_wgsl.wasm")
           .then(async (res) => {
             if (!res?.ok) return;
@@ -135,12 +139,15 @@ async function prewarmResources() {
           .catch(() => {})
       : Promise.resolve();
 
-  const idbTask = prewarmedWgslCache
-    .loadAll()
-    .then((count) => {
-      prewarmedWgslHydrated = count;
-    })
-    .catch(() => {});
+  const idbTask = prewarmedWgslLoaded
+    ? Promise.resolve()
+    : prewarmedWgslCache
+        .loadAll()
+        .then((count) => {
+          prewarmedWgslHydrated = count;
+          prewarmedWgslLoaded = true;
+        })
+        .catch(() => {});
 
   let timeoutId = null;
   try {
@@ -487,6 +494,7 @@ function cleanupActiveBridge() {
   lastCtrlSab = null;
   lastCtrlView = null;
   initPromise = null;
+  bridgeEpoch++;
   try {
     activeWebgpuCtx?.unconfigure?.();
   } catch {}
@@ -534,6 +542,7 @@ self.onmessage = async (event) => {
       return;
     }
     detachedPendingPorts.delete(msg.port);
+    const epochAtStart = bridgeEpoch;
     let bridge = null;
     try {
       bridge = await ensureInitialized();
@@ -544,7 +553,13 @@ self.onmessage = async (event) => {
       } catch {}
       return;
     }
-    if (shuttingDown || !bridge || detachedPendingPorts.has(msg.port)) {
+    if (
+      shuttingDown ||
+      !bridge ||
+      detachedPendingPorts.has(msg.port) ||
+      epochAtStart !== bridgeEpoch ||
+      bridge !== gpuBridge
+    ) {
       detachedPendingPorts.delete(msg.port);
       try {
         msg.port.close();
@@ -623,6 +638,7 @@ self.onmessage = async (event) => {
       prewarmReason = "closed";
       prewarmedAdapterDetail = "";
       prewarmedWgslHydrated = 0;
+      prewarmedWgslLoaded = false;
       uncapturedErrorCount = 0;
       lastUncapturedError = "";
       deviceLostCount = 0;
