@@ -1046,9 +1046,7 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   socklen_t RequiredLength {};
   if (::getsockopt(FD, IPPROTO_TCP, TCP_SAVED_SYN, &ProbeByte, &RequiredLength) == 0) {
     // No SYN has been retained. The kernel only writes optlen=0 in this case.
-    if (FEXWasmValidateGuestRange(Frame, GuestOptlenPointer, sizeof(uint32_t),
-                                  FEXCore::CPU::WasmGuestAddressSpace::Write) != 0 ||
-        !CopyToGuest(GuestOptlenPointer, &RequiredLength, sizeof(uint32_t))) {
+    if (!CopyToGuest(GuestOptlenPointer, &RequiredLength, sizeof(uint32_t))) {
       return ErrorResult(EFAULT);
     }
     return 0;
