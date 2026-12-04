@@ -5,6 +5,7 @@
 const FNV_OFFSET_32 = 0x811c9dc5;
 const FNV_PRIME_32 = 0x01000193;
 const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer === "function";
+const EMPTY_OPS = Object.freeze([]);
 
 function readU32LE(bytes, offset) {
   return (
@@ -839,7 +840,10 @@ export function createPersistentCodeCache({
       }
     }
     const db = await openDb();
-    if (!db) return;
+    if (!db || closed || closePromise) {
+      hydratedMs = Math.max(0, nowMs() - hydrateStart);
+      return;
+    }
     await new Promise((resolve) => {
       try {
         const tx = db.transaction("modules", "readonly");
@@ -1065,7 +1069,7 @@ export function createPersistentCodeCache({
       flushScheduled = false;
       const doClear = queuedClear;
       queuedClear = false;
-      const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : [];
+      const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : EMPTY_OPS;
       queuedWrites.clear();
       queuedBytes = 0;
       if (!doClear && ops.length === 0) return;
@@ -1081,7 +1085,7 @@ export function createPersistentCodeCache({
       queuedBytes = 0;
       return;
     }
-    const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : [];
+    const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : EMPTY_OPS;
     queuedWrites.clear();
     queuedBytes = 0;
     if (!doClear && ops.length === 0) return;
@@ -1500,21 +1504,16 @@ export function createPersistentCodeCache({
   function flushRemainingSync() {
     cancelScheduledTimer();
     if (closed || (queuedWrites.size === 0 && !queuedClear)) return;
-    if (typeof onPersist === "function") {
-      const doClear = queuedClear;
-      queuedClear = false;
-      const ops = Array.from(queuedWrites.entries());
-      queuedWrites.clear();
-      queuedBytes = 0;
+    const hasPersistHook = typeof onPersist === "function";
+    if (!hasPersistHook && openedDb === null) return;
+    const doClear = queuedClear;
+    queuedClear = false;
+    const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : EMPTY_OPS;
+    queuedWrites.clear();
+    queuedBytes = 0;
+    if (hasPersistHook) {
       forwardPersistBatch(doClear, ops);
-      return;
-    }
-    if (openedDb !== null) {
-      const doClear = queuedClear;
-      queuedClear = false;
-      const ops = Array.from(queuedWrites.entries());
-      queuedWrites.clear();
-      queuedBytes = 0;
+    } else {
       void submitIdbBatch(openedDb, doClear, ops);
     }
   }
@@ -1533,7 +1532,7 @@ export function createPersistentCodeCache({
         }
       }
       if (pendingWrites.size > 0) {
-        await Promise.allSettled([...pendingWrites]);
+        await Promise.allSettled(pendingWrites);
       } else {
         await Promise.resolve();
       }
