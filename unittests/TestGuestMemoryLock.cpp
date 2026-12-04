@@ -131,5 +131,13 @@ int main() {
   assert(AddressSpace.CaptureMappings(Captured) == 0);
   assert(Captured.size() == 1 && Captured[0].Base == 0x10000 && Captured[0].Length == 0x5000);
 
+  // 9. HasSharedFileMappingsLocked is false when only anonymous mappings exist, and CaptureSharedFileMappings is empty.
+  {
+    FEXCore::CPU::WasmGuestMemoryGuard Guard;
+    assert(!AddressSpace.HasSharedFileMappingsLocked(Guard));
+  }
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> SharedFiles;
+  assert(AddressSpace.CaptureSharedFileMappings(SharedFiles) == 0 && SharedFiles.empty());
+
   return 0;
 }

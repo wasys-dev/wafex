@@ -229,6 +229,7 @@ public:
 
   // Enabled by a successful full mapping publication, including an empty map.
   bool PermissionsEnabledLocked(const WasmGuestMemoryGuard& Guard) const noexcept;
+  bool HasSharedFileMappingsLocked(const WasmGuestMemoryGuard& Guard) const noexcept;
 
   // Caller must hold Guard for the full duration. This method does not copy
   // the shared snapshot, allocate, yield, or make system calls.
@@ -307,6 +308,7 @@ private:
   struct Snapshot {
     std::map<uint64_t, Region> Regions;
     bool PermissionsEnabled {};
+    bool HasSharedFileMappings {};
   };
 
   static void MergeAdjacent(Snapshot& State) noexcept;
