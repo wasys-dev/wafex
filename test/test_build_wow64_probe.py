@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import pathlib
@@ -9,6 +10,10 @@ import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "build-wow64-probe.py"
+SPEC = importlib.util.spec_from_file_location("build_wow64_probe", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
 
 
 def run_builder(*args: str) -> subprocess.CompletedProcess[str]:
@@ -99,6 +104,33 @@ class BuildWow64ProbeTests(unittest.TestCase):
             )
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("clang not found or not executable", res.stderr)
+
+    def test_verify_pe32_header_accepts_i386_pe32_and_rejects_pe32_plus_or_corrupt(self) -> None:
+        def make_pe(machine: int, opt_magic: int) -> bytearray:
+            buf = bytearray(0x80)
+            buf[0:2] = b"MZ"
+            buf[0x3C:0x40] = (0x40).to_bytes(4, "little")
+            buf[0x40:0x44] = b"PE\x00\x00"
+            buf[0x44:0x46] = machine.to_bytes(2, "little")
+            buf[0x58:0x5A] = opt_magic.to_bytes(2, "little")
+            return buf
+
+        MOD.verify_pe32_header(bytes(make_pe(0x014C, 0x010B)))
+
+        with self.assertRaisesRegex(RuntimeError, "missing MZ"):
+            MOD.verify_pe32_header(b"BAD")
+        with self.assertRaisesRegex(RuntimeError, "invalid e_lfanew"):
+            bad_off = make_pe(0x014C, 0x010B)
+            bad_off[0x3C:0x40] = (0x10).to_bytes(4, "little")
+            MOD.verify_pe32_header(bytes(bad_off))
+        with self.assertRaisesRegex(RuntimeError, "missing PE signature"):
+            bad_sig = make_pe(0x014C, 0x010B)
+            bad_sig[0x40:0x44] = b"XX\x00\x00"
+            MOD.verify_pe32_header(bytes(bad_sig))
+        with self.assertRaisesRegex(RuntimeError, "Expected PE32 i386 machine 0x014c"):
+            MOD.verify_pe32_header(bytes(make_pe(0x8664, 0x010B)))
+        with self.assertRaisesRegex(RuntimeError, "Expected PE32 optional magic 0x010b"):
+            MOD.verify_pe32_header(bytes(make_pe(0x014C, 0x020B)))
 
 
 if __name__ == "__main__":
