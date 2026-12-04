@@ -834,7 +834,9 @@ def build_external_input_probe(work_tmp: Path, dry_run: bool = False) -> tuple[P
     return exe_path, manifest
 
 
-def build_audio_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict]:
+def build_audio_probe(
+    work_tmp: Path, subsystem: str = "console", dry_run: bool = False
+) -> tuple[Path, dict]:
     override = os.environ.get("BUILD_AUDIO_PROBE_SCRIPT", "").strip()
     builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-audio-probe.py")
     if not builder.is_file():
@@ -850,6 +852,8 @@ def build_audio_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict
         "--manifest-out",
         str(manifest_path),
     ]
+    if subsystem != "console":
+        cmd.extend(["--subsystem", subsystem])
     if dry_run:
         cmd.append("--dry-run")
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
@@ -1059,6 +1063,12 @@ def main() -> None:
         choices=("console", "windows"),
         default="console",
         help="PE subsystem for pe_win.exe when --profile startup-split is used without --inject (default: console).",
+    )
+    parser.add_argument(
+        "--app-subsystem",
+        choices=("console", "windows"),
+        default="console",
+        help="PE subsystem for auto-built d3d9-cube, d3d11-cube, d3d11-scene, or audio-probe (default: console).",
     )
     parser.add_argument(
         "--dxvk-tarball",
@@ -1292,7 +1302,9 @@ def main() -> None:
         if args.profile == "audio-probe" and not any(
             dst_p == PROFILE_DEFAULT_TARGETS["audio-probe"] for _, dst_p, _ in injections
         ):
-            built_audio_pe, built_audio_probe_manifest = build_audio_probe(tmp_dir, dry_run=args.dry_run)
+            built_audio_pe, built_audio_probe_manifest = build_audio_probe(
+                tmp_dir, subsystem=args.app_subsystem, dry_run=args.dry_run
+            )
             injections.append((built_audio_pe, PROFILE_DEFAULT_TARGETS["audio-probe"], "0100755"))
         if args.profile == "wow64-probe" and not any(
             dst_p == PROFILE_DEFAULT_TARGETS["wow64-probe"] for _, dst_p, _ in injections
@@ -1324,6 +1336,8 @@ def main() -> None:
             profile_extra_args.append("--dynamic-vb")
         if args.interactive:
             profile_extra_args.append("--interactive")
+        if args.app_subsystem != "console" and args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube"):
+            profile_extra_args.extend(["--subsystem", args.app_subsystem])
         if (
             args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube")
             and (
@@ -1332,6 +1346,7 @@ def main() -> None:
                 or args.interactive
                 or args.bcn
                 or args.bc3
+                or args.app_subsystem != "console"
                 or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile])
             )
         ) and not negative_mode and not any(
@@ -1637,6 +1652,11 @@ def main() -> None:
         "interactive": bool(args.interactive),
         "wow64Mode": args.wow64_mode if args.profile == "wow64-probe" else None,
         "winSubsystem": args.win_subsystem if args.profile == "startup-split" else None,
+        "appSubsystem": (
+            args.app_subsystem
+            if args.profile in ("d3d9-cube", "d3d11-cube", "d3d11-scene", "audio-probe")
+            else None
+        ),
         "builtInputProbeManifest": built_input_probe_manifest,
         "builtAudioProbeManifest": built_audio_probe_manifest,
         "builtWow64ProbeManifest": built_wow64_probe_manifest,

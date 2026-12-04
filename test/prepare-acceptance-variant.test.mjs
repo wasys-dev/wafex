@@ -3772,3 +3772,71 @@ test("prepare-acceptance-variant.py --minimal-fonts keeps only DejaVuSans.ttf, m
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --app-subsystem forwards --subsystem to cube, scene, and audio-probe builders and records appSubsystem", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-app-sub-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const readPeSubsystem = (buf) => {
+      const peOff = buf.readUInt32LE(0x3c);
+      return buf.readUInt16LE(peOff + 24 + 68);
+    };
+
+    // 1. Dry-run across d3d9-cube, d3d11-cube, d3d11-scene, and audio-probe
+    for (const [profile, manifestKey] of [
+      ["d3d9-cube", "builtProfileManifest"],
+      ["d3d11-cube", "builtProfileManifest"],
+      ["d3d11-scene", "builtProfileManifest"],
+      ["audio-probe", "builtAudioProbeManifest"],
+    ]) {
+      const dryOut = path.join(tmpDir, `${profile}-dry.ext4`);
+      const summary = JSON.parse(
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", dryOut, "--profile", profile, "--app-subsystem", "windows", "--dry-run"],
+          { encoding: "utf8" },
+        ),
+      );
+      assert.equal(summary.appSubsystem, "windows");
+      assert.equal(summary[manifestKey].subsystem, "WINDOWS_GUI");
+    }
+
+    // 2. Non-applicable profile records appSubsystem: null
+    const triDryOut = path.join(tmpDir, "d3d9-tri-dry.ext4");
+    const triSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", triDryOut, "--profile", "d3d9-triangle", "--app-subsystem", "windows", "--dry-run"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(triSummary.appSubsystem, null);
+
+    // 3. Real build for d3d11-cube and audio-probe produces PE32+ subsystem 2 (WINDOWS_GUI)
+    const d11Out = path.join(tmpDir, "d3d11-cube-gui.ext4");
+    const d11Summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", d11Out, "--profile", "d3d11-cube", "--app-subsystem", "windows"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(d11Summary.appSubsystem, "windows");
+    assert.equal(d11Summary.builtProfileManifest.subsystem, "WINDOWS_GUI");
+    assert.equal(readPeSubsystem(debugfsCat(d11Out, "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe")), 2);
+
+    const audioOut = path.join(tmpDir, "audio-probe-gui.ext4");
+    const audioSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", audioOut, "--profile", "audio-probe", "--app-subsystem", "windows"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(audioSummary.appSubsystem, "windows");
+    assert.equal(audioSummary.builtAudioProbeManifest.subsystem, "WINDOWS_GUI");
+    assert.equal(readPeSubsystem(debugfsCat(audioOut, "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe")), 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
