@@ -40,6 +40,7 @@ const frameBitmapMsg = {
   width: 0,
   height: 0,
 };
+const wgslPutMsg = { type: "wgsl_cache_put", hash: "", wgsl: "" };
 
 async function prewarmResources() {
   const gNav = globalThis.navigator;
@@ -242,9 +243,14 @@ async function ensureInitialized() {
         set: (hash, wgsl) => {
           if (shuttingDown) return Promise.resolve();
           try {
-            self.postMessage({ type: "wgsl_cache_put", hash, wgsl });
+            wgslPutMsg.hash = hash;
+            wgslPutMsg.wgsl = wgsl;
+            self.postMessage(wgslPutMsg);
           } catch {
             // Ignore postMessage failure if worker channel is closing.
+          } finally {
+            wgslPutMsg.hash = "";
+            wgslPutMsg.wgsl = "";
           }
           return prewarmedWgslCache.set(hash, wgsl);
         },
@@ -324,7 +330,7 @@ async function ensureInitialized() {
       return gpuBridge;
       } catch (err) {
         initPromise = null;
-        gpuFns = gpuBridge.imports.fex_gpu_v1;
+        gpuFns = gpuBridge?.imports?.fex_gpu_v1 ?? null;
       const wgslStats =
           typeof prewarmedWgslCache.getStats === "function"
             ? prewarmedWgslCache.getStats()
@@ -353,13 +359,20 @@ async function ensureInitialized() {
 void ensureInitialized();
 
 let ctrlViewCache = new WeakMap();
+let lastCtrlSab = null;
+let lastCtrlView = null;
 
 function getCtrlView(sab) {
+  if (sab === lastCtrlSab && lastCtrlView !== null) {
+    return lastCtrlView;
+  }
   let view = ctrlViewCache.get(sab);
   if (!view) {
     view = new Int32Array(sab);
     ctrlViewCache.set(sab, view);
   }
+  lastCtrlSab = sab;
+  lastCtrlView = view;
   return view;
 }
 
@@ -370,6 +383,9 @@ function handleRpc(bridge, req) {
   try {
     const fns = gpuFns ?? bridge.imports.fex_gpu_v1;
     switch (req.op) {
+      case "submit":
+        rc = fns.submit(req.ctxHandle, req.writeOffset, req.flags);
+        break;
       case "context_create":
         rc = fns.context_create(
           req.dispHandle,
@@ -380,12 +396,13 @@ function handleRpc(bridge, req) {
           req.memory,
         );
         break;
-      case "submit":
-        rc = fns.submit(req.ctxHandle, req.writeOffset, req.flags);
-        break;
       case "context_destroy":
         rc = fns.context_destroy(req.ctxHandle);
         ctrlViewCache.delete(req.ctrl);
+        if (lastCtrlSab === req.ctrl) {
+          lastCtrlSab = null;
+          lastCtrlView = null;
+        }
         break;
       default:
         rc = -22;
@@ -434,6 +451,8 @@ function cleanupActiveBridge() {
   }
   attachedPorts.clear();
   ctrlViewCache = new WeakMap();
+  lastCtrlSab = null;
+  lastCtrlView = null;
   initPromise = null;
   try {
     activeWebgpuCtx?.unconfigure?.();
