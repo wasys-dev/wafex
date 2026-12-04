@@ -281,7 +281,7 @@ test("GpuDisplayPresenter + MultiWindowCompositor reject null/0x0/NaN resizes an
   assert.equal(compositor.onSurfacePresent({ handle: 1, width: 0, height: 0, pixels: new Uint8Array(0) }), false);
   assert.equal(compositor.onSurfacePresent({ handle: 1, width: 16, height: 16, pixels: new Uint8Array(8) }), false);
   assert.equal(compositor.onSurfacePresent({ handle: 1, width: 16, height: 16, pixels: new Uint8Array(16 * 16 * 4).fill(7) }), true);
-  compositor.destroy();
+  compositor.onSurfaceDestroy({ handle: 1 });
   assert.equal(compositor.getWindowCount(), 0);
   assert.deepEqual(destroyed, [1]);
 
