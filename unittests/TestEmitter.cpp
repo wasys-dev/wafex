@@ -1161,6 +1161,41 @@ void TestCompat32AtomicCasAndCasPairSequences() {
   }
 }
 
+void TestCompat32CmovSetccSextZextI32ToF32Sequences() {
+  using namespace CodeEmitter;
+
+  // 1. 32-bit cmov / select normalizes result to u32 (i32.wrap_i64; i64.extend_i32_u).
+  {
+    FunctionEmitter FE{{ValType::I64, ValType::I64, ValType::I64}};
+    FE.LocalGet(0);
+    FE.LocalGet(1);
+    FE.LocalGet(2);
+    FE.I32WrapI64();
+    FE.Select();
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. 32-bit signed integer-to-f64/f32 truncation/sign-extension ignores upper 32-bit garbage.
+  {
+    FunctionEmitter FE{{ValType::I64}};
+    FE.LocalGet(0);
+    FE.I32WrapI64();
+    FE.F64ConvertI32S();
+    FE.I64ReinterpretF64();
+    FE.LocalGet(0);
+    FE.I32WrapI64();
+    FE.I64ExtendI32S();
+    FE.I64Xor();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1188,6 +1223,7 @@ int main() {
   TestCompat32DivisionEdgeCases();
   TestCompat32MultiplyAndShiftRotateEdgeCases();
   TestCompat32AtomicCasAndCasPairSequences();
+  TestCompat32CmovSetccSextZextI32ToF32Sequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
