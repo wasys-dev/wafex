@@ -1097,3 +1097,58 @@ test("AudioImports tracks streamOpenCalls/Failures/lastOpenError, writeNotifyCal
     console.warn = origWarn;
   }
 });
+
+test("AudioImports shares streams across worker instances via sharedRegistrySab", () => {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
+  const sharedRegistrySab = new SharedArrayBuffer(4096);
+  const chunksA = [];
+  const chunksB = [];
+  const closedB = [];
+
+  const audioA = createAudioImports({
+    memory,
+    sharedRegistrySab,
+    onPcmChunk: (c) => chunksA.push(c),
+  });
+  const audioB = createAudioImports({
+    memory,
+    sharedRegistrySab,
+    onPcmChunk: (c) => chunksB.push(c),
+    onStreamClose: (ev) => closedB.push(ev.handle),
+  });
+
+  const apiA = audioA.imports.fex_audio_v1;
+  const apiB = audioB.imports.fex_audio_v1;
+
+  // Worker A opens stream; Worker B writes to it via sharedRegistrySab
+  const h1 = apiA.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  assert.equal(h1, 1);
+
+  const pcm = new Float32Array([0.25, -0.25, 0.5, -0.5]);
+  writeRingBytes(memory, 4096, 256, new Uint8Array(pcm.buffer));
+  const queued = apiB.stream_write_notify(h1, 16);
+  assert.equal(queued, 16);
+  assert.equal(chunksA.length, 0);
+  assert.equal(chunksB.length, 1);
+  assert.deepEqual(Array.from(chunksB[0].samples), [0.25, -0.25, 0.5, -0.5]);
+
+  // Verify Atomics-updated read_pos in guest memory
+  const hdrI32 = new Int32Array(memory.buffer, 4096, 8);
+  assert.equal(Atomics.load(hdrI32, 1), 16);
+
+  // Worker A retire() must NOT close shared slot while Worker B is active
+  audioA.retire();
+  assert.equal(apiB.stream_pause(h1, 1), 0);
+
+  // Worker B closes stream; slot 1 can be reopened with a new generation
+  assert.equal(apiB.stream_close(h1), 0);
+  assert.deepEqual(closedB, [1]);
+  assert.equal(apiB.stream_write_notify(h1, 8), -9);
+
+  const audioC = createAudioImports({ memory, sharedRegistrySab });
+  const h2 = audioC.imports.fex_audio_v1.stream_open(44100, 1, FexAudioFormat.S16LE, 8192n, 256);
+  assert.equal(h2, 1);
+  assert.equal(audioC.imports.fex_audio_v1.stream_close(h2), 0);
+  audioB.retire();
+  audioC.retire();
+});

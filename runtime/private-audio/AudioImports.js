@@ -18,6 +18,8 @@ const EINVAL = 22;
 const ENOMEM = 12;
 const EBADF = 9;
 const MAX_STREAM_HANDLE = 0x7fffffff;
+const REG_MAX_SLOTS = 64;
+const REG_SLOT_STRIDE = 16;
 const EMPTY_U8 = new Uint8Array(0);
 const HAS_SAB = typeof SharedArrayBuffer !== "undefined";
 
@@ -65,6 +67,7 @@ function toGuestOffset(ptr) {
 export function createAudioImports(options) {
   const {
     memory,
+    sharedRegistrySab,
     onStreamOpen,
     onStreamWrite,
     onPcmChunk,
@@ -79,6 +82,13 @@ export function createAudioImports(options) {
   if (!memory || !(memory instanceof WebAssembly.Memory)) {
     throw new TypeError("createAudioImports requires a WebAssembly.Memory");
   }
+
+  const hasSharedReg =
+    HAS_SAB &&
+    sharedRegistrySab instanceof SharedArrayBuffer &&
+    sharedRegistrySab.byteLength >= REG_MAX_SLOTS * REG_SLOT_STRIDE * 4;
+  const regI32 = hasSharedReg ? new Int32Array(sharedRegistrySab, 0, REG_MAX_SLOTS * REG_SLOT_STRIDE) : null;
+  const regU32 = hasSharedReg ? new Uint32Array(sharedRegistrySab, 0, REG_MAX_SLOTS * REG_SLOT_STRIDE) : null;
 
   const hasOnStreamWrite = typeof onStreamWrite === "function";
   const hasOnPcmChunk = typeof onPcmChunk === "function";
@@ -113,19 +123,144 @@ export function createAudioImports(options) {
     return errno;
   }
 
-  function getStreamFast(handle) {
-    if (handle === lastStreamId && lastStream !== null) {
-      return lastStream;
-    }
-    const stream = streams.get(handle);
-    if (stream !== undefined) {
-      lastStreamId = handle;
-      lastStream = stream;
-    }
+  function buildStreamObject(handle, rate, ch, fmt, cap, ringOffset, buffer, sharedGen) {
+    const bps = sampleByteSize(fmt);
+    const frameBytes = bps * ch;
+    const totalBytes = FEX_AUDIO_RING_HEADER_BYTES + cap;
+    const isPow2Frame = (frameBytes & (frameBytes - 1)) === 0;
+    const stream = {
+      handle,
+      sampleRate: rate,
+      channels: ch,
+      format: fmt,
+      sampleBytes: bps,
+      sampleShift: bps >> 1,
+      frameBytes,
+      isPow2Frame,
+      frameShift: isPow2Frame ? (31 - Math.clz32(frameBytes)) : 0,
+      ringOffset,
+      dataBase: ringOffset + FEX_AUDIO_RING_HEADER_BYTES,
+      ringEndBytes: ringOffset + totalBytes,
+      capacityBytes: cap,
+      isPow2Cap: (cap & (cap - 1)) === 0,
+      capMask: cap - 1,
+      paused: false,
+      sharedGen,
+      totalBytesWritten: 0,
+      totalBytesConsumed: 0,
+      underrunCount: 0,
+      cachedBuffer: null,
+      hdrI32: null,
+      hdrU32: null,
+      hdrView: null,
+      dataView: null,
+      u8View: null,
+      i16View: null,
+      f32View: null,
+      i32View: null,
+      pcmScratch: null,
+      pcmScratchCursor: 0,
+    };
+    ensureStreamViews(stream, buffer);
     return stream;
   }
 
+  function attachSharedStream(handle) {
+    if (!regI32 || !Number.isInteger(handle) || handle <= 0 || handle >= REG_MAX_SLOTS) {
+      return undefined;
+    }
+    const base = handle * REG_SLOT_STRIDE;
+    if (Atomics.load(regI32, base) !== 1) {
+      return undefined;
+    }
+    const rate = regU32[base + 1] >>> 0;
+    const ch = regU32[base + 2] >>> 0;
+    const fmt = regU32[base + 3] >>> 0;
+    const cap = regU32[base + 4] >>> 0;
+    const ringLo = regU32[base + 5] >>> 0;
+    const ringHi = regU32[base + 6] >>> 0;
+    const gen = regU32[base + 7] >>> 0;
+    if (Atomics.load(regI32, base) !== 1 || regU32[base + 7] !== gen) {
+      return undefined;
+    }
+    const bps = sampleByteSize(fmt);
+    const frameBytes = bps * ch;
+    const ringOffset = ringHi * 0x100000000 + ringLo;
+    if (
+      rate < 8000 ||
+      rate > 384000 ||
+      ch <= 0 ||
+      ch > 16 ||
+      bps === 0 ||
+      cap === 0 ||
+      (cap % frameBytes) !== 0 ||
+      ringOffset <= 0
+    ) {
+      return undefined;
+    }
+    const totalBytes = FEX_AUDIO_RING_HEADER_BYTES + cap;
+    const buffer = refreshSharedMemory(memory, ringOffset + totalBytes);
+    if (!buffer || ringOffset + totalBytes > buffer.byteLength) {
+      return undefined;
+    }
+    const stream = buildStreamObject(handle, rate, ch, fmt, cap, ringOffset, buffer, gen);
+    streams.set(handle, stream);
+    lastStreamId = handle;
+    lastStream = stream;
+    return stream;
+  }
+
+  function getStreamFast(handle) {
+    let stream;
+    if (handle === lastStreamId && lastStream !== null) {
+      stream = lastStream;
+    } else {
+      stream = streams.get(handle);
+      if (stream !== undefined) {
+        lastStreamId = handle;
+        lastStream = stream;
+      }
+    }
+    if (stream !== undefined) {
+      if (regI32) {
+        if (
+          handle <= 0 ||
+          handle >= REG_MAX_SLOTS ||
+          Atomics.load(regI32, handle * REG_SLOT_STRIDE) !== 1 ||
+          regU32[handle * REG_SLOT_STRIDE + 7] !== stream.sharedGen
+        ) {
+          streams.delete(handle);
+          if (lastStreamId === handle) {
+            lastStreamId = -1;
+            lastStream = null;
+          }
+          return attachSharedStream(handle);
+        }
+      }
+      return stream;
+    }
+    return attachSharedStream(handle);
+  }
+
   function allocateHandle() {
+    if (regI32) {
+      const limit = Math.min(maxStreams, REG_MAX_SLOTS - 1);
+      let activeCount = 0;
+      for (let h = 1; h < REG_MAX_SLOTS; h += 1) {
+        if (Atomics.load(regI32, h * REG_SLOT_STRIDE) !== 0) {
+          activeCount += 1;
+        }
+      }
+      if (activeCount >= limit) {
+        return 0;
+      }
+      for (let h = 1; h < REG_MAX_SLOTS; h += 1) {
+        if (Atomics.compareExchange(regI32, h * REG_SLOT_STRIDE, 0, 2) === 0) {
+          return h;
+        }
+      }
+      return 0;
+    }
     for (let i = 0; i < MAX_STREAM_HANDLE; i += 1) {
       const candidate = nextHandle;
       nextHandle = candidate >= MAX_STREAM_HANDLE ? 1 : candidate + 1;
@@ -141,6 +276,7 @@ export function createAudioImports(options) {
       return;
     }
     stream.cachedBuffer = buffer;
+    stream.hdrI32 = (stream.ringOffset & 3) === 0 ? new Int32Array(buffer, stream.ringOffset, 8) : null;
     stream.hdrU32 = (stream.ringOffset & 3) === 0 ? new Uint32Array(buffer, stream.ringOffset, 8) : null;
     stream.hdrView = stream.hdrU32 ? null : new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
     stream.dataView = null;
@@ -211,39 +347,11 @@ export function createAudioImports(options) {
       return recordOpenFailure(-ENOMEM, "handle exhaustion");
     }
 
-    const isPow2Frame = (frameBytes & (frameBytes - 1)) === 0;
-    const stream = {
-      handle,
-      sampleRate: rate,
-      channels: ch,
-      format: fmt,
-      sampleBytes: bps,
-      sampleShift: bps >> 1,
-      frameBytes,
-      isPow2Frame,
-      frameShift: isPow2Frame ? (31 - Math.clz32(frameBytes)) : 0,
-      ringOffset,
-      dataBase: ringOffset + FEX_AUDIO_RING_HEADER_BYTES,
-      ringEndBytes: ringOffset + totalBytes,
-      capacityBytes: cap,
-      isPow2Cap: (cap & (cap - 1)) === 0,
-      capMask: cap - 1,
-      paused: false,
-      totalBytesWritten: 0,
-      totalBytesConsumed: 0,
-      underrunCount: 0,
-      cachedBuffer: null,
-      hdrU32: null,
-      hdrView: null,
-      dataView: null,
-      u8View: null,
-      i16View: null,
-      f32View: null,
-      i32View: null,
-      pcmScratch: null,
-      pcmScratchCursor: 0,
-    };
-    ensureStreamViews(stream, buffer);
+    let sharedGen = 0;
+    if (regI32) {
+      sharedGen = ((Atomics.add(regI32, 0, 1) + 1) >>> 0) || 1;
+    }
+    const stream = buildStreamObject(handle, rate, ch, fmt, cap, ringOffset, buffer, sharedGen);
     if (stream.hdrU32) {
       const h = stream.hdrU32;
       h[0] = 0; // write_pos
@@ -265,6 +373,17 @@ export function createAudioImports(options) {
       view.setUint32(24, fmt, true); // format
       view.setUint32(28, 0, true); // underrun_count
     }
+    if (regI32) {
+      const base = handle * REG_SLOT_STRIDE;
+      regU32[base + 1] = rate;
+      regU32[base + 2] = ch;
+      regU32[base + 3] = fmt;
+      regU32[base + 4] = cap;
+      regU32[base + 5] = ringOffset >>> 0;
+      regU32[base + 6] = Math.floor(ringOffset / 0x100000000) >>> 0;
+      regU32[base + 7] = sharedGen;
+      Atomics.store(regI32, base, 1);
+    }
     streams.set(handle, stream);
     lastStreamId = handle;
     lastStream = stream;
@@ -280,8 +399,12 @@ export function createAudioImports(options) {
           capacityBytes: cap,
         });
       } catch (err) {
+        if (regI32) {
+          Atomics.store(regI32, handle * REG_SLOT_STRIDE, 0);
+        }
         streams.delete(handle);
         stream.cachedBuffer = null;
+        stream.hdrI32 = null;
         stream.hdrU32 = null;
         stream.hdrView = null;
         stream.u8View = null;
@@ -319,10 +442,16 @@ export function createAudioImports(options) {
       }
       ensureStreamViews(stream, buffer);
     }
+    const hdrI32 = stream.hdrI32;
     const hdrU32 = stream.hdrU32;
     const view = stream.hdrView;
-    const writePos = hdrU32 ? hdrU32[0] : view.getUint32(0, true);
-    const readPos = hdrU32 ? hdrU32[1] : view.getUint32(4, true);
+    const useAtomics = Boolean(hdrI32 && HAS_SAB && buffer instanceof SharedArrayBuffer);
+    const writePos = useAtomics
+      ? (Atomics.load(hdrI32, 0) >>> 0)
+      : (hdrU32 ? hdrU32[0] : view.getUint32(0, true));
+    const readPos = useAtomics
+      ? (Atomics.load(hdrI32, 1) >>> 0)
+      : (hdrU32 ? hdrU32[1] : view.getUint32(4, true));
     const queuedBytes = Math.min((writePos - readPos) >>> 0, stream.capacityBytes);
 
     if (hasOnStreamWrite) {
@@ -431,7 +560,8 @@ export function createAudioImports(options) {
         }
       }
       const nextReadPos = (readPos + bytesToConsume) >>> 0;
-      if (hdrU32) hdrU32[1] = nextReadPos;
+      if (useAtomics) Atomics.store(hdrI32, 1, nextReadPos | 0);
+      else if (hdrU32) hdrU32[1] = nextReadPos;
       else view.setUint32(4, nextReadPos, true);
       stream.totalBytesConsumed += bytesToConsume;
       onPcmChunk({
@@ -461,8 +591,12 @@ export function createAudioImports(options) {
     if (!stream) {
       return -EBADF;
     }
+    if (regI32 && handle > 0 && handle < REG_MAX_SLOTS) {
+      Atomics.store(regI32, handle * REG_SLOT_STRIDE, 0);
+    }
     streams.delete(handle);
     stream.cachedBuffer = null;
+    stream.hdrI32 = null;
     stream.hdrU32 = null;
     stream.hdrView = null;
     stream.dataView = null;
@@ -497,10 +631,16 @@ export function createAudioImports(options) {
       }
       ensureStreamViews(stream, buffer);
     }
+    const hdrI32 = stream.hdrI32;
     const hdrU32 = stream.hdrU32;
     const header = stream.hdrView;
-    const writePos = hdrU32 ? hdrU32[0] : header.getUint32(0, true);
-    const readPos = hdrU32 ? hdrU32[1] : header.getUint32(4, true);
+    const useAtomics = Boolean(hdrI32 && HAS_SAB && buffer instanceof SharedArrayBuffer);
+    const writePos = useAtomics
+      ? (Atomics.load(hdrI32, 0) >>> 0)
+      : (hdrU32 ? hdrU32[0] : header.getUint32(0, true));
+    const readPos = useAtomics
+      ? (Atomics.load(hdrI32, 1) >>> 0)
+      : (hdrU32 ? hdrU32[1] : header.getUint32(4, true));
     const availableBytes = Math.min((writePos - readPos) >>> 0, stream.capacityBytes);
     const availableFrames = stream.isPow2Frame
       ? (availableBytes >>> stream.frameShift)
@@ -538,7 +678,8 @@ export function createAudioImports(options) {
         pcm.set(u8.subarray(dataBase, dataBase + secondLen), firstLen);
       }
       const nextReadPos = (readPos + bytesRead) >>> 0;
-      if (hdrU32) hdrU32[1] = nextReadPos;
+      if (useAtomics) Atomics.store(hdrI32, 1, nextReadPos | 0);
+      else if (hdrU32) hdrU32[1] = nextReadPos;
       else header.setUint32(4, nextReadPos, true);
       stream.totalBytesConsumed += bytesRead;
     }
@@ -554,11 +695,13 @@ export function createAudioImports(options) {
   function retire() {
     if (retired) return;
     retired = true;
-    for (const handle of streams.keys()) {
-      try {
-        stream_close(handle);
-      } catch {
-        streams.delete(handle);
+    if (!regI32) {
+      for (const handle of streams.keys()) {
+        try {
+          stream_close(handle);
+        } catch {
+          streams.delete(handle);
+        }
       }
     }
     streams.clear();

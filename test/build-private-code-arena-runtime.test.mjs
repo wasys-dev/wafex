@@ -1121,3 +1121,89 @@ print(json.dumps({
   assert.equal(res.hasOnError, true);
   assert.equal(res.hasAudioError, true);
 });
+
+test("patch_compiled_worker_js and patch_compiled_index_js wire fex_audio_registry_sab idempotently", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("bpc", "scripts/build-private-code-arena-runtime.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+w_in = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+const endpoint = platform.worker_endpoint();
+function start_with_shared_ack(init) {
+    try {
+        start(init);
+        retire_active_dynamic_worker();
+    }
+    catch (error) {
+        if (!init.shared_user_prepare || !init.user_copy_status) {
+            retire_active_dynamic_worker();
+            throw error;
+        }
+    }
+}
+const module_requests_code_cache = (mod) => true;
+const await_shared_code_cache_ready = async (mod) => {
+    const cache = get_shared_code_cache();
+    await Promise.race([cache?.ready, new Promise((resolve) => setTimeout(resolve, 25000))]);
+};
+let audioBridge;
+const ensureAudioBridge = () => {
+    if (!audioBridge) {
+        audioBridge = createAudioImports({
+            memory: context.memory,
+            onStreamClose(ev) { postMessage({ type: "audio_close", handle: ev.handle }); },
+        });
+    }
+    return audioBridge;
+};
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+listen_endpoint(endpoint, {
+    message(raw) {
+        const message = raw;
+        start_with_shared_ack(message);
+    }
+});
+'''
+w1, wc1 = m.patch_compiled_worker_js(w_in)
+w2, wc2 = m.patch_compiled_worker_js(w1)
+
+i_in = '''    const workers = new Set();
+                post_worker_init(workers, worker, copy_fault || memoryGrants
+                    ? {
+                        ...init,
+                        ...(copy_fault ? { copy_fault } : {}),
+                        ...(memoryGrants ? { dylink_memory_grants: memoryGrants } : {}),
+                    }
+                    : init, init.type === "forwarded_init" ? [init.port] : undefined);
+                        case "worker_exit": {
+                            break;
+                        }
+'''
+i1, ic1 = m.patch_compiled_index_js(i_in)
+i2, ic2 = m.patch_compiled_index_js(i1)
+
+print(json.dumps({
+    "wc1": wc1, "wc2": wc2, "wsame": w1 == w2,
+    "wHasSab": "shared_audio_registry_sab" in w1 and "sharedRegistrySab: shared_audio_registry_sab" in w1,
+    "ic1": ic1, "ic2": ic2, "isame": i1 == i2,
+    "iHasSab": "fexAudioRegistrySab" in i1 and "fex_audio_registry_sab: fexAudioRegistrySab" in i1,
+}))
+`),
+  );
+  assert.equal(res.wc1, true);
+  assert.equal(res.wsame, true);
+  assert.equal(res.wHasSab, true);
+  assert.equal(res.ic1, true);
+  assert.equal(res.isame, true);
+  assert.equal(res.iHasSab, true);
+});

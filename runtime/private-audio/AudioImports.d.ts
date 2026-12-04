@@ -86,6 +86,7 @@ export interface AudioImportsStats {
 
 export function createAudioImports(options: {
   memory: WebAssembly.Memory;
+  sharedRegistrySab?: SharedArrayBuffer | null;
   onStreamOpen?: (event: AudioStreamOpenEvent) => void;
   onStreamWrite?: (event: AudioStreamWriteEvent) => void;
   onPcmChunk?: (chunk: AudioPcmChunkEvent) => void;

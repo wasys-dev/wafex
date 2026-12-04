@@ -661,7 +661,7 @@ def patch_audio_kernel(source):
     replace_once(
         worker,
         anchor,
-        anchor + '\nimport { createAudioImports } from "./private-audio/AudioImports.js";',
+        anchor + '\nimport { createAudioImports } from "./private-audio/AudioImports.js";\nlet shared_audio_registry_sab: SharedArrayBuffer | null = null;',
     )
     anchor = '  | { type: "worker_exit" };'
     replace_once(
@@ -719,6 +719,7 @@ const retire_active_audios = () => {
       if (!audioBridge) {{
         audioBridge = createAudioImports({{
           memory: context.memory,
+          sharedRegistrySab: shared_audio_registry_sab,
           onPcmChunk(chunk) {{
             const owned = chunk.samples.slice();
             const buf = owned.buffer as ArrayBuffer;
@@ -1186,6 +1187,8 @@ def patch_compiled_worker_js(worker_text):
         and "onModuleCompiled" in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
         and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
+        and ("createAudioImports({" not in worker_text or "sharedRegistrySab" in worker_text)
+        and ("listen_endpoint(endpoint" not in worker_text or "fex_audio_registry_sab" in worker_text)
         and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
     ):
         return worker_text, False
@@ -1857,14 +1860,68 @@ const await_shared_code_cache_ready = async (mod) => {
         }"""
     if old_start_ack_try in patched:
         patched = patched.replace(old_start_ack_try, new_start_ack_try, 1)
+    if "shared_audio_registry_sab" not in patched:
+        endpoint_anchor = "const endpoint = platform.worker_endpoint();"
+        if endpoint_anchor in patched:
+            patched = patched.replace(
+                endpoint_anchor,
+                "let shared_audio_registry_sab = null;\n" + endpoint_anchor,
+                1,
+            )
+    if "fex_audio_registry_sab" not in patched:
+        listen_anchor = "listen_endpoint(endpoint, {\n    async message(raw) {\n        const message = raw;"
+        listen_anchor_sync = "listen_endpoint(endpoint, {\n    message(raw) {\n        const message = raw;"
+        cap_snippet = '\n        if (typeof SharedArrayBuffer === "function" && message?.fex_audio_registry_sab instanceof SharedArrayBuffer) {\n            shared_audio_registry_sab = message.fex_audio_registry_sab;\n        }'
+        if listen_anchor in patched:
+            patched = patched.replace(listen_anchor, listen_anchor + cap_snippet, 1)
+        elif listen_anchor_sync in patched:
+            patched = patched.replace(listen_anchor_sync, listen_anchor_sync + cap_snippet, 1)
+    if "audioBridge = createAudioImports({" in patched and "sharedRegistrySab" not in patched:
+        patched = re.sub(
+            r"(audioBridge = createAudioImports\(\{\s*\n\s*memory: context\.memory,)",
+            r"\1\n                    sharedRegistrySab: shared_audio_registry_sab,",
+            patched,
+            count=1,
+        )
     return patched, True
 
 
 # Growable SharedArrayBuffer Store & WebAssembly.Module Precompile/Sharing adapted from
 # tidemarksh/tidemark packages/engine/src/index.ts (MIT OR Apache-2.0, used under MIT);
 # see THIRD_PARTY_NOTICES.md.
+def _upgrade_index_audio_registry(text):
+    patched = text
+    if "fexAudioRegistrySab" not in patched:
+        workers_anchor = "    const workers = new Set();"
+        if workers_anchor in patched:
+            patched = patched.replace(
+                workers_anchor,
+                workers_anchor + '\n    const fexAudioRegistrySab = typeof SharedArrayBuffer === "function" ? new SharedArrayBuffer(4096) : null;',
+                1,
+            )
+    if "fex_audio_registry_sab" not in patched:
+        old_post = """                post_worker_init(workers, worker, copy_fault || memoryGrants
+                    ? {
+                        ...init,
+                        ...(copy_fault ? { copy_fault } : {}),
+                        ...(memoryGrants ? { dylink_memory_grants: memoryGrants } : {}),
+                    }
+                    : init, init.type === "forwarded_init" ? [init.port] : undefined);"""
+        new_post = """                post_worker_init(workers, worker, copy_fault || memoryGrants || fexAudioRegistrySab
+                    ? {
+                        ...init,
+                        ...(fexAudioRegistrySab ? { fex_audio_registry_sab: fexAudioRegistrySab } : {}),
+                        ...(copy_fault ? { copy_fault } : {}),
+                        ...(memoryGrants ? { dylink_memory_grants: memoryGrants } : {}),
+                    }
+                    : init, init.type === "forwarded_init" ? [init.port] : undefined);"""
+        if old_post in patched:
+            patched = patched.replace(old_post, new_post, 1)
+    return patched
+
+
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2669,10 +2726,10 @@ def patch_compiled_index_js(index_text):
     if 'case "code_cache_put":' in index_text:
         old_start = index_text.index('                        case "code_cache_put": {')
         stats_idx = index_text.index('                        case "code_cache_stats": {', old_start)
-        return index_text[:old_start] + code_cache_put_case + index_text[stats_idx:], True
+        return _upgrade_index_audio_registry(index_text[:old_start] + code_cache_put_case + index_text[stats_idx:]), True
     if 'case "code_cache_stats":' in index_text:
         stats_anchor = '                        case "code_cache_stats": {'
-        return index_text.replace(stats_anchor, code_cache_put_case + stats_anchor, 1), True
+        return _upgrade_index_audio_registry(index_text.replace(stats_anchor, code_cache_put_case + stats_anchor, 1)), True
     worker_exit_anchor = '                        case "worker_exit": {'
     if worker_exit_anchor not in index_text:
         raise ValueError("index.js missing worker_exit switch case anchor")
@@ -2686,7 +2743,7 @@ def patch_compiled_index_js(index_text):
                         case "worker_exit": {""",
         1,
     )
-    return patched, True
+    return _upgrade_index_audio_registry(patched), True
 
 
 def sync_runtime_dir(args):
