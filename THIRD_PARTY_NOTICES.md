@@ -6,10 +6,14 @@ This repository (`fex-wasm-jit`) includes adaptations of ideas and utilities fro
 
 ## 1. pithings/unkernel (`js/core/*` SDK)
 
-- **Source**: `https://github.com/pithings/unkernel` (`js/core/opfs-disk.ts` and `js/core/*` SDK utilities)
+- **Source**: `https://github.com/pithings/unkernel` (`js/core/jit.ts`, `js/core/opfs-disk.ts`, `js/core/sound-ring.ts` — MIT-licensed `js/core/*` SDK)
 - **License**: MIT License
 - **Copyright**: `Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>`
-- **Scope Note**: Only the MIT-licensed `js/core/*` SDK patterns (OPFS sparse-extent / capacity-truncate hygiene and clean-handle flush tracking) are adapted. GPL-2.0-or-later portions of `pithings/unkernel` are **NOT** included or copied in this repository.
+- **Adapted Patterns**:
+  - `js/core/jit.ts`: V8 GC pressure nudging via `FinalizationRegistry` + `ArrayBuffer.transfer(0)` (`PersistentCodeCache.mjs`, `GeneratedCodeArena.mjs`).
+  - `js/core/opfs-disk.ts`: OPFS sparse-extent / capacity-truncate hygiene and `dirtySinceFlush` clean-handle flush skipping (`OpfsBlockDevice.js`, `OpfsBlockWorker.js`).
+  - `js/core/sound-ring.ts`: SPSC audio queued-frame delay tracking, underrun accounting, and clean stop-drain reset (`WebAudioPlayer.js`).
+- **Scope Note**: Only MIT-licensed `js/core/*` SDK patterns listed above are adapted. GPL-2.0-or-later portions of `pithings/unkernel` are **NOT** included or copied in this repository.
 
 ```text
 MIT License
