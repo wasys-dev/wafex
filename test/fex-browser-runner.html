@@ -195,6 +195,36 @@ function extractRoundMarkers(text) {
 
 let currentCodeCacheRound = 1;
 
+function compactLiveCodeCacheStats(statsArr, roundNum, maxLive = 32) {
+  let liveCount = 0;
+  let oldestIdx = -1;
+  let peakHydIdx = -1;
+  let peakHyd = -1;
+  for (let i = 0; i < statsArr.length; i++) {
+    const e = statsArr[i];
+    if (!e || e.round !== roundNum || e.phase !== "live") continue;
+    liveCount++;
+    if (oldestIdx === -1) oldestIdx = i;
+    const hyd = e.hydratedEntries || 0;
+    if (hyd > peakHyd) {
+      peakHyd = hyd;
+      peakHydIdx = i;
+    }
+  }
+  if (liveCount <= maxLive || oldestIdx === -1) return;
+  if (oldestIdx === peakHydIdx) {
+    // Preserve the peak-hydrated snapshot; evict the next oldest live snapshot instead.
+    for (let i = oldestIdx + 1; i < statsArr.length; i++) {
+      const e = statsArr[i];
+      if (e && e.round === roundNum && e.phase === "live") {
+        statsArr.splice(i, 1);
+        return;
+      }
+    }
+  }
+  statsArr.splice(oldestIdx, 1);
+}
+
 async function runRound(kernel, initcpio, round, createDisk) {
   currentCodeCacheRound = round;
   const phase = `Round ${round}`;
@@ -730,12 +760,9 @@ function setupDisplayBridge(
     } else if (msg.type === "code_cache_stats" && msg.stats) {
       if (!Array.isArray(globalThis.__fexCodeCacheStats)) {
         globalThis.__fexCodeCacheStats = [];
-  globalThis.__fexReadRoundCodeCacheStats = (roundNum) =>
-    Array.isArray(globalThis.__fexCodeCacheStats)
-      ? globalThis.__fexCodeCacheStats.filter((e) => e && e.round === roundNum)
-      : [];
       }
       globalThis.__fexCodeCacheStats.push({ round: currentCodeCacheRound, phase: "live", ...msg.stats });
+      compactLiveCodeCacheStats(globalThis.__fexCodeCacheStats, currentCodeCacheRound, 32);
     } else if (msg.type === "gpu_backend_info") {
       if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
       gpuBackendLabel = `${msg.backend}:${msg.detail}`;

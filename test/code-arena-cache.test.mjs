@@ -5862,3 +5862,32 @@ test("PersistentCodeCache coalesces multi-turn cold-compile puts within batchFlu
   assert.equal(batches[1].ops.length, 1);
   await cache.close();
 });
+
+test("fex-browser-runner compactLiveCodeCacheStats caps live snapshots per round while preserving prewarm, post-round, and peak hydratedEntries", async () => {
+  const fs = await import("node:fs");
+  const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
+  const fnMatch = runnerHtml.match(/function compactLiveCodeCacheStats\(statsArr, roundNum, maxLive = 32\) \{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, "compactLiveCodeCacheStats helper must exist in fex-browser-runner.html");
+  assert.match(runnerHtml, /compactLiveCodeCacheStats\(globalThis\.__fexCodeCacheStats,\s*currentCodeCacheRound,\s*32\);/);
+
+  const compact = new Function(`${fnMatch[0]}\nreturn compactLiveCodeCacheStats;`)();
+  const stats = [{ round: 1, phase: "prewarm", hydratedEntries: 0 }];
+  for (let i = 1; i <= 200; i++) {
+    stats.push({
+      round: 1,
+      phase: "live",
+      hydratedEntries: i === 5 ? 24576 : 0,
+      hits: i * 10,
+      misses: i,
+    });
+    compact(stats, 1, 32);
+  }
+  stats.push({ round: 1, phase: "post-round", hydratedEntries: 24576 });
+
+  const live = stats.filter((e) => e.phase === "live");
+  assert.equal(live.length, 32);
+  assert.equal(stats[0].phase, "prewarm");
+  assert.equal(stats.at(-1).phase, "post-round");
+  assert.ok(live.some((e) => e.hydratedEntries === 24576), "peak hydratedEntries snapshot must be preserved");
+  assert.equal(live.at(-1).hits, 2000);
+});
