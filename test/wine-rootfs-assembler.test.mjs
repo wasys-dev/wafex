@@ -2373,6 +2373,13 @@ test("assemble-wine-rootfs supports --wineserver-wasm64 + --include-wow64 combo,
     }).trim();
     assert.equal(dllPath, "/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine");
 
+    assert.equal(fs.statSync(path.join(workDir, "rootfs/var/cache/fontconfig")).isDirectory(), true);
+    assert.equal(fs.statSync(path.join(workDir, "rootfs/tmp/fontconfig-cache")).mode & 0o1777, 0o1777);
+    assert.equal(
+      fs.readlinkSync(path.join(workDir, "rootfs/usr/lib/x86_64-linux-gnu/wine/i386-windows")),
+      "../../i386-linux-gnu/wine/i386-windows",
+    );
+
     const emptyWs = path.join(tmpDir, "empty-ws");
     fs.writeFileSync(emptyWs, "");
     assert.throws(() => {
