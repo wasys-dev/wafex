@@ -7639,3 +7639,65 @@ test("flushSync() before openDb() preserves scheduled flush timer, concurrent cl
     else globalThis.indexedDB = prevIdb;
   }
 });
+
+test("lazy packed getOrCompile avoids subarray allocation in entryBytesMatch, reuses non-SAB callerBytes, and minimizes now() calls", async () => {
+  const wasmBytes = makeWasm64Module(11n);
+  const hashStr = hashWasmBytes(wasmBytes);
+  const enc = new TextEncoder();
+  const hb = enc.encode(hashStr);
+  const recSize = (12 + hb.byteLength + wasmBytes.byteLength + 3) & ~3;
+  const sab = new SharedArrayBuffer(16 + recSize);
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, 1, true);
+  dv.setUint32(12, 0, true);
+  dv.setUint32(16, hb.byteLength, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, wasmBytes.byteLength, true);
+  u8.set(hb, 28);
+  u8.set(wasmBytes, 28 + hb.byteLength);
+
+  let nowCalls = 0;
+  let clock = 1000;
+  let seenCompileArg = null;
+  const cache = createPersistentCodeCache({
+    dbName: "w221-lazy-opt",
+    maxEntries: 16,
+    maxTotalBytes: 1024 * 1024,
+    idleModuleEvictMs: 60_000,
+    now: () => {
+      nowCalls++;
+      clock += 5;
+      return clock;
+    },
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: 1 }),
+    compileModule: (b) => {
+      seenCompileArg = b;
+      return new WebAssembly.Module(b);
+    },
+  });
+  await cache.ready;
+  const nowBeforeHit = nowCalls;
+
+  const origSubarray = Uint8Array.prototype.subarray;
+  let subarrayCalls = 0;
+  Uint8Array.prototype.subarray = function (...args) {
+    subarrayCalls++;
+    return origSubarray.apply(this, args);
+  };
+  try {
+    const mod = cache.getOrCompile(wasmBytes);
+    assert.ok(mod instanceof WebAssembly.Module);
+    assert.equal(subarrayCalls, 0);
+    assert.equal(seenCompileArg, wasmBytes);
+    assert.equal(nowCalls - nowBeforeHit, 2); // t0 and t1 in materializeEntry only
+    assert.equal(cache.getStats().lazyMaterializations, 1);
+    assert.equal(cache.getStats().lazyMaterializeMs, 5);
+    assert.equal(cache.getStats().retainedBytes, 0);
+  } finally {
+    Uint8Array.prototype.subarray = origSubarray;
+    await cache.close();
+  }
+});

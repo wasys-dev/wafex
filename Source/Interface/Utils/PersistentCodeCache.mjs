@@ -104,33 +104,33 @@ export function hashWasmBytes(bytes) {
   return formatHashKey(lastHashH1, lastHashH2, len);
 }
 
-function bytesEqual(a, b, aWords = null) {
-  if (a === b) return true;
-  if (!a || !b || a.byteLength !== b.byteLength) return false;
-  const len = a.byteLength;
-  if ((a.byteOffset % 4) === 0 && (b.byteOffset % 4) === 0 && len >= 4) {
+function bytesEqual(a, b, aWords = null, aOff = 0, aLen = a ? a.byteLength : 0) {
+  if (a === b && aOff === 0 && aLen === a.byteLength) return true;
+  if (!a || !b || aLen !== b.byteLength) return false;
+  const len = aLen;
+  const baseByteA = a.byteOffset + aOff;
+  if ((baseByteA % 4) === 0 && (b.byteOffset % 4) === 0 && len >= 4) {
     const wordCount = len >>> 2;
+    const wholeA = aWords === null ? getWholeBufferU32(a.buffer) : null;
     const wholeB = getWholeBufferU32(b.buffer);
-    const wa =
-      aWords ??
-      (a.buffer === b.buffer && wholeB ? wholeB : new Uint32Array(a.buffer, a.byteOffset, wordCount));
+    const wa = aWords ?? wholeA ?? new Uint32Array(a.buffer, baseByteA, wordCount);
     const wb = wholeB ?? new Uint32Array(b.buffer, b.byteOffset, wordCount);
-    const baseA = aWords === null && a.buffer === b.buffer && wholeB ? (a.byteOffset / 4) : 0;
+    const baseA = aWords === null && wholeA ? (baseByteA / 4) : 0;
     const baseB = wholeB ? (b.byteOffset / 4) : 0;
     for (let i = 0; i < wordCount; i++) {
       if (wa[baseA + i] !== wb[baseB + i]) return false;
     }
     const tailStart = wordCount << 2;
     for (let i = tailStart; i < len; i++) {
-      if (a[i] !== b[i]) return false;
+      if (a[aOff + i] !== b[i]) return false;
     }
     return true;
   }
   for (let i = 0; i + 4 <= len; i += 4) {
-    if (readU32LE(a, i) !== readU32LE(b, i)) return false;
+    if (readU32LE(a, aOff + i) !== readU32LE(b, i)) return false;
   }
   for (let i = len & ~3; i < len; i++) {
-    if (a[i] !== b[i]) return false;
+    if (a[aOff + i] !== b[i]) return false;
   }
   return true;
 }
@@ -1225,16 +1225,12 @@ export function createPersistentCodeCache({
       return bytesEqual(entry.bytes, bytes, entry.words);
     }
     if (entry.packedU8) {
-      return bytesEqual(
-        entry.packedU8.subarray(entry.packedOff, entry.packedOff + entry.byteLength),
-        bytes,
-        null,
-      );
+      return bytesEqual(entry.packedU8, bytes, null, entry.packedOff, entry.byteLength);
     }
     return true;
   }
 
-  function materializeEntry(key, entry) {
+  function materializeEntry(key, entry, callerBytes = null) {
     if (entry.module !== null) return entry.module;
     if (!entry.lazy || (!entry.bytes && !entry.packedU8)) {
       evictEntry(key, true);
@@ -1243,24 +1239,29 @@ export function createPersistentCodeCache({
     const t0 = nowMs();
     let mod;
     try {
-      const compileBytes = entry.packedU8
-        ? entry.packedU8.slice(entry.packedOff, entry.packedOff + entry.byteLength)
-        : typeof SharedArrayBuffer !== "undefined" && entry.bytes.buffer instanceof SharedArrayBuffer
-          ? new Uint8Array(entry.bytes)
-          : entry.bytes;
+      const compileBytes =
+        callerBytes instanceof Uint8Array &&
+        !(HAS_SHARED_ARRAY_BUFFER && callerBytes.buffer instanceof SharedArrayBuffer)
+          ? callerBytes
+          : entry.packedU8
+            ? entry.packedU8.slice(entry.packedOff, entry.packedOff + entry.byteLength)
+            : HAS_SHARED_ARRAY_BUFFER && entry.bytes.buffer instanceof SharedArrayBuffer
+              ? new Uint8Array(entry.bytes)
+              : entry.bytes;
       mod = compileModule(compileBytes);
     } catch {
       evictEntry(key, true);
       return null;
     }
+    const t1 = nowMs();
     lazyMaterializations += 1;
-    lazyMaterializeMs += Math.max(0, nowMs() - t0);
+    lazyMaterializeMs += Math.max(0, t1 - t0);
     entry.module = mod;
     entry.lazy = false;
     entry.fromSharedModule = false;
     if (idleEvictThresholdMs > 0) {
-      sampledNowMs = nowMs();
-      entry.lastUsedAt = sampledNowMs;
+      sampledNowMs = t1;
+      entry.lastUsedAt = t1;
     }
     nudger.onCompile(mod);
     releaseEntryBytes(entry);
@@ -1317,7 +1318,7 @@ export function createPersistentCodeCache({
       entryBytesMatch(lastEntry, bytes)
     ) {
       const wasHit = lastEntry.module !== null;
-      const mod = lastEntry.module ?? materializeEntry(lastKey, lastEntry);
+      const mod = lastEntry.module ?? materializeEntry(lastKey, lastEntry, bytes);
       if (mod !== null) {
         if (idleEvictThresholdMs > 0) lastEntry.lastUsedAt = sampledNowMs;
         lastEntry.hits = (lastEntry.hits ?? 0) + 1;
@@ -1334,7 +1335,7 @@ export function createPersistentCodeCache({
         evictEntry(hash, existing.module == null);
       } else if (entryBytesMatch(existing, bytes)) {
         const wasHit = existing.module !== null;
-        const mod = existing.module ?? materializeEntry(hash, existing);
+        const mod = existing.module ?? materializeEntry(hash, existing, bytes);
         if (mod !== null) {
           if (idleEvictThresholdMs > 0) existing.lastUsedAt = sampledNowMs;
           existing.hits = (existing.hits ?? 0) + 1;
