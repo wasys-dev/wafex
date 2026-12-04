@@ -902,6 +902,11 @@ def main() -> None:
         help="Forward --dynamic-vb when auto-building --profile d3d11-scene or d3d9-cube.",
     )
     parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Forward --interactive when auto-building --profile d3d11-scene.",
+    )
+    parser.add_argument(
         "--pre-check",
         action="store_true",
         help="Inspect ext4 free blocks/inodes via debugfs stats and fail fast if headroom is insufficient.",
@@ -975,6 +980,11 @@ def main() -> None:
             raise ValueError("--bc3 requires --profile d3d11-cube or d3d11-scene")
     if args.dynamic_vb and args.profile not in ("d3d11-scene", "d3d9-cube"):
         raise ValueError("--dynamic-vb requires --profile d3d11-scene or d3d9-cube")
+    if args.interactive:
+        if args.profile is None:
+            args.profile = "d3d11-scene"
+        elif args.profile != "d3d11-scene":
+            raise ValueError("--interactive requires --profile d3d11-scene")
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
     if (negative_mode or args.input_probe_external or args.bcn or args.bc3 or args.profile in ("audio-probe", "wow64-probe", "d3d11-scene", "d3d9-cube")) and args.profile in PROFILE_STALE_HYPHEN_PES:
@@ -1108,12 +1118,15 @@ def main() -> None:
             profile_extra_args.append("--bc3")
         if args.dynamic_vb:
             profile_extra_args.append("--dynamic-vb")
+        if args.interactive:
+            profile_extra_args.append("--interactive")
         if (
             (
                 args.profile in ("d3d11-scene", "d3d9-cube")
                 and (
                     args.dry_run
                     or args.dynamic_vb
+                    or args.interactive
                     or args.bcn
                     or args.bc3
                     or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile])
@@ -1281,6 +1294,7 @@ def main() -> None:
         "bcn": bool(args.bcn),
         "bc3": bool(args.bc3),
         "dynamicVb": bool(args.dynamic_vb),
+        "interactive": bool(args.interactive),
         "wow64Mode": args.wow64_mode if args.profile == "wow64-probe" else None,
         "builtInputProbeManifest": built_input_probe_manifest,
         "builtAudioProbeManifest": built_audio_probe_manifest,
