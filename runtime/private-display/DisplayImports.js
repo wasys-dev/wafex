@@ -891,7 +891,8 @@ export function createDisplayImports({
         if (count === eventQueue.length) {
           eventQueue.length = 0;
         } else {
-          eventQueue.splice(0, count);
+          eventQueue.copyWithin(0, count);
+          eventQueue.length -= count;
         }
       }
     }
