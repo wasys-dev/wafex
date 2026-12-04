@@ -270,9 +270,10 @@ int fex_wl_registry_add_listener(wl_registry* registry, const wl_registry_listen
   }
   MutexGuard lock(&g_wl_guest_mutex);
   for (size_t i = 0; i < g_registry_count; ++i) {
-    if (g_registries[i] && g_registries[i]->registry == registry) {
+    if (g_registries[i] && g_registries[i]->registry == registry && g_registries[i]->data == data) {
       g_registries[i]->listener = *listener;
       g_registries[i]->data = data;
+      g_registries[i]->globals_announced = false;
       return 0;
     }
   }
@@ -291,24 +292,27 @@ int fex_wl_display_roundtrip(wl_display* display) {
   if (!display) {
     return -1;
   }
-  wl_registry* reg = nullptr;
-  wl_registry_listener listener{};
-  void* data = nullptr;
-  bool should_announce = false;
-  {
-    MutexGuard lock(&g_wl_guest_mutex);
-    for (size_t i = 0; i < g_registry_count; ++i) {
-      if (g_registries[i] && !g_registries[i]->globals_announced && g_registries[i]->listener.global) {
-        g_registries[i]->globals_announced = true;
-        reg = g_registries[i]->registry;
-        listener = g_registries[i]->listener;
-        data = g_registries[i]->data;
-        should_announce = true;
-        break;
+  for (;;) {
+    wl_registry* reg = nullptr;
+    wl_registry_listener listener{};
+    void* data = nullptr;
+    bool should_announce = false;
+    {
+      MutexGuard lock(&g_wl_guest_mutex);
+      for (size_t i = 0; i < g_registry_count; ++i) {
+        if (g_registries[i] && !g_registries[i]->globals_announced && g_registries[i]->listener.global) {
+          g_registries[i]->globals_announced = true;
+          reg = g_registries[i]->registry;
+          listener = g_registries[i]->listener;
+          data = g_registries[i]->data;
+          should_announce = true;
+          break;
+        }
       }
     }
-  }
-  if (should_announce && listener.global) {
+    if (!should_announce || !listener.global) {
+      break;
+    }
     listener.global(data, reg, 1, "wl_compositor", 4);
     listener.global(data, reg, 2, "wl_shm", 1);
     listener.global(data, reg, 3, "wl_seat", 5);
@@ -828,6 +832,7 @@ struct GuestWlProxy {
   bool configured_sent;
   bool done_pending;
   bool globals_sent;
+  bool seat_info_pending;
   bool keymap_pending;
   bool output_info_pending;
   bool xdg_output_info_pending;
@@ -916,6 +921,17 @@ void RemoveProxy(GuestWlProxy* px) noexcept {
       if (other->pointer_entered_surface == px) {
         other->pointer_entered_surface = nullptr;
         other->pointer_entered = false;
+      }
+    }
+    if (px->kind == PROXY_REGISTRY) {
+      for (size_t i = 0; i < g_registry_count;) {
+        if (g_registries[i] && g_registries[i]->data == px) {
+          std::free(g_registries[i]);
+          g_registries[i] = g_registries[g_registry_count - 1];
+          --g_registry_count;
+        } else {
+          ++i;
+        }
       }
     }
     if (px->wake_thread_started) {
@@ -1400,6 +1416,7 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
   for (;;) {
     GuestWlProxy* cb = nullptr;
     GuestWlProxy* xs = nullptr;
+    GuestWlProxy* seat = nullptr;
     GuestWlProxy* kb = nullptr;
     GuestWlProxy* kb_enter = nullptr;
     GuestWlProxy* kb_leave_surf = nullptr;
@@ -1444,6 +1461,11 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
           p->xdg_output_info_pending = false;
           xdg_out = p;
           xdg_parent_out = FindProxyLocked(p->parent_output);
+          break;
+        }
+        if (p->kind == PROXY_SEAT && p->seat_info_pending && p->listener) {
+          p->seat_info_pending = false;
+          seat = p;
           break;
         }
         if (p->kind == PROXY_KEYBOARD && p->keymap_pending && p->listener && p->listener[0]) {
@@ -1523,6 +1545,17 @@ void FlushPendingGuestEvents(wl_display* real_disp) noexcept {
       if (xdg_parent_out && xdg_parent_out->listener && xdg_parent_out->listener[2]) {
         using OutDoneFn = void (*)(void*, void*);
         reinterpret_cast<OutDoneFn>(xdg_parent_out->listener[2])(xdg_parent_out->user_data, xdg_parent_out);
+      }
+      continue;
+    }
+    if (seat) {
+      if (seat->listener[0]) {
+        using CapFn = void (*)(void*, void*, uint32_t);
+        reinterpret_cast<CapFn>(seat->listener[0])(seat->user_data, seat, 3u);
+      }
+      if (seat->version >= 2u && seat->listener[1]) {
+        using NameFn = void (*)(void*, void*, const char*);
+        reinterpret_cast<NameFn>(seat->listener[1])(seat->user_data, seat, "seat0");
       }
       continue;
     }
@@ -1651,6 +1684,7 @@ bool HasPendingGuestEventsLocked(wl_display* real_disp) noexcept {
     if (p->kind == PROXY_SHM && p->shm_formats_pending && p->listener && p->listener[0]) return true;
     if (p->kind == PROXY_OUTPUT && p->output_info_pending && p->listener) return true;
     if (p->kind == PROXY_XDG_OUTPUT && p->xdg_output_info_pending && p->listener) return true;
+    if (p->kind == PROXY_SEAT && p->seat_info_pending && p->listener) return true;
     if (p->kind == PROXY_KEYBOARD && p->keymap_pending && p->listener && p->listener[0]) return true;
     if (p->kind == PROXY_KEYBOARD && !p->keymap_pending && p->keyboard_entered_surface != active_surf && p->listener) return true;
     if (p->kind == PROXY_CALLBACK && p->done_pending && p->listener && p->listener[0]) return true;
@@ -2094,22 +2128,28 @@ int wl_proxy_add_listener(struct wl_proxy* proxy, void (**implementation)(void),
     const wl_registry_listener fwd{&ForwardRegistryGlobal, &ForwardRegistryRemove};
     (void)fex_wl_registry_add_listener(static_cast<wl_registry*>(px->handle), &fwd, px);
   } else if (px->kind == PROXY_SEAT) {
-    if (px->listener[0]) {
-      using CapFn = void (*)(void*, void*, uint32_t);
-      reinterpret_cast<CapFn>(px->listener[0])(px->user_data, px, 3u);
+    {
+      MutexGuard lock(&g_wl_guest_mutex);
+      px->seat_info_pending = true;
     }
-    if (px->version >= 2u && px->listener[1]) {
-      using NameFn = void (*)(void*, void*, const char*);
-      reinterpret_cast<NameFn>(px->listener[1])(px->user_data, px, "seat0");
+    if (WlDebugEnabled()) {
+      std::fprintf(stderr, "[fex-wl] add_listener seat px=%p ver=%u\n",
+                   static_cast<void*>(px), px->version);
     }
   } else if (px->kind == PROXY_KEYBOARD && px->handle) {
     {
       MutexGuard lock(&g_wl_guest_mutex);
       px->keymap_pending = true;
     }
+    if (WlDebugEnabled()) {
+      std::fprintf(stderr, "[fex-wl] add_listener keyboard handle=%p\n", px->handle);
+    }
     const wl_keyboard_listener fwd{&ForwardKeyboardKey};
     (void)fex_wl_keyboard_add_listener(static_cast<wl_keyboard*>(px->handle), &fwd, px);
   } else if (px->kind == PROXY_POINTER && px->handle) {
+    if (WlDebugEnabled()) {
+      std::fprintf(stderr, "[fex-wl] add_listener pointer handle=%p\n", px->handle);
+    }
     const wl_pointer_listener fwd{&ForwardPointerMotion, &ForwardPointerButton};
     (void)fex_wl_pointer_add_listener(static_cast<wl_pointer*>(px->handle), &fwd, px);
   } else if (px->kind == PROXY_OUTPUT) {

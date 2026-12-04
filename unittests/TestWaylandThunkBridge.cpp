@@ -2001,6 +2001,15 @@ int main() {
     CHECK(keymap_pos != std::string::npos);
     CHECK(enter_pos != std::string::npos);
     CHECK(keymap_pos < enter_pos);
+
+    // Wave 194: multi-wl_registry (registry && data) + deferred wl_seat events
+    CHECK(guest_src.find("g_registries[i]->registry == registry && g_registries[i]->data == data") !=
+          std::string::npos);
+    CHECK(guest_src.find("g_registries[i]->globals_announced = false;") != std::string::npos);
+    CHECK(guest_src.find("bool seat_info_pending;") != std::string::npos);
+    CHECK(guest_src.find("p->kind == PROXY_SEAT && p->seat_info_pending && p->listener") !=
+          std::string::npos);
+    CHECK(guest_src.find("px->seat_info_pending = true;") != std::string::npos);
   }
 
   return 0;
