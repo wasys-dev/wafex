@@ -6267,6 +6267,9 @@ test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path 
     });
     assert.equal(r1.count, 1);
     assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+    assert.equal(mirror.rows.size, 0);
+    assert.equal(mirror.totalBytes, 0);
+    assert.equal(globalThis.__fexCodeCacheHostHydratePromises.get(dbName).__fexPackedBacked, true);
 
     // Add 1 delta put (< dirtyThreshold), then second hydrate should hit fast-path without rebuild.
     const bytes3 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 1]);
@@ -6279,6 +6282,17 @@ test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path 
     assert.equal(r2.deltaRows[0].hash, "h2");
     assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
     assert.equal(globalThis.__fexCodeCacheHostHydrateStats.sharedHits, 1);
+
+    // Delete h1 (forces rebuild): must unpack packed SAB, exclude h1, include h2, and clear mirror again.
+    handle({ type: "code_cache_put", batch: { dbName, ops: [{ hash: "h1", op: "delete" }] } });
+    const r3 = await new Promise((resolve) => {
+      handle({ type: "code_cache_hydrate_req", dbName, supportsPacked: true, port: { postMessage: resolve } });
+    });
+    assert.notEqual(r3.sharedBuffer, r1.sharedBuffer);
+    assert.equal(r3.count, 1);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 2);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.idbReads, 1);
+    assert.equal(mirror.rows.size, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     delete globalThis.__fexCodeCacheHostSeen;
