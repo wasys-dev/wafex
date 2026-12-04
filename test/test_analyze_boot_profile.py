@@ -1004,6 +1004,66 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(ap["audio_status"], "streams=0 frames=0")
         self.assertEqual([m["name"] for m in rep["milestones"]], ["AUDIO_PROBE_OPEN_OK"])
 
+    def test_compare_wineserver_wasm64_host_mem_hydration_timeout_and_audio_gating(self) -> None:
+        base_stats = [
+            {"round": 2, "phase": "prewarm", "hydratedEntries": 0, "hydratedMs": 20.0},
+            {"round": 2, "phase": "live", "hydratedEntries": 0, "misses": 6000},
+            {"round": 2, "phase": "post-round", "hydratedEntries": 24576, "hydratedMs": 15900.0},
+        ]
+        opt_stats = [
+            {"round": 2, "phase": "prewarm", "hydratedEntries": 24576, "hydratedMs": 420.0},
+            {"round": 2, "phase": "live", "hydratedEntries": 24576, "hits": 5900, "misses": 100},
+            {"round": 2, "phase": "post-round", "hydratedEntries": 24576, "hydratedMs": 420.0},
+        ]
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=280.0 app_s=620.0",
+                "DXVK_WINESERVER_READY=1 elapsed=0.35s",
+                "wineserver_mode=x86_64",
+                "HOST_MEM: round=1 mem_available_mib=18000.0 swap_used_mib=512.0 chrome_rss_mib=10200.0",
+                "Round 1: DXVK_RUNNER_START mode=dxvk profile=audio-probe marker=AUDIO_PROBE_OK",
+                "[APP] AUDIO_PROBE_OPEN_OK",
+                "CODE_CACHE_STATS: " + json.dumps(base_stats),
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=5.0 explorer_s=90.0 app_s=200.0",
+                "DXVK_WINESERVER_READY=1 elapsed=0.03s",
+                "wineserver_mode=wasm64",
+                "HOST_MEM: round=1 mem_available_mib=23000.0 swap_used_mib=64.0 chrome_rss_mib=6100.0",
+                "Round 1: DXVK_RUNNER_START mode=dxvk profile=audio-probe marker=AUDIO_PROBE_OK",
+                "[APP] AUDIO_PROBE_OPEN_OK",
+                "[APP] AUDIO_PROBE_WRITE_OK",
+                "[APP] AUDIO_PROBE_WHDR_DONE=1",
+                "[APP] AUDIO_PROBE_OK",
+                "CODE_CACHE_STATS: " + json.dumps(opt_stats),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = Path(tmp) / "base.log"
+            op = Path(tmp) / "opt.log"
+            bp.write_text(base_log, encoding="utf-8")
+            op.write_text(opt_log, encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(bp), str(op), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(comp["wineserver_mode"], {"baseline": "x86_64", "optimized": "wasm64"})
+            self.assertAlmostEqual(rows["chrome_rss_peak_mib"]["delta"], -4100.0)
+            self.assertAlmostEqual(rows["swap_used_peak_mib"]["delta"], -448.0)
+            self.assertAlmostEqual(rows["mem_available_min_mib"]["delta"], 5000.0)
+            self.assertFalse(comp["audio_probe"]["baseline"]["probe_ok"])
+            self.assertTrue(comp["audio_probe"]["baseline"]["open_ok"])
+            self.assertTrue(comp["audio_probe"]["optimized"]["probe_ok"])
+            md = mod.format_compare_markdown(comp)
+            self.assertIn("- wineserver_mode: `x86_64` -> `wasm64`", md)
+            self.assertIn("- audio_probe: `probe_ok=False, whdr_done=None` -> `probe_ok=True, whdr_done=True`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
