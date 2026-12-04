@@ -166,7 +166,7 @@ export function createAudioImports(options) {
   }
 
   function attachSharedStream(handle) {
-    if (!regI32 || !Number.isInteger(handle) || handle <= 0 || handle >= REG_MAX_SLOTS) {
+    if (retired || !regI32 || !Number.isInteger(handle) || handle <= 0 || handle >= REG_MAX_SLOTS) {
       return undefined;
     }
     const base = handle * REG_SLOT_STRIDE;
@@ -208,6 +208,20 @@ export function createAudioImports(options) {
     lastStreamId = handle;
     lastStream = stream;
     return stream;
+  }
+
+  function clearStreamViews(stream) {
+    stream.cachedBuffer = null;
+    stream.hdrI32 = null;
+    stream.hdrU32 = null;
+    stream.hdrView = null;
+    stream.dataView = null;
+    stream.u8View = null;
+    stream.i16View = null;
+    stream.f32View = null;
+    stream.i32View = null;
+    stream.pcmScratch = null;
+    stream.pcmScratchCursor = 0;
   }
 
   function getStreamFast(handle) {
@@ -403,14 +417,7 @@ export function createAudioImports(options) {
           Atomics.store(regI32, handle * REG_SLOT_STRIDE, 0);
         }
         streams.delete(handle);
-        stream.cachedBuffer = null;
-        stream.hdrI32 = null;
-        stream.hdrU32 = null;
-        stream.hdrView = null;
-        stream.u8View = null;
-        stream.i16View = null;
-        stream.f32View = null;
-        stream.i32View = null;
+        clearStreamViews(stream);
         if (lastStreamId === handle) {
           lastStreamId = -1;
           lastStream = null;
@@ -595,16 +602,7 @@ export function createAudioImports(options) {
       Atomics.store(regI32, handle * REG_SLOT_STRIDE, 0);
     }
     streams.delete(handle);
-    stream.cachedBuffer = null;
-    stream.hdrI32 = null;
-    stream.hdrU32 = null;
-    stream.hdrView = null;
-    stream.dataView = null;
-    stream.u8View = null;
-    stream.i16View = null;
-    stream.f32View = null;
-    stream.i32View = null;
-    stream.pcmScratch = null;
+    clearStreamViews(stream);
     if (handle === lastStreamId) {
       lastStreamId = -1;
       lastStream = null;
@@ -702,6 +700,10 @@ export function createAudioImports(options) {
         } catch {
           streams.delete(handle);
         }
+      }
+    } else {
+      for (const stream of streams.values()) {
+        clearStreamViews(stream);
       }
     }
     streams.clear();

@@ -1288,3 +1288,52 @@ test("AudioImports handles uint32 writePos/readPos wraparound and non-pow2 capac
 
   audio.retire();
 });
+
+test("AudioImports retire() in sharedRegistrySab mode clears views/scratch and blocks post-retire re-attach", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const sharedRegistrySab = new SharedArrayBuffer(64 * 16 * 4);
+  const chunksB = [];
+  const chunksC = [];
+
+  const audioA = createAudioImports({ memory, sharedRegistrySab, maxStreams: 4 });
+  const audioB = createAudioImports({
+    memory,
+    sharedRegistrySab,
+    maxStreams: 4,
+    onPcmChunk: (c) => chunksB.push(c),
+  });
+  const audioC = createAudioImports({
+    memory,
+    sharedRegistrySab,
+    maxStreams: 4,
+    onPcmChunk: (c) => chunksC.push(c),
+  });
+
+  const h1 = audioA.imports.fex_audio_v1.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  assert.equal(h1, 1);
+
+  writeRingBytes(memory, 4096, 256, new Uint8Array(new Float32Array([0.25, -0.25]).buffer));
+  assert.equal(audioB.imports.fex_audio_v1.stream_write_notify(h1, 8), 8);
+  assert.equal(chunksB.length, 1);
+  assert.equal(audioB.getStats().streams, 1);
+
+  // Retiring worker B clears its local stream map and blocks post-retire re-attach
+  audioB.retire();
+  assert.equal(audioB.getStats().retired, true);
+  assert.equal(audioB.getStats().streams, 0);
+  assert.equal(audioB.getStream(h1), undefined);
+  assert.equal(audioB.consumeFrames(h1, 1), null);
+  assert.equal(audioB.imports.fex_audio_v1.stream_write_notify(h1, 8), -9); // -EBADF
+  assert.equal(audioB.imports.fex_audio_v1.stream_pause(h1, 1), -9); // -EBADF
+  assert.equal(audioB.imports.fex_audio_v1.stream_close(h1), -9); // -EBADF
+  assert.equal(audioB.getStats().streams, 0);
+
+  // Sibling worker A's sharedRegistrySab slot remains alive for worker C
+  writeRingBytes(memory, 4096, 256, new Uint8Array(new Float32Array([0.5, -0.5]).buffer));
+  assert.equal(audioC.imports.fex_audio_v1.stream_write_notify(h1, 8), 8);
+  assert.equal(chunksC.length, 1);
+  assert.deepEqual(Array.from(chunksC[0].samples), [0.5, -0.5]);
+
+  audioA.retire();
+  audioC.retire();
+});
