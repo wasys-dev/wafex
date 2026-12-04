@@ -5891,3 +5891,80 @@ test("fex-browser-runner compactLiveCodeCacheStats caps live snapshots per round
   assert.ok(live.some((e) => e.hydratedEntries === 24576), "peak hydratedEntries snapshot must be preserved");
   assert.equal(live.at(-1).hits, 2000);
 });
+
+test("PersistentCodeCache stress audit: same-SAB slices, memory.grow(), lastEntry fast-path, and varying-size materializeScratch", async () => {
+  const mem = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+  const m0 = makeWasm64Module(64n);
+  const m1 = makeWasm64Module(65n);
+  const mBig = makeWasm64Module(0x123456789abcdef0n);
+  assert.equal(m0.byteLength, m1.byteLength);
+
+  // Two distinct slices in the SAME SharedArrayBuffer at different aligned offsets
+  const sliceA = new Uint8Array(mem.buffer, 64, m0.byteLength);
+  sliceA.set(m0);
+  const sliceB = new Uint8Array(mem.buffer, 256, m0.byteLength);
+  sliceB.set(m0);
+  const sliceDiff = new Uint8Array(mem.buffer, 512, m1.byteLength);
+  sliceDiff.set(m1);
+
+  const cache = createPersistentCodeCache({
+    compileModule: (b) => new WebAssembly.Module(b),
+  });
+  await cache.ready;
+
+  // 1. Same-SAB identical slices hit via lastEntry and mem; different slice misses cleanly
+  const modA = cache.getOrCompile(sliceA);
+  assert.equal(cache.getOrCompile(sliceB), modA);
+  const modDiff = cache.getOrCompile(sliceDiff);
+  assert.notEqual(modDiff, modA);
+  assert.equal(cache.getStats().hits, 1);
+  assert.equal(cache.getStats().misses, 2);
+
+  // 2. Grow SharedArrayBuffer and verify packed SAB + scratch + same-SAB bytesEqual after grow
+  mem.grow(2);
+  const textEnc = new TextEncoder();
+  const rows = [
+    { hash: hashWasmBytes(m0), rb: m0 },
+    { hash: hashWasmBytes(mBig), rb: mBig },
+  ];
+  let totalBytes = 16;
+  for (const r of rows) {
+    const hb = textEnc.encode(r.hash);
+    totalBytes += (12 + hb.byteLength + r.rb.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, rows.length, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of rows) {
+    const hb = textEnc.encode(r.hash);
+    dv.setUint32(off, hb.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.rb.byteLength, true);
+    off += 12;
+    u8.set(hb, off);
+    off += hb.byteLength;
+    u8.set(r.rb, off);
+    off += r.rb.byteLength;
+    off = (off + 3) & ~3;
+  }
+
+  const cache2 = createPersistentCodeCache({
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: rows.length }),
+    compileModule: (b) => new WebAssembly.Module(b),
+  });
+  await cache2.ready;
+  const highSlice = new Uint8Array(mem.buffer, 131072 + 128, mBig.byteLength);
+  highSlice.set(mBig);
+  assert.ok(cache2.getOrCompile(highSlice) instanceof WebAssembly.Module);
+  assert.ok(cache2.getOrCompile(new Uint8Array(mem.buffer, 64, m0.byteLength)) instanceof WebAssembly.Module);
+  assert.equal(cache2.getStats().hits, 2);
+  assert.equal(cache2.getStats().lazyMaterializations, 2);
+
+  await cache.close();
+  await cache2.close();
+});

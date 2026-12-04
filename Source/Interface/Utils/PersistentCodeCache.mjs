@@ -107,25 +107,14 @@ function bytesEqual(a, b, aWords = null) {
   if ((a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0 && len >= 4) {
     const wordCount = len >>> 2;
     const wholeB = getWholeBufferU32(b.buffer);
-    if (wholeB && aWords === null) {
-      const wholeA = getWholeBufferU32(a.buffer);
-      if (wholeA) {
-        const baseA = a.byteOffset >>> 2;
-        const baseB = b.byteOffset >>> 2;
-        for (let i = 0; i < wordCount; i++) {
-          if (wholeA[baseA + i] !== wholeB[baseB + i]) return false;
-        }
-        const tailStart = wordCount << 2;
-        for (let i = tailStart; i < len; i++) {
-          if (a[i] !== b[i]) return false;
-        }
-        return true;
-      }
-    }
-    const wa = aWords ?? new Uint32Array(a.buffer, a.byteOffset, wordCount);
-    const wb = new Uint32Array(b.buffer, b.byteOffset, wordCount);
+    const wa =
+      aWords ??
+      (a.buffer === b.buffer && wholeB ? wholeB : new Uint32Array(a.buffer, a.byteOffset, wordCount));
+    const wb = wholeB ?? new Uint32Array(b.buffer, b.byteOffset, wordCount);
+    const baseA = aWords === null && a.buffer === b.buffer && wholeB ? (a.byteOffset >>> 2) : 0;
+    const baseB = wholeB ? (b.byteOffset >>> 2) : 0;
     for (let i = 0; i < wordCount; i++) {
-      if (wa[i] !== wb[i]) return false;
+      if (wa[baseA + i] !== wb[baseB + i]) return false;
     }
     const tailStart = wordCount << 2;
     for (let i = tailStart; i < len; i++) {
