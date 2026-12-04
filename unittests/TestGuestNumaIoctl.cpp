@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <linux/sockios.h>
+#include <string>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -212,6 +213,40 @@ int main() {
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
     assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, _IOC(_IOC_NONE, 'x', 1, 4), 0) ==
            static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
+  }
+
+  // 8. GuestReadlink, GuestWorkingDirectory, and GuestPathAt stack PATH_MAX fast-path checks.
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+
+    const std::string ReadlinkSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestReadlink.cpp");
+    assert(ReadlinkSrc.find("char StackBuffer[PATH_MAX];") != std::string::npos);
+    assert(ReadlinkSrc.find("std::malloc") == std::string::npos);
+
+    const std::string WorkingDirSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestWorkingDirectory.cpp");
+    assert(WorkingDirSrc.find("std::array<char, PATH_MAX> HostPath {};") != std::string::npos);
+    assert(WorkingDirSrc.find("std::malloc") == std::string::npos);
+    assert(WorkingDirSrc.find("std::vector") == std::string::npos);
+
+    const std::string PathAtSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestPathAt.cpp");
+    assert(PathAtSrc.find("char HostPath[PATH_MAX];") != std::string::npos);
+    assert(PathAtSrc.find("char FirstHostPath[PATH_MAX];") != std::string::npos);
+    assert(PathAtSrc.find("std::malloc") == std::string::npos);
+    assert(PathAtSrc.find("std::vector") == std::string::npos);
   }
 
   std::printf("TestGuestNumaIoctl: all pass\n");
