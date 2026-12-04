@@ -2191,6 +2191,7 @@ def patch_compiled_index_js(index_text):
                                             const needRebuild = !packed
                                                 || packed.forceRebuild
                                                 || packed.dirtyOps >= dirtyThresh
+                                                || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
                                                 || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
                                             if (needRebuild) {
                                                 const packHostCacheRows = (rowList) => {
@@ -2407,12 +2408,13 @@ def patch_compiled_index_js(index_text):
                                         const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
                                         const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
                                         const nowMs = Date.now();
+                                        const mirrorEntry = globalThis.__fexCodeCacheHostMirror?.get(dbName);
                                         const needRebuild = fastPacked.forceRebuild
                                             || fastPacked.dirtyOps >= dirtyThresh
+                                            || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
                                             || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
                                         if (!needRebuild) {
                                             hStats.sharedHits += 1;
-                                            const mirrorEntry = globalThis.__fexCodeCacheHostMirror?.get(dbName);
                                             let deltaRows = null;
                                             if (fastPacked.deltaHashes && fastPacked.deltaHashes.size > 0 && mirrorEntry && mirrorEntry.rows.size > 0) {
                                                 deltaRows = [];
