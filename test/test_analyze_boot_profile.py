@@ -2108,6 +2108,91 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             md = mod.format_compare_markdown(comp)
             self.assertIn("chunks=12, frames=5292, rms=0.45, wait_ms=180", md)
 
+    def test_summary_json_markers_and_compare_across_cubes_audio_wow64(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            d9_p = td_p / "d3d9-cube.summary.json"
+            d11_p = td_p / "d3d11-cube.summary.json"
+            aud_p = td_p / "audio-probe.summary.json"
+            wow_p = td_p / "wow64-probe.summary.json"
+
+            d9_p.write_text(
+                json.dumps(
+                    {
+                        "profile": "d3d9-cube",
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "timing": {"xwayland_s": 1.5, "explorer_s": 10.0, "app_s": 20.0},
+                                "markers": ["DX9_CUBE_CREATEWIN_OK", "DX9_CUBE_DEVICE_OK", "DX9_CUBE_FRAMES_OK"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            d11_p.write_text(
+                json.dumps(
+                    {
+                        "profile": "d3d11-cube",
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "timing": {"xwayland_s": 1.0, "explorer_s": 5.0, "app_s": 10.0},
+                                "markers": ["DX11_CUBE_CREATEWIN_OK", "DX11_CUBE_DEVICE_OK", "DX11_CUBE_FRAMES_OK"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            aud_p.write_text(
+                json.dumps(
+                    {
+                        "profile": "audio-probe",
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "markers": ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+                            }
+                        ],
+                        "audio_summary": {"frames": 5292, "whdr_done": True, "wait_ms": 200},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            wow_p.write_text(
+                json.dumps(
+                    {
+                        "profile": "wow64-probe",
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "markers": ["WOW64_D3D11_DRAW_OK"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            d9_rep = mod.parse_boot_log_file(d9_p)
+            d11_rep = mod.parse_boot_log_file(d11_p)
+            aud_rep = mod.parse_boot_log_file(aud_p)
+            wow_rep = mod.parse_boot_log_file(wow_p)
+
+            self.assertEqual([m["name"] for m in d9_rep["milestones"]], ["DX9_CUBE_CREATEWIN_OK", "DX9_CUBE_DEVICE_OK", "DX9_CUBE_FRAMES_OK"])
+            self.assertEqual([m["name"] for m in d11_rep["milestones"]], ["DX11_CUBE_CREATEWIN_OK", "DX11_CUBE_DEVICE_OK", "DX11_CUBE_FRAMES_OK"])
+            self.assertTrue(aud_rep["audio_probe"]["open_ok"])
+            self.assertTrue(aud_rep["audio_probe"]["write_ok"])
+            self.assertTrue(aud_rep["audio_probe"]["probe_ok"])
+            self.assertTrue(wow_rep["wow64_probe"]["probe_ok"])
+            self.assertEqual(wow_rep["wow64_probe"]["markers"], ["WOW64_D3D11_DRAW_OK"])
+
+            comp = mod.compare_reports(d9_rep, d11_rep)
+            self.assertEqual(comp["milestones"]["baseline"], ["DX9_CUBE_CREATEWIN_OK", "DX9_CUBE_DEVICE_OK", "DX9_CUBE_FRAMES_OK"])
+            self.assertEqual(comp["milestones"]["optimized"], ["DX11_CUBE_CREATEWIN_OK", "DX11_CUBE_DEVICE_OK", "DX11_CUBE_FRAMES_OK"])
+
 
 if __name__ == "__main__":
     unittest.main()

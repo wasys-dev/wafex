@@ -1419,8 +1419,14 @@ def _collect_unique_round_errors(data: dict[str, Any], key: str, limit: int = 20
 
 def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
     """Build an analyze-boot-profile report dict from a .summary.json payload."""
-    report = parse_boot_log_text("")
+    marker_lines: list[str] = []
+    if isinstance(data.get("markers"), list):
+        marker_lines.extend(str(m) for m in data["markers"] if str(m).strip())
     rounds = data.get("rounds") if isinstance(data.get("rounds"), list) else []
+    for r in rounds:
+        if isinstance(r, dict) and isinstance(r.get("markers"), list):
+            marker_lines.extend(str(m) for m in r["markers"] if str(m).strip())
+    report = parse_boot_log_text("\n".join(marker_lines))
     rounds_timing: list[dict[str, Any]] = []
     for idx, r in enumerate(rounds):
         if not isinstance(r, dict):
@@ -1856,6 +1862,11 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             "baseline": b_eexist,
             "optimized": o_eexist,
             "delta": o_eexist - b_eexist,
+        }
+    if baseline.get("milestones") or optimized.get("milestones"):
+        comp["milestones"] = {
+            "baseline": [m["name"] for m in (baseline.get("milestones") or []) if isinstance(m, dict) and "name" in m],
+            "optimized": [m["name"] for m in (optimized.get("milestones") or []) if isinstance(m, dict) and "name" in m],
         }
     return comp
 
