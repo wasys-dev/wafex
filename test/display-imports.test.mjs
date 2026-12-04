@@ -1887,3 +1887,54 @@ test("DisplayImports poll_events clears full eventQueue without Array.prototype.
 
   disp.retire();
 });
+
+test("DisplayImports poll_events partial drain compacts eventQueue without splice and surface destroy invalidates stale handle", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const disp = createDisplayImports({ memory });
+  const api = disp.imports.fex_disp_v1;
+  const guestRingPtr = 4096;
+  makeRingInMemory(memory, guestRingPtr, 16);
+
+  // Create surface 1, then destroy it and verify stale handle is rejected everywhere
+  const h1 = api.surface_create(64, 64, FexDispPixelFormat.ARGB8888, 16384n, 64 * 4);
+  assert.ok(h1 > 0);
+  assert.equal(api.surface_destroy(h1), 0);
+  assert.equal(api.surface_destroy(h1), -9); // -EBADF
+  assert.equal(api.surface_present(h1, 0, 0, 64, 64, 0), -9); // -EBADF
+  assert.equal(api.poll_events(h1, BigInt(guestRingPtr), 4), -9); // -EBADF
+
+  // Recreate at new dimensions (resize flow)
+  const h2 = api.surface_create(128, 96, FexDispPixelFormat.ARGB8888, 16384n, 128 * 4);
+  assert.ok(h2 > h1);
+  assert.equal(api.surface_present(h2, 0, 0, 128, 96, 0), 0);
+
+  for (let i = 0; i < 6; i++) {
+    assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 50 + i }), true);
+  }
+
+  const origSplice = Array.prototype.splice;
+  let spliceCalls = 0;
+  Array.prototype.splice = function (...args) {
+    spliceCalls += 1;
+    return origSplice.apply(this, args);
+  };
+  try {
+    // Partial drain: 2 of 6
+    assert.equal(api.poll_events(h2, BigInt(guestRingPtr), 2), 2);
+    const dv = new DataView(memory.buffer, guestRingPtr);
+    assert.equal(dv.getInt32(16 + 8, true), 50);
+    assert.equal(dv.getInt32(16 + 32 + 8, true), 51);
+    assert.equal(disp.getInputStats().queuedEvents, 4);
+
+    // Remaining drain: 4 of 4
+    assert.equal(api.poll_events(h2, BigInt(guestRingPtr), 8), 4);
+    assert.equal(dv.getInt32(16 + 8, true), 52);
+    assert.equal(dv.getInt32(16 + 3 * 32 + 8, true), 55);
+    assert.equal(disp.getInputStats().queuedEvents, 0);
+    assert.equal(spliceCalls, 0);
+  } finally {
+    Array.prototype.splice = origSplice;
+  }
+
+  disp.retire();
+});
