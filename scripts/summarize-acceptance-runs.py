@@ -120,6 +120,57 @@ def _aggregate_cc_entries_for_round(entries: list[object], round_num: int) -> di
     }
 
 
+def _extract_code_cache_peaks(
+    summary: dict[str, object],
+    cc_stats: object,
+    cc_summary: object,
+) -> dict[str, object]:
+    entries: list[dict[str, object]] = []
+    for candidate in (
+        summary.get("codeCacheStats"),
+        summary.get("code_cache_stats"),
+        cc_stats,
+        cc_summary,
+    ):
+        if isinstance(candidate, dict):
+            entries.append(candidate)
+        elif isinstance(candidate, list):
+            entries.extend(e for e in candidate if isinstance(e, dict))
+    rounds = summary.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if not isinstance(r, dict):
+                continue
+            r_cc = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
+            if isinstance(r_cc, dict):
+                entries.append(r_cc)
+            elif isinstance(r_cc, list):
+                entries.extend(e for e in r_cc if isinstance(e, dict))
+
+    hit_rates: list[float] = []
+    lazy_mats: list[int] = []
+    retained: list[int] = []
+    for e in entries:
+        hr = e.get("hitRate")
+        if isinstance(hr, (int, float)) and not isinstance(hr, bool):
+            hit_rates.append(float(hr))
+        lm = e.get("lazyMaterializations")
+        if isinstance(lm, (int, float)) and not isinstance(lm, bool):
+            lazy_mats.append(int(lm))
+        rb = e.get("retainedBytes")
+        if isinstance(rb, (int, float)) and not isinstance(rb, bool):
+            retained.append(int(rb))
+
+    out: dict[str, object] = {}
+    if hit_rates:
+        out["max_hit_rate"] = round(max(hit_rates), 4)
+    if lazy_mats:
+        out["max_lazy_materializations"] = max(lazy_mats)
+    if retained:
+        out["retained_bytes_mib"] = round(max(retained) / (1024 * 1024), 2)
+    return out
+
+
 def _extract_code_cache_by_round(summary: dict[str, object]) -> dict[str, dict[str, object]] | None:
     existing = summary.get("code_cache_by_round")
     if isinstance(existing, dict) and existing:
@@ -520,6 +571,8 @@ def extract_run_row(
     cc_by_round = _extract_code_cache_by_round(summary)
     if cc_by_round is not None:
         row["code_cache_by_round"] = cc_by_round
+    cc_peaks = _extract_code_cache_peaks(summary, cc_stats, cc_summary)
+    row.update(cc_peaks)
     hh_stats = (
         summary.get("hostHydrateStats")
         if isinstance(summary.get("hostHydrateStats"), dict)
@@ -860,6 +913,21 @@ def _format_warm_cache_cell(row: dict[str, object]) -> str:
     return f"{hyd_s}/{saved_s}"
 
 
+def _format_cc_peaks_cell(row: dict[str, object]) -> str:
+    parts: list[str] = []
+    hr = row.get("max_hit_rate")
+    if isinstance(hr, (int, float)) and not isinstance(hr, bool):
+        pct = hr * 100.0 if hr <= 1.0 else hr
+        parts.append(f"hit={pct:.2f}%")
+    lm = row.get("max_lazy_materializations")
+    if isinstance(lm, int) and not isinstance(lm, bool):
+        parts.append(f"lm={lm}")
+    ret = row.get("retained_bytes_mib")
+    if isinstance(ret, (int, float)) and not isinstance(ret, bool):
+        parts.append(f"ret={ret:.2f}MiB")
+    return "/".join(parts) if parts else "-"
+
+
 def _format_cc_by_round_cell(cc_by_round: object) -> str:
     if not isinstance(cc_by_round, dict) or not cc_by_round:
         return "-"
@@ -999,6 +1067,11 @@ def format_markdown_report(
         )
         for row in rows
     )
+    has_cc_peaks = any(
+        row.get("max_hit_rate") is not None
+        or row.get("retained_bytes_mib") is not None
+        for row in rows
+    )
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
     has_host_mem = any(isinstance(row.get("host_mem"), dict) for row in rows)
     has_host_hydrate = any(isinstance(row.get("hostHydrateStats"), dict) for row in rows)
@@ -1028,6 +1101,9 @@ def format_markdown_report(
         aligns.append("---")
     if has_cc_by_round:
         headers.append("r1_vs_r2_cc (compile/hits/lazy/hyd)")
+        aligns.append("---")
+    if has_cc_peaks:
+        headers.append("cc_peaks (hit/lazy/ret)")
         aligns.append("---")
     if has_wineserver:
         headers.append("wineserver")
@@ -1080,6 +1156,8 @@ def format_markdown_report(
             cells.append(_format_warm_cache_cell(row))
         if has_cc_by_round:
             cells.append(_format_cc_by_round_cell(row.get("code_cache_by_round")))
+        if has_cc_peaks:
+            cells.append(_format_cc_peaks_cell(row))
         if has_wineserver:
             cells.append(_format_wineserver_cell(row.get("wineserver")))
         if has_host_mem:

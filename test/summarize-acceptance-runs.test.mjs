@@ -2471,3 +2471,43 @@ test("summarize-acceptance-runs.py warns when input-probe sees INPUT_PROBE_READY
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py computes max_hit_rate, max_lazy_materializations, and retained_bytes_mib", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-cc-peaks-"));
+  try {
+    const jsonPath = path.join(dir, "w184a-cc.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 10,
+        codeCacheStats: [
+          { round: 1, phase: "live", hits: 100, misses: 50, hitRate: 0.6667, lazyMaterializations: 120, retainedBytes: 75 * 1024 * 1024 },
+          { round: 1, phase: "live", hits: 9456, misses: 544, hitRate: 0.9456, lazyMaterializations: 8948, retainedBytes: 158 * 1024 * 1024 },
+        ],
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 10 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--markdown-out", mdOut, "--out-json", jsonOut], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.max_hit_rate, 0.9456);
+    assert.equal(row.max_lazy_materializations, 8948);
+    assert.equal(row.retained_bytes_mib, 158.0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /cc_peaks \(hit\/lazy\/ret\)/);
+    assert.match(md, /hit=94\.56%\/lm=8948\/ret=158\.00MiB/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

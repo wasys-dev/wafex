@@ -761,6 +761,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "lazyMaterializations",
                 "lazyMaterializeMs",
                 "bytesSaved",
+                "retainedBytes",
                 "wineserver_mode",
                 "chrome_low_mem",
             )
@@ -1256,6 +1257,15 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 "ms",
             )
         )
+    if "retainedBytes" in b_cc or "retainedBytes" in o_cc:
+        rows.append(
+            metric_row(
+                "code_cache_retained_bytes",
+                b_cc.get("retainedBytes"),
+                o_cc.get("retainedBytes"),
+                "B",
+            )
+        )
     b_hm = baseline.get("host_mem") or {}
     o_hm = optimized.get("host_mem") or {}
     if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib", "swap_used_mib_delta")):
@@ -1618,6 +1628,8 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 cc_line += f", hydratedEntries=`{cc.get('hydratedEntries')}`"
             if "hydratedMs" in cc:
                 cc_line += f", hydratedMs=`{cc.get('hydratedMs')}`"
+            if "retainedBytes" in cc:
+                cc_line += f", retainedBytes=`{cc.get('retainedBytes')}`"
             lines.append(cc_line)
         cc_diag = report.get("code_cache_diagnostics")
         if isinstance(cc_diag, dict) and cc_diag.get("hydration_timeout"):

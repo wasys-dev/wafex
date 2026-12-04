@@ -1586,6 +1586,24 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         wow64_rep = mod.parse_boot_log_text(wow64_log)
         self.assertNotIn("warning", wow64_rep["input_probe"])
 
+    def test_code_cache_retained_bytes_summary_and_compare(self) -> None:
+        b_log = "CODE_CACHE_STATS: " + json.dumps(
+            {"hits": 900, "misses": 100, "hitRate": 0.9, "lazyMaterializations": 500, "retainedBytes": 166346816}
+        )
+        o_log = "CODE_CACHE_STATS: " + json.dumps(
+            {"hits": 950, "misses": 50, "hitRate": 0.95, "lazyMaterializations": 600, "retainedBytes": 0}
+        )
+        b_rep = mod.parse_boot_log_text(b_log)
+        o_rep = mod.parse_boot_log_text(o_log)
+        self.assertEqual(b_rep["code_cache_summary"]["retainedBytes"], 166346816)
+        self.assertEqual(o_rep["code_cache_summary"]["retainedBytes"], 0)
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["code_cache_retained_bytes"]["baseline"], 166346816)
+        self.assertEqual(rows["code_cache_retained_bytes"]["optimized"], 0)
+        self.assertEqual(rows["code_cache_retained_bytes"]["delta"], -166346816)
+        self.assertIn("`code_cache_retained_bytes`", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()
