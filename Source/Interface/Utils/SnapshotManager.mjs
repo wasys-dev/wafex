@@ -33,15 +33,24 @@ export async function saveMemorySnapshot({
   compress = false,
 }) {
   if (!store) throw new TypeError("saveMemorySnapshot requires a SnapshotStore");
+  if (typeof diskId !== "string" || diskId.length === 0) {
+    throw new TypeError("saveMemorySnapshot requires a non-empty diskId");
+  }
+  if (!(memoryView instanceof Uint8Array)) {
+    throw new TypeError("saveMemorySnapshot requires a Uint8Array memoryView");
+  }
   const totalBytes = resolveDiskTotalBytes(blockDeviceState);
+  const shouldCompress = Boolean(compress || extraMeta?.compress);
   const encodeMeta = {
     ...extraMeta,
     diskUid: blockDeviceState.uid,
     diskWriteGeneration: blockDeviceState.writeGeneration,
   };
-  const shouldCompress = Boolean(compress || extraMeta?.compress);
+  if (shouldCompress) {
+    encodeMeta.compress = true;
+  }
   const snapshotBytes = shouldCompress
-    ? await encodeMemorySnapshotCompressed(memoryView, { ...encodeMeta, compress: true })
+    ? await encodeMemorySnapshotCompressed(memoryView, encodeMeta)
     : encodeMemorySnapshot(memoryView, encodeMeta);
   const record = await putSnapshot(store, {
     diskId,
@@ -73,6 +82,12 @@ export async function restoreMemorySnapshot({
   expectedFingerprint = null,
 }) {
   if (!store) throw new TypeError("restoreMemorySnapshot requires a SnapshotStore");
+  if (typeof diskId !== "string" || diskId.length === 0) {
+    throw new TypeError("restoreMemorySnapshot requires a non-empty diskId");
+  }
+  if (!(memoryView instanceof Uint8Array)) {
+    throw new TypeError("restoreMemorySnapshot requires a Uint8Array memoryView");
+  }
   const totalBytes = resolveDiskTotalBytes(blockDeviceState);
   const record = await getSnapshot(store, diskId);
   if (!record) {
@@ -95,6 +110,10 @@ export async function restoreMemorySnapshot({
     })
   ) {
     return { restored: false, reason: "incompatible" };
+  }
+
+  if (!(record.snapshotBytes instanceof Uint8Array) || record.snapshotBytes.byteLength === 0) {
+    return { restored: false, reason: "decode-error", error: "missing or empty snapshotBytes" };
   }
 
   try {
@@ -128,6 +147,9 @@ export async function restoreMemorySnapshot({
  */
 export async function getSnapshotSummary({ store, diskId }) {
   if (!store) throw new TypeError("getSnapshotSummary requires a SnapshotStore");
+  if (typeof diskId !== "string" || diskId.length === 0) {
+    throw new TypeError("getSnapshotSummary requires a non-empty diskId");
+  }
   const record = await getSnapshot(store, diskId);
   if (!record) return null;
   return {
@@ -145,5 +167,8 @@ export async function getSnapshotSummary({ store, diskId }) {
  */
 export async function invalidateMemorySnapshot({ store, diskId }) {
   if (!store) throw new TypeError("invalidateMemorySnapshot requires a SnapshotStore");
+  if (typeof diskId !== "string" || diskId.length === 0) {
+    throw new TypeError("invalidateMemorySnapshot requires a non-empty diskId");
+  }
   return deleteSnapshot(store, diskId);
 }

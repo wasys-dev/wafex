@@ -8,7 +8,7 @@ import {
   restoreMemorySnapshot,
   saveMemorySnapshot,
 } from "../Source/Interface/Utils/SnapshotManager.mjs";
-import { createSnapshotStore } from "../Source/Interface/Utils/SnapshotStore.mjs";
+import { createSnapshotStore, putSnapshot } from "../Source/Interface/Utils/SnapshotStore.mjs";
 
 test("SnapshotManager saveMemorySnapshot and restoreMemorySnapshot hit restores guest memory", async () => {
   const store = createSnapshotStore({ indexedDB: null });
@@ -176,6 +176,71 @@ test("SnapshotManager saveMemorySnapshot(compress: true) and restoreMemorySnapsh
   assert.equal(res.restored, true);
   assert.equal(res.stats.nonZeroPages, 4);
   assert.equal(Buffer.compare(Buffer.from(dstMem), Buffer.from(srcMem)), 0);
+
+  await store.close();
+});
+
+test("SnapshotManager validates diskId/memoryView and reports fingerprint-mismatch and corrupt snapshotBytes cleanly", async () => {
+  const store = createSnapshotStore({ indexedDB: null });
+  await store.ready;
+
+  const diskState = { uid: "uid-val", writeGeneration: 1, capacity: 4096 * 4 };
+  const mem = new Uint8Array(4096 * 2);
+  mem[0] = 0x77;
+
+  await assert.rejects(
+    () => saveMemorySnapshot({ store, diskId: "", blockDeviceState: diskState, memoryView: mem }),
+    TypeError,
+  );
+  await assert.rejects(
+    () => saveMemorySnapshot({ store, diskId: "d", blockDeviceState: diskState, memoryView: null }),
+    TypeError,
+  );
+  await assert.rejects(
+    () => restoreMemorySnapshot({ store, diskId: "", blockDeviceState: diskState, memoryView: mem }),
+    TypeError,
+  );
+  await assert.rejects(
+    () => restoreMemorySnapshot({ store, diskId: "d", blockDeviceState: diskState, memoryView: "bad" }),
+    TypeError,
+  );
+  await assert.rejects(() => getSnapshotSummary({ store, diskId: "" }), TypeError);
+  await assert.rejects(() => invalidateMemorySnapshot({ store, diskId: "" }), TypeError);
+
+  await saveMemorySnapshot({
+    store,
+    diskId: "fp.img",
+    blockDeviceState: diskState,
+    memoryView: mem,
+    extraMeta: { fingerprint: "expected-fp" },
+  });
+  const dst = new Uint8Array(4096 * 2);
+  const fpRes = await restoreMemorySnapshot({
+    store,
+    diskId: "fp.img",
+    blockDeviceState: diskState,
+    memoryView: dst,
+    expectedFingerprint: "wrong-fp",
+  });
+  assert.equal(fpRes.restored, false);
+  assert.equal(fpRes.reason, "fingerprint-mismatch");
+
+  // Empty/corrupt snapshotBytes in store returns decode-error without throwing
+  await putSnapshot(store, {
+    diskId: "corrupt.img",
+    uid: diskState.uid,
+    writeGeneration: diskState.writeGeneration,
+    totalBytes: diskState.capacity,
+    snapshotBytes: new Uint8Array(0),
+  });
+  const corruptRes = await restoreMemorySnapshot({
+    store,
+    diskId: "corrupt.img",
+    blockDeviceState: diskState,
+    memoryView: dst,
+  });
+  assert.equal(corruptRes.restored, false);
+  assert.equal(corruptRes.reason, "decode-error");
 
   await store.close();
 });
