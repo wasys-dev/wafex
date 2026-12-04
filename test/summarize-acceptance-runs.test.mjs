@@ -2877,3 +2877,70 @@ test("summarize-acceptance-runs.py --baseline-summary compares peak_chrome_rss_m
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py surfaces wine_errors count and first error line for failed runs", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-wine-err-"));
+  try {
+    const failJson = path.join(dir, "wow64-fail.summary.json");
+    const passJson = path.join(dir, "audio-pass.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      failJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "wow64-probe",
+        ok: false,
+        app_exit: 1,
+        rounds_count: 1,
+        gpu_presents: 0,
+        failures: ["missing required marker: WOW64_CONSOLE_PROBE_OK"],
+        rounds: [
+          {
+            round: 1,
+            app_exit: 1,
+            gpu_presents: 0,
+            wine_errors: [
+              "ShellExecuteEx failed: File not found.",
+              "0024:err:module:import_dll Library missing.dll",
+            ],
+          },
+        ],
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      passJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 0,
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 0 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, failJson, passJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const failRow = agg.rows.find((r) => r.profile === "wow64-probe");
+    assert.equal(failRow.wine_error_count, 2);
+    assert.equal(failRow.first_wine_error, "ShellExecuteEx failed: File not found.");
+    assert.deepEqual(failRow.wine_errors, [
+      "ShellExecuteEx failed: File not found.",
+      "0024:err:module:import_dll Library missing.dll",
+    ]);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| wine_errors \| ok \|/);
+    assert.match(md, /\| 2: ShellExecuteEx failed: File not found\. \| FAIL \|/);
+    assert.match(md, /wine_errors \(2\): first=`ShellExecuteEx failed: File not found\.`/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
