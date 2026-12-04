@@ -2257,6 +2257,58 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### Per-TID Breakdown", comp_md)
         self.assertIn("12000ms -> 4000ms (-8000ms)", comp_md)
 
+    def test_startup_split_substage_ms_and_compare_table(self):
+        base_log = "\n".join(
+            [
+                "[+10.000s] SPLIT_NOOP_LAUNCH ts_ms=10000",
+                "[+14.250s] SPLIT_NOOP_ENTRY",
+                "[+14.500s] SPLIT_NOOP_EXIT status=0 ts_ms=14500 dt_ms=4500",
+                "[+15.000s] SPLIT_WIN_LAUNCH ts_ms=15000",
+                "[+415.000s] SPLIT_WIN_ENTRY",
+                "[+416.500s] SPLIT_WIN_CREATEWIN_OK",
+                "[+416.750s] SPLIT_WIN_FIRST_MSG_OK",
+                "[+417.000s] SPLIT_WIN_EXIT status=0 ts_ms=417000 dt_ms=402000",
+                "[+417.100s] STARTUP_SPLIT_OK ts_ms=417100 noop_ms=4500 win_ms=402000",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "[+10.000s] SPLIT_NOOP_LAUNCH ts_ms=10000",
+                "[+12.000s] SPLIT_NOOP_ENTRY",
+                "[+12.200s] SPLIT_NOOP_EXIT status=0 ts_ms=12200 dt_ms=2200",
+                "[+13.000s] SPLIT_WIN_LAUNCH ts_ms=13000",
+                "[+213.000s] SPLIT_WIN_ENTRY",
+                "[+213.500s] SPLIT_WIN_CREATEWIN_OK",
+                "[+213.600s] SPLIT_WIN_FIRST_MSG_OK",
+                "[+213.800s] SPLIT_WIN_EXIT status=0 ts_ms=213800 dt_ms=200800",
+                "[+213.900s] STARTUP_SPLIT_OK ts_ms=213900 noop_ms=2200 win_ms=200800",
+            ]
+        )
+        base_rep = mod.parse_boot_log_text(base_log)
+        opt_rep = mod.parse_boot_log_text(opt_log)
+        b_sp = base_rep["startup_split"]
+        self.assertEqual(b_sp["split_noop_entry_ms"], 4250)
+        self.assertEqual(b_sp["split_win_pre_entry_ms"], 400000)
+        self.assertEqual(b_sp["split_win_createwin_ms"], 1500)
+        self.assertEqual(b_sp["split_win_first_msg_ms"], 250)
+
+        comp = mod.compare_reports(base_rep, opt_rep)
+        metrics = {m["metric"]: m for m in comp["rows"]}
+        self.assertEqual(metrics["split_noop_entry_ms"]["baseline"], 4250)
+        self.assertEqual(metrics["split_noop_entry_ms"]["optimized"], 2000)
+        self.assertEqual(metrics["split_win_pre_entry_ms"]["baseline"], 400000)
+        self.assertEqual(metrics["split_win_pre_entry_ms"]["optimized"], 200000)
+        self.assertEqual(metrics["split_win_createwin_ms"]["baseline"], 1500)
+        self.assertEqual(metrics["split_win_createwin_ms"]["optimized"], 500)
+        self.assertEqual(metrics["split_win_first_msg_ms"]["baseline"], 250)
+        self.assertEqual(metrics["split_win_first_msg_ms"]["optimized"], 100)
+
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("| `split_noop_entry_ms` | 4250ms | 2000ms |", md)
+        self.assertIn("| `split_win_pre_entry_ms` | 400000ms | 200000ms |", md)
+        self.assertIn("| `split_win_createwin_ms` | 1500ms | 500ms |", md)
+        self.assertIn("| `split_win_first_msg_ms` | 250ms | 100ms |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
