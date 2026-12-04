@@ -9858,3 +9858,45 @@ test("VulkanWebGPUExecutor VK_CMD_BEGIN_RENDERING uses mip-shifted imageViewMeta
   assert.equal(bgViews.at(-1)?.isDummy, true);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor destroys previous swapchain offscreenTex/presentCopyTex/depthTex on VK_CREATE_SWAPCHAIN recreate", () => {
+  let destroyedTexCount = 0;
+  const mockDev = {
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: () => ({}),
+      destroy: () => {
+        destroyedTexCount += 1;
+      },
+    }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({ end: () => {} }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDev });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 37, minImageCount: 2 },
+  ]);
+  const sc1 = ex.state.swapchains.get(1);
+  sc1.offscreenTex = mockDev.createTexture({ size: [64, 64] });
+  sc1.presentCopyTex = mockDev.createTexture({ size: [64, 64] });
+  sc1.depthTex = mockDev.createTexture({ size: [64, 64] });
+
+  // Recreate swapchain 1 at new size -> must destroy all 3 previous swapchain textures
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 128, height: 96, format: 37, minImageCount: 2 },
+  ]);
+  assert.equal(destroyedTexCount, 5);
+  assert.equal(sc1.offscreenTex.destroyed, undefined);
+  ex.destroy();
+});

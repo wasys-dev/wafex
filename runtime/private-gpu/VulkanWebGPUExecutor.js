@@ -3449,6 +3449,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           break;
         case FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN: {
           const prevSc = state.swapchains.get(cmd.swapchainId);
+          if (prevSc) {
+            prevSc.offscreenTex?.destroy?.();
+            prevSc.presentCopyTex?.destroy?.();
+            prevSc.depthTex?.destroy?.();
+          }
           if (prevSc?.imageIds) {
             for (const oldId of prevSc.imageIds) {
               state.images.get(oldId)?.destroy?.();
