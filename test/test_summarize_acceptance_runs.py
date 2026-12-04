@@ -1,0 +1,114 @@
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "summarize-acceptance-runs.py"
+SPEC = importlib.util.spec_from_file_location("summarize_acceptance_runs", SCRIPT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
+
+
+class SummarizeAcceptanceRunsTests(unittest.TestCase):
+    def test_surfaces_shared_mod_hits_rebuilds_shares_rss_and_swap_from_summary_json_and_log(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sum_path = Path(td) / "w210.summary.json"
+            log_path = Path(td) / "w210-log.log"
+            sum_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "accept",
+                        "profile": "d3d11-scene",
+                        "ok": True,
+                        "app_exit": 0,
+                        "rounds_count": 1,
+                        "gpu_presents": 9,
+                        "host_mem": {
+                            "peak_chrome_rss_mib": 4123.5,
+                            "peak_swap_used_mib": 210.0,
+                            "swap_used_mib_delta": 85.5,
+                        },
+                        "codeCacheStats": [
+                            {
+                                "round": 1,
+                                "phase": "live",
+                                "hits": 500,
+                                "misses": 5,
+                                "sharedModuleHits": 95,
+                                "hostHydrateStats": {
+                                    "requests": 4,
+                                    "idbReads": 1,
+                                    "sharedHits": 3,
+                                    "packedRebuilds": 2,
+                                    "compiledModuleShares": 1200,
+                                    "compiledModuleFallbacks": 1,
+                                    "lastRowCount": 24576,
+                                    "lastHydrateMs": 420.0,
+                                },
+                            }
+                        ],
+                        "rounds": [{"round": 1, "app_exit": 0, "gpu_presents": 9}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            log_path.write_text(
+                "\n".join(
+                    [
+                        "ACCEPTANCE_SUMMARY: "
+                        + json.dumps(
+                            {
+                                "mode": "accept",
+                                "profile": "audio-probe",
+                                "ok": True,
+                                "app_exit": 0,
+                                "rounds_count": 1,
+                                "gpu_presents": 0,
+                                "host_mem": {
+                                    "peak_chrome_rss_mib": 1900.0,
+                                    "swap_used_mib_delta": 12.5,
+                                },
+                                "codeCacheSummary": {
+                                    "hits": 300,
+                                    "misses": 1,
+                                    "sharedModuleHits": 42,
+                                    "packedRebuilds": 1,
+                                    "compiledModuleShares": 310,
+                                },
+                                "rounds": [{"round": 1, "app_exit": 0, "gpu_presents": 0}],
+                            }
+                        )
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            entries = [MOD.load_summary_entry(str(sum_path)), MOD.load_summary_entry(str(log_path))]
+            agg = MOD.summarize_runs(entries)
+            rows = {r["profile"]: r for r in agg["rows"]}
+
+            d3d = rows["d3d11-scene"]
+            self.assertEqual(d3d["shared_mod_hits"], 95)
+            self.assertEqual(d3d["packed_rebuilds"], 2)
+            self.assertEqual(d3d["compiled_module_shares"], 1200)
+            self.assertEqual(d3d["peak_chrome_rss_mib"], 4123.5)
+            self.assertEqual(d3d["swap_used_mib_delta"], 85.5)
+
+            aud = rows["audio-probe"]
+            self.assertEqual(aud["shared_mod_hits"], 42)
+            self.assertEqual(aud["packed_rebuilds"], 1)
+            self.assertEqual(aud["compiled_module_shares"], 310)
+            self.assertEqual(aud["peak_chrome_rss_mib"], 1900.0)
+            self.assertEqual(aud["swap_used_mib_delta"], 12.5)
+
+            md = MOD.format_markdown_report(entries)
+            self.assertIn("smh=95", md)
+            self.assertIn("smh=42", md)
+            self.assertIn("/reb=2/mod=1200/1", md)
+            self.assertIn("4124/210(+86) MiB", md)
+
+
+if __name__ == "__main__":
+    unittest.main()
