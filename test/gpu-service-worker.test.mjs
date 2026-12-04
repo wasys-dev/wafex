@@ -656,3 +656,122 @@ test("GpuServiceWorker guards detach_client racing with attach_client init and r
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker reuses prewarmedGpuDevice across reset/re-attach without leaking devices and rejects attach_client racing with reset", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+
+  let requestAdapterCalls = 0;
+  let requestDeviceCalls = 0;
+  let deviceDestroyed = 0;
+  let configureCalls = 0;
+  let unconfigureCalls = 0;
+  const posted = [];
+  const ports = [];
+
+  const mockDevice = {
+    features: new Set(),
+    lost: new Promise(() => {}),
+    addEventListener() {},
+    removeEventListener() {},
+    destroy() {
+      deviceDestroyed++;
+    },
+  };
+
+  try {
+    globalThis.fetch = async () => ({ ok: false });
+    globalThis.OffscreenCanvas = class {
+      constructor(w, h) {
+        this.width = w;
+        this.height = h;
+      }
+      getContext(kind) {
+        if (kind !== "webgpu") return null;
+        return {
+          configure() {
+            configureCalls++;
+          },
+          unconfigure() {
+            unconfigureCalls++;
+          },
+        };
+      }
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        gpu: {
+          getPreferredCanvasFormat: () => "bgra8unorm",
+          requestAdapter: async () => {
+            requestAdapterCalls++;
+            return {
+              features: new Set(),
+              info: { description: "Mock Adapter" },
+              requestDevice: async () => {
+                requestDeviceCalls++;
+                return mockDevice;
+              },
+            };
+          },
+        },
+      },
+    });
+    globalThis.self = {
+      postMessage(msg) {
+        posted.push(msg);
+      },
+      close() {},
+      onmessage: null,
+    };
+
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?multiround=${Date.now()}_${Math.random()}`);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(requestAdapterCalls, 1);
+    assert.equal(requestDeviceCalls, 1);
+    assert.equal(configureCalls, 1);
+
+    // Round 1 attach -> reset -> Round 2 attach must reuse prewarmedGpuDevice and unconfigure/reconfigure cleanly
+    const p1 = { onmessage: null, start() {}, close() {} };
+    ports.push(p1);
+    await globalThis.self.onmessage({ data: { type: "attach_client", port: p1 } });
+    await globalThis.self.onmessage({ data: { type: "reset" } });
+    assert.ok(unconfigureCalls >= 1);
+    assert.equal(deviceDestroyed, 0);
+
+    const p2 = { onmessage: null, start() {}, close() {} };
+    ports.push(p2);
+    await globalThis.self.onmessage({ data: { type: "attach_client", port: p2 } });
+    assert.equal(requestAdapterCalls, 1);
+    assert.equal(requestDeviceCalls, 1);
+    assert.equal(configureCalls, 2);
+
+    // Racing attach_client + reset: if reset runs while attach_client is awaiting init, stale port is closed
+    await globalThis.self.onmessage({ data: { type: "reset" } });
+    let raceStarted = false;
+    let raceClosed = false;
+    const racePort = {
+      onmessage: null,
+      start() { raceStarted = true; },
+      close() { raceClosed = true; },
+    };
+    ports.push(racePort);
+    const attachRace = globalThis.self.onmessage({ data: { type: "attach_client", port: racePort } });
+    await globalThis.self.onmessage({ data: { type: "reset" } });
+    await attachRace;
+    assert.equal(raceStarted, false);
+    assert.equal(raceClosed, true);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+    assert.equal(deviceDestroyed, 1);
+  } finally {
+    for (const p of ports) p.onmessage = null;
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});
