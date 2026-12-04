@@ -115,16 +115,24 @@ class BuildD3d11SceneTests(unittest.TestCase):
             self.assertEqual(d_bcn["textureFormat"], "DXGI_FORMAT_BC1_UNORM")
 
     def test_whitespace_paths_upper_bounds_missing_tool_and_verify_pe64(self) -> None:
-        def make_pe64(machine: int, opt_magic: int) -> bytearray:
-            buf = bytearray(0x80)
+        def make_pe64(machine: int, opt_magic: int, subsystem: int | None = None) -> bytearray:
+            buf = bytearray(0xA0 if subsystem is not None else 0x80)
             buf[0:2] = b"MZ"
             buf[0x3C:0x40] = (0x40).to_bytes(4, "little")
             buf[0x40:0x44] = b"PE\x00\x00"
             buf[0x44:0x46] = machine.to_bytes(2, "little")
             buf[0x58:0x5A] = opt_magic.to_bytes(2, "little")
+            if subsystem is not None:
+                buf[0x9C:0x9E] = subsystem.to_bytes(2, "little")
             return buf
 
         MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B)))
+        MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B, subsystem=3)), expected_subsystem=3)
+        MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B, subsystem=2)), expected_subsystem=2)
+        with self.assertRaises(RuntimeError):
+            MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B, subsystem=3)), expected_subsystem=2)
+        with self.assertRaises(RuntimeError):
+            MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B)), expected_subsystem=3)
         with self.assertRaisesRegex(RuntimeError, "missing MZ"):
             MOD.verify_pe64_header(b"BAD")
         with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ AMD64 machine 0x8664"):
@@ -140,6 +148,7 @@ class BuildD3d11SceneTests(unittest.TestCase):
                 (["--output", str(out_exe), "--manifest-out", "   ", "--dry-run"], "--manifest-out must be non-empty"),
                 (["--output", str(out_exe), "--hold-ms", "4294967296", "--dry-run"], "--hold-ms must be between 0 and 4294967295"),
                 (["--output", str(out_exe), "--interactive-wait-ms", "4294967296", "--dry-run"], "--interactive-wait-ms must be between 0 and 4294967295"),
+                (["--output", str(out_exe), "--subsystem", "invalid", "--dry-run"], "invalid choice: 'invalid'"),
             ):
                 res = subprocess.run(
                     [sys.executable, str(SCRIPT_PATH), *cli_args],
@@ -148,6 +157,15 @@ class BuildD3d11SceneTests(unittest.TestCase):
                 )
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn(expected_err, res.stderr)
+
+            win_manifest = td_p / "win-manifest.json"
+            res_win = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--output", str(out_exe), "--subsystem", "windows", "--dry-run", "--manifest-out", str(win_manifest)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_win.returncode, 0, res_win.stderr)
+            self.assertEqual(json.loads(win_manifest.read_text(encoding="utf-8"))["subsystem"], "WINDOWS_GUI")
 
             env = dict(os.environ)
             env["CLANG"] = str(td_p / "nonexistent-clang")
