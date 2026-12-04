@@ -657,6 +657,61 @@ void TestPerModuleUsedImportsSubsetAndEmpty() {
          std::optional<uint32_t>{2});
 }
 
+void TestResolveFunctionHotPathStates() {
+  struct ResolveBridgeState {
+    uint64_t NextSlot = 100;
+    static bool Commit(void *UserData, uint32_t, uint8_t const *, size_t,
+                       uint64_t *TableSlots, size_t Count) {
+      auto *State = static_cast<ResolveBridgeState *>(UserData);
+      for (size_t I = 0; I < Count; ++I) {
+        TableSlots[I] = State->NextSlot++;
+      }
+      return true;
+    }
+    static CodeReleaseResult Release(void *, uint32_t, uint64_t const *, size_t) {
+      return CodeReleaseResult::Released;
+    }
+  } Bridge;
+
+  BatchModuleCodeManager::Config Config;
+  Config.BlocksPerGeneration = 2;
+  Config.MaximumMemoryPages = 262144;
+  Config.MaximumTableSlot = 1024;
+  Config.UserData = &Bridge;
+  Config.Commit = ResolveBridgeState::Commit;
+  Config.Release = ResolveBridgeState::Release;
+
+  BatchModuleCodeManager Manager{Config};
+  const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
+
+  // 1. Invalid handle.
+  assert(!Manager.ResolveFunction(CodeHandle{}).has_value());
+  assert(Manager.GetRetirementStatus(CodeHandle{}) == CodeRetirementStatus::Unknown);
+
+  // 2. Pending handle (batch size 2, only 1 created so far).
+  CodeHandle H1 = Manager.CreateFunction(Body(), BlockType, nullptr);
+  assert(H1.Valid());
+  assert(!Manager.ResolveFunction(H1).has_value());
+  assert(Manager.GetRetirementStatus(H1) == CodeRetirementStatus::NotRetired);
+
+  // 3. Ready handles after automatic flush on 2nd function; repeated ResolveFunction hits.
+  CodeHandle H2 = Manager.CreateFunction(Body(), BlockType, nullptr);
+  assert(H2.Valid());
+  assert(Manager.ResolveFunction(H1) == std::optional<uint64_t>{100});
+  assert(Manager.ResolveFunction(H1) == std::optional<uint64_t>{100});
+  assert(Manager.ResolveFunction(H2) == std::optional<uint64_t>{101});
+  assert(Manager.GetRetirementStatus(H1) == CodeRetirementStatus::NotRetired);
+
+  // 4. Destroyed + released handles.
+  Manager.DestroyFunction(H1);
+  assert(!Manager.ResolveFunction(H1).has_value());
+  assert(Manager.ResolveFunction(H2) == std::optional<uint64_t>{101});
+  Manager.DestroyFunction(H2);
+  assert(!Manager.ResolveFunction(H2).has_value());
+  assert(Manager.GetRetirementStatus(H1) == CodeRetirementStatus::Released);
+  assert(Manager.GetRetirementStatus(H2) == CodeRetirementStatus::Released);
+}
+
 } // namespace
 
 int main(int Argc, char **Argv) {
@@ -672,6 +727,7 @@ int main(int Argc, char **Argv) {
   std::vector<uint8_t> ImportedModule;
   TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(&ImportedModule);
   TestPerModuleUsedImportsSubsetAndEmpty();
+  TestResolveFunctionHotPathStates();
 
   // Optional binary output lets the private Node probe execute the actual
   // CodeManager module without making ordinary unit-test runs write files.
