@@ -169,3 +169,20 @@ test("MultiWindowCompositor composites dirty rects and clips out-of-bounds prese
   assert.equal(comp.getWindow(1).presents, 6);
   comp.destroy();
 });
+
+test("MultiWindowCompositor sets canvas tabIndex=0 and focuses canvas on create and mousedown", () => {
+  const focusCalls = [];
+  const comp = createMultiWindowCompositor({ createPresenter: () => null });
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 16, height: 16 }), true);
+  const w1 = comp.getWindow(1);
+  assert.equal(w1.canvas.tabIndex, 0);
+  w1.canvas.focus = () => focusCalls.push(1);
+  assert.equal(comp.focusWindow(1), true);
+  assert.equal(comp.onSurfaceCreate({ handle: 2, width: 16, height: 16 }), true);
+  const w2 = comp.getWindow(2);
+  assert.equal(w2.canvas.tabIndex, 0);
+  w2.canvas.focus = () => focusCalls.push(2);
+  w1.wrapper.listeners.mousedown();
+  assert.deepEqual(focusCalls, [1, 1]);
+  comp.destroy();
+});

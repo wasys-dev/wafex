@@ -68,6 +68,9 @@ export function createMultiWindowCompositor(options = {}) {
     if (win.wrapper && win.wrapper.style) {
       win.wrapper.style.zIndex = String(win.zIndex);
     }
+    if (win.canvas && typeof win.canvas.focus === "function") {
+      win.canvas.focus();
+    }
     activeHandle = handle;
     if (typeof onFocus === "function") {
       onFocus({ handle });
@@ -125,6 +128,7 @@ export function createMultiWindowCompositor(options = {}) {
     const canvas = createElementSafe("canvas");
     canvas.width = width;
     canvas.height = height;
+    canvas.tabIndex = 0;
 
     wrapper.appendChild(titleBar);
     wrapper.appendChild(canvas);

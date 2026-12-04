@@ -638,6 +638,55 @@ export function createWaylandCompositor({
     seat.pointerFocus = id > 0 && surfaces.has(id) ? id : 0;
   }
 
+  function resolveForegroundToplevelSurfaceId() {
+    let fallbackId = 0;
+    let committedId = 0;
+    for (const tl of toplevels.values()) {
+      const surf = surfaces.get(tl.surfaceId);
+      if (!surf) continue;
+      fallbackId = tl.surfaceId;
+      if (surf.committed.bufferId !== 0 || surf.committed.dispHandle > 0) {
+        committedId = tl.surfaceId;
+      }
+    }
+    return committedId || fallbackId;
+  }
+
+  function ensureKeyboardFocus() {
+    if (seat.keyboardFocus > 0 && surfaces.has(seat.keyboardFocus)) {
+      return seat.keyboardFocus;
+    }
+    const fg = resolveForegroundToplevelSurfaceId();
+    if (fg > 0) {
+      seat.keyboardFocus = fg;
+      onKeyboardEvent?.({
+        kind: "enter",
+        surfaceId: fg,
+        serial: nextSerial++,
+        keys: seat.pressedKeys.size > 0 ? [...seat.pressedKeys] : EMPTY_KEYS,
+      });
+    }
+    return seat.keyboardFocus;
+  }
+
+  function ensurePointerFocus() {
+    if (seat.pointerFocus > 0 && surfaces.has(seat.pointerFocus)) {
+      return seat.pointerFocus;
+    }
+    const fg = resolveForegroundToplevelSurfaceId();
+    if (fg > 0) {
+      seat.pointerFocus = fg;
+      onPointerEvent?.({
+        kind: "enter",
+        surfaceId: fg,
+        serial: nextSerial++,
+        x: seat.pointerX,
+        y: seat.pointerY,
+      });
+    }
+    return seat.pointerFocus;
+  }
+
   function dispatchInputEvent(ev) {
     if (!ev || typeof ev !== "object") return;
     const type = ev.type >>> 0;
@@ -653,6 +702,7 @@ export function createWaylandCompositor({
         for (const tl of toplevels.values()) closeToplevel(tl.id);
         break;
       case 2: // KEY_DOWN
+        ensureKeyboardFocus();
         seat.pressedKeys.add(keyOrBtn);
         onKeyboardEvent?.({
           kind: "key",
@@ -665,6 +715,7 @@ export function createWaylandCompositor({
         });
         break;
       case 3: // KEY_UP
+        ensureKeyboardFocus();
         seat.pressedKeys.delete(keyOrBtn);
         onKeyboardEvent?.({
           kind: "key",
@@ -679,6 +730,7 @@ export function createWaylandCompositor({
       case 4: // MOUSE_MOTION
         seat.pointerX = ev.x | 0;
         seat.pointerY = ev.y | 0;
+        ensurePointerFocus();
         onPointerEvent?.({
           kind: "motion",
           surfaceId: seat.pointerFocus,
@@ -691,6 +743,7 @@ export function createWaylandCompositor({
       case 6: // MOUSE_BUTTON_UP
         seat.pointerX = ev.x | 0;
         seat.pointerY = ev.y | 0;
+        ensurePointerFocus();
         onPointerEvent?.({
           kind: "button",
           surfaceId: seat.pointerFocus,
@@ -703,6 +756,7 @@ export function createWaylandCompositor({
         });
         break;
       case 7: // MOUSE_WHEEL
+        ensurePointerFocus();
         onPointerEvent?.({
           kind: "axis",
           surfaceId: seat.pointerFocus,

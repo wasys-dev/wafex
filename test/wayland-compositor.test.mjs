@@ -765,3 +765,51 @@ test("attachDisplayInput wires DOM key/mouse events on #fex-display to WaylandCo
   assert.equal(winListeners.size, 0);
   compositor.destroy();
 });
+
+test("WaylandCompositor auto-enters foreground xdg_toplevel on first key or pointer event when unfocused", () => {
+  const kbdEvents = [];
+  const ptrEvents = [];
+  const compositor = createWaylandCompositor({
+    onKeyboardEvent: (ev) => kbdEvents.push(ev),
+    onPointerEvent: (ev) => ptrEvents.push(ev),
+  });
+
+  const sid1 = compositor.createSurface();
+  const xdg1 = compositor.getXdgSurface(sid1);
+  compositor.getToplevel(xdg1);
+
+  const sid2 = compositor.createSurface();
+  const xdg2 = compositor.getXdgSurface(sid2);
+  compositor.getToplevel(xdg2);
+
+  assert.equal(compositor.seat.keyboardFocus, 0);
+  assert.equal(compositor.seat.pointerFocus, 0);
+
+  // Keyboard press before clicking canvas auto-enters foreground xdg_toplevel (sid2)
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 1, keyOrButton: 30, modifiers: 0 });
+  compositor.dispatchInputEvent({ type: 3, timestampMs: 2, keyOrButton: 30, modifiers: 0 });
+  assert.equal(compositor.seat.keyboardFocus, sid2);
+  assert.deepEqual(
+    kbdEvents.map((e) => [e.kind, e.surfaceId, e.key, e.state]),
+    [
+      ["enter", sid2, undefined, undefined],
+      ["key", sid2, 30, 1],
+      ["key", sid2, 30, 0],
+    ],
+  );
+
+  // Pointer motion/button before pointer_enter auto-enters foreground xdg_toplevel (sid2)
+  compositor.dispatchInputEvent({ type: 4, timestampMs: 3, x: 42, y: 84 });
+  compositor.dispatchInputEvent({ type: 5, timestampMs: 4, keyOrButton: 1, x: 42, y: 84 });
+  assert.equal(compositor.seat.pointerFocus, sid2);
+  assert.deepEqual(
+    ptrEvents.map((e) => [e.kind, e.surfaceId, e.x, e.y]),
+    [
+      ["enter", sid2, 42, 84],
+      ["motion", sid2, 42, 84],
+      ["button", sid2, 42, 84],
+    ],
+  );
+
+  compositor.destroy();
+});
