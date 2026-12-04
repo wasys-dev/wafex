@@ -271,6 +271,33 @@ void TestCompat32WoW64SegmentTracking() {
   CHECK(Frame.State.rip == 0x0041'2000ULL);
   CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
   CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(nullptr, true));
+
+  // Wave 201: WoW64 0x33 <-> 0x23 transitions preserve FS/GS TLS bases, reject non-present/system descriptors,
+  // and match GDT index 4 (0x20..0x23) while excluding LDT (0x24..0x27).
+  CHECK(FEX::HLE::FEXWasmIsCompat32CodeSelector(0x20));
+  CHECK(!FEX::HLE::FEXWasmIsCompat32CodeSelector(0x24));
+  CHECK(!FEX::HLE::FEXWasmIsCompat32CodeSelector(0x27));
+  Frame.State.fs_idx = 0x53;
+  Frame.State.fs_cached = 0x7ffe'1000ULL;
+  Frame.State.gs_idx = 0x2b;
+  Frame.State.gs_cached = 0x7fff'fe00'0000ULL;
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7fff'9000'1234ULL));
+  CHECK(Frame.State.fs_idx == 0x53 && Frame.State.fs_cached == 0x7ffe'1000ULL);
+  CHECK(Frame.State.gs_idx == 0x2b && Frame.State.gs_cached == 0x7fff'fe00'0000ULL);
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0xffff'0000'0042'0000ULL));
+  CHECK(Frame.State.rip == 0x0042'0000ULL);
+  CHECK(Frame.State.fs_idx == 0x53 && Frame.State.fs_cached == 0x7ffe'1000ULL);
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7fff'9000'5678ULL));
+
+  // Non-present (P=0) or system (S=0) descriptor at GDT[7] (selector 0x3b) must be rejected.
+  Thread.gdt[7] = Thread.gdt[4];
+  Thread.gdt[7].P = 0;
+  CHECK(!FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x3b, 0x1234ULL));
+  Thread.gdt[7].P = 1;
+  Thread.gdt[7].S = 0;
+  CHECK(!FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x3b, 0x1234ULL));
+  CHECK(Frame.State.cs_idx == 0x33);
+  CHECK(Frame.State.rip == 0x7fff'9000'5678ULL);
 }
 } // namespace
 
