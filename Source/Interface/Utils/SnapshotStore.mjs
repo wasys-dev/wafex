@@ -89,9 +89,15 @@ export function isSnapshotCompatible(record, expected) {
 export function createSnapshotStore({
   dbName = DEFAULT_DB_NAME,
   storeName = DEFAULT_STORE_NAME,
+  maxSnapshots = Infinity,
+  maxTotalBytes = Infinity,
   indexedDB: idbOverride = undefined,
   now = () => Date.now(),
 } = {}) {
+  const capSnapshots =
+    Number.isFinite(maxSnapshots) && maxSnapshots >= 1 ? Math.floor(maxSnapshots) : Infinity;
+  const capTotalBytes =
+    Number.isFinite(maxTotalBytes) && maxTotalBytes >= 1 ? Math.floor(maxTotalBytes) : Infinity;
   const idb = idbOverride !== undefined ? idbOverride : (typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined);
   const hasIdb = Boolean(idb && typeof idb.open === "function");
   const mem = new Map();
@@ -165,6 +171,53 @@ export function createSnapshotStore({
     });
   }
 
+  async function evictOldestIfNeeded(keepDiskId) {
+    if (!Number.isFinite(capSnapshots) && !Number.isFinite(capTotalBytes)) return;
+    const rows = db
+      ? ((await runIdbTx("readonly", (store) => store.getAll())) ?? [])
+      : Array.from(mem.values());
+    if (!Array.isArray(rows) || rows.length === 0) return;
+
+    let totalCount = rows.length;
+    let totalBytes = 0;
+    const evictable = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r || typeof r !== "object") continue;
+      const bytesLen = r.snapshotBytes?.byteLength ?? 0;
+      totalBytes += bytesLen;
+      if (r.diskId !== keepDiskId) {
+        evictable.push({ diskId: r.diskId, updatedAtMs: r.updatedAtMs ?? 0, bytesLen });
+      }
+    }
+    if (totalCount <= capSnapshots && totalBytes <= capTotalBytes) return;
+
+    evictable.sort((a, b) => a.updatedAtMs - b.updatedAtMs);
+    const toDelete = [];
+    for (let i = 0; i < evictable.length; i++) {
+      if (totalCount <= capSnapshots && totalBytes <= capTotalBytes) break;
+      const victim = evictable[i];
+      toDelete.push(victim.diskId);
+      totalCount -= 1;
+      totalBytes -= victim.bytesLen;
+    }
+    if (toDelete.length === 0) return;
+
+    if (db) {
+      await runIdbTx("readwrite", (store) => {
+        let lastReq;
+        for (let i = 0; i < toDelete.length; i++) {
+          lastReq = store.delete(toDelete[i]);
+        }
+        return lastReq;
+      });
+    } else {
+      for (let i = 0; i < toDelete.length; i++) {
+        mem.delete(toDelete[i]);
+      }
+    }
+  }
+
   async function put(rawRecord) {
     ensureOpen();
     await ready;
@@ -175,6 +228,7 @@ export function createSnapshotStore({
     } else {
       mem.set(record.diskId, record);
     }
+    await evictOldestIfNeeded(record.diskId);
     return record;
   }
 
