@@ -2406,3 +2406,68 @@ test("summarize-acceptance-runs.py warns on single-round hostHydrateStats.reques
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py warns when input-probe sees INPUT_PROBE_READY without CDP dispatch or events=0", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-input-stall-"));
+  try {
+    const stallPath = path.join(dir, "w183a-input.summary.json");
+    const nonInputPath = path.join(dir, "w182a-wow64.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      stallPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "input-probe",
+        ok: false,
+        app_exit: 3,
+        rounds_count: 1,
+        gpu_presents: 0,
+        input_status: "state=ready rings=40 events=0 keys=0 mouse=0",
+        input_summary: { rings: 40, events: 0, keys: 0, mouse: 0 },
+        rounds: [
+          {
+            round: 1,
+            app_exit: 3,
+            gpu_presents: 0,
+            console_tail: "Round 1: [APP] INPUT_PROBE_READY\nRound 1: [APP] INPUT_PROBE_FAIL=timeout",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      nonInputPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "wow64-probe",
+        ok: false,
+        app_exit: 1,
+        rounds_count: 1,
+        gpu_presents: 0,
+        input_status: "state=ready rings=40 events=0 keys=0 mouse=0",
+        input_summary: { rings: 40, events: 0, keys: 0, mouse: 0 },
+        rounds: [{ round: 1, app_exit: 1, gpu_presents: 0 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, stallPath, nonInputPath, "--markdown-out", mdOut, "--out-json", jsonOut], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const inputRow = agg.rows.find((r) => r.profile === "input-probe");
+    const wow64Row = agg.rows.find((r) => r.profile === "wow64-probe");
+    assert.equal(inputRow.input_probe_warning.input_probe_stall, true);
+    assert.equal(inputRow.input_probe_warning.ready_seen, true);
+    assert.equal(inputRow.input_probe_warning.cdp_dispatched, false);
+    assert.equal(inputRow.input_probe_warning.events, 0);
+    assert.equal(wow64Row.input_probe_warning, undefined);
+    assert.equal(agg.warnings.length, 1);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /## Warnings/);
+    assert.match(md, /input-probe stall: ready_seen=True, cdp_dispatched=False, events=0/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

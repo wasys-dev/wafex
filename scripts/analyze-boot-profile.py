@@ -38,7 +38,9 @@ RE_MILESTONE = re.compile(
 )
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
+RE_INPUT_PROBE_READY = re.compile(r"\bINPUT_PROBE_READY\b")
 RE_INPUT_PROBE_CDP = re.compile(r"\bINPUT_PROBE_CDP_DISPATCHED\b(.*)$")
+RE_DXVK_RUNNER_START_PROFILE = re.compile(r"\bDXVK_RUNNER_START\b.*\bprofile=([^\s]+)")
 RE_INPUT_STATUS = re.compile(r"\bINPUT_STATUS:\s*(.*)")
 RE_SPLIT_NOOP_LAUNCH = re.compile(r"\bSPLIT_NOOP_LAUNCH\b(.*)$")
 RE_SPLIT_NOOP_ENTRY = re.compile(r"\bSPLIT_NOOP_ENTRY\b")
@@ -289,6 +291,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     audio_status_kv: dict[str, str] | None = None
     audio_fail_markers: list[str] = []
     seen_audio_telemetry = False
+    runner_profile: str | None = None
+    input_ready_seen = False
     input_createwin_ok = False
     input_cdp_dispatched = False
     input_cdp_kv: dict[str, str] = {}
@@ -473,6 +477,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 {"xwayland_s": xw_t, "explorer_s": exp_t, "app_s": app_t}
             )
 
+        if "DXVK_RUNNER_START" in line and (pm_prof := RE_DXVK_RUNNER_START_PROFILE.search(line)):
+            runner_profile = pm_prof.group(1)
         if "DXVK_RUNNER_START" not in line and (m := RE_MILESTONE.search(line)):
             name = m.group(1)
             val = m.group(2)
@@ -523,6 +529,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 if tok not in wow64_fail_markers:
                     wow64_fail_markers.append(tok)
                 seen_wow64_telemetry = True
+        if RE_INPUT_PROBE_READY.search(line):
+            input_ready_seen = True
+            seen_input_telemetry = True
         if m := RE_INPUT_PROBE_CDP.search(line):
             input_cdp_dispatched = True
             input_cdp_kv = parse_kv_fields(m.group(1))
@@ -777,7 +786,23 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
     input_probe_summary: dict[str, Any] | None = None
     if seen_input_telemetry:
+        ip_events = None
+        if isinstance(input_status_kv, dict) and "events" in input_status_kv:
+            ip_events = _safe_num(input_status_kv.get("events"))
+        ip_warning: dict[str, Any] | None = None
+        if (input_ready_seen and not input_cdp_dispatched) or (runner_profile == "input-probe" and ip_events == 0):
+            ip_warning = {
+                "input_probe_stall": True,
+                "ready_seen": input_ready_seen,
+                "cdp_dispatched": input_cdp_dispatched,
+                "events": ip_events,
+                "message": (
+                    f"input-probe stall: ready_seen={input_ready_seen}, "
+                    f"cdp_dispatched={input_cdp_dispatched}, events={ip_events}"
+                ),
+            }
         input_probe_summary = {
+            "ready_seen": input_ready_seen,
             "createwin_ok": input_createwin_ok,
             "cdp_dispatched": input_cdp_dispatched,
             "cdp_kv": input_cdp_kv or None,
@@ -789,6 +814,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "input_status_kv": input_status_kv,
             "fail_markers": input_fail_markers,
         }
+        if ip_warning is not None:
+            input_probe_summary["warning"] = ip_warning
 
     wow64_probe_summary: dict[str, Any] | None = None
     if seen_wow64_telemetry:
@@ -1505,6 +1532,8 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- input_status: `{ip.get('input_status')}`")
         if ip.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(ip['fail_markers'])}`")
+        if isinstance(ip.get("warning"), dict) and ip["warning"].get("message"):
+            lines.append(f"- WARNING: `{ip['warning']['message']}`")
     if report.get("wow64_probe"):
         wp = report["wow64_probe"]
         lines += [
