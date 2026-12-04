@@ -8716,3 +8716,80 @@ test("VulkanWebGPUExecutor omits depthBias on line-list/point-list pipelines and
   assert.equal(pipelines[2].depthStencil.depthBias, undefined);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor repacks unaligned multi-row mipmap COPY_BUFFER_TO_IMAGE via uploadScratch and shifts mip view dimensions", () => {
+  const b2bCalls = [];
+  const b2tCalls = [];
+  const viewDescs = [];
+  const passDescs = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: (vd) => {
+        if (vd) viewDescs.push(vd);
+        return { vd };
+      },
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        passDescs.push(desc);
+        return { end: () => {} };
+      },
+      copyBufferToBuffer: (src, soff, dst, doff, len) => {
+        b2bCalls.push({ src, soff, dst, doff, len });
+      },
+      copyBufferToTexture: (src, dst, size) => {
+        b2tCalls.push({ src, dst, size });
+      },
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    // 64x64 rgba8unorm with 4 mip levels, 6 layers; mip 2 is 16x16x2 (rawBpr = 64 != 256-aligned, copyD = 2)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 1, width: 64, height: 64, depthOrLayers: 6, vkFormat: 37, usage: 0x13, mipLevels: 4, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 16384, usage: 0x3 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 10, imageId: 1, width: 16, height: 16, depth: 2, mipLevel: 2, bytesPerRow: 64, rowsPerImage: 16 },
+    // MSAA 2d-array view request must clamp dimension to "2d"
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 32, height: 32, depthOrLayers: 2, vkFormat: 37, usage: 0x10, mipLevels: 1, imageType: 1, samples: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 101, imageId: 2, viewType: 5, vkFormat: 37, aspectMask: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 2 },
+    // Mip 2 2D view (16x16) used in VK_CMD_BEGIN_RENDERING
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 100, imageId: 1, viewType: 1, vkFormat: 37, aspectMask: 1, baseMipLevel: 2, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, flags: 0, colorCount: 1, colorImageIds: [100], width: 16, height: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  // 2 layers * 16 rows = 32 rows repacked via copyBufferToBuffer with 256-byte dst stride
+  assert.equal(b2bCalls.length, 32);
+  assert.equal(b2bCalls[1].soff, 64);
+  assert.equal(b2bCalls[1].doff, 256);
+  assert.equal(b2tCalls.length, 1);
+  assert.equal(b2tCalls[0].src.bytesPerRow, 256);
+  assert.deepEqual(b2tCalls[0].size, [16, 16, 2]);
+  // MSAA view clamped to "2d"
+  assert.equal(viewDescs[0].dimension, "2d");
+  // Mip 2 view has shifted 16x16 dimensions so BEGIN_RENDERING keeps it (not null)
+  assert.equal(passDescs.length, 1);
+  assert.ok(passDescs[0].colorAttachments[0], "expected mip 2 view to match 16x16 render pass");
+  ex.destroy();
+});

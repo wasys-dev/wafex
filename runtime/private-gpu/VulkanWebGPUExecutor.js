@@ -3716,6 +3716,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             dimension = "3d";
           } else if (texMeta?.dimension === "1d" || tex?.dimension === "1d") {
             dimension = "1d";
+          } else if ((texMeta?.samples || 1) > 1) {
+            dimension = "2d";
           }
           const texFmt = texMeta?.format;
           const texIsDepth = Boolean(texFmt?.startsWith("depth"));
@@ -3804,8 +3806,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             imageId: cmd.imageId,
             format: usedFallbackView ? texFmt : (viewFormat || texFmt),
             aspect,
-            width: texMeta?.width,
-            height: texMeta?.height,
+            dimension,
+            samples: texMeta?.samples || 1,
+            width: texMeta?.width ? Math.max(1, texMeta.width >> baseMipLevel) : texMeta?.width,
+            height: texMeta?.height ? Math.max(1, texMeta.height >> baseMipLevel) : texMeta?.height,
           });
           if (state.mruImageViewId === cmd.viewId) state.mruImageViewId = -1;
           break;
