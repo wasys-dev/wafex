@@ -322,3 +322,31 @@ test("MultiWindowCompositor supports Uint32Array pixels in full-frame and dirty-
 
   comp.destroy();
 });
+
+test("MultiWindowCompositor ignores negative x dirty rects and handles resize + title + getWindowIds edge cases", () => {
+  const comp = createMultiWindowCompositor({ createPresenter: () => null });
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 4, height: 4, title: "Main" }), true);
+  assert.deepEqual(Array.from(comp.getWindowIds()), [1]);
+
+  // Negative x dirty rect leaves pixels untouched
+  const rect = new Uint8Array(3 * 2 * 4).fill(0x32);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: -1, y: 0, width: 3, height: 2, pixels: rect }), true);
+  assert.equal(comp.readPixels(1)[0], 0);
+
+  // Title edge cases: null -> "", unknown handle -> false
+  assert.equal(comp.onSurfaceTitle(1, null), true);
+  assert.equal(comp.getWindow(1).title, "");
+  assert.equal(comp.onSurfaceTitle(999, "Ghost"), false);
+
+  // Recreate/resize existing handle 1 to 6x5 and verify getWindowIds cache refresh
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 6, height: 5, title: "Resized" }), true);
+  assert.equal(comp.getWindowCount(), 1);
+  assert.deepEqual(Array.from(comp.getWindowIds()), [1]);
+  assert.equal(comp.getWindow(1).width, 6);
+  assert.equal(comp.getWindow(1).height, 5);
+  assert.equal(comp.readPixels(1).byteLength, 6 * 5 * 4);
+
+  comp.destroy();
+  assert.equal(comp.getWindowCount(), 0);
+  assert.deepEqual(Array.from(comp.getWindowIds()), []);
+});
