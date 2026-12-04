@@ -244,6 +244,7 @@ export function createAudioImports(options) {
           regU32[handle * REG_SLOT_STRIDE + 7] !== stream.sharedGen
         ) {
           streams.delete(handle);
+          clearStreamViews(stream);
           if (lastStreamId === handle) {
             lastStreamId = -1;
             lastStream = null;

@@ -1337,3 +1337,24 @@ test("AudioImports retire() in sharedRegistrySab mode clears views/scratch and b
   audioA.retire();
   audioC.retire();
 });
+
+test("AudioImports guards null/OOB ring pointers, maxStreams=0, and double stream_close in sharedRegistrySab mode", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const sharedRegistrySab = new SharedArrayBuffer(64 * 16 * 4);
+
+  const zeroMax = createAudioImports({ memory, maxStreams: 0 });
+  assert.equal(zeroMax.imports.fex_audio_v1.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256), -12); // -ENOMEM
+  zeroMax.retire();
+
+  const audio = createAudioImports({ memory, sharedRegistrySab, maxStreams: 2 });
+  const api = audio.imports.fex_audio_v1;
+  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, null, 256), -22); // -EINVAL
+  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 1n << 60n, 256), -22); // -EINVAL
+  assert.equal(api.stream_open(48000, 2, FexAudioFormat.F32LE, 65500n, 256), -22); // -EINVAL (ring exceeds memory)
+
+  const h1 = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  assert.equal(h1, 1);
+  assert.equal(api.stream_close(h1), 0);
+  assert.equal(api.stream_close(h1), -9); // -EBADF on double close
+  audio.retire();
+});
