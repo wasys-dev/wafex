@@ -3773,7 +3773,7 @@ test("prepare-acceptance-variant.py --minimal-fonts keeps only DejaVuSans.ttf, m
   }
 });
 
-test("prepare-acceptance-variant.py --app-subsystem forwards --subsystem to cube, scene, and audio-probe builders and records appSubsystem", () => {
+test("prepare-acceptance-variant.py --app-subsystem forwards --subsystem to cube, scene, audio-probe, and wow64-probe builders and records appSubsystem", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-app-sub-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
@@ -3782,12 +3782,13 @@ test("prepare-acceptance-variant.py --app-subsystem forwards --subsystem to cube
       return buf.readUInt16LE(peOff + 24 + 68);
     };
 
-    // 1. Dry-run across d3d9-cube, d3d11-cube, d3d11-scene, and audio-probe
+    // 1. Dry-run across d3d9-cube, d3d11-cube, d3d11-scene, audio-probe, and wow64-probe
     for (const [profile, manifestKey] of [
       ["d3d9-cube", "builtProfileManifest"],
       ["d3d11-cube", "builtProfileManifest"],
       ["d3d11-scene", "builtProfileManifest"],
       ["audio-probe", "builtAudioProbeManifest"],
+      ["wow64-probe", "builtWow64ProbeManifest"],
     ]) {
       const dryOut = path.join(tmpDir, `${profile}-dry.ext4`);
       const summary = JSON.parse(
@@ -3836,6 +3837,18 @@ test("prepare-acceptance-variant.py --app-subsystem forwards --subsystem to cube
     assert.equal(audioSummary.appSubsystem, "windows");
     assert.equal(audioSummary.builtAudioProbeManifest.subsystem, "WINDOWS_GUI");
     assert.equal(readPeSubsystem(debugfsCat(audioOut, "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe")), 2);
+
+    const wow64Out = path.join(tmpDir, "wow64-probe-gui.ext4");
+    const wow64Summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", wow64Out, "--profile", "wow64-probe", "--app-subsystem", "windows"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(wow64Summary.appSubsystem, "windows");
+    assert.equal(wow64Summary.builtWow64ProbeManifest.subsystem, "WINDOWS_GUI");
+    assert.equal(readPeSubsystem(debugfsCat(wow64Out, "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe")), 2);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -3889,6 +3902,48 @@ test("prepare-acceptance-variant.py --include-wow64 creates readable syswow64 ha
       const statOut = execFileSync("debugfs", ["-R", `stat "${linkPath}"`, outImg], { encoding: "utf8" });
       assert.match(statOut, /Type:\s+symlink/);
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py --wow64-deb resolves intra-package symlinks and skips escaping symlinks", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-wow64-sym-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const debRoot = path.join(tmpDir, "deb-root");
+    const i386Dir = path.join(debRoot, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debRoot, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(debRoot, "DEBIAN/control"),
+      "Package: libwine-sym-test\nVersion: 1.0\nArchitecture: i386\nMaintainer: test <test@example.com>\nDescription: test\n",
+      "utf8",
+    );
+    fs.writeFileSync(path.join(i386Dir, "kernel32.dll"), "MZ_K32_TARGET", "utf8");
+    fs.symlinkSync("kernel32.dll", path.join(i386Dir, "k32alias.dll"));
+    fs.symlinkSync("/etc/passwd", path.join(i386Dir, "escape.dll"));
+    const debPath = path.join(tmpDir, "libwine-sym.deb");
+    execFileSync("dpkg-deb", ["--build", debRoot, debPath], { stdio: "pipe" });
+
+    const outImg = path.join(tmpDir, "out.ext4");
+    execFileSync(
+      "python3",
+      [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--include-wow64", "--wow64-deb", debPath],
+      { stdio: "pipe" },
+    );
+
+    assert.equal(
+      debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/k32alias.dll").toString("utf8"),
+      "MZ_K32_TARGET",
+    );
+    const syswowLs = execFileSync(
+      "debugfs",
+      ["-R", 'ls -l "/tmp/wineprefix/drive_c/windows/syswow64"', outImg],
+      { encoding: "utf8" },
+    );
+    assert.ok(syswowLs.includes("k32alias.dll"));
+    assert.equal(syswowLs.includes("escape.dll"), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
