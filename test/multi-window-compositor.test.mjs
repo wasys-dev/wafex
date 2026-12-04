@@ -184,5 +184,10 @@ test("MultiWindowCompositor sets canvas tabIndex=0 and focuses canvas on create 
   w2.canvas.focus = () => focusCalls.push(2);
   w1.wrapper.listeners.mousedown();
   assert.deepEqual(focusCalls, [1, 1]);
+
+  // Destroying active window 1 moves canvas focus to fallback window 2
+  assert.equal(comp.onSurfaceDestroy({ handle: 1 }), true);
+  assert.equal(comp.getActiveHandle(), 2);
+  assert.deepEqual(focusCalls, [1, 1, 2]);
   comp.destroy();
 });
