@@ -1105,3 +1105,95 @@ test("OpfsBlockWorker drainPendingQueue compacts without splice across >36 pipel
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockWorker propagates negative/unsigned FILE_ERROR on read and rolls back failed open", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const replies = [];
+  let readReturn = -16; // FILE_ERROR_IO
+  let failGetSize = false;
+  let closedCount = 0;
+
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle(name) {
+              if (name.endsWith(".meta")) {
+                throw new Error("no meta");
+              }
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize() {
+                      if (failGetSize) throw new Error("getSize boom");
+                      return 4096;
+                    },
+                    truncate() {},
+                    read() {
+                      return readReturn;
+                    },
+                    write(buf) {
+                      return buf.byteLength;
+                    },
+                    flush() {},
+                    close() {
+                      closedCount += 1;
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import(
+      `../runtime/private-display/OpfsBlockWorker.js?readerr=${Date.now()}`
+    );
+
+    // Failed open rolls back and leaves handle closed
+    failGetSize = true;
+    await handleOpfsWorkerMessage({ id: 1, op: "open", name: "err.img", totalBytes: 4096, sparse: true });
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /getSize boom/);
+    assert.equal(closedCount, 1);
+
+    await handleOpfsWorkerMessage({ id: 2, op: "read", offset: 0, length: 512 });
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /not open/);
+
+    // Successful open, then negative (-16) and unsigned (0xfffffff0) read error propagation
+    failGetSize = false;
+    await handleOpfsWorkerMessage({ id: 3, op: "open", name: "err.img", totalBytes: 4096, sparse: true });
+    assert.equal(replies.at(-1).ok, true);
+
+    readReturn = -16;
+    await handleOpfsWorkerMessage({ id: 4, op: "read", offset: 0, length: 512 });
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /FILE_ERROR_IO/);
+
+    readReturn = 0xfffffff0;
+    await handleOpfsWorkerMessage({ id: 5, op: "read", offset: 0, length: 512 });
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /FILE_ERROR_IO/);
+
+    await handleOpfsWorkerMessage({ id: 6, op: "close" });
+    assert.equal(replies.at(-1).ok, true);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});

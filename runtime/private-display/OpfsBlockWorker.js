@@ -298,10 +298,7 @@ export async function handleOpfsWorkerMessage(msg) {
           } catch {
             // ignore close error before reopen
           }
-          syncHandle = null;
-          fileHandle = null;
-          dirtySinceFlush = false;
-          metaDirty = false;
+          clearWorkerState();
         }
       }
       const root = await navigator.storage.getDirectory();
@@ -375,8 +372,7 @@ export async function handleOpfsWorkerMessage(msg) {
         } catch {
           // ignore
         }
-        syncHandle = null;
-        fileHandle = null;
+        clearWorkerState();
         throw openErr;
       }
       return;
@@ -455,8 +451,15 @@ export async function handleOpfsWorkerMessage(msg) {
       const scratchView = getScratchView(length);
       readOpts.at = offset;
       const bytesRead = syncHandle.read(scratchView, readOpts);
+      if (bytesRead < 0 || bytesRead > length) {
+        const signed = bytesRead | 0;
+        const errName = FILE_ERROR_NAMES[signed] ?? "FILE_ERROR_UNKNOWN";
+        throw new Error(
+          `OpfsBlockWorker read failed at ${offset}: ${errName} (${signed}, raw=${bytesRead}, requested=${length})`,
+        );
+      }
       if (bytesRead < length) {
-        scratchView.fill(0, Math.max(0, bytesRead), length);
+        scratchView.fill(0, bytesRead, length);
       }
       const out = scratchView.slice(0, length);
       transferList[0] = out.buffer;
