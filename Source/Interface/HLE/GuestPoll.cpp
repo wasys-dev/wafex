@@ -24,7 +24,19 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#if defined(ARCHITECTURE_wasm64)
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+#endif
+
 namespace {
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
+
 struct X86KernelTimespec64 {
   std::int64_t Seconds;
   std::int64_t Nanoseconds;
@@ -199,6 +211,8 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   if (HostSignalMask != nullptr) {
     EffectiveSignalMask = TemporarySignalMaskScope.HostMask();
     EffectiveHostSignalMask = &EffectiveSignalMask;
+  } else {
+    FlushDeferredHostSignalMask();
   }
   errno = 0;
   const long RawResult =

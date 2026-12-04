@@ -141,6 +141,32 @@ int main() {
         Ok &= Expect(Src.find("std::malloc") == std::string::npos,
                      "SignalQueue has no std::malloc");
       }
+
+      const char* const FlushBoundaryFiles[] = {
+        "Source/Interface/HLE/GuestFork.cpp",
+        "Source/Interface/HLE/GuestSignalWait.cpp",
+        "Source/Interface/HLE/GuestPoll.cpp",
+        "Source/Interface/HLE/GuestPselect.cpp",
+        "Source/Interface/HLE/GuestSelect.cpp",
+        "Source/Interface/HLE/GuestEpollWait.cpp",
+      };
+      for (const char* RelPath : FlushBoundaryFiles) {
+        const std::string FilePath = TestFile.substr(0, Pos) + RelPath;
+        FILE* BoundaryFP = std::fopen(FilePath.c_str(), "rb");
+        Ok &= Expect(BoundaryFP != nullptr, RelPath);
+        if (BoundaryFP != nullptr) {
+          std::string BoundarySrc;
+          char Buf[4096];
+          while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), BoundaryFP)) {
+            BoundarySrc.append(Buf, N);
+          }
+          std::fclose(BoundaryFP);
+          Ok &= Expect(BoundarySrc.find("FEXWasmFlushDeferredHostSignalMask") != std::string::npos,
+                       RelPath);
+          Ok &= Expect(BoundarySrc.find("defined(ARCHITECTURE_wasm64)") != std::string::npos,
+                       RelPath);
+        }
+      }
     }
   }
 
