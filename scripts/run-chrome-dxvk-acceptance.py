@@ -880,6 +880,18 @@ def evaluate_acceptance(
         summary["input_status"] = input_status_str
     if input_summary is not None:
         summary["input_summary"] = input_summary
+    startup_split_summary = extract_startup_split_summary(
+        "\n".join(
+            [
+                str(payload.get("console_text") or ""),
+                str(payload.get("log_text") or ""),
+                *[str(rs.get("console_text") or "") for rs in round_summaries if isinstance(rs, dict)],
+            ]
+        ),
+        payload=payload,
+    )
+    if startup_split_summary is not None:
+        summary["startup_split"] = startup_split_summary
     host_mem = payload.get("host_mem") if isinstance(payload.get("host_mem"), dict) else payload.get("hostMem")
     if isinstance(host_mem, dict) and host_mem:
         summary["host_mem"] = host_mem
@@ -1806,6 +1818,56 @@ def summarize_host_mem(
     return out
 
 
+_SPLIT_NOOP_EXIT_DT_RE = re.compile(r"\bSPLIT_NOOP_EXIT\b[^\r\n]*\bdt_ms=(\d+)")
+_SPLIT_WIN_EXIT_DT_RE = re.compile(r"\bSPLIT_WIN_EXIT\b[^\r\n]*\bdt_ms=(\d+)")
+_STARTUP_SPLIT_OK_RE = re.compile(r"\bSTARTUP_SPLIT_OK\b([^\r\n]*)")
+
+
+def extract_startup_split_summary(text: str, payload: dict[str, object] | None = None) -> dict[str, object] | None:
+    """Extract startup_split timing fields (noop_ms, win_ms, win_overhead_ms, ok) from payload/console text."""
+    existing = None
+    if isinstance(payload, dict):
+        cand = payload.get("startup_split") if isinstance(payload.get("startup_split"), dict) else payload.get("startupSplit")
+        if isinstance(cand, dict) and cand:
+            existing = dict(cand)
+    noop_ms: int | None = None
+    win_ms: int | None = None
+    ok_flag = bool(re.search(r"\bSTARTUP_SPLIT_OK\b", text))
+
+    if m_ok := _STARTUP_SPLIT_OK_RE.search(text):
+        tail = m_ok.group(1)
+        if m_n := re.search(r"\bnoop_ms=(\d+)", tail):
+            noop_ms = int(m_n.group(1))
+        if m_w := re.search(r"\bwin_ms=(\d+)", tail):
+            win_ms = int(m_w.group(1))
+    if noop_ms is None and (m_noop := _SPLIT_NOOP_EXIT_DT_RE.search(text)):
+        noop_ms = int(m_noop.group(1))
+    if win_ms is None and (m_win := _SPLIT_WIN_EXIT_DT_RE.search(text)):
+        win_ms = int(m_win.group(1))
+
+    if existing is None and noop_ms is None and win_ms is None and not ok_flag:
+        return None
+
+    out: dict[str, object] = existing if existing is not None else {}
+    if noop_ms is not None and out.get("noop_ms") is None:
+        out["noop_ms"] = noop_ms
+    if win_ms is not None and out.get("win_ms") is None:
+        out["win_ms"] = win_ms
+    if out.get("ok") is None:
+        out["ok"] = ok_flag
+    n_val = out.get("noop_ms")
+    w_val = out.get("win_ms")
+    if (
+        out.get("win_overhead_ms") is None
+        and isinstance(n_val, int)
+        and not isinstance(n_val, bool)
+        and isinstance(w_val, int)
+        and not isinstance(w_val, bool)
+    ):
+        out["win_overhead_ms"] = w_val - n_val
+    return out
+
+
 def should_dispatch_input_probe(
     console_lines: list[str],
     round_console_start: int = 0,
@@ -1959,7 +2021,7 @@ def maybe_dispatch_input_probe(
     get_now = now_fn if callable(now_fn) else time.monotonic
     now = float(get_now())
     if cur_attempts > 0 and last_dispatch_ts_by_round is not None:
-        if now - last_dispatch_ts_by_round.get(cur_round, 0.0) < min_retry_interval_s:
+        if cur_round in last_dispatch_ts_by_round and (now - last_dispatch_ts_by_round[cur_round]) < min_retry_interval_s:
             return False
     try:
         if dispatch_input_probe_cdp(cdp_session, page):
