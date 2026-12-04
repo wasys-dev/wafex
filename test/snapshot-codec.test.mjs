@@ -98,3 +98,43 @@ test("decodeMemorySnapshot rejects bad magic, CRC-32 corruption, metadata mismat
   new DataView(truncated.buffer).setUint32(20, newCrc, true);
   assert.throws(() => decodeMemorySnapshot(truncated), /payload size mismatch/);
 });
+
+test("encodeMemorySnapshot and decodeMemorySnapshot round-trip 16 MiB SharedArrayBuffer with tight sparse compression", () => {
+  const size = 16 * 1024 * 1024;
+  const pageSize = 4096;
+  const sab = new SharedArrayBuffer(size);
+  const srcView = new Uint8Array(sab);
+
+  // Dirty only 2 pages in the 16 MiB SharedArrayBuffer.
+  srcView[12 * pageSize + 7] = 0xab;
+  srcView[3000 * pageSize + 4095] = 0xcd;
+
+  const encoded = encodeMemorySnapshot(srcView, {
+    fingerprint: "fp-sab-16m",
+    diskUid: "uid-sab",
+    diskWriteGeneration: 1,
+  });
+  assert.ok(encoded.byteLength < 100_000, `expected < 100,000 bytes, got ${encoded.byteLength}`);
+
+  // Copy encoded into a SharedArrayBuffer as well to verify Blink-WebIDL-safe decode from SAB.
+  const encodedSab = new SharedArrayBuffer(encoded.byteLength);
+  const encodedSabView = new Uint8Array(encodedSab);
+  encodedSabView.set(encoded);
+
+  const restoreSab = new SharedArrayBuffer(size);
+  const restoreView = new Uint8Array(restoreSab);
+  restoreView.fill(0x55);
+
+  const decoded = decodeMemorySnapshot(encodedSabView, {
+    expectedFingerprint: "fp-sab-16m",
+    expectedDiskUid: "uid-sab",
+    expectedDiskWriteGeneration: 1,
+    target: restoreView,
+  });
+  assert.deepEqual(decoded.pages, [12, 3000]);
+  assert.equal(decoded.meta.nonZeroPages, 2);
+  assert.equal(restoreView[0], 0);
+  assert.equal(restoreView[12 * pageSize + 7], 0xab);
+  assert.equal(restoreView[3000 * pageSize + 4095], 0xcd);
+  assert.equal(restoreView[size - 1], 0);
+});
