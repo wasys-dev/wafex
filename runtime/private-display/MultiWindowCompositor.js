@@ -81,7 +81,8 @@ export function createMultiWindowCompositor(options = {}) {
   }
 
   function onSurfaceCreate(ev) {
-    const { handle, width, height, title } = ev || {};
+    if (!ev) return false;
+    const { handle, width, height, title } = ev;
     if (
       !Number.isInteger(handle) ||
       handle <= 0 ||
@@ -204,7 +205,10 @@ export function createMultiWindowCompositor(options = {}) {
         if (srcOff === 0 && pixels.byteLength === copyBytes) {
           win.pixels.set(pixels, dstOff);
         } else {
-          win.pixels.set(pixels.subarray(srcOff, srcOff + copyBytes), dstOff);
+          const winPixels = win.pixels;
+          for (let b = 0; b < copyBytes; b += 1) {
+            winPixels[dstOff + b] = pixels[srcOff + b];
+          }
         }
       } else if (x >= 0) {
         const copyW = Math.min(width, Math.max(0, win.width - x));
@@ -247,7 +251,10 @@ export function createMultiWindowCompositor(options = {}) {
   }
 
   function onSurfaceDestroy(ev) {
-    const { handle } = ev || {};
+    const handle = ev?.handle;
+    if (handle === undefined) {
+      return false;
+    }
     const win = windows.get(handle);
     if (!win) {
       return false;
@@ -268,6 +275,11 @@ export function createMultiWindowCompositor(options = {}) {
       win.wrapper.remove();
     }
     win.pixels = null;
+    win.presenter = null;
+    win.wrapper = null;
+    win.titleBar = null;
+    win.titleEl = null;
+    win.canvas = null;
     windows.delete(handle);
     if (handle === lastWinHandle) {
       lastWinHandle = -1;
@@ -314,6 +326,7 @@ export function createMultiWindowCompositor(options = {}) {
   }
 
   function destroy() {
+    activeHandle = null;
     while (windows.size > 0) {
       const handle = windows.keys().next().value;
       onSurfaceDestroy({ handle });
