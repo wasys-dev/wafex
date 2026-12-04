@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -383,6 +384,17 @@ int main() {
     auto GapMap = FEX::HLE::PrepareWasmAnonymousMapping(AddressSpace, NoReplaceBase + 8192ULL, 8192ULL, 0, false, true, false);
     CHECK(GapMap.has_value());
     CHECK(AddressSpace.PublishMappings(std::move(GapMap->Prepared)) == 0);
+
+    // MapBacking bounds, alignment, overflow, and protection checks.
+    CHECK(AddressSpace.MapBacking(0x40001000ULL, 0x40001000ULL, 0, WasmGuestAddressSpace::Read, false) == -EINVAL);
+    CHECK(AddressSpace.MapBacking(0x40001001ULL, 0x40001001ULL, 4096ULL, WasmGuestAddressSpace::Read, false) == -EINVAL);
+    CHECK(AddressSpace.MapBacking(std::numeric_limits<uint64_t>::max() - 4095ULL, 0x40001000ULL, 8192ULL,
+                                  WasmGuestAddressSpace::Read, false) == -EINVAL);
+    CHECK(AddressSpace.MapBacking(0x40001000ULL, std::numeric_limits<uint64_t>::max() - 4095ULL, 8192ULL,
+                                  WasmGuestAddressSpace::Read, false) == -EINVAL);
+    CHECK(AddressSpace.MapBacking(0x40001000ULL, 0x40001000ULL, 4096ULL,
+                                  WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, false, {},
+                                  WasmGuestAddressSpace::Read) == -EACCES);
   }
 
   return 0;
