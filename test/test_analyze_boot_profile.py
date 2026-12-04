@@ -2217,6 +2217,46 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(sp["pre_window_s"], 401.5)
         self.assertEqual(sp["win_overhead_ms"], 397500)
 
+    def test_per_tid_breakdown_and_compare(self):
+        base_log = "\n".join(
+            [
+                "[fex-sample] tid=77 dt_ms=2000 reason=1 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x12a3f0",
+                "[fex-sample] tid=77 dt_ms=500 reason=1 mod=/opt/wine/lib/wine/x86_64-unix/ntdll.so+0x100",
+                "[fex-slow-sys] tid=83 ms=12000 sys=0 rip=0x1 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x7c008",
+                "[fex-sample] tid=83 dt_ms=300 reason=1 mod=/opt/wine/lib/wine/x86_64-unix/win32u.so+0x42",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "[fex-sample] tid=77 dt_ms=800 reason=1 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x12a3f0",
+                "[fex-slow-sys] tid=83 ms=4000 sys=0 rip=0x1 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x7c008",
+            ]
+        )
+        base_rep = mod.parse_boot_log_text(base_log)
+        opt_rep = mod.parse_boot_log_text(opt_log)
+
+        by_tid = {r["tid"]: r for r in base_rep["per_tid_breakdown"]}
+        self.assertEqual(by_tid["77"]["sample_hits"], 2)
+        self.assertEqual(by_tid["77"]["sample_dt_ms"], 2500)
+        self.assertEqual(by_tid["77"]["top_sample_module"], "libc.so.6")
+        self.assertEqual(by_tid["77"]["slow_sys_hits"], 0)
+        self.assertEqual(by_tid["83"]["slow_sys_hits"], 1)
+        self.assertEqual(by_tid["83"]["slow_sys_ms"], 12000)
+        self.assertEqual(by_tid["83"]["top_slow_sys_module"], "libc.so.6")
+        self.assertEqual(by_tid["83"]["top_sample_module"], "win32u.so")
+
+        md = mod.format_markdown_report(base_rep)
+        self.assertIn("### Per-TID Breakdown", md)
+        self.assertIn("| 83 | 1 | 300 | `win32u.so` | 1 | 12000 | `libc.so.6` |", md)
+
+        comp = mod.compare_reports(base_rep, opt_rep)
+        comp_by_tid = {r["tid"]: r for r in comp["per_tid_breakdown"]}
+        self.assertEqual(comp_by_tid["77"]["sample_dt_ms_delta"], -1700)
+        self.assertEqual(comp_by_tid["83"]["slow_sys_ms_delta"], -8000)
+        comp_md = mod.format_compare_markdown(comp)
+        self.assertIn("### Per-TID Breakdown", comp_md)
+        self.assertIn("12000ms -> 4000ms (-8000ms)", comp_md)
+
 
 if __name__ == "__main__":
     unittest.main()
