@@ -39,6 +39,7 @@ static_assert(alignof(LSMContextHeader) == alignof(std::uint64_t));
 constexpr std::uint32_t LSMAttrUndefined = 0;
 constexpr std::uint32_t LSMFlagSingle = 1;
 constexpr std::size_t LSMSetMaxSize = 4096;
+constexpr std::size_t kStackLSMBytes = 512;
 
 using OwnedBuffer = std::unique_ptr<std::byte, decltype(&std::free)>;
 
@@ -187,6 +188,22 @@ OwnedBuffer AllocateZeroed(std::size_t Size) noexcept {
   return OwnedBuffer {Memory, &std::free};
 }
 
+bool AllocateZeroedOrStack(std::size_t Size, std::byte* StackBuffer, std::size_t StackCapacity, OwnedBuffer& HeapBuffer,
+                           std::byte*& OutputPtr) noexcept {
+  OutputPtr = nullptr;
+  if (Size == 0) {
+    return true;
+  }
+  if (Size <= StackCapacity) {
+    std::memset(StackBuffer, 0, Size);
+    OutputPtr = StackBuffer;
+    return true;
+  }
+  HeapBuffer = AllocateZeroed(Size);
+  OutputPtr = HeapBuffer.get();
+  return OutputPtr != nullptr;
+}
+
 std::uint64_t GetSelfAttr(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Attr, std::uint64_t GuestContext, std::uint64_t GuestSize,
                           std::uint32_t Flags) noexcept {
   if (Frame == nullptr) {
@@ -251,13 +268,15 @@ std::uint64_t GetSelfAttr(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Att
   // successful-record prefix that the kernel produced for this call.
   const std::size_t BufferCapacity = GuestCapacity;
   const std::size_t BackingCapacity = Flags == LSMFlagSingle ? std::max(BufferCapacity, sizeof(LSMContextHeader)) : BufferCapacity;
-  OwnedBuffer Buffer = AllocateZeroed(BackingCapacity);
-  if (BackingCapacity != 0 && !Buffer) {
+  alignas(8) std::byte StackBuffer[kStackLSMBytes];
+  OwnedBuffer HeapBuffer {nullptr, &std::free};
+  std::byte* BufferPtr = nullptr;
+  if (!AllocateZeroedOrStack(BackingCapacity, StackBuffer, sizeof(StackBuffer), HeapBuffer, BufferPtr)) {
     return ErrorResult(ENOMEM);
   }
 
   alignas(8) std::array<std::byte, 1> EmptyOutput {};
-  std::byte* Output = Buffer ? Buffer.get() : EmptyOutput.data();
+  std::byte* Output = BufferPtr != nullptr ? BufferPtr : EmptyOutput.data();
   if (Flags == LSMFlagSingle) {
     std::memcpy(Output, &Selector, sizeof(Selector));
   }
@@ -324,8 +343,10 @@ std::uint64_t ListModules(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
   }
 
   for (;;) {
-    OwnedBuffer Buffer = AllocateZeroed(RequiredSize);
-    if (RequiredSize != 0 && !Buffer) {
+    alignas(8) std::byte StackBuffer[kStackLSMBytes];
+    OwnedBuffer HeapBuffer {nullptr, &std::free};
+    std::byte* BufferPtr = nullptr;
+    if (!AllocateZeroedOrStack(RequiredSize, StackBuffer, sizeof(StackBuffer), HeapBuffer, BufferPtr)) {
       if (CopyToGuest(GuestSize, &RequiredSize, sizeof(RequiredSize)) != 0) {
         return ErrorResult(EFAULT);
       }
@@ -333,7 +354,7 @@ std::uint64_t ListModules(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
     }
 
     std::uint32_t OutputSize = RequiredSize;
-    auto* IDs = reinterpret_cast<std::uint64_t*>(Buffer.get());
+    auto* IDs = reinterpret_cast<std::uint64_t*>(BufferPtr);
     const std::uint64_t Result = RawListModules(IDs, &OutputSize, Flags);
     const auto SignedResult = static_cast<std::int64_t>(Result);
     if (SignedResult == -E2BIG && OutputSize > RequiredSize && OutputSize <= GuestCapacity) {
@@ -348,7 +369,7 @@ std::uint64_t ListModules(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
       if (OutputSize > RequiredSize) {
         return ErrorResult(EIO);
       }
-      const int CopyError = CopyModuleIDsToGuest(GuestIDs, Buffer.get(), OutputSize);
+      const int CopyError = CopyModuleIDsToGuest(GuestIDs, BufferPtr, OutputSize);
       if (CopyError != 0) {
         return ErrorResult(CopyError);
       }
