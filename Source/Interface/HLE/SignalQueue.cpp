@@ -16,6 +16,8 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <sys/syscall.h>
@@ -47,6 +49,64 @@ namespace {
     SignalBit(SIGSEGV) | SignalBit(SIGBUS) | SignalBit(SIGILL) | SignalBit(SIGFPE) | SignalBit(SIGTRAP)};
   thread_local SignalMaskCache CachedAppliedHostSignalMask {};
 
+  bool IsSigmaskTraceEnabled() noexcept {
+    const char* Val = std::getenv("FEX_WASM_TRACE_SIGMASK");
+    return Val != nullptr && std::strcmp(Val, "1") == 0;
+  }
+
+  const bool TraceSigmaskEnabled = IsSigmaskTraceEnabled();
+  std::atomic<uint64_t> TotalLazySkippedCount {0};
+  std::atomic<uint64_t> TotalStrictAppliedCount {0};
+  std::atomic<uint64_t> TotalLazyAppliedCount {0};
+  std::atomic<uint64_t> TotalFlushCount {0};
+  std::atomic<uint64_t> TotalUncoveredMaskBits {0};
+
+  struct ThreadSigmaskStatsGuard final {
+    SignalMaskCacheStats Stats {};
+    ~ThreadSigmaskStatsGuard() {
+      if (!TraceSigmaskEnabled) {
+        return;
+      }
+      if (Stats.LazySkippedCount != 0) {
+        TotalLazySkippedCount.fetch_add(Stats.LazySkippedCount, std::memory_order_relaxed);
+      }
+      if (Stats.StrictAppliedCount != 0) {
+        TotalStrictAppliedCount.fetch_add(Stats.StrictAppliedCount, std::memory_order_relaxed);
+      }
+      if (Stats.LazyAppliedCount != 0) {
+        TotalLazyAppliedCount.fetch_add(Stats.LazyAppliedCount, std::memory_order_relaxed);
+      }
+      if (Stats.FlushCount != 0) {
+        TotalFlushCount.fetch_add(Stats.FlushCount, std::memory_order_relaxed);
+      }
+      if (Stats.UncoveredMaskBits != 0) {
+        TotalUncoveredMaskBits.fetch_or(Stats.UncoveredMaskBits, std::memory_order_relaxed);
+      }
+    }
+  };
+
+  struct ProcessSigmaskTraceReporter final {
+    ~ProcessSigmaskTraceReporter() {
+      if (!TraceSigmaskEnabled) {
+        return;
+      }
+      std::fprintf(stderr,
+                   "[fex-sigmask] lazy_skipped=%llu strict_applied=%llu lazy_applied=%llu flushes=%llu uncovered_bits=0x%llx\n",
+                   static_cast<unsigned long long>(TotalLazySkippedCount.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(TotalStrictAppliedCount.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(TotalLazyAppliedCount.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(TotalFlushCount.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(TotalUncoveredMaskBits.load(std::memory_order_relaxed)));
+    }
+  };
+
+  const ProcessSigmaskTraceReporter SigmaskTraceReporter {};
+  thread_local ThreadSigmaskStatsGuard ThreadSigmaskStats {};
+
+  SignalMaskCacheStats* ActiveSigmaskStats() noexcept {
+    return TraceSigmaskEnabled ? &ThreadSigmaskStats.Stats : nullptr;
+  }
+
   uint64_t GetContextSignalMask(const ucontext_t* Context) {
     uint64_t Mask {};
     std::memcpy(&Mask, &Context->uc_sigmask, sizeof(Mask));
@@ -68,7 +128,7 @@ namespace {
   }
 
   void ApplyHostSignalMask(uint64_t Mask) {
-    if (!CachedAppliedHostSignalMask.ShouldApplyStrict(Mask)) {
+    if (!CachedAppliedHostSignalMask.ShouldApplyStrict(Mask, ActiveSigmaskStats())) {
       return;
     }
     CommitHostSignalMaskSyscall(Mask);
@@ -132,14 +192,14 @@ void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask) {
 }
 
 void FEXWasmApplyHostSignalMaskIfChanged(uint64_t HostMask, uint64_t InstalledHostHandlerMask) {
-  if (!CachedAppliedHostSignalMask.ShouldApplyLazy(HostMask, InstalledHostHandlerMask)) {
+  if (!CachedAppliedHostSignalMask.ShouldApplyLazy(HostMask, InstalledHostHandlerMask, ActiveSigmaskStats())) {
     return;
   }
   CommitHostSignalMaskSyscall(HostMask);
 }
 
 void FEXWasmFlushDeferredHostSignalMask() {
-  const auto PendingMask = CachedAppliedHostSignalMask.TakeDeferredMaskToFlush();
+  const auto PendingMask = CachedAppliedHostSignalMask.TakeDeferredMaskToFlush(ActiveSigmaskStats());
   if (!PendingMask.has_value()) {
     return;
   }
