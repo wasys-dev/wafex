@@ -73,6 +73,66 @@ RE_WASM_TRAP_FRAME = re.compile(r"\bat\s+(?:(.+?)\s+\((wasm://wasm/[^\s)]+)\)|(w
 
 RE_KV = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
 
+X64_SYSCALL_NAMES: dict[str, str] = {
+    "0": "read",
+    "1": "write",
+    "2": "open",
+    "3": "close",
+    "4": "stat",
+    "5": "fstat",
+    "6": "lstat",
+    "7": "poll",
+    "8": "lseek",
+    "9": "mmap",
+    "10": "mprotect",
+    "11": "munmap",
+    "12": "brk",
+    "13": "rt_sigaction",
+    "14": "rt_sigprocmask",
+    "16": "ioctl",
+    "17": "pread64",
+    "18": "pwrite64",
+    "19": "readv",
+    "20": "writev",
+    "21": "access",
+    "22": "pipe",
+    "23": "select",
+    "24": "sched_yield",
+    "30": "shmat",
+    "39": "getpid",
+    "44": "sendto",
+    "45": "recvfrom",
+    "46": "sendmsg",
+    "47": "recvmsg",
+    "56": "clone",
+    "57": "fork",
+    "59": "execve",
+    "61": "wait4",
+    "72": "fcntl",
+    "78": "getdents",
+    "89": "readlink",
+    "186": "gettid",
+    "202": "futex",
+    "217": "getdents64",
+    "228": "clock_gettime",
+    "230": "clock_nanosleep",
+    "232": "epoll_wait",
+    "257": "openat",
+    "262": "newfstatat",
+    "270": "pselect6",
+    "271": "ppoll",
+    "290": "eventfd2",
+    "293": "pipe2",
+    "302": "prlimit64",
+    "332": "statx",
+    "435": "clone3",
+    "437": "openat2",
+}
+
+
+def syscall_name(sys_nr: str) -> str | None:
+    return X64_SYSCALL_NAMES.get(str(sys_nr))
+
 
 def normalize_module(raw_mod: str | None) -> str:
     if not raw_mod:
@@ -270,6 +330,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
     spin_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "syscalls": 0})
     sample_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "dt_ms": 0})
+    sample_sys_hits: dict[str, int] = defaultdict(int)
     mmap_eexist_by_tid: dict[str, int] = defaultdict(int)
     mmap_eexist_by_mod: dict[str, int] = defaultdict(int)
     total_mmap_events = 0
@@ -685,6 +746,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             dt_ms = _safe_int(kv.get("dt_ms"), 0)
             sample_by_mod[mod]["hits"] += 1
             sample_by_mod[mod]["dt_ms"] += dt_ms
+            if kv.get("reason") == "1" and kv.get("sys"):
+                sample_sys_hits[kv["sys"]] += 1
             if current_split_phase in split_phase_stats:
                 ps = split_phase_stats[current_split_phase]
                 ps["sample_hits"] += 1
@@ -1045,6 +1108,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "total_dt_ms": sum(v["dt_ms"] for v in sample_list),
             "by_module": sample_list,
             "top5": sample_top5,
+            **(
+                {
+                    "by_sys": [
+                        {"sys": s, "name": syscall_name(s), "hits": cnt}
+                        for s, cnt in sorted(sample_sys_hits.items(), key=lambda kv: (-kv[1], kv[0]))
+                    ]
+                }
+                if sample_sys_hits
+                else {}
+            ),
         },
         "mmap": {
             "total_events": total_mmap_events,
@@ -1546,6 +1619,9 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"| {row['sys']} | {row['ms']} | {row['count']} | {row['max_ms']} |")
     if not report.get("slow_sys_by_nr"):
         lines.append("| - | 0 | 0 | 0 |")
+    slow_names = [f"{r['sys']}={syscall_name(r['sys'])}" for r in report.get("slow_sys_by_nr", [])[:5] if syscall_name(r["sys"])]
+    if slow_names:
+        lines.append(f"- syscall_names: `{', '.join(slow_names)}`")
 
     lines += [
         "",
@@ -1557,6 +1633,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"| `{row['module']}` | {row['hits']} | {row['dt_ms']} |")
     if not report["sample"]["by_module"]:
         lines.append("| (none) | 0 | 0 |")
+    if report["sample"].get("by_sys"):
+        lines += [
+            "",
+            "### `[fex-sample]` Top-5 Syscalls (reason=1)",
+            "| sys | name | hits |",
+            "| ---: | --- | ---: |",
+        ]
+        for srow in report["sample"]["by_sys"][:5]:
+            lines.append(f"| {srow['sys']} | {srow.get('name') or '-'} | {srow['hits']} |")
 
     lines += [
         "",
@@ -1921,6 +2006,9 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
                 f"| `{entry['sys']}` | {entry['baseline_ms']}ms ({entry['baseline_count']}x) | "
                 f"{entry['optimized_ms']}ms ({entry['optimized_count']}x) | {entry['delta_ms']:+d}ms |"
             )
+        top3_names = [f"{e['sys']}={syscall_name(e['sys'])}" for e in top3 if syscall_name(e["sys"])]
+        if top3_names:
+            lines.append(f"- syscall_names: `{', '.join(top3_names)}`")
     return "\n".join(lines)
 
 

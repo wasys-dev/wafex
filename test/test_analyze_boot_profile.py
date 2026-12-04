@@ -1665,6 +1665,33 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(comp["x_errors"], {"baseline": 1, "optimized": 0, "delta": -1})
         self.assertIn("- x_errors: `1` -> `0` (delta `-1`)", mod.format_compare_markdown(comp))
 
+    def test_syscall_names_and_sample_reason1_breakdown(self) -> None:
+        log = "\n".join(
+            [
+                "[+  1.00s] [fex-slow-sys] tid=10 ms=5000 sys=202 mod=ntdll.so+0x1",
+                "[+  2.00s] [fex-slow-sys] tid=10 ms=2000 sys=435 mod=libc.so.6+0x2",
+                "[+  3.00s] [fex-sample] tid=10 dt_ms=2000 reason=1 sys=14 mod=libc.so.6+0x3",
+                "[+  4.00s] [fex-sample] tid=10 dt_ms=2000 reason=1 sys=14 mod=libc.so.6+0x3",
+                "[+  5.00s] [fex-sample] tid=10 dt_ms=2000 reason=1 sys=262 mod=libc.so.6+0x4",
+                "[+  6.00s] [fex-sample] tid=10 dt_ms=2000 reason=0 sys=30 mod=ntdll.so+0x5",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        self.assertEqual(
+            rep["sample"]["by_sys"],
+            [
+                {"sys": "14", "name": "rt_sigprocmask", "hits": 2},
+                {"sys": "262", "name": "newfstatat", "hits": 1},
+            ],
+        )
+        md = mod.format_markdown_report(rep)
+        self.assertIn("- syscall_names: `202=futex, 435=clone3`", md)
+        self.assertIn("### `[fex-sample]` Top-5 Syscalls (reason=1)", md)
+        self.assertIn("| 14 | rt_sigprocmask | 2 |", md)
+        self.assertIn("| 262 | newfstatat | 1 |", md)
+        comp = mod.compare_reports(rep, mod.parse_boot_log_text(""))
+        self.assertIn("- syscall_names: `202=futex, 435=clone3`", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()
