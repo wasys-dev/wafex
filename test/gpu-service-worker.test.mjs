@@ -520,3 +520,73 @@ test("GpuServiceWorker MRU-caches lastCtrlView on consecutive submits", async ()
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker detach_client destroys leaked GPU contexts and clears ctrlViewCache", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+  let port1Closed = false;
+  let port1 = null;
+  let port2 = null;
+
+  try {
+    globalThis.self = {
+      postMessage() {},
+      close() {},
+      onmessage: null,
+    };
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: undefined });
+    globalThis.OffscreenCanvas = undefined;
+    globalThis.fetch = undefined;
+
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?detach=${Date.now()}_${Math.random()}`);
+    port1 = { onmessage: null, start() {}, close() { port1Closed = true; } };
+    port2 = { onmessage: null, start() {}, close() {} };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port: port1 } });
+    await globalThis.self.onmessage({ data: { type: "attach_client", port: port2 } });
+
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const hdr = new DataView(mem.buffer, 1024, 32);
+    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(8, 32, true);
+    hdr.setUint32(12, 4096 - 32, true);
+
+    const ctrl1 = new Int32Array(new SharedArrayBuffer(16));
+    port1.onmessage({
+      data: {
+        op: "context_create",
+        dispHandle: 1,
+        cmdRingPtr: 1024n,
+        cmdRingBytes: 4096,
+        stagingPtr: 0n,
+        stagingBytes: 0,
+        memory: mem,
+        ctrl: ctrl1.buffer,
+      },
+    });
+    const leakedHandle = Atomics.load(ctrl1, 1);
+    assert.ok(leakedHandle > 0);
+
+    // Detach port1 without calling context_destroy: leakedHandle must be destroyed
+    await globalThis.self.onmessage({ data: { type: "detach_client", port: port1 } });
+    assert.equal(port1Closed, true);
+    assert.equal(port1.onmessage, null);
+
+    // Submitting to leakedHandle from port2 returns -EBADF (-9)
+    const ctrl2 = new Int32Array(new SharedArrayBuffer(16));
+    port2.onmessage({ data: { op: "submit", ctxHandle: leakedHandle, writeOffset: 0, flags: 0, ctrl: ctrl2.buffer } });
+    assert.equal(Atomics.load(ctrl2, 1), -9);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    if (port1) port1.onmessage = null;
+    if (port2) port2.onmessage = null;
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});
