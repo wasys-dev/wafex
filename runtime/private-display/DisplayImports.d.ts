@@ -124,7 +124,7 @@ export function createDisplayImports(options: {
   } | undefined;
   writeSurfaceRgba(
     handle: number,
-    rgbaPixels: Uint8Array,
+    rgbaPixels: Uint8Array | Uint32Array,
     x?: number,
     y?: number,
     w?: number,

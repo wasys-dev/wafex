@@ -51,6 +51,15 @@ export type OpfsWorkerRequest =
       op: "close";
     };
 
+export interface OpfsWorkerOpenReply {
+  id: number;
+  ok: true;
+  existingSize: number;
+  needsSeed: boolean;
+  uid: string;
+  writeGeneration: number;
+}
+
 export interface OpfsWorkerReadReply {
   id: number;
   ok: true;
@@ -67,6 +76,14 @@ export interface OpfsWorkerWriteReply {
   skippedZeroWrite?: boolean;
 }
 
+export interface OpfsWorkerFlushReply {
+  id: number;
+  ok: true;
+  skipped: boolean;
+  uid: string;
+  writeGeneration: number;
+}
+
 export interface OpfsWorkerSnapshotStateReply {
   id: number;
   ok: true;
@@ -76,6 +93,26 @@ export interface OpfsWorkerSnapshotStateReply {
   dirtySinceFlush: boolean;
   sealed: boolean;
   skippedZeroWrites: number;
+}
+
+export interface OpfsWorkerSealSnapshotReply {
+  id: number;
+  ok: true;
+  uid: string;
+  writeGeneration: number;
+  totalBytes: number;
+}
+
+export interface OpfsWorkerFinalizeSeedReply {
+  id: number;
+  ok: true;
+  size: number;
+}
+
+export interface OpfsWorkerErrorReply {
+  id: number;
+  ok: false;
+  error: string;
 }
 
 export function handleOpfsWorkerMessage(msg: OpfsWorkerRequest): Promise<void>;

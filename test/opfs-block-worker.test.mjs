@@ -1197,3 +1197,89 @@ test("OpfsBlockWorker propagates negative/unsigned FILE_ERROR on read and rolls 
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockWorker flush with finalizeTotalBytes truncates+flushes when clean and skips redundant flush when matching", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const replies = [];
+  let currentSize = 1024;
+  let flushCalls = 0;
+
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle(name) {
+              if (name.endsWith(".meta")) {
+                throw new Error("no meta");
+              }
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => currentSize,
+                    truncate(sz) {
+                      currentSize = sz;
+                    },
+                    read() {
+                      return 0;
+                    },
+                    write(buf) {
+                      return buf.byteLength;
+                    },
+                    flush() {
+                      flushCalls += 1;
+                    },
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import(
+      `../runtime/private-display/OpfsBlockWorker.js?flushtrunc=${Date.now()}`
+    );
+
+    await handleOpfsWorkerMessage({
+      id: 1,
+      op: "open",
+      name: "flush-trunc.img",
+      totalBytes: 4096,
+      sparse: true,
+      deferFinalize: true,
+    });
+    const flushesAfterOpen = flushCalls;
+
+    // Clean flush with finalizeTotalBytes != currentSize -> truncates and flushes (skipped: false)
+    await handleOpfsWorkerMessage({ id: 2, op: "flush", finalizeTotalBytes: 4096 });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(replies.at(-1).skipped, false);
+    assert.equal(currentSize, 4096);
+    assert.equal(flushCalls, flushesAfterOpen + 1);
+
+    // Second flush with matching size and clean handle -> skipped: true
+    await handleOpfsWorkerMessage({ id: 3, op: "flush", finalizeTotalBytes: 4096 });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(replies.at(-1).skipped, true);
+    assert.equal(flushCalls, flushesAfterOpen + 1);
+
+    await handleOpfsWorkerMessage({ id: 4, op: "close" });
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
