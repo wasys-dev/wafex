@@ -1128,6 +1128,7 @@ def patch_compiled_worker_js(worker_text):
         "createPersistentCodeCache" in worker_text
         and "get_shared_code_cache" in worker_text
         and "codeCache: get_shared_code_cache()" in worker_text
+    and "supportsCompiledModules" in worker_text
         and "emit_code_cache_stats" in worker_text
         and "maxTotalBytes" in worker_text
         and "flushSync" in worker_text
@@ -1202,9 +1203,9 @@ const get_shared_code_cache = () => {
                             timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
-                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules: d.compiledModules } : Array.isArray(d?.rows) ? d.rows : null);
                             };
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
                         }
                         catch {
                             finish(null);
@@ -1402,9 +1403,9 @@ const emit_code_cache_stats = (cache) => {
                             timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
-                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules: d.compiledModules } : Array.isArray(d?.rows) ? d.rows : null);
                             };
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
                         }
                         catch {
                             finish(null);
@@ -1466,9 +1467,9 @@ const emit_code_cache_stats = (cache) => {
                             timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
-                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules: d.compiledModules } : Array.isArray(d?.rows) ? d.rows : null);
                             };
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
                         }
                         catch {
                             finish(null);
@@ -1677,8 +1678,11 @@ const await_shared_code_cache_ready = async (mod) => {
     return patched, True
 
 
+# Growable SharedArrayBuffer Store & WebAssembly.Module Precompile/Sharing adapted from
+# tidemarksh/tidemark packages/engine/src/index.ts (MIT OR Apache-2.0, used under MIT);
+# see THIRD_PARTY_NOTICES.md.
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1697,6 +1701,7 @@ def patch_compiled_index_js(index_text):
                                         globalThis.__fexCodeCacheHostSeen?.clear();
                                         globalThis.__fexCodeCacheHostMirror?.clear();
                                         globalThis.__fexCodeCacheHostPacked?.clear();
+                                        globalThis.__fexCodeCacheHostCompiledModules?.clear();
                                         globalThis.__fexCodeCacheHostHydratePromises?.clear();
                                         const hTimers = globalThis.__fexCodeCacheHostHydrateTimers;
                                         if (hTimers) {
@@ -1946,7 +1951,22 @@ def patch_compiled_index_js(index_text):
                                                         encoded[validCount++] = { hb, ab, rb };
                                                         totalBytes += recBytes;
                                                     }
-                                                    const sab = new SharedArrayBuffer(totalBytes);
+                                                    const rawMaxBytes = globalThis.__fexCodeCacheHostPackedMaxBytes;
+                                                    const maxByteLength = typeof rawMaxBytes === "number" && Number.isFinite(rawMaxBytes) && rawMaxBytes >= totalBytes
+                                                        ? Math.floor(rawMaxBytes)
+                                                        : Math.max(totalBytes, Math.min(totalBytes * 2, 256 * 1024 * 1024));
+                                                    let sab;
+                                                    if (maxByteLength > totalBytes) {
+                                                        try {
+                                                            sab = new SharedArrayBuffer(totalBytes, { maxByteLength });
+                                                        }
+                                                        catch {
+                                                            sab = new SharedArrayBuffer(totalBytes);
+                                                        }
+                                                    }
+                                                    else {
+                                                        sab = new SharedArrayBuffer(totalBytes);
+                                                    }
                                                     const u8 = new Uint8Array(sab);
                                                     const dv = new DataView(sab);
                                                     dv.setUint32(0, 0x46455843, true);
@@ -1972,7 +1992,7 @@ def patch_compiled_index_js(index_text):
                                                         off += rb.byteLength;
                                                         off = (off + 3) & ~3;
                                                     }
-                                                    return { sharedBuffer: sab, count: validCount, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set(), deletedHashes: new Set() };
+                                                    return { sharedBuffer: sab, maxByteLength: sab.maxByteLength ?? totalBytes, count: validCount, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set(), deletedHashes: new Set() };
                                                 };
                                                 packed = packHostCacheRows(rows);
                                                 globalThis.__fexCodeCacheHostPacked.set(dbName, packed);
@@ -1988,7 +2008,21 @@ def patch_compiled_index_js(index_text):
                                                     compactSentinel.__fexPackedOwner = curHp;
                                                     globalThis.__fexCodeCacheHostHydratePromises.set(dbName, compactSentinel);
                                                 }
-                                                port.postMessage({ sharedBuffer: packed.sharedBuffer, count: packed.count });
+                                                const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
+                                                const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
+                                                    ? Array.from(modMap.entries())
+                                                    : null;
+                                                const payload = { sharedBuffer: packed.sharedBuffer, count: packed.count };
+                                                try {
+                                                    port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
+                                                    if (compiledList)
+                                                        hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
+                                                }
+                                                catch {
+                                                    if (compiledList)
+                                                        hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
+                                                    port.postMessage(payload);
+                                                }
                                             }
                                             else {
                                                 let deltaRows = null;
@@ -2054,6 +2088,7 @@ def patch_compiled_index_js(index_text):
                                         globalThis.__fexCodeCacheHostSeen?.clear();
                                         globalThis.__fexCodeCacheHostMirror?.clear();
                                         globalThis.__fexCodeCacheHostPacked?.clear();
+                                        globalThis.__fexCodeCacheHostCompiledModules?.clear();
                                         globalThis.__fexCodeCacheHostHydratePromises?.clear();
                                         const hTimers = globalThis.__fexCodeCacheHostHydrateTimers;
                                         if (hTimers) {
@@ -2102,10 +2137,25 @@ def patch_compiled_index_js(index_text):
                                                 if (deltaRows.length === 0)
                                                     deltaRows = null;
                                             }
+                                            const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
+                                            const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
+                                                ? Array.from(modMap.entries())
+                                                : null;
+                                            const payload = deltaRows ? { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count, deltaRows } : { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count };
                                             try {
-                                                port.postMessage(deltaRows ? { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count, deltaRows } : { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count });
+                                                port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
+                                                if (compiledList)
+                                                    hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
                                             }
-                                            catch { }
+                                            catch {
+                                                if (compiledList) {
+                                                    hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
+                                                    try {
+                                                        port.postMessage(payload);
+                                                    }
+                                                    catch { }
+                                                }
+                                            }
                                             break;
                                         }
                                     }
@@ -2306,6 +2356,43 @@ def patch_compiled_index_js(index_text):
                                     hStats.lastRowCount = merged.length;
                                     respond(merged, mirrorEntry);
                                 });
+                            }
+                            break;
+                        }
+                        case "code_cache_module_share": {
+                            const dbName = typeof message.dbName === "string" && message.dbName ? message.dbName : "fex-wasm-code-cache";
+                            if (!globalThis.__fexCodeCacheHostCompiledModules) {
+                                globalThis.__fexCodeCacheHostCompiledModules = new Map();
+                            }
+                            let modMap = globalThis.__fexCodeCacheHostCompiledModules.get(dbName);
+                            if (!modMap) {
+                                modMap = new Map();
+                                globalThis.__fexCodeCacheHostCompiledModules.set(dbName, modMap);
+                            }
+                            const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
+                            const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 4096;
+                            const recordMod = (hash, mod) => {
+                                if (!hash || !(mod instanceof WebAssembly.Module))
+                                    return;
+                                if (modMap.has(hash)) {
+                                    modMap.delete(hash);
+                                }
+                                else if (modMap.size >= maxMods) {
+                                    const oldest = modMap.keys().next().value;
+                                    if (oldest !== undefined)
+                                        modMap.delete(oldest);
+                                }
+                                modMap.set(hash, mod);
+                            };
+                            if (Array.isArray(message.modules)) {
+                                for (let i = 0; i < message.modules.length; i++) {
+                                    const pair = message.modules[i];
+                                    if (Array.isArray(pair) && pair.length >= 2)
+                                        recordMod(pair[0], pair[1]);
+                                }
+                            }
+                            else {
+                                recordMod(message.hash, message.module);
                             }
                             break;
                         }
