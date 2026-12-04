@@ -867,6 +867,11 @@ def extract_run_row(
         ):
             sp_copy["win_overhead_ms"] = win_v - noop_v
         row["startup_split"] = sp_copy
+    sds = summary.get("syscall_dense_summary")
+    if not isinstance(sds, dict) and isinstance(summary.get("sample"), dict):
+        sds = summary["sample"].get("syscall_dense_summary")
+    if isinstance(sds, dict) and sds:
+        row["syscall_dense_summary"] = dict(sds)
     wow64_mode = summary.get("wow64_mode") or summary.get("wow64Mode")
     if isinstance(wow64_mode, str) and wow64_mode.strip():
         row["wow64_mode"] = wow64_mode.strip()
@@ -1401,6 +1406,27 @@ def _format_startup_split_cell(sp: object) -> str:
         parts.append(f"ovh={ovh_ms}ms")
     if sp.get("pre_window_s") is not None:
         parts.append(f"prewin={sp['pre_window_s']}s")
+    for k, lbl in (
+        ("split_noop_entry_ms", "noop_ent"),
+        ("split_win_pre_entry_ms", "win_pre"),
+        ("split_win_createwin_ms", "cw"),
+        ("split_win_first_msg_ms", "msg"),
+    ):
+        if sp.get(k) is not None:
+            parts.append(f"{lbl}={sp[k]}ms")
+    return "/".join(parts) if parts else "-"
+
+
+def _format_syscall_dense_cell(sds: object) -> str:
+    if not isinstance(sds, dict) or not sds:
+        return "-"
+    parts: list[str] = []
+    if sds.get("window_count") is not None:
+        parts.append(f"{sds['window_count']}w")
+    if sds.get("total_sys_delta") is not None:
+        parts.append(f"{sds['total_sys_delta']}sys")
+    if sds.get("avg_ms_per_sys") is not None:
+        parts.append(f"{sds['avg_ms_per_sys']}ms")
     return "/".join(parts) if parts else "-"
 
 
@@ -1457,6 +1483,7 @@ def format_markdown_report(
         for row in rows
     )
     has_startup_split = any(isinstance(row.get("startup_split"), dict) for row in rows)
+    has_syscall_dense = any(isinstance(row.get("syscall_dense_summary"), dict) for row in rows)
     has_failed_wine_errors = any(not row["ok"] and row.get("wine_errors") for row in rows)
     has_failed_wasm_errors = any(not row["ok"] and row.get("wasm_errors") for row in rows)
 
@@ -1500,6 +1527,9 @@ def format_markdown_report(
         aligns.append("---")
     if has_startup_split:
         headers.append("startup_split (noop/win/ovh)")
+        aligns.append("---")
+    if has_syscall_dense:
+        headers.append("syscall_dense (win/sys/ms)")
         aligns.append("---")
     if has_failed_wine_errors:
         headers.append("wine_errors")
@@ -1554,6 +1584,8 @@ def format_markdown_report(
             cells.append(_format_input_probe_cell(row))
         if has_startup_split:
             cells.append(_format_startup_split_cell(row.get("startup_split")))
+        if has_syscall_dense:
+            cells.append(_format_syscall_dense_cell(row.get("syscall_dense_summary")))
         if has_failed_wine_errors:
             cells.append(_format_failed_error_cell(row, "wine_errors"))
         if has_failed_wasm_errors:
