@@ -76,7 +76,7 @@ static_assert(offsetof(GuestCmsghdr64, Type) == 12);
 static_assert(sizeof(cmsghdr) == sizeof(GuestCmsghdr64));
 static_assert(offsetof(cmsghdr, cmsg_level) == offsetof(GuestCmsghdr64, Level));
 static_assert(offsetof(cmsghdr, cmsg_type) == offsetof(GuestCmsghdr64, Type));
-constexpr std::size_t KernelControlStackSize = sizeof(GuestCmsghdr64) + 20;
+constexpr std::size_t KernelControlStackSize = 256;
 
 struct RawKernelTimeVal64 {
   std::int64_t Seconds;

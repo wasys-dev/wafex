@@ -1036,6 +1036,20 @@ bool CopyToGuest(uint64_t GuestAddress, const void* HostBuffer, std::size_t Size
   return Size == 0 || FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
+constexpr std::size_t kStackSocketOptionBytes = 256;
+using HostOptionBuffer = std::unique_ptr<void, decltype(&std::free)>;
+
+void* AllocateOptionBuffer(std::size_t Size, void* StackBuffer, std::size_t StackCapacity, HostOptionBuffer& HeapBuffer) noexcept {
+  if (Size == 0) {
+    return nullptr;
+  }
+  if (Size <= StackCapacity) {
+    return StackBuffer;
+  }
+  HeapBuffer.reset(std::malloc(Size));
+  return HeapBuffer.get();
+}
+
 uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t GuestOptval,
                         uint64_t GuestOptlenPointer, uint32_t GuestCapacity) {
   // TCP_SAVED_SYN is a consuming getter. First issue the kernel's short-buffer
@@ -1085,10 +1099,10 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
     return ErrorResult(EFAULT);
   }
 
-  std::unique_ptr<uint8_t, decltype(&std::free)> HostBuffer {
-    static_cast<uint8_t*>(std::malloc(RequiredLength)), &std::free,
-  };
-  if (!HostBuffer) {
+  alignas(8) uint8_t StackBuffer[kStackSocketOptionBytes];
+  HostOptionBuffer HeapBuffer {nullptr, &std::free};
+  uint8_t* HostBuffer = static_cast<uint8_t*>(AllocateOptionBuffer(RequiredLength, StackBuffer, sizeof(StackBuffer), HeapBuffer));
+  if (HostBuffer == nullptr) {
     return ErrorResult(ENOMEM);
   }
 
@@ -1096,7 +1110,7 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   // operation. The accepted socket's saved SYN is stable in ordinary use; if
   // it changed, the kernel's short-buffer EINVAL still retains the new value.
   socklen_t HostLength = RequiredLength;
-  if (::getsockopt(FD, IPPROTO_TCP, TCP_SAVED_SYN, HostBuffer.get(), &HostLength) < 0) {
+  if (::getsockopt(FD, IPPROTO_TCP, TCP_SAVED_SYN, HostBuffer, &HostLength) < 0) {
     const int HostError = errno;
     if (HostError == EINVAL && HostLength != 0) {
       const uint32_t UpdatedLength = static_cast<uint32_t>(HostLength);
@@ -1115,7 +1129,7 @@ uint64_t GetTCPSavedSyn(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   if (!CopyToGuest(GuestOptlenPointer, &GuestOutputLength, sizeof(GuestOutputLength))) {
     return ErrorResult(EFAULT);
   }
-  if (!CopyToGuest(GuestOptval, HostBuffer.get(), HostLength)) {
+  if (!CopyToGuest(GuestOptval, HostBuffer, HostLength)) {
     // Preflight avoids consuming a SYN for an already-invalid range. A racing
     // unmap after the host call can still make this final copy fail after the
     // kernel has consumed the one-shot value.
@@ -1155,16 +1169,18 @@ uint64_t SetSocketFilter(int32_t FD, int32_t Level, int32_t Option, uint64_t Gue
   }
 
   const std::size_t FilterBytes = static_cast<std::size_t>(ProgramLength) * sizeof(struct sock_filter);
-  std::unique_ptr<void, decltype(&std::free)> HostFilter {std::malloc(FilterBytes), &std::free};
+  alignas(struct sock_filter) std::byte StackFilter[kStackSocketOptionBytes];
+  HostOptionBuffer HeapFilter {nullptr, &std::free};
+  void* HostFilter = AllocateOptionBuffer(FilterBytes, StackFilter, sizeof(StackFilter), HeapFilter);
   if (HostFilter == nullptr) {
     return ErrorResult(ENOMEM);
   }
-  if (!CopyFromGuest(HostFilter.get(), GuestFilter, FilterBytes)) {
+  if (!CopyFromGuest(HostFilter, GuestFilter, FilterBytes)) {
     return ErrorResult(EFAULT);
   }
 
   struct sock_fprog HostProgram {
-    .len = ProgramLength, .filter = static_cast<struct sock_filter*>(HostFilter.get()),
+    .len = ProgramLength, .filter = static_cast<struct sock_filter*>(HostFilter),
   };
   // Linux copy_bpf_fprog_from_user requires the native host struct size. The
   // guest's 32-bit header has already been expanded into this host-owned form.
@@ -1179,17 +1195,19 @@ uint64_t GetSocketFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
   // SO_GET_FILTER measures the input optlen in instructions, then returns the
   // number of instructions there while copying that many * 8 bytes.
   const std::size_t HostCapacity = std::min<std::size_t>(GuestCapacity, BPF_MAXINSNS);
-  std::unique_ptr<struct sock_filter[], decltype(&std::free)> HostFilter {nullptr, &std::free};
+  alignas(struct sock_filter) std::byte StackFilter[kStackSocketOptionBytes];
+  HostOptionBuffer HeapFilter {nullptr, &std::free};
+  struct sock_filter* HostFilter = nullptr;
   if (HostCapacity != 0) {
     const std::size_t HostBytes = HostCapacity * sizeof(struct sock_filter);
-    HostFilter.reset(static_cast<struct sock_filter*>(std::malloc(HostBytes)));
-    if (!HostFilter) {
+    HostFilter = static_cast<struct sock_filter*>(AllocateOptionBuffer(HostBytes, StackFilter, sizeof(StackFilter), HeapFilter));
+    if (HostFilter == nullptr) {
       return ErrorResult(ENOMEM);
     }
   }
 
   socklen_t HostFilterCount = static_cast<socklen_t>(HostCapacity);
-  if (::getsockopt(FD, SOL_SOCKET, SO_GET_FILTER, HostFilter.get(), &HostFilterCount) < 0) {
+  if (::getsockopt(FD, SOL_SOCKET, SO_GET_FILTER, HostFilter, &HostFilterCount) < 0) {
     return ErrorResult(errno);
   }
   if (HostFilterCount > BPF_MAXINSNS || (GuestCapacity != 0 && HostFilterCount > HostCapacity)) {
@@ -1199,7 +1217,7 @@ uint64_t GetSocketFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
   // With input count zero the kernel only reports the attached program's
   // count, so it can exceed HostCapacity and optval must remain untouched.
   const std::size_t OutputBytes = GuestCapacity == 0 ? 0 : static_cast<std::size_t>(HostFilterCount) * sizeof(struct sock_filter);
-  if (!CopyToGuest(GuestOptval, HostFilter.get(), OutputBytes)) {
+  if (!CopyToGuest(GuestOptval, HostFilter, OutputBytes)) {
     return ErrorResult(EFAULT);
   }
   const uint32_t GuestFilterCount = HostFilterCount;
@@ -1211,8 +1229,10 @@ uint64_t GetSocketFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
 
 uint64_t GetSocketPeerGroups(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenPointer, std::size_t GuestCapacity) {
   const std::size_t HostCapacity = std::min(GuestCapacity, PeerGroupsMaxBytes);
-  std::unique_ptr<void, decltype(&std::free)> HostGroups {HostCapacity == 0 ? nullptr : std::malloc(HostCapacity), &std::free};
-  if (HostCapacity != 0 && !HostGroups) {
+  alignas(gid_t) std::byte StackGroups[kStackSocketOptionBytes];
+  HostOptionBuffer HeapGroups {nullptr, &std::free};
+  void* HostGroups = AllocateOptionBuffer(HostCapacity, StackGroups, sizeof(StackGroups), HeapGroups);
+  if (HostCapacity != 0 && HostGroups == nullptr) {
     return ErrorResult(ENOMEM);
   }
 
@@ -1220,7 +1240,7 @@ uint64_t GetSocketPeerGroups(int32_t FD, uint64_t GuestOptval, uint64_t GuestOpt
   // buffer behavior. The maximum is the Linux NGROUPS_MAX bound; smaller guest
   // capacities are passed through so the kernel can report ERANGE in order.
   socklen_t HostLength = static_cast<socklen_t>(HostCapacity);
-  if (::getsockopt(FD, SOL_SOCKET, GuestSOPeerGroups, HostGroups.get(), &HostLength) < 0) {
+  if (::getsockopt(FD, SOL_SOCKET, GuestSOPeerGroups, HostGroups, &HostLength) < 0) {
     const int HostError = errno;
     if (HostError == ERANGE) {
       const uint32_t RequiredLength = HostLength;
@@ -1236,7 +1256,7 @@ uint64_t GetSocketPeerGroups(int32_t FD, uint64_t GuestOptval, uint64_t GuestOpt
 
   const uint32_t GuestLength = HostLength;
   // On success Linux copies the group array before updating optlen.
-  if (!CopyToGuest(GuestOptval, HostGroups.get(), HostLength)) {
+  if (!CopyToGuest(GuestOptval, HostGroups, HostLength)) {
     return ErrorResult(EFAULT);
   }
   if (!CopyToGuest(GuestOptlenPointer, &GuestLength, sizeof(GuestLength))) {
@@ -1286,15 +1306,17 @@ uint64_t SetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, int32_t Optlen) {
     return ErrorResult(PreflightError);
   }
 
-  std::unique_ptr<void, decltype(&std::free)> HostFilter {std::malloc(static_cast<std::size_t>(Optlen)), &std::free};
-  if (!HostFilter) {
+  alignas(GuestIPv4MSFilterHeader) std::byte StackFilter[kStackSocketOptionBytes];
+  HostOptionBuffer HeapFilter {nullptr, &std::free};
+  void* HostFilter = AllocateOptionBuffer(static_cast<std::size_t>(Optlen), StackFilter, sizeof(StackFilter), HeapFilter);
+  if (HostFilter == nullptr) {
     return ErrorResult(ENOMEM);
   }
-  if (!CopyFromGuest(HostFilter.get(), GuestOptval, static_cast<std::size_t>(Optlen))) {
+  if (!CopyFromGuest(HostFilter, GuestOptval, static_cast<std::size_t>(Optlen))) {
     return ErrorResult(EFAULT);
   }
 
-  if (::setsockopt(FD, IPPROTO_IP, GuestIPMSFilter, HostFilter.get(), static_cast<socklen_t>(Optlen)) < 0) {
+  if (::setsockopt(FD, IPPROTO_IP, GuestIPMSFilter, HostFilter, static_cast<socklen_t>(Optlen)) < 0) {
     return ErrorResult(errno);
   }
   return 0;
@@ -1344,7 +1366,9 @@ uint64_t GetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
   }
 
   uint32_t Capacity = std::min(RequestedSources, QueryHeader.NumSources);
-  std::unique_ptr<void, decltype(&std::free)> HostFilter {nullptr, &std::free};
+  alignas(GuestIPv4MSFilterHeader) std::byte StackFilter[kStackSocketOptionBytes];
+  HostOptionBuffer HeapFilter {nullptr, &std::free};
+  void* HostFilter = nullptr;
   std::size_t HostBufferSize {};
   socklen_t HostLength {};
   GuestIPv4MSFilterHeader* HostHeader {};
@@ -1357,16 +1381,16 @@ uint64_t GetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
         __builtin_add_overflow(HeaderSize, SourceBytes, &HostBufferSize)) {
       return ErrorResult(EOVERFLOW);
     }
-    HostFilter.reset(std::malloc(HostBufferSize));
-    if (!HostFilter) {
+    HostFilter = AllocateOptionBuffer(HostBufferSize, StackFilter, sizeof(StackFilter), HeapFilter);
+    if (HostFilter == nullptr) {
       return ErrorResult(ENOMEM);
     }
 
-    HostHeader = static_cast<GuestIPv4MSFilterHeader*>(HostFilter.get());
+    HostHeader = static_cast<GuestIPv4MSFilterHeader*>(HostFilter);
     *HostHeader = Header;
     HostHeader->NumSources = Capacity;
     HostLength = GuestCapacity;
-    if (::getsockopt(FD, IPPROTO_IP, GuestIPMSFilter, HostFilter.get(), &HostLength) < 0) {
+    if (::getsockopt(FD, IPPROTO_IP, GuestIPMSFilter, HostFilter, &HostLength) < 0) {
       return ErrorResult(errno);
     }
     if (HostLength < HeaderSize || HostLength > HostBufferSize || (HostLength - HeaderSize) % SourceSize != 0) {
@@ -1393,7 +1417,7 @@ uint64_t GetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
   if (!CopyToGuest(GuestOptlenPointer, &GuestLength, sizeof(GuestLength))) {
     return ErrorResult(EFAULT);
   }
-  if (!CopyToGuest(GuestOptval, HostFilter.get(), sizeof(GuestIPv4MSFilterHeader))) {
+  if (!CopyToGuest(GuestOptval, HostFilter, sizeof(GuestIPv4MSFilterHeader))) {
     return ErrorResult(EFAULT);
   }
   const std::size_t SourceBytes = static_cast<std::size_t>(HostLength) - sizeof(GuestIPv4MSFilterHeader);
@@ -1401,7 +1425,7 @@ uint64_t GetIPv4MSFilter(int32_t FD, uint64_t GuestOptval, uint64_t GuestOptlenP
     if (GuestOptval > UINT64_MAX - sizeof(GuestIPv4MSFilterHeader)) {
       return ErrorResult(EFAULT);
     }
-    const auto* Sources = static_cast<const uint8_t*>(HostFilter.get()) + sizeof(GuestIPv4MSFilterHeader);
+    const auto* Sources = static_cast<const uint8_t*>(HostFilter) + sizeof(GuestIPv4MSFilterHeader);
     if (!CopyToGuest(GuestOptval + sizeof(GuestIPv4MSFilterHeader), Sources, SourceBytes)) {
       return ErrorResult(EFAULT);
     }
@@ -1436,19 +1460,21 @@ uint64_t SetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
   }
 
   const std::size_t HostBufferSize = static_cast<std::size_t>(HostOptlen);
-  std::unique_ptr<void, decltype(&std::free)> HostFilter{
-      std::malloc(HostBufferSize), &std::free};
-  if (!HostFilter) {
+  alignas(HostGroupFilterHeader) std::byte StackFilter[kStackSocketOptionBytes];
+  HostOptionBuffer HeapFilter{nullptr, &std::free};
+  void *HostFilter = AllocateOptionBuffer(HostBufferSize, StackFilter,
+                                          sizeof(StackFilter), HeapFilter);
+  if (HostFilter == nullptr) {
     return ErrorResult(ENOMEM);
   }
 
   if (Guest64Bit) {
-    if (!CopyFromGuest(HostFilter.get(), GuestOptval,
+    if (!CopyFromGuest(HostFilter, GuestOptval,
                        static_cast<std::size_t>(Optlen))) {
       return ErrorResult(EFAULT);
     }
   } else {
-    auto *HostBytes = static_cast<uint8_t *>(HostFilter.get());
+    auto *HostBytes = static_cast<uint8_t *>(HostFilter);
     if (!CopyFromGuest(HostBytes + sizeof(uint32_t), GuestOptval,
                        static_cast<std::size_t>(Optlen))) {
       return ErrorResult(EFAULT);
@@ -1462,7 +1488,7 @@ uint64_t SetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
   }
 
   const auto *HostHeader =
-      static_cast<const HostGroupFilterHeader *>(HostFilter.get());
+      static_cast<const HostGroupFilterHeader *>(HostFilter);
   if (!Guest64Bit && Level == IPPROTO_IP) {
     // compat_ip_set_mcast_msfilter checks the arithmetic overflow before the
     // variable-length check, then checks that length before igmp_max_msf.
@@ -1479,7 +1505,7 @@ uint64_t SetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
     }
   }
 
-  if (::setsockopt(FD, Level, GuestMcastMSFilter, HostFilter.get(),
+  if (::setsockopt(FD, Level, GuestMcastMSFilter, HostFilter,
                    static_cast<socklen_t>(HostOptlen)) < 0) {
     return ErrorResult(errno);
   }
@@ -1552,7 +1578,9 @@ uint64_t GetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
 
   constexpr std::size_t SourceSize = sizeof(struct sockaddr_storage);
   uint32_t Capacity = std::min(RequestedSources, QueryHeader.NumSources);
-  std::unique_ptr<void, decltype(&std::free)> HostFilter{nullptr, &std::free};
+  alignas(HostGroupFilterHeader) std::byte StackFilter[kStackSocketOptionBytes];
+  HostOptionBuffer HeapFilter{nullptr, &std::free};
+  void *HostFilter = nullptr;
   std::size_t HostBufferSize{};
   socklen_t HostLength{};
   HostGroupFilterHeader *HostHeader{};
@@ -1563,16 +1591,17 @@ uint64_t GetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
         __builtin_add_overflow(sizeof(HostGroupFilterHeader), SourceBytes, &HostBufferSize)) {
       return ErrorResult(EOVERFLOW);
     }
-    HostFilter.reset(std::malloc(HostBufferSize));
-    if (!HostFilter) {
+    HostFilter = AllocateOptionBuffer(HostBufferSize, StackFilter,
+                                      sizeof(StackFilter), HeapFilter);
+    if (HostFilter == nullptr) {
       return ErrorResult(ENOMEM);
     }
 
-    HostHeader = static_cast<HostGroupFilterHeader *>(HostFilter.get());
+    HostHeader = static_cast<HostGroupFilterHeader *>(HostFilter);
     *HostHeader = InitialHeader;
     HostHeader->NumSources = Capacity;
     HostLength = sizeof(HostGroupFilterHeader);
-    if (::getsockopt(FD, Level, GuestMcastMSFilter, HostFilter.get(),
+    if (::getsockopt(FD, Level, GuestMcastMSFilter, HostFilter,
                      &HostLength) < 0) {
       return ErrorResult(errno);
     }
@@ -1604,7 +1633,7 @@ uint64_t GetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
     if (GuestOptval > UINT64_MAX - GuestOffset) {
       return ErrorResult(EFAULT);
     }
-    const auto *HostSource = static_cast<const uint8_t *>(HostFilter.get()) +
+    const auto *HostSource = static_cast<const uint8_t *>(HostFilter) +
                              sizeof(HostGroupFilterHeader) + Index * SourceSize;
     if (!CopyToGuest(GuestOptval + GuestOffset, HostSource, SourceSize)) {
       return ErrorResult(EFAULT);
@@ -1621,7 +1650,7 @@ uint64_t GetGroupFilter(int32_t FD, int32_t Level, uint64_t GuestOptval,
   }
 
   if (Guest64Bit) {
-    if (!CopyToGuest(GuestOptval, HostFilter.get(),
+    if (!CopyToGuest(GuestOptval, HostFilter,
                      sizeof(HostGroupFilterHeader))) {
       return ErrorResult(EFAULT);
     }
@@ -1720,7 +1749,9 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
   GuestLinger LingerValue {};
   GuestSocketTimestamping TimestampingValue {};
   GuestSocketTxtime SocketTxtimeValue {};
-  std::unique_ptr<void, decltype(&std::free)> AlgorithmKeyBuffer {nullptr, &std::free};
+  alignas(8) std::byte StackAlgorithmKey[kStackSocketOptionBytes];
+  HostOptionBuffer HeapAlgorithmKey {nullptr, &std::free};
+  void* AlgorithmKeyPtr = nullptr;
   bool AlgorithmKeyCopyFault = false;
   bool MembershipCopyFault = false;
   bool TCPInfoCopyFault = false;
@@ -1745,13 +1776,13 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
     break;
   case ValueKind::AlgorithmKey:
     if (Optlen != 0) {
-      AlgorithmKeyBuffer.reset(std::malloc(static_cast<std::size_t>(Optlen)));
-      if (!AlgorithmKeyBuffer) {
+      AlgorithmKeyPtr = AllocateOptionBuffer(static_cast<std::size_t>(Optlen), StackAlgorithmKey, sizeof(StackAlgorithmKey), HeapAlgorithmKey);
+      if (AlgorithmKeyPtr == nullptr) {
         return ErrorResult(ENOMEM);
       }
       // Defer a guest read fault to the real AF_ALG setsockopt call. The
       // kernel checks the socket/type/state before it copies the key bytes.
-      AlgorithmKeyCopyFault = !CopyFromGuest(AlgorithmKeyBuffer.get(), GuestOptval, static_cast<std::size_t>(Optlen));
+      AlgorithmKeyCopyFault = !CopyFromGuest(AlgorithmKeyPtr, GuestOptval, static_cast<std::size_t>(Optlen));
     }
     break;
   case ValueKind::AlgorithmAuthSize:
@@ -2031,7 +2062,7 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
   switch (Kind) {
   case ValueKind::Integer: Optval = &IntegerValue; break;
   case ValueKind::AlgorithmKey:
-    Optval = AlgorithmKeyCopyFault ? reinterpret_cast<const void*>(static_cast<uintptr_t>(UINTPTR_MAX)) : AlgorithmKeyBuffer.get();
+    Optval = AlgorithmKeyCopyFault ? reinterpret_cast<const void*>(static_cast<uintptr_t>(UINTPTR_MAX)) : AlgorithmKeyPtr;
     break;
   case ValueKind::AlgorithmAuthSize: Optval = nullptr; break;
   case ValueKind::Timestamping: Optval = &TimestampingValue; break;
