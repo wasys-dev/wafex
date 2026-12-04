@@ -393,18 +393,31 @@ def extract_wow64_pe_from_debs(deb_paths: list[Path], stage_dir: Path) -> list[t
     for idx, deb_path in enumerate(deb_paths):
         extract_root = stage_dir / f"deb-{idx}"
         extract_root.mkdir(parents=True, exist_ok=True)
+        extract_root_resolved = extract_root.resolve()
         subprocess.run(["dpkg-deb", "-x", str(deb_path), str(extract_root)], check=True)
         for i386_dir in sorted(extract_root.glob("usr/lib/**/i386-windows")):
             if not i386_dir.is_dir():
                 continue
             for item in sorted(i386_dir.iterdir()):
-                if not item.is_file() or item.is_symlink():
+                if item.is_symlink():
+                    link_target = os.readlink(item)
+                    resolved = (
+                        (extract_root / link_target.lstrip("/")).resolve()
+                        if os.path.isabs(link_target)
+                        else (item.parent / link_target).resolve()
+                    )
+                    if not resolved.is_relative_to(extract_root_resolved) or not resolved.is_file():
+                        continue
+                    src_file = resolved
+                elif item.is_file():
+                    src_file = item
+                else:
                     continue
                 if item.name in seen_names:
                     continue
                 seen_names.add(item.name)
-                out.append((item, f"/usr/lib/x86_64-linux-gnu/wine/i386-windows/{item.name}", "0100755"))
-                out.append((item, f"/tmp/wineprefix/drive_c/windows/syswow64/{item.name}", "0100755"))
+                out.append((src_file, f"/usr/lib/x86_64-linux-gnu/wine/i386-windows/{item.name}", "0100755"))
+                out.append((src_file, f"/tmp/wineprefix/drive_c/windows/syswow64/{item.name}", "0100755"))
     return out
 
 
@@ -895,7 +908,9 @@ def build_startup_split_probe(
     return noop_path, win_path, manifest
 
 
-def build_wow64_probe(work_tmp: Path, mode: str = "d3d11", dry_run: bool = False) -> tuple[Path, dict]:
+def build_wow64_probe(
+    work_tmp: Path, mode: str = "d3d11", subsystem: str = "console", dry_run: bool = False
+) -> tuple[Path, dict]:
     override = os.environ.get("BUILD_WOW64_PROBE_SCRIPT", "").strip()
     builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-wow64-probe.py")
     if not builder.is_file():
@@ -913,6 +928,8 @@ def build_wow64_probe(work_tmp: Path, mode: str = "d3d11", dry_run: bool = False
     ]
     if mode in ("gui", "d3d9", "d3d11", "d3d9-draw", "d3d11-draw"):
         cmd.append(f"--{mode}")
+    if subsystem != "console":
+        cmd.extend(["--subsystem", subsystem])
     if dry_run:
         cmd.append("--dry-run")
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
@@ -1068,7 +1085,7 @@ def main() -> None:
         "--app-subsystem",
         choices=("console", "windows"),
         default="console",
-        help="PE subsystem for auto-built d3d9-cube, d3d11-cube, d3d11-scene, or audio-probe (default: console).",
+        help="PE subsystem for auto-built d3d9-cube, d3d11-cube, d3d11-scene, audio-probe, or wow64-probe (default: console).",
     )
     parser.add_argument(
         "--dxvk-tarball",
@@ -1319,6 +1336,7 @@ def main() -> None:
             built_wow64_pe, built_wow64_probe_manifest = build_wow64_probe(
                 tmp_dir,
                 mode=args.wow64_mode,
+                subsystem=args.app_subsystem,
                 dry_run=args.dry_run,
             )
             injections.append((built_wow64_pe, PROFILE_DEFAULT_TARGETS["wow64-probe"], "0100755"))
@@ -1661,7 +1679,7 @@ def main() -> None:
         "winSubsystem": args.win_subsystem if args.profile == "startup-split" else None,
         "appSubsystem": (
             args.app_subsystem
-            if args.profile in ("d3d9-cube", "d3d11-cube", "d3d11-scene", "audio-probe")
+            if args.profile in ("d3d9-cube", "d3d11-cube", "d3d11-scene", "audio-probe", "wow64-probe")
             else None
         ),
         "builtInputProbeManifest": built_input_probe_manifest,
