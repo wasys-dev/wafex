@@ -224,6 +224,10 @@ void TestRingWrapAroundAndStagingBounds() {
   fex_glBufferData(GL_ARRAY_BUFFER, 512, too_big.data(), GL_STATIC_DRAW);
   assert(fex::gpu::GetGpuStagingOffset(ctx) == off_before);
 
+  // Near-UINT32_MAX upload must not wrap AlignUp8() to 0 and corrupt staging.
+  fex_glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(0xFFFFFFFCULL), too_big.data(), GL_STATIC_DRAW);
+  assert(fex::gpu::GetGpuStagingOffset(ctx) == off_before);
+
   fex::gpu::DestroyGpuContext(ctx);
   assert(mock.destroy_calls == 1);
 

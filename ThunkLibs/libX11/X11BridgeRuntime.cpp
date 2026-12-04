@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <unordered_map>
 
 struct _XGC {
@@ -202,7 +203,10 @@ Window fex_XCreateSimpleWindow(Display* display, Window parent, int x, int y,
   (void)y;
   (void)border_width;
   (void)border;
-  if (!display || width == 0 || height == 0) {
+  if (!display || width == 0 || height == 0 ||
+      width > static_cast<unsigned int>(std::numeric_limits<int32_t>::max() / 4) ||
+      static_cast<uint64_t>(width) * 4u * static_cast<uint64_t>(height) >
+          static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
     return 0;
   }
   wl_surface* surf = fex_wl_compositor_create_surface(display->compositor);
@@ -439,7 +443,10 @@ int fex_XSetForeground(Display* display, GC gc, unsigned long foreground) {
 
 int fex_XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
                        unsigned int width, unsigned int height) {
-  if (!display || width == 0 || height == 0) {
+  if (!display || width == 0 || height == 0 ||
+      width > static_cast<unsigned int>(std::numeric_limits<int32_t>::max() / 4) ||
+      static_cast<uint64_t>(width) * 4u * static_cast<uint64_t>(height) >
+          static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
     return 0;
   }
   auto it = display->windows.find(d);
@@ -476,7 +483,10 @@ int fex_XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
 }
 
 int fex_XResizeWindow(Display* display, Window w, unsigned int width, unsigned int height) {
-  if (!display || width == 0 || height == 0) {
+  if (!display || width == 0 || height == 0 ||
+      width > static_cast<unsigned int>(std::numeric_limits<int32_t>::max() / 4) ||
+      static_cast<uint64_t>(width) * 4u * static_cast<uint64_t>(height) >
+          static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
     return 0;
   }
   auto it = display->windows.find(w);

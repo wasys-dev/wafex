@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -275,6 +276,9 @@ struct GpuContextState {
   }
 
   uint32_t AllocStaging(const void* data, uint32_t bytes) {
+    if (bytes > std::numeric_limits<uint32_t>::max() - 7u) {
+      return UINT32_MAX;
+    }
     const uint32_t aligned = AlignUp8(bytes == 0u ? 8u : bytes);
     if (aligned > staging_storage.size()) {
       return UINT32_MAX;
