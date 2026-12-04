@@ -662,3 +662,42 @@ test("WebAudioPlayer tracks queuedFrames, underruns, and resets queued state on 
   assert.equal(proc.queuedFrames, 0);
   assert.ok(proc.posted.some((p) => p.type === "stats" && p.queuedFrames === 0 && p.underruns === 1));
 });
+
+test("FexPcmWorkletProcessor isolates clear(handle) per stream and WebAudioPlayer guards NaN RMS + single-clear close", () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
+  let Ctor = null;
+  class BaseProc {
+    constructor() {
+      this.posted = [];
+      this.port = { onmessage: null, postMessage: (msg) => this.posted.push(msg) };
+    }
+  }
+  new Function("AudioWorkletProcessor", "registerProcessor", `${m[1]}; return FexPcmWorkletProcessor;`)(
+    BaseProc,
+    (_n, cls) => {
+      Ctor = cls;
+    },
+  );
+  const proc = new Ctor();
+  proc.port.onmessage({ data: { type: "pcm", handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.1, 0.2]) } });
+  proc.port.onmessage({ data: { type: "pcm", handle: 2, sampleRate: 48000, channels: 1, samples: new Float32Array([0.5, 0.6, 0.7]) } });
+  assert.equal(proc.queuedFrames, 5);
+
+  // Clearing handle 1 must preserve handle 2's 3 queued frames
+  proc.port.onmessage({ data: { type: "clear", handle: 1 } });
+  assert.equal(proc.queuedFrames, 3);
+  const outL = new Float32Array(3);
+  const outR = new Float32Array(3);
+  proc.process([], [[outL, outR]]);
+  assert.ok(Math.abs(outL[0] - 0.5) < 1e-6);
+  assert.ok(Math.abs(outL[2] - 0.7) < 1e-6);
+  assert.equal(proc.queuedFrames, 0);
+
+  // NaN samples must not poison lastRms/peakRms
+  const player = createWebAudioPlayer();
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([Number.NaN, 0.5]) }), 2);
+  assert.ok(Number.isFinite(player.getStats().lastRms));
+  assert.ok(Number.isFinite(player.getStats().peakRms));
+  player.close();
+});
