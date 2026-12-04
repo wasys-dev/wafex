@@ -263,10 +263,13 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "  unsigned long long now_ns = 0;\n"
         "  if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {\n"
         "    now_ns = (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;\n"
-        "    if (!force_flush && fex_wasm64_user_shared_data_shadow_valid &&\n"
-        "        fex_wasm64_user_shared_data_last_ns != 0 && now_ns >= fex_wasm64_user_shared_data_last_ns &&\n"
-        "        (now_ns - fex_wasm64_user_shared_data_last_ns) < 1000000ULL) {\n"
-        "      return;\n"
+        "    if (fex_wasm64_user_shared_data_shadow_valid &&\n"
+        "        fex_wasm64_user_shared_data_last_ns != 0 && now_ns >= fex_wasm64_user_shared_data_last_ns) {\n"
+        "      unsigned long long elapsed_ns = now_ns - fex_wasm64_user_shared_data_last_ns;\n"
+        "      unsigned long long min_interval_ns = force_flush ? 4000000ULL : 16000000ULL;\n"
+        "      if (elapsed_ns < min_interval_ns) {\n"
+        "        return;\n"
+        "      }\n"
         "    }\n"
         "  }\n"
         "  if (fex_wasm64_user_shared_data_shadow_valid &&\n"
@@ -410,7 +413,7 @@ def main():
             "serverMapping": "MAP_SHARED on server dir tmpmap-XXXXXXXX",
             "nommuCrossWorkerCoherent": False,
             "sharedUserDataTimeoutMs": 16,
-            "writebackBridge": "pwrite(user_shared_data_fd) >=1ms/dirty-diff before epoll_wait/poll + calloc fallback on MAP_FAILED",
+            "writebackBridge": "pwrite(user_shared_data_fd) >=4ms/16ms throttled + dirty-diff before epoll_wait/poll + calloc fallback on MAP_FAILED",
             "fallbackWhenMmapFails": "user_shared_data=NULL (TickCount/SystemTime frozen)",
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),

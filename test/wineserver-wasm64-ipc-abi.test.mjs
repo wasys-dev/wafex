@@ -53,7 +53,7 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
       serverMapping: "MAP_SHARED on server dir tmpmap-XXXXXXXX",
       nommuCrossWorkerCoherent: false,
       sharedUserDataTimeoutMs: 16,
-      writebackBridge: "pwrite(user_shared_data_fd) >=1ms/dirty-diff before epoll_wait/poll + calloc fallback on MAP_FAILED",
+      writebackBridge: "pwrite(user_shared_data_fd) >=4ms/16ms throttled + dirty-diff before epoll_wait/poll + calloc fallback on MAP_FAILED",
       fallbackWhenMmapFails: "user_shared_data=NULL (TickCount/SystemTime frozen)",
     });
 
@@ -100,7 +100,8 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
     assert.match(compatCheck, /if \(name == _SC_PAGESIZE\) return 4096L;/);
     assert.match(compatCheck, /#define sysconf\(name\) fex_wasm64_wineserver_sysconf\(name\)/);
     assert.match(compatCheck, /fex_wasm64_wineserver_mmap/);
-    assert.match(compatCheck, /1000000ULL/);
+    assert.match(compatCheck, /4000000ULL/);
+    assert.match(compatCheck, /16000000ULL/);
     assert.match(compatCheck, /memcmp\(fex_wasm64_user_shared_data_shadow, fex_wasm64_user_shared_data_ptr, fex_wasm64_user_shared_data_size\) == 0/);
     assert.match(compatCheck, /pwrite\(fex_wasm64_user_shared_data_fd, fex_wasm64_user_shared_data_ptr, fex_wasm64_user_shared_data_size, 0\)/);
     assert.match(compatCheck, /#define mmap\(addr, length, prot, flags, fd, offset\) fex_wasm64_wineserver_mmap/);
