@@ -428,9 +428,15 @@ void mainCRTStartup(void) {
   wc.lpszClassName = cls_name;
   if (!RegisterClassExA(&wc)) fail_hr("CREATEWIN", (HRESULT)0x80004005u, 1);
 
+#if D3D11_INTERACTIVE
+  HWND hwnd = CreateWindowExA(
+      0x00000008u /* WS_EX_TOPMOST */, cls_name, "FEX D3D11 Scene", 0x90000000u,
+      0, 0, 640, 480, NULL, NULL, hinst, NULL);
+#else
   HWND hwnd = CreateWindowExA(
       0, cls_name, "FEX D3D11 Scene", 0x90000000u,
       0, 0, D3D11_WINDOW_SIZE, D3D11_WINDOW_SIZE, NULL, NULL, hinst, NULL);
+#endif
   if (!hwnd) fail_hr("CREATEWIN", (HRESULT)0x80004005u, 1);
   ShowWindow(hwnd, 1);
   UpdateWindow(hwnd);
