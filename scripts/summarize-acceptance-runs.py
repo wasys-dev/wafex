@@ -1701,63 +1701,112 @@ def collect_latest_summaries_from_dirs(summary_dirs: list[Path]) -> list[str]:
     return [str(latest_by_key[k][2]) for k in sorted(latest_by_key.keys())]
 
 
-def load_baseline_summary(path: Path) -> dict[str, dict[str, float]]:
+def load_baseline_summary(path: Path) -> dict[str, dict[str, object]]:
     if not path.is_file():
         raise ValueError(f"--baseline-summary file not found: {path}")
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"--baseline-summary must be a JSON object: {path}")
-    by_profile: dict[str, dict[str, float]] = {}
+    by_profile: dict[str, dict[str, object]] = {}
     rows = raw.get("rows")
     if isinstance(rows, list):
         for r in rows:
-            if isinstance(r, dict) and isinstance(r.get("profile"), str) and isinstance(r.get("timing"), dict):
-                by_profile[r["profile"]] = r["timing"]
-    elif isinstance(raw.get("profile"), str) and isinstance(raw.get("timing"), dict):
-        by_profile[raw["profile"]] = raw["timing"]
+            if isinstance(r, dict) and isinstance(r.get("profile"), str) and (
+                isinstance(r.get("timing"), dict) or isinstance(r.get("host_mem"), dict)
+            ):
+                by_profile[r["profile"]] = {
+                    "timing": r.get("timing") if isinstance(r.get("timing"), dict) else {},
+                    "host_mem": r.get("host_mem") if isinstance(r.get("host_mem"), dict) else {},
+                }
+    elif isinstance(raw.get("profile"), str) and (
+        isinstance(raw.get("timing"), dict) or isinstance(raw.get("host_mem"), dict)
+    ):
+        by_profile[raw["profile"]] = {
+            "timing": raw.get("timing") if isinstance(raw.get("timing"), dict) else {},
+            "host_mem": raw.get("host_mem") if isinstance(raw.get("host_mem"), dict) else {},
+        }
     return by_profile
 
 
 def compute_baseline_comparison(
     rows: list[dict[str, object]],
-    baseline_by_profile: dict[str, dict[str, float]],
+    baseline_by_profile: dict[str, dict[str, object]],
 ) -> list[dict[str, object]]:
     comp_rows: list[dict[str, object]] = []
     for row in rows:
         profile = str(row.get("profile") or "")
         cur_timing = row.get("timing")
-        base_timing = baseline_by_profile.get(profile)
-        if not isinstance(cur_timing, dict) or not isinstance(base_timing, dict):
+        base_entry = baseline_by_profile.get(profile)
+        if not isinstance(base_entry, dict):
             continue
-        base_exp = _safe_float(base_timing.get("explorer_s"))
-        cur_exp = _safe_float(cur_timing.get("explorer_s"))
-        base_app = _safe_float(base_timing.get("app_s"))
-        cur_app = _safe_float(cur_timing.get("app_s"))
+        base_timing = base_entry.get("timing") if ("timing" in base_entry or "host_mem" in base_entry) else base_entry
+        base_hm = base_entry.get("host_mem") if isinstance(base_entry.get("host_mem"), dict) else {}
+        cur_hm = row.get("host_mem") if isinstance(row.get("host_mem"), dict) else {}
+        has_timing = isinstance(cur_timing, dict) and isinstance(base_timing, dict) and bool(cur_timing or base_timing)
+        has_hm = any(
+            k in hm
+            for hm in (base_hm, cur_hm)
+            for k in ("peak_chrome_rss_mib", "swap_used_mib_delta")
+        )
+        if not has_timing and not has_hm:
+            continue
+        cur_t = cur_timing if isinstance(cur_timing, dict) else {}
+        base_t = base_timing if isinstance(base_timing, dict) else {}
+        base_exp = _safe_float(base_t.get("explorer_s"))
+        cur_exp = _safe_float(cur_t.get("explorer_s"))
+        base_app = _safe_float(base_t.get("app_s"))
+        cur_app = _safe_float(cur_t.get("app_s"))
         exp_speedup = round(base_exp / cur_exp, 3) if (base_exp is not None and cur_exp is not None and cur_exp > 0) else None
         app_speedup = round(base_app / cur_app, 3) if (base_app is not None and cur_app is not None and cur_app > 0) else None
-        comp_rows.append(
-            {
-                "run": row.get("run"),
-                "profile": profile,
-                "baseline_explorer_s": base_exp,
-                "explorer_s": cur_exp,
-                "explorer_speedup": exp_speedup,
-                "baseline_app_s": base_app,
-                "app_s": cur_app,
-                "app_speedup": app_speedup,
-            }
-        )
+        entry: dict[str, object] = {
+            "run": row.get("run"),
+            "profile": profile,
+            "baseline_explorer_s": base_exp,
+            "explorer_s": cur_exp,
+            "explorer_speedup": exp_speedup,
+            "baseline_app_s": base_app,
+            "app_s": cur_app,
+            "app_speedup": app_speedup,
+        }
+        if has_hm:
+            base_rss = _safe_float(base_hm.get("peak_chrome_rss_mib"))
+            cur_rss = _safe_float(cur_hm.get("peak_chrome_rss_mib"))
+            base_swd = _safe_float(base_hm.get("swap_used_mib_delta"))
+            cur_swd = _safe_float(cur_hm.get("swap_used_mib_delta"))
+            entry["baseline_peak_chrome_rss_mib"] = base_rss
+            entry["peak_chrome_rss_mib"] = cur_rss
+            entry["peak_chrome_rss_mib_delta"] = (
+                round(cur_rss - base_rss, 1) if (base_rss is not None and cur_rss is not None) else None
+            )
+            entry["baseline_swap_used_mib_delta"] = base_swd
+            entry["swap_used_mib_delta"] = cur_swd
+            entry["swap_used_mib_delta_change"] = (
+                round(cur_swd - base_swd, 1) if (base_swd is not None and cur_swd is not None) else None
+            )
+        comp_rows.append(entry)
     return comp_rows
 
 
 def format_baseline_comparison_markdown(comp_rows: list[dict[str, object]]) -> str:
     if not comp_rows:
         return ""
+    has_hm = any(
+        any(
+            r.get(k) is not None
+            for k in ("baseline_peak_chrome_rss_mib", "peak_chrome_rss_mib", "baseline_swap_used_mib_delta", "swap_used_mib_delta")
+        )
+        for r in comp_rows
+    )
+    header = "| run | profile | baseline_explorer_s | explorer_s | explorer_speedup | baseline_app_s | app_s | app_speedup |"
+    align = "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+    if has_hm:
+        header += " peak_chrome_rss_mib | swap_used_mib_delta |"
+        align += " ---: | ---: |"
     lines = [
         "## Baseline Timing Comparison",
         "",
-        "| run | profile | baseline_explorer_s | explorer_s | explorer_speedup | baseline_app_s | app_s | app_speedup |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        header,
+        align,
     ]
     for r in comp_rows:
         b_exp = "-" if r["baseline_explorer_s"] is None else f"{r['baseline_explorer_s']:.2f}s"
@@ -1766,9 +1815,16 @@ def format_baseline_comparison_markdown(comp_rows: list[dict[str, object]]) -> s
         b_app = "-" if r["baseline_app_s"] is None else f"{r['baseline_app_s']:.2f}s"
         c_app = "-" if r["app_s"] is None else f"{r['app_s']:.2f}s"
         s_app = "-" if r["app_speedup"] is None else f"{r['app_speedup']:.2f}x"
-        lines.append(
-            f"| {r['run']} | {r['profile']} | {b_exp} | {c_exp} | {s_exp} | {b_app} | {c_app} | {s_app} |"
-        )
+        line = f"| {r['run']} | {r['profile']} | {b_exp} | {c_exp} | {s_exp} | {b_app} | {c_app} | {s_app} |"
+        if has_hm:
+            b_rss = "-" if r.get("baseline_peak_chrome_rss_mib") is None else f"{r['baseline_peak_chrome_rss_mib']:.1f}"
+            c_rss = "-" if r.get("peak_chrome_rss_mib") is None else f"{r['peak_chrome_rss_mib']:.1f}"
+            d_rss = "" if r.get("peak_chrome_rss_mib_delta") is None else f" ({r['peak_chrome_rss_mib_delta']:+.1f})"
+            b_sw = "-" if r.get("baseline_swap_used_mib_delta") is None else f"{r['baseline_swap_used_mib_delta']:.1f}"
+            c_sw = "-" if r.get("swap_used_mib_delta") is None else f"{r['swap_used_mib_delta']:.1f}"
+            d_sw = "" if r.get("swap_used_mib_delta_change") is None else f" ({r['swap_used_mib_delta_change']:+.1f})"
+            line += f" {b_rss}->{c_rss}{d_rss} | {b_sw}->{c_sw}{d_sw} |"
+        lines.append(line)
     return "\n".join(lines)
 
 

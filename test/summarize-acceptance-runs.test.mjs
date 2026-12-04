@@ -2818,3 +2818,62 @@ test("summarize-acceptance-runs.py extracts hostHydrateStats sharedHits, compile
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py --baseline-summary compares peak_chrome_rss_mib and swap_used_mib_delta alongside explorer_s/app_s", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-baseline-mem-"));
+  try {
+    const baselineAgg = path.join(dir, "baseline-agg.json");
+    fs.writeFileSync(
+      baselineAgg,
+      JSON.stringify({
+        rows: [
+          {
+            profile: "d3d11-scene",
+            timing: { xwayland_s: 1.0, explorer_s: 20.0, app_s: 100.0 },
+            host_mem: { peak_chrome_rss_mib: 6200.0, swap_used_mib_delta: 500.0 },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const curSummary = path.join(dir, "d3d11-scene.summary.json");
+    fs.writeFileSync(
+      curSummary,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 8,
+        timing: { xwayland_s: 0.5, explorer_s: 5.0, app_s: 25.0 },
+        host_mem: { peak_chrome_rss_mib: 4100.0, swap_used_mib_delta: 100.0 },
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 8 }],
+      }),
+      "utf8",
+    );
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, curSummary, "--baseline-summary", baselineAgg, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const bc = agg.baseline_comparison[0];
+    assert.equal(bc.explorer_speedup, 4.0);
+    assert.equal(bc.app_speedup, 4.0);
+    assert.equal(bc.baseline_peak_chrome_rss_mib, 6200.0);
+    assert.equal(bc.peak_chrome_rss_mib, 4100.0);
+    assert.equal(bc.peak_chrome_rss_mib_delta, -2100.0);
+    assert.equal(bc.baseline_swap_used_mib_delta, 500.0);
+    assert.equal(bc.swap_used_mib_delta, 100.0);
+    assert.equal(bc.swap_used_mib_delta_change, -400.0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| peak_chrome_rss_mib \| swap_used_mib_delta \|/);
+    assert.match(md, /\| 6200\.0->4100\.0 \(-2100\.0\) \| 500\.0->100\.0 \(-400\.0\) \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

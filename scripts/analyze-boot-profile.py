@@ -1551,6 +1551,19 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         "optimized": optimized.get("path", "optimized"),
         "rows": rows,
     }
+    if any(k in b_hm or k in o_hm for k in ("peak_chrome_rss_mib", "swap_used_mib_delta", "min_mem_available_mib", "peak_swap_used_mib")):
+        b_rss = b_hm.get("peak_chrome_rss_mib")
+        o_rss = o_hm.get("peak_chrome_rss_mib")
+        b_swd = b_hm.get("swap_used_mib_delta")
+        o_swd = o_hm.get("swap_used_mib_delta")
+        rss_ok = isinstance(b_rss, (int, float)) and not isinstance(b_rss, bool) and isinstance(o_rss, (int, float)) and not isinstance(o_rss, bool)
+        swd_ok = isinstance(b_swd, (int, float)) and not isinstance(b_swd, bool) and isinstance(o_swd, (int, float)) and not isinstance(o_swd, bool)
+        comp["host_mem"] = {
+            "baseline": dict(b_hm),
+            "optimized": dict(o_hm),
+            "peak_chrome_rss_mib_delta": round(float(o_rss) - float(b_rss), 1) if rss_ok else None,
+            "swap_used_mib_delta_change": round(float(o_swd) - float(b_swd), 1) if swd_ok else None,
+        }
     b_ws_mode = baseline.get("wineserver_mode") or (baseline.get("wineserver") or {}).get("mode")
     o_ws_mode = optimized.get("wineserver_mode") or (optimized.get("wineserver") or {}).get("mode")
     if b_ws_mode is not None or o_ws_mode is not None:
@@ -2172,6 +2185,20 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     jt_comp = comp.get("jit_traps")
     if isinstance(jt_comp, dict):
         lines.append(f"- jit_traps: `{jt_comp.get('baseline')}` -> `{jt_comp.get('optimized')}` (delta `{jt_comp.get('delta'):+d}`)")
+    hm_comp = comp.get("host_mem")
+    if isinstance(hm_comp, dict):
+        b_hm_c = hm_comp.get("baseline") or {}
+        o_hm_c = hm_comp.get("optimized") or {}
+        hm_deltas: list[str] = []
+        if hm_comp.get("peak_chrome_rss_mib_delta") is not None:
+            hm_deltas.append(f"rss_delta={hm_comp['peak_chrome_rss_mib_delta']:+.1f} MiB")
+        if hm_comp.get("swap_used_mib_delta_change") is not None:
+            hm_deltas.append(f"swap_delta_change={hm_comp['swap_used_mib_delta_change']:+.1f} MiB")
+        hm_delta_str = f" ({', '.join(hm_deltas)})" if hm_deltas else ""
+        lines.append(
+            f"- host_mem: `peak_chrome_rss_mib={b_hm_c.get('peak_chrome_rss_mib')}, swap_used_mib_delta={b_hm_c.get('swap_used_mib_delta')}` -> "
+            f"`peak_chrome_rss_mib={o_hm_c.get('peak_chrome_rss_mib')}, swap_used_mib_delta={o_hm_c.get('swap_used_mib_delta')}`{hm_delta_str}"
+        )
     top3 = comp.get("slow_sys_top3")
     if isinstance(top3, list) and top3:
         lines += [

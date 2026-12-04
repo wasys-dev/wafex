@@ -1888,6 +1888,32 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### Wine Errors (20)", md)
         self.assertIn("summary: count=`20`, first=`ShellExecuteEx failed: File not found.`", md)
 
+    def test_compare_host_mem_peak_rss_and_swap_delta_summary(self):
+        b_log = "\n".join(
+            [
+                "HOST_MEM: round=1 mem_available_mib=8000.0 swap_used_mib=100.0 chrome_rss_mib=4000.0",
+                "HOST_MEM: round=2 mem_available_mib=4000.0 swap_used_mib=600.0 chrome_rss_mib=6200.0",
+            ]
+        )
+        o_log = "\n".join(
+            [
+                "HOST_MEM: round=1 mem_available_mib=9000.0 swap_used_mib=50.0 chrome_rss_mib=3000.0",
+                "HOST_MEM: round=2 mem_available_mib=7500.0 swap_used_mib=150.0 chrome_rss_mib=4100.0",
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(b_log)
+        o_rep = mod.parse_boot_log_text(o_log)
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertAlmostEqual(rows["chrome_rss_peak_mib"]["delta"], -2100.0)
+        self.assertAlmostEqual(rows["swap_used_delta_mib"]["delta"], -400.0)
+        self.assertAlmostEqual(comp["host_mem"]["peak_chrome_rss_mib_delta"], -2100.0)
+        self.assertAlmostEqual(comp["host_mem"]["swap_used_mib_delta_change"], -400.0)
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("peak_chrome_rss_mib=6200.0, swap_used_mib_delta=500.0", md)
+        self.assertIn("peak_chrome_rss_mib=4100.0, swap_used_mib_delta=100.0", md)
+        self.assertIn("rss_delta=-2100.0 MiB, swap_delta_change=-400.0 MiB", md)
+
 
 if __name__ == "__main__":
     unittest.main()
