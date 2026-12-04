@@ -600,6 +600,12 @@ def evaluate_acceptance(
         require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
     eff_interactive = bool(interactive or payload.get("interactive") is True)
     effective_markers = list(required_markers)
+    if (
+        profile == "wow64-probe"
+        and wow64_mode in WOW64_MODE_MARKERS
+        and effective_markers == PROFILE_REQUIRED_MARKERS["wow64-probe"]
+    ):
+        effective_markers = [WOW64_MODE_MARKERS[wow64_mode]]
     if eff_interactive and profile == "d3d11-scene" and mode == "accept" and "DX11_SCENE_INTERACTIVE_INPUT_OK" not in effective_markers:
         effective_markers.append("DX11_SCENE_INTERACTIVE_INPUT_OK")
     failures: list[str] = []
@@ -779,13 +785,18 @@ def evaluate_acceptance(
             if pixel_check is None and isinstance(payload.get("png_path"), str) and payload["png_path"]:
                 pixel_check = verify_profile_png_file(Path(payload["png_path"]), profile, interactive=eff_interactive)
                 payload["pixel_check"] = pixel_check
-            if pixel_check is not None and (not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True):
-                err_detail = (
-                    format_pixel_failure_detail(pixel_check)
-                    if isinstance(pixel_check, dict)
-                    else "invalid pixel_check"
-                )
-                geom_failures.append(f"pixel_check failed ({profile}): {err_detail}")
+            if pixel_check is not None:
+                if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
+                    err_detail = (
+                        format_pixel_failure_detail(pixel_check)
+                        if isinstance(pixel_check, dict)
+                        else "invalid pixel_check"
+                    )
+                    geom_failures.append(f"pixel_check failed ({profile}): {err_detail}")
+                else:
+                    nb_count = pixel_check.get("nonBgCount")
+                    if isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1:
+                        geom_failures.append(f"pixel_check.nonBgCount={nb_count}, expected > 1")
         p_gpu_trace = payload.get("gpu_trace")
         total_gpu_trace_count = (
             len(p_gpu_trace) if isinstance(p_gpu_trace, list) else combined_text.count("[fex-gpu-trace]")
