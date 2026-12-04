@@ -62,6 +62,7 @@ RE_WGSL_GPU_WARN = re.compile(
     r"(?:\[(?:vulkan-webgpu|fex-webgpu|fex-gpu-worker)\].*\b(?:warn|warning|error|fail)\b|\bWGSL\b.*\b(?:warn|warning|error|fail)\b|validation error)",
     re.IGNORECASE,
 )
+RE_WASM_TRAP_HEADER = re.compile(r"(?:\berror running user module:\s*|\bRuntimeError:\s*)")
 RE_WASM_TRAP_FRAME = re.compile(r"\bat\s+(?:(.+?)\s+\((wasm://wasm/[^\s)]+)\)|(wasm://wasm/[^\s)]+))")
 
 RE_KV = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
@@ -343,6 +344,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     }
     wasm_trap_frames: list[dict[str, str | None]] = []
     seen_wasm_traps: set[str] = set()
+    wasm_trap_count = 0
+    in_wasm_trap = False
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -680,13 +683,21 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             uncaptured_errors += 1
         if m := RE_WGSL_GPU_WARN.search(line):
             wgsl_gpu_warnings += 1
-        if m := RE_WASM_TRAP_FRAME.search(line):
+        if RE_WASM_TRAP_HEADER.search(line):
+            wasm_trap_count += 1
+            in_wasm_trap = True
+        elif m := RE_WASM_TRAP_FRAME.search(line):
+            if not in_wasm_trap:
+                wasm_trap_count += 1
+                in_wasm_trap = True
             func_name = m.group(1).strip() if m.group(1) else None
             loc = m.group(2) or m.group(3)
             raw_frame = f"at {func_name} ({loc})" if func_name else f"at {loc}"
             if raw_frame not in seen_wasm_traps and len(wasm_trap_frames) < 20:
                 seen_wasm_traps.add(raw_frame)
                 wasm_trap_frames.append({"func": func_name, "location": loc, "raw": raw_frame, "ts_s": ts_s})
+        elif not line.lstrip().startswith("at "):
+            in_wasm_trap = False
         if ("GPU_STATUS:" in line or "#gpu-status" in line or "[fex-webgpu]" in line or "[fex-gpu-worker]" in line) and (
             pm := RE_GPU_PRESENTS.search(line)
         ):
@@ -974,6 +985,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "input_probe": input_probe_summary,
         "wow64_probe": wow64_probe_summary,
         "startup_split": startup_split_summary,
+        "wasm_trap_count": wasm_trap_count,
         "wasm_traps": wasm_trap_frames,
     }
 
@@ -1299,8 +1311,14 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         rows.append(metric_row("startup_split_win_ms", b_sp.get("win_ms"), o_sp.get("win_ms"), "ms"))
         rows.append(metric_row("startup_split_win_overhead_ms", b_sp.get("win_overhead_ms"), o_sp.get("win_overhead_ms"), "ms"))
         comp["startup_split"] = {"baseline": baseline.get("startup_split"), "optimized": optimized.get("startup_split")}
-    b_traps = len(baseline.get("wasm_traps") or [])
-    o_traps = len(optimized.get("wasm_traps") or [])
+    def _trap_count(rep: dict[str, Any]) -> int:
+        cnt = rep.get("wasm_trap_count")
+        if isinstance(cnt, int):
+            return cnt
+        return len(rep.get("wasm_traps") or [])
+
+    b_traps = _trap_count(baseline)
+    o_traps = _trap_count(optimized)
     if b_traps > 0 or o_traps > 0:
         comp["wasm_traps"] = {"baseline": b_traps, "optimized": o_traps, "delta": o_traps - b_traps}
     b_by_sys = (baseline.get("slow_sys") or {}).get("by_sys") or {}

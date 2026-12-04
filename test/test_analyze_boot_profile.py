@@ -890,6 +890,7 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         )
         rep = mod.parse_boot_log_text(log)
         traps = rep["wasm_traps"]
+        self.assertEqual(rep["wasm_trap_count"], 1)
         self.assertEqual(len(traps), 3)
         self.assertEqual(traps[0]["func"], "libasound-host.so.snd_pcm_info_set_subdevice")
         self.assertEqual(traps[0]["location"], "wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3")
@@ -940,6 +941,30 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_compare_markdown(comp)
         self.assertIn("- wineserver_mode: `x86_64` -> `wasm64`", md)
         self.assertIn("- wasm_traps: `1` -> `0` (delta `-1`)", md)
+
+    def test_wasm_trap_count_counts_events_not_stack_frames(self) -> None:
+        base_log = "DXVK_TIMING xwayland_s=7.0 explorer_s=240.0 app_s=450.0\n"
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=235.0 app_s=406.0",
+                "error running user module: RuntimeError: unreachable",
+                "    at wasm://wasm/0257afae:wasm-function[14434]:0x712c05",
+                "    at wasm://wasm/0257afae:wasm-function[7236]:0x490f62",
+                "    at wasm://wasm/0257afae:wasm-function[4851]:0x37ca71",
+                "    at wasm://wasm/0257afae:wasm-function[4490]:0x354016",
+                "    at wasm://wasm/0257afae:wasm-function[4437]:0x34d1a6",
+                "    at wasm://wasm/0257afae:wasm-function[4438]:0x34d1c9",
+                "    at wasm://wasm/0257afae:wasm-function[36]:0x231b39",
+                "    at call_start (http://127.0.0.1:39791/kernel/dist/worker.js:361:9)",
+                "[APP] ShellExecuteEx failed: Internal error.",
+            ]
+        )
+        opt_rep = mod.parse_boot_log_text(opt_log)
+        self.assertEqual(opt_rep["wasm_trap_count"], 1)
+        self.assertEqual(len(opt_rep["wasm_traps"]), 7)
+        comp = mod.compare_reports(mod.parse_boot_log_text(base_log), opt_rep)
+        self.assertEqual(comp["wasm_traps"], {"baseline": 0, "optimized": 1, "delta": 1})
+        self.assertIn("- wasm_traps: `0` -> `1` (delta `+1`)", mod.format_compare_markdown(comp))
 
     def test_host_mem_chrome_rss_trend_calculation(self) -> None:
         log = "\n".join(
