@@ -590,3 +590,69 @@ test("GpuServiceWorker detach_client destroys leaked GPU contexts and clears ctr
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker guards detach_client racing with attach_client init and rejects unaligned ctrl SABs", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+  let racingPort = null;
+  let normalPort = null;
+
+  try {
+    let resolveAdapter;
+    globalThis.self = {
+      postMessage() {},
+      close() {},
+      onmessage: null,
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        gpu: {
+          requestAdapter: () => new Promise((r) => { resolveAdapter = r; }),
+        },
+      },
+    });
+    globalThis.OffscreenCanvas = undefined;
+    globalThis.fetch = undefined;
+
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?race=${Date.now()}_${Math.random()}`);
+
+    let racingStarted = false;
+    let racingClosed = false;
+    racingPort = {
+      onmessage: null,
+      start() { racingStarted = true; },
+      close() { racingClosed = true; },
+    };
+    normalPort = { onmessage: null, start() {}, close() {} };
+
+    // Start attach_client while ensureInitialized() is pending, then detach before init finishes
+    const attachPromise = globalThis.self.onmessage({ data: { type: "attach_client", port: racingPort } });
+    await globalThis.self.onmessage({ data: { type: "detach_client", port: racingPort } });
+    resolveAdapter(null);
+    await attachPromise;
+
+    assert.equal(racingStarted, false);
+    assert.equal(racingClosed, true);
+    assert.equal(racingPort.onmessage, null);
+
+    // Attach normalPort and verify unaligned 9-byte ctrl buffer does not throw
+    await globalThis.self.onmessage({ data: { type: "attach_client", port: normalPort } });
+    const unalignedCtrl = new SharedArrayBuffer(9);
+    assert.doesNotThrow(() => {
+      normalPort.onmessage({ data: { op: "submit", ctxHandle: 1, writeOffset: 0, flags: 0, ctrl: unalignedCtrl } });
+    });
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    if (racingPort) racingPort.onmessage = null;
+    if (normalPort) normalPort.onmessage = null;
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});

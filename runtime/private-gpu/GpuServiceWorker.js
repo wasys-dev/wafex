@@ -31,6 +31,7 @@ let activeWebgpuCtx = null;
 let activeWgpuCanvas = null;
 let activeGlCanvas = null;
 const attachedPorts = new Set();
+const detachedPendingPorts = new WeakSet();
 const portContexts = new Map();
 const portCtrlSabs = new Map();
 const bitmapTransfer = [null];
@@ -384,8 +385,12 @@ function notifyCtrl(ctrl, rc) {
   Atomics.notify(ctrl, 0);
 }
 
+function isValidCtrlBuffer(ctrl) {
+  return Boolean(ctrl && typeof ctrl.byteLength === "number" && ctrl.byteLength >= 8 && (ctrl.byteLength & 3) === 0);
+}
+
 function handleRpc(bridge, req, port) {
-  if (!req || !req.ctrl || req.ctrl.byteLength < 8) return;
+  if (!req || !isValidCtrlBuffer(req.ctrl)) return;
   const ctrl = getCtrlView(req.ctrl);
   if (port) {
     let sabs = portCtrlSabs.get(port);
@@ -424,6 +429,7 @@ function handleRpc(bridge, req, port) {
         rc = fns.context_destroy(req.ctxHandle);
         if (port) {
           portContexts.get(port)?.delete(req.ctxHandle);
+          portCtrlSabs.get(port)?.delete(req.ctrl);
         }
         ctrlViewCache.delete(req.ctrl);
         if (lastCtrlSab === req.ctrl) {
@@ -527,6 +533,7 @@ self.onmessage = async (event) => {
       } catch {}
       return;
     }
+    detachedPendingPorts.delete(msg.port);
     let bridge = null;
     try {
       bridge = await ensureInitialized();
@@ -537,7 +544,8 @@ self.onmessage = async (event) => {
       } catch {}
       return;
     }
-    if (shuttingDown || !bridge) {
+    if (shuttingDown || !bridge || detachedPendingPorts.has(msg.port)) {
+      detachedPendingPorts.delete(msg.port);
       try {
         msg.port.close();
       } catch {}
@@ -547,7 +555,7 @@ self.onmessage = async (event) => {
     msg.port.onmessage = (ev) => {
       if (!ev.data) return;
       if (shuttingDown || !gpuBridge) {
-        if (ev.data.ctrl && ev.data.ctrl.byteLength >= 8) {
+        if (isValidCtrlBuffer(ev.data.ctrl)) {
           notifyCtrl(getCtrlView(ev.data.ctrl), -19);
         }
         return;
@@ -556,7 +564,9 @@ self.onmessage = async (event) => {
     };
     msg.port.start();
   } else if (msg.type === "detach_client" && msg.port) {
-    attachedPorts.delete(msg.port);
+    if (!attachedPorts.delete(msg.port)) {
+      detachedPendingPorts.add(msg.port);
+    }
     const leakedCtxs = portContexts.get(msg.port);
     if (leakedCtxs) {
       const fns = gpuFns ?? gpuBridge?.imports?.fex_gpu_v1;
