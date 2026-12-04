@@ -5155,3 +5155,84 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("PersistentCodeCache hydrateFromPackedBuffer works when TextDecoder rejects SharedArrayBuffer views (Blink WebIDL)", async () => {
+  const OrigTextDecoder = globalThis.TextDecoder;
+  globalThis.TextDecoder = class StrictBlinkTextDecoder extends OrigTextDecoder {
+    decode(input, options) {
+      if (input && typeof SharedArrayBuffer === "function" && input.buffer instanceof SharedArrayBuffer) {
+        throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided ArrayBufferView value must not be shared.");
+      }
+      return super.decode(input, options);
+    }
+  };
+  try {
+    const mod0 = makeWasm64Module(0n);
+    const mod1 = makeWasm64Module(1n);
+    const rows = [
+      { hash: hashWasmBytes(mod0), abiKey: "fex-abi-v1", bytes: mod0 },
+      { hash: hashWasmBytes(mod1), abiKey: "fex-abi-v1", bytes: mod1 },
+    ];
+    const enc = new OrigTextDecoder();
+    const textEnc = new TextEncoder();
+    const encoded = rows.map((r) => ({
+      hb: textEnc.encode(r.hash),
+      ab: textEnc.encode(r.abiKey),
+      rb: r.bytes,
+    }));
+    let totalBytes = 16;
+    for (const { hb, ab, rb } of encoded) {
+      totalBytes += (12 + hb.byteLength + ab.byteLength + rb.byteLength + 3) & ~3;
+    }
+    const sab = new SharedArrayBuffer(totalBytes);
+    const u8 = new Uint8Array(sab);
+    const dv = new DataView(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, encoded.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const { hb, ab, rb } of encoded) {
+      dv.setUint32(off, hb.byteLength, true);
+      dv.setUint32(off + 4, ab.byteLength, true);
+      dv.setUint32(off + 8, rb.byteLength, true);
+      off += 12;
+      u8.set(hb, off);
+      off += hb.byteLength;
+      u8.set(ab, off);
+      off += ab.byteLength;
+      u8.set(rb, off);
+      off += rb.byteLength;
+      off = (off + 3) & ~3;
+    }
+    assert.ok(enc);
+
+    let fallbackIdbCalled = false;
+    let compiles = 0;
+    const cache = createPersistentCodeCache({
+      abiKey: "fex-abi-v1",
+      indexedDB: {
+        open() {
+          fallbackIdbCalled = true;
+          throw new Error("should not fall back to indexedDB");
+        },
+      },
+      hydrateFromHost: async () => ({ sharedBuffer: sab, count: encoded.length }),
+      compileModule: (b) => {
+        compiles++;
+        assert.equal(b.buffer instanceof SharedArrayBuffer, false);
+        return { byteLength: b.byteLength };
+      },
+    });
+    await cache.ready;
+    assert.equal(fallbackIdbCalled, false);
+    assert.equal(cache.getStats().hydratedEntries, 2);
+    assert.ok(cache.getOrCompile(mod0));
+    assert.ok(cache.getOrCompile(mod1));
+    assert.equal(cache.getStats().hits, 2);
+    assert.equal(compiles, 2);
+    await cache.close();
+  } finally {
+    globalThis.TextDecoder = OrigTextDecoder;
+  }
+});

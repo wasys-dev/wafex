@@ -340,11 +340,17 @@ export function createPersistentCodeCache({
       return;
     }
     const rowCount = Math.min(count >>> 0, dv.getUint32(8, true));
+    const isShared = typeof SharedArrayBuffer === "function" && sab instanceof SharedArrayBuffer;
     const decoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
     const decodeAscii = (start, len) => {
-      if (decoder) return decoder.decode(u8.subarray(start, start + len));
+      if (len === 0) return "";
+      if (decoder && !isShared) return decoder.decode(u8.subarray(start, start + len));
       let s = "";
-      for (let i = 0; i < len; i++) s += String.fromCharCode(u8[start + i]);
+      for (let i = 0; i < len; i++) {
+        const c = u8[start + i];
+        if (c >= 0x80 && decoder) return decoder.decode(u8.slice(start, start + len));
+        s += String.fromCharCode(c);
+      }
       return s;
     };
     const rows = new Array(rowCount);
