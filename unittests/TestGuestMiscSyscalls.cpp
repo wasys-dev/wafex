@@ -164,17 +164,34 @@ int main() {
                                           }) == 0);
     assert(EmptyOut[0] == '\0');
 
-    char MultiChunkPath[100] {};
+    char MultiChunkPath[320] {};
     for (std::size_t I = 0; I < 90; ++I) {
       MultiChunkPath[I] = static_cast<char>('a' + (I % 26));
     }
     MultiChunkPath[90] = '\0';
-    char LongOut[128] {};
+    char LongOut[512] {};
+    std::size_t SingleChunk90Calls = 0;
     assert(FEX::HLE::CopyGuestPathChunked(0x3000, LongOut, sizeof(LongOut),
                                           [&](std::uint64_t Addr, char* Dst, std::size_t Size) noexcept {
+                                            ++SingleChunk90Calls;
                                             std::memcpy(Dst, MultiChunkPath + (Addr - 0x3000), Size);
                                             return 0;
                                           }) == 0);
+    assert(SingleChunk90Calls == 1);
+    assert(std::strcmp(LongOut, MultiChunkPath) == 0);
+
+    for (std::size_t I = 0; I < 300; ++I) {
+      MultiChunkPath[I] = static_cast<char>('a' + (I % 26));
+    }
+    MultiChunkPath[300] = '\0';
+    std::size_t MultiChunk300Calls = 0;
+    assert(FEX::HLE::CopyGuestPathChunked(0x3000, LongOut, sizeof(LongOut),
+                                          [&](std::uint64_t Addr, char* Dst, std::size_t Size) noexcept {
+                                            ++MultiChunk300Calls;
+                                            std::memcpy(Dst, MultiChunkPath + (Addr - 0x3000), Size);
+                                            return 0;
+                                          }) == 0);
+    assert(MultiChunk300Calls == 2);
     assert(std::strcmp(LongOut, MultiChunkPath) == 0);
   }
 
