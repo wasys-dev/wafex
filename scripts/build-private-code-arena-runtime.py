@@ -1934,7 +1934,7 @@ def _upgrade_index_audio_registry(text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2014,7 +2014,7 @@ def patch_compiled_index_js(index_text):
                                             }
                                             mirror.rows.set(op.hash, { hash: op.hash, abiKey: op.abiKey || "", bytes: op.bytes });
                                             mirror.totalBytes += op.bytes.byteLength;
-                                            while (mirror.rows.size > 24576 || (mirror.totalBytes > 192 * 1024 * 1024 && mirror.rows.size > 0)) {
+                                            while (mirror.rows.size > 16384 || (mirror.totalBytes > 64 * 1024 * 1024 && mirror.rows.size > 0)) {
                                                 const oldestKey = mirror.rows.keys().next().value;
                                                 const oldestRow = mirror.rows.get(oldestKey);
                                                 mirror.rows.delete(oldestKey);
@@ -2259,7 +2259,7 @@ def patch_compiled_index_js(index_text):
                                                 if (curHp && !curHp.__fexPackedBacked) {
                                                     const compactSentinel = Promise.resolve([]);
                                                     compactSentinel.__fexPackedBacked = true;
-                                                    compactSentinel.__fexPackedOwner = curHp;
+                                                    compactSentinel.__fexPackedOwnerId = curHp.__fexHydrateId;
                                                     globalThis.__fexCodeCacheHostHydratePromises.set(dbName, compactSentinel);
                                                 }
                                                 const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
@@ -2515,6 +2515,7 @@ def patch_compiled_index_js(index_text):
                                             }
                                         });
                                     });
+                                    hydratePromise.__fexHydrateId = (globalThis.__fexCodeCacheHostHydrateSeq = (globalThis.__fexCodeCacheHostHydrateSeq || 0) + 1);
                                     hydratePromises.set(dbName, hydratePromise);
                                     void hydratePromise.then((rows) => {
                                         if (!rows || hydratePromises.get(dbName) !== hydratePromise)
@@ -2529,7 +2530,7 @@ def patch_compiled_index_js(index_text):
                                             if (hTimers?.get(dbName) === timer)
                                                 hTimers.delete(dbName);
                                             const curHp = hydratePromises.get(dbName);
-                                            if (curHp === hydratePromise || curHp?.__fexPackedOwner === hydratePromise) {
+                                            if (curHp === hydratePromise || (hydratePromise.__fexHydrateId && curHp?.__fexPackedOwnerId === hydratePromise.__fexHydrateId)) {
                                                 hydratePromises.delete(dbName);
                                                 hStats.ttlEvictions += 1;
                                             }
@@ -2553,6 +2554,7 @@ def patch_compiled_index_js(index_text):
                                                     const hitScore = Number.isFinite(r.hits) ? r.hits : (Number.isFinite(r.hitCount) ? r.hitCount : 0);
                                                     ranked.push({ r, hits: hitScore > 0 ? hitScore : 0, len, idx });
                                                 }
+                                                rows = null;
                                                 ranked.sort((a, b) => {
                                                     if (b.hits !== a.hits) return b.hits - a.hits;
                                                     if (b.len !== a.len) return b.len - a.len;
@@ -2577,7 +2579,8 @@ def patch_compiled_index_js(index_text):
                                                             return;
                                                         const batchPromises = [];
                                                         for (let j = i; j < i + 4 && j < ranked.length; j++) {
-                                                            const r = ranked[j].r;
+                                                            const r = ranked[j]?.r;
+                                                            ranked[j] = null;
                                                             if (!r || !r.hash || !r.bytes)
                                                                 continue;
                                                             const key = r.abiKey ? `${r.abiKey}:${r.hash}` : r.hash;
@@ -2594,21 +2597,21 @@ def patch_compiled_index_js(index_text):
                                                             }
                                                             if (src.byteLength === 0)
                                                                 continue;
-                                                            batchPromises.push(
-                                                                WebAssembly.compile(src).then((mod) => {
-                                                                    if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen)
-                                                                        return;
-                                                                    if (!modMap.has(key)) {
-                                                                        if (modMap.size >= maxMods) {
-                                                                            const oldest = modMap.keys().next().value;
-                                                                            if (oldest !== undefined)
-                                                                                modMap.delete(oldest);
-                                                                        }
-                                                                        modMap.set(key, mod);
-                                                                        hStats.precompiledModules = (hStats.precompiledModules || 0) + 1;
+                                                            const compilePromise = WebAssembly.compile(src).then((mod) => {
+                                                                if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen)
+                                                                    return;
+                                                                if (!modMap.has(key)) {
+                                                                    if (modMap.size >= maxMods) {
+                                                                        const oldest = modMap.keys().next().value;
+                                                                        if (oldest !== undefined)
+                                                                            modMap.delete(oldest);
                                                                     }
-                                                                }).catch(() => { })
-                                                            );
+                                                                    modMap.set(key, mod);
+                                                                    hStats.precompiledModules = (hStats.precompiledModules || 0) + 1;
+                                                                }
+                                                            }).catch(() => { });
+                                                            src = null;
+                                                            batchPromises.push(compilePromise);
                                                         }
                                                         if (batchPromises.length > 0) {
                                                             await Promise.all(batchPromises);
