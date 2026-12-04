@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import pathlib
@@ -10,6 +11,14 @@ import unittest
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 D3D9_SCRIPT = REPO_ROOT / "scripts" / "build-d3d9-cube.py"
 D3D11_SCRIPT = REPO_ROOT / "scripts" / "build-d3d11-cube.py"
+D3D9_SPEC = importlib.util.spec_from_file_location("build_d3d9_cube", D3D9_SCRIPT)
+D3D11_SPEC = importlib.util.spec_from_file_location("build_d3d11_cube", D3D11_SCRIPT)
+assert D3D9_SPEC is not None and D3D9_SPEC.loader is not None
+assert D3D11_SPEC is not None and D3D11_SPEC.loader is not None
+D3D9_MOD = importlib.util.module_from_spec(D3D9_SPEC)
+D3D11_MOD = importlib.util.module_from_spec(D3D11_SPEC)
+D3D9_SPEC.loader.exec_module(D3D9_MOD)
+D3D11_SPEC.loader.exec_module(D3D11_MOD)
 
 
 def run_builder(script: pathlib.Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -124,6 +133,43 @@ class BuildCubesTests(unittest.TestCase):
                 res = run_builder(script, "--output", str(pathlib.Path(tmp) / "cube.exe"), env=env)
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn("clang not found or not executable", res.stderr)
+
+    def test_verify_pe64_header_and_window_size_boundaries(self) -> None:
+        def make_pe64(machine: int, opt_magic: int) -> bytearray:
+            buf = bytearray(0x80)
+            buf[0:2] = b"MZ"
+            buf[0x3C:0x40] = (0x40).to_bytes(4, "little")
+            buf[0x40:0x44] = b"PE\x00\x00"
+            buf[0x44:0x46] = machine.to_bytes(2, "little")
+            buf[0x58:0x5A] = opt_magic.to_bytes(2, "little")
+            return buf
+
+        for mod in (D3D9_MOD, D3D11_MOD):
+            mod.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B)))
+            with self.assertRaisesRegex(RuntimeError, "missing MZ"):
+                mod.verify_pe64_header(b"BAD")
+            with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ AMD64 machine 0x8664"):
+                mod.verify_pe64_header(bytes(make_pe64(0x014C, 0x020B)))
+            with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ optional magic 0x020b"):
+                mod.verify_pe64_header(bytes(make_pe64(0x8664, 0x010B)))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            for script in (D3D9_SCRIPT, D3D11_SCRIPT):
+                for size_val in (64, 4096):
+                    m_path = tmp_path / f"{script.stem}_{size_val}.json"
+                    res = run_builder(
+                        script,
+                        "--output", str(tmp_path / f"{script.stem}_{size_val}.exe"),
+                        "--manifest-out", str(m_path),
+                        "--size", str(size_val),
+                        "--hold-ms", "4294967295",
+                        "--dry-run",
+                    )
+                    self.assertEqual(res.returncode, 0, msg=res.stderr)
+                    manifest = json.loads(m_path.read_text(encoding="utf-8"))
+                    self.assertEqual(manifest["windowSize"], [size_val, size_val])
+                    self.assertEqual(manifest["holdMs"], 4294967295)
 
 
 if __name__ == "__main__":
