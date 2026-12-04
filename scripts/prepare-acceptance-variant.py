@@ -1286,18 +1286,15 @@ def main() -> None:
         if args.interactive:
             profile_extra_args.append("--interactive")
         if (
-            (
-                args.profile in ("d3d11-scene", "d3d9-cube")
-                and (
-                    args.dry_run
-                    or args.dynamic_vb
-                    or args.interactive
-                    or args.bcn
-                    or args.bc3
-                    or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile])
-                )
+            args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube")
+            and (
+                args.dry_run
+                or args.dynamic_vb
+                or args.interactive
+                or args.bcn
+                or args.bc3
+                or not ext4_path_exists(base_path, PROFILE_DEFAULT_TARGETS[args.profile])
             )
-            or (args.profile == "d3d11-cube" and (args.bcn or args.bc3))
         ) and not negative_mode and not any(
             dst_p == PROFILE_DEFAULT_TARGETS[args.profile] for _, dst_p, _ in injections
         ):
@@ -1331,10 +1328,13 @@ def main() -> None:
         else:
             wow64_hardlinks = []
 
-        if negative_mode == "no-draw" and not injections:
+        if negative_mode == "no-draw" and (
+            not args.profile
+            or not any(dst_p == PROFILE_DEFAULT_TARGETS.get(args.profile) for _, dst_p, _ in injections)
+        ):
             if args.profile not in PROFILE_BUILD_SCRIPTS:
                 raise ValueError(
-                    "--negative no-draw auto-build requires --profile d3d9-triangle or d3d11-triangle"
+                    f"--negative no-draw auto-build requires --profile in {', '.join(sorted(PROFILE_BUILD_SCRIPTS))} (got {args.profile!r})"
                 )
             built_pe, built_manifest = build_negative_pe(
                 args.profile,
