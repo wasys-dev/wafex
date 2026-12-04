@@ -172,8 +172,10 @@ export function createGpuDisplayPresenter(options = {}) {
 
   const onContextRestored = () => {
     if (destroyed || !gl || gl.isContextLost?.()) return;
+    let restoredProgram = null;
     try {
-      program = createFullscreenProgram(gl);
+      restoredProgram = createFullscreenProgram(gl);
+      program = restoredProgram;
       uTexLoc = gl.getUniformLocation(program, "uTex");
       contextLost = false;
       resetGlState();
@@ -181,6 +183,16 @@ export function createGpuDisplayPresenter(options = {}) {
         surf.texture = initGlTexture(surf);
       }
     } catch (err) {
+      if (restoredProgram) {
+        try {
+          gl.deleteProgram(restoredProgram);
+        } catch {
+          // ignore cleanup failure on failed restore
+        }
+      }
+      program = null;
+      uTexLoc = null;
+      resetGlState();
       if (typeof onError === "function") {
         onError(err);
       }
