@@ -90,6 +90,7 @@ std::vector<wl_surface*> g_wasm_surfaces;
 int32_t g_wasm_next_display_id = 1;
 int32_t g_wasm_next_pool_id = 1;
 int32_t g_wasm_next_surface_id = 1;
+uint64_t g_wasm_commit_seq = 0;
 
 uint32_t ConvertWlPixelToARGB8888(uint32_t wl_format, const uint8_t* p) noexcept {
   uint32_t v = 0;
@@ -413,6 +414,8 @@ struct wl_surface {
   uint32_t attached_format = 0;
   std::vector<uint8_t> attached_pixels;
   bool has_attached = false;
+  bool has_toplevel = false;
+  uint64_t commit_seq = 0;
 };
 
 struct xdg_surface {
@@ -510,11 +513,20 @@ int PollDisplayEvents(wl_display* display, FexWlEventRing* out_ring,
   int32_t active_sid = 0;
   {
     std::lock_guard<std::mutex> lock(g_wl_mutex);
-    for (wl_surface* s : g_wasm_surfaces) {
-      if (s && s->display == display && s->disp_handle > 0) {
-        active_sid = s->surface_id;
-        break;
+    const wl_surface* best = nullptr;
+    for (const wl_surface* s : g_wasm_surfaces) {
+      if (!s || s->display != display || s->disp_handle <= 0) {
+        continue;
       }
+      if (!best || (s->has_toplevel && !best->has_toplevel) ||
+          (s->has_toplevel == best->has_toplevel &&
+           (s->commit_seq > best->commit_seq ||
+            (s->commit_seq == best->commit_seq && s->surface_id > best->surface_id)))) {
+        best = s;
+      }
+    }
+    if (best) {
+      active_sid = best->surface_id;
     }
   }
   FexDispEventRing disp_ring{};
@@ -814,6 +826,8 @@ void fex_wl_surface_commit(wl_surface* surface) {
     }
     if (surface->disp_handle > 0) {
       fex_disp_surface_present(surface->disp_handle, 0, 0, w, h, 0);
+      std::lock_guard<std::mutex> lock(g_wl_mutex);
+      surface->commit_seq = ++g_wasm_commit_seq;
     }
   }
 #endif
@@ -946,6 +960,7 @@ xdg_toplevel* fex_xdg_surface_get_toplevel(xdg_surface* xdg_surf) {
   }
   auto* tl = new xdg_toplevel();
   tl->xdg_surf = xdg_surf;
+  xdg_surf->surface->has_toplevel = true;
   xdg_surf->surface->display->toplevels.push_back(tl);
   return tl;
 }

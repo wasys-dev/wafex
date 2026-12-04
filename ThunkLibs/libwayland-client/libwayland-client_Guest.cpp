@@ -1172,27 +1172,41 @@ void SendMinimalXkbKeymap(GuestWlProxy* px) noexcept {
 }
 
 GuestWlProxy* FindActiveSurfaceLocked(wl_display* real_disp) noexcept {
-  GuestWlProxy* tier1 = nullptr;
+  GuestWlProxy* tier1_committed_tl = nullptr;
+  GuestWlProxy* tier1_tl = nullptr;
+  GuestWlProxy* tier1_any = nullptr;
   for (size_t i = 0; i < g_proxy_count; ++i) {
     GuestWlProxy* xs = g_proxies[i];
     if (xs && xs->real_display == real_disp && xs->kind == PROXY_XDG_SURFACE && xs->parent_surface) {
       GuestWlProxy* ps = FindProxyLocked(xs->parent_surface);
       if (ps && ps->real_display == real_disp && ps->kind == PROXY_SURFACE) {
-        tier1 = ps;
+        const bool has_tl = (xs->child_toplevel != nullptr && FindProxyLocked(xs->child_toplevel) != nullptr);
+        const bool has_buf = (ps->last_committed_buffer != nullptr);
+        if (has_tl && has_buf && (!tier1_committed_tl || ps->id > tier1_committed_tl->id)) {
+          tier1_committed_tl = ps;
+        } else if (has_tl && (!tier1_tl || ps->id > tier1_tl->id)) {
+          tier1_tl = ps;
+        } else if (!tier1_any || ps->id > tier1_any->id) {
+          tier1_any = ps;
+        }
       }
     }
   }
-  if (tier1) return tier1;
+  if (tier1_committed_tl) return tier1_committed_tl;
+  if (tier1_tl) return tier1_tl;
+  if (tier1_any) return tier1_any;
 
   GuestWlProxy* tier2 = nullptr;
   GuestWlProxy* tier3 = nullptr;
   for (size_t i = 0; i < g_proxy_count; ++i) {
     GuestWlProxy* p = g_proxies[i];
     if (p && p->real_display == real_disp && p->kind == PROXY_SURFACE) {
-      tier3 = p;
+      if (!tier3 || p->id > tier3->id) {
+        tier3 = p;
+      }
       GuestSurfaceAttach* attach = FindAttachLocked(static_cast<wl_surface*>(p->handle));
       GuestBuffer* buf = attach ? FindBufferLocked(attach->buffer) : nullptr;
-      if (buf && buf->width >= 64 && buf->height >= 64) {
+      if (buf && buf->width >= 64 && buf->height >= 64 && (!tier2 || p->id > tier2->id)) {
         tier2 = p;
       }
     }
