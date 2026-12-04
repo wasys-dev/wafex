@@ -526,5 +526,11 @@ int main() {
     assert(PosSrc.find("FEXWasmCopyToUser") != std::string::npos);
   }
 
+  // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.
+  assert(FEXWasmGuestMembarrier64(nullptr, MEMBARRIER_CMD_QUERY, 0) == Err(EFAULT));
+  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x3U) == Err(ENOSYS));
+  assert(FEXWasmGuestMlockall64(&Frame, MCL_CURRENT | MCL_ONFAULT) == 0);
+  assert(FEXWasmGuestMlockall64(&Frame, MCL_FUTURE | MCL_ONFAULT) == 0);
+
   return 0;
 }
