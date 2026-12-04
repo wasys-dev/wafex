@@ -3940,6 +3940,132 @@ test("patched worker upgrades await_shared_code_cache_ready to 25000ms and index
     delete globalThis.__fexCodeCacheHostSeen;
     delete globalThis.__fexCodeCacheHostDbs;
     delete globalThis.__fexCodeCacheHostHydratePromises;
+    delete globalThis.__fexCodeCacheHostHydrateTimers;
+    delete globalThis.__fexCodeCacheHostHydrateTtlMs;
+    delete globalThis.__fexCloseHostCodeCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrates cleanly on next request", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w172-hydrate-ttl-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+    const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
+    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    let getAllCalls = 0;
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            createObjectStore() {},
+            close() {},
+            transaction() {
+              return {
+                onerror: null,
+                onabort: null,
+                objectStore() {
+                  return {
+                    getAll() {
+                      getAllCalls++;
+                      const getReq = {
+                        result: [{ hash: `h-${getAllCalls}`, abiKey: "", bytes: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) }],
+                        onsuccess: null,
+                        onerror: null,
+                      };
+                      queueMicrotask(() => getReq.onsuccess?.());
+                      return getReq;
+                    },
+                  };
+                },
+              };
+            },
+          },
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+          onblocked: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+    globalThis.__fexCodeCacheHostHydrateTtlMs = 20;
+    const handle = handleFn(fakeIdb);
+    const sendReq = () =>
+      new Promise((resolve) => {
+        const port = { postMessage: resolve, close() {} };
+        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+      });
+
+    // Concurrent requests within TTL share 1 getAll()
+    const [a, b] = await Promise.all([sendReq(), sendReq()]);
+    assert.equal(getAllCalls, 1);
+    assert.equal(a.rows[0].hash, "h-1");
+    assert.equal(b.rows[0].hash, "h-1");
+
+    // Wait past TTL -> promise map clears so rows aren't retained on main thread
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(globalThis.__fexCodeCacheHostHydratePromises.size, 0);
+
+    // Next request re-hydrates cleanly from IDB
+    const c = await sendReq();
+    assert.equal(getAllCalls, 2);
+    assert.equal(c.rows[0].hash, "h-2");
+  } finally {
+    globalThis.__fexCloseHostCodeCache?.();
+    delete globalThis.__fexCodeCacheHostSeen;
+    delete globalThis.__fexCodeCacheHostDbs;
+    delete globalThis.__fexCodeCacheHostHydratePromises;
+    delete globalThis.__fexCodeCacheHostHydrateTimers;
+    delete globalThis.__fexCodeCacheHostHydrateTtlMs;
     delete globalThis.__fexCloseHostCodeCache;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -4075,7 +4201,161 @@ test("PersistentCodeCache hydrateFromHost evicts excess rows via onPersist and i
     delete globalThis.__fexCodeCacheHostSeen;
     delete globalThis.__fexCodeCacheHostDbs;
     delete globalThis.__fexCodeCacheHostHydratePromises;
+    delete globalThis.__fexCodeCacheHostHydrateTimers;
+    delete globalThis.__fexCodeCacheHostHydrateTtlMs;
     delete globalThis.__fexCloseHostCodeCache;
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrates cleanly on next request", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w172-hydrate-ttl-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+    const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
+    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    let getAllCalls = 0;
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            createObjectStore() {},
+            close() {},
+            transaction() {
+              return {
+                onerror: null,
+                onabort: null,
+                objectStore() {
+                  return {
+                    getAll() {
+                      getAllCalls++;
+                      const getReq = {
+                        result: [{ hash: `h-${getAllCalls}`, abiKey: "", bytes: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) }],
+                        onsuccess: null,
+                        onerror: null,
+                      };
+                      queueMicrotask(() => getReq.onsuccess?.());
+                      return getReq;
+                    },
+                  };
+                },
+              };
+            },
+          },
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+          onblocked: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+    globalThis.__fexCodeCacheHostHydrateTtlMs = 20;
+    const handle = handleFn(fakeIdb);
+    const sendReq = () =>
+      new Promise((resolve) => {
+        const port = { postMessage: resolve, close() {} };
+        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+      });
+
+    // Concurrent requests within TTL share 1 getAll()
+    const [a, b] = await Promise.all([sendReq(), sendReq()]);
+    assert.equal(getAllCalls, 1);
+    assert.equal(a.rows[0].hash, "h-1");
+    assert.equal(b.rows[0].hash, "h-1");
+
+    // Wait past TTL -> promise map clears so rows aren't retained on main thread
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(globalThis.__fexCodeCacheHostHydratePromises.size, 0);
+
+    // Next request re-hydrates cleanly from IDB
+    const c = await sendReq();
+    assert.equal(getAllCalls, 2);
+    assert.equal(c.rows[0].hash, "h-2");
+  } finally {
+    globalThis.__fexCloseHostCodeCache?.();
+    delete globalThis.__fexCodeCacheHostSeen;
+    delete globalThis.__fexCodeCacheHostDbs;
+    delete globalThis.__fexCodeCacheHostHydratePromises;
+    delete globalThis.__fexCodeCacheHostHydrateTimers;
+    delete globalThis.__fexCodeCacheHostHydrateTtlMs;
+    delete globalThis.__fexCloseHostCodeCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("inspectGeneratedCode validates imports without TextDecoder allocations and rejects reserved names with wrong kind", async () => {
+  const { inspectGeneratedCode } = await import("../Source/Interface/Utils/GeneratedCodeModule.mjs");
+  const origDecode = TextDecoder.prototype.decode;
+  let decodeCalls = 0;
+  TextDecoder.prototype.decode = function (...args) {
+    decodeCalls++;
+    return origDecode.apply(this, args);
+  };
+  try {
+    const valid = makeWasm64Module(0n);
+    inspectGeneratedCode(valid, 1);
+    assert.equal(decodeCalls, 0);
+
+    // Build a module with env.memory imported as kind=0 (function) instead of kind=2 (memory)
+    const badImportModule = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x06, 0x01, 0x60, 0x01, 0x7e, 0x01, 0x7e,
+      0x02, 0x0d, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x00, 0x00,
+      0x03, 0x02, 0x01, 0x00,
+      0x07, 0x06, 0x01, 0x02, 0x62, 0x30, 0x00, 0x01,
+      0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
+    ]);
+    assert.throws(() => inspectGeneratedCode(badImportModule, 1), /unexpected import/);
+  } finally {
+    TextDecoder.prototype.decode = origDecode;
   }
 });

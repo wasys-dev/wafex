@@ -814,3 +814,68 @@ test("SpirvToWgsl translates VectorExtractDynamic/InsertDynamic, QuantizeToF16, 
   assert.match(wgsl, /vec4<f32>\(unpack2x16float\(pack2x16float\(.*\.xy\)\), unpack2x16float\(pack2x16float\(.*\.zw\)\)\)/);
   assert.match(wgsl, /== vec4<f32>\(1\.5\)\)/);
 });
+
+test("SpirvToWgsl translates Fine/Coarse derivatives, Transpose, MatrixTimesScalar, OuterProduct, ImageFetch Sample, and ConstOffset/MinLod", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const floatBits = (f) => {
+    const buf = new ArrayBuffer(4);
+    new Float32Array(buf)[0] = f;
+    return new Uint32Array(buf)[0];
+  };
+  const words = [
+    0x07230203, 0x00010000, 0, 44, 0,
+    ...op(17, 1),
+    ...op(14, 0, 1),
+    ...op(15, 4, 1, 0x6e69616d, 0), // Fragment %1 "main"
+    ...op(16, 1, 7), // OriginUpperLeft
+    ...op(71, 20, 34, 0), // DescriptorSet 0
+    ...op(71, 20, 33, 0), // Binding 0
+    ...op(71, 21, 34, 0), // DescriptorSet 0
+    ...op(71, 21, 33, 1), // Binding 1
+    ...op(19, 2), // void
+    ...op(33, 3, 2), // fn() -> void
+    ...op(22, 4, 32), // f32
+    ...op(21, 5, 32, 1), // i32
+    ...op(23, 6, 4, 2), // vec2<f32>
+    ...op(23, 7, 4, 4), // vec4<f32>
+    ...op(23, 8, 5, 2), // vec2<i32>
+    ...op(24, 9, 6, 2), // mat2x2<f32>
+    ...op(25, 10, 4, 1, 0, 0, 0, 1, 0), // 2D f32
+    ...op(27, 11, 10), // sampled 2D
+    ...op(32, 12, 0, 11),
+    ...op(25, 13, 4, 1, 0, 0, 1, 1, 0), // MSAA 2D f32
+    ...op(32, 14, 0, 13),
+    ...op(59, 12, 20, 0), // %20 sampled 2D
+    ...op(59, 14, 21, 0), // %21 MSAA 2D
+    ...op(43, 4, 15, floatBits(1.0)), // 1.0
+    ...op(43, 5, 16, 1), // 1i
+    ...op(44, 6, 17, 15, 15), // vec2<f32>(1.0, 1.0)
+    ...op(44, 8, 18, 16, 16), // vec2<i32>(1i, 1i)
+    ...op(44, 9, 19, 17, 17), // mat2x2<f32>
+    ...op(54, 2, 1, 0, 3),
+    ...op(248, 22),
+    ...op(61, 11, 23, 20), // OpLoad sampled 2D
+    ...op(61, 13, 24, 21), // OpLoad MSAA 2D
+    ...op(210, 4, 25, 15), // OpDPdxFine
+    ...op(214, 4, 26, 15), // OpDPdyCoarse
+    ...op(212, 4, 27, 15), // OpFwidthFine
+    ...op(84, 9, 28, 19), // OpTranspose
+    ...op(143, 9, 29, 28, 15), // OpMatrixTimesScalar
+    ...op(147, 9, 30, 17, 17), // OpOuterProduct
+    ...op(87, 7, 31, 23, 17, 0x88, 18, 15), // OpImageSampleImplicitLod ConstOffset|MinLod
+    ...op(88, 7, 32, 23, 17, 0x0a, 15, 18), // OpImageSampleExplicitLod Lod|ConstOffset
+    ...op(95, 7, 33, 24, 18, 0x40, 16), // OpImageFetch Sample=1i
+    ...op(253),
+    ...op(56),
+  ];
+  const wgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(words).buffer));
+  assert.match(wgsl, /dpdxFine\(1\.0\)/);
+  assert.match(wgsl, /dpdyCoarse\(1\.0\)/);
+  assert.match(wgsl, /fwidthFine\(1\.0\)/);
+  assert.match(wgsl, /transpose\(/);
+  assert.match(wgsl, /\* 1\.0\)/);
+  assert.match(wgsl, /mat2x2<f32>\(\(.*\.x\), \(.*\.y\)\)/);
+  assert.match(wgsl, /textureSample\(tex_20, tex_20_sampler, vec2<f32>\(1\.0, 1\.0\), vec2<i32>\(1i, 1i\)\)/);
+  assert.match(wgsl, /textureSampleLevel\(tex_20, tex_20_sampler, vec2<f32>\(1\.0, 1\.0\), 1\.0, vec2<i32>\(1i, 1i\)\)/);
+  assert.match(wgsl, /textureLoad\(tex_21, vec2<i32>\(1i, 1i\), 1i\)/);
+});

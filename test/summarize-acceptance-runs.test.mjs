@@ -2035,3 +2035,113 @@ test("summarize-acceptance-runs.py warns on Round 2+ warm-cache hydration timeou
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py renders input_probe, audio_probe, and host_mem columns together", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-all-cols-"));
+  try {
+    const inpJson = path.join(dir, "input.summary.json");
+    const audJson = path.join(dir, "audio.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      inpJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "input-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 0,
+        input_status: "events=4 state=ok",
+        input_summary: { events: 4, state: "ok" },
+        host_mem: { peak_chrome_rss_mib: 5120.0, peak_swap_used_mib: 0.0 },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      audJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 0,
+        audio_status: "state=running frames=128",
+        audio_summary: { state: "running", frames: 128 },
+        rounds: [{ round: 1, markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"] }],
+        host_mem: { peak_chrome_rss_mib: 5400.0, peak_swap_used_mib: 10.0 },
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, inpJson, audJson, "--markdown-out", mdOut], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| host_mem \(rss\/swap\) \| audio_probe \| input_probe \| ok \|/);
+    assert.match(md, /\| 5120\/0 MiB \| - \| events=4\/state=ok \| PASS \|/);
+    assert.match(md, /\| 5400\/10 MiB \| open\/write\/ok\/frames=128 \| - \| PASS \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("summarize-acceptance-runs.py falls back to rounds[].host_mem, rounds[].audio_status, and rounds[].input_status", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-round-fallback-"));
+  try {
+    const inpJson = path.join(dir, "inp-r2.summary.json");
+    const audJson = path.join(dir, "aud-r1.summary.json");
+    const jsonOut = path.join(dir, "agg.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      inpJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "input-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 0,
+        rounds: [
+          { round: 1, input_status: "events=2 state=ok", host_mem: { chrome_rss_mib: 4000.0, swap_used_mib: 0.0 } },
+          { round: 2, input_status: "events=5 state=ok", host_mem: { chrome_rss_mib: 6200.0, swap_used_mib: 32.0 } },
+        ],
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      audJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 0,
+        rounds: [
+          {
+            round: 1,
+            audio_status: "state=running frames=256",
+            markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            host_mem: { peak_chrome_rss_mib: 5100.0, peak_swap_used_mib: 16.0 },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, inpJson, audJson, "--markdown-out", mdOut, "--out-json", jsonOut], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.rows[0].host_mem.peak_chrome_rss_mib, 6200.0);
+    assert.equal(agg.rows[0].host_mem.chrome_rss_mib_delta, 2200.0);
+    assert.equal(agg.rows[0].host_mem.peak_swap_used_mib, 32.0);
+    assert.equal(agg.rows[0].input_status, "events=5 state=ok");
+    assert.equal(agg.rows[1].host_mem.peak_chrome_rss_mib, 5100.0);
+    assert.equal(agg.rows[1].audio_probe.audio_status, "state=running frames=256");
+    assert.match(md, /\| 6200\(\+2200\)\/32 MiB \| - \| events=5 state=ok \| PASS \|/);
+    assert.match(md, /\| 5100\/16 MiB \| open\/write\/ok \| - \| PASS \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

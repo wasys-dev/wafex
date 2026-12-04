@@ -1470,7 +1470,7 @@ const await_shared_code_cache_ready = async () => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1485,6 +1485,13 @@ def patch_compiled_index_js(index_text):
                                     globalThis.__fexCloseHostCodeCache = () => {
                                         globalThis.__fexCodeCacheHostSeen?.clear();
                                         globalThis.__fexCodeCacheHostHydratePromises?.clear();
+                                        const hTimers = globalThis.__fexCodeCacheHostHydrateTimers;
+                                        if (hTimers) {
+                                            for (const t of hTimers.values()) {
+                                                clearTimeout(t);
+                                            }
+                                            hTimers.clear();
+                                        }
                                         const dbs = globalThis.__fexCodeCacheHostDbs;
                                         if (!dbs)
                                             return;
@@ -1654,10 +1661,20 @@ def patch_compiled_index_js(index_text):
                                 if (!globalThis.__fexCodeCacheHostHydratePromises) {
                                     globalThis.__fexCodeCacheHostHydratePromises = new Map();
                                 }
+                                if (!globalThis.__fexCodeCacheHostHydrateTimers) {
+                                    globalThis.__fexCodeCacheHostHydrateTimers = new Map();
+                                }
                                 if (!globalThis.__fexCloseHostCodeCache) {
                                     globalThis.__fexCloseHostCodeCache = () => {
                                         globalThis.__fexCodeCacheHostSeen?.clear();
                                         globalThis.__fexCodeCacheHostHydratePromises?.clear();
+                                        const hTimers = globalThis.__fexCodeCacheHostHydrateTimers;
+                                        if (hTimers) {
+                                            for (const t of hTimers.values()) {
+                                                clearTimeout(t);
+                                            }
+                                            hTimers.clear();
+                                        }
                                         const dbs = globalThis.__fexCodeCacheHostDbs;
                                         if (!dbs)
                                             return;
@@ -1759,6 +1776,24 @@ def patch_compiled_index_js(index_text):
                                         });
                                     });
                                     hydratePromises.set(dbName, hydratePromise);
+                                    void hydratePromise.then((rows) => {
+                                        if (!rows || hydratePromises.get(dbName) !== hydratePromise)
+                                            return;
+                                        const hTimers = globalThis.__fexCodeCacheHostHydrateTimers;
+                                        const prevTimer = hTimers?.get(dbName);
+                                        if (prevTimer !== undefined)
+                                            clearTimeout(prevTimer);
+                                        const rawTtl = globalThis.__fexCodeCacheHostHydrateTtlMs;
+                                        const ttlMs = typeof rawTtl === "number" && Number.isFinite(rawTtl) && rawTtl >= 0 ? rawTtl : 5000;
+                                        const timer = setTimeout(() => {
+                                            if (hTimers?.get(dbName) === timer)
+                                                hTimers.delete(dbName);
+                                            if (hydratePromises.get(dbName) === hydratePromise)
+                                                hydratePromises.delete(dbName);
+                                        }, ttlMs);
+                                        timer?.unref?.();
+                                        hTimers?.set(dbName, timer);
+                                    });
                                 }
                                 void hydratePromise.then(respond);
                             }

@@ -34,16 +34,20 @@ class Reader {
     this.offset += length;
   }
 
-  matchAscii(expected) {
-    const len = this.u32();
-    if (len > this.remaining) invalid("truncated payload");
+  matchAsciiAt(base, len, expected) {
     if (len !== expected.length) return false;
-    const base = this.offset;
     const bytes = this.bytes;
     for (let i = 0; i < len; i++) {
       if (bytes[base + i] !== expected.charCodeAt(i)) return false;
     }
-    this.offset = base + len;
+    return true;
+  }
+
+  matchAscii(expected) {
+    const len = this.u32();
+    if (len > this.remaining) invalid("truncated payload");
+    if (!this.matchAsciiAt(this.offset, len, expected)) return false;
+    this.offset += len;
     return true;
   }
 
@@ -128,17 +132,22 @@ function readImports(section) {
   const count = section.count();
   for (let i = 0; i < count; i++) {
     if (!section.matchAscii("env")) invalid("expected an env import");
-    const name = section.name();
+    const nameLen = section.u32();
+    if (nameLen > section.remaining) invalid("truncated payload");
+    const nameBase = section.offset;
+    section.offset = nameBase + nameLen;
+    const isMemory = section.matchAsciiAt(nameBase, nameLen, "memory");
+    const isTable = !isMemory && section.matchAsciiAt(nameBase, nameLen, "__indirect_function_table");
     const kind = section.byte();
-    if (kind === 0 && name !== "memory" && name !== "__indirect_function_table") {
+    if (kind === 0 && !isMemory && !isTable) {
       section.u32(); // The engine validates the helper's declared type.
       importedFunctions++;
-    } else if (kind === 1 && name === "__indirect_function_table" && !table) {
+    } else if (kind === 1 && isTable && !table) {
       if (section.byte() !== 0x70 || section.byte() !== 4 || section.u32() !== 0) {
         invalid("expected the arena's zero-minimum funcref table64");
       }
       table = true;
-    } else if (kind === 2 && name === "memory" && !memory) {
+    } else if (kind === 2 && isMemory && !memory) {
       if (section.byte() !== 7 || section.u32() !== 0 || section.u32() === 0) {
         invalid("expected zero-minimum shared memory64 with a maximum");
       }

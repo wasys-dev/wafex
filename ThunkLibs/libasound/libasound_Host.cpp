@@ -214,9 +214,9 @@ static int fexfn_impl_libasound_snd_pcm_hw_params_get_rate(const snd_pcm_hw_para
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
-  snd_pcm_hw_params_t local{};
-  if (!ReadGuest(params, &local)) return -EFAULT;
-  return ::snd_pcm_hw_params(pcm, &local);
+  return MutateGuestStruct(params, [&](snd_pcm_hw_params_t* p) {
+    return ::snd_pcm_hw_params(pcm, p);
+  });
 }
 
 static size_t fexfn_impl_libasound_snd_pcm_sw_params_sizeof(void) { return ::snd_pcm_sw_params_sizeof(); }
@@ -248,9 +248,9 @@ static int fexfn_impl_libasound_snd_pcm_sw_params_set_avail_min(snd_pcm_t* pcm, 
   });
 }
 static int fexfn_impl_libasound_snd_pcm_sw_params(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) {
-  snd_pcm_sw_params_t local{};
-  if (!ReadGuest(params, &local)) return -EFAULT;
-  return ::snd_pcm_sw_params(pcm, &local);
+  return MutateGuestStruct(params, [&](snd_pcm_sw_params_t* p) {
+    return ::snd_pcm_sw_params(pcm, p);
+  });
 }
 
 static size_t fexfn_impl_libasound_snd_pcm_info_sizeof(void) { return ::snd_pcm_info_sizeof(); }
@@ -378,7 +378,9 @@ static void fexfn_impl_libasound_snd_pcm_info_set_stream(snd_pcm_info_t* obj, sn
 }
 
 static const char* fexfn_impl_libasound_snd_pcm_info_get_name(const snd_pcm_info_t* obj) {
-  return ::snd_pcm_info_get_name(obj);
+  snd_pcm_info_t local{};
+  if (!ReadGuest(obj, &local)) return "";
+  return "FEX Virtual PCM";
 }
 
 static int fexfn_impl_libasound_snd_pcm_hw_params_get_channels_min(const snd_pcm_hw_params_t* params, unsigned int* val) {

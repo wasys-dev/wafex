@@ -153,6 +153,7 @@ const OP = {
   VECTOR_TIMES_MATRIX: 144,
   MATRIX_TIMES_VECTOR: 145,
   MATRIX_TIMES_MATRIX: 146,
+  OUTER_PRODUCT: 147,
   DOT: 148,
   ANY: 154,
   ALL: 155,
@@ -1182,15 +1183,57 @@ export function translateSpirvToWgsl(bytes, _info) {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
-        emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${getVal(w[3])})`);
+        let bias = null;
+        let constOff = null;
+        if (w.length > 4) {
+          const mask = w[4];
+          let opIdx = 5;
+          if (mask & 0x01) bias = getVal(w[opIdx++]);
+          if (mask & 0x02) opIdx++;
+          if (mask & 0x04) opIdx += 2;
+          if (mask & 0x08) constOff = getVal(w[opIdx++]);
+          if (mask & 0x10) opIdx++;
+          if (mask & 0x20) opIdx++;
+          if (mask & 0x40) opIdx++;
+          if (mask & 0x80) opIdx++;
+        }
+        const offArg = constOff ? `, ${constOff}` : "";
+        if (bias !== null) {
+          emitLet(w[1], w[0], `textureSampleBias(${tex}, ${samp}, ${getVal(w[3])}, ${bias}${offArg})`);
+        } else {
+          emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${getVal(w[3])}${offArg})`);
+        }
         break;
       }
       case OP.IMAGE_SAMPLE_EXPLICIT_LOD: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
-        const lod = w.length >= 6 && (w[4] & 2) !== 0 ? getVal(w[5]) : "0.0";
-        emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${getVal(w[3])}, ${lod})`);
+        let lod = "0.0";
+        let gradDx = null;
+        let gradDy = null;
+        let constOff = null;
+        if (w.length > 4) {
+          const mask = w[4];
+          let opIdx = 5;
+          if (mask & 0x01) opIdx++;
+          if (mask & 0x02) lod = getVal(w[opIdx++]);
+          if (mask & 0x04) {
+            gradDx = getVal(w[opIdx++]);
+            gradDy = getVal(w[opIdx++]);
+          }
+          if (mask & 0x08) constOff = getVal(w[opIdx++]);
+          if (mask & 0x10) opIdx++;
+          if (mask & 0x20) opIdx++;
+          if (mask & 0x40) opIdx++;
+          if (mask & 0x80) opIdx++;
+        }
+        const offArg = constOff ? `, ${constOff}` : "";
+        if (gradDx !== null && gradDy !== null) {
+          emitLet(w[1], w[0], `textureSampleGrad(${tex}, ${samp}, ${getVal(w[3])}, ${gradDx}, ${gradDy}${offArg})`);
+        } else {
+          emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${getVal(w[3])}, ${lod}${offArg})`);
+        }
         break;
       }
       case OP.IMAGE_SAMPLE_DREF_IMPLICIT_LOD: {
@@ -1230,8 +1273,19 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.IMAGE_FETCH: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
-        const lod = w.length >= 6 && (w[4] & 2) !== 0 ? getVal(w[5]) : "0";
-        emitLet(w[1], w[0], `textureLoad(${tex}, ${getVal(w[3])}, ${lod})`);
+        let lodOrSample = "0";
+        if (w.length > 4) {
+          const mask = w[4];
+          let opIdx = 5;
+          if (mask & 0x01) opIdx++;
+          if (mask & 0x02) lodOrSample = getVal(w[opIdx++]);
+          if (mask & 0x04) opIdx += 2;
+          if (mask & 0x08) opIdx++;
+          if (mask & 0x10) opIdx++;
+          if (mask & 0x20) opIdx++;
+          if (mask & 0x40) lodOrSample = getVal(w[opIdx++]);
+        }
+        emitLet(w[1], w[0], `textureLoad(${tex}, ${getVal(w[3])}, ${lodOrSample})`);
         break;
       }
       case OP.IMAGE_WRITE:
@@ -1327,6 +1381,17 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.MATRIX_TIMES_MATRIX:
         emitLet(w[1], w[0], `(${getVal(w[2])} * ${getVal(w[3])})`);
         break;
+      case OP.OUTER_PRODUCT: {
+        const matT = types.get(w[0]);
+        const v1 = getVal(w[2]);
+        const v2 = getVal(w[3]);
+        const cols = [];
+        for (let c = 0; c < (matT?.cols || 4); c++) {
+          cols.push(`(${v1} * ${v2}.${swizzleChars[c]})`);
+        }
+        emitLet(w[1], w[0], `${formatType(w[0])}(${cols.join(", ")})`);
+        break;
+      }
       case OP.U_DIV:
       case OP.S_DIV:
       case OP.F_DIV:

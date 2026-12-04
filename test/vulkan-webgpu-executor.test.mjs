@@ -8609,3 +8609,110 @@ test("VulkanWebGPUExecutor clamps vertexStride to maxVertexBufferArrayStride, gu
   assert.deepEqual(indirectDispatches, [{ size: 24, off: 4 }]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor caches GPUSampler instances across identical VK_CREATE_SAMPLER descriptors", () => {
+  let samplerCreateCount = 0;
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: (desc) => {
+      samplerCreateCount++;
+      return { id: samplerCreateCount, desc };
+    },
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({ finish: () => ({}) }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 1, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 0, addressModeV: 0, addressModeW: 0, maxAnisotropy: 4 },
+    // Identical descriptor with different samplerId must hit samplerCache
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 2, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 0, addressModeV: 0, addressModeW: 0, maxAnisotropy: 4 },
+    // Different compareEnable must create a new sampler
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 3, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 2, addressModeV: 2, addressModeW: 2, compareEnable: true, compareOp: 3 },
+  ]);
+
+  assert.equal(samplerCreateCount, 2);
+  ex.destroy();
+});
+
+test("VulkanWebGPUExecutor omits depthBias on line-list/point-list pipelines and dynamic topology overrides", () => {
+  const pipelines = [];
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: (desc) => {
+      pipelines.push(desc);
+      return {};
+    },
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: new TextEncoder().encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n") },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: 2.0, clamp: 0.0, slopeFactor: 1.5 },
+    // Line-list pipeline (flags bits 1..2 == 2 -> topoBits=2) must omit depthBias
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 0, flags: 4, depthEnable: true },
+    // Triangle-list pipeline includes depthBias, but dynamic switch to line-list (value=1) strips it
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 2, vsModuleId: 1, fsModuleId: 0, flags: 0, depthEnable: true },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, flags: 0, loadOp: 1, r: 0, g: 0, b: 0, a: 1, width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_PRIMITIVE_TOPOLOGY, value: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 2, bindPoint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 2, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+  ]);
+
+  assert.equal(pipelines.length, 3);
+  assert.equal(pipelines[0].primitive.topology, "line-list");
+  assert.equal(pipelines[0].depthStencil.depthBias, undefined);
+  assert.equal(pipelines[1].depthStencil.depthBias, 2);
+  assert.equal(pipelines[2].primitive.topology, "line-list");
+  assert.equal(pipelines[2].depthStencil.depthBias, undefined);
+  ex.destroy();
+});

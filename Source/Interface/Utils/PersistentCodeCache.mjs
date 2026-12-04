@@ -336,9 +336,10 @@ export function createPersistentCodeCache({
     const hydrateStart = nowMs();
     if (typeof hydrateFromHost === "function") {
       try {
-        const hostRows = await hydrateFromHost();
+        let hostRows = await hydrateFromHost();
         if (Array.isArray(hostRows)) {
           hydrateFromRowList(hostRows);
+          hostRows = null;
           hydratedMs = Math.max(0, nowMs() - hydrateStart);
           return;
         }
@@ -358,8 +359,9 @@ export function createPersistentCodeCache({
             resolve();
             return;
           }
-          const rows = Array.isArray(req.result) ? req.result : [];
+          let rows = Array.isArray(req.result) ? req.result : [];
           hydrateFromRowList(rows);
+          rows = null;
           resolve();
         };
         req.onerror = () => {
