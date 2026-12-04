@@ -498,10 +498,6 @@ int GetFutexWordPointerLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Gues
     return 0;
   }
 
-  const auto Access = AddressSpace->CheckLocked(GuestAddress, sizeof(uint32_t), RequiredProtection, MemoryGuard);
-  if (Access.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None) {
-    return EFAULT;
-  }
   const auto Translation = AddressSpace->TranslateLocked(GuestAddress, sizeof(uint32_t), RequiredProtection, MemoryGuard);
   if (Translation.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None || Translation.Length < sizeof(uint32_t) ||
       Translation.HostAddress > UINTPTR_MAX) {
