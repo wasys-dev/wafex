@@ -357,7 +357,7 @@ int fex_wl_keyboard_add_listener(wl_keyboard* keyboard, const wl_keyboard_listen
   }
   MutexGuard lock(&g_wl_guest_mutex);
   for (size_t i = 0; i < g_keyboard_count; ++i) {
-    if (g_keyboards[i] && g_keyboards[i]->keyboard == keyboard) {
+    if (g_keyboards[i] && g_keyboards[i]->keyboard == keyboard && g_keyboards[i]->data == data) {
       g_keyboards[i]->listener = *listener;
       g_keyboards[i]->data = data;
       return 0;
@@ -381,7 +381,7 @@ int fex_wl_pointer_add_listener(wl_pointer* pointer, const wl_pointer_listener* 
   }
   MutexGuard lock(&g_wl_guest_mutex);
   for (size_t i = 0; i < g_pointer_count; ++i) {
-    if (g_pointers[i] && g_pointers[i]->pointer == pointer) {
+    if (g_pointers[i] && g_pointers[i]->pointer == pointer && g_pointers[i]->data == data) {
       g_pointers[i]->listener = *listener;
       g_pointers[i]->data = data;
       return 0;
@@ -893,6 +893,19 @@ GuestWlProxy* AllocProxy(GuestProxyKind kind, void* handle, uint32_t version, wl
   return px;
 }
 
+template <typename EntryT>
+void RemoveEntriesByData(EntryT** entries, size_t* count, const void* data) noexcept {
+  for (size_t i = 0; i < *count;) {
+    if (entries[i] && entries[i]->data == data) {
+      std::free(entries[i]);
+      entries[i] = entries[*count - 1];
+      --(*count);
+    } else {
+      ++i;
+    }
+  }
+}
+
 void RemoveProxy(GuestWlProxy* px) noexcept {
   if (!px) return;
   bool join_wake = false;
@@ -924,11 +937,30 @@ void RemoveProxy(GuestWlProxy* px) noexcept {
       }
     }
     if (px->kind == PROXY_REGISTRY) {
-      for (size_t i = 0; i < g_registry_count;) {
-        if (g_registries[i] && g_registries[i]->data == px) {
-          std::free(g_registries[i]);
-          g_registries[i] = g_registries[g_registry_count - 1];
-          --g_registry_count;
+      RemoveEntriesByData(g_registries, &g_registry_count, px);
+    } else if (px->kind == PROXY_KEYBOARD) {
+      RemoveEntriesByData(g_keyboards, &g_keyboard_count, px);
+    } else if (px->kind == PROXY_POINTER) {
+      RemoveEntriesByData(g_pointers, &g_pointer_count, px);
+    } else if (px->kind == PROXY_XDG_TOPLEVEL) {
+      for (size_t i = 0; i < g_toplevel_count;) {
+        if (g_toplevels[i] &&
+            (g_toplevels[i]->data == px ||
+             (px->handle && g_toplevels[i]->toplevel == static_cast<xdg_toplevel*>(px->handle)))) {
+          std::free(g_toplevels[i]);
+          g_toplevels[i] = g_toplevels[g_toplevel_count - 1];
+          --g_toplevel_count;
+        } else {
+          ++i;
+        }
+      }
+    } else if (px->kind == PROXY_SURFACE && px->handle && !px->is_wrapper) {
+      auto* surf = static_cast<wl_surface*>(px->handle);
+      for (size_t i = 0; i < g_attach_count;) {
+        if (g_attaches[i] && g_attaches[i]->surface == surf) {
+          std::free(g_attaches[i]);
+          g_attaches[i] = g_attaches[g_attach_count - 1];
+          --g_attach_count;
         } else {
           ++i;
         }
