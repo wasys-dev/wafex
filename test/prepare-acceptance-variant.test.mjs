@@ -3102,3 +3102,90 @@ test("prepare-acceptance-variant.py --profile d3d11-scene --interactive --fast-b
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --profile d3d11-scene --bc3 --dynamic-vb --interactive --fast-boot --wineserver-wasm64 verifies dry-run, manifest, and dxvk-runner-profile", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-scene-full-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const dummyWasm = path.join(tmpDir, "wineserver-wasm64.wasm");
+    fs.writeFileSync(dummyWasm, Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+    const dryOut = path.join(tmpDir, "scene-full-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          dryOut,
+          "--profile",
+          "d3d11-scene",
+          "--bc3",
+          "--dynamic-vb",
+          "--interactive",
+          "--fast-boot",
+          "--wineserver-wasm64",
+          dummyWasm,
+          "--dry-run",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "d3d11-scene");
+    assert.equal(drySummary.bc3, true);
+    assert.equal(drySummary.bcn, false);
+    assert.equal(drySummary.dynamicVb, true);
+    assert.equal(drySummary.interactive, true);
+    assert.equal(drySummary.fastBoot, true);
+    assert.equal(drySummary.fastFontconfig, true);
+    assert.equal(drySummary.fastWineX11, true);
+    assert.equal(drySummary.wineserverWasm64, fs.realpathSync(dummyWasm));
+    assert.equal(drySummary.builtProfileManifest.textureFormat, "DXGI_FORMAT_BC3_UNORM");
+    assert.equal(drySummary.builtProfileManifest.dynamicVb, true);
+    assert.equal(drySummary.builtProfileManifest.interactive, true);
+    assert.equal(drySummary.builtProfileManifest.interactiveWaitMs, 45000);
+    assert.ok(drySummary.plannedWrites.includes("/etc/dxvk-runner-profile"));
+    assert.ok(drySummary.plannedWrites.includes("/etc/fonts/fonts.conf"));
+    assert.ok(drySummary.plannedWrites.includes("/usr/local/bin/wine-x11-run"));
+    assert.ok(drySummary.plannedWrites.includes("/usr/local/bin/wineserver-wasm64"));
+    assert.ok(drySummary.plannedWrites.includes("/usr/lib/wine/wineserver64"));
+    assert.ok(drySummary.plannedWrites.includes("/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe"));
+    assert.ok(drySummary.plannedRemovals.includes("/tmp/wineprefix/drive_c/windows/system32/d3d11-scene.exe"));
+
+    const realOut = path.join(tmpDir, "scene-full-real.ext4");
+    const realSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          realOut,
+          "--profile",
+          "d3d11-scene",
+          "--bc3",
+          "--dynamic-vb",
+          "--interactive",
+          "--fast-boot",
+          "--wineserver-wasm64",
+          dummyWasm,
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(realSummary.dryRun, false);
+    assert.equal(realSummary.bc3, true);
+    assert.equal(realSummary.dynamicVb, true);
+    assert.equal(realSummary.interactive, true);
+    assert.equal(debugfsCat(realOut, "/etc/dxvk-runner-profile").toString("utf8"), "d3d11-scene\n");
+    const peBytes = debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe");
+    assert.ok(peBytes.includes(Buffer.from("DX11_SCENE_INTERACTIVE_READY", "ascii")));
+    assert.ok(peBytes.includes(Buffer.from("DX11_SCENE_INTERACTIVE_INPUT_OK", "ascii")));
+    assert.deepEqual(debugfsCat(realOut, "/usr/local/bin/wineserver-wasm64"), fs.readFileSync(dummyWasm));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
