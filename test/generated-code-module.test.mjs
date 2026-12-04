@@ -151,3 +151,61 @@ test("inspectGeneratedCode enforces u64NonZero, u32 overflow, custom sections, o
     /unexpected block export/,
   );
 });
+
+test("inspectGeneratedCode rejects trailing section payload, duplicate/missing arena imports, missing sections, and handles subarray slices", () => {
+  // Trailing unconsumed byte in export section (id=7)
+  const trailingExport = Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...sec(1, vec([[0x60, 1, 0x7e, 1, 0x7e]])),
+    ...sec(2, vec([envImport("memory", 2, [7, 0, 2]), envImport("__indirect_function_table", 1, [0x70, 4, 0])])),
+    ...sec(3, vec([[0]])),
+    ...sec(7, [...vec([[...ascii("b0"), 0, 0]]), 0x00]),
+    ...sec(10, vec([vec([0, 0x0b])])),
+  ]);
+  assert.throws(() => inspectGeneratedCode(trailingExport, 1), /unconsumed section payload/);
+
+  // Duplicate memory import
+  const dupMemory = Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...sec(1, vec([[0x60, 1, 0x7e, 1, 0x7e]])),
+    ...sec(
+      2,
+      vec([
+        envImport("memory", 2, [7, 0, 2]),
+        envImport("memory", 2, [7, 0, 2]),
+        envImport("__indirect_function_table", 1, [0x70, 4, 0]),
+      ]),
+    ),
+    ...sec(3, vec([[0]])),
+    ...sec(7, vec([[...ascii("b0"), 0, 0]])),
+    ...sec(10, vec([vec([0, 0x0b])])),
+  ]);
+  assert.throws(() => inspectGeneratedCode(dupMemory, 1), /unexpected import/);
+
+  // Missing table import
+  const missingTable = Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...sec(1, vec([[0x60, 1, 0x7e, 1, 0x7e]])),
+    ...sec(2, vec([envImport("memory", 2, [7, 0, 2])])),
+    ...sec(3, vec([[0]])),
+    ...sec(7, vec([[...ascii("b0"), 0, 0]])),
+    ...sec(10, vec([vec([0, 0x0b])])),
+  ]);
+  assert.throws(() => inspectGeneratedCode(missingTable, 1), /missing arena imports/);
+
+  // Missing code section
+  const missingCode = Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...sec(1, vec([[0x60, 1, 0x7e, 1, 0x7e]])),
+    ...sec(2, vec([envImport("memory", 2, [7, 0, 2]), envImport("__indirect_function_table", 1, [0x70, 4, 0])])),
+    ...sec(3, vec([[0]])),
+    ...sec(7, vec([[...ascii("b0"), 0, 0]])),
+  ]);
+  assert.throws(() => inspectGeneratedCode(missingCode, 1), /missing definitions, exports, or code/);
+
+  // Non-zero byteOffset subarray works cleanly even after prior thrown errors
+  const valid = buildModule({ blockCount: 3 });
+  const padded = new Uint8Array(valid.length + 16);
+  padded.set(valid, 8);
+  assert.doesNotThrow(() => inspectGeneratedCode(padded.subarray(8, 8 + valid.length), 3));
+});
