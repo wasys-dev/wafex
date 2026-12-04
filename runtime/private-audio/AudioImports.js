@@ -320,7 +320,7 @@ export function createAudioImports(options) {
       const start = stream.isPow2Cap ? (readPos & stream.capMask) : ((readPos % stream.capacityBytes) >>> 0);
       const firstBytes = Math.min(bytesToConsume, stream.capacityBytes - start);
       const secondBytes = bytesToConsume - firstBytes;
-      const firstSamples = firstBytes >>> (bps >> 1);
+      const firstSamples = firstBytes >>> stream.sampleShift;
       const absFirst = dataBase + start;
       const absSecond = dataBase;
 
@@ -350,12 +350,16 @@ export function createAudioImports(options) {
         (absSecond & 3) === 0
       ) {
         const f32 = stream.f32View;
-        const idx = absFirst >>> 2;
-        samples.set(f32.subarray(idx, idx + firstSamples), 0);
+        let idx = absFirst >>> 2;
+        for (let i = 0; i < firstSamples; i += 1) {
+          samples[i] = f32[idx + i];
+        }
         if (secondBytes > 0) {
           const secondSamples = sampleCount - firstSamples;
-          const idx2 = absSecond >>> 2;
-          samples.set(f32.subarray(idx2, idx2 + secondSamples), firstSamples);
+          idx = absSecond >>> 2;
+          for (let i = 0; i < secondSamples; i += 1) {
+            samples[firstSamples + i] = f32[idx + i];
+          }
         }
       } else if (
         stream.format === FexAudioFormat.S32LE &&
@@ -515,7 +519,7 @@ export function createAudioImports(options) {
   function retire() {
     if (retired) return;
     retired = true;
-    for (const handle of Array.from(streams.keys())) {
+    for (const handle of streams.keys()) {
       try {
         stream_close(handle);
       } catch {
