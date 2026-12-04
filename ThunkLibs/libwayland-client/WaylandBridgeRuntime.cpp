@@ -913,7 +913,8 @@ static void ReleaseHostShmPool(wl_shm_pool* pool) {
 
 wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int32_t width,
                                          int32_t height, int32_t stride, uint32_t format) {
-  if (!pool || offset < 0 || width <= 0 || height <= 0 || stride <= 0) {
+  if (!pool || offset < 0 || width <= 0 || height <= 0 || stride <= 0 ||
+      static_cast<size_t>(stride) < static_cast<size_t>(width) * 4u) {
     return nullptr;
   }
   if (static_cast<size_t>(offset) + static_cast<size_t>(height) * static_cast<size_t>(stride) >
