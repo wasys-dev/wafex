@@ -786,7 +786,9 @@ void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     return;
   }
   EmitValue(Function, IR, Src1, GuestEntry);
-  if (IROp->Op == IR::IROps::OP_ASHR && BitWidth == 32) {
+  if (IROp->Op == IR::IROps::OP_LSHR && BitWidth == 32) {
+    NormalizeIntegerTop(Function, IROp->Size);
+  } else if (IROp->Op == IR::IROps::OP_ASHR && BitWidth == 32) {
     // I32 values are zero-extended in locals; sign-extend the operand
     // before using the Wasm i64 arithmetic shift.
     Function.I64Const(32);

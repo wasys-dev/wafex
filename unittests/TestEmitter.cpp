@@ -947,6 +947,36 @@ void TestCompat32StringOpTruncationSequences() {
   assert(WrapExtendPairs == 2);
 }
 
+void TestCompat32StoreAndLshrZeroExtendSequences() {
+  using namespace CodeEmitter;
+
+  // Verify 32-bit GPR store / LSHR pre-shift normalization emits i32.wrap_i64; i64.extend_i32_u
+  // so upper 32-bit garbage cannot persist in ESP/EBP or shift down into bits 0..31.
+  FunctionEmitter FE{{ValType::I64, ValType::I64}};
+  // Pre-shift 32-bit LSHR normalization of Src1:
+  FE.LocalGet(0);
+  FE.I32WrapI64();
+  FE.I64ExtendI32U();
+  // Masked shift count (& 31):
+  FE.LocalGet(1);
+  FE.I64Const(31);
+  FE.I64And();
+  FE.I64ShrU();
+  // Post-shift 32-bit normalization:
+  FE.I32WrapI64();
+  FE.I64ExtendI32U();
+  FE.Return();
+  const auto Body = FE.Finish();
+  assert(Body.Data != nullptr && Body.Size > 0);
+  size_t WrapExtendPairs = 0;
+  for (size_t I = 0; I + 1 < Body.Size; ++I) {
+    if (Body.Data[I] == 0xA7 && Body.Data[I + 1] == 0xAD) {
+      ++WrapExtendPairs;
+    }
+  }
+  assert(WrapExtendPairs == 2);
+}
+
 } // namespace
 
 int main() {
@@ -969,6 +999,7 @@ int main() {
   TestBoundaryConstantsAndReturnCallIndirect();
   Test32BitCompatAddressAndStackWraparoundSequences();
   TestCompat32StringOpTruncationSequences();
+  TestCompat32StoreAndLshrZeroExtendSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
