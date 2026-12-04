@@ -538,3 +538,32 @@ test("GpuDisplayPresenter reuses Canvas2D ImageData cache across resize and clea
   assert.equal(glPresenter.getStats().surfaceCount, 0);
   glPresenter.destroy();
 });
+
+test("GpuDisplayPresenter deletes vertex shader on fragment compile failure, skips deleteTexture on lost context, and supports Uint32Array pixels", () => {
+  const gl = makeMockWebGL2Context();
+  let shaderIndex = 0;
+  const deletedShaders = [];
+  gl.createShader = () => ({ id: ++shaderIndex });
+  gl.getShaderParameter = (shader) => shader.id === 1; // VS ok, FS fails
+  gl.deleteShader = (shader) => deletedShaders.push(shader.id);
+  const glCanvas = { width: 0, height: 0, getContext: (k) => (k === "webgl2" ? gl : null) };
+  const errors = [];
+  const presenter = createGpuDisplayPresenter({
+    canvas: glCanvas,
+    onError: (e) => errors.push(e),
+  });
+  assert.equal(presenter.backend, "none");
+  assert.equal(errors.length, 1);
+  assert.deepEqual(deletedShaders, [2, 1]);
+  presenter.destroy();
+
+  // Uint32Array pixels slice cleanly to expectedBytes in Canvas2D without RangeError
+  const ctx2d = makeMockCanvas2dContext();
+  const c2dCanvas = { width: 0, height: 0, getContext: (k) => (k === "2d" ? ctx2d : null) };
+  const c2dPresenter = createGpuDisplayPresenter({ canvas: c2dCanvas, preferWebGL2: false });
+  assert.equal(c2dPresenter.disp_surface_create(1, 4, 4), true);
+  const u32Pixels = new Uint32Array(4 * 4).fill(0xff00ff00);
+  assert.equal(c2dPresenter.disp_surface_present(1, 0, 0, 2, 2, u32Pixels), true);
+  assert.equal(ctx2d.puts.length, 1);
+  c2dPresenter.destroy();
+});

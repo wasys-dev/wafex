@@ -36,20 +36,28 @@ function compileShader(gl, type, source) {
 }
 
 function createFullscreenProgram(gl) {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, FULLSCREEN_VS);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, FULLSCREEN_FS);
-  const prog = gl.createProgram();
-  gl.attachShader(prog, vs);
-  gl.attachShader(prog, fs);
-  gl.linkProgram(prog);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    const info = gl.getProgramInfoLog(prog);
-    gl.deleteProgram(prog);
-    throw new Error(`WebGL2 program link failed: ${info || "unknown"}`);
+  let vs = null;
+  let fs = null;
+  try {
+    vs = compileShader(gl, gl.VERTEX_SHADER, FULLSCREEN_VS);
+    fs = compileShader(gl, gl.FRAGMENT_SHADER, FULLSCREEN_FS);
+    const prog = gl.createProgram();
+    if (!prog) {
+      throw new Error("WebGL2 createProgram returned null");
+    }
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      const info = gl.getProgramInfoLog(prog);
+      gl.deleteProgram(prog);
+      throw new Error(`WebGL2 program link failed: ${info || "unknown"}`);
+    }
+    return prog;
+  } finally {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
   }
-  return prog;
 }
 
 function createImageDataForRect(ctx, pixels, width, height) {
@@ -154,6 +162,8 @@ export function createGpuDisplayPresenter(options = {}) {
   const onContextLost = (ev) => {
     ev?.preventDefault?.();
     contextLost = true;
+    program = null;
+    uTexLoc = null;
     resetGlState();
   };
 
@@ -307,7 +317,11 @@ export function createGpuDisplayPresenter(options = {}) {
       return false;
     }
     const uploadPixels =
-      pixels.byteLength > expectedBytes ? pixels.subarray(0, expectedBytes) : pixels;
+      pixels.BYTES_PER_ELEMENT > 1
+        ? new Uint8Array(pixels.buffer, pixels.byteOffset, expectedBytes)
+        : pixels.byteLength > expectedBytes
+          ? pixels.subarray(0, expectedBytes)
+          : pixels;
     ensureCanvasSize(surf.width, surf.height);
     if (backend === "webgl2" && gl && surf.texture) {
       if (contextLost || gl.isContextLost?.()) {
@@ -407,7 +421,9 @@ export function createGpuDisplayPresenter(options = {}) {
         if (glBoundTexture === surf.texture) {
           glBoundTexture = null;
         }
-        gl.deleteTexture(surf.texture);
+        if (!gl.isContextLost?.()) {
+          gl.deleteTexture(surf.texture);
+        }
       }
     } finally {
       surf.texture = null;
