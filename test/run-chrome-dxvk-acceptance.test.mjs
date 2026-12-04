@@ -3679,3 +3679,107 @@ test("fex-browser-runner.html and run-chrome-dxvk-acceptance.py forward startup-
     assert.ok(py.includes(`"${tok}"`), `run-chrome-dxvk-acceptance.py missing ${tok}`);
   }
 });
+
+test("run-chrome-dxvk-acceptance.py --interactive gates CDP retry on DX11_SCENE_INTERACTIVE_READY and requires DX11_SCENE_INTERACTIVE_INPUT_OK", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-interactive-"));
+  try {
+    const helperOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `import importlib.util, json
+spec = importlib.util.spec_from_file_location('acc', ${JSON.stringify(ACCEPTANCE_PY)})
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+print(json.dumps({
+  "beforeReady": m.should_retry_input_probe(["DX11_SCENE_FRAME0_OK"], 0, 0, 3, interactive=True),
+  "atReady": m.should_retry_input_probe(["DX11_SCENE_FRAME0_OK", "DX11_SCENE_INTERACTIVE_READY"], 0, 0, 3, interactive=True),
+  "retry2": m.should_retry_input_probe(["DX11_SCENE_INTERACTIVE_READY"], 0, 2, 3, interactive=True),
+  "maxed": m.should_retry_input_probe(["DX11_SCENE_INTERACTIVE_READY"], 0, 3, 3, interactive=True),
+  "afterOk": m.should_retry_input_probe(["DX11_SCENE_INTERACTIVE_READY", "DX11_SCENE_INTERACTIVE_INPUT_OK key=1 move=1 click=1"], 0, 1, 3, interactive=True),
+  "afterFail": m.should_retry_input_probe(["DX11_SCENE_INTERACTIVE_READY", "DX11_SCENE_INTERACTIVE_FAIL=timeout"], 0, 1, 3, interactive=True),
+}))`,
+      ],
+      { encoding: "utf8" },
+    );
+    const states = JSON.parse(helperOut);
+    assert.deepEqual(states, {
+      beforeReady: false,
+      atReady: true,
+      retry2: true,
+      maxed: false,
+      afterOk: false,
+      afterFail: false,
+    });
+
+    const baseMarkers = [
+      "DX11_SCENE_CREATEWIN_OK",
+      "DX11_SCENE_DEVICE_OK",
+      "DX11_SCENE_SWAPCHAIN_OK",
+      "DX11_SCENE_RESOURCES_OK",
+      "DX11_SCENE_SHADERS_OK",
+      "DX11_SCENE_FRAME0_OK",
+      "DX11_SCENE_FRAMES_OK",
+    ];
+    const passIn = path.join(dir, "pass.json");
+    const missingIn = path.join(dir, "missing.json");
+    const mkPayload = (extra) => {
+      const markers = [...baseMarkers, ...extra];
+      return {
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        canvas_non_zero: 24000,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers,
+            gpu_presents_delta: 2,
+            geometry_check: { ok: true, width: 256, height: 256, nonZero: 12100, nonBg: 12100, uniq: 5 },
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+          },
+        ],
+        console_text: [...markers, "DXVK_APP_EXIT=0", "::vm-test::pass"].join("\n"),
+      };
+    };
+    fs.writeFileSync(passIn, JSON.stringify(mkPayload(["DX11_SCENE_INTERACTIVE_READY", "DX11_SCENE_INTERACTIVE_INPUT_OK key=1 move=1 click=1"])));
+    fs.writeFileSync(missingIn, JSON.stringify(mkPayload(["DX11_SCENE_INTERACTIVE_READY"])));
+
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passIn, "--profile", "d3d11-scene", "--interactive"],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0);
+    const passSummary = JSON.parse(passRes.stdout);
+    assert.equal(passSummary.ok, true);
+    assert.equal(passSummary.interactive, true);
+
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", missingIn, "--profile", "d3d11-scene", "--interactive"],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    const failSummary = JSON.parse(failRes.stdout);
+    assert.equal(failSummary.ok, false);
+    assert.ok(failSummary.failures.some((f) => f.includes("DX11_SCENE_INTERACTIVE_INPUT_OK")));
+
+    const badProf = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passIn, "--profile", "d3d9-triangle", "--interactive"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(badProf.status, 0);
+    assert.match(badProf.stderr, /--interactive requires --profile d3d11-scene/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

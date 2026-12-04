@@ -533,6 +533,7 @@ def evaluate_acceptance(
     bc3: bool = False,
     chrome_low_mem: bool = False,
     input_probe_external: bool = False,
+    interactive: bool = False,
 ) -> tuple[bool, list[str], dict[str, object]]:
     if require_gpu_presents is None:
         require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
@@ -777,6 +778,8 @@ def evaluate_acceptance(
         summary["chrome_low_mem"] = True
     if input_probe_external or payload.get("input_probe_external") is True:
         summary["input_probe_external"] = True
+    if interactive or payload.get("interactive") is True:
+        summary["interactive"] = True
     if audio_status_str is not None:
         summary["audio_status"] = audio_status_str
     if audio_summary is not None:
@@ -1036,6 +1039,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["no-draw"],
         default=None,
         help="Expect a specific negative test outcome (e.g. 'no-draw')",
+    )
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Enable interactive d3d11-scene CDP input dispatch and require DX11_SCENE_INTERACTIVE_INPUT_OK",
     )
     parser.add_argument("--self-test-eval", type=Path, help="Evaluate a saved acceptance JSON payload and exit")
     return parser
@@ -1585,16 +1593,31 @@ def summarize_host_mem(
     return out
 
 
-def should_dispatch_input_probe(console_lines: list[str], round_console_start: int = 0) -> bool:
+def should_dispatch_input_probe(
+    console_lines: list[str],
+    round_console_start: int = 0,
+    interactive: bool = False,
+) -> bool:
     """Only dispatch CDP input-probe events after the guest window itself is ready."""
+    if interactive:
+        return any("DX11_SCENE_INTERACTIVE_READY" in ln for ln in console_lines[round_console_start:])
     return any(
         ("INPUT_PROBE_READY" in ln or "INPUT_PROBE_CREATEWIN_OK" in ln)
         for ln in console_lines[round_console_start:]
     )
 
 
-def has_input_probe_finished(console_lines: list[str], round_console_start: int = 0) -> bool:
-    """Return True once input_probe.exe has emitted a terminal result for this round."""
+def has_input_probe_finished(
+    console_lines: list[str],
+    round_console_start: int = 0,
+    interactive: bool = False,
+) -> bool:
+    """Return True once the input probe has emitted a terminal result for this round."""
+    if interactive:
+        return any(
+            ("DX11_SCENE_INTERACTIVE_INPUT_OK" in ln or "DX11_SCENE_INTERACTIVE_FAIL" in ln)
+            for ln in console_lines[round_console_start:]
+        )
     return any(
         ("INPUT_PROBE_OK" in ln or "INPUT_PROBE_FAIL" in ln)
         for ln in console_lines[round_console_start:]
@@ -1606,13 +1629,14 @@ def should_retry_input_probe(
     round_console_start: int = 0,
     attempts: int = 0,
     max_attempts: int = 3,
+    interactive: bool = False,
 ) -> bool:
-    """Retry external CDP injection while input_probe.exe is ready and not yet finished."""
+    """Retry external CDP injection while the probe is ready and not yet finished."""
     if attempts >= max_attempts:
         return False
-    if has_input_probe_finished(console_lines, round_console_start):
+    if has_input_probe_finished(console_lines, round_console_start, interactive=interactive):
         return False
-    return should_dispatch_input_probe(console_lines, round_console_start)
+    return should_dispatch_input_probe(console_lines, round_console_start, interactive=interactive)
 
 
 def inspect_input_probe_canvas(page: object) -> dict[str, object]:
@@ -2005,10 +2029,10 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                     r_path = round_png_path(args.capture_png, r_num)
                                     if capture_canvas_png(r_path):
                                         captured_rounds[r_num] = r_path
-                    if args.profile == "input-probe":
+                    if args.profile == "input-probe" or (args.profile == "d3d11-scene" and args.interactive):
                         cur_round = (done_count + 1) if isinstance(done_count, int) else 1
                         cur_attempts = injected_attempts.get(cur_round, 0)
-                        if should_retry_input_probe(console_lines, round_console_start, cur_attempts, 3):
+                        if should_retry_input_probe(console_lines, round_console_start, cur_attempts, 3, interactive=args.interactive):
                             try:
                                 if dispatch_input_probe_cdp(cdp_session, page):
                                     inp_diag = read_input_probe_diagnostics(page)
@@ -2186,13 +2210,14 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         bc3=args.bc3,
         chrome_low_mem=args.chrome_low_mem,
         input_probe_external=args.input_probe_external,
+        interactive=args.interactive,
     )
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
     print("GPU_STATUS:", st.get("gs") or "", flush=True)
     if args.profile == "audio-probe" or (st.get("as") or "").strip():
         print("AUDIO_STATUS:", st.get("as") or "", flush=True)
-    if args.profile == "input-probe" or (st.get("ins") or "").strip():
+    if args.profile == "input-probe" or args.interactive or (st.get("ins") or "").strip():
         print("INPUT_STATUS:", st.get("ins") or "", flush=True)
     print("PAGE_ERRORS:", json.dumps(page_errors), flush=True)
     cc_line = format_code_cache_stats_line(summary.get("codeCacheStats"))
@@ -2215,6 +2240,8 @@ def main(argv: list[str] | None = None) -> int:
     rounds_explicit = any(a == "--rounds" or a.startswith("--rounds=") for a in raw_argv)
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.interactive and args.profile != "d3d11-scene":
+        parser.error("--interactive requires --profile d3d11-scene")
     if args.require_gpu_presents is None:
         args.require_gpu_presents = 0 if args.profile in PROBE_PROFILES else 1
     if args.require_markers:
@@ -2223,6 +2250,8 @@ def main(argv: list[str] | None = None) -> int:
         required_markers = [WOW64_MODE_MARKERS[args.wow64_mode]]
     else:
         required_markers = list(PROFILE_REQUIRED_MARKERS[args.profile])
+        if args.interactive and "DX11_SCENE_INTERACTIVE_INPUT_OK" not in required_markers:
+            required_markers.append("DX11_SCENE_INTERACTIVE_INPUT_OK")
 
     if args.self_test_eval is not None:
         try:
@@ -2251,6 +2280,7 @@ def main(argv: list[str] | None = None) -> int:
             bc3=args.bc3,
             chrome_low_mem=args.chrome_low_mem,
             input_probe_external=args.input_probe_external,
+            interactive=args.interactive,
         )
         try:
             if args.log_path is not None:
