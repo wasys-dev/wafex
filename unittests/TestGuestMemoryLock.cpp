@@ -111,5 +111,15 @@ int main() {
   assert(FEXWasmGuestMlock264(&Frame, 0x10000, 0, 1) == 0);
   assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x10000, 0, 0, 0) == 0);
 
+  // 7. Non-replacing Map() fast path: EEXIST on overlap, and adjacent left/right merge.
+  assert(AddressSpace.Map(0x11000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write, false) == -EEXIST);
+  assert(AddressSpace.Map(0x12000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write, false) == 0);
+  assert(AddressSpace.Map(0x14000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write, false) == 0);
+  assert(AddressSpace.Map(0x13000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read | FEXCore::CPU::WasmGuestAddressSpace::Write, false) == 0);
+  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0x5000) == 0);
+  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Captured;
+  assert(AddressSpace.CaptureMappings(Captured) == 0);
+  assert(Captured.size() == 1 && Captured[0].Base == 0x10000 && Captured[0].Length == 0x5000);
+
   return 0;
 }

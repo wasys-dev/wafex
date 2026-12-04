@@ -181,6 +181,23 @@ namespace {
   bool Overlaps(uint64_t RegionStart, const RegionType& Region, uint64_t Base, uint64_t End) noexcept {
     return RegionStart < End && Region.End > Base;
   }
+  template<typename RegionType>
+  bool CanMergeAdjacentRegions(uint64_t PreviousStart, const RegionType& Previous,
+                               uint64_t CurrentStart, const RegionType& Current) noexcept {
+    const uint64_t PreviousHostEnd = Previous.HostBase + (Previous.End - PreviousStart);
+    return Previous.End == CurrentStart && Previous.Protection == Current.Protection &&
+           Previous.MaximumProtection == Current.MaximumProtection && Previous.BusError == Current.BusError &&
+           Previous.WipeOnFork == Current.WipeOnFork && Previous.DontFork == Current.DontFork &&
+           Previous.Shared == Current.Shared && Previous.GrowDown == Current.GrowDown &&
+           Previous.LazyUnbacked == Current.LazyUnbacked &&
+           CanMergeSharedAnonymousRanges(Previous, PreviousStart, Current) &&
+           CanMergeFileRanges(Previous, PreviousStart, Current) &&
+           CanMergePrivateFileState(Previous, Previous.End - PreviousStart, Current) &&
+           SameAuxiliaryReadBacking(Previous.AuxiliaryReadBacking, Current.AuxiliaryReadBacking) &&
+           SameSharedFileChunk(Previous.SharedFileChunk, Current.SharedFileChunk) &&
+           (Previous.LazyUnbacked || PreviousHostEnd == Current.HostBase) &&
+           SameOwner(Previous.BackingOwner, Current.BackingOwner);
+  }
 } // namespace
 
 struct WasmGuestAddressSpace::PreparedGrowthStorage final {
@@ -212,20 +229,7 @@ void WasmGuestAddressSpace::MergeAdjacent(Snapshot& State) noexcept {
 
   auto Current = std::next(Previous);
   while (Current != State.Regions.end()) {
-    const uint64_t PreviousHostEnd = Previous->second.HostBase + (Previous->second.End - Previous->first);
-    if (Previous->second.End == Current->first && Previous->second.Protection == Current->second.Protection &&
-        Previous->second.MaximumProtection == Current->second.MaximumProtection && Previous->second.BusError == Current->second.BusError &&
-        Previous->second.WipeOnFork == Current->second.WipeOnFork &&
-        Previous->second.DontFork == Current->second.DontFork &&
-        Previous->second.Shared == Current->second.Shared && Previous->second.GrowDown == Current->second.GrowDown &&
-        Previous->second.LazyUnbacked == Current->second.LazyUnbacked &&
-        CanMergeSharedAnonymousRanges(Previous->second, Previous->first, Current->second) &&
-        CanMergeFileRanges(Previous->second, Previous->first, Current->second) &&
-        CanMergePrivateFileState(Previous->second, Previous->second.End - Previous->first, Current->second) &&
-        SameAuxiliaryReadBacking(Previous->second.AuxiliaryReadBacking, Current->second.AuxiliaryReadBacking) &&
-        SameSharedFileChunk(Previous->second.SharedFileChunk, Current->second.SharedFileChunk) &&
-        (Previous->second.LazyUnbacked || PreviousHostEnd == Current->second.HostBase) &&
-        SameOwner(Previous->second.BackingOwner, Current->second.BackingOwner)) {
+    if (CanMergeAdjacentRegions(Previous->first, Previous->second, Current->first, Current->second)) {
       Previous->second.End = Current->second.End;
       Current = State.Regions.erase(Current);
     } else {
@@ -286,6 +290,27 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
     if (It != State.Regions.end() && Overlaps(It->first, It->second, Base, End)) {
       return -EEXIST;
     }
+    auto Inserted = State.Regions.emplace_hint(
+        It, Base,
+        Region {End, HostBase, static_cast<uint8_t>(Protection), BackingOwner, BusError, MaximumProtection, Shared,
+                FileSource, FileOffset, PrivateFileState, PrivateFileImageOffset, SharedFileChunk, GrowDown,
+                SharedAnonymousSource, SharedAnonymousOffset, WipeOnFork, DontFork, AuxiliaryReadBacking,
+                LazyUnbacked});
+    if (Inserted != State.Regions.begin()) {
+      auto Prev = std::prev(Inserted);
+      if (CanMergeAdjacentRegions(Prev->first, Prev->second, Inserted->first, Inserted->second)) {
+        Prev->second.End = Inserted->second.End;
+        State.Regions.erase(Inserted);
+        Inserted = Prev;
+      }
+    }
+    auto Next = std::next(Inserted);
+    if (Next != State.Regions.end() &&
+        CanMergeAdjacentRegions(Inserted->first, Inserted->second, Next->first, Next->second)) {
+      Inserted->second.End = Next->second.End;
+      State.Regions.erase(Next);
+    }
+    return 0;
   }
 
   std::map<uint64_t, Region> Updated;
