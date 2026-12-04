@@ -2388,6 +2388,34 @@ test("assemble-wine-rootfs supports --wineserver-wasm64 + --include-wow64 combo,
         { stdio: "pipe" },
       );
     });
+    assert.throws(() => {
+      execFileSync(
+        "python3",
+        [
+          path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+          "--work-dir",
+          path.join(tmpDir, "work-bad-dry"),
+          "--wineserver-wasm64",
+          emptyWs,
+          "--dry-run",
+        ],
+        { stdio: "pipe" },
+      );
+    });
+    assert.throws(() => {
+      execFileSync(
+        "python3",
+        [
+          path.join(REPO_ROOT, "scripts/assemble-wine-rootfs.py"),
+          "--work-dir",
+          path.join(tmpDir, "work-bad-ext4"),
+          "--output-ext4",
+          tmpDir,
+          "--dry-run",
+        ],
+        { stdio: "pipe" },
+      );
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

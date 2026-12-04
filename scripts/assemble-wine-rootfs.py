@@ -1106,6 +1106,22 @@ def main():
     debs_dir = work_dir / "debs"
     manifest_out = args.manifest_out.resolve() if args.manifest_out else (work_dir / "wine-rootfs-manifest.json")
 
+    ws_src_resolved: Path | None = None
+    if args.wineserver_wasm64 is not None:
+        ws_src_resolved = args.wineserver_wasm64.resolve(strict=True)
+        if not ws_src_resolved.is_file():
+            raise ValueError(f"--wineserver-wasm64 must be a regular file: {ws_src_resolved}")
+        if ws_src_resolved.stat().st_size == 0:
+            raise ValueError(f"--wineserver-wasm64 must not be empty: {ws_src_resolved}")
+
+    out_ext4: Path | None = None
+    if args.output_ext4 is not None:
+        out_ext4 = args.output_ext4.resolve()
+        if out_ext4.exists() and out_ext4.is_dir():
+            raise ValueError(f"--output-ext4 must not be a directory: {out_ext4}")
+        if out_ext4 == work_dir or out_ext4 == rootfs or rootfs in out_ext4.parents or out_ext4 == manifest_out:
+            raise ValueError(f"--output-ext4 collides with --work-dir or --manifest-out: {out_ext4}")
+
     host_thunks, guest_thunks = discover_thunks(args.thunk_dir)
 
     apt_packages = list(DEFAULT_APT_PACKAGES)
@@ -1209,15 +1225,10 @@ def main():
             deduped_system32_dlls = dedupe_system32_dlls(rootfs)
 
         staged_wineserver_wasm64 = None
-        if args.wineserver_wasm64 is not None:
-            ws_src = args.wineserver_wasm64.resolve(strict=True)
-            if not ws_src.is_file():
-                raise ValueError(f"--wineserver-wasm64 must be a regular file: {ws_src}")
-            if ws_src.stat().st_size == 0:
-                raise ValueError(f"--wineserver-wasm64 must not be empty: {ws_src}")
+        if ws_src_resolved is not None:
             ws_dst = rootfs / "usr/local/bin/wineserver-wasm64"
             ws_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ws_src, ws_dst)
+            shutil.copy2(ws_src_resolved, ws_dst)
             ws_dst.chmod(0o755)
             staged_wineserver_wasm64 = "usr/local/bin/wineserver-wasm64"
 
@@ -1280,12 +1291,7 @@ def main():
             prof_dst.chmod(0o644)
             staged_dxvk_runner_profile = "etc/dxvk-runner-profile"
 
-        if args.output_ext4 is not None:
-            out_ext4 = args.output_ext4.resolve()
-            if out_ext4.exists() and out_ext4.is_dir():
-                raise ValueError(f"--output-ext4 must not be a directory: {out_ext4}")
-            if out_ext4 == work_dir or out_ext4 == rootfs or rootfs in out_ext4.parents or out_ext4 == manifest_out:
-                raise ValueError(f"--output-ext4 collides with --work-dir or --manifest-out: {out_ext4}")
+        if out_ext4 is not None:
             out_ext4.parent.mkdir(parents=True, exist_ok=True)
             free_bytes = shutil.disk_usage(out_ext4.parent).free
             min_free_override = int(os.environ.get("ASSEMBLE_ROOTFS_MIN_FREE_BYTES", "0") or 0)
