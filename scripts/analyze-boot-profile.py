@@ -1529,6 +1529,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             ("packedRebuilds", "host_hydrate_packed_rebuilds", "rebuilds"),
             ("compiledModuleShares", "host_hydrate_compiled_module_shares", "shares"),
             ("compiledModuleFallbacks", "host_hydrate_compiled_module_fallbacks", "fallbacks"),
+            ("precompiledModules", "host_hydrate_precompiled_modules", "modules"),
         ):
             if hh_k in b_hh or hh_k in o_hh:
                 rows.append(metric_row(m_name, b_hh.get(hh_k), o_hh.get(hh_k), unit))
@@ -1995,7 +1996,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                         f"lastRowCount=`{hs.get('lastRowCount')}`, lastHydrateMs=`{hs.get('lastHydrateMs')}`, "
                         f"errors=`{hs.get('errors')}`, ttlEvictions=`{hs.get('ttlEvictions')}`"
                     )
-                    for extra_k in ("packedRebuilds", "compiledModuleShares", "compiledModuleFallbacks"):
+                    for extra_k in ("packedRebuilds", "compiledModuleShares", "compiledModuleFallbacks", "precompiledModules"):
                         if extra_k in hs:
                             hs_line += f", {extra_k}=`{hs.get(extra_k)}`"
                     lines.append(hs_line)
@@ -2116,12 +2117,22 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         o_reg = ", REGRESSION(live_hyd=0)" if hh_comp.get("optimized_regression") else ""
         b_extra = "".join(
             f", {lbl}={b_hh.get(k)}"
-            for k, lbl in (("packedRebuilds", "rebuilds"), ("compiledModuleShares", "modShares"), ("compiledModuleFallbacks", "modFallbacks"))
+            for k, lbl in (
+                ("packedRebuilds", "rebuilds"),
+                ("compiledModuleShares", "modShares"),
+                ("compiledModuleFallbacks", "modFallbacks"),
+                ("precompiledModules", "precomp"),
+            )
             if k in b_hh
         )
         o_extra = "".join(
             f", {lbl}={o_hh.get(k)}"
-            for k, lbl in (("packedRebuilds", "rebuilds"), ("compiledModuleShares", "modShares"), ("compiledModuleFallbacks", "modFallbacks"))
+            for k, lbl in (
+                ("packedRebuilds", "rebuilds"),
+                ("compiledModuleShares", "modShares"),
+                ("compiledModuleFallbacks", "modFallbacks"),
+                ("precompiledModules", "precomp"),
+            )
             if k in o_hh
         )
         lines.append(

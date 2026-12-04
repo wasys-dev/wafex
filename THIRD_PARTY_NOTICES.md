@@ -6,12 +6,13 @@ This repository (`fex-wasm-jit`) includes adaptations of ideas and utilities fro
 
 ## 1. pithings/unkernel (`js/core/*` SDK)
 
-- **Source**: `https://github.com/pithings/unkernel` (`js/core/jit.ts`, `js/core/opfs-disk.ts`, `js/core/sound-ring.ts`, `js/core/vk-formats.ts` — MIT-licensed `js/core/*` SDK)
+- **Source**: `https://github.com/pithings/unkernel` (`js/core/jit.ts`, `js/core/opfs-disk.ts`, `js/core/sound-ring.ts`, `js/core/vk-formats.ts`, `js/core/snapshot.ts`, `js/core/kwsparse.ts`, `js/core/block.ts` — MIT-licensed `js/core/*` SDK)
 - **License**: MIT License
 - **Copyright**: `Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>`
 - **Adapted Patterns**:
   - `js/core/jit.ts`: V8 GC pressure nudging via `FinalizationRegistry` + `ArrayBuffer.transfer(0)` (`PersistentCodeCache.mjs`, `GeneratedCodeArena.mjs`).
-  - `js/core/opfs-disk.ts`: OPFS sparse-extent / capacity-truncate hygiene and `dirtySinceFlush` clean-handle flush skipping (`OpfsBlockDevice.js`, `OpfsBlockWorker.js`).
+  - `js/core/opfs-disk.ts`, `js/core/block.ts`: OPFS sparse-extent / capacity-truncate hygiene, `dirtySinceFlush` clean-handle flush skipping, and monotonic disk `writeGeneration` sealing (`OpfsBlockDevice.js`, `OpfsBlockWorker.js`).
+  - `js/core/snapshot.ts`, `js/core/kwsparse.ts`: Sparse page-granularity memory snapshot encoding/decoding skipping all-zero pages (`SnapshotCodec.mjs`).
   - `js/core/sound-ring.ts`: SPSC audio queued-frame delay tracking, underrun accounting, and clean stop-drain reset (`WebAudioPlayer.js`).
   - `js/core/vk-formats.ts`: Extended `VkFormat` to WebGPU texture format & texel byte-size mappings (`VulkanWebGPUExecutor.js`).
 - **Scope Note**: Only MIT-licensed `js/core/*` SDK patterns listed above are adapted. GPL-2.0-or-later portions of `pithings/unkernel` are **NOT** included or copied in this repository.
