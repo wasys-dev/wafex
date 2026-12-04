@@ -1012,6 +1012,7 @@ try {
     await runRound(kernel, archive, 2, createDisk);
     await probeCodeCache(2, "post-round");
   }
+  globalThis.__fexCloseHostCodeCache?.();
   result.textContent = "PASS";
 } catch (error) {
   result.textContent = "FAIL: " + (error.stack ?? error);

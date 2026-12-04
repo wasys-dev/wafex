@@ -1470,7 +1470,7 @@ const await_shared_code_cache_ready = async () => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1664,6 +1664,19 @@ def patch_compiled_index_js(index_text):
                                 if (!globalThis.__fexCodeCacheHostHydrateTimers) {
                                     globalThis.__fexCodeCacheHostHydrateTimers = new Map();
                                 }
+                                if (!globalThis.__fexCodeCacheHostHydrateStats) {
+                                    globalThis.__fexCodeCacheHostHydrateStats = {
+                                        requests: 0,
+                                        idbReads: 0,
+                                        sharedHits: 0,
+                                        errors: 0,
+                                        ttlEvictions: 0,
+                                        lastRowCount: 0,
+                                        lastHydrateMs: 0,
+                                    };
+                                }
+                                const hStats = globalThis.__fexCodeCacheHostHydrateStats;
+                                hStats.requests += 1;
                                 if (!globalThis.__fexCloseHostCodeCache) {
                                     globalThis.__fexCloseHostCodeCache = () => {
                                         globalThis.__fexCodeCacheHostSeen?.clear();
@@ -1689,7 +1702,11 @@ def patch_compiled_index_js(index_text):
                                 }
                                 const hydratePromises = globalThis.__fexCodeCacheHostHydratePromises;
                                 let hydratePromise = hydratePromises.get(dbName);
-                                if (!hydratePromise) {
+                                if (hydratePromise) {
+                                    hStats.sharedHits += 1;
+                                } else {
+                                    const tHydrateStart = typeof performance?.now === "function" ? performance.now() : Date.now();
+                                    hStats.idbReads += 1;
                                     const dbs = globalThis.__fexCodeCacheHostDbs;
                                     let hostEntry = dbs.get(dbName);
                                     if (!hostEntry) {
@@ -1742,6 +1759,7 @@ def patch_compiled_index_js(index_text):
                                     }
                                     hydratePromise = (hostEntry.db ? Promise.resolve(hostEntry.db) : hostEntry.promise).then((db) => {
                                         if (!db) {
+                                            hStats.errors += 1;
                                             if (hydratePromises.get(dbName) === hydratePromise)
                                                 hydratePromises.delete(dbName);
                                             return null;
@@ -1751,24 +1769,33 @@ def patch_compiled_index_js(index_text):
                                                 const tx = db.transaction("modules", "readonly");
                                                 const store = tx.objectStore("modules");
                                                 const req = store.getAll();
-                                                req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+                                                req.onsuccess = () => {
+                                                    const res = Array.isArray(req.result) ? req.result : [];
+                                                    hStats.lastRowCount = res.length;
+                                                    hStats.lastHydrateMs = Math.max(0, (typeof performance?.now === "function" ? performance.now() : Date.now()) - tHydrateStart);
+                                                    resolve(res);
+                                                };
                                                 req.onerror = () => {
+                                                    hStats.errors += 1;
                                                     if (hydratePromises.get(dbName) === hydratePromise)
                                                         hydratePromises.delete(dbName);
                                                     resolve(null);
                                                 };
                                                 tx.onerror = () => {
+                                                    hStats.errors += 1;
                                                     if (hydratePromises.get(dbName) === hydratePromise)
                                                         hydratePromises.delete(dbName);
                                                     resolve(null);
                                                 };
                                                 tx.onabort = () => {
+                                                    hStats.errors += 1;
                                                     if (hydratePromises.get(dbName) === hydratePromise)
                                                         hydratePromises.delete(dbName);
                                                     resolve(null);
                                                 };
                                             }
                                             catch {
+                                                hStats.errors += 1;
                                                 if (hydratePromises.get(dbName) === hydratePromise)
                                                     hydratePromises.delete(dbName);
                                                 resolve(null);
@@ -1788,8 +1815,10 @@ def patch_compiled_index_js(index_text):
                                         const timer = setTimeout(() => {
                                             if (hTimers?.get(dbName) === timer)
                                                 hTimers.delete(dbName);
-                                            if (hydratePromises.get(dbName) === hydratePromise)
+                                            if (hydratePromises.get(dbName) === hydratePromise) {
                                                 hydratePromises.delete(dbName);
+                                                hStats.ttlEvictions += 1;
+                                            }
                                         }, ttlMs);
                                         timer?.unref?.();
                                         hTimers?.set(dbName, timer);
