@@ -3779,6 +3779,39 @@ print(json.dumps({
     );
     assert.notEqual(badProf.status, 0);
     assert.match(badProf.stderr, /--interactive requires --profile d3d11-scene/);
+
+    // Verify input_status events=0 fails for d3d11-scene --interactive and DXVK_RUNNER_START lines are skipped
+    const zeroInputIn = path.join(dir, "zero_input.json");
+    const zeroPayload = mkPayload(["DX11_SCENE_INTERACTIVE_READY", "DX11_SCENE_INTERACTIVE_INPUT_OK key=1 move=0 click=0"]);
+    zeroPayload.input_status = "state=ready rings=1 events=0 keys=0 mouse=0";
+    fs.writeFileSync(zeroInputIn, JSON.stringify(zeroPayload));
+    const zeroRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", zeroInputIn, "--profile", "d3d11-scene", "--interactive"],
+      { encoding: "utf8" },
+    );
+    assert.equal(zeroRes.status, 1);
+    const zeroSummary = JSON.parse(zeroRes.stdout);
+    assert.ok(zeroSummary.failures.some((f) => f.includes("input_status events=0, expected > 0")));
+
+    const startLinePy = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+runner_start = ["[APP] DXVK_RUNNER_START profile=d3d11-scene marker=DX11_SCENE_INTERACTIVE_INPUT_OK DX11_SCENE_INTERACTIVE_READY"]
+print(json.dumps({
+    "dispatch_on_start": mod.should_dispatch_input_probe(runner_start, 0, interactive=True),
+    "finished_on_start": mod.has_input_probe_finished(runner_start, 0, interactive=True),
+    "dispatch_after_ready": mod.should_dispatch_input_probe(runner_start + ["DX11_SCENE_INTERACTIVE_READY"], 0, interactive=True),
+    "finished_after_ok": mod.has_input_probe_finished(runner_start + ["DX11_SCENE_INTERACTIVE_INPUT_OK key=1 move=0 click=0"], 0, interactive=True),
+}))
+`;
+    const startCheck = JSON.parse(execFileSync("python3", ["-c", startLinePy], { encoding: "utf8" }));
+    assert.equal(startCheck.dispatch_on_start, false);
+    assert.equal(startCheck.finished_on_start, false);
+    assert.equal(startCheck.dispatch_after_ready, true);
+    assert.equal(startCheck.finished_after_ok, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -422,13 +422,14 @@ def validate_input_status(
     profile: str,
     mode: str,
     failures: list[str],
+    interactive: bool = False,
 ) -> tuple[str | None, dict[str, object] | None]:
     raw_status = payload.get("input_status")
     if raw_status is None:
         return None, None
     status_str = str(raw_status).strip()
     kv = _parse_status_kv(status_str)
-    if profile == "input-probe" and mode == "accept":
+    if (profile == "input-probe" or (profile == "d3d11-scene" and interactive)) and mode == "accept":
         if not status_str:
             failures.append("input_status is empty")
         else:
@@ -537,6 +538,10 @@ def evaluate_acceptance(
 ) -> tuple[bool, list[str], dict[str, object]]:
     if require_gpu_presents is None:
         require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
+    eff_interactive = bool(interactive or payload.get("interactive") is True)
+    effective_markers = list(required_markers)
+    if eff_interactive and profile == "d3d11-scene" and mode == "accept" and "DX11_SCENE_INTERACTIVE_INPUT_OK" not in effective_markers:
+        effective_markers.append("DX11_SCENE_INTERACTIVE_INPUT_OK")
     failures: list[str] = []
     geom_failures: list[str] = []
     rounds_missing_geom_failure: list[int] = []
@@ -590,7 +595,7 @@ def evaluate_acceptance(
                 seen_round_nums.add(r_num)
             round_geom_failures: list[str] = []
             _evaluate_single_round(
-                r, idx, required_markers, require_gpu_presents, mode, profile, failures, round_geom_failures
+                r, idx, effective_markers, require_gpu_presents, mode, profile, failures, round_geom_failures
             )
             geom_failures.extend(round_geom_failures)
             if len(round_geom_failures) == 0:
@@ -674,7 +679,7 @@ def evaluate_acceptance(
             failures.append(f"diagnostic failure marker(s): {', '.join(diag_fails)}")
 
         marker_set = set(str(m) for m in (payload.get("markers") or []))
-        for marker in _find_missing_markers(required_markers, marker_set, combined_text, profile):
+        for marker in _find_missing_markers(effective_markers, marker_set, combined_text, profile):
             failures.append(f"missing required marker: {marker}")
 
         gpu_status = payload.get("gpu_status")
@@ -727,7 +732,7 @@ def evaluate_acceptance(
         failures.extend(geom_failures)
 
     audio_status_str, audio_summary = validate_audio_status(payload, profile, mode, failures)
-    input_status_str, input_summary = validate_input_status(payload, profile, mode, failures)
+    input_status_str, input_summary = validate_input_status(payload, profile, mode, failures, interactive=eff_interactive)
     timing_delta = compute_multi_round_timing_delta(round_summaries)
 
     summary = {
