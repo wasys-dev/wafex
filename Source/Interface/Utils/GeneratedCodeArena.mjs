@@ -4,7 +4,8 @@
 import { inspectGeneratedCode } from "./GeneratedCodeModule.mjs";
 import { createWasmModuleGcNudger } from "./PersistentCodeCache.mjs";
 
-const BLOCK_EXPORT_NAMES = Array.from({ length: 32 }, (_, i) => `b${i}`);
+const BLOCK_EXPORT_NAMES = Array.from({ length: 256 }, (_, i) => `b${i}`);
+const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer === "function";
 const nowMs = typeof performance?.now === "function" ? () => performance.now() : () => Date.now();
 
 /** Own raw generated code separately from the process dynamic-linker table.
@@ -113,7 +114,8 @@ export class GeneratedCodeArena {
         this.#pendingFunctionCount = functionCount;
         module = this.#codeCache.getOrCompile(bytes, this.#cacheOptsCopy);
       } else {
-        const ownedBytes = new Uint8Array(bytes);
+        const isSab = HAS_SHARED_ARRAY_BUFFER && bytes.buffer instanceof SharedArrayBuffer;
+        const ownedBytes = isSab ? new Uint8Array(bytes) : bytes;
         inspectGeneratedCode(ownedBytes, functionCount);
         module = new WebAssembly.Module(ownedBytes);
         standaloneCompiled = true;
@@ -253,6 +255,7 @@ export class GeneratedCodeArena {
   }
 
   getStats() {
+    const codeCacheStats = this.#codeCache ? this.#codeCache.getStats() : null;
     return {
       liveLeases: this.#leases.size,
       liveBytes: this.#bytes,
@@ -269,8 +272,8 @@ export class GeneratedCodeArena {
       releaseCount: this.#releaseCount,
       totalPublishMs: this.#totalPublishMs,
       avgPublishMs: this.#publishCount > 0 ? this.#totalPublishMs / this.#publishCount : 0,
-      codeCacheStats: this.#codeCache ? this.#codeCache.getStats() : null,
-      gcStats: this.#codeCache ? this.#codeCache.getStats().gcStats : (this.#gcNudger ? this.#gcNudger.getStats() : null),
+      codeCacheStats,
+      gcStats: codeCacheStats ? codeCacheStats.gcStats : (this.#gcNudger ? this.#gcNudger.getStats() : null),
     };
   }
 

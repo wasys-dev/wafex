@@ -6984,3 +6984,81 @@ test("PersistentCodeCache hydrateCompiledModules refreshes lastUsedAt grace time
 
   await cache.close();
 });
+
+test("GeneratedCodeArena reuses importObject, avoids non-SAB byte copy, and calls codeCache.getStats() once in getStats()", () => {
+  const memory = new WebAssembly.Memory({ initial: 1n, maximum: 2n, shared: true, address: "i64" });
+  const helpers = {};
+  let getStatsCalls = 0;
+  const fakeCache = {
+    getOrCompile: (bytes, opts) => {
+      opts?.beforeCompile?.(bytes);
+      return new WebAssembly.Module(bytes);
+    },
+    getStats: () => {
+      getStatsCalls += 1;
+      return { hits: 1, gcStats: { idleModuleDrops: 0 } };
+    },
+  };
+
+  // 1. With codeCache: getStats() calls codeCache.getStats() only once, and WebAssembly.Instance reuses frozen importObject
+  const arenaWithCache = new GeneratedCodeArena({
+    memory,
+    helpers,
+    maxSlots: 64,
+    maxBytes: 64 * 1024,
+    codeCache: fakeCache,
+  });
+  const stats = arenaWithCache.getStats();
+  assert.equal(getStatsCalls, 1);
+  assert.deepEqual(stats.gcStats, { idleModuleDrops: 0 });
+
+  const modBytes = makeWasm64Module(5n);
+  const origInstance = WebAssembly.Instance;
+  const seenImportObjects = [];
+  WebAssembly.Instance = function (mod, importObj) {
+    seenImportObjects.push(importObj);
+    return new origInstance(mod, importObj);
+  };
+  try {
+    const l1 = arenaWithCache.publish(modBytes, 1);
+    const l2 = arenaWithCache.publish(modBytes, 1);
+    assert.equal(seenImportObjects.length, 2);
+    assert.equal(seenImportObjects[0], seenImportObjects[1]);
+    assert.ok(Object.isFrozen(seenImportObjects[0]));
+    assert.equal(arenaWithCache.invoke(l1, 0, 10n), 15n);
+    assert.equal(arenaWithCache.invoke(l2, 0, 20n), 25n);
+  } finally {
+    WebAssembly.Instance = origInstance;
+    arenaWithCache.close();
+  }
+
+  // 2. Standalone (no codeCache): non-SAB Uint8Array is passed directly to WebAssembly.Module without copying
+  const arenaStandalone = new GeneratedCodeArena({
+    memory,
+    helpers,
+    maxSlots: 64,
+    maxBytes: 64 * 1024,
+  });
+  const origModule = WebAssembly.Module;
+  const seenModuleArgs = [];
+  WebAssembly.Module = function (arg) {
+    seenModuleArgs.push(arg);
+    return new origModule(arg);
+  };
+  try {
+    arenaStandalone.publish(modBytes, 1);
+    assert.equal(seenModuleArgs.length, 1);
+    assert.equal(seenModuleArgs[0], modBytes);
+
+    const sab = new SharedArrayBuffer(modBytes.byteLength);
+    const sabView = new Uint8Array(sab);
+    sabView.set(modBytes);
+    arenaStandalone.publish(sabView, 1);
+    assert.equal(seenModuleArgs.length, 2);
+    assert.notEqual(seenModuleArgs[1], sabView);
+    assert.equal(seenModuleArgs[1].buffer instanceof ArrayBuffer, true);
+  } finally {
+    WebAssembly.Module = origModule;
+    arenaStandalone.close();
+  }
+});
