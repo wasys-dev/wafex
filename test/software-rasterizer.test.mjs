@@ -210,3 +210,63 @@ test("SoftwareRasterizer guards Infinity count/stride/width and huge viewport co
   clearRgbaBuffer(fb, 4, 4, { x: 0, y: 0, width: 1e12, height: 4 }, 1, 0, 0, 1);
   assert.deepEqual(Array.from(fb.subarray(0, 4)), [255, 0, 0, 255]);
 });
+
+test("SoftwareRasterizer supports indexed uint16/uint32 draws, triangle-strip, color/alpha blend, and fractional width", () => {
+  const fbFrac = new Uint8Array(9 * 8 * 4);
+  clearRgbaBuffer(fbFrac, 8.7, 8, null, 0, 0, 1, 1);
+  const quadVerts = makeVertices([-1, -1, 1, -1, -1, 1, 1, 1]);
+  drawTrianglesToRgbaBuffer(fbFrac, 8.7, 8, null, {
+    vertexBytes: quadVerts,
+    count: 4,
+    topology: "triangle-strip",
+    color: [1, 0, 0, 0.5],
+    blend: true,
+  });
+  // Pixel (6, 1) is strictly inside one triangle of the strip (off the diagonal)
+  const stripOff = (1 * 8 + 6) * 4;
+  assert.ok(fbFrac[stripOff] >= 127 && fbFrac[stripOff] <= 129);
+  assert.equal(fbFrac[stripOff + 1], 0);
+  assert.ok(fbFrac[stripOff + 2] >= 127 && fbFrac[stripOff + 2] <= 128);
+  assert.equal(fbFrac[stripOff + 3], 255);
+
+  const fb = new Uint8Array(8 * 8 * 4);
+  const midOff = (4 * 8 + 4) * 4;
+
+  // 2. Indexed uint16 draw with indexOffset and baseVertex=1
+  clearRgbaBuffer(fb, 8, 8, null, 0, 0, 0, 1);
+  const vertsWithPad = makeVertices([0, 0, -0.9, 0.9, 0.9, 0.9, 0.0, -0.9]);
+  const u16Indices = new Uint8Array(new Uint16Array([99, 0, 1, 2]).buffer);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, {
+    vertexBytes: vertsWithPad,
+    indexBytes: u16Indices,
+    indexFormat: "uint16",
+    indexOffset: 2,
+    baseVertex: 1,
+    count: 3,
+    color: [0, 1, 0, 1],
+  });
+  assert.deepEqual(Array.from(fb.subarray(midOff, midOff + 4)), [0, 255, 0, 255]);
+
+  // 3. Indexed uint32 draw + detached indexBytes guard
+  clearRgbaBuffer(fb, 8, 8, null, 0, 0, 0, 1);
+  const u32Indices = new Uint8Array(new Uint32Array([1, 2, 3]).buffer);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, {
+    vertexBytes: vertsWithPad,
+    indexBytes: u32Indices,
+    indexFormat: "uint32",
+    count: 3,
+    color: [1, 1, 0, 1],
+  });
+  assert.deepEqual(Array.from(fb.subarray(midOff, midOff + 4)), [255, 255, 0, 255]);
+
+  const rawIdx = new ArrayBuffer(12);
+  const detachedIdx = new Uint8Array(rawIdx);
+  structuredClone(rawIdx, { transfer: [rawIdx] });
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, {
+    vertexBytes: vertsWithPad,
+    indexBytes: detachedIdx,
+    count: 3,
+    color: [1, 0, 0, 1],
+  });
+  assert.deepEqual(Array.from(fb.subarray(midOff, midOff + 4)), [255, 255, 0, 255]);
+});

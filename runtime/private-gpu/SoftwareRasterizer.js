@@ -70,6 +70,34 @@ function getVertexDataView(vertexBytes) {
   return dv;
 }
 
+let cachedIb = null;
+let cachedIbBuf = null;
+let cachedIbOff = -1;
+let cachedIbLen = -1;
+let cachedIbView = null;
+
+function getIndexDataView(indexBytes) {
+  const buf = indexBytes.buffer;
+  const off = indexBytes.byteOffset;
+  const len = indexBytes.byteLength;
+  if (
+    indexBytes === cachedIb &&
+    buf === cachedIbBuf &&
+    off === cachedIbOff &&
+    len === cachedIbLen &&
+    cachedIbView !== null
+  ) {
+    return cachedIbView;
+  }
+  const dv = new DataView(buf, off, len);
+  cachedIb = indexBytes;
+  cachedIbBuf = buf;
+  cachedIbOff = off;
+  cachedIbLen = len;
+  cachedIbView = dv;
+  return dv;
+}
+
 function clampByte(v) {
   if (!Number.isFinite(v)) return v === Infinity ? 255 : 0;
   const n = Math.round(v * 255);
@@ -170,7 +198,20 @@ export function drawTrianglesToRgbaBuffer(
   width,
   height,
   viewport,
-  { vertexBytes = null, stride = 0, offset = 0, first = 0, count = 3 } = {},
+  {
+    vertexBytes = null,
+    stride = 0,
+    offset = 0,
+    first = 0,
+    count = 3,
+    indexBytes = null,
+    indexFormat = "uint16",
+    indexOffset = 0,
+    baseVertex = 0,
+    topology = "triangle-list",
+    color = null,
+    blend = false,
+  } = {},
 ) {
   const safeCount = Number.isFinite(count) ? Math.trunc(count) : 0;
   if (safeCount < 3 || !clipViewport(fb, width, height, viewport)) {
@@ -189,10 +230,29 @@ export function drawTrianglesToRgbaBuffer(
     }
     view = getVertexDataView(vertexBytes);
   }
+  let idxView = null;
+  if (indexBytes != null) {
+    if (!ArrayBuffer.isView(indexBytes) || !indexBytes.buffer || indexBytes.buffer.byteLength === 0) {
+      return;
+    }
+    idxView = getIndexDataView(indexBytes);
+  }
   const fb32 = getFb32(fb);
   const effectiveStride = Number.isFinite(stride) && stride > 0 ? Math.trunc(stride) : 8;
-  const safeOffset = Number.isFinite(offset) && offset >= 0 ? offset : 0;
-  const safeFirst = Number.isFinite(first) && first >= 0 ? first : 0;
+  const safeOffset = Number.isFinite(offset) && offset >= 0 ? Math.trunc(offset) : 0;
+  const safeFirst = Number.isFinite(first) && first >= 0 ? Math.trunc(first) : 0;
+  const safeIdxOffset = Number.isFinite(indexOffset) && indexOffset >= 0 ? Math.trunc(indexOffset) : 0;
+  const safeBaseVertex = Number.isFinite(baseVertex) ? Math.trunc(baseVertex) : 0;
+  const isU32Index = indexFormat === "uint32";
+  const idxByteSize = isU32Index ? 4 : 2;
+  const idxViewLen = idxView ? idxView.byteLength : 0;
+  const step = topology === "triangle-strip" ? 1 : 3;
+  const useColor = Array.isArray(color) && color.length >= 3;
+  const srcR = useColor ? clampByte(color[0]) : 0;
+  const srcG = useColor ? clampByte(color[1]) : 0;
+  const srcB = useColor ? clampByte(color[2]) : 0;
+  const srcA = useColor ? clampByte(color[3] ?? 1) : 255;
+  const doBlend = Boolean(blend) && srcA < 255;
 
   const halfW = vw * 0.5;
   const halfH = vh * 0.5;
@@ -200,17 +260,29 @@ export function drawTrianglesToRgbaBuffer(
   const centerY = vy + halfH;
   const viewLen = view ? view.byteLength : 0;
 
-  for (let i = 0; i + 2 < safeCount; i += 3) {
-    const idx0 = safeFirst + i;
+  const readVertexIndex = (seqIdx) => {
+    if (!idxView) return seqIdx;
+    const byteOff = safeIdxOffset + seqIdx * idxByteSize;
+    if (byteOff < 0 || byteOff + idxByteSize > idxViewLen) return -1;
+    const raw = isU32Index ? idxView.getUint32(byteOff, true) : idxView.getUint16(byteOff, true);
+    return safeBaseVertex + raw;
+  };
+
+  for (let i = 0; i + 2 < safeCount; i += step) {
+    const seq0 = safeFirst + i;
+    const idx0 = readVertexIndex(seq0);
+    const idx1 = readVertexIndex(seq0 + 1);
+    const idx2 = readVertexIndex(seq0 + 2);
+    if (idxView && (idx0 < 0 || idx1 < 0 || idx2 < 0)) continue;
     const off0 = safeOffset + idx0 * effectiveStride;
-    const off1 = off0 + effectiveStride;
-    const off2 = off1 + effectiveStride;
+    const off1 = safeOffset + idx1 * effectiveStride;
+    const off2 = safeOffset + idx2 * effectiveStride;
     let x0, y0, x1, y1, x2, y2;
     if (view && off0 >= 0 && off0 + 8 <= viewLen) {
       x0 = centerX + view.getFloat32(off0, true) * halfW;
       y0 = centerY - view.getFloat32(off0 + 4, true) * halfH;
     } else {
-      const m0 = idx0 % 3;
+      const m0 = seq0 % 3;
       x0 = centerX + (m0 === 0 ? 0.0 : m0 === 1 ? -0.5 : 0.5) * halfW;
       y0 = centerY - (m0 === 0 ? 0.5 : -0.5) * halfH;
     }
@@ -218,7 +290,7 @@ export function drawTrianglesToRgbaBuffer(
       x1 = centerX + view.getFloat32(off1, true) * halfW;
       y1 = centerY - view.getFloat32(off1 + 4, true) * halfH;
     } else {
-      const m1 = (idx0 + 1) % 3;
+      const m1 = (seq0 + 1) % 3;
       x1 = centerX + (m1 === 0 ? 0.0 : m1 === 1 ? -0.5 : 0.5) * halfW;
       y1 = centerY - (m1 === 0 ? 0.5 : -0.5) * halfH;
     }
@@ -226,7 +298,7 @@ export function drawTrianglesToRgbaBuffer(
       x2 = centerX + view.getFloat32(off2, true) * halfW;
       y2 = centerY - view.getFloat32(off2 + 4, true) * halfH;
     } else {
-      const m2 = (idx0 + 2) % 3;
+      const m2 = (seq0 + 2) % 3;
       x2 = centerX + (m2 === 0 ? 0.0 : m2 === 1 ? -0.5 : 0.5) * halfW;
       y2 = centerY - (m2 === 0 ? 0.5 : -0.5) * halfH;
     }
@@ -255,8 +327,8 @@ export function drawTrianglesToRgbaBuffer(
     let w1Row = edgeFn(x2, y2, x0, y0, startPx, startPy) * sign;
     let w2Row = edgeFn(x0, y0, x1, y1, startPx, startPy) * sign;
 
-    if (fb32) {
-      let rowPx = minY * width + minX;
+    if (fb32 && !doBlend) {
+      let rowPx = minY * w + minX;
       for (let y = minY; y <= maxY; y++) {
         let w0 = w0Row;
         let w1 = w1Row;
@@ -264,13 +336,17 @@ export function drawTrianglesToRgbaBuffer(
         let px = rowPx;
         for (let x = minX; x <= maxX; x++) {
           if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
-            const b0 = w0 * invArea;
-            const b1 = w1 * invArea;
-            const b2 = w2 * invArea;
-            const r = Math.round(b0 * 255 + b1 * 64 + b2 * 64);
-            const g = Math.round(b0 * 64 + b1 * 255 + b2 * 64);
-            const b = Math.round(b0 * 64 + b1 * 64 + b2 * 255);
-            fb32[px] = (r | (g << 8) | (b << 16) | 0xff000000) >>> 0;
+            if (useColor) {
+              fb32[px] = (srcR | (srcG << 8) | (srcB << 16) | (srcA << 24)) >>> 0;
+            } else {
+              const b0 = w0 * invArea;
+              const b1 = w1 * invArea;
+              const b2 = w2 * invArea;
+              const r = Math.round(b0 * 255 + b1 * 64 + b2 * 64);
+              const g = Math.round(b0 * 64 + b1 * 255 + b2 * 64);
+              const b = Math.round(b0 * 64 + b1 * 64 + b2 * 255);
+              fb32[px] = (r | (g << 8) | (b << 16) | 0xff000000) >>> 0;
+            }
           }
           w0 += dx0;
           w1 += dx1;
@@ -280,13 +356,13 @@ export function drawTrianglesToRgbaBuffer(
         w0Row += dy0;
         w1Row += dy1;
         w2Row += dy2;
-        rowPx += width;
+        rowPx += w;
       }
       continue;
     }
 
-    let rowBaseOff = (minY * width + minX) * 4;
-    const rowStrideBytes = width * 4;
+    let rowBaseOff = (minY * w + minX) * 4;
+    const rowStrideBytes = w * 4;
 
     for (let y = minY; y <= maxY; y++) {
       let w0 = w0Row;
@@ -295,13 +371,26 @@ export function drawTrianglesToRgbaBuffer(
       let off = rowBaseOff;
       for (let x = minX; x <= maxX; x++) {
         if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
-          const b0 = w0 * invArea;
-          const b1 = w1 * invArea;
-          const b2 = w2 * invArea;
-          fb[off] = Math.round(b0 * 255 + b1 * 64 + b2 * 64);
-          fb[off + 1] = Math.round(b0 * 64 + b1 * 255 + b2 * 64);
-          fb[off + 2] = Math.round(b0 * 64 + b1 * 64 + b2 * 255);
-          fb[off + 3] = 255;
+          if (doBlend) {
+            const invA = 255 - srcA;
+            fb[off] = Math.round((srcR * srcA + fb[off] * invA) / 255);
+            fb[off + 1] = Math.round((srcG * srcA + fb[off + 1] * invA) / 255);
+            fb[off + 2] = Math.round((srcB * srcA + fb[off + 2] * invA) / 255);
+            fb[off + 3] = Math.min(255, srcA + Math.round((fb[off + 3] * invA) / 255));
+          } else if (useColor) {
+            fb[off] = srcR;
+            fb[off + 1] = srcG;
+            fb[off + 2] = srcB;
+            fb[off + 3] = srcA;
+          } else {
+            const b0 = w0 * invArea;
+            const b1 = w1 * invArea;
+            const b2 = w2 * invArea;
+            fb[off] = Math.round(b0 * 255 + b1 * 64 + b2 * 64);
+            fb[off + 1] = Math.round(b0 * 64 + b1 * 255 + b2 * 64);
+            fb[off + 2] = Math.round(b0 * 64 + b1 * 64 + b2 * 255);
+            fb[off + 3] = 255;
+          }
         }
         w0 += dx0;
         w1 += dx1;
