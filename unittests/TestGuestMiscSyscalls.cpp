@@ -402,5 +402,38 @@ int main() {
     assert(FnBody.find("std::vector<char>") == std::string::npos);
   }
 
+  // 16. GuestSocket.cpp uses stack sockaddr_storage + SelectGuestIOBounceBuffer and bounds checks.
+  {
+    assert(FEX::HLE::IsValidGuestSockaddrLength(0));
+    assert(FEX::HLE::IsValidGuestSockaddrLength(FEX::HLE::kGuestSockaddrStorageSize));
+    assert(!FEX::HLE::IsValidGuestSockaddrLength(FEX::HLE::kGuestSockaddrStorageSize + 1));
+    assert(!FEX::HLE::IsValidGuestSockaddrLength(static_cast<std::uint32_t>(-1)));
+
+    std::size_t Clamped = 0;
+    assert(FEX::HLE::ClampGuestSocketIOAmount(0, Clamped) && Clamped == 0);
+    assert(FEX::HLE::ClampGuestSocketIOAmount(FEX::HLE::kGuestSocketMaxRWCount + 123, Clamped) &&
+           Clamped == FEX::HLE::kGuestSocketMaxRWCount);
+    assert(FEX::HLE::ClampGuestSocketIOAmount(FEX::HLE::kGuestSocketMaxSSIZE, Clamped) &&
+           Clamped == FEX::HLE::kGuestSocketMaxRWCount);
+    assert(!FEX::HLE::ClampGuestSocketIOAmount(FEX::HLE::kGuestSocketMaxSSIZE + 1, Clamped));
+
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string SocketPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/GuestSocket.cpp";
+    FILE* FP = std::fopen(SocketPath.c_str(), "rb");
+    assert(FP != nullptr);
+    std::string SocketSrc;
+    char Chunk[4096];
+    while (std::size_t N = std::fread(Chunk, 1, sizeof(Chunk), FP)) {
+      SocketSrc.append(Chunk, N);
+    }
+    std::fclose(FP);
+    assert(SocketSrc.find("FEX::HLE::SelectGuestIOBounceBuffer") != std::string::npos);
+    assert(SocketSrc.find("sockaddr_storage HostAddress {};") != std::string::npos);
+    assert(SocketSrc.find("std::malloc") == std::string::npos);
+    assert(SocketSrc.find("std::vector") == std::string::npos);
+  }
+
   return 0;
 }
