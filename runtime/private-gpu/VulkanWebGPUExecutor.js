@@ -3755,6 +3755,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const sampleCount = !isBc && cmd.samples > 1 ? 4 : 1;
           const maxMips = Math.floor(Math.log2(Math.max(imgW, imgH))) + 1;
           const mipLevels = Math.min(maxMips, Math.max(1, cmd.mipLevels || 1));
+          state.imageViews.delete(cmd.imageId);
+          state.imageViewMeta.delete(cmd.imageId);
           const tex = createTextureWithViewFormats({
             size: [imgW, imgH, 1],
             format: texFormat,
@@ -3763,7 +3765,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(sampleCount > 1 ? { sampleCount } : {}),
           });
           state.images.set(cmd.imageId, tex);
-          if (state.mruImageId === cmd.imageId) state.mruImageId = -1;
+          if (state.mruImageId === cmd.imageId) {
+            state.mruImageId = -1;
+            state.mruImage = null;
+          }
+          if (state.mruImageViewId === cmd.imageId) {
+            state.mruImageViewId = -1;
+            state.mruImageView = null;
+          }
           state.imageMeta.set(cmd.imageId, {
             format: texFormat,
             vkFormat: cmd.format,
@@ -3779,6 +3788,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT: {
           const prev = state.images.get(cmd.imageId);
           prev?.destroy?.();
+          state.imageViews.delete(cmd.imageId);
+          state.imageViewMeta.delete(cmd.imageId);
           const dimension = cmd.imageType === 0 ? "1d" : cmd.imageType === 2 ? "3d" : "2d";
           const hasStorageUsage = (cmd.usage & 0x08) !== 0;
           const mapped = vkFormatToWebGpu(cmd.vkFormat, device);
@@ -3820,7 +3831,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(isCube ? { textureBindingViewDimensions: "cube" } : {}),
           });
           state.images.set(cmd.imageId, tex);
-          if (state.mruImageId === cmd.imageId) state.mruImageId = -1;
+          if (state.mruImageId === cmd.imageId) {
+            state.mruImageId = -1;
+            state.mruImage = null;
+          }
+          if (state.mruImageViewId === cmd.imageId) {
+            state.mruImageViewId = -1;
+            state.mruImageView = null;
+          }
           state.imageMeta.set(cmd.imageId, {
             format: texFormat,
             vkFormat: cmd.vkFormat,
@@ -6806,6 +6824,20 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.blitBindGroups?.clear?.();
     state.instances?.clear?.();
     state.devices?.clear?.();
+    wgslCache.clear();
+    transferBuffer = new Uint8Array(0);
+    state.shadowPushData = new Uint8Array(0);
+    state.lastDrawError = null;
+    state.stats.lastDrawError = null;
+    state.stats.lastClearColor = null;
+    state.activeSwapchainId = 0;
+    state.inRenderPass = false;
+    state.encoderDesc = {};
+    try {
+      canvasContext?.unconfigure?.();
+    } catch {
+      // ignore canvasContext teardown errors
+    }
     state.mruBufferId = -1;
     state.mruBuffer = null;
     state.mruPipelineId = -1;
