@@ -1698,6 +1698,21 @@ export function createPersistentCodeCache({
     };
   }
 
+  function hydrateIncremental({ sharedBuffer = null, count = undefined, deltaRows = null, compiledModules = null } = {}) {
+    if (closed) return 0;
+    const before = hydratedEntries;
+    if (sharedBuffer) {
+      hydrateFromPackedBuffer(sharedBuffer, count);
+    }
+    if (Array.isArray(deltaRows) && deltaRows.length > 0) {
+      hydrateFromRowList(deltaRows);
+    }
+    if (compiledModules) {
+      hydrateCompiledModules(compiledModules);
+    }
+    return hydratedEntries - before;
+  }
+
   return {
     backend: hasIdb ? "indexeddb" : "memory",
     ready,
@@ -1707,6 +1722,7 @@ export function createPersistentCodeCache({
     clear,
     evictIdleModules,
     hydrateCompiledModules,
+    hydrateIncremental,
     precompileTopCandidates,
     flush,
     flushSync: flushRemainingSync,

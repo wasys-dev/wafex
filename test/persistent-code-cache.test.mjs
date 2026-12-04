@@ -329,3 +329,37 @@ test("createPersistentCodeCache getStats().hydrateDebug records packed/delta/mod
   });
   await cache2.close();
 });
+
+test("createPersistentCodeCache hydrateIncremental absorbs mid-round deltaRows and compiledModules without dropping existing entries", async () => {
+  const bytesA = makeWasmBytes(61, 32);
+  const bytesB = makeWasmBytes(62, 48);
+  const bytesC = makeWasmBytes(63, 64);
+  const hashB = hashWasmBytes(bytesB);
+  const hashC = hashWasmBytes(bytesC);
+
+  const cache = createPersistentCodeCache({
+    maxEntries: 16,
+    compileModule: (b) => ({ len: b.byteLength }),
+  });
+  await cache.ready;
+
+  // Worker compiles A locally first.
+  assert.equal(cache.getOrCompile(bytesA).len, 32);
+  assert.equal(cache.getStats().entries, 1);
+
+  // Mid-round incremental refresh delivers B (deltaRow) and C (compiledModule).
+  const sharedC = { shared: "C" };
+  const added = cache.hydrateIncremental({
+    deltaRows: [{ hash: hashB, abiKey: "", bytes: bytesB }],
+    compiledModules: [[hashC, sharedC]],
+  });
+  assert.equal(added, 2);
+  assert.equal(cache.getStats().entries, 3);
+  assert.equal(cache.getOrCompile(bytesB).len, 48);
+  assert.equal(cache.getOrCompile(bytesC), sharedC);
+  assert.equal(cache.getStats().hits, 2);
+  assert.equal(cache.getStats().misses, 1);
+  assert.equal(cache.getStats().lazyMaterializations, 1);
+  assert.equal(cache.getStats().sharedModuleHits, 1);
+  await cache.close();
+});
