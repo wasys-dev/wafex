@@ -11,9 +11,11 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
+#include <string>
 #include <unistd.h>
 
 namespace FEXCore::CPU {
@@ -99,6 +101,35 @@ int main() {
   assert(FEXWasmGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(BoundaryFds.data()), BoundaryFds.size(), 0) == 1);
   assert(BoundaryFds.front().revents == 0);
   assert((BoundaryFds.back().revents & POLLOUT) != 0);
+
+  // 5. Pipe2 null-frame / null-pointer fast-fail and GuestInotify/GuestFanotify stack-buffer checks.
+  assert(FEXWasmGuestPipe2(nullptr, reinterpret_cast<std::uintptr_t>(PipeFds), 0) ==
+         static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestPipe2(&Frame, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+    for (const char* RelPath : {"Source/Interface/HLE/GuestInotify.cpp", "Source/Interface/HLE/GuestFanotify.cpp"}) {
+      const std::string Src = ReadFileStr(Root + RelPath);
+      assert(Src.find("char GuestPathBuffer[PATH_MAX];") != std::string::npos);
+      assert(Src.find("FEXWasmCopyGuestPath") != std::string::npos);
+      assert(Src.find("std::malloc") == std::string::npos);
+      assert(Src.find("std::vector") == std::string::npos);
+    }
+  }
 
   (void)::close(PipeFds[0]);
   (void)::close(PipeFds[1]);
