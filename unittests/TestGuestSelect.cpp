@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "FEXWasm/GuestEpollInternal.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestSelect.h"
 #include "FEXWasm/UserMemory.h"
@@ -97,6 +98,28 @@ int main() {
     reinterpret_cast<std::uintptr_t>(&ZeroTimeout32));
   assert(LargeRes32 == 1);
   assert((LargeReadSet32[static_cast<std::size_t>(PipeFds[0]) / 32] & (1U << (PipeFds[0] % 32))) != 0);
+
+  // 5. GuestEpoll stack fast-path (<= 64 epoll_events) and RAII heap fallback (> 64).
+  {
+    std::array<struct epoll_event, FEX::HLE::EpollInternal::kGuestEpollStackEventCount> StackEvents {};
+    FEX::HLE::EpollInternal::GuestEpollHeapAlloc HeapEvents {nullptr, &std::free};
+    assert(FEX::HLE::EpollInternal::kGuestEpollStackEventCount == 64);
+    assert(FEX::HLE::EpollInternal::SelectGuestEpollBuffer(0, StackEvents.data(), StackEvents.size(), HeapEvents) == StackEvents.data());
+    assert(FEX::HLE::EpollInternal::SelectGuestEpollBuffer(1, StackEvents.data(), StackEvents.size(), HeapEvents) == StackEvents.data());
+    assert(FEX::HLE::EpollInternal::SelectGuestEpollBuffer(64, StackEvents.data(), StackEvents.size(), HeapEvents) == StackEvents.data());
+    assert(HeapEvents == nullptr);
+
+    auto* LargeEvents = FEX::HLE::EpollInternal::SelectGuestEpollBuffer(65, StackEvents.data(), StackEvents.size(), HeapEvents);
+    assert(LargeEvents != nullptr && LargeEvents != StackEvents.data() && HeapEvents.get() == LargeEvents);
+
+    const std::size_t OverflowCount = std::numeric_limits<std::size_t>::max() / sizeof(struct epoll_event) + 1;
+    assert(FEX::HLE::EpollInternal::SelectGuestEpollBuffer(OverflowCount, StackEvents.data(), StackEvents.size(), HeapEvents) == nullptr);
+
+    const FEX::HLE::EpollInternal::LinuxX64EpollEvent GuestIn {EPOLLIN | EPOLLOUT, 0x123456789abcdef0ULL};
+    const struct epoll_event Host = FEX::HLE::EpollInternal::ToHostEvent(GuestIn);
+    const FEX::HLE::EpollInternal::LinuxX64EpollEvent GuestOut = FEX::HLE::EpollInternal::ToGuestEvent(Host);
+    assert(GuestOut.Events == GuestIn.Events && GuestOut.Data == GuestIn.Data);
+  }
 
   (void)::close(PipeFds[0]);
   (void)::close(PipeFds[1]);
