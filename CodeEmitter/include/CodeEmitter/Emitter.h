@@ -111,6 +111,7 @@ public:
     // Local *entries* are (count, type) runs; prototype keeps one run per
     // local for simplicity -- compaction is a non-goal until sizes matter.
     NumParams = Params.size();
+    Body.Reserve(Locals.size() * 2 + 256);
     Body.EmitULEB128(Locals.size());
     for (auto Type : Locals) {
       Body.EmitULEB128(1);
@@ -1582,6 +1583,7 @@ public:
 
   fextl::vector<uint8_t> Finalize() {
     CodeBuffer Out;
+    Out.Reserve(512);
     // Magic + version.
     Out.Emit32(0x6D736100);
     Out.Emit32(1);
@@ -1745,7 +1747,7 @@ public:
       Out.Append(Sec);
     }
 
-    return fextl::vector<uint8_t> {Out.Ptr(), Out.Ptr() + Out.Size()};
+    return Out.TakeData();
   }
 
 private:

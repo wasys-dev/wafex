@@ -40,6 +40,7 @@ struct WasmImportTracker {
 
   WasmImportTracker() {
     GlobalToLocal.fill(-1);
+    UsedImports.reserve(8);
   }
 
   uint32_t Map(uint32_t GlobalIndex) {

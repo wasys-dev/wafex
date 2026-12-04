@@ -4038,6 +4038,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
       },
     };
     globalThis.__fexCodeCacheHostHydrateTtlMs = 20;
+    delete globalThis.__fexCodeCacheHostHydrateStats;
     const handle = handleFn(fakeIdb);
     const sendReq = () =>
       new Promise((resolve) => {
@@ -4299,6 +4300,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
       },
     };
     globalThis.__fexCodeCacheHostHydrateTtlMs = 20;
+    delete globalThis.__fexCodeCacheHostHydrateStats;
     const handle = handleFn(fakeIdb);
     const sendReq = () =>
       new Promise((resolve) => {
@@ -4358,4 +4360,143 @@ test("inspectGeneratedCode validates imports without TextDecoder allocations and
   } finally {
     TextDecoder.prototype.decode = origDecode;
   }
+});
+
+test("index.js __fexCodeCacheHostHydrateStats tracks requests, idbReads, sharedHits, ttlEvictions, and errors", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w173-hydrate-stats-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+    const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
+    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    let call = 0;
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            createObjectStore() {},
+            close() {},
+            transaction() {
+              return {
+                onerror: null,
+                onabort: null,
+                objectStore() {
+                  return {
+                    getAll() {
+                      call++;
+                      const getReq = {
+                        result: call === 1 ? null : [{ hash: "h-1", abiKey: "", bytes: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) }],
+                        onsuccess: null,
+                        onerror: null,
+                      };
+                      queueMicrotask(() => (call === 1 ? getReq.onerror?.() : getReq.onsuccess?.()));
+                      return getReq;
+                    },
+                  };
+                },
+              };
+            },
+          },
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+          onblocked: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+    globalThis.__fexCodeCacheHostHydrateTtlMs = 20;
+    delete globalThis.__fexCodeCacheHostHydrateStats;
+    const handle = handleFn(fakeIdb);
+    const sendReq = () =>
+      new Promise((resolve) => {
+        const port = { postMessage: resolve, close() {} };
+        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+      });
+
+    // 1st request errors
+    const rErr = await sendReq();
+    assert.equal(rErr.rows, null);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.requests, 1);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.errors, 1);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.idbReads, 1);
+
+    // Next 2 concurrent requests share 1 IDB read
+    const [r1, r2] = await Promise.all([sendReq(), sendReq()]);
+    assert.equal(r1.rows.length, 1);
+    assert.equal(r2.rows.length, 1);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.requests, 3);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.idbReads, 2);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.sharedHits, 1);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.lastRowCount, 1);
+
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.ttlEvictions, 1);
+  } finally {
+    globalThis.__fexCloseHostCodeCache?.();
+    delete globalThis.__fexCodeCacheHostSeen;
+    delete globalThis.__fexCodeCacheHostDbs;
+    delete globalThis.__fexCodeCacheHostHydratePromises;
+    delete globalThis.__fexCodeCacheHostHydrateTimers;
+    delete globalThis.__fexCodeCacheHostHydrateTtlMs;
+    delete globalThis.__fexCodeCacheHostHydrateStats;
+    delete globalThis.__fexCloseHostCodeCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("fex-browser-runner probeCodeCache includes __fexCodeCacheHostHydrateStats when present", async () => {
+  const fs = await import("node:fs");
+  const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(
+    runnerHtml,
+    /const hostHydrateStats = globalThis\.__fexCodeCacheHostHydrateStats[\s\S]{0,160}?globalThis\.__fexCodeCacheStats\.push\(\{[\s\S]{0,160}?\.\.\.\(hostHydrateStats \? \{ hostHydrateStats \} : \{\}\)/,
+  );
 });

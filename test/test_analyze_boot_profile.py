@@ -1064,6 +1064,30 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertIn("- wineserver_mode: `x86_64` -> `wasm64`", md)
             self.assertIn("- audio_probe: `probe_ok=False, whdr_done=None` -> `probe_ok=True, whdr_done=True`", md)
 
+    def test_hydrated_entries_and_bytes_saved_summary_and_compare(self) -> None:
+        base_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=200.0 app_s=500.0",
+                'CODE_CACHE_STATS: {"hits": 0, "misses": 5000, "hydratedEntries": 0, "bytesSaved": 0}',
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=5.0 explorer_s=70.0 app_s=150.0",
+                'CODE_CACHE_STATS: {"hits": 4900, "misses": 100, "hydratedEntries": 24576, "hydratedMs": 420.5, "lazyMaterializations": 4900, "bytesSaved": 134217728}',
+            ]
+        )
+        rep = mod.parse_boot_log_text(opt_log)
+        self.assertEqual(rep["code_cache_summary"]["hydratedEntries"], 24576)
+        self.assertAlmostEqual(rep["code_cache_summary"]["hydratedMs"], 420.5)
+        self.assertEqual(rep["code_cache_summary"]["bytesSaved"], 134217728)
+        md_single = mod.format_markdown_report(rep)
+        self.assertIn("hydratedEntries=`24576`, hydratedMs=`420.5`", md_single)
+        comp = mod.compare_reports(mod.parse_boot_log_text(base_log), rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["code_cache_hydrated_entries"]["delta"], 24576)
+        self.assertEqual(rows["code_cache_bytes_saved"]["delta"], 134217728)
+
 
 if __name__ == "__main__":
     unittest.main()
