@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
+import { createGeneratedCodeImports } from "../Source/Interface/Utils/GeneratedCodeImports.mjs";
 import { inspectGeneratedCode } from "../Source/Interface/Utils/GeneratedCodeModule.mjs";
 import {
   createPersistentCodeCache,
@@ -6611,4 +6612,37 @@ test("PersistentCodeCache hydrateCompiledModules installs shared WebAssembly.Mod
 
   await cache.close();
   assert.equal(cache.getStats().gcStats.released, 2);
+});
+
+test("createGeneratedCodeImports fast-paths repeated invoke and invalidates lastGenRaw on release", () => {
+  const memory = new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 1n, shared: true });
+  const modBytes = makeWasm64Module(7n);
+  new Uint8Array(memory.buffer).set(modBytes, 64);
+
+  const adapter = createGeneratedCodeImports({
+    memory,
+    helpers: {},
+    maxSlots: 16,
+    maxBytes: 1024 * 1024,
+    maxArenas: 1,
+  });
+  const api = adapter.imports.fex_jit_v1;
+  const arenaId = api.create();
+  assert.ok(arenaId > 0);
+
+  // Publish with signed-negative i32 generation (-1 -> 0xffffffff uint32) and invoke repeatedly.
+  const firstSlot = api.publish(arenaId, -1, 64n, BigInt(modBytes.byteLength), 1);
+  assert.equal(firstSlot, 1n);
+  for (let i = 0; i < 16; i++) {
+    assert.equal(api.invoke(arenaId, -1, 0, 10n), 17n);
+  }
+  // Equivalent uint32 representation (0xffffffff) also resolves the same lease.
+  assert.equal(api.invoke(arenaId, 0xffffffff, 0, 10n), 17n);
+
+  // Release invalidates lastGenRaw/lastGenKey so subsequent invoke throws.
+  assert.equal(api.release(arenaId, -1), 1);
+  assert.throws(() => api.invoke(arenaId, -1, 0, 10n), /unknown generated code arena or generation/);
+
+  assert.equal(api.destroy(arenaId), 1);
+  adapter.close();
 });
