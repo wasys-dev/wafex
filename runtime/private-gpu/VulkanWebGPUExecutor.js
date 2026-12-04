@@ -4898,7 +4898,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           for (const imgId of rawColorIds) {
             if (!imgId) continue;
             if (resolveImageView(imgId)) {
-              firstValidMeta = state.imageMeta.get(imgId) ?? state.imageViewMeta.get(imgId) ?? null;
+              firstValidMeta =
+                (state.imageViews.has(imgId) ? state.imageViewMeta.get(imgId) : null) ??
+                state.imageMeta.get(imgId) ??
+                state.imageViewMeta.get(imgId) ??
+                null;
               if (firstValidMeta) break;
             }
           }
@@ -4945,7 +4949,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               colorFormats.push(null);
               continue;
             }
-            const meta = state.imageMeta.get(imgId) ?? state.imageViewMeta.get(imgId);
+            const meta =
+              (state.imageViews.has(imgId) ? state.imageViewMeta.get(imgId) : null) ??
+              state.imageMeta.get(imgId) ??
+              state.imageViewMeta.get(imgId);
             const dimMismatch =
               Boolean(meta?.width && meta?.height) &&
               (meta.width !== activeRenderPassWidth || meta.height !== activeRenderPassHeight);
@@ -4955,8 +4962,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               colorFormats.push(null);
               continue;
             }
-            markImageWritten(imgId);
+            markImageWritten(meta?.imageId || imgId);
             activeIds.push(imgId);
+            if (meta?.imageId && meta.imageId !== imgId) {
+              activeIds.push(meta.imageId);
+            }
             const viewIs3d =
               state.imageViewMeta.get(imgId)?.dimension === "3d" ||
               (!state.imageViews.has(imgId) && getImageFast(imgId)?.dimension === "3d");
