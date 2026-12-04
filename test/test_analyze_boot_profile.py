@@ -1757,6 +1757,26 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["input_ready_to_probe_ok_s"]["baseline"], 6.0)
         self.assertEqual(rows["input_ready_to_probe_ok_s"]["optimized"], 2.0)
 
+    def test_fex_wl_add_listener_seat_keyboard_pointer_counts(self) -> None:
+        log = "\n".join(
+            [
+                "Round 1: [XWAYLAND] [fex-wl] add_listener seat px=0x1000 ver=5",
+                "Round 1: [XWAYLAND] [fex-wl] add_listener keyboard handle=0x2000",
+                "Round 1: [XWAYLAND] [fex-wl] add_listener pointer handle=0x3000",
+                "Round 1: [XWAYLAND] [fex-wl] add_listener pointer handle=0x3004",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        wl = rep["wayland_input"]
+        self.assertEqual(wl["add_listener_seat"], 1)
+        self.assertEqual(wl["add_listener_keyboard"], 1)
+        self.assertEqual(wl["add_listener_pointer"], 2)
+        md = mod.format_markdown_report(rep)
+        self.assertIn("- Listeners: seat=`1`, keyboard=`1`, pointer=`2`", md)
+        comp = mod.compare_reports(mod.parse_boot_log_text(""), rep)
+        self.assertIn("listeners=0/0/0` -> `", mod.format_compare_markdown(comp))
+        self.assertIn("listeners=1/1/2`", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()
