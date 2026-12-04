@@ -37,8 +37,23 @@
 #include <unistd.h>
 
 namespace FEX::HLE {
+__attribute__((weak)) bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
+                                                     char* OutName, std::size_t OutNameSize,
+                                                     std::uint64_t* OutOffset, std::uint64_t* OutMapBase,
+                                                     std::uint64_t* OutFileOffset) noexcept;
+
 namespace {
   std::atomic<WasmFlattenedSignalReturnHandler> FlattenedSignalReturnHandler {nullptr};
+
+  void ResolveGuestRIPMappingOrUnknown(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP,
+                                       char* OutName, std::size_t OutNameSize,
+                                       std::uint64_t* OutOffset, std::uint64_t* OutMapBase = nullptr,
+                                       std::uint64_t* OutFileOffset = nullptr) noexcept {
+    if (FEX::HLE::TryResolveGuestRIPMapping) {
+      (void)FEX::HLE::TryResolveGuestRIPMapping(
+        Frame, GuestRIP, OutName, OutNameSize, OutOffset, OutMapBase, OutFileOffset);
+    }
+  }
 } // namespace
 
 void RegisterWasmFlattenedSignalReturnHandler(WasmFlattenedSignalReturnHandler Handler) noexcept {
@@ -285,7 +300,7 @@ namespace {
             ++SampleReports;
             char ModName[64] {"[unknown]"};
             uint64_t ModOff = 0;
-            (void)FEX::HLE::TryResolveGuestRIPMapping(
+            ResolveGuestRIPMappingOrUnknown(
               Frame, Frame->State.rip, ModName, sizeof(ModName), &ModOff);
             const uint64_t RawSys = Frame->State.gregs[FEXCore::X86State::REG_RAX];
             const bool SampleIs64Bit =
@@ -401,7 +416,7 @@ namespace {
               ++SlowSysReports;
               char ModName[64] {"[unknown]"};
               uint64_t ModOff = 0;
-              (void)FEX::HLE::TryResolveGuestRIPMapping(
+              ResolveGuestRIPMappingOrUnknown(
                 Frame, CurrentRIP, ModName, sizeof(ModName), &ModOff);
               char Buf[320];
               const int Len = std::snprintf(
@@ -424,7 +439,7 @@ namespace {
             uint64_t ModOff = 0;
             uint64_t MapBase = 0;
             uint64_t FileOff = 0;
-            (void)FEX::HLE::TryResolveGuestRIPMapping(
+            ResolveGuestRIPMappingOrUnknown(
               Frame, SyscallInsnRIP, ModName, sizeof(ModName), &ModOff, &MapBase, &FileOff);
             const long Tid = GetSpinTraceTid();
             if (MmapTraceEmitted == 0) {
