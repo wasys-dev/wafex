@@ -1867,6 +1867,27 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["host_hydrate_precompile_ms"]["delta"], 189.5)
         self.assertIn("rebuilds=1, modShares=1200, modFallbacks=2, precomp=256, precompMs=189.5", mod.format_compare_markdown(comp))
 
+    def test_wine_errors_extraction_and_markdown(self):
+        extra_errs = "\n".join(f"0042:err:module:import_dll Library missing_{i}.dll" for i in range(22))
+        log = "\n".join(
+            [
+                "ShellExecuteEx failed: File not found.",
+                "ShellExecuteEx failed: File not found.",
+                "0024:winediag:LdrInitializeThunk wine-9.0 (Ubuntu 9.0~repack-4build3)",
+                "Application could not be started, or no application associated with the specified file.",
+                extra_errs,
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        wes = rep["wine_errors"]
+        self.assertEqual(len(wes), 20)
+        self.assertEqual(wes[0], "ShellExecuteEx failed: File not found.")
+        self.assertEqual(wes[1], "0024:winediag:LdrInitializeThunk wine-9.0 (Ubuntu 9.0~repack-4build3)")
+        self.assertEqual(wes[19], "0042:err:module:import_dll Library missing_16.dll")
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Wine Errors (20)", md)
+        self.assertIn("summary: count=`20`, first=`ShellExecuteEx failed: File not found.`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

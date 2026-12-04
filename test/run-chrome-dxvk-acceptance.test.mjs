@@ -4283,3 +4283,66 @@ print(mod.format_acceptance_table(summary))
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py extracts unique Wine error lines into round.wine_errors capped at 20", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-wine-err-"));
+  try {
+    const evalJson = path.join(dir, "eval.json");
+    const jsonOut = path.join(dir, "summary.json");
+    const extraErrs = Array.from({ length: 22 }, (_, i) => `0042:err:module:import_dll Library missing_${i}.dll`);
+    const consoleLines = [
+      "ShellExecuteEx failed: File not found.",
+      "ShellExecuteEx failed: File not found.",
+      "0024:winediag:LdrInitializeThunk wine-9.0 (Ubuntu 9.0~repack-4build3)",
+      "Application could not be started, or no application associated with the specified file.",
+      ...extraErrs,
+      "AUDIO_PROBE_OPEN_OK",
+      "AUDIO_PROBE_WRITE_OK",
+      "AUDIO_PROBE_OK",
+      "DXVK_APP_EXIT=0",
+      "::vm-test::pass",
+    ];
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        ok: true,
+        result: "PASS",
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: consoleLines.join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "audio-probe", "--json-out", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const wineErrors = summary.rounds[0].wine_errors;
+    assert.ok(Array.isArray(wineErrors));
+    assert.equal(wineErrors.length, 20);
+    assert.equal(wineErrors[0], "ShellExecuteEx failed: File not found.");
+    assert.equal(wineErrors[1], "0024:winediag:LdrInitializeThunk wine-9.0 (Ubuntu 9.0~repack-4build3)");
+    assert.equal(
+      wineErrors[2],
+      "Application could not be started, or no application associated with the specified file.",
+    );
+    assert.equal(wineErrors[19], "0042:err:module:import_dll Library missing_16.dll");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

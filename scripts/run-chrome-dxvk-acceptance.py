@@ -190,6 +190,31 @@ def extract_diag_fail_markers(text: str, markers: object = None) -> list[str]:
             seen.add("WINESERVER_WASM64_TIMEOUT")
             found.append("WINESERVER_WASM64_TIMEOUT")
     return found
+
+
+_WINE_ERROR_TOKENS = (
+    "ShellExecuteEx failed:",
+    "err:",
+    "winediag:",
+    "Application could not be started",
+)
+
+
+def extract_wine_error_lines(text: str, limit: int = 20) -> list[str]:
+    """Extract up to `limit` unique Wine diagnostic/error lines from round logs."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if any(tok in line for tok in _WINE_ERROR_TOKENS):
+            if line not in seen:
+                seen.add(line)
+                found.append(line)
+                if len(found) >= limit:
+                    break
+    return found
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "DXVK_EXPLORER_READY",
@@ -619,7 +644,9 @@ def evaluate_acceptance(
                 if isinstance(geom.get("nonBg"), int) and not isinstance(geom.get("nonBg"), bool):
                     non_bg_count = geom.get("nonBg")
             r_console_str = str(r.get("console_text") or "")
+            r_log_str = str(r.get("log_text") or "")
             r_diag_fails = extract_diag_fail_markers(r_console_str, r.get("markers"))
+            r_wine_errors = extract_wine_error_lines(f"{r_console_str}\n{r_log_str}")
             r_timing = parse_dxvk_timing(r_console_str)
             r_gpu_trace = r.get("gpu_trace")
             r_trace_count = (
@@ -647,6 +674,8 @@ def evaluate_acceptance(
                 r_entry_summary["colorsOk"] = px.get("colorsOk")
             if isinstance(px, dict) and isinstance(px.get("presentColors"), list):
                 r_entry_summary["presentColors"] = px.get("presentColors")
+            if r_wine_errors:
+                r_entry_summary["wine_errors"] = r_wine_errors
             if r_timing is not None:
                 r_entry_summary["timing"] = r_timing
             r_cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
