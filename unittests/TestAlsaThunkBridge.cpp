@@ -378,6 +378,63 @@ void TestTwoChunkWriteAndDebugEnv() {
   assert(snd_pcm_close(pcm) == 0);
 }
 
+void TestCrossWorkerEbadfReopenPreservesRingAndRetries() {
+  fex::alsa::ResetBridgeStateForTesting();
+  struct CrossWorkerMock : MockAlsaAudio {
+    int ebadf_handle = 50;
+    uint32_t last_notify_bytes = 0;
+    uint32_t observed_write_pos = 0;
+    uint32_t observed_read_pos = 0;
+    int16_t observed_first_sample = 0;
+  } mock;
+
+  auto notify_cb = [](int32_t handle, uint32_t bytes_written, void* userdata) -> int32_t {
+    auto* st = static_cast<CrossWorkerMock*>(userdata);
+    ++st->notify_calls;
+    if (handle == st->ebadf_handle) {
+      return -EBADF;
+    }
+    st->last_notify_bytes = bytes_written;
+    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(st->ring_ptr));
+    st->observed_read_pos = hdr->read_pos;
+    st->observed_write_pos = hdr->write_pos;
+    auto* samples = reinterpret_cast<const int16_t*>(
+        reinterpret_cast<const uint8_t*>(hdr) + FEX_AUDIO_RING_HEADER_BYTES);
+    st->observed_first_sample = samples[0];
+    hdr->read_pos = hdr->write_pos;
+    return 0;
+  };
+
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = notify_cb,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, 44100, 1, 50000) == 0);
+  assert(mock.open_calls == 1);
+
+  std::vector<int16_t> chunk(128, 0x2468);
+  assert(snd_pcm_writei(pcm, chunk.data(), 128) == 128);
+  assert(mock.open_calls == 2);
+  assert(mock.notify_calls == 2);
+  assert(mock.last_notify_bytes == 256u);
+  assert(mock.observed_read_pos == 0u);
+  assert(mock.observed_write_pos == 256u);
+  assert(mock.observed_first_sample == 0x2468);
+
+  // Subsequent write uses the newly registered handle without triggering another reopen.
+  assert(snd_pcm_writei(pcm, chunk.data(), 128) == 128);
+  assert(mock.open_calls == 2);
+  assert(mock.notify_calls == 3);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -389,5 +446,6 @@ int main() {
   TestAvailClampedToBufferSizeAndRecover();
   TestMono44100AudioProbeWriteAndDrain();
   TestTwoChunkWriteAndDebugEnv();
+  TestCrossWorkerEbadfReopenPreservesRingAndRetries();
   return 0;
 }

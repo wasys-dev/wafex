@@ -150,6 +150,7 @@ struct _snd_pcm {
   std::unique_ptr<uint8_t[]> ring_storage;
   uint32_t ring_capacity = 65536u;
   bool logged_first_write = false;
+  std::mutex io_mutex;
 };
 
 struct _snd_ctl {
@@ -224,7 +225,10 @@ int snd_pcm_open(snd_pcm_t** pcmp, const char* name, snd_pcm_stream_t stream, in
 
 int snd_pcm_close(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
-  ClosePcmStream(pcm);
+  {
+    std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
+    ClosePcmStream(pcm);
+  }
   delete pcm;
   return 0;
 }
@@ -248,6 +252,7 @@ snd_pcm_state_t snd_pcm_state(snd_pcm_t* pcm) {
 
 int snd_pcm_prepare(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   if (!EnsurePcmStreamOpen(pcm)) return -EIO;
   pcm->state = SND_PCM_STATE_PREPARED;
   return 0;
@@ -255,6 +260,7 @@ int snd_pcm_prepare(snd_pcm_t* pcm) {
 
 int snd_pcm_start(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   if (!EnsurePcmStreamOpen(pcm)) return -EIO;
   pcm->state = SND_PCM_STATE_RUNNING;
   return 0;
@@ -262,6 +268,7 @@ int snd_pcm_start(snd_pcm_t* pcm) {
 
 int snd_pcm_drop(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   if (pcm->ring_storage) {
     auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
     hdr->read_pos = hdr->write_pos;
@@ -278,6 +285,7 @@ int snd_pcm_drain(snd_pcm_t* pcm) {
 
 int snd_pcm_pause(snd_pcm_t* pcm, int enable) {
   if (!pcm) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   pcm->state = enable ? SND_PCM_STATE_PAUSED : SND_PCM_STATE_RUNNING;
   if (pcm->stream_handle > 0) {
     (void)fex_audio_stream_pause(pcm->stream_handle, enable ? 1u : 0u);
@@ -311,6 +319,7 @@ int snd_pcm_set_params(snd_pcm_t* pcm, snd_pcm_format_t format, snd_pcm_access_t
                        unsigned int latency) {
   (void)soft_resample;
   if (!pcm || channels == 0 || rate == 0) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   ClosePcmStream(pcm);
   pcm->format = format;
   pcm->access = access;
@@ -503,6 +512,7 @@ int snd_pcm_format_set_silence(snd_pcm_format_t format, void* buf, unsigned int 
 
 int snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
   if (!pcm || !params) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   ClosePcmStream(pcm);
   pcm->logged_first_write = false;
   pcm->access = params->access;
@@ -654,6 +664,7 @@ int snd_ctl_pcm_info(snd_ctl_t* ctl, snd_pcm_info_t* info) {
 snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_uframes_t size) {
   if (!pcm || !buffer) return -EINVAL;
   if (size == 0) return 0;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   if (!EnsurePcmStreamOpen(pcm)) return -EIO;
   pcm->state = SND_PCM_STATE_RUNNING;
 
@@ -678,7 +689,24 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
     remaining -= chunk;
   }
   hdr->write_pos += total_bytes;
-  const int32_t notify_rc = fex_audio_stream_write_notify(pcm->stream_handle, total_bytes);
+  int32_t notify_rc = fex_audio_stream_write_notify(pcm->stream_handle, total_bytes);
+  if (notify_rc == -EBADF) {
+    const int32_t old_handle = pcm->stream_handle;
+    const uint32_t saved_r = hdr->read_pos;
+    const uint32_t saved_w = hdr->write_pos;
+    const int32_t new_handle = fex_audio_stream_open(
+        hdr->sample_rate, hdr->channels, hdr->format,
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pcm->ring_storage.get())),
+        pcm->ring_capacity);
+    if (new_handle > 0) {
+      pcm->stream_handle = new_handle;
+    }
+    hdr->read_pos = saved_r;
+    hdr->write_pos = saved_w;
+    notify_rc = fex_audio_stream_write_notify(pcm->stream_handle, total_bytes);
+    LogAlsaDebug("[fex-alsa] writei reopen old=%d new=%d retry_rc=%d\n",
+                 old_handle, new_handle, notify_rc);
+  }
   if (!pcm->logged_first_write) {
     pcm->logged_first_write = true;
     LogAlsaDebug("[fex-alsa] snd_pcm_writei first pcm=%p stream_handle=%d frames=%lu bytes=%u notify_rc=%d\n",
