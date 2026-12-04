@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -36,6 +37,10 @@ inline T* SelectGuestIOBuffer(std::size_t Count, T* StackBuffer, std::size_t Sta
                               GuestIOHeapAlloc<T>& HeapAlloc) noexcept {
   if (StackBuffer != nullptr && Count <= StackCount) {
     return StackBuffer;
+  }
+  if (Count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+    HeapAlloc.reset();
+    return nullptr;
   }
   HeapAlloc.reset(static_cast<T*>(std::malloc(Count * sizeof(T))));
   return HeapAlloc.get();
