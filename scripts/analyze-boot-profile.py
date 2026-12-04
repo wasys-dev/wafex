@@ -1531,6 +1531,24 @@ def _merge_summary_probes(report: dict[str, Any], data: dict[str, Any]) -> None:
         if merged_input_nums:
             ip["input_summary"] = merged_input_nums
 
+    raw_wp = data.get("wow64_probe") if isinstance(data.get("wow64_probe"), dict) else None
+    raw_wm = data.get("wow64_mode") or data.get("wow64Mode")
+    if raw_wp is not None or (isinstance(raw_wm, str) and raw_wm.strip()):
+        wp = report.get("wow64_probe")
+        if not isinstance(wp, dict):
+            wp = {
+                "probe_ok": False,
+                "markers": [],
+                "fail_markers": [],
+            }
+            report["wow64_probe"] = wp
+        if isinstance(raw_wp, dict):
+            for k, v in raw_wp.items():
+                if k not in wp or wp.get(k) in (None, False, [], ""):
+                    wp[k] = v
+        if isinstance(raw_wm, str) and raw_wm.strip() and not wp.get("mode"):
+            wp["mode"] = raw_wm.strip()
+
 
 def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> None:
     summary_path = log_path.with_suffix(".summary.json")
@@ -2304,10 +2322,11 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
     if report.get("wow64_probe"):
         wp = report["wow64_probe"]
+        mode_part = f"mode: `{wp['mode']}`, " if wp.get("mode") else ""
         lines += [
             "",
             "### WoW64 Probe Telemetry",
-            f"- probe_ok: `{wp.get('probe_ok')}`, markers: `{', '.join(wp.get('markers') or []) or 'none'}`",
+            f"- {mode_part}probe_ok: `{wp.get('probe_ok')}`, markers: `{', '.join(wp.get('markers') or []) or 'none'}`",
         ]
         if wp.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(wp['fail_markers'])}`")
@@ -2584,11 +2603,13 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     if isinstance(wp_comp, dict):
         b_wp = wp_comp.get("baseline") or {}
         o_wp = wp_comp.get("optimized") or {}
+        b_mode = f"mode={b_wp['mode']}, " if b_wp.get("mode") else ""
+        o_mode = f"mode={o_wp['mode']}, " if o_wp.get("mode") else ""
         b_fail = f", fail={','.join(b_wp['fail_markers'])}" if b_wp.get("fail_markers") else ""
         o_fail = f", fail={','.join(o_wp['fail_markers'])}" if o_wp.get("fail_markers") else ""
         lines.append(
-            f"- wow64_probe: `probe_ok={b_wp.get('probe_ok')}, markers={','.join(b_wp.get('markers') or []) or 'none'}{b_fail}` -> "
-            f"`probe_ok={o_wp.get('probe_ok')}, markers={','.join(o_wp.get('markers') or []) or 'none'}{o_fail}`"
+            f"- wow64_probe: `{b_mode}probe_ok={b_wp.get('probe_ok')}, markers={','.join(b_wp.get('markers') or []) or 'none'}{b_fail}` -> "
+            f"`{o_mode}probe_ok={o_wp.get('probe_ok')}, markers={','.join(o_wp.get('markers') or []) or 'none'}{o_fail}`"
         )
     sp_comp = comp.get("startup_split")
     if isinstance(sp_comp, dict):

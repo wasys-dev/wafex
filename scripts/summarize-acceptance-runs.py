@@ -872,7 +872,12 @@ def extract_run_row(
         sds = summary["sample"].get("syscall_dense_summary")
     if isinstance(sds, dict) and sds:
         row["syscall_dense_summary"] = dict(sds)
+    wow64_probe = summary.get("wow64_probe")
+    if isinstance(wow64_probe, dict) and wow64_probe:
+        row["wow64_probe"] = dict(wow64_probe)
     wow64_mode = summary.get("wow64_mode") or summary.get("wow64Mode")
+    if (not isinstance(wow64_mode, str) or not wow64_mode.strip()) and isinstance(wow64_probe, dict):
+        wow64_mode = wow64_probe.get("mode")
     if isinstance(wow64_mode, str) and wow64_mode.strip():
         row["wow64_mode"] = wow64_mode.strip()
     if summary.get("bc3") is True:
@@ -1067,6 +1072,9 @@ def _build_profile_badges(rows: list[dict[str, object]]) -> list[dict[str, objec
             wm = latest.get("wow64_mode")
             if isinstance(wm, str) and wm:
                 details.append(f"mode={wm}")
+            wp = latest.get("wow64_probe")
+            if isinstance(wp, dict) and isinstance(wp.get("compile_fail_count"), int) and wp["compile_fail_count"] > 0:
+                details.append(f"cf={wp['compile_fail_count']}")
         elif prof == "startup-split":
             sp_cell = _format_startup_split_cell(latest.get("startup_split"))
             if sp_cell != "-":
