@@ -689,7 +689,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
   const uint64_t Res = GuestRead(Frame, FD, Buffer, Count,
                                  [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); },
                                  true, &Classification);
-  if (static_cast<int64_t>(Res) >= 0) {
+  if (static_cast<int64_t>(Res) >= 0 && Count != 0) {
     bool IsIpcFD = false;
     if (Classification.HasMode) {
       IsIpcFD = FEX::HLE::IsGuestIpcMode(Classification.Mode);
@@ -706,7 +706,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
   struct stat St {};
-  const bool HavePreStatus = ::fstat(static_cast<int>(FD), &St) == 0;
+  const bool HavePreStatus = (Frame != nullptr && Count != 0) && (::fstat(static_cast<int>(FD), &St) == 0);
   if (HavePreStatus && FEX::HLE::IsGuestIpcMode(St.st_mode)) {
     FEXWasmSyncSharedMappingsForIpcSend(Frame);
   }

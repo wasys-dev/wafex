@@ -539,11 +539,13 @@ void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) no
 
   auto& AddressSpace = *Frame->WasmAddressSpace;
   bool PermissionsEnabled = false;
+  bool HasSharedFileMappings = false;
   {
     FEXCore::CPU::WasmGuestMemoryGuard Guard;
     PermissionsEnabled = AddressSpace.PermissionsEnabledLocked(Guard);
+    HasSharedFileMappings = AddressSpace.HasSharedFileMappingsLocked(Guard);
   }
-  if (!PermissionsEnabled) {
+  if (!PermissionsEnabled || !HasSharedFileMappings) {
     return;
   }
 
@@ -583,11 +585,13 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
 
   auto& AddressSpace = *Frame->WasmAddressSpace;
   bool PermissionsEnabled = false;
+  bool HasSharedFileMappings = false;
   {
     FEXCore::CPU::WasmGuestMemoryGuard Guard;
     PermissionsEnabled = AddressSpace.PermissionsEnabledLocked(Guard);
+    HasSharedFileMappings = AddressSpace.HasSharedFileMappingsLocked(Guard);
   }
-  if (!PermissionsEnabled) {
+  if (!PermissionsEnabled || !HasSharedFileMappings) {
     return;
   }
 

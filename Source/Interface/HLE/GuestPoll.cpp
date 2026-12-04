@@ -132,13 +132,16 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   }
 
   // do_sys_poll rejects nfds against RLIMIT_NOFILE before reading ufds.
-  struct rlimit Limit {};
-  errno = 0;
-  if (::getrlimit(RLIMIT_NOFILE, &Limit) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error == 0 ? EIO : Error);
+  bool AboveDescriptorLimit = false;
+  if (Nfds != 0) {
+    struct rlimit Limit {};
+    errno = 0;
+    if (::getrlimit(RLIMIT_NOFILE, &Limit) != 0) {
+      const int Error = errno;
+      return ErrorResult(Error == 0 ? EIO : Error);
+    }
+    AboveDescriptorLimit = static_cast<std::uint64_t>(Nfds) > static_cast<std::uint64_t>(Limit.rlim_cur);
   }
-  const bool AboveDescriptorLimit = static_cast<std::uint64_t>(Nfds) > static_cast<std::uint64_t>(Limit.rlim_cur);
   if (static_cast<std::size_t>(Nfds) > std::numeric_limits<std::size_t>::max() / sizeof(struct pollfd)) {
     // On Wasm64 this is unreachable for the syscall's 32-bit nfds, but keep
     // the multiplication guard explicit for the host allocation below.

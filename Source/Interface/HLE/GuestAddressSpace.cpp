@@ -291,6 +291,10 @@ int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t 
     return -EACCES;
   }
 
+  if (Shared && !BusError && FileSource) {
+    State.HasSharedFileMappings = true;
+  }
+
   if (!Replace) {
     auto It = State.Regions.upper_bound(Base);
     if (It != State.Regions.begin() && Overlaps(std::prev(It)->first, std::prev(It)->second, Base, End)) {
@@ -916,6 +920,9 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
     auto Updated = std::make_shared<Snapshot>();
     Updated->PermissionsEnabled = true;
     for (const Mapping& Mapping : BaseMappings) {
+      if (Mapping.Shared && !Mapping.BusError && Mapping.FileSource) {
+        Updated->HasSharedFileMappings = true;
+      }
       const uint64_t End = Mapping.Base + Mapping.Length;
       const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
       const auto Previous = Updated->Regions.rbegin();
@@ -1226,6 +1233,13 @@ int WasmGuestAddressSpace::CaptureMappingsImpl(std::vector<Mapping>& Output, boo
   }
 
   try {
+    if (SharedFilesOnly && !Current->HasSharedFileMappings) {
+      Output.clear();
+      if (PermissionsEnabled != nullptr) {
+        *PermissionsEnabled = CapturedPermissionsEnabled;
+      }
+      return 0;
+    }
     std::vector<Mapping> Captured;
     if (!SharedFilesOnly) {
       Captured.reserve(Current->Regions.size());
@@ -1462,6 +1476,11 @@ int WasmGuestAddressSpace::ReplaceMappings(std::span<const Mapping> Mappings) no
 bool WasmGuestAddressSpace::PermissionsEnabledLocked(const WasmGuestMemoryGuard& Guard) const noexcept {
   (void)Guard;
   return State->PermissionsEnabled;
+}
+
+bool WasmGuestAddressSpace::HasSharedFileMappingsLocked(const WasmGuestMemoryGuard& Guard) const noexcept {
+  (void)Guard;
+  return State->HasSharedFileMappings;
 }
 
 namespace {
