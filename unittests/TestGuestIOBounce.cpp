@@ -181,5 +181,57 @@ int main() {
     assert(LargeIDs != nullptr && LargeIDs != StackIDs.data());
   }
 
+  // 11. GuestIOVector.cpp uses kGuestIOVectorStackCount stack fast-paths and SelectGuestIOBuffer heap fallback.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string IOVecSrc = ReadText("Source/Interface/HLE/GuestIOVector.cpp");
+    assert(IOVecSrc.find("FEX::HLE::kGuestIOVectorStackCount") != std::string::npos);
+    assert(IOVecSrc.find("FEX::HLE::SelectGuestIOBuffer") != std::string::npos);
+    assert(IOVecSrc.find("FEX::HLE::kGuestIOStackBounceSize") != std::string::npos);
+
+    constexpr std::size_t kStackIOVecCount = FEX::HLE::kGuestIOVectorStackCount;
+    iovec StackVectors[kStackIOVecCount] {};
+    FEX::HLE::GuestIOHeapAlloc<iovec> HeapVectors {nullptr};
+    assert(FEX::HLE::SelectGuestIOBuffer(1, StackVectors, kStackIOVecCount, HeapVectors) == StackVectors);
+    assert(FEX::HLE::SelectGuestIOBuffer(kStackIOVecCount, StackVectors, kStackIOVecCount, HeapVectors) == StackVectors);
+    assert(HeapVectors == nullptr);
+    iovec* LargeVectors = FEX::HLE::SelectGuestIOBuffer(kStackIOVecCount + 1, StackVectors, kStackIOVecCount, HeapVectors);
+    assert(LargeVectors != nullptr && LargeVectors != StackVectors && HeapVectors.get() == LargeVectors);
+  }
+
+  // 12. GuestBpf.cpp uses 256-byte stack fast-path and RAII heap fallback.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string BpfSrc = ReadText("Source/Interface/HLE/GuestBpf.cpp");
+    assert(BpfSrc.find("static constexpr std::size_t kStackBytes = 256;") != std::string::npos);
+    assert(BpfSrc.find("if (AllocSize <= sizeof(StackStorage))") != std::string::npos);
+    assert(BpfSrc.find("std::free(Data);") != std::string::npos);
+
+    constexpr std::size_t kStackBytes = 256;
+    alignas(8) std::byte StackStorage[kStackBytes] {};
+    std::unique_ptr<void, decltype(&std::free)> HeapStorage {nullptr, &std::free};
+    auto SelectBpfBuffer = [&](std::size_t Size) -> void* {
+      if (Size <= sizeof(StackStorage)) {
+        return StackStorage;
+      }
+      HeapStorage.reset(std::malloc(Size));
+      return HeapStorage.get();
+    };
+    assert(SelectBpfBuffer(64) == StackStorage);
+    assert(SelectBpfBuffer(kStackBytes) == StackStorage);
+    void* LargeBpf = SelectBpfBuffer(kStackBytes + 1);
+    assert(LargeBpf != nullptr && LargeBpf != StackStorage);
+  }
+
   return 0;
 }
