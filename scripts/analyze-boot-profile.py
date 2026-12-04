@@ -34,7 +34,7 @@ RE_DXVK_TIMING = re.compile(
     r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
 )
 RE_MILESTONE = re.compile(
-    r"(?<!marker=)\b((?:DX11|DX9|AUDIO_PROBE|INPUT_PROBE|INPUT_KEY|INPUT_MOUSE)_(?:[A-Z0-9_]+_)?(?:OK|FAIL))(?:=([^\s]+))?"
+    r"(?<!marker=)\b((?:DX11|DX9|AUDIO_PROBE|INPUT_PROBE|INPUT_KEY|INPUT_MOUSE|WOW64)_(?:[A-Z0-9_]+_)?(?:OK|FAIL))(?:=([^\s]+))?"
 )
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
@@ -263,6 +263,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     input_status_kv: dict[str, str] | None = None
     input_fail_markers: list[str] = []
     seen_input_telemetry = False
+    wow64_probe_ok = False
+    wow64_markers: list[str] = []
+    wow64_fail_markers: list[str] = []
+    seen_wow64_telemetry = False
     split_noop_launch_ts_ms: int | None = None
     split_noop_entry = False
     split_noop_entry_ts_s: float | None = None
@@ -470,6 +474,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 if tok not in input_fail_markers:
                     input_fail_markers.append(tok)
                 seen_input_telemetry = True
+            elif name.startswith("WOW64_") and name.endswith("_OK"):
+                wow64_probe_ok = True
+                if name not in wow64_markers:
+                    wow64_markers.append(name)
+                seen_wow64_telemetry = True
+            elif name.startswith("WOW64_") and name.endswith("_FAIL"):
+                tok = f"{name}={val}" if val is not None else name
+                if tok not in wow64_fail_markers:
+                    wow64_fail_markers.append(tok)
+                seen_wow64_telemetry = True
         if m := RE_INPUT_PROBE_CDP.search(line):
             input_cdp_dispatched = True
             input_cdp_kv = parse_kv_fields(m.group(1))
@@ -729,6 +743,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "fail_markers": input_fail_markers,
         }
 
+    wow64_probe_summary: dict[str, Any] | None = None
+    if seen_wow64_telemetry:
+        wow64_probe_summary = {
+            "probe_ok": wow64_probe_ok,
+            "markers": wow64_markers,
+            "fail_markers": wow64_fail_markers,
+        }
+
     host_mem_summary: dict[str, Any] | None = None
     if host_mem_samples:
         host_mem_summary = {"samples": host_mem_samples}
@@ -914,6 +936,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "host_mem": host_mem_summary,
         "audio_probe": audio_probe_summary,
         "input_probe": input_probe_summary,
+        "wow64_probe": wow64_probe_summary,
         "startup_split": startup_split_summary,
         "wasm_traps": wasm_trap_frames,
     }
@@ -1204,6 +1227,8 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             if k in b_ip_nums or k in o_ip_nums:
                 rows.append(metric_row(f"input_{k}", b_ip_nums.get(k), o_ip_nums.get(k), ""))
         comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
+    if baseline.get("wow64_probe") is not None or optimized.get("wow64_probe") is not None:
+        comp["wow64_probe"] = {"baseline": baseline.get("wow64_probe"), "optimized": optimized.get("wow64_probe")}
     if b_hh or o_hh:
         comp["host_hydrate_stats"] = {"baseline": baseline.get("host_hydrate_stats"), "optimized": optimized.get("host_hydrate_stats")}
     b_sp = baseline.get("startup_split") or {}
@@ -1405,6 +1430,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- input_status: `{ip.get('input_status')}`")
         if ip.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(ip['fail_markers'])}`")
+    if report.get("wow64_probe"):
+        wp = report["wow64_probe"]
+        lines += [
+            "",
+            "### WoW64 Probe Telemetry",
+            f"- probe_ok: `{wp.get('probe_ok')}`, markers: `{', '.join(wp.get('markers') or []) or 'none'}`",
+        ]
+        if wp.get("fail_markers"):
+            lines.append(f"- fail_markers: `{', '.join(wp['fail_markers'])}`")
     if report.get("startup_split"):
         sp = report["startup_split"]
         lines += [
@@ -1583,6 +1617,14 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         lines.append(
             f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}{b_extra}` -> "
             f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}{o_extra}`"
+        )
+    wp_comp = comp.get("wow64_probe")
+    if isinstance(wp_comp, dict):
+        b_wp = wp_comp.get("baseline") or {}
+        o_wp = wp_comp.get("optimized") or {}
+        lines.append(
+            f"- wow64_probe: `probe_ok={b_wp.get('probe_ok')}, markers={','.join(b_wp.get('markers') or []) or 'none'}` -> "
+            f"`probe_ok={o_wp.get('probe_ok')}, markers={','.join(o_wp.get('markers') or []) or 'none'}`"
         )
     sp_comp = comp.get("startup_split")
     if isinstance(sp_comp, dict):
