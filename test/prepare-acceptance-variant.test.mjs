@@ -2630,3 +2630,41 @@ test("prepare-acceptance-variant.py --include-wow64 --fast-boot sets x86_64-linu
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --inject overwrites existing ext4 symlink with verified regular file", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-inject-symlink-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const outImg = path.join(tmpDir, "inject-over-symlink.ext4");
+    const ext4Target = "/tmp/injected_over_symlink.exe";
+    execFileSync("debugfs", ["-w", "-R", `symlink "${ext4Target}" "/nonexistent/target"`, baseImg], {
+      stdio: "pipe",
+    });
+    assert.ok(debugfsStat(baseImg, ext4Target).includes("Type: symlink"));
+
+    const localExe = path.join(tmpDir, "injected.exe");
+    const payload = Buffer.from("MZ-INJECTED-OVER-SYMLINK");
+    fs.writeFileSync(localExe, payload);
+
+    execFileSync(
+      "python3",
+      [
+        PREPARE_SCRIPT,
+        "--base",
+        baseImg,
+        "--output",
+        outImg,
+        "--inject",
+        `${localExe}:${ext4Target}`,
+      ],
+      { encoding: "utf8" },
+    );
+
+    const st = debugfsStat(outImg, ext4Target);
+    assert.ok(st.includes("Type: regular"), `expected regular file after --inject, got:\n${st}`);
+    assert.ok(/\bMode:\s+0755\b/.test(st), `expected Mode: 0755 after --inject, got:\n${st}`);
+    assert.deepEqual(debugfsCat(outImg, ext4Target), payload);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
