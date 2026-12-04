@@ -48,10 +48,12 @@ export class GeneratedCodeArena {
       throw new TypeError("expected helpers object");
     if (Object.hasOwn(helpers, "memory") || Object.hasOwn(helpers, "__indirect_function_table"))
       throw new TypeError("helpers cannot override arena memory or table");
-    const imports = Object.create(null);
-    for (const [name, helper] of Object.entries(helpers)) {
+    const env = Object.create(null);
+    for (const name in helpers) {
+      if (!Object.hasOwn(helpers, name)) continue;
+      const helper = helpers[name];
       if (typeof helper !== "function") throw new TypeError(`helper ${name} must be a function`);
-      imports[name] = helper;
+      env[name] = helper;
     }
     this.#table = new WebAssembly.Table({
       element: "anyfunc",
@@ -60,7 +62,7 @@ export class GeneratedCodeArena {
       maximum: BigInt(maxSlots) + 1n,
     });
     this.#memory = memory;
-    this.#helpers = imports;
+    this.#helpers = env;
     this.#maxSlots = maxSlots;
     this.#maxBytes = maxBytes;
     this.#codeCache = codeCache ?? null;
@@ -69,12 +71,10 @@ export class GeneratedCodeArena {
       const beforeCompile = (owned) => inspectGeneratedCode(owned, this.#pendingFunctionCount);
       this.#cacheOptsCopy = { takeOwnership: false, beforeCompile };
     }
+    env.memory = this.#memory;
+    env.__indirect_function_table = this.#table;
     this.#importObject = Object.freeze({
-      env: Object.freeze({
-        ...imports,
-        memory: this.#memory,
-        __indirect_function_table: this.#table,
-      }),
+      env: Object.freeze(env),
     });
   }
 
@@ -223,13 +223,17 @@ export class GeneratedCodeArena {
     this.#leases.delete(lease);
     this.#bytes -= recordBytes;
     const free = this.#free;
-    let index = free.length;
-    for (let i = 0; i < free.length; i++) {
-      if (free[i].first > first) {
-        index = i;
-        break;
+    let lo = 0;
+    let hi = free.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (free[mid].first > first) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
       }
     }
+    const index = lo;
     const prev = index > 0 ? free[index - 1] : null;
     const next = index < free.length ? free[index] : null;
     const mergePrev = prev !== null && prev.first + prev.count === first;

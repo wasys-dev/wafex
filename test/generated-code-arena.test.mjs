@@ -942,3 +942,34 @@ test('GeneratedCodeArena tracks liveBytes/liveLeases and MRU invoke/release acro
   assert.equal(arena.getStats().liveBytes, 0);
   arena.close();
 });
+
+test('GeneratedCodeArena release() binary-search coalesces adjacent/non-adjacent free ranges and compacts tail', () => {
+  const memory = new WebAssembly.Memory({ initial: 1n, maximum: BigInt(memoryMaximum), shared: true, address: 'i64' });
+  const arena = new GeneratedCodeArena({ memory, helpers: { h0: () => 0n }, maxSlots: 32, maxBytes: 64 * 1024 });
+  const mod = generatedModule([[0x20, 0]]);
+
+  // Allocate 5 consecutive 1-slot leases at slots 1..5
+  const leases = Array.from({ length: 5 }, () => arena.publish(mod, 1));
+  assert.deepEqual(leases.map(l => l.firstSlot), [1, 2, 3, 4, 5]);
+  assert.equal(arena.getStats().nextSlot, 6);
+
+  // Release 2 and 4 -> 2 non-adjacent free ranges
+  assert.equal(arena.release(leases[1]), true);
+  assert.equal(arena.release(leases[3]), true);
+  assert.equal(arena.getStats().freeRanges, 2);
+
+  // Release 3 -> merges prev (2) and next (4) into single range [2..4]
+  assert.equal(arena.release(leases[2]), true);
+  assert.equal(arena.getStats().freeRanges, 1);
+
+  // Release 5 (tail) -> merges with [2..4] and compacts nextSlot back to 2
+  assert.equal(arena.release(leases[4]), true);
+  assert.equal(arena.getStats().freeRanges, 0);
+  assert.equal(arena.getStats().nextSlot, 2);
+
+  // Release 1 -> compacts nextSlot back to 1
+  assert.equal(arena.release(leases[0]), true);
+  assert.equal(arena.getStats().nextSlot, 1);
+
+  arena.close();
+});
