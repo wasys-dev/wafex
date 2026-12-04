@@ -96,6 +96,7 @@ function alignUp(value, align) {
 
 const HAS_SAB = typeof SharedArrayBuffer !== "undefined";
 const EMPTY_COMMANDS = Object.freeze([]);
+const EMPTY_U8 = new Uint8Array(0);
 
 function advanceRingHeader(ringView, ringU32, wOff, updateRead) {
   if (ringU32) {
@@ -687,8 +688,10 @@ export function createSoftwareRasterBackend({ display, nagaCompile, persistentCa
       if (!state) return;
       state.batches++;
 
-      const vkCommands = [];
-      for (const cmd of commands) {
+      const vkCommands = state.vkCommands ?? (state.vkCommands = []);
+      vkCommands.length = 0;
+      for (let i = 0; i < commands.length; i++) {
+        const cmd = commands[i];
         if (isVulkanOpcode(cmd.type)) {
           vkCommands.push(cmd);
           continue;
@@ -1804,11 +1807,11 @@ export function createGpuImports({
       return -EINVAL;
     }
 
-    const hdrView = new DataView(buffer, ringAddr, FEX_GPU_RING_HEADER_BYTES);
-    const magic = hdrView.getUint32(0, true);
-    const version = hdrView.getUint32(4, true);
-    const dataOffset = hdrView.getUint32(8, true);
-    const dataBytes = hdrView.getUint32(12, true);
+    const ringView = new DataView(buffer, ringAddr, ringBytes);
+    const magic = ringView.getUint32(0, true);
+    const version = ringView.getUint32(4, true);
+    const dataOffset = ringView.getUint32(8, true);
+    const dataBytes = ringView.getUint32(12, true);
     if (
       magic !== FEX_GPU_RING_MAGIC ||
       version !== FEX_GPU_ABI_VERSION ||
@@ -1835,9 +1838,9 @@ export function createGpuImports({
       maxEnd,
       cachedBuffer: buffer,
       isSharedBuffer: HAS_SAB && buffer instanceof SharedArrayBuffer,
-      ringView: new DataView(buffer, ringAddr, ringBytes),
+      ringView,
       ringU32: (ringAddr & 3) === 0 ? new Uint32Array(buffer, ringAddr, ringBytes >>> 2) : null,
-      stagingView: new Uint8Array(buffer, stgAddr, stgBytes),
+      stagingView: stgBytes > 0 ? new Uint8Array(buffer, stgAddr, stgBytes) : EMPTY_U8,
     };
     contexts.set(handle, ctx);
     try {
@@ -1915,7 +1918,7 @@ export function createGpuImports({
       ctx.isSharedBuffer = HAS_SAB && buffer instanceof SharedArrayBuffer;
       ctx.ringView = new DataView(buffer, ctx.ringAddr, ctx.ringBytes);
       ctx.ringU32 = (ctx.ringAddr & 3) === 0 ? new Uint32Array(buffer, ctx.ringAddr, ctx.ringBytes >>> 2) : null;
-      ctx.stagingView = new Uint8Array(buffer, ctx.stagingAddr, ctx.stagingBytes);
+      ctx.stagingView = ctx.stagingBytes > 0 ? new Uint8Array(buffer, ctx.stagingAddr, ctx.stagingBytes) : EMPTY_U8;
     }
     const ringView = ctx.ringView;
     const ringU32 = ctx.ringU32;
