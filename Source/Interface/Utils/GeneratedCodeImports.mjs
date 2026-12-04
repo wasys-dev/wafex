@@ -49,6 +49,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
         active: 0,
         lastGeneration: -1,
         generations: new Map(),
+        lastGenRaw: undefined,
         lastGenKey: -1,
         lastGenLease: null,
       };
@@ -68,6 +69,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
     if (!record || record.active !== 0) return 0;
     record.arena.close();
     record.generations.clear();
+    record.lastGenRaw = undefined;
     record.lastGenKey = -1;
     record.lastGenLease = null;
     arenas.delete(id);
@@ -102,6 +104,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
       const lease = record.arena.publish(view, count);
       record.generations.set(key, lease);
       record.lastGeneration = key;
+      record.lastGenRaw = generation;
       record.lastGenKey = key;
       record.lastGenLease = lease;
       return BigInt(lease.firstSlot);
@@ -122,6 +125,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
     if (!lease || !record.arena.release(lease)) return 0;
     record.generations.delete(key);
     if (record.lastGenKey === key) {
+      record.lastGenRaw = undefined;
       record.lastGenKey = -1;
       record.lastGenLease = null;
     }
@@ -132,15 +136,21 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
     if (retired) throw new TypeError("unknown generated code arena or generation");
     const record = getArenaFast(id);
     if (!record) throw new TypeError("unknown generated code arena or generation");
-    const key = generationKey(generation);
     let lease;
-    if (key !== undefined && key === record.lastGenKey && record.lastGenLease !== null) {
+    if (generation === record.lastGenRaw && record.lastGenLease !== null) {
       lease = record.lastGenLease;
     } else {
-      lease = record.generations.get(key);
-      if (!lease) throw new TypeError("unknown generated code arena or generation");
-      record.lastGenKey = key;
-      record.lastGenLease = lease;
+      const key = generationKey(generation);
+      if (key !== undefined && key === record.lastGenKey && record.lastGenLease !== null) {
+        lease = record.lastGenLease;
+        record.lastGenRaw = generation;
+      } else {
+        lease = record.generations.get(key);
+        if (!lease) throw new TypeError("unknown generated code arena or generation");
+        record.lastGenRaw = generation;
+        record.lastGenKey = key;
+        record.lastGenLease = lease;
+      }
     }
     record.active++;
     activeInvocations++;
@@ -161,6 +171,7 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
           // Ignore individual arena close errors so remaining arenas/caches still tear down.
         } finally {
           record.generations.clear();
+          record.lastGenRaw = undefined;
           record.lastGenKey = -1;
           record.lastGenLease = null;
         }
