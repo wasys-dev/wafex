@@ -3573,3 +3573,84 @@ test("prepare-acceptance-variant.py --profile wow64-probe --wow64-mode gui --inc
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --app-winedebug overrides only WINEDEBUG=-all and --include-wow64 hardlinks syswow64 + symlinks /usr/lib/wine/i386-windows", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-w201-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    const syswow64 = path.join(seedDir, "tmp/wineprefix/drive_c/windows/syswow64");
+    fs.mkdirSync(path.join(seedDir, "tmp/wineprefix/drive_c/windows/system32"), { recursive: true });
+    fs.mkdirSync(syswow64, { recursive: true });
+    fs.mkdirSync(path.join(seedDir, "usr/local/bin"), { recursive: true });
+    fs.writeFileSync(path.join(syswow64, "ntdll.dll"), "OLD-STALE-NTDLL");
+    fs.writeFileSync(
+      path.join(seedDir, "tmp/wineprefix/user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers]\n"Graphics"="wayland,x11"\n',
+    );
+    fs.writeFileSync(path.join(seedDir, "tmp/wineprefix/system.reg"), "WINE REGISTRY Version 2\n");
+
+    const debPkg = path.join(tmpDir, "deb-pkg");
+    const i386Dir = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(debPkg, "DEBIAN/control"),
+      "Package: libwine\nVersion: 9.0\nArchitecture: i386\nDescription: test\n",
+    );
+    fs.writeFileSync(path.join(i386Dir, "ntdll.dll"), "MZ-HL-NTDLL");
+    fs.writeFileSync(path.join(i386Dir, "kernel32.dll"), "MZ-HL-KERNEL32");
+    const wow64Deb = path.join(tmpDir, "libwine_9.0_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debPkg, wow64Deb], { stdio: "pipe" });
+
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync("mke2fs", ["-q", "-t", "ext4", "-d", seedDir, baseImg, "32M"], { stdio: "pipe" });
+    const outImg = path.join(tmpDir, "out.ext4");
+
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--wow64-deb",
+          wow64Deb,
+          "--fast-boot",
+          "--app-winedebug",
+          "+loaddll,+seh",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(summary.appWinedebug, "+loaddll,+seh");
+
+    // Verify wine-x11-run overrides WINEDEBUG=-all but preserves explorer's -all,trace+explorer
+    const x11Run = debugfsCat(outImg, "/usr/local/bin/wine-x11-run").toString("utf8");
+    assert.match(x11Run, /if \[ "\$WINEDEBUG" = "-all" \]; then\n\s+export WINEDEBUG='\+loaddll,\+seh'\nfi/);
+
+    // Verify hardlink: same inode for i386-windows/ntdll.dll and syswow64/ntdll.dll (replacing stale file)
+    const statI386 = execFileSync("debugfs", ["-R", "stat /usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll", outImg], {
+      encoding: "utf8",
+    });
+    const statSyswow = execFileSync("debugfs", ["-R", "stat /tmp/wineprefix/drive_c/windows/syswow64/ntdll.dll", outImg], {
+      encoding: "utf8",
+    });
+    const ino1 = statI386.match(/Inode:\s*(\d+)/)?.[1];
+    const ino2 = statSyswow.match(/Inode:\s*(\d+)/)?.[1];
+    assert.ok(ino1 && ino2);
+    assert.equal(ino1, ino2);
+    assert.match(statI386, /Links:\s*2\b/);
+    assert.equal(debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/ntdll.dll").toString("ascii"), "MZ-HL-NTDLL");
+
+    // Verify /usr/lib/wine/i386-windows symlink -> /usr/lib/x86_64-linux-gnu/wine/i386-windows
+    const statLink = execFileSync("debugfs", ["-R", "stat /usr/lib/wine/i386-windows", outImg], {
+      encoding: "utf8",
+    });
+    assert.match(statLink, /Type:\s*symlink/);
+    assert.match(statLink, /\/usr\/lib\/x86_64-linux-gnu\/wine\/i386-windows/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

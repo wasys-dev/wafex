@@ -990,6 +990,11 @@ def main() -> None:
         help="Enable both --fast-fontconfig and --fast-wine-x11 for fast Wine/X11 startup.",
     )
     parser.add_argument(
+        "--app-winedebug",
+        default=None,
+        help="Override WINEDEBUG in wine-x11-run when WINEDEBUG is '-all' (leaves explorer's '-all,trace+explorer' untouched).",
+    )
+    parser.add_argument(
         "--wineserver-wasm64",
         type=Path,
         help="Inject replacement wineserver64 (Wasm \\0asm or ELF) after backing up existing /usr/lib/wine/wineserver64.",
@@ -1144,7 +1149,7 @@ def main() -> None:
     removals = list(dict.fromkeys(removals_raw))
 
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
-    fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot)
+    fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug)
     audio_alsa = args.profile == "audio-probe"
 
     wow64_debs: list[Path] = []
@@ -1303,15 +1308,23 @@ def main() -> None:
             wow64_stage = tmp_dir / "wow64-stage"
             wow64_stage.mkdir(parents=True, exist_ok=True)
             wow64_by_dst: dict[str, tuple[Path, str, str]] = {}
+            wow64_hl_candidates: dict[str, str] = {}
             if wow64_debs:
                 for src_p, dst_p, mode_octal in extract_wow64_pe_from_debs(wow64_debs, wow64_stage):
-                    wow64_by_dst[dst_p] = (src_p, dst_p, mode_octal)
+                    if dst_p.startswith("/tmp/wineprefix/drive_c/windows/syswow64/"):
+                        wow64_hl_candidates[dst_p] = f"/usr/lib/x86_64-linux-gnu/wine/i386-windows/{Path(dst_p).name}"
+                    else:
+                        wow64_by_dst[dst_p] = (src_p, dst_p, mode_octal)
                     wow64_staged_count += 1
             if dxvk_tarball_path is not None:
                 for src_p, dst_p, mode_octal in extract_dxvk_x32_from_tarball(dxvk_tarball_path, wow64_stage):
+                    wow64_hl_candidates.pop(dst_p, None)
                     wow64_by_dst[dst_p] = (src_p, dst_p, mode_octal)
                     dxvk_x32_staged.append(Path(dst_p).name)
             injections.extend(wow64_by_dst.values())
+            wow64_hardlinks = [(src_ext4, dst_ext4) for dst_ext4, src_ext4 in wow64_hl_candidates.items()]
+        else:
+            wow64_hardlinks = []
 
         if negative_mode == "no-draw" and not injections:
             if args.profile not in PROFILE_BUILD_SCRIPTS:
@@ -1389,7 +1402,15 @@ def main() -> None:
                     ensure_ext4_dir(out_path, conf_avail, "040755")
             if fast_wine_x11:
                 x11_file = tmp_dir / "wine-x11-run"
-                x11_file.write_text(FAST_WINE_X11_RUN, encoding="utf-8")
+                x11_script = FAST_WINE_X11_RUN
+                if args.app_winedebug:
+                    escaped_wd = args.app_winedebug.replace("'", "'\"'\"'")
+                    x11_script = x11_script.replace(
+                        'export WINEDEBUG="${WINEDEBUG:--all}"\n',
+                        f'export WINEDEBUG="${{WINEDEBUG:--all}}"\nif [ "$WINEDEBUG" = "-all" ]; then\n  export WINEDEBUG=\'{escaped_wd}\'\nfi\n',
+                        1,
+                    )
+                x11_file.write_text(x11_script, encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, x11_file, WINE_X11_RUN_TARGET, "0100755")
                 )
@@ -1457,6 +1478,43 @@ def main() -> None:
                 )
             for src_p, dst_p, mode_octal in injections:
                 verified_entries.append(write_and_verify_file(out_path, src_p, dst_p, mode_octal))
+            if wow64_hardlinks:
+                syswow64_dir = "/tmp/wineprefix/drive_c/windows/syswow64"
+                ensure_ext4_parents(out_path, f"{syswow64_dir}/.")
+                ls_res = run_debugfs_read(out_path, f'ls -l "{syswow64_dir}"')
+                existing_syswow64: set[str] = set()
+                if ls_res.returncode == 0:
+                    for line in ls_res.stdout.splitlines():
+                        parts = line.strip().split()
+                        if parts and parts[-1] not in (".", ".."):
+                            existing_syswow64.add(parts[-1])
+                hl_cmds: list[str] = []
+                for src_ext4, dst_ext4 in wow64_hardlinks:
+                    if Path(dst_ext4).name in existing_syswow64:
+                        hl_cmds.append(f'rm "{dst_ext4}"')
+                    hl_cmds.append(f'ln "{src_ext4}" "{dst_ext4}"')
+                    hl_cmds.append(f'set_inode_field "{src_ext4}" links_count 2')
+                for idx in range(0, len(hl_cmds), 200):
+                    run_debugfs_write(out_path, hl_cmds[idx : idx + 200])
+                for src_ext4, dst_ext4 in wow64_hardlinks:
+                    verified_entries.append(
+                        {"ext4Path": dst_ext4, "hardlinkTarget": src_ext4, "verified": True}
+                    )
+            if include_wow64:
+                wine_i386_link = "/usr/lib/wine/i386-windows"
+                ensure_ext4_parents(out_path, wine_i386_link)
+                if not ext4_path_exists(out_path, wine_i386_link):
+                    run_debugfs_write(
+                        out_path,
+                        [f'symlink "{wine_i386_link}" "/usr/lib/x86_64-linux-gnu/wine/i386-windows"'],
+                    )
+                verified_entries.append(
+                    {
+                        "ext4Path": wine_i386_link,
+                        "symlinkTarget": "/usr/lib/x86_64-linux-gnu/wine/i386-windows",
+                        "verified": True,
+                    }
+                )
     finally:
         def _chmod_retry(func, p, _exc_info):
             try:
@@ -1474,6 +1532,8 @@ def main() -> None:
         + ([ASOUND_CONF_TARGET] if audio_alsa else [])
         + ([WINESERVER_WASM64_TARGET, WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
+        + [dst_ext4 for _, dst_ext4 in wow64_hardlinks]
+        + (["/usr/lib/wine/i386-windows"] if include_wow64 else [])
     )
     summary = {
         "base": str(base_path),
@@ -1486,6 +1546,7 @@ def main() -> None:
         "fontconfigCacheFiles": fontconfig_cache_files,
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),
+        "appWinedebug": args.app_winedebug,
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,
         "waylandGuestThunk": str(wayland_thunk_src) if wayland_thunk_src is not None else None,
         "includeWow64": include_wow64,
