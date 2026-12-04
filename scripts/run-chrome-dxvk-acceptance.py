@@ -199,22 +199,37 @@ _WINE_ERROR_TOKENS = (
     "Application could not be started",
 )
 
+_WASM_ERROR_TOKENS = (
+    "[fex-code-arena] publish failed:",
+    "RuntimeError:",
+)
 
-def extract_wine_error_lines(text: str, limit: int = 20) -> list[str]:
-    """Extract up to `limit` unique Wine diagnostic/error lines from round logs."""
+
+def _extract_unique_matching_lines(text: str, tokens: tuple[str, ...], limit: int = 20) -> list[str]:
+    """Extract up to `limit` unique lines containing any token in `tokens`."""
     found: list[str] = []
     seen: set[str] = set()
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        if any(tok in line for tok in _WINE_ERROR_TOKENS):
+        if any(tok in line for tok in tokens):
             if line not in seen:
                 seen.add(line)
                 found.append(line)
                 if len(found) >= limit:
                     break
     return found
+
+
+def extract_wine_error_lines(text: str, limit: int = 20) -> list[str]:
+    """Extract up to `limit` unique Wine diagnostic/error lines from round logs."""
+    return _extract_unique_matching_lines(text, _WINE_ERROR_TOKENS, limit=limit)
+
+
+def extract_wasm_error_lines(text: str, limit: int = 20) -> list[str]:
+    """Extract up to `limit` unique Wasm/JIT compilation or RuntimeError lines from round logs."""
+    return _extract_unique_matching_lines(text, _WASM_ERROR_TOKENS, limit=limit)
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "DXVK_EXPLORER_READY",
@@ -645,8 +660,11 @@ def evaluate_acceptance(
                     non_bg_count = geom.get("nonBg")
             r_console_str = str(r.get("console_text") or "")
             r_log_str = str(r.get("log_text") or "")
+            r_page_errs = r.get("page_errors")
+            r_page_err_str = "\n".join(str(pe) for pe in r_page_errs) if isinstance(r_page_errs, list) else ""
             r_diag_fails = extract_diag_fail_markers(r_console_str, r.get("markers"))
             r_wine_errors = extract_wine_error_lines(f"{r_console_str}\n{r_log_str}")
+            r_wasm_errors = extract_wasm_error_lines(f"{r_console_str}\n{r_log_str}\n{r_page_err_str}")
             r_timing = parse_dxvk_timing(r_console_str)
             r_gpu_trace = r.get("gpu_trace")
             r_trace_count = (
@@ -676,6 +694,8 @@ def evaluate_acceptance(
                 r_entry_summary["presentColors"] = px.get("presentColors")
             if r_wine_errors:
                 r_entry_summary["wine_errors"] = r_wine_errors
+            if r_wasm_errors:
+                r_entry_summary["wasm_errors"] = r_wasm_errors
             if r_timing is not None:
                 r_entry_summary["timing"] = r_timing
             r_cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
