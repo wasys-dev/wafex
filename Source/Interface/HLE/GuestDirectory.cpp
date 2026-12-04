@@ -133,18 +133,14 @@ std::uint64_t GetLegacyDents32(int FD, std::byte* Buffer, std::uint32_t Count) {
   static_assert(MinimumHostBuffer == 280);
   static_assert(sizeof(off_t) == sizeof(std::uint64_t));
 
-  HostBuffer SmallRawBuffer {nullptr};
+  alignas(HostAlignment) std::byte StackRawBuffer[MinimumHostBuffer];
   std::byte* RawBuffer = Buffer;
   // A record that fits the narrower guest layout can require more host bytes.
   // Allow one maximum-sized host record even for a small guest buffer, then
   // restore its cookie if the converted record cannot be delivered.
   const std::uint32_t HostCount = Count == 0 ? 0 : std::max<std::uint32_t>(Count, MinimumHostBuffer);
   if (Count != 0 && HostCount != Count) {
-    SmallRawBuffer.reset(static_cast<std::byte*>(std::malloc(HostCount)));
-    if (!SmallRawBuffer) {
-      return ErrorResult(ENOMEM);
-    }
-    RawBuffer = SmallRawBuffer.get();
+    RawBuffer = StackRawBuffer;
   }
 
   std::uint64_t OutputOffset = 0;

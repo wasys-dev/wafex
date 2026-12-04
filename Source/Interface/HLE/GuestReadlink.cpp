@@ -28,29 +28,48 @@ uint64_t ErrorResult(int Error) noexcept {
 }
 
 bool IsProcExeAlias(std::string_view Path, bool IsAt, int DirFD) {
+  if (Path.empty()) {
+    return false;
+  }
+
+  if (Path.starts_with('/')) {
+    if (!Path.starts_with("/proc/")) {
+      return false;
+    }
+    if (Path == "/proc/self/exe" || Path == "/proc/thread-self/exe") {
+      return true;
+    }
+    if (!Path.ends_with("/exe")) {
+      return false;
+    }
+    char PidExe[50];
+    std::snprintf(PidExe, sizeof(PidExe), "/proc/%d/exe", getpid());
+    return Path == PidExe;
+  }
+
+  if (!IsAt || DirFD < 0) {
+    return false;
+  }
+
+  // Match the same literal dirfd path join as FileManager::Readlinkat.
+  char FDName[64];
+  std::snprintf(FDName, sizeof(FDName), "/proc/self/fd/%d", DirFD);
+  char Directory[PATH_MAX];
+  const ssize_t Length = readlink(FDName, Directory, sizeof(Directory));
+  if (Length <= 0 || static_cast<std::size_t>(Length) == sizeof(Directory)) {
+    return false;
+  }
+  const std::string_view Base {Directory, static_cast<std::size_t>(Length)};
+  if (!Base.starts_with("/proc")) {
+    return false;
+  }
+
   char PidExe[50];
   std::snprintf(PidExe, sizeof(PidExe), "/proc/%d/exe", getpid());
   const std::array<std::string_view, 3> Aliases {"/proc/self/exe", "/proc/thread-self/exe", PidExe};
-  if (!Path.starts_with('/') && !Path.empty() && IsAt && DirFD >= 0) {
-    // Match the same literal dirfd path join as FileManager::Readlinkat.
-    char FDName[64];
-    std::snprintf(FDName, sizeof(FDName), "/proc/self/fd/%d", DirFD);
-    char Directory[PATH_MAX];
-    const ssize_t Length = readlink(FDName, Directory, sizeof(Directory));
-    if (Length <= 0 || static_cast<std::size_t>(Length) == sizeof(Directory)) {
-      return false;
-    }
-    const std::string_view Base {Directory, static_cast<std::size_t>(Length)};
-    for (auto Alias : Aliases) {
-      if (Alias.size() > Base.size() && Alias.starts_with(Base) && Alias[Base.size()] == '/' &&
-          Alias.substr(Base.size() + 1) == Path) {
-        return true;
-      }
-    }
-    return false;
-  }
   for (auto Alias : Aliases) {
-    if (Path == Alias) {
+    if (Alias.size() > Base.size() && Alias.starts_with(Base) && Alias[Base.size()] == '/' &&
+        Alias.substr(Base.size() + 1) == Path) {
       return true;
     }
   }
@@ -92,24 +111,20 @@ uint64_t FEXWasmReadlink(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manag
   if (!ProcExe.empty() && IsProcExeAlias(HostPath, IsAt, DirFD)) {
     return CopyReadlinkResult(Frame, GuestBuffer, ProcExe.substr(0, Amount));
   }
-  // Start with a bounded buffer even when the guest supplies a huge bufsiz.
-  // Some proc magic links and emulated links need not obey ordinary symlink
-  // storage limits, so retry only when the result filled the current buffer.
+  // Start with a bounded stack buffer even when the guest supplies a huge
+  // bufsiz. Some proc magic links and emulated links need not obey ordinary
+  // symlink storage limits, so spill to heap and retry only when the result
+  // filled the current buffer.
   std::size_t HostCapacity = Amount < PATH_MAX ? Amount : PATH_MAX;
-  std::vector<char> Buffer;
-  try {
-    Buffer.resize(HostCapacity);
-  } catch (const std::bad_alloc&) {
-    return ErrorResult(ENOMEM);
-  } catch (const std::length_error&) {
-    return ErrorResult(EOVERFLOW);
-  }
+  char StackBuffer[PATH_MAX];
+  std::vector<char> HeapBuffer;
+  char* ActiveBuffer = StackBuffer;
 
   uint64_t HostResult {};
   for (;;) {
     errno = 0;
-    HostResult = IsAt ? Manager->Readlinkat(DirFD, HostPath, Buffer.data(), HostCapacity)
-                      : Manager->Readlink(HostPath, Buffer.data(), HostCapacity);
+    HostResult = IsAt ? Manager->Readlinkat(DirFD, HostPath, ActiveBuffer, HostCapacity)
+                      : Manager->Readlink(HostPath, ActiveBuffer, HostCapacity);
     if (HostResult == static_cast<uint64_t>(-1)) {
       const int HostError = errno;
       return ErrorResult(HostError != 0 ? HostError : EIO);
@@ -126,15 +141,16 @@ uint64_t FEXWasmReadlink(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manag
       return ErrorResult(EOVERFLOW);
     }
     try {
-      Buffer.resize(NextCapacity);
+      HeapBuffer.resize(NextCapacity);
     } catch (const std::bad_alloc&) {
       return ErrorResult(ENOMEM);
     } catch (const std::length_error&) {
       return ErrorResult(EOVERFLOW);
     }
+    ActiveBuffer = HeapBuffer.data();
     HostCapacity = NextCapacity;
   }
 
-  return CopyReadlinkResult(Frame, GuestBuffer, {Buffer.data(), static_cast<std::size_t>(HostResult)});
+  return CopyReadlinkResult(Frame, GuestBuffer, {ActiveBuffer, static_cast<std::size_t>(HostResult)});
 }
 } // namespace FEX::HLE
