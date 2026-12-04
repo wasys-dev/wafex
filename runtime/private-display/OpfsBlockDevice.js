@@ -818,6 +818,15 @@ export async function createOpfsBlockDevice(options = {}) {
     return true;
   }
 
+  function allPagesKnownZeroUncached(firstPage, lastPage) {
+    for (let p = firstPage; p <= lastPage; p++) {
+      if ((p === lastPageIndex && lastPageBuf !== null) || pageCache.has(p) || !isKnownZeroPage(p)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   async function ensurePagesLoaded(firstPage, lastPage) {
     if (inFlightPrefetches.size > 0 || inFlightEvictions.size > 0) {
       for (let p = firstPage; p <= lastPage; p++) {
@@ -906,7 +915,11 @@ export async function createOpfsBlockDevice(options = {}) {
           readAheadHits += 1;
         }
         const chunkLen = Math.min(remaining, entry.data.byteLength - pageOffset);
-        target.set(entry.data.subarray(pageOffset, pageOffset + chunkLen), dstOff);
+        if (pageOffset === 0 && chunkLen === entry.data.byteLength) {
+          target.set(entry.data, dstOff);
+        } else {
+          target.set(entry.data.subarray(pageOffset, pageOffset + chunkLen), dstOff);
+        }
         cursor += chunkLen;
         dstOff += chunkLen;
         remaining -= chunkLen;
@@ -1105,6 +1118,13 @@ export async function createOpfsBlockDevice(options = {}) {
       }
       if (allPagesCached(firstPage, lastPage)) {
         return applyRead(offset, target, true);
+      }
+      if (allPagesKnownZeroUncached(firstPage, lastPage)) {
+        target.fill(0);
+        zeroPageReadHits += lastPage - firstPage + 1;
+        reads += 1;
+        bytesRead += len;
+        return len;
       }
       return ensurePagesLoaded(firstPage, lastPage).then(() => {
         ensureOpen();
