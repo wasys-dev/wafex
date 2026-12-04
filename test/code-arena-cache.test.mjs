@@ -7113,3 +7113,50 @@ test("PersistentCodeCache tracks sharedModuleHits for hydrateCompiledModules and
 
   await cache.close();
 });
+
+test("GeneratedCodeImports release() fast-paths lastGenRaw and invoke() rejects invalid generation without Map.get(undefined)", () => {
+  const memory = new WebAssembly.Memory({ initial: 1n, maximum: 2n, shared: true, address: "i64" });
+  const adapter = createGeneratedCodeImports({
+    memory,
+    helpers: {},
+    maxSlots: 32,
+    maxBytes: 64 * 1024,
+    maxArenas: 1,
+  });
+
+  const arenaId = adapter.imports.fex_jit_v1.create();
+  assert.equal(arenaId, 1);
+
+  const modBytes = makeWasm64Module(3n);
+  new Uint8Array(memory.buffer, 0, modBytes.byteLength).set(modBytes);
+  const slot = adapter.imports.fex_jit_v1.publish(arenaId, 42, 0n, BigInt(modBytes.byteLength), 1);
+  assert.equal(slot, 1n);
+
+  // Spy on Map.prototype.get to verify fast-path invoke and release skip Map lookups
+  const origMapGet = Map.prototype.get;
+  let mapGetCalls = 0;
+  let sawUndefinedKey = false;
+  Map.prototype.get = function (k) {
+    if (typeof k === "number" || k === undefined) mapGetCalls += 1;
+    if (k === undefined) sawUndefinedKey = true;
+    return origMapGet.call(this, k);
+  };
+  try {
+    // 1. Repeated invoke on lastGenRaw (42) hits lastGenLease with 0 Map.get calls
+    assert.equal(adapter.imports.fex_jit_v1.invoke(arenaId, 42, 0, 10n), 13n);
+    assert.equal(adapter.imports.fex_jit_v1.invoke(arenaId, 42, 0, 20n), 23n);
+    assert.equal(mapGetCalls, 0);
+
+    // 2. Invalid generation throws TypeError without calling Map.get(undefined)
+    assert.throws(() => adapter.imports.fex_jit_v1.invoke(arenaId, 1.5, 0, 10n), TypeError);
+    assert.equal(sawUndefinedKey, false);
+    assert.equal(mapGetCalls, 0);
+
+    // 3. Releasing lastGenRaw (42) hits lastGenLease fast-path with 0 Map.get calls
+    assert.equal(adapter.imports.fex_jit_v1.release(arenaId, 42), 1);
+    assert.equal(mapGetCalls, 0);
+  } finally {
+    Map.prototype.get = origMapGet;
+    adapter.close();
+  }
+});
