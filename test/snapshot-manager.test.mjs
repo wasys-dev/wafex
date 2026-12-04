@@ -139,3 +139,43 @@ test("SnapshotManager getSnapshotSummary and invalidateMemorySnapshot inspect an
 
   await store.close();
 });
+
+test("SnapshotManager saveMemorySnapshot(compress: true) and restoreMemorySnapshot round-trip compressed snapshots", async () => {
+  const store = createSnapshotStore({ indexedDB: null });
+  await store.ready;
+
+  const memSize = 4096 * 8;
+  const srcMem = new Uint8Array(memSize);
+  srcMem.fill(0x5a, 0, 4096 * 2);
+  srcMem.fill(0xa5, 4096 * 5, 4096 * 7);
+
+  const diskState = { uid: "uid-comp", writeGeneration: 1, capacity: 1024 * 1024 };
+  const rawSaved = await saveMemorySnapshot({
+    store,
+    diskId: "raw.img",
+    blockDeviceState: diskState,
+    memoryView: srcMem,
+  });
+  const compSaved = await saveMemorySnapshot({
+    store,
+    diskId: "comp.img",
+    blockDeviceState: diskState,
+    memoryView: srcMem,
+    extraMeta: { compress: true, fingerprint: "fp-comp" },
+  });
+  assert.ok(compSaved.snapshotBytes < rawSaved.snapshotBytes / 2);
+
+  const dstMem = new Uint8Array(memSize).fill(0xff);
+  const res = await restoreMemorySnapshot({
+    store,
+    diskId: "comp.img",
+    blockDeviceState: diskState,
+    memoryView: dstMem,
+    expectedFingerprint: "fp-comp",
+  });
+  assert.equal(res.restored, true);
+  assert.equal(res.stats.nonZeroPages, 4);
+  assert.equal(Buffer.compare(Buffer.from(dstMem), Buffer.from(srcMem)), 0);
+
+  await store.close();
+});

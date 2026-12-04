@@ -4,6 +4,7 @@
 
 const MAGIC = [0x46, 0x45, 0x58, 0x53, 0x4e, 0x41, 0x50, 0x31]; // "FEXSNAP1"
 const FORMAT_VERSION = 1;
+const FLAG_DEFLATE = 0x01;
 const HEADER_BYTES = 24;
 const DEFAULT_PAGE_SIZE = 4096;
 
@@ -80,10 +81,7 @@ export function isZeroPage(bytes, offset = 0, len = bytes.byteLength - offset) {
   return true;
 }
 
-/**
- * Encode a sparse memory snapshot in `FEXSNAP1` format, omitting all-zero pages.
- */
-export function encodeMemorySnapshot(memoryBytes, meta = {}) {
+function prepareEncodePlan(memoryBytes, meta = {}) {
   const src = toUint8Array(memoryBytes, "memoryBytes");
   const totalBytes = src.byteLength;
   const pageSize = meta?.pageSize ?? DEFAULT_PAGE_SIZE;
@@ -113,42 +111,117 @@ export function encodeMemorySnapshot(memoryBytes, meta = {}) {
     createdAt: meta?.createdAt ?? new Date().toISOString(),
   };
   const metaBytes = textEncoder.encode(JSON.stringify(metaObj));
-  const indexBytes = nonZeroIndices.length * 4;
-  const out = new Uint8Array(HEADER_BYTES + metaBytes.byteLength + indexBytes + payloadBytes);
+  const bodyBytesLen = nonZeroIndices.length * 4 + payloadBytes;
+  return { src, totalBytes, pageSize, nonZeroIndices, metaBytes, bodyBytesLen };
+}
 
+function writeHeaderAndMeta(out, flags, metaBytes) {
   for (let i = 0; i < MAGIC.length; i++) {
     out[i] = MAGIC[i];
   }
   writeU32LE(out, 8, FORMAT_VERSION);
-  writeU32LE(out, 12, 0);
+  writeU32LE(out, 12, flags);
   writeU32LE(out, 16, metaBytes.byteLength);
+  out.set(metaBytes, HEADER_BYTES);
+  return HEADER_BYTES + metaBytes.byteLength;
+}
 
-  let cursor = HEADER_BYTES;
-  out.set(metaBytes, cursor);
-  cursor += metaBytes.byteLength;
-
+function writeBody(src, totalBytes, pageSize, nonZeroIndices, out, startCursor) {
+  let cursor = startCursor;
   for (let i = 0; i < nonZeroIndices.length; i++) {
     writeU32LE(out, cursor, nonZeroIndices[i]);
     cursor += 4;
   }
-
   for (let i = 0; i < nonZeroIndices.length; i++) {
     const pageStart = nonZeroIndices[i] * pageSize;
     const pageLen = Math.min(pageSize, totalBytes - pageStart);
     out.set(src.subarray(pageStart, pageStart + pageLen), cursor);
     cursor += pageLen;
   }
+  return cursor;
+}
 
+/**
+ * Encode a sparse memory snapshot in `FEXSNAP1` format, omitting all-zero pages.
+ */
+export function encodeMemorySnapshot(memoryBytes, meta = {}) {
+  const { src, totalBytes, pageSize, nonZeroIndices, metaBytes, bodyBytesLen } = prepareEncodePlan(memoryBytes, meta);
+  const out = new Uint8Array(HEADER_BYTES + metaBytes.byteLength + bodyBytesLen);
+  const bodyStart = writeHeaderAndMeta(out, 0, metaBytes);
+  writeBody(src, totalBytes, pageSize, nonZeroIndices, out, bodyStart);
   const crc = computeCrc32(out, HEADER_BYTES, out.byteLength);
   writeU32LE(out, 20, crc);
   return out;
 }
 
+async function runTransformStream(StreamCtor, bytes) {
+  const input =
+    typeof SharedArrayBuffer === "function" && bytes.buffer instanceof SharedArrayBuffer
+      ? new Uint8Array(bytes)
+      : bytes;
+  const stream = new StreamCtor("deflate");
+  const writer = stream.writable.getWriter();
+  const reader = stream.readable.getReader();
+  const writePromise = writer.write(input).then(() => writer.close());
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  }
+  await writePromise;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    out.set(chunks[i], off);
+    off += chunks[i].byteLength;
+  }
+  return out;
+}
+
+async function deflatePayload(bytes) {
+  if (typeof CompressionStream === "function") {
+    return runTransformStream(CompressionStream, bytes);
+  }
+  const zlib = await import("node:zlib");
+  return new Uint8Array(zlib.deflateSync(bytes));
+}
+
+async function inflatePayload(bytes) {
+  if (typeof DecompressionStream === "function") {
+    return runTransformStream(DecompressionStream, bytes);
+  }
+  const zlib = await import("node:zlib");
+  return new Uint8Array(zlib.inflateSync(bytes));
+}
+
 /**
- * Decode and validate a `FEXSNAP1` sparse memory snapshot.
+ * Async variant of `encodeMemorySnapshot` supporting `compress` (deflate via
+ * `CompressionStream` with `node:zlib` fallback, `flags & 0x01`).
  */
-export function decodeMemorySnapshot(encoded, opts = {}) {
-  const src = toUint8Array(encoded, "encoded");
+export async function encodeMemorySnapshotCompressed(memoryBytes, meta = {}) {
+  const shouldCompress = meta?.compress !== false;
+  if (!shouldCompress) {
+    return encodeMemorySnapshot(memoryBytes, meta);
+  }
+  const { src, totalBytes, pageSize, nonZeroIndices, metaBytes, bodyBytesLen } = prepareEncodePlan(memoryBytes, meta);
+  const rawBody = new Uint8Array(bodyBytesLen);
+  writeBody(src, totalBytes, pageSize, nonZeroIndices, rawBody, 0);
+  const compressedBody = await deflatePayload(rawBody);
+
+  const out = new Uint8Array(HEADER_BYTES + metaBytes.byteLength + compressedBody.byteLength);
+  const bodyStart = writeHeaderAndMeta(out, FLAG_DEFLATE, metaBytes);
+  out.set(compressedBody, bodyStart);
+  const crc = computeCrc32(out, HEADER_BYTES, out.byteLength);
+  writeU32LE(out, 20, crc);
+  return out;
+}
+
+function decodeHeaderAndMeta(src, opts, allowedFlagsMask) {
   if (src.byteLength < HEADER_BYTES) {
     throw new Error("Invalid snapshot: truncated header");
   }
@@ -162,7 +235,7 @@ export function decodeMemorySnapshot(encoded, opts = {}) {
     throw new Error(`Invalid snapshot: unsupported version ${version}`);
   }
   const flags = readU32LE(src, 12);
-  if (flags !== 0) {
+  if ((flags & ~allowedFlagsMask) !== 0) {
     throw new Error(`Invalid snapshot: unsupported flags ${flags}`);
   }
   const metaLen = readU32LE(src, 16);
@@ -213,10 +286,12 @@ export function decodeMemorySnapshot(encoded, opts = {}) {
       `Snapshot diskWriteGeneration mismatch: expected ${opts.expectedDiskWriteGeneration}, got ${meta.diskWriteGeneration}`,
     );
   }
+  return { flags, meta, bodyOffset: HEADER_BYTES + metaLen };
+}
 
-  const indexOffset = HEADER_BYTES + metaLen;
+function decodeBody(bodySrc, bodyOffset, bodyEnd, meta, opts) {
   const indexBytes = meta.nonZeroPages * 4;
-  if (!Number.isSafeInteger(indexBytes) || indexBytes > src.byteLength - indexOffset) {
+  if (!Number.isSafeInteger(indexBytes) || indexBytes > bodyEnd - bodyOffset) {
     throw new Error("Invalid snapshot: page index table exceeds buffer length");
   }
 
@@ -225,7 +300,7 @@ export function decodeMemorySnapshot(encoded, opts = {}) {
   let prevPage = -1;
   let expectedPayloadBytes = 0;
   for (let i = 0; i < meta.nonZeroPages; i++) {
-    const pageIndex = readU32LE(src, indexOffset + i * 4);
+    const pageIndex = readU32LE(bodySrc, bodyOffset + i * 4);
     if (pageIndex <= prevPage || pageIndex >= totalPages) {
       throw new Error(`Invalid snapshot: out-of-range or unsorted page index ${pageIndex}`);
     }
@@ -234,10 +309,10 @@ export function decodeMemorySnapshot(encoded, opts = {}) {
     expectedPayloadBytes += Math.min(meta.pageSize, meta.memoryBytes - pageIndex * meta.pageSize);
   }
 
-  const payloadOffset = indexOffset + indexBytes;
-  if (payloadOffset + expectedPayloadBytes !== src.byteLength) {
+  const payloadOffset = bodyOffset + indexBytes;
+  if (payloadOffset + expectedPayloadBytes !== bodyEnd) {
     throw new Error(
-      `Invalid snapshot: payload size mismatch (expected ${expectedPayloadBytes}, got ${src.byteLength - payloadOffset})`,
+      `Invalid snapshot: payload size mismatch (expected ${expectedPayloadBytes}, got ${bodyEnd - payloadOffset})`,
     );
   }
 
@@ -256,9 +331,32 @@ export function decodeMemorySnapshot(encoded, opts = {}) {
   for (let i = 0; i < pages.length; i++) {
     const pageStart = pages[i] * meta.pageSize;
     const pageLen = Math.min(meta.pageSize, meta.memoryBytes - pageStart);
-    memory.set(src.subarray(cursor, cursor + pageLen), pageStart);
+    memory.set(bodySrc.subarray(cursor, cursor + pageLen), pageStart);
     cursor += pageLen;
   }
 
   return { meta, memory, pages };
+}
+
+/**
+ * Decode and validate an uncompressed `FEXSNAP1` sparse memory snapshot.
+ */
+export function decodeMemorySnapshot(encoded, opts = {}) {
+  const src = toUint8Array(encoded, "encoded");
+  const { meta, bodyOffset } = decodeHeaderAndMeta(src, opts, 0);
+  return decodeBody(src, bodyOffset, src.byteLength, meta, opts);
+}
+
+/**
+ * Async variant of `decodeMemorySnapshot` supporting both uncompressed (`flags === 0`)
+ * and deflate-compressed (`flags & 0x01`) `FEXSNAP1` snapshots.
+ */
+export async function decodeMemorySnapshotCompressed(encoded, opts = {}) {
+  const src = toUint8Array(encoded, "encoded");
+  const { flags, meta, bodyOffset } = decodeHeaderAndMeta(src, opts, FLAG_DEFLATE);
+  if ((flags & FLAG_DEFLATE) === 0) {
+    return decodeBody(src, bodyOffset, src.byteLength, meta, opts);
+  }
+  const inflated = await inflatePayload(src.subarray(bodyOffset));
+  return decodeBody(inflated, 0, inflated.byteLength, meta, opts);
 }

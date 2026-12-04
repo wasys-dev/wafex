@@ -5,7 +5,9 @@ import test from "node:test";
 import {
   computeCrc32,
   decodeMemorySnapshot,
+  decodeMemorySnapshotCompressed,
   encodeMemorySnapshot,
+  encodeMemorySnapshotCompressed,
   isZeroPage,
 } from "../Source/Interface/Utils/SnapshotCodec.mjs";
 
@@ -137,4 +139,56 @@ test("encodeMemorySnapshot and decodeMemorySnapshot round-trip 16 MiB SharedArra
   assert.equal(restoreView[12 * pageSize + 7], 0xab);
   assert.equal(restoreView[3000 * pageSize + 4095], 0xcd);
   assert.equal(restoreView[size - 1], 0);
+});
+
+test("encodeMemorySnapshotCompressed and decodeMemorySnapshotCompressed compress with flags&1 and support fallback", async () => {
+  const pageSize = 4096;
+  const mem = new Uint8Array(pageSize * 8);
+  // Fill 4 pages with repetitive non-zero patterns that compress well under deflate.
+  mem.fill(0x5a, 0, pageSize * 2);
+  mem.fill(0xa5, pageSize * 4, pageSize * 6);
+
+  const uncompressed = encodeMemorySnapshot(mem, { fingerprint: "fp-comp", diskUid: "uid-c", diskWriteGeneration: 9 });
+  const compressed = await encodeMemorySnapshotCompressed(mem, {
+    fingerprint: "fp-comp",
+    diskUid: "uid-c",
+    diskWriteGeneration: 9,
+    compress: true,
+  });
+
+  const dv = new DataView(compressed.buffer, compressed.byteOffset, compressed.byteLength);
+  assert.equal(dv.getUint32(12, true) & 0x01, 0x01);
+  assert.ok(compressed.byteLength < uncompressed.byteLength / 2, `expected >2x compression: ${compressed.byteLength} vs ${uncompressed.byteLength}`);
+
+  // Synchronous decodeMemorySnapshot rejects compressed snapshots cleanly.
+  assert.throws(() => decodeMemorySnapshot(compressed), /unsupported flags/);
+
+  // Async decodeMemorySnapshotCompressed restores both compressed and uncompressed snapshots.
+  const decodedComp = await decodeMemorySnapshotCompressed(compressed, {
+    expectedFingerprint: "fp-comp",
+    expectedDiskUid: "uid-c",
+    expectedDiskWriteGeneration: 9,
+  });
+  assert.deepEqual(decodedComp.pages, [0, 1, 4, 5]);
+  assert.equal(Buffer.compare(Buffer.from(decodedComp.memory), Buffer.from(mem)), 0);
+
+  const decodedUncomp = await decodeMemorySnapshotCompressed(uncompressed);
+  assert.equal(Buffer.compare(Buffer.from(decodedUncomp.memory), Buffer.from(mem)), 0);
+
+  // Also verify compress: false produces flags=0 and node:zlib fallback when CompressionStream is absent.
+  const noComp = await encodeMemorySnapshotCompressed(mem, { compress: false });
+  assert.equal(new DataView(noComp.buffer, noComp.byteOffset, noComp.byteLength).getUint32(12, true), 0);
+
+  const origCS = globalThis.CompressionStream;
+  const origDS = globalThis.DecompressionStream;
+  globalThis.CompressionStream = undefined;
+  globalThis.DecompressionStream = undefined;
+  try {
+    const zlibCompressed = await encodeMemorySnapshotCompressed(mem, { fingerprint: "fp-zlib" });
+    const zlibDecoded = await decodeMemorySnapshotCompressed(zlibCompressed, { expectedFingerprint: "fp-zlib" });
+    assert.equal(Buffer.compare(Buffer.from(zlibDecoded.memory), Buffer.from(mem)), 0);
+  } finally {
+    globalThis.CompressionStream = origCS;
+    globalThis.DecompressionStream = origDS;
+  }
 });
