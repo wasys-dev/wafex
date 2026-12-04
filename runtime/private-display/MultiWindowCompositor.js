@@ -194,6 +194,10 @@ export function createMultiWindowCompositor(options = {}) {
       return false;
     }
     win.presents += 1;
+    const srcBytes =
+      pixels.BYTES_PER_ELEMENT > 1
+        ? new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)
+        : pixels;
     const rowStart = y < 0 ? -y : 0;
     const rowEnd = Math.min(height, win.height - y);
     if (rowEnd > rowStart) {
@@ -202,12 +206,12 @@ export function createMultiWindowCompositor(options = {}) {
         const srcOff = rowStart * srcRowBytes;
         const copyBytes = (rowEnd - rowStart) * srcRowBytes;
         const dstOff = (y + rowStart) * win.width * 4;
-        if (srcOff === 0 && pixels.byteLength === copyBytes) {
-          win.pixels.set(pixels, dstOff);
+        if (srcOff === 0 && srcBytes.byteLength === copyBytes) {
+          win.pixels.set(srcBytes, dstOff);
         } else {
           const winPixels = win.pixels;
           for (let b = 0; b < copyBytes; b += 1) {
-            winPixels[dstOff + b] = pixels[srcOff + b];
+            winPixels[dstOff + b] = srcBytes[srcOff + b];
           }
         }
       } else if (x >= 0) {
@@ -222,7 +226,7 @@ export function createMultiWindowCompositor(options = {}) {
             const srcOff = row * srcRowBytes;
             const dstOff = (y + row) * dstRowBytes + xBytes;
             for (let b = 0; b < copyBytes; b += 1) {
-              winPixels[dstOff + b] = pixels[srcOff + b];
+              winPixels[dstOff + b] = srcBytes[srcOff + b];
             }
           }
         }

@@ -304,3 +304,21 @@ test("MultiWindowCompositor clips negative y without subarray allocations and cl
 
   comp.destroy();
 });
+
+test("MultiWindowCompositor supports Uint32Array pixels in full-frame and dirty-rect onSurfacePresent", () => {
+  const comp = createMultiWindowCompositor({ createPresenter: () => null });
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 4, height: 4 }), true);
+
+  const fullU32 = new Uint32Array(4 * 4).fill(0xff332211);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: 0, width: 4, height: 4, pixels: fullU32 }), true);
+  let px = comp.readPixels(1);
+  assert.deepEqual(Array.from(px.subarray(0, 4)), [0x11, 0x22, 0x33, 0xff]);
+
+  const dirtyU32 = new Uint32Array(2 * 2).fill(0xff776655);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 1, y: 1, width: 2, height: 2, pixels: dirtyU32 }), true);
+  px = comp.readPixels(1);
+  assert.deepEqual(Array.from(px.subarray(0, 4)), [0x11, 0x22, 0x33, 0xff]);
+  assert.deepEqual(Array.from(px.subarray((1 * 4 + 1) * 4, (1 * 4 + 1) * 4 + 4)), [0x55, 0x66, 0x77, 0xff]);
+
+  comp.destroy();
+});
