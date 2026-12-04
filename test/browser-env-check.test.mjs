@@ -911,3 +911,71 @@ test("probeWebGpu and probeOpfs catch throwing navigator getters, and requireOpf
     }
   }
 });
+
+test("BrowserEnvCheck handles crossOriginIsolated+!SharedArrayBuffer in banner, suspended AudioContext, and bound AudioContext", async () => {
+  // 1. crossOriginIsolated=true but hasSharedArrayBuffer=false -> error + Wasm64+SAB: missing in banner
+  const prevDoc = globalThis.document;
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      textContent: "",
+      children: [],
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      replaceChildren() {
+        this.children.length = 0;
+      },
+      addEventListener() {},
+    };
+    return el;
+  };
+  globalThis.document = { createElement: makeEl };
+  try {
+    const rep = evaluateBrowserEnvironment(
+      baseSnapshot({ crossOriginIsolated: true, hasSharedArrayBuffer: false, hasWasm64Shared: true }),
+      { requireDisplay: false, requireGpu: false },
+    );
+    assert.equal(rep.ok, false);
+    assert.equal(rep.severity, "error");
+    assert.equal(rep.errors[0].code, "cross_origin_isolated");
+
+    const banner = makeEl("div");
+    renderEnvDiagnosticsBanner(banner, rep);
+    const header = banner.children[0];
+    assert.equal(header.children[0].textContent, "ENV ERROR");
+    assert.match(header.children[1].textContent, /Wasm64\+SAB: missing/);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+
+  // 2. Audio suspended -> info note, ok=true; missing AudioWorklet -> warn
+  const suspendedRep = evaluateBrowserEnvironment(
+    baseSnapshot({ audio: { hasAudioContext: true, hasAudioWorklet: true, state: "suspended" } }),
+    { requireAudio: true },
+  );
+  assert.equal(suspendedRep.ok, true);
+  assert.equal(suspendedRep.severity, "ok");
+  assert.ok(suspendedRep.notes.some((n) => n.code === "audio_autoplay_suspended"));
+
+  const noWorkletRep = evaluateBrowserEnvironment(
+    baseSnapshot({ audio: { hasAudioContext: true, hasAudioWorklet: false, state: null } }),
+    { requireAudio: true },
+  );
+  assert.equal(noWorkletRep.severity, "warn");
+  assert.ok(noWorkletRep.warnings.some((w) => w.code === "audio_worklet_unavailable"));
+
+  // 3. probeBrowserEnvironment with bound AudioContext (prototype === undefined) does not throw
+  const prevAudioCtx = globalThis.AudioContext;
+  globalThis.AudioContext = (() => {}).bind(null);
+  try {
+    const { snapshot } = await probeBrowserEnvironment({ timeoutMs: 20 });
+    assert.equal(snapshot.audio.hasAudioContext, true);
+  } finally {
+    if (prevAudioCtx === undefined) delete globalThis.AudioContext;
+    else globalThis.AudioContext = prevAudioCtx;
+  }
+});
