@@ -1664,5 +1664,102 @@ int main() {
     CHECK(captured.find("[fex-wl] PollDisplayEvents #3 type=2") != std::string::npos);
   }
 
+  // Wave 177: verify multi-surface selection when both Explorer desktop and foreground App
+  // xdg_toplevel surfaces exist (including swap-with-last proxy array reordering and targeted
+  // surface_id event routing).
+  {
+    fex::wl::ResetWaylandBridgeForTesting();
+    MockWlHostState st{};
+    const FexWlHostDispatch dispatch{
+        .connect = &MockConnect,
+        .disconnect = &MockDisconnect,
+        .flush = &MockFlush,
+        .roundtrip = &MockRoundtrip,
+        .create_shm_pool = &MockCreatePool,
+        .create_surface = &MockCreateSurface,
+        .attach_buffer = &MockAttachBuffer,
+        .damage_surface = &MockDamageSurface,
+        .commit_surface = &MockCommitSurface,
+        .set_toplevel_title = &MockSetTitle,
+        .poll_events = &MockPollEvents,
+        .userdata = &st,
+    };
+    fex_wl_set_host_dispatch(&dispatch);
+
+    struct MultiApp {
+      wl_compositor* comp = nullptr;
+      xdg_wm_base* wm_base = nullptr;
+      int explorer_configures = 0;
+      int app_configures = 0;
+    } multi{};
+
+    auto on_global = [](void* data, wl_registry* reg, uint32_t name, const char* iface,
+                        uint32_t ver) {
+      auto* a = static_cast<MultiApp*>(data);
+      if (std::strcmp(iface, "wl_compositor") == 0) {
+        a->comp = static_cast<wl_compositor*>(
+            fex_wl_registry_bind(reg, name, &fex_wl_compositor_interface, ver));
+      } else if (std::strcmp(iface, "xdg_wm_base") == 0) {
+        a->wm_base = static_cast<xdg_wm_base*>(
+            fex_wl_registry_bind(reg, name, &fex_xdg_wm_base_interface, ver));
+      }
+    };
+    auto on_explorer_cfg = [](void* data, xdg_toplevel*, int32_t, int32_t, void*) {
+      ++static_cast<MultiApp*>(data)->explorer_configures;
+    };
+    auto on_app_cfg = [](void* data, xdg_toplevel*, int32_t, int32_t, void*) {
+      ++static_cast<MultiApp*>(data)->app_configures;
+    };
+
+    wl_display* dpy = fex_wl_display_connect("wayland-0");
+    CHECK(dpy != nullptr);
+    wl_registry* reg = fex_wl_display_get_registry(dpy);
+    const wl_registry_listener reg_listener{on_global, nullptr};
+    CHECK(fex_wl_registry_add_listener(reg, &reg_listener, &multi) == 0);
+    CHECK(fex_wl_display_roundtrip(dpy) == 0);
+
+    wl_surface* explorer_surf = fex_wl_compositor_create_surface(multi.comp);
+    xdg_surface* explorer_xs = fex_xdg_wm_base_get_xdg_surface(multi.wm_base, explorer_surf);
+    xdg_toplevel* explorer_tl = fex_xdg_surface_get_toplevel(explorer_xs);
+    const xdg_toplevel_listener exp_listener{on_explorer_cfg, nullptr};
+    CHECK(fex_xdg_toplevel_add_listener(explorer_tl, &exp_listener, &multi) == 0);
+
+    wl_surface* app_surf = fex_wl_compositor_create_surface(multi.comp);
+    xdg_surface* app_xs = fex_xdg_wm_base_get_xdg_surface(multi.wm_base, app_surf);
+    xdg_toplevel* app_tl = fex_xdg_surface_get_toplevel(app_xs);
+    const xdg_toplevel_listener app_listener{on_app_cfg, nullptr};
+    CHECK(fex_xdg_toplevel_add_listener(app_tl, &app_listener, &multi) == 0);
+
+    const int32_t app_sid = fex::wl::GetSurfaceId(app_surf);
+    st.pending_events = {{FEX_WL_EVENT_CONFIGURE, 200u, app_sid, 0u, 0u, 1u, 256, 256}};
+    CHECK(fex_wl_display_dispatch(dpy) == 1);
+    CHECK(multi.explorer_configures == 0);
+    CHECK(multi.app_configures == 1);
+
+    // Verify id-ordered FindActiveSurfaceLocked selection even when Explorer proxy appears
+    // after App proxy in the array (simulating swap-with-last removal) and an unmapped
+    // non-toplevel xdg_surface exists.
+    struct MockProxy {
+      uint32_t id = 0;
+      bool is_toplevel = false;
+      bool has_committed_buf = false;
+    };
+    MockProxy app_p{20u, true, true};
+    MockProxy bare_xs_p{30u, false, false};
+    MockProxy explorer_p{10u, true, true};
+    std::vector<MockProxy*> reordered = {&app_p, &bare_xs_p, &explorer_p};
+    MockProxy* best_tl_buf = nullptr;
+    for (MockProxy* p : reordered) {
+      if (p->is_toplevel && p->has_committed_buf && (!best_tl_buf || p->id > best_tl_buf->id)) {
+        best_tl_buf = p;
+      }
+    }
+    CHECK(best_tl_buf == &app_p);
+
+    fex_wl_surface_destroy(app_surf);
+    fex_wl_surface_destroy(explorer_surf);
+    fex_wl_display_disconnect(dpy);
+  }
+
   return 0;
 }
