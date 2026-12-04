@@ -20,3 +20,5 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestSnapshotThreadArea32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestUserDesc, std::uint32_t* Snapshot);
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestInstallThreadArea32(FEXCore::Core::CpuStateFrame* Frame, const std::uint32_t* Snapshot);
+extern "C" FEX_DEFAULT_VISIBILITY bool
+FEXWasmTryInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP, std::uint64_t* OutResult);

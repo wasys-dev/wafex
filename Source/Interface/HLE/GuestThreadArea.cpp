@@ -6,11 +6,13 @@
 
 #include <FEXCore/Core/CoreState.h>
 
+#include <bit>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <bit>
+#include <cstdio>
 #include <cstring>
+#include <unistd.h>
 
 static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm guest addresses require 64-bit pointers");
 static_assert(sizeof(FEXCore::Core::CPUState::gdt_segment) == sizeof(std::uint64_t));
@@ -269,4 +271,44 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetThreadArea32(FEXC
     return ErrorResult(EFAULT);
   }
   return 0;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY bool
+FEXWasmTryInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP, std::uint64_t* OutResult) {
+  if (Frame == nullptr || OutResult == nullptr) {
+    return false;
+  }
+  std::uint8_t Insn[2] {};
+  {
+    FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+    if (FEXWasmCopyFromUser(Insn, GuestConstPointer(GuestRIP), sizeof(Insn)) != 0) {
+      return false;
+    }
+  }
+  if (Insn[0] != 0xCDU || Insn[1] != 0x80U) {
+    return false;
+  }
+
+  const std::uint32_t Sys32 = static_cast<std::uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RAX]);
+  const std::uint32_t Arg0 = static_cast<std::uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RBX]);
+  switch (Sys32) {
+  case 243: // ia32 set_thread_area
+    *OutResult = FEXWasmGuestSetThreadArea32(Frame, Arg0);
+    return true;
+  case 244: // ia32 get_thread_area
+    *OutResult = FEXWasmGuestGetThreadArea32(Frame, Arg0);
+    return true;
+  default: {
+    char Buf[128];
+    const int Len = std::snprintf(Buf, sizeof(Buf), "[fex-int80-64] unsupported ia32 sys=%u ebx=0x%x rip=0x%llx\n", Sys32, Arg0,
+                                  static_cast<unsigned long long>(GuestRIP));
+    if (Len > 0) {
+      const auto Clamped = static_cast<std::size_t>(Len >= static_cast<int>(sizeof(Buf)) ? sizeof(Buf) - 1 : Len);
+      const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+      (void)Ignored;
+    }
+    *OutResult = ErrorResult(ENOSYS);
+    return true;
+  }
+  }
 }

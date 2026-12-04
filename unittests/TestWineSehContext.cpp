@@ -11,11 +11,13 @@
 #include <LinuxSyscalls/ThreadManager.h>
 
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <signal.h>
+#include <sys/mman.h>
 
 #define CHECK(cond)                                                                  \
   do {                                                                               \
@@ -355,6 +357,52 @@ void TestWow64CpuTransitionSequence() {
   CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, Frame.State.rip) == 0x7ff0'1234ULL);
   CHECK(Frame.State.fs_idx == 0x53 && Frame.State.fs_cached == 0x7ffd'f000ULL);
 }
+
+void TestInt80In64BitSyscallDispatch() {
+  FEXCore::Core::CPUState::gdt_segment GDT[32] {};
+  FEXCore::Core::CpuStateFrame Frame {};
+  Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT] = GDT;
+
+  const uint8_t SyscallInsn[2] = {0x0f, 0x05};
+  const uint8_t Int80Insn[2] = {0xcd, 0x80};
+  uint64_t OutResult = 12345;
+
+  CHECK(!FEXWasmTryInt80In64BitSyscall(&Frame, reinterpret_cast<uintptr_t>(SyscallInsn), &OutResult));
+
+  struct UserDesc32Local {
+    uint32_t EntryNumber;
+    uint32_t BaseAddress;
+    uint32_t Limit;
+    uint32_t Flags;
+  };
+  void* LowPage = ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+  CHECK(LowPage != MAP_FAILED);
+  auto* Desc = reinterpret_cast<UserDesc32Local*>(LowPage);
+  *Desc = UserDesc32Local {
+    .EntryNumber = UINT32_MAX,
+    .BaseAddress = 0x7ffd'f000U,
+    .Limit = 0xfffffU,
+    .Flags = 0x51U, // Seg32Bit | LimitInPages | Useable
+  };
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = 243; // ia32 set_thread_area
+  Frame.State.gregs[FEXCore::X86State::REG_RBX] = reinterpret_cast<uintptr_t>(Desc);
+  CHECK(FEXWasmTryInt80In64BitSyscall(&Frame, reinterpret_cast<uintptr_t>(Int80Insn), &OutResult));
+  CHECK(OutResult == 0);
+  CHECK(Desc->EntryNumber >= 12 && Desc->EntryNumber <= 14);
+
+  auto* ReadBack = Desc + 1;
+  *ReadBack = UserDesc32Local {.EntryNumber = Desc->EntryNumber};
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = 244; // ia32 get_thread_area
+  Frame.State.gregs[FEXCore::X86State::REG_RBX] = reinterpret_cast<uintptr_t>(ReadBack);
+  CHECK(FEXWasmTryInt80In64BitSyscall(&Frame, reinterpret_cast<uintptr_t>(Int80Insn), &OutResult));
+  CHECK(OutResult == 0);
+  CHECK(ReadBack->BaseAddress == 0x7ffd'f000U);
+  ::munmap(LowPage, 4096);
+
+  Frame.State.gregs[FEXCore::X86State::REG_RAX] = 999; // unsupported ia32 sys
+  CHECK(FEXWasmTryInt80In64BitSyscall(&Frame, reinterpret_cast<uintptr_t>(Int80Insn), &OutResult));
+  CHECK(static_cast<int64_t>(OutResult) == -ENOSYS);
+}
 } // namespace
 
 int main() {
@@ -362,6 +410,7 @@ int main() {
   TestThreadAreaAndSignalEntrySegments();
   TestCompat32WoW64SegmentTracking();
   TestWow64CpuTransitionSequence();
+  TestInt80In64BitSyscallDispatch();
   std::printf("TestWineSehContext: all checks passed\n");
   return 0;
 }
