@@ -3,7 +3,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>); see THIRD_PARTY_NOTICES.md.
 
 import { decodeMemorySnapshot, encodeMemorySnapshot } from "./SnapshotCodec.mjs";
-import { getSnapshot, isSnapshotCompatible, putSnapshot } from "./SnapshotStore.mjs";
+import { deleteSnapshot, getSnapshot, isSnapshotCompatible, putSnapshot } from "./SnapshotStore.mjs";
 
 function resolveDiskTotalBytes(blockDeviceState) {
   if (!blockDeviceState || typeof blockDeviceState !== "object") {
@@ -112,4 +112,29 @@ export async function restoreMemorySnapshot({
     const reason = /fingerprint mismatch/i.test(msg) ? "fingerprint-mismatch" : "decode-error";
     return { restored: false, reason, error: msg };
   }
+}
+
+/**
+ * Return metadata summary for a stored snapshot without exposing raw payload bytes.
+ */
+export async function getSnapshotSummary({ store, diskId }) {
+  if (!store) throw new TypeError("getSnapshotSummary requires a SnapshotStore");
+  const record = await getSnapshot(store, diskId);
+  if (!record) return null;
+  return {
+    diskId: record.diskId,
+    uid: record.uid,
+    writeGeneration: record.writeGeneration,
+    totalBytes: record.totalBytes,
+    snapshotByteLength: record.snapshotBytes?.byteLength ?? 0,
+    updatedAtMs: record.updatedAtMs,
+  };
+}
+
+/**
+ * Delete any stored snapshot for `diskId`.
+ */
+export async function invalidateMemorySnapshot({ store, diskId }) {
+  if (!store) throw new TypeError("invalidateMemorySnapshot requires a SnapshotStore");
+  return deleteSnapshot(store, diskId);
 }
