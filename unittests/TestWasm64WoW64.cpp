@@ -98,7 +98,35 @@ void TestWow64Compat32ModeAndIRCompile() {
   Thread.ldt_entries = nullptr;
   Thread.ldt_entry_count = 0;
 
-  // 4. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
+  // 4. Verify Wine 9.0 WoW64 GDT TLS slot (entry 12 -> fs_idx=0x63) base calculation & CS=0x33 <-> CS=0x23 round-trip.
+  constexpr uint32_t TlsEntry = 12;
+  constexpr uint16_t TlsSelector = static_cast<uint16_t>((TlsEntry << 3) | 3);
+  static_assert(TlsSelector == 0x63);
+  constexpr uint32_t Teb32Base = 0x7FFD'F000U;
+  Thread.gdt[TlsEntry] = {};
+  FEXCore::Core::CPUState::SetGDTBase(&Thread.gdt[TlsEntry], Teb32Base);
+  FEXCore::Core::CPUState::SetGDTLimit(&Thread.gdt[TlsEntry], 0x0FFFU);
+  Thread.gdt[TlsEntry].S = 1;
+  Thread.gdt[TlsEntry].DPL = 3;
+  Thread.gdt[TlsEntry].P = 1;
+  Thread.gdt[TlsEntry].D = 1;
+  Thread.gdt[TlsEntry].Type = 0x3;
+  const auto* TlsSeg = FEXCore::Core::CPUState::GetSegmentFromIndex(Frame.State, TlsSelector);
+  CHECK(TlsSeg == &Thread.gdt[TlsEntry]);
+  CHECK(FEXCore::Core::CPUState::CalculateGDTBase(*TlsSeg) == Teb32Base);
+  Frame.State.fs_idx = TlsSelector;
+  Frame.State.fs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*TlsSeg);
+  Frame.State.gs_cached = 0x7FFE'0000ULL;
+  // Transition CS=0x33 -> CS=0x23 -> CS=0x33 preserves TEB32 (fs_cached) and TEB64 (gs_cached).
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7F00'0000'1000ULL));
+  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x1234'0040'2000ULL));
+  CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(Frame.State.rip == 0x0040'2000ULL);
+  CHECK(Frame.State.fs_idx == 0x63 && Frame.State.fs_cached == Teb32Base);
+  CHECK(Frame.State.gs_cached == 0x7FFE'0000ULL);
+
+  // 5. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
   const std::string FrontendPath =
     std::string(FEX_WASM_SOURCE_DIR) + "/FEXCore/Source/Interface/Core/Frontend.cpp";
   std::ifstream In(FrontendPath);
