@@ -998,3 +998,40 @@ test("WaylandCompositor hands off focus to remaining foreground toplevel after a
 
   compositor.destroy();
 });
+
+test("WaylandCompositor suppresses phantom input when no toplevel exists and prioritizes committed GPU toplevel", () => {
+  const kbdEvents = [];
+  const ptrEvents = [];
+  const compositor = createWaylandCompositor({
+    onKeyboardEvent: (ev) => kbdEvents.push(ev),
+    onPointerEvent: (ev) => ptrEvents.push(ev),
+  });
+
+  // 1. With zero toplevels, key/motion/button/wheel must not emit surfaceId=0 events or stick pressedKeys
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 1, keyOrButton: 65, modifiers: 0 });
+  compositor.dispatchInputEvent({ type: 4, timestampMs: 2, x: 10, y: 20 });
+  compositor.dispatchInputEvent({ type: 5, timestampMs: 3, keyOrButton: 1, x: 10, y: 20 });
+  compositor.dispatchInputEvent({ type: 7, timestampMs: 4, dx: 0, dy: 1 });
+  assert.equal(kbdEvents.length, 0);
+  assert.equal(ptrEvents.length, 0);
+  assert.equal(compositor.seat.pressedKeys.size, 0);
+
+  // 2. Committed GPU toplevel (s1) takes foreground priority over uncommitted toplevel (s2)
+  const s1 = compositor.createSurface();
+  compositor.getToplevel(compositor.getXdgSurface(s1));
+  compositor.attachGpuSurface(s1, { gpuCtxHandle: 1, width: 64, height: 64 });
+  compositor.commit(s1);
+
+  const s2 = compositor.createSurface();
+  compositor.getToplevel(compositor.getXdgSurface(s2));
+
+  // Clear focus (e.g., via destroy of a 3rd surface or setKeyboardFocus(0)), then dispatch key
+  compositor.setKeyboardFocus(0);
+  compositor.setPointerFocus(0);
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 5, keyOrButton: 66, modifiers: 0 });
+  assert.equal(compositor.seat.keyboardFocus, s1);
+  assert.equal(kbdEvents[0].kind, "enter");
+  assert.equal(kbdEvents[0].surfaceId, s1);
+
+  compositor.destroy();
+});

@@ -646,7 +646,11 @@ export function createWaylandCompositor({
       const surf = surfaces.get(tl.surfaceId);
       if (!surf) continue;
       fallbackId = tl.surfaceId;
-      if (surf.committed.bufferId !== 0 || surf.committed.dispHandle > 0) {
+      if (
+        surf.committed.bufferId !== 0 ||
+        surf.committed.dispHandle > 0 ||
+        surf.committed.gpuSurface !== null
+      ) {
         committedId = tl.surfaceId;
       }
     }
@@ -703,7 +707,7 @@ export function createWaylandCompositor({
         for (const tl of toplevels.values()) closeToplevel(tl.id);
         break;
       case 2: // KEY_DOWN
-        ensureKeyboardFocus();
+        if (ensureKeyboardFocus() === 0) break;
         seat.pressedKeys.add(keyOrBtn);
         onKeyboardEvent?.({
           kind: "key",
@@ -716,7 +720,10 @@ export function createWaylandCompositor({
         });
         break;
       case 3: // KEY_UP
-        ensureKeyboardFocus();
+        if (ensureKeyboardFocus() === 0) {
+          seat.pressedKeys.delete(keyOrBtn);
+          break;
+        }
         seat.pressedKeys.delete(keyOrBtn);
         onKeyboardEvent?.({
           kind: "key",
@@ -731,7 +738,7 @@ export function createWaylandCompositor({
       case 4: // MOUSE_MOTION
         seat.pointerX = ev.x | 0;
         seat.pointerY = ev.y | 0;
-        ensurePointerFocus();
+        if (ensurePointerFocus() === 0) break;
         onPointerEvent?.({
           kind: "motion",
           surfaceId: seat.pointerFocus,
@@ -745,7 +752,7 @@ export function createWaylandCompositor({
       case 6: // MOUSE_BUTTON_UP
         seat.pointerX = ev.x | 0;
         seat.pointerY = ev.y | 0;
-        ensurePointerFocus();
+        if (ensurePointerFocus() === 0) break;
         onPointerEvent?.({
           kind: "button",
           surfaceId: seat.pointerFocus,
@@ -759,7 +766,7 @@ export function createWaylandCompositor({
         onPointerEvent?.({ kind: "frame", surfaceId: seat.pointerFocus });
         break;
       case 7: // MOUSE_WHEEL
-        ensurePointerFocus();
+        if (ensurePointerFocus() === 0) break;
         onPointerEvent?.({
           kind: "axis",
           surfaceId: seat.pointerFocus,
