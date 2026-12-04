@@ -65,5 +65,33 @@ int main() {
   assert(SignalSoftFloatUnmasked(&Frame, 0x0377, 4)); // overflow=4 vs OM=8
   assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
 
+  // 8. UnsupportedA with unmasked IM -> IE=1, ES=1, B=1, ReturnIndefinite=false;
+  //    Ordered DenormalB with masked vs unmasked DM; underflow=2 (UM) / invalid=16 (IM) / inexact=1 (PM).
+  ResetFlags(Frame);
+  assert(CheckBinaryArithmeticPreconditions(&Frame, 0x037E, true, false, false, false, true, false, false, ReturnIndefinite));
+  assert(!ReturnIndefinite && Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(!CheckBinaryArithmeticPreconditions(&Frame, 0x037F, false, false, false, true, true, true, false, ReturnIndefinite));
+  assert(Frame.State.flags[X87FLAG_DE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  ResetFlags(Frame);
+  assert(CheckBinaryArithmeticPreconditions(&Frame, 0x037D, false, false, false, true, true, true, false, ReturnIndefinite));
+  assert(!ReturnIndefinite && Frame.State.flags[X87FLAG_DE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 1 &&
+         Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x036F, 2)); // underflow=2 vs UM=16
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x035F, 1)); // inexact=1 vs PM=32
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetFlags(Frame);
+  assert(SignalSoftFloatUnmasked(&Frame, 0x037E, 16)); // invalid=16 vs IM=1
+  assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
   return 0;
 }
