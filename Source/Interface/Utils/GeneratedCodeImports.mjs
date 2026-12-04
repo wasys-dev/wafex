@@ -92,8 +92,9 @@ export function createGeneratedCodeImports({
   function publish(id, generation, bytes, size, count) {
     if (retired) return 0n;
     const record = getArenaFast(id);
+    if (!record) return 0n;
     const key = generationKey(generation);
-    if (!record || key === undefined || key <= record.lastGeneration) return 0n;
+    if (key === undefined || key <= record.lastGeneration) return 0n;
     if (!Number.isInteger(count) || count <= 0 || count > maxArenaId) return 0n;
     if (typeof bytes !== "bigint" || typeof size !== "bigint" || bytes < 0n || size <= 0n)
       return 0n;
