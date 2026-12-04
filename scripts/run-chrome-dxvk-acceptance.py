@@ -88,12 +88,23 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
         "AUDIO_PROBE_WRITE_OK",
         "AUDIO_PROBE_OK",
     ],
+    "startup-split": [
+        "SPLIT_NOOP_LAUNCH",
+        "SPLIT_NOOP_ENTRY",
+        "SPLIT_NOOP_EXIT",
+        "SPLIT_WIN_LAUNCH",
+        "SPLIT_WIN_ENTRY",
+        "SPLIT_WIN_CREATEWIN_OK",
+        "SPLIT_WIN_FIRST_MSG_OK",
+        "SPLIT_WIN_EXIT",
+        "STARTUP_SPLIT_OK",
+    ],
 }
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 CUBE_PROFILES = {"d3d9-cube", "d3d11-cube", "d3d11-scene"}
 PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
-PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe"}
+PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe", "startup-split"}
 
 WOW64_MODE_MARKERS: dict[str, str] = {
     "console": "WOW64_PROBE_OK",
@@ -105,7 +116,7 @@ WOW64_MODE_MARKERS: dict[str, str] = {
 }
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
-_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
+_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64|SPLIT_WIN)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
 _WINESERVER_EXITED_RE = re.compile(
     r"\bDXVK_WINESERVER_EXITED(?:\s+status=(-?\d+)(?:\s+phase=([A-Za-z0-9_-]+))?|=([^\s,;]+))?"
 )
@@ -973,7 +984,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe"],
+        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe", "startup-split"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )
@@ -1278,8 +1289,14 @@ def extract_round_code_cache_stats(r_entry: dict[str, object], page_stats: objec
             if key in page_stats:
                 return page_stats[key]
         return page_stats
-    if isinstance(page_stats, list) and 0 <= idx < len(page_stats):
-        return page_stats[idx]
+    if isinstance(page_stats, list):
+        r_num = r_entry.get("round") or (idx + 1)
+        if any(isinstance(e, dict) and "round" in e for e in page_stats):
+            r_entries = [e for e in page_stats if isinstance(e, dict) and e.get("round") == r_num]
+            if r_entries:
+                return r_entries
+        if 0 <= idx < len(page_stats):
+            return page_stats[idx]
     return None
 
 
@@ -1873,6 +1890,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             cdp_session = ctx.new_cdp_session(page)
             injected_rounds: set[int] = set()
             prev_done_count = 0
+            prev_cc_len = 0
             round_console_start = 0
             page.on("console", on_console)
             page.goto(url, wait_until="domcontentloaded")
@@ -1886,7 +1904,19 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     if isinstance(done_count, int):
                         if done_count > prev_done_count:
                             snap_cc = read_code_cache_stats_from_page(page)
-                            if snap_cc is not None:
+                            if isinstance(snap_cc, list):
+                                has_round_tags = any(isinstance(e, dict) and "round" in e for e in snap_cc)
+                                for r_num in range(prev_done_count + 1, done_count + 1):
+                                    if has_round_tags:
+                                        r_entries = [e for e in snap_cc if isinstance(e, dict) and e.get("round") == r_num]
+                                        if r_entries:
+                                            round_code_cache_stats[r_num] = r_entries
+                                    else:
+                                        sliced = snap_cc[prev_cc_len:]
+                                        if sliced:
+                                            round_code_cache_stats[r_num] = sliced
+                                prev_cc_len = len(snap_cc)
+                            elif snap_cc is not None:
                                 for r_num in range(prev_done_count + 1, done_count + 1):
                                     round_code_cache_stats[r_num] = snap_cc
                             hm = sample_host_mem(chrome_proc.pid)

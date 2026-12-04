@@ -21,6 +21,10 @@ static int g_saw_present_frames_ok = 0;
 static const char* g_swapchain_marker = "DXVK_SWAPCHAIN_CALL";
 static const char* g_done_marker = "DXVK_PRESENT_FRAMES_OK";
 static char g_app_fail_marker[64] = "";
+static int g_saw_split_noop_entry = 0;
+static int g_saw_split_win_entry = 0;
+static int g_saw_split_win_createwin = 0;
+static int g_saw_split_win_first_msg = 0;
 
 struct runner_profile {
   const char* name;
@@ -40,6 +44,7 @@ static const struct runner_profile k_profiles[] = {
   {"wow64-probe", "C:\\windows\\system32\\wow64_probe.exe", "C:\\windows\\system32\\wow64-probe.exe", "WOW64_PROBE_OK", "WOW64_PROBE_OK"},
   {"input-probe", "C:\\windows\\system32\\input_probe.exe", "C:\\windows\\system32\\input-probe.exe", "INPUT_PROBE_OK", "INPUT_PROBE_OK"},
   {"audio-probe", "C:\\windows\\system32\\audio_probe.exe", "C:\\windows\\system32\\audio-probe.exe", "AUDIO_PROBE_OK", "AUDIO_PROBE_OK"},
+  {"startup-split", "C:\\windows\\system32\\pe_noop.exe", NULL, "STARTUP_SPLIT_OK", "STARTUP_SPLIT_OK"},
 };
 
 static const struct runner_profile* resolve_runner_profile(void) {
@@ -564,8 +569,13 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
       g_saw_swapchain = 1;
       g_saw_present_frames_ok = 1;
     }
+    if (strstr(line, "SPLIT_NOOP_ENTRY")) g_saw_split_noop_entry = 1;
+    if (strstr(line, "SPLIT_WIN_ENTRY")) g_saw_split_win_entry = 1;
+    if (strstr(line, "SPLIT_WIN_CREATEWIN_OK")) g_saw_split_win_createwin = 1;
+    if (strstr(line, "SPLIT_WIN_FIRST_MSG_OK")) g_saw_split_win_first_msg = 1;
     if (g_app_fail_marker[0] == '\0') {
       static const char* const k_fail_markers[] = {
+          "SPLIT_WIN_FAIL",
           "DX11_CREATEWIN_FAIL",
           "DX11_DEVICE_FAIL",
           "DX11_SWAPCHAIN_FAIL",
@@ -1059,6 +1069,113 @@ int main(void) {
              (custom_probe_exe && *custom_probe_exe) ? "custom-probe" : "explorer-desktop");
   }
 
+  if (strcmp(profile->name, "startup-split") == 0) {
+    const char* split_pes[2] = {target_pe, "C:\\windows\\system32\\pe_win.exe"};
+    const char* launch_tags[2] = {"SPLIT_NOOP_LAUNCH", "SPLIT_WIN_LAUNCH"};
+    const char* exit_tags[2] = {"SPLIT_NOOP_EXIT", "SPLIT_WIN_EXIT"};
+    long long step_ms[2] = {-1, -1};
+    int split_ok = 1;
+    int split_rc = 0;
+
+    for (int step = 0; step < 2; ++step) {
+      int sp_pipe[2];
+      if (pipe2(sp_pipe, O_NONBLOCK) != 0) {
+        perror("pipe2 split");
+        split_ok = 0;
+        split_rc = 125;
+        break;
+      }
+      struct timespec st0, st1;
+      clock_gettime(CLOCK_MONOTONIC, &st0);
+      long long t_launch_ms = (long long)st0.tv_sec * 1000LL + (long long)st0.tv_nsec / 1000000LL;
+      log_line("%s ts_ms=%lld pe=%s", launch_tags[step], t_launch_ms, split_pes[step]);
+
+      pid_t sp_pid = fork();
+      if (sp_pid == 0) {
+        dup2(sp_pipe[1], STDOUT_FILENO);
+        dup2(sp_pipe[1], STDERR_FILENO);
+        close(sp_pipe[0]);
+        close(sp_pipe[1]);
+        setenv("DISPLAY", ":0", 1);
+        unsetenv("WAYLAND_DISPLAY");
+        setenv("FEX_WASM_TRACE_SPIN", debug_mode ? "1" : "0", 1);
+        setenv("FEX_VK_DEBUG", debug_mode ? "1" : "0", 1);
+        setenv("DXVK_LOG_LEVEL", debug_mode ? "info" : "error", 0);
+        setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
+        execl("/usr/local/bin/wine-x11-run", "wine-x11-run", split_pes[step], (char*)NULL);
+        _exit(127);
+      }
+      close(sp_pipe[1]);
+      struct pipe_reader sp_reader = {sp_pipe[0], {0}, 0};
+      int sp_exited = 0;
+      int sp_status = -1;
+
+      for (;;) {
+        stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+        if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
+        if (ws_pid > 0) {
+          int ws_st = 0;
+          if (waitpid(ws_pid, &ws_st, WNOHANG) == ws_pid) {
+            if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
+            log_line("DXVK_WINESERVER_EXITED status=%d phase=app", decode_wait_status(ws_st));
+            ws_pid = -1;
+          }
+        }
+        stream_pipe(&exp_reader, "EXPLORER", NULL, NULL, 0);
+        stream_pipe(&sp_reader, "APP", NULL, NULL, 1);
+
+        int st = 0;
+        if (waitpid(sp_pid, &st, WNOHANG) == sp_pid) {
+          sp_exited = 1;
+          sp_status = decode_wait_status(st);
+          usleep(50000);
+          flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+          flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
+          flush_pipe_reader(&sp_reader, "APP", NULL, NULL, 1);
+          break;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &st1);
+        if ((int)(st1.tv_sec - st0.tv_sec) >= app_timeout_sec) {
+          kill(sp_pid, SIGTERM);
+          usleep(200000);
+          (void)waitpid(sp_pid, &st, WNOHANG);
+          flush_pipe_reader(&sp_reader, "APP", NULL, NULL, 1);
+          split_rc = 124;
+          break;
+        }
+        usleep(50000);
+      }
+      close(sp_pipe[0]);
+
+      clock_gettime(CLOCK_MONOTONIC, &st1);
+      long long t_exit_ms = (long long)st1.tv_sec * 1000LL + (long long)st1.tv_nsec / 1000000LL;
+      long long dt_ms = t_exit_ms - t_launch_ms;
+      step_ms[step] = dt_ms;
+      log_line("%s status=%d ts_ms=%lld dt_ms=%lld", exit_tags[step], sp_status, t_exit_ms, dt_ms);
+
+      if (!sp_exited || sp_status != 0) {
+        split_ok = 0;
+        if (split_rc == 0) split_rc = (sp_status > 0) ? sp_status : 2;
+        break;
+      }
+    }
+
+    if (split_ok && g_saw_split_noop_entry && g_saw_split_win_entry &&
+        g_saw_split_win_createwin && g_saw_split_win_first_msg && g_app_fail_marker[0] == '\0') {
+      struct timespec ts_done;
+      clock_gettime(CLOCK_MONOTONIC, &ts_done);
+      long long done_ms = (long long)ts_done.tv_sec * 1000LL + (long long)ts_done.tv_nsec / 1000000LL;
+      log_line("STARTUP_SPLIT_OK=1 ts_ms=%lld noop_ms=%lld win_ms=%lld", done_ms, step_ms[0], step_ms[1]);
+      cleanup_children_and_sockets(exp_pid, xw_pid);
+      goto runner_pass;
+    }
+    log_line("DXVK_RUNNER_FAIL reason=startup-split noop=%d win_entry=%d win_create=%d win_msg=%d fail_marker=%s",
+             g_saw_split_noop_entry, g_saw_split_win_entry, g_saw_split_win_createwin, g_saw_split_win_first_msg,
+             g_app_fail_marker[0] ? g_app_fail_marker : "none");
+    cleanup_children_and_sockets(exp_pid, xw_pid);
+    return split_rc != 0 ? split_rc : 2;
+  }
+
   int app_pipe[2];
   if (pipe2(app_pipe, O_NONBLOCK) != 0) {
     perror("pipe2 app");
@@ -1183,6 +1300,7 @@ int main(void) {
            g_app_fail_marker[0] ? g_app_fail_marker : "none");
   cleanup_children_and_sockets(exp_pid, xw_pid);
   if (app_exited && app_status == 0 && g_saw_present_frames_ok) {
+  runner_pass:
     log_line("DXVK_RUNNER_PASS");
     fputs("DXVK_RUNNER_PASS\n", stdout);
     fflush(stdout);

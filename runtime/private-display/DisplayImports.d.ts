@@ -94,6 +94,12 @@ export function createDisplayImports(options: {
     h?: number,
   ): number;
   pushEvent(event: DisplayInputEvent): boolean;
+  getInputStats(): {
+    pollEventsCalls: number;
+    sharedRingPopped: number;
+    eventsDelivered: number;
+    queuedEvents: number;
+  };
   retire(): void;
   close(): void;
 };

@@ -193,7 +193,10 @@ function extractRoundMarkers(text) {
   return Array.from(found);
 }
 
+let currentCodeCacheRound = 1;
+
 async function runRound(kernel, initcpio, round, createDisk) {
+  currentCodeCacheRound = round;
   const phase = `Round ${round}`;
   const outcome = Promise.withResolvers();
   void outcome.promise.catch(() => {});
@@ -699,8 +702,12 @@ function setupDisplayBridge(
     } else if (msg.type === "code_cache_stats" && msg.stats) {
       if (!Array.isArray(globalThis.__fexCodeCacheStats)) {
         globalThis.__fexCodeCacheStats = [];
+  globalThis.__fexReadRoundCodeCacheStats = (roundNum) =>
+    Array.isArray(globalThis.__fexCodeCacheStats)
+      ? globalThis.__fexCodeCacheStats.filter((e) => e && e.round === roundNum)
+      : [];
       }
-      globalThis.__fexCodeCacheStats.push({ phase: "live", ...msg.stats });
+      globalThis.__fexCodeCacheStats.push({ round: currentCodeCacheRound, phase: "live", ...msg.stats });
     } else if (msg.type === "gpu_backend_info") {
       if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
       gpuBackendLabel = `${msg.backend}:${msg.detail}`;
@@ -986,6 +993,10 @@ try {
     };
   }
   globalThis.__fexCodeCacheStats = [];
+  globalThis.__fexReadRoundCodeCacheStats = (roundNum) =>
+    Array.isArray(globalThis.__fexCodeCacheStats)
+      ? globalThis.__fexCodeCacheStats.filter((e) => e && e.round === roundNum)
+      : [];
   const probeCodeCache = async (round, phase) => {
     try {
       const mod = await import("/kernel/dist/private-code-arena/PersistentCodeCache.js");

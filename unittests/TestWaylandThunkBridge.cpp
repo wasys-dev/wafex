@@ -1599,5 +1599,70 @@ int main() {
     CHECK(wake_thread_started);
   }
 
+  // Wave 175: verify GetInputStats() hop counters and that FEX_WL_DEBUG=1 continues logging
+  // PollDisplayEvents rc > 0 calls even after >5 zero-event polls.
+  {
+    int pipe_fds[2]{-1, -1};
+    CHECK(::pipe(pipe_fds) == 0);
+    const pid_t pid = ::fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+      ::close(pipe_fds[0]);
+      ::dup2(pipe_fds[1], STDERR_FILENO);
+      ::close(pipe_fds[1]);
+      ::setenv("FEX_WL_DEBUG", "1", 1);
+
+      fex::wl::ResetWaylandBridgeForTesting();
+      MockWlHostState st{};
+      const FexWlHostDispatch dispatch{
+          .connect = &MockConnect,
+          .disconnect = &MockDisconnect,
+          .flush = &MockFlush,
+          .roundtrip = &MockRoundtrip,
+          .create_shm_pool = &MockCreatePool,
+          .create_surface = &MockCreateSurface,
+          .attach_buffer = &MockAttachBuffer,
+          .damage_surface = &MockDamageSurface,
+          .commit_surface = &MockCommitSurface,
+          .set_toplevel_title = &MockSetTitle,
+          .poll_events = &MockPollEvents,
+          .userdata = &st,
+      };
+      fex_wl_set_host_dispatch(&dispatch);
+      wl_display* dpy = fex_wl_display_connect("wayland-0");
+      CHECK(dpy != nullptr);
+      for (int i = 0; i < 8; ++i) {
+        CHECK(fex_wl_display_dispatch(dpy) == 0);
+      }
+      st.pending_events = {
+          {FEX_WL_EVENT_POINTER_MOTION, 10, 1, 0, 0, 10, 128, 128},
+          {FEX_WL_EVENT_POINTER_BUTTON, 11, 1, 272u, 1u, 11, 128, 128},
+          {FEX_WL_EVENT_KEY, 12, 1, 30u, 1u, 12, 0, 0},
+      };
+      CHECK(fex_wl_display_dispatch(dpy) == 3);
+      const fex::wl::InputStats stats = fex::wl::GetInputStats();
+      CHECK(stats.poll_calls == 9u);
+      CHECK(stats.events_polled == 3u);
+      CHECK(stats.events_translated == 3u);
+      fex_wl_display_disconnect(dpy);
+      ::_exit(0);
+    }
+
+    ::close(pipe_fds[1]);
+    std::string captured;
+    char buf[256];
+    ssize_t n = 0;
+    while ((n = ::read(pipe_fds[0], buf, sizeof(buf))) > 0) {
+      captured.append(buf, static_cast<size_t>(n));
+    }
+    ::close(pipe_fds[0]);
+    int status = 0;
+    CHECK(::waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(captured.find("rc=3") != std::string::npos);
+    CHECK(captured.find("[fex-wl] PollDisplayEvents #1 type=3") != std::string::npos);
+    CHECK(captured.find("[fex-wl] PollDisplayEvents #2 type=4") != std::string::npos);
+    CHECK(captured.find("[fex-wl] PollDisplayEvents #3 type=2") != std::string::npos);
+  }
+
   return 0;
 }

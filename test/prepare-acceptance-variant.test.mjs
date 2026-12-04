@@ -2579,7 +2579,7 @@ test("prepare-acceptance-variant.py auto-grows cloned ext4 and creates missing s
   }
 });
 
-test("prepare-acceptance-variant.py --include-wow64 --fast-boot sets x86_64-linux-gnu/wine/i386-windows in WINEDLLPATH and finds worktree-parent dxvk-2.4.1.tar.gz", () => {
+test("prepare-acceptance-variant.py --include-wow64 --fast-boot sets parent wine dirs in WINEDLLPATH without x86_64-windows and finds worktree-parent dxvk-2.4.1.tar.gz", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-winedllpath-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
@@ -2623,8 +2623,12 @@ test("prepare-acceptance-variant.py --include-wow64 --fast-boot sets x86_64-linu
     );
     const wineX11Run = debugfsCat(outReal, "/usr/local/bin/wine-x11-run").toString("utf8");
     assert.ok(
-      wineX11Run.includes("/usr/lib/x86_64-linux-gnu/wine/i386-windows"),
-      "expected wine-x11-run WINEDLLPATH to include /usr/lib/x86_64-linux-gnu/wine/i386-windows",
+      wineX11Run.includes('WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine}"'),
+      "expected wine-x11-run WINEDLLPATH to use parent wine directories",
+    );
+    assert.ok(
+      !wineX11Run.includes("/x86_64-windows") && !wineX11Run.includes("/i386-windows"),
+      "expected wine-x11-run WINEDLLPATH not to include arch-specific subdirs",
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2664,6 +2668,49 @@ test("prepare-acceptance-variant.py --inject overwrites existing ext4 symlink wi
     assert.ok(st.includes("Type: regular"), `expected regular file after --inject, got:\n${st}`);
     assert.ok(/\bMode:\s+0755\b/.test(st), `expected Mode: 0755 after --inject, got:\n${st}`);
     assert.deepEqual(debugfsCat(outImg, ext4Target), payload);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py --profile startup-split stages pe_noop.exe, pe_win.exe, and profile", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-startup-split-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const dryOut = path.join(tmpDir, "startup-split-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", dryOut, "--profile", "startup-split", "--dry-run", "--pre-check"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "startup-split");
+    assert.equal(drySummary.builtStartupSplitManifest.dryRun, true);
+    assert.deepEqual(drySummary.plannedWrites, [
+      "/etc/dxvk-runner-profile",
+      "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe",
+      "/tmp/wineprefix/drive_c/windows/system32/pe_win.exe",
+    ]);
+
+    const realOut = path.join(tmpDir, "startup-split-real.ext4");
+    const realSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", realOut, "--profile", "startup-split"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(realSummary.profile, "startup-split");
+    assert.equal(realSummary.builtStartupSplitManifest.format, "PE32+");
+    assert.equal(debugfsCat(realOut, "/etc/dxvk-runner-profile").toString("utf8"), "startup-split\n");
+    const noopBytes = debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe");
+    const winBytes = debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/system32/pe_win.exe");
+    assert.equal(noopBytes.subarray(0, 2).toString("ascii"), "MZ");
+    assert.equal(winBytes.subarray(0, 2).toString("ascii"), "MZ");
+    assert.ok(noopBytes.includes(Buffer.from("SPLIT_NOOP_ENTRY", "ascii")));
+    assert.ok(winBytes.includes(Buffer.from("SPLIT_WIN_FIRST_MSG_OK", "ascii")));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

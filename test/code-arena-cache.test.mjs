@@ -4656,3 +4656,16 @@ test("PersistentCodeCache hydrateFromHost at 24576 scale triggers lazyMaterializ
   assert.equal(cache.getStats().totalBytes, 0);
   assert.equal(cache.getStats().retainedBytes, 0);
 });
+
+test("fex-browser-runner tags live codeCacheStats with currentCodeCacheRound and run-chrome-dxvk-acceptance isolates rounds", async () => {
+  const fs = await import("node:fs");
+  const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(runnerHtml, /currentCodeCacheRound = round;/);
+  assert.match(
+    runnerHtml,
+    /globalThis\.__fexCodeCacheStats\.push\(\{\s*round:\s*currentCodeCacheRound,\s*phase:\s*"live",\s*\.\.\.msg\.stats\s*\}\)/,
+  );
+  const accPy = fs.readFileSync(new URL("../scripts/run-chrome-dxvk-acceptance.py", import.meta.url), "utf8");
+  assert.match(accPy, /if any\(isinstance\(e, dict\) and "round" in e for e in page_stats\):/);
+  assert.match(accPy, /r_entries = \[e for e in snap_cc if isinstance\(e, dict\) and e\.get\("round"\) == r_num\]/);
+});

@@ -113,6 +113,90 @@ def detect_warm_cache_hydration_timeout(code_cache_stats: Any) -> dict[str, Any]
     return None
 
 
+def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | None:
+    """Aggregate per-round and per-worker code cache metrics without cross-round double-counting."""
+    if not isinstance(code_cache_stats, list) or not code_cache_stats:
+        return None
+    rounds_map: dict[int, dict[str, Any]] = {}
+    inferred_round = 1
+    for item in code_cache_stats:
+        if not isinstance(item, dict):
+            continue
+        r_val = item.get("round")
+        if isinstance(r_val, int) and not isinstance(r_val, bool) and r_val > 0:
+            r_num = r_val
+            inferred_round = r_val
+        else:
+            r_num = inferred_round
+        bucket = rounds_map.setdefault(
+            r_num,
+            {
+                "round": r_num,
+                "workers": [],
+                "prewarm": None,
+                "post_round": None,
+                "hits": 0,
+                "misses": 0,
+                "totalCompileMs": 0.0,
+                "lazyMaterializations": 0,
+                "lazyMaterializeMs": 0.0,
+                "hydratedEntries": 0,
+                "hydratedMs": 0.0,
+                "bytesSaved": 0,
+                "hostHydrateStats": None,
+            },
+        )
+        phase = str(item.get("phase") or "")
+        if item.get("hostHydrateStats") and isinstance(item["hostHydrateStats"], dict):
+            bucket["hostHydrateStats"] = dict(item["hostHydrateStats"])
+        if phase == "prewarm":
+            bucket["prewarm"] = {
+                k: item[k]
+                for k in ("entries", "hydratedEntries", "hydratedMs", "hostHydrateStats")
+                if k in item
+            }
+        elif phase == "post-round":
+            bucket["post_round"] = {
+                k: item[k]
+                for k in ("entries", "hydratedEntries", "hydratedMs", "hostHydrateStats")
+                if k in item
+            }
+            if "hydratedEntries" in item and bucket["hydratedEntries"] == 0:
+                bucket["hydratedEntries"] = int(item.get("hydratedEntries") or 0)
+            if "hydratedMs" in item and bucket["hydratedMs"] == 0.0:
+                bucket["hydratedMs"] = round(float(item.get("hydratedMs") or 0.0), 2)
+        elif phase == "live":
+            worker_rec = {
+                k: item[k]
+                for k in (
+                    "phase",
+                    "hits",
+                    "misses",
+                    "hydratedEntries",
+                    "hydratedMs",
+                    "totalCompileMs",
+                    "lazyMaterializations",
+                    "lazyMaterializeMs",
+                    "bytesSaved",
+                )
+                if k in item
+            }
+            bucket["workers"].append(worker_rec)
+            bucket["hits"] += int(item.get("hits") or 0)
+            bucket["misses"] += int(item.get("misses") or 0)
+            bucket["totalCompileMs"] = round(bucket["totalCompileMs"] + float(item.get("totalCompileMs") or 0.0), 2)
+            bucket["lazyMaterializations"] += int(item.get("lazyMaterializations") or 0)
+            bucket["lazyMaterializeMs"] = round(bucket["lazyMaterializeMs"] + float(item.get("lazyMaterializeMs") or 0.0), 2)
+            bucket["bytesSaved"] += int(item.get("bytesSaved") or 0)
+            bucket["hydratedEntries"] = max(bucket["hydratedEntries"], int(item.get("hydratedEntries") or 0))
+            bucket["hydratedMs"] = round(max(bucket["hydratedMs"], float(item.get("hydratedMs") or 0.0)), 2)
+        if phase == "post-round" and isinstance(r_val, int):
+            inferred_round = r_val + 1
+    if not rounds_map:
+        return None
+    return {f"round{r}": rounds_map[r] for r in sorted(rounds_map)}
+
+
 def parse_boot_log_text(text: str) -> dict[str, Any]:
     stages: dict[str, Any] = {
         "xwayland_s": None,
@@ -538,6 +622,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         }
 
     code_cache_diag = detect_warm_cache_hydration_timeout(code_cache_stats)
+    code_cache_by_round = summarize_code_cache_by_round(code_cache_stats)
 
     return {
         "stages": stages,
@@ -576,6 +661,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "chrome_low_mem": chrome_low_mem,
         "code_cache_stats": code_cache_stats,
         "code_cache_summary": code_cache_summary,
+        "code_cache_by_round": code_cache_by_round,
         "code_cache_diagnostics": code_cache_diag,
         "host_mem": host_mem_summary,
         "audio_probe": audio_probe_summary,
@@ -966,6 +1052,32 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         cc_diag = report.get("code_cache_diagnostics")
         if isinstance(cc_diag, dict) and cc_diag.get("hydration_timeout"):
             lines.append(f"- WARNING: `{cc_diag['message']}`")
+        cc_by_round = report.get("code_cache_by_round")
+        if isinstance(cc_by_round, dict) and cc_by_round:
+            lines += ["", "### Code Cache By Round"]
+            for r_key, r_data in cc_by_round.items():
+                lines.append(
+                    f"- {r_key}: live_workers=`{len(r_data.get('workers') or [])}`, "
+                    f"hits=`{r_data.get('hits')}`, misses=`{r_data.get('misses')}`, "
+                    f"totalCompileMs=`{r_data.get('totalCompileMs')}`, "
+                    f"lazyMaterializations=`{r_data.get('lazyMaterializations')}`, "
+                    f"lazyMaterializeMs=`{r_data.get('lazyMaterializeMs')}`, "
+                    f"hydratedEntries=`{r_data.get('hydratedEntries')}`, "
+                    f"hydratedMs=`{r_data.get('hydratedMs')}`"
+                )
+                if isinstance(r_data.get("hostHydrateStats"), dict):
+                    hs = r_data["hostHydrateStats"]
+                    lines.append(
+                        f"  - hostHydrateStats: requests=`{hs.get('requests')}`, "
+                        f"idbReads=`{hs.get('idbReads')}`, sharedHits=`{hs.get('sharedHits')}`, "
+                        f"errors=`{hs.get('errors')}`, ttlEvictions=`{hs.get('ttlEvictions')}`"
+                    )
+                for idx, w in enumerate(r_data.get("workers") or [], start=1):
+                    lines.append(
+                        f"  - worker#{idx} (live): hits=`{w.get('hits')}`, misses=`{w.get('misses')}`, "
+                        f"hydratedEntries=`{w.get('hydratedEntries')}`, hydratedMs=`{w.get('hydratedMs')}`, "
+                        f"totalCompileMs=`{w.get('totalCompileMs')}`, lazyMaterializeMs=`{w.get('lazyMaterializeMs')}`"
+                    )
     if report.get("host_mem"):
         hm = report["host_mem"]
         lines += [

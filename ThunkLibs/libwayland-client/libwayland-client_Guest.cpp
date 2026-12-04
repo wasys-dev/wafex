@@ -997,6 +997,13 @@ static void SyncKeyboardFocus(GuestWlProxy* kb, uint32_t serial) noexcept {
     }
   }
   if (leave_surf || enter_surf) {
+    static uint32_t kb_focus_dbg_count = 0;
+    if (WlDebugEnabled() && kb_focus_dbg_count < 20u) {
+      ++kb_focus_dbg_count;
+      std::fprintf(stderr, "[fex-wl] SyncKeyboardFocus leave=%p enter=%p listener1=%d\n",
+                   static_cast<void*>(leave_surf), static_cast<void*>(enter_surf),
+                   (kb->listener && kb->listener[1]) ? 1 : 0);
+    }
     EmitKeyboardFocusTransition(kb, leave_surf, enter_surf, serial ? serial : NextSerial());
   }
 }
@@ -1219,6 +1226,12 @@ static void SyncPointerFocus(GuestWlProxy* px, uint32_t serial, int32_t fixed_x,
     reinterpret_cast<LeaveFn>(px->listener[1])(px->user_data, px, serial, old_surf);
   }
   if (surf && px->listener[0]) {
+    static uint32_t ptr_focus_dbg_count = 0;
+    if (WlDebugEnabled() && ptr_focus_dbg_count < 20u) {
+      ++ptr_focus_dbg_count;
+      std::fprintf(stderr, "[fex-wl] SyncPointerFocus enter=%p x=%d y=%d\n",
+                   static_cast<void*>(surf), fixed_x >> 8, fixed_y >> 8);
+    }
     using EnterFn = void (*)(void*, void*, uint32_t, void*, int32_t, int32_t);
     reinterpret_cast<EnterFn>(px->listener[0])(px->user_data, px, serial, surf, fixed_x, fixed_y);
   }
@@ -1233,6 +1246,12 @@ void ForwardPointerMotion(void* data, wl_pointer*, uint32_t time, int32_t x, int
   px->last_pointer_fixed_y = fixed_y;
   const uint32_t event_time = NextInputTimestamp(time);
   SyncPointerFocus(px, NextSerial(), fixed_x, fixed_y);
+  static uint32_t mot_dbg_count = 0;
+  if (WlDebugEnabled() && mot_dbg_count < 20u) {
+    ++mot_dbg_count;
+    std::fprintf(stderr, "[fex-wl] ForwardPointerMotion x=%d y=%d listener2=%d\n",
+                 x, y, px->listener[2] ? 1 : 0);
+  }
   if (px->listener[2]) {
     using Fn = void (*)(void*, void*, uint32_t, int32_t, int32_t);
     reinterpret_cast<Fn>(px->listener[2])(px->user_data, px, event_time, fixed_x, fixed_y);
@@ -1685,11 +1704,12 @@ void NotifySurfaceCommittedWithBuf() noexcept {
   MutexGuard lock(&g_wl_guest_mutex);
   for (size_t i = 0; i < g_proxy_count; ++i) {
     GuestWlProxy* disp_px = g_proxies[i];
-    if (disp_px && disp_px->kind == PROXY_DISPLAY &&
-        (disp_px->wake_event_fd >= 0 || disp_px->pipe_fds[1] >= 0)) {
+    if (disp_px && disp_px->kind == PROXY_DISPLAY) {
       disp_px->surface_committed_with_buf = true;
-      EnsurePipeWakeThreadLocked(disp_px);
-      ArmWakePipeLocked(disp_px);
+      if (disp_px->wake_event_fd >= 0 || disp_px->pipe_fds[1] >= 0) {
+        EnsurePipeWakeThreadLocked(disp_px);
+        ArmWakePipeLocked(disp_px);
+      }
     }
   }
 }
@@ -1724,6 +1744,7 @@ void SyncWakePipe(wl_display* display, bool force_arm) noexcept {
   if (!px || (px->wake_event_fd < 0 && px->wake_timer_fd < 0 && px->pipe_fds[0] < 0)) return;
   if (force_arm || HasPendingGuestEventsLocked(px->real_display)) {
     ArmWakePipeLocked(px);
+    EnsurePipeWakeThreadLocked(px);
   } else {
     DrainWakePipeLocked(px);
   }
@@ -1761,6 +1782,7 @@ int wl_display_get_fd(wl_display* display) {
       }
     }
     ArmWakePipeLocked(px);
+    EnsurePipeWakeThreadLocked(px);
   }
   if (WlDebugEnabled() && !px->get_fd_logged) {
     px->get_fd_logged = true;
