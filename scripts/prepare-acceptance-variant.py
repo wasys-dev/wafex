@@ -1595,20 +1595,20 @@ def main() -> None:
                         {"ext4Path": dst_ext4, "hardlinkTarget": src_ext4, "verified": True}
                     )
             if include_wow64:
-                wine_i386_link = "/usr/lib/wine/i386-windows"
-                ensure_ext4_parents(out_path, wine_i386_link)
-                if not ext4_path_exists(out_path, wine_i386_link):
-                    run_debugfs_write(
-                        out_path,
-                        [f'symlink "{wine_i386_link}" "/usr/lib/x86_64-linux-gnu/wine/i386-windows"'],
+                for wine_i386_link in ("/usr/lib/wine/i386-windows", "/usr/lib/i386-linux-gnu/wine/i386-windows"):
+                    ensure_ext4_parents(out_path, wine_i386_link)
+                    if not ext4_path_exists(out_path, wine_i386_link):
+                        run_debugfs_write(
+                            out_path,
+                            [f'symlink "{wine_i386_link}" "/usr/lib/x86_64-linux-gnu/wine/i386-windows"'],
+                        )
+                    verified_entries.append(
+                        {
+                            "ext4Path": wine_i386_link,
+                            "symlinkTarget": "/usr/lib/x86_64-linux-gnu/wine/i386-windows",
+                            "verified": True,
+                        }
                     )
-                verified_entries.append(
-                    {
-                        "ext4Path": wine_i386_link,
-                        "symlinkTarget": "/usr/lib/x86_64-linux-gnu/wine/i386-windows",
-                        "verified": True,
-                    }
-                )
     except Exception:
         if wrote_out_image:
             out_path.unlink(missing_ok=True)
@@ -1631,7 +1631,7 @@ def main() -> None:
         + ([WINESERVER_WASM64_TARGET, WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
         + [dst_ext4 for _, dst_ext4 in wow64_hardlinks]
-        + (["/usr/lib/wine/i386-windows"] if include_wow64 else [])
+        + (["/usr/lib/wine/i386-windows", "/usr/lib/i386-linux-gnu/wine/i386-windows"] if include_wow64 else [])
     )
     summary = {
         "base": str(base_path),

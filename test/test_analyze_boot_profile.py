@@ -2337,6 +2337,27 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### `[fex-sample]` Syscall-Dense Windows", md)
         self.assertIn("| 83 | 14 | rt_sigprocmask | `libc.so.6` | 3617 | 512/512 | 7.06 |", md)
 
+    def test_hydrate_debug_summary_and_markdown(self):
+        hd = {
+            "sharedBufferBytes": 0,
+            "rowCount": 0,
+            "deltaCount": 0,
+            "modCount": 372,
+            "skipReason": "compiled_only_no_shared_buffer",
+        }
+        rep = mod.parse_summary_json_data(
+            {
+                "mode": "accept",
+                "profile": "startup-split",
+                "ok": True,
+                "rounds": [{"round": 1, "app_exit": 0}],
+                "codeCacheSummary": {"hits": 46, "misses": 6354, "stores": 0, "entries": 372, "hydrateDebug": hd},
+            }
+        )
+        self.assertEqual(rep["hydrate_debug"], hd)
+        md = mod.format_markdown_report(rep)
+        self.assertIn("hydrateDebug: sharedBufferBytes=`0`, rowCount=`0`, deltaCount=`0`, modCount=`372`, skipReason=`compiled_only_no_shared_buffer`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
