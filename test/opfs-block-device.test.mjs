@@ -2376,3 +2376,218 @@ test("OpfsBlockDevice handles 4 GiB boundary offsets without 32-bit shift trunca
 
   await dev.close();
 });
+
+test("OpfsBlockDevice avoids truncate(capacity) pre-sizing on sparse/unwritten tails and serves past-EOF reads as zeros", async () => {
+  const DISK_BYTES = 8 * 1024 * 1024;
+  const CHUNK_BYTES = 4 * 1024 * 1024;
+  const truncateCalls = [];
+  let backing = new Uint8Array(0);
+
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => backing.byteLength,
+            truncate(sz) {
+              truncateCalls.push(sz);
+              const next = new Uint8Array(sz);
+              next.set(backing.subarray(0, Math.min(backing.byteLength, sz)), 0);
+              backing = next;
+            },
+            read(buf, { at }) {
+              if (at >= backing.byteLength) return 0;
+              const slice = backing.subarray(at, Math.min(backing.byteLength, at + buf.byteLength));
+              buf.set(slice, 0);
+              return slice.byteLength;
+            },
+            write(buf, { at }) {
+              if (at + buf.byteLength > backing.byteLength) {
+                const grown = new Uint8Array(at + buf.byteLength);
+                grown.set(backing, 0);
+                backing = grown;
+              }
+              backing.set(buf, at);
+              return buf.byteLength;
+            },
+            flush() {},
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  // 1. Unseeded sparse open must not pre-allocate capacity.
+  const unseeded = await createOpfsBlockDevice({
+    name: "sparse-empty.img",
+    capacity: DISK_BYTES,
+    storageRoot,
+  });
+  assert.deepEqual(truncateCalls, []);
+  assert.equal(backing.byteLength, 0);
+  const zeroProbe = new Uint8Array(512).fill(0xff);
+  assert.equal(await unseeded.read(CHUNK_BYTES + 4096, zeroProbe), 512);
+  assert.equal(zeroProbe.every((b) => b === 0), true);
+  assert.equal(backing.byteLength, 0);
+  await unseeded.close();
+
+  // 2. Seeded disk with an all-zero tail skips truncate(capacity) and serves tail reads as zeros.
+  const seed = new Uint8Array(DISK_BYTES);
+  seed.fill(0x5a, 0, CHUNK_BYTES);
+  const seeded = await createOpfsBlockDevice({
+    name: "sparse-tail.img",
+    capacity: DISK_BYTES,
+    initialImage: seed,
+    storageRoot,
+  });
+  assert.equal(seeded.getStats().seedSkippedZeroChunks, 1);
+  assert.deepEqual(truncateCalls, []);
+  assert.equal(backing.byteLength, CHUNK_BYTES);
+
+  const headOut = new Uint8Array(512);
+  const tailOut = new Uint8Array(512).fill(0xff);
+  assert.equal(await seeded.read(0, headOut), 512);
+  assert.equal(headOut[0], 0x5a);
+  assert.equal(await seeded.read(CHUNK_BYTES + 8192, tailOut), 512);
+  assert.equal(tailOut.every((b) => b === 0), true);
+  assert.equal(backing.byteLength, CHUNK_BYTES);
+  await seeded.close();
+});
+
+test("OpfsBlockDevice and OpfsBlockWorker track dirtySinceFlush to skip flush() on clean handles", async () => {
+  // 1. OpfsBlockDevice sync-access-handle clean flush skip
+  let syncFlushCalls = 0;
+  const capacity = 65536;
+  const backing = new Uint8Array(capacity);
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => backing.byteLength,
+            truncate() {},
+            read(dst, { at }) {
+              dst.set(backing.subarray(at, at + dst.byteLength));
+              return dst.byteLength;
+            },
+            write(src, { at }) {
+              backing.set(src, at);
+              return src.byteLength;
+            },
+            flush() {
+              syncFlushCalls += 1;
+            },
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  const dev = await createOpfsBlockDevice({
+    name: "clean-flush.img",
+    capacity,
+    storageRoot,
+  });
+  await dev.flush();
+  assert.equal(syncFlushCalls, 0);
+  assert.equal(dev.getStats().skippedFlushes, 1);
+  assert.equal(dev.getStats().dirtySinceFlush, false);
+
+  await dev.write(0, new Uint8Array(512).fill(0x3c));
+  await dev.flush();
+  assert.equal(syncFlushCalls, 1);
+  assert.equal(dev.getStats().dirtySinceFlush, false);
+
+  // Subsequent flush and close on clean handle skip syncHandle.flush().
+  await dev.flush();
+  assert.equal(syncFlushCalls, 1);
+  assert.equal(dev.getStats().skippedFlushes, 2);
+  await dev.close();
+  assert.equal(syncFlushCalls, 1);
+
+  // 2. OpfsBlockWorker clean flush skip & past-EOF zero read without stale scratch leakage
+  let workerFlushCalls = 0;
+  let workerBacking = new Uint8Array(4096).fill(0x77);
+  const messages = [];
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  globalThis.self = {
+    postMessage(msg) {
+      messages.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => workerBacking.byteLength,
+                    truncate(sz) {
+                      const next = new Uint8Array(sz);
+                      next.set(workerBacking.subarray(0, Math.min(workerBacking.byteLength, sz)), 0);
+                      workerBacking = next;
+                    },
+                    read(buf, { at }) {
+                      if (at >= workerBacking.byteLength) return 0;
+                      const slice = workerBacking.subarray(at, Math.min(workerBacking.byteLength, at + buf.byteLength));
+                      buf.set(slice, 0);
+                      return slice.byteLength;
+                    },
+                    write(buf, { at }) {
+                      if (at + buf.byteLength > workerBacking.byteLength) {
+                        const grown = new Uint8Array(at + buf.byteLength);
+                        grown.set(workerBacking, 0);
+                        workerBacking = grown;
+                      }
+                      workerBacking.set(buf, at);
+                      return buf.byteLength;
+                    },
+                    flush() {
+                      workerFlushCalls += 1;
+                    },
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import("../runtime/private-display/OpfsBlockWorker.js?cleanflush=1");
+    await handleOpfsWorkerMessage({ id: 1, op: "open", name: "w-clean.img", totalBytes: 16384, sparse: true });
+    await handleOpfsWorkerMessage({ id: 2, op: "flush" });
+    assert.equal(workerFlushCalls, 0);
+    assert.equal(messages[1].skipped, true);
+
+    // Read non-zero head into scratch, then read past EOF -> must be all zeros, not stale 0x77.
+    await handleOpfsWorkerMessage({ id: 3, op: "read", offset: 0, length: 512 });
+    await handleOpfsWorkerMessage({ id: 4, op: "read", offset: 8192, length: 512 });
+    assert.equal(new Uint8Array(messages[2].buffer)[0], 0x77);
+    assert.equal(new Uint8Array(messages[3].buffer).every((b) => b === 0), true);
+    assert.equal(messages[3].bytesRead, 0);
+
+    // Write marks dirty, flush syncs once, close skips redundant flush.
+    await handleOpfsWorkerMessage({ id: 5, op: "write", offset: 0, buffer: new Uint8Array(512).fill(0xaa).buffer });
+    await handleOpfsWorkerMessage({ id: 6, op: "flush" });
+    assert.equal(workerFlushCalls, 1);
+    assert.equal(messages[5].skipped, false);
+    await handleOpfsWorkerMessage({ id: 7, op: "close" });
+    assert.equal(workerFlushCalls, 1);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
