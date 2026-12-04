@@ -33,6 +33,8 @@ struct FreeLegacyGroups {
 };
 using LegacyGroups = std::unique_ptr<std::uint16_t, FreeLegacyGroups>;
 
+constexpr std::uint32_t kStackGroupCount = 32;
+
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
 }
@@ -94,13 +96,19 @@ FEXWasmGuestSetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Count
     return static_cast<std::uint64_t>(Result);
   }
 
-  HostGroups Groups {static_cast<gid_t*>(std::malloc(static_cast<std::size_t>(KernelCount) * sizeof(gid_t)))};
-  if (!Groups) {
-    return ErrorResult(ENOMEM);
+  gid_t StackGroups[kStackGroupCount];
+  HostGroups HeapGroups {nullptr};
+  gid_t* GroupsPtr = StackGroups;
+  if (KernelCount > kStackGroupCount) {
+    HeapGroups.reset(static_cast<gid_t*>(std::malloc(static_cast<std::size_t>(KernelCount) * sizeof(gid_t))));
+    if (!HeapGroups) {
+      return ErrorResult(ENOMEM);
+    }
+    GroupsPtr = HeapGroups.get();
   }
 
   const std::size_t Bytes = static_cast<std::size_t>(KernelCount) * sizeof(gid_t);
-  if (FEXWasmCopyFromUser(Groups.get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
+  if (FEXWasmCopyFromUser(GroupsPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
     // Keep the kernel's permission-before-user-pointer precedence if setgroups
     // became unavailable between the initial probe and this copy.
     Error = ProbeSetgroupsPermission();
@@ -108,7 +116,7 @@ FEXWasmGuestSetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Count
   }
 
   errno = 0;
-  const long Result = RawSetgroups(KernelCount, Groups.get());
+  const long Result = RawSetgroups(KernelCount, GroupsPtr);
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -142,29 +150,39 @@ FEXWasmGuestSetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
     return static_cast<std::uint64_t>(Result);
   }
 
-  LegacyGroups Legacy {static_cast<std::uint16_t*>(std::malloc(static_cast<std::size_t>(KernelCount) * sizeof(std::uint16_t)))};
-  if (!Legacy) {
-    return ErrorResult(ENOMEM);
-  }
-  HostGroups Groups {static_cast<gid_t*>(std::malloc(static_cast<std::size_t>(KernelCount) * sizeof(gid_t)))};
-  if (!Groups) {
-    return ErrorResult(ENOMEM);
+  std::uint16_t StackLegacy[kStackGroupCount];
+  gid_t StackGroups[kStackGroupCount];
+  LegacyGroups HeapLegacy {nullptr};
+  HostGroups HeapGroups {nullptr};
+  std::uint16_t* LegacyPtr = StackLegacy;
+  gid_t* GroupsPtr = StackGroups;
+  if (KernelCount > kStackGroupCount) {
+    HeapLegacy.reset(static_cast<std::uint16_t*>(std::malloc(static_cast<std::size_t>(KernelCount) * sizeof(std::uint16_t))));
+    if (!HeapLegacy) {
+      return ErrorResult(ENOMEM);
+    }
+    HeapGroups.reset(static_cast<gid_t*>(std::malloc(static_cast<std::size_t>(KernelCount) * sizeof(gid_t))));
+    if (!HeapGroups) {
+      return ErrorResult(ENOMEM);
+    }
+    LegacyPtr = HeapLegacy.get();
+    GroupsPtr = HeapGroups.get();
   }
 
   const std::size_t Bytes = static_cast<std::size_t>(KernelCount) * sizeof(std::uint16_t);
-  if (FEXWasmCopyFromUser(Legacy.get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
+  if (FEXWasmCopyFromUser(LegacyPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
     Error = ProbeSetgroupsPermission();
     return ErrorResult(Error == 0 ? EFAULT : Error);
   }
 
   for (std::uint32_t Index = 0; Index < KernelCount; ++Index) {
-    const std::uint16_t Group = Legacy.get()[Index];
+    const std::uint16_t Group = LegacyPtr[Index];
     // Linux low2highgid() reserves the old -1 value as the unmapped gid.
-    Groups.get()[Index] = Group == UINT16_MAX ? static_cast<gid_t>(UINT32_MAX) : static_cast<gid_t>(Group);
+    GroupsPtr[Index] = Group == UINT16_MAX ? static_cast<gid_t>(UINT32_MAX) : static_cast<gid_t>(Group);
   }
 
   errno = 0;
-  const long Result = RawSetgroups(KernelCount, Groups.get());
+  const long Result = RawSetgroups(KernelCount, GroupsPtr);
   if (Result < 0) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
