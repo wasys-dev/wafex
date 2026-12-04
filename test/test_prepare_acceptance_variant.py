@@ -125,6 +125,67 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertIn('export FEX_ALSA_DEBUG="${FEX_ALSA_DEBUG:-1}"', cat_res.stdout)
 
+    def test_d3d9_cube_negative_no_draw_still_builds_when_other_injections_exist_and_d3d11_cube_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            out_img = td_p / "out.ext4"
+            extra_file = td_p / "extra.txt"
+            extra_file.write_text("hi\n", encoding="utf-8")
+
+            res_neg = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--profile", "d3d9-cube",
+                    "--negative", "no-draw",
+                    "--inject", f"{extra_file}:/tmp/extra.txt",
+                    "--dry-run",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"negative": true', res_neg.stdout)
+            self.assertIn('"noDraw": true', res_neg.stdout)
+            self.assertIn("d3d9_cube.exe", res_neg.stdout)
+            self.assertFalse(out_img.exists())
+
+            res_d11 = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--profile", "d3d11-cube",
+                    "--dry-run",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"profile": "d3d11-cube"', res_d11.stdout)
+            self.assertIn("d3d11_cube.exe", res_d11.stdout)
+
+            res_wow = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--profile", "wow64-probe",
+                    "--wow64-mode", "d3d11-draw",
+                    "--dry-run",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"wow64Mode": "d3d11-draw"', res_wow.stdout)
+            self.assertIn("WOW64_D3D11_DRAW_OK", res_wow.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
