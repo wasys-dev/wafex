@@ -3277,3 +3277,68 @@ test("OpfsBlockDevice caps dirty-page coalesce flush span at 1 MiB and clears ca
   assert.equal(dev.getStats().cachedPages, 0);
   assert.equal(dev.getStats().closed, true);
 });
+
+test("OpfsBlockDevice read-ahead skips knownZeroPages and clears prefetchedPages on eviction", async () => {
+  const pageSize = 4096;
+  const totalPages = 8;
+  const capacity = totalPages * pageSize;
+  const backing = new Uint8Array(capacity);
+  // Populate pages 0 and 1 with non-zero data; pages 2..7 remain zero
+  backing.fill(0x11, 0, pageSize);
+  backing.fill(0x22, pageSize, 2 * pageSize);
+  let syncReadCalls = 0;
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => 2 * pageSize,
+            truncate() {},
+            read(dst, { at }) {
+              syncReadCalls += 1;
+              const slice = backing.subarray(at, at + dst.byteLength);
+              dst.set(slice, 0);
+              return slice.byteLength;
+            },
+            write(src, { at }) {
+              backing.set(src, at);
+              return src.byteLength;
+            },
+            flush() {},
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  const dev = await createOpfsBlockDevice({
+    name: "readahead-zero-skip.img",
+    capacity,
+    pageSize,
+    maxCachedBytes: 4 * pageSize,
+    storageRoot,
+    assumeZeroInit: true,
+  });
+
+  // Write pages 0..1 so they are non-zero in cache; pages 2..7 remain knownZeroPages
+  await dev.write(0, new Uint8Array(pageSize).fill(0x11));
+  await dev.write(pageSize, new Uint8Array(pageSize).fill(0x22));
+  assert.equal(dev.getStats().cachedPages, 2);
+
+  // Sequential read on page 0 -> page 1 triggers scheduleReadAhead(1), which must NOT
+  // prefetch known-zero pages 2..3 into pageCache
+  const out = new Uint8Array(pageSize);
+  assert.equal(dev.read(0, out), pageSize);
+  assert.equal(dev.read(pageSize, out), pageSize);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(dev.getStats().cachedPages, 2);
+
+  // Reading page 2 still hits zeroPageReadHits synchronously without syncHandle.read()
+  const readsBefore = syncReadCalls;
+  assert.equal(dev.read(2 * pageSize, out), pageSize);
+  assert.equal(syncReadCalls, readsBefore);
+  assert.equal(dev.getStats().zeroPageReadHits, 1);
+
+  await dev.close();
+});

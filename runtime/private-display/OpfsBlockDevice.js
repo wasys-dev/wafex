@@ -723,6 +723,7 @@ export async function createOpfsBlockDevice(options = {}) {
       }
       const evictEntry = pageCache.get(evictIndex);
       pageCache.delete(evictIndex);
+      prefetchedPages.delete(evictIndex);
       if (evictIndex === lastPageIndex) {
         lastPageIndex = -1;
         lastPageBuf = null;
@@ -874,7 +875,15 @@ export async function createOpfsBlockDevice(options = {}) {
     if (closed || closing || maxPages <= 2) return;
     for (let ahead = 1; ahead <= 2; ahead++) {
       const p = lastPage + ahead;
-      if (p >= totalPages || pageCache.has(p) || inFlightPrefetches.has(p) || inFlightEvictions.has(p)) continue;
+      if (
+        p >= totalPages ||
+        isKnownZeroPage(p) ||
+        pageCache.has(p) ||
+        inFlightPrefetches.has(p) ||
+        inFlightEvictions.has(p)
+      ) {
+        continue;
+      }
       if (pageCache.size + inFlightPrefetches.size >= maxPages) break;
       const promise = loadPage(p)
         .then(() => {
