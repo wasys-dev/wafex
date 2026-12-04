@@ -331,6 +331,13 @@ export function createPersistentCodeCache({
   let hydratedEntries = 0;
   let sharedModuleHits = 0;
   let hydratedMs = 0;
+  let hydrateDebug = {
+    sharedBufferBytes: 0,
+    rowCount: 0,
+    deltaCount: 0,
+    modCount: 0,
+    skipReason: null,
+  };
   let lazyMaterializations = 0;
   let lazyMaterializeMs = 0;
   let totalCompileMs = 0;
@@ -523,7 +530,11 @@ export function createPersistentCodeCache({
   }
 
   function hydrateFromRowList(rows) {
-    if (closed) return;
+    if (closed) {
+      hydrateDebug.skipReason = hydrateDebug.skipReason ?? "closed";
+      return;
+    }
+    hydrateDebug.deltaCount += rows.length;
     const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
     const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
     const excessEnd = Math.max(0, rows.length - cap);
@@ -558,14 +569,28 @@ export function createPersistentCodeCache({
   }
 
   function hydrateFromPackedBuffer(sab, count) {
-    if (closed || !(sab instanceof SharedArrayBuffer || sab instanceof ArrayBuffer)) return;
+    hydrateDebug.sharedBufferBytes = sab && typeof sab.byteLength === "number" ? sab.byteLength : 0;
+    if (closed) {
+      hydrateDebug.skipReason = "closed";
+      return;
+    }
+    if (!(sab instanceof SharedArrayBuffer || sab instanceof ArrayBuffer)) {
+      hydrateDebug.skipReason = "invalid_buffer";
+      return;
+    }
     const u8 = new Uint8Array(sab);
     const dv = new DataView(sab);
     if (u8.byteLength < 16 || dv.getUint32(0, true) !== 0x46455843 || dv.getUint32(4, true) !== 1) {
+      hydrateDebug.skipReason = "bad_header";
       return;
     }
     const headerCount = dv.getUint32(8, true);
     const rowCount = count === undefined || count === null ? headerCount : Math.min(count >>> 0, headerCount);
+    hydrateDebug.rowCount = rowCount;
+    if (rowCount === 0) {
+      hydrateDebug.skipReason = "empty_packed";
+      return;
+    }
     const isShared = typeof SharedArrayBuffer === "function" && sab instanceof SharedArrayBuffer;
     const decoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
     const decodeAscii = (start, len) => {
@@ -591,14 +616,22 @@ export function createPersistentCodeCache({
     const expectedAbiLen = expectedAbiBytes ? expectedAbiBytes.byteLength : 0;
     const excessEnd = Math.max(0, rowCount - cap);
     let queuedDeletes = false;
+    let addedFromPacked = 0;
+    let skippedEarly = 0;
     let off = 16;
     for (let i = 0; i < rowCount && off + 12 <= u8.byteLength; i++) {
-      if (closed) break;
+      if (closed) {
+        hydrateDebug.skipReason = "closed";
+        break;
+      }
       const hashLen = dv.getUint32(off, true);
       const abiLen = dv.getUint32(off + 4, true);
       const bytesLen = dv.getUint32(off + 8, true);
       off += 12;
-      if (off + hashLen + abiLen + bytesLen > u8.byteLength) break;
+      if (off + hashLen + abiLen + bytesLen > u8.byteLength) {
+        hydrateDebug.skipReason = "truncated";
+        break;
+      }
       const hash = decodeAscii(off, hashLen);
       off += hashLen;
       if (i < excessEnd) {
@@ -658,6 +691,7 @@ export function createPersistentCodeCache({
           ? toCacheKey(hash)
           : hash;
       if (earlyKeys && mem.has(key)) {
+        skippedEarly++;
         continue;
       }
       const entry = {
@@ -677,6 +711,10 @@ export function createPersistentCodeCache({
       totalBytes += bytesLen;
       retainedBytes += bytesLen;
       hydratedEntries++;
+      addedFromPacked++;
+    }
+    if (addedFromPacked === 0 && !hydrateDebug.skipReason) {
+      hydrateDebug.skipReason = skippedEarly === rowCount ? "all_early_keys" : "no_entries_added";
     }
     finalizeHydration(earlyKeys, queuedDeletes);
   }
@@ -698,9 +736,11 @@ export function createPersistentCodeCache({
       sampledNowMs = now;
     }
     let installed = 0;
+    let scanned = 0;
     let needsEvict = false;
     for (const pair of entries) {
       if (closed) break;
+      scanned += 1;
       if (!Array.isArray(pair) || pair.length < 2) continue;
       const rawHash = pair[0];
       const mod = pair[1];
@@ -738,6 +778,9 @@ export function createPersistentCodeCache({
         installed += 1;
         needsEvict = true;
       }
+    }
+    if (scanned > hydrateDebug.modCount) {
+      hydrateDebug.modCount = scanned;
     }
     if (needsEvict) {
       evictIfNeeded();
@@ -828,6 +871,7 @@ export function createPersistentCodeCache({
           return;
         }
         if (hostResult && typeof hostResult === "object" && !Array.isArray(hostResult) && hostResult.compiledModules) {
+          hydrateDebug.skipReason = "compiled_only_no_shared_buffer";
           hydrateCompiledModules(hostResult.compiledModules);
           hostResult = null;
           hydratedMs = Math.max(0, nowMs() - hydrateStart);
@@ -839,12 +883,17 @@ export function createPersistentCodeCache({
           hydratedMs = Math.max(0, nowMs() - hydrateStart);
           return;
         }
-      } catch {
+        hydrateDebug.skipReason = "host_null";
+      } catch (err) {
+        hydrateDebug.skipReason = `host_error:${err?.name || "Error"}`;
         // Fall back to direct IndexedDB hydration below.
       }
     }
     const db = await openDb();
     if (!db || closed || closePromise) {
+      if (!db && !hydrateDebug.skipReason) {
+        hydrateDebug.skipReason = "no_idb";
+      }
       hydratedMs = Math.max(0, nowMs() - hydrateStart);
       return;
     }
@@ -1492,6 +1541,13 @@ export function createPersistentCodeCache({
     compileErrors = 0;
     hydratedEntries = 0;
     sharedModuleHits = 0;
+    hydrateDebug = {
+      sharedBufferBytes: 0,
+      rowCount: 0,
+      deltaCount: 0,
+      modCount: 0,
+      skipReason: null,
+    };
     lazyMaterializations = 0;
     lazyMaterializeMs = 0;
     totalCompileMs = 0;
@@ -1621,6 +1677,7 @@ export function createPersistentCodeCache({
       hydratedEntries,
       sharedModuleHits,
       hydratedMs,
+      hydrateDebug: { ...hydrateDebug },
       lazyMaterializations,
       lazyMaterializeMs,
       totalCompileMs,

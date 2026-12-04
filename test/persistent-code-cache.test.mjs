@@ -275,3 +275,57 @@ test("createPersistentCodeCache hydrateFromPackedBuffer defaults to header rowCo
   assert.equal(cache.getStats().lazyMaterializations, 1);
   await cache.close();
 });
+
+test("createPersistentCodeCache getStats().hydrateDebug records packed/delta/mod counts and skipReason", async () => {
+  const bytesA = makeWasmBytes(51, 32);
+  const hashA = hashWasmBytes(bytesA);
+  const bytesB = makeWasmBytes(52, 48);
+  const hashB = hashWasmBytes(bytesB);
+  const enc = new TextEncoder();
+  const hb = enc.encode(hashA);
+  const total = (16 + 12 + hb.byteLength + bytesA.byteLength + 3) & ~3;
+  const sab = new SharedArrayBuffer(total);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, 1, true);
+  dv.setUint32(16, hb.byteLength, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, bytesA.byteLength, true);
+  u8.set(hb, 28);
+  u8.set(bytesA, 28 + hb.byteLength);
+
+  const cache1 = createPersistentCodeCache({
+    hydrateFromHost: async () => ({
+      sharedBuffer: sab,
+      count: 1,
+      deltaRows: [{ hash: hashB, abiKey: "", bytes: bytesB }],
+      compiledModules: [[hashA, { shared: true }]],
+    }),
+  });
+  await cache1.ready;
+  assert.deepEqual(cache1.getStats().hydrateDebug, {
+    sharedBufferBytes: total,
+    rowCount: 1,
+    deltaCount: 1,
+    modCount: 1,
+    skipReason: null,
+  });
+  await cache1.close();
+
+  const cache2 = createPersistentCodeCache({
+    hydrateFromHost: async () => ({
+      compiledModules: [[hashA, { shared: true }]],
+    }),
+  });
+  await cache2.ready;
+  assert.deepEqual(cache2.getStats().hydrateDebug, {
+    sharedBufferBytes: 0,
+    rowCount: 0,
+    deltaCount: 0,
+    modCount: 1,
+    skipReason: "compiled_only_no_shared_buffer",
+  });
+  await cache2.close();
+});
