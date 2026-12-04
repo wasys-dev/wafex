@@ -69,6 +69,34 @@ WINESERVER_BACKUP = "/usr/lib/wine/wineserver64.x86_64.bak"
 WINESERVER_WASM64_TARGET = "/usr/local/bin/wineserver-wasm64"
 WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 WINE_USER_REG_TARGET = "/tmp/wineprefix/user.reg"
+WINE_SYSTEM_REG_TARGET = "/tmp/wineprefix/system.reg"
+WINE_X11_READY_TARGET = "/tmp/wineprefix/.fex-x11-ready"
+WINE_UPDATE_TIMESTAMP_TARGET = "/tmp/wineprefix/.update-timestamp"
+HEAVY_AUTOSTART_SERVICES = {
+    "winedevice",
+    "plugplay",
+    "spooler",
+    "rpcss",
+    "schedsvc",
+    "winmgmt",
+    "termsrv",
+    "wuauserv",
+    "bits",
+    "cryptsvc",
+    "fontcache",
+    "msiserver",
+    "stisvc",
+}
+_SERVICE_SECTION_RE = re.compile(
+    r"^\[System\\\\(?:CurrentControlSet|ControlSet001)\\\\Services\\\\([^\\\]]+)\]",
+    re.IGNORECASE,
+)
+_START_AUTO_RE = re.compile(r'^("Start"\s*=\s*dword:)0000000[0123](\s*)$', re.IGNORECASE)
+_AUTORUN_SECTION_RE = re.compile(
+    r"^\[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run(?:Services)?(?:Once)?\]",
+    re.IGNORECASE,
+)
+_WINEMENUBUILDER_VAL_RE = re.compile(r'^"winemenubuilder(?:\.exe)?"\s*=', re.IGNORECASE)
 ASOUND_CONF_TARGET = "/etc/asound.conf"
 AUDIO_ASOUND_CONF = """pcm.!default {
     type hw
@@ -150,8 +178,13 @@ set -eu
 export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"
 unset WAYLAND_DISPLAY
 export DISPLAY="${DISPLAY:-:0}"
+export WINEDEBUG="${WINEDEBUG:--all}"
+export WINE_DISABLE_BOOT="${WINE_DISABLE_BOOT:-1}"
 export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine}"
-if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then
+if [ -f /etc/fonts/fonts.conf ]; then
+  export FONTCONFIG_FILE="${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}"
+fi
+if [ -n "${WINEPREFIX:-}" ] && [ ! -f "$WINEPREFIX/.fex-x11-ready" ] && [ -f "$WINEPREFIX/user.reg" ]; then
   if command -v grep >/dev/null 2>&1 && grep -qx '"Graphics"="x11"' "$WINEPREFIX/user.reg" 2>/dev/null; then
     :
   elif command -v awk >/dev/null 2>&1; then
@@ -240,6 +273,55 @@ def set_user_reg_driver(reg_text: str, key: str, value: str) -> str:
 def set_user_reg_graphics_driver(reg_text: str, driver: str = "x11") -> str:
     """Ensure [Software\\\\Wine\\\\Drivers] has "Graphics"="<driver>" in user.reg."""
     return set_user_reg_driver(reg_text, "Graphics", driver)
+
+
+def strip_autorun_winemenubuilder_text(reg_text: str) -> tuple[str, int]:
+    """Remove winemenubuilder.exe autorun entries from a Wine .reg file."""
+    lines = reg_text.splitlines()
+    out_lines: list[str] = []
+    in_autorun = False
+    removed = 0
+    for line in lines:
+        if line.startswith("["):
+            in_autorun = bool(_AUTORUN_SECTION_RE.match(line))
+            out_lines.append(line)
+            continue
+        if in_autorun and (_WINEMENUBUILDER_VAL_RE.match(line) or "winemenubuilder.exe" in line.lower()):
+            removed += 1
+            continue
+        out_lines.append(line)
+    if removed == 0:
+        return reg_text, 0
+    return "\n".join(out_lines) + "\n", removed
+
+
+def disable_heavy_autostart_services_text(sys_reg_text: str) -> tuple[str, int]:
+    """Set Start=4 for heavy Wine autostart services and strip winemenubuilder autorun."""
+    lines = sys_reg_text.splitlines()
+    out_lines: list[str] = []
+    in_target_service = False
+    in_autorun = False
+    rewritten = 0
+    for line in lines:
+        if line.startswith("["):
+            match = _SERVICE_SECTION_RE.match(line)
+            in_target_service = bool(match and match.group(1).lower() in HEAVY_AUTOSTART_SERVICES)
+            in_autorun = bool(_AUTORUN_SECTION_RE.match(line))
+            out_lines.append(line)
+            continue
+        if in_target_service:
+            start_match = _START_AUTO_RE.match(line)
+            if start_match:
+                out_lines.append(f"{start_match.group(1)}00000004{start_match.group(2)}")
+                rewritten += 1
+                continue
+        if in_autorun and (_WINEMENUBUILDER_VAL_RE.match(line) or "winemenubuilder.exe" in line.lower()):
+            rewritten += 1
+            continue
+        out_lines.append(line)
+    if rewritten == 0:
+        return sys_reg_text, 0
+    return "\n".join(out_lines) + "\n", rewritten
 
 SIZE_RE = re.compile(r"\bSize:\s*(\d+)\b")
 MODE_RE = re.compile(r"\bMode:\s*([0-7]+)\b")
@@ -1282,11 +1364,35 @@ def main() -> None:
                 updated_reg = reg_host.read_text(encoding="utf-8", errors="replace")
                 if fast_wine_x11:
                     updated_reg = set_user_reg_graphics_driver(updated_reg, "x11")
+                    updated_reg, _ = strip_autorun_winemenubuilder_text(updated_reg)
+                    if not audio_alsa:
+                        updated_reg = set_user_reg_driver(updated_reg, "Audio", "")
                 if audio_alsa:
                     updated_reg = set_user_reg_driver(updated_reg, "Audio", "alsa")
                 reg_host.write_text(updated_reg, encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, reg_host, WINE_USER_REG_TARGET, "0100644")
+                )
+            if fast_wine_x11 and ext4_path_exists(out_path, WINE_SYSTEM_REG_TARGET):
+                sys_host = tmp_dir / "system.reg"
+                dump_ext4_file(out_path, WINE_SYSTEM_REG_TARGET, sys_host)
+                orig_sys = sys_host.read_text(encoding="utf-8", errors="replace")
+                updated_sys, sys_changed = disable_heavy_autostart_services_text(orig_sys)
+                if sys_changed > 0:
+                    sys_host.write_text(updated_sys, encoding="utf-8")
+                    verified_entries.append(
+                        write_and_verify_file(out_path, sys_host, WINE_SYSTEM_REG_TARGET, "0100644")
+                    )
+            if fast_wine_x11 and ext4_path_exists(out_path, WINE_USER_REG_TARGET):
+                ready_file = tmp_dir / ".fex-x11-ready"
+                ready_file.write_text("x11\n", encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, ready_file, WINE_X11_READY_TARGET, "0100644")
+                )
+                ts_file = tmp_dir / ".update-timestamp"
+                ts_file.write_text("disable\n", encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, ts_file, WINE_UPDATE_TIMESTAMP_TARGET, "0100644")
                 )
             if ws_src is not None:
                 if ext4_path_exists(out_path, WINESERVER_TARGET) and not ext4_path_exists(out_path, WINESERVER_BACKUP):
