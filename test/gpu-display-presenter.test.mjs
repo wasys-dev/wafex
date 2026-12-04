@@ -449,3 +449,47 @@ test("GpuDisplayPresenter reuses surface/texture on same-size create and caches 
     else globalThis.ImageData = origImageData;
   }
 });
+
+test("GpuDisplayPresenter promotes hot Canvas2D ImageData rects in LRU cache without re-allocating", () => {
+  const ctx2d = makeMockCanvas2dContext();
+  const c2dCanvas = { width: 0, height: 0, getContext: (k) => (k === "2d" ? ctx2d : null) };
+  const origImageData = globalThis.ImageData;
+  let imageDataAllocs = 0;
+  globalThis.ImageData = class MockImageData {
+    constructor(w, h) {
+      imageDataAllocs += 1;
+      this.width = w;
+      this.height = h;
+      this.data = new Uint8ClampedArray(w * h * 4);
+    }
+  };
+  try {
+    const presenter = createGpuDisplayPresenter({ canvas: c2dCanvas, preferWebGL2: false });
+    assert.equal(presenter.disp_surface_create(1, 16, 16), true);
+    const px = new Uint8Array(16 * 16 * 4).fill(0x33);
+
+    // Populate 4 distinct rect sizes: 2x2 (oldest), 3x3, 4x4, 5x5 (newest)
+    assert.equal(presenter.disp_surface_present(1, 0, 0, 2, 2, px.subarray(0, 2 * 2 * 4)), true);
+    assert.equal(presenter.disp_surface_present(1, 0, 0, 3, 3, px.subarray(0, 3 * 3 * 4)), true);
+    assert.equal(presenter.disp_surface_present(1, 0, 0, 4, 4, px.subarray(0, 4 * 4 * 4)), true);
+    assert.equal(presenter.disp_surface_present(1, 0, 0, 5, 5, px.subarray(0, 5 * 5 * 4)), true);
+    assert.equal(imageDataAllocs, 4);
+
+    // Touch 2x2 again -> promotes 2x2 to MRU (3x3 is now oldest)
+    assert.equal(presenter.disp_surface_present(1, 0, 0, 2, 2, px.subarray(0, 2 * 2 * 4)), true);
+    assert.equal(imageDataAllocs, 4);
+
+    // Insert 6x6 -> evicts 3x3, NOT 2x2
+    assert.equal(presenter.disp_surface_present(1, 0, 0, 6, 6, px.subarray(0, 6 * 6 * 4)), true);
+    assert.equal(imageDataAllocs, 5);
+
+    // Presenting 2x2 again hits the promoted cache entry without allocating
+    assert.equal(presenter.disp_surface_present(1, 1, 1, 2, 2, px.subarray(0, 2 * 2 * 4)), true);
+    assert.equal(imageDataAllocs, 5);
+
+    presenter.destroy();
+  } finally {
+    if (origImageData === undefined) delete globalThis.ImageData;
+    else globalThis.ImageData = origImageData;
+  }
+});
