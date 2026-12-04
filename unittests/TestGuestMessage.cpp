@@ -10,8 +10,10 @@
 #include <cassert>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <string>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -110,6 +112,43 @@ int main() {
   assert(ReceivedFD >= 0 && ReceivedFD != PipeFds[0]);
 
   (void)::close(ReceivedFD);
+
+  // Boundary tests: null Frame/GuestMsg EFAULT, empty MSG_DONTWAIT EAGAIN, and
+  // GuestMessageControl / GuestRecvMMsg stack fast-path verification.
+  assert(FEXWasmGuestSendMsg(nullptr, Sockets[0], reinterpret_cast<std::uintptr_t>(&SendMsg), 0) ==
+         static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestRecvMsg(nullptr, Sockets[1], reinterpret_cast<std::uintptr_t>(&RecvMsg), 0) ==
+         static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestRecvMsg(&Frame, Sockets[1], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestRecvMsg(&Frame, Sockets[1], reinterpret_cast<std::uintptr_t>(&RecvMsg), MSG_DONTWAIT) ==
+         static_cast<std::uint64_t>(-EAGAIN));
+
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+    const std::string ControlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageControl.cpp");
+    assert(ControlSrc.find("std::malloc") == std::string::npos);
+    assert(ControlSrc.find("std::vector") == std::string::npos);
+
+    const std::string RecvMMsgSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestRecvMMsg.cpp");
+    assert(RecvMMsgSrc.find("constexpr std::uint32_t kStackReceiveMessageCount = 8;") != std::string::npos);
+    assert(RecvMMsgSrc.find("GuestMMsgHdr64 StackHostMessages[kStackReceiveMessageCount];") != std::string::npos);
+  }
+
   (void)::close(PipeFds[0]);
   (void)::close(PipeFds[1]);
   (void)::close(Sockets[0]);
