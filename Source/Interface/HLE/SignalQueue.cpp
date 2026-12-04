@@ -295,13 +295,12 @@ void SignalDelegator::DrainWasmDeferredSignals(ThreadStateObject* Thread) {
     ERROR_AND_DIE_FMT("Cannot drain Wasm deferred signals without a live thread");
   }
 
-  ScopedErrno ErrnoScope;
-
-  if (Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0) {
+  auto& Deferred = Thread->SignalInfo.DeferredSignalFrames;
+  if (Deferred.empty() || Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0) {
     return;
   }
 
-  auto& Deferred = Thread->SignalInfo.DeferredSignalFrames;
+  ScopedErrno ErrnoScope;
   // Rebuild only the blocked mask bits represented by this retained queue.
   // Other pending signals may have been queued by the host independently.
   for (const auto& Entry : Deferred) {

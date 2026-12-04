@@ -18,6 +18,9 @@ std::uint64_t WasmBorrowedSignalMask(FEXCore::Core::CpuStateFrame* Frame, std::u
   if (!Frame) {
     return static_cast<std::uint64_t>(-EFAULT);
   }
+  if (GuestSet == 0 && GuestOldSet == 0) {
+    return 0;
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   const std::uint64_t OldMask = LogicalMask;
   if (GuestSet) {

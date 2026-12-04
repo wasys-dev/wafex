@@ -82,6 +82,10 @@ int main() {
   constexpr std::uint64_t kUsr1Bit = std::uint64_t {1} << (10 - 1);
   Ok &= Expect(FEX::HLE::MaskWasmHostSignals(kKillBit | kStopBit | kSegvBit | kUsr1Bit, kSegvBit) == kUsr1Bit,
                "MaskWasmHostSignals strips SIGKILL, SIGSTOP, and required host signals");
+  Ok &= Expect(FEX::HLE::MaskWasmHostSignals(0, kSegvBit) == 0,
+               "MaskWasmHostSignals preserves empty guest mask");
+  Ok &= Expect(FEX::HLE::MaskWasmHostSignals(kUsr1Bit, 0) == kUsr1Bit,
+               "MaskWasmHostSignals preserves unrequired guest mask");
 
   if (!Ok) {
     return 1;

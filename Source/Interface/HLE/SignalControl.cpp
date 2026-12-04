@@ -139,7 +139,6 @@ bool SignalDelegator::HandleSignalPause(FEXCore::Core::InternalThreadState* Thre
 }
 
 bool SignalDelegator::CheckWasmPendingSignals(FEXCore::Core::InternalThreadState* Thread) {
-  HostErrnoRestore RestoreErrno;
   if (!Thread || !Thread->CurrentFrame) {
     ERROR_AND_DIE_FMT("Wasm signal check requires an active FEX thread and frame");
   }
@@ -155,6 +154,13 @@ bool SignalDelegator::CheckWasmPendingSignals(FEXCore::Core::InternalThreadState
     ERROR_AND_DIE_FMT("Wasm signal delegator does not match its FEX context");
   }
   auto* SyscallHandler = RequireWasmSyscallHandler(this);
+
+  if (ThreadObject->SignalReason.load(std::memory_order_acquire) == SignalEvent::Nothing &&
+      ThreadObject->SignalInfo.DeferredSignalFrames.empty()) {
+    return true;
+  }
+
+  HostErrnoRestore RestoreErrno;
 
   auto LoadReason = [&]() { return ThreadObject->SignalReason.load(std::memory_order_acquire); };
   auto ValidateReason = [](SignalEvent Reason) {
