@@ -5415,3 +5415,53 @@ test("patch_compiled_worker_js passes init?.user?.module ?? init?.module to awai
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("PersistentCodeCache releases raw wasmBytes immediately when !canPersist and in set(), and releases packed SAB refs on materialize/close", async () => {
+  const mod0 = makeWasm64Module(0n);
+  const mod1 = makeWasm64Module(1n);
+
+  // 1. !canPersist: getOrCompile and set() release raw wasmBytes immediately (retainedBytes === 0)
+  const memOnly = createPersistentCodeCache({
+    compileModule: (b) => new WebAssembly.Module(b),
+  });
+  await memOnly.ready;
+  const compiled0 = memOnly.getOrCompile(mod0);
+  assert.ok(compiled0 instanceof WebAssembly.Module);
+  assert.equal(memOnly.getStats().retainedBytes, 0);
+  assert.equal(memOnly.getStats().totalBytes, mod0.byteLength);
+  assert.equal(memOnly.getOrCompile(mod0), compiled0);
+  assert.equal(memOnly.getStats().hits, 1);
+
+  memOnly.set("manual-key", compiled0, mod1);
+  assert.equal(memOnly.getStats().retainedBytes, 0);
+  assert.equal(memOnly.getStats().totalBytes, mod0.byteLength + mod1.byteLength);
+  assert.equal(memOnly.get("manual-key"), compiled0);
+  await memOnly.close();
+
+  // 2. hydrateFromPackedBuffer: materializing all entries drops retainedBytes to 0 (releasing SAB views)
+  const textEnc = new TextEncoder();
+  const h0 = textEnc.encode(hashWasmBytes(mod0));
+  const recBytes = (12 + h0.byteLength + mod0.byteLength + 3) & ~3;
+  const sab = new SharedArrayBuffer(16 + recBytes);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, 1, true);
+  dv.setUint32(12, 0, true);
+  dv.setUint32(16, h0.byteLength, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, mod0.byteLength, true);
+  u8.set(h0, 28);
+  u8.set(mod0, 28 + h0.byteLength);
+
+  const packedCache = createPersistentCodeCache({
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: 1 }),
+    compileModule: (b) => new WebAssembly.Module(b),
+  });
+  await packedCache.ready;
+  assert.equal(packedCache.getStats().retainedBytes, mod0.byteLength);
+  assert.ok(packedCache.getOrCompile(mod0) instanceof WebAssembly.Module);
+  assert.equal(packedCache.getStats().retainedBytes, 0);
+  await packedCache.close();
+});
