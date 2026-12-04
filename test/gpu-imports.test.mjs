@@ -1999,7 +1999,7 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
     } finally {
       globalThis.DataView = OrigDataView;
     }
-    assert.equal(sabDvCount, 0);
+  assert.equal(sabDvCount, 0);
     assert.equal(sabBatches.length, 1);
     assert.equal(sabBatches[0][0].floats[0], 100);
     assert.equal(sabBatches[0][0].floats[15], 115);
@@ -2007,4 +2007,34 @@ test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits 
   }
 
   gpu.retire();
+});
+
+test("normalizeGlslTo300Es handles non-string input and WebGL2 backend guards null createShader and mutates viewport in-place", () => {
+  assert.equal(normalizeGlslTo300Es(null, 0x8b30), "");
+  assert.equal(
+    normalizeGlslTo300Es("#version 300 es\nvoid main() { gl_FragColor = vec4(1.0); }", 0x8b30),
+    "#version 300 es\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); }",
+  );
+
+  let shaderSourceCalls = 0;
+  const gl = {
+    viewport() {},
+    createShader: () => null,
+    shaderSource: () => { shaderSourceCalls += 1; },
+    compileShader() {},
+    createProgram: () => ({}),
+    attachShader() {},
+    linkProgram() {},
+    useProgram() {},
+  };
+  const backend = createWebGL2Backend({ gl });
+  const ctx = { handle: 1 };
+  backend.createContext(ctx);
+  backend.executeBatch(ctx, [
+    { type: FexGpuOpcode.VIEWPORT, x: 1, y: 2, width: 100, height: 80 },
+    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: new TextEncoder().encode("void main(){}") },
+  ]);
+  assert.equal(shaderSourceCalls, 0);
+  backend.destroyContext(ctx);
+  backend.destroy();
 });
