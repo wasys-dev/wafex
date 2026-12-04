@@ -122,7 +122,7 @@ function readTypes(section) {
       section.skip(resultCount);
     }
   }
-  return { blockTypeMask, extraBlockTypes };
+  return extraBlockTypes ? { blockTypeMask, extraBlockTypes } : blockTypeMask;
 }
 
 function readImports(section) {
@@ -160,6 +160,9 @@ function readImports(section) {
   return importedFunctions;
 }
 
+const sharedSourceReader = new Reader(null, 0, 0);
+const sharedSectionReader = new Reader(null, 0, 0);
+
 /**
  * Checks the structural contract of private CodeManager output. The engine
  * still validates function bodies and import matching. Only trusted emitter
@@ -172,64 +175,79 @@ export function inspectGeneratedCode(bytes, functionCount) {
   for (let i = 0; i < 8; i++) {
     if (bytes[i] !== header[i]) invalid("wrong WebAssembly header");
   }
-  const source = new Reader(bytes, 8, bytes.byteLength);
-  const section = new Reader(bytes, 0, 0);
+  const source = sharedSourceReader;
+  const section = sharedSectionReader;
+  source.bytes = bytes;
+  source.offset = 8;
+  source.end = bytes.byteLength;
+  section.bytes = bytes;
+  section.offset = 0;
+  section.end = 0;
   let previousSection = 0;
   let importedFunctions;
-  let blockTypes;
+  let blockTypes = 0;
+  let hasTypes = false;
   let definitions = false;
   let exports = false;
   let code = false;
-  while (source.remaining) {
-    const id = source.byte();
-    const sectionLen = source.u32();
-    if (sectionLen > source.remaining) invalid("truncated payload");
-    section.offset = source.offset;
-    section.end = source.offset + sectionLen;
-    source.offset = section.end;
-    if (id === 0) continue;
-    if (id <= previousSection) invalid("duplicate or out-of-order section");
-    previousSection = id;
-    switch (id) {
-      case 1:
-        blockTypes = readTypes(section);
-        break;
-      case 2:
-        importedFunctions = readImports(section);
-        break;
-      case 3:
-        if (section.count() !== functionCount) invalid("definition count mismatch");
-        for (let i = 0; i < functionCount; i++) {
-          const typeIdx = section.u32();
-          const isBlockType = blockTypes
-            ? (typeIdx < 31
-                ? (blockTypes.blockTypeMask & (1 << typeIdx)) !== 0
-                : Boolean(blockTypes.extraBlockTypes?.has(typeIdx)))
-            : false;
-          if (!isBlockType) invalid("expected the (i64) -> i64 block ABI");
-        }
-        definitions = true;
-        break;
-      case 7:
-        if (importedFunctions === undefined || section.count() !== functionCount) {
-          invalid("export count or imports mismatch");
-        }
-        for (let i = 0; i < functionCount; i++) {
-          if (!section.matchBlockExportName(i) || section.byte() !== 0 || section.u32() !== importedFunctions + i) {
-            invalid("unexpected block export");
+  try {
+    while (source.remaining) {
+      const id = source.byte();
+      const sectionLen = source.u32();
+      if (sectionLen > source.remaining) invalid("truncated payload");
+      section.offset = source.offset;
+      section.end = source.offset + sectionLen;
+      source.offset = section.end;
+      if (id === 0) continue;
+      if (id <= previousSection) invalid("duplicate or out-of-order section");
+      previousSection = id;
+      switch (id) {
+        case 1:
+          blockTypes = readTypes(section);
+          hasTypes = true;
+          break;
+        case 2:
+          importedFunctions = readImports(section);
+          break;
+        case 3:
+          if (section.count() !== functionCount) invalid("definition count mismatch");
+          for (let i = 0; i < functionCount; i++) {
+            const typeIdx = section.u32();
+            const isBlockType = hasTypes
+              ? typeof blockTypes === "number"
+                ? typeIdx < 31 && (blockTypes & (1 << typeIdx)) !== 0
+                : typeIdx < 31
+                  ? (blockTypes.blockTypeMask & (1 << typeIdx)) !== 0
+                  : Boolean(blockTypes.extraBlockTypes?.has(typeIdx))
+              : false;
+            if (!isBlockType) invalid("expected the (i64) -> i64 block ABI");
           }
-        }
-        exports = true;
-        break;
-      case 10:
-        // Compilation validates bodies. Admitting only these sections keeps
-        // instantiation from running a start function or writing segments.
-        code = true;
-        continue;
-      default:
-        invalid(`unexpected section ${id}`);
+          definitions = true;
+          break;
+        case 7:
+          if (importedFunctions === undefined || section.count() !== functionCount) {
+            invalid("export count or imports mismatch");
+          }
+          for (let i = 0; i < functionCount; i++) {
+            if (!section.matchBlockExportName(i) || section.byte() !== 0 || section.u32() !== importedFunctions + i) {
+              invalid("unexpected block export");
+            }
+          }
+          exports = true;
+          break;
+        case 10:
+          // Compilation validates bodies. Admitting only these sections keeps
+          // instantiation from running a start function or writing segments.
+          code = true;
+          continue;
+        default:
+          invalid(`unexpected section ${id}`);
+      }
+      if (section.remaining) invalid("unconsumed section payload");
     }
-    if (section.remaining) invalid("unconsumed section payload");
+    if (!definitions || !exports || !code) invalid("missing definitions, exports, or code");
+  } finally {
+    source.bytes = null;
+    section.bytes = null;
   }
-  if (!definitions || !exports || !code) invalid("missing definitions, exports, or code");
 }
