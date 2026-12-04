@@ -474,12 +474,44 @@ function setupDisplayBridge(
   const audioPlayer =
     typeof createWebAudioPlayer === "function" ? createWebAudioPlayer() : null;
   if (audioPlayer) {
+    const audioDiag = {
+      openCalls: 0,
+      openFail: 0,
+      lastOpenError: null,
+      lastError: null,
+    };
+    const applyWorkerAudioStats = (st) => {
+      if (!st || typeof st !== "object") return;
+      if (typeof st.streamOpenCalls === "number") {
+        audioDiag.openCalls = Math.max(audioDiag.openCalls, st.streamOpenCalls);
+      }
+      if (typeof st.streamOpenFailures === "number") {
+        audioDiag.openFail = Math.max(audioDiag.openFail, st.streamOpenFailures);
+      }
+      if (st.lastOpenError) {
+        audioDiag.lastOpenError = st.lastOpenError;
+      }
+    };
     const updateAudioStatus = () => {
       const s = audioPlayer.getStats();
-      audioStatus.textContent = `audio=${s.backend} streams=${s.streams} chunks=${s.chunksReceived} frames=${s.framesEnqueued} rms=${s.peakRms.toFixed(3)}`;
+      let text = `audio=${s.backend} streams=${s.streams} chunks=${s.chunksReceived} frames=${s.framesEnqueued} rms=${s.peakRms.toFixed(3)}`;
+      if (audioDiag.openCalls > 0 || audioDiag.openFail > 0) {
+        text += ` open=${audioDiag.openCalls}/${audioDiag.openFail}`;
+      }
+      if (audioDiag.lastError || audioDiag.lastOpenError) {
+        const errTok = String(audioDiag.lastError || audioDiag.lastOpenError).replace(/\s+/g, "_");
+        text += ` err=${errTok}`;
+      }
+      audioStatus.textContent = text;
     };
-    globalThis.__fexAudioStats = () => audioPlayer.getStats();
+    globalThis.__fexAudioStats = () => ({
+      ...audioPlayer.getStats(),
+      openCalls: audioDiag.openCalls,
+      openFail: audioDiag.openFail,
+      lastOpenError: audioDiag.lastOpenError,
+    });
     globalThis.__fexAudioSink = (msg) => {
+      if (!msg) return;
       if (msg.type === "audio_pcm") {
         audioPlayer.enqueuePcm({
           handle: msg.handle,
@@ -493,6 +525,24 @@ function setupDisplayBridge(
         updateAudioStatus();
       } else if (msg.type === "audio_close") {
         audioPlayer.closeStream(msg.handle);
+        updateAudioStatus();
+      } else if (msg.type === "audio_open") {
+        if (msg.stats) {
+          applyWorkerAudioStats(msg.stats);
+        } else {
+          audioDiag.openCalls += 1;
+        }
+        updateAudioStatus();
+      } else if (msg.type === "audio_error") {
+        if (msg.op === "stream_open") {
+          audioDiag.openFail += 1;
+          audioDiag.openCalls = Math.max(audioDiag.openCalls, audioDiag.openFail);
+          audioDiag.lastOpenError = msg.reason || `errno_${msg.errno ?? "err"}`;
+        }
+        audioDiag.lastError = msg.reason || `${msg.op || "audio"}:${msg.errno ?? "err"}`;
+        updateAudioStatus();
+      } else if (msg.type === "audio_stats") {
+        applyWorkerAudioStats(msg.stats);
         updateAudioStatus();
       }
     };
