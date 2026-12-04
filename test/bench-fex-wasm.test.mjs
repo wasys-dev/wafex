@@ -110,3 +110,24 @@ test("SoftwareRasterizer clearRgbaBuffer and drawTrianglesToRgbaBuffer handle al
   assert.equal(fb[centerOff + 3], 255);
   assert.ok(fb[centerOff] > 0 || fb[centerOff + 1] > 0 || fb[centerOff + 2] > 0);
 });
+
+test("bench-fex-wasm.mjs rejects missing flag values, non-numeric --samples, and unknown arguments", () => {
+  const cases = [
+    [["--suite"], /Missing value for --suite/],
+    [["--output"], /Missing value for --output/],
+    [["--compare"], /Missing value for --compare/],
+    [["--browser-json"], /Missing value for --browser-json/],
+    [["--samples"], /Missing value for --samples/],
+    [["--samples", "5abc"], /Invalid --samples: 5abc/],
+    [["--samples", "0"], /Invalid --samples: 0/],
+    [["--suite", "bogus"], /Invalid --suite: bogus/],
+    [["--unknown-flag"], /Unknown argument: --unknown-flag/],
+  ];
+  for (const [args, pattern] of cases) {
+    assert.throws(
+      () => execFileSync(process.execPath, [BENCH_SCRIPT, ...args], { encoding: "utf8", stdio: "pipe" }),
+      (err) => pattern.test(String(err.stderr || err.message)),
+      `Expected ${args.join(" ")} to match ${pattern}`,
+    );
+  }
+});

@@ -36,14 +36,21 @@ function parseArgs(argv) {
     browserJson: null,
     samples: 5,
   };
+  const requireValue = (flag, idx) => {
+    const val = argv[idx];
+    if (val === undefined || val.startsWith("--")) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return val;
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--suite") {
-      args.suite = argv[++i];
+      args.suite = requireValue(a, ++i);
     } else if (a === "--output") {
-      args.output = argv[++i];
+      args.output = requireValue(a, ++i);
     } else if (a === "--compare") {
-      const first = argv[++i];
+      const first = requireValue(a, ++i);
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith("--")) {
         args.compare = [first, argv[++i]];
@@ -53,9 +60,13 @@ function parseArgs(argv) {
     } else if (a === "--summary-markdown") {
       args.summaryMarkdown = true;
     } else if (a === "--browser-json") {
-      args.browserJson = argv[++i];
+      args.browserJson = requireValue(a, ++i);
     } else if (a === "--samples") {
-      args.samples = Number.parseInt(argv[++i], 10);
+      const rawSamples = requireValue(a, ++i);
+      if (!/^\d+$/.test(rawSamples)) {
+        throw new Error(`Invalid --samples: ${rawSamples}`);
+      }
+      args.samples = Number.parseInt(rawSamples, 10);
     } else {
       throw new Error(`Unknown argument: ${a}`);
     }
@@ -278,6 +289,7 @@ function benchGpuCommandRing() {
   }
   const durationMs = Math.max(0.001, performance.now() - t0);
   fexGpu.context_destroy(ctx);
+  gpu.retire();
   return {
     metric: "packet_decode_rate",
     unit: "packets/s",
@@ -350,6 +362,7 @@ function benchDisplayImportsBlit() {
   }
   const durationMs = Math.max(0.001, performance.now() - t0);
   fexDisp.surface_destroy(handle);
+  disp.retire();
   const totalGiB = (iterations * frameBytes) / (1024 * 1024 * 1024);
   return {
     metric: "display_blit_throughput",
@@ -453,7 +466,7 @@ function benchVulkanBindGroupCacheHit() {
   };
 }
 
-function benchCodeArenaModuleCache() {
+async function benchCodeArenaModuleCache() {
   const memory = new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 2n, shared: true });
   const codeCache = createPersistentCodeCache();
   const arena = new GeneratedCodeArena({ memory, maxSlots: 8, maxBytes: 65536, codeCache });
@@ -492,6 +505,7 @@ function benchCodeArenaModuleCache() {
   const durationMs = Math.max(0.001, performance.now() - t0);
   const stats = codeCache.getStats();
   arena.close();
+  await codeCache.close();
   return {
     metric: "code_arena_module_cache_rate",
     unit: "publishes/s",
@@ -542,6 +556,7 @@ function benchDisplayBufferReuse() {
   }
   const freshMs = Math.max(0.001, performance.now() - tFresh0);
   fexDisp.surface_destroy(handle);
+  disp.retire();
   void lastPixels;
 
   return {
@@ -576,6 +591,7 @@ function benchDisplaySwizzleThroughput() {
   }
   const durationMs = Math.max(0.001, performance.now() - t0);
   fexDisp.surface_destroy(handle);
+  disp.retire();
   const totalMiB = (iterations * frameBytes) / (1024 * 1024);
   return {
     metric: "display_swizzle_throughput",
