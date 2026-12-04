@@ -359,10 +359,14 @@ export function createGpuDisplayPresenter(options = {}) {
         surf.cachedImageWidth === width && surf.cachedImageHeight === height
           ? surf.cachedImageData
           : null;
-      let cacheKey = null;
+      let cacheKey = 0;
       if (!img) {
-        cacheKey = `${width}x${height}`;
+        cacheKey = width * 0x100000 + height;
         img = surf.cachedImageMap?.get(cacheKey) ?? null;
+        if (img) {
+          surf.cachedImageMap.delete(cacheKey);
+          surf.cachedImageMap.set(cacheKey, img);
+        }
       }
       if (!img) {
         img = createImageDataForRect(ctx2d, uploadPixels, width, height);
@@ -413,7 +417,7 @@ export function createGpuDisplayPresenter(options = {}) {
     if (destroyed) return;
     destroyed = true;
     try {
-      for (const handle of Array.from(surfaces.keys())) {
+      for (const handle of surfaces.keys()) {
         try {
           disp_surface_destroy(handle);
         } catch {
