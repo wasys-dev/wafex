@@ -2203,3 +2203,35 @@ test("GpuImports copyStagingRange rejects out-of-bounds staging offsets/lengths 
   assert.throws(() => copyStagingRange(slab, sabView, 8, 12, true), RangeError);
   assert.equal(slab.cursor, 0);
 });
+
+test("GpuImports guards negative/4GiB-wraparound stagingBytes, cmdRingBytes, NaN writeOffset, and post-retire ops", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const dv = new DataView(memory.buffer);
+  const ringPtr = 1024;
+  const dataBytes = 128;
+  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
+  dv.setUint32(ringPtr + 0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(ringPtr + 4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(ringPtr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(ringPtr + 12, dataBytes, true);
+
+  const gpu = createGpuImports({ memory });
+  const api = gpu.imports.fex_gpu_v1;
+
+  // Negative or 4GiB-wrapping sizes must fail with -EINVAL (-22)
+  assert.equal(api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, -4), -22);
+  assert.equal(api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 0x100000000), -22);
+  assert.equal(api.context_create(1, BigInt(ringPtr), -4, 2048n, 256), -22);
+  assert.equal(api.context_create(1, BigInt(ringPtr), 0x100000000 + ringBytes, 2048n, 256), -22);
+
+  const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
+  assert.ok(ctx > 0);
+  assert.equal(api.submit(ctx, Number.NaN, 0), -22);
+  assert.equal(api.submit(ctx, -4, 0), -22);
+  assert.equal(api.submit(ctx, 0x100000000, 0), -22);
+
+  gpu.retire();
+  assert.equal(api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256), -22);
+  assert.equal(api.submit(ctx, 0, 0), -9);
+  assert.equal(api.context_destroy(ctx), -9);
+});

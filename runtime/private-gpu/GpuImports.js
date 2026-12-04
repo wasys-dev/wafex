@@ -1849,17 +1849,22 @@ export function createGpuImports({
     if (!ctxMemory || !(ctxMemory instanceof WebAssembly.Memory)) {
       return -EINVAL;
     }
-    const ringBytes = cmdRingBytes >>> 0;
-    const stgBytes = stagingBytes >>> 0;
     if (
       typeof cmdRingPtr !== "bigint" ||
       cmdRingPtr < 0n ||
       typeof stagingPtr !== "bigint" ||
       stagingPtr < 0n ||
-      ringBytes <= FEX_GPU_RING_HEADER_BYTES
+      !Number.isSafeInteger(cmdRingBytes) ||
+      cmdRingBytes <= FEX_GPU_RING_HEADER_BYTES ||
+      cmdRingBytes > 0xffffffff ||
+      !Number.isSafeInteger(stagingBytes) ||
+      stagingBytes < 0 ||
+      stagingBytes > 0xffffffff
     ) {
       return -EINVAL;
     }
+    const ringBytes = cmdRingBytes >>> 0;
+    const stgBytes = stagingBytes >>> 0;
     if (contexts.size >= maxContexts || nextHandle > MAX_CTX_HANDLE) {
       return -ENOMEM;
     }
@@ -1974,9 +1979,11 @@ export function createGpuImports({
     const ctx = getContextFast(id);
     if (!ctx) return -EBADF;
 
+    if (!Number.isSafeInteger(writeOffset) || writeOffset < 0 || writeOffset > ctx.dataBytes || (writeOffset & 3) !== 0) {
+      return -EINVAL;
+    }
     const wOff = writeOffset >>> 0;
     const uFlags = flags >>> 0;
-    if (wOff > ctx.dataBytes || (wOff & 3) !== 0) return -EINVAL;
 
     const ctxMemory = ctx.memory ?? memory;
     if (!ctxMemory) return -EINVAL;
