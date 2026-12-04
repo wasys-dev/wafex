@@ -2,7 +2,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { restoreMemorySnapshot, saveMemorySnapshot } from "../Source/Interface/Utils/SnapshotManager.mjs";
+import {
+  getSnapshotSummary,
+  invalidateMemorySnapshot,
+  restoreMemorySnapshot,
+  saveMemorySnapshot,
+} from "../Source/Interface/Utils/SnapshotManager.mjs";
 import { createSnapshotStore } from "../Source/Interface/Utils/SnapshotStore.mjs";
 
 test("SnapshotManager saveMemorySnapshot and restoreMemorySnapshot hit restores guest memory", async () => {
@@ -98,6 +103,39 @@ test("SnapshotManager restoreMemorySnapshot misses on missing record, writeGener
     }),
     { restored: false, reason: "total-bytes-mismatch" },
   );
+
+  await store.close();
+});
+
+test("SnapshotManager getSnapshotSummary and invalidateMemorySnapshot inspect and remove snapshots", async () => {
+  const store = createSnapshotStore({ indexedDB: null, now: () => 42_000 });
+  await store.ready;
+
+  assert.equal(await getSnapshotSummary({ store, diskId: "rootfs.img" }), null);
+  assert.equal(await invalidateMemorySnapshot({ store, diskId: "rootfs.img" }), false);
+
+  const mem = new Uint8Array(4096 * 2);
+  mem[10] = 0x55;
+  const saved = await saveMemorySnapshot({
+    store,
+    diskId: "rootfs.img",
+    blockDeviceState: { uid: "uid-sum", writeGeneration: 5, capacity: 1024 * 1024 },
+    memoryView: mem,
+  });
+
+  const summary = await getSnapshotSummary({ store, diskId: "rootfs.img" });
+  assert.deepEqual(summary, {
+    diskId: "rootfs.img",
+    uid: "uid-sum",
+    writeGeneration: 5,
+    totalBytes: 1024 * 1024,
+    snapshotByteLength: saved.snapshotBytes,
+    updatedAtMs: 42_000,
+  });
+
+  assert.equal(await invalidateMemorySnapshot({ store, diskId: "rootfs.img" }), true);
+  assert.equal(await getSnapshotSummary({ store, diskId: "rootfs.img" }), null);
+  assert.equal(await invalidateMemorySnapshot({ store, diskId: "rootfs.img" }), false);
 
   await store.close();
 });
