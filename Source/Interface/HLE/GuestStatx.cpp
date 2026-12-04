@@ -98,14 +98,29 @@ uint64_t FEXWasmStatx(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  char HostPath[PATH_MAX];
-  if (GuestPath == 0) {
-    HostPath[0] = '\0';
-  } else {
-    const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
-    if (PathError != 0) {
-      return ErrorResult(PathError);
+  if ((Flags & AT_EMPTY_PATH) != 0) {
+    bool EmptyPath = (GuestPath == 0);
+    if (!EmptyPath) {
+      char FirstByte = '\0';
+      if (FEXWasmCopyFromUser(&FirstByte, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPath)), 1) != 0) {
+        return ErrorResult(EFAULT);
+      }
+      EmptyPath = (FirstByte == '\0');
     }
+    if (EmptyPath) {
+      struct statx HostStatx {};
+      if (::statx(DirFD, "", Flags, Mask, &HostStatx) == -1) {
+        const int Error = errno;
+        return ErrorResult(Error != 0 ? Error : EIO);
+      }
+      return CopyStatxToGuest(GuestOutput, HostStatx);
+    }
+  }
+
+  char HostPath[PATH_MAX];
+  const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
+  if (PathError != 0) {
+    return ErrorResult(PathError);
   }
 
   struct statx HostStatx {};

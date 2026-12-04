@@ -1390,6 +1390,39 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertIn("chunks=4, frames=8820, rms=0.42", md)
             self.assertIn("rings=42, events=6, keys=2, mouse=4", md)
 
+    def test_wow64_probe_telemetry_and_compare(self):
+        fail_log = "\n".join(
+            [
+                "[+40.000s] WINE_READY_OK=1 reason=explorer-desktop",
+                "[+50.000s] [APP] WOW64_PROBE_FAIL=ShellExecuteEx",
+            ]
+        )
+        ok_log = "\n".join(
+            [
+                "[+30.000s] WINE_READY_OK=1 reason=explorer-desktop",
+                "[+35.000s] [APP] WOW64_PROBE_OK",
+                "[+36.000s] [APP] WOW64_GUI_PROBE_OK",
+                "[+37.000s] [APP] WOW64_D3D9_OK",
+                "[+38.000s] [APP] WOW64_D3D11_OK",
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(fail_log)
+        o_rep = mod.parse_boot_log_text(ok_log)
+        self.assertFalse(b_rep["wow64_probe"]["probe_ok"])
+        self.assertEqual(b_rep["wow64_probe"]["fail_markers"], ["WOW64_PROBE_FAIL=ShellExecuteEx"])
+        self.assertTrue(o_rep["wow64_probe"]["probe_ok"])
+        self.assertEqual(
+            o_rep["wow64_probe"]["markers"],
+            ["WOW64_PROBE_OK", "WOW64_GUI_PROBE_OK", "WOW64_D3D9_OK", "WOW64_D3D11_OK"],
+        )
+        md_single = mod.format_markdown_report(o_rep)
+        self.assertIn("### WoW64 Probe Telemetry", md_single)
+        self.assertIn("WOW64_PROBE_OK, WOW64_GUI_PROBE_OK, WOW64_D3D9_OK, WOW64_D3D11_OK", md_single)
+        comp = mod.compare_reports(b_rep, o_rep)
+        md_comp = mod.format_compare_markdown(comp)
+        self.assertIn("- wow64_probe:", md_comp)
+        self.assertIn("probe_ok=True", md_comp)
+
 
 if __name__ == "__main__":
     unittest.main()
