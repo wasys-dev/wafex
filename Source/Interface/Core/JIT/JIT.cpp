@@ -77,9 +77,10 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   const auto GuestAddressSize = EffectiveIs64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
   const Wasm64IRCompileResult Compilation =
     CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, CachedSystemImports, GuestAddressSize);
+  static const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
   const CodeEmitter::WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
   const CodeHandle Handle = Manager.CreateFunction(
-    Body, CodeEmitter::BlockABIType(), nullptr, std::span<const uint32_t>{Compilation.UsedImports});
+    Body, BlockType, nullptr, std::span<const uint32_t>{Compilation.UsedImports});
   const bool Flushed = Handle.Valid() && Manager.Flush();
   const auto Slot = Flushed ? Manager.ResolveFunction(Handle) : std::nullopt;
   if (!Slot.has_value()) {

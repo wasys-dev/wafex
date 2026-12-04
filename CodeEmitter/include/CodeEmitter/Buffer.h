@@ -98,6 +98,10 @@ public:
     Data.clear();
   }
 
+  fextl::vector<uint8_t> TakeData() {
+    return std::move(Data);
+  }
+
 private:
   fextl::vector<uint8_t> Data;
 };
