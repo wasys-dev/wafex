@@ -780,6 +780,9 @@ export async function createOpfsBlockDevice(options = {}) {
     const data = isKnownZeroPage(pageIndex)
       ? new Uint8Array(len)
       : await readSpanFromOpfs(pageStart, len);
+    if (closed || closing) {
+      return null;
+    }
     const already = pageCache.get(pageIndex);
     if (already) {
       touchPage(pageIndex, already);
@@ -802,8 +805,14 @@ export async function createOpfsBlockDevice(options = {}) {
     batchedReads += 1;
     cacheMisses += runEnd - runStart + 1;
     const batchData = await readSpanFromOpfs(spanStart, spanBytes);
+    if (closed || closing) {
+      return;
+    }
     let offsetInBatch = 0;
     for (let p = runStart; p <= runEnd; p++) {
+      if (closed || closing) {
+        return;
+      }
       const len = pageByteLength(p);
       const already = pageCache.get(p);
       if (already) {
@@ -868,6 +877,9 @@ export async function createOpfsBlockDevice(options = {}) {
           runStart = -1;
         }
         await evictIfNeeded(firstPage, lastPage);
+        if (closed || closing) {
+          return;
+        }
         touchPage(p, { data: new Uint8Array(pageByteLength(p)), dirty: false });
         zeroPageReadHits += 1;
       } else if (runStart === -1) {
@@ -1275,7 +1287,6 @@ export async function createOpfsBlockDevice(options = {}) {
         dirtySinceFlush: hasDirtyPage,
         sealed,
         zeroPageReadHits,
-        skippedZeroWrites,
         skippedZeroWrites,
       };
     },

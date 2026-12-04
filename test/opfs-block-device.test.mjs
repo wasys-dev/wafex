@@ -3494,3 +3494,48 @@ test("OpfsBlockWorker validates write buffers, preserves Uint32Array bytes, and 
     else delete globalThis.navigator;
   }
 });
+
+test("OpfsBlockDevice does not re-populate pageCache when close() races with in-flight read", async () => {
+  let resolveSlice = null;
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async getFile() {
+          return {
+            size: 131072,
+            slice(start, end) {
+              return {
+                arrayBuffer() {
+                  return new Promise((resolve) => {
+                    resolveSlice = () => resolve(new Uint8Array(end - start).fill(0x5a).buffer);
+                  });
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const dev = await createOpfsBlockDevice({
+    name: "close-race.img",
+    capacity: 131072,
+    storageRoot,
+    pageSize: 65536,
+    sectorSize: 512,
+  });
+
+  const out = new Uint8Array(131072);
+  const readPromise = dev.read(0, out);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(typeof resolveSlice === "function");
+
+  const closePromise = dev.close();
+  resolveSlice();
+
+  await assert.rejects(readPromise, /OpfsBlockDevice is closed/);
+  await closePromise;
+  assert.equal(dev.getStats().closed, true);
+  assert.equal(dev.getStats().cachedPages, 0);
+});

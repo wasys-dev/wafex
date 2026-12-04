@@ -790,6 +790,13 @@ function setupDisplayBridge(
         c2d.clearRect(0, 0, canvas.width, canvas.height);
       }
     }
+    if (final) {
+      try {
+        canvas.width = 0;
+        canvas.height = 0;
+      } catch {}
+      ctx = null;
+    }
   };
   globalThis.__fexResetRoundFps = () => {
     dispRoundPresents = 0;
@@ -908,9 +915,12 @@ function setupDisplayBridge(
         canvas.height = msg.height;
       }
       const c2d = ensureCtx2d();
-      c2d?.clearRect(0, 0, canvas.width, canvas.height);
-      c2d?.drawImage(msg.bitmap, 0, 0);
-      msg.bitmap.close();
+      try {
+        c2d?.clearRect(0, 0, canvas.width, canvas.height);
+        c2d?.drawImage(msg.bitmap, 0, 0);
+      } finally {
+        msg.bitmap?.close?.();
+      }
       gpuPresentCount++;
       gpuRoundPresents++;
       const nowMs = performance.now();
