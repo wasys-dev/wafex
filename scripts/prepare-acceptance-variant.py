@@ -1259,6 +1259,13 @@ def main() -> None:
             "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --minimal-fonts, --fast-wine-x11, --fast-boot, --wineserver-wasm64, --wow64-deb, --include-wow64, or --pre-check"
         )
 
+    if args.json_out is not None:
+        json_out_path = args.json_out.resolve()
+        if json_out_path.exists() and json_out_path.is_dir():
+            raise ValueError(f"--json-out points to a directory: {json_out_path}")
+        if json_out_path == base_path or json_out_path == out_path:
+            raise ValueError(f"--json-out must not point to --base or --output: {json_out_path}")
+
     # Fail fast before cloning if debugfs is unavailable or disk space is insufficient.
     find_debugfs()
     if include_wow64 and not wow64_debs and not args.dry_run:
