@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: MIT
-// Sparse-extent & clean-flush hygiene adapted from pithings/unkernel (js/core/opfs-disk.ts, MIT);
+// Sparse-extent, clean-flush, and snapshot writeGeneration hygiene adapted from
+// pithings/unkernel (js/core/opfs-disk.ts & js/core/block.ts, MIT);
 // see THIRD_PARTY_NOTICES.md.
 
 const MAX_OPFS_DISK_BYTES = 4 * 1024 * 1024 * 1024;
 const SEED_CHUNK_BYTES = 4 * 1024 * 1024;
+
+function generateDiskUid(name) {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `opfs-${name}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function toUint8Array(value) {
   if (value === null || value === undefined) return null;
@@ -119,7 +127,26 @@ export async function createOpfsBlockDevice(options = {}) {
     pageSize = 65536,
     maxCachedBytes = 32 * 1024 * 1024,
     reset = false,
+    uid: requestedUid = null,
+    writeGeneration: initialWriteGeneration = 0,
   } = options;
+
+  if (requestedUid !== null && (typeof requestedUid !== "string" || requestedUid.length === 0)) {
+    throw new TypeError("OpfsBlockDevice uid must be a non-empty string when provided");
+  }
+  if (!Number.isSafeInteger(initialWriteGeneration) || initialWriteGeneration < 0) {
+    throw new RangeError("OpfsBlockDevice writeGeneration must be a non-negative safe integer");
+  }
+  const uid = requestedUid ?? generateDiskUid(name);
+  let writeGeneration = initialWriteGeneration;
+  let sealed = false;
+
+  function bumpWriteGenerationIfSealed() {
+    if (sealed) {
+      writeGeneration += 1;
+      sealed = false;
+    }
+  }
 
   if (typeof name !== "string" || name.length === 0) {
     throw new TypeError("OpfsBlockDevice name must be a non-empty string");
@@ -1005,6 +1032,7 @@ export async function createOpfsBlockDevice(options = {}) {
         writes += 1;
         return 0;
       }
+      bumpWriteGenerationIfSealed();
       const firstPage = Math.floor(offset / pageSize);
       const lastPage = Math.floor((offset + len - 1) / pageSize);
       if (firstPage === lastPage) {
@@ -1045,6 +1073,7 @@ export async function createOpfsBlockDevice(options = {}) {
         writes += 1;
         return 0;
       }
+      bumpWriteGenerationIfSealed();
       const firstPage = Math.floor(offset / pageSize);
       const lastPage = Math.floor((offset + length - 1) / pageSize);
       if (allPagesCached(firstPage, lastPage)) {
@@ -1058,6 +1087,24 @@ export async function createOpfsBlockDevice(options = {}) {
     async flush() {
       ensureOpen();
       await flushInternal();
+    },
+    getSnapshotState() {
+      return {
+        uid,
+        writeGeneration,
+        capacity,
+        dirtySinceFlush,
+        sealed,
+      };
+    },
+    async sealSnapshot() {
+      ensureOpen();
+      await flushInternal();
+      sealed = true;
+      return {
+        uid,
+        writeGeneration,
+      };
     },
     async close() {
       if (closePromise) return closePromise;
@@ -1131,6 +1178,9 @@ export async function createOpfsBlockDevice(options = {}) {
       }
       return {
         name,
+        uid,
+        writeGeneration,
+        sealed,
         capacity,
         sectorSize,
         pageSize,
