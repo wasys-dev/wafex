@@ -134,6 +134,11 @@ export function copyStagingRange(
   bytes,
   isShared = HAS_SAB && stagingView.buffer instanceof SharedArrayBuffer,
 ) {
+  if (bytes < 0 || offset < 0 || offset + bytes > stagingView.byteLength) {
+    throw new RangeError(
+      `copyStagingRange out of bounds: offset=${offset} bytes=${bytes} stagingLen=${stagingView.byteLength}`,
+    );
+  }
   if (bytes === 0) return slab.empty ?? (slab.empty = slab.buffer.subarray(0, 0));
   if (!isShared) {
     return stagingView.subarray(offset, offset + bytes);

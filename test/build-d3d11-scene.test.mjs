@@ -11,7 +11,7 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-d3d11-scene.py");
 const FIXTURE_C = path.join(REPO_ROOT, "test", "fixtures", "d3d11-scene-win64.c");
 
-function assertValidPe32Plus(exePath) {
+function assertValidPe32Plus(exePath, expectedSubsystem = 3) {
   const bytes = fs.readFileSync(exePath);
   assert.ok(bytes.byteLength >= 512, "PE32+ file too small");
   assert.equal(bytes[0], 0x4d); // 'M'
@@ -20,7 +20,7 @@ function assertValidPe32Plus(exePath) {
   assert.equal(bytes.toString("ascii", peOff, peOff + 4), "PE\0\0");
   assert.equal(bytes.readUInt16LE(peOff + 4), 0x8664); // AMD64
   assert.equal(bytes.readUInt16LE(peOff + 24), 0x20b); // PE32+
-  assert.equal(bytes.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
+  assert.equal(bytes.readUInt16LE(peOff + 24 + 68), expectedSubsystem); // WINDOWS_CUI=3, WINDOWS_GUI=2
 }
 
 test("build-d3d11-scene.py --dry-run emits manifest and rejects invalid options", () => {
@@ -349,6 +349,24 @@ test("build-d3d11-scene.py --interactive builds deterministic PE32+ with input-d
     assert.match(sceneSrc, /CreateShaderResourceView\(dev,\s*rtt_tex,\s*NULL,\s*&rtt_srv\)/);
     assert.match(sceneSrc, /OMSetRenderTargets\(ctx,\s*1,\s*&rtt_rtv,\s*NULL\)/);
     assert.match(sceneSrc, /PSSetShaderResources\(ctx,\s*0,\s*1,\s*&rtt_srv\)/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("build-d3d11-scene supports --subsystem windows (WINDOWS_GUI)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d11-scene-gui-"));
+  const guiExe = path.join(tmpDir, "scene-gui.exe");
+  const guiMf = path.join(tmpDir, "scene-gui.json");
+  try {
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", guiExe, "--subsystem", "windows", "--manifest-out", guiMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(guiExe, 2);
+    const mf = JSON.parse(fs.readFileSync(guiMf, "utf8"));
+    assert.equal(mf.subsystem, "WINDOWS_GUI");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

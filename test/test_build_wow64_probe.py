@@ -35,6 +35,7 @@ class BuildWow64ProbeTests(unittest.TestCase):
                 (["--output", out_exe, "--no-draw", "--dry-run"], "--no-draw requires --d3d9-draw or --d3d11-draw"),
                 (["--output", out_exe, "--hold-ms", "-1", "--dry-run"], "--hold-ms must be between 0 and 4294967295"),
                 (["--output", out_exe, "--hold-ms", "4294967296", "--dry-run"], "--hold-ms must be between 0 and 4294967295"),
+                (["--output", out_exe, "--subsystem", "invalid", "--dry-run"], "invalid choice: 'invalid'"),
             ]
             for cli_args, expected_err in bad_cases:
                 res = run_builder(*cli_args)
@@ -64,7 +65,8 @@ class BuildWow64ProbeTests(unittest.TestCase):
             (["--d3d9"], "WOW64_D3D9_PROBE_OK", {"d3d9": True}),
             (["--d3d9-draw", "--no-draw", "--hold-ms", "250"], "WOW64_D3D9_DRAW_OK", {"d3d9Draw": True, "noDraw": True, "holdMs": 250}),
             (["--d3d11"], "WOW64_D3D11_PROBE_OK", {"d3d11": True}),
-            (["--d3d11-draw", "--no-draw"], "WOW64_D3D11_DRAW_OK", {"d3d11Draw": True, "noDraw": True}),
+            (["--d3d11-draw", "--no-draw"], "WOW64_D3D11_DRAW_OK", {"d3d11Draw": True, "noDraw": True, "subsystem": "WINDOWS_CUI"}),
+            (["--subsystem", "windows"], "WOW64_PROBE_OK", {"subsystem": "WINDOWS_GUI"}),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
@@ -106,16 +108,24 @@ class BuildWow64ProbeTests(unittest.TestCase):
             self.assertIn("clang not found or not executable", res.stderr)
 
     def test_verify_pe32_header_accepts_i386_pe32_and_rejects_pe32_plus_or_corrupt(self) -> None:
-        def make_pe(machine: int, opt_magic: int) -> bytearray:
-            buf = bytearray(0x80)
+        def make_pe(machine: int, opt_magic: int, subsystem: int | None = None) -> bytearray:
+            buf = bytearray(0xA0 if subsystem is not None else 0x80)
             buf[0:2] = b"MZ"
             buf[0x3C:0x40] = (0x40).to_bytes(4, "little")
             buf[0x40:0x44] = b"PE\x00\x00"
             buf[0x44:0x46] = machine.to_bytes(2, "little")
             buf[0x58:0x5A] = opt_magic.to_bytes(2, "little")
+            if subsystem is not None:
+                buf[0x9C:0x9E] = subsystem.to_bytes(2, "little")
             return buf
 
         MOD.verify_pe32_header(bytes(make_pe(0x014C, 0x010B)))
+        MOD.verify_pe32_header(bytes(make_pe(0x014C, 0x010B, subsystem=3)), expected_subsystem=3)
+        MOD.verify_pe32_header(bytes(make_pe(0x014C, 0x010B, subsystem=2)), expected_subsystem=2)
+        with self.assertRaisesRegex(RuntimeError, "Expected PE32 subsystem 2, got 3"):
+            MOD.verify_pe32_header(bytes(make_pe(0x014C, 0x010B, subsystem=3)), expected_subsystem=2)
+        with self.assertRaisesRegex(RuntimeError, "truncated before PE32 subsystem field"):
+            MOD.verify_pe32_header(bytes(make_pe(0x014C, 0x010B)), expected_subsystem=3)
 
         with self.assertRaisesRegex(RuntimeError, "missing MZ"):
             MOD.verify_pe32_header(b"BAD")

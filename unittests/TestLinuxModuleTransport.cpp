@@ -167,6 +167,55 @@ void TestDlsymFailureRollsBackAndCanRetry() {
 
   // The successful generation remains owned by Transport until teardown.
 }
+
+void TestReleaseAndCommitGuardPaths() {
+  const size_t FDsBefore = CountOpenFileDescriptors();
+  FEXCore::CPU::LinuxModuleTransport Transport{{262144}};
+  const auto Config = Transport.MakeCodeManagerConfig(1);
+  CodeEmitter::ModuleBuilder Builder{
+      CodeEmitter::ModuleConfig{CodeEmitter::TableIndexWidth::I64}};
+  assert(Builder.ImportSharedMemory64("env", "memory", 0, 262144));
+  assert(Builder.TryImportTable("env", "__indirect_function_table", 0));
+  const uint32_t TypeIndex = Builder.GetOrAddType(
+      CodeEmitter::FunctionType{{CodeEmitter::ValType::I64},
+                                {CodeEmitter::ValType::I64}});
+  const uint32_t FuncIndex = Builder.AddFunction(TypeIndex);
+  const auto Body = [] {
+    static constexpr uint8_t Code[] = {0x20, 0x00};
+    return FEXCore::CPU::WasmFunctionBody{Code, sizeof(Code)};
+  }();
+  assert(Builder.SetCodeBody(FuncIndex, Body));
+  assert(Builder.ExportFunction(FuncIndex, "b0"));
+  const auto ModuleBytes = Builder.Finalize();
+
+  uint64_t Slot = 0;
+  // 1. Guard invalid Commit arguments without leaking FDs or Modules entries
+  assert(!Config.Commit(Config.UserData, 10, ModuleBytes.data(), ModuleBytes.size(), nullptr, 1));
+  assert(!Config.Commit(Config.UserData, 10, ModuleBytes.data(), ModuleBytes.size(), &Slot, 0));
+  assert(CountOpenFileDescriptors() == FDsBefore);
+
+  // 2. Valid Commit, then reject duplicate generation 10
+  assert(Config.Commit(Config.UserData, 10, ModuleBytes.data(), ModuleBytes.size(), &Slot, 1));
+  assert(Slot == static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&Loader.B0Token)));
+  uint64_t DupSlot = 0;
+  assert(!Config.Commit(Config.UserData, 10, ModuleBytes.data(), ModuleBytes.size(), &DupSlot, 1));
+  assert(DupSlot == 0);
+  assert(CountOpenFileDescriptors() == FDsBefore);
+
+  // 3. Release guards: unknown generation, null slots, wrong count, wrong slot value
+  assert(Config.Release(Config.UserData, 999, &Slot, 1) == FEXCore::CPU::CodeReleaseResult::Unsupported);
+  assert(Config.Release(Config.UserData, 10, nullptr, 1) == FEXCore::CPU::CodeReleaseResult::Unsupported);
+  assert(Config.Release(Config.UserData, 10, &Slot, 2) == FEXCore::CPU::CodeReleaseResult::Unsupported);
+  const uint64_t WrongSlot = Slot + 1;
+  assert(Config.Release(Config.UserData, 10, &WrongSlot, 1) == FEXCore::CPU::CodeReleaseResult::Unsupported);
+
+  // 4. First valid Release closes handle once and returns Deferred; second Release is idempotent
+  const size_t DlcloseBefore = Loader.DlcloseCalls;
+  assert(Config.Release(Config.UserData, 10, &Slot, 1) == FEXCore::CPU::CodeReleaseResult::Deferred);
+  assert(Loader.DlcloseCalls == DlcloseBefore + 1);
+  assert(Config.Release(Config.UserData, 10, &Slot, 1) == FEXCore::CPU::CodeReleaseResult::Deferred);
+  assert(Loader.DlcloseCalls == DlcloseBefore + 1);
+}
 } // namespace
 
 extern "C" void *__wrap_dlopen(char const *Filename, int Flags) noexcept {
@@ -213,6 +262,7 @@ int main() {
   TestDlsymFailureRollsBackAndCanRetry();
   // Successful admission is closed when the transport leaves scope.
   assert(Loader.DlcloseCalls == 2);
+  TestReleaseAndCommitGuardPaths();
   std::puts("TestLinuxModuleTransport: all pass");
   return 0;
 }

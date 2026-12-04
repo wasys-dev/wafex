@@ -270,3 +270,35 @@ test("SoftwareRasterizer supports indexed uint16/uint32 draws, triangle-strip, c
   });
   assert.deepEqual(Array.from(fb.subarray(midOff, midOff + 4)), [255, 255, 0, 255]);
 });
+
+test("SoftwareRasterizer guards fractional <1 dims, NaN triangles, and alpha blend over background", () => {
+  const fb = new Uint8Array(8 * 8 * 4);
+  clearRgbaBuffer(fb, 8, 8, null, 0, 1, 0, 1);
+
+  // Sub-1 fractional dimensions early-out safely without touching fb
+  clearRgbaBuffer(fb, 0.5, 0.5, null, 1, 0, 0, 1);
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 255, 0, 255]);
+
+  // NaN vertex coordinate triangle is skipped without corrupting framebuffer
+  const nanVerts = new Uint8Array(
+    new Float32Array([Number.NaN, 0, -0.5, -0.5, 0.5, -0.5]).buffer,
+  );
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, {
+    vertexBytes: nanVerts,
+    count: 3,
+    color: [1, 0, 0, 1],
+  });
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 255, 0, 255]);
+
+  // Alpha-blended triangle over green background
+  const fullTri = new Uint8Array(new Float32Array([-1, -1, 3, -1, -1, 3]).buffer);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, {
+    vertexBytes: fullTri,
+    count: 3,
+    color: [1, 0, 0, 128 / 255],
+    blend: true,
+  });
+  const off = (5 * 8 + 5) * 4;
+  assert.ok(fb[off] >= 127 && fb[off] <= 129);
+  assert.ok(fb[off + 1] >= 126 && fb[off + 1] <= 128);
+});

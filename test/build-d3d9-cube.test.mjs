@@ -11,7 +11,7 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-d3d9-cube.py");
 const FIXTURE_C = path.join(REPO_ROOT, "test", "fixtures", "d3d9-cube-win64.c");
 
-function assertValidPe32Plus(exePath) {
+function assertValidPe32Plus(exePath, expectedSubsystem = 3) {
   const bytes = fs.readFileSync(exePath);
   assert.ok(bytes.byteLength >= 512, "PE32+ file too small");
   assert.equal(bytes[0], 0x4d); // 'M'
@@ -20,7 +20,7 @@ function assertValidPe32Plus(exePath) {
   assert.equal(bytes.toString("ascii", peOff, peOff + 4), "PE\0\0");
   assert.equal(bytes.readUInt16LE(peOff + 4), 0x8664); // AMD64
   assert.equal(bytes.readUInt16LE(peOff + 24), 0x20b); // PE32+
-  assert.equal(bytes.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
+  assert.equal(bytes.readUInt16LE(peOff + 24 + 68), expectedSubsystem);
   const dllCharacteristics = bytes.readUInt16LE(peOff + 24 + 70);
   assert.ok((dllCharacteristics & 0x0040) !== 0, "expected IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE");
   assert.ok((dllCharacteristics & 0x0100) !== 0, "expected IMAGE_DLLCHARACTERISTICS_NX_COMPAT");
@@ -190,6 +190,37 @@ test("build-d3d9-cube.py consecutive --dynamic-vb and --dynamic-vb --no-draw --h
       assert.equal(seen.has(a.sha256), false);
       seen.add(a.sha256);
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("build-d3d9-cube.py --subsystem windows builds WINDOWS_GUI PE32+ (subsystem 2) and defaults to console (3)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d9-cube-sub-"));
+  try {
+    const readSubsystem = (exePath) => {
+      const buf = fs.readFileSync(exePath);
+      const peOff = buf.readUInt32LE(0x3c);
+      return buf.readUInt16LE(peOff + 92);
+    };
+
+    const cuiExe = path.join(tmpDir, "d3d9_cube_cui.exe");
+    const cuiMf = path.join(tmpDir, "cui.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", cuiExe, "--manifest-out", cuiMf], { stdio: "pipe" });
+    assertValidPe32Plus(cuiExe);
+    assert.equal(readSubsystem(cuiExe), 3);
+    assert.equal(JSON.parse(fs.readFileSync(cuiMf, "utf8")).subsystem, "WINDOWS_CUI");
+
+    const guiExe = path.join(tmpDir, "d3d9_cube_gui.exe");
+    const guiMf = path.join(tmpDir, "gui.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", guiExe, "--subsystem", "windows", "--manifest-out", guiMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(guiExe, 2);
+    assert.equal(readSubsystem(guiExe), 2);
+    assert.equal(JSON.parse(fs.readFileSync(guiMf, "utf8")).subsystem, "WINDOWS_GUI");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

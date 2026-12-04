@@ -2189,3 +2189,17 @@ test("GpuImports WebGL2 guards null createProgram, WebGPUBackend drains vkComman
   assert.equal(batches, 1);
   gpu.retire();
 });
+
+test("GpuImports copyStagingRange rejects out-of-bounds staging offsets/lengths on both non-SAB and SAB", () => {
+  const slab = createStagingSlab(64);
+  const nonSab = new Uint8Array(16);
+  assert.throws(() => copyStagingRange(slab, nonSab, -1, 4, false), RangeError);
+  assert.throws(() => copyStagingRange(slab, nonSab, 0, -1, false), RangeError);
+  assert.throws(() => copyStagingRange(slab, nonSab, 12, 8, false), RangeError);
+  assert.equal(copyStagingRange(slab, nonSab, 0, 0, false).byteLength, 0);
+
+  const sab = new SharedArrayBuffer(16);
+  const sabView = new Uint8Array(sab);
+  assert.throws(() => copyStagingRange(slab, sabView, 8, 12, true), RangeError);
+  assert.equal(slab.cursor, 0);
+});

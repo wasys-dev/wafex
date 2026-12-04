@@ -16,6 +16,14 @@ let metaDirty = false;
 let scratchBuffer = null;
 let cachedScratchLen = 0;
 let cachedScratchView = null;
+function postWorkerMessage(msg, transfer) {
+  const scope = typeof self !== "undefined" ? self : globalThis;
+  if (transfer) {
+    scope.postMessage(msg, transfer);
+  } else {
+    scope.postMessage(msg);
+  }
+}
 const EMPTY_U8 = new Uint8Array(0);
 const WORKER_ZERO_PAGE_SIZE = 4096;
 let knownZeroPages = null;
@@ -358,7 +366,7 @@ export async function handleOpfsWorkerMessage(msg) {
             syncHandle.flush();
           }
         }
-        self.postMessage({
+        postWorkerMessage({
           id,
           ok: true,
           existingSize,
@@ -399,7 +407,7 @@ export async function handleOpfsWorkerMessage(msg) {
       } else {
         clearWorkerState();
       }
-      self.postMessage({ id, ok: true });
+      postWorkerMessage({ id, ok: true });
       return;
     }
 
@@ -416,7 +424,7 @@ export async function handleOpfsWorkerMessage(msg) {
         const empty = new ArrayBuffer(0);
         transferList[0] = empty;
         try {
-          self.postMessage({ id, ok: true, buffer: empty, bytesRead: 0 }, transferList);
+          postWorkerMessage({ id, ok: true, buffer: empty, bytesRead: 0 }, transferList);
         } finally {
           transferList[0] = null;
         }
@@ -428,7 +436,7 @@ export async function handleOpfsWorkerMessage(msg) {
         const zeroOut = new ArrayBuffer(length);
         transferList[0] = zeroOut;
         try {
-          self.postMessage(
+          postWorkerMessage(
             { id, ok: true, buffer: zeroOut, bytesRead: zeroBytesRead, skippedZeroRead: true },
             transferList,
           );
@@ -442,7 +450,7 @@ export async function handleOpfsWorkerMessage(msg) {
         const zeroOut = new ArrayBuffer(length);
         transferList[0] = zeroOut;
         try {
-          self.postMessage({ id, ok: true, buffer: zeroOut, bytesRead: 0 }, transferList);
+          postWorkerMessage({ id, ok: true, buffer: zeroOut, bytesRead: 0 }, transferList);
         } finally {
           transferList[0] = null;
         }
@@ -464,7 +472,7 @@ export async function handleOpfsWorkerMessage(msg) {
       const out = scratchView.slice(0, length);
       transferList[0] = out.buffer;
       try {
-        self.postMessage({ id, ok: true, buffer: out.buffer, bytesRead }, transferList);
+        postWorkerMessage({ id, ok: true, buffer: out.buffer, bytesRead }, transferList);
       } finally {
         transferList[0] = null;
       }
@@ -473,18 +481,27 @@ export async function handleOpfsWorkerMessage(msg) {
 
     if (op === "write") {
       const { offset, buffer } = msg;
-      if (!Number.isSafeInteger(offset) || offset < 0 || !buffer) {
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        !(buffer instanceof ArrayBuffer || ArrayBuffer.isView(buffer))
+      ) {
         throw new RangeError("OpfsBlockWorker write requires non-negative safe integer offset and buffer");
       }
-      const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+      const view =
+        buffer instanceof Uint8Array
+          ? buffer
+          : ArrayBuffer.isView(buffer)
+            ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+            : new Uint8Array(buffer);
       if (view.byteLength === 0) {
-        self.postMessage({ id, ok: true, bytesWritten: 0, writeGeneration: diskWriteGeneration });
+        postWorkerMessage({ id, ok: true, bytesWritten: 0, writeGeneration: diskWriteGeneration });
         return;
       }
       const allZero = isAllZero(view);
       if (allZero && arePagesKnownZero(offset, view.byteLength)) {
         skippedZeroWrites += 1;
-        self.postMessage({
+        postWorkerMessage({
           id,
           ok: true,
           bytesWritten: view.byteLength,
@@ -520,7 +537,7 @@ export async function handleOpfsWorkerMessage(msg) {
           metaDirty = true;
         }
       }
-      self.postMessage({ id, ok: true, bytesWritten, writeGeneration: diskWriteGeneration });
+      postWorkerMessage({ id, ok: true, bytesWritten, writeGeneration: diskWriteGeneration });
       return;
     }
 
@@ -540,7 +557,7 @@ export async function handleOpfsWorkerMessage(msg) {
         await writeDiskMeta(diskRoot, diskName, fileHandle, diskUid, diskWriteGeneration, diskTotalBytes);
         metaDirty = false;
       }
-      self.postMessage({
+      postWorkerMessage({
         id,
         ok: true,
         skipped: !didFlush,
@@ -551,7 +568,7 @@ export async function handleOpfsWorkerMessage(msg) {
     }
 
     if (op === "get_snapshot_state") {
-      self.postMessage({
+      postWorkerMessage({
         id,
         ok: true,
         uid: diskUid,
@@ -572,7 +589,7 @@ export async function handleOpfsWorkerMessage(msg) {
       diskSealed = true;
       await writeDiskMeta(diskRoot, diskName, fileHandle, diskUid, diskWriteGeneration, diskTotalBytes);
       metaDirty = false;
-      self.postMessage({
+      postWorkerMessage({
         id,
         ok: true,
         uid: diskUid,
@@ -596,7 +613,7 @@ export async function handleOpfsWorkerMessage(msg) {
         syncHandle.flush();
         dirtySinceFlush = false;
       }
-      self.postMessage({ id, ok: true, size: syncHandle.getSize() });
+      postWorkerMessage({ id, ok: true, size: syncHandle.getSize() });
       return;
     }
 
@@ -613,14 +630,14 @@ export async function handleOpfsWorkerMessage(msg) {
           clearWorkerState();
         }
       }
-      self.postMessage({ id, ok: true });
+      postWorkerMessage({ id, ok: true });
       return;
     }
 
     throw new Error(`Unsupported OpfsBlockWorker op: ${op}`);
   } catch (err) {
     try {
-      self.postMessage({
+      postWorkerMessage({
         id,
         ok: false,
         error: err instanceof Error ? err.message : String(err),

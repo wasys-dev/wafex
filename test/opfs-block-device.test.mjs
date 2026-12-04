@@ -3406,3 +3406,91 @@ test("OpfsBlockDevice mixed multi-page read skips OPFS I/O on uncached knownZero
 
   await dev.close();
 });
+
+test("OpfsBlockWorker validates write buffers, preserves Uint32Array bytes, and clears state when close() flush throws", async () => {
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevPost = globalThis.postMessage;
+  const posted = [];
+  globalThis.postMessage = (msg) => {
+    posted.push(msg);
+  };
+
+  let closeCalls = 0;
+  let flushShouldThrow = false;
+  const backing = new Uint8Array(4096);
+  Object.defineProperty(globalThis, "navigator", {
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle(name) {
+              if (name.endsWith(".meta")) throw new Error("no meta");
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => backing.byteLength,
+                    truncate() {},
+                    read(dst, { at }) {
+                      const slice = backing.subarray(at, at + dst.byteLength);
+                      dst.set(slice, 0);
+                      return slice.byteLength;
+                    },
+                    write(src, { at }) {
+                      backing.set(src, at);
+                      return src.byteLength;
+                    },
+                    flush() {
+                      if (flushShouldThrow) {
+                        throw new Error("flush failed on close");
+                      }
+                    },
+                    close() {
+                      closeCalls += 1;
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import(`../runtime/private-display/OpfsBlockWorker.js?w226b=${Date.now()}`);
+    await handleOpfsWorkerMessage({ id: 1, op: "open", name: "worker-err.img", totalBytes: 4096 });
+    assert.equal(posted.at(-1).ok, true);
+
+    // Invalid non-buffer write input must fail with RangeError rather than coercing to Uint8Array(123)
+    await handleOpfsWorkerMessage({ id: 2, op: "write", offset: 0, buffer: 123 });
+    assert.equal(posted.at(-1).ok, false);
+    assert.match(posted.at(-1).error, /offset and buffer/);
+
+    // Uint32Array view must write full 4-byte little-endian representation, not truncated elements
+    const u32 = new Uint32Array([0x12345678]);
+    await handleOpfsWorkerMessage({ id: 3, op: "write", offset: 0, buffer: u32 });
+    assert.equal(posted.at(-1).ok, true);
+    assert.equal(posted.at(-1).bytesWritten, 4);
+    assert.deepEqual(Array.from(backing.subarray(0, 4)), [0x78, 0x56, 0x34, 0x12]);
+
+    // close() when flush() throws must still call syncHandle.close(), clear worker state, and report error
+    flushShouldThrow = true;
+    await handleOpfsWorkerMessage({ id: 4, op: "close" });
+    assert.equal(closeCalls, 1);
+    assert.equal(posted.at(-1).ok, false);
+    assert.match(posted.at(-1).error, /flush failed on close/);
+
+    // Subsequent read must fail because clearWorkerState() ran despite close() flush throw
+    await handleOpfsWorkerMessage({ id: 5, op: "read", offset: 0, length: 4 });
+    assert.equal(posted.at(-1).ok, false);
+    assert.match(posted.at(-1).error, /handle is not open/);
+  } finally {
+    if (prevPost === undefined) delete globalThis.postMessage;
+    else globalThis.postMessage = prevPost;
+    if (prevNavDesc) Object.defineProperty(globalThis, "navigator", prevNavDesc);
+    else delete globalThis.navigator;
+  }
+});

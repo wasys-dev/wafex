@@ -10,7 +10,7 @@ import test from "node:test";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-wow64-probe.py");
 
-function assertValidPe32I386(exePath) {
+function assertValidPe32I386(exePath, expectedSubsystem = 3) {
   const bytes = fs.readFileSync(exePath);
   assert.ok(bytes.byteLength >= 512, "PE32 file too small");
   assert.equal(bytes[0], 0x4d); // 'M'
@@ -22,7 +22,7 @@ function assertValidPe32I386(exePath) {
   const optMagic = bytes.readUInt16LE(peOff + 24);
   assert.equal(optMagic, 0x10b); // PE32
   const subsystem = bytes.readUInt16LE(peOff + 24 + 68);
-  assert.equal(subsystem, 3); // IMAGE_SUBSYSTEM_WINDOWS_CUI
+  assert.equal(subsystem, expectedSubsystem); // IMAGE_SUBSYSTEM_WINDOWS_CUI=3, WINDOWS_GUI=2
   assert.ok(bytes.includes(Buffer.from("WOW64_PROBE_OK\n")), "expected WOW64_PROBE_OK string");
   assert.ok(bytes.includes(Buffer.from("KERNEL32.dll")), "expected KERNEL32.dll import");
 }
@@ -313,6 +313,22 @@ test("build-wow64-probe.py all 6 WoW64 modes emit FlushFileBuffers + expected di
       assert.ok(bin.includes(Buffer.from("FlushFileBuffers")), `${mode.name} must import FlushFileBuffers`);
       assert.ok(bin.includes(Buffer.from(`${mode.marker}\n`)), `${mode.name} must embed ${mode.marker}`);
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("build-wow64-probe.py supports --subsystem windows (WINDOWS_GUI)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wow64-probe-gui-subsys-"));
+  try {
+    const exePath = path.join(tmpDir, "wow64_probe_win.exe");
+    const mfPath = path.join(tmpDir, "wow64_probe_win.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", exePath, "--subsystem", "windows", "--manifest-out", mfPath], {
+      stdio: "pipe",
+    });
+    assertValidPe32I386(exePath, 2);
+    const mf = JSON.parse(fs.readFileSync(mfPath, "utf8"));
+    assert.equal(mf.subsystem, "WINDOWS_GUI");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

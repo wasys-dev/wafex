@@ -275,6 +275,33 @@ int main() {
     assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x5401U, 0) == ENotty);
   }
 
+  // 10. GuestSocketIoctl64 pointer-wraparound, SIOCGIF* rejection, and SIOCSPGRP/SIOCGPGRP round-trip.
+  {
+    const auto EFault = static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT));
+    const auto ENotty = static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY));
+    int sock[2] {-1, -1};
+    assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, sock) == 0);
+
+    const std::uint64_t WrapArg = static_cast<std::uint64_t>(UINTPTR_MAX) - 1ULL;
+    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCOUTQ, WrapArg) == EFault);
+    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCSPGRP, WrapArg) == EFault);
+
+    for (const std::uint32_t IfCmd : {0x8912U /* SIOCGIFCONF */, 0x8913U /* SIOCGIFFLAGS */,
+                                      0x8915U /* SIOCGIFADDR */, 0x8921U /* SIOCGIFMTU */}) {
+      assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], IfCmd, 0) == ENotty);
+      assert(FEXWasmGuestUnhandledIoctl(&Frame, sock[0], IfCmd, 0) == ENotty);
+    }
+
+    int pgrp = 0;
+    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCSPGRP, reinterpret_cast<std::uintptr_t>(&pgrp)) == 0);
+    int out_pgrp = -1;
+    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCGPGRP, reinterpret_cast<std::uintptr_t>(&out_pgrp)) == 0);
+    assert(out_pgrp == 0);
+
+    ::close(sock[0]);
+    ::close(sock[1]);
+  }
+
   std::printf("TestGuestNumaIoctl: all pass\n");
   return 0;
 }

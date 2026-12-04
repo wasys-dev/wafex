@@ -280,3 +280,12 @@ test("dxvk-guest-runner.c enables FEX_WL_DEBUG=1 for Xwayland under input-probe 
     /if \(debug_mode \|\| strcmp\(profile->name, "input-probe"\) == 0 \|\|\s*strcmp\(profile->name, "d3d11-scene"\) == 0\)\s*\{\s*setenv\("FEX_WL_DEBUG", "1", 1\);/,
   );
 });
+
+test("dxvk-guest-runner.c hardens startup-split pe_win.exe check, timeout flush, and 128+sig propagation", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /win_pe_exists\(split_prefix,\s*"C:\\\\windows\\\\system32\\\\pe_win\.exe"\)/);
+  assert.match(src, /DXVK_RUNNER_FAIL reason=missing-pe pe=C:\\\\windows\\\\system32\\\\pe_win\.exe/);
+  assert.match(src, /DXVK_SPLIT_TIMEOUT step=%d pe=%s elapsed=%ds/);
+  assert.match(src, /if \(sp_status < 0\)\s*\{\s*split_rc = 128 \+ \(-sp_status\);/);
+  assert.match(src, /dup2\(sp_pipe\[1\], STDOUT_FILENO\);\s*dup2\(sp_pipe\[1\], STDERR_FILENO\);/);
+});
