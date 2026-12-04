@@ -453,13 +453,15 @@ export function createGpuDisplayPresenter(options = {}) {
         canvas.removeEventListener("webglcontextlost", onContextLost);
         canvas.removeEventListener("webglcontextrestored", onContextRestored);
       }
-      if (backend === "webgl2" && gl && program) {
-        if (!gl.isContextLost?.()) {
-          try {
+      if (backend === "webgl2" && gl && !gl.isContextLost?.()) {
+        try {
+          gl.bindTexture?.(gl.TEXTURE_2D, null);
+          gl.useProgram?.(null);
+          if (program) {
             gl.deleteProgram(program);
-          } catch {
-            // ignore GL teardown errors
           }
+        } catch {
+          // ignore GL teardown errors
         }
       }
     } finally {

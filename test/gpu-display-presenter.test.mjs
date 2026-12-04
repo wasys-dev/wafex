@@ -600,3 +600,50 @@ test("GpuDisplayPresenter releases textures, program, and event listeners across
     assert.equal(gl.calls.filter((c) => c[0] === "deleteProgram").length, 1);
   }
 });
+
+test("GpuDisplayPresenter destroy() unbinds WebGL2 texture/program, deletes resources, detaches listeners, and is idempotent", () => {
+  const gl = makeMockWebGL2Context();
+  const deletedTextures = [];
+  const deletedPrograms = [];
+  const boundTextures = [];
+  const usedPrograms = [];
+  let nextTexId = 0;
+  let nextProgId = 0;
+  gl.createTexture = () => ({ id: ++nextTexId });
+  gl.deleteTexture = (tex) => deletedTextures.push(tex.id);
+  gl.bindTexture = (_target, tex) => boundTextures.push(tex ? tex.id : null);
+  gl.createProgram = () => ({ id: ++nextProgId });
+  gl.deleteProgram = (prog) => deletedPrograms.push(prog.id);
+  gl.useProgram = (prog) => usedPrograms.push(prog ? prog.id : null);
+
+  const listeners = new Map();
+  const glCanvas = {
+    width: 0,
+    height: 0,
+    getContext: (k) => (k === "webgl2" ? gl : null),
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: (name, fn) => {
+      if (listeners.get(name) === fn) listeners.delete(name);
+    },
+  };
+
+  const presenter = createGpuDisplayPresenter({ canvas: glCanvas });
+  assert.equal(presenter.backend, "webgl2");
+  assert.equal(listeners.size, 2);
+  assert.equal(presenter.disp_surface_create(1, 8, 8), true);
+  assert.equal(presenter.disp_surface_create(2, 16, 16), true);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 8, 8, new Uint8Array(8 * 8 * 4)), true);
+
+  presenter.destroy();
+  presenter.destroy(); // idempotent
+
+  assert.deepEqual(deletedTextures, [1, 2]);
+  assert.deepEqual(deletedPrograms, [1]);
+  assert.equal(boundTextures.at(-1), null);
+  assert.equal(usedPrograms.at(-1), null);
+  assert.equal(listeners.size, 0);
+  assert.equal(presenter.getStats().destroyed, true);
+  assert.equal(presenter.getStats().surfaceCount, 0);
+  assert.equal(presenter.disp_surface_create(3, 8, 8), false);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 8, 8, new Uint8Array(8 * 8 * 4)), false);
+});
