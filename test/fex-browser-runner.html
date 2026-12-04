@@ -418,6 +418,37 @@ function setupDisplayBridge(
   let ctx = null;
   let presenter = null;
   const activeInputRings = new Set();
+  const activeInputRingTags = new Map();
+  let nextInputRingTag = 1;
+  const registerInputRing = (ring) => {
+    if (!ring || activeInputRings.has(ring)) return false;
+    if (
+      typeof SharedArrayBuffer !== "undefined" &&
+      ring instanceof SharedArrayBuffer &&
+      ring.byteLength >= 16
+    ) {
+      const rw = new Int32Array(ring);
+      for (const existing of activeInputRings) {
+        if (!(existing instanceof SharedArrayBuffer) || existing.byteLength !== ring.byteLength) {
+          continue;
+        }
+        let tag = activeInputRingTags.get(existing) ?? 0;
+        if (!tag) {
+          tag = (0x52490000 | (nextInputRingTag++ & 0xffff)) | 0;
+          Atomics.store(new Int32Array(existing), 3, tag);
+          activeInputRingTags.set(existing, tag);
+        }
+        if (Atomics.load(rw, 3) === tag) {
+          return false;
+        }
+      }
+      const tag = (0x52490000 | (nextInputRingTag++ & 0xffff)) | 0;
+      Atomics.store(rw, 3, tag);
+      activeInputRingTags.set(ring, tag);
+    }
+    activeInputRings.add(ring);
+    return true;
+  };
   let inputEventCount = 0;
   let inputKeyCount = 0;
   let inputMouseCount = 0;
@@ -672,6 +703,7 @@ function setupDisplayBridge(
     gpuRoundPresents = 0;
     gpuFirstPresentMs = 0;
     activeInputRings.clear();
+    activeInputRingTags.clear();
     activeClipboardBuffer = null;
     updateInputStatus();
     if (displayEnabled && !presenter) {
@@ -693,8 +725,10 @@ function setupDisplayBridge(
   };
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "display_init") {
-      if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
-      if (msg.sharedInputRing) updateInputStatus();
+      if (msg.sharedInputRing) {
+        registerInputRing(msg.sharedInputRing);
+        updateInputStatus();
+      }
       if (msg.sharedClipboardBuffer) {
         activeClipboardBuffer = msg.sharedClipboardBuffer;
         if (pendingClipboardText !== null) {
@@ -727,7 +761,10 @@ function setupDisplayBridge(
         canvas.width = msg.width;
         canvas.height = msg.height;
       }
-      if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
+      if (msg.sharedInputRing) {
+        registerInputRing(msg.sharedInputRing);
+        updateInputStatus();
+      }
       dispRoundPresents = 0;
       dispFirstPresentMs = 0;
       updateDisplayStatus(msg.handle, msg.width, msg.height, dispPresenter);
@@ -764,7 +801,10 @@ function setupDisplayBridge(
       globalThis.__fexCodeCacheStats.push({ round: currentCodeCacheRound, phase: "live", ...msg.stats });
       compactLiveCodeCacheStats(globalThis.__fexCodeCacheStats, currentCodeCacheRound, 32);
     } else if (msg.type === "gpu_backend_info") {
-      if (msg.sharedInputRing) activeInputRings.add(msg.sharedInputRing);
+      if (msg.sharedInputRing) {
+        registerInputRing(msg.sharedInputRing);
+        updateInputStatus();
+      }
       gpuBackendLabel = `${msg.backend}:${msg.detail}`;
       gpuCompilerLabel = msg.shaderCompiler ? String(msg.shaderCompiler) : "";
       const cacheTag = msg.wgslCache ? ` cache=${msg.wgslCache}(${msg.wgslCacheEntries ?? 0})` : "";

@@ -153,6 +153,39 @@ export function createSharedInputRing(capacity = FEX_DISP_EVENT_RING_CAPACITY) {
   return sab;
 }
 
+let nextSharedRingTag = 1;
+
+/**
+ * Register a shared input ring in `ringSet`, deduplicating distinct
+ * `SharedArrayBuffer` wrapper objects received across separate `postMessage`
+ * calls that alias the same underlying buffer.
+ */
+export function registerSharedInputRing(ringSet, ring, tagMap = null) {
+  if (!ringSet || !ring || ringSet.has(ring)) return false;
+  if (HAS_SAB && ring instanceof SharedArrayBuffer && ring.byteLength >= FEX_DISP_EVENT_RING_HEADER_BYTES) {
+    const rw = new Int32Array(ring);
+    for (const existing of ringSet) {
+      if (!(existing instanceof SharedArrayBuffer) || existing.byteLength !== ring.byteLength) {
+        continue;
+      }
+      let tag = tagMap?.get(existing) ?? 0;
+      if (!tag) {
+        tag = (0x52490000 | (nextSharedRingTag++ & 0xffff)) | 0;
+        Atomics.store(new Int32Array(existing), 3, tag);
+        tagMap?.set(existing, tag);
+      }
+      if (Atomics.load(rw, 3) === tag) {
+        return false;
+      }
+    }
+    const tag = (0x52490000 | (nextSharedRingTag++ & 0xffff)) | 0;
+    Atomics.store(rw, 3, tag);
+    tagMap?.set(ring, tag);
+  }
+  ringSet.add(ring);
+  return true;
+}
+
 /**
  * Push a FexDispEvent into a SharedArrayBuffer (or ArrayBuffer) FexDispEventRing.
  * Returns true if enqueued, false if full.
