@@ -689,7 +689,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
   const uint64_t Res = GuestRead(Frame, FD, Buffer, Count,
                                  [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); },
                                  true, &Classification);
-  if (static_cast<int64_t>(Res) >= 0) {
+  if (static_cast<int64_t>(Res) >= 0 && Count != 0) {
     bool IsIpcFD = false;
     if (Classification.HasMode) {
       IsIpcFD = FEX::HLE::IsGuestIpcMode(Classification.Mode);

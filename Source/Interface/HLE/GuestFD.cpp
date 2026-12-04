@@ -121,14 +121,16 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
   const int Result = ::poll(Descriptors, static_cast<nfds_t>(Nfds), Timeout);
   const int PollError = Result == -1 ? errno : 0;
 
-  // Linux copies revents even when poll is interrupted. Write only that field
-  // so guest fd/events values remain the original snapshot contents.
-  for (std::uint32_t Index = 0; Index < Nfds; ++Index) {
-    const std::size_t Offset = static_cast<std::size_t>(Index) * sizeof(struct pollfd) + offsetof(struct pollfd, revents);
-    const std::uint64_t GuestRevents = GuestFds + Offset;
-    const auto* Revents = reinterpret_cast<const std::byte*>(Descriptors + Index) + offsetof(struct pollfd, revents);
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRevents)), Revents, sizeof(Descriptors->revents)) != 0) {
-      return ErrorResult(EFAULT);
+  // Linux copies revents when poll succeeds or is interrupted by a signal.
+  // Write only that field so guest fd/events values remain intact.
+  if (Result >= 0 || PollError == EINTR) {
+    for (std::uint32_t Index = 0; Index < Nfds; ++Index) {
+      const std::size_t Offset = static_cast<std::size_t>(Index) * sizeof(struct pollfd) + offsetof(struct pollfd, revents);
+      const std::uint64_t GuestRevents = GuestFds + Offset;
+      const auto* Revents = reinterpret_cast<const std::byte*>(Descriptors + Index) + offsetof(struct pollfd, revents);
+      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRevents)), Revents, sizeof(Descriptors->revents)) != 0) {
+        return ErrorResult(EFAULT);
+      }
     }
   }
 

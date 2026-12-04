@@ -920,6 +920,9 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
     auto Updated = std::make_shared<Snapshot>();
     Updated->PermissionsEnabled = true;
     for (const Mapping& Mapping : BaseMappings) {
+      if (Mapping.Shared && !Mapping.BusError && Mapping.FileSource) {
+        Updated->HasSharedFileMappings = true;
+      }
       const uint64_t End = Mapping.Base + Mapping.Length;
       const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
       const auto Previous = Updated->Regions.rbegin();
