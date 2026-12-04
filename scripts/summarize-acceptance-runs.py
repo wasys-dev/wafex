@@ -620,6 +620,29 @@ def _format_lazy_mat_cell(cc_sum: object) -> str:
     return str(lm)
 
 
+def _format_bytes_saved(val: object) -> str:
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return "-"
+    b = float(val)
+    if b >= 1024.0 * 1024.0:
+        return f"{b / (1024.0 * 1024.0):.1f} MiB"
+    if b >= 1024.0:
+        return f"{b / 1024.0:.1f} KiB"
+    return f"{int(b)} B"
+
+
+def _format_warm_cache_cell(row: dict[str, object]) -> str:
+    cc_sum = row.get("codeCacheSummary") if isinstance(row.get("codeCacheSummary"), dict) else {}
+    cc_stats = row.get("codeCacheStats") if isinstance(row.get("codeCacheStats"), dict) else {}
+    hyd = cc_sum.get("hydratedEntries", cc_stats.get("hydratedEntries"))
+    saved = cc_sum.get("bytesSaved", cc_stats.get("bytesSaved"))
+    if hyd is None and saved is None:
+        return "-"
+    hyd_s = str(hyd) if hyd is not None else "-"
+    saved_s = _format_bytes_saved(saved)
+    return f"{hyd_s}/{saved_s}"
+
+
 def _format_host_mem_cell(hm: object) -> str:
     if not isinstance(hm, dict):
         return "-"
@@ -689,6 +712,11 @@ def format_markdown_report(
         isinstance(row.get("codeCacheSummary"), dict) and row["codeCacheSummary"].get("lazyMaterializations") is not None
         for row in rows
     )
+    has_warm_cache = any(
+        (isinstance(row.get("codeCacheSummary"), dict) and (row["codeCacheSummary"].get("hydratedEntries") is not None or row["codeCacheSummary"].get("bytesSaved") is not None))
+        or (isinstance(row.get("codeCacheStats"), dict) and (row["codeCacheStats"].get("hydratedEntries") is not None or row["codeCacheStats"].get("bytesSaved") is not None))
+        for row in rows
+    )
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
     has_host_mem = any(isinstance(row.get("host_mem"), dict) for row in rows)
     has_audio_probe = any(isinstance(row.get("audio_probe"), dict) for row in rows)
@@ -711,6 +739,9 @@ def format_markdown_report(
     if has_lazy_mat:
         headers.append("lazy_mat")
         aligns.append("---:")
+    if has_warm_cache:
+        headers.append("warm_cache (hyd/saved)")
+        aligns.append("---")
     if has_wineserver:
         headers.append("wineserver")
         aligns.append("---")
@@ -752,6 +783,8 @@ def format_markdown_report(
             cells.append(_format_code_cache_cell(row.get("codeCacheStats")))
         if has_lazy_mat:
             cells.append(_format_lazy_mat_cell(row.get("codeCacheSummary")))
+        if has_warm_cache:
+            cells.append(_format_warm_cache_cell(row))
         if has_wineserver:
             cells.append(_format_wineserver_cell(row.get("wineserver")))
         if has_host_mem:

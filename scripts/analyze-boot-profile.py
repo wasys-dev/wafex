@@ -460,6 +460,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "idbDroppedPendingOps",
                 "round1_idb_committed",
                 "round2_hydrated",
+                "hydratedEntries",
+                "hydratedMs",
                 "lazyMaterializations",
                 "lazyMaterializeMs",
                 "bytesSaved",
@@ -686,6 +688,15 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 "round2_hydrated",
                 b_cc.get("round2_hydrated"),
                 o_cc.get("round2_hydrated"),
+                "entries",
+            )
+        )
+    if "hydratedEntries" in b_cc or "hydratedEntries" in o_cc:
+        rows.append(
+            metric_row(
+                "code_cache_hydrated_entries",
+                b_cc.get("hydratedEntries"),
+                o_cc.get("hydratedEntries"),
                 "entries",
             )
         )
@@ -947,6 +958,10 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 cc_line += f", lazyMaterializations=`{cc.get('lazyMaterializations')}`"
             if "lazyMaterializeMs" in cc:
                 cc_line += f", lazyMaterializeMs=`{cc.get('lazyMaterializeMs')}`"
+            if "hydratedEntries" in cc:
+                cc_line += f", hydratedEntries=`{cc.get('hydratedEntries')}`"
+            if "hydratedMs" in cc:
+                cc_line += f", hydratedMs=`{cc.get('hydratedMs')}`"
             lines.append(cc_line)
         cc_diag = report.get("code_cache_diagnostics")
         if isinstance(cc_diag, dict) and cc_diag.get("hydration_timeout"):

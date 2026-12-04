@@ -2145,3 +2145,34 @@ test("summarize-acceptance-runs.py falls back to rounds[].host_mem, rounds[].aud
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py renders warm_cache (hyd/saved) column with hydratedEntries and bytesSaved", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-warm-cache-"));
+  try {
+    const wcJson = path.join(dir, "w173-r2.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    fs.writeFileSync(
+      wcJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 18,
+        timing_delta: { explorer_s_speedup: 2.5, app_s_speedup: 3.1 },
+        codeCacheStats: { hits: 20000, misses: 500, stores: 500, entries: 20500, hydratedEntries: 24576, bytesSaved: 134217728 },
+        codeCacheSummary: { hydratedEntries: 24576, lazyMaterializations: 19800, lazyMaterializeMs: 310.0, bytesSaved: 134217728 },
+        rounds: [{ round: 1, nonBgCount: 36323 }, { round: 2, nonBgCount: 36323 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, wcJson, "--markdown-out", mdOut], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| r2_speedup \(exp\/app\) \| code_cache \(h\/m\/s\/e\) \| lazy_mat \| warm_cache \(hyd\/saved\) \| ok \|/);
+    assert.match(md, /\| 2\.50x\/3\.10x \| 20000\/500\/500\/20500 \| 19800 \(310ms\) \| 24576\/128\.0 MiB \| PASS \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
