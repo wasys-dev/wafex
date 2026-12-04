@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <shared_mutex>
 #include <sys/syscall.h>
@@ -92,13 +93,19 @@ namespace {
 
   std::atomic<uint32_t> WasmSpinThreadEntryLogs {0};
 
+  bool IsWasmEnvFlagEnabled(const char* Name) noexcept {
+    const char* Val = std::getenv(Name);
+    return Val != nullptr && Val[0] != '\0' && std::strcmp(Val, "0") != 0 &&
+           std::strcmp(Val, "false") != 0 && std::strcmp(Val, "FALSE") != 0;
+  }
+
   bool IsWasmSpinTraceEnabled() {
-    static const bool Enabled = std::getenv("FEX_WASM_TRACE_SPIN") != nullptr;
+    static const bool Enabled = IsWasmEnvFlagEnabled("FEX_WASM_TRACE_SPIN");
     return Enabled;
   }
 
   bool IsWasmMmapTraceAllEnabled() {
-    static const bool Enabled = std::getenv("FEX_WASM_TRACE_MMAP_ALL") != nullptr;
+    static const bool Enabled = IsWasmEnvFlagEnabled("FEX_WASM_TRACE_MMAP_ALL");
     return Enabled;
   }
 
@@ -385,7 +392,7 @@ namespace {
             }
           }
 
-          const uint64_t SysStartMs = TraceSpin ? GetSpinTraceMonotonicMs() : 0;
+          const uint64_t SysStartMs = (TraceSpin && SlowSysReports < 10u) ? GetSpinTraceMonotonicMs() : 0;
           CTX->SyscallHandler->HandleSyscall(Frame);
 
           if (TraceSpin && SlowSysReports < 10u) {
