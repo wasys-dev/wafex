@@ -1054,6 +1054,59 @@ void TestCompat32DivisionEdgeCases() {
   assert(!FitsSigned32(static_cast<int64_t>(INT32_MIN) - 1));
 }
 
+void TestCompat32MultiplyAndShiftRotateEdgeCases() {
+  using namespace CodeEmitter;
+
+  // 1. 32-bit signed MULH (IMUL high 32 bits -> EDX): sign-extend 32->64, multiply, shr_s 32, normalize to u32.
+  {
+    FunctionEmitter FE{{ValType::I64, ValType::I64}};
+    for (uint32_t Param : {0u, 1u}) {
+      FE.LocalGet(Param);
+      FE.I64Const(32);
+      FE.I64Shl();
+      FE.I64Const(32);
+      FE.I64ShrS();
+    }
+    FE.I64Mul();
+    FE.I64Const(32);
+    FE.I64ShrS();
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. 32-bit ROR with masked shift count (& 31) and post-rotate u32 normalization.
+  {
+    FunctionEmitter FE{{ValType::I64, ValType::I64, ValType::I64}};
+    FE.LocalGet(0);
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.LocalSet(2);
+    FE.LocalGet(2);
+    FE.LocalGet(1);
+    FE.I64Const(31);
+    FE.I64And();
+    FE.I64ShrU();
+    FE.LocalGet(2);
+    FE.I64Const(32);
+    FE.LocalGet(1);
+    FE.I64Const(31);
+    FE.I64And();
+    FE.I64Sub();
+    FE.I64Const(31);
+    FE.I64And();
+    FE.I64Shl();
+    FE.I64Or();
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1079,6 +1132,7 @@ int main() {
   TestCompat32StoreAndLshrZeroExtendSequences();
   TestBitCountAndBitManipulationSequences();
   TestCompat32DivisionEdgeCases();
+  TestCompat32MultiplyAndShiftRotateEdgeCases();
   printf("TestEmitter: all pass\n");
   return 0;
 }
