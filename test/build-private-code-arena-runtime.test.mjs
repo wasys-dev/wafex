@@ -1369,3 +1369,23 @@ print(json.dumps({
   assert.equal(res.clearsCompiledModules, true);
   assert.equal(res.compiledSharesCount, 3);
 });
+
+test("patch_compiled_index_js __fexCloseHostCodeCache nudges GC after clearing host caches", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = '''switch (message.type) {
+                        case "worker_exit": {
+                            break;
+                        }
+}'''
+i1, _ = m.patch_compiled_index_js(stub)
+print(json.dumps({
+    "nudgeCount": i1.count("new ArrayBuffer(64 * 1024 * 1024).transfer(0);"),
+}))
+`),
+  );
+  assert.equal(res.nudgeCount, 2);
+});

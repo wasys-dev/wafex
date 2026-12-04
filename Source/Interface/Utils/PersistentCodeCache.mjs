@@ -180,9 +180,9 @@ export function createWasmModuleGcNudger({
     }
   }
 
-  function maybeNudge() {
+  function maybeNudge(force = false) {
     const uncollected = Math.max(0, released - collected);
-    if (uncollected < threshold) {
+    if (uncollected < (force ? 1 : threshold)) {
       if (collected > lastNudgeCollected) {
         currentNudgeBytes = initBytes;
         hasNudged = false;
@@ -193,8 +193,8 @@ export function createWasmModuleGcNudger({
     let targetBytes = currentNudgeBytes;
     if (!hasNudged || collected > lastNudgeCollected) {
       targetBytes = initBytes;
-    } else if (nowTime - lastNudgeAtMs >= patience) {
-      targetBytes = Math.min(maxBytes, currentNudgeBytes * 2);
+    } else if (force || nowTime - lastNudgeAtMs >= patience) {
+      targetBytes = force ? currentNudgeBytes : Math.min(maxBytes, currentNudgeBytes * 2);
     } else {
       return false;
     }
@@ -256,6 +256,7 @@ export function createWasmModuleGcNudger({
     onCompile,
     onRelease,
     maybeNudge,
+    forceNudge: () => maybeNudge(true),
     getStats,
   };
 }
@@ -1569,6 +1570,7 @@ export function createPersistentCodeCache({
           releaseEntryBytes(entry);
         }
         mem.clear();
+        nudger.forceNudge?.();
         emittedCompiledHashes?.clear();
         persistedHashes.clear();
         cachedU32Buf = null;

@@ -1973,6 +1973,12 @@ def patch_compiled_index_js(index_text):
                                             catch { }
                                         }
                                         dbs.clear();
+                                        if (typeof ArrayBuffer === "function" && typeof ArrayBuffer.prototype.transfer === "function") {
+                                            try {
+                                                new ArrayBuffer(64 * 1024 * 1024).transfer(0);
+                                            }
+                                            catch { }
+                                        }
                                     };
                                 }
                                 const dbName = batch.dbName || "fex-wasm-code-cache";
@@ -2383,6 +2389,12 @@ def patch_compiled_index_js(index_text):
                                             catch { }
                                         }
                                         dbs.clear();
+                                        if (typeof ArrayBuffer === "function" && typeof ArrayBuffer.prototype.transfer === "function") {
+                                            try {
+                                                new ArrayBuffer(64 * 1024 * 1024).transfer(0);
+                                            }
+                                            catch { }
+                                        }
                                     };
                                 }
                                 const hydratePromises = globalThis.__fexCodeCacheHostHydratePromises;
