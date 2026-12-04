@@ -2838,3 +2838,40 @@ test("prepare-acceptance-variant.py --profile wow64-probe --wow64-mode gui --inc
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --include-wow64 fails fast if libwine_*_i386.deb is missing and base lacks i386-windows/ntdll.dll", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-missing-deb-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const emptyDebDir = path.join(tmpDir, "empty-debs");
+    fs.mkdirSync(emptyDebDir, { recursive: true });
+    const outImg = path.join(tmpDir, "wow64-missing.ext4");
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [
+            PREPARE_SCRIPT,
+            "--base",
+            baseImg,
+            "--output",
+            outImg,
+            "--profile",
+            "wow64-probe",
+            "--include-wow64",
+            "--wow64-mode",
+            "console",
+          ],
+          {
+            stdio: "pipe",
+            env: { ...process.env, PREPARE_VARIANT_WOW64_DEB_DIR: emptyDebDir },
+          },
+        );
+      },
+      (err) => /No libwine_\*_i386\.deb found for --include-wow64/i.test(String(err.stderr)),
+    );
+    assert.equal(fs.existsSync(outImg), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

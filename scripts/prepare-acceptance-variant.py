@@ -936,12 +936,20 @@ def main() -> None:
     include_wow64 = bool(args.include_wow64 or wow64_debs)
     repo_root = Path(__file__).resolve().parent.parent
     if include_wow64 and not wow64_debs:
-        for cand_dir in (
-            repo_root / ".swarm-tmp/w78-deb-cache/debs",
-            repo_root.parent / "w78-deb-cache/debs",
-            repo_root.parent / ".swarm-tmp/w78-deb-cache/debs",
-            Path("/tmp/w132c-wow64-debs"),
-        ):
+        wow64_deb_override = os.environ.get("PREPARE_VARIANT_WOW64_DEB_DIR", "").strip()
+        cand_dirs = (
+            (Path(wow64_deb_override),)
+            if wow64_deb_override
+            else (
+                repo_root / ".swarm-tmp/w78-deb-cache/debs",
+                repo_root.parent / "w78-deb-cache/debs",
+                repo_root.parent / ".swarm-tmp/w78-deb-cache/debs",
+                repo_root.parent.parent / ".swarm-tmp/w78-deb-cache/debs",
+                repo_root.parent.parent / "w78-deb-cache/debs",
+                Path("/tmp/w132c-wow64-debs"),
+            )
+        )
+        for cand_dir in cand_dirs:
             if cand_dir.is_dir():
                 found_debs = sorted(p for p in cand_dir.glob("libwine_*_i386.deb") if p.is_file())
                 if found_debs:
@@ -957,6 +965,8 @@ def main() -> None:
             repo_root / ".swarm-tmp/w78-deb-cache/dxvk-2.4.1.tar.gz",
             repo_root.parent / "w78-deb-cache/dxvk-2.4.1.tar.gz",
             repo_root.parent / ".swarm-tmp/w78-deb-cache/dxvk-2.4.1.tar.gz",
+            repo_root.parent.parent / ".swarm-tmp/w78-deb-cache/dxvk-2.4.1.tar.gz",
+            repo_root.parent.parent / "w78-deb-cache/dxvk-2.4.1.tar.gz",
         ):
             if cand_dxvk.is_file():
                 dxvk_tarball_path = cand_dxvk
@@ -969,6 +979,15 @@ def main() -> None:
 
     # Fail fast before cloning if debugfs is unavailable or disk space is insufficient.
     find_debugfs()
+    if include_wow64 and not wow64_debs and not args.dry_run:
+        has_i386_ntdll = ext4_path_exists(
+            base_path, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll"
+        ) or ext4_path_exists(base_path, "/usr/lib/i386-linux-gnu/wine/i386-windows/ntdll.dll")
+        if not has_i386_ntdll:
+            raise FileNotFoundError(
+                "No libwine_*_i386.deb found for --include-wow64 and base image lacks i386-windows/ntdll.dll "
+                "(pass --wow64-deb <path> or place libwine_*_i386.deb in .swarm-tmp/w78-deb-cache/debs or /tmp/w132c-wow64-debs)"
+            )
     free_bytes = shutil.disk_usage(out_path.parent).free
     min_free_override = int(os.environ.get("PREPARE_VARIANT_MIN_FREE_BYTES", "0") or 0)
     required_bytes = max(base_path.stat().st_size, min_free_override)
