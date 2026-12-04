@@ -977,6 +977,41 @@ void TestCompat32StoreAndLshrZeroExtendSequences() {
   assert(WrapExtendPairs == 2);
 }
 
+void TestBitCountAndBitManipulationSequences() {
+  using namespace CodeEmitter;
+
+  // 1. 32-bit FindLSB / TZCNT sentinel bit (OR 1ULL << 32; i64.ctz) ignores upper-32-bit garbage.
+  {
+    FunctionEmitter FE{{ValType::I64}};
+    FE.LocalGet(0);
+    FE.I64Const(static_cast<int64_t>(uint64_t {1} << 32));
+    FE.I64Or();
+    FE.I64Ctz();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. 32-bit POPCNT / CLZ masks with 0xffffffff before i64.popcnt / i64.clz.
+  {
+    FunctionEmitter FE{{ValType::I64}};
+    FE.LocalGet(0);
+    FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+    FE.I64And();
+    FE.I64Popcnt();
+    FE.LocalGet(0);
+    FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+    FE.I64And();
+    FE.I64Clz();
+    FE.I64Const(32);
+    FE.I64Sub();
+    FE.I64Add();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1000,6 +1035,7 @@ int main() {
   Test32BitCompatAddressAndStackWraparoundSequences();
   TestCompat32StringOpTruncationSequences();
   TestCompat32StoreAndLshrZeroExtendSequences();
+  TestBitCountAndBitManipulationSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
