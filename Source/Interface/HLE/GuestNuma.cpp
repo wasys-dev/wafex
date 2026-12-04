@@ -9,6 +9,7 @@
 #include <FEXCore/Core/CoreState.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,46 @@
 namespace {
 constexpr std::uint64_t MaxNumaNodesBits = 4096ULL * 8ULL;
 constexpr std::uint64_t MaxMovePagesCount = 1ULL << 20;
+constexpr std::size_t kStackMaskWords = 16; // 1024 NUMA nodes on stack
+constexpr std::size_t kStackMovePages = 16; // 16 pages on stack
+
+static_assert(sizeof(const void*) == sizeof(std::uint64_t));
+
+template<typename T, std::size_t StackCount>
+class NumaBuffer final {
+public:
+  void ResizeZero(std::size_t Count) {
+    if (Count == 0) {
+      Ptr = nullptr;
+      Size = 0;
+      return;
+    }
+    if (Count <= StackCount) {
+      Stack.fill(T {});
+      Ptr = Stack.data();
+      Size = Count;
+      return;
+    }
+    Heap.assign(Count, T {});
+    Ptr = Heap.data();
+    Size = Count;
+  }
+
+  T* data() noexcept { return Ptr; }
+  const T* data() const noexcept { return Ptr; }
+  std::size_t size() const noexcept { return Size; }
+  bool empty() const noexcept { return Size == 0; }
+  T& operator[](std::size_t Index) noexcept { return Ptr[Index]; }
+  const T& operator[](std::size_t Index) const noexcept { return Ptr[Index]; }
+
+private:
+  std::array<T, StackCount> Stack {};
+  std::vector<T> Heap;
+  T* Ptr {nullptr};
+  std::size_t Size {0};
+};
+
+using NumaMaskBuffer = NumaBuffer<unsigned long, kStackMaskWords>;
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
@@ -49,7 +90,7 @@ bool CopyToGuest(std::uint64_t GuestAddress, const void* HostSource, std::size_t
 }
 
 int ReadGuestNodemask(std::uint64_t GuestNodemask, std::uint64_t Maxnode, bool Is32Bit,
-                      std::vector<unsigned long>& HostMask, unsigned long*& OutHostPtr,
+                      NumaMaskBuffer& HostMask, unsigned long*& OutHostPtr,
                       std::uint64_t& OutHostMaxnode) {
   OutHostPtr = nullptr;
   OutHostMaxnode = Maxnode;
@@ -62,12 +103,13 @@ int ReadGuestNodemask(std::uint64_t GuestNodemask, std::uint64_t Maxnode, bool I
 
   const std::uint64_t NrBits = Maxnode - 1;
   const std::size_t HostWords = static_cast<std::size_t>((NrBits + (8 * sizeof(unsigned long)) - 1) / (8 * sizeof(unsigned long)));
-  HostMask.assign(std::max<std::size_t>(HostWords, 1), 0UL);
+  HostMask.ResizeZero(std::max<std::size_t>(HostWords, 1));
 
   if (NrBits > 0) {
     if (Is32Bit) {
       const std::size_t GuestWords = static_cast<std::size_t>((NrBits + 31) / 32);
-      std::vector<std::uint32_t> GuestMask32(GuestWords, 0);
+      NumaBuffer<std::uint32_t, kStackMaskWords * 2> GuestMask32;
+      GuestMask32.ResizeZero(GuestWords);
       if (!CopyFromGuest(GuestMask32.data(), GuestNodemask, GuestWords * sizeof(std::uint32_t))) {
         return EFAULT;
       }
@@ -89,14 +131,15 @@ int ReadGuestNodemask(std::uint64_t GuestNodemask, std::uint64_t Maxnode, bool I
 }
 
 int WriteGuestNodemask(std::uint64_t GuestNodemask, std::uint64_t Maxnode, bool Is32Bit,
-                       const std::vector<unsigned long>& HostMask) {
+                       const NumaMaskBuffer& HostMask) {
   if (GuestNodemask == 0 || Maxnode <= 1) {
     return 0;
   }
   const std::uint64_t NrBits = Maxnode - 1;
   if (Is32Bit) {
     const std::size_t GuestWords = static_cast<std::size_t>((NrBits + 31) / 32);
-    std::vector<std::uint32_t> GuestMask32(GuestWords, 0);
+    NumaBuffer<std::uint32_t, kStackMaskWords * 2> GuestMask32;
+    GuestMask32.ResizeZero(GuestWords);
     for (std::size_t i = 0; i < GuestWords; ++i) {
       const std::size_t HostIdx = i / 2;
       const std::uint64_t Shift = (i % 2) * 32U;
@@ -128,7 +171,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMbind(
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  std::vector<unsigned long> HostMask;
+  NumaMaskBuffer HostMask;
   unsigned long* HostMaskPtr = nullptr;
   std::uint64_t HostMaxnode = 0;
   const int MaskError = ReadGuestNodemask(GuestNodemask, Maxnode, Is32Bit, HostMask, HostMaskPtr, HostMaxnode);
@@ -155,7 +198,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetMempolicy(
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  std::vector<unsigned long> HostMask;
+  NumaMaskBuffer HostMask;
   unsigned long* HostMaskPtr = nullptr;
   std::uint64_t HostMaxnode = 0;
   const int MaskError = ReadGuestNodemask(GuestNodemask, Maxnode, Is32Bit, HostMask, HostMaskPtr, HostMaxnode);
@@ -183,12 +226,12 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetMempolicy(
 
   int HostMode = 0;
   int* HostModePtr = GuestModeOut != 0 ? &HostMode : nullptr;
-  std::vector<unsigned long> HostMask;
+  NumaMaskBuffer HostMask;
   unsigned long* HostMaskPtr = nullptr;
   if (GuestNodemaskOut != 0 && Maxnode > 0) {
     const std::uint64_t NrBits = Maxnode - 1;
     const std::size_t HostWords = static_cast<std::size_t>((NrBits + (8 * sizeof(unsigned long)) - 1) / (8 * sizeof(unsigned long)));
-    HostMask.assign(std::max<std::size_t>(HostWords, 1), 0UL);
+    HostMask.ResizeZero(std::max<std::size_t>(HostWords, 1));
     HostMaskPtr = HostMask.data();
   }
 
@@ -225,8 +268,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMigratePages(
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  std::vector<unsigned long> HostOldMask;
-  std::vector<unsigned long> HostNewMask;
+  NumaMaskBuffer HostOldMask;
+  NumaMaskBuffer HostNewMask;
   unsigned long* HostOldPtr = nullptr;
   unsigned long* HostNewPtr = nullptr;
   std::uint64_t HostMaxOld = 0;
@@ -263,14 +306,15 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMovePages(
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   const std::size_t PageCount = static_cast<std::size_t>(Count);
-  std::vector<const void*> HostPages;
-  std::vector<std::int32_t> HostNodes;
-  std::vector<std::int32_t> HostStatus;
+  NumaBuffer<const void*, kStackMovePages> HostPages;
+  NumaBuffer<std::int32_t, kStackMovePages> HostNodes;
+  NumaBuffer<std::int32_t, kStackMovePages> HostStatus;
 
   if (PageCount != 0) {
-    HostPages.resize(PageCount, nullptr);
+    HostPages.ResizeZero(PageCount);
     if (Is32Bit) {
-      std::vector<std::uint32_t> Pages32(PageCount);
+      NumaBuffer<std::uint32_t, kStackMovePages> Pages32;
+      Pages32.ResizeZero(PageCount);
       if (!CopyFromGuest(Pages32.data(), GuestPages, PageCount * sizeof(std::uint32_t))) {
         return ErrorResult(EFAULT);
       }
@@ -278,23 +322,19 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMovePages(
         HostPages[i] = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Pages32[i]));
       }
     } else {
-      std::vector<std::uint64_t> Pages64(PageCount);
-      if (!CopyFromGuest(Pages64.data(), GuestPages, PageCount * sizeof(std::uint64_t))) {
+      if (!CopyFromGuest(HostPages.data(), GuestPages, PageCount * sizeof(std::uint64_t))) {
         return ErrorResult(EFAULT);
-      }
-      for (std::size_t i = 0; i < PageCount; ++i) {
-        HostPages[i] = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Pages64[i]));
       }
     }
 
     if (GuestNodes != 0) {
-      HostNodes.resize(PageCount);
+      HostNodes.ResizeZero(PageCount);
       if (!CopyFromGuest(HostNodes.data(), GuestNodes, PageCount * sizeof(std::int32_t))) {
         return ErrorResult(EFAULT);
       }
     }
     if (GuestStatus != 0) {
-      HostStatus.resize(PageCount, 0);
+      HostStatus.ResizeZero(PageCount);
     }
   }
 
