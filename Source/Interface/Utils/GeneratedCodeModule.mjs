@@ -1,36 +1,29 @@
 // SPDX-License-Identifier: MIT
 
 const header = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const invalid = message => {
   throw new TypeError(`invalid generated code module: ${message}`);
 };
 
 class Reader {
-  constructor(bytes) {
+  constructor(bytes, offset = 0, end = bytes.byteLength) {
     this.bytes = bytes;
-    this.offset = 0;
+    this.offset = offset;
+    this.end = end;
   }
 
   get remaining() {
-    return this.bytes.byteLength - this.offset;
+    return this.end - this.offset;
   }
 
   byte() {
-    if (!this.remaining) invalid("unexpected end");
+    if (this.offset >= this.end) invalid("unexpected end");
     return this.bytes[this.offset++];
   }
 
-  take(length) {
-    if (length > this.remaining) invalid("truncated payload");
-    const offset = this.offset;
-    this.offset += length;
-    return this.bytes.subarray(offset, this.offset);
-  }
-
   skip(length) {
-    if (length > this.remaining) invalid("truncated payload");
+    if (length > this.end - this.offset) invalid("truncated payload");
     this.offset += length;
   }
 
@@ -85,18 +78,20 @@ class Reader {
     invalid("u32 overflow");
   }
 
-  name() {
-    const slice = this.take(this.u32());
-    return utf8.decode(
-      typeof SharedArrayBuffer === "function" && slice.buffer instanceof SharedArrayBuffer
-        ? new Uint8Array(slice)
-        : slice,
-    );
+  u64NonZero() {
+    let nonZero = false;
+    for (let i = 0; i < 10; i++) {
+      const byte = this.byte();
+      if (i === 9 && byte > 1) invalid("u64 overflow");
+      if ((byte & 127) !== 0) nonZero = true;
+      if (!(byte & 128)) return nonZero;
+    }
+    invalid("u64 overflow");
   }
 
   count() {
     const count = this.u32();
-    if (count > this.remaining) invalid("truncated vector");
+    if (count > this.end - this.offset) invalid("truncated vector");
     return count;
   }
 }
@@ -148,12 +143,12 @@ function readImports(section) {
       section.u32(); // The engine validates the helper's declared type.
       importedFunctions++;
     } else if (kind === 1 && isTable && !table) {
-      if (section.byte() !== 0x70 || section.byte() !== 4 || section.u32() !== 0) {
+      if (section.byte() !== 0x70 || section.byte() !== 4 || section.u64NonZero()) {
         invalid("expected the arena's zero-minimum funcref table64");
       }
       table = true;
     } else if (kind === 2 && isMemory && !memory) {
-      if (section.byte() !== 7 || section.u32() !== 0 || section.u32() === 0) {
+      if (section.byte() !== 7 || section.u64NonZero() || !section.u64NonZero()) {
         invalid("expected zero-minimum shared memory64 with a maximum");
       }
       memory = true;
@@ -172,13 +167,13 @@ function readImports(section) {
  */
 export function inspectGeneratedCode(bytes, functionCount) {
   if (!Number.isSafeInteger(functionCount) || functionCount <= 0) invalid("invalid block count");
+  if (!(bytes instanceof Uint8Array)) invalid("expected Uint8Array");
   if (bytes.byteLength < 8) invalid("wrong WebAssembly header");
   for (let i = 0; i < 8; i++) {
     if (bytes[i] !== header[i]) invalid("wrong WebAssembly header");
   }
-  const source = new Reader(bytes);
-  source.offset = 8;
-  const section = new Reader(bytes);
+  const source = new Reader(bytes, 8, bytes.byteLength);
+  const section = new Reader(bytes, 0, 0);
   let previousSection = 0;
   let importedFunctions;
   let blockTypes;
@@ -187,8 +182,11 @@ export function inspectGeneratedCode(bytes, functionCount) {
   let code = false;
   while (source.remaining) {
     const id = source.byte();
-    section.bytes = source.take(source.u32());
-    section.offset = 0;
+    const sectionLen = source.u32();
+    if (sectionLen > source.remaining) invalid("truncated payload");
+    section.offset = source.offset;
+    section.end = source.offset + sectionLen;
+    source.offset = section.end;
     if (id === 0) continue;
     if (id <= previousSection) invalid("duplicate or out-of-order section");
     previousSection = id;
