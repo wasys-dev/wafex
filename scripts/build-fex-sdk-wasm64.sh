@@ -389,8 +389,12 @@ printf 'SDK maximum memory: %s pages (%s bytes)\n' "$maximum_memory_pages" "$mem
 printf 'Build output: %s\n' "$build_dir"
 printf 'Install prefix: %s\n' "$install_prefix"
 
+sjlj_nolto_include="$script_dir/../cmake/wasm64-sjlj-nolto.cmake"
+sjlj_nolto_include="$(realpath -e -- "$sjlj_nolto_include")"
+
 cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$source_dir/Data/CMake/toolchain_wasm64.cmake" \
+  -DCMAKE_PROJECT_FEX_INCLUDE:FILEPATH="$sjlj_nolto_include" \
   -DFEX_WASM64_SDK_ROOT:PATH="$sdk_root" \
   -DFEX_WASM_MAX_MEMORY_PAGES:STRING="$maximum_memory_pages" \
   "${thunkgen_option[@]}" \

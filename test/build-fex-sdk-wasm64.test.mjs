@@ -127,6 +127,11 @@ test("build-fex-sdk-wasm64.sh wires --shared-guest-vfork and --borrowed-fork-mus
     );
     const updatedLogText = fs.readFileSync(cmakeLog, "utf8");
     assert.match(updatedLogText, /-DCMAKE_INSTALL_PREFIX:PATH=\/opt\/fex-emu\b/);
+    assert.match(updatedLogText, /-DCMAKE_PROJECT_FEX_INCLUDE:FILEPATH=.*cmake\/wasm64-sjlj-nolto\.cmake\b/);
+    const sjljText = fs.readFileSync(path.join(REPO_ROOT, "cmake", "wasm64-sjlj-nolto.cmake"), "utf8");
+    assert.match(sjljText, /FEXCore\/Source\/Utils\/LongJump\.cpp/);
+    assert.match(sjljText, /Source\/Tools\/LinuxEmulation\/LinuxSyscalls\/Utils\/Threads\.cpp/);
+    assert.match(sjljText, /-fno-lto/);
 
     const missingMusl = spawnSync(
       "bash",

@@ -2,9 +2,9 @@
 #pragma once
 
 #include "Interface/Core/CPUBackend.h"
+#include "Interface/Core/JIT/IRCompiler.h"
 #include "Interface/Core/JIT/Relocations.h"
 
-#include <FEXWasm/Backend.h>
 #include <FEXCore/fextl/memory.h>
 #include <FEXCore/fextl/unordered_map.h>
 #include <FEXCore/fextl/vector.h>
