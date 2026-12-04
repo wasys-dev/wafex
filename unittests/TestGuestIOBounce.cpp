@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestFileReadSync.h"
 #include "FEXWasm/GuestIOBounce.h"
+#include "Interface/HLE/ClassicBPF.cpp"
 
 #include <cassert>
 #include <cstddef>
@@ -91,6 +92,31 @@ int main() {
   assert(!FEX::HLE::ShouldProbeDirectIOForMode(S_IFCHR | 0600));
   assert(FEX::HLE::ShouldProbeDirectIOForMode(S_IFREG | 0600));
   assert(FEX::HLE::ShouldProbeDirectIOForMode(S_IFBLK | 0600));
+
+  // 8. ValidateSeccompBPF handles <= 128 (stack) and > 128 (heap) instruction filters.
+  {
+    const sock_filter RetAllow = {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW};
+    const sock_filter Noop = {BPF_LD | BPF_W | BPF_ABS, 0, 0, 0};
+
+    std::vector<sock_filter> SmallFilter(2, Noop);
+    SmallFilter.back() = RetAllow;
+    assert(FEXCore::CPU::ValidateSeccompBPF(SmallFilter) == 0);
+
+    std::vector<sock_filter> BoundaryFilter(128, Noop);
+    BoundaryFilter.back() = RetAllow;
+    assert(FEXCore::CPU::ValidateSeccompBPF(BoundaryFilter) == 0);
+
+    std::vector<sock_filter> LargeFilter(200, Noop);
+    LargeFilter.back() = RetAllow;
+    assert(FEXCore::CPU::ValidateSeccompBPF(LargeFilter) == 0);
+
+    std::vector<sock_filter> BadLargeFilter(200, Noop);
+    BadLargeFilter[150] = {BPF_LD | BPF_W | BPF_MEM, 0, 0, 0};
+    BadLargeFilter.back() = RetAllow;
+    assert(FEXCore::CPU::ValidateSeccompBPF(BadLargeFilter) == -EINVAL);
+
+    assert(FEXCore::CPU::ValidateSeccompBPF({}) == -EINVAL);
+  }
 
   return 0;
 }
