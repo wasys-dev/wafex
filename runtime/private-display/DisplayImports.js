@@ -503,6 +503,8 @@ export function createDisplayImports({
   const sharedInputWords = sharedInputViews?.words ?? null;
   const sharedInputIsSab = sharedInputViews?.isSab ?? false;
   let lastClipboardText = "";
+  let lastEncodedClipboardText = "";
+  let lastEncodedClipboardBytes = new Uint8Array(0);
   const surfaces = new Map();
   const eventQueue = [];
   let pollEventsCalls = 0;
@@ -760,12 +762,12 @@ export function createDisplayImports({
     ) {
       cachedRingBuffer = buffer;
       cachedRingAddr = addr;
-      cachedRingBytes = minBytes;
+      cachedRingBytes = buffer.byteLength - addr;
       cachedRingView = new DataView(buffer, addr);
-      cachedRingI32 = null;
+      cachedRingI32 = (addr & 3) === 0 ? new Int32Array(buffer, addr, cachedRingBytes >>> 2) : null;
     }
     const view = cachedRingView;
-    const rawCapacity = view.getUint32(8, true);
+    const rawCapacity = cachedRingI32 ? (cachedRingI32[2] >>> 0) : view.getUint32(8, true);
     const capacity = rawCapacity || FEX_DISP_EVENT_RING_CAPACITY;
     const totalRingBytes = FEX_DISP_EVENT_RING_HEADER_BYTES + capacity * FEX_DISP_EVENT_BYTES;
     const fullBuffer = refreshSharedMemory(memory, addr + totalRingBytes);
@@ -775,7 +777,7 @@ export function createDisplayImports({
     if (
       cachedRingBuffer !== fullBuffer ||
       cachedRingAddr !== addr ||
-      cachedRingBytes !== totalRingBytes
+      cachedRingView.byteLength < totalRingBytes
     ) {
       cachedRingBuffer = fullBuffer;
       cachedRingAddr = addr;
@@ -900,7 +902,11 @@ export function createDisplayImports({
     if (cap < 0) return -EINVAL;
     const sharedText = readClipboardFromSharedBuffer(clipboardBuffer);
     const text = sharedText || lastClipboardText;
-    const encoded = TEXT_ENCODER.encode(text);
+    if (text !== lastEncodedClipboardText) {
+      lastEncodedClipboardText = text;
+      lastEncodedClipboardBytes = text.length > 0 ? TEXT_ENCODER.encode(text) : new Uint8Array(0);
+    }
+    const encoded = lastEncodedClipboardBytes;
     if (cap === 0) return encoded.byteLength;
     const writeLen = Math.min(cap, encoded.byteLength);
     const buffer = refreshSharedMemory(memory, addr + writeLen);
@@ -942,6 +948,8 @@ export function createDisplayImports({
     cachedMemBuffer = null;
     cachedMemU8 = null;
     cachedClipboardScratch = null;
+    lastEncodedClipboardText = "";
+    lastEncodedClipboardBytes = new Uint8Array(0);
   }
 
   function getSurface(handle) {
