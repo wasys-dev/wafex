@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestXattrAt.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestPath.h"
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
@@ -32,13 +33,6 @@ namespace {
   static_assert(offsetof(XattrArgs, value) == 0);
   static_assert(offsetof(XattrArgs, size) == 8);
   static_assert(offsetof(XattrArgs, flags) == 12);
-
-  struct FreeBuffer {
-    void operator()(std::byte* Buffer) const noexcept {
-      std::free(Buffer);
-    }
-  };
-  using BounceBuffer = std::unique_ptr<std::byte, FreeBuffer>;
 
   uint64_t ErrorResult(int Error) noexcept {
     return static_cast<uint64_t>(-static_cast<int64_t>(Error));
@@ -130,22 +124,24 @@ namespace {
     return HostName[0] == '\0' ? ERANGE : 0;
   }
 
-  uint64_t CopyXattrValue(uint64_t GuestValue, uint32_t Size, BounceBuffer& Value) noexcept {
+  uint64_t CopyXattrValue(uint64_t GuestValue, uint32_t Size, std::byte* StackBuffer, std::size_t StackCapacity,
+                          GuestIOBounceBuffer& HeapValue, std::byte*& OutValue) noexcept {
     if (Size > XATTR_SIZE_MAX) {
       return ErrorResult(E2BIG);
     }
     if (Size == 0) {
+      OutValue = nullptr;
       return 0;
     }
     if (!ValidUserRange(GuestValue, Size)) {
       return ErrorResult(EFAULT);
     }
 
-    Value.reset(static_cast<std::byte*>(std::malloc(Size)));
-    if (!Value) {
+    OutValue = SelectGuestIOBounceBuffer(Size, nullptr, StackBuffer, StackCapacity, HeapValue);
+    if (!OutValue) {
       return ErrorResult(ENOMEM);
     }
-    if (FEXWasmCopyFromUser(Value.get(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestValue)), Size) != 0) {
+    if (FEXWasmCopyFromUser(OutValue, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestValue)), Size) != 0) {
       return ErrorResult(EFAULT);
     }
     return 0;
@@ -251,14 +247,16 @@ uint64_t FEXWasmSetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
     return ErrorResult(E2BIG);
   }
 
-  BounceBuffer Value {nullptr};
-  const uint64_t ValueError = CopyXattrValue(Args.value, Args.size, Value);
+  std::byte StackValue[kGuestIOStackBounceSize];
+  GuestIOBounceBuffer HeapValue {nullptr};
+  std::byte* Value = nullptr;
+  const uint64_t ValueError = CopyXattrValue(Args.value, Args.size, StackValue, sizeof(StackValue), HeapValue, Value);
   if (ValueError != 0) {
     return ValueError;
   }
 
   XattrArgs HostArgs = Args;
-  HostArgs.value = Args.size == 0 ? 0 : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(Value.get()));
+  HostArgs.value = Args.size == 0 ? 0 : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(Value));
   char HostPath[PATH_MAX];
   if (GuestPath != 0) {
     const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
@@ -299,16 +297,19 @@ uint64_t FEXWasmGetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
   }
 
   const std::size_t Amount = Args.size < XattrBufferLimit ? Args.size : XattrBufferLimit;
-  BounceBuffer Value {nullptr};
+  std::byte DummyValue {};
+  std::byte StackValue[kGuestIOStackBounceSize];
+  GuestIOBounceBuffer HeapValue {nullptr};
+  std::byte* Value = nullptr;
   if (Amount != 0) {
-    Value.reset(static_cast<std::byte*>(std::malloc(Amount)));
+    Value = SelectGuestIOBounceBuffer(Amount, &DummyValue, StackValue, sizeof(StackValue), HeapValue);
     if (!Value) {
       return ErrorResult(ENOMEM);
     }
   }
 
   XattrArgs HostArgs = Args;
-  HostArgs.value = Amount == 0 ? 0 : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(Value.get()));
+  HostArgs.value = Amount == 0 ? 0 : static_cast<uint64_t>(reinterpret_cast<uintptr_t>(Value));
   char HostPath[PATH_MAX];
   if (GuestPath != 0) {
     const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
@@ -325,7 +326,7 @@ uint64_t FEXWasmGetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
   if (Amount == 0) {
     return Result;
   }
-  return CopyXattrResult(Args.value, Result, Amount, Value.get());
+  return CopyXattrResult(Args.value, Result, Amount, Value);
 }
 
 uint64_t FEXWasmListxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,
@@ -340,9 +341,12 @@ uint64_t FEXWasmListxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Ma
   }
 
   const std::size_t Amount = Size < XattrBufferLimit ? static_cast<std::size_t>(Size) : XattrBufferLimit;
-  BounceBuffer List {nullptr};
+  std::byte DummyList {};
+  std::byte StackList[kGuestIOStackBounceSize];
+  GuestIOBounceBuffer HeapList {nullptr};
+  std::byte* List = nullptr;
   if (Amount != 0) {
-    List.reset(static_cast<std::byte*>(std::malloc(Amount)));
+    List = SelectGuestIOBounceBuffer(Amount, &DummyList, StackList, sizeof(StackList), HeapList);
     if (!List) {
       return ErrorResult(ENOMEM);
     }
@@ -352,19 +356,19 @@ uint64_t FEXWasmListxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Ma
   if (GuestPath != 0) {
     const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
     if (PathError != 0) {
-      return RawListxattrAt(DFD, RawPathCopyFailurePointer(PathError, HostPath), AtFlags, Amount == 0 ? 0UL : HostPointer(List.get()), Amount);
+      return RawListxattrAt(DFD, RawPathCopyFailurePointer(PathError, HostPath), AtFlags, Amount == 0 ? 0UL : HostPointer(List), Amount);
     }
   }
 
   const uint64_t Result = HostResult(Manager->ListxattrAt(DFD, GuestPath == 0 ? nullptr : HostPath, AtFlags,
-                                                          Amount == 0 ? nullptr : reinterpret_cast<char*>(List.get()), Amount));
+                                                          Amount == 0 ? nullptr : reinterpret_cast<char*>(List), Amount));
   if (Result > static_cast<uint64_t>(INT64_MAX)) {
     return Result;
   }
   if (Amount == 0) {
     return Result;
   }
-  return CopyXattrResult(GuestList, Result, Amount, List.get());
+  return CopyXattrResult(GuestList, Result, Amount, List);
 }
 
 uint64_t FEXWasmRemovexattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager, int32_t DFD, uint64_t GuestPath, uint32_t AtFlags,

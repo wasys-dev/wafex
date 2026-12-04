@@ -316,5 +316,29 @@ int main() {
     assert(FEX::HLE::CopyGuestPathChunked(UINT64_MAX - 1, EmptyOut, 16, TooLongCopy) == EFAULT);
   }
 
+  // 14. Directory / xattr stack-bounce fast path avoids heap allocation up to 4 KiB.
+  {
+    constexpr std::uint32_t kMaxBatchBytes = 64 * 1024;
+    auto SelectDirBatch = [&](std::uint32_t Count, std::byte* Dummy, std::byte* Stack, std::size_t StackCap,
+                              FEX::HLE::GuestIOBounceBuffer& Heap) noexcept {
+      const std::uint32_t Batch = Count < kMaxBatchBytes ? Count : kMaxBatchBytes;
+      return FEX::HLE::SelectGuestIOBounceBuffer(static_cast<std::size_t>(Batch), Dummy, Stack, StackCap, Heap);
+    };
+
+    std::byte Dummy {};
+    std::byte Stack[FEX::HLE::kGuestIOStackBounceSize] {};
+    FEX::HLE::GuestIOBounceBuffer Heap {nullptr};
+
+    assert(SelectDirBatch(0, &Dummy, Stack, sizeof(Stack), Heap) == &Dummy && Heap == nullptr);
+    assert(SelectDirBatch(512, &Dummy, Stack, sizeof(Stack), Heap) == Stack && Heap == nullptr);
+    assert(SelectDirBatch(FEX::HLE::kGuestIOStackBounceSize, &Dummy, Stack, sizeof(Stack), Heap) == Stack && Heap == nullptr);
+
+    std::byte* Heap4097 = SelectDirBatch(FEX::HLE::kGuestIOStackBounceSize + 1, &Dummy, Stack, sizeof(Stack), Heap);
+    assert(Heap4097 != nullptr && Heap4097 != Stack && Heap.get() == Heap4097);
+
+    std::byte* HeapClamped = SelectDirBatch(1024 * 1024, &Dummy, Stack, sizeof(Stack), Heap);
+    assert(HeapClamped != nullptr && HeapClamped != Stack && Heap.get() == HeapClamped);
+  }
+
   return 0;
 }
