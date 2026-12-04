@@ -88,26 +88,33 @@ bool Is32BitABI(FEXWasmGuestFcntlABI ABI) noexcept {
   return ABI != FEXWasmGuestFcntlABI::X86_64;
 }
 
-bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::size_t Size, std::uint32_t Protection,
-                        FEXWasmGuestFcntlABI ABI) noexcept {
+bool IsValidGuestAddressABI(std::uint64_t Address, std::size_t Size, FEXWasmGuestFcntlABI ABI) noexcept {
   if (Size == 0) {
     return true;
   }
   if (Is32BitABI(ABI) && (Address > UINT32_MAX || Size > (std::uint64_t {1} << 32) - Address)) {
     return false;
   }
-  return Address <= UINTPTR_MAX && FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
+  return Address <= UINTPTR_MAX;
 }
 
-bool CopyFromGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, void* HostDestination, std::size_t Size,
+bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::size_t Size, std::uint32_t Protection,
+                        FEXWasmGuestFcntlABI ABI) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  return IsValidGuestAddressABI(Address, Size, ABI) && FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
+}
+
+bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination, std::size_t Size,
                    FEXWasmGuestFcntlABI ABI) noexcept {
-  return ValidateGuestRange(Frame, Address, Size, FEXCore::CPU::WasmGuestAddressSpace::Read, ABI) &&
+  return IsValidGuestAddressABI(Address, Size, ABI) &&
          FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
-bool CopyToGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, const void* HostSource, std::size_t Size,
+bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource, std::size_t Size,
                  FEXWasmGuestFcntlABI ABI) noexcept {
-  return ValidateGuestRange(Frame, Address, Size, FEXCore::CPU::WasmGuestAddressSpace::Write, ABI) &&
+  return IsValidGuestAddressABI(Address, Size, ABI) &&
          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 
