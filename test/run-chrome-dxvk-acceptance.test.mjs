@@ -3813,6 +3813,23 @@ print(json.dumps({
     assert.equal(startCheck.dispatch_after_ready, true);
     assert.equal(startCheck.finished_after_ok, true);
 
+    const compatPy = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+seq_640 = mod.build_input_probe_cdp_sequence({"x": 20.0, "y": 40.0, "width": 640.0, "height": 480.0})
+print(json.dumps({
+    "move_xy": [seq_640[0][1]["x"], seq_640[0][1]["y"]],
+    "d3d11_interactive_ok": mod.has_input_probe_finished(["D3D11_SCENE_INTERACTIVE_OK"], 0, interactive=True),
+    "d3d11_input_ok": mod.has_input_probe_finished(["D3D11_SCENE_INPUT_OK"], 0, interactive=True),
+}))
+`;
+    const compatCheck = JSON.parse(execFileSync("python3", ["-c", compatPy], { encoding: "utf8" }));
+    assert.deepEqual(compatCheck.move_xy, [148, 168]); // (20+128, 40+128) inside 640x480 window
+    assert.equal(compatCheck.d3d11_interactive_ok, true);
+    assert.equal(compatCheck.d3d11_input_ok, true);
+
     // Combined --bc3 --dynamic-vb --interactive pass + gpu_presents=0 & nonBgCount<=1 failure guards
     const comboPassIn = path.join(dir, "combo_pass.json");
     const comboPayload = mkPayload(["DX11_SCENE_INTERACTIVE_READY", "DX11_SCENE_INTERACTIVE_INPUT_OK key=1 move=1 click=1"]);
