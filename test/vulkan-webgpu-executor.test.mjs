@@ -8793,3 +8793,115 @@ test("VulkanWebGPUExecutor repacks unaligned multi-row mipmap COPY_BUFFER_TO_IMA
   assert.ok(passDescs[0].colorAttachments[0], "expected mip 2 view to match 16x16 render pass");
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor updates clear color and dynamic VB offsets across Frame 0 and post-input interactive BC3 frames", () => {
+  const passClearValues = [];
+  const setVbCalls = [];
+  const drawIndexedCalls = [];
+  const createdTexFormats = [];
+  const fakeDevice = {
+    features: new Set(["texture-compression-bc"]),
+    limits: { maxVertexBuffers: 8 },
+    createShaderModule: () => ({}),
+    createSampler: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (desc) => ({ desc, getBindGroupLayout: () => ({}) }),
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createTexture: (desc) => {
+      createdTexFormats.push(desc.format);
+      return {
+        width: desc.size[0],
+        height: desc.size[1],
+        depthOrArrayLayers: desc.size[2],
+        dimension: desc.dimension || "2d",
+        format: desc.format,
+        createView: () => ({}),
+        destroy: () => {},
+      };
+    },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: () => {},
+      copyBufferToTexture: () => {},
+      beginRenderPass: (desc) => {
+        passClearValues.push(desc.colorAttachments?.[0]?.clearValue ?? null);
+        return {
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setVertexBuffer: (slot, buf, off) => setVbCalls.push({ slot, off }),
+          setIndexBuffer: () => {},
+          drawIndexed: (ic, inst, fi, vo, finst) => drawIndexedCalls.push({ ic, inst, fi, vo, finst }),
+          end: () => {},
+        };
+      },
+      finish: () => ({}),
+    }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: () => {},
+      submit: () => {},
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 256, height: 256 },
+    format: "bgra8unorm",
+    nagaCompile: () => ({
+      wgsl: "@vertex fn vs_main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); } @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }",
+    }),
+  });
+
+  const validSpv = new Uint8Array(20);
+  new DataView(validSpv.buffer).setUint32(0, 0x07230203, true);
+  new DataView(validSpv.buffer).setUint32(4, 0x00010000, true);
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 256, height: 256, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: validSpv, stageHint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: validSpv, stageHint: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 1, setLayoutIds: [] },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, layoutId: 1, vsModuleId: 1, fsModuleId: 2, blendEnable: 1, depthEnable: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, vkFormat: 137, usage: 0x04, mipLevels: 1, imageType: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 11, imageId: 10, viewType: 1, vkFormat: 137, aspectMask: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 1024, usage: 0x02 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 128, usage: 0x02 },
+    // Frame 0: clear_bg + dynamic VB offset 0
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 0, data: new Uint8Array(128) },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, loadOp: 1, r: 0.0627, g: 0.1255, b: 0.251, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 2, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 3, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 36, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0 },
+    // Frame 1 (post-input active): clear_active + dynamic VB offset 128 -> 256 mid-pass
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 2, dstOffset: 128, data: new Uint8Array(256).fill(2) },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, loadOp: 1, r: 0.1, g: 0.75, b: 0.35, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 2, offsetBytes: 128 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 3, offsetBytes: 0, indexType: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 36, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 2, offsetBytes: 256 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 36, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 1 },
+  ]);
+
+  assert.ok(createdTexFormats.includes("bc3-rgba-unorm"));
+  assert.equal(passClearValues.length, 2);
+  assert.ok(Math.abs(passClearValues[0].b - 0.251) < 1e-3);
+  assert.ok(Math.abs(passClearValues[1].g - 0.75) < 1e-3);
+  assert.deepEqual(
+    setVbCalls.map((c) => [c.slot, c.off]),
+    [
+      [0, 0],
+      [0, 128],
+      [0, 256],
+    ],
+  );
+  assert.equal(drawIndexedCalls.length, 3);
+  ex.destroy();
+});
