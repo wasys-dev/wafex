@@ -1198,14 +1198,25 @@ export function createWebGPUBackend({
 /**
  * Normalize desktop GLSL (#version 330 core / #version 120) to WebGL2 GLSL ES 3.00.
  */
+const GLSL_CRLF_RE = /\r\n/g;
+const GLSL_VERSION_RE = /^#version\s+(\d+)(?:\s+(core|compatibility|es))?\s*\n/;
+const GLSL_PRECISION_FLOAT_RE = /\bprecision\s+(?:lowp|mediump|highp)\s+float\b/;
+const GLSL_ATTR_RE = /^\s*attribute\s+/gm;
+const GLSL_VARYING_RE = /^\s*varying\s+/gm;
+const GLSL_FRAG_COLOR_RE = /\bgl_FragColor\b/;
+const GLSL_FRAG_COLOR_GLOBAL_RE = /\bgl_FragColor\b/g;
+const GLSL_FEX_FRAG_COLOR_DECL_RE = /\bout\s+vec4\s+fex_FragColor\b/;
+const GLSL_LEADING_PRECISION_RE = /^(\s*precision\s+(?:lowp|mediump|highp)\s+float\s*;\s*\n)/;
+
 export function normalizeGlslTo300Es(source, shaderType) {
-  let out = source.replace(/\r\n/g, "\n").trimStart();
+  if (typeof source !== "string") return "";
+  let out = (source.includes("\r") ? source.replace(GLSL_CRLF_RE, "\n") : source).trimStart();
   const isFragment = shaderType === 0x8b30; // GL_FRAGMENT_SHADER
-  const versionMatch = out.match(/^#version\s+(\d+)(?:\s+(core|compatibility|es))?\s*\n/);
+  const versionMatch = out.match(GLSL_VERSION_RE);
   if (versionMatch) {
     const rest = out.slice(versionMatch[0].length);
     if (versionMatch[1] === "300" && versionMatch[2] === "es") {
-      if (isFragment && !/\bprecision\s+(?:lowp|mediump|highp)\s+float\b/.test(rest)) {
+      if (isFragment && !GLSL_PRECISION_FLOAT_RE.test(rest)) {
         return `#version 300 es\nprecision mediump float;\n${rest}`;
       }
       return out;
@@ -1213,12 +1224,12 @@ export function normalizeGlslTo300Es(source, shaderType) {
     out = rest;
   }
   if (!isFragment) {
-    out = out.replace(/^\s*attribute\s+/gm, "in ").replace(/^\s*varying\s+/gm, "out ");
+    out = out.replace(GLSL_ATTR_RE, "in ").replace(GLSL_VARYING_RE, "out ");
   } else {
-    out = out.replace(/^\s*varying\s+/gm, "in ");
-    if (/\bgl_FragColor\b/.test(out) && !/\bout\s+vec4\s+fex_FragColor\b/.test(out)) {
-      const replaced = out.replace(/\bgl_FragColor\b/g, "fex_FragColor");
-      const precMatch = replaced.match(/^(\s*precision\s+(?:lowp|mediump|highp)\s+float\s*;\s*\n)/);
+    out = out.replace(GLSL_VARYING_RE, "in ");
+    if (GLSL_FRAG_COLOR_RE.test(out) && !GLSL_FEX_FRAG_COLOR_DECL_RE.test(out)) {
+      const replaced = out.replace(GLSL_FRAG_COLOR_GLOBAL_RE, "fex_FragColor");
+      const precMatch = replaced.match(GLSL_LEADING_PRECISION_RE);
       if (precMatch) {
         out = `${precMatch[1]}out vec4 fex_FragColor;\n${replaced.slice(precMatch[0].length)}`;
       } else {
@@ -1226,7 +1237,7 @@ export function normalizeGlslTo300Es(source, shaderType) {
       }
     }
   }
-  const precision = isFragment && !/\bprecision\s+(?:lowp|mediump|highp)\s+float\b/.test(out)
+  const precision = isFragment && !GLSL_PRECISION_FLOAT_RE.test(out)
     ? "precision mediump float;\n"
     : "";
   return `#version 300 es\n${precision}${out}`;
@@ -1239,6 +1250,37 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
   if (!gl) throw new TypeError("createWebGL2Backend requires a WebGL2RenderingContext");
   const contexts = new Map();
   const decoder = new TextDecoder();
+
+  const getProg = (state, id) => {
+    if (id === state.mruProgId && state.mruProg !== null) return state.mruProg;
+    const v = state.programs.get(id);
+    if (v !== undefined) { state.mruProgId = id; state.mruProg = v; }
+    return v;
+  };
+  const getBuf = (state, id) => {
+    if (id === state.mruBufId && state.mruBuf !== null) return state.mruBuf;
+    const v = state.buffers.get(id);
+    if (v !== undefined) { state.mruBufId = id; state.mruBuf = v; }
+    return v;
+  };
+  const getTex = (state, id) => {
+    if (id === state.mruTexId && state.mruTex !== null) return state.mruTex;
+    const v = state.textures.get(id);
+    if (v !== undefined) { state.mruTexId = id; state.mruTex = v; }
+    return v;
+  };
+  const getVao = (state, id) => {
+    if (id === state.mruVaoId && state.mruVao !== null) return state.mruVao;
+    const v = state.vaos.get(id);
+    if (v !== undefined) { state.mruVaoId = id; state.mruVao = v; }
+    return v;
+  };
+  const getFbo = (state, id) => {
+    if (id === state.mruFboId && state.mruFbo !== null) return state.mruFbo;
+    const v = state.fbos.get(id);
+    if (v !== undefined) { state.mruFboId = id; state.mruFbo = v; }
+    return v;
+  };
 
   return {
     kind: "webgl2",
@@ -1289,6 +1331,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
         state.mruFbo = null;
         state.shaders.clear();
         state.programs.clear();
+        state.attachedPrograms.clear();
         state.buffers.clear();
         state.textures.clear();
         state.vaos.clear();
@@ -1307,6 +1350,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
         for (const f of state.fbos.values()) gl.deleteFramebuffer?.(f);
         state.shaders.clear();
         state.programs.clear();
+        state.attachedPrograms.clear();
         state.buffers.clear();
         state.textures.clear();
         state.vaos.clear();
@@ -1318,40 +1362,13 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
     executeBatch(ctx, commands) {
       const state = contexts.get(ctx.handle);
       if (!state) return;
-      const getProg = (id) => {
-        if (id === state.mruProgId && state.mruProg !== null) return state.mruProg;
-        const v = state.programs.get(id);
-        if (v !== undefined) { state.mruProgId = id; state.mruProg = v; }
-        return v;
-      };
-      const getBuf = (id) => {
-        if (id === state.mruBufId && state.mruBuf !== null) return state.mruBuf;
-        const v = state.buffers.get(id);
-        if (v !== undefined) { state.mruBufId = id; state.mruBuf = v; }
-        return v;
-      };
-      const getTex = (id) => {
-        if (id === state.mruTexId && state.mruTex !== null) return state.mruTex;
-        const v = state.textures.get(id);
-        if (v !== undefined) { state.mruTexId = id; state.mruTex = v; }
-        return v;
-      };
-      const getVao = (id) => {
-        if (id === state.mruVaoId && state.mruVao !== null) return state.mruVao;
-        const v = state.vaos.get(id);
-        if (v !== undefined) { state.mruVaoId = id; state.mruVao = v; }
-        return v;
-      };
-      const getFbo = (id) => {
-        if (id === state.mruFboId && state.mruFbo !== null) return state.mruFbo;
-        const v = state.fbos.get(id);
-        if (v !== undefined) { state.mruFboId = id; state.mruFbo = v; }
-        return v;
-      };
       for (const cmd of commands) {
         switch (cmd.type) {
           case FexGpuOpcode.VIEWPORT:
-            state.viewport = { x: cmd.x, y: cmd.y, width: cmd.width, height: cmd.height };
+            state.viewport.x = cmd.x;
+            state.viewport.y = cmd.y;
+            state.viewport.width = cmd.width;
+            state.viewport.height = cmd.height;
             if (cmd.width > 0 && cmd.height > 0 && canvas && (canvas.width !== cmd.width || canvas.height !== cmd.height)) {
               canvas.width = cmd.width;
               canvas.height = cmd.height;
@@ -1367,6 +1384,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             break;
           case FexGpuOpcode.CREATE_SHADER: {
             const s = gl.createShader(cmd.shaderType);
+            if (!s) break;
             const normalized = normalizeGlslTo300Es(decoder.decode(cmd.sourceBytes), cmd.shaderType);
             gl.shaderSource(s, normalized);
             gl.compileShader(s);
@@ -1400,13 +1418,13 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
           }
           case FexGpuOpcode.USE_PROGRAM:
             state.activeProgramId = cmd.programId;
-            gl.useProgram(getProg(cmd.programId) ?? null);
+            gl.useProgram(getProg(state, cmd.programId) ?? null);
             break;
           case FexGpuOpcode.CREATE_BUFFER: {
             if (cmd.bufferId === 0) {
               gl.bindBuffer(cmd.target, null);
             } else {
-              let b = getBuf(cmd.bufferId);
+              let b = getBuf(state, cmd.bufferId);
               if (!b) {
                 b = gl.createBuffer();
                 state.buffers.set(cmd.bufferId, b);
@@ -1419,7 +1437,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             break;
           }
           case FexGpuOpcode.BUFFER_DATA_STAGING: {
-            let b = getBuf(cmd.bufferId);
+            let b = getBuf(state, cmd.bufferId);
             if (!b) {
               b = gl.createBuffer();
               state.buffers.set(cmd.bufferId, b);
@@ -1433,7 +1451,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
           }
           case FexGpuOpcode.VERTEX_ATTRIB_PTR: {
             if (cmd.bufferId > 0) {
-              const b = getBuf(cmd.bufferId);
+              const b = getBuf(state, cmd.bufferId);
               if (b) {
                 state.boundArrayBuffer = cmd.bufferId;
                 gl.bindBuffer(0x8892, b);
@@ -1447,7 +1465,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             if (cmd.textureId === 0) {
               gl.bindTexture(cmd.target, null);
             } else {
-              let t = getTex(cmd.textureId);
+              let t = getTex(state, cmd.textureId);
               if (!t) {
                 t = gl.createTexture();
                 state.textures.set(cmd.textureId, t);
@@ -1459,7 +1477,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             break;
           }
           case FexGpuOpcode.TEX_IMAGE_STAGING: {
-            let t = getTex(cmd.textureId);
+            let t = getTex(state, cmd.textureId);
             if (!t) {
               t = gl.createTexture();
               state.textures.set(cmd.textureId, t);
@@ -1514,7 +1532,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             gl.scissor(cmd.x, cmd.y, cmd.width, cmd.height);
             break;
           case FexGpuOpcode.REGISTER_UNIFORM: {
-            const p = getProg(cmd.programId);
+            const p = getProg(state, cmd.programId);
             const name = decoder.decode(cmd.nameBytes);
             if (p && gl.getUniformLocation) {
               const loc = gl.getUniformLocation(p, name);
@@ -1556,7 +1574,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             if (cmd.vaoId === 0) {
               gl.bindVertexArray(null);
             } else {
-              let vao = getVao(cmd.vaoId);
+              let vao = getVao(state, cmd.vaoId);
               if (!vao) {
                 vao = gl.createVertexArray();
                 state.vaos.set(cmd.vaoId, vao);
@@ -1568,7 +1586,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             break;
           }
           case FexGpuOpcode.BIND_ATTRIB_LOCATION: {
-            const p = getProg(cmd.programId);
+            const p = getProg(state, cmd.programId);
             const name = decoder.decode(cmd.nameBytes);
             if (p && gl.bindAttribLocation) {
               gl.bindAttribLocation(p, cmd.index, name);
@@ -1593,7 +1611,7 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             if (cmd.fboId === 0) {
               gl.bindFramebuffer?.(cmd.target, null);
             } else {
-              let fbo = getFbo(cmd.fboId);
+              let fbo = getFbo(state, cmd.fboId);
               if (!fbo) {
                 fbo = gl.createFramebuffer?.();
                 state.fbos.set(cmd.fboId, fbo);
@@ -1605,12 +1623,12 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
             break;
           }
           case FexGpuOpcode.FRAMEBUFFER_TEXTURE_2D: {
-            const t = getTex(cmd.textureId) ?? null;
+            const t = getTex(state, cmd.textureId) ?? null;
             gl.framebufferTexture2D?.(cmd.target, cmd.attachment, cmd.textarget, t, cmd.level);
             break;
           }
           case FexGpuOpcode.TEX_SUB_IMAGE_STAGING: {
-            const t = getTex(cmd.textureId);
+            const t = getTex(state, cmd.textureId);
             if (t) gl.bindTexture?.(cmd.target, t);
             gl.texSubImage2D?.(
               cmd.target,
@@ -1627,14 +1645,14 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
           }
           case FexGpuOpcode.DELETE_RESOURCE: {
             if (cmd.kind === 1) {
-              const b = getBuf(cmd.id);
+              const b = getBuf(state, cmd.id);
               if (b) {
                 gl.deleteBuffer?.(b);
                 state.buffers.delete(cmd.id);
               }
               if (state.mruBufId === cmd.id) { state.mruBufId = -1; state.mruBuf = null; }
             } else if (cmd.kind === 2) {
-              const t = getTex(cmd.id);
+              const t = getTex(state, cmd.id);
               if (t) {
                 gl.deleteTexture?.(t);
                 state.textures.delete(cmd.id);
@@ -1647,21 +1665,21 @@ export function createWebGL2Backend({ gl, canvas, detail = "webgl2", onResize, o
                 state.shaders.delete(cmd.id);
               }
             } else if (cmd.kind === 4) {
-              const p = getProg(cmd.id);
+              const p = getProg(state, cmd.id);
               if (p) {
                 gl.deleteProgram?.(p);
                 state.programs.delete(cmd.id);
               }
               if (state.mruProgId === cmd.id) { state.mruProgId = -1; state.mruProg = null; }
             } else if (cmd.kind === 5) {
-              const v = getVao(cmd.id);
+              const v = getVao(state, cmd.id);
               if (v) {
                 gl.deleteVertexArray?.(v);
                 state.vaos.delete(cmd.id);
               }
               if (state.mruVaoId === cmd.id) { state.mruVaoId = -1; state.mruVao = null; }
             } else if (cmd.kind === 6) {
-              const f = getFbo(cmd.id);
+              const f = getFbo(state, cmd.id);
               if (f) {
                 gl.deleteFramebuffer?.(f);
                 state.fbos.delete(cmd.id);
