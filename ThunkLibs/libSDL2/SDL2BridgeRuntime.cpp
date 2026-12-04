@@ -9,6 +9,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -646,7 +647,7 @@ int SDL_SetRenderDrawColor(SDL_Renderer* renderer, uint8_t r, uint8_t g, uint8_t
 }
 
 SDL_Texture* SDL_CreateTexture(SDL_Renderer* renderer, uint32_t format, int access, int w, int h) {
-  if (!renderer || w <= 0 || h <= 0) {
+  if (!renderer || w <= 0 || h <= 0 || w > std::numeric_limits<int>::max() / 4) {
     SetErrorMessage("SDL_CreateTexture: invalid renderer or dimensions");
     return nullptr;
   }
@@ -673,7 +674,8 @@ int SDL_UpdateTexture(SDL_Texture* texture, const SDL_Rect* rect, const void* pi
   SDL_Rect target{0, 0, texture->w, texture->h};
   if (rect) {
     if (rect->x < 0 || rect->y < 0 || rect->w <= 0 || rect->h <= 0 ||
-        rect->x + rect->w > texture->w || rect->y + rect->h > texture->h) {
+        rect->x > texture->w || rect->y > texture->h ||
+        rect->w > texture->w - rect->x || rect->h > texture->h - rect->y) {
       SetErrorMessage("SDL_UpdateTexture: rect out of bounds");
       return -1;
     }
@@ -1279,6 +1281,11 @@ SDL_Surface* SDL_CreateRGBSurface(uint32_t flags, int width, int height, int dep
   }
   const int bpp = depth > 0 ? depth : 32;
   const int bytes_pp = std::max(1, (bpp + 7) / 8);
+  if (width > std::numeric_limits<int>::max() / bytes_pp) {
+    std::free(surf);
+    std::free(fmt);
+    return nullptr;
+  }
   const int pitch = width * bytes_pp;
   void* pixels = std::calloc(static_cast<size_t>(height) * static_cast<size_t>(pitch), 1);
   if (!pixels) {
