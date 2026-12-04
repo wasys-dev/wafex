@@ -6,13 +6,14 @@ This repository (`fex-wasm-jit`) includes adaptations of ideas and utilities fro
 
 ## 1. pithings/unkernel (`js/core/*` SDK)
 
-- **Source**: `https://github.com/pithings/unkernel` (`js/core/jit.ts`, `js/core/opfs-disk.ts`, `js/core/sound-ring.ts` — MIT-licensed `js/core/*` SDK)
+- **Source**: `https://github.com/pithings/unkernel` (`js/core/jit.ts`, `js/core/opfs-disk.ts`, `js/core/sound-ring.ts`, `js/core/vk-formats.ts` — MIT-licensed `js/core/*` SDK)
 - **License**: MIT License
 - **Copyright**: `Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>`
 - **Adapted Patterns**:
   - `js/core/jit.ts`: V8 GC pressure nudging via `FinalizationRegistry` + `ArrayBuffer.transfer(0)` (`PersistentCodeCache.mjs`, `GeneratedCodeArena.mjs`).
   - `js/core/opfs-disk.ts`: OPFS sparse-extent / capacity-truncate hygiene and `dirtySinceFlush` clean-handle flush skipping (`OpfsBlockDevice.js`, `OpfsBlockWorker.js`).
   - `js/core/sound-ring.ts`: SPSC audio queued-frame delay tracking, underrun accounting, and clean stop-drain reset (`WebAudioPlayer.js`).
+  - `js/core/vk-formats.ts`: Extended `VkFormat` to WebGPU texture format & texel byte-size mappings (`VulkanWebGPUExecutor.js`).
 - **Scope Note**: Only MIT-licensed `js/core/*` SDK patterns listed above are adapted. GPL-2.0-or-later portions of `pithings/unkernel` are **NOT** included or copied in this repository.
 
 ```text
@@ -41,12 +42,12 @@ SOFTWARE.
 
 ---
 
-## 2. tidemarksh/tidemark (`packages/engine/*`)
+## 2. tidemarksh/tidemark (`packages/engine/*`, `crates/io/gpu/vulkan`)
 
-- **Source**: `https://github.com/tidemarksh/tidemark` (`packages/engine/src/index.ts` and `packages/engine/*`)
+- **Source**: `https://github.com/tidemarksh/tidemark` (`packages/engine/src/index.ts`, `crates/io/gpu/vulkan`)
 - **License**: Dual-licensed `MIT OR Apache-2.0` (used in this repository under the **MIT License**)
 - **Copyright**: `Copyright (c) Tidemark contributors`
-- **Scope Note**: Adapted patterns include `FinalizationRegistry`-based GC tracking / pressure nudging, idle module eviction, and growable `SharedArrayBuffer` / cross-worker `WebAssembly.Module` sharing.
+- **Scope Note**: Adapted patterns include `FinalizationRegistry`-based GC tracking / pressure nudging, idle module eviction, growable `SharedArrayBuffer` / cross-worker `WebAssembly.Module` sharing, and Vulkan-to-WebGPU format/upload patterns (`VulkanWebGPUExecutor.js`).
 
 ```text
 MIT License
