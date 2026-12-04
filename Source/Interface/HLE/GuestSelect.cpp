@@ -58,9 +58,16 @@ long HostAddress(const void* Pointer) noexcept {
   return static_cast<long>(reinterpret_cast<std::uintptr_t>(Pointer));
 }
 
+bool GuestRangeFits(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
+}
+
 int CopyGuestFDSetIn(GuestFDSet& Set, std::size_t Size) noexcept {
   if (Set.GuestAddress == 0 || Size == 0) {
     return 0;
+  }
+  if (!GuestRangeFits(Set.GuestAddress, Size)) {
+    return EFAULT;
   }
 
   void* Buffer {};
@@ -81,6 +88,9 @@ int CopyGuestFDSetOut(GuestFDSet& Set, std::size_t Size) noexcept {
   if (Set.GuestAddress == 0 || Size == 0) {
     return 0;
   }
+  if (!GuestRangeFits(Set.GuestAddress, Size)) {
+    return EFAULT;
+  }
 
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), Set.Data, Size);
 }
@@ -89,12 +99,18 @@ int CopyGuestTimevalIn(std::uint64_t GuestAddress, struct timeval& HostTimeout) 
   if (GuestAddress == 0) {
     return 0;
   }
+  if (!GuestRangeFits(GuestAddress, sizeof(HostTimeout))) {
+    return EFAULT;
+  }
   return FEXWasmCopyFromUser(&HostTimeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(HostTimeout));
 }
 
 int CopyGuestTimevalOut(std::uint64_t GuestAddress, const struct timeval& HostTimeout) noexcept {
   if (GuestAddress == 0) {
     return 0;
+  }
+  if (!GuestRangeFits(GuestAddress, sizeof(HostTimeout))) {
+    return EFAULT;
   }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), &HostTimeout, sizeof(HostTimeout));
 }
@@ -273,6 +289,9 @@ int CopyGuestFDSet32In(GuestFDSet32& Set, std::size_t GuestWordCount, std::size_
   }
 
   const std::size_t GuestSize = GuestWordCount * sizeof(std::uint32_t);
+  if (!GuestRangeFits(Set.GuestAddress, GuestSize)) {
+    return EFAULT;
+  }
   const std::size_t HostSize = HostWordCount * sizeof(std::uint64_t);
   std::array<std::uint32_t, kStackFDSetWords * 2> StackGuestWords {};
   OwnedBuffer HeapGuestWords {nullptr, &std::free};
@@ -321,6 +340,10 @@ int CopyGuestFDSet32Out(GuestFDSet32& Set, std::size_t GuestWordCount) noexcept 
   if (Set.GuestAddress == 0 || GuestWordCount == 0) {
     return 0;
   }
+  const std::size_t GuestSize = GuestWordCount * sizeof(std::uint32_t);
+  if (!GuestRangeFits(Set.GuestAddress, GuestSize)) {
+    return EFAULT;
+  }
 
   std::array<std::uint32_t, kStackFDSetWords * 2> StackGuestWords {};
   OwnedBuffer HeapGuestWords {nullptr, &std::free};
@@ -328,7 +351,7 @@ int CopyGuestFDSet32Out(GuestFDSet32& Set, std::size_t GuestWordCount) noexcept 
   if (GuestWordCount <= StackGuestWords.size()) {
     GuestBuf = StackGuestWords.data();
   } else {
-    GuestBuf = std::malloc(GuestWordCount * sizeof(std::uint32_t));
+    GuestBuf = std::malloc(GuestSize);
     if (!GuestBuf) {
       return ENOMEM;
     }
@@ -341,8 +364,7 @@ int CopyGuestFDSet32Out(GuestFDSet32& Set, std::size_t GuestWordCount) noexcept 
     const std::uint64_t HostWord = Host[Index / 2];
     Guest[Index] = static_cast<std::uint32_t>(HostWord >> ((Index & 1) * 32));
   }
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), GuestBuf,
-                           GuestWordCount * sizeof(std::uint32_t));
+  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), GuestBuf, GuestSize);
 }
 
 int ConvertTimeval32ToTimespec(const GuestTimeval32& Guest, struct timespec& Host) noexcept {
@@ -381,6 +403,9 @@ std::uint64_t RunSelect32(std::int32_t NFDS, std::uint64_t GuestReadFDs, std::ui
   struct timespec KernelTimeout {};
   if (GuestTimeout != 0) {
     GuestTimeval32 GuestTimeval {};
+    if (!GuestRangeFits(GuestTimeout, sizeof(GuestTimeval))) {
+      return ErrorResult(EFAULT);
+    }
     const int CopyError = FEXWasmCopyFromUser(
       &GuestTimeval, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(GuestTimeval));
     if (CopyError != 0) {
@@ -435,8 +460,10 @@ std::uint64_t RunSelect32(std::int32_t NFDS, std::uint64_t GuestReadFDs, std::ui
 
   if (GuestTimeout != 0) {
     const GuestTimeval32 GuestTimeval = ConvertTimespecToTimeval32(KernelTimeout);
-    const int TimeoutCopyError = FEXWasmCopyToUser(
-      reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)), &GuestTimeval, sizeof(GuestTimeval));
+    const int TimeoutCopyError = GuestRangeFits(GuestTimeout, sizeof(GuestTimeval))
+                                   ? FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)), &GuestTimeval,
+                                                       sizeof(GuestTimeval))
+                                   : EFAULT;
     if (OutputError == 0) {
       OutputError = TimeoutCopyError;
     }
@@ -466,6 +493,9 @@ FEXWasmGuestSelectArgs32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   GuestSelectArgs32 Args {};
+  if (!GuestRangeFits(GuestSelectArgs, sizeof(Args))) {
+    return ErrorResult(EFAULT);
+  }
   const int CopyError = FEXWasmCopyFromUser(
     &Args, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSelectArgs)), sizeof(Args));
   if (CopyError != 0) {

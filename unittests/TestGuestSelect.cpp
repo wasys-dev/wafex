@@ -152,6 +152,15 @@ int main() {
 
     assert(FEXWasmGuestSelectArgs32(nullptr, 0) == static_cast<std::uint64_t>(-EFAULT));
     assert(FEXWasmGuestSelectArgs32(&Frame, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSelectArgs32(&Frame, UINTPTR_MAX - 3) == static_cast<std::uint64_t>(-EFAULT));
+
+    // 7. UINTPTR_MAX wraparound on guest fd_set and timeval pointers fails fast with -EFAULT.
+    assert(FEXWasmGuestSelect(&Frame, 0, 0, 0, 0, UINTPTR_MAX - 3) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSelect(&Frame, 1, UINTPTR_MAX - 3, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSelect(&Frame, 1, 0, UINTPTR_MAX - 3, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSelect(&Frame, 1, 0, 0, UINTPTR_MAX - 3, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSelect32(&Frame, 0, 0, 0, 0, UINTPTR_MAX - 3) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSelect32(&Frame, 1, UINTPTR_MAX - 3, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
   }
 
   (void)::close(PipeFds[0]);
