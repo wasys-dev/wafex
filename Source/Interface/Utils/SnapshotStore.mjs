@@ -5,9 +5,18 @@
 const DEFAULT_DB_NAME = "fex-wasm-snapshots";
 const DEFAULT_STORE_NAME = "snapshots";
 const EMPTY_U8 = new Uint8Array(0);
+const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer === "function";
 
-function normalizeSnapshotBytes(bytes) {
+function normalizeSnapshotBytes(bytes, takeOwnership = false) {
   if (bytes instanceof Uint8Array) {
+    if (
+      takeOwnership &&
+      !(HAS_SHARED_ARRAY_BUFFER && bytes.buffer instanceof SharedArrayBuffer) &&
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength
+    ) {
+      return bytes;
+    }
     return new Uint8Array(bytes);
   }
   if (ArrayBuffer.isView(bytes)) {
@@ -15,7 +24,10 @@ function normalizeSnapshotBytes(bytes) {
     out.set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
     return out;
   }
-  if (bytes instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && bytes instanceof SharedArrayBuffer)) {
+  if (bytes instanceof ArrayBuffer) {
+    return new Uint8Array(bytes.slice(0));
+  }
+  if (HAS_SHARED_ARRAY_BUFFER && bytes instanceof SharedArrayBuffer) {
     const out = new Uint8Array(bytes.byteLength);
     out.set(new Uint8Array(bytes));
     return out;
@@ -37,7 +49,7 @@ function normalizeRecord(raw, now) {
   if (!Number.isSafeInteger(raw.totalBytes) || raw.totalBytes < 0) {
     throw new RangeError("SnapshotStore totalBytes must be a non-negative safe integer");
   }
-  const snapshotBytes = normalizeSnapshotBytes(raw.snapshotBytes);
+  const snapshotBytes = normalizeSnapshotBytes(raw.snapshotBytes, raw.takeOwnership === true);
   const updatedAtMs =
     typeof raw.updatedAtMs === "number" && Number.isFinite(raw.updatedAtMs)
       ? raw.updatedAtMs

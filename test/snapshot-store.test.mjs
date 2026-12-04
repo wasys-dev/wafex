@@ -385,3 +385,35 @@ test("SnapshotStore coalesces put+evict and deleteSnapshot into single IndexedDB
 
   await store.close();
 });
+
+test("SnapshotStore putSnapshot(takeOwnership: true) reuses exact standalone Uint8Array without copying", async () => {
+  const store = createSnapshotStore({ indexedDB: null });
+  await store.ready;
+
+  const owned = new Uint8Array([1, 2, 3, 4]);
+  const recOwned = await putSnapshot(store, {
+    diskId: "owned",
+    uid: "u1",
+    writeGeneration: 1,
+    totalBytes: 4096,
+    snapshotBytes: owned,
+    takeOwnership: true,
+  });
+  assert.equal(recOwned.snapshotBytes, owned);
+
+  // Sliced view still copies so backing buffer isn't retained oversized
+  const backing = new Uint8Array(16);
+  const sliced = backing.subarray(4, 8);
+  const recSliced = await putSnapshot(store, {
+    diskId: "sliced",
+    uid: "u2",
+    writeGeneration: 1,
+    totalBytes: 4096,
+    snapshotBytes: sliced,
+    takeOwnership: true,
+  });
+  assert.notEqual(recSliced.snapshotBytes, sliced);
+  assert.equal(recSliced.snapshotBytes.byteLength, 4);
+
+  await store.close();
+});
