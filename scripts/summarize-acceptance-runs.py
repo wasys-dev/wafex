@@ -768,6 +768,9 @@ def extract_run_row(
             val = hh_stats.get(hh_src)
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 row[row_dst] = int(val)
+        pre_ms = hh_stats.get("precompileMs")
+        if isinstance(pre_ms, (int, float)) and not isinstance(pre_ms, bool):
+            row["host_hydrate_precompile_ms"] = float(pre_ms)
     cc_warn = _detect_warm_cache_hydration_timeout(summary)
     if cc_warn is not None:
         row["code_cache_warning"] = cc_warn
@@ -1189,6 +1192,9 @@ def _format_host_hydrate_cell(hh: object) -> str:
     pre = hh.get("precompiledModules")
     if isinstance(pre, (int, float)) and not isinstance(pre, bool):
         out += f"/pre={int(pre)}"
+    pre_ms = hh.get("precompileMs")
+    if isinstance(pre_ms, (int, float)) and not isinstance(pre_ms, bool):
+        out += f"/preMs={float(pre_ms):.1f}"
     return out
 
 

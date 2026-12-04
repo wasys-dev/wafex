@@ -900,6 +900,10 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             header += f" mod_shares={cc_sum['compiledModuleShares']}"
         if cc_sum.get("compiledModuleFallbacks") is not None:
             header += f" mod_fallbacks={cc_sum['compiledModuleFallbacks']}"
+        if cc_sum.get("precompiledModules") is not None:
+            header += f" precomp_mods={cc_sum['precompiledModules']}"
+        if cc_sum.get("precompileMs") is not None:
+            header += f" precomp_ms={cc_sum['precompileMs']}"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]
@@ -1360,6 +1364,8 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
     lazy_mats: list[int] = []
     mod_shares: list[int] = []
     mod_fallbacks: list[int] = []
+    precompiled_mods: list[int] = []
+    precompile_ms: list[float] = []
     for e in entries:
         lm = e.get("lazyMaterializations")
         if isinstance(lm, (int, float)) and not isinstance(lm, bool):
@@ -1381,6 +1387,10 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
                 mod_shares.append(int(hh["compiledModuleShares"]))
             if isinstance(hh.get("compiledModuleFallbacks"), (int, float)) and not isinstance(hh.get("compiledModuleFallbacks"), bool):
                 mod_fallbacks.append(int(hh["compiledModuleFallbacks"]))
+            if isinstance(hh.get("precompiledModules"), (int, float)) and not isinstance(hh.get("precompiledModules"), bool):
+                precompiled_mods.append(int(hh["precompiledModules"]))
+            if isinstance(hh.get("precompileMs"), (int, float)) and not isinstance(hh.get("precompileMs"), bool):
+                precompile_ms.append(float(hh["precompileMs"]))
     res: dict[str, object] = {}
     if lazy_mats:
         res["lazyMaterializations"] = max(lazy_mats)
@@ -1396,6 +1406,10 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
         res["compiledModuleShares"] = max(mod_shares)
     if mod_fallbacks:
         res["compiledModuleFallbacks"] = max(mod_fallbacks)
+    if precompiled_mods:
+        res["precompiledModules"] = max(precompiled_mods)
+    if precompile_ms:
+        res["precompileMs"] = max(precompile_ms)
     return res
 
 
@@ -1447,6 +1461,8 @@ def summarize_code_cache_stats(
         "gc_idle_drops",
         "compiledModuleShares",
         "compiledModuleFallbacks",
+        "precompiledModules",
+        "precompileMs",
     ):
         if pk in peaks:
             out[pk] = peaks[pk]

@@ -1822,6 +1822,7 @@ class AnalyzeBootProfileTests(unittest.TestCase):
                         "compiledModuleShares": 0,
                         "compiledModuleFallbacks": 0,
                         "precompiledModules": 0,
+                        "precompileMs": 0.0,
                         "lastRowCount": 24576,
                         "lastHydrateMs": 2127.0,
                     },
@@ -1843,6 +1844,7 @@ class AnalyzeBootProfileTests(unittest.TestCase):
                         "compiledModuleShares": 1200,
                         "compiledModuleFallbacks": 2,
                         "precompiledModules": 256,
+                        "precompileMs": 189.5,
                         "lastRowCount": 24576,
                         "lastHydrateMs": 450.0,
                     },
@@ -1852,7 +1854,7 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         b_rep = mod.parse_boot_log_text(b_log)
         o_rep = mod.parse_boot_log_text(o_log)
         self.assertIn(
-            "compiledModuleShares=`1200`, compiledModuleFallbacks=`2`, precompiledModules=`256`",
+            "compiledModuleShares=`1200`, compiledModuleFallbacks=`2`, precompiledModules=`256`, precompileMs=`189.5`",
             mod.format_markdown_report(o_rep),
         )
         comp = mod.compare_reports(b_rep, o_rep)
@@ -1862,7 +1864,8 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["host_hydrate_compiled_module_shares"]["delta"], 1200)
         self.assertEqual(rows["host_hydrate_compiled_module_fallbacks"]["delta"], 2)
         self.assertEqual(rows["host_hydrate_precompiled_modules"]["delta"], 256)
-        self.assertIn("rebuilds=1, modShares=1200, modFallbacks=2, precomp=256", mod.format_compare_markdown(comp))
+        self.assertEqual(rows["host_hydrate_precompile_ms"]["delta"], 189.5)
+        self.assertIn("rebuilds=1, modShares=1200, modFallbacks=2, precomp=256, precompMs=189.5", mod.format_compare_markdown(comp))
 
 
 if __name__ == "__main__":
