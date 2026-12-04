@@ -354,6 +354,7 @@ export function createWaylandCompositor({
           x: seat.pointerX,
           y: seat.pointerY,
         });
+        onPointerEvent?.({ kind: "frame", surfaceId });
       }
     }
 
@@ -683,6 +684,7 @@ export function createWaylandCompositor({
         x: seat.pointerX,
         y: seat.pointerY,
       });
+      onPointerEvent?.({ kind: "frame", surfaceId: fg });
     }
     return seat.pointerFocus;
   }
@@ -690,7 +692,6 @@ export function createWaylandCompositor({
   function dispatchInputEvent(ev) {
     if (!ev || typeof ev !== "object") return;
     const type = ev.type >>> 0;
-    const serial = nextSerial++;
     const time = (ev.timestampMs ?? ev.timestamp_ms ?? 0) >>> 0;
     const keyOrBtn = (ev.keyOrButton ?? ev.key_or_button ?? ev.code ?? 0) | 0;
     const mods = (ev.modifiers ?? 0) >>> 0;
@@ -707,7 +708,7 @@ export function createWaylandCompositor({
         onKeyboardEvent?.({
           kind: "key",
           surfaceId: seat.keyboardFocus,
-          serial,
+          serial: nextSerial++,
           time,
           key: keyOrBtn,
           state: 1,
@@ -720,7 +721,7 @@ export function createWaylandCompositor({
         onKeyboardEvent?.({
           kind: "key",
           surfaceId: seat.keyboardFocus,
-          serial,
+          serial: nextSerial++,
           time,
           key: keyOrBtn,
           state: 0,
@@ -738,6 +739,7 @@ export function createWaylandCompositor({
           x: seat.pointerX,
           y: seat.pointerY,
         });
+        onPointerEvent?.({ kind: "frame", surfaceId: seat.pointerFocus });
         break;
       case 5: // MOUSE_BUTTON_DOWN
       case 6: // MOUSE_BUTTON_UP
@@ -747,13 +749,14 @@ export function createWaylandCompositor({
         onPointerEvent?.({
           kind: "button",
           surfaceId: seat.pointerFocus,
-          serial,
+          serial: nextSerial++,
           time,
           button: keyOrBtn,
           state: type === 5 ? 1 : 0,
           x: seat.pointerX,
           y: seat.pointerY,
         });
+        onPointerEvent?.({ kind: "frame", surfaceId: seat.pointerFocus });
         break;
       case 7: // MOUSE_WHEEL
         ensurePointerFocus();
@@ -764,6 +767,7 @@ export function createWaylandCompositor({
           dx: ev.dx | 0,
           dy: ev.dy | 0,
         });
+        onPointerEvent?.({ kind: "frame", surfaceId: seat.pointerFocus });
         break;
       case 8: { // WINDOW_RESIZE
         const reqW = ev.x | 0;

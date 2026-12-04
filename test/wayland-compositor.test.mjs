@@ -126,9 +126,11 @@ test("xdg_toplevel configure/ack/resize and wl_seat keyboard/pointer dispatch", 
   assert.equal(keys.length, 1);
   assert.equal(keys[0].key, 65);
   assert.equal(keys[0].state, 1);
-  assert.equal(pointers.length, 2);
+  assert.equal(pointers.length, 4);
   assert.equal(pointers[0].kind, "motion");
-  assert.equal(pointers[1].kind, "button");
+  assert.equal(pointers[1].kind, "frame");
+  assert.equal(pointers[2].kind, "button");
+  assert.equal(pointers[3].kind, "frame");
   assert.equal(configures.length, 2);
   assert.equal(configures[1].width, 800);
   assert.equal(closes.length, 1);
@@ -340,8 +342,9 @@ test("WaylandCompositor stress-tests subsurface ordering, seat focus handoff, an
   compositor.setPointerFocus(t2);
   compositor.dispatchInputEvent({ type: 4, timestampMs: 4, x: 12, y: 34 });
   compositor.dispatchInputEvent({ type: 7, timestampMs: 5, dx: 0, dy: -120 });
-  assert.equal(ptrEvents.at(-1).kind, "axis");
-  assert.equal(ptrEvents.at(-1).dy, -120);
+  assert.equal(ptrEvents.at(-2).kind, "axis");
+  assert.equal(ptrEvents.at(-2).dy, -120);
+  assert.equal(ptrEvents.at(-1).kind, "frame");
 
   // Auto-focus on commit carries active pressedKeys into wl_keyboard.enter
   const pool = compositor.createShmPool(0n, 64 * 64 * 4);
@@ -745,7 +748,7 @@ test("attachDisplayInput wires DOM key/mouse events on #fex-display to WaylandCo
   assert.equal(focused, true);
   assert.equal(ringEvents.length, 5);
   assert.deepEqual(
-    ptrEvents.map((e) => [e.kind, e.surfaceId, e.x, e.y]),
+    ptrEvents.filter((e) => e.kind !== "frame").map((e) => [e.kind, e.surfaceId, e.x, e.y]),
     [
       ["enter", sid, 0, 0],
       ["motion", sid, 64, 128],
@@ -805,7 +808,7 @@ test("WaylandCompositor auto-enters foreground xdg_toplevel on first key or poin
   compositor.dispatchInputEvent({ type: 5, timestampMs: 4, keyOrButton: 1, x: 42, y: 84 });
   assert.equal(compositor.seat.pointerFocus, sid2);
   assert.deepEqual(
-    ptrEvents.map((e) => [e.kind, e.surfaceId, e.x, e.y]),
+    ptrEvents.filter((e) => e.kind !== "frame").map((e) => [e.kind, e.surfaceId, e.x, e.y]),
     [
       ["enter", sid2, 42, 84],
       ["motion", sid2, 42, 84],
@@ -888,7 +891,7 @@ test("DOM_CODE_TO_EVDEV, attachDisplayInput, and fex-browser-runner map Space/Es
   canvasListeners.get("mousemove")({ clientX: 332, clientY: 144, movementX: 2, movementY: 4 });
   canvasListeners.get("mousedown")({ clientX: 332, clientY: 144, button: 0 });
   assert.deepEqual(
-    ptrEvents.map((e) => [e.kind, e.surfaceId, e.x, e.y, e.button]),
+    ptrEvents.filter((e) => e.kind !== "frame").map((e) => [e.kind, e.surfaceId, e.x, e.y, e.button]),
     [
       ["enter", sid, 64, 128, undefined],
       ["motion", sid, 64, 128, undefined],
@@ -898,5 +901,56 @@ test("DOM_CODE_TO_EVDEV, attachDisplayInput, and fex-browser-runner map Space/Es
   assert.equal(ringEvents.at(-1).keyOrButton, 1);
 
   bridge.detach();
+  compositor.destroy();
+});
+
+test("WaylandCompositor emits monotonic serials and wl_pointer.frame for Space keydown/keyup + mousemove + mousedown/mouseup on unfocused foreground xdg_toplevel", () => {
+  const kbdEvents = [];
+  const ptrEvents = [];
+  const compositor = createWaylandCompositor({
+    onKeyboardEvent: (ev) => kbdEvents.push(ev),
+    onPointerEvent: (ev) => ptrEvents.push(ev),
+  });
+
+  const sid = compositor.createSurface();
+  const xdg = compositor.getXdgSurface(sid);
+  compositor.getToplevel(xdg);
+  assert.equal(compositor.seat.keyboardFocus, 0);
+  assert.equal(compositor.seat.pointerFocus, 0);
+
+  // Space down/up (57), mousemove, mousedown, mouseup
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 10, keyOrButton: DOM_CODE_TO_EVDEV.Space, modifiers: 0 });
+  compositor.dispatchInputEvent({ type: 3, timestampMs: 11, keyOrButton: DOM_CODE_TO_EVDEV.Space, modifiers: 0 });
+  compositor.dispatchInputEvent({ type: 4, timestampMs: 12, x: 100, y: 120 });
+  compositor.dispatchInputEvent({ type: 5, timestampMs: 13, keyOrButton: 1, x: 100, y: 120 });
+  compositor.dispatchInputEvent({ type: 6, timestampMs: 14, keyOrButton: 1, x: 100, y: 120 });
+
+  assert.deepEqual(
+    kbdEvents.map((e) => [e.kind, e.surfaceId, e.key, e.state]),
+    [
+      ["enter", sid, undefined, undefined],
+      ["key", sid, 57, 1],
+      ["key", sid, 57, 0],
+    ],
+  );
+  assert.ok(kbdEvents[0].serial < kbdEvents[1].serial);
+  assert.ok(kbdEvents[1].serial < kbdEvents[2].serial);
+
+  assert.deepEqual(
+    ptrEvents.map((e) => [e.kind, e.surfaceId, e.x, e.y, e.button, e.state]),
+    [
+      ["enter", sid, 100, 120, undefined, undefined],
+      ["frame", sid, undefined, undefined, undefined, undefined],
+      ["motion", sid, 100, 120, undefined, undefined],
+      ["frame", sid, undefined, undefined, undefined, undefined],
+      ["button", sid, 100, 120, 1, 1],
+      ["frame", sid, undefined, undefined, undefined, undefined],
+      ["button", sid, 100, 120, 1, 0],
+      ["frame", sid, undefined, undefined, undefined, undefined],
+    ],
+  );
+  assert.ok(ptrEvents[0].serial < ptrEvents[4].serial);
+  assert.ok(ptrEvents[4].serial < ptrEvents[6].serial);
+
   compositor.destroy();
 });
