@@ -1231,3 +1231,60 @@ test("AudioImports sharedRegistrySab multi-worker edge cases: slot allocation/re
   audioB.retire();
   audioC.retire();
 });
+
+test("AudioImports handles uint32 writePos/readPos wraparound and non-pow2 capacity ring wrap", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const chunks = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (c) => chunks.push(c),
+  });
+  const api = audio.imports.fex_audio_v1;
+
+  // 1. Power-of-2 ring (64 bytes, S16LE 2ch -> frameBytes=4) with uint32 wraparound across 0xfffffff8 -> 0x00000008
+  const h1 = api.stream_open(48000, 2, FexAudioFormat.S16LE, 4096n, 64);
+  assert.equal(h1, 1);
+  const hdr1 = new Uint32Array(memory.buffer, 4096, 8);
+  hdr1[1] = 0xfffffff8; // read_pos
+  hdr1[0] = 0x00000008; // write_pos (16 bytes queued across uint32 wrap)
+  const data1 = new Int16Array(memory.buffer, 4096 + 32, 32);
+  // Start at 0xfffffff8 & 63 = 56 (int16 idx 28..31) and wrap to 0..7 (int16 idx 0..3)
+  data1[28] = 16384;
+  data1[29] = -16384;
+  data1[30] = 8192;
+  data1[31] = -8192;
+  data1[0] = 4096;
+  data1[1] = -4096;
+  data1[2] = 2048;
+  data1[3] = -2048;
+
+  assert.equal(api.stream_write_notify(h1, 16), 16);
+  assert.equal(chunks.length, 1);
+  assert.equal(chunks[0].samples.length, 8);
+  assert.ok(Math.abs(chunks[0].samples[0] - 0.5) < 1e-4);
+  assert.ok(Math.abs(chunks[0].samples[4] - 0.125) < 1e-4);
+  assert.equal(hdr1[1], 0x00000008);
+
+  // 2. Non-pow2 capacity (24 bytes, 3ch S16LE -> frameBytes=6) wrapping from offset 18 -> 6
+  const h2 = api.stream_open(44100, 3, FexAudioFormat.S16LE, 8192n, 24);
+  assert.equal(h2, 2);
+  const hdr2 = new Uint32Array(memory.buffer, 8192, 8);
+  hdr2[1] = 18; // read_pos
+  hdr2[0] = 30; // write_pos (12 bytes = 2 frames, wrapping across 24)
+  const data2 = new Int16Array(memory.buffer, 8192 + 32, 12);
+  data2[9] = 16384;
+  data2[10] = 0;
+  data2[11] = -16384;
+  data2[0] = 8192;
+  data2[1] = 0;
+  data2[2] = -8192;
+
+  assert.equal(api.stream_write_notify(h2, 12), 12);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[1].channels, 3);
+  assert.equal(chunks[1].samples.length, 6);
+  assert.ok(Math.abs(chunks[1].samples[0] - 0.5) < 1e-4);
+  assert.ok(Math.abs(chunks[1].samples[3] - 0.25) < 1e-4);
+
+  audio.retire();
+});
