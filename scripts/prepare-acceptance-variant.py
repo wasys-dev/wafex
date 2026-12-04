@@ -610,12 +610,18 @@ def prebuild_fontconfig_cache(image_path: Path, work_tmp: Path) -> list[Path]:
     if not font_names:
         return []
 
-    dir_mtime: int | None = None
+    dir_mtime_ns: int | None = None
     stat_res = run_debugfs_read(image_path, f"stat {font_dir_ext4}")
     if stat_res.returncode == 0:
-        m = re.search(r"mtime:\s*0x([0-9a-fA-F]+)", stat_res.stdout)
+        m = re.search(r"mtime:\s*0x([0-9a-fA-F]+)(?::([0-9a-fA-F]+))?", stat_res.stdout)
         if m:
-            dir_mtime = int(m.group(1), 16)
+            sec = int(m.group(1), 16)
+            extra = int(m.group(2), 16) if m.group(2) else 0
+            # ext4 encodes (nsec << 2) | epoch_bits in the 32-bit mtime_extra field.
+            nsec = (extra >> 2) & 0x3FFFFFFF
+            if nsec >= 1_000_000_000:
+                nsec = 0
+            dir_mtime_ns = sec * 1_000_000_000 + nsec
 
     sysroot = work_tmp / "fc-sysroot"
     sysroot_etc = sysroot / "etc" / "fonts"
@@ -628,8 +634,8 @@ def prebuild_fontconfig_cache(image_path: Path, work_tmp: Path) -> list[Path]:
 
     for name in font_names:
         dump_ext4_file(image_path, f"{font_dir_ext4}/{name}", sysroot_fonts / name)
-    if dir_mtime is not None:
-        os.utime(sysroot_fonts, (dir_mtime, dir_mtime))
+    if dir_mtime_ns is not None:
+        os.utime(sysroot_fonts, ns=(dir_mtime_ns, dir_mtime_ns))
 
     env = os.environ.copy()
     env["FONTCONFIG_FILE"] = "/etc/fonts/fonts.conf"
