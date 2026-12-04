@@ -63,7 +63,14 @@ int FEXWasmWaylandPollEvents(wl_display* display, uint64_t out_ring_guest_addr,
 
 namespace fex::wl {
 
+struct InputStats {
+  uint64_t poll_calls = 0;
+  uint64_t events_polled = 0;
+  uint64_t events_translated = 0;
+};
+
 void ResetWaylandBridgeForTesting() noexcept;
+InputStats GetInputStats() noexcept;
 void* GetShmPoolData(wl_shm_pool* pool) noexcept;
 int32_t GetSurfaceId(const wl_surface* surface) noexcept;
 int SetSurfaceAttachedPixels(wl_surface* surface, const void* pixels, int32_t width,

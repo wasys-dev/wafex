@@ -1554,3 +1554,41 @@ test("fex-browser-runner clears activeInputRings, activeClipboardBuffer, and hos
     /if \(rounds >= 2\) \{\s*globalThis\.__fexResetRoundFps\?\.\(\);\s*globalThis\.__fexCloseHostCodeCache\?\.\(\);/,
   );
 });
+
+test("DisplayImports getInputStats tracks pollEventsCalls, sharedRingPopped, eventsDelivered, and queuedEvents", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const disp = createDisplayImports({ memory });
+  const ring = disp.sharedInputRing;
+  const words = new Int32Array(ring);
+  const view = new DataView(ring);
+  const capacity = words[2] >>> 0;
+
+  for (let i = 0; i < 3; i++) {
+    const tail = Atomics.load(words, 1) >>> 0;
+    const off = 16 + ((tail % capacity) >>> 0) * 32;
+    view.setUint32(off + 0, FexDispEventType.KEY_DOWN, true);
+    view.setInt32(off + 8, 30 + i, true);
+    Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
+  }
+
+  const guestRingPtr = 4096;
+  const guestView = new DataView(memory.buffer, guestRingPtr);
+  guestView.setUint32(8, 64, true);
+
+  assert.equal(disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 2), 2);
+  assert.deepEqual(disp.getInputStats(), {
+    pollEventsCalls: 1,
+    sharedRingPopped: 3,
+    eventsDelivered: 2,
+    queuedEvents: 1,
+  });
+
+  assert.equal(disp.imports.fex_disp_v1.poll_events(0, BigInt(guestRingPtr), 64), 1);
+  assert.deepEqual(disp.getInputStats(), {
+    pollEventsCalls: 2,
+    sharedRingPopped: 3,
+    eventsDelivered: 3,
+    queuedEvents: 0,
+  });
+  disp.retire();
+});

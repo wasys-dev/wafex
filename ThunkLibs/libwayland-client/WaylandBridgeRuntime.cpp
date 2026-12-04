@@ -23,6 +23,7 @@ std::string g_wl_clipboard_text;
 std::vector<wl_data_device*> g_data_devices;
 uint32_t g_idle_polls_since_clip_sync = 0;
 std::vector<char> g_clipboard_scratch;
+fex::wl::InputStats g_wl_input_stats{};
 
 bool HostWlDebugEnabled() noexcept {
   const char* env = std::getenv("FEX_WL_DEBUG");
@@ -33,15 +34,24 @@ void LogPollDisplayCall(int rc, int32_t sid) noexcept {
   if (!HostWlDebugEnabled()) {
     return;
   }
-  static uint32_t poll_call_count = 0;
-  if (poll_call_count >= 5u) {
-    return;
+  static uint32_t zero_poll_count = 0;
+  static uint32_t nonzero_poll_count = 0;
+  uint32_t call_seq = 0;
+  if (rc > 0) {
+    if (nonzero_poll_count >= 64u) {
+      return;
+    }
+    call_seq = ++nonzero_poll_count;
+  } else {
+    if (zero_poll_count >= 5u) {
+      return;
+    }
+    call_seq = ++zero_poll_count;
   }
-  ++poll_call_count;
   char buf[128];
   const int len = std::snprintf(
       buf, sizeof(buf), "[fex-wl] PollDisplayEvents call #%u rc=%d sid=%d\n",
-      poll_call_count, rc, sid);
+      call_seq, rc, sid);
   if (len > 0) {
     const size_t nbytes = std::min<size_t>(static_cast<size_t>(len), sizeof(buf) - 1);
     (void)::write(STDERR_FILENO, buf, nbytes);
@@ -449,7 +459,13 @@ void ResetWaylandBridgeForTesting() noexcept {
   g_wl_clipboard_text.clear();
   g_data_devices.clear();
   g_idle_polls_since_clip_sync = 0;
+  g_wl_input_stats = InputStats{};
 #endif
+}
+
+InputStats GetInputStats() noexcept {
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  return g_wl_input_stats;
 }
 
 void* GetShmPoolData(wl_shm_pool* pool) noexcept {
@@ -508,6 +524,8 @@ int PollDisplayEvents(wl_display* display, FexWlEventRing* out_ring,
       fex_disp_poll_events(0, reinterpret_cast<uint64_t>(&disp_ring), clamped_max);
   LogPollDisplayCall(count, active_sid);
   if (count <= 0) {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    ++g_wl_input_stats.poll_calls;
     return 0;
   }
   out_ring->head = 0;
@@ -521,12 +539,26 @@ int PollDisplayEvents(wl_display* display, FexWlEventRing* out_ring,
     }
   }
   out_ring->tail = written;
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    ++g_wl_input_stats.poll_calls;
+    g_wl_input_stats.events_polled += static_cast<uint64_t>(count);
+    g_wl_input_stats.events_translated += static_cast<uint64_t>(written);
+  }
   LogDeliveredDisplayEvents(out_ring, static_cast<int>(written));
   return static_cast<int>(written);
 #else
   out_ring->capacity = FEX_WL_EVENT_RING_CAPACITY;
   const int count = fex_wl_poll_events(display->handle, reinterpret_cast<uint64_t>(out_ring),
                                        std::min<uint32_t>(max_events, FEX_WL_EVENT_RING_CAPACITY));
+  {
+    std::lock_guard<std::mutex> lock(g_wl_mutex);
+    ++g_wl_input_stats.poll_calls;
+    if (count > 0) {
+      g_wl_input_stats.events_polled += static_cast<uint64_t>(count);
+      g_wl_input_stats.events_translated += static_cast<uint64_t>(count);
+    }
+  }
   LogPollDisplayCall(count, 0);
   LogDeliveredDisplayEvents(out_ring, count);
   return count;

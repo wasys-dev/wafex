@@ -472,6 +472,9 @@ export function createDisplayImports({
   let lastClipboardText = "";
   const surfaces = new Map();
   const eventQueue = [];
+  let pollEventsCalls = 0;
+  let sharedRingPopped = 0;
+  let eventsDelivered = 0;
   let nextHandle = 1;
   let retired = false;
   let lastSurfaceId = -1;
@@ -751,6 +754,7 @@ export function createDisplayImports({
     const fullI32 = cachedRingI32;
 
     if (limit === 0) {
+      pollEventsCalls++;
       if (fullI32) {
         fullI32[0] = 0;
         fullI32[1] = 0;
@@ -763,12 +767,20 @@ export function createDisplayImports({
       return 0;
     }
 
+    pollEventsCalls++;
     if (sharedInputRing) {
-      popEventsFromSharedRing(sharedInputRing, maxQueuedEvents, eventQueue, sharedInputWords, sharedInputIsSab);
+      sharedRingPopped += popEventsFromSharedRing(
+        sharedInputRing,
+        maxQueuedEvents,
+        eventQueue,
+        sharedInputWords,
+        sharedInputIsSab,
+      );
     }
 
     const count = Math.min(limit, capacity, eventQueue.length);
     if (count > 0) {
+      eventsDelivered += count;
       if (fullI32) {
         for (let i = 0; i < count; i++) {
           const ev = eventQueue[i];
@@ -1032,6 +1044,12 @@ export function createDisplayImports({
     getSurface,
     writeSurfaceRgba,
     pushEvent,
+    getInputStats: () => ({
+      pollEventsCalls,
+      sharedRingPopped,
+      eventsDelivered,
+      queuedEvents: eventQueue.length,
+    }),
     retire,
     close: retire,
   };
