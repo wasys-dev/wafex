@@ -46,8 +46,21 @@ function computeHashPair(bytes) {
   return len;
 }
 
+const HEX_BYTES = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+
 function formatHashKey(h1, h2, len) {
-  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${len}`;
+  return (
+    HEX_BYTES[(h1 >>> 24) & 0xff] +
+    HEX_BYTES[(h1 >>> 16) & 0xff] +
+    HEX_BYTES[(h1 >>> 8) & 0xff] +
+    HEX_BYTES[h1 & 0xff] +
+    HEX_BYTES[(h2 >>> 24) & 0xff] +
+    HEX_BYTES[(h2 >>> 16) & 0xff] +
+    HEX_BYTES[(h2 >>> 8) & 0xff] +
+    HEX_BYTES[h2 & 0xff] +
+    "-" +
+    len
+  );
 }
 
 /**
@@ -81,7 +94,10 @@ function bytesEqual(a, b, aWords = null) {
     }
     return true;
   }
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i + 4 <= len; i += 4) {
+    if (readU32LE(a, i) !== readU32LE(b, i)) return false;
+  }
+  for (let i = len & ~3; i < len; i++) {
     if (a[i] !== b[i]) return false;
   }
   return true;
@@ -144,6 +160,7 @@ export function createPersistentCodeCache({
   let lastH1 = 0;
   let lastH2 = 0;
   let lastLen = -1;
+  let materializeScratch = null;
 
   function nowMs() {
     return typeof performance?.now === "function" ? performance.now() : Date.now();
@@ -770,10 +787,16 @@ export function createPersistentCodeCache({
     const t0 = nowMs();
     let mod;
     try {
-      const compileBytes =
-        typeof SharedArrayBuffer !== "undefined" && entry.bytes.buffer instanceof SharedArrayBuffer
-          ? new Uint8Array(entry.bytes)
-          : entry.bytes;
+      let compileBytes = entry.bytes;
+      if (typeof SharedArrayBuffer !== "undefined" && compileBytes.buffer instanceof SharedArrayBuffer) {
+        const len = compileBytes.byteLength;
+        if (!materializeScratch || materializeScratch.byteLength < len) {
+          materializeScratch = new Uint8Array(Math.max(len, 8192));
+        }
+        const view = materializeScratch.subarray(0, len);
+        view.set(compileBytes);
+        compileBytes = view;
+      }
       mod = compileModule(compileBytes);
     } catch {
       evictEntry(key, true);
@@ -1003,6 +1026,7 @@ export function createPersistentCodeCache({
       lastH1 = 0;
       lastH2 = 0;
       lastLen = -1;
+      materializeScratch = null;
       if (openedDb) {
         const db = openedDb;
         openedDb = null;
