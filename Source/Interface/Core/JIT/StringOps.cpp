@@ -186,6 +186,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
       Function.LocalSet(WasmScratchLocal0);
     }
     EmitValue(Function, IR, Set->Length, GuestEntry);
+    NormalizeIntegerTop(Function, GuestAddressSize);
     Function.LocalSet(WasmScratchLocal1);
     EmitValue(Function, IR, Set->Value, GuestEntry);
     Function.LocalSet(WasmScratchLocal2);
@@ -256,8 +257,10 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     const auto* Set = IR.GetOp<IR::IROp_WasmRepMemSet32>(CodeNode);
     const uint32_t ResultLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
     EmitValue(Function, IR, Set->Addr, GuestEntry);
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     Function.LocalSet(WasmScratchLocal0);
     EmitValue(Function, IR, Set->Length, GuestEntry);
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     Function.LocalSet(WasmScratchLocal1);
     EmitValue(Function, IR, Set->Value, GuestEntry);
     Function.LocalSet(WasmScratchLocal2);
@@ -281,10 +284,13 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     Require(DstOutputLocal != SrcOutputLocal, "Wasm64 addr32 REP MOVS destination and source outputs alias");
 
     EmitValue(Function, IR, Copy->Dest, GuestEntry);
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     Function.LocalSet(WasmScratchLocal0);
     EmitValue(Function, IR, Copy->Src, GuestEntry);
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     Function.LocalSet(WasmScratchLocal1);
     EmitValue(Function, IR, Copy->Length, GuestEntry);
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     Function.LocalSet(WasmScratchLocal2);
     EmitStringStride(Function, IR, Copy->Direction, ScalarSize(Copy->Size), GuestEntry, WasmArithmeticResultLocal);
 
