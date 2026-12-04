@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "FEXWasm/GuestIOBounce.h"
+
 #include <FEXCore/Core/CoreState.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -119,11 +122,19 @@ struct PreparedReceiveMessage {
   GuestMsghdr64 GuestMessage {};
   GuestMsghdr64 HostMessage {};
   sockaddr_storage HostAddress {};
-  MallocAllocation<GuestIOVectorEntry> Entries {nullptr};
-  MallocAllocation<iovec> HostIOVs {nullptr};
-  MallocAllocation<std::byte> Payload {nullptr};
+  FEX::HLE::GuestIOHeapAlloc<GuestIOVectorEntry> Entries {nullptr};
+  FEX::HLE::GuestIOHeapAlloc<iovec> HostIOVs {nullptr};
+  FEX::HLE::GuestIOBounceBuffer Payload {nullptr};
   MallocAllocation<std::byte> Control {nullptr};
   MallocAllocation<std::byte> GuestControl {nullptr};
+  std::array<GuestIOVectorEntry, FEX::HLE::kGuestIOVectorStackCount> StackEntries {};
+  std::array<iovec, FEX::HLE::kGuestIOVectorStackCount> StackHostIOVs {};
+  std::array<std::byte, 512> StackPayload {};
+  std::array<std::byte, 64> StackControl {};
+  GuestIOVectorEntry* EntriesPtr {};
+  iovec* HostIOVsPtr {};
+  std::byte* PayloadPtr {};
+  std::byte* ControlPtr {};
   std::byte DummyPayload {};
   std::uint64_t GuestMsghdrAddress {};
   std::int32_t GuestNameCapacity {};
