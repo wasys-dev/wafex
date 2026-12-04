@@ -634,7 +634,8 @@ function drainPendingQueue() {
     pendingQueue[pendingHead] = null;
     pendingHead += 1;
     if (pendingHead >= 32 && pendingHead * 2 >= pendingQueue.length) {
-      pendingQueue.splice(0, pendingHead);
+      pendingQueue.copyWithin(0, pendingHead);
+      pendingQueue.length -= pendingHead;
       pendingHead = 0;
     }
     const done = handleOpfsWorkerMessage(nextMsg);
@@ -643,6 +644,8 @@ function drainPendingQueue() {
       return;
     }
   }
+  pendingQueue.length = 0;
+  pendingHead = 0;
   rpcActive = false;
 }
 

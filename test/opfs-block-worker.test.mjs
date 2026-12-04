@@ -1052,3 +1052,56 @@ test("OpfsBlockWorker read skips syncHandle.read() on knownZeroPages and detects
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockWorker drainPendingQueue compacts without splice across >36 pipelined RPCs", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origSplice = Array.prototype.splice;
+  const replies = [];
+  let spliceCalls = 0;
+
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          throw new Error("unexpected getDirectory");
+        },
+      },
+    },
+  });
+
+  try {
+    await import(
+      `../runtime/private-display/OpfsBlockWorker.js?queuecompact=${Date.now()}`
+    );
+    Array.prototype.splice = function (...args) {
+      spliceCalls += 1;
+      return origSplice.apply(this, args);
+    };
+
+    const totalMsgs = 40;
+    for (let i = 1; i <= totalMsgs; i += 1) {
+      globalThis.self.onmessage({ data: { id: i, op: "unknown-op" } });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(replies.length, totalMsgs);
+    assert.equal(spliceCalls, 0);
+    for (let i = 0; i < totalMsgs; i += 1) {
+      assert.equal(replies[i].id, i + 1);
+      assert.equal(replies[i].ok, false);
+    }
+  } finally {
+    Array.prototype.splice = origSplice;
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
