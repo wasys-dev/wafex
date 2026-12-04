@@ -58,6 +58,7 @@ RE_SPIN_SYS = re.compile(r"\[fex-spin-sys\]\s+(.*)")
 RE_SAMPLE = re.compile(r"\[fex-sample\]\s+(.*)")
 RE_THR = re.compile(r"\[fex-thr\]\s+(.*)")
 RE_MMAP = re.compile(r"\[fex-mmap\]\s+(.*)")
+RE_FEX_WL = re.compile(r"\[fex-wl(?:-guest)?\]\s+(.*)")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
 RE_WGSL_GPU_WARN = re.compile(
@@ -350,6 +351,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     seen_wasm_traps: set[str] = set()
     wasm_trap_count = 0
     in_wasm_trap = False
+    wl_seen = False
+    wl_poll_calls = 0
+    wl_poll_nonzero_calls = 0
+    wl_poll_events = 0
+    wl_poll_events_returned = 0
+    wl_forward_key = 0
+    wl_forward_motion = 0
+    wl_forward_button = 0
+    wl_sids: set[int] = set()
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -721,6 +731,31 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 mmap_eexist_by_tid[tid] += 1
                 mmap_eexist_by_mod[mod] += 1
                 total_mmap_eexist += 1
+        if m := RE_FEX_WL.search(line):
+            wl_seen = True
+            rest = m.group(1).strip()
+            if rest.startswith("PollDisplayEvents call "):
+                wl_poll_calls += 1
+                kv = parse_kv_fields(rest)
+                rc = _safe_num(kv.get("rc"))
+                if isinstance(rc, int) and rc > 0:
+                    wl_poll_nonzero_calls += 1
+                    wl_poll_events_returned += rc
+                sid = _safe_num(kv.get("sid"))
+                if isinstance(sid, int) and sid > 0:
+                    wl_sids.add(sid)
+            elif rest.startswith("PollDisplayEvents #"):
+                wl_poll_events += 1
+                kv = parse_kv_fields(rest)
+                sid = _safe_num(kv.get("sid"))
+                if isinstance(sid, int) and sid > 0:
+                    wl_sids.add(sid)
+            elif rest.startswith("ForwardKeyboardKey "):
+                wl_forward_key += 1
+            elif rest.startswith("ForwardPointerMotion "):
+                wl_forward_motion += 1
+            elif rest.startswith("ForwardPointerButton "):
+                wl_forward_button += 1
 
     slow_sys_list = sorted(slow_by_sys_mod.values(), key=lambda x: (-x["ms"], x["sys"], x["module"]))
     slow_sys_by_nr_list = sorted(slow_by_nr.values(), key=lambda x: (-x["ms"], -x["count"], x["sys"]))
@@ -1015,6 +1050,20 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "startup_split": startup_split_summary,
         "wasm_trap_count": wasm_trap_count,
         "wasm_traps": wasm_trap_frames,
+        "wayland_input": (
+            {
+                "poll_calls": wl_poll_calls,
+                "poll_nonzero_calls": wl_poll_nonzero_calls,
+                "poll_events": wl_poll_events,
+                "poll_events_returned": wl_poll_events_returned,
+                "forward_key": wl_forward_key,
+                "forward_motion": wl_forward_motion,
+                "forward_button": wl_forward_button,
+                "sids": sorted(wl_sids),
+            }
+            if wl_seen
+            else None
+        ),
     }
 
 
@@ -1312,6 +1361,12 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             if k in b_ip_nums or k in o_ip_nums:
                 rows.append(metric_row(f"input_{k}", b_ip_nums.get(k), o_ip_nums.get(k), ""))
         comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
+    if baseline.get("wayland_input") is not None or optimized.get("wayland_input") is not None:
+        b_wl = baseline.get("wayland_input") or {}
+        o_wl = optimized.get("wayland_input") or {}
+        rows.append(metric_row("wl_poll_calls", b_wl.get("poll_calls"), o_wl.get("poll_calls"), "calls"))
+        rows.append(metric_row("wl_poll_events", b_wl.get("poll_events"), o_wl.get("poll_events"), "events"))
+        comp["wayland_input"] = {"baseline": baseline.get("wayland_input"), "optimized": optimized.get("wayland_input")}
     if baseline.get("wow64_probe") is not None or optimized.get("wow64_probe") is not None:
         b_wp = baseline.get("wow64_probe") or {}
         o_wp = optimized.get("wow64_probe") or {}
@@ -1542,8 +1597,26 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- input_status: `{ip.get('input_status')}`")
         if ip.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(ip['fail_markers'])}`")
-        if isinstance(ip.get("warning"), dict) and ip["warning"].get("message"):
+        if ip.get("warning") and isinstance(ip["warning"], dict) and ip["warning"].get("message"):
             lines.append(f"- WARNING: `{ip['warning']['message']}`")
+    if report.get("wayland_input"):
+        wl = report["wayland_input"]
+        lines += [
+            "",
+            "### Wayland Input Diagnostics",
+            (
+                f"- PollDisplayEvents: calls=`{wl.get('poll_calls')}`, "
+                f"nonzero_calls=`{wl.get('poll_nonzero_calls')}`, "
+                f"events=`{wl.get('poll_events')}`, "
+                f"events_returned=`{wl.get('poll_events_returned')}`"
+            ),
+            (
+                f"- Forwarded: key=`{wl.get('forward_key')}`, "
+                f"motion=`{wl.get('forward_motion')}`, "
+                f"button=`{wl.get('forward_button')}`, "
+                f"sids=`{wl.get('sids')}`"
+            ),
+        ]
     if report.get("wow64_probe"):
         wp = report["wow64_probe"]
         lines += [
@@ -1737,6 +1810,14 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         lines.append(
             f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}{b_extra}{b_st}` -> "
             f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}{o_extra}{o_st}`"
+        )
+    wl_comp = comp.get("wayland_input")
+    if isinstance(wl_comp, dict):
+        b_wl = wl_comp.get("baseline") or {}
+        o_wl = wl_comp.get("optimized") or {}
+        lines.append(
+            f"- wayland_input: `poll_calls={b_wl.get('poll_calls')}, poll_events={b_wl.get('poll_events')}, fwd_key={b_wl.get('forward_key')}, fwd_btn={b_wl.get('forward_button')}` -> "
+            f"`poll_calls={o_wl.get('poll_calls')}, poll_events={o_wl.get('poll_events')}, fwd_key={o_wl.get('forward_key')}, fwd_btn={o_wl.get('forward_button')}`"
         )
     wp_comp = comp.get("wow64_probe")
     if isinstance(wp_comp, dict):

@@ -1604,6 +1604,43 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["code_cache_retained_bytes"]["delta"], -166346816)
         self.assertIn("`code_cache_retained_bytes`", mod.format_compare_markdown(comp))
 
+    def test_wayland_input_fex_wl_poll_display_events_and_compare(self) -> None:
+        b_log = "\n".join(
+            [
+                "[APP] [fex-wl] PollDisplayEvents call #1 rc=0 sid=1",
+                "[APP] [fex-wl] PollDisplayEvents call #2 rc=0 sid=1",
+            ]
+        )
+        o_log = "\n".join(
+            [
+                "[APP] [fex-wl] PollDisplayEvents call #1 rc=0 sid=2",
+                "[APP] [fex-wl] PollDisplayEvents call #2 rc=2 sid=2",
+                "[APP] [fex-wl] PollDisplayEvents #0 type=1 sid=2 key_btn=57 state=1 x=0 y=0",
+                "[APP] [fex-wl] PollDisplayEvents #1 type=3 sid=2 key_btn=1 state=1 x=120 y=80",
+                "[APP] [fex-wl] ForwardKeyboardKey key=57 state=1",
+                "[APP] [fex-wl] ForwardPointerMotion x=120 y=80 listener2=1",
+                "[APP] [fex-wl] ForwardPointerButton button=272 state=1",
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(b_log)
+        o_rep = mod.parse_boot_log_text(o_log)
+        wl = o_rep["wayland_input"]
+        self.assertEqual(wl["poll_calls"], 2)
+        self.assertEqual(wl["poll_nonzero_calls"], 1)
+        self.assertEqual(wl["poll_events"], 2)
+        self.assertEqual(wl["poll_events_returned"], 2)
+        self.assertEqual(wl["forward_key"], 1)
+        self.assertEqual(wl["forward_motion"], 1)
+        self.assertEqual(wl["forward_button"], 1)
+        self.assertEqual(wl["sids"], [2])
+        md = mod.format_markdown_report(o_rep)
+        self.assertIn("### Wayland Input Diagnostics", md)
+        self.assertIn("PollDisplayEvents: calls=`2`, nonzero_calls=`1`, events=`2`, events_returned=`2`", md)
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["wl_poll_events"]["delta"], 2)
+        self.assertIn("- wayland_input:", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()
