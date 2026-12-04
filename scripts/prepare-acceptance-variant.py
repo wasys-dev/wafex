@@ -1312,7 +1312,10 @@ def main() -> None:
             wow64_by_dst: dict[str, tuple[Path, str, str]] = {}
             wow64_hl_candidates: dict[str, str] = {}
             if wow64_debs:
-                for src_p, dst_p, mode_octal in extract_wow64_pe_from_debs(wow64_debs, wow64_stage):
+                extracted_wow64 = extract_wow64_pe_from_debs(wow64_debs, wow64_stage)
+                if args.wow64_deb and not extracted_wow64:
+                    raise ValueError("No i386-windows PE files found in --wow64-deb package(s)")
+                for src_p, dst_p, mode_octal in extracted_wow64:
                     if dst_p.startswith("/tmp/wineprefix/drive_c/windows/syswow64/"):
                         wow64_hl_candidates[dst_p] = f"/usr/lib/x86_64-linux-gnu/wine/i386-windows/{Path(dst_p).name}"
                     else:
@@ -1353,6 +1356,7 @@ def main() -> None:
             inj_inodes = (
                 len(injections)
                 + (2 if ws_src is not None else 0)
+                + (2 if include_wow64 else 0)
                 + (2 if fast_fontconfig else 0)
                 + (1 if fast_wine_x11 else 0)
                 + (1 if audio_alsa else 0)

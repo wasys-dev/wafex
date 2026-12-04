@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -185,6 +186,93 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertIn('"wow64Mode": "d3d11-draw"', res_wow.stdout)
             self.assertIn("WOW64_D3D11_DRAW_OK", res_wow.stdout)
+
+    def test_wow64_probe_console_end_to_end_staging_with_wow64_deb_and_pre_check(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            out_img = td_p / "wow64-console.ext4"
+
+            deb_root = td_p / "deb-root"
+            (deb_root / "DEBIAN").mkdir(parents=True, exist_ok=True)
+            (deb_root / "DEBIAN/control").write_text(
+                "Package: libwine-test\nVersion: 1.0\nArchitecture: i386\nMaintainer: test <t@example.com>\nDescription: test\n",
+                encoding="utf-8",
+            )
+            i386_win = deb_root / "usr/lib/i386-linux-gnu/wine/i386-windows"
+            i386_win.mkdir(parents=True, exist_ok=True)
+            for dll in ("ntdll.dll", "kernel32.dll", "wow64.dll"):
+                (i386_win / dll).write_bytes(b"MZ" + b"\x00" * 64)
+            deb_path = td_p / "libwine_test_i386.deb"
+            subprocess.run(["dpkg-deb", "-b", str(deb_root), str(deb_path)], check=True, capture_output=True)
+
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--profile", "wow64-probe",
+                    "--include-wow64",
+                    "--wow64-deb", str(deb_path),
+                    "--wow64-mode", "console",
+                    "--pre-check",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertEqual(summary["profile"], "wow64-probe")
+            self.assertEqual(summary["wow64Mode"], "console")
+            self.assertTrue(summary["includeWow64"])
+            self.assertEqual(summary["wow64StagedCount"], 6)
+            self.assertIsNotNone(summary["preCheck"])
+
+            prof_cat = subprocess.run(
+                ["debugfs", "-R", "cat /etc/dxvk-runner-profile", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(prof_cat.stdout, "wow64-probe\n")
+            for ext4_p in (
+                "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe",
+                "/usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll",
+                "/tmp/wineprefix/drive_c/windows/syswow64/ntdll.dll",
+                "/usr/lib/wine/i386-windows",
+            ):
+                stat_res = subprocess.run(
+                    ["debugfs", "-R", f"stat {ext4_p}", str(out_img)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn("Inode:", stat_res.stdout)
+
+            empty_deb_root = td_p / "empty-deb-root"
+            (empty_deb_root / "DEBIAN").mkdir(parents=True, exist_ok=True)
+            (empty_deb_root / "DEBIAN/control").write_text(
+                "Package: libwine-empty\nVersion: 1.0\nArchitecture: i386\nMaintainer: test <t@example.com>\nDescription: empty\n",
+                encoding="utf-8",
+            )
+            empty_deb = td_p / "libwine_empty_i386.deb"
+            subprocess.run(["dpkg-deb", "-b", str(empty_deb_root), str(empty_deb)], check=True, capture_output=True)
+            res_empty = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(td_p / "fail.ext4"),
+                    "--profile", "wow64-probe",
+                    "--include-wow64",
+                    "--wow64-deb", str(empty_deb),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_empty.returncode, 0)
+            self.assertIn("No i386-windows PE files found", res_empty.stderr)
 
 
 if __name__ == "__main__":
