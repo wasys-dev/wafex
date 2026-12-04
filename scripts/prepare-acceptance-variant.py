@@ -381,6 +381,13 @@ def run_debugfs_write(image_path: Path, commands: list[str]) -> None:
         raise RuntimeError(f"debugfs -w failed (rc={res.returncode}): {detail}")
 
 
+def _compute_auto_grow_target_mb(cur_bytes: int, free_inside: int, required_bytes: int) -> int:
+    headroom = 64 * 1024 * 1024
+    target_bytes = cur_bytes + (required_bytes - free_inside) + headroom
+    align = 4 * 1024 * 1024
+    return ((target_bytes + align - 1) // align) * 4
+
+
 def ensure_ext4_capacity(image_path: Path, required_bytes: int) -> None:
     """Grow a cloned ext4 image with resize2fs if free blocks cannot fit required_bytes."""
     if required_bytes <= 0:
@@ -397,10 +404,7 @@ def ensure_ext4_capacity(image_path: Path, required_bytes: int) -> None:
             f"need {required_bytes} bytes, only {free_inside} bytes free (and resize2fs/e2fsck not found)"
         )
     cur_bytes = image_path.stat().st_size
-    headroom = 64 * 1024 * 1024
-    target_bytes = cur_bytes + (required_bytes - free_inside) + headroom
-    align = 4 * 1024 * 1024
-    target_mb = ((target_bytes + align - 1) // align) * 4
+    target_mb = _compute_auto_grow_target_mb(cur_bytes, free_inside, required_bytes)
     fsck_res = subprocess.run([e2fsck, "-f", "-p", str(image_path)], capture_output=True, text=True, check=False)
     if fsck_res.returncode not in (0, 1):
         raise RuntimeError(f"e2fsck failed (rc={fsck_res.returncode}): {fsck_res.stderr.strip() or fsck_res.stdout.strip()}")
@@ -412,7 +416,13 @@ def ext4_path_exists(image_path: Path, ext4_path: str) -> bool:
     return res.returncode == 0 and "Inode:" in res.stdout
 
 
-def inspect_ext4_free_space(image_path: Path, required_bytes: int = 0, required_inodes: int = 0) -> dict:
+def inspect_ext4_free_space(
+    image_path: Path,
+    required_bytes: int = 0,
+    required_inodes: int = 0,
+    allow_auto_grow: bool = False,
+    host_free_bytes: int | None = None,
+) -> dict:
     """Inspect ext4 superblock free blocks/inodes via debugfs stats and validate headroom."""
     res = run_debugfs_read(image_path, "stats")
     if res.returncode != 0:
@@ -429,12 +439,32 @@ def inspect_ext4_free_space(image_path: Path, required_bytes: int = 0, required_
     free_inodes = int(free_inodes_m.group(1))
     block_size = int(block_size_m.group(1))
     free_bytes = free_blocks * block_size
+    auto_grow_required = False
+    auto_grow_bytes = 0
     if free_bytes < required_bytes:
-        raise RuntimeError(
-            f"Insufficient free space inside ext4 image {image_path}: "
-            f"need {required_bytes} bytes, only {free_bytes} bytes free ({free_blocks} blocks * {block_size})"
-        )
-    if free_inodes < required_inodes:
+        if not allow_auto_grow:
+            raise RuntimeError(
+                f"Insufficient free space inside ext4 image {image_path}: "
+                f"need {required_bytes} bytes, only {free_bytes} bytes free ({free_blocks} blocks * {block_size})"
+            )
+        resize2fs = shutil.which("resize2fs") or "/usr/sbin/resize2fs"
+        e2fsck = shutil.which("e2fsck") or "/usr/sbin/e2fsck"
+        if not (Path(resize2fs).is_file() and Path(e2fsck).is_file()):
+            raise RuntimeError(
+                f"Insufficient free space inside ext4 image {image_path}: "
+                f"need {required_bytes} bytes, only {free_bytes} bytes free (and resize2fs/e2fsck not found)"
+            )
+        cur_bytes = image_path.stat().st_size
+        target_mb = _compute_auto_grow_target_mb(cur_bytes, free_bytes, required_bytes)
+        target_bytes = target_mb * 1024 * 1024
+        auto_grow_bytes = max(0, target_bytes - cur_bytes)
+        if host_free_bytes is not None and host_free_bytes < target_bytes:
+            raise RuntimeError(
+                f"Insufficient host disk space for auto-grow of {image_path}: "
+                f"need {target_bytes} bytes, only {host_free_bytes} bytes available"
+            )
+        auto_grow_required = True
+    if free_inodes < required_inodes and not auto_grow_required:
         raise RuntimeError(
             f"Insufficient free inodes inside ext4 image {image_path}: "
             f"need {required_inodes}, only {free_inodes} free"
@@ -446,6 +476,8 @@ def inspect_ext4_free_space(image_path: Path, required_bytes: int = 0, required_
         "freeBytesInsideImage": free_bytes,
         "requiredInjectionBytes": required_bytes,
         "requiredInodes": required_inodes,
+        "autoGrowRequired": auto_grow_required,
+        "autoGrowBytes": auto_grow_bytes,
         "ok": True,
     }
 
@@ -1183,7 +1215,13 @@ def main() -> None:
                 + (1 if audio_alsa else 0)
                 + (1 if args.profile else 0)
             )
-            pre_check_report = inspect_ext4_free_space(base_path, required_bytes=inj_bytes, required_inodes=inj_inodes)
+            pre_check_report = inspect_ext4_free_space(
+                base_path,
+                required_bytes=inj_bytes,
+                required_inodes=inj_inodes,
+                allow_auto_grow=include_wow64,
+                host_free_bytes=free_bytes,
+            )
             pre_check_report["hostFreeBytes"] = free_bytes
             pre_check_report["baseSizeBytes"] = base_path.stat().st_size
 
@@ -1215,6 +1253,17 @@ def main() -> None:
                     dst_cache = f"/tmp/fontconfig-cache/{cache_file.name}"
                     verified_entries.append(write_and_verify_file(out_path, cache_file, dst_cache, "0100644"))
                     fontconfig_cache_files.append(dst_cache)
+                conf_avail = "/usr/share/fontconfig/conf.avail"
+                conf_avail_bak = "/usr/share/fontconfig/conf.avail.bak"
+                if ext4_path_exists(out_path, conf_avail) and not ext4_path_exists(out_path, conf_avail_bak):
+                    run_debugfs_write(
+                        out_path,
+                        [
+                            f'ln "{conf_avail}" "{conf_avail_bak}"',
+                            f'unlink "{conf_avail}"',
+                        ],
+                    )
+                    ensure_ext4_dir(out_path, conf_avail, "040755")
             if fast_wine_x11:
                 x11_file = tmp_dir / "wine-x11-run"
                 x11_file.write_text(FAST_WINE_X11_RUN, encoding="utf-8")

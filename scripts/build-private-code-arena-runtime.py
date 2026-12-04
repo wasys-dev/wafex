@@ -1198,7 +1198,7 @@ const get_shared_code_cache = () => {
                             timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
-                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count } : Array.isArray(d?.rows) ? d.rows : null);
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);
                             };
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
                         }
@@ -1398,7 +1398,7 @@ const emit_code_cache_stats = (cache) => {
                             timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
-                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count } : Array.isArray(d?.rows) ? d.rows : null);
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);
                             };
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
                         }
@@ -1462,7 +1462,7 @@ const emit_code_cache_stats = (cache) => {
                             timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
-                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count } : Array.isArray(d?.rows) ? d.rows : null);
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);
                             };
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
                         }
@@ -1622,7 +1622,7 @@ const await_shared_code_cache_ready = async (mod) => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1721,7 +1721,24 @@ def patch_compiled_index_js(index_text):
                                         seen.delete(hashes[i]);
                                 };
                                 if (batch.clear || filtered.length > 0) {
-                                    globalThis.__fexCodeCacheHostPacked?.delete(dbName);
+                                    if (batch.clear) {
+                                        globalThis.__fexCodeCacheHostPacked?.delete(dbName);
+                                    }
+                                    else {
+                                        const packedEntry = globalThis.__fexCodeCacheHostPacked?.get(dbName);
+                                        if (packedEntry) {
+                                            for (let i = 0; i < filtered.length; i++) {
+                                                const fop = filtered[i];
+                                                if (fop.op === "delete") {
+                                                    packedEntry.forceRebuild = true;
+                                                }
+                                                else if (fop.hash) {
+                                                    packedEntry.deltaHashes.add(fop.hash);
+                                                }
+                                            }
+                                            packedEntry.dirtyOps += filtered.length;
+                                        }
+                                    }
                                     const dbs = globalThis.__fexCodeCacheHostDbs;
                                     let hostEntry = dbs.get(dbName);
                                     if (!hostEntry) {
@@ -1828,14 +1845,23 @@ def patch_compiled_index_js(index_text):
                         case "code_cache_hydrate_req": {
                             const port = message.port;
                             if (port && typeof port.postMessage === "function") {
-                                const respond = (rows) => {
+                                const respond = (rows, mirrorEntry) => {
                                     try {
                                         if (message.supportsPacked === true && typeof SharedArrayBuffer === "function" && Array.isArray(rows) && rows.length > 0) {
                                             if (!globalThis.__fexCodeCacheHostPacked) {
                                                 globalThis.__fexCodeCacheHostPacked = new Map();
                                             }
                                             let packed = globalThis.__fexCodeCacheHostPacked.get(dbName);
-                                            if (!packed || packed.count !== rows.length) {
+                                            const rawDirtyThresh = globalThis.__fexCodeCacheHostPackedDirtyThreshold;
+                                            const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 256;
+                                            const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
+                                            const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 5000;
+                                            const nowMs = Date.now();
+                                            const needRebuild = !packed
+                                                || packed.forceRebuild
+                                                || packed.dirtyOps >= dirtyThresh
+                                                || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
+                                            if (needRebuild) {
                                                 const packHostCacheRows = (rowList) => {
                                                     const enc = typeof TextEncoder === "function" ? new TextEncoder() : null;
                                                     const encodeAscii = (s) => {
@@ -1886,12 +1912,28 @@ def patch_compiled_index_js(index_text):
                                                         off += rb.byteLength;
                                                         off = (off + 3) & ~3;
                                                     }
-                                                    return { sharedBuffer: sab, count: validCount };
+                                                    return { sharedBuffer: sab, count: validCount, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set() };
                                                 };
                                                 packed = packHostCacheRows(rows);
                                                 globalThis.__fexCodeCacheHostPacked.set(dbName, packed);
+                                                hStats.packedRebuilds = (hStats.packedRebuilds || 0) + 1;
+                                                port.postMessage({ sharedBuffer: packed.sharedBuffer, count: packed.count });
                                             }
-                                            port.postMessage({ sharedBuffer: packed.sharedBuffer, count: packed.count });
+                                            else {
+                                                let deltaRows = null;
+                                                if (packed.deltaHashes && packed.deltaHashes.size > 0 && mirrorEntry && mirrorEntry.rows.size > 0) {
+                                                    deltaRows = [];
+                                                    for (const dh of packed.deltaHashes) {
+                                                        const dr = mirrorEntry.rows.get(dh);
+                                                        if (dr && dr.bytes && dr.bytes.byteLength > 0) {
+                                                            deltaRows.push(dr);
+                                                        }
+                                                    }
+                                                    if (deltaRows.length === 0)
+                                                        deltaRows = null;
+                                                }
+                                                port.postMessage(deltaRows ? { sharedBuffer: packed.sharedBuffer, count: packed.count, deltaRows } : { sharedBuffer: packed.sharedBuffer, count: packed.count });
+                                            }
                                         }
                                         else {
                                             port.postMessage({ rows });
@@ -1928,6 +1970,7 @@ def patch_compiled_index_js(index_text):
                                         ttlEvictions: 0,
                                         lastRowCount: 0,
                                         lastHydrateMs: 0,
+                                        packedRebuilds: 0,
                                     };
                                 }
                                 if (!globalThis.__fexCodeCacheHostMirror) {
@@ -2087,13 +2130,13 @@ def patch_compiled_index_js(index_text):
                                 void hydratePromise.then((baseRows) => {
                                     const mirrorEntry = globalThis.__fexCodeCacheHostMirror?.get(dbName);
                                     if (!mirrorEntry || mirrorEntry.rows.size === 0) {
-                                        respond(baseRows);
+                                        respond(baseRows, mirrorEntry);
                                         return;
                                     }
                                     if (!Array.isArray(baseRows) || baseRows.length === 0) {
                                         const mRows = Array.from(mirrorEntry.rows.values());
                                         hStats.lastRowCount = mRows.length;
-                                        respond(mRows);
+                                        respond(mRows, mirrorEntry);
                                         return;
                                     }
                                     const merged = [];
@@ -2113,7 +2156,7 @@ def patch_compiled_index_js(index_text):
                                     }
                                     merged.reverse();
                                     hStats.lastRowCount = merged.length;
-                                    respond(merged);
+                                    respond(merged, mirrorEntry);
                                 });
                             }
                             break;

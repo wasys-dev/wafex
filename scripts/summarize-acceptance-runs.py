@@ -457,6 +457,11 @@ def extract_run_row(
         for r_val in cc_by_round.values():
             if isinstance(r_val, dict) and isinstance(r_val.get("hostHydrateStats"), dict):
                 hh_stats = r_val["hostHydrateStats"]
+    if not isinstance(hh_stats, dict) and isinstance(cc_stats, list):
+        for item in reversed(cc_stats):
+            if isinstance(item, dict) and isinstance(item.get("hostHydrateStats"), dict):
+                hh_stats = item["hostHydrateStats"]
+                break
     if not isinstance(hh_stats, dict) and isinstance(rounds, list):
         for r in reversed(rounds):
             if isinstance(r, dict):
@@ -464,6 +469,14 @@ def extract_run_row(
                 if isinstance(r_hh, dict):
                     hh_stats = r_hh
                     break
+                r_cc = r.get("codeCacheStats") if isinstance(r.get("codeCacheStats"), list) else r.get("code_cache_stats")
+                if isinstance(r_cc, list):
+                    for item in reversed(r_cc):
+                        if isinstance(item, dict) and isinstance(item.get("hostHydrateStats"), dict):
+                            hh_stats = item["hostHydrateStats"]
+                            break
+                    if isinstance(hh_stats, dict):
+                        break
     if isinstance(hh_stats, dict) and hh_stats:
         row["hostHydrateStats"] = dict(hh_stats)
     cc_warn = _detect_warm_cache_hydration_timeout(summary)

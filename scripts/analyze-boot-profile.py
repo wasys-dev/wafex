@@ -507,6 +507,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             split_noop_entry = True
             if split_noop_entry_ts_s is None and ts_s is not None:
                 split_noop_entry_ts_s = ts_s
+            if current_split_phase == "explorer":
+                current_split_phase = "pe_noop"
             seen_startup_split = True
         if m := RE_SPLIT_NOOP_EXIT.search(line):
             kv = parse_kv_fields(m.group(1))
@@ -527,6 +529,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             split_win_entry = True
             if split_win_entry_ts_s is None and ts_s is not None:
                 split_win_entry_ts_s = ts_s
+            if current_split_phase in ("explorer", "pe_noop"):
+                current_split_phase = "pe_win_pre_createwin"
             seen_startup_split = True
         if RE_SPLIT_WIN_CREATEWIN_OK.search(line):
             split_win_createwin_ok = True
@@ -1085,7 +1089,11 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         comp["host_hydrate_stats"] = {"baseline": baseline.get("host_hydrate_stats"), "optimized": optimized.get("host_hydrate_stats")}
     b_sp = baseline.get("startup_split") or {}
     o_sp = optimized.get("startup_split") or {}
-    if b_sp or o_sp:
+    if any(
+        d.get(k) is not None
+        for d in (b_sp, o_sp)
+        for k in ("ok", "noop_ms", "win_ms", "win_overhead_ms")
+    ):
         rows.append(metric_row("startup_split_noop_ms", b_sp.get("noop_ms"), o_sp.get("noop_ms"), "ms"))
         rows.append(metric_row("startup_split_win_ms", b_sp.get("win_ms"), o_sp.get("win_ms"), "ms"))
         rows.append(metric_row("startup_split_win_overhead_ms", b_sp.get("win_overhead_ms"), o_sp.get("win_overhead_ms"), "ms"))

@@ -1314,6 +1314,28 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("`host_hydrate_requests`", md_comp)
         self.assertIn("- host_hydrate_stats:", md_comp)
 
+    def test_startup_split_entry_fallback_without_launch_and_compare_guard(self):
+        log = "\n".join(
+            [
+                "[+5.000s] [EXPLORER] [fex-sample] tid=10 dt_ms=1000 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x10",
+                "[+240.000s] [APP] SPLIT_NOOP_ENTRY",
+                "[+241.000s] [APP] [fex-slow-sys] tid=20 ms=2000 sys=0 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x20",
+                "[+250.000s] [APP] SPLIT_WIN_ENTRY",
+                "[+251.000s] [APP] [fex-sample] tid=30 dt_ms=3000 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/win32u.so+0x30",
+                "[+260.000s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                "[+261.000s] [APP] [fex-slow-sys] tid=30 ms=4000 sys=0 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x40",
+                "[+262.000s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        pb = rep["startup_split"]["phase_breakdown"]
+        self.assertEqual(pb["explorer"]["sample"]["dt_ms"], 1000)
+        self.assertEqual(pb["pe_noop"]["slow_sys"]["total_ms"], 2000)
+        self.assertEqual(pb["pe_win_pre_createwin"]["sample"]["dt_ms"], 3000)
+        self.assertEqual(pb["pe_win_post_createwin"]["slow_sys"]["total_ms"], 4000)
+        comp = mod.compare_reports(rep, mod.parse_boot_log_text("[+5.000s] DXVK_XWAYLAND_READY=1 elapsed=5.0s\n"))
+        self.assertNotIn("startup_split", comp)
+
 
 if __name__ == "__main__":
     unittest.main()

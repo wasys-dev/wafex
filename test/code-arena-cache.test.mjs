@@ -4968,3 +4968,190 @@ test("non-fex_jit_v1 workers skip code_cache_hydrate_req and supportsPacked shar
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts and serves deltaRows", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w181-packed-coalesce-"));
+  try {
+    const runtimeDir = path.join(tmpDir, "runtime");
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+
+    const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
+    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const mod0 = makeWasm64Module(0n);
+    const mod1 = makeWasm64Module(1n);
+    const mod2 = makeWasm64Module(2n);
+    const mod3 = makeWasm64Module(3n);
+    const mod4 = makeWasm64Module(4n);
+    const mod5 = makeWasm64Module(5n);
+    const fakeRows = [
+      { hash: hashWasmBytes(mod0), abiKey: "", bytes: mod0 },
+      { hash: hashWasmBytes(mod1), abiKey: "", bytes: mod1 },
+    ];
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            createObjectStore() {},
+            close() {},
+            transaction() {
+              return {
+                onerror: null,
+                onabort: null,
+                oncomplete: null,
+                commit() {
+                  queueMicrotask(() => this.oncomplete?.());
+                },
+                objectStore() {
+                  return {
+                    getAll() {
+                      const getReq = { result: fakeRows, onsuccess: null, onerror: null };
+                      queueMicrotask(() => getReq.onsuccess?.());
+                      return getReq;
+                    },
+                    put() {},
+                    delete() {},
+                    clear() {},
+                  };
+                },
+              };
+            },
+          },
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+          onblocked: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+    globalThis.__fexCodeCacheHostPackedDirtyThreshold = 4;
+    globalThis.__fexCodeCacheHostPackedRebuildTtlMs = 60000;
+    const handle = handleFn(fakeIdb);
+    const sendPackedReq = () =>
+      new Promise((resolve) => {
+        const port = { postMessage: resolve, close() {} };
+        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: true, port });
+      });
+
+    const p1 = await sendPackedReq();
+    assert.ok(p1.sharedBuffer instanceof SharedArrayBuffer);
+    assert.equal(p1.count, 2);
+    assert.equal(p1.deltaRows, undefined);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+
+    // 2 puts < dirtyThreshold (4): should reuse p1.sharedBuffer and return deltaRows without rebuilding.
+    handle({
+      type: "code_cache_put",
+      batch: {
+        dbName: "fex-wasm-code-cache",
+        ops: [
+          { op: "put", hash: hashWasmBytes(mod2), abiKey: "", bytes: mod2 },
+          { op: "put", hash: hashWasmBytes(mod3), abiKey: "", bytes: mod3 },
+        ],
+      },
+    });
+    const p2 = await sendPackedReq();
+    assert.equal(p2.sharedBuffer, p1.sharedBuffer);
+    assert.equal(p2.count, 2);
+    assert.equal(p2.deltaRows.length, 2);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+
+    // Worker hydrates both packed base SAB and deltaRows seamlessly.
+    let compiles = 0;
+    const c = createPersistentCodeCache({
+      hydrateFromHost: async () => p2,
+      compileModule: (b) => {
+        compiles++;
+        assert.equal(b.buffer instanceof SharedArrayBuffer, false);
+        return { byteLength: b.byteLength };
+      },
+    });
+    await c.ready;
+    assert.equal(c.getStats().hydratedEntries, 4);
+    for (const m of [mod0, mod1, mod2, mod3]) {
+      assert.ok(c.getOrCompile(m));
+    }
+    assert.equal(c.getStats().hits, 4);
+    assert.equal(compiles, 4);
+    await c.close();
+
+    // 2 more puts -> dirtyOps === 4 (>= threshold): next hydrate rebuilds packed SharedArrayBuffer once.
+    handle({
+      type: "code_cache_put",
+      batch: {
+        dbName: "fex-wasm-code-cache",
+        ops: [
+          { op: "put", hash: hashWasmBytes(mod4), abiKey: "", bytes: mod4 },
+          { op: "put", hash: hashWasmBytes(mod5), abiKey: "", bytes: mod5 },
+        ],
+      },
+    });
+    const p3 = await sendPackedReq();
+    assert.ok(p3.sharedBuffer instanceof SharedArrayBuffer);
+    assert.notEqual(p3.sharedBuffer, p1.sharedBuffer);
+    assert.equal(p3.count, 6);
+    assert.equal(p3.deltaRows, undefined);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 2);
+  } finally {
+    globalThis.__fexCloseHostCodeCache?.();
+    delete globalThis.__fexCodeCacheHostSeen;
+    delete globalThis.__fexCodeCacheHostMirror;
+    delete globalThis.__fexCodeCacheHostPacked;
+    delete globalThis.__fexCodeCacheHostPackedDirtyThreshold;
+    delete globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
+    delete globalThis.__fexCodeCacheHostDbs;
+    delete globalThis.__fexCodeCacheHostHydratePromises;
+    delete globalThis.__fexCodeCacheHostHydrateTimers;
+    delete globalThis.__fexCodeCacheHostHydrateTtlMs;
+    delete globalThis.__fexCodeCacheHostHydrateStats;
+    delete globalThis.__fexCloseHostCodeCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
