@@ -1263,3 +1263,67 @@ test("SpirvToWgsl forwards ConstOffset on Dref shadow sampling and Grad/ConstOff
   assert.match(wgsl, /textureSampleCompareLevel\(tex_12, tex_12_sampler, .*vec2<i32>\(1i, 1i\)\)/);
   assert.match(wgsl, /textureSampleGrad\(tex_13, tex_13_sampler, .*\.xy \/ .*\.w\).*vec2<i32>\(1i, 1i\)\)/);
 });
+
+test("SpirvToWgsl handles ImageFetch on 2D array / storage textures and ImageQuerySizeLod on 3D vs 2D array", () => {
+  const op = (word0, ...args) => [word0 | ((1 + args.length) << 16), ...args];
+  const spv = new Uint8Array(
+    new Uint32Array([
+      0x07230203, 0x00010000, 0, 50, 0,
+      ...op(17, 1), // Shader
+      ...op(14, 0, 1), // Logical GLSL450
+      ...op(15, 4, 1, 0x6e69616d, 0, 14), // Fragment "main"
+      ...op(16, 1, 7), // OriginUpperLeft
+      ...op(71, 10, 34, 0), // DescriptorSet 0
+      ...op(71, 10, 33, 0), // Binding 0 (2d_array)
+      ...op(71, 11, 34, 0), // DescriptorSet 0
+      ...op(71, 11, 33, 1), // Binding 1 (storage_2d)
+      ...op(71, 12, 34, 0), // DescriptorSet 0
+      ...op(71, 12, 33, 2), // Binding 2 (3d)
+      ...op(71, 14, 30, 0), // Location 0 out
+      // Types
+      ...op(19, 2), // void
+      ...op(21, 3, 32, 1), // i32
+      ...op(22, 4, 32), // f32
+      ...op(23, 5, 4, 4), // vec4<f32>
+      ...op(23, 6, 3, 2), // vec2<i32>
+      ...op(23, 7, 3, 3), // vec3<i32>
+      ...op(33, 8, 2), // fn () -> void
+      ...op(25, 20, 4, 1, 0, 1, 0, 1, 0), // texture_2d_array<f32> (dim=1, arrayed=1, sampled=1)
+      ...op(25, 21, 4, 1, 0, 0, 0, 2, 1), // texture_storage_2d (dim=1, arrayed=0, sampled=2)
+      ...op(25, 22, 4, 2, 0, 0, 0, 1, 0), // texture_3d<f32> (dim=2, arrayed=0, sampled=1)
+      ...op(32, 23, 0, 20), // ptr UniformConstant 2d_array
+      ...op(32, 24, 0, 21), // ptr UniformConstant storage_2d
+      ...op(32, 25, 0, 22), // ptr UniformConstant 3d
+      ...op(32, 26, 3, 5), // ptr Output vec4<f32>
+      // Constants
+      ...op(43, 3, 30, 0), // i32 0
+      ...op(43, 3, 31, 1), // i32 1
+      ...op(44, 6, 32, 30, 31), // vec2<i32>(0, 1)
+      ...op(44, 7, 33, 30, 31, 31), // vec3<i32>(0, 1, 1)
+      // Vars
+      ...op(59, 23, 10, 0),
+      ...op(59, 24, 11, 0),
+      ...op(59, 25, 12, 0),
+      ...op(59, 26, 14, 3),
+      // Body
+      ...op(54, 2, 1, 0, 8),
+      ...op(248, 40),
+      ...op(61, 20, 41, 10), // load 2d_array
+      ...op(61, 21, 42, 11), // load storage_2d
+      ...op(61, 22, 43, 12), // load 3d
+      ...op(95, 5, 44, 41, 33, 0x02, 31), // ImageFetch 2d_array with Lod=1
+      ...op(95, 5, 45, 42, 32), // ImageFetch storage_2d (no lod)
+      ...op(103, 7, 46, 43, 30), // ImageQuerySizeLod 3d -> vec3<i32>
+      ...op(103, 7, 47, 41, 30), // ImageQuerySizeLod 2d_array -> vec3<i32>
+      ...op(62, 14, 44),
+      ...op(253),
+      ...op(56),
+    ]).buffer,
+  );
+
+  const wgsl = translateSpirvToWgsl(spv);
+  assert.match(wgsl, /textureLoad\(tex_10, \(vec3<i32>\(0i, 1i, 1i\)\)\.xy, \(vec3<i32>\(0i, 1i, 1i\)\)\.z, 1i\)/);
+  assert.match(wgsl, /textureLoad\(tex_11, vec2<i32>\(0i, 1i\)\)/);
+  assert.match(wgsl, /vec3<i32>\(textureDimensions\(tex_12, 0i\)\)/);
+  assert.match(wgsl, /vec3<i32>\(vec2<i32>\(textureDimensions\(tex_10, 0i\)\), i32\(textureNumLayers\(tex_10\)\)\)/);
+});
