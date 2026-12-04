@@ -6708,3 +6708,54 @@ test("PersistentCodeCache onModuleCompiled emits once per key on compile/materia
   assert.equal(emittedLazy.length, 1);
   await lazyCache.close();
 });
+
+test("evictIdleModules clears lastEntry and retains zero strong WeakRef refs after arena lease release", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const cacheUrl = new URL("../Source/Interface/Utils/PersistentCodeCache.mjs", import.meta.url).href;
+  const arenaUrl = new URL("../Source/Interface/Utils/GeneratedCodeArena.mjs", import.meta.url).href;
+
+  const m0Bytes = Array.from(makeWasm64Module(51n));
+  const script = `
+    import assert from "node:assert/strict";
+    import { createPersistentCodeCache } from ${JSON.stringify(cacheUrl)};
+    import { GeneratedCodeArena } from ${JSON.stringify(arenaUrl)};
+    const m0 = new Uint8Array(${JSON.stringify(m0Bytes)});
+    let clock = 1000;
+    const memory = new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 1n, shared: true });
+    const cache = createPersistentCodeCache({
+      onPersist: () => {},
+      batchFlushMs: 60000,
+      idleModuleEvictMs: 60000,
+      now: () => clock,
+    });
+    await cache.ready;
+    const arena = new GeneratedCodeArena({ memory, maxSlots: 16, maxBytes: 1024 * 1024, codeCache: cache });
+    let weakMod;
+    let lease;
+    function publishOne() {
+      const mod = cache.getOrCompile(m0);
+      weakMod = new WeakRef(mod);
+      lease = arena.publish(m0, 1);
+    }
+    publishOne();
+    clock = 62000;
+    assert.equal(cache.evictIdleModules(clock, 60000), 1);
+    assert.equal(cache.getStats().gcStats.idleModuleDrops, 1);
+    assert.equal(arena.release(lease), true);
+    for (let i = 0; i < 5; i++) {
+      globalThis.gc();
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(weakMod.deref(), undefined);
+    assert.ok(cache.getStats().gcStats.collected >= 1);
+    arena.close();
+    await cache.close();
+  `;
+  execFileSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", script], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+});
