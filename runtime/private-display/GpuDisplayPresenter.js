@@ -84,8 +84,9 @@ export function createGpuDisplayPresenter(options = {}) {
   let contextLost = false;
 
   if (preferWebGL2) {
+    let candidate = null;
     try {
-      const candidate = canvas.getContext("webgl2", {
+      candidate = canvas.getContext("webgl2", {
         alpha: false,
         antialias: false,
         preserveDrawingBuffer: true,
@@ -97,6 +98,13 @@ export function createGpuDisplayPresenter(options = {}) {
         backend = "webgl2";
       }
     } catch (err) {
+      if (candidate && program && !candidate.isContextLost?.()) {
+        try {
+          candidate.deleteProgram?.(program);
+        } catch {
+          // ignore cleanup failure on init error
+        }
+      }
       if (typeof onError === "function") {
         onError(err);
       }
@@ -139,24 +147,38 @@ export function createGpuDisplayPresenter(options = {}) {
   function initGlTexture(surf) {
     const texture = gl.createTexture();
     if (!texture) return null;
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      surf.width,
-      surf.height,
-      0,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      null,
-    );
-    glBoundTexture = texture;
-    return texture;
+    try {
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        surf.width,
+        surf.height,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        null,
+      );
+      glBoundTexture = texture;
+      return texture;
+    } catch (err) {
+      if (glBoundTexture === texture) {
+        glBoundTexture = null;
+      }
+      if (!gl.isContextLost?.()) {
+        try {
+          gl.deleteTexture(texture);
+        } catch {
+          // ignore cleanup failure on texture init error
+        }
+      }
+      throw err;
+    }
   }
 
   const onContextLost = (ev) => {
@@ -183,6 +205,18 @@ export function createGpuDisplayPresenter(options = {}) {
         surf.texture = initGlTexture(surf);
       }
     } catch (err) {
+      for (const surf of surfaces.values()) {
+        if (surf.texture) {
+          if (!gl.isContextLost?.()) {
+            try {
+              gl.deleteTexture(surf.texture);
+            } catch {
+              // ignore cleanup failure on failed restore
+            }
+          }
+          surf.texture = null;
+        }
+      }
       if (restoredProgram) {
         try {
           gl.deleteProgram(restoredProgram);

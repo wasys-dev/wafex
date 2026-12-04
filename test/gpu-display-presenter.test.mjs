@@ -693,3 +693,76 @@ test("GpuDisplayPresenter rolls back program on failed context restore and recov
   presenter.destroy();
   assert.deepEqual(deletedPrograms, [2, 3]);
 });
+
+test("GpuDisplayPresenter deletes partial textures on texImage2D failure, multi-surface restore failure, and program on getUniformLocation throw", () => {
+  // 1. Program deleted if getUniformLocation throws during init
+  const glInitFail = makeMockWebGL2Context();
+  const initDeletedPrograms = [];
+  let nextInitProg = 0;
+  glInitFail.createProgram = () => ({ id: ++nextInitProg });
+  glInitFail.deleteProgram = (p) => initDeletedPrograms.push(p.id);
+  glInitFail.getUniformLocation = () => {
+    throw new Error("uniform lookup failed");
+  };
+  const ctx2dFallback = { putImageData() {}, createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }) };
+  const initErrors = [];
+  const initCanvas = {
+    width: 0,
+    height: 0,
+    getContext: (k) => (k === "webgl2" ? glInitFail : k === "2d" ? ctx2dFallback : null),
+  };
+  const fallbackPresenter = createGpuDisplayPresenter({ canvas: initCanvas, onError: (e) => initErrors.push(e) });
+  assert.equal(fallbackPresenter.backend, "canvas2d");
+  assert.equal(initErrors.length, 1);
+  assert.deepEqual(initDeletedPrograms, [1]);
+  fallbackPresenter.destroy();
+
+  // 2. Texture deleted on texImage2D throw and partial textures rolled back on multi-surface restore throw
+  const gl = makeMockWebGL2Context();
+  const deletedTextures = [];
+  let nextTexId = 0;
+  let failTexImageOnCall = 0;
+  let texImageCall = 0;
+  gl.createTexture = () => ({ id: ++nextTexId });
+  gl.deleteTexture = (t) => deletedTextures.push(t.id);
+  gl.texImage2D = () => {
+    texImageCall++;
+    if (failTexImageOnCall > 0 && texImageCall === failTexImageOnCall) {
+      throw new Error("texImage2D OOM");
+    }
+  };
+  const listeners = new Map();
+  const restoreErrors = [];
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: (k) => (k === "webgl2" ? gl : null),
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: (name, fn) => {
+      if (listeners.get(name) === fn) listeners.delete(name);
+    },
+  };
+  const presenter = createGpuDisplayPresenter({ canvas, onError: (e) => restoreErrors.push(e) });
+  assert.equal(presenter.disp_surface_create(1, 8, 8), true); // tex 1
+  assert.equal(presenter.disp_surface_create(2, 16, 16), true); // tex 2
+
+  // Fail texImage2D on new surface 3 -> tex 3 must be deleted immediately
+  failTexImageOnCall = 3;
+  assert.throws(() => presenter.disp_surface_create(3, 32, 32), /texImage2D OOM/);
+  assert.deepEqual(deletedTextures, [3]);
+
+  // Lose context, then fail texImage2D on surface 2 during restore -> tex 4 (surface 1) and tex 5 (surface 2) both deleted
+  listeners.get("webglcontextlost")({ preventDefault() {} });
+  failTexImageOnCall = 5;
+  listeners.get("webglcontextrestored")();
+  assert.equal(presenter.getStats().contextLost, true);
+  assert.equal(restoreErrors.length, 1);
+  assert.deepEqual(deletedTextures, [3, 5, 4]);
+
+  // Recover on next restore
+  failTexImageOnCall = 0;
+  listeners.get("webglcontextrestored")();
+  assert.equal(presenter.getStats().contextLost, false);
+  presenter.destroy();
+  assert.deepEqual(deletedTextures, [3, 5, 4, 6, 7]);
+});
