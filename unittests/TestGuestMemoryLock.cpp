@@ -121,5 +121,15 @@ int main() {
   assert(AddressSpace.CaptureMappings(Captured) == 0);
   assert(Captured.size() == 1 && Captured[0].Base == 0x10000 && Captured[0].Length == 0x5000);
 
+  // 8. PrepareMapBacking -EEXIST and PrepareUnmap no-overlap fast paths preserve mappings.
+  FEXCore::CPU::WasmGuestAddressSpace::PreparedMappings Prepared;
+  assert(AddressSpace.PrepareMapBacking(0x11000, 0x11000, 0x1000,
+                                        FEXCore::CPU::WasmGuestAddressSpace::Read, false, Prepared) == -EEXIST);
+  assert(AddressSpace.PrepareUnmap(0x20000, 0x1000, Prepared) == 0);
+  assert(AddressSpace.PublishMappings(std::move(Prepared)) == 0);
+  Captured.clear();
+  assert(AddressSpace.CaptureMappings(Captured) == 0);
+  assert(Captured.size() == 1 && Captured[0].Base == 0x10000 && Captured[0].Length == 0x5000);
+
   return 0;
 }

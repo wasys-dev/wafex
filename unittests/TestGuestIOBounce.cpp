@@ -40,6 +40,11 @@ int main() {
   assert(FEX::HLE::SelectGuestIOBounceBuffer(0, &Dummy, StackBuffer, sizeof(StackBuffer), HeapAlloc) == &Dummy);
   assert(HeapAlloc == nullptr);
 
+  static_assert(FEX::HLE::kGuestIOStackBounceSize >= 32768, "stack bounce buffer should cover <=32KiB I/O");
+  assert(FEX::HLE::SelectGuestIOBounceBuffer(16384, &Dummy, StackBuffer, sizeof(StackBuffer), HeapAlloc) ==
+         StackBuffer);
+  assert(HeapAlloc == nullptr);
+
   assert(FEX::HLE::SelectGuestIOBounceBuffer(FEX::HLE::kGuestIOStackBounceSize, &Dummy, StackBuffer, sizeof(StackBuffer), HeapAlloc) ==
          StackBuffer);
   assert(HeapAlloc == nullptr);
@@ -62,6 +67,23 @@ int main() {
   assert(LargeVec != nullptr);
   assert(LargeVec != StackVec);
   assert(VecHeapAlloc.get() == LargeVec);
+
+  // 6. Coalesced writev selection collapses contiguous non-direct multi-iovec writes to 1 iovec.
+  std::byte CoalescedBuf[64] {};
+  struct iovec Coalesced { CoalescedBuf, 64 };
+  struct iovec DirectVec[3] {};
+  struct iovec HostVec[3] {};
+  struct iovec* SelectedVec = nullptr;
+  int SelectedCount = 0;
+
+  FEX::HLE::SelectCoalescedWriteVectors(false, 64, DirectVec, HostVec, 3, &Coalesced, SelectedVec, SelectedCount);
+  assert(SelectedVec == &Coalesced && SelectedCount == 1);
+
+  FEX::HLE::SelectCoalescedWriteVectors(true, 64, DirectVec, HostVec, 3, &Coalesced, SelectedVec, SelectedCount);
+  assert(SelectedVec == DirectVec && SelectedCount == 3);
+
+  FEX::HLE::SelectCoalescedWriteVectors(false, 0, DirectVec, HostVec, 3, &Coalesced, SelectedVec, SelectedCount);
+  assert(SelectedVec == HostVec && SelectedCount == 3);
 
   return 0;
 }

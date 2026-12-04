@@ -239,6 +239,15 @@ void WasmGuestAddressSpace::MergeAdjacent(Snapshot& State) noexcept {
   }
 }
 
+template<typename RegionMap>
+bool HasRegionOverlap(const RegionMap& Regions, uint64_t Base, uint64_t End) noexcept {
+  auto It = Regions.upper_bound(Base);
+  if (It != Regions.begin() && Overlaps(std::prev(It)->first, std::prev(It)->second, Base, End)) {
+    return true;
+  }
+  return It != Regions.end() && Overlaps(It->first, It->second, Base, End);
+}
+
 int WasmGuestAddressSpace::MapSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint64_t HostBase, uint32_t Protection,
                                        uint32_t MaximumProtection, bool Replace, const std::shared_ptr<void>& BackingOwner, bool BusError,
                                        bool Shared, const std::shared_ptr<const WasmGuestFileSource>& FileSource, uint64_t FileOffset,
@@ -1344,6 +1353,10 @@ int WasmGuestAddressSpace::PrepareMapBacking(uint64_t GuestBase, uint64_t HostBa
       Previous = State;
     }
 
+    if (!Replace && HasRegionOverlap(Previous->Regions, GuestBase, End)) {
+      return -EEXIST;
+    }
+
     auto Updated = std::make_shared<Snapshot>(*Previous);
     const int MapResult =
       MapSnapshot(*Updated, GuestBase, End, HostBase, Protection, MaximumProtection, Replace, BackingOwner, false, Shared, {}, 0, {}, 0, {},
@@ -1376,6 +1389,15 @@ int WasmGuestAddressSpace::PrepareUnmap(uint64_t Base, uint64_t Length, Prepared
     {
       WasmGuestMemoryGuard Guard;
       Previous = State;
+    }
+
+    if (!HasRegionOverlap(Previous->Regions, Base, End)) {
+      PreparedMappings NewPrepared;
+      NewPrepared.Owner = this;
+      NewPrepared.OwnerIdentity = Identity;
+      NewPrepared.State = std::const_pointer_cast<Snapshot>(std::move(Previous));
+      Prepared = std::move(NewPrepared);
+      return 0;
     }
 
     auto Updated = std::make_shared<Snapshot>(*Previous);
