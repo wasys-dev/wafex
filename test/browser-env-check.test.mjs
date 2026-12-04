@@ -859,3 +859,55 @@ test("probeWebGpu short-circuits on timeout without 3x retry or late unhandledRe
     }
   }
 });
+
+test("probeWebGpu and probeOpfs catch throwing navigator getters, and requireOpfs escalates null getDirectory to warn", async () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        get gpu() {
+          throw new Error("SecurityError: gpu getter blocked");
+        },
+        get storage() {
+          throw new Error("SecurityError: storage getter blocked");
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const gpuBlocked = await probeWebGpu(50);
+    assert.equal(gpuBlocked.supported, false);
+    assert.equal(gpuBlocked.hasAdapter, false);
+
+    const opfsBlocked = await probeOpfs(50);
+    assert.equal(opfsBlocked.supported, false);
+    assert.equal(opfsBlocked.hasGetDirectory, false);
+    assert.match(opfsBlocked.error, /SecurityError/);
+
+    // Null getDirectory() result + requireOpfs: true -> opfs_unavailable warning
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        storage: {
+          getDirectory: async () => null,
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    const opfsNull = await probeOpfs(50);
+    assert.equal(opfsNull.supported, false);
+    assert.equal(opfsNull.hasGetDirectory, true);
+    assert.equal(opfsNull.error, "getDirectory returned null");
+
+    const rep = evaluateBrowserEnvironment(baseSnapshot({ opfs: opfsNull }), { requireOpfs: true });
+    assert.equal(rep.severity, "warn");
+    assert.ok(rep.warnings.some((w) => w.code === "opfs_unavailable"));
+  } finally {
+    if (prevDesc) {
+      Object.defineProperty(globalThis, "navigator", prevDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});

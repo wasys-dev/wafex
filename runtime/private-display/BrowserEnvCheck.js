@@ -387,7 +387,12 @@ function hasAdapterMetadata(info) {
 const WEBGPU_TIMEOUT_SENTINEL = Symbol("webgpu-timeout");
 
 export async function probeWebGpu(timeoutMs = 2500) {
-  const gpu = globalThis.navigator?.gpu;
+  let gpu = null;
+  try {
+    gpu = globalThis.navigator?.gpu ?? null;
+  } catch {
+    return makeWebGpuResult(false);
+  }
   if (!gpu || typeof gpu.requestAdapter !== "function") {
     return makeWebGpuResult(false);
   }
@@ -446,19 +451,21 @@ export async function probeWebGpu(timeoutMs = 2500) {
 const OPFS_TIMEOUT_SENTINEL = Symbol("opfs-timeout");
 
 export async function probeOpfs(timeoutMs = 2500) {
-  const storage = globalThis.navigator?.storage;
-  const hasGetDirectory = typeof storage?.getDirectory === "function";
-  const hasSyncAccessHandle =
-    typeof globalThis.FileSystemFileHandle?.prototype?.createSyncAccessHandle === "function";
-  if (!hasGetDirectory) {
-    return {
-      supported: false,
-      hasGetDirectory: false,
-      hasSyncAccessHandle,
-      error: "storage.getDirectory unavailable",
-    };
-  }
+  let hasSyncAccessHandle = false;
+  let hasGetDirectory = false;
   try {
+    hasSyncAccessHandle =
+      typeof globalThis.FileSystemFileHandle?.prototype?.createSyncAccessHandle === "function";
+    const storage = globalThis.navigator?.storage;
+    hasGetDirectory = typeof storage?.getDirectory === "function";
+    if (!hasGetDirectory) {
+      return {
+        supported: false,
+        hasGetDirectory: false,
+        hasSyncAccessHandle,
+        error: "storage.getDirectory unavailable",
+      };
+    }
     const root = await withTimeout(storage.getDirectory(), timeoutMs, OPFS_TIMEOUT_SENTINEL);
     if (root === OPFS_TIMEOUT_SENTINEL) {
       return {
@@ -477,7 +484,7 @@ export async function probeOpfs(timeoutMs = 2500) {
   } catch (err) {
     return {
       supported: false,
-      hasGetDirectory: true,
+      hasGetDirectory,
       hasSyncAccessHandle,
       error: String(err?.message || err || "opfs-error"),
     };
