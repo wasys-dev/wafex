@@ -341,6 +341,8 @@ test("build-d3d11-scene.py --interactive builds deterministic PE32+ with input-d
     assert.match(sceneSrc, /PeekMessageA\(&msg,\s*NULL,\s*0,\s*0,\s*1\)/);
     assert.match(sceneSrc, /0x0104u/);
     assert.match(sceneSrc, /0x0202u/);
+    assert.match(sceneSrc, /g_interactive_key_count > 0 \|\| g_interactive_click_count > 0/);
+    assert.match(sceneSrc, /GetTickCount\(\) - first_move_ms\) >= 250u/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -766,6 +766,7 @@ void mainCRTStartup(void) {
 
 #if D3D11_INTERACTIVE
   DWORD interactive_start_ms = 0;
+  DWORD first_move_ms = 0;
   int interactive_ready_printed = 0;
   int interactive_done = 0;
   int interactive_active_frames = 0;
@@ -774,6 +775,9 @@ void mainCRTStartup(void) {
     while (PeekMessageA(&msg, NULL, 0, 0, 1)) {
       TranslateMessage(&msg);
       DispatchMessageA(&msg);
+    }
+    if (g_interactive_move_count > 0 && first_move_ms == 0) {
+      first_move_ms = GetTickCount();
     }
     const int active = g_interactive_input_seen != 0;
     const float yaw_off = active ? 0.75f : 0.0f;
@@ -874,7 +878,10 @@ void mainCRTStartup(void) {
       interactive_ready_printed = 1;
       interactive_start_ms = GetTickCount();
     }
-    if (active) {
+    const int ready_to_exit =
+        (g_interactive_key_count > 0 || g_interactive_click_count > 0) ||
+        (first_move_ms != 0 && (uint32_t)(GetTickCount() - first_move_ms) >= 250u);
+    if (active && ready_to_exit) {
       ++interactive_active_frames;
       if (interactive_active_frames >= 2) {
         print_interactive_counts(
