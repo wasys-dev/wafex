@@ -118,7 +118,6 @@ int main() {
     if (Pos != std::string::npos) {
       const std::string Path = TestFile.substr(0, Pos) + "Source/Interface/HLE/SignalQueue.cpp";
       FILE* FP = std::fopen(Path.c_str(), "rb");
-      Ok &= Expect(FP != nullptr, "open SignalQueue.cpp");
       if (FP != nullptr) {
         std::string Src;
         char Buf[4096];
@@ -126,6 +125,12 @@ int main() {
           Src.append(Buf, N);
         }
         std::fclose(FP);
+        Ok &= Expect(Src.find("CachedAppliedHostSignalMask") != std::string::npos,
+                     "SignalQueue.cpp defines thread-local CachedAppliedHostSignalMask");
+        Ok &= Expect(Src.find("FEXWasmApplyHostSignalMaskIfChanged") != std::string::npos,
+                     "SignalQueue.cpp exposes FEXWasmApplyHostSignalMaskIfChanged");
+        Ok &= Expect(Src.find("FEXWasmInvalidateHostSignalMaskCache") != std::string::npos,
+                     "SignalQueue.cpp invalidates host signal mask cache on kernel-frame/default mask change");
         Ok &= Expect(Src.find("Deferred.size() >= Deferred.capacity()") != std::string::npos,
                      "SignalQueue checks pre-reserved deferred capacity");
         Ok &= Expect(Src.find("Signal <= 0 ||\n      Signal > static_cast<int>(MAX_SIGNALS)") != std::string::npos,

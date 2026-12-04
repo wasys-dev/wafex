@@ -34,6 +34,10 @@
 
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
+void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask);
+void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
+void FEXWasmInvalidateHostSignalMaskCache() noexcept;
+
 namespace {
   constexpr uint64_t UnmaskableGuestSignals = (uint64_t {1} << (SIGKILL - 1)) | (uint64_t {1} << (SIGSTOP - 1));
   constexpr unsigned long KnownSyscallFlags = WasmSignals::ValidSyscall | WasmSignals::RestartSyscall;
@@ -57,6 +61,7 @@ namespace {
         const int Error = errno;
         ERROR_AND_DIE_FMT("Failed to block host signals for guest signal delivery: {}", Error);
       }
+      FEXWasmInvalidateHostSignalMaskCache();
     }
 
     HostSignalMaskScope(const HostSignalMaskScope&) = delete;
@@ -95,6 +100,7 @@ namespace {
           ERROR_AND_DIE_FMT("Failed to restore host signal mask after guest signal delivery: {}", Error);
         }
       }
+      FEXWasmNoteAppliedHostSignalMask(EntryMask);
       errno = EntryErrno;
     }
 
@@ -255,13 +261,7 @@ namespace {
   thread_local std::vector<std::unique_ptr<FlattenedSignalEntry>> FlattenedSignalStack;
 
   void ApplyWasmHostSignalMask(uint64_t Mask) {
-    const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
-                                  static_cast<long>(reinterpret_cast<uintptr_t>(&Mask)), 0L,
-                                  static_cast<long>(sizeof(Mask)), 0L, 0L);
-    if (Result < 0) {
-      const int Error = errno;
-      ERROR_AND_DIE_FMT("Failed to set host signal mask after guest signal return: {}", Error);
-    }
+    FEXWasmApplyHostSignalMaskIfChanged(Mask);
   }
 
   template<typename RestoreFn64, typename RestoreFn32RT, typename RestoreFn32Legacy, typename RestoreAltStackFn>

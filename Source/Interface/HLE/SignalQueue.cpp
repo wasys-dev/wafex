@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -43,6 +44,7 @@ namespace {
 
   std::atomic<uint64_t> CachedRequiredHostSignals {
     SignalBit(SIGSEGV) | SignalBit(SIGBUS) | SignalBit(SIGILL) | SignalBit(SIGFPE) | SignalBit(SIGTRAP)};
+  thread_local std::optional<uint64_t> CachedAppliedHostSignalMask;
 
   uint64_t GetContextSignalMask(const ucontext_t* Context) {
     uint64_t Mask {};
@@ -55,12 +57,16 @@ namespace {
   }
 
   void ApplyHostSignalMask(uint64_t Mask) {
+    if (CachedAppliedHostSignalMask.has_value() && *CachedAppliedHostSignalMask == Mask) {
+      return;
+    }
     const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
                                   static_cast<long>(reinterpret_cast<uintptr_t>(&Mask)), 0L, 8L, 0L, 0L);
     if (Result == -1) {
       const int Error = errno;
       ERROR_AND_DIE_FMT("Failed to apply Wasm host signal mask: errno={} ({})", Error, std::strerror(Error));
     }
+    CachedAppliedHostSignalMask = Mask;
   }
 
   class ScopedKernelSignalFrame final {
@@ -114,6 +120,18 @@ uint64_t SignalDelegator::GetWasmHostSignalMask(uint64_t GuestMask) const {
 
 uint64_t ComputeWasmHostSignalMask(uint64_t GuestMask) noexcept {
   return MaskWasmHostSignals(GuestMask, CachedRequiredHostSignals.load(std::memory_order_relaxed));
+}
+
+void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask) {
+  ApplyHostSignalMask(Mask);
+}
+
+void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept {
+  CachedAppliedHostSignalMask = Mask;
+}
+
+void FEXWasmInvalidateHostSignalMaskCache() noexcept {
+  CachedAppliedHostSignalMask.reset();
 }
 
 void SignalDelegator::HandleGuestSignal(ThreadStateObject* Thread, int Signal, void* Info, void* UContext) {
@@ -193,6 +211,10 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
     const uint64_t ResumeGuestMask =
       MustDefer ? (Thread->SignalInfo.CurrentSignalMask.Val | ActionMask) : Thread->SignalInfo.CurrentSignalMask.Val;
     SetContextSignalMask(Context, GetWasmHostSignalMask(ResumeGuestMask));
+    if (HasKernelFrame) {
+      // Kernel rt_sigreturn will install Context->uc_sigmask upon return.
+      FEXWasmInvalidateHostSignalMaskCache();
+    }
     return;
   }
 
@@ -245,6 +267,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
       // Generated faults have no kernel signal frame to restore the old mask.
       // Unblock the signal explicitly so the default action runs before this
       // path can return to code that may have destroyed the thread object.
+      FEXWasmInvalidateHostSignalMaskCache();
       const uint64_t SignalMask = Bit;
       const long UnblockResult =
         ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_UNBLOCK),
