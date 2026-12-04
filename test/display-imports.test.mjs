@@ -1592,3 +1592,64 @@ test("DisplayImports getInputStats tracks pollEventsCalls, sharedRingPopped, eve
   });
   disp.retire();
 });
+
+test("DisplayImports poll_events(0, ...) aligns FexDispEvent wire bytes for Space/KeyA/motion/button with DisplayBridgeABI", () => {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
+  const sharedRing = createSharedInputRing(64);
+  const disp = createDisplayImports({ memory, sharedInputRing: sharedRing });
+  const api = disp.imports.fex_disp_v1;
+
+  assert.equal(
+    pushEventToSharedRing(sharedRing, {
+      type: FexDispEventType.KEY_DOWN,
+      timestampMs: 101,
+      keyOrButton: 57, // Space evdev
+      modifiers: 1, // Shift
+      x: 0,
+      y: 0,
+    }),
+    true,
+  );
+  assert.equal(
+    pushEventToSharedRing(sharedRing, {
+      type: FexDispEventType.MOUSE_MOTION,
+      timestampMs: 102,
+      keyOrButton: 0,
+      modifiers: 0,
+      x: 64,
+      y: 128,
+      dx: 4,
+      dy: 8,
+    }),
+    true,
+  );
+  assert.equal(
+    pushEventToSharedRing(sharedRing, {
+      type: FexDispEventType.MOUSE_BUTTON_DOWN,
+      timestampMs: 103,
+      keyOrButton: 1, // Left click -> BTN_LEFT (272) in WaylandBridgeRuntime
+      modifiers: 2, // Ctrl
+      x: 64,
+      y: 128,
+    }),
+    true,
+  );
+
+  const guestRingPtr = 8192;
+  makeRingInMemory(memory, guestRingPtr, 64);
+  assert.equal(api.poll_events(0, BigInt(guestRingPtr), 64), 3);
+
+  const view = new DataView(memory.buffer);
+  assert.equal(view.getUint32(guestRingPtr + 0, true), 0); // head
+  assert.equal(view.getUint32(guestRingPtr + 4, true), 3); // tail
+  assert.equal(view.getUint32(guestRingPtr + 8, true), 64); // capacity
+
+  const ev0 = readEventFromMemory(memory, guestRingPtr, 0);
+  assert.deepEqual(ev0, { type: 2, timestampMs: 101, keyOrButton: 57, modifiers: 1, x: 0, y: 0, dx: 0, dy: 0 });
+  const ev1 = readEventFromMemory(memory, guestRingPtr, 1);
+  assert.deepEqual(ev1, { type: 4, timestampMs: 102, keyOrButton: 0, modifiers: 0, x: 64, y: 128, dx: 4, dy: 8 });
+  const ev2 = readEventFromMemory(memory, guestRingPtr, 2);
+  assert.deepEqual(ev2, { type: 5, timestampMs: 103, keyOrButton: 1, modifiers: 2, x: 64, y: 128, dx: 0, dy: 0 });
+
+  disp.retire();
+});
