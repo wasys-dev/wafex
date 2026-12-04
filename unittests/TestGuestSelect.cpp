@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -119,6 +120,38 @@ int main() {
     const struct epoll_event Host = FEX::HLE::EpollInternal::ToHostEvent(GuestIn);
     const FEX::HLE::EpollInternal::LinuxX64EpollEvent GuestOut = FEX::HLE::EpollInternal::ToGuestEvent(Host);
     assert(GuestOut.Events == GuestIn.Events && GuestOut.Data == GuestIn.Data);
+  }
+
+  // 6. Timeout bounds/overflow, normalized usec, and 32-bit select args validation.
+  {
+    struct timeval NegSec {-1, 0};
+    struct timeval NegUsec {0, -1};
+    struct timeval OverflowTv {std::numeric_limits<time_t>::max(), 1'000'000};
+    assert(FEXWasmGuestSelect(&Frame, 0, 0, 0, 0, reinterpret_cast<std::uintptr_t>(&NegSec)) ==
+           static_cast<std::uint64_t>(-EINVAL));
+    assert(FEXWasmGuestSelect(&Frame, 0, 0, 0, 0, reinterpret_cast<std::uintptr_t>(&NegUsec)) ==
+           static_cast<std::uint64_t>(-EINVAL));
+    assert(FEXWasmGuestSelect(&Frame, 0, 0, 0, 0, reinterpret_cast<std::uintptr_t>(&OverflowTv)) ==
+           static_cast<std::uint64_t>(-EINVAL));
+
+    struct timeval NormTv {0, 1'000'000};
+    ReadSet64.fill(0);
+    ReadSet64[static_cast<std::size_t>(PipeFds[0]) / 64] |= (1ULL << (PipeFds[0] % 64));
+    assert(FEXWasmGuestSelect(&Frame, PipeFds[0] + 1, reinterpret_cast<std::uintptr_t>(ReadSet64.data()), 0, 0,
+                              reinterpret_cast<std::uintptr_t>(&NormTv)) == 1);
+
+    struct {
+      std::int32_t Seconds;
+      std::int32_t Microseconds;
+    } NegSec32 {-1, 0}, NegUsec32 {0, -1};
+    assert(FEXWasmGuestSelect32(nullptr, 0, 0, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSelect32(&Frame, 0, 0, 0, 0, reinterpret_cast<std::uintptr_t>(&NegSec32)) ==
+           static_cast<std::uint64_t>(-EINVAL));
+    assert(FEXWasmGuestSelect32(&Frame, 0, 0, 0, 0, reinterpret_cast<std::uintptr_t>(&NegUsec32)) ==
+           static_cast<std::uint64_t>(-EINVAL));
+
+    assert(FEXWasmGuestSelectArgs32(nullptr, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSelectArgs32(&Frame, 0) == static_cast<std::uint64_t>(-EFAULT));
   }
 
   (void)::close(PipeFds[0]);
