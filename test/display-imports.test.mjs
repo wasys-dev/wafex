@@ -11,6 +11,7 @@ import {
   FexDispPresentFlags,
   createDisplayImports,
   createSharedInputRing,
+  registerSharedInputRing,
   createSharedClipboardBuffer,
   writeClipboardToSharedBuffer,
   readClipboardFromSharedBuffer,
@@ -555,7 +556,7 @@ test("display_init carries sharedInputRing and fex-browser-runner registers it i
   const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
   assert.match(
     runnerHtml,
-    /if\s*\(msg\.type === "display_init"\)\s*\{\s*if\s*\(msg\.sharedInputRing\)\s*activeInputRings\.add\(msg\.sharedInputRing\);/,
+    /if\s*\(msg\.type === "display_init"\)\s*\{\s*if\s*\(msg\.sharedInputRing\)\s*\{\s*registerInputRing\(msg\.sharedInputRing\);/,
   );
 });
 
@@ -1650,6 +1651,68 @@ test("DisplayImports poll_events(0, ...) aligns FexDispEvent wire bytes for Spac
   assert.deepEqual(ev1, { type: 4, timestampMs: 102, keyOrButton: 0, modifiers: 0, x: 64, y: 128, dx: 4, dy: 8 });
   const ev2 = readEventFromMemory(memory, guestRingPtr, 2);
   assert.deepEqual(ev2, { type: 5, timestampMs: 103, keyOrButton: 1, modifiers: 2, x: 64, y: 128, dx: 0, dy: 0 });
+
+  disp.retire();
+});
+
+test("registerSharedInputRing and fex-browser-runner deduplicate aliased SharedArrayBuffer wrappers from postMessage", async () => {
+  const { MessageChannel } = await import("node:worker_threads");
+  const fs = await import("node:fs");
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const sharedRing = createSharedInputRing();
+  const disp = createDisplayImports({ memory, sharedInputRing: sharedRing });
+  const api = disp.imports.fex_disp_v1;
+
+  const cloneViaMessageChannel = (sab) =>
+    new Promise((resolve) => {
+      const ch = new MessageChannel();
+      ch.port2.once("message", (msg) => {
+        ch.port1.close();
+        ch.port2.close();
+        resolve(msg);
+      });
+      ch.port1.postMessage(sab);
+    });
+
+  const ringA = await cloneViaMessageChannel(sharedRing);
+  const ringB = await cloneViaMessageChannel(sharedRing);
+  const ringC = await cloneViaMessageChannel(sharedRing);
+  assert.notEqual(ringA, ringB);
+  assert.notEqual(ringB, ringC);
+
+  const ringSet = new Set();
+  const tagMap = new Map();
+  assert.equal(registerSharedInputRing(ringSet, ringA, tagMap), true);
+  assert.equal(registerSharedInputRing(ringSet, ringB, tagMap), false);
+  assert.equal(registerSharedInputRing(ringSet, ringC, tagMap), false);
+  assert.equal(ringSet.size, 1);
+
+  const otherRing = createSharedInputRing();
+  assert.equal(registerSharedInputRing(ringSet, otherRing, tagMap), true);
+  assert.equal(ringSet.size, 2);
+
+  for (const r of ringSet) {
+    assert.equal(
+      pushEventToSharedRing(r, {
+        type: FexDispEventType.KEY_DOWN,
+        timestampMs: 200,
+        keyOrButton: 30,
+        modifiers: 0,
+      }),
+      true,
+    );
+  }
+
+  const guestRingPtr = 8192;
+  makeRingInMemory(memory, guestRingPtr, 64);
+  assert.equal(api.poll_events(0, BigInt(guestRingPtr), 64), 1);
+
+  const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(runnerHtml, /const registerInputRing = \(ring\) => \{/);
+  assert.match(runnerHtml, /msg\.type === "display_init"[\s\S]{0,120}?registerInputRing\(msg\.sharedInputRing\)/);
+  assert.match(runnerHtml, /msg\.type === "disp_surface_create"[\s\S]{0,600}?registerInputRing\(msg\.sharedInputRing\)/);
+  assert.match(runnerHtml, /msg\.type === "gpu_backend_info"[\s\S]{0,120}?registerInputRing\(msg\.sharedInputRing\)/);
+  assert.match(runnerHtml, /activeInputRings\.clear\(\);\s*activeInputRingTags\.clear\(\);/);
 
   disp.retire();
 });
