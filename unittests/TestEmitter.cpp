@@ -1107,6 +1107,60 @@ void TestCompat32MultiplyAndShiftRotateEdgeCases() {
   }
 }
 
+void TestCompat32AtomicCasAndCasPairSequences() {
+  using namespace CodeEmitter;
+
+  // 1. 32-bit CAS (cmpxchg): masks Expected/Desired to 32 bits and normalizes old EAX via i32.wrap_i64; i64.extend_i32_u.
+  {
+    FunctionEmitter FE{{ValType::I64, ValType::I64, ValType::I64}};
+    // Mask Desired (local 0) and Expected (local 1) to 32 bits.
+    for (uint32_t Param : {0u, 1u}) {
+      FE.LocalGet(Param);
+      FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+      FE.I64And();
+      FE.Drop();
+    }
+    // Normalize returned old 32-bit value (local 2).
+    FE.LocalGet(2);
+    FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+    FE.I64And();
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. 32-bit CASPair (cmpxchg8b): packs (Hi << 32) | (Lo & 0xffffffff) and unpacks OutHi/OutLo masked to 32 bits.
+  {
+    FunctionEmitter FE{{ValType::I64, ValType::I64, ValType::I64}};
+    // Pack DesiredHi (local 1) and DesiredLo (local 0).
+    FE.LocalGet(1);
+    FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+    FE.I64And();
+    FE.I64Const(32);
+    FE.I64Shl();
+    FE.LocalGet(0);
+    FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+    FE.I64And();
+    FE.I64Or();
+    FE.LocalSet(2);
+    // Unpack OutHi and OutLo masked to 0xffffffff.
+    FE.LocalGet(2);
+    FE.I64Const(32);
+    FE.I64ShrU();
+    FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+    FE.I64And();
+    FE.LocalGet(2);
+    FE.I64Const(static_cast<int64_t>(UINT64_C(0xffffffff)));
+    FE.I64And();
+    FE.I64Xor();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1133,6 +1187,7 @@ int main() {
   TestBitCountAndBitManipulationSequences();
   TestCompat32DivisionEdgeCases();
   TestCompat32MultiplyAndShiftRotateEdgeCases();
+  TestCompat32AtomicCasAndCasPairSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
