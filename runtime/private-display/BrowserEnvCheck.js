@@ -364,19 +364,27 @@ function makeWebGpuResult(supported, adapter = null, info = null) {
 
 function withTimeout(promise, timeoutMs, fallbackValue = null) {
   let timer = null;
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
+  const guarded = Promise.resolve(promise);
+  guarded.catch(() => {});
   return Promise.race([
-    promise,
+    guarded,
     new Promise((resolve) => {
-      timer = setTimeout(() => resolve(fallbackValue), timeoutMs);
+      timer = setTimeout(() => resolve(fallbackValue), ms);
     }),
   ]).finally(() => {
-    if (timer !== null) clearTimeout(timer);
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
   });
 }
 
 function hasAdapterMetadata(info) {
   return Boolean(info && (info.vendor || info.architecture || info.device || info.description));
 }
+
+const WEBGPU_TIMEOUT_SENTINEL = Symbol("webgpu-timeout");
 
 export async function probeWebGpu(timeoutMs = 2500) {
   const gpu = globalThis.navigator?.gpu;
@@ -388,18 +396,30 @@ export async function probeWebGpu(timeoutMs = 2500) {
     let adapter = await withTimeout(
       Promise.resolve().then(() => gpu.requestAdapter({ powerPreference: "high-performance" })),
       timeoutMs,
+      WEBGPU_TIMEOUT_SENTINEL,
     ).catch(() => null);
+    if (adapter === WEBGPU_TIMEOUT_SENTINEL) {
+      return makeWebGpuResult(true);
+    }
     if (!adapter) {
       adapter = await withTimeout(
         Promise.resolve().then(() => gpu.requestAdapter()),
         timeoutMs,
+        WEBGPU_TIMEOUT_SENTINEL,
       ).catch(() => null);
+      if (adapter === WEBGPU_TIMEOUT_SENTINEL) {
+        return makeWebGpuResult(true);
+      }
     }
     if (!adapter) {
       adapter = await withTimeout(
         Promise.resolve().then(() => gpu.requestAdapter({ forceFallbackAdapter: true })),
         timeoutMs,
+        WEBGPU_TIMEOUT_SENTINEL,
       ).catch(() => null);
+      if (adapter === WEBGPU_TIMEOUT_SENTINEL) {
+        return makeWebGpuResult(true);
+      }
     }
     if (!adapter) {
       return makeWebGpuResult(true);
@@ -550,7 +570,11 @@ export async function probeBrowserEnvironment(options = {}) {
 
 export function renderEnvDiagnosticsBanner(container, report) {
   if (!container || !report) return;
-  container.replaceChildren();
+  if (typeof container.replaceChildren === "function") {
+    container.replaceChildren();
+  } else {
+    container.textContent = "";
+  }
 
   const isError = report.severity === "error";
   const isWarn = report.severity === "warn";
@@ -633,10 +657,14 @@ export function renderEnvDiagnosticsBanner(container, report) {
       copyBtn.style.padding = "4px 10px";
       copyBtn.addEventListener("click", () => {
         if (globalThis.navigator?.clipboard?.writeText) {
-          void globalThis.navigator.clipboard.writeText(report.recommendedCommand).then(
-            () => { copyBtn.textContent = "Copied"; },
-            () => { copyBtn.textContent = "Copy failed"; },
-          );
+          try {
+            Promise.resolve(globalThis.navigator.clipboard.writeText(report.recommendedCommand)).then(
+              () => { copyBtn.textContent = "Copied"; },
+              () => { copyBtn.textContent = "Copy failed"; },
+            );
+          } catch {
+            copyBtn.textContent = "Copy failed";
+          }
         } else {
           copyBtn.textContent = "Copy manually";
         }
