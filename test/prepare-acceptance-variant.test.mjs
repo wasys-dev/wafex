@@ -2916,3 +2916,52 @@ test("prepare-acceptance-variant.py --fast-fontconfig pre-generates binary fontc
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --interactive forwards --interactive to d3d11-scene and rejects non-d3d11-scene profiles", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-interactive-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const dryOut = path.join(tmpDir, "interactive-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", dryOut, "--interactive", "--dry-run"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "d3d11-scene");
+    assert.equal(drySummary.interactive, true);
+    assert.equal(drySummary.builtProfileManifest.interactive, true);
+    assert.equal(drySummary.builtProfileManifest.defines.D3D11_INTERACTIVE, 1);
+
+    assert.throws(
+      () => {
+        execFileSync(
+          "python3",
+          [PREPARE_SCRIPT, "--base", baseImg, "--output", dryOut, "--profile", "d3d9-triangle", "--interactive", "--dry-run"],
+          { stdio: "pipe" },
+        );
+      },
+      (err) => /--interactive requires --profile d3d11-scene/i.test(String(err.stderr)),
+    );
+
+    const realOut = path.join(tmpDir, "interactive-real.ext4");
+    const realSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", realOut, "--profile", "d3d11-scene", "--interactive"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(realSummary.profile, "d3d11-scene");
+    assert.equal(realSummary.interactive, true);
+    assert.equal(realSummary.builtProfileManifest.interactive, true);
+    const peBytes = debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe");
+    assert.equal(peBytes.subarray(0, 2).toString("ascii"), "MZ");
+    assert.ok(peBytes.includes(Buffer.from("DX11_SCENE_INTERACTIVE_READY", "ascii")));
+    assert.ok(peBytes.includes(Buffer.from("DX11_SCENE_INTERACTIVE_INPUT_OK", "ascii")));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

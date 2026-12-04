@@ -1140,6 +1140,8 @@ def patch_compiled_worker_js(worker_text):
         and "hydrateFromHost" in worker_text
         and "setTimeout(() => finish(null), 30000)" in worker_text
         and "let ch = null;" in worker_text
+        and "module_requests_code_cache" in worker_text
+        and "supportsPacked" in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
     ):
         return worker_text, False
@@ -1194,8 +1196,11 @@ const get_shared_code_cache = () => {
                         try {
                             ch = new MessageChannel();
                             timer = setTimeout(() => finish(null), 30000);
-                            ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
+                            ch.port1.onmessage = (ev) => {
+                                const d = ev?.data;
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count } : Array.isArray(d?.rows) ? d.rows : null);
+                            };
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
                         }
                         catch {
                             finish(null);
@@ -1391,8 +1396,11 @@ const emit_code_cache_stats = (cache) => {
                         try {
                             ch = new MessageChannel();
                             timer = setTimeout(() => finish(null), 30000);
-                            ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
+                            ch.port1.onmessage = (ev) => {
+                                const d = ev?.data;
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count } : Array.isArray(d?.rows) ? d.rows : null);
+                            };
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
                         }
                         catch {
                             finish(null);
@@ -1452,8 +1460,11 @@ const emit_code_cache_stats = (cache) => {
                         try {
                             ch = new MessageChannel();
                             timer = setTimeout(() => finish(null), 30000);
-                            ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
+                            ch.port1.onmessage = (ev) => {
+                                const d = ev?.data;
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count } : Array.isArray(d?.rows) ? d.rows : null);
+                            };
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
                         }
                         catch {
                             finish(null);
@@ -1468,8 +1479,11 @@ const emit_code_cache_stats = (cache) => {
     if "await_shared_code_cache_ready" not in patched and "void get_shared_code_cache();" in patched:
         patched = patched.replace(
             "void get_shared_code_cache();",
-            """void get_shared_code_cache();
-const await_shared_code_cache_ready = async () => {
+            """// deferred until fex_jit_v1: void get_shared_code_cache();
+const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "fex_jit_v1"));
+const await_shared_code_cache_ready = async (mod) => {
+    if (!module_requests_code_cache(mod))
+        return;
     const cache = get_shared_code_cache();
     if (!cache?.ready)
         return;
@@ -1488,6 +1502,28 @@ const await_shared_code_cache_ready = async () => {
             clearTimeout(timer);
     }
 };""",
+            1,
+        )
+    if "\nvoid get_shared_code_cache();" in patched and "deferred until fex_jit_v1" not in patched:
+        patched = patched.replace("\nvoid get_shared_code_cache();", "\n// deferred until fex_jit_v1: void get_shared_code_cache();", 1)
+    if "module_requests_code_cache" not in patched and "const await_shared_code_cache_ready = async () => {" in patched:
+        patched = patched.replace(
+            "const await_shared_code_cache_ready = async () => {",
+            """const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "fex_jit_v1"));
+const await_shared_code_cache_ready = async (mod) => {
+    if (!module_requests_code_cache(mod))
+        return;""",
+            1,
+        )
+    if "await await_shared_code_cache_ready();" in patched:
+        patched = patched.replace(
+            "await await_shared_code_cache_ready();\n                start_with_shared_ack({",
+            "await await_shared_code_cache_ready(init?.module);\n                start_with_shared_ack({",
+            1,
+        )
+        patched = patched.replace(
+            "await await_shared_code_cache_ready();\n        start_with_shared_ack(message);",
+            "await await_shared_code_cache_ready(message?.module);\n        start_with_shared_ack(message);",
             1,
         )
     old_await_no_clear = """const await_shared_code_cache_ready = async () => {
@@ -1543,7 +1579,7 @@ const await_shared_code_cache_ready = async () => {
             count=1,
         )
 
-    if "await await_shared_code_cache_ready();" not in patched:
+    if "await await_shared_code_cache_ready(" not in patched:
         if "message.port.onmessage = ({ data }) => {" in patched:
             patched = patched.replace(
                 "message.port.onmessage = ({ data }) => {",
@@ -1553,7 +1589,7 @@ const await_shared_code_cache_ready = async () => {
         if "                start_with_shared_ack({" in patched:
             patched = patched.replace(
                 "                start_with_shared_ack({",
-                "                await await_shared_code_cache_ready();\n                start_with_shared_ack({",
+                "                await await_shared_code_cache_ready(init?.module);\n                start_with_shared_ack({",
                 1,
             )
         if "    message(raw) {" in patched:
@@ -1565,7 +1601,7 @@ const await_shared_code_cache_ready = async () => {
         if "        start_with_shared_ack(message);" in patched:
             patched = patched.replace(
                 "        start_with_shared_ack(message);",
-                "        await await_shared_code_cache_ready();\n        start_with_shared_ack(message);",
+                "        await await_shared_code_cache_ready(message?.module);\n        start_with_shared_ack(message);",
                 1,
             )
 
@@ -1586,7 +1622,7 @@ const await_shared_code_cache_ready = async () => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1604,6 +1640,7 @@ def patch_compiled_index_js(index_text):
                                     globalThis.__fexCloseHostCodeCache = () => {
                                         globalThis.__fexCodeCacheHostSeen?.clear();
                                         globalThis.__fexCodeCacheHostMirror?.clear();
+                                        globalThis.__fexCodeCacheHostPacked?.clear();
                                         globalThis.__fexCodeCacheHostHydratePromises?.clear();
                                         const hTimers = globalThis.__fexCodeCacheHostHydrateTimers;
                                         if (hTimers) {
@@ -1684,6 +1721,7 @@ def patch_compiled_index_js(index_text):
                                         seen.delete(hashes[i]);
                                 };
                                 if (batch.clear || filtered.length > 0) {
+                                    globalThis.__fexCodeCacheHostPacked?.delete(dbName);
                                     const dbs = globalThis.__fexCodeCacheHostDbs;
                                     let hostEntry = dbs.get(dbName);
                                     if (!hostEntry) {
@@ -1792,7 +1830,72 @@ def patch_compiled_index_js(index_text):
                             if (port && typeof port.postMessage === "function") {
                                 const respond = (rows) => {
                                     try {
-                                        port.postMessage({ rows });
+                                        if (message.supportsPacked === true && typeof SharedArrayBuffer === "function" && Array.isArray(rows) && rows.length > 0) {
+                                            if (!globalThis.__fexCodeCacheHostPacked) {
+                                                globalThis.__fexCodeCacheHostPacked = new Map();
+                                            }
+                                            let packed = globalThis.__fexCodeCacheHostPacked.get(dbName);
+                                            if (!packed || packed.count !== rows.length) {
+                                                const packHostCacheRows = (rowList) => {
+                                                    const enc = typeof TextEncoder === "function" ? new TextEncoder() : null;
+                                                    const encodeAscii = (s) => {
+                                                        if (enc)
+                                                            return enc.encode(s);
+                                                        const a = new Uint8Array(s.length);
+                                                        for (let i = 0; i < s.length; i++)
+                                                            a[i] = s.charCodeAt(i) & 0x7f;
+                                                        return a;
+                                                    };
+                                                    const encoded = new Array(rowList.length);
+                                                    let totalBytes = 16;
+                                                    let validCount = 0;
+                                                    for (let i = 0; i < rowList.length; i++) {
+                                                        const r = rowList[i];
+                                                        const rb = r?.bytes instanceof Uint8Array ? r.bytes : r?.bytes instanceof ArrayBuffer ? new Uint8Array(r.bytes) : null;
+                                                        if (!r?.hash || !rb)
+                                                            continue;
+                                                        const hb = encodeAscii(String(r.hash));
+                                                        const ab = r.abiKey ? encodeAscii(String(r.abiKey)) : null;
+                                                        const abLen = ab ? ab.byteLength : 0;
+                                                        const recBytes = (12 + hb.byteLength + abLen + rb.byteLength + 3) & ~3;
+                                                        encoded[validCount++] = { hb, ab, rb };
+                                                        totalBytes += recBytes;
+                                                    }
+                                                    const sab = new SharedArrayBuffer(totalBytes);
+                                                    const u8 = new Uint8Array(sab);
+                                                    const dv = new DataView(sab);
+                                                    dv.setUint32(0, 0x46455843, true);
+                                                    dv.setUint32(4, 1, true);
+                                                    dv.setUint32(8, validCount, true);
+                                                    dv.setUint32(12, 0, true);
+                                                    let off = 16;
+                                                    for (let i = 0; i < validCount; i++) {
+                                                        const { hb, ab, rb } = encoded[i];
+                                                        const abLen = ab ? ab.byteLength : 0;
+                                                        dv.setUint32(off, hb.byteLength, true);
+                                                        dv.setUint32(off + 4, abLen, true);
+                                                        dv.setUint32(off + 8, rb.byteLength, true);
+                                                        off += 12;
+                                                        u8.set(hb, off);
+                                                        off += hb.byteLength;
+                                                        if (ab) {
+                                                            u8.set(ab, off);
+                                                            off += abLen;
+                                                        }
+                                                        u8.set(rb, off);
+                                                        off += rb.byteLength;
+                                                        off = (off + 3) & ~3;
+                                                    }
+                                                    return { sharedBuffer: sab, count: validCount };
+                                                };
+                                                packed = packHostCacheRows(rows);
+                                                globalThis.__fexCodeCacheHostPacked.set(dbName, packed);
+                                            }
+                                            port.postMessage({ sharedBuffer: packed.sharedBuffer, count: packed.count });
+                                        }
+                                        else {
+                                            port.postMessage({ rows });
+                                        }
                                     }
                                     catch { }
                                     finally {
@@ -1836,6 +1939,7 @@ def patch_compiled_index_js(index_text):
                                     globalThis.__fexCloseHostCodeCache = () => {
                                         globalThis.__fexCodeCacheHostSeen?.clear();
                                         globalThis.__fexCodeCacheHostMirror?.clear();
+                                        globalThis.__fexCodeCacheHostPacked?.clear();
                                         globalThis.__fexCodeCacheHostHydratePromises?.clear();
                                         const hTimers = globalThis.__fexCodeCacheHostHydrateTimers;
                                         if (hTimers) {

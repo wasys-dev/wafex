@@ -2139,7 +2139,7 @@ test("summarize-acceptance-runs.py falls back to rounds[].host_mem, rounds[].aud
     assert.equal(agg.rows[0].input_status, "events=5 state=ok");
     assert.equal(agg.rows[1].host_mem.peak_chrome_rss_mib, 5100.0);
     assert.equal(agg.rows[1].audio_probe.audio_status, "state=running frames=256");
-    assert.match(md, /\| 6200\(\+2200\)\/32 MiB \| - \| events=5 state=ok \| PASS \|/);
+    assert.match(md, /\| 6200\(\+2200\)\/32\(\+32\) MiB \| - \| events=5 state=ok \| PASS \|/);
     assert.match(md, /\| 5100\/16 MiB \| open\/write\/ok \| - \| PASS \|/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2274,6 +2274,51 @@ test("summarize-acceptance-runs.py extracts and renders startup_split timing and
     const md = fs.readFileSync(mdOut, "utf8");
     assert.match(md, /\| startup_split \(noop\/win\/ovh\) \| ok \|/);
     assert.match(md, /\| noop=17400ms\/win=33800ms\/ovh=16400ms \| PASS \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("summarize-acceptance-runs.py renders swap_used_mib_delta and host_hydrate (req/idb/sh/rows/ms) column", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-host-hydrate-"));
+  try {
+    const jsonPath = path.join(dir, "w178a.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 18,
+        host_mem: { peak_chrome_rss_mib: 6200.0, chrome_rss_mib_delta: 2200.0, peak_swap_used_mib: 17691.0, swap_used_mib_delta: 17591.0 },
+        codeCacheStats: { hits: 1000, misses: 200, stores: 200, entries: 1200 },
+        code_cache_by_round: {
+          round2: {
+            hits: 1000,
+            misses: 200,
+            totalCompileMs: 85.0,
+            lazyMaterializations: 1000,
+            hydratedEntries: 24576,
+            hostHydrateStats: { requests: 90, idbReads: 1, sharedHits: 89, lastRowCount: 24576, lastHydrateMs: 1850.0 },
+          },
+        },
+        rounds: [{ round: 1, nonBgCount: 36323 }, { round: 2, nonBgCount: 36323 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--markdown-out", mdOut, "--out-json", jsonOut], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.rows[0].host_mem.swap_used_mib_delta, 17591.0);
+    assert.equal(agg.rows[0].hostHydrateStats.requests, 90);
+    assert.equal(agg.rows[0].hostHydrateStats.lastRowCount, 24576);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| host_mem \(rss\/swap\) \| host_hydrate \(req\/idb\/sh\/rows\/ms\) \| ok \|/);
+    assert.match(md, /\| 6200\(\+2200\)\/17691\(\+17591\) MiB \| 90\/1\/89\/24576r\/1850ms \| PASS \|/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

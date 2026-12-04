@@ -737,6 +737,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if swap_useds:
             host_mem_summary["peak_swap_used_mib"] = max(swap_useds)
             host_mem_summary["last_swap_used_mib"] = swap_useds[-1]
+            if len(swap_useds) >= 2:
+                host_mem_summary["first_swap_used_mib"] = swap_useds[0]
+                host_mem_summary["swap_used_mib_delta"] = round(swap_useds[-1] - swap_useds[0], 1)
         if chrome_rsss:
             host_mem_summary["peak_chrome_rss_mib"] = max(chrome_rsss)
             host_mem_summary["last_chrome_rss_mib"] = chrome_rsss[-1]
@@ -761,6 +764,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
     code_cache_diag = detect_warm_cache_hydration_timeout(code_cache_stats)
     code_cache_by_round = summarize_code_cache_by_round(code_cache_stats)
+    host_hydrate_stats: dict[str, Any] | None = None
+    if isinstance(code_cache_by_round, dict):
+        for r_val in code_cache_by_round.values():
+            if isinstance(r_val, dict) and isinstance(r_val.get("hostHydrateStats"), dict):
+                host_hydrate_stats = dict(r_val["hostHydrateStats"])
+    if host_hydrate_stats is None and isinstance(code_cache_summary, dict) and isinstance(code_cache_summary.get("hostHydrateStats"), dict):
+        host_hydrate_stats = dict(code_cache_summary["hostHydrateStats"])
+    if host_hydrate_stats is None and isinstance(code_cache_stats, dict) and isinstance(code_cache_stats.get("hostHydrateStats"), dict):
+        host_hydrate_stats = dict(code_cache_stats["hostHydrateStats"])
 
     startup_split_summary: dict[str, Any] | None = None
     if seen_startup_split:
@@ -894,6 +906,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "code_cache_summary": code_cache_summary,
         "code_cache_by_round": code_cache_by_round,
         "code_cache_diagnostics": code_cache_diag,
+        "host_hydrate_stats": host_hydrate_stats,
         "host_mem": host_mem_summary,
         "audio_probe": audio_probe_summary,
         "input_probe": input_probe_summary,
@@ -1038,10 +1051,19 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         )
     b_hm = baseline.get("host_mem") or {}
     o_hm = optimized.get("host_mem") or {}
-    if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib")):
+    if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib", "swap_used_mib_delta")):
         rows.append(metric_row("mem_available_min_mib", b_hm.get("min_mem_available_mib"), o_hm.get("min_mem_available_mib"), "MiB"))
         rows.append(metric_row("swap_used_peak_mib", b_hm.get("peak_swap_used_mib"), o_hm.get("peak_swap_used_mib"), "MiB"))
+        rows.append(metric_row("swap_used_delta_mib", b_hm.get("swap_used_mib_delta"), o_hm.get("swap_used_mib_delta"), "MiB"))
         rows.append(metric_row("chrome_rss_peak_mib", b_hm.get("peak_chrome_rss_mib"), o_hm.get("peak_chrome_rss_mib"), "MiB"))
+    b_hh = baseline.get("host_hydrate_stats") or {}
+    o_hh = optimized.get("host_hydrate_stats") or {}
+    if b_hh or o_hh:
+        rows.append(metric_row("host_hydrate_requests", b_hh.get("requests"), o_hh.get("requests"), "req"))
+        rows.append(metric_row("host_hydrate_idb_reads", b_hh.get("idbReads"), o_hh.get("idbReads"), "reads"))
+        rows.append(metric_row("host_hydrate_shared_hits", b_hh.get("sharedHits"), o_hh.get("sharedHits"), "hits"))
+        rows.append(metric_row("host_hydrate_last_rows", b_hh.get("lastRowCount"), o_hh.get("lastRowCount"), "rows"))
+        rows.append(metric_row("host_hydrate_last_ms", b_hh.get("lastHydrateMs"), o_hh.get("lastHydrateMs"), "ms"))
     comp: dict[str, Any] = {
         "baseline": baseline.get("path", "baseline"),
         "optimized": optimized.get("path", "optimized"),
@@ -1059,6 +1081,8 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         comp["audio_probe"] = {"baseline": baseline.get("audio_probe"), "optimized": optimized.get("audio_probe")}
     if baseline.get("input_probe") is not None or optimized.get("input_probe") is not None:
         comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
+    if b_hh or o_hh:
+        comp["host_hydrate_stats"] = {"baseline": baseline.get("host_hydrate_stats"), "optimized": optimized.get("host_hydrate_stats")}
     b_sp = baseline.get("startup_split") or {}
     o_sp = optimized.get("startup_split") or {}
     if b_sp or o_sp:
@@ -1351,6 +1375,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                     lines.append(
                         f"  - hostHydrateStats: requests=`{hs.get('requests')}`, "
                         f"idbReads=`{hs.get('idbReads')}`, sharedHits=`{hs.get('sharedHits')}`, "
+                        f"lastRowCount=`{hs.get('lastRowCount')}`, lastHydrateMs=`{hs.get('lastHydrateMs')}`, "
                         f"errors=`{hs.get('errors')}`, ttlEvictions=`{hs.get('ttlEvictions')}`"
                     )
                 for idx, w in enumerate(r_data.get("workers") or [], start=1):
@@ -1371,6 +1396,10 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         if hm.get("first_chrome_rss_mib") is not None and hm.get("chrome_rss_delta_mib") is not None:
             lines.append(
                 f"- chrome_rss_trend: `{hm['first_chrome_rss_mib']} -> {hm['last_chrome_rss_mib']} MiB ({hm['chrome_rss_delta_mib']:+.1f} MiB)`"
+            )
+        if hm.get("first_swap_used_mib") is not None and hm.get("swap_used_mib_delta") is not None:
+            lines.append(
+                f"- swap_used_trend: `{hm['first_swap_used_mib']} -> {hm['last_swap_used_mib']} MiB ({hm['swap_used_mib_delta']:+.1f} MiB)`"
             )
     if report["sample"].get("top5"):
         lines += [
@@ -1427,6 +1456,14 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         lines.append(
             f"- startup_split: `ok={b_sp.get('ok')}, noop_ms={b_sp.get('noop_ms')}, win_ms={b_sp.get('win_ms')}, win_overhead_ms={b_sp.get('win_overhead_ms')}` -> "
             f"`ok={o_sp.get('ok')}, noop_ms={o_sp.get('noop_ms')}, win_ms={o_sp.get('win_ms')}, win_overhead_ms={o_sp.get('win_overhead_ms')}`"
+        )
+    hh_comp = comp.get("host_hydrate_stats")
+    if isinstance(hh_comp, dict):
+        b_hh = hh_comp.get("baseline") or {}
+        o_hh = hh_comp.get("optimized") or {}
+        lines.append(
+            f"- host_hydrate_stats: `req={b_hh.get('requests')}, idbReads={b_hh.get('idbReads')}, sharedHits={b_hh.get('sharedHits')}, rows={b_hh.get('lastRowCount')}, ms={b_hh.get('lastHydrateMs')}` -> "
+            f"`req={o_hh.get('requests')}, idbReads={o_hh.get('idbReads')}, sharedHits={o_hh.get('sharedHits')}, rows={o_hh.get('lastRowCount')}, ms={o_hh.get('lastHydrateMs')}`"
         )
     wt_comp = comp.get("wasm_traps")
     if isinstance(wt_comp, dict):

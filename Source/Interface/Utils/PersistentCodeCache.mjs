@@ -332,14 +332,57 @@ export function createPersistentCodeCache({
     }
   }
 
+  function hydrateFromPackedBuffer(sab, count) {
+    if (closed || !(sab instanceof SharedArrayBuffer || sab instanceof ArrayBuffer)) return;
+    const u8 = new Uint8Array(sab);
+    const dv = new DataView(sab);
+    if (u8.byteLength < 16 || dv.getUint32(0, true) !== 0x46455843 || dv.getUint32(4, true) !== 1) {
+      return;
+    }
+    const rowCount = Math.min(count >>> 0, dv.getUint32(8, true));
+    const decoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
+    const decodeAscii = (start, len) => {
+      if (decoder) return decoder.decode(u8.subarray(start, start + len));
+      let s = "";
+      for (let i = 0; i < len; i++) s += String.fromCharCode(u8[start + i]);
+      return s;
+    };
+    const rows = new Array(rowCount);
+    let off = 16;
+    let valid = 0;
+    for (let i = 0; i < rowCount && off + 12 <= u8.byteLength; i++) {
+      const hashLen = dv.getUint32(off, true);
+      const abiLen = dv.getUint32(off + 4, true);
+      const bytesLen = dv.getUint32(off + 8, true);
+      off += 12;
+      if (off + hashLen + abiLen + bytesLen > u8.byteLength) break;
+      const hash = decodeAscii(off, hashLen);
+      off += hashLen;
+      const abiKey = abiLen > 0 ? decodeAscii(off, abiLen) : "";
+      off += abiLen;
+      const bytes = u8.subarray(off, off + bytesLen);
+      off += bytesLen;
+      off = (off + 3) & ~3;
+      rows[valid++] = { hash, abiKey, bytes };
+    }
+    rows.length = valid;
+    hydrateFromRowList(rows);
+  }
+
   const ready = (async () => {
     const hydrateStart = nowMs();
     if (typeof hydrateFromHost === "function") {
       try {
-        let hostRows = await hydrateFromHost();
-        if (Array.isArray(hostRows)) {
-          hydrateFromRowList(hostRows);
-          hostRows = null;
+        let hostResult = await hydrateFromHost();
+        if (hostResult && typeof hostResult === "object" && !Array.isArray(hostResult) && hostResult.sharedBuffer) {
+          hydrateFromPackedBuffer(hostResult.sharedBuffer, hostResult.count);
+          hostResult = null;
+          hydratedMs = Math.max(0, nowMs() - hydrateStart);
+          return;
+        }
+        if (Array.isArray(hostResult)) {
+          hydrateFromRowList(hostResult);
+          hostResult = null;
           hydratedMs = Math.max(0, nowMs() - hydrateStart);
           return;
         }
@@ -682,7 +725,11 @@ export function createPersistentCodeCache({
     const t0 = nowMs();
     let mod;
     try {
-      mod = compileModule(entry.bytes);
+      const compileBytes =
+        typeof SharedArrayBuffer !== "undefined" && entry.bytes.buffer instanceof SharedArrayBuffer
+          ? new Uint8Array(entry.bytes)
+          : entry.bytes;
+      mod = compileModule(compileBytes);
     } catch {
       evictEntry(key, true);
       return null;

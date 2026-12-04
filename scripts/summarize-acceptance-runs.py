@@ -425,6 +425,8 @@ def extract_run_row(
                 agg_hm["chrome_rss_mib_delta"] = round(r_rss[-1] - r_rss[0], 1)
         if r_swap:
             agg_hm["peak_swap_used_mib"] = max(r_swap)
+            if len(r_swap) >= 2:
+                agg_hm["swap_used_mib_delta"] = round(r_swap[-1] - r_swap[0], 1)
         if r_avail:
             agg_hm["min_mem_available_mib"] = min(r_avail)
         if agg_hm:
@@ -444,6 +446,26 @@ def extract_run_row(
     cc_by_round = _extract_code_cache_by_round(summary)
     if cc_by_round is not None:
         row["code_cache_by_round"] = cc_by_round
+    hh_stats = (
+        summary.get("hostHydrateStats")
+        if isinstance(summary.get("hostHydrateStats"), dict)
+        else summary.get("codeCacheHostHydrateStats")
+    )
+    if not isinstance(hh_stats, dict) and isinstance(cc_summary, dict) and isinstance(cc_summary.get("hostHydrateStats"), dict):
+        hh_stats = cc_summary["hostHydrateStats"]
+    if not isinstance(hh_stats, dict) and isinstance(cc_by_round, dict):
+        for r_val in cc_by_round.values():
+            if isinstance(r_val, dict) and isinstance(r_val.get("hostHydrateStats"), dict):
+                hh_stats = r_val["hostHydrateStats"]
+    if not isinstance(hh_stats, dict) and isinstance(rounds, list):
+        for r in reversed(rounds):
+            if isinstance(r, dict):
+                r_hh = r.get("hostHydrateStats") if isinstance(r.get("hostHydrateStats"), dict) else r.get("codeCacheHostHydrateStats")
+                if isinstance(r_hh, dict):
+                    hh_stats = r_hh
+                    break
+    if isinstance(hh_stats, dict) and hh_stats:
+        row["hostHydrateStats"] = dict(hh_stats)
     cc_warn = _detect_warm_cache_hydration_timeout(summary)
     if cc_warn is not None:
         row["code_cache_warning"] = cc_warn
@@ -783,7 +805,22 @@ def _format_host_mem_cell(hm: object) -> str:
     if isinstance(delta, (int, float)) and not isinstance(delta, bool) and rss_str != "-":
         rss_str += f"({float(delta):+.0f})"
     swap_str = f"{float(swap):.0f}" if isinstance(swap, (int, float)) and not isinstance(swap, bool) else "-"
+    swap_delta = hm.get("swap_used_mib_delta")
+    if isinstance(swap_delta, (int, float)) and not isinstance(swap_delta, bool) and swap_str != "-":
+        swap_str += f"({float(swap_delta):+.0f})"
     return f"{rss_str}/{swap_str} MiB"
+
+
+def _format_host_hydrate_cell(hh: object) -> str:
+    if not isinstance(hh, dict) or not hh:
+        return "-"
+    req = hh.get("requests", "-")
+    idb = hh.get("idbReads", "-")
+    sh = hh.get("sharedHits", "-")
+    rows = hh.get("lastRowCount", "-")
+    ms = hh.get("lastHydrateMs")
+    ms_str = f"{float(ms):.0f}ms" if isinstance(ms, (int, float)) and not isinstance(ms, bool) else "-"
+    return f"{req}/{idb}/{sh}/{rows}r/{ms_str}"
 
 
 def _format_input_probe_cell(row: dict[str, object]) -> str:
@@ -873,6 +910,7 @@ def format_markdown_report(
     )
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
     has_host_mem = any(isinstance(row.get("host_mem"), dict) for row in rows)
+    has_host_hydrate = any(isinstance(row.get("hostHydrateStats"), dict) for row in rows)
     has_audio_probe = any(isinstance(row.get("audio_probe"), dict) for row in rows)
     has_input_probe = any(
         isinstance(row.get("input_summary"), dict) or (isinstance(row.get("input_status"), str) and row["input_status"])
@@ -905,6 +943,9 @@ def format_markdown_report(
         aligns.append("---")
     if has_host_mem:
         headers.append("host_mem (rss/swap)")
+        aligns.append("---")
+    if has_host_hydrate:
+        headers.append("host_hydrate (req/idb/sh/rows/ms)")
         aligns.append("---")
     if has_audio_probe:
         headers.append("audio_probe")
@@ -952,6 +993,8 @@ def format_markdown_report(
             cells.append(_format_wineserver_cell(row.get("wineserver")))
         if has_host_mem:
             cells.append(_format_host_mem_cell(row.get("host_mem")))
+        if has_host_hydrate:
+            cells.append(_format_host_hydrate_cell(row.get("hostHydrateStats")))
         if has_audio_probe:
             cells.append(_format_audio_probe_cell(row.get("audio_probe")))
         if has_input_probe:
