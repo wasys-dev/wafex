@@ -446,19 +446,33 @@ def validate_audio_status(
     failures: list[str],
 ) -> tuple[str | None, dict[str, object] | None]:
     raw_status = payload.get("audio_status")
-    if raw_status is None:
-        return None, None
-    status_str = str(raw_status).strip()
-    kv = _parse_status_kv(status_str)
-    if profile == "audio-probe" and mode == "accept":
+    status_str = str(raw_status).strip() if raw_status is not None else ""
+    kv: dict[str, object] = _parse_status_kv(status_str) if status_str else {}
+    if profile == "audio-probe" and mode == "accept" and raw_status is not None:
         if not status_str:
             failures.append("audio_status is empty")
         else:
             state_val = str(kv.get("state") or "").lower()
-            if state_val in ("error", "closed") or "error=" in status_str.lower():
+            err_val = str(kv.get("error") or "").lower()
+            if state_val in ("error", "closed") or err_val not in ("", "none", "0"):
                 failures.append(f"audio_status unhealthy: {status_str!r}")
             elif isinstance(kv.get("frames"), int) and kv["frames"] <= 0:
                 failures.append(f"audio_status frames={kv['frames']}, expected > 0")
+    text_sources: list[str] = [str(payload.get("console_text") or ""), str(payload.get("log_text") or "")]
+    rounds = payload.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if isinstance(r, dict) and r.get("console_text"):
+                text_sources.append(str(r["console_text"]))
+    combined_audio_text = "\n".join(text_sources)
+    m_whdr = re.findall(r"\bAUDIO_PROBE_WHDR_DONE=([01])\b", combined_audio_text)
+    if m_whdr:
+        kv["whdr_done"] = m_whdr[-1] == "1"
+    m_wait = re.findall(r"\bAUDIO_PROBE_WAIT_MS=(\d+)\b", combined_audio_text)
+    if m_wait:
+        kv["wait_ms"] = int(m_wait[-1])
+    if raw_status is None and not kv:
+        return None, None
     return (status_str or None), (kv or None)
 
 
