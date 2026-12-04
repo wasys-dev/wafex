@@ -624,6 +624,40 @@ void TestPhase3AudioRingYUVFillAndMix() {
   SDL_Quit();
 }
 
+void TestBoundsOverflowAndNullGuards() {
+  assert(SDL_Init(0x20u) == 0);
+  SDL_Window* win = SDL_CreateWindow("bounds", 0, 0, 16, 16, 0);
+  assert(win != nullptr);
+  SDL_Renderer* ren = SDL_CreateRenderer(win, -1, 0);
+  assert(ren != nullptr);
+
+  assert(SDL_CreateTexture(nullptr, SDL_PIXELFORMAT_ARGB8888, 0, 16, 16) == nullptr);
+  assert(SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, 0, 0, 16) == nullptr);
+  assert(SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, 0, 16, 0) == nullptr);
+  assert(SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, 0, 0x20000000, 1) == nullptr);
+
+  SDL_Texture* tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, 0, 8, 8);
+  assert(tex != nullptr);
+  uint32_t px[8 * 8] {};
+  assert(SDL_UpdateTexture(nullptr, nullptr, px, 32) == -1);
+  assert(SDL_UpdateTexture(tex, nullptr, nullptr, 32) == -1);
+  assert(SDL_UpdateTexture(tex, nullptr, px, 0) == -1);
+  SDL_Rect bad_rect{0x7FFFFFFE, 0, 4, 4};
+  assert(SDL_UpdateTexture(tex, &bad_rect, px, 32) == -1);
+  SDL_DestroyTexture(tex);
+
+  assert(SDL_CreateRGBSurface(0, 0, 8, 32, 0, 0, 0, 0) == nullptr);
+  assert(SDL_CreateRGBSurface(0, 0x20000000, 1, 32, 0, 0, 0, 0) == nullptr);
+  assert(SDL_CreateTextureFromSurface(ren, nullptr) == nullptr);
+  assert(SDL_QueueAudio(0x9999u, px, 16) == -1);
+  assert(SDL_QueueAudio(0x9999u, nullptr, 16) == 0);
+  assert(SDL_QueueAudio(0x9999u, px, 0) == 0);
+
+  SDL_DestroyRenderer(ren);
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+}
+
 } // namespace
 
 int main() {
@@ -634,5 +668,6 @@ int main() {
   TestPhase1ExpandedAPIs();
   TestPhase2RealAppAndAudioAPIs();
   TestPhase3AudioRingYUVFillAndMix();
+  TestBoundsOverflowAndNullGuards();
   return 0;
 }
