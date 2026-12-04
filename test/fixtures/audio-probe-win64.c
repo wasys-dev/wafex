@@ -71,6 +71,27 @@ static void print_str(const char* s) {
   FlushFileBuffers(h);
 }
 
+static void print_u32_ln(DWORD val) {
+  char buf[24];
+  size_t pos = 0;
+  if (val == 0) {
+    buf[pos++] = '0';
+  } else {
+    char rev[16];
+    size_t r = 0;
+    while (val > 0 && r < sizeof(rev)) {
+      rev[r++] = (char)('0' + (val % 10u));
+      val /= 10u;
+    }
+    while (r > 0) {
+      buf[pos++] = rev[--r];
+    }
+  }
+  buf[pos++] = '\n';
+  buf[pos] = '\0';
+  print_str(buf);
+}
+
 static void fail_mm(const char* stage, MMRESULT mr, UINT exit_code) {
   char buf[96];
   size_t pos = 0;
@@ -115,40 +136,65 @@ void mainCRTStartup(void) {
     pcm[i] = (phase < 50) ? 8000 : -8000;
   }
 
-  WAVEHDR wh;
-  memset(&wh, 0, sizeof(wh));
-  wh.lpData = (char*)pcm;
-  wh.dwBufferLength = sizeof(pcm);
+  WAVEHDR wh1;
+  memset(&wh1, 0, sizeof(wh1));
+  wh1.lpData = (char*)pcm;
+  wh1.dwBufferLength = sizeof(pcm);
 
-  mr = waveOutPrepareHeader(hwo, &wh, (UINT)sizeof(wh));
+  WAVEHDR wh2;
+  memset(&wh2, 0, sizeof(wh2));
+  wh2.lpData = (char*)pcm;
+  wh2.dwBufferLength = sizeof(pcm);
+
+  mr = waveOutPrepareHeader(hwo, &wh1, (UINT)sizeof(wh1));
   if (mr != 0) {
     waveOutClose(hwo);
     fail_mm("PREPARE", mr, 2);
   }
-
-  mr = waveOutWrite(hwo, &wh, (UINT)sizeof(wh));
+  mr = waveOutPrepareHeader(hwo, &wh2, (UINT)sizeof(wh2));
   if (mr != 0) {
-    waveOutUnprepareHeader(hwo, &wh, (UINT)sizeof(wh));
+    waveOutUnprepareHeader(hwo, &wh1, (UINT)sizeof(wh1));
+    waveOutClose(hwo);
+    fail_mm("PREPARE", mr, 2);
+  }
+
+  mr = waveOutWrite(hwo, &wh1, (UINT)sizeof(wh1));
+  if (mr != 0) {
+    waveOutUnprepareHeader(hwo, &wh2, (UINT)sizeof(wh2));
+    waveOutUnprepareHeader(hwo, &wh1, (UINT)sizeof(wh1));
+    waveOutClose(hwo);
+    fail_mm("WRITE", mr, 3);
+  }
+  mr = waveOutWrite(hwo, &wh2, (UINT)sizeof(wh2));
+  if (mr != 0) {
+    waveOutReset(hwo);
+    waveOutUnprepareHeader(hwo, &wh2, (UINT)sizeof(wh2));
+    waveOutUnprepareHeader(hwo, &wh1, (UINT)sizeof(wh1));
     waveOutClose(hwo);
     fail_mm("WRITE", mr, 3);
   }
   print_str("AUDIO_PROBE_WRITE_OK\n");
 
   DWORD t_start = GetTickCount();
-  DWORD wait_limit_ms = ((DWORD)AUDIO_PROBE_HOLD_MS > 2000u) ? (DWORD)AUDIO_PROBE_HOLD_MS : 2000u;
+  DWORD wait_limit_ms = ((DWORD)AUDIO_PROBE_HOLD_MS > 25000u) ? (DWORD)AUDIO_PROBE_HOLD_MS : 25000u;
   int whdr_done = 0;
+  DWORD wait_elapsed_ms = 0;
   for (;;) {
-    DWORD flags = *(volatile const DWORD*)&wh.dwFlags;
-    if (flags & 1u /* WHDR_DONE */) {
+    DWORD flags1 = *(volatile const DWORD*)&wh1.dwFlags;
+    DWORD flags2 = *(volatile const DWORD*)&wh2.dwFlags;
+    wait_elapsed_ms = GetTickCount() - t_start;
+    if ((flags1 & 1u /* WHDR_DONE */) && (flags2 & 1u /* WHDR_DONE */)) {
       whdr_done = 1;
       break;
     }
-    if ((GetTickCount() - t_start) >= wait_limit_ms) {
+    if (wait_elapsed_ms >= wait_limit_ms) {
       break;
     }
     Sleep(10);
   }
   print_str(whdr_done ? "AUDIO_PROBE_WHDR_DONE=1\n" : "AUDIO_PROBE_WHDR_DONE=0\n");
+  print_str("AUDIO_PROBE_WAIT_MS=");
+  print_u32_ln(wait_elapsed_ms);
 
 #if AUDIO_PROBE_HOLD_MS > 0
   {
@@ -162,7 +208,13 @@ void mainCRTStartup(void) {
   if (!whdr_done) {
     waveOutReset(hwo);
   }
-  mr = waveOutUnprepareHeader(hwo, &wh, (UINT)sizeof(wh));
+  mr = waveOutUnprepareHeader(hwo, &wh2, (UINT)sizeof(wh2));
+  if (mr != 0) {
+    waveOutUnprepareHeader(hwo, &wh1, (UINT)sizeof(wh1));
+    waveOutClose(hwo);
+    fail_mm("UNPREPARE", mr, 4);
+  }
+  mr = waveOutUnprepareHeader(hwo, &wh1, (UINT)sizeof(wh1));
   if (mr != 0) {
     waveOutClose(hwo);
     fail_mm("UNPREPARE", mr, 4);

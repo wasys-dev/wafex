@@ -4,13 +4,37 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unistd.h>
 
 namespace {
+
+bool AlsaDebugEnabled() noexcept {
+  static const bool enabled = []() {
+    const char* v = std::getenv("FEX_ALSA_DEBUG");
+    return v && v[0] == '1' && v[1] == '\0';
+  }();
+  return enabled;
+}
+
+void LogAlsaDebug(const char* fmt, ...) noexcept {
+  if (!AlsaDebugEnabled()) return;
+  char buf[256];
+  va_list ap;
+  va_start(ap, fmt);
+  const int n = std::vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (n > 0) {
+    const size_t len = std::min<size_t>(static_cast<size_t>(n), sizeof(buf) - 1);
+    (void)::write(STDERR_FILENO, buf, len);
+  }
+}
 
 std::mutex g_alsa_mutex;
 #if !defined(__wasm__)
@@ -125,6 +149,7 @@ struct _snd_pcm {
   int32_t stream_handle = 0;
   std::unique_ptr<uint8_t[]> ring_storage;
   uint32_t ring_capacity = 65536u;
+  bool logged_first_write = false;
 };
 
 struct _snd_ctl {
@@ -161,6 +186,8 @@ bool EnsurePcmStreamOpen(snd_pcm_t* pcm) {
       hdr->sample_rate, hdr->channels, hdr->format,
       static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pcm->ring_storage.get())),
       pcm->ring_capacity);
+  LogAlsaDebug("[fex-alsa] EnsurePcmStreamOpen stream_handle=%d rate=%u channels=%u format=%u cap=%u\n",
+               pcm->stream_handle, hdr->sample_rate, hdr->channels, hdr->format, pcm->ring_capacity);
   return pcm->stream_handle > 0;
 }
 
@@ -179,13 +206,19 @@ extern "C" {
 
 int snd_pcm_open(snd_pcm_t** pcmp, const char* name, snd_pcm_stream_t stream, int mode) {
   if (!pcmp) return -EINVAL;
-  if (stream != SND_PCM_STREAM_PLAYBACK) return -ENODEV;
+  if (stream != SND_PCM_STREAM_PLAYBACK) {
+    LogAlsaDebug("[fex-alsa] snd_pcm_open name=%s stream=%d mode=%d rc=%d\n",
+                 name ? name : "(null)", static_cast<int>(stream), mode, -ENODEV);
+    return -ENODEV;
+  }
   auto* pcm = new snd_pcm_t();
   pcm->name = name ? name : "default";
   pcm->stream = stream;
   pcm->mode = mode;
   pcm->state = SND_PCM_STATE_OPEN;
   *pcmp = pcm;
+  LogAlsaDebug("[fex-alsa] snd_pcm_open name=%s stream=%d mode=%d rc=0 pcm=%p\n",
+               pcm->name.c_str(), static_cast<int>(stream), mode, static_cast<void*>(pcm));
   return 0;
 }
 
@@ -471,15 +504,22 @@ int snd_pcm_format_set_silence(snd_pcm_format_t format, void* buf, unsigned int 
 int snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
   if (!pcm || !params) return -EINVAL;
   ClosePcmStream(pcm);
+  pcm->logged_first_write = false;
   pcm->access = params->access;
   pcm->format = params->format;
   pcm->channels = params->channels;
   pcm->rate = params->rate;
   pcm->buffer_size = params->buffer_size;
   pcm->period_size = params->period_size;
-  if (!EnsurePcmStreamOpen(pcm)) return -EIO;
-  pcm->state = SND_PCM_STATE_PREPARED;
-  return 0;
+  const bool opened = EnsurePcmStreamOpen(pcm);
+  const int rc = opened ? 0 : -EIO;
+  if (opened) {
+    pcm->state = SND_PCM_STATE_PREPARED;
+  }
+  LogAlsaDebug("[fex-alsa] snd_pcm_hw_params pcm=%p rate=%u channels=%u format=%d buf=%lu period=%lu rc=%d\n",
+               static_cast<void*>(pcm), pcm->rate, pcm->channels, static_cast<int>(pcm->format),
+               static_cast<unsigned long>(pcm->buffer_size), static_cast<unsigned long>(pcm->period_size), rc);
+  return rc;
 }
 
 size_t snd_pcm_sw_params_sizeof(void) { return sizeof(snd_pcm_sw_params_t); }
@@ -638,7 +678,13 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
     remaining -= chunk;
   }
   hdr->write_pos += total_bytes;
-  (void)fex_audio_stream_write_notify(pcm->stream_handle, total_bytes);
+  const int32_t notify_rc = fex_audio_stream_write_notify(pcm->stream_handle, total_bytes);
+  if (!pcm->logged_first_write) {
+    pcm->logged_first_write = true;
+    LogAlsaDebug("[fex-alsa] snd_pcm_writei first pcm=%p stream_handle=%d frames=%lu bytes=%u notify_rc=%d\n",
+                 static_cast<void*>(pcm), pcm->stream_handle, static_cast<unsigned long>(write_frames),
+                 total_bytes, notify_rc);
+  }
   return static_cast<snd_pcm_sframes_t>(write_frames);
 }
 

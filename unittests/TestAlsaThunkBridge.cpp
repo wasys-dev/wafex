@@ -355,6 +355,29 @@ void TestMono44100AudioProbeWriteAndDrain() {
   assert(mock.close_calls == 1);
 }
 
+void TestTwoChunkWriteAndDebugEnv() {
+  setenv("FEX_ALSA_DEBUG", "1", 1);
+  fex::alsa::ResetBridgeStateForTesting();
+  MockAlsaAudio mock;
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = MockNotify,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, 44100, 1, 50000) == 0);
+  std::vector<int16_t> chunk(4410, 8000);
+  assert(snd_pcm_writei(pcm, chunk.data(), 4410) == 4410);
+  assert(snd_pcm_writei(pcm, chunk.data(), 4410) == 4410);
+  assert(mock.notify_calls == 2);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -365,5 +388,6 @@ int main() {
   TestPodStructSizesAndGuestValueCopyMarshaling();
   TestAvailClampedToBufferSizeAndRecover();
   TestMono44100AudioProbeWriteAndDrain();
+  TestTwoChunkWriteAndDebugEnv();
   return 0;
 }

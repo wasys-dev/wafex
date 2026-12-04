@@ -29,6 +29,7 @@ function assertValidPe32Plus(exePath) {
   assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WRITE_OK\n")), "expected AUDIO_PROBE_WRITE_OK");
   assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WHDR_DONE=1\n")), "expected AUDIO_PROBE_WHDR_DONE=1 diagnostic");
   assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WHDR_DONE=0\n")), "expected AUDIO_PROBE_WHDR_DONE=0 diagnostic");
+  assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_WAIT_MS=")), "expected AUDIO_PROBE_WAIT_MS= diagnostic");
   assert.ok(bytes.includes(Buffer.from("AUDIO_PROBE_")), "expected AUDIO_PROBE_ failure prefix");
   assert.ok(bytes.includes(Buffer.from("OPEN")), "expected OPEN stage string");
   assert.ok(bytes.includes(Buffer.from("PREPARE")), "expected PREPARE stage string");
@@ -99,11 +100,13 @@ test("audio-probe-win64.c uses packed WAVEFORMATEX and waveOut* lifecycle", () =
   assert.match(src, /int16_t pcm\[4410\];/);
   assert.match(src, /AUDIO_PROBE_WHDR_DONE=1\\n/);
   assert.match(src, /AUDIO_PROBE_WHDR_DONE=0\\n/);
+  assert.match(src, /AUDIO_PROBE_WAIT_MS=/);
+  assert.match(src, /25000u/);
   assert.match(src, /AUDIO_PROBE_OK\\n/);
   assert.match(src, /waveOutOpen\(/);
   assert.match(src, /waveOutPrepareHeader\(/);
   assert.match(src, /waveOutWrite\(/);
-  assert.match(src, /volatile const DWORD\*\)&wh\.dwFlags/);
+  assert.match(src, /volatile const DWORD\*\)&wh1\.dwFlags/);
   assert.match(src, /waveOutReset\(/);
   assert.match(src, /waveOutUnprepareHeader\(/);
   assert.match(src, /waveOutClose\(/);
