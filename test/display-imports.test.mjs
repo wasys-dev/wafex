@@ -1942,3 +1942,46 @@ test("DisplayImports poll_events partial drain compacts eventQueue without splic
 
   disp.retire();
 });
+
+test("DisplayImports empty poll_events fast path performs zero Array allocations and skips redundant memory refreshes", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const disp = createDisplayImports({ memory });
+  const api = disp.imports.fex_disp_v1;
+  const guestRingPtr = 4096;
+  makeRingInMemory(memory, guestRingPtr, 16);
+
+  // Warm the cached ring views
+  assert.equal(api.poll_events(0, BigInt(guestRingPtr), 16), 0);
+
+  const origPush = Array.prototype.push;
+  const origSplice = Array.prototype.splice;
+  let arrayOps = 0;
+  Array.prototype.push = function (...args) {
+    arrayOps += 1;
+    return origPush.apply(this, args);
+  };
+  Array.prototype.splice = function (...args) {
+    arrayOps += 1;
+    return origSplice.apply(this, args);
+  };
+  try {
+    for (let i = 0; i < 20; i += 1) {
+      assert.equal(api.poll_events(0, BigInt(guestRingPtr), 16), 0);
+    }
+    assert.equal(api.poll_events(0, BigInt(guestRingPtr), 0), 0);
+    assert.equal(arrayOps, 0);
+  } finally {
+    Array.prototype.push = origPush;
+    Array.prototype.splice = origSplice;
+  }
+
+  // Grow memory and verify poll_events refreshes and delivers events at new ring
+  memory.grow(1);
+  const newRingPtr = 65536;
+  makeRingInMemory(memory, newRingPtr, 16);
+  assert.equal(disp.pushEvent({ type: FexDispEventType.KEY_DOWN, keyOrButton: 77 }), true);
+  assert.equal(api.poll_events(0, BigInt(newRingPtr), 16), 1);
+  assert.equal(new DataView(memory.buffer, newRingPtr).getInt32(16 + 8, true), 77);
+
+  disp.retire();
+});
