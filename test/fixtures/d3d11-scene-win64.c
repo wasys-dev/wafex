@@ -762,6 +762,7 @@ void mainCRTStartup(void) {
   DWORD interactive_start_ms = 0;
   int interactive_ready_printed = 0;
   int interactive_done = 0;
+  int interactive_active_frames = 0;
   for (int frame = 0; !interactive_done; ++frame) {
     MSG msg;
     while (PeekMessageA(&msg, NULL, 0, 0, 1)) {
@@ -868,12 +869,17 @@ void mainCRTStartup(void) {
       interactive_start_ms = GetTickCount();
     }
     if (active) {
-      print_interactive_counts(
-          "DX11_SCENE_INTERACTIVE_INPUT_OK",
-          g_interactive_key_count,
-          g_interactive_move_count,
-          g_interactive_click_count);
-      interactive_done = 1;
+      ++interactive_active_frames;
+      if (interactive_active_frames >= 2) {
+        print_interactive_counts(
+            "DX11_SCENE_INTERACTIVE_INPUT_OK",
+            g_interactive_key_count,
+            g_interactive_move_count,
+            g_interactive_click_count);
+        interactive_done = 1;
+      } else {
+        Sleep(50);
+      }
     } else if ((uint32_t)(GetTickCount() - interactive_start_ms) >= (uint32_t)D3D11_INTERACTIVE_WAIT_MS) {
       print_interactive_counts("DX11_SCENE_INTERACTIVE_FAIL=timeout", 0, 0, 0);
       TerminateProcess(GetCurrentProcess(), 1);
