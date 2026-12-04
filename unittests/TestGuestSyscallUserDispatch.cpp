@@ -90,5 +90,32 @@ int main() {
   CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 0, 0, 0, 0) == 0);
   CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 0);
 
+  // Exact UINT64_MAX boundary: Offset + Length == UINT64_MAX is valid; +1 overflows.
+  const uint64_t MaxOffset = std::numeric_limits<uint64_t>::max() - 16ULL;
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, MaxOffset, 17ULL, 0) == static_cast<uint64_t>(-EINVAL));
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, MaxOffset, 16ULL, 0) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, std::numeric_limits<uint64_t>::max() - 1ULL) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, std::numeric_limits<uint64_t>::max()) == 1);
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 0, 0, 0, 0) == 0);
+
+  // Length == 0 with non-zero Offset has an empty allowed range and still checks selector.
+  selector = 1;
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, 0x700000ULL, 0, SelAddr) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x700000ULL) == 1);
+  // Selector fault at dispatch time safely triggers user dispatch (returns 1).
+  g_fault_addr = SelAddr;
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 1);
+  g_fault_addr = 0;
+  FEXWasmClearSyscallUserDispatchForThread(FrameA);
+
+  // Null Frame uses TLS fallback isolated from FrameA.
+  CHECK(FEXWasmTrySyscallUserDispatch(nullptr, 0x400000ULL) == 0);
+  CHECK(FEXWasmSetSyscallUserDispatch64(nullptr, 1, 0x800000ULL, 0x1000ULL, 0) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(nullptr, 0x800500ULL) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(nullptr, 0x400000ULL) == 1);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x400000ULL) == 0);
+  FEXWasmClearSyscallUserDispatchForThread(nullptr);
+  CHECK(FEXWasmTrySyscallUserDispatch(nullptr, 0x400000ULL) == 0);
+
   return 0;
 }

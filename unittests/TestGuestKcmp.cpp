@@ -55,6 +55,12 @@ int main() {
   assert(FaultRes == static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
   assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0, std::numeric_limits<std::uintptr_t>::max()) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, std::numeric_limits<std::int32_t>::min(), 0, 0) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
+  // Off-by-one wraparound boundary: 12-byte slot starting at UINTPTR_MAX - 10 overflows uintptr_t.
+  assert(FEXWasmGuestKcmp64(&Frame, SelfPid, SelfPid, KCMP_EPOLL_TFD, 0,
+                            std::numeric_limits<std::uintptr_t>::max() - sizeof(struct kcmp_epoll_slot) + 2) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
 
   // 2. KCMP_FILE and KCMP_EPOLL_TFD on live FDs (skip gracefully if kernel returns -ENOSYS).
   int PipeFD[2] {-1, -1};
