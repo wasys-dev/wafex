@@ -996,7 +996,15 @@ try {
         maxTotalBytes: 192 * 1024 * 1024,
       });
       await cache.ready;
-      globalThis.__fexCodeCacheStats.push({ round, phase, ...cache.getStats() });
+      const hostHydrateStats = globalThis.__fexCodeCacheHostHydrateStats
+        ? { ...globalThis.__fexCodeCacheHostHydrateStats }
+        : null;
+      globalThis.__fexCodeCacheStats.push({
+        round,
+        phase,
+        ...cache.getStats(),
+        ...(hostHydrateStats ? { hostHydrateStats } : {}),
+      });
       await cache.close();
     } catch {
       // Ignore if PersistentCodeCache or IndexedDB is unavailable in this environment.

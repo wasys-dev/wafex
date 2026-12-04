@@ -4491,3 +4491,12 @@ test("index.js __fexCodeCacheHostHydrateStats tracks requests, idbReads, sharedH
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("fex-browser-runner probeCodeCache includes __fexCodeCacheHostHydrateStats when present", async () => {
+  const fs = await import("node:fs");
+  const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(
+    runnerHtml,
+    /const hostHydrateStats = globalThis\.__fexCodeCacheHostHydrateStats[\s\S]{0,160}?globalThis\.__fexCodeCacheStats\.push\(\{[\s\S]{0,160}?\.\.\.\(hostHydrateStats \? \{ hostHydrateStats \} : \{\}\)/,
+  );
+});
