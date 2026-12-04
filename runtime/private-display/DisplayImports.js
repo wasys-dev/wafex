@@ -16,6 +16,7 @@ export function createSharedClipboardBuffer(byteLength = FEX_DISP_CLIPBOARD_BUFF
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
+const EMPTY_U8 = new Uint8Array(0);
 const SHARED_CLIPBOARD_VIEWS = new WeakMap();
 const SHARED_RING_VIEWS = new WeakMap();
 const HAS_SAB = typeof SharedArrayBuffer !== "undefined";
@@ -52,7 +53,7 @@ export function writeClipboardToSharedBuffer(sab, text) {
   const maxPayload = sab.byteLength - 8;
   const len = Math.min(maxPayload, encoded.byteLength);
   const { u8, hdr } = getClipboardViews(sab);
-  u8.set(encoded.subarray(0, len), 8);
+  u8.set(len === encoded.byteLength ? encoded : encoded.subarray(0, len), 8);
   if (HAS_SAB && sab instanceof SharedArrayBuffer) {
     Atomics.store(hdr, 1, len);
     Atomics.add(hdr, 0, 1);
@@ -926,8 +927,13 @@ export function createDisplayImports({
       if (!cachedClipboardScratch || cachedClipboardScratch.byteLength < len) {
         cachedClipboardScratch = new Uint8Array(Math.max(256, len));
       }
-      srcView = cachedClipboardScratch.subarray(0, len);
-      srcView.set(memU8.subarray(addr, addr + len));
+      srcView =
+        len === cachedClipboardScratch.byteLength
+          ? cachedClipboardScratch
+          : cachedClipboardScratch.subarray(0, len);
+      for (let i = 0; i < len; i += 1) {
+        srcView[i] = memU8[addr + i];
+      }
     } else {
       srcView = memU8.subarray(addr, addr + len);
     }
@@ -949,7 +955,7 @@ export function createDisplayImports({
     const text = sharedText || lastClipboardText;
     if (text !== lastEncodedClipboardText) {
       lastEncodedClipboardText = text;
-      lastEncodedClipboardBytes = text.length > 0 ? TEXT_ENCODER.encode(text) : new Uint8Array(0);
+      lastEncodedClipboardBytes = text.length > 0 ? TEXT_ENCODER.encode(text) : EMPTY_U8;
     }
     const encoded = lastEncodedClipboardBytes;
     if (cap === 0) return encoded.byteLength;
@@ -958,7 +964,7 @@ export function createDisplayImports({
     if (addr > buffer.byteLength || writeLen > buffer.byteLength - addr) {
       return -EINVAL;
     }
-    ensureMemU8(buffer).set(encoded.subarray(0, writeLen), addr);
+    ensureMemU8(buffer).set(writeLen === encoded.byteLength ? encoded : encoded.subarray(0, writeLen), addr);
     return writeLen;
   }
 
@@ -994,7 +1000,7 @@ export function createDisplayImports({
     cachedMemU8 = null;
     cachedClipboardScratch = null;
     lastEncodedClipboardText = "";
-    lastEncodedClipboardBytes = new Uint8Array(0);
+    lastEncodedClipboardBytes = EMPTY_U8;
   }
 
   function getSurface(handle) {
