@@ -115,21 +115,45 @@ function formatDeltaTableFromReports(before, after) {
     const unit = a?.unit ?? b?.unit ?? "";
     const bVal = b?.value;
     const aVal = a?.value;
+    const bOk = typeof bVal === "number" && Number.isFinite(bVal);
+    const aOk = typeof aVal === "number" && Number.isFinite(aVal);
     let delta = "N/A";
-    if (typeof bVal === "number" && typeof aVal === "number" && bVal !== 0) {
+    if (bOk && aOk && bVal !== 0) {
       const pct = ((aVal - bVal) / bVal) * 100;
       delta = `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
     }
     lines.push(
-      `| ${name} | ${metric} (${unit}) | ${bVal !== undefined ? bVal.toFixed(2) : "N/A"} | ${aVal !== undefined ? aVal.toFixed(2) : "N/A"} | ${delta} |`,
+      `| ${name} | ${metric} (${unit}) | ${bOk ? bVal.toFixed(2) : "N/A"} | ${aOk ? aVal.toFixed(2) : "N/A"} | ${delta} |`,
     );
   }
   return lines.join("\n");
 }
 
+function readJsonFile(filePath, label, { requireBenchmarks = false } = {}) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    throw new Error(`Failed to read ${label} (${filePath}): ${err.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Invalid JSON in ${label} (${filePath}): ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Invalid ${label} (${filePath}): expected JSON object`);
+  }
+  if (requireBenchmarks && (!parsed.benchmarks || typeof parsed.benchmarks !== "object" || Array.isArray(parsed.benchmarks))) {
+    throw new Error(`Invalid ${label} (${filePath}): missing benchmarks object`);
+  }
+  return parsed;
+}
+
 function formatDeltaTable(beforePath, afterPath) {
-  const before = JSON.parse(fs.readFileSync(beforePath, "utf8"));
-  const after = JSON.parse(fs.readFileSync(afterPath, "utf8"));
+  const before = readJsonFile(beforePath, "--compare baseline", { requireBenchmarks: true });
+  const after = readJsonFile(afterPath, "--compare target", { requireBenchmarks: true });
   return formatDeltaTableFromReports(before, after);
 }
 
@@ -140,7 +164,7 @@ function formatSummaryMarkdown(report) {
   ];
   for (const name of Object.keys(report.benchmarks || {}).sort()) {
     const entry = report.benchmarks[name];
-    const val = typeof entry?.value === "number" ? entry.value.toFixed(2) : "N/A";
+    const val = typeof entry?.value === "number" && Number.isFinite(entry.value) ? entry.value.toFixed(2) : "N/A";
     lines.push(`| ${name} | ${entry?.metric ?? "-"} (${entry?.unit ?? ""}) | ${val} |`);
   }
   return lines.join("\n");
@@ -738,6 +762,15 @@ async function main() {
     console.log(formatDeltaTable(args.compare[0], args.compare[1]));
     return;
   }
+  const baseline = args.compare && args.compare.length === 1
+    ? readJsonFile(args.compare[0], "--compare baseline", { requireBenchmarks: true })
+    : null;
+  if (args.output && fs.existsSync(args.output) && fs.statSync(args.output).isDirectory()) {
+    throw new Error(`Invalid --output (${args.output}): path is a directory`);
+  }
+  const browser = args.browserJson
+    ? readJsonFile(args.browserJson, "--browser-json")
+    : null;
 
   const benchmarks = {
     wasm_js_boundary_latency: await sampleMedian(benchWasmBoundary, args.samples),
@@ -754,11 +787,6 @@ async function main() {
     audio_pcm_ring_throughput: await sampleMedian(benchAudioPcmRingThroughput, args.samples),
     software_rasterizer_throughput: await sampleMedian(benchSoftwareRasterizerThroughput, args.samples),
   };
-
-  let browser = null;
-  if (args.browserJson) {
-    browser = JSON.parse(fs.readFileSync(args.browserJson, "utf8"));
-  }
 
   const report = {
     schemaVersion: 1,
@@ -777,9 +805,8 @@ async function main() {
     fs.mkdirSync(path.dirname(path.resolve(args.output)), { recursive: true });
     fs.writeFileSync(args.output, jsonText + "\n", "utf8");
   }
-  if (args.summaryMarkdown) {
-    if (args.compare && args.compare.length === 1) {
-      const baseline = JSON.parse(fs.readFileSync(args.compare[0], "utf8"));
+  if (args.summaryMarkdown || baseline !== null) {
+    if (baseline !== null) {
       console.log(formatDeltaTableFromReports(baseline, report));
     } else {
       console.log(formatSummaryMarkdown(report));

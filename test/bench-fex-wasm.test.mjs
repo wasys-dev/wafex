@@ -131,3 +131,57 @@ test("bench-fex-wasm.mjs rejects missing flag values, non-numeric --samples, and
     );
   }
 });
+
+test("bench-fex-wasm.mjs --compare handles non-numeric/null values, missing benchmarks object, and directory --output", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-bench-cmp-"));
+  try {
+    const basePath = path.join(tmpDir, "base.json");
+    const targetPath = path.join(tmpDir, "target.json");
+    const badJsonPath = path.join(tmpDir, "bad.json");
+    const noBenchPath = path.join(tmpDir, "no-bench.json");
+
+    fs.writeFileSync(
+      basePath,
+      JSON.stringify({
+        benchmarks: {
+          metric_a: { metric: "lat", unit: "ms", value: null },
+          metric_b: { metric: "bw", unit: "MiB/s", value: 100 },
+        },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      targetPath,
+      JSON.stringify({
+        benchmarks: {
+          metric_a: { metric: "lat", unit: "ms", value: 12.5 },
+          metric_b: { metric: "bw", unit: "MiB/s", value: 150 },
+        },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(badJsonPath, "{not-json", "utf8");
+    fs.writeFileSync(noBenchPath, JSON.stringify({ schemaVersion: 1 }), "utf8");
+
+    const table = execFileSync(process.execPath, [BENCH_SCRIPT, "--compare", basePath, targetPath], {
+      encoding: "utf8",
+    });
+    assert.match(table, /\| metric_a \| lat \(ms\) \| N\/A \| 12\.50 \| N\/A \|/);
+    assert.match(table, /\| metric_b \| bw \(MiB\/s\) \| 100\.00 \| 150\.00 \| \+50\.00% \|/);
+
+    for (const [args, pattern] of [
+      [["--compare", path.join(tmpDir, "missing.json"), targetPath], /Failed to read --compare baseline/],
+      [["--compare", badJsonPath, targetPath], /Invalid JSON in --compare baseline/],
+      [["--compare", noBenchPath, targetPath], /missing benchmarks object/],
+      [["--output", tmpDir], /Invalid --output .* path is a directory/],
+    ]) {
+      assert.throws(
+        () => execFileSync(process.execPath, [BENCH_SCRIPT, ...args], { encoding: "utf8", stdio: "pipe" }),
+        (err) => pattern.test(String(err.stderr || err.message)),
+        `Expected ${args.join(" ")} to match ${pattern}`,
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
