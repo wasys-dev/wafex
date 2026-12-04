@@ -1816,3 +1816,45 @@ test("DisplayImports poll_events drains sharedInputRing directly into guest ring
 
   disp.retire();
 });
+
+test("DisplayImports clipboard_set (SAB) and full clipboard_get avoid redundant subarray allocations across memory.grow", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const disp = createDisplayImports({ memory });
+  const api = disp.imports.fex_disp_v1;
+
+  const text = "hello-clipboard-w211b";
+  const encoded = new TextEncoder().encode(text);
+  new Uint8Array(memory.buffer).set(encoded, 4096);
+
+  const origSubarray = Uint8Array.prototype.subarray;
+  let redundantSubarrayCalls = 0;
+  Uint8Array.prototype.subarray = function (...args) {
+    if (
+      this.buffer === memory.buffer ||
+      (this.byteLength === encoded.byteLength &&
+        this.buffer.byteLength === encoded.byteLength &&
+        args[0] === 0 &&
+        args[1] === encoded.byteLength)
+    ) {
+      redundantSubarrayCalls += 1;
+    }
+    return origSubarray.apply(this, args);
+  };
+
+  try {
+    assert.equal(api.clipboard_set(4096n, encoded.byteLength), 0);
+    // Grow memory before clipboard_get to verify ensureMemU8 refreshes on SAB growth
+    memory.grow(1);
+    const outPtr = 65536;
+    assert.equal(api.clipboard_get(BigInt(outPtr), 64), encoded.byteLength);
+    assert.equal(redundantSubarrayCalls, 0);
+    assert.equal(
+      new TextDecoder().decode(new Uint8Array(memory.buffer).slice(outPtr, outPtr + encoded.byteLength)),
+      text,
+    );
+  } finally {
+    Uint8Array.prototype.subarray = origSubarray;
+  }
+
+  disp.retire();
+});
