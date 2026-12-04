@@ -3039,3 +3039,66 @@ test("prepare-acceptance-variant.py --pre-check with --include-wow64 reports aut
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --profile d3d11-scene --interactive --fast-boot --pre-check stages PE32+ and wine-x11-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-scene-int-fast-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const dryOut = path.join(tmpDir, "scene-int-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          dryOut,
+          "--profile",
+          "d3d11-scene",
+          "--interactive",
+          "--fast-boot",
+          "--pre-check",
+          "--dry-run",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "d3d11-scene");
+    assert.equal(drySummary.interactive, true);
+    assert.equal(drySummary.fastBoot, true);
+    assert.equal(drySummary.preCheck.ok, true);
+    assert.equal(drySummary.builtProfileManifest.interactive, true);
+    assert.ok(drySummary.plannedWrites.includes("/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe"));
+    assert.ok(drySummary.plannedWrites.includes("/usr/local/bin/wine-x11-run"));
+
+    const realOut = path.join(tmpDir, "scene-int-real.ext4");
+    const realSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          realOut,
+          "--profile",
+          "d3d11-scene",
+          "--interactive",
+          "--fast-boot",
+          "--pre-check",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(realSummary.interactive, true);
+    assert.equal(realSummary.fastBoot, true);
+    assert.equal(realSummary.preCheck.ok, true);
+    const peBytes = debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe");
+    assert.ok(peBytes.includes(Buffer.from("DX11_SCENE_INTERACTIVE_READY", "ascii")));
+    assert.ok(debugfsCat(realOut, "/usr/local/bin/wine-x11-run").toString("utf8").includes("WINEDLLPATH"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
