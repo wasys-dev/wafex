@@ -310,6 +310,28 @@ def _extract_jit_traps(summary: dict[str, object]) -> list[dict[str, object]]:
     return traps
 
 
+def _extract_wine_errors(summary: dict[str, object], limit: int = 20) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    sources: list[object] = [summary.get("wine_errors")]
+    rounds = summary.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if isinstance(r, dict):
+                sources.append(r.get("wine_errors"))
+    for src in sources:
+        if not isinstance(src, list):
+            continue
+        for item in src:
+            line = str(item).strip()
+            if line and line not in seen:
+                seen.add(line)
+                found.append(line)
+                if len(found) >= limit:
+                    return found
+    return found
+
+
 def _extract_x_errors(summary: dict[str, object]) -> list[dict[str, object]]:
     existing = summary.get("x_errors")
     if isinstance(existing, list) and existing:
@@ -838,6 +860,11 @@ def extract_run_row(
                 f"frame={first_jt.get('frame')}, err={first_jt.get('err')}"
             ),
         }
+    wine_errors = _extract_wine_errors(summary)
+    if wine_errors:
+        row["wine_errors"] = wine_errors
+        row["wine_error_count"] = len(wine_errors)
+        row["first_wine_error"] = wine_errors[0]
     return row
 
 
@@ -1297,6 +1324,7 @@ def format_markdown_report(
         for row in rows
     )
     has_startup_split = any(isinstance(row.get("startup_split"), dict) for row in rows)
+    has_failed_wine_errors = any(not row["ok"] and row.get("wine_errors") for row in rows)
 
     headers = ["run", "profile", "mode", "expect_negative", "rounds", "app_exit", "gpu_presents", "nonBgCount"]
     aligns = ["---", "---", "---", "---", "---:", "---:", "---:", "---"]
@@ -1338,6 +1366,9 @@ def format_markdown_report(
         aligns.append("---")
     if has_startup_split:
         headers.append("startup_split (noop/win/ovh)")
+        aligns.append("---")
+    if has_failed_wine_errors:
+        headers.append("wine_errors")
         aligns.append("---")
     headers.append("ok")
     aligns.append("---")
@@ -1386,6 +1417,15 @@ def format_markdown_report(
             cells.append(_format_input_probe_cell(row))
         if has_startup_split:
             cells.append(_format_startup_split_cell(row.get("startup_split")))
+        if has_failed_wine_errors:
+            wes = row.get("wine_errors")
+            if not row["ok"] and isinstance(wes, list) and wes:
+                first_we = " ".join(str(wes[0]).splitlines()).strip().replace("|", "\\|")
+                if len(first_we) > 80:
+                    first_we = first_we[:77] + "..."
+                cells.append(f"{len(wes)}: {first_we}")
+            else:
+                cells.append("-")
         cells.append(ok_str)
         lines.append("| " + " | ".join(cells) + " |")
     lines.extend(["", f"**Total:** {agg['passed']}/{agg['total']} passed ({agg['failed']} failed)"])
@@ -1435,7 +1475,7 @@ def format_markdown_report(
                 if has_round_cc:
                     d_cells.append(_format_code_cache_cell(d.get("codeCacheStats")))
                 lines.append("| " + " | ".join(d_cells) + " |")
-    failed_rows = [row for row in rows if not row["ok"] and (row["failures"] or row.get("wasm_traps") or row.get("x_errors") or row.get("jit_traps"))]
+    failed_rows = [row for row in rows if not row["ok"] and (row["failures"] or row.get("wasm_traps") or row.get("x_errors") or row.get("jit_traps") or row.get("wine_errors"))]
     if failed_rows:
         lines.extend(["", "## Failures"])
         for row in failed_rows:
@@ -1457,6 +1497,10 @@ def format_markdown_report(
                 )
             for jt in row.get("jit_traps") or []:
                 lines.append(f"  - jit_trap: `{jt.get('raw')}`")
+            if row.get("wine_errors"):
+                lines.append(
+                    f"  - wine_errors ({row.get('wine_error_count', len(row['wine_errors']))}): first=`{row.get('first_wine_error', row['wine_errors'][0])}`"
+                )
     warn_items: list[tuple[str, str]] = []
     for row in rows:
         for wk in ("code_cache_warning", "input_probe_warning", "x_error_warning", "jit_trap_warning"):
