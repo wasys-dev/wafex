@@ -96,6 +96,35 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn('"fastBoot": true', res.stdout)
             self.assertFalse(out_img.exists())
 
+    def test_audio_probe_fast_boot_injects_fex_alsa_debug_into_wine_x11_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            out_img = td_p / "audio-fast.ext4"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--profile",
+                    "audio-probe",
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_res = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('export FEX_ALSA_DEBUG="${FEX_ALSA_DEBUG:-1}"', cat_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

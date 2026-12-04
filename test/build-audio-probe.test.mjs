@@ -101,7 +101,7 @@ test("audio-probe-win64.c uses packed WAVEFORMATEX and waveOut* lifecycle", () =
   assert.match(src, /AUDIO_PROBE_WHDR_DONE=1\\n/);
   assert.match(src, /AUDIO_PROBE_WHDR_DONE=0\\n/);
   assert.match(src, /AUDIO_PROBE_WAIT_MS=/);
-  assert.match(src, /25000u/);
+  assert.match(src, /90000u/);
   assert.match(src, /AUDIO_PROBE_OK\\n/);
   assert.match(src, /waveOutOpen\(/);
   assert.match(src, /waveOutPrepareHeader\(/);

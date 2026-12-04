@@ -176,7 +176,7 @@ void mainCRTStartup(void) {
   print_str("AUDIO_PROBE_WRITE_OK\n");
 
   DWORD t_start = GetTickCount();
-  DWORD wait_limit_ms = ((DWORD)AUDIO_PROBE_HOLD_MS > 25000u) ? (DWORD)AUDIO_PROBE_HOLD_MS : 25000u;
+  DWORD wait_limit_ms = ((DWORD)AUDIO_PROBE_HOLD_MS > 90000u) ? (DWORD)AUDIO_PROBE_HOLD_MS : 90000u;
   int whdr_done = 0;
   DWORD wait_elapsed_ms = 0;
   for (;;) {
