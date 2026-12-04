@@ -9131,3 +9131,103 @@ test("VulkanWebGPUExecutor bounds blitBindGroups at 4096 and clears on destroy()
   assert.equal(ex.state.blitBindGroups.size, 0);
   assert.equal(ex.state.blitBindGroupLayouts.size, 0);
 });
+
+test("VulkanWebGPUExecutor reuses batch scratch Maps and transferBuffer across UPDATE_BUFFER/FILL_BUFFER and clears caches on destroy()", () => {
+  const OrigMap = globalThis.Map;
+  const OrigUint8Array = globalThis.Uint8Array;
+  const OrigUint32Array = globalThis.Uint32Array;
+  const writes = [];
+  const mockDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createSampler: () => ({}),
+    createTexture: (desc) => ({ desc, createView: () => ({ desc }), destroy: () => {} }),
+    createBuffer: (desc) => ({ size: desc.size, destroy: () => {} }),
+    createBindGroup: (desc) => ({ desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeTexture: () => {},
+      writeBuffer: (_buf, offset, data) => {
+        const copy = new OrigUint8Array(data.byteLength);
+        copy.set(new OrigUint8Array(data.buffer, data.byteOffset, data.byteLength));
+        writes.push({ offset, bytes: copy });
+      },
+      submit: () => {},
+    },
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDevice });
+  const payload = new OrigUint8Array([0x11, 0x22, 0x33]);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 7, setLayoutIds: [] },
+    { type: FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER, bufferId: 1, dstOffset: 0, sizeBytes: 16, data: 0x01020304 },
+    { type: FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, bufferId: 1, dstOffset: 1, data: payload },
+  ]);
+
+  let mapCount = 0;
+  let u8Count = 0;
+  let u32Count = 0;
+  globalThis.Map = class CountingMap extends OrigMap {
+    constructor(...args) {
+      mapCount += 1;
+      super(...args);
+    }
+  };
+  globalThis.Uint8Array = class CountingUint8Array extends OrigUint8Array {
+    constructor(...args) {
+      u8Count += 1;
+      super(...args);
+    }
+  };
+  globalThis.Uint32Array = class CountingUint32Array extends OrigUint32Array {
+    constructor(...args) {
+      u32Count += 1;
+      super(...args);
+    }
+  };
+
+  try {
+    ex.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER, bufferId: 1, dstOffset: 0, sizeBytes: 16, data: 0x05060708 },
+      { type: FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, bufferId: 1, dstOffset: 1, data: payload },
+    ]);
+  } finally {
+    globalThis.Map = OrigMap;
+    globalThis.Uint8Array = OrigUint8Array;
+    globalThis.Uint32Array = OrigUint32Array;
+  }
+
+  assert.equal(mapCount, 0);
+  assert.equal(u8Count, 0);
+  assert.equal(u32Count, 1); // only the zero-copy Uint32Array view over transferBuffer
+
+  // Verify the second batch's FILL_BUFFER and unaligned UPDATE_BUFFER produced the expected bytes
+  assert.equal(writes.length, 4);
+  assert.deepEqual(Array.from(writes[2].bytes.subarray(0, 4)), [0x08, 0x07, 0x06, 0x05]);
+  assert.equal(writes[3].offset, 0);
+  assert.deepEqual(Array.from(writes[3].bytes), [0x08, 0x11, 0x22, 0x33]);
+
+  ex.destroy();
+  assert.equal(ex.state.pipelineLayouts.size, 0);
+  assert.equal(ex.state.targetsCache.size, 0);
+  assert.equal(ex.state.softBuffers.size, 0);
+  assert.equal(ex.state.softFramebuffers.size, 0);
+  assert.equal(ex.state.frameSwapchainTex, null);
+  assert.equal(ex.state.frameSwapchainView, null);
+  assert.equal(ex.state.depthBias, null);
+});
