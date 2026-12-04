@@ -2132,3 +2132,69 @@ test("OpfsBlockWorker idempotent close, negative read/write bounds, and abortSee
     else delete globalThis.navigator;
   }
 });
+
+test("OpfsBlockDevice skips redundant syncHandle.flush() during dirty-page LRU evictions and flushes on explicit flush/close", async () => {
+  let flushCalls = 0;
+  let writeCalls = 0;
+  const pageSize = 4096;
+  const capacity = pageSize * 6;
+  const backing = new Uint8Array(capacity);
+
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => capacity,
+            truncate() {},
+            read(dst, { at }) {
+              dst.set(backing.subarray(at, at + dst.byteLength));
+              return dst.byteLength;
+            },
+            write(src, { at }) {
+              writeCalls += 1;
+              backing.set(src, at);
+              return src.byteLength;
+            },
+            flush() {
+              flushCalls += 1;
+            },
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  const dev = await createOpfsBlockDevice({
+    name: "evict-no-fsync.img",
+    capacity,
+    sectorSize: 512,
+    pageSize,
+    maxCachedBytes: pageSize * 2,
+    storageRoot,
+  });
+
+  // Write 5 distinct pages (cache holds 2 -> 3 dirty evictions)
+  for (let p = 0; p < 5; p++) {
+    const buf = new Uint8Array(pageSize);
+    buf.fill(p + 1);
+    await dev.write(p * pageSize, buf);
+  }
+  assert.equal(dev.getStats().evictions, 3);
+  assert.equal(writeCalls, 3);
+  assert.equal(flushCalls, 0);
+
+  // Explicit flush triggers syncHandle.flush() once
+  await dev.flush();
+  assert.equal(flushCalls, 1);
+
+  // Re-read all 5 pages to verify evicted + flushed data is intact
+  for (let p = 0; p < 5; p++) {
+    const out = new Uint8Array(pageSize);
+    await dev.read(p * pageSize, out);
+    assert.equal(out[0], p + 1);
+    assert.equal(out[pageSize - 1], p + 1);
+  }
+  await dev.close();
+});

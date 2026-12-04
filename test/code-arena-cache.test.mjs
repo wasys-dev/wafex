@@ -5465,3 +5465,68 @@ test("PersistentCodeCache releases raw wasmBytes immediately when !canPersist an
   assert.equal(packedCache.getStats().retainedBytes, 0);
   await packedCache.close();
 });
+
+test("PersistentCodeCache hydrateFromPackedBuffer streams entries without temporary row list and evicts excess/ABI-mismatched rows", async () => {
+  const mod0 = makeWasm64Module(0n);
+  const mod1 = makeWasm64Module(1n);
+  const mod2 = makeWasm64Module(2n);
+  const rows = [
+    { hash: hashWasmBytes(mod0), abiKey: "v1", bytes: mod0 },
+    { hash: hashWasmBytes(mod1), abiKey: "stale-abi", bytes: mod1 },
+    { hash: hashWasmBytes(mod2), abiKey: "v1", bytes: mod2 },
+  ];
+  const textEnc = new TextEncoder();
+  const encoded = rows.map((r) => ({
+    hb: textEnc.encode(r.hash),
+    ab: textEnc.encode(r.abiKey),
+    rb: r.bytes,
+  }));
+  let totalBytes = 16;
+  for (const { hb, ab, rb } of encoded) {
+    totalBytes += (12 + hb.byteLength + ab.byteLength + rb.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, encoded.length, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const { hb, ab, rb } of encoded) {
+    dv.setUint32(off, hb.byteLength, true);
+    dv.setUint32(off + 4, ab.byteLength, true);
+    dv.setUint32(off + 8, rb.byteLength, true);
+    off += 12;
+    u8.set(hb, off);
+    off += hb.byteLength;
+    u8.set(ab, off);
+    off += ab.byteLength;
+    u8.set(rb, off);
+    off += rb.byteLength;
+    off = (off + 3) & ~3;
+  }
+
+  const deleted = [];
+  const cache = createPersistentCodeCache({
+    maxEntries: 2,
+    abiKey: "v1",
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: encoded.length }),
+    onPersist: (batch) => {
+      for (const op of batch.ops) {
+        if (op.op === "delete") deleted.push(op.hash);
+      }
+    },
+    compileModule: (b) => new WebAssembly.Module(b),
+  });
+  await cache.ready;
+  assert.equal(cache.getStats().hydratedEntries, 1);
+  assert.equal(cache.getStats().evictions, 2);
+  assert.equal(cache.getStats().retainedBytes, mod2.byteLength);
+  assert.ok(cache.getOrCompile(mod2) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().hits, 1);
+  assert.equal(cache.getStats().retainedBytes, 0);
+  cache.flushSync();
+  assert.equal(deleted.length, 2);
+  await cache.close();
+});

@@ -471,7 +471,7 @@ export async function createOpfsBlockDevice(options = {}) {
     return entry;
   }
 
-  async function writePagesToOpfs(entries) {
+  async function writePagesToOpfs(entries, { sync = true } = {}) {
     if (entries.length === 0) return;
     const clearPageSectors = (pageIndex, byteLength) => {
       const startSector = (pageIndex * pageSize) / sectorSize;
@@ -522,7 +522,9 @@ export async function createOpfsBlockDevice(options = {}) {
           clearPageSectors(pageIndex, entry.data.byteLength);
         }
       }
-      await workerCall({ op: "flush" });
+      if (sync) {
+        await workerCall({ op: "flush" });
+      }
       return;
     }
     if (syncHandle) {
@@ -536,7 +538,9 @@ export async function createOpfsBlockDevice(options = {}) {
           clearPageSectors(pageIndex, entry.data.byteLength);
         }
       }
-      syncHandle.flush();
+      if (sync) {
+        syncHandle.flush();
+      }
       return;
     }
     const writable = await fileHandle.createWritable({ keepExistingData: true });
@@ -581,7 +585,7 @@ export async function createOpfsBlockDevice(options = {}) {
       }
       evictions += 1;
       if (evictEntry.dirty) {
-        await writePagesToOpfs([[evictIndex, evictEntry]]);
+        await writePagesToOpfs([[evictIndex, evictEntry]], { sync: false });
       }
     }
   }

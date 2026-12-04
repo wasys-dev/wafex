@@ -231,84 +231,60 @@ export function createPersistentCodeCache({
     return dbPromise;
   }
 
-  function hydrateFromRowList(rows) {
-    if (closed) return;
-    const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
-    const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
-    const excessEnd = Math.max(0, rows.length - cap);
-    let queuedDeletes = false;
-    for (let i = 0; i < excessEnd; i++) {
-      const staleRow = rows[i];
-      rows[i] = null;
-      if (staleRow?.hash) {
+  function hydrateEntry(hash, rowAbiKey, rawBytes, earlyKeys, abiPrefix) {
+    if (hash && rowAbiKey !== expectedAbiKey) {
+      evictions++;
+      if (canPersist && !closed) {
+        queueDelete(hash);
+        return true;
+      }
+      return false;
+    }
+    if (
+      !hash ||
+      !rawBytes ||
+      rawBytes.byteLength < 8 ||
+      rawBytes[0] !== 0x00 ||
+      rawBytes[1] !== 0x61 ||
+      rawBytes[2] !== 0x73 ||
+      rawBytes[3] !== 0x6d
+    ) {
+      if (hash) {
+        compileErrors++;
         evictions++;
         if (canPersist && !closed) {
-          queueDelete(staleRow.hash);
-          queuedDeletes = true;
+          queueDelete(hash);
+          return true;
         }
       }
+      return false;
     }
-    for (let i = excessEnd; i < rows.length; i++) {
-      const row = rows[i];
-      rows[i] = null;
-      if (closed) break;
-      const rowAbiKey = row?.abiKey ? String(row.abiKey) : "";
-      if (row?.hash && rowAbiKey !== expectedAbiKey) {
-        evictions++;
-        if (canPersist && !closed) {
-          queueDelete(row.hash);
-          queuedDeletes = true;
-        }
-        continue;
-      }
-      const rawBytes =
-        row?.bytes instanceof Uint8Array
-          ? row.bytes
-          : row?.bytes instanceof ArrayBuffer
-            ? new Uint8Array(row.bytes)
-            : null;
-      if (
-        !row?.hash ||
-        !rawBytes ||
-        rawBytes.byteLength < 8 ||
-        rawBytes[0] !== 0x00 ||
-        rawBytes[1] !== 0x61 ||
-        rawBytes[2] !== 0x73 ||
-        rawBytes[3] !== 0x6d
-      ) {
-        if (row?.hash) {
-          compileErrors++;
-          evictions++;
-          if (canPersist && !closed) {
-            queueDelete(row.hash);
-            queuedDeletes = true;
-          }
-        }
-        continue;
-      }
-      const key =
-        abiPrefix && !String(row.hash).startsWith(abiPrefix)
-          ? toCacheKey(row.hash)
-          : row.hash;
-      if (earlyKeys && mem.has(key)) {
-        continue;
-      }
-      const entry = {
-        module: null,
-        lazy: true,
-        abiKey: expectedAbiKey,
-        bytes: rawBytes,
-        words: null,
-        byteLength: rawBytes.byteLength,
-      };
-      mem.set(key, entry);
-      if (persistedHashes.size < MAX_PERSISTED_HASHES) {
-        persistedHashes.add(key);
-      }
-      totalBytes += entry.byteLength;
-      retainedBytes += entry.byteLength;
-      hydratedEntries++;
+    const key =
+      abiPrefix && !String(hash).startsWith(abiPrefix)
+        ? toCacheKey(hash)
+        : hash;
+    if (earlyKeys && mem.has(key)) {
+      return false;
     }
+    const entry = {
+      module: null,
+      lazy: true,
+      abiKey: expectedAbiKey,
+      bytes: rawBytes,
+      words: null,
+      byteLength: rawBytes.byteLength,
+    };
+    mem.set(key, entry);
+    if (persistedHashes.size < MAX_PERSISTED_HASHES) {
+      persistedHashes.add(key);
+    }
+    totalBytes += entry.byteLength;
+    retainedBytes += entry.byteLength;
+    hydratedEntries++;
+    return false;
+  }
+
+  function finalizeHydration(earlyKeys, queuedDeletes) {
     if (hydratedEntries > 0) {
       lastKey = null;
       lastEntry = null;
@@ -332,6 +308,41 @@ export function createPersistentCodeCache({
     }
   }
 
+  function hydrateFromRowList(rows) {
+    if (closed) return;
+    const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
+    const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
+    const excessEnd = Math.max(0, rows.length - cap);
+    let queuedDeletes = false;
+    for (let i = 0; i < excessEnd; i++) {
+      const staleRow = rows[i];
+      rows[i] = null;
+      if (staleRow?.hash) {
+        evictions++;
+        if (canPersist && !closed) {
+          queueDelete(staleRow.hash);
+          queuedDeletes = true;
+        }
+      }
+    }
+    for (let i = excessEnd; i < rows.length; i++) {
+      const row = rows[i];
+      rows[i] = null;
+      if (closed) break;
+      const rowAbiKey = row?.abiKey ? String(row.abiKey) : "";
+      const rawBytes =
+        row?.bytes instanceof Uint8Array
+          ? row.bytes
+          : row?.bytes instanceof ArrayBuffer
+            ? new Uint8Array(row.bytes)
+            : null;
+      if (hydrateEntry(row?.hash, rowAbiKey, rawBytes, earlyKeys, abiPrefix)) {
+        queuedDeletes = true;
+      }
+    }
+    finalizeHydration(earlyKeys, queuedDeletes);
+  }
+
   function hydrateFromPackedBuffer(sab, count) {
     if (closed || !(sab instanceof SharedArrayBuffer || sab instanceof ArrayBuffer)) return;
     const u8 = new Uint8Array(sab);
@@ -353,10 +364,13 @@ export function createPersistentCodeCache({
       }
       return s;
     };
-    const rows = new Array(rowCount);
+    const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
+    const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
+    const excessEnd = Math.max(0, rowCount - cap);
+    let queuedDeletes = false;
     let off = 16;
-    let valid = 0;
     for (let i = 0; i < rowCount && off + 12 <= u8.byteLength; i++) {
+      if (closed) break;
       const hashLen = dv.getUint32(off, true);
       const abiLen = dv.getUint32(off + 4, true);
       const bytesLen = dv.getUint32(off + 8, true);
@@ -364,15 +378,37 @@ export function createPersistentCodeCache({
       if (off + hashLen + abiLen + bytesLen > u8.byteLength) break;
       const hash = decodeAscii(off, hashLen);
       off += hashLen;
-      const abiKey = abiLen > 0 ? decodeAscii(off, abiLen) : "";
+      if (i < excessEnd) {
+        off = (off + abiLen + bytesLen + 3) & ~3;
+        if (hash) {
+          evictions++;
+          if (canPersist && !closed) {
+            queueDelete(hash);
+            queuedDeletes = true;
+          }
+        }
+        continue;
+      }
+      const rowAbiKey = abiLen > 0 ? decodeAscii(off, abiLen) : "";
       off += abiLen;
+      if (rowAbiKey !== expectedAbiKey) {
+        off = (off + bytesLen + 3) & ~3;
+        if (hash) {
+          evictions++;
+          if (canPersist && !closed) {
+            queueDelete(hash);
+            queuedDeletes = true;
+          }
+        }
+        continue;
+      }
       const bytes = u8.subarray(off, off + bytesLen);
-      off += bytesLen;
-      off = (off + 3) & ~3;
-      rows[valid++] = { hash, abiKey, bytes };
+      off = (off + bytesLen + 3) & ~3;
+      if (hydrateEntry(hash, rowAbiKey, bytes, earlyKeys, abiPrefix)) {
+        queuedDeletes = true;
+      }
     }
-    rows.length = valid;
-    hydrateFromRowList(rows);
+    finalizeHydration(earlyKeys, queuedDeletes);
   }
 
   const ready = (async () => {
