@@ -134,6 +134,8 @@ int main() {
                      "SignalQueue.cpp invalidates host signal mask cache on kernel-frame/default mask change");
         Ok &= Expect(Src.find("FEXWasmFlushDeferredHostSignalMask") != std::string::npos,
                      "SignalQueue.cpp exposes FEXWasmFlushDeferredHostSignalMask");
+        Ok &= Expect(Src.find("FEX_WASM_TRACE_SIGMASK") != std::string::npos,
+                     "SignalQueue.cpp gates diagnostic trace on FEX_WASM_TRACE_SIGMASK");
         Ok &= Expect(Src.find("Deferred.size() >= Deferred.capacity()") != std::string::npos,
                      "SignalQueue checks pre-reserved deferred capacity");
         Ok &= Expect(Src.find("Signal <= 0 ||\n      Signal > static_cast<int>(MAX_SIGNALS)") != std::string::npos,
@@ -232,6 +234,23 @@ int main() {
     Cache.Invalidate();
     Ok &= Expect(!Cache.AppliedHostMask.has_value() && !Cache.HasDeferredHostMask && Cache.DesiredHostMask == 0,
                  "Invalidate resets all SignalMaskCache state");
+
+    // 8. SignalMaskCacheStats counters across strict, lazy-skip, flush, and uncovered bits.
+    FEX::HLE::SignalMaskCacheStats Stats {};
+    Ok &= Expect(Cache.ShouldApplyStrict(kUsr1, &Stats) && Stats.StrictAppliedCount == 1,
+                 "ShouldApplyStrict increments StrictAppliedCount on miss");
+    Cache.NoteApplied(kUsr1);
+    Ok &= Expect(!Cache.ShouldApplyStrict(kUsr1, &Stats) && Stats.StrictAppliedCount == 1,
+                 "ShouldApplyStrict does not increment StrictAppliedCount on hit");
+    Ok &= Expect(!Cache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2, &Stats) && Stats.LazySkippedCount == 1,
+                 "ShouldApplyLazy increments LazySkippedCount on covered diff");
+    const auto Flushed = Cache.TakeDeferredMaskToFlush(&Stats);
+    Ok &= Expect(Flushed.has_value() && *Flushed == (kUsr1 | kUsr2) && Stats.FlushCount == 1,
+                 "TakeDeferredMaskToFlush increments FlushCount");
+    Cache.NoteApplied(*Flushed);
+    Ok &= Expect(Cache.ShouldApplyLazy(kUsr1 | kUsr2 | kTerm, kUsr1 | kUsr2, &Stats) &&
+                   Stats.LazyAppliedCount == 1 && Stats.UncoveredMaskBits == kTerm,
+                 "ShouldApplyLazy increments LazyAppliedCount and records UncoveredMaskBits");
   }
 
   if (!Ok) {
