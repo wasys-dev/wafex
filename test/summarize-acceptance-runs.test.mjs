@@ -2176,3 +2176,67 @@ test("summarize-acceptance-runs.py renders warm_cache (hyd/saved) column with hy
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py aggregates per-round codeCacheStats lists and code_cache_by_round without double-counting", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "w176-cc-by-round-"));
+  try {
+    const jsonPath = path.join(dir, "w175.summary.json");
+    const outJson = path.join(dir, "summary.json");
+    const outMd = path.join(dir, "summary.md");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 18,
+        rounds: [
+          {
+            round: 1,
+            nonBgCount: 36323,
+            codeCacheStats: [
+              { round: 1, phase: "prewarm", entries: 0, hydratedEntries: 0 },
+              { round: 1, phase: "live", hits: 100, misses: 2000, stores: 2000, totalCompileMs: 1200.0, lazyMaterializations: 0, hydratedEntries: 0 },
+              { round: 1, phase: "post-round", entries: 2000, hydratedEntries: 2000 },
+            ],
+          },
+          {
+            round: 2,
+            nonBgCount: 36323,
+            codeCacheStats: [
+              { round: 2, phase: "prewarm", entries: 2000, hydratedEntries: 2000 },
+              { round: 2, phase: "live", hits: 1900, misses: 100, stores: 100, totalCompileMs: 80.0, lazyMaterializations: 1900, hydratedEntries: 2000 },
+              { round: 2, phase: "live", hits: 500, misses: 10, stores: 10, totalCompileMs: 12.0, lazyMaterializations: 500, hydratedEntries: 2000 },
+              { round: 2, phase: "post-round", entries: 2110, hydratedEntries: 2110 },
+            ],
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, jsonPath, "--out-json", outJson, "--markdown-out", outMd, "--include-round-details"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(outJson, "utf8"));
+    const byRound = agg.rows[0].code_cache_by_round;
+    assert.equal(byRound.round1.hits, 100);
+    assert.equal(byRound.round1.misses, 2000);
+    assert.equal(byRound.round1.totalCompileMs, 1200);
+    assert.equal(byRound.round2.hits, 2400);
+    assert.equal(byRound.round2.misses, 110);
+    assert.equal(byRound.round2.totalCompileMs, 92);
+    assert.equal(byRound.round2.lazyMaterializations, 2400);
+    assert.equal(byRound.round2.hydratedEntries, 2000);
+    const md = fs.readFileSync(outMd, "utf8");
+    assert.match(md, /r1_vs_r2_cc \(compile\/hits\/lazy\/hyd\)/);
+    assert.match(md, /1200->92ms\/100->2400h\/lm=2400\/hyd=2000/);
+    assert.match(md, /2400\/110\/110\/2110/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
