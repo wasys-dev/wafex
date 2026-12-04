@@ -700,6 +700,8 @@ def extract_run_row(
         "ok": ok,
         "failures": failure_list,
     }
+    if isinstance(summary.get("negative_matched"), bool):
+        row["negative_matched"] = summary["negative_matched"]
     if include_round_details:
         row["round_details"] = _extract_round_details(summary)
     timing = summary.get("timing")
@@ -846,7 +848,18 @@ def extract_run_row(
                 row["audio_wait_ms"] = int(aud_wait) if isinstance(aud_wait, int) else float(aud_wait)
     sp = summary.get("startup_split") if isinstance(summary.get("startup_split"), dict) else summary.get("startupSplit")
     if isinstance(sp, dict) and sp:
-        row["startup_split"] = dict(sp)
+        sp_copy = dict(sp)
+        noop_v = sp_copy.get("noop_ms")
+        win_v = sp_copy.get("win_ms")
+        if (
+            sp_copy.get("win_overhead_ms") is None
+            and isinstance(noop_v, (int, float))
+            and not isinstance(noop_v, bool)
+            and isinstance(win_v, (int, float))
+            and not isinstance(win_v, bool)
+        ):
+            sp_copy["win_overhead_ms"] = win_v - noop_v
+        row["startup_split"] = sp_copy
     wow64_mode = summary.get("wow64_mode") or summary.get("wow64Mode")
     if isinstance(wow64_mode, str) and wow64_mode.strip():
         row["wow64_mode"] = wow64_mode.strip()
@@ -1323,7 +1336,13 @@ def _format_startup_split_cell(sp: object) -> str:
     noop_ms = sp.get("noop_ms")
     win_ms = sp.get("win_ms")
     ovh_ms = sp.get("win_overhead_ms")
-    if ovh_ms is None and isinstance(noop_ms, (int, float)) and isinstance(win_ms, (int, float)):
+    if (
+        ovh_ms is None
+        and isinstance(noop_ms, (int, float))
+        and not isinstance(noop_ms, bool)
+        and isinstance(win_ms, (int, float))
+        and not isinstance(win_ms, bool)
+    ):
         ovh_ms = win_ms - noop_ms
     parts: list[str] = []
     if noop_ms is not None:
@@ -1332,6 +1351,8 @@ def _format_startup_split_cell(sp: object) -> str:
         parts.append(f"win={win_ms}ms")
     if ovh_ms is not None:
         parts.append(f"ovh={ovh_ms}ms")
+    if sp.get("pre_window_s") is not None:
+        parts.append(f"prewin={sp['pre_window_s']}s")
     return "/".join(parts) if parts else "-"
 
 

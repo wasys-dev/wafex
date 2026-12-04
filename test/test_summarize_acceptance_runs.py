@@ -189,6 +189,66 @@ class SummarizeAcceptanceRunsTests(unittest.TestCase):
             self.assertIn("d3d9-cube:PASS(presents=10,nonBg=12100,dynamicVb)", md)
             self.assertIn("d3d11-cube:PASS(presents=10,nonBg=36269,bc3)", md)
 
+    def test_surfaces_no_draw_negative_matched_and_startup_split_formatting(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            neg_path = Path(td) / "d3d9-cube-nodraw.json"
+            sp_path = Path(td) / "startup-split.json"
+            neg_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "accept",
+                        "profile": "d3d9-cube",
+                        "expect_negative": "no-draw",
+                        "negative_matched": True,
+                        "ok": True,
+                        "app_exit": 0,
+                        "rounds_count": 2,
+                        "gpu_presents": 20,
+                        "rounds": [
+                            {"round": 1, "app_exit": 0, "gpu_presents": 10, "nonBgCount": 0},
+                            {"round": 2, "app_exit": 0, "gpu_presents": 10, "nonBgCount": 0},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sp_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "accept",
+                        "profile": "startup-split",
+                        "ok": True,
+                        "app_exit": 0,
+                        "rounds_count": 1,
+                        "gpu_presents": 0,
+                        "startup_split": {
+                            "noop_ms": 14000,
+                            "win_ms": 401000,
+                            "pre_window_s": 400.5,
+                        },
+                        "rounds": [{"round": 1, "app_exit": 0, "gpu_presents": 0}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            entries = [MOD.load_summary_entry(str(neg_path)), MOD.load_summary_entry(str(sp_path))]
+            agg = MOD.summarize_runs(entries)
+            rows = {r["profile"]: r for r in agg["rows"]}
+
+            neg = rows["d3d9-cube"]
+            self.assertEqual(neg["expect_negative"], "no-draw")
+            self.assertIs(neg["negative_matched"], True)
+            self.assertEqual(neg["rounds"], 2)
+
+            sp = rows["startup-split"]
+            self.assertEqual(sp["startup_split"]["win_overhead_ms"], 387000)
+
+            md = MOD.format_markdown_report(entries)
+            self.assertIn("| d3d9-cube-nodraw | d3d9-cube | accept | no-draw | 2 | 0 | 20 |", md)
+            self.assertIn("noop=14000ms/win=401000ms/ovh=387000ms/prewin=400.5s", md)
+            self.assertIn("startup-split:PASS(noop=14000ms/win=401000ms/ovh=387000ms/prewin=400.5s)", md)
+
 
 if __name__ == "__main__":
     unittest.main()
