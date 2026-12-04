@@ -1027,6 +1027,10 @@ try {
       : [];
   const probeCodeCache = async (round, phase) => {
     try {
+      if (phase === "post-round") {
+        // Release host-side packed SAB, mirror, and hydrate promise caches before reading IDB.
+        globalThis.__fexCloseHostCodeCache?.();
+      }
       const mod = await import("/kernel/dist/private-code-arena/PersistentCodeCache.js");
       if (typeof mod?.createPersistentCodeCache !== "function") return;
       const cache = mod.createPersistentCodeCache({
