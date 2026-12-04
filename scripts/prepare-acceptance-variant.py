@@ -1162,6 +1162,9 @@ def main() -> None:
             (Path(wow64_deb_override),)
             if wow64_deb_override
             else (
+                repo_root / ".swarm-tmp/wow64-debs",
+                repo_root.parent / ".swarm-tmp/wow64-debs",
+                repo_root.parent.parent / ".swarm-tmp/wow64-debs",
                 repo_root / ".swarm-tmp/w78-deb-cache/debs",
                 repo_root.parent / "w78-deb-cache/debs",
                 repo_root.parent / ".swarm-tmp/w78-deb-cache/debs",
@@ -1207,7 +1210,7 @@ def main() -> None:
         if not has_i386_ntdll:
             raise FileNotFoundError(
                 "No libwine_*_i386.deb found for --include-wow64 and base image lacks i386-windows/ntdll.dll "
-                "(pass --wow64-deb <path> or place libwine_*_i386.deb in .swarm-tmp/w78-deb-cache/debs or /tmp/w132c-wow64-debs)"
+                "(pass --wow64-deb <path> or place libwine_*_i386.deb in .swarm-tmp/wow64-debs, .swarm-tmp/w78-deb-cache/debs, or /tmp/w132c-wow64-debs)"
             )
     free_bytes = shutil.disk_usage(out_path.parent).free
     min_free_override = int(os.environ.get("PREPARE_VARIANT_MIN_FREE_BYTES", "0") or 0)
