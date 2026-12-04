@@ -435,6 +435,27 @@ void TestCrossWorkerEbadfReopenPreservesRingAndRetries() {
   assert(snd_pcm_close(pcm) == 0);
 }
 
+void TestRingBoundsAndNullGuards() {
+  fex::alsa::ResetBridgeStateForTesting();
+  int16_t buf[16] {};
+  snd_pcm_sframes_t delay = -1;
+
+  assert(snd_pcm_writei(nullptr, buf, 4) == -EINVAL);
+  assert(snd_pcm_readi(nullptr, buf, 4) == -EINVAL);
+  assert(snd_pcm_avail(nullptr) == -EINVAL);
+  assert(snd_pcm_delay(nullptr, &delay) == -EINVAL);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(snd_pcm_writei(pcm, nullptr, 4) == -EINVAL);
+  assert(snd_pcm_writei(pcm, buf, 0) == 0);
+  assert(snd_pcm_readi(pcm, nullptr, 4) == -EINVAL);
+  assert(snd_pcm_readi(pcm, buf, 0) == 0);
+  assert(snd_pcm_delay(pcm, nullptr) == -EINVAL);
+  assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 0);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -447,5 +468,6 @@ int main() {
   TestMono44100AudioProbeWriteAndDrain();
   TestTwoChunkWriteAndDebugEnv();
   TestCrossWorkerEbadfReopenPreservesRingAndRetries();
+  TestRingBoundsAndNullGuards();
   return 0;
 }

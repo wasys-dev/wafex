@@ -277,5 +277,16 @@ int main() {
     assert(SockCallSrc.find("std::vector") == std::string::npos);
   }
 
+  // 15. AlsaBridgeRuntime.cpp clamps writei frames to ring capacity and guards free_bytes underflow.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream In(RepoRoot / "ThunkLibs/libasound/AlsaBridgeRuntime.cpp");
+    assert(In.is_open());
+    const std::string AlsaSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    assert(AlsaSrc.find("const snd_pcm_uframes_t write_frames = std::min(size, max_frames);") != std::string::npos);
+    assert(AlsaSrc.find("const uint32_t free_bytes = (used < pcm->ring_capacity) ? (pcm->ring_capacity - used) : 0u;") !=
+           std::string::npos);
+  }
+
   return 0;
 }
