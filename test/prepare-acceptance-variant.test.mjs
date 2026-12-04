@@ -3359,3 +3359,127 @@ test("prepare-acceptance-variant.py --wow64-deb --profile wow64-probe --wow64-mo
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --include-wow64 --fast-boot --wayland-guest-thunk --profile wow64-probe works across modes without clobbering syswow64/i386-windows", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-thunk-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    const sys32 = path.join(seedDir, "tmp/wineprefix/drive_c/windows/system32");
+    const etcDir = path.join(seedDir, "etc");
+    const libDir = path.join(seedDir, "usr/lib/x86_64-linux-gnu");
+    fs.mkdirSync(sys32, { recursive: true });
+    fs.mkdirSync(etcDir, { recursive: true });
+    fs.mkdirSync(libDir, { recursive: true });
+    fs.mkdirSync(path.join(seedDir, "usr/local/bin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(seedDir, "tmp/wineprefix/user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers]\n"Graphics"="wayland,x11"\n',
+    );
+    fs.writeFileSync(path.join(seedDir, "tmp/wineprefix/system.reg"), "WINE REGISTRY Version 2\n");
+    fs.writeFileSync(path.join(libDir, "libwayland-client.so.0"), Buffer.from("\x7fELF-old-wayland"));
+
+    const debPkg = path.join(tmpDir, "deb-pkg");
+    const i386Dir = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(debPkg, "DEBIAN/control"),
+      "Package: libwine\nVersion: 9.0\nArchitecture: i386\nDescription: test\n",
+    );
+    fs.writeFileSync(path.join(i386Dir, "ntdll.dll"), "MZ-WINE-I386-NTDLL");
+    fs.writeFileSync(path.join(i386Dir, "d3d11.dll"), "MZ-WINE-I386-D3D11");
+    const wow64Deb = path.join(tmpDir, "libwine_9.0_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debPkg, wow64Deb], { stdio: "pipe" });
+
+    const thunkBytes = Buffer.from("\x7fELF\x02\x01\x01\x00wow64-wayland-thunk");
+    const thunkPath = path.join(tmpDir, "libwayland-client-guest-thunk.so");
+    fs.writeFileSync(thunkPath, thunkBytes);
+
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync("mke2fs", ["-q", "-t", "ext4", "-d", seedDir, baseImg, "32M"], { stdio: "pipe" });
+
+    // Dry-run check across console, gui, d3d9, d3d11
+    for (const mode of ["console", "gui", "d3d9", "d3d11"]) {
+      const dryOut = path.join(tmpDir, `dry-${mode}.ext4`);
+      const drySummary = JSON.parse(
+        execFileSync(
+          "python3",
+          [
+            PREPARE_SCRIPT,
+            "--base",
+            baseImg,
+            "--output",
+            dryOut,
+            "--profile",
+            "wow64-probe",
+            "--wow64-mode",
+            mode,
+            "--wow64-deb",
+            wow64Deb,
+            "--fast-boot",
+            "--wayland-guest-thunk",
+            thunkPath,
+            "--dry-run",
+          ],
+          { encoding: "utf8" },
+        ),
+      );
+      assert.equal(drySummary.profile, "wow64-probe");
+      assert.equal(drySummary.wow64Mode, mode);
+      assert.equal(drySummary.includeWow64, true);
+      assert.equal(drySummary.fastBoot, true);
+      assert.equal(drySummary.waylandGuestThunk, fs.realpathSync(thunkPath));
+      assert.ok(drySummary.plannedWrites.includes("/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe"));
+      assert.ok(drySummary.plannedWrites.includes("/usr/lib/x86_64-linux-gnu/libwayland-client.so.0"));
+      assert.ok(drySummary.plannedWrites.includes("/usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll"));
+      assert.ok(drySummary.plannedWrites.includes("/tmp/wineprefix/drive_c/windows/syswow64/ntdll.dll"));
+    }
+
+    // Real ext4 build for d3d11 with --fast-boot --wayland-guest-thunk --wow64-deb
+    const realOut = path.join(tmpDir, "real-d3d11.ext4");
+    const realSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          realOut,
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "d3d11",
+          "--wow64-deb",
+          wow64Deb,
+          "--fast-boot",
+          "--wayland-guest-thunk",
+          thunkPath,
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(realSummary.profile, "wow64-probe");
+    assert.equal(debugfsCat(realOut, "/etc/dxvk-runner-profile").toString("utf8"), "wow64-probe\n");
+    assert.ok(
+      debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe").includes(
+        Buffer.from("WOW64_D3D11_PROBE_OK\n"),
+      ),
+    );
+    assert.deepEqual(debugfsCat(realOut, "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0"), thunkBytes);
+    assert.equal(
+      debugfsCat(realOut, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll").toString("ascii"),
+      "MZ-WINE-I386-NTDLL",
+    );
+    assert.equal(
+      debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/syswow64/ntdll.dll").toString("ascii"),
+      "MZ-WINE-I386-NTDLL",
+    );
+    const wineX11Run = debugfsCat(realOut, "/usr/local/bin/wine-x11-run").toString("utf8");
+    assert.ok(
+      wineX11Run.includes('WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine}"'),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
