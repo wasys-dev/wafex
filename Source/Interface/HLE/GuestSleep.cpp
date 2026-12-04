@@ -73,7 +73,9 @@ FEXWasmGuestNanosleep(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRe
   errno = 0;
   const int Result = ::nanosleep(&Request, GuestRemaining == 0 ? nullptr : &Remaining);
   const int Error = Result == 0 ? 0 : errno;
-  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
+  if (Result == 0 || Error == EINTR) {
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
+  }
   if (Result == 0) {
     return 0;
   }
@@ -103,7 +105,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep(
   const bool Absolute = (Flags & TIMER_ABSTIME) != 0;
   timespec Remaining {};
   const int Error = ::clock_nanosleep(static_cast<clockid_t>(Clock), Flags, &Request, Absolute || GuestRemaining == 0 ? nullptr : &Remaining);
-  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
+  if (Error == 0 || Error == EINTR) {
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
+  }
   if (Error == EINTR && !Absolute && GuestRemaining != 0) {
     const int RemainingCopyError = CopyTimespecToGuest(GuestRemaining, &Remaining);
     if (RemainingCopyError != 0) {
@@ -131,7 +135,9 @@ FEXWasmGuestNanosleep32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
   errno = 0;
   const int Result = ::nanosleep(&Request, GuestRemaining == 0 ? nullptr : &Remaining);
   const int Error = Result == 0 ? 0 : errno;
-  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
+  if (Result == 0 || Error == EINTR) {
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
+  }
   if (Result == 0) {
     return 0;
   }
@@ -163,7 +169,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep32(
   const bool Absolute = (Flags & TIMER_ABSTIME) != 0;
   timespec Remaining {};
   const int Error = ::clock_nanosleep(static_cast<clockid_t>(Clock), Flags, &Request, Absolute || GuestRemaining == 0 ? nullptr : &Remaining);
-  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
+  if (Error == 0 || Error == EINTR) {
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
+  }
   if (Error == EINTR && !Absolute && GuestRemaining != 0) {
     const LinuxX86Timespec32 GuestRemaining32 = ToGuestTimespec(Remaining);
     const int RemainingCopyError = CopyTimespec32ToGuest(GuestRemaining, &GuestRemaining32);
