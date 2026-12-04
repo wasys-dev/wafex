@@ -1376,9 +1376,115 @@ def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> Non
             ip["input_summary"] = merged_input_nums
 
 
+def _collect_unique_round_errors(data: dict[str, Any], key: str, limit: int = 20) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    sources: list[Any] = [data.get(key)]
+    rounds = data.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if isinstance(r, dict):
+                sources.append(r.get(key))
+    for src in sources:
+        if not isinstance(src, list):
+            continue
+        for item in src:
+            line = str(item).strip()
+            if line and line not in seen:
+                seen.add(line)
+                found.append(line)
+                if len(found) >= limit:
+                    return found
+    return found
+
+
+def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Build an analyze-boot-profile report dict from a .summary.json payload."""
+    report = parse_boot_log_text("")
+    rounds = data.get("rounds") if isinstance(data.get("rounds"), list) else []
+    rounds_timing: list[dict[str, Any]] = []
+    for idx, r in enumerate(rounds):
+        if not isinstance(r, dict):
+            continue
+        rt = r.get("timing")
+        if isinstance(rt, dict):
+            entry = {
+                "round": r.get("round", idx + 1),
+                "xwayland_s": _safe_num(rt.get("xwayland_s")),
+                "explorer_s": _safe_num(rt.get("explorer_s")),
+                "app_s": _safe_num(rt.get("app_s")),
+            }
+            rounds_timing.append(entry)
+    top_timing = data.get("timing") if isinstance(data.get("timing"), dict) else None
+    eff_timing = top_timing or (rounds_timing[-1] if rounds_timing else None)
+    if isinstance(eff_timing, dict):
+        report["stages"]["xwayland_s"] = _safe_num(eff_timing.get("xwayland_s"))
+        report["stages"]["explorer_s"] = _safe_num(eff_timing.get("explorer_s"))
+        report["stages"]["app_s"] = _safe_num(eff_timing.get("app_s"))
+    if rounds_timing:
+        report["stages"]["rounds_timing"] = rounds_timing
+        if len(rounds_timing) >= 2:
+            r1, r2 = rounds_timing[0], rounds_timing[-1]
+            r1_exp, r2_exp = r1.get("explorer_s"), r2.get("explorer_s")
+            r1_app, r2_app = r1.get("app_s"), r2.get("app_s")
+            report["stages"]["round1_vs_round2"] = {
+                "r1_explorer_s": r1_exp,
+                "r2_explorer_s": r2_exp,
+                "explorer_s_speedup": round(r1_exp / r2_exp, 2) if (r1_exp is not None and r2_exp is not None and r2_exp > 0) else None,
+                "r1_app_s": r1_app,
+                "r2_app_s": r2_app,
+                "app_s_speedup": round(r1_app / r2_app, 2) if (r1_app is not None and r2_app is not None and r2_app > 0) else None,
+            }
+
+    host_mem = data.get("host_mem") if isinstance(data.get("host_mem"), dict) else data.get("hostMem")
+    if isinstance(host_mem, dict) and host_mem:
+        report["host_mem"] = dict(host_mem)
+
+    cc_stats = data.get("codeCacheStats") if data.get("codeCacheStats") is not None else data.get("code_cache_stats")
+    if cc_stats is not None:
+        report["code_cache_stats"] = cc_stats
+        report["code_cache_by_round"] = summarize_code_cache_by_round(cc_stats)
+
+    cc_sum = data.get("codeCacheSummary")
+    if isinstance(cc_sum, dict):
+        report["code_cache_summary"] = dict(cc_sum)
+
+    hh_stats = data.get("hostHydrateStats") if isinstance(data.get("hostHydrateStats"), dict) else None
+    if hh_stats is None and isinstance(report.get("code_cache_by_round"), dict):
+        for r_val in report["code_cache_by_round"].values():
+            if isinstance(r_val, dict) and isinstance(r_val.get("hostHydrateStats"), dict):
+                hh_stats = dict(r_val["hostHydrateStats"])
+    if hh_stats is None and isinstance(cc_stats, list):
+        for item in reversed(cc_stats):
+            if isinstance(item, dict) and isinstance(item.get("hostHydrateStats"), dict):
+                hh_stats = dict(item["hostHydrateStats"])
+                break
+    elif hh_stats is None and isinstance(cc_stats, dict) and isinstance(cc_stats.get("hostHydrateStats"), dict):
+        hh_stats = dict(cc_stats["hostHydrateStats"])
+    if hh_stats is not None:
+        report["host_hydrate_stats"] = dict(hh_stats)
+
+    report["wine_errors"] = _collect_unique_round_errors(data, "wine_errors")
+    report["wasm_errors"] = _collect_unique_round_errors(data, "wasm_errors")
+    return report
+
+
 def parse_boot_log_file(path: str | Path) -> dict[str, Any]:
     log_path = Path(path)
     text = log_path.read_text(encoding="utf-8", errors="replace")
+    stripped = text.lstrip()
+    if log_path.suffix.lower() == ".json" or stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict) and any(
+            k in parsed for k in ("rounds", "timing", "codeCacheSummary", "host_mem", "hostHydrateStats")
+        ):
+            report = parse_summary_json_data(parsed)
+            _merge_companion_summary_json(report, log_path)
+            report["path"] = str(path)
+            return report
     report = parse_boot_log_text(text)
     _merge_companion_summary_json(report, log_path)
     report["path"] = str(path)
