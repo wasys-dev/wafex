@@ -243,16 +243,19 @@ void TestCompat32WoW64SegmentTracking() {
   CHECK(Frame.State.rip == 0x0040'1234ULL);
   CHECK(!FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
 
-  // Null selector must be rejected without mutating cs_idx or rip.
+  // Null or non-code (e.g. data 0x2b) selectors must be rejected without mutating cs_idx or rip.
   CHECK(!FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x0, 0xdeadbeefULL));
+  CHECK(!FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x2b, 0xdeadbeefULL));
   CHECK(Frame.State.cs_idx == 0x23);
   CHECK(Frame.State.rip == 0x0040'1234ULL);
+  CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, 0x7fff'0040'1234ULL) == 0x0040'1234ULL);
 
   // Far return back to 64-bit mode (CS=0x33) preserves full 64-bit RIP.
   CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7fff'1234'5678ULL));
   CHECK(Frame.State.cs_idx == 0x33);
   CHECK(Frame.State.rip == 0x7fff'1234'5678ULL);
   CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, 0x7fff'1234'5678ULL) == 0x7fff'1234'5678ULL);
 
   // 64-bit signal entry from compat32 (CS=0x23) switches to CS=0x33, and
   // signal return restores CS=0x23 with 32-bit RIP masking and cs_cached=0.

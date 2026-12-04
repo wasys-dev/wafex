@@ -183,7 +183,9 @@ namespace {
         return static_cast<uint64_t>(WasmExitReason::Stop);
       }
 
-      const uint64_t CurrentRIP = Frame->State.rip;
+      const uint64_t CurrentRIP =
+        FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, CTX->Config.Is64BitMode, Frame->State.rip);
+      Frame->State.rip = CurrentRIP;
       auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP);
       if (!Handle.has_value()) {
         ERROR_AND_DIE_FMT("Wasm backend cannot compile block at {:#x}", Frame->State.rip);

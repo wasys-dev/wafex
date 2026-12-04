@@ -37,6 +37,12 @@ inline bool FEXWasmIs64BitCodeSegment(const FEXCore::Core::CpuStateFrame* Frame,
   }
   return !FEXWasmIsCompat32CodeSelector(Frame->State.cs_idx);
 }
+// Normalizes a guest RIP for the active code segment, masking to 32 bits in
+// 32-bit mode or WoW64 compat32 mode (CS=0x23).
+inline std::uint64_t FEXWasmNormalizeCodeSegmentRIP(const FEXCore::Core::CpuStateFrame* Frame, bool ProcessIs64Bit,
+                                                   std::uint64_t RIP) noexcept {
+  return FEXWasmIs64BitCodeSegment(Frame, ProcessIs64Bit) ? RIP : static_cast<std::uint32_t>(RIP);
+}
 // Applies a far control-transfer code-segment switch (e.g. jmp far / retf /
 // iret between CS=0x33 and CS=0x23), updating cs_idx, cs_cached, and rip.
 inline bool FEXWasmApplyCodeSegmentTransition(FEXCore::Core::CpuStateFrame* Frame, std::uint16_t NewCS,
@@ -50,12 +56,13 @@ inline bool FEXWasmApplyCodeSegmentTransition(FEXCore::Core::CpuStateFrame* Fram
     return false;
   }
   const auto* Descriptor = FEXCore::Core::CPUState::GetSegmentFromIndex(State, NewCS);
-  if (Descriptor == nullptr || Descriptor->P == 0) {
+  if (Descriptor == nullptr || Descriptor->P == 0 || Descriptor->S == 0 || (Descriptor->Type & 0x8) == 0) {
     return false;
   }
   State.cs_idx = NewCS;
   State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(*Descriptor);
-  State.rip = FEXWasmIsCompat32CodeSelector(NewCS) ? static_cast<std::uint32_t>(NewRIP) : NewRIP;
+  const bool TargetIsCompat32 = Descriptor->L == 0 || FEXWasmIsCompat32CodeSelector(NewCS);
+  State.rip = TargetIsCompat32 ? static_cast<std::uint32_t>(NewRIP) : NewRIP;
   return true;
 }
 } // namespace FEX::HLE
