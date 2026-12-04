@@ -1000,6 +1000,25 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       -include x86intrin.h)
     add_test(NAME WineSehContext COMMAND TestWineSehContext)
 
+    add_executable(TestWasm64WoW64
+      unittests/TestWasm64WoW64.cpp
+      Source/Interface/HLE/GuestThreadSegments.cpp)
+    target_include_directories(TestWasm64WoW64 PRIVATE
+      ${_FEX_WASM_DIR}/Source/Tools/LinuxEmulation
+      ${_FEX_WASM_DIR}/Source
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
+      ${_FEX_WASM_DIR}/External/unordered_dense/include
+      ${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_definitions(TestWasm64WoW64 PRIVATE
+      FEX_WASM_SOURCE_DIR="${_FEX_WASM_DIR}")
+    target_compile_options(TestWasm64WoW64 PRIVATE
+      $<$<CXX_COMPILER_ID:GNU>:-Wno-changes-meaning>
+      -include x86intrin.h)
+    add_test(NAME Wasm64WoW64 COMMAND TestWasm64WoW64)
+
     add_executable(TestGuestStatEmptyPath
       unittests/TestGuestStatEmptyPath.cpp
       Source/Interface/HLE/GuestStat.cpp)
