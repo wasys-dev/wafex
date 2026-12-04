@@ -430,6 +430,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wl_forward_key = 0
     wl_forward_motion = 0
     wl_forward_button = 0
+    wl_add_listener_seat = 0
+    wl_add_listener_keyboard = 0
+    wl_add_listener_pointer = 0
     wl_sids: set[int] = set()
     x_errors: list[dict[str, Any]] = []
     current_x_error: dict[str, Any] | None = None
@@ -845,6 +848,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 wl_forward_motion += 1
             elif rest.startswith("ForwardPointerButton "):
                 wl_forward_button += 1
+            elif rest.startswith("add_listener seat"):
+                wl_add_listener_seat += 1
+            elif rest.startswith("add_listener keyboard"):
+                wl_add_listener_keyboard += 1
+            elif rest.startswith("add_listener pointer"):
+                wl_add_listener_pointer += 1
         if m := RE_X_ERROR.search(line):
             current_x_error = {
                 "error": m.group(1).strip(),
@@ -1225,6 +1234,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "forward_key": wl_forward_key,
                 "forward_motion": wl_forward_motion,
                 "forward_button": wl_forward_button,
+                "add_listener_seat": wl_add_listener_seat,
+                "add_listener_keyboard": wl_add_listener_keyboard,
+                "add_listener_pointer": wl_add_listener_pointer,
                 "sids": sorted(wl_sids),
             }
             if wl_seen
@@ -1810,6 +1822,11 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 f"button=`{wl.get('forward_button')}`, "
                 f"sids=`{wl.get('sids')}`"
             ),
+            (
+                f"- Listeners: seat=`{wl.get('add_listener_seat', 0)}`, "
+                f"keyboard=`{wl.get('add_listener_keyboard', 0)}`, "
+                f"pointer=`{wl.get('add_listener_pointer', 0)}`"
+            ),
         ]
     if report.get("wow64_probe"):
         wp = report["wow64_probe"]
@@ -2031,8 +2048,8 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         b_wl = wl_comp.get("baseline") or {}
         o_wl = wl_comp.get("optimized") or {}
         lines.append(
-            f"- wayland_input: `poll_calls={b_wl.get('poll_calls')}, poll_events={b_wl.get('poll_events')}, fwd_key={b_wl.get('forward_key')}, fwd_btn={b_wl.get('forward_button')}` -> "
-            f"`poll_calls={o_wl.get('poll_calls')}, poll_events={o_wl.get('poll_events')}, fwd_key={o_wl.get('forward_key')}, fwd_btn={o_wl.get('forward_button')}`"
+            f"- wayland_input: `poll_calls={b_wl.get('poll_calls')}, poll_events={b_wl.get('poll_events')}, fwd_key={b_wl.get('forward_key')}, fwd_btn={b_wl.get('forward_button')}, listeners={b_wl.get('add_listener_seat', 0)}/{b_wl.get('add_listener_keyboard', 0)}/{b_wl.get('add_listener_pointer', 0)}` -> "
+            f"`poll_calls={o_wl.get('poll_calls')}, poll_events={o_wl.get('poll_events')}, fwd_key={o_wl.get('forward_key')}, fwd_btn={o_wl.get('forward_button')}, listeners={o_wl.get('add_listener_seat', 0)}/{o_wl.get('add_listener_keyboard', 0)}/{o_wl.get('add_listener_pointer', 0)}`"
         )
     wp_comp = comp.get("wow64_probe")
     if isinstance(wp_comp, dict):
