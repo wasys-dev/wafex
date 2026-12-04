@@ -1622,7 +1622,10 @@ def has_input_probe_finished(
     lines = [ln for ln in console_lines[round_console_start:] if "DXVK_RUNNER_START" not in ln]
     if interactive:
         return any(
-            re.search(r"(?:^|[\s\]])DX11_SCENE_INTERACTIVE_(?:INPUT_OK|FAIL)\b", ln)
+            re.search(
+                r"(?:^|[\s\]])(?:DX11_SCENE_INTERACTIVE_(?:INPUT_OK|FAIL)|D3D11_SCENE_(?:INTERACTIVE|INPUT)_OK)\b",
+                ln,
+            )
             for ln in lines
         )
     return any(
