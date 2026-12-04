@@ -7459,3 +7459,94 @@ test("host mirror caps delta retention at 64 MiB / 16384, compactSentinel avoids
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("PersistentCodeCache.clear() and close() release retainedBytes/packedU8 refs and GeneratedCodeArena.close() releases codeCache/gcNudger", async () => {
+  const memory = new WebAssembly.Memory({ initial: 1n, maximum: 1n, shared: true, address: "i64" });
+  const helpers = {
+    FEXWasmHelper: () => 0n,
+  };
+
+  // Build a packed SharedArrayBuffer with 1 valid Wasm block
+  const wasmBytes = makeWasm64Module(7n);
+  const hashStr = "deadbeef01";
+  const enc = new TextEncoder();
+  const hb = enc.encode(hashStr);
+  const recSize = (12 + hb.byteLength + wasmBytes.byteLength + 3) & ~3;
+  const sab = new SharedArrayBuffer(16 + recSize);
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, 1, true);
+  dv.setUint32(12, 0, true);
+  dv.setUint32(16, hb.byteLength, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, wasmBytes.byteLength, true);
+  u8.set(hb, 28);
+  u8.set(wasmBytes, 28 + hb.byteLength);
+
+  let nudges = 0;
+  const nudger = createWasmModuleGcNudger({
+    nudgeThreshold: 1,
+    patienceMs: 0,
+    nudgeFn: () => {
+      nudges++;
+    },
+  });
+
+  const cache = createPersistentCodeCache({
+    dbName: "w218-release-test",
+    maxEntries: 16,
+    maxTotalBytes: 1024 * 1024,
+    gcNudger: nudger,
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: 1 }),
+  });
+  await cache.ready;
+  assert.equal(cache.getStats().retainedBytes, wasmBytes.byteLength);
+
+  // Materialize via selectPrecompileCandidates + precompileTopCandidates so entry has a compiled module
+  const compiled = await cache.precompileTopCandidates(
+    (bytes) => new WebAssembly.Module(bytes),
+    4,
+  );
+  assert.equal(compiled, 1);
+  assert.equal(cache.getStats().retainedBytes, 0);
+
+  // Also test clear() drops retainedBytes and releases compiled modules
+  const sab2 = sab.slice(0);
+  const cache2 = createPersistentCodeCache({
+    dbName: "w218-clear-test",
+    maxEntries: 16,
+    maxTotalBytes: 1024 * 1024,
+    gcNudger: nudger,
+    hydrateFromHost: async () => ({ sharedBuffer: sab2, count: 1 }),
+  });
+  await cache2.ready;
+  assert.equal(cache2.getStats().retainedBytes, wasmBytes.byteLength);
+  cache2.clear();
+  assert.equal(cache2.getStats().retainedBytes, 0);
+  assert.equal(cache2.getStats().entries, 0);
+
+  // Publish into GeneratedCodeArena backed by cache, then close both
+  const testArena = new GeneratedCodeArena({
+    memory,
+    helpers,
+    maxSlots: 32,
+    maxBytes: 1024 * 1024,
+    codeCache: cache,
+  });
+  const lease = testArena.publish(wasmBytes, 1);
+  assert.equal(testArena.getStats().liveLeases, 1);
+
+  testArena.close();
+  assert.equal(testArena.getStats().closed, true);
+  assert.equal(testArena.getStats().liveLeases, 0);
+  assert.equal(testArena.getStats().codeCacheStats, null);
+
+  await cache.close();
+  await cache2.close();
+  assert.equal(cache.getStats().closed, true);
+  assert.equal(cache.getStats().retainedBytes, 0);
+  assert.ok(nudges >= 1);
+  assert.ok(lease);
+});
