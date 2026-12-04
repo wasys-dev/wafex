@@ -179,6 +179,11 @@ export class GeneratedCodeArena {
     this.#active++;
     try {
       return this.#funcs[lease.firstSlot + ordinal](frame);
+    } catch (error) {
+      console.error(
+        `[fex-jit-trap] firstSlot=${lease.firstSlot} ord=${ordinal} funcs=${lease.functionCount} frame=0x${frame.toString(16)} err=${error?.message ?? error}`,
+      );
+      throw error;
     } finally {
       this.#active--;
       if (this.#active === 0 && this.#retired && !this.#closed) {

@@ -5670,8 +5670,8 @@ test("PersistentCodeCache fast-path hashWasmBytes, unaligned SAB bytesEqual, and
   }
   assert.equal(cache.getStats().hits, mods.length);
   assert.equal(cache.getStats().lazyMaterializations, mods.length);
-  // All 3 lazy materializations reused the single scratch ArrayBuffer
-  assert.equal(seenBuffers.size, 1);
+  // Each lazy materialization receives its own unaliased ArrayBuffer copy
+  assert.equal(seenBuffers.size, mods.length);
   await cache.close();
 });
 
@@ -6108,4 +6108,54 @@ test("PersistentCodeCache schedules no timers or onPersist after close() and evi
   await cache.flush();
   await new Promise((r) => setTimeout(r, 70));
   assert.equal(ops.length, opsAtClose);
+});
+
+test("PersistentCodeCache avoids 32-bit byteOffset truncation on Wasm64 memory and compiles SharedArrayBuffer slices safely", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../Source/Interface/Utils/PersistentCodeCache.mjs", import.meta.url), "utf8");
+  assert.equal(/byteOffset\s*>>>\s*2/.test(src), false);
+  assert.equal(/byteOffset\s*&\s*3/.test(src), false);
+
+  const m0 = makeWasm64Module(1n);
+  const m1 = makeWasm64Module(2n);
+  const enc = new TextEncoder();
+  const rows = [m0, m1].map((rb) => ({ hb: enc.encode(hashWasmBytes(rb)), rb }));
+  let total = 16;
+  for (const r of rows) {
+    total += 12 + r.hb.byteLength + r.rb.byteLength;
+    total = (total + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(total);
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, rows.length, true);
+  let off = 16;
+  for (const r of rows) {
+    dv.setUint32(off, r.hb.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.rb.byteLength, true);
+    off += 12;
+    u8.set(r.hb, off);
+    off += r.hb.byteLength;
+    u8.set(r.rb, off);
+    off += r.rb.byteLength;
+    off = (off + 3) & ~3;
+  }
+
+  const cache = createPersistentCodeCache({
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: rows.length }),
+    compileModule: (b) => {
+      assert.equal(b.buffer instanceof SharedArrayBuffer, false);
+      return new WebAssembly.Module(b);
+    },
+  });
+  await cache.ready;
+  const mod0 = cache.getOrCompile(m0);
+  const mod1 = cache.getOrCompile(m1);
+  assert.ok(mod0 instanceof WebAssembly.Module);
+  assert.ok(mod1 instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().hits, 2);
+  await cache.close();
 });
