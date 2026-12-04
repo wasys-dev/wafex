@@ -251,7 +251,8 @@ def _extract_x_errors(summary: dict[str, object]) -> list[dict[str, object]]:
     current: dict[str, object] | None = None
     for src in sources:
         current = None
-        for line in src.splitlines():
+        norm_src = src.replace("\\r\\n", "\n").replace("\\n", "\n")
+        for line in norm_src.splitlines():
             m = _X_ERROR_RE.search(line)
             if m:
                 current = {
