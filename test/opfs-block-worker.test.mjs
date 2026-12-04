@@ -809,3 +809,143 @@ test("OpfsBlockWorker zero-length write does not bump diskWriteGeneration, clear
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockWorker skips redundant all-zero writes on known-zero pages and tracks dirtying/re-zeroing", async () => {
+  const files = new Map();
+  let syncWriteCalls = 0;
+  const replies = [];
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+
+  globalThis.self = {
+    postMessage: (msg) => replies.push(msg),
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle(name) {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => (files.get(name) || new Uint8Array(0)).byteLength,
+                    truncate(sz) {
+                      const cur = files.get(name) || new Uint8Array(0);
+                      const next = new Uint8Array(sz);
+                      next.set(cur.subarray(0, Math.min(cur.byteLength, sz)), 0);
+                      files.set(name, next);
+                    },
+                    read(buf, { at }) {
+                      const cur = files.get(name) || new Uint8Array(0);
+                      const dst = new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+                      const end = Math.min(cur.byteLength, at + dst.byteLength);
+                      if (end <= at) return 0;
+                      dst.set(cur.subarray(at, end), 0);
+                      return end - at;
+                    },
+                    write(buf, { at }) {
+                      syncWriteCalls += 1;
+                      let cur = files.get(name) || new Uint8Array(0);
+                      const src = new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+                      if (at + src.byteLength > cur.byteLength) {
+                        const grown = new Uint8Array(at + src.byteLength);
+                        grown.set(cur, 0);
+                        cur = grown;
+                      }
+                      cur.set(src, at);
+                      files.set(name, cur);
+                      return src.byteLength;
+                    },
+                    flush() {},
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import(
+      `../runtime/private-display/OpfsBlockWorker.js?sparsezero=${Date.now()}`
+    );
+
+    await handleOpfsWorkerMessage({
+      id: 1,
+      op: "open",
+      name: "sparse-zero.img",
+      totalBytes: 8192,
+      sparse: true,
+      reset: true,
+      uid: "sparse-zero-uid",
+    });
+    await handleOpfsWorkerMessage({ id: 2, op: "seal_snapshot" });
+
+    // 1. All-zero write to known-zero page skips syncHandle.write()
+    await handleOpfsWorkerMessage({
+      id: 3,
+      op: "write",
+      offset: 0,
+      buffer: new Uint8Array(4096),
+    });
+    assert.equal(syncWriteCalls, 0);
+    assert.equal(replies.at(-1).bytesWritten, 4096);
+    assert.equal(replies.at(-1).skippedZeroWrite, true);
+
+    await handleOpfsWorkerMessage({ id: 4, op: "get_snapshot_state" });
+    assert.equal(replies.at(-1).skippedZeroWrites, 1);
+    assert.equal(replies.at(-1).dirtySinceFlush, false);
+    assert.equal(replies.at(-1).sealed, true);
+
+    // 2. Non-zero write calls syncHandle.write() and clears known-zero bit for page 0
+    const nonZero = new Uint8Array(4096);
+    nonZero[123] = 0x5a;
+    await handleOpfsWorkerMessage({
+      id: 5,
+      op: "write",
+      offset: 0,
+      buffer: nonZero,
+    });
+    assert.equal(syncWriteCalls, 1);
+    assert.equal(replies.at(-1).skippedZeroWrite, undefined);
+
+    await handleOpfsWorkerMessage({ id: 6, op: "get_snapshot_state" });
+    assert.equal(replies.at(-1).dirtySinceFlush, true);
+    assert.equal(replies.at(-1).sealed, false);
+
+    // 3. Subsequent all-zero write to page 0 must call syncHandle.write() and re-mark page 0 known-zero
+    await handleOpfsWorkerMessage({
+      id: 7,
+      op: "write",
+      offset: 0,
+      buffer: new Uint8Array(4096),
+    });
+    assert.equal(syncWriteCalls, 2);
+    assert.equal(replies.at(-1).skippedZeroWrite, undefined);
+
+    // 4. Next all-zero write to page 0 skips syncHandle.write() again
+    await handleOpfsWorkerMessage({
+      id: 8,
+      op: "write",
+      offset: 0,
+      buffer: new Uint8Array(4096),
+    });
+    assert.equal(syncWriteCalls, 2);
+    assert.equal(replies.at(-1).skippedZeroWrite, true);
+
+    await handleOpfsWorkerMessage({ id: 9, op: "get_snapshot_state" });
+    assert.equal(replies.at(-1).skippedZeroWrites, 2);
+
+    await handleOpfsWorkerMessage({ id: 10, op: "close" });
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
