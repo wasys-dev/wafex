@@ -7550,3 +7550,92 @@ test("PersistentCodeCache.clear() and close() release retainedBytes/packedU8 ref
   assert.ok(nudges >= 1);
   assert.ok(lease);
 });
+
+test("flushSync() before openDb() preserves scheduled flush timer, concurrent close() shares closePromise, and hashWasmBytes matches across unaligned/SAB views", async () => {
+  // 1. hashWasmBytes consistency across aligned, unaligned, and SharedArrayBuffer views
+  const payload = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33]);
+  const alignedHash = hashWasmBytes(payload);
+  const unalignedBuf = new ArrayBuffer(payload.byteLength + 5);
+  const unalignedView = new Uint8Array(unalignedBuf, 3, payload.byteLength);
+  unalignedView.set(payload);
+  assert.equal(hashWasmBytes(unalignedView), alignedHash);
+
+  const sab = new SharedArrayBuffer(payload.byteLength + 7);
+  const sabView = new Uint8Array(sab, 5, payload.byteLength);
+  sabView.set(payload);
+  assert.equal(hashWasmBytes(sabView), alignedHash);
+
+  // 2. flushSync() before openDb() resolves must not strand queued writes by cancelling timer
+  let resolveOpen;
+  const openGate = new Promise((r) => {
+    resolveOpen = r;
+  });
+  const committedKeys = [];
+  const delayedIdb = {
+    open() {
+      const req = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          createObjectStore() {},
+          close() {},
+          transaction() {
+            return {
+              onerror: null,
+              onabort: null,
+              oncomplete: null,
+              commit() {
+                queueMicrotask(() => this.oncomplete?.());
+              },
+              objectStore() {
+                return {
+                  getAll() {
+                    const g = { result: [], onsuccess: null, onerror: null };
+                    queueMicrotask(() => g.onsuccess?.());
+                    return g;
+                  },
+                  put(row) {
+                    committedKeys.push(row.hash);
+                  },
+                  delete() {},
+                  clear() {},
+                };
+              },
+            };
+          },
+        },
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+      };
+      void openGate.then(() => req.onsuccess?.());
+      return req;
+    },
+  };
+
+  const prevIdb = globalThis.indexedDB;
+  globalThis.indexedDB = delayedIdb;
+  try {
+    const cache = createPersistentCodeCache({
+      dbName: "w219b-flush-sync-before-open",
+      batchFlushMs: 10,
+      compileModule: () => ({ mockMod: true }),
+    });
+    cache.getOrCompile(payload);
+    // Call flushSync() while openedDb is still null — timer must remain armed
+    cache.flushSync();
+    resolveOpen();
+    await cache.ready;
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(committedKeys, [alignedHash]);
+
+    // 3. Concurrent close() calls share the exact same closePromise
+    const p1 = cache.close();
+    const p2 = cache.close();
+    assert.equal(p1, p2);
+    await Promise.all([p1, p2]);
+    assert.equal(cache.getStats().closed, true);
+  } finally {
+    if (prevIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = prevIdb;
+  }
+});

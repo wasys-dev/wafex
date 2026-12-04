@@ -1505,10 +1505,13 @@ export function createPersistentCodeCache({
   }
 
   function flushRemainingSync() {
-    cancelScheduledTimer();
-    if (closed || (queuedWrites.size === 0 && !queuedClear)) return;
+    if (closed || (queuedWrites.size === 0 && !queuedClear)) {
+      cancelScheduledTimer();
+      return;
+    }
     const hasPersistHook = typeof onPersist === "function";
     if (!hasPersistHook && openedDb === null) return;
+    cancelScheduledTimer();
     const doClear = queuedClear;
     queuedClear = false;
     const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : EMPTY_OPS;
