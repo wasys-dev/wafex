@@ -52,12 +52,12 @@ const FILE_ERROR_NAMES = {
 function isAllZeroChunk(bytes) {
   const len = bytes.byteLength;
   let i = 0;
-  if ((bytes.byteOffset & 3) === 0 && len >= 4) {
-    const u32 = new Uint32Array(bytes.buffer, bytes.byteOffset, len >>> 2);
+  if ((bytes.byteOffset % 4) === 0 && len >= 4) {
+    const u32 = new Uint32Array(bytes.buffer, bytes.byteOffset, Math.floor(len / 4));
     for (let w = 0; w < u32.length; w++) {
       if (u32[w] !== 0) return false;
     }
-    i = u32.length << 2;
+    i = u32.length * 4;
   }
   for (; i < len; i++) {
     if (bytes[i] !== 0) return false;
@@ -401,9 +401,6 @@ export async function createOpfsBlockDevice(options = {}) {
   const totalPages = Math.ceil(capacity / pageSize);
   const isPow2Page = (pageSize & (pageSize - 1)) === 0;
   const pageMask = isPow2Page ? pageSize - 1 : 0;
-  const pageShift = isPow2Page ? Math.clz32(pageSize) ^ 31 : 0;
-  const isPow2Sector = (sectorSize & (sectorSize - 1)) === 0;
-  const sectorShift = isPow2Sector ? Math.clz32(sectorSize) ^ 31 : 0;
   const pageCache = new Map();
   const dirtySectors = new Set();
   const prefetchedPages = new Set();
@@ -798,8 +795,8 @@ export async function createOpfsBlockDevice(options = {}) {
     const entry = { data: source.slice(), dirty: true };
     touchPage(pageIndex, entry);
     const len = source.byteLength;
-    const startSector = isPow2Sector ? (offset >>> sectorShift) : (offset / sectorSize);
-    const sectorCount = isPow2Sector ? (len >>> sectorShift) : (len / sectorSize);
+    const startSector = Math.floor(offset / sectorSize);
+    const sectorCount = Math.floor(len / sectorSize);
     for (let i = 0; i < sectorCount; i++) {
       dirtySectors.add(startSector + i);
     }
@@ -912,8 +909,8 @@ export async function createOpfsBlockDevice(options = {}) {
         reads += 1;
         return 0;
       }
-      const firstPage = isPow2Page ? (offset >>> pageShift) : Math.floor(offset / pageSize);
-      const lastPage = isPow2Page ? ((offset + len - 1) >>> pageShift) : Math.floor((offset + len - 1) / pageSize);
+      const firstPage = Math.floor(offset / pageSize);
+      const lastPage = Math.floor((offset + len - 1) / pageSize);
       if (firstPage === lastPage) {
         const entry = getPage(firstPage, true);
         if (entry) {
@@ -963,16 +960,16 @@ export async function createOpfsBlockDevice(options = {}) {
         writes += 1;
         return 0;
       }
-      const firstPage = isPow2Page ? (offset >>> pageShift) : Math.floor(offset / pageSize);
-      const lastPage = isPow2Page ? ((offset + len - 1) >>> pageShift) : Math.floor((offset + len - 1) / pageSize);
+      const firstPage = Math.floor(offset / pageSize);
+      const lastPage = Math.floor((offset + len - 1) / pageSize);
       if (firstPage === lastPage) {
         const entry = getPage(firstPage, true);
         const pageOffset = isPow2Page ? (offset & pageMask) : (offset - firstPage * pageSize);
         if (entry) {
           entry.data.set(source, pageOffset);
           entry.dirty = true;
-          const startSector = isPow2Sector ? (offset >>> sectorShift) : (offset / sectorSize);
-          const sectorCount = isPow2Sector ? (len >>> sectorShift) : (len / sectorSize);
+          const startSector = Math.floor(offset / sectorSize);
+          const sectorCount = Math.floor(len / sectorSize);
           for (let i = 0; i < sectorCount; i++) {
             dirtySectors.add(startSector + i);
           }
