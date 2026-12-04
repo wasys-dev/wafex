@@ -628,6 +628,11 @@ def evaluate_acceptance(
         actual_rounds = len(rounds) if isinstance(rounds, list) else 0
         if actual_rounds != expected_rounds:
             failures.append(f"expected {expected_rounds} rounds, got {actual_rounds}")
+    top_console_str = str(payload.get("console_text") or "")
+    top_log_str = str(payload.get("log_text") or "")
+    top_page_errs = payload.get("page_errors")
+    top_page_err_str = "\n".join(str(pe) for pe in top_page_errs) if isinstance(top_page_errs, list) else ""
+
     if isinstance(rounds, list) and len(rounds) > 0:
         seen_round_nums: set[int] = set()
         for idx, r in enumerate(rounds):
@@ -664,7 +669,9 @@ def evaluate_acceptance(
             r_page_err_str = "\n".join(str(pe) for pe in r_page_errs) if isinstance(r_page_errs, list) else ""
             r_diag_fails = extract_diag_fail_markers(r_console_str, r.get("markers"))
             r_wine_errors = extract_wine_error_lines(f"{r_console_str}\n{r_log_str}")
-            r_wasm_errors = extract_wasm_error_lines(f"{r_console_str}\n{r_log_str}\n{r_page_err_str}")
+            r_wasm_errors = extract_wasm_error_lines(
+                f"{r_console_str}\n{r_log_str}\n{r_page_err_str}\n{top_console_str}\n{top_log_str}\n{top_page_err_str}"
+            )
             r_timing = parse_dxvk_timing(r_console_str)
             r_gpu_trace = r.get("gpu_trace")
             r_trace_count = (

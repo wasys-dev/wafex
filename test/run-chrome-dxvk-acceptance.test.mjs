@@ -4407,3 +4407,53 @@ test("run-chrome-dxvk-acceptance.py extracts unique Wasm/JIT error lines into ro
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py scans top-level console_text and page_errors for round.wasm_errors", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-wasm-top-err-"));
+  try {
+    const evalJson = path.join(dir, "eval.json");
+    const jsonOut = path.join(dir, "summary.json");
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        ok: true,
+        result: "PASS",
+        console_text: [
+          "worker: [fex-code-arena] publish failed: CompileError bad signature",
+          "error running user module: RuntimeError: unreachable",
+        ].join("\n"),
+        page_errors: ["RuntimeError: memory access out of bounds"],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "AUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "audio-probe", "--json-out", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 1, res.stderr);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(summary.ok, false);
+    assert.deepEqual(summary.rounds[0].wasm_errors, [
+      "worker: [fex-code-arena] publish failed: CompileError bad signature",
+      "error running user module: RuntimeError: unreachable",
+      "RuntimeError: memory access out of bounds",
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
