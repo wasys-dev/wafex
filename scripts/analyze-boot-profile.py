@@ -1264,9 +1264,30 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 rows.append(metric_row(f"input_{k}", b_ip_nums.get(k), o_ip_nums.get(k), ""))
         comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
     if baseline.get("wow64_probe") is not None or optimized.get("wow64_probe") is not None:
+        b_wp = baseline.get("wow64_probe") or {}
+        o_wp = optimized.get("wow64_probe") or {}
+        rows.append(
+            metric_row(
+                "wow64_probe_ok",
+                (1 if b_wp.get("probe_ok") else 0) if b_wp else None,
+                (1 if o_wp.get("probe_ok") else 0) if o_wp else None,
+                "",
+            )
+        )
         comp["wow64_probe"] = {"baseline": baseline.get("wow64_probe"), "optimized": optimized.get("wow64_probe")}
-    if b_hh or o_hh:
-        comp["host_hydrate_stats"] = {"baseline": baseline.get("host_hydrate_stats"), "optimized": optimized.get("host_hydrate_stats")}
+    b_diag = baseline.get("code_cache_diagnostics")
+    o_diag = optimized.get("code_cache_diagnostics")
+    b_hh_reg = bool(isinstance(b_diag, dict) and b_diag.get("hydration_timeout"))
+    o_hh_reg = bool(isinstance(o_diag, dict) and o_diag.get("hydration_timeout"))
+    if b_hh or o_hh or b_hh_reg or o_hh_reg:
+        if b_hh_reg or o_hh_reg:
+            rows.append(metric_row("host_hydrate_regression", 1 if b_hh_reg else 0, 1 if o_hh_reg else 0, ""))
+        comp["host_hydrate_stats"] = {
+            "baseline": baseline.get("host_hydrate_stats"),
+            "optimized": optimized.get("host_hydrate_stats"),
+            "baseline_regression": b_hh_reg,
+            "optimized_regression": o_hh_reg,
+        }
     b_sp = baseline.get("startup_split") or {}
     o_sp = optimized.get("startup_split") or {}
     if any(
@@ -1638,9 +1659,11 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         o_ap_nums = _extract_numeric_kv(o_ap.get("audio_status_kv"), o_ap.get("audio_summary"), ("chunks", "frames", "rms"))
         b_extra = "".join(f", {k}={b_ap_nums[k]}" for k in ("chunks", "frames", "rms") if k in b_ap_nums)
         o_extra = "".join(f", {k}={o_ap_nums[k]}" for k in ("chunks", "frames", "rms") if k in o_ap_nums)
+        b_st = f", status={b_ap['audio_status']}" if b_ap.get("audio_status") and not b_extra else ""
+        o_st = f", status={o_ap['audio_status']}" if o_ap.get("audio_status") and not o_extra else ""
         lines.append(
-            f"- audio_probe: `probe_ok={b_ap.get('probe_ok')}, whdr_done={b_ap.get('whdr_done')}{b_extra}` -> "
-            f"`probe_ok={o_ap.get('probe_ok')}, whdr_done={o_ap.get('whdr_done')}{o_extra}`"
+            f"- audio_probe: `probe_ok={b_ap.get('probe_ok')}, whdr_done={b_ap.get('whdr_done')}{b_extra}{b_st}` -> "
+            f"`probe_ok={o_ap.get('probe_ok')}, whdr_done={o_ap.get('whdr_done')}{o_extra}{o_st}`"
         )
     ip_comp = comp.get("input_probe")
     if isinstance(ip_comp, dict):
@@ -1650,17 +1673,21 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         o_ip_nums = _extract_numeric_kv(o_ip.get("input_status_kv"), o_ip.get("input_summary"), ("rings", "events", "keys", "mouse"))
         b_extra = "".join(f", {k}={b_ip_nums[k]}" for k in ("rings", "events", "keys", "mouse") if k in b_ip_nums)
         o_extra = "".join(f", {k}={o_ip_nums[k]}" for k in ("rings", "events", "keys", "mouse") if k in o_ip_nums)
+        b_st = f", status={b_ip['input_status']}" if b_ip.get("input_status") and not b_extra else ""
+        o_st = f", status={o_ip['input_status']}" if o_ip.get("input_status") and not o_extra else ""
         lines.append(
-            f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}{b_extra}` -> "
-            f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}{o_extra}`"
+            f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}{b_extra}{b_st}` -> "
+            f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}{o_extra}{o_st}`"
         )
     wp_comp = comp.get("wow64_probe")
     if isinstance(wp_comp, dict):
         b_wp = wp_comp.get("baseline") or {}
         o_wp = wp_comp.get("optimized") or {}
+        b_fail = f", fail={','.join(b_wp['fail_markers'])}" if b_wp.get("fail_markers") else ""
+        o_fail = f", fail={','.join(o_wp['fail_markers'])}" if o_wp.get("fail_markers") else ""
         lines.append(
-            f"- wow64_probe: `probe_ok={b_wp.get('probe_ok')}, markers={','.join(b_wp.get('markers') or []) or 'none'}` -> "
-            f"`probe_ok={o_wp.get('probe_ok')}, markers={','.join(o_wp.get('markers') or []) or 'none'}`"
+            f"- wow64_probe: `probe_ok={b_wp.get('probe_ok')}, markers={','.join(b_wp.get('markers') or []) or 'none'}{b_fail}` -> "
+            f"`probe_ok={o_wp.get('probe_ok')}, markers={','.join(o_wp.get('markers') or []) or 'none'}{o_fail}`"
         )
     sp_comp = comp.get("startup_split")
     if isinstance(sp_comp, dict):
@@ -1674,9 +1701,11 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     if isinstance(hh_comp, dict):
         b_hh = hh_comp.get("baseline") or {}
         o_hh = hh_comp.get("optimized") or {}
+        b_reg = ", REGRESSION(live_hyd=0)" if hh_comp.get("baseline_regression") else ""
+        o_reg = ", REGRESSION(live_hyd=0)" if hh_comp.get("optimized_regression") else ""
         lines.append(
-            f"- host_hydrate_stats: `req={b_hh.get('requests')}, idbReads={b_hh.get('idbReads')}, sharedHits={b_hh.get('sharedHits')}, rows={b_hh.get('lastRowCount')}, ms={b_hh.get('lastHydrateMs')}` -> "
-            f"`req={o_hh.get('requests')}, idbReads={o_hh.get('idbReads')}, sharedHits={o_hh.get('sharedHits')}, rows={o_hh.get('lastRowCount')}, ms={o_hh.get('lastHydrateMs')}`"
+            f"- host_hydrate_stats: `req={b_hh.get('requests')}, idbReads={b_hh.get('idbReads')}, sharedHits={b_hh.get('sharedHits')}, rows={b_hh.get('lastRowCount')}, ms={b_hh.get('lastHydrateMs')}{b_reg}` -> "
+            f"`req={o_hh.get('requests')}, idbReads={o_hh.get('idbReads')}, sharedHits={o_hh.get('sharedHits')}, rows={o_hh.get('lastRowCount')}, ms={o_hh.get('lastHydrateMs')}{o_reg}`"
         )
     wt_comp = comp.get("wasm_traps")
     if isinstance(wt_comp, dict):

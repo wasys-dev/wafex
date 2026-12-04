@@ -1446,6 +1446,83 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("WARNING:", md)
         self.assertIn("warm-cache hydration regression", md)
 
+    def test_compare_markdown_includes_audio_input_wow64_and_host_hydrate_regression(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            b_log = tmp_dir / "base.log"
+            b_sum = tmp_dir / "base.summary.json"
+            o_log = tmp_dir / "opt.log"
+            o_sum = tmp_dir / "opt.summary.json"
+            b_stats = [
+                {"round": 1, "phase": "live", "hits": 0, "misses": 500, "entries": 500, "hydratedEntries": 0, "hydratedMs": 0.0},
+                {
+                    "round": 1,
+                    "phase": "post-round",
+                    "entries": 24576,
+                    "hydratedEntries": 0,
+                    "hostHydrateStats": {"requests": 21, "idbReads": 16, "sharedHits": 5, "lastRowCount": 24576, "lastHydrateMs": 2200.0},
+                },
+            ]
+            o_stats = [
+                {"round": 1, "phase": "live", "hits": 480, "misses": 20, "entries": 500, "hydratedEntries": 24576, "hydratedMs": 120.0},
+                {
+                    "round": 1,
+                    "phase": "post-round",
+                    "entries": 24576,
+                    "hydratedEntries": 24576,
+                    "hostHydrateStats": {"requests": 4, "idbReads": 1, "sharedHits": 3, "lastRowCount": 24576, "lastHydrateMs": 80.0},
+                },
+            ]
+            b_log.write_text(
+                "\n".join(
+                    [
+                        "[+5.000s] [APP] WOW64_PROBE_FAIL=ShellExecuteEx",
+                        f"CODE_CACHE_STATS: {json.dumps(b_stats)}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            o_log.write_text(
+                "\n".join(
+                    [
+                        "[+4.000s] [APP] WOW64_PROBE_OK",
+                        f"CODE_CACHE_STATS: {json.dumps(o_stats)}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            b_sum.write_text(
+                json.dumps(
+                    {
+                        "audio_status": "state=suspended chunks=0 frames=0 rms=0.0",
+                        "input_status": "state=ready rings=40 events=0 keys=0 mouse=0",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            o_sum.write_text(
+                json.dumps(
+                    {
+                        "audio_status": "state=running chunks=5 frames=11025 rms=0.35",
+                        "input_status": "state=active rings=42 events=8 keys=3 mouse=5",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            b_rep = mod.parse_boot_log_file(b_log)
+            o_rep = mod.parse_boot_log_file(o_log)
+            comp = mod.compare_reports(b_rep, o_rep)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(rows["wow64_probe_ok"]["delta"], 1)
+            self.assertEqual(rows["host_hydrate_regression"]["delta"], -1)
+            md = mod.format_compare_markdown(comp)
+            self.assertIn("`wow64_probe_ok`", md)
+            self.assertIn("`host_hydrate_regression`", md)
+            self.assertIn("chunks=5, frames=11025, rms=0.35", md)
+            self.assertIn("rings=42, events=8, keys=3, mouse=5", md)
+            self.assertIn("fail=WOW64_PROBE_FAIL=ShellExecuteEx", md)
+            self.assertIn("REGRESSION(live_hyd=0)", md)
+
 
 if __name__ == "__main__":
     unittest.main()
