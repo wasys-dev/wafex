@@ -249,6 +249,32 @@ int main() {
     assert(PathAtSrc.find("std::vector") == std::string::npos);
   }
 
+  // 9. GuestNuma exact Maxnode / MaxMovePagesCount boundaries & GuestSocketIoctl64 / UnhandledIoctl edge cases.
+  {
+    constexpr std::uint64_t OverMaxnode = 4096ULL * 8ULL + 1ULL;
+    constexpr std::uint64_t OverMovePages = (1ULL << 20) + 1ULL;
+    const auto EInval = static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL));
+    const auto EFault = static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT));
+    const auto ENoMem = static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOMEM));
+    const auto EBadf = static_cast<std::uint64_t>(-static_cast<std::int64_t>(EBADF));
+    const auto ENotty = static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY));
+
+    assert(FEXWasmGuestMbind(&Frame, 0, 0, 0, 0, OverMaxnode, 0, false) == EInval);
+    assert(FEXWasmGuestSetMempolicy(&Frame, 0, 0, OverMaxnode, false) == EInval);
+    assert(FEXWasmGuestGetMempolicy(&Frame, 0, 0, OverMaxnode, 0, 0, false) == EInval);
+    assert(FEXWasmGuestMigratePages(nullptr, 0, 0, 0, 0, false) == EFault);
+    assert(FEXWasmGuestMigratePages(&Frame, 0, OverMaxnode, 0, 0, false) == EInval);
+    assert(FEXWasmGuestMovePages(nullptr, 0, 0, 0, 0, 0, 0, false) == EFault);
+    assert(FEXWasmGuestMovePages(&Frame, 0, OverMovePages, 0, 0, 0, 0, false) == ENoMem);
+    assert(FEXWasmGuestMovePages(&Frame, 0, 1, 0, 0, 0, 0, false) == EFault);
+
+    assert(FEXWasmGuestSocketIoctl64(nullptr, 0, SIOCOUTQ, 0) == EFault);
+    assert(FEXWasmGuestSocketIoctl64(&Frame, -1, SIOCOUTQ, 0) == EBadf);
+    assert(FEXWasmGuestSocketIoctl64(&Frame, -1, 0x12345678U, 0) == ENotty);
+    assert(FEXWasmGuestUnhandledIoctl(nullptr, 0, FIOCLEX, 0) == EFault);
+    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x5401U, 0) == ENotty);
+  }
+
   std::printf("TestGuestNumaIoctl: all pass\n");
   return 0;
 }
