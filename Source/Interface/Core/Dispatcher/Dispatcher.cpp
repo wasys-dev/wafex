@@ -300,7 +300,7 @@ namespace {
             ++SampleReports;
             char ModName[64] {"[unknown]"};
             uint64_t ModOff = 0;
-            ResolveGuestRIPMappingOrUnknown(
+            FEX::HLE::ResolveGuestRIPMappingOrUnknown(
               Frame, Frame->State.rip, ModName, sizeof(ModName), &ModOff);
             const uint64_t RawSys = Frame->State.gregs[FEXCore::X86State::REG_RAX];
             const bool SampleIs64Bit =
@@ -416,7 +416,7 @@ namespace {
               ++SlowSysReports;
               char ModName[64] {"[unknown]"};
               uint64_t ModOff = 0;
-              ResolveGuestRIPMappingOrUnknown(
+              FEX::HLE::ResolveGuestRIPMappingOrUnknown(
                 Frame, CurrentRIP, ModName, sizeof(ModName), &ModOff);
               char Buf[320];
               const int Len = std::snprintf(
@@ -439,7 +439,7 @@ namespace {
             uint64_t ModOff = 0;
             uint64_t MapBase = 0;
             uint64_t FileOff = 0;
-            ResolveGuestRIPMappingOrUnknown(
+            FEX::HLE::ResolveGuestRIPMappingOrUnknown(
               Frame, SyscallInsnRIP, ModName, sizeof(ModName), &ModOff, &MapBase, &FileOff);
             const long Tid = GetSpinTraceTid();
             if (MmapTraceEmitted == 0) {
