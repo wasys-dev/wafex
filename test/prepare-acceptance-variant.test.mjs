@@ -3236,3 +3236,10 @@ test("prepare-acceptance-variant.py --fast-boot disables heavy autostart service
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py prebuild_fontconfig_cache preserves nanosecond mtime_extra from debugfs stat", () => {
+  const src = fs.readFileSync(PREPARE_SCRIPT, "utf8");
+  assert.match(src, /mtime:\\s\*0x\(\[0-9a-fA-F\]\+\)\(\?::\(\[0-9a-fA-F\]\+\)\)\?/);
+  assert.match(src, /nsec = \(extra >> 2\) & 0x3FFFFFFF/);
+  assert.match(src, /os\.utime\(sysroot_fonts, ns=\(dir_mtime_ns, dir_mtime_ns\)\)/);
+});
