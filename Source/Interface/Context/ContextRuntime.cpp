@@ -11,6 +11,7 @@
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestMemoryCache.h"
+#include "FEXWasm/GuestThreadSegments.h"
 #include "FEXWasm/GeneratedCodeFork.h"
 #include "FEXWasm/TailCache.h"
 
@@ -20,9 +21,11 @@
 #include <FEXCore/Utils/TypeDefines.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <unistd.h>
 #include <utility>
 
 namespace FEXCore::Context {
@@ -115,13 +118,17 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     std::scoped_lock lk {CodeBufferListLock};
     Runtime = WasmRuntimes.at(Thread);
   }
-  if (auto Cached = Thread->LookupCache->FindWasmBlock(Thread, GuestRIP)) {
-    if (!Manager.ResolveFunction(*Cached).has_value()) {
-      ERROR_AND_DIE_FMT("Cached Wasm code handle is not callable");
-    }
-    const auto StepBlock = Runtime->SingleStepBlocks.find(GuestRIP);
-    if (!SingleStep || (StepBlock != Runtime->SingleStepBlocks.end() && StepBlock->second == Cached->Id())) {
-      return Cached;
+  const bool Is64BitCode = FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, Config.Is64BitMode);
+  const bool Compat32Mode = Config.Is64BitMode && !Is64BitCode;
+  if (!Compat32Mode) {
+    if (auto Cached = Thread->LookupCache->FindWasmBlock(Thread, GuestRIP)) {
+      if (!Manager.ResolveFunction(*Cached).has_value()) {
+        ERROR_AND_DIE_FMT("Cached Wasm code handle is not callable");
+      }
+      const auto StepBlock = Runtime->SingleStepBlocks.find(GuestRIP);
+      if (!SingleStep || (StepBlock != Runtime->SingleStepBlocks.end() && StepBlock->second == Cached->Id())) {
+        return Cached;
+      }
     }
   }
 
@@ -187,10 +194,36 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
   Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
   auto Result = CompileCode(Thread, GuestRIP, MaxInst);
   if (Result.CompiledCode.WasmStatus != CPU::WasmArtifactStatus::Ready) {
+    char Buf[192];
+    const int Len = std::snprintf(
+      Buf, sizeof(Buf),
+      "[fex-compile-fail] stage=CompileWasmBlock rip=0x%llx cs_idx=0x%x is64=%u wasm_status=%u\n",
+      static_cast<unsigned long long>(GuestRIP),
+      static_cast<unsigned>(Frame->State.cs_idx),
+      Is64BitCode ? 1u : 0u,
+      static_cast<unsigned>(Result.CompiledCode.WasmStatus));
+    if (Len > 0) {
+      const size_t Clamped = static_cast<size_t>(Len > 191 ? 191 : Len);
+      const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+      (void)Ignored;
+    }
     return std::nullopt;
   }
   auto Entry = Result.CompiledCode.WasmEntrypoints.find(GuestRIP);
   if (Entry == Result.CompiledCode.WasmEntrypoints.end() || !Manager.ResolveFunction(Entry->second)) {
+    char Buf[192];
+    const int Len = std::snprintf(
+      Buf, sizeof(Buf),
+      "[fex-compile-fail] stage=CompileWasmBlock rip=0x%llx cs_idx=0x%x is64=%u reason=missing_entrypoint wasm_status=%u\n",
+      static_cast<unsigned long long>(GuestRIP),
+      static_cast<unsigned>(Frame->State.cs_idx),
+      Is64BitCode ? 1u : 0u,
+      static_cast<unsigned>(Result.CompiledCode.WasmStatus));
+    if (Len > 0) {
+      const size_t Clamped = static_cast<size_t>(Len > 191 ? 191 : Len);
+      const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+      (void)Ignored;
+    }
     return std::nullopt;
   }
 
@@ -206,23 +239,25 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       }
     }
   }
-  for (const auto& [Address, Handle] : Result.CompiledCode.WasmEntrypoints) {
-    const auto Slot = Manager.ResolveFunction(Handle);
-    if (!Slot.has_value()) {
-      ERROR_AND_DIE_FMT("Unpublished Wasm code entrypoint");
-    }
-    Thread->LookupCache->AddWasmBlockMapping(Thread, Address, CodePages, Handle);
+  if (!Compat32Mode) {
+    for (const auto& [Address, Handle] : Result.CompiledCode.WasmEntrypoints) {
+      const auto Slot = Manager.ResolveFunction(Handle);
+      if (!Slot.has_value()) {
+        ERROR_AND_DIE_FMT("Unpublished Wasm code entrypoint");
+      }
+      Thread->LookupCache->AddWasmBlockMapping(Thread, Address, CodePages, Handle);
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
-    auto& SlotInfo = Runtime->SlotReverseIndex[*Slot];
-    if (SlotInfo.Addresses.empty() && !CodePages.empty()) {
-      SlotInfo.CodePages.assign(CodePages.begin(), CodePages.end());
-    }
-    SlotInfo.Addresses.push_back(Address);
+      auto& SlotInfo = Runtime->SlotReverseIndex[*Slot];
+      if (SlotInfo.Addresses.empty() && !CodePages.empty()) {
+        SlotInfo.CodePages.assign(CodePages.begin(), CodePages.end());
+      }
+      SlotInfo.Addresses.push_back(Address);
 #endif
-    if (SingleStep) {
-      Runtime->SingleStepBlocks.insert_or_assign(Address, Handle.Id());
-    } else {
-      Runtime->SingleStepBlocks.erase(Address);
+      if (SingleStep) {
+        Runtime->SingleStepBlocks.insert_or_assign(Address, Handle.Id());
+      } else {
+        Runtime->SingleStepBlocks.erase(Address);
+      }
     }
   }
   return Entry->second;

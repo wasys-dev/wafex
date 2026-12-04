@@ -8,6 +8,7 @@
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestProcMaps.h"
 #include "FEXWasm/GuestThreadSegments.h"
+#include "FEXWasm/InstructionFetch.h"
 #include "FEXWasm/TailCache.h"
 #include "FEXWasm/UserPoll.h"
 #include "Interface/Context/Context.h"
@@ -188,6 +189,35 @@ namespace {
       Frame->State.rip = CurrentRIP;
       auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP);
       if (!Handle.has_value()) {
+        uint8_t GuestBytes[16] {};
+        uint64_t FaultAddr = 0;
+        const bool ReadOk = FEXWasmReadGuestInstructionBytes(Thread, CurrentRIP, GuestBytes, sizeof(GuestBytes), &FaultAddr);
+        char FailBuf[256];
+        int FailLen = std::snprintf(
+          FailBuf, sizeof(FailBuf),
+          "[fex-compile-fail] tid=%ld rip=0x%llx prev_rip=0x%llx cs_idx=0x%x is64=%u bytes=",
+          GetSpinTraceTid(),
+          static_cast<unsigned long long>(CurrentRIP),
+          static_cast<unsigned long long>(PrevRIP),
+          static_cast<unsigned>(Frame->State.cs_idx),
+          FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode) ? 1u : 0u);
+        if (FailLen > 0) {
+          if (!ReadOk) {
+            const int N = std::snprintf(FailBuf + FailLen, sizeof(FailBuf) - static_cast<size_t>(FailLen),
+                                        "<fault@0x%llx>\n", static_cast<unsigned long long>(FaultAddr));
+            if (N > 0) FailLen += N;
+          } else {
+            for (size_t i = 0; i < sizeof(GuestBytes) && static_cast<size_t>(FailLen) + 4 < sizeof(FailBuf); ++i) {
+              const int N = std::snprintf(FailBuf + FailLen, sizeof(FailBuf) - static_cast<size_t>(FailLen),
+                                          "%02x", GuestBytes[i]);
+              if (N > 0) FailLen += N;
+            }
+            if (static_cast<size_t>(FailLen) + 1 < sizeof(FailBuf)) {
+              FailBuf[FailLen++] = '\n';
+            }
+          }
+          WriteSpinTraceLine(FailBuf, FailLen);
+        }
         ERROR_AND_DIE_FMT("Wasm backend cannot compile block at {:#x}", Frame->State.rip);
       }
       auto Slot = Manager.ResolveFunction(*Handle);
