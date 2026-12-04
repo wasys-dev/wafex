@@ -217,3 +217,30 @@ test("createPersistentCodeCache combines packed sharedBuffer, deltaRows, and com
   assert.equal(statsAfter.lazyMaterializations, 2);
   await cache.close();
 });
+
+test("createPersistentCodeCache close() force-nudges uncollected released modules even within patienceMs", async () => {
+  let nudges = 0;
+  let now = 1000;
+  const nudger = createWasmModuleGcNudger({
+    nudgeThreshold: 1,
+    patienceMs: 60_000,
+    now: () => now,
+    nudgeFn: () => {
+      nudges += 1;
+    },
+  });
+  const cache = createPersistentCodeCache({
+    gcNudger: nudger,
+    compileModule: (b) => ({ len: b.byteLength }),
+  });
+
+  cache.getOrCompile(makeWasmBytes(31, 32));
+  nudger.onRelease();
+  assert.equal(nudges, 1);
+
+  // Within patienceMs (now = 1005), a second module is compiled and then released on close().
+  now = 1005;
+  cache.getOrCompile(makeWasmBytes(32, 32));
+  await cache.close();
+  assert.equal(nudges, 2);
+});
