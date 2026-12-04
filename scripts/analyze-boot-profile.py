@@ -73,6 +73,9 @@ RE_WASM_TRAP_HEADER = re.compile(r"(?:\berror running user module:\s*|\bRuntimeE
 RE_WASM_TRAP_FRAME = re.compile(r"\bat\s+(?:(.+?)\s+\((wasm://wasm/[^\s)]+)\)|(wasm://wasm/[^\s)]+))")
 
 RE_KV = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
+RE_FEX_SIGMASK = re.compile(
+    r"\[fex-sigmask\]\s+lazy_skipped=(\d+)\s+strict_applied=(\d+)\s+lazy_applied=(\d+)\s+flushes=(\d+)\s+uncovered_bits=(0x[0-9a-fA-F]+|\d+)"
+)
 
 X64_SYSCALL_NAMES: dict[str, str] = {
     "0": "read",
@@ -395,6 +398,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wow64_markers: list[str] = []
     wow64_fail_markers: list[str] = []
     seen_wow64_telemetry = False
+    sigmask_processes = 0
+    sigmask_lazy_skipped = 0
+    sigmask_strict_applied = 0
+    sigmask_lazy_applied = 0
+    sigmask_flushes = 0
+    sigmask_uncovered_mask = 0
     split_noop_launch_ts_ms: int | None = None
     split_noop_launch_ts_s: float | None = None
     split_noop_entry = False
@@ -646,7 +655,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 if tok not in wow64_fail_markers:
                     wow64_fail_markers.append(tok)
                 seen_wow64_telemetry = True
-        if RE_INPUT_PROBE_READY.search(line):
+        if m := RE_FEX_SIGMASK.search(line):
+            sigmask_processes += 1
+            sigmask_lazy_skipped += int(m.group(1))
+            sigmask_strict_applied += int(m.group(2))
+            sigmask_lazy_applied += int(m.group(3))
+            sigmask_flushes += int(m.group(4))
+            raw_bits = m.group(5)
+            sigmask_uncovered_mask |= int(raw_bits, 16) if raw_bits.startswith("0x") else int(raw_bits)
+        if m := RE_INPUT_PROBE_READY.search(line):
             input_ready_seen = True
             if input_ready_ts_s is None and ts_s is not None:
                 input_ready_ts_s = ts_s
@@ -1380,6 +1397,24 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "audio_probe": audio_probe_summary,
         "input_probe": input_probe_summary,
         "wow64_probe": wow64_probe_summary,
+        "sigmask": (
+            {
+                "processes": sigmask_processes,
+                "lazy_skipped": sigmask_lazy_skipped,
+                "strict_applied": sigmask_strict_applied,
+                "lazy_applied": sigmask_lazy_applied,
+                "flushes": sigmask_flushes,
+                "uncovered_bits": f"0x{sigmask_uncovered_mask:x}",
+                "skip_rate_pct": round(
+                    100.0 * sigmask_lazy_skipped / (sigmask_lazy_skipped + sigmask_strict_applied + sigmask_lazy_applied),
+                    2,
+                )
+                if (sigmask_lazy_skipped + sigmask_strict_applied + sigmask_lazy_applied) > 0
+                else 0.0,
+            }
+            if sigmask_processes > 0
+            else None
+        ),
         "startup_split": startup_split_summary,
         "wasm_trap_count": wasm_trap_count,
         "wasm_traps": wasm_trap_frames,
@@ -1548,6 +1583,8 @@ def _merge_summary_probes(report: dict[str, Any], data: dict[str, Any]) -> None:
                     wp[k] = v
         if isinstance(raw_wm, str) and raw_wm.strip() and not wp.get("mode"):
             wp["mode"] = raw_wm.strip()
+    if isinstance(data.get("sigmask"), dict) and report.get("sigmask") is None:
+        report["sigmask"] = dict(data["sigmask"])
 
 
 def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> None:
@@ -1966,6 +2003,18 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             )
         )
         comp["wow64_probe"] = {"baseline": baseline.get("wow64_probe"), "optimized": optimized.get("wow64_probe")}
+    if baseline.get("sigmask") is not None or optimized.get("sigmask") is not None:
+        b_sm = baseline.get("sigmask") or {}
+        o_sm = optimized.get("sigmask") or {}
+        for sk, unit in (
+            ("lazy_skipped", ""),
+            ("strict_applied", ""),
+            ("lazy_applied", ""),
+            ("flushes", ""),
+            ("skip_rate_pct", "%"),
+        ):
+            rows.append(metric_row(f"sigmask_{sk}", b_sm.get(sk), o_sm.get(sk), unit))
+        comp["sigmask"] = {"baseline": baseline.get("sigmask"), "optimized": optimized.get("sigmask")}
     b_diag = baseline.get("code_cache_diagnostics")
     o_diag = optimized.get("code_cache_diagnostics")
     b_hh_reg = bool(isinstance(b_diag, dict) and b_diag.get("hydration_timeout"))
@@ -2330,6 +2379,16 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
         if wp.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(wp['fail_markers'])}`")
+    if report.get("sigmask"):
+        sm = report["sigmask"]
+        lines += [
+            "",
+            "### `[fex-sigmask]` Signal Mask Cache",
+            f"- processes=`{sm.get('processes')}`, lazy_skipped=`{sm.get('lazy_skipped')}`, "
+            f"strict_applied=`{sm.get('strict_applied')}`, lazy_applied=`{sm.get('lazy_applied')}`, "
+            f"flushes=`{sm.get('flushes')}`, uncovered_bits=`{sm.get('uncovered_bits')}`, "
+            f"skip_rate_pct=`{sm.get('skip_rate_pct')}%`",
+        ]
     if report.get("startup_split"):
         sp = report["startup_split"]
         lines += [
@@ -2610,6 +2669,16 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         lines.append(
             f"- wow64_probe: `{b_mode}probe_ok={b_wp.get('probe_ok')}, markers={','.join(b_wp.get('markers') or []) or 'none'}{b_fail}` -> "
             f"`{o_mode}probe_ok={o_wp.get('probe_ok')}, markers={','.join(o_wp.get('markers') or []) or 'none'}{o_fail}`"
+        )
+    sm_comp = comp.get("sigmask")
+    if isinstance(sm_comp, dict):
+        b_sm = sm_comp.get("baseline") or {}
+        o_sm = sm_comp.get("optimized") or {}
+        lines.append(
+            f"- sigmask: `lazy_skipped={b_sm.get('lazy_skipped')}, strict_applied={b_sm.get('strict_applied')}, "
+            f"lazy_applied={b_sm.get('lazy_applied')}, flushes={b_sm.get('flushes')}, skip_rate={b_sm.get('skip_rate_pct')}%` -> "
+            f"`lazy_skipped={o_sm.get('lazy_skipped')}, strict_applied={o_sm.get('strict_applied')}, "
+            f"lazy_applied={o_sm.get('lazy_applied')}, flushes={o_sm.get('flushes')}, skip_rate={o_sm.get('skip_rate_pct')}%`"
         )
     sp_comp = comp.get("startup_split")
     if isinstance(sp_comp, dict):
