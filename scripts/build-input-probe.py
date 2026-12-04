@@ -188,9 +188,10 @@ void mainCRTStartup(void) {
   }
 
   HWND hwnd = CreateWindowExA(
-      0, cls_name, "FEX Input Probe",
+      0x00000008u, /* WS_EX_TOPMOST */
+      cls_name, "FEX Input Probe",
       0x90000000u, /* WS_POPUP | WS_VISIBLE */
-      0, 0, 256, 256,
+      0, 0, 640, 480,
       NULL, NULL, hinst, NULL);
   if (!hwnd) {
     static const char fail_msg[] = "INPUT_PROBE_FAIL=createwin\n";

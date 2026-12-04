@@ -97,7 +97,7 @@ test("build-input-probe.py --dry-run emits manifest and rejects path collisions"
 
 test("build-input-probe.py compiles valid PE32+ input_probe.exe with WM_KEYDOWN/WM_MOUSEMOVE loop", () => {
   const src = fs.readFileSync(BUILD_SCRIPT, "utf8");
-  assert.match(src, /0x90000000u,\s*\/\*\s*WS_POPUP \| WS_VISIBLE\s*\*\/\s*\n\s*0,\s*0,\s*256,\s*256/);
+  assert.match(src, /0x00000008u,\s*\/\*\s*WS_EX_TOPMOST\s*\*\/\s*\n\s*cls_name,\s*"FEX Input Probe",\s*\n\s*0x90000000u,\s*\/\*\s*WS_POPUP \| WS_VISIBLE\s*\*\/\s*\n\s*0,\s*0,\s*640,\s*480/);
   assert.match(src, /0x0201u\s*\/\*\s*WM_LBUTTONDOWN\s*\*\//);
   assert.match(src, /#if INPUT_PROBE_HOLD_MS > 0[\s\S]*?Sleep\(\(DWORD\)INPUT_PROBE_HOLD_MS\)/);
   assert.match(src, /SetForegroundWindow\(hwnd\)/);
