@@ -1,9 +1,46 @@
 // SPDX-License-Identifier: MIT
 
+export const FEX_DISP_ABI_VERSION: number;
+export const FEX_DISP_EVENT_RING_HEADER_BYTES: number;
+export const FEX_DISP_EVENT_BYTES: number;
+export const FEX_DISP_EVENT_RING_CAPACITY: number;
 export const FEX_DISP_CLIPBOARD_BUFFER_BYTES: number;
 export function createSharedClipboardBuffer(byteLength?: number): SharedArrayBuffer | ArrayBuffer;
 export function writeClipboardToSharedBuffer(sab: SharedArrayBuffer | ArrayBuffer, text: string): number;
 export function readClipboardFromSharedBuffer(sab: SharedArrayBuffer | ArrayBuffer): string;
+
+export const FexDispPixelFormat: Readonly<{
+  ARGB8888: 1;
+  RGBA8888: 2;
+  ABGR8888: 3;
+  XRGB8888: 4;
+}>;
+
+export const FexDispPresentFlags: Readonly<{
+  NONE: 0;
+  VSYNC: 1;
+  FULL: 2;
+}>;
+
+export const FexDispEventType: Readonly<{
+  NONE: 0;
+  QUIT: 1;
+  KEY_DOWN: 2;
+  KEY_UP: 3;
+  MOUSE_MOTION: 4;
+  MOUSE_BUTTON_DOWN: 5;
+  MOUSE_BUTTON_UP: 6;
+  MOUSE_WHEEL: 7;
+  WINDOW_RESIZE: 8;
+}>;
+
+export function createSharedInputRing(capacity?: number): SharedArrayBuffer | ArrayBuffer;
+export function registerSharedInputRing(
+  ringSet: Set<SharedArrayBuffer | ArrayBuffer>,
+  ring: SharedArrayBuffer | ArrayBuffer | null | undefined,
+  tagMap?: WeakMap<object, number> | null,
+): boolean;
+export function pushEventToSharedRing(sab: SharedArrayBuffer | ArrayBuffer, event: DisplayInputEvent): boolean;
 
 export interface DisplaySurfaceCreateEvent {
   handle: number;
@@ -25,7 +62,7 @@ export interface DisplayPresentEvent {
   width: number;
   height: number;
   flags: number;
-  pixels: Uint8Array<ArrayBuffer>;
+  pixels: Uint8Array | Uint8ClampedArray;
 }
 
 export interface DisplayInputEvent {
