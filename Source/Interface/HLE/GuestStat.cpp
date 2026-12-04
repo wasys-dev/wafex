@@ -336,19 +336,33 @@ std::uint64_t RunStat64(FEXCore::Core::CpuStateFrame* Frame, Stat64Operation Ope
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
+  if (Operation == Stat64Operation::Fstatat && (Flags & AT_EMPTY_PATH) != 0) {
+    bool EmptyPath = (GuestPath == 0);
+    if (!EmptyPath) {
+      char FirstByte = '\0';
+      if (FEXWasmCopyFromUser(&FirstByte, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPath)), 1) != 0) {
+        return ErrorResult(EFAULT);
+      }
+      EmptyPath = (FirstByte == '\0');
+    }
+    if (EmptyPath) {
+      struct stat HostStat {};
+      if (::fstatat(FD, "", &HostStat, Flags) == -1) {
+        const int Error = errno;
+        return ErrorResult(Error == 0 ? EIO : Error);
+      }
+      return CopyStat64ToGuest(GuestOutput, HostStat);
+    }
+  }
+
   char HostPath[PATH_MAX];
   if (Operation != Stat64Operation::Fstat) {
     if (GuestPath == 0) {
-      if (Operation == Stat64Operation::Fstatat && (Flags & AT_EMPTY_PATH) != 0) {
-        HostPath[0] = '\0';
-      } else {
-        return ErrorResult(EFAULT);
-      }
-    } else {
-      const int PathError = CopyGuestPath(Frame, GuestPath, HostPath);
-      if (PathError != 0) {
-        return ErrorResult(PathError);
-      }
+      return ErrorResult(EFAULT);
+    }
+    const int PathError = CopyGuestPath(Frame, GuestPath, HostPath);
+    if (PathError != 0) {
+      return ErrorResult(PathError);
     }
   }
 
@@ -463,14 +477,29 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestNewFstatat(
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  char HostPath[PATH_MAX];
-  if (GuestPath == 0) {
-    HostPath[0] = '\0';
-  } else {
-    const int PathError = CopyGuestPath(Frame, GuestPath, HostPath);
-    if (PathError != 0) {
-      return ErrorResult(PathError);
+  if ((Flags & AT_EMPTY_PATH) != 0) {
+    bool EmptyPath = (GuestPath == 0);
+    if (!EmptyPath) {
+      char FirstByte = '\0';
+      if (FEXWasmCopyFromUser(&FirstByte, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestPath)), 1) != 0) {
+        return ErrorResult(EFAULT);
+      }
+      EmptyPath = (FirstByte == '\0');
     }
+    if (EmptyPath) {
+      struct stat HostStat {};
+      if (::fstatat(DirFD, "", &HostStat, Flags) == -1) {
+        const int Error = errno;
+        return ErrorResult(Error == 0 ? EIO : Error);
+      }
+      return CopyStatToGuest(GuestOutput, HostStat);
+    }
+  }
+
+  char HostPath[PATH_MAX];
+  const int PathError = CopyGuestPath(Frame, GuestPath, HostPath);
+  if (PathError != 0) {
+    return ErrorResult(PathError);
   }
 
   struct stat HostStat {};
