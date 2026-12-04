@@ -582,20 +582,35 @@ bool HasUnsupportedProgramMetadata(const union bpf_attr& Attribute) noexcept {
 
 bool CaptureProgramLicense(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddress,
                            std::uint32_t GuestWordBits, char (&License)[127]) noexcept {
-  for (std::size_t Index = 0; Index < sizeof(License); ++Index) {
+  (void)Frame;
+  std::size_t Index = 0;
+  while (Index < sizeof(License)) {
     if (GuestAddress > std::numeric_limits<std::uint64_t>::max() - Index) {
       return false;
     }
     const auto Address = GuestAddress + Index;
+    const std::size_t Remaining = sizeof(License) - Index;
+    const std::size_t PageRemaining = 4096U - static_cast<std::size_t>(Address & 4095U);
+    const std::size_t ChunkSize = Remaining < PageRemaining ? Remaining : PageRemaining;
+    if (IsNumericallyValidGuestRange(Address, ChunkSize, GuestWordBits) &&
+        Address + ChunkSize - 1 <= std::numeric_limits<std::uintptr_t>::max() &&
+        FEXWasmCopyFromUser(&License[Index], GuestPointer(Address), ChunkSize) == 0) {
+      if (std::memchr(&License[Index], '\0', ChunkSize) != nullptr) {
+        return true;
+      }
+      Index += ChunkSize;
+      continue;
+    }
+
     if (!IsNumericallyValidGuestRange(Address, 1, GuestWordBits) ||
         Address > std::numeric_limits<std::uintptr_t>::max() ||
-        FEXWasmValidateGuestRange(Frame, Address, 1, PROT_READ) != 0 ||
         FEXWasmCopyFromUser(&License[Index], GuestPointer(Address), sizeof(License[Index])) != 0) {
       return false;
     }
     if (License[Index] == '\0') {
       return true;
     }
+    ++Index;
   }
   // The kernel reads at most sizeof(License) bytes and appends a NUL.
   return true;
