@@ -1868,3 +1868,143 @@ test("GpuImports avoids duplicate DataView on context_create, reuses EMPTY_U8 fo
   assert.equal(api.submit(h2, 0, FexGpuSubmitFlags.NONE), 0);
   gpu.retire();
 });
+
+test("GpuImports UNIFORM_MAT4FV reuses cached DataViews across repeated submits and memory.grow", () => {
+  const memory = new WebAssembly.Memory({ initial: 2, maximum: 4 });
+  const ringAddr = 1024;
+  const ringBytes = 4096;
+  const stgAddr = 8192;
+  const stgBytes = 4096;
+  initRing(memory, ringAddr, ringBytes);
+
+  const batches = [];
+  const gpu = createGpuImports({
+    memory,
+    onBatch: (b) => batches.push(b.commands),
+  });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
+  assert.ok(ctx > 0);
+
+  let dv = new DataView(memory.buffer);
+  const dataBase = ringAddr + FEX_GPU_RING_HEADER_BYTES;
+  const dataBytes = ringBytes - FEX_GPU_RING_HEADER_BYTES;
+
+  const writeMat4Submit = (writeOff, valBase) => {
+    for (let i = 0; i < 16; i++) {
+      dv.setFloat32(stgAddr + i * 4, valBase + i * 0.5, true);
+    }
+    const off = dataBase + writeOff;
+    writeHeader(dv, off, FexGpuOpcode.UNIFORM_MAT4FV, 24);
+    dv.setInt32(off + 8, 3, true); // location
+    dv.setUint32(off + 12, 1, true); // count
+    dv.setUint8(off + 16, 0); // transpose
+    dv.setUint32(off + 20, 0, true); // stagingOffset
+    return (writeOff + 24) % dataBytes;
+  };
+
+  let writeOff = 0;
+  const OrigDataView = globalThis.DataView;
+  const OrigUint8Array = globalThis.Uint8Array;
+  const OrigUint32Array = globalThis.Uint32Array;
+  let dvCount = 0;
+  let u8Count = 0;
+  let u32Count = 0;
+
+  globalThis.DataView = class CountingDataView extends OrigDataView {
+    constructor(...args) {
+      dvCount += 1;
+      super(...args);
+    }
+  };
+  globalThis.Uint8Array = class CountingUint8Array extends OrigUint8Array {
+    constructor(...args) {
+      u8Count += 1;
+      super(...args);
+    }
+  };
+  globalThis.Uint32Array = class CountingUint32Array extends OrigUint32Array {
+    constructor(...args) {
+      u32Count += 1;
+      super(...args);
+    }
+  };
+
+  try {
+    // 1st submit: lazily caches stagingDv (1 DataView) for non-shared ArrayBuffer
+    writeOff = writeMat4Submit(writeOff, 1);
+    assert.equal(api.submit(ctx, writeOff, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(dvCount, 1);
+    assert.equal(u8Count, 0);
+    assert.equal(u32Count, 0);
+
+    // 2nd & 3rd submits: 0 DataView, 0 Uint8Array, 0 Uint32Array allocations
+    dvCount = 0;
+    writeOff = writeMat4Submit(writeOff, 10);
+    assert.equal(api.submit(ctx, writeOff, FexGpuSubmitFlags.NONE), 0);
+    writeOff = writeMat4Submit(writeOff, 20);
+    assert.equal(api.submit(ctx, writeOff, FexGpuSubmitFlags.NONE), 0);
+    assert.equal(dvCount, 0);
+    assert.equal(u8Count, 0);
+    assert.equal(u32Count, 0);
+  } finally {
+    globalThis.DataView = OrigDataView;
+    globalThis.Uint8Array = OrigUint8Array;
+    globalThis.Uint32Array = OrigUint32Array;
+  }
+
+  assert.equal(batches.length, 3);
+  assert.equal(batches[0][0].floats[0], 1);
+  assert.equal(batches[1][0].floats[0], 10);
+  assert.equal(batches[2][0].floats[0], 20);
+  assert.equal(batches[2][0].floats[15], 27.5);
+
+  // After memory.grow(), cachedBuffer and stagingDvBuffer both invalidate and decode cleanly
+  memory.grow(1);
+  dv = new DataView(memory.buffer);
+  writeOff = writeMat4Submit(writeOff, 42);
+  assert.equal(api.submit(ctx, writeOff, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(batches.length, 4);
+  assert.equal(batches[3][0].floats[0], 42);
+
+  // SharedArrayBuffer-backed memory uses slab.dv directly (0 DataView allocations on submit)
+  if (typeof SharedArrayBuffer !== "undefined") {
+    const sabMem = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
+    initRing(sabMem, ringAddr, ringBytes);
+    const sabBatches = [];
+    const sabGpu = createGpuImports({
+      memory: sabMem,
+      onBatch: (b) => sabBatches.push(b.commands),
+    });
+    const sabApi = sabGpu.imports.fex_gpu_v1;
+    const sabCtx = sabApi.context_create(1, BigInt(ringAddr), ringBytes, BigInt(stgAddr), stgBytes);
+    assert.ok(sabCtx > 0);
+    const sabDv = new DataView(sabMem.buffer);
+    for (let i = 0; i < 16; i++) sabDv.setFloat32(stgAddr + i * 4, 100 + i, true);
+    writeHeader(sabDv, dataBase, FexGpuOpcode.UNIFORM_MAT4FV, 24);
+    sabDv.setInt32(dataBase + 8, 5, true);
+    sabDv.setUint32(dataBase + 12, 1, true);
+    sabDv.setUint8(dataBase + 16, 1);
+    sabDv.setUint32(dataBase + 20, 0, true);
+
+    let sabDvCount = 0;
+    globalThis.DataView = class CountingSabDataView extends OrigDataView {
+      constructor(...args) {
+        sabDvCount += 1;
+        super(...args);
+      }
+    };
+    try {
+      assert.equal(sabApi.submit(sabCtx, 24, FexGpuSubmitFlags.NONE), 0);
+    } finally {
+      globalThis.DataView = OrigDataView;
+    }
+    assert.equal(sabDvCount, 0);
+    assert.equal(sabBatches.length, 1);
+    assert.equal(sabBatches[0][0].floats[0], 100);
+    assert.equal(sabBatches[0][0].floats[15], 115);
+    sabGpu.retire();
+  }
+
+  gpu.retire();
+});

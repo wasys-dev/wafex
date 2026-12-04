@@ -121,6 +121,8 @@ export function createStagingSlab(initialBytes = 65536) {
     buffer,
     empty: buffer.subarray(0, 0),
     dv: new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength),
+    stagingDv: null,
+    stagingDvBuffer: null,
     cursor: 0,
   };
 }
@@ -364,13 +366,21 @@ function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab, 
         throw new RangeError("UNIFORM_MAT4FV staging out of bounds");
       }
       const bytes = sliceStaging(stagingOffset, byteLen);
-      const floats = new Float32Array(count * 16);
-      if (bytes.buffer === slab?.buffer && slab.dv) {
+      const n = count * 16;
+      const floats = new Float32Array(n);
+      if (bytes.buffer === slab?.buffer?.buffer && slab.dv) {
         const base = bytes.byteOffset - slab.buffer.byteOffset;
-        for (let i = 0; i < count * 16; i++) floats[i] = slab.dv.getFloat32(base + i * 4, true);
+        for (let i = 0; i < n; i++) floats[i] = slab.dv.getFloat32(base + i * 4, true);
+      } else if (slab) {
+        if (slab.stagingDvBuffer !== bytes.buffer) {
+          slab.stagingDvBuffer = bytes.buffer;
+          slab.stagingDv = new DataView(bytes.buffer);
+        }
+        const base = bytes.byteOffset;
+        for (let i = 0; i < n; i++) floats[i] = slab.stagingDv.getFloat32(base + i * 4, true);
       } else {
         const fv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        for (let i = 0; i < count * 16; i++) floats[i] = fv.getFloat32(i * 4, true);
+        for (let i = 0; i < n; i++) floats[i] = fv.getFloat32(i * 4, true);
       }
       return {
         type,
@@ -729,7 +739,7 @@ export function createSoftwareRasterBackend({ display, nagaCompile, persistentCa
             break;
           case FexGpuOpcode.CREATE_BUFFER:
             if (!state.buffers.has(cmd.bufferId)) {
-              state.buffers.set(cmd.bufferId, new Uint8Array(0));
+              state.buffers.set(cmd.bufferId, EMPTY_U8);
             }
             break;
           case FexGpuOpcode.BUFFER_DATA_STAGING:
@@ -1998,9 +2008,11 @@ export function createGpuImports({
     contexts.clear();
     lastCtxId = -1;
     lastCtx = null;
-    stagingSlab.buffer = new Uint8Array(0);
-    stagingSlab.empty = stagingSlab.buffer;
+    stagingSlab.buffer = EMPTY_U8;
+    stagingSlab.empty = EMPTY_U8;
     stagingSlab.dv = null;
+    stagingSlab.stagingDv = null;
+    stagingSlab.stagingDvBuffer = null;
     stagingSlab.cursor = 0;
   }
 
