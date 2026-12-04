@@ -3308,3 +3308,54 @@ test("prepare-acceptance-variant.py --wayland-guest-thunk replaces libwayland-cl
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --wow64-deb --profile wow64-probe --wow64-mode console stages core i386-windows DLLs to both i386-windows and syswow64", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-console-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const debPkg = path.join(tmpDir, "deb-pkg");
+    const i386Dir = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386Dir, { recursive: true });
+    fs.writeFileSync(path.join(debPkg, "DEBIAN/control"), "Package: libwine\nVersion: 9.0\nArchitecture: i386\nDescription: test\n");
+    for (const dll of ["ntdll.dll", "kernel32.dll", "user32.dll"]) {
+      fs.writeFileSync(path.join(i386Dir, dll), `MZ-${dll}`);
+    }
+    const wow64Deb = path.join(tmpDir, "libwine_9.0_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debPkg, wow64Deb], { stdio: "pipe" });
+
+    const outImg = path.join(tmpDir, "wow64-console.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "console",
+          "--wow64-deb",
+          wow64Deb,
+          "--dry-run",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(summary.profile, "wow64-probe");
+    assert.equal(summary.wow64Mode, "console");
+    assert.equal(summary.includeWow64, true);
+    assert.equal(summary.wow64StagedCount, 6);
+    assert.equal(summary.builtWow64ProbeManifest.machine, "I386");
+    assert.equal(summary.builtWow64ProbeManifest.gui, false);
+    for (const dll of ["ntdll.dll", "kernel32.dll", "user32.dll"]) {
+      assert.ok(summary.plannedWrites.includes(`/usr/lib/x86_64-linux-gnu/wine/i386-windows/${dll}`));
+      assert.ok(summary.plannedWrites.includes(`/tmp/wineprefix/drive_c/windows/syswow64/${dll}`));
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

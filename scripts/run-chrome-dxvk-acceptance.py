@@ -896,6 +896,10 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         ):
             if cc_sum.get(key) is not None:
                 header += f" {key}={cc_sum[key]}"
+        if cc_sum.get("compiledModuleShares") is not None:
+            header += f" mod_shares={cc_sum['compiledModuleShares']}"
+        if cc_sum.get("compiledModuleFallbacks") is not None:
+            header += f" mod_fallbacks={cc_sum['compiledModuleFallbacks']}"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]
@@ -1354,6 +1358,8 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
     idle_drops: list[int] = []
     lazy_ms: list[float] = []
     lazy_mats: list[int] = []
+    mod_shares: list[int] = []
+    mod_fallbacks: list[int] = []
     for e in entries:
         lm = e.get("lazyMaterializations")
         if isinstance(lm, (int, float)) and not isinstance(lm, bool):
@@ -1369,6 +1375,12 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
                 uncollected.append(int(gs["uncollected"]))
             if isinstance(gs.get("idleModuleDrops"), (int, float)) and not isinstance(gs.get("idleModuleDrops"), bool):
                 idle_drops.append(int(gs["idleModuleDrops"]))
+        hh = e.get("hostHydrateStats")
+        if isinstance(hh, dict):
+            if isinstance(hh.get("compiledModuleShares"), (int, float)) and not isinstance(hh.get("compiledModuleShares"), bool):
+                mod_shares.append(int(hh["compiledModuleShares"]))
+            if isinstance(hh.get("compiledModuleFallbacks"), (int, float)) and not isinstance(hh.get("compiledModuleFallbacks"), bool):
+                mod_fallbacks.append(int(hh["compiledModuleFallbacks"]))
     res: dict[str, object] = {}
     if lazy_mats:
         res["lazyMaterializations"] = max(lazy_mats)
@@ -1380,6 +1392,10 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
         res["gc_uncollected"] = max(uncollected)
     if idle_drops:
         res["gc_idle_drops"] = max(idle_drops)
+    if mod_shares:
+        res["compiledModuleShares"] = max(mod_shares)
+    if mod_fallbacks:
+        res["compiledModuleFallbacks"] = max(mod_fallbacks)
     return res
 
 
@@ -1424,7 +1440,14 @@ def summarize_code_cache_stats(
             if isinstance(rs, dict) and isinstance(rs.get("codeCacheStats"), dict):
                 peak_entries.append(rs["codeCacheStats"])
     peaks = _extract_gc_and_lazy_peaks(peak_entries)
-    for pk in ("lazyMaterializeMs", "gc_nudges", "gc_uncollected", "gc_idle_drops"):
+    for pk in (
+        "lazyMaterializeMs",
+        "gc_nudges",
+        "gc_uncollected",
+        "gc_idle_drops",
+        "compiledModuleShares",
+        "compiledModuleFallbacks",
+    ):
         if pk in peaks:
             out[pk] = peaks[pk]
     if "hitRate" not in out:
