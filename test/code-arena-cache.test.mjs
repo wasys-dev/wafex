@@ -4673,7 +4673,7 @@ test("fex-browser-runner tags live codeCacheStats with currentCodeCacheRound and
   assert.match(runnerHtml, /currentCodeCacheRound = round;/);
   assert.match(
     runnerHtml,
-    /globalThis\.__fexCodeCacheStats\.push\(\{\s*round:\s*currentCodeCacheRound,\s*phase:\s*"live",\s*\.\.\.msg\.stats\s*\}\)/,
+    /globalThis\.__fexCodeCacheStats\.push\(\{\s*round:\s*currentCodeCacheRound,\s*phase:\s*"live",\s*\.\.\.msg\.stats,[\s\S]*?\}\)/,
   );
   const accPy = fs.readFileSync(new URL("../scripts/run-chrome-dxvk-acceptance.py", import.meta.url), "utf8");
   assert.match(accPy, /if any\(isinstance\(e, dict\) and "round" in e for e in page_stats\):/);

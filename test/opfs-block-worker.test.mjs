@@ -180,8 +180,9 @@ test("OpfsBlockWorker partial-sector read/write, scratch reuse/growth, and out-o
     assert.deepEqual(Array.from(new Uint8Array(env.replies[5].msg.buffer)), Array.from(p1));
     assert.deepEqual(Array.from(new Uint8Array(env.replies[6].msg.buffer)), Array.from(p2));
     assert.equal(new Uint8Array(env.replies[7].msg.buffer).byteLength, 131072);
-    assert.equal(env.readBuffers[1], env.readBuffers[2]);
-    assert.notEqual(env.readBuffers[3], env.readBuffers[1]);
+    assert.equal(env.readBuffers.length, 3);
+    assert.equal(env.readBuffers[0], env.readBuffers[1]);
+    assert.notEqual(env.readBuffers[2], env.readBuffers[0]);
 
     // Out-of-bounds read and write rejected cleanly without corrupting handle
     await handleOpfsWorkerMessage({ id: 9, op: "read", offset: 131000, length: 256 });
