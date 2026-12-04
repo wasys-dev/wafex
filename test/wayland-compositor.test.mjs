@@ -1035,3 +1035,75 @@ test("WaylandCompositor suppresses phantom input when no toplevel exists and pri
 
   compositor.destroy();
 });
+
+test("WaylandCompositor guards 4GiB-wrapping SHM/GPU geometry, clears focus on destroyToplevel, and avoids double surface_destroy on failed create", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+  const destroyedHandles = [];
+  let failCreate = false;
+  let nextDispHandle = 1;
+  const display = {
+    surface_create() {
+      if (failCreate) return -22;
+      return nextDispHandle++;
+    },
+    surface_present() {
+      return 0;
+    },
+    surface_destroy(h) {
+      destroyedHandles.push(h);
+    },
+  };
+  const kbdEvents = [];
+  const compositor = createWaylandCompositor({
+    memory,
+    display,
+    onKeyboardEvent: (ev) => kbdEvents.push(ev),
+  });
+
+  // 1. 4GiB-wrapping SHM pool/buffer/GPU geometry must throw RangeError
+  assert.throws(() => compositor.createShmPool(0n, 0x100000004), RangeError);
+  const pool = compositor.createShmPool(0n, 4096);
+  assert.throws(() => compositor.resizeShmPool(pool, 0x100000008), RangeError);
+  assert.throws(() => compositor.createShmBuffer(pool, 0, 0x100000001, 1, 4), RangeError);
+  assert.throws(() => compositor.createShmBuffer(pool, 0, 1, 1, 0x100000004), RangeError);
+
+  const s1 = compositor.createSurface();
+  const xdg1 = compositor.getXdgSurface(s1);
+  const tl1 = compositor.getToplevel(xdg1);
+  assert.throws(() => compositor.attachGpuSurface(s1, { gpuCtxHandle: 1, width: 0x100000000, height: 64 }), RangeError);
+
+  // 2. Failed surface_create after resizing must not double-destroy previous dispHandle
+  const buf1 = compositor.createShmBuffer(pool, 0, 4, 4, 16);
+  compositor.attach(s1, buf1);
+  compositor.commit(s1); // creates dispHandle 1
+  const buf2 = compositor.createShmBuffer(pool, 0, 8, 8, 32);
+  compositor.attach(s1, buf2);
+  failCreate = true;
+  assert.throws(() => compositor.commit(s1), /surface_create failed/);
+  compositor.destroySurface(s1);
+  assert.deepEqual(destroyedHandles, [1]);
+
+  // 3. destroyToplevel clears seat focus so next input hands off to remaining foreground toplevel
+  const s2 = compositor.createSurface();
+  const tl2 = compositor.getToplevel(compositor.getXdgSurface(s2));
+  const s3 = compositor.createSurface();
+  compositor.getToplevel(compositor.getXdgSurface(s3));
+
+  compositor.setKeyboardFocus(s2);
+  compositor.setPointerFocus(s2);
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 1, keyOrButton: 30, modifiers: 0 });
+  assert.equal(compositor.seat.pressedKeys.has(30), true);
+
+  compositor.destroyToplevel(tl2);
+  assert.equal(compositor.seat.keyboardFocus, 0);
+  assert.equal(compositor.seat.pointerFocus, 0);
+  assert.equal(compositor.seat.pressedKeys.size, 0);
+
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 2, keyOrButton: 31, modifiers: 0 });
+  assert.equal(compositor.seat.keyboardFocus, s3);
+  assert.equal(kbdEvents.at(-2).kind, "enter");
+  assert.equal(kbdEvents.at(-2).surfaceId, s3);
+  assert.deepEqual(kbdEvents.at(-2).keys, []);
+
+  compositor.destroy();
+});
