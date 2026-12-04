@@ -2031,5 +2031,44 @@ int main() {
           std::string::npos);
   }
 
+  // SHM pool / buffer bounds and PollDisplayEvents edge cases.
+  {
+    fex_wl_set_host_dispatch(nullptr);
+    wl_display* dpy = fex_wl_display_connect(nullptr);
+    CHECK(dpy != nullptr);
+    wl_registry* reg = fex_wl_display_get_registry(dpy);
+    CHECK(reg != nullptr);
+    auto* shm = static_cast<wl_shm*>(fex_wl_registry_bind(reg, 1, &fex_wl_shm_interface, 1));
+    CHECK(shm != nullptr);
+
+    CHECK(fex_wl_shm_create_pool(nullptr, -1, 64) == nullptr);
+    CHECK(fex_wl_shm_create_pool(shm, -1, 0) == nullptr);
+    CHECK(fex_wl_shm_create_pool(shm, -1, -16) == nullptr);
+
+    wl_shm_pool* pool = fex_wl_shm_create_pool(shm, -1, 64);
+    CHECK(pool != nullptr);
+    CHECK(fex_wl_shm_pool_get_data(pool) != nullptr);
+
+    CHECK(fex_wl_shm_pool_create_buffer(nullptr, 0, 2, 2, 8, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    CHECK(fex_wl_shm_pool_create_buffer(pool, -4, 2, 2, 8, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    CHECK(fex_wl_shm_pool_create_buffer(pool, 0, 0, 2, 8, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    CHECK(fex_wl_shm_pool_create_buffer(pool, 0, 2, 0, 8, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    CHECK(fex_wl_shm_pool_create_buffer(pool, 0, 2, 2, 0, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    CHECK(fex_wl_shm_pool_create_buffer(pool, 0, 4, 2, 8, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    CHECK(fex_wl_shm_pool_create_buffer(pool, 52, 2, 2, 8, WL_SHM_FORMAT_ARGB8888) == nullptr);
+
+    wl_buffer* ok_buf = fex_wl_shm_pool_create_buffer(pool, 0, 2, 2, 8, WL_SHM_FORMAT_ARGB8888);
+    CHECK(ok_buf != nullptr);
+    fex_wl_buffer_destroy(ok_buf);
+    fex_wl_shm_pool_destroy(pool);
+
+    FexWlEventRing ring {};
+    CHECK(fex::wl::PollDisplayEvents(nullptr, &ring, 4) == 0);
+    CHECK(fex::wl::PollDisplayEvents(dpy, nullptr, 4) == 0);
+    CHECK(fex::wl::PollDisplayEvents(dpy, &ring, 0) == 0);
+
+    fex_wl_display_disconnect(dpy);
+  }
+
   return 0;
 }
