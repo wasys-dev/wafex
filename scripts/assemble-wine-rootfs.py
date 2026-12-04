@@ -192,6 +192,7 @@ def stage_rootfs(rootfs: Path, host_thunks, guest_thunks):
         "usr/local/share",
         "usr/local/share/dxvk",
         "usr/share/wine/nls",
+        "var/cache/fontconfig",
     ):
         (rootfs / rel).mkdir(parents=True, exist_ok=True)
     for cache_dir in ("tmp/dxvk-cache", "tmp/fontconfig-cache"):
@@ -1033,13 +1034,16 @@ def stage_wow64_pe(
         filter_core = total_bytes > WOW64_MAX_FULL_BYTES
         dst_dir = rootfs / "usr/lib/i386-linux-gnu/wine/i386-windows"
         dst_dir.mkdir(parents=True, exist_ok=True)
+        seen_names: set[str] = set()
         for item in candidates:
             if filter_core and not is_core_wow64_pe(item.name):
                 continue
             dst_file = dst_dir / item.name
             dst_file.unlink(missing_ok=True)
             shutil.copy2(item, dst_file)
-            staged.append(f"usr/lib/i386-linux-gnu/wine/i386-windows/{item.name}")
+            if item.name not in seen_names:
+                seen_names.add(item.name)
+                staged.append(f"usr/lib/i386-linux-gnu/wine/i386-windows/{item.name}")
 
         x64_wine_dir = rootfs / "usr/lib/x86_64-linux-gnu/wine"
         x64_wine_dir.mkdir(parents=True, exist_ok=True)
