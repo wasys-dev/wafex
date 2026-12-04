@@ -445,3 +445,78 @@ test("GpuServiceWorker reuses frameBitmapMsg/transferList on PRESENT and closes 
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker MRU-caches lastCtrlView on consecutive submits", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+  const origWeakMapGet = WeakMap.prototype.get;
+  let attachedPort = null;
+
+  try {
+    globalThis.self = {
+      postMessage() {},
+      close() {},
+      onmessage: null,
+    };
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: undefined });
+    globalThis.OffscreenCanvas = undefined;
+    globalThis.fetch = undefined;
+
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?mru=${Date.now()}_${Math.random()}`);
+    const port = { onmessage: null, start() {}, close() {} };
+    attachedPort = port;
+    await globalThis.self.onmessage({ data: { type: "attach_client", port } });
+
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const hdr = new DataView(mem.buffer, 1024, 32);
+    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(8, 32, true);
+    hdr.setUint32(12, 4096 - 32, true);
+    const ctrl = new Int32Array(new SharedArrayBuffer(16));
+    port.onmessage({
+      data: {
+        op: "context_create",
+        dispHandle: 1,
+        cmdRingPtr: 1024n,
+        cmdRingBytes: 4096,
+        stagingPtr: 0n,
+        stagingBytes: 0,
+        memory: mem,
+        ctrl: ctrl.buffer,
+      },
+    });
+    const ctxHandle = Atomics.load(ctrl, 1);
+    assert.ok(ctxHandle > 0);
+
+    // Consecutive submits on the same ctrl SAB hit the 1-entry MRU cache without WeakMap.get
+    let weakMapGets = 0;
+    WeakMap.prototype.get = function (...args) {
+      weakMapGets++;
+      return origWeakMapGet.apply(this, args);
+    };
+    try {
+      port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 0, flags: 0, ctrl: ctrl.buffer } });
+      port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 0, flags: 0, ctrl: ctrl.buffer } });
+      assert.equal(weakMapGets, 0);
+    } finally {
+      WeakMap.prototype.get = origWeakMapGet;
+    }
+
+    // context_destroy clears MRU + WeakMap entry cleanly
+    port.onmessage({ data: { op: "context_destroy", ctxHandle, ctrl: ctrl.buffer } });
+    assert.equal(Atomics.load(ctrl, 1), 0);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    WeakMap.prototype.get = origWeakMapGet;
+    if (attachedPort) attachedPort.onmessage = null;
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});
