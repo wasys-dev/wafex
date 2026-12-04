@@ -125,20 +125,27 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestStatmount64(
   // Only the numerical user range is checked here, matching the kernel's
   // access_ok; mapping/permission faults are deferred until copyout.
   const bool BufferRangeValid = KernelAccessOk(GuestBuffer, GuestBufferSize);
+  constexpr std::size_t kStackMountQueryBytes = 512;
+  alignas(struct statmount) std::byte StackBuffer[kStackMountQueryBytes];
+  std::unique_ptr<void, decltype(&std::free)> HeapBuffer {nullptr, &std::free};
   void* HostBuffer = InvalidUserPointer();
   std::size_t AllocationSize {};
   if (BufferRangeValid && GuestBufferSize <= std::numeric_limits<std::size_t>::max()) {
     AllocationSize = std::max<std::size_t>(static_cast<std::size_t>(GuestBufferSize), sizeof(struct statmount));
-    HostBuffer = std::malloc(AllocationSize);
-    if (HostBuffer == nullptr) {
-      return NegativeErrno(ENOMEM);
+    if (AllocationSize <= sizeof(StackBuffer)) {
+      HostBuffer = StackBuffer;
+    } else {
+      HeapBuffer.reset(std::malloc(AllocationSize));
+      HostBuffer = HeapBuffer.get();
+      if (HostBuffer == nullptr) {
+        return NegativeErrno(ENOMEM);
+      }
     }
   }
 
   const auto Result = RawStatmount(Request, HostBuffer, static_cast<std::size_t>(GuestBufferSize), Flags);
   const auto GuestResult = FinishSyscall(Result);
   if (Result < 0 || !BufferRangeValid) {
-    std::free(HostBuffer == InvalidUserPointer() ? nullptr : HostBuffer);
     return GuestResult;
   }
 
@@ -147,14 +154,12 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestStatmount64(
     std::uint32_t ReportedSize {};
     std::memcpy(&ReportedSize, HostBuffer, sizeof(ReportedSize));
     if (ReportedSize > GuestBufferSize || ReportedSize > AllocationSize || ReportedSize < sizeof(struct statmount)) {
-      std::free(HostBuffer);
       return NegativeErrno(EIO);
     }
     BytesToCopy = ReportedSize;
   }
 
   const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), HostBuffer, BytesToCopy);
-  std::free(HostBuffer);
   return CopyError == 0 ? GuestResult : NegativeErrno(EFAULT);
 }
 
@@ -184,15 +189,20 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestListmount64(FEXCore:
 
   std::array<std::byte, X86GuestPageSize> RequestBuffer {};
   const void* Request = PrepareRequest(GuestRequest, RequestBuffer);
+  std::array<std::uint64_t, 64> StackIDs {};
   std::unique_ptr<std::uint64_t, decltype(&std::free)> HostIDs {nullptr, &std::free};
   std::uint64_t EmptyOutput {};
   std::uint64_t* Output = &EmptyOutput;
   if (OutputRangeValid && OutputSize != 0) {
-    HostIDs.reset(static_cast<std::uint64_t*>(std::malloc(OutputSize)));
-    if (!HostIDs) {
-      return NegativeErrno(ENOMEM);
+    if (Count <= StackIDs.size()) {
+      Output = StackIDs.data();
+    } else {
+      HostIDs.reset(static_cast<std::uint64_t*>(std::malloc(OutputSize)));
+      if (!HostIDs) {
+        return NegativeErrno(ENOMEM);
+      }
+      Output = HostIDs.get();
     }
-    Output = HostIDs.get();
   } else if (!OutputRangeValid) {
     Output = reinterpret_cast<std::uint64_t*>(InvalidUserPointer());
   }

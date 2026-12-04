@@ -184,18 +184,25 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFsconfig64(FEXCore::
 
   if (Command == FSCONFIG_SET_BINARY) {
     const std::size_t BinarySize = static_cast<std::size_t>(Auxiliary);
-    std::unique_ptr<std::byte, decltype(&std::free)> Binary {static_cast<std::byte*>(std::malloc(BinarySize)), &std::free};
-    if (!Binary) {
-      // Match invalid-FD precedence where it can be checked without changing
-      // filesystem-context state. OOM still precedes fscontext file-type and
-      // permission validation because the syscall needs this owned blob.
-      const int DescriptorError = CheckDescriptor(FD);
-      return ErrorResult(DescriptorError == EBADF ? EBADF : ENOMEM);
+    constexpr std::size_t kStackBinaryBytes = 512;
+    std::byte StackBinary[kStackBinaryBytes];
+    std::unique_ptr<std::byte, decltype(&std::free)> HeapBinary {nullptr, &std::free};
+    std::byte* BinaryPtr = StackBinary;
+    if (BinarySize > sizeof(StackBinary)) {
+      HeapBinary.reset(static_cast<std::byte*>(std::malloc(BinarySize)));
+      if (!HeapBinary) {
+        // Match invalid-FD precedence where it can be checked without changing
+        // filesystem-context state. OOM still precedes fscontext file-type and
+        // permission validation because the syscall needs this owned blob.
+        const int DescriptorError = CheckDescriptor(FD);
+        return ErrorResult(DescriptorError == EBADF ? EBADF : ENOMEM);
+      }
+      BinaryPtr = HeapBinary.get();
     }
-    if (!CopyFromGuest(Binary.get(), GuestValue, BinarySize)) {
+    if (!CopyFromGuest(BinaryPtr, GuestValue, BinarySize)) {
       return CallFsconfig(FD, Command, HostKey, InvalidHostPointer<const void>(), Auxiliary);
     }
-    return CallFsconfig(FD, Command, HostKey, Binary.get(), Auxiliary);
+    return CallFsconfig(FD, Command, HostKey, BinaryPtr, Auxiliary);
   }
 
   if (Command == FSCONFIG_SET_STRING) {
