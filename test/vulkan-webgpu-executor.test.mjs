@@ -9367,3 +9367,62 @@ test("VulkanWebGPUExecutor COPY_BUFFER_TO_IMAGE uses MRU buffer/image lookup and
   assert.equal(copyTexToTexCalls.length, 1);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor bounds samplerCache at 1024 and deduplicates setIndexBuffer across DRAW_INDEXED and DRAW_INDEXED_INDIRECT", () => {
+  let setIbCalls = 0;
+  const mockDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createSampler: (desc) => ({ desc }),
+    createTexture: (desc) => ({ desc, createView: () => ({ desc }), destroy: () => {} }),
+    createBuffer: (desc) => ({ size: desc.size, destroy: () => {} }),
+    createBindGroup: (desc) => ({ desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setIndexBuffer: () => { setIbCalls += 1; },
+        drawIndexed: () => {},
+        drawIndexedIndirect: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeTexture: () => {}, writeBuffer: () => {}, submit: () => {} },
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDevice });
+  const cmds = [];
+  for (let i = 0; i < 1030; i++) {
+    cmds.push({
+      type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER,
+      samplerId: i + 1,
+      magFilter: 1,
+      minFilter: 1,
+      mipmapMode: 1,
+      minLod: 0,
+      maxLod: i * 0.01,
+    });
+  }
+  cmds.push(
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 16, height: 16, mipLevels: 1, format: 37, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 256, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 256, usage: 0x08 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 16, height: 16, colorImageId: 1, clearColor: [0, 0, 0, 1] },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 1, indexType: 0, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED, indexCount: 3, instanceCount: 1, firstIndex: 0, vertexOffset: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT, bufferId: 2, offset: 0, drawCount: 1, stride: 20 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  );
+  ex.executeBatch(cmds);
+
+  assert.equal(ex.state.samplerCache.size, 1024);
+  assert.equal(setIbCalls, 1);
+  ex.destroy();
+  assert.equal(ex.state.samplerCache.size, 0);
+});
