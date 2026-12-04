@@ -157,6 +157,12 @@ export async function createOpfsBlockDevice(options = {}) {
     if (Number.isSafeInteger(res.writeGeneration) && res.writeGeneration >= 0) {
       writeGeneration = Math.max(writeGeneration, res.writeGeneration);
     }
+    if (res.skippedZeroWrite === true) {
+      skippedZeroWrites += 1;
+    }
+    if (Number.isSafeInteger(res.skippedZeroWrites) && res.skippedZeroWrites >= 0) {
+      skippedZeroWrites = Math.max(skippedZeroWrites, res.skippedZeroWrites);
+    }
   }
 
   if (typeof name !== "string" || name.length === 0) {
@@ -205,6 +211,7 @@ export async function createOpfsBlockDevice(options = {}) {
   const totalPages = Math.ceil(capacity / pageSize);
   const knownZeroPages = new Uint32Array((totalPages + 31) >>> 5);
   let zeroPageReadHits = 0;
+  let skippedZeroWrites = 0;
 
   function pageByteLength(pageIndex) {
     const pageStart = pageIndex * pageSize;
@@ -641,7 +648,9 @@ export async function createOpfsBlockDevice(options = {}) {
         const res = await workerCall({ op: "write", offset, buffer: buf.buffer }, [buf.buffer]);
         assertFullWrite(res.bytesWritten, expectedBytes, offset, "OpfsBlockDevice worker");
         syncWorkerSnapshotMeta(res);
-        dirtySinceFlush = true;
+        if (res.skippedZeroWrite !== true) {
+          dirtySinceFlush = true;
+        }
         for (const [pageIndex, entry] of run) {
           entry.dirty = false;
           clearPageSectors(pageIndex, entry.data.byteLength);
@@ -1204,6 +1213,9 @@ export async function createOpfsBlockDevice(options = {}) {
         capacity,
         dirtySinceFlush: hasDirtyPage,
         sealed,
+        zeroPageReadHits,
+        skippedZeroWrites,
+        skippedZeroWrites,
       };
     },
     async sealSnapshot() {
@@ -1319,6 +1331,7 @@ export async function createOpfsBlockDevice(options = {}) {
         mruPageHits,
         readAheadHits,
         zeroPageReadHits,
+        skippedZeroWrites,
         coalescedWrites,
         batchedReads,
         reads,
