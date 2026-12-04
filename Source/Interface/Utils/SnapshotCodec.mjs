@@ -64,6 +64,10 @@ function readU32LE(buf, off) {
  * Uses 32-bit word scanning when 4-byte aligned, with scalar tail handling.
  */
 export function isZeroPage(bytes, offset = 0, len = bytes.byteLength - offset) {
+  if (offset < 0 || len < 0 || offset + len > bytes.byteLength) {
+    throw new RangeError("isZeroPage range out of bounds");
+  }
+  if (len === 0) return true;
   let i = offset;
   const end = offset + len;
   const absOff = bytes.byteOffset + offset;
