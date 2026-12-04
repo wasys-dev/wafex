@@ -6043,3 +6043,69 @@ test("hashWasmBytes and bytesEqual match byte-by-byte reference across 1000 rand
   }
   await cache.close();
 });
+
+test("PersistentCodeCache schedules no timers or onPersist after close() and evicts packed entries cleanly under maxTotalBytes", async () => {
+  const m0 = makeWasm64Module(64n);
+  const m1 = makeWasm64Module(65n);
+  const m2 = makeWasm64Module(66n);
+  const textEnc = new TextEncoder();
+  const rows = [
+    { hash: hashWasmBytes(m0), rb: m0 },
+    { hash: hashWasmBytes(m1), rb: m1 },
+  ];
+  let totalBytes = 16;
+  for (const r of rows) {
+    const hb = textEnc.encode(r.hash);
+    totalBytes += (12 + hb.byteLength + r.rb.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, rows.length, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of rows) {
+    const hb = textEnc.encode(r.hash);
+    dv.setUint32(off, hb.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.rb.byteLength, true);
+    off += 12;
+    u8.set(hb, off);
+    off += hb.byteLength;
+    u8.set(r.rb, off);
+    off += r.rb.byteLength;
+    off = (off + 3) & ~3;
+  }
+
+  const ops = [];
+  const cache = createPersistentCodeCache({
+    maxTotalBytes: m0.byteLength + m1.byteLength,
+    batchFlushMs: 50,
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: rows.length }),
+    onPersist: (batch) => ops.push(...batch.ops),
+    compileModule: (b) => new WebAssembly.Module(b),
+  });
+  await cache.ready;
+  assert.equal(cache.getStats().entries, 2);
+  assert.equal(cache.getStats().retainedBytes, m0.byteLength + m1.byteLength);
+
+  // Compiling m2 evicts oldest packed entry (m0) under maxTotalBytes, decrementing retainedBytes
+  assert.ok(cache.getOrCompile(m2) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().entries, 2);
+  assert.equal(cache.getStats().retainedBytes, m1.byteLength + m2.byteLength);
+  assert.equal(cache.getStats().evictions, 1);
+
+  await cache.close();
+  const opsAtClose = ops.length;
+  assert.ok(opsAtClose >= 2); // delete m0 + put m2
+
+  // Post-close calls must not schedule timers or emit onPersist
+  assert.ok(cache.getOrCompile(m0) instanceof WebAssembly.Module);
+  cache.clear();
+  cache.flushSync();
+  await cache.flush();
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(ops.length, opsAtClose);
+});
