@@ -1768,7 +1768,7 @@ const await_shared_code_cache_ready = async (mod) => {
 # tidemarksh/tidemark packages/engine/src/index.ts (MIT OR Apache-2.0, used under MIT);
 # see THIRD_PARTY_NOTICES.md.
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2375,8 +2375,24 @@ def patch_compiled_index_js(index_text):
                                             const maxPre = typeof rawMaxPre === "number" && Number.isFinite(rawMaxPre) && rawMaxPre >= 0 ? Math.floor(rawMaxPre) : 256;
                                             const gen = globalThis.__fexCodeCacheHostPrecompileGen || 0;
                                             if (maxPre > 0) {
-                                                const startIdx = Math.max(0, rows.length - maxPre);
-                                                const toCompile = rows.slice(startIdx);
+                                                const ranked = [];
+                                                for (let idx = 0; idx < rows.length; idx++) {
+                                                    const r = rows[idx];
+                                                    if (!r || !r.hash || !r.bytes)
+                                                        continue;
+                                                    const len = r.bytes.byteLength || 0;
+                                                    if (len < 8)
+                                                        continue;
+                                                    const hitScore = Number.isFinite(r.hits) ? r.hits : (Number.isFinite(r.hitCount) ? r.hitCount : 0);
+                                                    ranked.push({ r, hits: hitScore > 0 ? hitScore : 0, len, idx });
+                                                }
+                                                ranked.sort((a, b) => {
+                                                    if (b.hits !== a.hits) return b.hits - a.hits;
+                                                    if (b.len !== a.len) return b.len - a.len;
+                                                    return b.idx - a.idx;
+                                                });
+                                                if (ranked.length > maxPre)
+                                                    ranked.length = maxPre;
                                                 const tPrecompileStart = typeof performance?.now === "function" ? performance.now() : Date.now();
                                                 void (async () => {
                                                     if (!globalThis.__fexCodeCacheHostCompiledModules) {
@@ -2389,12 +2405,12 @@ def patch_compiled_index_js(index_text):
                                                     }
                                                     const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
                                                     const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 4096;
-                                                    for (let i = toCompile.length - 1; i >= 0; i -= 4) {
+                                                    for (let i = 0; i < ranked.length; i += 4) {
                                                         if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen)
                                                             return;
                                                         const batchPromises = [];
-                                                        for (let j = i; j > i - 4 && j >= 0; j--) {
-                                                            const r = toCompile[j];
+                                                        for (let j = i; j < i + 4 && j < ranked.length; j++) {
+                                                            const r = ranked[j].r;
                                                             if (!r || !r.hash || !r.bytes)
                                                                 continue;
                                                             const key = r.abiKey ? `${r.abiKey}:${r.hash}` : r.hash;
