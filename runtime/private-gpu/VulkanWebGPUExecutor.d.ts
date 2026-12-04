@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+export const FexGpuVulkanOpcode: Readonly<Record<string, number>>;
+export const VK_VERTEX_FORMAT_TO_WEBGPU: Readonly<Record<number, string>>;
+export const SPIRV_MAGIC: number;
+
+export function vkVertexFormatToWebGpu(vkFormat: number): string | null;
+export function hashSpirvWords(bytes: Uint8Array): string;
+
 export function inspectSpirvHeader(bytes: Uint8Array): {
   valid: boolean;
   reason?: string;
@@ -23,8 +30,40 @@ export function compileSpirvToWgsl(
 ): { hash: string; wgsl: string; cached: boolean; info?: unknown };
 
 export function vkFormatToWebGpu(vkFormat: number, device?: unknown): string | null;
+export function isVulkanOpcode(type: number): boolean;
+export function decodeVulkanCommand(
+  view: DataView,
+  offset: number,
+  type: number,
+  flags: number,
+  sizeBytes: number,
+  stagingView?: Uint8Array,
+  copyStaging?: (offset: number, size: number) => Uint8Array,
+): Record<string, unknown>;
+export function unflipVertexPositionY(wgsl: string): string;
+export function normalizeUnnormalizedSamplersWgsl(wgsl: string, unnormSetBindings?: Iterable<string>): string;
 
-export function createVulkanWebGPUExecutor(options: {
+export interface VulkanWebGPUExecutorStats {
+  pipelineCacheHits: number;
+  bindGroupCacheHits: number;
+  shaderModuleCacheHits: number;
+  pipelineLayoutCacheHits: number;
+  pipelineLayoutCacheMisses: number;
+  mruPipelineHits: number;
+  mruBufferHits: number;
+  mruBindGroupHits: number;
+  packetsProcessed: number;
+  swapchainPresents: number;
+  shaderModuleErrors: number;
+  drawErrorCount: number;
+  lastDrawError: string | null;
+  lastClearColor: { r: number; g: number; b: number; a: number } | null;
+  pipelineCacheSize: number;
+  bindGroupCacheSize: number;
+  pipelineLayoutCacheSize: number;
+}
+
+export function createVulkanWebGPUExecutor(options?: {
   device?: unknown;
   canvasContext?: unknown;
   canvas?: unknown;
@@ -34,10 +73,13 @@ export function createVulkanWebGPUExecutor(options: {
   precompiledWgsl?: Map<string, string>;
   persistentCache?: unknown;
   onPresent?: (ev: { swapchainId: number; imageIndex: number; dispHandle?: number; width?: number; height?: number }) => void;
+  debugTrace?: boolean;
 }): {
   state: unknown;
   wgslCache: Map<string, string>;
+  ready: Promise<number>;
   shaderCompiler: "naga" | "builtin";
   executeBatch(commands: Array<Record<string, unknown>>): void;
+  getStats(): VulkanWebGPUExecutorStats;
   destroy(): void;
 };
