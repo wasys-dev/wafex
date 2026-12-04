@@ -76,15 +76,18 @@ export function createGeneratedCodeImports({
     if (retired) return 0;
     const record = getArenaFast(id);
     if (!record || record.active !== 0) return 0;
-    record.arena.close();
-    record.generations.clear();
-    record.lastGenRaw = undefined;
-    record.lastGenKey = -1;
-    record.lastGenLease = null;
-    arenas.delete(id);
-    if (id === lastArenaId) {
-      lastArenaId = -1;
-      lastArena = null;
+    try {
+      record.arena.close();
+    } finally {
+      record.generations.clear();
+      record.lastGenRaw = undefined;
+      record.lastGenKey = -1;
+      record.lastGenLease = null;
+      arenas.delete(id);
+      if (id === lastArenaId) {
+        lastArenaId = -1;
+        lastArena = null;
+      }
     }
     return 1;
   }

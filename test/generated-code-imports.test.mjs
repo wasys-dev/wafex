@@ -367,3 +367,51 @@ test("GeneratedCodeImports publish() rejects invalid args before view allocation
     adapter.close();
   }
 });
+
+test("GeneratedCodeImports shares cached WebAssembly.Module across arenas and cleans up MRU on destroy", () => {
+  const memory = new WebAssembly.Memory({ initial: 1n, maximum: 2n, shared: true, address: "i64" });
+  let compiles = 0;
+  const cacheMap = new Map();
+  const fakeCache = {
+    getOrCompile: (bytes, opts) => {
+      const key = `${bytes.byteLength}:${bytes[bytes.byteLength - 2]}`;
+      let mod = cacheMap.get(key);
+      if (!mod) {
+        opts?.beforeCompile?.(bytes);
+        compiles += 1;
+        mod = new WebAssembly.Module(bytes);
+        cacheMap.set(key, mod);
+      }
+      return mod;
+    },
+  };
+
+  const adapter = createGeneratedCodeImports({
+    memory,
+    helpers: {},
+    maxSlots: 16,
+    maxBytes: 4096,
+    maxArenas: 2,
+    codeCache: fakeCache,
+  });
+  const host = adapter.imports.fex_jit_v1;
+  const modBytes = makeModule([addConst(9)]);
+  new Uint8Array(memory.buffer, 0, modBytes.byteLength).set(modBytes);
+
+  const a1 = host.create();
+  const a2 = host.create();
+  assert.ok(host.publish(a1, 0, 0n, BigInt(modBytes.byteLength), 1) > 0n);
+  assert.ok(host.publish(a2, 0, 0n, BigInt(modBytes.byteLength), 1) > 0n);
+  assert.equal(compiles, 1);
+
+  assert.equal(host.invoke(a1, 0, 0, 10n), 19n);
+  assert.equal(host.invoke(a2, 0, 0, 20n), 29n);
+
+  // Destroy active MRU arena a2 -> subsequent invoke/release on a2 fail cleanly
+  assert.equal(host.destroy(a2), 1);
+  assert.throws(() => host.invoke(a2, 0, 0, 10n), TypeError);
+  assert.equal(host.release(a2, 0), 0);
+  assert.equal(host.invoke(a1, 0, 0, 5n), 14n);
+
+  adapter.close();
+});
