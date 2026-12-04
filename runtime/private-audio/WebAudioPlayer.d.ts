@@ -14,6 +14,9 @@ export interface WebAudioPlayerStats {
   chunksReceived: number;
   framesEnqueued: number;
   framesPlayed: number;
+  queuedFrames: number;
+  underruns: number;
+  underrunFrames: number;
   peakRms: number;
   lastRms: number;
   backend: WebAudioBackend;
