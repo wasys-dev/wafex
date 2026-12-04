@@ -233,36 +233,22 @@ int ReadMappingPath(const FEXCore::CPU::WasmGuestFileSource& FileSource, std::st
     return EOVERFLOW;
   }
 
-  // procfs d_path output is bounded by the kernel PATH_MAX buffer. Grow only
-  // up to that bound; a full buffer at the limit indicates truncation.
-  constexpr std::size_t InitialPathBufferSize = 256;
-  constexpr std::size_t MaximumPathBufferSize = PATH_MAX;
-  std::vector<char> Buffer(std::min(InitialPathBufferSize, MaximumPathBufferSize));
-  for (;;) {
-    errno = 0;
-    const ssize_t Length = ::readlink(LinkPath, Buffer.data(), Buffer.size());
-    if (Length < 0) {
-      return errno != 0 ? errno : EIO;
-    }
-    if (Length == 0) {
-      return EIO;
-    }
-    if (static_cast<std::size_t>(Length) < Buffer.size()) {
-      Output.assign(Buffer.data(), static_cast<std::size_t>(Length));
-      return 0;
-    }
-    if (Buffer.size() >= MaximumPathBufferSize) {
-      return ENAMETOOLONG;
-    }
-    if (Buffer.size() > std::numeric_limits<std::size_t>::max() / 2) {
-      return EOVERFLOW;
-    }
-    const std::size_t NextSize = std::min(Buffer.size() * 2, MaximumPathBufferSize);
-    if (NextSize <= Buffer.size()) {
-      return EOVERFLOW;
-    }
-    Buffer.resize(NextSize);
+  // procfs d_path output is bounded by the kernel PATH_MAX buffer. A full
+  // buffer at the limit indicates truncation.
+  char Buffer[PATH_MAX];
+  errno = 0;
+  const ssize_t Length = ::readlink(LinkPath, Buffer, sizeof(Buffer));
+  if (Length < 0) {
+    return errno != 0 ? errno : EIO;
   }
+  if (Length == 0) {
+    return EIO;
+  }
+  if (static_cast<std::size_t>(Length) >= sizeof(Buffer)) {
+    return ENAMETOOLONG;
+  }
+  Output.assign(Buffer, static_cast<std::size_t>(Length));
+  return 0;
 }
 
 void AppendEscapedMapsPath(std::string_view Path, std::string& Contents) {
