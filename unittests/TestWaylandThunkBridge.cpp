@@ -1664,5 +1664,101 @@ int main() {
     CHECK(captured.find("[fex-wl] PollDisplayEvents #3 type=2") != std::string::npos);
   }
 
+  // Wave 176: verify fex_wl_display_dispatch delivers full browser input-probe sequence
+  // (motion, button down/up, key down/up) with zero raw serials and active surface/seat bindings.
+  {
+    fex::wl::ResetWaylandBridgeForTesting();
+    MockWlHostState st{};
+    const FexWlHostDispatch dispatch{
+        .connect = &MockConnect,
+        .disconnect = &MockDisconnect,
+        .flush = &MockFlush,
+        .roundtrip = &MockRoundtrip,
+        .create_shm_pool = &MockCreatePool,
+        .create_surface = &MockCreateSurface,
+        .attach_buffer = &MockAttachBuffer,
+        .damage_surface = &MockDamageSurface,
+        .commit_surface = &MockCommitSurface,
+        .set_toplevel_title = &MockSetTitle,
+        .poll_events = &MockPollEvents,
+        .userdata = &st,
+    };
+    fex_wl_set_host_dispatch(&dispatch);
+
+    struct ProbeApp {
+      wl_seat* seat = nullptr;
+      wl_compositor* comp = nullptr;
+      xdg_wm_base* wm_base = nullptr;
+      std::vector<std::string> events;
+    } probe{};
+
+    auto on_global = [](void* data, wl_registry* reg, uint32_t name, const char* iface,
+                        uint32_t ver) {
+      auto* a = static_cast<ProbeApp*>(data);
+      if (std::strcmp(iface, "wl_compositor") == 0) {
+        a->comp = static_cast<wl_compositor*>(
+            fex_wl_registry_bind(reg, name, &fex_wl_compositor_interface, ver));
+      } else if (std::strcmp(iface, "wl_seat") == 0) {
+        a->seat = static_cast<wl_seat*>(
+            fex_wl_registry_bind(reg, name, &fex_wl_seat_interface, ver));
+      } else if (std::strcmp(iface, "xdg_wm_base") == 0) {
+        a->wm_base = static_cast<xdg_wm_base*>(
+            fex_wl_registry_bind(reg, name, &fex_xdg_wm_base_interface, ver));
+      }
+    };
+    auto on_key = [](void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t key, uint32_t state) {
+      static_cast<ProbeApp*>(data)->events.push_back(
+          "key:" + std::to_string(key) + ":" + std::to_string(state));
+    };
+    auto on_motion = [](void* data, wl_pointer*, uint32_t, int32_t x, int32_t y) {
+      static_cast<ProbeApp*>(data)->events.push_back(
+          "motion:" + std::to_string(x) + "," + std::to_string(y));
+    };
+    auto on_button = [](void* data, wl_pointer*, uint32_t, uint32_t, uint32_t btn, uint32_t state) {
+      static_cast<ProbeApp*>(data)->events.push_back(
+          "button:" + std::to_string(btn) + ":" + std::to_string(state));
+    };
+
+    wl_display* dpy = fex_wl_display_connect("wayland-0");
+    CHECK(dpy != nullptr);
+    wl_registry* reg = fex_wl_display_get_registry(dpy);
+    const wl_registry_listener reg_listener{on_global, nullptr};
+    CHECK(fex_wl_registry_add_listener(reg, &reg_listener, &probe) == 0);
+    CHECK(fex_wl_display_roundtrip(dpy) == 0);
+    CHECK(probe.comp != nullptr && probe.seat != nullptr && probe.wm_base != nullptr);
+
+    wl_surface* surf = fex_wl_compositor_create_surface(probe.comp);
+    CHECK(surf != nullptr);
+    const int32_t sid = fex::wl::GetSurfaceId(surf);
+    xdg_surface* xsurf = fex_xdg_wm_base_get_xdg_surface(probe.wm_base, surf);
+    xdg_toplevel* tl = fex_xdg_surface_get_toplevel(xsurf);
+    CHECK(tl != nullptr);
+
+    wl_keyboard* kbd = fex_wl_seat_get_keyboard(probe.seat);
+    wl_pointer* ptr = fex_wl_seat_get_pointer(probe.seat);
+    const wl_keyboard_listener kbd_listener{on_key};
+    const wl_pointer_listener ptr_listener{on_motion, on_button};
+    CHECK(fex_wl_keyboard_add_listener(kbd, &kbd_listener, &probe) == 0);
+    CHECK(fex_wl_pointer_add_listener(ptr, &ptr_listener, &probe) == 0);
+
+    st.pending_events = {
+        {FEX_WL_EVENT_POINTER_MOTION, 100u, sid, 0u, 0u, 0u, 128, 128},
+        {FEX_WL_EVENT_POINTER_BUTTON, 101u, sid, 272u, 1u, 0u, 128, 128},
+        {FEX_WL_EVENT_POINTER_BUTTON, 102u, sid, 272u, 0u, 0u, 128, 128},
+        {FEX_WL_EVENT_KEY, 103u, sid, 30u, 1u, 0u, 0, 0},
+        {FEX_WL_EVENT_KEY, 104u, sid, 30u, 0u, 0u, 0, 0},
+    };
+    CHECK(fex_wl_display_dispatch(dpy) == 5);
+    CHECK(probe.events.size() == 5u);
+    CHECK(probe.events[0] == "motion:128,128");
+    CHECK(probe.events[1] == "button:272:1");
+    CHECK(probe.events[2] == "button:272:0");
+    CHECK(probe.events[3] == "key:30:1");
+    CHECK(probe.events[4] == "key:30:0");
+
+    fex_wl_surface_destroy(surf);
+    fex_wl_display_disconnect(dpy);
+  }
+
   return 0;
 }

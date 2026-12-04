@@ -1008,9 +1008,22 @@ static void SyncKeyboardFocus(GuestWlProxy* kb, uint32_t serial) noexcept {
   }
 }
 
+void SendMinimalXkbKeymap(GuestWlProxy* px) noexcept;
+
 void ForwardKeyboardKey(void* data, wl_keyboard*, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
   auto* px = static_cast<GuestWlProxy*>(data);
   if (!px || !px->listener) return;
+  bool need_keymap = false;
+  {
+    MutexGuard lock(&g_wl_guest_mutex);
+    if (px->keymap_pending && px->listener && px->listener[0]) {
+      px->keymap_pending = false;
+      need_keymap = true;
+    }
+  }
+  if (need_keymap) {
+    SendMinimalXkbKeymap(px);
+  }
   const uint32_t use_serial = serial ? serial : NextSerial();
   SyncKeyboardFocus(px, use_serial);
   const uint32_t event_time = NextInputTimestamp(time);
