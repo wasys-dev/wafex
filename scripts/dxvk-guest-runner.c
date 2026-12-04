@@ -818,6 +818,10 @@ int main(void) {
     close(xw_pipe[1]);
     setenv("XDG_RUNTIME_DIR", "/tmp", 1);
     setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    if (debug_mode || strcmp(profile->name, "input-probe") == 0 ||
+        strcmp(profile->name, "d3d11-scene") == 0) {
+      setenv("FEX_WL_DEBUG", "1", 1);
+    }
     execl("/usr/bin/Xwayland", "Xwayland", ":0", "-ac", "-noreset", (char*)NULL);
     _exit(127);
   }

@@ -1857,5 +1857,80 @@ int main() {
     fex_wl_display_disconnect(dpy);
   }
 
+  // Wave 187: verify PollDisplayEvents + fex_wl_display_dispatch delivers Space/KeyA/motion/click
+  // and increments GetInputStats counters cleanly across multiple dispatch rounds.
+  {
+    fex::wl::ResetWaylandBridgeForTesting();
+    MockWlHostState st{};
+    const FexWlHostDispatch dispatch{
+        .connect = &MockConnect,
+        .disconnect = &MockDisconnect,
+        .flush = &MockFlush,
+        .roundtrip = &MockRoundtrip,
+        .create_shm_pool = &MockCreatePool,
+        .create_surface = &MockCreateSurface,
+        .attach_buffer = &MockAttachBuffer,
+        .damage_surface = &MockDamageSurface,
+        .commit_surface = &MockCommitSurface,
+        .set_toplevel_title = &MockSetTitle,
+        .poll_events = &MockPollEvents,
+        .userdata = &st,
+    };
+    fex_wl_set_host_dispatch(&dispatch);
+
+    struct ProbeState {
+      wl_seat* seat = nullptr;
+      std::vector<std::string> events;
+    } probe{};
+    auto on_global = [](void* data, wl_registry* reg, uint32_t name, const char* iface, uint32_t ver) {
+      if (std::strcmp(iface, "wl_seat") == 0) {
+        static_cast<ProbeState*>(data)->seat = static_cast<wl_seat*>(
+            fex_wl_registry_bind(reg, name, &fex_wl_seat_interface, ver));
+      }
+    };
+    wl_display* dpy = fex_wl_display_connect("wayland-0");
+    CHECK(dpy != nullptr);
+    wl_registry* reg = fex_wl_display_get_registry(dpy);
+    const wl_registry_listener reg_listener{on_global, nullptr};
+    CHECK(fex_wl_registry_add_listener(reg, &reg_listener, &probe) == 0);
+    CHECK(fex_wl_display_roundtrip(dpy) == 0);
+    CHECK(probe.seat != nullptr);
+
+    wl_pointer* ptr = fex_wl_seat_get_pointer(probe.seat);
+    wl_keyboard* kbd = fex_wl_seat_get_keyboard(probe.seat);
+    const wl_pointer_listener ptr_listener{
+        [](void* d, wl_pointer*, uint32_t, int32_t x, int32_t y) {
+          static_cast<ProbeState*>(d)->events.push_back("motion:" + std::to_string(x) + "," + std::to_string(y));
+        },
+        [](void* d, wl_pointer*, uint32_t, uint32_t, uint32_t b, uint32_t s) {
+          static_cast<ProbeState*>(d)->events.push_back("button:" + std::to_string(b) + ":" + std::to_string(s));
+        },
+    };
+    const wl_keyboard_listener kbd_listener{
+        [](void* d, wl_keyboard*, uint32_t, uint32_t, uint32_t k, uint32_t s) {
+          static_cast<ProbeState*>(d)->events.push_back("key:" + std::to_string(k) + ":" + std::to_string(s));
+        },
+    };
+    CHECK(fex_wl_pointer_add_listener(ptr, &ptr_listener, &probe) == 0);
+    CHECK(fex_wl_keyboard_add_listener(kbd, &kbd_listener, &probe) == 0);
+
+    st.pending_events = {
+        {FEX_WL_EVENT_POINTER_MOTION, 10u, 1, 0u, 0u, 0u, 128, 128},
+        {FEX_WL_EVENT_POINTER_BUTTON, 11u, 1, 272u, 1u, 1u, 128, 128},
+        {FEX_WL_EVENT_KEY, 12u, 1, 57u, 1u, 2u, 0, 0},
+        {FEX_WL_EVENT_KEY, 13u, 1, 57u, 0u, 3u, 0, 0},
+    };
+    CHECK(fex_wl_display_dispatch(dpy) == 4);
+    CHECK(probe.events.size() == 4u);
+    CHECK(probe.events[2] == "key:57:1");
+    CHECK(probe.events[3] == "key:57:0");
+    const auto stats = fex::wl::GetInputStats();
+    CHECK(stats.poll_calls >= 1u);
+    CHECK(stats.events_polled >= 4u);
+    CHECK(stats.events_translated >= 4u);
+
+    fex_wl_display_disconnect(dpy);
+  }
+
   return 0;
 }

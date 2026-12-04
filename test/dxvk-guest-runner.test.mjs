@@ -272,3 +272,11 @@ test("dxvk-guest-runner.c dumps explorer/wineserver /proc/<pid>/stat and /proc/<
   assert.match(src, /\[WATCHDOG-TID t=%ds\] pid=%d tid=%s stat=%s/);
   assert.match(src, /\/proc\/%d\/task\/%s\/stat/);
 });
+
+test("dxvk-guest-runner.c enables FEX_WL_DEBUG=1 for Xwayland under input-probe and d3d11-scene", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /if \(debug_mode \|\| strcmp\(profile->name, "input-probe"\) == 0 \|\|\s*strcmp\(profile->name, "d3d11-scene"\) == 0\)\s*\{\s*setenv\("FEX_WL_DEBUG", "1", 1\);/,
+  );
+});

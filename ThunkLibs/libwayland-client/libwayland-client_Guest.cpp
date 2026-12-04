@@ -1931,6 +1931,13 @@ int wl_display_dispatch(wl_display* display) {
   const int n = fex_wl_display_dispatch(real_disp);
   FlushPendingGuestEvents(real_disp);
   SyncWakePipe(display, n > 0);
+  if (n > 0) {
+    MutexGuard lock(&g_wl_guest_mutex);
+    GuestWlProxy* px = FindProxyLocked(display);
+    if (px) {
+      __atomic_store_n(&px->wake_burst_ticks, 100u, __ATOMIC_RELEASE);
+    }
+  }
   return n < 0 ? -1 : n;
 }
 
