@@ -1294,17 +1294,29 @@ export function translateSpirvToWgsl(bytes, _info) {
       case OP.IMAGE_QUERY_SIZE_LOD: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
+        const resT = types.get(w[0]);
         const resWgsl = formatType(w[0]);
         const call = `textureDimensions(${tex}, ${getVal(w[3])})`;
-        emitLet(w[1], w[0], resWgsl.includes("i32") ? `${resWgsl}(${call})` : call);
+        if (resT?.kind === "vec" && resT.count === 3) {
+          const elemT = formatType(resT.elem);
+          emitLet(w[1], w[0], `${resWgsl}(vec2<${elemT}>(${call}), ${elemT}(textureNumLayers(${tex})))`);
+        } else {
+          emitLet(w[1], w[0], resWgsl.includes("i32") ? `${resWgsl}(${call})` : call);
+        }
         break;
       }
       case OP.IMAGE_QUERY_SIZE: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
+        const resT = types.get(w[0]);
         const resWgsl = formatType(w[0]);
         const call = `textureDimensions(${tex})`;
-        emitLet(w[1], w[0], resWgsl.includes("i32") ? `${resWgsl}(${call})` : call);
+        if (resT?.kind === "vec" && resT.count === 3) {
+          const elemT = formatType(resT.elem);
+          emitLet(w[1], w[0], `${resWgsl}(vec2<${elemT}>(${call}), ${elemT}(textureNumLayers(${tex})))`);
+        } else {
+          emitLet(w[1], w[0], resWgsl.includes("i32") ? `${resWgsl}(${call})` : call);
+        }
         break;
       }
       case OP.IMAGE_QUERY_LEVELS: {

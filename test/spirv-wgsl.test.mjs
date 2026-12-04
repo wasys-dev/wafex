@@ -879,3 +879,51 @@ test("SpirvToWgsl translates Fine/Coarse derivatives, Transpose, MatrixTimesScal
   assert.match(wgsl, /textureSampleLevel\(tex_20, tex_20_sampler, vec2<f32>\(1\.0, 1\.0\), 1\.0, vec2<i32>\(1i, 1i\)\)/);
   assert.match(wgsl, /textureLoad\(tex_21, vec2<i32>\(1i, 1i\), 1i\)/);
 });
+
+test("SpirvToWgsl translates ImageQuerySize/SizeLod/Levels (incl. 2D array vec3), BitCount/BitReverse, and FindILsb/SMsb/UMsb", () => {
+  const op = (code, ...args) => [((args.length + 1) << 16) | code, ...args];
+  const words = [
+    0x07230203, 0x00010000, 0, 36, 0,
+    ...op(17, 1),
+    ...op(11, 1, 0x534c4c47, 0x6474732e, 0x3035342e, 0), // GLSL.std.450
+    ...op(14, 0, 1),
+    ...op(15, 5, 2, 0x6e69616d, 0), // GLCompute %2 "main"
+    ...op(16, 2, 17, 1, 1, 1),
+    ...op(71, 20, 34, 0), // DescriptorSet 0
+    ...op(71, 20, 33, 0), // Binding 0
+    ...op(19, 3), // void
+    ...op(33, 4, 3), // fn() -> void
+    ...op(21, 5, 32, 1), // i32
+    ...op(21, 6, 32, 0), // u32
+    ...op(22, 7, 32), // f32
+    ...op(23, 8, 5, 2), // vec2<i32>
+    ...op(23, 9, 5, 3), // vec3<i32>
+    ...op(25, 10, 7, 1, 0, 1, 0, 1, 0), // 2D array f32 image (arrayed=1)
+    ...op(32, 11, 0, 10), // ptr UniformConstant %10
+    ...op(59, 11, 20, 0), // %20 = 2D array
+    ...op(43, 5, 12, 1), // 1i
+    ...op(43, 6, 13, 0xaa), // 0xaau
+    ...op(54, 3, 2, 0, 4),
+    ...op(248, 14),
+    ...op(61, 10, 15, 20), // OpLoad 2D array
+    ...op(104, 9, 16, 15), // OpImageQuerySize -> vec3<i32>
+    ...op(103, 9, 17, 15, 12), // OpImageQuerySizeLod -> vec3<i32>
+    ...op(106, 5, 18, 15), // OpImageQueryLevels -> i32
+    ...op(205, 6, 19, 13), // OpBitReverse
+    ...op(206, 6, 21, 19), // OpBitCount
+    ...op(12, 5, 22, 1, 73, 12), // FindILsb
+    ...op(12, 5, 23, 1, 74, 12), // FindSMsb
+    ...op(12, 6, 24, 1, 75, 13), // FindUMsb
+    ...op(253),
+    ...op(56),
+  ];
+  const wgsl = translateSpirvToWgsl(new Uint8Array(new Uint32Array(words).buffer));
+  assert.match(wgsl, /vec3<i32>\(vec2<i32>\(textureDimensions\(tex_20\)\), i32\(textureNumLayers\(tex_20\)\)\)/);
+  assert.match(wgsl, /vec3<i32>\(vec2<i32>\(textureDimensions\(tex_20, 1i\)\), i32\(textureNumLayers\(tex_20\)\)\)/);
+  assert.match(wgsl, /i32\(textureNumLevels\(tex_20\)\)/);
+  assert.match(wgsl, /reverseBits\(170u\)/);
+  assert.match(wgsl, /u32\(countOneBits\(/);
+  assert.match(wgsl, /firstTrailingBit\(1i\)/);
+  assert.match(wgsl, /firstLeadingBit\(1i\)/);
+  assert.match(wgsl, /firstLeadingBit\(170u\)/);
+});
