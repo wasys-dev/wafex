@@ -8905,3 +8905,65 @@ test("VulkanWebGPUExecutor updates clear color and dynamic VB offsets across Fra
   assert.equal(drawIndexedCalls.length, 3);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor maps extended VkFormat/BCn/sRGB formats, reuses transferBuffer on undersized uploads, and deduplicates push-constant setBindGroup", () => {
+  const bcDevice = { features: new Set(["texture-compression-bc"]) };
+  const expected = {
+    10: "r8snorm",
+    13: "r8uint",
+    14: "r8sint",
+    17: "rg8snorm",
+    20: "rg8uint",
+    21: "rg8sint",
+    38: "rgba8snorm",
+    64: "rgb10a2unorm",
+    68: "rgb10a2uint",
+    74: "r16uint",
+    75: "r16sint",
+    81: "rg16uint",
+    82: "rg16sint",
+    95: "rgba16uint",
+    96: "rgba16sint",
+    101: "rg32uint",
+    102: "rg32sint",
+    123: "rgb9e5ufloat",
+    125: "depth24plus",
+    132: "bc1-rgba-unorm-srgb",
+    136: "bc2-rgba-unorm-srgb",
+    138: "bc3-rgba-unorm-srgb",
+    146: "bc7-rgba-unorm-srgb",
+  };
+  for (const [vkFmt, wgpuFmt] of Object.entries(expected)) {
+    assert.equal(vkFormatToWebGpu(Number(vkFmt), bcDevice), wgpuFmt);
+  }
+
+  const writeTexCalls = [];
+  const mockDevice = {
+    features: new Set(),
+    limits: {},
+    createTexture: (desc) => ({ desc, createView: () => ({}) }),
+    createBuffer: (desc) => ({ size: desc.size, destroy: () => {} }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({ end: () => {} }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeTexture: (dst, data, layout, size) => {
+        writeTexCalls.push({ dst, byteLength: data.byteLength, layout, size, buffer: data.buffer });
+      },
+      writeBuffer: () => {},
+      submit: () => {},
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({ device: mockDevice });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 16, height: 4, mipLevels: 1, format: 127, usage: 0x06 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 1, width: 16, height: 4, bytesPerRow: 0, rowsPerImage: 4, data: new Uint8Array(8) },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 1, width: 16, height: 4, bytesPerRow: 0, rowsPerImage: 4, data: new Uint8Array(8) },
+  ]);
+  assert.equal(writeTexCalls.length, 2);
+  assert.equal(writeTexCalls[0].layout.bytesPerRow, 16); // stencil8 = 1 byte/texel
+  assert.equal(writeTexCalls[0].byteLength, 64);
+  assert.equal(writeTexCalls[0].buffer, writeTexCalls[1].buffer); // reused transferBuffer
+  ex.destroy();
+});

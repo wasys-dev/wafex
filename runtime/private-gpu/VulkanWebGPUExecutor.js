@@ -154,27 +154,49 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_NEXT_SUBPASS: 0x146,
 });
 
+// Vulkan VkFormat -> WebGPU GPUTextureFormat mappings (standard Vulkan/WebGPU tables,
+// cross-checked against MIT pithings/unkernel js/core/vk-formats.ts & MIT/Apache-2.0
+// tidemarksh/tidemark; see THIRD_PARTY_NOTICES.md).
 const VK_FORMAT_TO_WEBGPU = Object.freeze({
   9: "r8unorm",
+  10: "r8snorm",
+  13: "r8uint",
+  14: "r8sint",
   16: "rg8unorm",
+  17: "rg8snorm",
+  20: "rg8uint",
+  21: "rg8sint",
   37: "rgba8unorm",
+  38: "rgba8snorm",
   41: "rgba8uint",
   42: "rgba8sint",
   43: "rgba8unorm-srgb",
   44: "bgra8unorm",
   50: "bgra8unorm-srgb",
+  64: "rgb10a2unorm",
+  68: "rgb10a2uint",
+  74: "r16uint",
+  75: "r16sint",
   76: "r16float",
+  81: "rg16uint",
+  82: "rg16sint",
   83: "rg16float",
+  95: "rgba16uint",
+  96: "rgba16sint",
   97: "rgba16float",
   98: "r32uint",
   99: "r32sint",
   100: "r32float",
+  101: "rg32uint",
+  102: "rg32sint",
   103: "rg32float",
   107: "rgba32uint",
   108: "rgba32sint",
   109: "rgba32float",
   122: "rg11b10ufloat",
+  123: "rgb9e5ufloat",
   124: "depth16unorm",
+  125: "depth24plus",
   126: "depth32float",
   127: "stencil8",
   129: "depth24plus-stencil8",
@@ -183,24 +205,43 @@ const VK_FORMAT_TO_WEBGPU = Object.freeze({
 
 const WEBGPU_UNCOMPRESSED_TEXEL_BYTES = Object.freeze({
   r8unorm: 1,
+  r8snorm: 1,
+  r8uint: 1,
+  r8sint: 1,
+  stencil8: 1,
   rg8unorm: 2,
+  rg8snorm: 2,
+  rg8uint: 2,
+  rg8sint: 2,
+  r16uint: 2,
+  r16sint: 2,
   r16float: 2,
   depth16unorm: 2,
   rgba8unorm: 4,
+  rgba8snorm: 4,
   "rgba8unorm-srgb": 4,
   rgba8uint: 4,
   rgba8sint: 4,
   bgra8unorm: 4,
   "bgra8unorm-srgb": 4,
+  rgb10a2unorm: 4,
+  rgb10a2uint: 4,
+  rg16uint: 4,
+  rg16sint: 4,
   rg16float: 4,
   r32uint: 4,
   r32sint: 4,
   r32float: 4,
   rg11b10ufloat: 4,
+  rgb9e5ufloat: 4,
   depth24plus: 4,
   "depth24plus-stencil8": 4,
   depth32float: 4,
+  rgba16uint: 8,
+  rgba16sint: 8,
   rgba16float: 8,
+  rg32uint: 8,
+  rg32sint: 8,
   rg32float: 8,
   "depth32float-stencil8": 8,
   rgba32uint: 16,
@@ -1383,18 +1424,22 @@ export function createVulkanWebGPUExecutor({
       ? Promise.resolve(persistentCache.loadAll(wgslCache)).catch(() => 0)
       : Promise.resolve(0);
   let transferBuffer = new Uint8Array(4096);
+  const ensureTransferBuffer = (minBytes) => {
+    if (transferBuffer.byteLength < minBytes) {
+      let cap = transferBuffer.byteLength || 4096;
+      while (cap < minBytes) cap *= 2;
+      transferBuffer = new Uint8Array(cap);
+    }
+    return transferBuffer;
+  };
   const copyNonShared = (bytes) => {
     if (
       typeof SharedArrayBuffer !== "undefined" &&
       bytes.buffer instanceof SharedArrayBuffer
     ) {
-      if (transferBuffer.byteLength < bytes.byteLength) {
-        let cap = transferBuffer.byteLength || 4096;
-        while (cap < bytes.byteLength) cap *= 2;
-        transferBuffer = new Uint8Array(cap);
-      }
-      transferBuffer.set(bytes, 0);
-      return transferBuffer.subarray(0, bytes.byteLength);
+      const buf = ensureTransferBuffer(bytes.byteLength);
+      buf.set(bytes, 0);
+      return buf.subarray(0, bytes.byteLength);
     }
     return bytes;
   };
@@ -2437,6 +2482,19 @@ export function createVulkanWebGPUExecutor({
           entries: [{ binding: 0, resource: { buffer: buf } }],
         });
         perSlot.set(key, bg);
+      }
+      if (pass === renderPass || pass === computePass) {
+        const bgMap = pass === renderPass ? passLastBindGroups : computeLastBindGroups;
+        const cached = bgMap.get(pushGroup);
+        if (cached) {
+          if (cached.obj === bg && cached.dynOff === null) {
+            return;
+          }
+          cached.obj = bg;
+          cached.dynOff = null;
+        } else {
+          bgMap.set(pushGroup, { obj: bg, dynOff: null });
+        }
       }
       pass.setBindGroup(pushGroup, bg);
     };
@@ -3902,8 +3960,17 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const rawData = copyNonShared(cmd.data);
             let uploadData = rawData;
             if (rawData.byteLength < neededBytes) {
-              uploadData = new Uint8Array(neededBytes);
-              if (isCompressed) uploadData.set(rawData);
+              const scratch = ensureTransferBuffer(neededBytes);
+              const view = scratch.subarray(0, neededBytes);
+              if (isCompressed) {
+                if (rawData.buffer !== scratch.buffer) {
+                  view.set(rawData);
+                }
+                view.fill(0, rawData.byteLength);
+              } else {
+                view.fill(0);
+              }
+              uploadData = view;
             }
             device.queue.writeTexture(
               dst,
