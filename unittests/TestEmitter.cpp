@@ -842,6 +842,26 @@ void TestVectorSIMDFastPaths() {
   }
 }
 
+void TestBoundaryConstantsAndReturnCallIndirect() {
+  CodeEmitter::FunctionEmitter FE{{CodeEmitter::ValType::I64}};
+  FE.LocalGet(0);
+  assert(FE.I64Load(0x7FFFFFFFULL));
+  FE.Drop();
+  FE.I64Const(std::numeric_limits<int64_t>::min());
+  FE.Drop();
+  FE.I64Const(std::numeric_limits<int64_t>::max());
+  FE.Drop();
+  FE.I32Const(std::numeric_limits<int32_t>::min());
+  FE.Drop();
+  FE.I32Const(std::numeric_limits<int32_t>::max());
+  FE.Drop();
+  FE.LocalGet(0);
+  FE.I64Const(0);
+  FE.ReturnCallIndirect(0, 0);
+  const auto Body = FE.Finish();
+  assert(Body.Data != nullptr && Body.Size > 0);
+}
+
 } // namespace
 
 int main() {
@@ -861,6 +881,7 @@ int main() {
   TestZeroConstPeepholes();
   TestRedundantMaskAndBitfieldElision();
   TestVectorSIMDFastPaths();
+  TestBoundaryConstantsAndReturnCallIndirect();
   printf("TestEmitter: all pass\n");
   return 0;
 }
