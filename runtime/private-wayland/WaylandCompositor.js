@@ -109,9 +109,13 @@ export function createWaylandCompositor({
 
   function createShmPool(guestPtr, sizeBytes) {
     const ptr = typeof guestPtr === "bigint" ? guestPtr : BigInt(guestPtr);
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > 0xffffffff) {
+      throw new RangeError("invalid wl_shm_pool");
+    }
     const size = sizeBytes >>> 0;
-    if (ptr < 0n || size === 0) throw new RangeError("invalid wl_shm_pool");
-    if (memory && Number(ptr) + size > memory.buffer.byteLength) {
+    const addr = Number(ptr);
+    if (ptr < 0n || !Number.isSafeInteger(addr)) throw new RangeError("invalid wl_shm_pool");
+    if (memory && (addr > memory.buffer.byteLength || size > memory.buffer.byteLength - addr)) {
       throw new RangeError("wl_shm_pool exceeds WebAssembly.Memory");
     }
     const id = nextPoolId++;
@@ -122,9 +126,13 @@ export function createWaylandCompositor({
   function resizeShmPool(poolId, newSize) {
     const pool = shmPools.get(poolId);
     if (!pool) throw new Error(`unknown wl_shm_pool ${poolId}`);
+    if (!Number.isSafeInteger(newSize) || newSize <= 0 || newSize > 0xffffffff) {
+      throw new RangeError("invalid wl_shm_pool resize");
+    }
     const size = newSize >>> 0;
     if (size < pool.sizeBytes) throw new RangeError("wl_shm_pool cannot shrink");
-    if (memory && Number(pool.guestPtr) + size > memory.buffer.byteLength) {
+    const addr = Number(pool.guestPtr);
+    if (memory && (addr > memory.buffer.byteLength || size > memory.buffer.byteLength - addr)) {
       throw new RangeError("wl_shm_pool resize exceeds WebAssembly.Memory");
     }
     pool.sizeBytes = size;
@@ -137,11 +145,28 @@ export function createWaylandCompositor({
   function createShmBuffer(poolId, offset, width, height, stride, format = WL_SHM_FORMAT_ARGB8888) {
     const pool = shmPools.get(poolId);
     if (!pool) throw new Error(`unknown wl_shm_pool ${poolId}`);
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset > 0xffffffff ||
+      !Number.isSafeInteger(width) ||
+      width <= 0 ||
+      width > 0xffffffff ||
+      !Number.isSafeInteger(height) ||
+      height <= 0 ||
+      height > 0xffffffff ||
+      !Number.isSafeInteger(stride) ||
+      stride <= 0 ||
+      stride > 0xffffffff
+    ) {
+      throw new RangeError("invalid wl_shm_pool buffer geometry");
+    }
     const off = offset >>> 0;
     const w = width >>> 0;
     const h = height >>> 0;
     const s = stride >>> 0;
-    if (w === 0 || h === 0 || s < w * 4 || off + s * h > pool.sizeBytes) {
+    const byteLength = s * h;
+    if (s < w * 4 || !Number.isSafeInteger(byteLength) || off > pool.sizeBytes || byteLength > pool.sizeBytes - off) {
       throw new RangeError("invalid wl_shm_pool buffer geometry");
     }
     const id = nextBufferId++;
@@ -212,6 +237,9 @@ export function createWaylandCompositor({
   function attachGpuSurface(surfaceId, { gpuCtxHandle, dispHandle = 0, width, height, format = WL_SHM_FORMAT_ARGB8888 }) {
     const surf = getSurfaceFast(surfaceId);
     if (!surf) throw new Error(`unknown wl_surface ${surfaceId}`);
+    if (!Number.isSafeInteger(width) || width <= 0 || width > 0xffffffff || !Number.isSafeInteger(height) || height <= 0 || height > 0xffffffff) {
+      throw new RangeError("invalid GPU surface geometry");
+    }
     surf.pending.gpuSurface = {
       gpuCtxHandle: gpuCtxHandle | 0,
       dispHandle: dispHandle | 0,
@@ -287,7 +315,10 @@ export function createWaylandCompositor({
         c.guestPtr !== buf.guestPtr;
       if (display) {
         if (needsCreate) {
-          if (c.dispHandle > 0) display.surface_destroy(c.dispHandle);
+          if (c.dispHandle > 0) {
+            display.surface_destroy(c.dispHandle);
+            c.dispHandle = 0;
+          }
           const handle = display.surface_create(
             buf.width,
             buf.height,
@@ -436,7 +467,16 @@ export function createWaylandCompositor({
           break;
         }
       }
-      if (!hasOther) surf.isToplevel = false;
+      if (!hasOther) {
+        surf.isToplevel = false;
+        if (seat.keyboardFocus === tl.surfaceId) {
+          seat.keyboardFocus = 0;
+          seat.pressedKeys.clear();
+        }
+        if (seat.pointerFocus === tl.surfaceId) {
+          seat.pointerFocus = 0;
+        }
+      }
     }
   }
 
