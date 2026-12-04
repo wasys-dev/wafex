@@ -973,3 +973,32 @@ test('GeneratedCodeArena release() binary-search coalesces adjacent/non-adjacent
 
   arena.close();
 });
+
+test('GeneratedCodeArena multi-function publish/release reuses contiguous multi-slot ranges cleanly', () => {
+  const memory = new WebAssembly.Memory({ initial: 1n, maximum: BigInt(memoryMaximum), shared: true, address: 'i64' });
+  const arena = new GeneratedCodeArena({ memory, helpers: {}, maxSlots: 8, maxBytes: 64 * 1024 });
+  const mod3 = generatedModule([
+    [0x20, 0, 0x42, 1, 0x7c],
+    [0x20, 0, 0x42, 2, 0x7c],
+    [0x20, 0, 0x42, 3, 0x7c],
+  ]);
+  const mod2 = generatedModule([
+    [0x20, 0, 0x42, 10, 0x7c],
+    [0x20, 0, 0x42, 20, 0x7c],
+  ]);
+
+  const l1 = arena.publish(mod3, 3);
+  const l2 = arena.publish(mod3, 3);
+  assert.equal(l1.firstSlot, 1);
+  assert.equal(l2.firstSlot, 4);
+
+  assert.equal(arena.release(l1), true);
+  // 2-function publish reuses slots 1..2 from the freed 3-slot range, leaving slot 3 free
+  const l3 = arena.publish(mod2, 2);
+  assert.equal(l3.firstSlot, 1);
+  assert.equal(arena.invoke(l3, 0, 5n), 15n);
+  assert.equal(arena.invoke(l3, 1, 5n), 25n);
+  assert.equal(arena.invoke(l2, 2, 5n), 8n);
+
+  arena.close();
+});

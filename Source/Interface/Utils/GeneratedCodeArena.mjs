@@ -145,16 +145,20 @@ export class GeneratedCodeArena {
           this.#funcs.fill(null, currentLength, capacity);
         }
         const exports = instance.exports;
+        const table = this.#table;
+        const funcs = this.#funcs;
         for (; installed < functionCount; installed++) {
           const exportName = installed < BLOCK_EXPORT_NAMES.length ? BLOCK_EXPORT_NAMES[installed] : `b${installed}`;
           const fn = exports[exportName];
-          this.#table.set(BigInt(firstSlot + installed), fn);
-          this.#funcs[firstSlot + installed] = fn;
+          table.set(BigInt(firstSlot + installed), fn);
+          funcs[firstSlot + installed] = fn;
         }
       } catch (error) {
+        const table = this.#table;
+        const funcs = this.#funcs;
         for (let index = 0; index < installed; index++) {
-          this.#table.set(BigInt(firstSlot + index), null);
-          this.#funcs[firstSlot + index] = null;
+          table.set(BigInt(firstSlot + index), null);
+          funcs[firstSlot + index] = null;
         }
         this.#leases.delete(lease);
         if (this.#lastLease === lease) {
@@ -216,9 +220,11 @@ export class GeneratedCodeArena {
     }
     const first = lease.firstSlot;
     const count = lease.functionCount;
+    const table = this.#table;
+    const funcs = this.#funcs;
     for (let index = 0; index < count; index++) {
-      this.#table.set(BigInt(first + index), null);
-      this.#funcs[first + index] = null;
+      table.set(BigInt(first + index), null);
+      funcs[first + index] = null;
     }
     this.#leases.delete(lease);
     this.#bytes -= recordBytes;
