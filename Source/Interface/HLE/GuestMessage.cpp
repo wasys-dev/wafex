@@ -1117,13 +1117,23 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
     return 0;
   }
 
-  MallocAllocation<GuestMMsgHdr64> HostMessages {
-    static_cast<GuestMMsgHdr64*>(std::malloc(static_cast<std::size_t>(MessageCount) * sizeof(GuestMMsgHdr64)))};
-  std::unique_ptr<PreparedSendMessage[]> PreparedMessages {new (std::nothrow) PreparedSendMessage[MessageCount]};
-  if (!HostMessages || !PreparedMessages) {
-    return ErrorResult(ENOMEM);
+  constexpr std::uint32_t kStackSendMessageCount = 8;
+  std::array<GuestMMsgHdr64, kStackSendMessageCount> StackHostMessages {};
+  std::array<PreparedSendMessage, kStackSendMessageCount> StackPreparedMessages {};
+  MallocAllocation<GuestMMsgHdr64> HeapHostMessages {nullptr};
+  std::unique_ptr<PreparedSendMessage[]> HeapPreparedMessages {};
+  GuestMMsgHdr64* HostMessages = StackHostMessages.data();
+  PreparedSendMessage* PreparedMessages = StackPreparedMessages.data();
+  if (MessageCount > kStackSendMessageCount) {
+    HeapHostMessages.reset(static_cast<GuestMMsgHdr64*>(std::malloc(static_cast<std::size_t>(MessageCount) * sizeof(GuestMMsgHdr64))));
+    HeapPreparedMessages.reset(new (std::nothrow) PreparedSendMessage[MessageCount]);
+    if (!HeapHostMessages || !HeapPreparedMessages) {
+      return ErrorResult(ENOMEM);
+    }
+    HostMessages = HeapHostMessages.get();
+    PreparedMessages = HeapPreparedMessages.get();
+    std::memset(HostMessages, 0, static_cast<std::size_t>(MessageCount) * sizeof(GuestMMsgHdr64));
   }
-  std::memset(HostMessages.get(), 0, static_cast<std::size_t>(MessageCount) * sizeof(GuestMMsgHdr64));
 
   const uint64_t MMsgStride = ABI == GuestMessageABI::X86_32 ? sizeof(GuestMMsgHdr32) : sizeof(GuestMMsgHdr64);
   const uint64_t MMsgLengthOffset =
@@ -1140,7 +1150,7 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
     const uint64_t MessageAddress = GuestMessages + Offset;
 
     uint64_t SelectedTotal {};
-    PreparationError = PrepareSendMessage(MessageAddress, ABI, HostMessages.get()[Index], PreparedMessages[Index], SelectedTotal);
+    PreparationError = PrepareSendMessage(MessageAddress, ABI, HostMessages[Index], PreparedMessages[Index], SelectedTotal);
     if (PreparationError != 0) {
       break;
     }
@@ -1169,7 +1179,7 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
     (ABI == GuestMessageABI::X86_32 ? OriginalFlags & ~MsgCmsgCompat : OriginalFlags) | (GuestBatchContinues ? MsgBatch : 0);
   FEXWasmSyncSharedMappingsForIpcSend(Frame);
   const long Result =
-    FEXWasm::HostSyscall(SYS_sendmmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(HostMessages.get())),
+    FEXWasm::HostSyscall(SYS_sendmmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(HostMessages)),
                          static_cast<long>(PreparedCount), static_cast<long>(HostFlags));
   if (Result < 0) {
     const int HostError = errno;
@@ -1183,7 +1193,7 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
   for (uint32_t Index = 0; Index < CompletedCount; ++Index) {
     const auto& Prepared = PreparedMessages[Index];
     if (!Prepared.GuestMessageLengthWritable ||
-        !CopyToGuestABI(Prepared.GuestMessageLengthAddress, &HostMessages.get()[Index].MessageLength, sizeof(uint32_t), ABI)) {
+        !CopyToGuestABI(Prepared.GuestMessageLengthAddress, &HostMessages[Index].MessageLength, sizeof(uint32_t), ABI)) {
       return Index == 0 ? ErrorResult(EFAULT) : Index;
     }
   }
