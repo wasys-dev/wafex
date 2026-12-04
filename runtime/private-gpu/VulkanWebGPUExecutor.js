@@ -11,6 +11,8 @@ const NON_PUSH_GROUP_STRIP_RE = /\/\*\s*fex_push_const\s*\*\/\s*@group\(\s*\d+\s
 const AT_GROUP_RE = /@group\s*\(/;
 const MAX_REMAPPED_SHADER_CACHE = 512;
 const MAX_SAMPLER_CACHE = 1024;
+const MAX_LAYOUT_CACHE = 1024;
+const MAX_PIPELINE_VARIANTS = 256;
 const mapSamplerAddressMode = (m) =>
   m === 0 ? "repeat" : m === 1 ? "mirror-repeat" : "clamp-to-edge";
 const UINT_SINT_RE = /(?:uint|sint)$/;
@@ -2968,13 +2970,18 @@ export function createVulkanWebGPUExecutor({
       }
       let strideKey = "";
       if (hasDynamicStrides) {
-        const parts = [];
-        for (const [slot, stride] of [...dynamicState.vertexStrides.entries()].sort((a, b) => a[0] - b[0])) {
-          if (entry.pipelineDesc.vertex.buffers[slot]) {
-            parts.push(`${slot}:${stride}`);
+        if (dynamicState.vertexStrides.size === 1) {
+          const only = dynamicState.vertexStrides.entries().next().value;
+          strideKey = only && entry.pipelineDesc.vertex.buffers[only[0]] ? `${only[0]}:${only[1]}` : "";
+        } else {
+          const parts = [];
+          for (const [slot, stride] of [...dynamicState.vertexStrides.entries()].sort((a, b) => a[0] - b[0])) {
+            if (entry.pipelineDesc.vertex.buffers[slot]) {
+              parts.push(`${slot}:${stride}`);
+            }
           }
+          strideKey = parts.join(",");
         }
-        strideKey = parts.join(",");
       }
       const mrtKey = mrtTargetsMismatch ? activeRenderPassFormats.join(",") : "";
       const scKey = needsSampleCountOverride ? String(activeRenderPassSampleCount) : "";
@@ -3152,7 +3159,7 @@ export function createVulkanWebGPUExecutor({
         if (!fragment) delete variantDesc.fragment;
         if (!depthStencil) delete variantDesc.depthStencil;
         variant = device.createRenderPipeline(variantDesc);
-        entry.variants.set(key, variant);
+        cacheSetBounded(entry.variants, key, variant, MAX_PIPELINE_VARIANTS);
       }
       if (activeGraphicsPipeline !== variant || (pass === renderPass && passLastPipeline !== variant)) {
         onGraphicsPipelineChanged(pass, entry, variant);
@@ -4246,7 +4253,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               gpuLayout = device.createBindGroupLayout({ entries });
             }
             entry = { bindingCount: cmd.bindingCount, key: bglKey, gpuLayout };
-            state.bindGroupLayoutCache.set(bglKey, entry);
+            cacheSetBounded(state.bindGroupLayoutCache, bglKey, entry, MAX_LAYOUT_CACHE);
           }
           state.setLayouts.set(cmd.layoutId, entry);
           break;
@@ -4269,7 +4276,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               key: plKey,
               gpuPipelineLayout,
             };
-            state.pipelineLayoutCache.set(plKey, cachedPl);
+            cacheSetBounded(state.pipelineLayoutCache, plKey, cachedPl, MAX_LAYOUT_CACHE);
           }
           state.pipelineLayouts.set(cmd.layoutId, cachedPl);
           break;
