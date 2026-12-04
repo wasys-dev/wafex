@@ -6890,3 +6890,41 @@ test("PersistentCodeCache.precompileTopCandidates prioritizes by hits/size with 
 
   await cache.close();
 });
+
+test("createGeneratedCodeImports invokes onPublishError with (err, { id, generation, size, count }) and swallows callback throws", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const helpers = { b0: () => {} };
+  const recorded = [];
+  const adapter = createGeneratedCodeImports({
+    memory,
+    helpers,
+    maxSlots: 16,
+    maxBytes: 64 * 1024,
+    maxArenas: 1,
+    onPublishError: (err, info) => {
+      recorded.push({ err, info });
+      if (recorded.length === 2) {
+        throw new Error("callback boom");
+      }
+    },
+  });
+
+  const arenaId = adapter.imports.fex_jit_v1.create();
+  assert.equal(arenaId, 1);
+
+  // Write invalid Wasm bytes at offset 64 so publish() fails WebAssembly.Module compilation.
+  const badBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4]);
+  new Uint8Array(memory.buffer, 64, badBytes.length).set(badBytes);
+
+  const first = adapter.imports.fex_jit_v1.publish(arenaId, 7, 64n, BigInt(badBytes.length), 1);
+  assert.equal(first, 0n);
+  const second = adapter.imports.fex_jit_v1.publish(arenaId, 8, 64n, BigInt(badBytes.length), 2);
+  assert.equal(second, 0n);
+
+  assert.equal(recorded.length, 2);
+  assert.ok(recorded[0].err instanceof Error);
+  assert.deepEqual(recorded[0].info, { id: arenaId, generation: 7, size: BigInt(badBytes.length), count: 1 });
+  assert.deepEqual(recorded[1].info, { id: arenaId, generation: 8, size: BigInt(badBytes.length), count: 2 });
+
+  assert.equal(adapter.imports.fex_jit_v1.destroy(arenaId), 1);
+});

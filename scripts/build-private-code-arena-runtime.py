@@ -284,6 +284,7 @@ def stage_arena(source, output):
   maxBytes: number;
   maxArenas: number;
   codeCache?: unknown;
+  onPublishError?: ((err: unknown, info: { id: number; generation: number; size: bigint; count: number }) => void) | null;
 }}): {{
   imports: {{
     {NAMESPACE}: {{
@@ -1348,6 +1349,26 @@ const emit_code_cache_stats = (cache) => {
                 });""",
             1,
         )
+
+    if "onPublishError" not in patched:
+        publish_err_anchor = """                    codeCache: get_shared_code_cache(),
+                });"""
+        if publish_err_anchor in patched:
+            patched = patched.replace(
+                publish_err_anchor,
+                """                    codeCache: get_shared_code_cache(),
+                    onPublishError: (() => {
+                        let logged = 0;
+                        return (err, info) => {
+                            if (logged < 10) {
+                                logged++;
+                                console.error("[fex-code-arena] publish failed:", err?.name || "Error", err?.message || String(err), info);
+                            }
+                        };
+                    })(),
+                });""",
+                1,
+            )
 
     if "maxEntries: 2048," in patched:
         patched = patched.replace("maxEntries: 2048,", "maxEntries: 24576,", 1)

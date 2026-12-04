@@ -16,7 +16,15 @@ function generationKey(value) {
  * A private import adapter for a fixed process memory. The slot and byte
  * limits apply to each arena, and maxArenas bounds the number of live arenas.
  */
-export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes, maxArenas = 1, codeCache = null }) {
+export function createGeneratedCodeImports({
+  memory,
+  helpers,
+  maxSlots,
+  maxBytes,
+  maxArenas = 1,
+  codeCache = null,
+  onPublishError = null,
+}) {
   if (!Number.isInteger(maxArenas) || maxArenas <= 0 || maxArenas > maxArenaId)
     throw new RangeError("invalid generated code arena capacity");
   const maxBytesBig = BigInt(maxBytes);
@@ -108,7 +116,14 @@ export function createGeneratedCodeImports({ memory, helpers, maxSlots, maxBytes
       record.lastGenKey = key;
       record.lastGenLease = lease;
       return BigInt(lease.firstSlot);
-    } catch {
+    } catch (err) {
+      if (typeof onPublishError === "function") {
+        try {
+          onPublishError(err, { id, generation, size, count });
+        } catch {
+          // Never let error reporting throw across the Wasm boundary.
+        }
+      }
       return 0n;
     }
   }

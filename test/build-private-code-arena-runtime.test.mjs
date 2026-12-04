@@ -698,3 +698,63 @@ const active_generated_code_retires = new Set();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("patch_compiled_worker_js wires rate-limited onPublishError (first 10 per worker) idempotently", () => {
+  const py = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+async function start() {
+    let generatedCode;
+    const generatedImports = () => {
+        if (!generatedCode) {
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+        }
+        return generatedCode.imports.fex_jit_v1;
+    };
+    const { module } = await init();
+}
+'''
+w1, ch1 = m.patch_compiled_worker_js(w_stub)
+w2, ch2 = m.patch_compiled_worker_js(w1)
+# Also test upgrading an earlier already-patched worker that has codeCache but no onPublishError
+w_old = w_stub.replace("maxArenas: 4,", "maxArenas: 4,\\n                    codeCache: get_shared_code_cache(),")
+w3, ch3 = m.patch_compiled_worker_js(w_old)
+print(json.dumps({"ch1": ch1, "ch2": ch2, "ch3": ch3, "same12": w1 == w2, "hasOnPublishError": "onPublishError" in w1, "w3HasOnPublishError": "onPublishError" in w3, "w1": w1}))
+`;
+  const res = JSON.parse(execFileSync("python3", ["-c", py], { encoding: "utf8" }));
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch3, true);
+  assert.equal(res.same12, true);
+  assert.equal(res.hasOnPublishError, true);
+  assert.equal(res.w3HasOnPublishError, true);
+
+  // Extract the onPublishError factory from patched worker.js and verify rate limit of 10.
+  const match = res.w1.match(/onPublishError:\s*(\(\(\)\s*=>\s*\{[\s\S]*?\}\)\(\))/);
+  assert.ok(match, "expected onPublishError IIFE in patched worker.js");
+  const errors = [];
+  const origConsoleError = console.error;
+  console.error = (...args) => errors.push(args);
+  try {
+    const fn = new Function(`return (${match[1]});`)();
+    for (let i = 0; i < 15; i++) {
+      fn(new RangeError(`bad-${i}`), { id: 1, generation: i, size: 16n, count: 1 });
+    }
+  } finally {
+    console.error = origConsoleError;
+  }
+  assert.equal(errors.length, 10);
+  assert.equal(errors[0][0], "[fex-code-arena] publish failed:");
+  assert.equal(errors[0][1], "RangeError");
+  assert.equal(errors[0][2], "bad-0");
+  assert.deepEqual(errors[9][3], { id: 1, generation: 9, size: 16n, count: 1 });
+});
