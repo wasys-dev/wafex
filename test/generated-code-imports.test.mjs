@@ -476,3 +476,32 @@ test("createGeneratedCodeImports retire/close releases memory, helpers, codeCach
     assert.equal(errRef.deref(), undefined);
   }
 });
+
+test("createGeneratedCodeImports publish() refreshes cachedCapacityBig after SharedArrayBuffer memory.grow()", () => {
+  const mem = testMemory(); // initial 1 page (64 KiB), max 2 pages (128 KiB), shared: true
+  const adapter = createGeneratedCodeImports({
+    memory: mem,
+    helpers: {},
+    maxSlots: 8,
+    maxBytes: 4096,
+    maxArenas: 1,
+  });
+  const host = adapter.imports.fex_jit_v1;
+  const modBytes = makeModule([addConst(12)]);
+  const id = host.create();
+
+  // Populate cache capacity with page 0 publish
+  new Uint8Array(mem.buffer, 0, modBytes.byteLength).set(modBytes);
+  assert.ok(host.publish(id, 0, 0n, BigInt(modBytes.byteLength), 1) > 0n);
+
+  // Grow shared memory and verify publish() refreshes cached capacity
+  mem.grow(1n);
+  assert.equal(mem.buffer.byteLength, 131072);
+
+  const grownOffset = 65536n;
+  new Uint8Array(mem.buffer, Number(grownOffset), modBytes.byteLength).set(modBytes);
+  assert.ok(host.publish(id, 1, grownOffset, BigInt(modBytes.byteLength), 1) > 0n);
+  assert.equal(host.invoke(id, 1, 0, 30n), 42n);
+
+  adapter.close();
+});
