@@ -606,6 +606,14 @@ def extract_run_row(
                         break
     if isinstance(hh_stats, dict) and hh_stats:
         row["hostHydrateStats"] = dict(hh_stats)
+        for hh_src, row_dst in (
+            ("idbReads", "host_hydrate_idb_reads"),
+            ("ttlEvictions", "host_hydrate_ttl_evictions"),
+            ("packedRebuilds", "host_hydrate_packed_rebuilds"),
+        ):
+            val = hh_stats.get(hh_src)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                row[row_dst] = int(val)
     cc_warn = _detect_warm_cache_hydration_timeout(summary)
     if cc_warn is not None:
         row["code_cache_warning"] = cc_warn
@@ -979,7 +987,14 @@ def _format_host_hydrate_cell(hh: object) -> str:
     rows = hh.get("lastRowCount", "-")
     ms = hh.get("lastHydrateMs")
     ms_str = f"{float(ms):.0f}ms" if isinstance(ms, (int, float)) and not isinstance(ms, bool) else "-"
-    return f"{req}/{idb}/{sh}/{rows}r/{ms_str}"
+    out = f"{req}/{idb}/{sh}/{rows}r/{ms_str}"
+    ttl = hh.get("ttlEvictions")
+    if isinstance(ttl, (int, float)) and not isinstance(ttl, bool):
+        out += f"/ttl={int(ttl)}"
+    reb = hh.get("packedRebuilds")
+    if isinstance(reb, (int, float)) and not isinstance(reb, bool):
+        out += f"/reb={int(reb)}"
+    return out
 
 
 def _format_input_probe_cell(row: dict[str, object]) -> str:

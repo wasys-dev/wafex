@@ -2511,3 +2511,57 @@ test("summarize-acceptance-runs.py computes max_hit_rate, max_lazy_materializati
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts host_hydrate idbReads, ttlEvictions, and packedRebuilds", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-hh-ttl-"));
+  try {
+    const jsonPath = path.join(dir, "w186a-hh.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 9,
+        codeCacheStats: [
+          {
+            round: 1,
+            phase: "live",
+            hits: 4819015,
+            misses: 9994,
+            entries: 24577,
+            hydratedEntries: 24577,
+            hostHydrateStats: {
+              requests: 23,
+              idbReads: 13,
+              sharedHits: 10,
+              ttlEvictions: 13,
+              packedRebuilds: 9,
+              lastRowCount: 24576,
+              lastHydrateMs: 2127.2,
+            },
+          },
+        ],
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 9 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--markdown-out", mdOut, "--out-json", jsonOut], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.host_hydrate_idb_reads, 13);
+    assert.equal(row.host_hydrate_ttl_evictions, 13);
+    assert.equal(row.host_hydrate_packed_rebuilds, 9);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| 23\/13\/10\/24576r\/2127ms\/ttl=13\/reb=9 \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
