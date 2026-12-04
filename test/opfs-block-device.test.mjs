@@ -2687,3 +2687,139 @@ test("OpfsBlockDevice tracks snapshot uid and monotonic writeGeneration across s
   await dev.close();
   await assert.rejects(() => dev.sealSnapshot(), /closed/);
 });
+
+
+test("OpfsBlockDevice synchronizes uid and writeGeneration across OpfsBlockWorker get_snapshot_state and seal_snapshot RPCs", async () => {
+  const origWorker = globalThis.Worker;
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const files = new Map();
+  const rpcLog = [];
+
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle(name, opts = {}) {
+              if (!files.has(name)) {
+                if (!opts.create) throw new Error(`NotFoundError: ${name}`);
+                files.set(name, new Uint8Array(0));
+              }
+              return {
+                async getFile() {
+                  const buf = files.get(name) ?? new Uint8Array(0);
+                  return {
+                    size: buf.byteLength,
+                    async text() {
+                      return new TextDecoder().decode(buf);
+                    },
+                  };
+                },
+                async createWritable() {
+                  let pending = new Uint8Array(0);
+                  return {
+                    async truncate() {},
+                    async write(data) {
+                      pending = typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+                    },
+                    async close() {
+                      files.set(name, pending);
+                    },
+                  };
+                },
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => (files.get(name) ?? new Uint8Array(0)).byteLength,
+                    truncate(sz) {
+                      const cur = files.get(name) ?? new Uint8Array(0);
+                      const next = new Uint8Array(sz);
+                      next.set(cur.subarray(0, Math.min(cur.byteLength, sz)), 0);
+                      files.set(name, next);
+                    },
+                    read(dst, { at }) {
+                      const cur = files.get(name) ?? new Uint8Array(0);
+                      if (at >= cur.byteLength) return 0;
+                      const slice = cur.subarray(at, Math.min(cur.byteLength, at + dst.byteLength));
+                      dst.set(slice, 0);
+                      return slice.byteLength;
+                    },
+                    write(src, { at }) {
+                      let cur = files.get(name) ?? new Uint8Array(0);
+                      if (at + src.byteLength > cur.byteLength) {
+                        const grown = new Uint8Array(at + src.byteLength);
+                        grown.set(cur, 0);
+                        cur = grown;
+                      }
+                      cur.set(src, at);
+                      files.set(name, cur);
+                      return src.byteLength;
+                    },
+                    flush() {},
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  const workerMod = await import(`../runtime/private-display/OpfsBlockWorker.js?syncdev=${Date.now()}`);
+  globalThis.Worker = class SyncSnapWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+    }
+    postMessage(msg) {
+      rpcLog.push(msg.op);
+      globalThis.self = {
+        postMessage: (reply) => queueMicrotask(() => this.onmessage?.({ data: reply })),
+      };
+      workerMod.handleOpfsWorkerMessage(msg);
+    }
+    terminate() {}
+  };
+
+  try {
+    const dev1 = await createOpfsBlockDevice({
+      name: "sync-snap.img",
+      capacity: 16384,
+      uid: "sync-uid-200b",
+    });
+    await dev1.write(0, new Uint8Array(512).fill(0x42));
+    const snap1 = await dev1.sealSnapshot();
+    assert.deepEqual(snap1, { uid: "sync-uid-200b", writeGeneration: 0 });
+    assert.ok(rpcLog.includes("seal_snapshot"));
+
+    await dev1.write(512, new Uint8Array(512).fill(0x43));
+    const state1 = await dev1.getSnapshotStateAsync();
+    assert.equal(state1.uid, "sync-uid-200b");
+    assert.equal(state1.writeGeneration, 1);
+    assert.equal(state1.dirtySinceFlush, true);
+    assert.ok(rpcLog.includes("get_snapshot_state"));
+
+    const snap2 = await dev1.sealSnapshot();
+    assert.deepEqual(snap2, { uid: "sync-uid-200b", writeGeneration: 1 });
+    await dev1.close();
+
+    // Reopen without explicit uid -> restores uid & writeGeneration=1 from worker .meta
+    const dev2 = await createOpfsBlockDevice({
+      name: "sync-snap.img",
+      capacity: 16384,
+    });
+    const state2 = await dev2.getSnapshotStateAsync();
+    assert.equal(state2.uid, "sync-uid-200b");
+    assert.equal(state2.writeGeneration, 1);
+    await dev2.close();
+  } finally {
+    globalThis.Worker = origWorker;
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});

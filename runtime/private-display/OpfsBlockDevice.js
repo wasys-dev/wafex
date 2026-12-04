@@ -137,7 +137,7 @@ export async function createOpfsBlockDevice(options = {}) {
   if (!Number.isSafeInteger(initialWriteGeneration) || initialWriteGeneration < 0) {
     throw new RangeError("OpfsBlockDevice writeGeneration must be a non-negative safe integer");
   }
-  const uid = requestedUid ?? generateDiskUid(name);
+  let uid = requestedUid ?? generateDiskUid(name);
   let writeGeneration = initialWriteGeneration;
   let sealed = false;
 
@@ -145,6 +145,16 @@ export async function createOpfsBlockDevice(options = {}) {
     if (sealed) {
       writeGeneration += 1;
       sealed = false;
+    }
+  }
+
+  function syncWorkerSnapshotMeta(res) {
+    if (!res || typeof res !== "object") return;
+    if (typeof res.uid === "string" && res.uid.length > 0 && requestedUid === null) {
+      uid = res.uid;
+    }
+    if (Number.isSafeInteger(res.writeGeneration) && res.writeGeneration >= 0) {
+      writeGeneration = Math.max(writeGeneration, res.writeGeneration);
     }
   }
 
@@ -235,7 +245,10 @@ export async function createOpfsBlockDevice(options = {}) {
         reset,
         deferFinalize: true,
         sparse: !hasSeed,
+        uid: requestedUid,
+        writeGeneration: initialWriteGeneration,
       });
+      syncWorkerSnapshotMeta(openRes);
       if (openRes.needsSeed && hasSeed) {
         if (seedBytes !== null) {
           for (let off = 0; off < seedBytes.byteLength; off += SEED_CHUNK_BYTES) {
@@ -571,6 +584,7 @@ export async function createOpfsBlockDevice(options = {}) {
         const offset = run[0][0] * pageSize;
         const res = await workerCall({ op: "write", offset, buffer: buf.buffer }, [buf.buffer]);
         assertFullWrite(res.bytesWritten, expectedBytes, offset, "OpfsBlockDevice worker");
+        syncWorkerSnapshotMeta(res);
         dirtySinceFlush = true;
         for (const [pageIndex, entry] of run) {
           entry.dirty = false;
@@ -578,7 +592,8 @@ export async function createOpfsBlockDevice(options = {}) {
         }
       }
       if (sync) {
-        await workerCall({ op: "flush" });
+        const flushRes = await workerCall({ op: "flush" });
+        syncWorkerSnapshotMeta(flushRes);
         dirtySinceFlush = false;
       }
       return;
@@ -957,7 +972,8 @@ export async function createOpfsBlockDevice(options = {}) {
       await writePagesToOpfs(dirtyEntries);
     } else if (dirtySinceFlush) {
       if (worker) {
-        await workerCall({ op: "flush" });
+        const flushRes = await workerCall({ op: "flush" });
+        syncWorkerSnapshotMeta(flushRes);
       } else if (syncHandle) {
         syncHandle.flush();
       }
@@ -1097,9 +1113,36 @@ export async function createOpfsBlockDevice(options = {}) {
         sealed,
       };
     },
+    async getSnapshotStateAsync() {
+      ensureOpen();
+      if (worker) {
+        const stateRes = await workerCall({ op: "get_snapshot_state" });
+        syncWorkerSnapshotMeta(stateRes);
+      }
+      let hasDirtyPage = dirtySinceFlush;
+      if (!hasDirtyPage) {
+        for (const entry of pageCache.values()) {
+          if (entry.dirty) {
+            hasDirtyPage = true;
+            break;
+          }
+        }
+      }
+      return {
+        uid,
+        writeGeneration,
+        capacity,
+        dirtySinceFlush: hasDirtyPage,
+        sealed,
+      };
+    },
     async sealSnapshot() {
       ensureOpen();
       await flushInternal();
+      if (worker) {
+        const sealRes = await workerCall({ op: "seal_snapshot" });
+        syncWorkerSnapshotMeta(sealRes);
+      }
       sealed = true;
       return {
         uid,
