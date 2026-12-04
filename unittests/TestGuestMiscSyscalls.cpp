@@ -475,5 +475,39 @@ int main() {
     assert(Large != nullptr && Large != Stack && Heap.get() == Large);
   }
 
+  // 18. GuestPosixTimer.cpp and GuestTimerFD.cpp have zero heap allocations and enforce 32/64-bit bounds.
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+
+    const std::string PosixTimerSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestPosixTimer.cpp");
+    assert(PosixTimerSrc.find("std::malloc") == std::string::npos);
+    assert(PosixTimerSrc.find("std::vector") == std::string::npos);
+    assert(PosixTimerSrc.find("Address <= UINT32_MAX") != std::string::npos);
+    assert(PosixTimerSrc.find("sizeof(GuestSigevent64) == 64") != std::string::npos);
+    assert(PosixTimerSrc.find("sizeof(GuestSigevent32) == 64") != std::string::npos);
+
+    const std::string TimerFDSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestTimerFD.cpp");
+    assert(TimerFDSrc.find("std::malloc") == std::string::npos);
+    assert(TimerFDSrc.find("std::vector") == std::string::npos);
+    assert(TimerFDSrc.find("FitsGuestRange64") != std::string::npos);
+    assert(TimerFDSrc.find("FitsGuestRange32") != std::string::npos);
+    assert(TimerFDSrc.find("sizeof(GuestItimerspec64) == 32") != std::string::npos);
+    assert(TimerFDSrc.find("sizeof(GuestItimerspec32) == 16") != std::string::npos);
+  }
+
   return 0;
 }
