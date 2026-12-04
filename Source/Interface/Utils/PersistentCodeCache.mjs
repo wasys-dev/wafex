@@ -15,6 +15,18 @@ function readU32LE(bytes, offset) {
 
 let lastHashH1 = 0;
 let lastHashH2 = 0;
+let cachedU32Buf = null;
+let cachedU32View = null;
+
+function getWholeBufferU32(buf) {
+  const len = buf.byteLength;
+  if ((len & 3) !== 0 || len === 0) return null;
+  if (buf !== cachedU32Buf || cachedU32View.byteLength !== len) {
+    cachedU32Buf = buf;
+    cachedU32View = new Uint32Array(buf);
+  }
+  return cachedU32View;
+}
 
 function computeHashPair(bytes) {
   const len = bytes.byteLength;
@@ -22,15 +34,26 @@ function computeHashPair(bytes) {
   let h1 = FNV_OFFSET_32;
   let h2 = (FNV_OFFSET_32 ^ len) >>> 0;
   if ((bytes.byteOffset & 3) === 0 && wordCount > 0) {
-    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, wordCount);
-    for (let i = 0; i < wordCount; i++) {
-      const w = words[i];
-      h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
-      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+    const whole = getWholeBufferU32(bytes.buffer);
+    if (whole) {
+      const base = bytes.byteOffset >>> 2;
+      const end = base + wordCount;
+      for (let i = base; i < end; i++) {
+        const w = whole[i];
+        h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
+        h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+      }
+    } else {
+      const words = new Uint32Array(bytes.buffer, bytes.byteOffset, wordCount);
+      for (let i = 0; i < wordCount; i++) {
+        const w = words[i];
+        h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
+        h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+      }
     }
   } else {
-    for (let i = 0; i < wordCount; i++) {
-      const w = readU32LE(bytes, i * 4);
+    for (let i = 0, off = 0; i < wordCount; i++, off += 4) {
+      const w = readU32LE(bytes, off);
       h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
       h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
     }
@@ -46,8 +69,21 @@ function computeHashPair(bytes) {
   return len;
 }
 
+const HEX_BYTES = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+
 function formatHashKey(h1, h2, len) {
-  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${len}`;
+  return (
+    HEX_BYTES[(h1 >>> 24) & 0xff] +
+    HEX_BYTES[(h1 >>> 16) & 0xff] +
+    HEX_BYTES[(h1 >>> 8) & 0xff] +
+    HEX_BYTES[h1 & 0xff] +
+    HEX_BYTES[(h2 >>> 24) & 0xff] +
+    HEX_BYTES[(h2 >>> 16) & 0xff] +
+    HEX_BYTES[(h2 >>> 8) & 0xff] +
+    HEX_BYTES[h2 & 0xff] +
+    "-" +
+    len
+  );
 }
 
 /**
@@ -70,6 +106,22 @@ function bytesEqual(a, b, aWords = null) {
   const len = a.byteLength;
   if ((a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0 && len >= 4) {
     const wordCount = len >>> 2;
+    const wholeB = getWholeBufferU32(b.buffer);
+    if (wholeB && aWords === null) {
+      const wholeA = getWholeBufferU32(a.buffer);
+      if (wholeA) {
+        const baseA = a.byteOffset >>> 2;
+        const baseB = b.byteOffset >>> 2;
+        for (let i = 0; i < wordCount; i++) {
+          if (wholeA[baseA + i] !== wholeB[baseB + i]) return false;
+        }
+        const tailStart = wordCount << 2;
+        for (let i = tailStart; i < len; i++) {
+          if (a[i] !== b[i]) return false;
+        }
+        return true;
+      }
+    }
     const wa = aWords ?? new Uint32Array(a.buffer, a.byteOffset, wordCount);
     const wb = new Uint32Array(b.buffer, b.byteOffset, wordCount);
     for (let i = 0; i < wordCount; i++) {
@@ -81,7 +133,10 @@ function bytesEqual(a, b, aWords = null) {
     }
     return true;
   }
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i + 4 <= len; i += 4) {
+    if (readU32LE(a, i) !== readU32LE(b, i)) return false;
+  }
+  for (let i = len & ~3; i < len; i++) {
     if (a[i] !== b[i]) return false;
   }
   return true;
@@ -144,6 +199,7 @@ export function createPersistentCodeCache({
   let lastH1 = 0;
   let lastH2 = 0;
   let lastLen = -1;
+  let materializeScratch = null;
 
   function nowMs() {
     return typeof performance?.now === "function" ? performance.now() : Date.now();
@@ -770,10 +826,16 @@ export function createPersistentCodeCache({
     const t0 = nowMs();
     let mod;
     try {
-      const compileBytes =
-        typeof SharedArrayBuffer !== "undefined" && entry.bytes.buffer instanceof SharedArrayBuffer
-          ? new Uint8Array(entry.bytes)
-          : entry.bytes;
+      let compileBytes = entry.bytes;
+      if (typeof SharedArrayBuffer !== "undefined" && compileBytes.buffer instanceof SharedArrayBuffer) {
+        const len = compileBytes.byteLength;
+        if (!materializeScratch || materializeScratch.byteLength < len) {
+          materializeScratch = new Uint8Array(Math.max(len, 8192));
+        }
+        const view = materializeScratch.subarray(0, len);
+        view.set(compileBytes);
+        compileBytes = view;
+      }
       mod = compileModule(compileBytes);
     } catch {
       evictEntry(key, true);
@@ -1003,6 +1065,7 @@ export function createPersistentCodeCache({
       lastH1 = 0;
       lastH2 = 0;
       lastLen = -1;
+      materializeScratch = null;
       if (openedDb) {
         const db = openedDb;
         openedDb = null;

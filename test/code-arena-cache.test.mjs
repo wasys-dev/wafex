@@ -5613,3 +5613,93 @@ test("patch_compiled_worker_js retires shared_code_cache in start_with_shared_ac
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("PersistentCodeCache fast-path hashWasmBytes, unaligned SAB bytesEqual, and reusable materializeScratch", async () => {
+  // 1. Verify HEX_BYTES hashWasmBytes formatting matches padStart(8, "0") across odd/leading-zero lengths
+  for (const len of [0, 1, 3, 4, 7, 15, 64, 259]) {
+    const b = new Uint8Array(len);
+    for (let i = 0; i < len; i++) b[i] = (i * 37 + 13) & 0xff;
+    const h = hashWasmBytes(b);
+    assert.match(h, /^[0-9a-f]{16}-\d+$/);
+    assert.ok(h.endsWith(`-${len}`));
+  }
+
+  // 2. Pack multiple Wasm modules at unaligned offsets in SharedArrayBuffer and materialize them
+  const mods = [makeWasm64Module(0n), makeWasm64Module(1n), makeWasm64Module(2n)];
+  const textEnc = new TextEncoder();
+  const encoded = mods.map((m) => ({
+    hb: textEnc.encode(hashWasmBytes(m)),
+    rb: m,
+  }));
+  let totalBytes = 16;
+  for (const { hb, rb } of encoded) {
+    totalBytes += (12 + hb.byteLength + rb.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, encoded.length, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const { hb, rb } of encoded) {
+    dv.setUint32(off, hb.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, rb.byteLength, true);
+    off += 12;
+    u8.set(hb, off);
+    off += hb.byteLength;
+    u8.set(rb, off);
+    off += rb.byteLength;
+    off = (off + 3) & ~3;
+  }
+
+  const seenBuffers = new Set();
+  const cache = createPersistentCodeCache({
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: encoded.length }),
+    compileModule: (b) => {
+      assert.equal(b.buffer instanceof ArrayBuffer, true);
+      seenBuffers.add(b.buffer);
+      return new WebAssembly.Module(b);
+    },
+  });
+  await cache.ready;
+  for (const m of mods) {
+    assert.ok(cache.getOrCompile(m) instanceof WebAssembly.Module);
+  }
+  assert.equal(cache.getStats().hits, mods.length);
+  assert.equal(cache.getStats().lazyMaterializations, mods.length);
+  // All 3 lazy materializations reused the single scratch ArrayBuffer
+  assert.equal(seenBuffers.size, 1);
+  await cache.close();
+});
+
+test("PersistentCodeCache getWholeBufferU32 handles aligned/unaligned slices and growable Wasm SharedArrayBuffer", async () => {
+  const mem = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  const mod0 = makeWasm64Module(0n);
+  const view0 = new Uint8Array(mem.buffer, 64, mod0.byteLength);
+  view0.set(mod0);
+  const h0 = hashWasmBytes(view0);
+
+  // Unaligned slice of same bytes must produce identical hash
+  const unalignedBuf = new Uint8Array(mod0.byteLength + 3);
+  unalignedBuf.set(mod0, 3);
+  const unalignedView = unalignedBuf.subarray(3);
+  assert.equal(hashWasmBytes(unalignedView), h0);
+
+  const cache = createPersistentCodeCache({ compileModule: (b) => new WebAssembly.Module(b) });
+  await cache.ready;
+  const compiled = cache.getOrCompile(view0);
+  assert.ok(compiled instanceof WebAssembly.Module);
+
+  // Grow shared Wasm memory: cached whole-buffer Uint32Array must refresh cleanly
+  mem.grow(1);
+  const mod1 = makeWasm64Module(1n);
+  const view1 = new Uint8Array(mem.buffer, 65536 + 16, mod1.byteLength);
+  view1.set(mod1);
+  assert.equal(cache.getOrCompile(new Uint8Array(mem.buffer, 64, mod0.byteLength)), compiled);
+  assert.ok(cache.getOrCompile(view1) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().hits, 1);
+  await cache.close();
+});
