@@ -1747,7 +1747,8 @@ def patch_compiled_index_js(index_text):
                                         filtered.push(op);
                                     }
                                     else {
-                                        if (op.bytes && op.bytes.byteLength > 0) {
+                                        const alreadySeen = seen.has(op.hash);
+                                        if (op.bytes && op.bytes.byteLength > 0 && !(alreadySeen && mirror.rows.has(op.hash))) {
                                             const prevMirror = mirror.rows.get(op.hash);
                                             if (prevMirror) {
                                                 mirror.totalBytes = Math.max(0, mirror.totalBytes - (prevMirror.bytes?.byteLength || 0));
@@ -1763,7 +1764,7 @@ def patch_compiled_index_js(index_text):
                                                     mirror.totalBytes = Math.max(0, mirror.totalBytes - (oldestRow.bytes?.byteLength || 0));
                                             }
                                         }
-                                        if (!seen.has(op.hash)) {
+                                        if (!alreadySeen) {
                                             if (seen.size < 32768) {
                                                 seen.add(op.hash);
                                                 newlySeen.push(op.hash);
@@ -2061,6 +2062,40 @@ def patch_compiled_index_js(index_text):
                                 }
                                 const hydratePromises = globalThis.__fexCodeCacheHostHydratePromises;
                                 let hydratePromise = hydratePromises.get(dbName);
+                                if (hydratePromise && message.supportsPacked === true && typeof SharedArrayBuffer === "function") {
+                                    const fastPacked = globalThis.__fexCodeCacheHostPacked?.get(dbName);
+                                    if (fastPacked) {
+                                        const rawDirtyThresh = globalThis.__fexCodeCacheHostPackedDirtyThreshold;
+                                        const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 2048;
+                                        const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
+                                        const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
+                                        const nowMs = Date.now();
+                                        const needRebuild = fastPacked.forceRebuild
+                                            || fastPacked.dirtyOps >= dirtyThresh
+                                            || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
+                                        if (!needRebuild) {
+                                            hStats.sharedHits += 1;
+                                            const mirrorEntry = globalThis.__fexCodeCacheHostMirror?.get(dbName);
+                                            let deltaRows = null;
+                                            if (fastPacked.deltaHashes && fastPacked.deltaHashes.size > 0 && mirrorEntry && mirrorEntry.rows.size > 0) {
+                                                deltaRows = [];
+                                                for (const dh of fastPacked.deltaHashes) {
+                                                    const dr = mirrorEntry.rows.get(dh);
+                                                    if (dr && dr.bytes && dr.bytes.byteLength > 0) {
+                                                        deltaRows.push(dr);
+                                                    }
+                                                }
+                                                if (deltaRows.length === 0)
+                                                    deltaRows = null;
+                                            }
+                                            try {
+                                                port.postMessage(deltaRows ? { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count, deltaRows } : { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count });
+                                            }
+                                            catch { }
+                                            break;
+                                        }
+                                    }
+                                }
                                 if (hydratePromise) {
                                     hStats.sharedHits += 1;
                                 } else {

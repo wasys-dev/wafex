@@ -1002,6 +1002,8 @@ export function createPersistentCodeCache({
 
   function clear() {
     mem.clear();
+    cachedU32Buf = null;
+    cachedU32View = null;
     lastKey = null;
     lastEntry = null;
     lastLen = -1;
@@ -1088,6 +1090,8 @@ export function createPersistentCodeCache({
       queuedClear = false;
       mem.clear();
       persistedHashes.clear();
+      cachedU32Buf = null;
+      cachedU32View = null;
       totalBytes = 0;
       retainedBytes = 0;
       lastKey = null;

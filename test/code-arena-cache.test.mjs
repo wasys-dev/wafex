@@ -6159,3 +6159,134 @@ test("PersistentCodeCache avoids 32-bit byteOffset truncation on Wasm64 memory a
   assert.equal(cache.getStats().hits, 2);
   await cache.close();
 });
+
+test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path serves packed + deltaRows", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w193-dedup-mirror-"));
+  try {
+    const runtimeDir = path.join(tmpDir, "runtime");
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+
+    const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
+    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            createObjectStore() {},
+            close() {},
+            transaction() {
+              return {
+                onerror: null,
+                onabort: null,
+                oncomplete: null,
+                commit() { queueMicrotask(() => this.oncomplete?.()); },
+                objectStore() {
+                  return {
+                    getAll() {
+                      const getReq = { result: [], onsuccess: null, onerror: null };
+                      queueMicrotask(() => getReq.onsuccess?.());
+                      return getReq;
+                    },
+                    put() {},
+                    delete() {},
+                    clear() {},
+                  };
+                },
+              };
+            },
+          },
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+          onblocked: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+
+    const handle = handleFn(fakeIdb);
+    const dbName = "test-dedup-mirror";
+    const bytes1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+    const bytes2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+    handle({ type: "code_cache_put", batch: { dbName, ops: [{ hash: "h1", abiKey: "a", bytes: bytes1 }] } });
+    // Duplicate put for already-seen hash must keep original mirror.rows entry (bytes1).
+    handle({ type: "code_cache_put", batch: { dbName, ops: [{ hash: "h1", abiKey: "a", bytes: bytes2 }] } });
+    const mirror = globalThis.__fexCodeCacheHostMirror.get(dbName);
+    assert.equal(mirror.rows.get("h1").bytes, bytes1);
+
+    // First hydrate builds packed SAB.
+    const r1 = await new Promise((resolve) => {
+      handle({ type: "code_cache_hydrate_req", dbName, supportsPacked: true, port: { postMessage: resolve } });
+    });
+    assert.equal(r1.count, 1);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+
+    // Add 1 delta put (< dirtyThreshold), then second hydrate should hit fast-path without rebuild.
+    const bytes3 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 1]);
+    handle({ type: "code_cache_put", batch: { dbName, ops: [{ hash: "h2", abiKey: "a", bytes: bytes3 }] } });
+    const r2 = await new Promise((resolve) => {
+      handle({ type: "code_cache_hydrate_req", dbName, supportsPacked: true, port: { postMessage: resolve } });
+    });
+    assert.equal(r2.sharedBuffer, r1.sharedBuffer);
+    assert.equal(r2.deltaRows.length, 1);
+    assert.equal(r2.deltaRows[0].hash, "h2");
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.sharedHits, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    delete globalThis.__fexCodeCacheHostSeen;
+    delete globalThis.__fexCodeCacheHostMirror;
+    delete globalThis.__fexCodeCacheHostPacked;
+    delete globalThis.__fexCodeCacheHostDbs;
+    delete globalThis.__fexCodeCacheHostHydratePromises;
+    delete globalThis.__fexCodeCacheHostHydrateTimers;
+    delete globalThis.__fexCodeCacheHostHydrateStats;
+  }
+});
