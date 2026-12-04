@@ -86,7 +86,12 @@ class Reader {
   }
 
   name() {
-    return utf8.decode(this.take(this.u32()));
+    const slice = this.take(this.u32());
+    return utf8.decode(
+      typeof SharedArrayBuffer === "function" && slice.buffer instanceof SharedArrayBuffer
+        ? new Uint8Array(slice)
+        : slice,
+    );
   }
 
   count() {

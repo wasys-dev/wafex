@@ -793,7 +793,8 @@ export function createPersistentCodeCache({
       }
     }
     misses++;
-    const owned = takeOwnership ? bytes : new Uint8Array(bytes);
+    const isSab = typeof SharedArrayBuffer === "function" && bytes.buffer instanceof SharedArrayBuffer;
+    const owned = takeOwnership && !isSab ? bytes : new Uint8Array(bytes);
     if (beforeCompile) {
       beforeCompile(owned);
     }

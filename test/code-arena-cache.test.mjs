@@ -5236,3 +5236,59 @@ test("PersistentCodeCache hydrateFromPackedBuffer works when TextDecoder rejects
     globalThis.TextDecoder = OrigTextDecoder;
   }
 });
+
+test("Blink WebIDL SharedArrayBuffer audit: inspectGeneratedCode and getOrCompile(takeOwnership:true) never pass shared views to WebIDL APIs", async () => {
+  const { inspectGeneratedCode } = await import("../Source/Interface/Utils/GeneratedCodeModule.mjs");
+  const OrigTextDecoder = globalThis.TextDecoder;
+  globalThis.TextDecoder = class StrictBlinkTextDecoder extends OrigTextDecoder {
+    decode(input, options) {
+      if (input && typeof SharedArrayBuffer === "function" && input.buffer instanceof SharedArrayBuffer) {
+        throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided ArrayBufferView value must not be shared.");
+      }
+      return super.decode(input, options);
+    }
+  };
+  try {
+    const raw = makeWasm64Module(0n);
+    const sab = new SharedArrayBuffer(raw.byteLength);
+    const sabView = new Uint8Array(sab);
+    sabView.set(raw);
+
+    // 1. inspectGeneratedCode on SharedArrayBuffer view (including Reader.name() UTF-8 decode)
+    inspectGeneratedCode(sabView, 1);
+
+    // 2. getOrCompile with takeOwnership:true on SharedArrayBuffer view
+    const persisted = [];
+    const cache = createPersistentCodeCache({
+      compileModule: (b) => {
+        if (b.buffer instanceof SharedArrayBuffer) {
+          throw new TypeError("WebAssembly.Module(): Argument 0 must not be a shared buffer");
+        }
+        return new WebAssembly.Module(b);
+      },
+      onPersist: (batch) => {
+        for (const op of batch.ops) {
+          if (op.bytes && op.bytes.buffer instanceof SharedArrayBuffer) {
+            throw new TypeError("IDBObjectStore.put / transfer must not receive SharedArrayBuffer");
+          }
+          persisted.push(op);
+        }
+      },
+    });
+    await cache.ready;
+    const mod = cache.getOrCompile(sabView, {
+      takeOwnership: true,
+      beforeCompile: (b) => inspectGeneratedCode(b, 1),
+    });
+    assert.ok(mod instanceof WebAssembly.Module);
+    const hitMod = cache.getOrCompile(sabView, { takeOwnership: true });
+    assert.equal(hitMod, mod);
+    assert.equal(cache.getStats().hits, 1);
+    cache.flushSync();
+    assert.equal(persisted.length, 1);
+    assert.equal(persisted[0].bytes.buffer instanceof ArrayBuffer, true);
+    await cache.close();
+  } finally {
+    globalThis.TextDecoder = OrigTextDecoder;
+  }
+});
