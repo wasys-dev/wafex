@@ -154,6 +154,27 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(SegSrc.find("DescriptorIndex >= 32") != std::string::npos);
     CHECK(SegSrc.find("MaximumLDTDescriptorCount = 8192") != std::string::npos);
     CHECK(SegSrc.find("Table != ThreadObject->ldt_entries") != std::string::npos);
+
+    // Verify MXCSR / WasmFPControl preservation across CS=0x33 <-> CS=0x23 transitions
+    // and RoundingStateOps.cpp EmitCheckMXCSR 0xFFFF0000 check.
+    Frame.State.mxcsr = 0x1F80U;
+    Frame.WasmFPControl = 0x11U;
+    CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'4000ULL));
+    CHECK(Frame.State.mxcsr == 0x1F80U && Frame.WasmFPControl == 0x11U);
+    CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7F00'0000'4000ULL));
+    CHECK(Frame.State.mxcsr == 0x1F80U && Frame.WasmFPControl == 0x11U);
+
+    std::ifstream RoundIn(RepoRoot + "Source/Interface/Core/JIT/RoundingStateOps.cpp");
+    CHECK(RoundIn.is_open());
+    const std::string RoundSrc((std::istreambuf_iterator<char>(RoundIn)), std::istreambuf_iterator<char>());
+    CHECK(RoundSrc.find("Function.I64Const(0xFFFF0000);") != std::string::npos);
+    CHECK(RoundSrc.find("Header->Size == IR::OpSize::i32Bit") != std::string::npos);
+
+    std::ifstream VkRtIn(RepoRoot + "ThunkLibs/libvulkan/VulkanBridgeRuntime.cpp");
+    CHECK(VkRtIn.is_open());
+    const std::string VkRtSrc((std::istreambuf_iterator<char>(VkRtIn)), std::istreambuf_iterator<char>());
+    CHECK(VkRtSrc.find("uint64_t cmd_ring_ptr") != std::string::npos);
+    CHECK(VkRtSrc.find("uint64_t staging_ptr") != std::string::npos);
   }
 
   // 5. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
