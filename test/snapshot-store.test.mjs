@@ -455,3 +455,58 @@ test("SnapshotStore normalizes SharedArrayBuffer input and enforces maxTotalByte
 
   await store.close();
 });
+
+test("SnapshotStore deserializeRecord filters corrupt rows on getSnapshot and listSnapshots", async () => {
+  const corruptRows = new Map([
+    ["bad-uid", { diskId: "bad-uid", uid: "", writeGeneration: 1, totalBytes: 4096, snapshotBytes: new Uint8Array(4) }],
+    ["bad-gen", { diskId: "bad-gen", uid: "u1", writeGeneration: -1, totalBytes: 4096, snapshotBytes: new Uint8Array(4) }],
+    ["good", { diskId: "good", uid: "u1", writeGeneration: 2, totalBytes: 4096, snapshotBytes: new Uint8Array([1, 2]) }],
+  ]);
+  const mockIdb = {
+    open() {
+      const req = {};
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          transaction: () => {
+            const tx = {};
+            const storeObj = {
+              get: (k) => {
+                const r = {};
+                queueMicrotask(() => {
+                  r.result = corruptRows.get(k);
+                  r.onsuccess?.();
+                  tx.oncomplete?.();
+                });
+                return r;
+              },
+              getAll: () => {
+                const r = {};
+                queueMicrotask(() => {
+                  r.result = Array.from(corruptRows.values());
+                  r.onsuccess?.();
+                  tx.oncomplete?.();
+                });
+                return r;
+              },
+            };
+            tx.objectStore = () => storeObj;
+            return tx;
+          },
+          close: () => {},
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  const store = createSnapshotStore({ indexedDB: mockIdb });
+  assert.equal(await getSnapshot(store, "bad-uid"), null);
+  assert.equal(await getSnapshot(store, "bad-gen"), null);
+  const good = await getSnapshot(store, "good");
+  assert.equal(good?.diskId, "good");
+  const all = await listSnapshots(store);
+  assert.deepEqual(all.map((r) => r.diskId), ["good"]);
+  await store.close();
+});

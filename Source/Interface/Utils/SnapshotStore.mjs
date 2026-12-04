@@ -66,6 +66,18 @@ function normalizeRecord(raw, now) {
 
 function deserializeRecord(raw) {
   if (!raw || typeof raw !== "object") return null;
+  if (
+    typeof raw.diskId !== "string" ||
+    !raw.diskId ||
+    typeof raw.uid !== "string" ||
+    !raw.uid ||
+    !Number.isSafeInteger(raw.writeGeneration) ||
+    raw.writeGeneration < 0 ||
+    !Number.isSafeInteger(raw.totalBytes) ||
+    raw.totalBytes < 0
+  ) {
+    return null;
+  }
   const snapshotBytes =
     raw.snapshotBytes instanceof Uint8Array
       ? raw.snapshotBytes
