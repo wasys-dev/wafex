@@ -1176,6 +1176,26 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if (split_win_first_msg_ts_s is not None and split_win_createwin_ts_s is not None)
             else None
         )
+        split_noop_entry_ms = (
+            round((split_noop_entry_ts_s - split_noop_launch_ts_s) * 1000)
+            if (split_noop_entry_ts_s is not None and split_noop_launch_ts_s is not None)
+            else None
+        )
+        split_win_pre_entry_ms = (
+            round((split_win_entry_ts_s - split_win_launch_ts_s) * 1000)
+            if (split_win_entry_ts_s is not None and split_win_launch_ts_s is not None)
+            else None
+        )
+        split_win_createwin_ms = (
+            round((split_win_createwin_ts_s - split_win_entry_ts_s) * 1000)
+            if (split_win_createwin_ts_s is not None and split_win_entry_ts_s is not None)
+            else None
+        )
+        split_win_first_msg_ms = (
+            round((split_win_first_msg_ts_s - split_win_createwin_ts_s) * 1000)
+            if (split_win_first_msg_ts_s is not None and split_win_createwin_ts_s is not None)
+            else None
+        )
         pre_window_s = (
             round(split_win_createwin_ts_s - split_win_launch_ts_s, 3)
             if (split_win_createwin_ts_s is not None and split_win_launch_ts_s is not None)
@@ -1246,6 +1266,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "win_entry_from_launch_s": win_entry_from_launch_s,
             "win_createwin_from_entry_s": win_createwin_from_entry_s,
             "win_first_msg_from_createwin_s": win_first_msg_from_createwin_s,
+            "split_noop_entry_ms": split_noop_entry_ms,
+            "split_win_pre_entry_ms": split_win_pre_entry_ms,
+            "split_win_createwin_ms": split_win_createwin_ms,
+            "split_win_first_msg_ms": split_win_first_msg_ms,
             "pre_window_s": pre_window_s,
             "fail_markers": split_fail_markers,
             "phase_breakdown": phase_breakdown,
@@ -1889,6 +1913,14 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         rows.append(metric_row("startup_split_win_ms", b_sp.get("win_ms"), o_sp.get("win_ms"), "ms"))
         rows.append(metric_row("startup_split_win_overhead_ms", b_sp.get("win_overhead_ms"), o_sp.get("win_overhead_ms"), "ms"))
         comp["startup_split"] = {"baseline": baseline.get("startup_split"), "optimized": optimized.get("startup_split")}
+    for sp_key in (
+        "split_noop_entry_ms",
+        "split_win_pre_entry_ms",
+        "split_win_createwin_ms",
+        "split_win_first_msg_ms",
+    ):
+        if b_sp.get(sp_key) is not None or o_sp.get(sp_key) is not None:
+            rows.append(metric_row(sp_key, b_sp.get(sp_key), o_sp.get(sp_key), "ms"))
     def _trap_count(rep: dict[str, Any]) -> int:
         cnt = rep.get("wasm_trap_count")
         if isinstance(cnt, int):
