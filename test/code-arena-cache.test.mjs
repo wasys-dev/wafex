@@ -6928,3 +6928,51 @@ test("createGeneratedCodeImports invokes onPublishError with (err, { id, generat
 
   assert.equal(adapter.imports.fex_jit_v1.destroy(arenaId), 1);
 });
+
+test("PersistentCodeCache hydrateCompiledModules refreshes lastUsedAt grace timestamp so evictIdleModules keeps modules until first hit", async () => {
+  const m0 = makeWasm64Module(41n);
+  const m1 = makeWasm64Module(42n);
+  const sharedMod0 = new WebAssembly.Module(m0);
+  const sharedMod1 = new WebAssembly.Module(m1);
+  const h0 = hashWasmBytes(m0);
+  const h1 = hashWasmBytes(m1);
+
+  let fakeNow = 1000;
+  let compiles = 0;
+  const cache = createPersistentCodeCache({
+    nowMs: () => fakeNow,
+    idleModuleEvictMs: 500,
+    hydrateFromHost: async () => ({
+      rows: [{ key: h0, bytes: m0 }],
+    }),
+    compileModule: () => {
+      compiles += 1;
+      throw new Error("should not compile hydrated shared modules");
+    },
+  });
+  await cache.ready;
+
+  // Advance clock past idleEvictThresholdMs before hydrateCompiledModules runs
+  fakeNow = 5000;
+  const installed = cache.hydrateCompiledModules(
+    new Map([
+      [h0, sharedMod0],
+      [h1, sharedMod1],
+    ]),
+  );
+  assert.equal(installed, 2);
+
+  // Immediately after hydration (still within grace window), evictIdleModules must not drop them
+  const droppedDuringGrace = cache.evictIdleModules(fakeNow + 100, 500);
+  assert.equal(droppedDuringGrace, 0);
+
+  // getOrCompile() hits hydrated entry.module directly with zero lazyMaterializations
+  assert.equal(cache.getOrCompile(m0), sharedMod0);
+  assert.equal(cache.getOrCompile(m1), sharedMod1);
+  assert.equal(compiles, 0);
+  assert.equal(cache.getStats().lazyMaterializations, 0);
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
+  assert.equal(cache.getStats().hits, 2);
+
+  await cache.close();
+});
