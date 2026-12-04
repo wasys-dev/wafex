@@ -2965,3 +2965,77 @@ test("prepare-acceptance-variant.py --interactive forwards --interactive to d3d1
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --pre-check with --include-wow64 reports autoGrowRequired and succeeds when auto-grow fits host free space", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-precheck-autogrow-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir); // 4 MiB ext4
+    const debPkg = path.join(tmpDir, "deb-pkg");
+    const i386Dir = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386Dir, { recursive: true });
+    fs.writeFileSync(path.join(debPkg, "DEBIAN/control"), "Package: libwine\nVersion: 9.0\nArchitecture: i386\nDescription: test\n");
+    const bigDll = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(4 * 1024 * 1024, 0x41)]);
+    fs.writeFileSync(path.join(i386Dir, "ntdll.dll"), bigDll);
+    const wow64Deb = path.join(tmpDir, "libwine_9.0_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debPkg, wow64Deb], { stdio: "pipe" });
+
+    const dryOut = path.join(tmpDir, "wow64-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          dryOut,
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "console",
+          "--include-wow64",
+          "--wow64-deb",
+          wow64Deb,
+          "--pre-check",
+          "--dry-run",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(drySummary.preCheck.ok, true);
+    assert.equal(drySummary.preCheck.autoGrowRequired, true);
+    assert.ok(drySummary.preCheck.autoGrowBytes > 0);
+    assert.ok(drySummary.preCheck.requiredInjectionBytes > drySummary.preCheck.freeBytesInsideImage);
+
+    const realOut = path.join(tmpDir, "wow64-real.ext4");
+    const realSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          realOut,
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "console",
+          "--include-wow64",
+          "--wow64-deb",
+          wow64Deb,
+          "--pre-check",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(realSummary.preCheck.ok, true);
+    assert.equal(realSummary.preCheck.autoGrowRequired, true);
+    assert.ok(fs.statSync(realOut).size > fs.statSync(baseImg).size);
+    const st = debugfsStat(realOut, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll");
+    assert.ok(st.includes(`Size: ${bigDll.byteLength}`), `expected Size: ${bigDll.byteLength}, got:\n${st}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
