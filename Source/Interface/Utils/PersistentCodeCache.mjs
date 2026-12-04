@@ -4,6 +4,7 @@
 
 const FNV_OFFSET_32 = 0x811c9dc5;
 const FNV_PRIME_32 = 0x01000193;
+const HAS_SHARED_ARRAY_BUFFER = typeof SharedArrayBuffer === "function";
 
 function readU32LE(bytes, offset) {
   return (
@@ -754,7 +755,7 @@ export function createPersistentCodeCache({
       Number.isFinite(rawConcurrency) && rawConcurrency > 0
         ? Math.floor(rawConcurrency)
         : 4;
-    const candidates = selectPrecompileCandidates(mem, limit);
+    const candidates = selectPrecompileEntries(mem, limit);
     if (candidates.length === 0) return 0;
 
     let nextIndex = 0;
@@ -767,12 +768,12 @@ export function createPersistentCodeCache({
         if (idx >= candidates.length) break;
         const candidate = candidates[idx];
         const key = candidate.hash;
-        const memEntry = key !== undefined && key !== null ? mem.get(key) : null;
-        if (!memEntry || memEntry.module !== null) continue;
+        const memEntry = candidate.entry;
+        if (!memEntry || memEntry.module !== null || mem.get(key) !== memEntry) continue;
         const compileBytes = memEntry.packedU8
           ? memEntry.packedU8.slice(memEntry.packedOff, memEntry.packedOff + memEntry.byteLength)
           : memEntry.bytes
-            ? typeof SharedArrayBuffer !== "undefined" && memEntry.bytes.buffer instanceof SharedArrayBuffer
+            ? HAS_SHARED_ARRAY_BUFFER && memEntry.bytes.buffer instanceof SharedArrayBuffer
               ? new Uint8Array(memEntry.bytes)
               : memEntry.bytes
             : null;
@@ -1644,12 +1645,7 @@ export function createPersistentCodeCache({
   };
 }
 
-/**
- * Prioritize uncompiled hydrated/cached Wasm entries for background
- * precompilation by hit count (descending) then byte size (descending),
- * capped at `limit` (default 256).
- */
-export function selectPrecompileCandidates(entries, limit = 256) {
+function selectPrecompileEntries(entries, limit = 256) {
   const cap = Number.isFinite(limit) ? Math.floor(limit) : 256;
   if (!entries || cap <= 0) return [];
   const list = [];
@@ -1696,5 +1692,22 @@ export function selectPrecompileCandidates(entries, limit = 256) {
   if (list.length > cap) {
     list.length = cap;
   }
-  return list.map((c) => (c.hash !== undefined && c.hash !== null ? { ...c.entry, hash: c.hash } : c.entry));
+  return list;
+}
+
+/**
+ * Prioritize uncompiled hydrated/cached Wasm entries for background
+ * precompilation by hit count (descending) then byte size (descending),
+ * capped at `limit` (default 256).
+ */
+export function selectPrecompileCandidates(entries, limit = 256) {
+  const list = selectPrecompileEntries(entries, limit);
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    list[i] =
+      c.hash !== undefined && c.hash !== null && c.entry.hash !== c.hash
+        ? { ...c.entry, hash: c.hash }
+        : c.entry;
+  }
+  return list;
 }
