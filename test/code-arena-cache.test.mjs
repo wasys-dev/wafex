@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
+import { inspectGeneratedCode } from "../Source/Interface/Utils/GeneratedCodeModule.mjs";
 import {
   createPersistentCodeCache,
   createWasmModuleGcNudger,
@@ -6482,4 +6483,56 @@ test("PersistentCodeCache evictIdleModules drops stale modules while preserving 
   assert.equal(aStats.gcStats.released, 1);
   assert.equal(arena.release(lease), true);
   arena.close();
+});
+
+test("inspectGeneratedCode validates without subarray allocations and enforces 64-bit limits + bounds", () => {
+  const validMod = makeWasm64Module(5n);
+  const origSubarray = Uint8Array.prototype.subarray;
+  let subarrayCalls = 0;
+  Uint8Array.prototype.subarray = function (...args) {
+    subarrayCalls += 1;
+    return origSubarray.apply(this, args);
+  };
+  try {
+    inspectGeneratedCode(validMod, 1);
+    assert.equal(subarrayCalls, 0);
+  } finally {
+    Uint8Array.prototype.subarray = origSubarray;
+  }
+
+  // Construct a minimal module with memory64 maximum >= 2^32 (5-byte u64 LEB128: 0x80 0x80 0x80 0x80 0x10).
+  const sec = (id, payload) => [id, ...uleb(payload.length), ...payload];
+  const str = (s) => [s.length, ...[...s].map((c) => c.charCodeAt(0))];
+  const modWith64Max = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...sec(1, [1, 0x60, 1, 0x7e, 1, 0x7e]),
+    ...sec(2, [
+      2,
+      ...str("env"), ...str("memory"), 2, 7, 0x00, 0x80, 0x80, 0x80, 0x80, 0x10,
+      ...str("env"), ...str("__indirect_function_table"), 1, 0x70, 4, 0x00,
+    ]),
+    ...sec(3, [1, 0]),
+    ...sec(7, [1, ...str("b0"), 0, 0]),
+    ...sec(10, [1, 4, 0, 0x20, 0, 0x0b]),
+  ]);
+  inspectGeneratedCode(modWith64Max, 1);
+
+  assert.throws(() => inspectGeneratedCode(null, 1), /expected Uint8Array/);
+  assert.throws(() => inspectGeneratedCode(validMod.slice(0, validMod.byteLength - 1), 1), /truncated payload/);
+
+  // Overflowing u64 LEB128 (10th byte > 1) must be rejected.
+  const badU64Mod = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...sec(1, [1, 0x60, 1, 0x7e, 1, 0x7e]),
+    ...sec(2, [
+      2,
+      ...str("env"), ...str("memory"), 2, 7, 0x00,
+      0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02,
+      ...str("env"), ...str("__indirect_function_table"), 1, 0x70, 4, 0x00,
+    ]),
+    ...sec(3, [1, 0]),
+    ...sec(7, [1, ...str("b0"), 0, 0]),
+    ...sec(10, [1, 4, 0, 0x20, 0, 0x0b]),
+  ]);
+  assert.throws(() => inspectGeneratedCode(badU64Mod, 1), /u64 overflow/);
 });
