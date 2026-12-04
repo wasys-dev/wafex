@@ -2591,3 +2591,99 @@ test("OpfsBlockDevice and OpfsBlockWorker track dirtySinceFlush to skip flush() 
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+
+test("OpfsBlockDevice tracks snapshot uid and monotonic writeGeneration across sealSnapshot() and writes", async () => {
+  const capacity = 65536;
+  const backing = new Uint8Array(capacity);
+  let flushCalls = 0;
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => backing.byteLength,
+            truncate() {},
+            read(dst, { at }) {
+              dst.set(backing.subarray(at, at + dst.byteLength));
+              return dst.byteLength;
+            },
+            write(src, { at }) {
+              backing.set(src, at);
+              return src.byteLength;
+            },
+            flush() {
+              flushCalls += 1;
+            },
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  // 1. Default generated uid + initial writeGeneration = 0
+  const devAuto = await createOpfsBlockDevice({
+    name: "snap-auto.img",
+    capacity,
+    storageRoot,
+  });
+  const s0 = devAuto.getSnapshotState();
+  assert.equal(typeof s0.uid, "string");
+  assert.ok(s0.uid.length > 0);
+  assert.equal(s0.writeGeneration, 0);
+  assert.equal(s0.capacity, capacity);
+  assert.equal(s0.dirtySinceFlush, false);
+  assert.equal(s0.sealed, false);
+  await devAuto.close();
+
+  // 2. Explicit uid + writeGeneration across seal -> write -> seal -> writeZeroes -> seal
+  const dev = await createOpfsBlockDevice({
+    name: "snap-explicit.img",
+    capacity,
+    storageRoot,
+    uid: "disk-uid-199",
+    writeGeneration: 5,
+  });
+  assert.equal(dev.getSnapshotState().uid, "disk-uid-199");
+  assert.equal(dev.getSnapshotState().writeGeneration, 5);
+
+  // Writes before first sealSnapshot() keep writeGeneration at 5
+  await dev.write(0, new Uint8Array(512).fill(0x11));
+  await dev.write(512, new Uint8Array(512).fill(0x22));
+  assert.equal(dev.getSnapshotState().writeGeneration, 5);
+
+  // sealSnapshot() flushes dirty pages and returns { uid, writeGeneration }
+  const snap1 = await dev.sealSnapshot();
+  assert.deepEqual(snap1, { uid: "disk-uid-199", writeGeneration: 5 });
+  assert.equal(flushCalls, 1);
+  assert.equal(dev.getSnapshotState().sealed, true);
+  assert.equal(dev.getSnapshotState().dirtySinceFlush, false);
+
+  // Repeated sealSnapshot() without writes does not advance writeGeneration or re-flush
+  const snap1b = await dev.sealSnapshot();
+  assert.deepEqual(snap1b, { uid: "disk-uid-199", writeGeneration: 5 });
+  assert.equal(flushCalls, 1);
+
+  // 0-byte write does not advance writeGeneration
+  assert.equal(await dev.write(0, new Uint8Array(0)), 0);
+  assert.equal(dev.getSnapshotState().writeGeneration, 5);
+  assert.equal(dev.getSnapshotState().sealed, true);
+
+  // Non-empty write after sealSnapshot() increments writeGeneration before mutating disk
+  await dev.write(0, new Uint8Array(512).fill(0x33));
+  assert.equal(dev.getSnapshotState().writeGeneration, 6);
+  assert.equal(dev.getSnapshotState().sealed, false);
+
+  const snap2 = await dev.sealSnapshot();
+  assert.deepEqual(snap2, { uid: "disk-uid-199", writeGeneration: 6 });
+  assert.equal(flushCalls, 2);
+
+  // writeZeroes after sealSnapshot() also increments writeGeneration
+  await dev.writeZeroes(512, 512);
+  assert.equal(dev.getSnapshotState().writeGeneration, 7);
+  assert.equal(dev.getStats().writeGeneration, 7);
+
+  await dev.close();
+  await assert.rejects(() => dev.sealSnapshot(), /closed/);
+});
