@@ -4674,3 +4674,66 @@ print("CDP_RETRY_OK")
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py extract_startup_split_summary computes sub-stage ms from [+ ...] timestamps", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-w228b-"));
+  try {
+    const evalJson = path.join(dir, "startup-split-ts.eval.json");
+    const jsonOut = path.join(dir, "startup-split-ts.summary.json");
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "startup-split",
+        result: "PASS",
+        app_exit: 0,
+        page_errors: [],
+        markers: [
+          "SPLIT_NOOP_LAUNCH",
+          "SPLIT_NOOP_ENTRY",
+          "SPLIT_NOOP_EXIT",
+          "SPLIT_WIN_LAUNCH",
+          "SPLIT_WIN_ENTRY",
+          "SPLIT_WIN_CREATEWIN_OK",
+          "SPLIT_WIN_FIRST_MSG_OK",
+          "SPLIT_WIN_EXIT",
+          "STARTUP_SPLIT_OK",
+        ],
+        console_text: [
+          "[+10.000s] SPLIT_NOOP_LAUNCH ts_ms=10000",
+          "[+ 14.250s] SPLIT_NOOP_ENTRY",
+          "[+14.500s] SPLIT_NOOP_EXIT status=0 ts_ms=14500 dt_ms=4500",
+          "[+15.000s] SPLIT_WIN_LAUNCH ts_ms=15000",
+          "[+415.000s] SPLIT_WIN_ENTRY",
+          "[+416.500s] SPLIT_WIN_CREATEWIN_OK",
+          "[+416.750s] SPLIT_WIN_FIRST_MSG_OK",
+          "[+417.000s] SPLIT_WIN_EXIT status=0 ts_ms=417000 dt_ms=402000",
+          "[+417.100s] STARTUP_SPLIT_OK ts_ms=417100 noop_ms=4500 win_ms=402000",
+          "DXVK_APP_EXIT=0",
+          "::vm-test::pass",
+        ].join("\n"),
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "startup-split", "--json-out", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(summary.ok, true);
+    assert.deepEqual(summary.startup_split, {
+      noop_ms: 4500,
+      win_ms: 402000,
+      ok: true,
+      win_overhead_ms: 397500,
+      split_noop_entry_ms: 4250,
+      split_win_pre_entry_ms: 400000,
+      split_win_createwin_ms: 1500,
+      split_win_first_msg_ms: 250,
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
