@@ -2790,6 +2790,7 @@ test("summarize-acceptance-runs.py extracts hostHydrateStats sharedHits, compile
               compiledModuleShares: 1200,
               compiledModuleFallbacks: 2,
               precompiledModules: 256,
+              precompileMs: 189.5,
               lastRowCount: 24576,
               lastHydrateMs: 450.0,
             },
@@ -2810,8 +2811,9 @@ test("summarize-acceptance-runs.py extracts hostHydrateStats sharedHits, compile
     assert.equal(row.host_hydrate_compiled_module_shares, 1200);
     assert.equal(row.host_hydrate_compiled_module_fallbacks, 2);
     assert.equal(row.host_hydrate_precompiled_modules, 256);
+    assert.equal(row.host_hydrate_precompile_ms, 189.5);
     const md = fs.readFileSync(mdOut, "utf8");
-    assert.match(md, /\| 23\/1\/22\/24576r\/450ms\/ttl=0\/reb=1\/mod=1200\/2\/pre=256 \|/);
+    assert.match(md, /\| 23\/1\/22\/24576r\/450ms\/ttl=0\/reb=1\/mod=1200\/2\/pre=256\/preMs=189\.5 \|/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

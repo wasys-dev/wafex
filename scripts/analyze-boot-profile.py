@@ -1530,6 +1530,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             ("compiledModuleShares", "host_hydrate_compiled_module_shares", "shares"),
             ("compiledModuleFallbacks", "host_hydrate_compiled_module_fallbacks", "fallbacks"),
             ("precompiledModules", "host_hydrate_precompiled_modules", "modules"),
+            ("precompileMs", "host_hydrate_precompile_ms", "ms"),
         ):
             if hh_k in b_hh or hh_k in o_hh:
                 rows.append(metric_row(m_name, b_hh.get(hh_k), o_hh.get(hh_k), unit))
@@ -1996,7 +1997,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                         f"lastRowCount=`{hs.get('lastRowCount')}`, lastHydrateMs=`{hs.get('lastHydrateMs')}`, "
                         f"errors=`{hs.get('errors')}`, ttlEvictions=`{hs.get('ttlEvictions')}`"
                     )
-                    for extra_k in ("packedRebuilds", "compiledModuleShares", "compiledModuleFallbacks", "precompiledModules"):
+                    for extra_k in ("packedRebuilds", "compiledModuleShares", "compiledModuleFallbacks", "precompiledModules", "precompileMs"):
                         if extra_k in hs:
                             hs_line += f", {extra_k}=`{hs.get(extra_k)}`"
                     lines.append(hs_line)
@@ -2122,6 +2123,7 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
                 ("compiledModuleShares", "modShares"),
                 ("compiledModuleFallbacks", "modFallbacks"),
                 ("precompiledModules", "precomp"),
+                ("precompileMs", "precompMs"),
             )
             if k in b_hh
         )
@@ -2132,6 +2134,7 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
                 ("compiledModuleShares", "modShares"),
                 ("compiledModuleFallbacks", "modFallbacks"),
                 ("precompiledModules", "precomp"),
+                ("precompileMs", "precompMs"),
             )
             if k in o_hh
         )
