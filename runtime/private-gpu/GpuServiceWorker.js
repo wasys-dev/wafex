@@ -31,6 +31,8 @@ let activeWebgpuCtx = null;
 let activeWgpuCanvas = null;
 let activeGlCanvas = null;
 const attachedPorts = new Set();
+const portContexts = new Map();
+const portCtrlSabs = new Map();
 const bitmapTransfer = [null];
 const frameBitmapMsg = {
   type: "gpu_frame_bitmap",
@@ -376,9 +378,23 @@ function getCtrlView(sab) {
   return view;
 }
 
-function handleRpc(bridge, req) {
+function notifyCtrl(ctrl, rc) {
+  Atomics.store(ctrl, 1, rc | 0);
+  Atomics.store(ctrl, 0, 1);
+  Atomics.notify(ctrl, 0);
+}
+
+function handleRpc(bridge, req, port) {
   if (!req || !req.ctrl || req.ctrl.byteLength < 8) return;
   const ctrl = getCtrlView(req.ctrl);
+  if (port) {
+    let sabs = portCtrlSabs.get(port);
+    if (!sabs) {
+      sabs = new Set();
+      portCtrlSabs.set(port, sabs);
+    }
+    sabs.add(req.ctrl);
+  }
   let rc = -22;
   try {
     const fns = gpuFns ?? bridge.imports.fex_gpu_v1;
@@ -395,9 +411,20 @@ function handleRpc(bridge, req) {
           req.stagingBytes,
           req.memory,
         );
+        if (rc > 0 && port) {
+          let ctxSet = portContexts.get(port);
+          if (!ctxSet) {
+            ctxSet = new Set();
+            portContexts.set(port, ctxSet);
+          }
+          ctxSet.add(rc);
+        }
         break;
       case "context_destroy":
         rc = fns.context_destroy(req.ctxHandle);
+        if (port) {
+          portContexts.get(port)?.delete(req.ctxHandle);
+        }
         ctrlViewCache.delete(req.ctrl);
         if (lastCtrlSab === req.ctrl) {
           lastCtrlSab = null;
@@ -412,9 +439,7 @@ function handleRpc(bridge, req) {
     console.warn("[fex-gpu-service] rpc error:", err);
     rc = -22;
   }
-  Atomics.store(ctrl, 1, rc | 0);
-  Atomics.store(ctrl, 0, 1);
-  Atomics.notify(ctrl, 0);
+  notifyCtrl(ctrl, rc);
 }
 
 function buildGpuStatus() {
@@ -450,6 +475,8 @@ function cleanupActiveBridge() {
     } catch {}
   }
   attachedPorts.clear();
+  portContexts.clear();
+  portCtrlSabs.clear();
   ctrlViewCache = new WeakMap();
   lastCtrlSab = null;
   lastCtrlView = null;
@@ -520,19 +547,37 @@ self.onmessage = async (event) => {
     msg.port.onmessage = (ev) => {
       if (!ev.data) return;
       if (shuttingDown || !gpuBridge) {
-        if (ev.data.ctrl) {
-          const ctrl = getCtrlView(ev.data.ctrl);
-          Atomics.store(ctrl, 1, -19);
-          Atomics.store(ctrl, 0, 1);
-          Atomics.notify(ctrl, 0);
+        if (ev.data.ctrl && ev.data.ctrl.byteLength >= 8) {
+          notifyCtrl(getCtrlView(ev.data.ctrl), -19);
         }
         return;
       }
-      handleRpc(bridge, ev.data);
+      handleRpc(bridge, ev.data, msg.port);
     };
     msg.port.start();
   } else if (msg.type === "detach_client" && msg.port) {
     attachedPorts.delete(msg.port);
+    const leakedCtxs = portContexts.get(msg.port);
+    if (leakedCtxs) {
+      const fns = gpuFns ?? gpuBridge?.imports?.fex_gpu_v1;
+      for (const ctxHandle of leakedCtxs) {
+        try {
+          fns?.context_destroy?.(ctxHandle);
+        } catch {}
+      }
+      portContexts.delete(msg.port);
+    }
+    const portSabs = portCtrlSabs.get(msg.port);
+    if (portSabs) {
+      for (const sab of portSabs) {
+        ctrlViewCache.delete(sab);
+        if (lastCtrlSab === sab) {
+          lastCtrlSab = null;
+          lastCtrlView = null;
+        }
+      }
+      portCtrlSabs.delete(msg.port);
+    }
     try {
       msg.port.onmessage = null;
       msg.port.close();
