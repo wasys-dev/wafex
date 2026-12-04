@@ -252,6 +252,7 @@ def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | Non
                 "post_round": None,
                 "hits": 0,
                 "misses": 0,
+                "sharedModuleHits": 0,
                 "totalCompileMs": 0.0,
                 "lazyMaterializations": 0,
                 "lazyMaterializeMs": 0.0,
@@ -287,6 +288,7 @@ def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | Non
                     "phase",
                     "hits",
                     "misses",
+                    "sharedModuleHits",
                     "hydratedEntries",
                     "hydratedMs",
                     "totalCompileMs",
@@ -299,6 +301,7 @@ def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | Non
             bucket["workers"].append(worker_rec)
             bucket["hits"] += int(item.get("hits") or 0)
             bucket["misses"] += int(item.get("misses") or 0)
+            bucket["sharedModuleHits"] += int(item.get("sharedModuleHits") or 0)
             bucket["totalCompileMs"] = round(bucket["totalCompileMs"] + float(item.get("totalCompileMs") or 0.0), 2)
             bucket["lazyMaterializations"] += int(item.get("lazyMaterializations") or 0)
             bucket["lazyMaterializeMs"] = round(bucket["lazyMaterializeMs"] + float(item.get("lazyMaterializeMs") or 0.0), 2)
@@ -948,6 +951,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "lazyMaterializations",
                 "lazyMaterializeMs",
                 "totalCompileMs",
+                "sharedModuleHits",
                 "bytesSaved",
                 "retainedBytes",
                 "gcStats",
@@ -1526,6 +1530,24 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 "ms",
             )
         )
+    def _extract_shared_mod_hits(rep: dict[str, Any], cc_sum: dict[str, Any]) -> int | None:
+        if isinstance(cc_sum.get("sharedModuleHits"), (int, float)) and not isinstance(cc_sum.get("sharedModuleHits"), bool):
+            return int(cc_sum["sharedModuleHits"])
+        cc_raw = rep.get("code_cache_stats")
+        if isinstance(cc_raw, list):
+            vals = [
+                int(e["sharedModuleHits"])
+                for e in cc_raw
+                if isinstance(e, dict) and isinstance(e.get("sharedModuleHits"), (int, float)) and not isinstance(e.get("sharedModuleHits"), bool)
+            ]
+            if vals:
+                return max(vals)
+        return None
+
+    b_smh = _extract_shared_mod_hits(baseline, b_cc)
+    o_smh = _extract_shared_mod_hits(optimized, o_cc)
+    if b_smh is not None or o_smh is not None:
+        rows.append(metric_row("code_cache_shared_module_hits", b_smh, o_smh, "hits"))
     b_gc = b_cc.get("gcStats") if isinstance(b_cc.get("gcStats"), dict) else {}
     o_gc = o_cc.get("gcStats") if isinstance(o_cc.get("gcStats"), dict) else {}
     if b_gc or o_gc:
@@ -2016,6 +2038,8 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 cc_line += f", retainedBytes=`{cc.get('retainedBytes')}`"
             if "totalCompileMs" in cc:
                 cc_line += f", totalCompileMs=`{cc.get('totalCompileMs')}`"
+            if "sharedModuleHits" in cc:
+                cc_line += f", sharedModuleHits=`{cc.get('sharedModuleHits')}`"
             lines.append(cc_line)
             if isinstance(cc.get("gcStats"), dict):
                 gs = cc["gcStats"]
