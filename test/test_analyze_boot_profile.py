@@ -1161,6 +1161,46 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         plain_rep = mod.parse_boot_log_text("[+10.000s] WINE_READY_OK=1 reason=explorer-desktop\n")
         self.assertIsNone(plain_rep["startup_split"])
 
+    def test_compare_startup_split_reports_and_markdown(self):
+        base_log = "\n".join(
+            [
+                "[+45.000s] WINE_READY_OK=1 reason=explorer-desktop",
+                "[+45.100s] SPLIT_NOOP_LAUNCH ts_ms=45100",
+                "[+65.100s] [APP] SPLIT_NOOP_ENTRY",
+                "[+65.200s] SPLIT_NOOP_EXIT status=0 ts_ms=65200 dt_ms=20100",
+                "[+65.300s] SPLIT_WIN_LAUNCH ts_ms=65300",
+                "[+85.300s] [APP] SPLIT_WIN_ENTRY",
+                "[+105.300s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                "[+106.300s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                "[+106.400s] SPLIT_WIN_EXIT status=0 ts_ms=106400 dt_ms=41100",
+                "[+106.410s] STARTUP_SPLIT_OK=1 ts_ms=106410 noop_ms=20100 win_ms=41100",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "[+30.000s] WINE_READY_OK=1 reason=explorer-desktop",
+                "[+30.100s] SPLIT_NOOP_LAUNCH ts_ms=30100",
+                "[+40.100s] [APP] SPLIT_NOOP_ENTRY",
+                "[+40.200s] SPLIT_NOOP_EXIT status=0 ts_ms=40200 dt_ms=10100",
+                "[+40.300s] SPLIT_WIN_LAUNCH ts_ms=40300",
+                "[+50.300s] [APP] SPLIT_WIN_ENTRY",
+                "[+60.300s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                "[+60.800s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                "[+60.900s] SPLIT_WIN_EXIT status=0 ts_ms=60900 dt_ms=20600",
+                "[+60.910s] STARTUP_SPLIT_OK=1 ts_ms=60910 noop_ms=10100 win_ms=20600",
+            ]
+        )
+        comp = mod.compare_reports(mod.parse_boot_log_text(base_log), mod.parse_boot_log_text(opt_log))
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["startup_split_noop_ms"]["delta"], -10000)
+        self.assertEqual(rows["startup_split_win_ms"]["delta"], -20500)
+        self.assertEqual(rows["startup_split_win_overhead_ms"]["delta"], -10500)
+        self.assertEqual(comp["startup_split"]["optimized"]["win_overhead_ms"], 10500)
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("`startup_split_noop_ms`", md)
+        self.assertIn("- startup_split:", md)
+        self.assertIn("win_overhead_ms=10500", md)
+
 
 if __name__ == "__main__":
     unittest.main()

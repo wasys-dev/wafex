@@ -2240,3 +2240,41 @@ test("summarize-acceptance-runs.py aggregates per-round codeCacheStats lists and
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts and renders startup_split timing and badge", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-startup-split-"));
+  try {
+    const spJson = path.join(dir, "startup-split.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      spJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "startup-split",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 0,
+        startup_split: { ok: true, noop_ms: 17400, win_ms: 33800, win_overhead_ms: 16400 },
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 0 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, spJson, "--markdown-out", mdOut, "--out-json", jsonOut], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.rows[0].startup_split.noop_ms, 17400);
+    assert.equal(agg.rows[0].startup_split.win_ms, 33800);
+    assert.equal(agg.rows[0].startup_split.win_overhead_ms, 16400);
+    const byCat = Object.fromEntries(agg.category_dashboard.map((c) => [c.category, c]));
+    assert.ok(byCat["Startup Split"]);
+    assert.equal(byCat["Startup Split"].passed, 1);
+    assert.ok(agg.profile_badges.some((b) => JSON.stringify(b).includes("startup-split:PASS(noop=17400ms/win=33800ms/ovh=16400ms)")));
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| startup_split \(noop\/win\/ovh\) \| ok \|/);
+    assert.match(md, /\| noop=17400ms\/win=33800ms\/ovh=16400ms \| PASS \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

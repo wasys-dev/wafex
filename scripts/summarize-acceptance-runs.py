@@ -453,6 +453,9 @@ def extract_run_row(
     audio_info = _extract_audio_probe_info(summary)
     if audio_info is not None:
         row["audio_probe"] = audio_info
+    sp = summary.get("startup_split") if isinstance(summary.get("startup_split"), dict) else summary.get("startupSplit")
+    if isinstance(sp, dict) and sp:
+        row["startup_split"] = dict(sp)
     wow64_mode = summary.get("wow64_mode") or summary.get("wow64Mode")
     if isinstance(wow64_mode, str) and wow64_mode.strip():
         row["wow64_mode"] = wow64_mode.strip()
@@ -515,6 +518,7 @@ CATEGORY_PROFILES: tuple[tuple[str, set[str]], ...] = (
     ("D3D9 3D", {"d3d9-triangle", "d3d9-cube"}),
     ("D3D11 3D", {"d3d11-probe", "d3d11-triangle", "d3d11-cube", "d3d11-scene"}),
     ("WoW64 / Input / Audio", {"wow64-probe", "input-probe", "audio-probe"}),
+    ("Startup Split", {"startup-split"}),
 )
 
 
@@ -566,6 +570,10 @@ def _build_profile_badges(rows: list[dict[str, object]]) -> list[dict[str, objec
             wm = latest.get("wow64_mode")
             if isinstance(wm, str) and wm:
                 details.append(f"mode={wm}")
+        elif prof == "startup-split":
+            sp_cell = _format_startup_split_cell(latest.get("startup_split"))
+            if sp_cell != "-":
+                details.append(sp_cell)
         badge = f"{prof}:{status}" + (f"({','.join(details)})" if details else "")
         badges.append(
             {
@@ -817,6 +825,24 @@ def _format_audio_probe_cell(audio: object) -> str:
     return "/".join(parts) if parts else "-"
 
 
+def _format_startup_split_cell(sp: object) -> str:
+    if not isinstance(sp, dict):
+        return "-"
+    noop_ms = sp.get("noop_ms")
+    win_ms = sp.get("win_ms")
+    ovh_ms = sp.get("win_overhead_ms")
+    if ovh_ms is None and isinstance(noop_ms, (int, float)) and isinstance(win_ms, (int, float)):
+        ovh_ms = win_ms - noop_ms
+    parts: list[str] = []
+    if noop_ms is not None:
+        parts.append(f"noop={noop_ms}ms")
+    if win_ms is not None:
+        parts.append(f"win={win_ms}ms")
+    if ovh_ms is not None:
+        parts.append(f"ovh={ovh_ms}ms")
+    return "/".join(parts) if parts else "-"
+
+
 def format_markdown_report(
     entries: list[tuple[str, dict[str, object]]],
     title: str = "DXVK Acceptance Summary",
@@ -852,6 +878,7 @@ def format_markdown_report(
         isinstance(row.get("input_summary"), dict) or (isinstance(row.get("input_status"), str) and row["input_status"])
         for row in rows
     )
+    has_startup_split = any(isinstance(row.get("startup_split"), dict) for row in rows)
 
     headers = ["run", "profile", "mode", "expect_negative", "rounds", "app_exit", "gpu_presents", "nonBgCount"]
     aligns = ["---", "---", "---", "---", "---:", "---:", "---:", "---"]
@@ -884,6 +911,9 @@ def format_markdown_report(
         aligns.append("---")
     if has_input_probe:
         headers.append("input_probe")
+        aligns.append("---")
+    if has_startup_split:
+        headers.append("startup_split (noop/win/ovh)")
         aligns.append("---")
     headers.append("ok")
     aligns.append("---")
@@ -926,6 +956,8 @@ def format_markdown_report(
             cells.append(_format_audio_probe_cell(row.get("audio_probe")))
         if has_input_probe:
             cells.append(_format_input_probe_cell(row))
+        if has_startup_split:
+            cells.append(_format_startup_split_cell(row.get("startup_split")))
         cells.append(ok_str)
         lines.append("| " + " | ".join(cells) + " |")
     lines.extend(["", f"**Total:** {agg['passed']}/{agg['total']} passed ({agg['failed']} failed)"])

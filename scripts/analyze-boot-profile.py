@@ -971,6 +971,13 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         comp["audio_probe"] = {"baseline": baseline.get("audio_probe"), "optimized": optimized.get("audio_probe")}
     if baseline.get("input_probe") is not None or optimized.get("input_probe") is not None:
         comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
+    b_sp = baseline.get("startup_split") or {}
+    o_sp = optimized.get("startup_split") or {}
+    if b_sp or o_sp:
+        rows.append(metric_row("startup_split_noop_ms", b_sp.get("noop_ms"), o_sp.get("noop_ms"), "ms"))
+        rows.append(metric_row("startup_split_win_ms", b_sp.get("win_ms"), o_sp.get("win_ms"), "ms"))
+        rows.append(metric_row("startup_split_win_overhead_ms", b_sp.get("win_overhead_ms"), o_sp.get("win_overhead_ms"), "ms"))
+        comp["startup_split"] = {"baseline": baseline.get("startup_split"), "optimized": optimized.get("startup_split")}
     b_traps = len(baseline.get("wasm_traps") or [])
     o_traps = len(optimized.get("wasm_traps") or [])
     if b_traps > 0 or o_traps > 0:
@@ -1297,6 +1304,14 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         lines.append(
             f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}` -> "
             f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}`"
+        )
+    sp_comp = comp.get("startup_split")
+    if isinstance(sp_comp, dict):
+        b_sp = sp_comp.get("baseline") or {}
+        o_sp = sp_comp.get("optimized") or {}
+        lines.append(
+            f"- startup_split: `ok={b_sp.get('ok')}, noop_ms={b_sp.get('noop_ms')}, win_ms={b_sp.get('win_ms')}, win_overhead_ms={b_sp.get('win_overhead_ms')}` -> "
+            f"`ok={o_sp.get('ok')}, noop_ms={o_sp.get('noop_ms')}, win_ms={o_sp.get('win_ms')}, win_overhead_ms={o_sp.get('win_overhead_ms')}`"
         )
     wt_comp = comp.get("wasm_traps")
     if isinstance(wt_comp, dict):
