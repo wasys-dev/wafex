@@ -11,8 +11,10 @@
 #include <cassert>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
+#include <string>
 
 namespace FEXCore::CPU {
 WasmGuestExecutionScope::WasmGuestExecutionScope(FEXCore::Core::CpuStateFrame* Frame) noexcept
@@ -192,6 +194,41 @@ int main() {
     assert(SnapshotAS.PrepareMappings(Valid, Prep) == 0);
     assert(SnapshotAS.PublishMappings(std::move(Prep)) == 0);
     assert(SnapshotAS.CaptureMappings(Out) == 0 && Out.size() == 2);
+  }
+
+  // 14. GuestProcessMemory / GuestProcessName / GuestProcessQuery stack fast-path & zero-heap checks.
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+
+    const std::string ProcMemSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessMemory.cpp");
+    assert(ProcMemSrc.find("constexpr std::size_t FastIovCount = 8;") != std::string::npos);
+    assert(ProcMemSrc.find("LocalStack") != std::string::npos);
+    assert(ProcMemSrc.find("RemoteStack") != std::string::npos);
+    assert(ProcMemSrc.find("std::vector") == std::string::npos);
+
+    const std::string ProcNameSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessName.cpp");
+    assert(ProcNameSrc.find("constexpr std::size_t LinuxTaskCommLen = 16;") != std::string::npos);
+    assert(ProcNameSrc.find("std::array<char, LinuxTaskCommLen> HostName {};") != std::string::npos);
+    assert(ProcNameSrc.find("std::malloc") == std::string::npos);
+    assert(ProcNameSrc.find("std::vector") == std::string::npos);
+
+    const std::string ProcQuerySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessQuery.cpp");
+    assert(ProcQuerySrc.find("std::malloc") == std::string::npos);
+    assert(ProcQuerySrc.find("std::vector") == std::string::npos);
   }
 
   return 0;
