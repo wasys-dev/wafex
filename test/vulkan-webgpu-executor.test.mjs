@@ -9308,3 +9308,62 @@ test("VulkanWebGPUExecutor reuses viewport/scissor/VB scratch and guards out-of-
   assert.deepEqual(vbSets, [[0, 0], [0, 16]]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor COPY_BUFFER_TO_IMAGE uses MRU buffer/image lookup and avoids subarray on full shadow", () => {
+  const writeTexCalls = [];
+  const copyTexToTexCalls = [];
+  const mockDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createSampler: () => ({}),
+    createTexture: (desc) => ({ desc, createView: () => ({ desc }), destroy: () => {} }),
+    createBuffer: (desc) => ({ size: desc.size, destroy: () => {} }),
+    createBindGroup: (desc) => ({ desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, size) => copyTexToTexCalls.push({ src, dst, size }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeTexture: (dst, data, layout, size) => writeTexCalls.push({ dst, byteLength: data.byteLength, layout, size }),
+      writeBuffer: () => {},
+      submit: () => {},
+    },
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDevice });
+  const pixels = new Uint8Array(8 * 8 * 4).fill(0x77);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: pixels.byteLength, usage: 0x05 },
+    { type: FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, bufferId: 1, dstOffset: 0, data: pixels },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 8, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x16, samples: 1, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 8, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 43, usage: 0x16, samples: 1, flags: 0 },
+  ]);
+
+  const hitsBefore = ex.getStats().mruBufferHits;
+  const OrigSubarray = Uint8Array.prototype.subarray;
+  let subarrayCalls = 0;
+  Uint8Array.prototype.subarray = function (...args) {
+    subarrayCalls += 1;
+    return OrigSubarray.apply(this, args);
+  };
+  try {
+    ex.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 10, width: 8, height: 8, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 32, rowsPerImage: 8 },
+      { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 10, dstImageId: 11, width: 8, height: 8, srcX: 0, srcY: 0, dstX: 0, dstY: 0 },
+    ]);
+  } finally {
+    Uint8Array.prototype.subarray = OrigSubarray;
+  }
+
+  assert.equal(subarrayCalls, 0);
+  assert.ok(ex.getStats().mruBufferHits > hitsBefore);
+  assert.equal(writeTexCalls.length, 1);
+  assert.equal(writeTexCalls[0].byteLength, pixels.byteLength);
+  // rgba8unorm (37) -> rgba8unorm-srgb (43) shares base format via stripSrgbSuffix and uses copyTextureToTexture
+  assert.equal(copyTexToTexCalls.length, 1);
+  ex.destroy();
+});
