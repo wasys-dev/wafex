@@ -67,16 +67,34 @@ export function isZeroPage(bytes, offset = 0, len = bytes.byteLength - offset) {
   let i = offset;
   const end = offset + len;
   const absOff = bytes.byteOffset + offset;
-  if ((absOff % 4) === 0 && len >= 4) {
-    const wordCount = Math.floor(len / 4);
+  if ((absOff & 3) === 0 && len >= 4) {
+    const wordCount = len >>> 2;
     const words = new Uint32Array(bytes.buffer, absOff, wordCount);
     for (let w = 0; w < wordCount; w++) {
       if (words[w] !== 0) return false;
     }
-    i = offset + wordCount * 4;
+    i = offset + (wordCount << 2);
   }
   for (; i < end; i++) {
     if (bytes[i] !== 0) return false;
+  }
+  return true;
+}
+
+function isZeroPageWithWords(src, words, pageStart, pageLen) {
+  let i = pageStart;
+  const end = pageStart + pageLen;
+  if (words !== null && (pageStart & 3) === 0 && pageLen >= 4) {
+    const wordStart = pageStart >>> 2;
+    const wordCount = pageLen >>> 2;
+    const wordEnd = wordStart + wordCount;
+    for (let w = wordStart; w < wordEnd; w++) {
+      if (words[w] !== 0) return false;
+    }
+    i = pageStart + (wordCount << 2);
+  }
+  for (; i < end; i++) {
+    if (src[i] !== 0) return false;
   }
   return true;
 }
@@ -89,13 +107,17 @@ function prepareEncodePlan(memoryBytes, meta = {}) {
     throw new RangeError("Snapshot pageSize must be a positive safe integer");
   }
 
+  const words =
+    (src.byteOffset & 3) === 0 && totalBytes >= 4
+      ? new Uint32Array(src.buffer, src.byteOffset, totalBytes >>> 2)
+      : null;
   const totalPages = Math.ceil(totalBytes / pageSize);
   const nonZeroIndices = [];
   let payloadBytes = 0;
   for (let p = 0; p < totalPages; p++) {
     const pageStart = p * pageSize;
     const pageLen = Math.min(pageSize, totalBytes - pageStart);
-    if (!isZeroPage(src, pageStart, pageLen)) {
+    if (!isZeroPageWithWords(src, words, pageStart, pageLen)) {
       nonZeroIndices.push(p);
       payloadBytes += pageLen;
     }

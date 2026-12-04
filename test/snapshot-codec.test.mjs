@@ -192,3 +192,33 @@ test("encodeMemorySnapshotCompressed and decodeMemorySnapshotCompressed compress
     globalThis.DecompressionStream = origDS;
   }
 });
+
+test("encodeMemorySnapshot scans pages with a single hoisted Uint32Array instead of per-page allocations", () => {
+  const pageSize = 4096;
+  const totalPages = 64;
+  const mem = new Uint8Array(pageSize * totalPages);
+  mem[5 * pageSize + 17] = 0x42;
+  mem[63 * pageSize + 4095] = 0x7f;
+
+  const OrigU32 = globalThis.Uint32Array;
+  let u32AllocsForMem = 0;
+  globalThis.Uint32Array = class TrackedU32 extends OrigU32 {
+    constructor(...args) {
+      super(...args);
+      if (args[0] === mem.buffer) {
+        u32AllocsForMem += 1;
+      }
+    }
+  };
+
+  try {
+    const encoded = encodeMemorySnapshot(mem, { pageSize });
+    assert.equal(u32AllocsForMem, 1);
+    const decoded = decodeMemorySnapshot(encoded);
+    assert.deepEqual(decoded.pages, [5, 63]);
+    assert.equal(decoded.memory[5 * pageSize + 17], 0x42);
+    assert.equal(decoded.memory[63 * pageSize + 4095], 0x7f);
+  } finally {
+    globalThis.Uint32Array = OrigU32;
+  }
+});
