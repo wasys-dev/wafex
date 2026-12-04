@@ -382,13 +382,8 @@ export function translateSpirvToWgsl(bytes, _info) {
   wgslCacheMisses++;
 
   const words = new Uint32Array(wordCountTotal);
-  if ((bytes.byteOffset & 3) === 0) {
-    words.set(new Uint32Array(bytes.buffer, bytes.byteOffset, wordCountTotal));
-  } else {
-    for (let i = 0, off = 0; i < wordCountTotal; i++, off += 4) {
-      words[i] = readU32LE(bytes, off);
-    }
-  }
+  const cachedBytes = new Uint8Array(words.buffer, words.byteOffset, words.byteLength);
+  cachedBytes.set(bytes);
 
   const names = new Map();
   const memberNames = new Map();
@@ -437,18 +432,22 @@ export function translateSpirvToWgsl(bytes, _info) {
 
     switch (op) {
       case OP.NAME:
+        if (wc < 3) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         names.set(words[pos + 1], decodeSpirvString(words, pos + 2, nextPos));
         break;
       case OP.MEMBER_NAME: {
+        if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         const sid = words[pos + 1];
         if (!memberNames.has(sid)) memberNames.set(sid, new Map());
         memberNames.get(sid).set(words[pos + 2], decodeSpirvString(words, pos + 3, nextPos));
         break;
       }
       case OP.EXT_INST_IMPORT:
+        if (wc < 3) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         extImports.set(words[pos + 1], decodeSpirvString(words, pos + 2, nextPos));
         break;
       case OP.ENTRY_POINT: {
+        if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         const execModel = words[pos + 1];
         const entryId = words[pos + 2];
         const name = decodeSpirvString(words, pos + 3, nextPos);
@@ -456,51 +455,79 @@ export function translateSpirvToWgsl(bytes, _info) {
         break;
       }
       case OP.EXECUTION_MODE:
+        if (wc < 3) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         if (words[pos + 2] === 17 && wc >= 6) {
           localSizes.set(words[pos + 1], [words[pos + 3], words[pos + 4], words[pos + 5]]);
         }
         break;
       case OP.DECORATE: {
+        if (wc < 3) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         const d = getDeco(words[pos + 1]);
         const kind = words[pos + 2];
-        if (kind === DECORATION.SPEC_ID) d.specId = words[pos + 3];
-        else if (kind === DECORATION.BLOCK) d.block = true;
+        if (kind === DECORATION.SPEC_ID) {
+          if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
+          d.specId = words[pos + 3];
+        } else if (kind === DECORATION.BLOCK) d.block = true;
         else if (kind === DECORATION.BUFFER_BLOCK) d.bufferBlock = true;
         else if (kind === DECORATION.NON_WRITABLE) d.nonWritable = true;
-        else if (kind === DECORATION.BUILTIN) d.builtIn = words[pos + 3];
-        else if (kind === DECORATION.LOCATION) d.location = words[pos + 3];
-        else if (kind === DECORATION.BINDING) d.binding = words[pos + 3];
-        else if (kind === DECORATION.DESCRIPTOR_SET) d.set = words[pos + 3];
+        else if (kind === DECORATION.BUILTIN) {
+          if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
+          d.builtIn = words[pos + 3];
+        } else if (kind === DECORATION.LOCATION) {
+          if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
+          d.location = words[pos + 3];
+        } else if (kind === DECORATION.BINDING) {
+          if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
+          d.binding = words[pos + 3];
+        } else if (kind === DECORATION.DESCRIPTOR_SET) {
+          if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
+          d.set = words[pos + 3];
+        }
         break;
       }
       case OP.MEMBER_DECORATE: {
+        if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         const d = getMemberDeco(words[pos + 1], words[pos + 2]);
         const kind = words[pos + 3];
         if (kind === DECORATION.NON_WRITABLE) d.nonWritable = true;
-        else if (kind === DECORATION.BUILTIN) d.builtIn = words[pos + 4];
-        else if (kind === DECORATION.LOCATION) d.location = words[pos + 4];
-        else if (kind === DECORATION.OFFSET) d.offset = words[pos + 4];
+        else if (kind === DECORATION.BUILTIN) {
+          if (wc < 5) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
+          d.builtIn = words[pos + 4];
+        } else if (kind === DECORATION.LOCATION) {
+          if (wc < 5) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
+          d.location = words[pos + 4];
+        } else if (kind === DECORATION.OFFSET) {
+          if (wc < 5) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
+          d.offset = words[pos + 4];
+        }
         break;
       }
       case OP.TYPE_VOID:
+        if (wc < 2) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "void" });
         break;
       case OP.TYPE_BOOL:
+        if (wc < 2) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "bool" });
         break;
       case OP.TYPE_INT:
+        if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "int", width: words[pos + 2], signed: words[pos + 3] !== 0 });
         break;
       case OP.TYPE_FLOAT:
+        if (wc < 3) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "float", width: words[pos + 2] });
         break;
       case OP.TYPE_VECTOR:
+        if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "vec", elem: words[pos + 2], count: words[pos + 3] });
         break;
       case OP.TYPE_MATRIX:
+        if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "mat", col: words[pos + 2], cols: words[pos + 3] });
         break;
       case OP.TYPE_IMAGE:
+        if (wc < 8) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], {
           kind: "image",
           sampledType: words[pos + 2],
@@ -513,24 +540,30 @@ export function translateSpirvToWgsl(bytes, _info) {
         });
         break;
       case OP.TYPE_SAMPLER:
+        if (wc < 2) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "sampler" });
         break;
       case OP.TYPE_SAMPLED_IMAGE:
+        if (wc < 3) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "sampled_image", imageType: words[pos + 2] });
         break;
       case OP.TYPE_ARRAY:
+        if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "array", elem: words[pos + 2], lenId: words[pos + 3] });
         break;
       case OP.TYPE_RUNTIME_ARRAY:
+        if (wc < 3) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "rarray", elem: words[pos + 2] });
         break;
       case OP.TYPE_STRUCT: {
+        if (wc < 2) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         const members = [];
         for (let i = pos + 2; i < nextPos; i++) members.push(words[i]);
         types.set(words[pos + 1], { kind: "struct", members });
         break;
       }
       case OP.TYPE_POINTER:
+        if (wc < 4) throw new Error(`SpirvToWgsl: truncated instruction at word ${pos}`);
         types.set(words[pos + 1], { kind: "ptr", storageClass: words[pos + 2], pointee: words[pos + 3] });
         break;
       case OP.TYPE_FUNCTION:
@@ -1653,9 +1686,10 @@ export function translateSpirvToWgsl(bytes, _info) {
   const wgsl = lines.join("\n") + "\n";
   const newEntry = {
     wgsl,
-    bytes: new Uint8Array(words.buffer, words.byteOffset, words.byteLength),
+    bytes: cachedBytes,
     words,
   };
+  if (wgslLruCache.has(cacheKey)) wgslLruCache.delete(cacheKey);
   wgslLruCache.set(cacheKey, newEntry);
   mruTailKey = cacheKey;
   lastCacheKey = cacheKey;
@@ -1705,7 +1739,7 @@ export function parseWgslResourceBindings(wgsl) {
     const type = m[8].replace(/\s+/g, " ").trim();
     results.push(Object.freeze({ group, binding, addrSpace, name, type, isPushConstant }));
   }
-  const frozen = Object.freeze(results);
+  const frozen = results.length === 0 ? EMPTY_WGSL_BINDINGS : Object.freeze(results);
   if (parsedBindingsCache.size >= MAX_WGSL_LRU_ENTRIES) {
     const oldest = parsedBindingsCache.keys().next().value;
     parsedBindingsCache.delete(oldest);
