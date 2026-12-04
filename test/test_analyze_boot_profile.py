@@ -2399,6 +2399,39 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("mode=d3d9-draw, probe_ok=False", comp_md)
         self.assertIn("mode=d3d11-draw, probe_ok=True", comp_md)
 
+    def test_fex_sigmask_parsing_and_compare_markdown(self):
+        base = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[fex-sigmask] lazy_skipped=100 strict_applied=40 lazy_applied=10 flushes=5 uncovered_bits=0x10",
+                    "[fex-sigmask] lazy_skipped=50 strict_applied=10 lazy_applied=5 flushes=2 uncovered_bits=0x200",
+                ]
+            )
+        )
+        opt = mod.parse_boot_log_text(
+            "[fex-sigmask] lazy_skipped=450 strict_applied=30 lazy_applied=20 flushes=8 uncovered_bits=0x4"
+        )
+        self.assertEqual(base["sigmask"]["processes"], 2)
+        self.assertEqual(base["sigmask"]["lazy_skipped"], 150)
+        self.assertEqual(base["sigmask"]["strict_applied"], 50)
+        self.assertEqual(base["sigmask"]["lazy_applied"], 15)
+        self.assertEqual(base["sigmask"]["flushes"], 7)
+        self.assertEqual(base["sigmask"]["uncovered_bits"], "0x210")
+        self.assertAlmostEqual(base["sigmask"]["skip_rate_pct"], 69.77)
+
+        md = mod.format_markdown_report(base)
+        self.assertIn("### `[fex-sigmask]` Signal Mask Cache", md)
+        self.assertIn("processes=`2`, lazy_skipped=`150`", md)
+        self.assertIn("uncovered_bits=`0x210`", md)
+
+        comp = mod.compare_reports(base, opt)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["sigmask_lazy_skipped"]["delta"], 300)
+        self.assertEqual(rows["sigmask_flushes"]["delta"], 1)
+        comp_md = mod.format_compare_markdown(comp)
+        self.assertIn("- sigmask: `lazy_skipped=150, strict_applied=50", comp_md)
+        self.assertIn("`lazy_skipped=450, strict_applied=30", comp_md)
+
 
 if __name__ == "__main__":
     unittest.main()
