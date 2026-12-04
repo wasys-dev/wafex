@@ -1940,6 +1940,54 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             md,
         )
 
+    def test_compare_packed_rebuilds_and_shared_module_hits(self):
+        b_log = "\n".join(
+            [
+                "CODE_CACHE_STATS: "
+                + json.dumps(
+                    [
+                        {
+                            "round": 1,
+                            "phase": "live",
+                            "hits": 200,
+                            "misses": 10,
+                            "sharedModuleHits": 12,
+                            "hostHydrateStats": {"requests": 2, "packedRebuilds": 4},
+                        }
+                    ]
+                ),
+            ]
+        )
+        o_log = "\n".join(
+            [
+                "CODE_CACHE_STATS: "
+                + json.dumps(
+                    [
+                        {
+                            "round": 1,
+                            "phase": "live",
+                            "hits": 500,
+                            "misses": 2,
+                            "sharedModuleHits": 95,
+                            "hostHydrateStats": {"requests": 4, "packedRebuilds": 1},
+                        }
+                    ]
+                ),
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(b_log)
+        o_rep = mod.parse_boot_log_text(o_log)
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["host_hydrate_packed_rebuilds"]["delta"], -3)
+        self.assertEqual(rows["code_cache_shared_module_hits"]["baseline"], 12)
+        self.assertEqual(rows["code_cache_shared_module_hits"]["optimized"], 95)
+        self.assertEqual(rows["code_cache_shared_module_hits"]["delta"], 83)
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("| `host_hydrate_packed_rebuilds` | 4rebuilds | 1rebuilds | -3 |", md)
+        self.assertIn("| `code_cache_shared_module_hits` | 12hits | 95hits | +83 |", md)
+        self.assertIn("rebuilds=1", md)
+
 
 if __name__ == "__main__":
     unittest.main()
