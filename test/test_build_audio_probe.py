@@ -127,6 +127,33 @@ class BuildAudioProbeTests(unittest.TestCase):
             self.assertEqual(manifest["holdMs"], 4294967295)
             self.assertEqual(manifest["defines"]["AUDIO_PROBE_HOLD_MS"], 4294967295)
 
+    def test_subsystem_windows_and_expected_subsystem_validation(self) -> None:
+        buf = bytearray(0xA0)
+        buf[0:2] = b"MZ"
+        buf[0x3C:0x40] = (0x40).to_bytes(4, "little")
+        buf[0x40:0x44] = b"PE\x00\x00"
+        buf[0x44:0x46] = (0x8664).to_bytes(2, "little")
+        buf[0x58:0x5A] = (0x020B).to_bytes(2, "little")
+        buf[0x9C:0x9E] = (2).to_bytes(2, "little")
+        MOD.verify_pe64_header(bytes(buf), expected_subsystem=2)
+        with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ subsystem 3, got 2"):
+            MOD.verify_pe64_header(bytes(buf), expected_subsystem=3)
+        with self.assertRaisesRegex(RuntimeError, "invalid e_lfanew"):
+            MOD.verify_pe64_header(bytes(buf[:0x80]), expected_subsystem=2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            mf_path = tmp_path / "gui.json"
+            res = run_builder(
+                "--output", str(tmp_path / "audio_probe_gui.exe"),
+                "--subsystem", "windows",
+                "--manifest-out", str(mf_path),
+                "--dry-run",
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            manifest = json.loads(mf_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["subsystem"], "WINDOWS_GUI")
+
 
 if __name__ == "__main__":
     unittest.main()

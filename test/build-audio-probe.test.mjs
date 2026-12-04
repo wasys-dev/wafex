@@ -11,7 +11,7 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-audio-probe.py");
 const FIXTURE_C = path.join(REPO_ROOT, "test", "fixtures", "audio-probe-win64.c");
 
-function assertValidPe32Plus(exePath) {
+function assertValidPe32Plus(exePath, { expectedSubsystem = 3 } = {}) {
   const bytes = fs.readFileSync(exePath);
   assert.ok(bytes.byteLength >= 512, "PE32+ file too small");
   assert.equal(bytes[0], 0x4d); // 'M'
@@ -20,7 +20,7 @@ function assertValidPe32Plus(exePath) {
   assert.equal(bytes.toString("ascii", peOff, peOff + 4), "PE\0\0");
   assert.equal(bytes.readUInt16LE(peOff + 4), 0x8664); // AMD64
   assert.equal(bytes.readUInt16LE(peOff + 24), 0x20b); // PE32+
-  assert.equal(bytes.readUInt16LE(peOff + 24 + 68), 3); // WINDOWS_CUI
+  assert.equal(bytes.readUInt16LE(peOff + 24 + 68), expectedSubsystem);
   assert.ok(bytes.includes(Buffer.from("WINMM.dll")), "expected WINMM.dll import");
   assert.ok(bytes.includes(Buffer.from("waveOutOpen")), "expected waveOutOpen import");
   assert.ok(bytes.includes(Buffer.from("waveOutWrite")), "expected waveOutWrite import");
@@ -148,6 +148,17 @@ test("build-audio-probe.py compiles valid PE32+ audio_probe.exe", () => {
     const mf0 = JSON.parse(fs.readFileSync(mfZero, "utf8"));
     assert.deepEqual(mf0.defines, { AUDIO_PROBE_HOLD_MS: 0 });
     assert.notEqual(mf0.sha256, mf.sha256);
+
+    const guiExe = path.join(tmpDir, "audio_probe_gui.exe");
+    const guiMf = path.join(tmpDir, "manifest_gui.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", guiExe, "--subsystem", "windows", "--manifest-out", guiMf],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(guiExe, { expectedSubsystem: 2 });
+    const parsedGuiMf = JSON.parse(fs.readFileSync(guiMf, "utf8"));
+    assert.equal(parsedGuiMf.subsystem, "WINDOWS_GUI");
 
     assert.throws(() => {
       execFileSync("python3", [BUILD_SCRIPT, "--output", path.join(tmpDir, "missing_clang.exe")], {
