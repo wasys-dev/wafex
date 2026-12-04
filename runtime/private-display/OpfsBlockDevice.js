@@ -933,7 +933,7 @@ export async function createOpfsBlockDevice(options = {}) {
     return len;
   }
 
-  async function writeFullPageMiss(pageIndex, offset, source) {
+  async function writeFullPageMiss(pageIndex, offset, source, zeroLength = 0) {
     while (inFlightEvictions.has(pageIndex) || inFlightPrefetches.has(pageIndex)) {
       const pendingEvict = inFlightEvictions.get(pageIndex);
       if (pendingEvict) {
@@ -949,14 +949,15 @@ export async function createOpfsBlockDevice(options = {}) {
       cacheHits += 1;
       touchPage(pageIndex, existing);
       ensureOpen();
-      return applyWrite(offset, source, false);
+      return source ? applyWrite(offset, source, false) : applyWriteZeroes(offset, zeroLength, false);
     }
     cacheMisses += 1;
     await evictIfNeeded(pageIndex, pageIndex);
     ensureOpen();
-    const entry = { data: source.slice(), dirty: true };
+    const data = source ? source.slice() : new Uint8Array(zeroLength);
+    const entry = { data, dirty: true };
     touchPage(pageIndex, entry);
-    const len = source.byteLength;
+    const len = data.byteLength;
     const startSector = Math.floor(offset / sectorSize);
     const sectorCount = Math.floor(len / sectorSize);
     for (let i = 0; i < sectorCount; i++) {
@@ -1191,6 +1192,20 @@ export async function createOpfsBlockDevice(options = {}) {
         const res = applyWriteZeroes(offset, length, true);
         markKnownZeroSpan(offset, length);
         return res;
+      }
+      if (allPagesKnownZeroUncached(firstPage, lastPage)) {
+        writes += 1;
+        bytesWritten += length;
+        return length;
+      }
+      if (firstPage === lastPage) {
+        const pageOffset = isPow2Page ? (offset & pageMask) : (offset - firstPage * pageSize);
+        if (pageOffset === 0 && length === pageByteLength(firstPage)) {
+          return writeFullPageMiss(firstPage, offset, null, length).then((n) => {
+            markKnownZeroSpan(offset, length);
+            return n;
+          });
+        }
       }
       return ensurePagesLoaded(firstPage, lastPage).then(() => {
         ensureOpen();
