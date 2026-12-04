@@ -4070,14 +4070,14 @@ print(json.dumps({"results": results, "attempts": injected.get(1), "cdp_calls": 
 });
 
 test("verify_profile_png_file checks active (25, 191, 89) background for interactive d3d11-scene", () => {
-  const tmpDir = mkdtempSync(join(tmpdir(), "fex-interactive-px-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-interactive-px-"));
   try {
     const pyCheck = `
 import importlib.util, json
 from pathlib import Path
 from PIL import Image
 
-spec = importlib.util.spec_from_file_location("run_chrome_dxvk_acceptance", ${JSON.stringify(SCRIPT)})
+spec = importlib.util.spec_from_file_location("run_chrome_dxvk_acceptance", ${JSON.stringify(ACCEPTANCE_PY)})
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
@@ -4096,8 +4096,8 @@ def make_scene(bg_rgb, path):
             im.putpixel((x, y), (220, 220, 30))
     im.save(path)
 
-active_png = Path(${JSON.stringify(join(tmpDir, "active.png"))})
-idle_png = Path(${JSON.stringify(join(tmpDir, "idle.png"))})
+active_png = Path(${JSON.stringify(path.join(tmpDir, "active.png"))})
+idle_png = Path(${JSON.stringify(path.join(tmpDir, "idle.png"))})
 make_scene((25, 191, 89), active_png)
 make_scene((16, 32, 64), idle_png)
 
@@ -4118,6 +4118,6 @@ print(json.dumps({
     assert.equal(data.idle_as_interactive_ok, false);
     assert.equal(data.idle_ok, true);
   } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
