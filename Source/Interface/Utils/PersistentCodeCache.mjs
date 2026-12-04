@@ -154,6 +154,7 @@ export function createPersistentCodeCache({
   maxTotalBytes = Infinity,
   maxPendingWrites = undefined,
   maxPendingBytes = undefined,
+  batchFlushMs = 16,
   onPersist = null,
   hydrateFromHost = null,
   compileModule = (bytes) => new WebAssembly.Module(bytes),
@@ -219,6 +220,10 @@ export function createPersistentCodeCache({
   let idbDeduplicatedPuts = 0;
   let txEpoch = 0;
   const BATCH_FLUSH_THRESHOLD = 64;
+  const BATCH_FLUSH_DELAY_MS =
+    typeof batchFlushMs === "number" && Number.isFinite(batchFlushMs) && batchFlushMs >= 0
+      ? batchFlushMs
+      : 16;
   const MAX_PERSISTED_HASHES = 32768;
   const pendingWrites = new Set();
   const queuedWrites = new Map();
@@ -226,6 +231,8 @@ export function createPersistentCodeCache({
   let queuedBytes = 0;
   let queuedClear = false;
   let flushScheduled = false;
+  let flushTimer = undefined;
+  let flushTimerKick = null;
 
   function openDb() {
     if (!hasIdb || closed) return Promise.resolve(null);
@@ -730,6 +737,19 @@ export function createPersistentCodeCache({
     await submitIdbBatch(db, doClear, ops);
   }
 
+  function cancelScheduledTimer() {
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
+    if (flushTimerKick) {
+      const kick = flushTimerKick;
+      flushTimerKick = null;
+      flushScheduled = false;
+      kick(false);
+    }
+  }
+
   function scheduleBatchFlush() {
     if ((openedDb !== null || typeof onPersist === "function") && queuedWrites.size >= BATCH_FLUSH_THRESHOLD) {
       flushRemainingSync();
@@ -737,7 +757,27 @@ export function createPersistentCodeCache({
     }
     if (flushScheduled) return;
     flushScheduled = true;
-    const p = Promise.resolve().then(() => drainQueuedWrites());
+    const p = new Promise((resolve) => {
+      let settled = false;
+      const run = (doDrain) => {
+        if (settled) return;
+        settled = true;
+        flushTimer = undefined;
+        flushTimerKick = null;
+        if (!doDrain) {
+          resolve();
+          return;
+        }
+        void drainQueuedWrites().then(resolve, resolve);
+      };
+      flushTimerKick = run;
+      if (BATCH_FLUSH_DELAY_MS === 0) {
+        queueMicrotask(() => run(true));
+      } else {
+        flushTimer = setTimeout(() => run(true), BATCH_FLUSH_DELAY_MS);
+        flushTimer?.unref?.();
+      }
+    });
     void trackIdbOp(p);
   }
 
@@ -1008,6 +1048,7 @@ export function createPersistentCodeCache({
   }
 
   function flushRemainingSync() {
+    cancelScheduledTimer();
     if (queuedWrites.size === 0 && !queuedClear) return;
     if (typeof onPersist === "function") {
       const doClear = queuedClear;
@@ -1033,10 +1074,11 @@ export function createPersistentCodeCache({
     await ready;
     while (pendingWrites.size > 0 || queuedWrites.size > 0 || queuedClear) {
       if (queuedWrites.size > 0 || queuedClear) {
-        if (openedDb !== null) {
+        if (openedDb !== null || typeof onPersist === "function") {
           flushRemainingSync();
-        } else if (!flushScheduled) {
-          scheduleBatchFlush();
+        } else {
+          cancelScheduledTimer();
+          await drainQueuedWrites();
         }
       }
       if (pendingWrites.size > 0) {

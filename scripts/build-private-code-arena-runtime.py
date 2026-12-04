@@ -1678,7 +1678,7 @@ const await_shared_code_cache_ready = async (mod) => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 30000" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1911,7 +1911,7 @@ def patch_compiled_index_js(index_text):
                                             const rawDirtyThresh = globalThis.__fexCodeCacheHostPackedDirtyThreshold;
                                             const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 2048;
                                             const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
-                                            const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 30000;
+                                            const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
                                             const nowMs = Date.now();
                                             const needRebuild = !packed
                                                 || packed.forceRebuild
@@ -2170,7 +2170,7 @@ def patch_compiled_index_js(index_text):
                                         if (prevTimer !== undefined)
                                             clearTimeout(prevTimer);
                                         const rawTtl = globalThis.__fexCodeCacheHostHydrateTtlMs;
-                                        const ttlMs = typeof rawTtl === "number" && Number.isFinite(rawTtl) && rawTtl >= 0 ? rawTtl : 5000;
+                                        const ttlMs = typeof rawTtl === "number" && Number.isFinite(rawTtl) && rawTtl >= 0 ? rawTtl : 1800000;
                                         const timer = setTimeout(() => {
                                             if (hTimers?.get(dbName) === timer)
                                                 hTimers.delete(dbName);
