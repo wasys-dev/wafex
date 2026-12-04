@@ -2715,3 +2715,43 @@ test("prepare-acceptance-variant.py --profile startup-split stages pe_noop.exe, 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --profile wow64-probe --include-wow64 --wow64-mode console --fast-boot --dry-run plans console PE32 and wine-x11-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-console-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const outImg = path.join(tmpDir, "wow64-console.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--profile",
+          "wow64-probe",
+          "--include-wow64",
+          "--wow64-mode",
+          "console",
+          "--fast-boot",
+          "--dry-run",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(summary.dryRun, true);
+    assert.equal(summary.profile, "wow64-probe");
+    assert.equal(summary.includeWow64, true);
+    assert.equal(summary.wow64Mode, "console");
+    assert.equal(summary.fastBoot, true);
+    assert.equal(summary.builtWow64ProbeManifest.machine, "I386");
+    assert.equal(summary.builtWow64ProbeManifest.subsystem, "WINDOWS_CUI");
+    assert.equal(summary.builtWow64ProbeManifest.marker, "WOW64_PROBE_OK");
+    assert.ok(summary.plannedWrites.includes("/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe"));
+    assert.ok(summary.plannedWrites.includes("/usr/local/bin/wine-x11-run"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
