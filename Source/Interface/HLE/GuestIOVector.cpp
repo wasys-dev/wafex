@@ -186,7 +186,9 @@ ssize_t HostVectorIO(int FD, iovec* Vectors, int Count, bool IsRead, bool IsPosi
 
 struct DirectIOLayout {
   PayloadBuffer Buffer {nullptr};
+  std::array<iovec, FEX::HLE::kGuestIOVectorStackCount> StackVectors {};
   HostIOVectors Vectors {nullptr};
+  iovec* VectorsPtr {};
   bool Active {};
 };
 
@@ -259,8 +261,13 @@ int PrepareDirectIOLayout(int FD, const GuestIOVectorEntry* Entries, const iovec
     return -EIO;
   }
 
-  Layout.Vectors.reset(static_cast<iovec*>(std::malloc(static_cast<std::size_t>(VectorCount) * sizeof(iovec))));
-  if (!Layout.Vectors) {
+  if (VectorCount <= Layout.StackVectors.size()) {
+    Layout.VectorsPtr = Layout.StackVectors.data();
+  } else {
+    Layout.Vectors.reset(static_cast<iovec*>(std::malloc(static_cast<std::size_t>(VectorCount) * sizeof(iovec))));
+    Layout.VectorsPtr = Layout.Vectors.get();
+  }
+  if (!Layout.VectorsPtr) {
     return -ENOMEM;
   }
   void* AlignedAllocation {};
@@ -275,7 +282,7 @@ int PrepareDirectIOLayout(int FD, const GuestIOVectorEntry* Entries, const iovec
   for (uint32_t Index = 0; Index < VectorCount; ++Index) {
     const std::size_t Length = DenseVectors[Index].iov_len;
     if (Length == 0) {
-      Layout.Vectors.get()[Index] = {Layout.Buffer.get(), 0};
+      Layout.VectorsPtr[Index] = {Layout.Buffer.get(), 0};
       continue;
     }
     const std::size_t DesiredLowBits = static_cast<std::size_t>(Entries[Index].Base % Alignment);
@@ -283,7 +290,7 @@ int PrepareDirectIOLayout(int FD, const GuestIOVectorEntry* Entries, const iovec
     const std::size_t Padding = PaddingForLowBits(CurrentLowBits, DesiredLowBits, Alignment);
     LayoutOffset += Padding;
     std::byte* const AlignedVectorBase = Layout.Buffer.get() + LayoutOffset;
-    Layout.Vectors.get()[Index] = {AlignedVectorBase, Length};
+    Layout.VectorsPtr[Index] = {AlignedVectorBase, Length};
     if (!IsRead) {
       std::memcpy(AlignedVectorBase, DensePayload + DenseOffset, Length);
     }
@@ -304,7 +311,7 @@ void CopyDirectIOReadToDense(const DirectIOLayout& Layout, iovec* DenseVectors, 
     const std::size_t Length = static_cast<std::size_t>(
       std::min<uint64_t>(BytesRemaining, DenseVectors[Index].iov_len));
     if (Length != 0) {
-      std::memcpy(DenseVectors[Index].iov_base, Layout.Vectors.get()[Index].iov_base, Length);
+      std::memcpy(DenseVectors[Index].iov_base, Layout.VectorsPtr[Index].iov_base, Length);
       BytesRemaining -= Length;
     }
   }
@@ -322,7 +329,7 @@ uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescript
                                              false, DirectLayout, KnownDirect.has_value() ? &*KnownDirect : nullptr);
     if (Result == 0) {
       FEX::HLE::SelectCoalescedWriteVectors(DirectLayout.Active, static_cast<std::size_t>(SelectedTotal),
-                                            DirectLayout.Vectors.get(), HostVectors, static_cast<int>(VectorCount),
+                                            DirectLayout.VectorsPtr, HostVectors, static_cast<int>(VectorCount),
                                             &CoalescedVector, CallVectors, CallCount);
     }
     return Result;
@@ -685,7 +692,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
       Result != 0) {
     return ErrorResult(-Result);
   }
-  iovec* const ReadVectors = DirectLayout.Active ? DirectLayout.Vectors.get() : HostVectors;
+  iovec* const ReadVectors = DirectLayout.Active ? DirectLayout.VectorsPtr : HostVectors;
   const ssize_t HostResult = HostVectorIO(ReadFD, ReadVectors,
                                           static_cast<int>(VectorCount), true, IsPositioned, Offset, IsV2, Flags);
   if (HostResult < 0) {

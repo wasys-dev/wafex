@@ -132,10 +132,10 @@ bool GetInstructionInfo(const sock_filter &Inst, std::size_t PC,
 }
 
 void MergeIncoming(std::size_t Target, std::uint16_t Initialized,
-                   std::vector<bool> &Reachable,
-                   std::vector<std::uint16_t> &IncomingInitialized) {
-  if (!Reachable[Target]) {
-    Reachable[Target] = true;
+                   std::span<std::uint8_t> Reachable,
+                   std::span<std::uint16_t> IncomingInitialized) {
+  if (Reachable[Target] == 0) {
+    Reachable[Target] = 1;
     IncomingInitialized[Target] = Initialized;
   } else {
     IncomingInitialized[Target] &= Initialized;
@@ -155,9 +155,23 @@ int ValidateSeccompBPF(std::span<const sock_filter> Filter) {
     return -EINVAL;
   }
 
-  std::vector<bool> Reachable(InstructionCount, false);
-  std::vector<std::uint16_t> IncomingInitialized(InstructionCount, 0);
-  Reachable[0] = true;
+  constexpr std::size_t kStackInstructionCount = 128;
+  std::array<std::uint8_t, kStackInstructionCount> StackReachable{};
+  std::array<std::uint16_t, kStackInstructionCount> StackIncoming{};
+  std::vector<std::uint8_t> HeapReachable;
+  std::vector<std::uint16_t> HeapIncoming;
+  std::span<std::uint8_t> Reachable;
+  std::span<std::uint16_t> IncomingInitialized;
+  if (InstructionCount <= kStackInstructionCount) {
+    Reachable = std::span<std::uint8_t>(StackReachable.data(), InstructionCount);
+    IncomingInitialized = std::span<std::uint16_t>(StackIncoming.data(), InstructionCount);
+  } else {
+    HeapReachable.assign(InstructionCount, 0);
+    HeapIncoming.assign(InstructionCount, 0);
+    Reachable = HeapReachable;
+    IncomingInitialized = HeapIncoming;
+  }
+  Reachable[0] = 1;
 
   // All accepted jumps are strictly forward, so every predecessor is visited
   // before its target and the incoming mask is final when that target is read.
@@ -168,7 +182,7 @@ int ValidateSeccompBPF(std::span<const sock_filter> Filter) {
       return -EINVAL;
     }
 
-    if (!Reachable[PC]) {
+    if (Reachable[PC] == 0) {
       continue;
     }
 
