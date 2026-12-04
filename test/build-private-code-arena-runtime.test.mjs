@@ -1316,3 +1316,32 @@ test("fex-browser-runner.html cleans up host code cache, presenter, compositor, 
   assert.match(html, /globalThis\.__fexCleanupRoundResources\?\.\(\{ final: false \}\);/);
   assert.match(html, /globalThis\.__fexCleanupRoundResources\?\.\(\{ final: true \}\);/);
 });
+
+test("patch_compiled_index_js clears ranked precompile array on abort/completion and drops baseRows/effectiveBase after respond", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = '''switch (message.type) {
+                        case "worker_exit": {
+                            break;
+                        }
+}'''
+i1, ch1 = m.patch_compiled_index_js(stub)
+i2, ch2 = m.patch_compiled_index_js(i1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same12": i1 == i2,
+    "rankedClears": i1.count("ranked.length = 0;"),
+    "dropsBaseRows": "baseRows = null;" in i1 and "effectiveBase = null;" in i1,
+}))
+`),
+  );
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same12, true);
+  assert.equal(res.rankedClears, 2);
+  assert.equal(res.dropsBaseRows, true);
+});

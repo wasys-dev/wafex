@@ -1934,7 +1934,7 @@ def _upgrade_index_audio_registry(text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2575,8 +2575,10 @@ def patch_compiled_index_js(index_text):
                                                     const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
                                                     const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 4096;
                                                     for (let i = 0; i < ranked.length; i += 4) {
-                                                        if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen)
+                                                        if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen) {
+                                                            ranked.length = 0;
                                                             return;
+                                                        }
                                                         const batchPromises = [];
                                                         for (let j = i; j < i + 4 && j < ranked.length; j++) {
                                                             const r = ranked[j]?.r;
@@ -2617,6 +2619,7 @@ def patch_compiled_index_js(index_text):
                                                             await Promise.all(batchPromises);
                                                         }
                                                     }
+                                                    ranked.length = 0;
                                                     if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) === gen) {
                                                         hStats.precompileMs = Math.max(0, (typeof performance?.now === "function" ? performance.now() : Date.now()) - tPrecompileStart);
                                                     }
@@ -2671,12 +2674,16 @@ def patch_compiled_index_js(index_text):
                                     }
                                     if (!mirrorEntry || mirrorEntry.rows.size === 0) {
                                         respond(effectiveBase, mirrorEntry);
+                                        effectiveBase = null;
+                                        baseRows = null;
                                         return;
                                     }
                                     if (!Array.isArray(effectiveBase) || effectiveBase.length === 0) {
                                         const mRows = Array.from(mirrorEntry.rows.values());
                                         hStats.lastRowCount = mRows.length;
                                         respond(mRows, mirrorEntry);
+                                        effectiveBase = null;
+                                        baseRows = null;
                                         return;
                                     }
                                     const merged = [];
@@ -2697,6 +2704,8 @@ def patch_compiled_index_js(index_text):
                                     merged.reverse();
                                     hStats.lastRowCount = merged.length;
                                     respond(merged, mirrorEntry);
+                                    effectiveBase = null;
+                                    baseRows = null;
                                 });
                             }
                             break;
