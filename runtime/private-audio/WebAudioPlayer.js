@@ -17,6 +17,19 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
     this.hasReceivedPcm = false;
     this.inUnderrun = false;
     this.processCalls = 0;
+    this.statsMsg = {
+      type: "stats",
+      queuedFrames: 0,
+      underruns: 0,
+      underrunFrames: 0,
+    };
+    const postStats = () => {
+      this.statsMsg.queuedFrames = this.queuedFrames;
+      this.statsMsg.underruns = this.underruns;
+      this.statsMsg.underrunFrames = this.underrunFrames;
+      this.port.postMessage?.(this.statsMsg);
+    };
+    this.postStats = postStats;
     this.port.onmessage = (ev) => {
       const msg = ev.data;
       if (!msg) return;
@@ -38,19 +51,9 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
         this.readIndex = 0;
         this.queuedFrames = 0;
         this.inUnderrun = false;
-        this.port.postMessage?.({
-          type: "stats",
-          queuedFrames: 0,
-          underruns: this.underruns,
-          underrunFrames: this.underrunFrames,
-        });
+        this.postStats();
       } else if (msg.type === "stats") {
-        this.port.postMessage?.({
-          type: "stats",
-          queuedFrames: this.queuedFrames,
-          underruns: this.underruns,
-          underrunFrames: this.underrunFrames,
-        });
+        this.postStats();
       }
     };
   }
@@ -104,12 +107,7 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
     }
     this.processCalls += 1;
     if ((this.processCalls & 15) === 0) {
-      this.port.postMessage?.({
-        type: "stats",
-        queuedFrames: this.queuedFrames,
-        underruns: this.underruns,
-        underrunFrames: this.underrunFrames,
-      });
+      this.postStats();
     }
     return true;
   }
@@ -165,7 +163,7 @@ export function createWebAudioPlayer(options = {}) {
           .then(() => {
             if (closed || !ctx || ctx.state === "closed") {
               pendingWorkletChunks.length = 0;
-            pendingWorkletFrames = 0;
+              pendingWorkletFrames = 0;
               return;
             }
             workletNode = new AudioWorkletNode(ctx, "fex-pcm-worklet", {
@@ -196,7 +194,6 @@ export function createWebAudioPlayer(options = {}) {
               workletQueuedFrames += c.frames;
             }
             pendingWorkletChunks.length = 0;
-            pendingWorkletFrames = 0;
             pendingWorkletFrames = 0;
           })
           .catch(() => {
@@ -285,7 +282,14 @@ export function createWebAudioPlayer(options = {}) {
     }
     const buf = ctx.createBuffer(channels, frames, sampleRate);
     if (channels === 1) {
-      buf.getChannelData(0).set(samples.subarray(0, frames));
+      const ch0 = buf.getChannelData(0);
+      if (samples.length === frames) {
+        ch0.set(samples);
+      } else {
+        for (let f = 0; f < frames; f += 1) {
+          ch0[f] = samples[f];
+        }
+      }
     } else if (channels === 2) {
       const ch0 = buf.getChannelData(0);
       const ch1 = buf.getChannelData(1);
@@ -475,7 +479,7 @@ export function createWebAudioPlayer(options = {}) {
     if (closed) return;
     closed = true;
     pendingWorkletChunks.length = 0;
-    for (const handle of Array.from(streams.keys())) {
+    for (const handle of streams.keys()) {
       closeStream(handle);
     }
     if (workletNode) {

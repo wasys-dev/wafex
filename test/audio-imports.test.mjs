@@ -958,6 +958,51 @@ test("AudioImports forwards WebAudioPlayer queuedFrames and underruns via getSta
   assert.equal(audio.getStats().retired, true);
 });
 
+test("WebAudioPlayer mono buffersource scheduling avoids Float32Array.subarray() allocations", () => {
+  const scheduled = [];
+  class MockMonoAudioContext {
+    constructor() {
+      this.currentTime = 0;
+      this.state = "running";
+      this.destination = {};
+    }
+    createBuffer(channels, length, sampleRate) {
+      const chData = Array.from({ length: channels }, () => new Float32Array(length));
+      return { channels, length, sampleRate, chData, getChannelData: (c) => chData[c] };
+    }
+    createBufferSource() {
+      const src = {
+        buffer: null,
+        connect: () => {},
+        start: (t) => scheduled.push({ startAt: t, ch0: src.buffer.chData[0] }),
+      };
+      return src;
+    }
+    close() {}
+  }
+
+  const player = createWebAudioPlayer({ audioContextCtor: MockMonoAudioContext });
+  const mono = new Float32Array([0.125, -0.25, 0.5, -0.75]);
+  const origSubarray = Float32Array.prototype.subarray;
+  let subarrayCalls = 0;
+  Float32Array.prototype.subarray = function (...args) {
+    if (this === mono) {
+      subarrayCalls += 1;
+    }
+    return origSubarray.apply(this, args);
+  };
+
+  try {
+    assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 1, samples: mono }), 4);
+    assert.equal(subarrayCalls, 0);
+    assert.equal(scheduled.length, 1);
+    assert.deepEqual(Array.from(scheduled[0].ch0), [0.125, -0.25, 0.5, -0.75]);
+  } finally {
+    Float32Array.prototype.subarray = origSubarray;
+    player.close();
+  }
+});
+
 test("AudioImports F32LE stream_write_notify copies directly without f32View.subarray() across ring wraparound", () => {
   const memory = new WebAssembly.Memory({ initial: 1 });
   const chunks = [];
