@@ -240,7 +240,7 @@ MILESTONE_SUBSTRINGS = (
     "INPUT_KEY_",
     "INPUT_MOUSE_",
     "AUDIO_PROBE_",
-    "WOW64_PROBE_",
+    "WOW64_",
     "SPLIT_",
     "STARTUP_SPLIT_",
     "[fex-alsa]",
@@ -2527,6 +2527,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.interactive and args.profile != "d3d11-scene":
         parser.error("--interactive requires --profile d3d11-scene")
+    if args.wow64_mode and args.profile != "wow64-probe":
+        parser.error("--wow64-mode requires --profile wow64-probe")
     if args.require_gpu_presents is None:
         args.require_gpu_presents = 0 if args.profile in PROBE_PROFILES else 1
     if args.require_markers:
