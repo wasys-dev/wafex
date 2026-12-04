@@ -564,7 +564,8 @@ export function createPersistentCodeCache({
     if (u8.byteLength < 16 || dv.getUint32(0, true) !== 0x46455843 || dv.getUint32(4, true) !== 1) {
       return;
     }
-    const rowCount = Math.min(count >>> 0, dv.getUint32(8, true));
+    const headerCount = dv.getUint32(8, true);
+    const rowCount = count === undefined || count === null ? headerCount : Math.min(count >>> 0, headerCount);
     const isShared = typeof SharedArrayBuffer === "function" && sab instanceof SharedArrayBuffer;
     const decoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
     const decodeAscii = (start, len) => {
