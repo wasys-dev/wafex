@@ -5968,3 +5968,78 @@ test("PersistentCodeCache stress audit: same-SAB slices, memory.grow(), lastEntr
   await cache.close();
   await cache2.close();
 });
+
+test("hashWasmBytes and bytesEqual match byte-by-byte reference across 1000 random and boundary-length cases", async () => {
+  const refHashWasmBytes = (bytes) => {
+    const FNV_OFFSET_32 = 0x811c9dc5;
+    const FNV_PRIME_32 = 0x01000193;
+    const len = bytes.byteLength;
+    const wordCount = len >>> 2;
+    let h1 = FNV_OFFSET_32;
+    let h2 = (FNV_OFFSET_32 ^ len) >>> 0;
+    for (let i = 0; i < wordCount; i++) {
+      const off = i * 4;
+      const w = (bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16) | (bytes[off + 3] << 24)) >>> 0;
+      h1 = Math.imul(h1 ^ w, FNV_PRIME_32) >>> 0;
+      h2 = Math.imul(h2 ^ ((w >>> 16) | (w << 16)), 0x85ebca6b) >>> 0;
+    }
+    for (let i = wordCount << 2; i < len; i++) {
+      const b = bytes[i];
+      h1 = Math.imul(h1 ^ b, FNV_PRIME_32) >>> 0;
+      h2 = Math.imul(h2 ^ b, 0x85ebca6b) >>> 0;
+    }
+    return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${len}`;
+  };
+
+  let seed = 0x9e3779b9;
+  const nextU32 = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return seed >>> 0;
+  };
+  const edgeLengths = [0, 1, 2, 3, 4, 5, 7, 8, 11, 15, 16, 31, 32, 63, 64, 127, 259];
+  const sabScratch = new SharedArrayBuffer(4096);
+  const sabAll = new Uint8Array(sabScratch);
+  const abScratch = new ArrayBuffer(4096);
+  const abAll = new Uint8Array(abScratch);
+
+  // Use a lazy cache to exercise bytesEqual across aligned/unaligned ArrayBuffer & SharedArrayBuffer slices
+  const cache = createPersistentCodeCache({
+    maxEntries: 2048,
+    compileModule: (b) => ({ byteLength: b.byteLength, copy: new Uint8Array(b) }),
+  });
+  await cache.ready;
+
+  for (let i = 0; i < 1000; i++) {
+    const len = i < edgeLengths.length ? edgeLengths[i] : nextU32() % 1025;
+    const offA = nextU32() % 16;
+    const offB = nextU32() % 16;
+    const useSabA = (i & 1) === 0;
+    const useSabB = (i & 2) === 0;
+    const viewA = (useSabA ? sabAll : abAll).subarray(offA, offA + len);
+    const viewB = (useSabB ? sabAll : abAll).subarray(1024 + offB, 1024 + offB + len);
+    for (let j = 0; j < len; j++) {
+      const v = nextU32() & 0xff;
+      viewA[j] = v;
+      viewB[j] = v;
+    }
+    const expectedHash = refHashWasmBytes(viewA);
+    assert.equal(hashWasmBytes(viewA), expectedHash, `case ${i} viewA len=${len} off=${offA} sab=${useSabA}`);
+    assert.equal(hashWasmBytes(viewB), expectedHash, `case ${i} viewB len=${len} off=${offB} sab=${useSabB}`);
+
+    if (len >= 8) {
+      // Exercise getOrCompile hit via viewA then viewB (different offsets/buffers -> bytesEqual)
+      const modA = cache.getOrCompile(viewA);
+      const modB = cache.getOrCompile(viewB);
+      assert.equal(modB, modA, `case ${i} bytesEqual hit mismatch len=${len}`);
+      // Flip 1 bit in viewB -> hash & bytesEqual must distinguish
+      const flipPos = nextU32() % len;
+      viewB[flipPos] ^= 0x01;
+      assert.notEqual(hashWasmBytes(viewB), expectedHash);
+      const modDiff = cache.getOrCompile(viewB);
+      assert.notEqual(modDiff, modA, `case ${i} 1-bit flip collided at pos=${flipPos}`);
+    }
+  }
+  await cache.close();
+});
