@@ -3812,6 +3812,51 @@ print(json.dumps({
     assert.equal(startCheck.finished_on_start, false);
     assert.equal(startCheck.dispatch_after_ready, true);
     assert.equal(startCheck.finished_after_ok, true);
+
+    // Combined --bc3 --dynamic-vb --interactive pass + gpu_presents=0 & nonBgCount<=1 failure guards
+    const comboPassIn = path.join(dir, "combo_pass.json");
+    const comboPayload = mkPayload(["DX11_SCENE_INTERACTIVE_READY", "DX11_SCENE_INTERACTIVE_INPUT_OK key=1 move=1 click=1"]);
+    comboPayload.input_status = "state=ready rings=1 events=5 keys=2 mouse=3";
+    comboPayload.rounds[0].pixel_check = { ok: true, nonBgCount: 12100 };
+    fs.writeFileSync(comboPassIn, JSON.stringify(comboPayload));
+    const comboPassRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", comboPassIn, "--profile", "d3d11-scene", "--interactive", "--bc3", "--dynamic-vb"],
+      { encoding: "utf8" },
+    );
+    assert.equal(comboPassRes.status, 0);
+    const comboPassSummary = JSON.parse(comboPassRes.stdout);
+    assert.equal(comboPassSummary.ok, true);
+    assert.equal(comboPassSummary.interactive, true);
+    assert.equal(comboPassSummary.bc3, true);
+    assert.equal(comboPassSummary.dynamicVb, true);
+    assert.equal(comboPassSummary.gpu_presents, 2);
+
+    const zeroPresentsIn = path.join(dir, "zero_presents.json");
+    const zeroPresentsPayload = JSON.parse(JSON.stringify(comboPayload));
+    zeroPresentsPayload.rounds[0].gpu_presents_delta = 0;
+    fs.writeFileSync(zeroPresentsIn, JSON.stringify(zeroPresentsPayload));
+    const zeroPresentsRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", zeroPresentsIn, "--profile", "d3d11-scene", "--interactive", "--bc3", "--dynamic-vb"],
+      { encoding: "utf8" },
+    );
+    assert.equal(zeroPresentsRes.status, 1);
+    const zeroPresentsSummary = JSON.parse(zeroPresentsRes.stdout);
+    assert.ok(zeroPresentsSummary.failures.some((f) => f.includes("gpu_presents_delta=0 < required 1")));
+
+    const lowNonBgIn = path.join(dir, "low_nonbg.json");
+    const lowNonBgPayload = JSON.parse(JSON.stringify(comboPayload));
+    lowNonBgPayload.rounds[0].pixel_check = { ok: true, nonBgCount: 1 };
+    fs.writeFileSync(lowNonBgIn, JSON.stringify(lowNonBgPayload));
+    const lowNonBgRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", lowNonBgIn, "--profile", "d3d11-scene", "--interactive"],
+      { encoding: "utf8" },
+    );
+    assert.equal(lowNonBgRes.status, 1);
+    const lowNonBgSummary = JSON.parse(lowNonBgRes.stdout);
+    assert.ok(lowNonBgSummary.failures.some((f) => f.includes("pixel_check.nonBgCount=1, expected > 1")));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
