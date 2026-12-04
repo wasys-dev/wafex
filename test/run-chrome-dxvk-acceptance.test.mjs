@@ -4835,3 +4835,34 @@ print("HYDRATE_DEBUG_OK")
   const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
   assert.match(out, /HYDRATE_DEBUG_OK/);
 });
+
+test("run-chrome-dxvk-acceptance.py extract_wow64_probe_summary covers all 6 modes and fail_markers", () => {
+  const py = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+cases = [
+    ("console", "WOW64_PROBE_OK", "console_ok"),
+    ("gui", "WOW64_GUI_PROBE_OK", "gui_ok"),
+    ("d3d9", "WOW64_D3D9_PROBE_OK", "d3d9_ok"),
+    ("d3d11", "WOW64_D3D11_PROBE_OK", "d3d11_ok"),
+    ("d3d9-draw", "WOW64_D3D9_DRAW_OK", "d3d9_draw_ok"),
+    ("d3d11-draw", "WOW64_D3D11_DRAW_OK", "d3d11_draw_ok"),
+]
+for expected_mode, marker, flag in cases:
+    res = mod.extract_wow64_probe_summary(marker + "\\n", {"markers": [marker]})
+    assert res["mode"] == expected_mode, (expected_mode, res)
+    assert res["probe_ok"] is True
+    assert res[flag] is True, (expected_mode, flag, res)
+
+fail_res = mod.extract_wow64_probe_summary("WOW64_D3D11_DRAW_FAIL=pixel\\n", {"markers": ["WOW64_D3D11_DRAW_FAIL=pixel"]}, wow64_mode="d3d11-draw")
+assert fail_res["mode"] == "d3d11-draw"
+assert fail_res["probe_ok"] is False
+assert fail_res["fail_markers"] == ["WOW64_D3D11_DRAW_FAIL=pixel"]
+print("WOW64_6_MODES_OK")
+`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert.match(out, /WOW64_6_MODES_OK/);
+});

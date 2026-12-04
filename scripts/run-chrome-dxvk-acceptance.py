@@ -1934,7 +1934,10 @@ def extract_wow64_probe_summary(
     """Extract wow64-probe milestone booleans and [fex-compile-fail] diagnostics."""
     existing = payload.get("wow64_probe") if isinstance(payload, dict) and isinstance(payload.get("wow64_probe"), dict) else None
     if existing is not None:
-        return dict(existing)
+        out_existing = dict(existing)
+        if wow64_mode and not out_existing.get("mode"):
+            out_existing["mode"] = wow64_mode
+        return out_existing
 
     marker_names = (
         "WOW64_CONSOLE_OK",
@@ -1949,15 +1952,22 @@ def extract_wow64_probe_summary(
         "WOW64_PROBE_OK",
     )
     found: set[str] = set()
+    fail_markers: list[str] = []
     if isinstance(payload, dict):
         for m in payload.get("markers") or []:
-            if str(m) in marker_names:
-                found.add(str(m))
+            ms = str(m).strip()
+            if ms in marker_names:
+                found.add(ms)
+            elif ms.startswith("WOW64_") and "_FAIL" in ms and ms not in fail_markers:
+                fail_markers.append(ms)
         for r in payload.get("rounds") or []:
             if isinstance(r, dict):
                 for m in r.get("markers") or []:
-                    if str(m) in marker_names:
-                        found.add(str(m))
+                    ms = str(m).strip()
+                    if ms in marker_names:
+                        found.add(ms)
+                    elif ms.startswith("WOW64_") and "_FAIL" in ms and ms not in fail_markers:
+                        fail_markers.append(ms)
 
     compile_fails: list[str] = []
     for ln in text.splitlines():
@@ -1971,21 +1981,44 @@ def extract_wow64_probe_summary(
         for mname in marker_names:
             if re.search(rf"\b{mname}\b", ln):
                 found.add(mname)
+        for fm in re.findall(r"\bWOW64_[A-Z0-9_]*_FAIL(?:=[^\s,;]+)?", ln):
+            if fm not in fail_markers:
+                fail_markers.append(fm)
 
-    console_ok = "WOW64_CONSOLE_OK" in found
+    console_ok = "WOW64_CONSOLE_OK" in found or "WOW64_PROBE_OK" in found
     gui_ok = "WOW64_GUI_OK" in found or "WOW64_GUI_PROBE_OK" in found
-    d3d9_ok = "WOW64_D3D9_OK" in found or "WOW64_D3D9_PROBE_OK" in found or "WOW64_D3D9_DRAW_OK" in found
-    d3d11_ok = "WOW64_D3D11_OK" in found or "WOW64_D3D11_PROBE_OK" in found or "WOW64_D3D11_DRAW_OK" in found
+    d3d9_draw_ok = "WOW64_D3D9_DRAW_OK" in found
+    d3d11_draw_ok = "WOW64_D3D11_DRAW_OK" in found
+    d3d9_ok = "WOW64_D3D9_OK" in found or "WOW64_D3D9_PROBE_OK" in found or d3d9_draw_ok
+    d3d11_ok = "WOW64_D3D11_OK" in found or "WOW64_D3D11_PROBE_OK" in found or d3d11_draw_ok
     probe_ok = "WOW64_PROBE_OK" in found or console_ok or gui_ok or d3d9_ok or d3d11_ok
 
+    eff_mode = wow64_mode
+    if not eff_mode:
+        if d3d11_draw_ok:
+            eff_mode = "d3d11-draw"
+        elif d3d9_draw_ok:
+            eff_mode = "d3d9-draw"
+        elif d3d11_ok:
+            eff_mode = "d3d11"
+        elif d3d9_ok:
+            eff_mode = "d3d9"
+        elif gui_ok:
+            eff_mode = "gui"
+        elif console_ok:
+            eff_mode = "console"
+
     return {
-        "mode": wow64_mode,
+        "mode": eff_mode,
         "probe_ok": probe_ok,
         "console_ok": console_ok,
         "gui_ok": gui_ok,
         "d3d9_ok": d3d9_ok,
         "d3d11_ok": d3d11_ok,
+        "d3d9_draw_ok": d3d9_draw_ok,
+        "d3d11_draw_ok": d3d11_draw_ok,
         "markers": sorted(found),
+        "fail_markers": fail_markers,
         "compile_fail_count": len(compile_fails),
         "compile_fails": compile_fails,
     }

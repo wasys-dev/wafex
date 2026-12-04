@@ -3011,3 +3011,46 @@ test("summarize-acceptance-runs.py surfaces wasm_errors count and first error li
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py preserves wow64_probe mode fallback and compile_fail_count badge", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-wow64-modes-"));
+  try {
+    const pJson = path.join(dir, "wow64-d3d11-draw.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      pJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "wow64-probe",
+        ok: false,
+        app_exit: 1,
+        rounds_count: 1,
+        gpu_presents: 0,
+        wow64_probe: {
+          mode: "d3d11-draw",
+          probe_ok: false,
+          d3d11_draw_ok: false,
+          compile_fail_count: 3,
+          compile_fails: ["tid=1 rip=0x100"],
+        },
+        rounds: [{ round: 1, app_exit: 1, gpu_presents: 0 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, pJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows.find((r) => r.profile === "wow64-probe");
+    assert.equal(row.wow64_mode, "d3d11-draw");
+    assert.equal(row.wow64_probe.compile_fail_count, 3);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /`wow64-probe:FAIL\(mode=d3d11-draw,cf=3\)`/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

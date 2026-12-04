@@ -2358,6 +2358,47 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_markdown_report(rep)
         self.assertIn("hydrateDebug: sharedBufferBytes=`0`, rowCount=`0`, deltaCount=`0`, modCount=`372`, skipReason=`compiled_only_no_shared_buffer`", md)
 
+    def test_wow64_probe_all_6_modes_summary_and_compare_markdown(self):
+        base = mod.parse_summary_json_data(
+            {
+                "mode": "accept",
+                "profile": "wow64-probe",
+                "wow64_mode": "d3d9-draw",
+                "ok": False,
+                "rounds": [{"round": 1, "app_exit": 1, "markers": ["WOW64_D3D9_DRAW_FAIL=pixel"]}],
+                "wow64_probe": {
+                    "mode": "d3d9-draw",
+                    "probe_ok": False,
+                    "d3d9_draw_ok": False,
+                    "fail_markers": ["WOW64_D3D9_DRAW_FAIL=pixel"],
+                },
+            }
+        )
+        opt = mod.parse_summary_json_data(
+            {
+                "mode": "accept",
+                "profile": "wow64-probe",
+                "wow64_mode": "d3d11-draw",
+                "ok": True,
+                "rounds": [{"round": 1, "app_exit": 0, "markers": ["WOW64_D3D11_DRAW_OK"]}],
+                "wow64_probe": {
+                    "mode": "d3d11-draw",
+                    "probe_ok": True,
+                    "d3d11_draw_ok": True,
+                    "fail_markers": [],
+                },
+            }
+        )
+        self.assertEqual(base["wow64_probe"]["mode"], "d3d9-draw")
+        self.assertEqual(opt["wow64_probe"]["mode"], "d3d11-draw")
+        self.assertTrue(opt["wow64_probe"]["d3d11_draw_ok"])
+        opt_md = mod.format_markdown_report(opt)
+        self.assertIn("mode: `d3d11-draw`, probe_ok: `True`", opt_md)
+        comp = mod.compare_reports(base, opt)
+        comp_md = mod.format_compare_markdown(comp)
+        self.assertIn("mode=d3d9-draw, probe_ok=False", comp_md)
+        self.assertIn("mode=d3d11-draw, probe_ok=True", comp_md)
+
 
 if __name__ == "__main__":
     unittest.main()
