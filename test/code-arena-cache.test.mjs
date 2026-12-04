@@ -6795,3 +6795,98 @@ test("selectPrecompileCandidates prioritizes by hit count then byte size and enf
   assert.equal(capped[255].hash, "k-44");
   assert.deepEqual(selectPrecompileCandidates(largeMap, 0), []);
 });
+
+test("PersistentCodeCache.precompileTopCandidates prioritizes by hits/size with bounded concurrency and error resilience", async () => {
+  let clock = 1000;
+  let syncCompiles = 0;
+  const cache = createPersistentCodeCache({
+    idb: null,
+    onPersist: () => {},
+    batchFlushMs: 60000,
+    compileModule: (bytes) => {
+      syncCompiles += 1;
+      return new WebAssembly.Module(bytes);
+    },
+    idleModuleEvictMs: 1000,
+    now: () => clock,
+  });
+  await cache.ready;
+
+  // Build 4 valid distinct Wasm modules of different sizes.
+  const makeSizedModule = (extraCustomBytes) => {
+    const base = makeWasm64Module(0n);
+    if (extraCustomBytes <= 0) return base;
+    // Append a custom section (id=0): [0, sectionLen, nameLen=1, 'x', ...padding]
+    const payloadLen = 2 + extraCustomBytes;
+    assert.ok(payloadLen < 128);
+    const out = new Uint8Array(base.length + 2 + payloadLen);
+    out.set(base, 0);
+    out[base.length] = 0;
+    out[base.length + 1] = payloadLen;
+    out[base.length + 2] = 1;
+    out[base.length + 3] = 0x78;
+    return out;
+  };
+
+  const bColdSmall = makeSizedModule(0);
+  const bColdLarge = makeSizedModule(40);
+  const bWarm = makeSizedModule(10);
+  const bHot = makeSizedModule(20);
+  const bFail = makeSizedModule(30);
+
+  cache.getOrCompile(bColdSmall);
+  cache.getOrCompile(bColdLarge);
+  cache.getOrCompile(bWarm);
+  cache.getOrCompile(bHot);
+  cache.getOrCompile(bFail);
+
+  // Record hits: bHot (3 hits), bFail (2 hits), bWarm (1 hit), bColdLarge/bColdSmall (0 hits).
+  cache.getOrCompile(bHot);
+  cache.getOrCompile(bHot);
+  cache.getOrCompile(bHot);
+  cache.getOrCompile(bFail);
+  cache.getOrCompile(bFail);
+  cache.getOrCompile(bWarm);
+  assert.equal(syncCompiles, 5);
+
+  // Evict all compiled modules to lazy state so precompileTopCandidates can recompile top entries.
+  clock = 5000;
+  assert.equal(cache.evictIdleModules(clock, 1000), 5);
+
+  const order = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const compiledCount = await cache.precompileTopCandidates(
+    async (bytes) => {
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      order.push(bytes.byteLength);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight -= 1;
+      if (bytes.byteLength === bFail.byteLength) {
+        throw new Error("simulated precompile failure");
+      }
+      return await WebAssembly.compile(bytes);
+    },
+    4,
+    { concurrency: 2 },
+  );
+
+  // Top 4 by hits/size: bHot (3 hits), bFail (2 hits, throws), bWarm (1 hit), bColdLarge (0 hits, larger than bColdSmall).
+  assert.equal(compiledCount, 3);
+  assert.equal(maxInFlight, 2);
+  assert.deepEqual(order, [bHot.byteLength, bFail.byteLength, bWarm.byteLength, bColdLarge.byteLength]);
+  assert.equal(cache.getStats().compileErrors, 1);
+
+  // Precompiled modules must now resolve via getOrCompile without triggering sync compileModule.
+  const beforeSync = syncCompiles;
+  const modHot = cache.getOrCompile(bHot);
+  const modWarm = cache.getOrCompile(bWarm);
+  const modColdLarge = cache.getOrCompile(bColdLarge);
+  assert.ok(modHot instanceof WebAssembly.Module);
+  assert.ok(modWarm instanceof WebAssembly.Module);
+  assert.ok(modColdLarge instanceof WebAssembly.Module);
+  assert.equal(syncCompiles, beforeSync);
+
+  await cache.close();
+});
