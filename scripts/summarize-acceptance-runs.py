@@ -306,6 +306,36 @@ def extract_run_row(
     if isinstance(cc_summary, dict):
         row["codeCacheSummary"] = dict(cc_summary)
     host_mem = summary.get("host_mem") if isinstance(summary.get("host_mem"), dict) else summary.get("hostMem")
+    if (not isinstance(host_mem, dict) or not host_mem) and isinstance(rounds, list):
+        r_rss: list[float] = []
+        r_swap: list[float] = []
+        r_avail: list[float] = []
+        for r in rounds:
+            if not isinstance(r, dict):
+                continue
+            r_hm = r.get("host_mem") if isinstance(r.get("host_mem"), dict) else r.get("hostMem")
+            if not isinstance(r_hm, dict):
+                continue
+            rss_v = r_hm.get("peak_chrome_rss_mib", r_hm.get("chrome_rss_mib"))
+            if isinstance(rss_v, (int, float)) and not isinstance(rss_v, bool):
+                r_rss.append(float(rss_v))
+            swap_v = r_hm.get("peak_swap_used_mib", r_hm.get("swap_used_mib"))
+            if isinstance(swap_v, (int, float)) and not isinstance(swap_v, bool):
+                r_swap.append(float(swap_v))
+            avail_v = r_hm.get("min_mem_available_mib", r_hm.get("mem_available_mib"))
+            if isinstance(avail_v, (int, float)) and not isinstance(avail_v, bool):
+                r_avail.append(float(avail_v))
+        agg_hm: dict[str, object] = {}
+        if r_rss:
+            agg_hm["peak_chrome_rss_mib"] = max(r_rss)
+            if len(r_rss) >= 2:
+                agg_hm["chrome_rss_mib_delta"] = round(r_rss[-1] - r_rss[0], 1)
+        if r_swap:
+            agg_hm["peak_swap_used_mib"] = max(r_swap)
+        if r_avail:
+            agg_hm["min_mem_available_mib"] = min(r_avail)
+        if agg_hm:
+            host_mem = agg_hm
     if isinstance(host_mem, dict) and host_mem:
         row["host_mem"] = dict(host_mem)
     cc_stats = summary.get("codeCacheStats") if summary.get("codeCacheStats") is not None else summary.get("code_cache_stats")
@@ -339,6 +369,11 @@ def extract_run_row(
     if summary.get("input_probe_external") is True:
         row["input_probe_external"] = True
     input_status = summary.get("input_status")
+    if (not isinstance(input_status, str) or not input_status.strip()) and isinstance(rounds, list):
+        for r in reversed(rounds):
+            if isinstance(r, dict) and isinstance(r.get("input_status"), str) and r["input_status"].strip():
+                input_status = r["input_status"]
+                break
     input_summary = summary.get("input_summary")
     if isinstance(input_status, str) and input_status.strip():
         row["input_status"] = input_status.strip()
