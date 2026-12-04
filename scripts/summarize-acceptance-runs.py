@@ -166,6 +166,7 @@ def _extract_code_cache_peaks(
     gc_nudges: list[int] = []
     gc_uncollected: list[int] = []
     gc_idle_drops: list[int] = []
+    shared_mod_hits: list[int] = []
     for e in entries:
         hr = e.get("hitRate")
         if isinstance(hr, (int, float)) and not isinstance(hr, bool):
@@ -190,6 +191,9 @@ def _extract_code_cache_peaks(
                 gc_uncollected.append(int(gs["uncollected"]))
             if isinstance(gs.get("idleModuleDrops"), (int, float)) and not isinstance(gs.get("idleModuleDrops"), bool):
                 gc_idle_drops.append(int(gs["idleModuleDrops"]))
+        smh = e.get("sharedModuleHits")
+        if isinstance(smh, (int, float)) and not isinstance(smh, bool):
+            shared_mod_hits.append(int(smh))
 
     out: dict[str, object] = {}
     if hit_rates:
@@ -211,6 +215,8 @@ def _extract_code_cache_peaks(
         if gc_idle_drops:
             gc_out["idleModuleDrops"] = max(gc_idle_drops)
         out["gc_stats"] = gc_out
+    if shared_mod_hits:
+        out["shared_mod_hits"] = max(shared_mod_hits)
     return out
 
 
@@ -738,6 +744,12 @@ def extract_run_row(
             host_mem = agg_hm
     if isinstance(host_mem, dict) and host_mem:
         row["host_mem"] = dict(host_mem)
+        rss_peak = host_mem.get("peak_chrome_rss_mib")
+        if isinstance(rss_peak, (int, float)) and not isinstance(rss_peak, bool):
+            row["peak_chrome_rss_mib"] = float(rss_peak)
+        swap_delta = host_mem.get("swap_used_mib_delta")
+        if isinstance(swap_delta, (int, float)) and not isinstance(swap_delta, bool):
+            row["swap_used_mib_delta"] = float(swap_delta)
     cc_stats = summary.get("codeCacheStats") if summary.get("codeCacheStats") is not None else summary.get("code_cache_stats")
     if not isinstance(cc_stats, dict) and isinstance(rounds, list):
         for r in reversed(rounds):
@@ -801,6 +813,14 @@ def extract_run_row(
         pre_ms = hh_stats.get("precompileMs")
         if isinstance(pre_ms, (int, float)) and not isinstance(pre_ms, bool):
             row["host_hydrate_precompile_ms"] = float(pre_ms)
+    if "host_hydrate_packed_rebuilds" in row:
+        row["packed_rebuilds"] = row["host_hydrate_packed_rebuilds"]
+    elif isinstance(cc_summary, dict) and isinstance(cc_summary.get("packedRebuilds"), (int, float)) and not isinstance(cc_summary.get("packedRebuilds"), bool):
+        row["packed_rebuilds"] = int(cc_summary["packedRebuilds"])
+    if "host_hydrate_compiled_module_shares" in row:
+        row["compiled_module_shares"] = row["host_hydrate_compiled_module_shares"]
+    elif isinstance(cc_summary, dict) and isinstance(cc_summary.get("compiledModuleShares"), (int, float)) and not isinstance(cc_summary.get("compiledModuleShares"), bool):
+        row["compiled_module_shares"] = int(cc_summary["compiledModuleShares"])
     cc_warn = _detect_warm_cache_hydration_timeout(summary)
     if cc_warn is not None:
         row["code_cache_warning"] = cc_warn
@@ -1160,6 +1180,9 @@ def _format_cc_peaks_cell(row: dict[str, object]) -> str:
     gs = row.get("gc_stats")
     if isinstance(gs, dict) and gs:
         parts.append(f"gc={gs.get('nudges', 0)}/{gs.get('uncollected', 0)}/{gs.get('idleModuleDrops', 0)}")
+    smh = row.get("shared_mod_hits")
+    if isinstance(smh, int) and not isinstance(smh, bool):
+        parts.append(f"smh={smh}")
     return "/".join(parts) if parts else "-"
 
 
@@ -1336,6 +1359,7 @@ def format_markdown_report(
     has_cc_peaks = any(
         row.get("max_hit_rate") is not None
         or row.get("retained_bytes_mib") is not None
+        or row.get("shared_mod_hits") is not None
         for row in rows
     )
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
