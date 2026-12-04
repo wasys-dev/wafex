@@ -1586,7 +1586,7 @@ const await_shared_code_cache_ready = async () => {
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1597,9 +1597,13 @@ def patch_compiled_index_js(index_text):
                                 if (!globalThis.__fexCodeCacheHostDbs) {
                                     globalThis.__fexCodeCacheHostDbs = new Map();
                                 }
+                                if (!globalThis.__fexCodeCacheHostMirror) {
+                                    globalThis.__fexCodeCacheHostMirror = new Map();
+                                }
                                 if (!globalThis.__fexCloseHostCodeCache) {
                                     globalThis.__fexCloseHostCodeCache = () => {
                                         globalThis.__fexCodeCacheHostSeen?.clear();
+                                        globalThis.__fexCodeCacheHostMirror?.clear();
                                         globalThis.__fexCodeCacheHostHydratePromises?.clear();
                                         const hTimers = globalThis.__fexCodeCacheHostHydrateTimers;
                                         if (hTimers) {
@@ -1622,8 +1626,17 @@ def patch_compiled_index_js(index_text):
                                 }
                                 const dbName = batch.dbName || "fex-wasm-code-cache";
                                 const seen = globalThis.__fexCodeCacheHostSeen;
-                                if (batch.clear)
+                                const mirrorMap = globalThis.__fexCodeCacheHostMirror;
+                                let mirror = mirrorMap.get(dbName);
+                                if (!mirror) {
+                                    mirror = { rows: new Map(), totalBytes: 0 };
+                                    mirrorMap.set(dbName, mirror);
+                                }
+                                if (batch.clear) {
                                     seen.clear();
+                                    mirror.rows.clear();
+                                    mirror.totalBytes = 0;
+                                }
                                 const rawOps = Array.isArray(batch.ops) ? batch.ops : [];
                                 const filtered = [];
                                 const newlySeen = [];
@@ -1633,14 +1646,37 @@ def patch_compiled_index_js(index_text):
                                         continue;
                                     if (op.op === "delete") {
                                         seen.delete(op.hash);
-                                        filtered.push(op);
-                                    }
-                                    else if (!seen.has(op.hash)) {
-                                        if (seen.size < 32768) {
-                                            seen.add(op.hash);
-                                            newlySeen.push(op.hash);
+                                        const prevMirror = mirror.rows.get(op.hash);
+                                        if (prevMirror) {
+                                            mirror.totalBytes = Math.max(0, mirror.totalBytes - (prevMirror.bytes?.byteLength || 0));
+                                            mirror.rows.delete(op.hash);
                                         }
                                         filtered.push(op);
+                                    }
+                                    else {
+                                        if (op.bytes && op.bytes.byteLength > 0) {
+                                            const prevMirror = mirror.rows.get(op.hash);
+                                            if (prevMirror) {
+                                                mirror.totalBytes = Math.max(0, mirror.totalBytes - (prevMirror.bytes?.byteLength || 0));
+                                                mirror.rows.delete(op.hash);
+                                            }
+                                            mirror.rows.set(op.hash, { hash: op.hash, abiKey: op.abiKey || "", bytes: op.bytes });
+                                            mirror.totalBytes += op.bytes.byteLength;
+                                            while (mirror.rows.size > 24576 || (mirror.totalBytes > 192 * 1024 * 1024 && mirror.rows.size > 0)) {
+                                                const oldestKey = mirror.rows.keys().next().value;
+                                                const oldestRow = mirror.rows.get(oldestKey);
+                                                mirror.rows.delete(oldestKey);
+                                                if (oldestRow)
+                                                    mirror.totalBytes = Math.max(0, mirror.totalBytes - (oldestRow.bytes?.byteLength || 0));
+                                            }
+                                        }
+                                        if (!seen.has(op.hash)) {
+                                            if (seen.size < 32768) {
+                                                seen.add(op.hash);
+                                                newlySeen.push(op.hash);
+                                            }
+                                            filtered.push(op);
+                                        }
                                     }
                                 }
                                 const rollbackSeen = (hashes) => {
@@ -1791,11 +1827,15 @@ def patch_compiled_index_js(index_text):
                                         lastHydrateMs: 0,
                                     };
                                 }
+                                if (!globalThis.__fexCodeCacheHostMirror) {
+                                    globalThis.__fexCodeCacheHostMirror = new Map();
+                                }
                                 const hStats = globalThis.__fexCodeCacheHostHydrateStats;
                                 hStats.requests += 1;
                                 if (!globalThis.__fexCloseHostCodeCache) {
                                     globalThis.__fexCloseHostCodeCache = () => {
                                         globalThis.__fexCodeCacheHostSeen?.clear();
+                                        globalThis.__fexCodeCacheHostMirror?.clear();
                                         globalThis.__fexCodeCacheHostHydratePromises?.clear();
                                         const hTimers = globalThis.__fexCodeCacheHostHydrateTimers;
                                         if (hTimers) {
@@ -1940,7 +1980,37 @@ def patch_compiled_index_js(index_text):
                                         hTimers?.set(dbName, timer);
                                     });
                                 }
-                                void hydratePromise.then(respond);
+                                void hydratePromise.then((baseRows) => {
+                                    const mirrorEntry = globalThis.__fexCodeCacheHostMirror?.get(dbName);
+                                    if (!mirrorEntry || mirrorEntry.rows.size === 0) {
+                                        respond(baseRows);
+                                        return;
+                                    }
+                                    if (!Array.isArray(baseRows) || baseRows.length === 0) {
+                                        const mRows = Array.from(mirrorEntry.rows.values());
+                                        hStats.lastRowCount = mRows.length;
+                                        respond(mRows);
+                                        return;
+                                    }
+                                    const merged = [];
+                                    const seenMerge = new Set();
+                                    for (const mr of mirrorEntry.rows.values()) {
+                                        if (mr?.hash && !seenMerge.has(mr.hash)) {
+                                            seenMerge.add(mr.hash);
+                                            merged.push(mr);
+                                        }
+                                    }
+                                    for (let i = baseRows.length - 1; i >= 0 && merged.length < 24576; i--) {
+                                        const br = baseRows[i];
+                                        if (br?.hash && !seenMerge.has(br.hash)) {
+                                            seenMerge.add(br.hash);
+                                            merged.push(br);
+                                        }
+                                    }
+                                    merged.reverse();
+                                    hStats.lastRowCount = merged.length;
+                                    respond(merged);
+                                });
                             }
                             break;
                         }

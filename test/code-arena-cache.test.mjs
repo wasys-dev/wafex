@@ -4669,3 +4669,141 @@ test("fex-browser-runner tags live codeCacheStats with currentCodeCacheRound and
   assert.match(accPy, /if any\(isinstance\(e, dict\) and "round" in e for e in page_stats\):/);
   assert.match(accPy, /r_entries = \[e for e in snap_cc if isinstance\(e, dict\) and e\.get\("round"\) == r_num\]/);
 });
+
+test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same round before IDB commit and clears on reset", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w179-host-mirror-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+    const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
+    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    // IDB starts empty and never commits writes in this test (proving mirror works without waiting for IDB commit)
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            createObjectStore() {},
+            close() {},
+            transaction() {
+              return {
+                onerror: null,
+                onabort: null,
+                commit() {},
+                objectStore() {
+                  return {
+                    getAll() {
+                      const getReq = { result: [], onsuccess: null, onerror: null };
+                      queueMicrotask(() => getReq.onsuccess?.());
+                      return getReq;
+                    },
+                    put() {},
+                    delete() {},
+                    clear() {},
+                  };
+                },
+              };
+            },
+          },
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+          onblocked: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+    delete globalThis.__fexCodeCacheHostHydrateStats;
+    const handle = handleFn(fakeIdb);
+    const sendReq = () =>
+      new Promise((resolve) => {
+        const port = { postMessage: resolve, close() {} };
+        handle({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port });
+      });
+
+    // 1. Cold Round 1 boot (init): IDB is empty -> 0 rows
+    const initHydrate = await sendReq();
+    assert.equal(initHydrate.rows.length, 0);
+
+    // 2. Earlier process (explorer.exe) compiles & puts 200 blocks
+    const ops = [];
+    for (let i = 0; i < 200; i++) {
+      ops.push({
+        hash: `r1-blk-${i}`,
+        op: "put",
+        abiKey: "",
+        bytes: new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff]),
+      });
+    }
+    handle({ type: "code_cache_put", batch: { dbName: "fex-wasm-code-cache", clear: false, ops } });
+
+    // 3. Later process (pe_win.exe) in the SAME Round 1 immediately hydrates all 200 blocks from host mirror
+    const peWinHydrate = await sendReq();
+    assert.equal(peWinHydrate.rows.length, 200);
+    assert.equal(peWinHydrate.rows[0].hash, "r1-blk-0");
+    assert.equal(peWinHydrate.rows[199].hash, "r1-blk-199");
+
+    // 4. Round reset clears host mirror cleanly
+    globalThis.__fexCloseHostCodeCache();
+    assert.equal(globalThis.__fexCodeCacheHostMirror.size, 0);
+    const afterReset = await sendReq();
+    assert.equal(afterReset.rows.length, 0);
+  } finally {
+    globalThis.__fexCloseHostCodeCache?.();
+    delete globalThis.__fexCodeCacheHostSeen;
+    delete globalThis.__fexCodeCacheHostMirror;
+    delete globalThis.__fexCodeCacheHostDbs;
+    delete globalThis.__fexCodeCacheHostHydratePromises;
+    delete globalThis.__fexCodeCacheHostHydrateTimers;
+    delete globalThis.__fexCodeCacheHostHydrateTtlMs;
+    delete globalThis.__fexCodeCacheHostHydrateStats;
+    delete globalThis.__fexCloseHostCodeCache;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
