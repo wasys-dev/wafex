@@ -20,6 +20,7 @@
 namespace FEX::HLE {
 namespace {
 constexpr std::size_t XAttrNameCapacity = XATTR_NAME_MAX + 1;
+constexpr std::size_t kStackXAttrBounceBytes = 512;
 
 struct FreeBuffer {
   void operator()(std::byte* Buffer) const noexcept {
@@ -53,12 +54,18 @@ uint64_t ReadXAttr(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestOutput, ui
     return Result <= MaximumSize ? Result : ErrorResult(EIO);
   }
 
-  BounceBuffer Buffer {static_cast<std::byte*>(std::malloc(Amount))};
-  if (!Buffer) {
-    return ErrorResult(ENOMEM);
+  std::byte StackBuffer[kStackXAttrBounceBytes];
+  BounceBuffer HeapBuffer {nullptr};
+  std::byte* BufferPtr = StackBuffer;
+  if (Amount > sizeof(StackBuffer)) {
+    HeapBuffer.reset(static_cast<std::byte*>(std::malloc(Amount)));
+    if (!HeapBuffer) {
+      return ErrorResult(ENOMEM);
+    }
+    BufferPtr = HeapBuffer.get();
   }
 
-  const uint64_t Result = Operation(Buffer.get(), Amount);
+  const uint64_t Result = Operation(BufferPtr, Amount);
   if (Result == static_cast<uint64_t>(-1)) {
     const int HostError = errno;
     return ErrorResult(HostError != 0 ? HostError : EIO);
@@ -70,7 +77,7 @@ uint64_t ReadXAttr(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestOutput, ui
     return 0;
   }
   if (GuestOutput > UINTPTR_MAX ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOutput)), Buffer.get(), static_cast<std::size_t>(Result)) != 0) {
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOutput)), BufferPtr, static_cast<std::size_t>(Result)) != 0) {
     return ErrorResult(EFAULT);
   }
   return Result;

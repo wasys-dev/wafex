@@ -50,10 +50,16 @@ namespace {
     return static_cast<long>(reinterpret_cast<std::uintptr_t>(Pointer));
   }
 
+  constexpr std::uint32_t kStackReceiveMessageCount = 8;
+
   class PreparedMessagesBuffer final {
   public:
     bool Allocate(std::uint32_t Capacity) noexcept {
       if (Capacity == 0) {
+        return true;
+      }
+      if (Capacity <= kStackReceiveMessageCount) {
+        Data = reinterpret_cast<PreparedReceiveMessage*>(InlineStorage);
         return true;
       }
       if (static_cast<std::size_t>(Capacity) > std::numeric_limits<std::size_t>::max() / sizeof(PreparedReceiveMessage)) {
@@ -86,6 +92,7 @@ namespace {
     PreparedMessagesBuffer& operator=(const PreparedMessagesBuffer&) = delete;
 
   private:
+    alignas(PreparedReceiveMessage) std::byte InlineStorage[sizeof(PreparedReceiveMessage) * kStackReceiveMessageCount];
     void* Storage {};
     PreparedReceiveMessage* Data {};
     std::uint32_t ConstructedCount {};
@@ -158,16 +165,23 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   };
 
   using MessageAllocation = std::unique_ptr<GuestMMsgHdr64, FreeAllocation<GuestMMsgHdr64>>;
+  GuestMMsgHdr64 StackHostMessages[kStackReceiveMessageCount];
   MessageAllocation HostMessages {nullptr};
+  GuestMMsgHdr64* HostMessagesPtr = nullptr;
   PreparedMessagesBuffer PreparedMessages;
   if (VLen != 0) {
     if (static_cast<std::size_t>(VLen) > std::numeric_limits<std::size_t>::max() / sizeof(GuestMMsgHdr64) ||
         static_cast<std::size_t>(VLen) > std::numeric_limits<std::size_t>::max() / sizeof(PreparedReceiveMessage)) {
       return ErrorResult(ENOMEM);
     }
-    const std::size_t HostMessageBytes = static_cast<std::size_t>(VLen) * sizeof(GuestMMsgHdr64);
-    HostMessages.reset(static_cast<GuestMMsgHdr64*>(std::malloc(HostMessageBytes)));
-    if (!HostMessages || !PreparedMessages.Allocate(VLen)) {
+    if (VLen <= kStackReceiveMessageCount) {
+      HostMessagesPtr = StackHostMessages;
+    } else {
+      const std::size_t HostMessageBytes = static_cast<std::size_t>(VLen) * sizeof(GuestMMsgHdr64);
+      HostMessages.reset(static_cast<GuestMMsgHdr64*>(std::malloc(HostMessageBytes)));
+      HostMessagesPtr = HostMessages.get();
+    }
+    if (HostMessagesPtr == nullptr || !PreparedMessages.Allocate(VLen)) {
       return ErrorResult(ENOMEM);
     }
   }
@@ -195,9 +209,9 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
       break;
     }
 
-    HostMessages.get()[Index] = {};
-    HostMessages.get()[Index].Header = Prepared.HostMessage;
-    HostMessages.get()[Index].MessageLength = 0;
+    HostMessagesPtr[Index] = {};
+    HostMessagesPtr[Index].Header = Prepared.HostMessage;
+    HostMessagesPtr[Index].MessageLength = 0;
     Prepared.GuestMessageLengthAddress = MessageAddress + GuestMessageLengthOffset;
     Prepared.GuestMessageLengthWritable = ValidateGuestWriteRangeABI(Frame, Prepared.GuestMessageLengthAddress, sizeof(std::uint32_t), ABI);
     ++PreparedCount;
@@ -223,9 +237,9 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
       if (PreparedCount >= VLen) {
         return ErrorResult(EFAULT);
       }
-      SetReceiveErrorSentinel(HostMessages.get()[PreparedCount], EFAULT);
+      SetReceiveErrorSentinel(HostMessagesPtr[PreparedCount], EFAULT);
     } else {
-      SetReceiveErrorSentinel(HostMessages.get()[static_cast<std::size_t>(ErrorIndex)], PreparationError);
+      SetReceiveErrorSentinel(HostMessagesPtr[static_cast<std::size_t>(ErrorIndex)], PreparationError);
     }
   }
 
@@ -234,7 +248,7 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
     ABI == GuestMessageABI::X86_32 ? static_cast<std::uint32_t>(Flags) & ~0x80000000U : static_cast<std::uint32_t>(Flags);
   const long RawResult =
     FEXWasm::HostSyscall(static_cast<long>(SYS_recvmmsg), static_cast<long>(FD),
-                         HostAddress(HostVLen == 0 ? nullptr : HostMessages.get()), static_cast<unsigned long>(HostVLen),
+                         HostAddress(HostVLen == 0 ? nullptr : HostMessagesPtr), static_cast<unsigned long>(HostVLen),
                          static_cast<unsigned long>(HostFlags), HostAddress(HostTimeout));
   if (RawResult < 0) {
     const int HostError = errno;
@@ -247,14 +261,14 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   const std::uint32_t ReceivedCount = static_cast<std::uint32_t>(RawResult);
   for (std::uint32_t Index = 0; Index < ReceivedCount; ++Index) {
     PreparedReceiveMessage& Prepared = PreparedMessages.Get()[Index];
-    Prepared.HostMessage = HostMessages.get()[Index].Header;
+    Prepared.HostMessage = HostMessagesPtr[Index].Header;
     Prepared.Received = true;
   }
 
   for (std::uint32_t Index = 0; Index < ReceivedCount; ++Index) {
     auto& Prepared = PreparedMessages.Get()[Index];
     int FinishError = 0;
-    if (!FinishReceiveMessage(Frame, Prepared, HostMessages.get()[Index].MessageLength, Flags, FinishError)) {
+    if (!FinishReceiveMessage(Frame, Prepared, HostMessagesPtr[Index].MessageLength, Flags, FinishError)) {
       if (Index == 0) {
         return ErrorResult(FinishError);
       }
@@ -265,7 +279,7 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
     }
 
     if (!Prepared.GuestMessageLengthWritable ||
-        !CopyToGuestABI(Prepared.GuestMessageLengthAddress, &HostMessages.get()[Index].MessageLength, sizeof(std::uint32_t), ABI)) {
+        !CopyToGuestABI(Prepared.GuestMessageLengthAddress, &HostMessagesPtr[Index].MessageLength, sizeof(std::uint32_t), ABI)) {
       if (Index == 0) {
         return ErrorResult(EFAULT);
       }
