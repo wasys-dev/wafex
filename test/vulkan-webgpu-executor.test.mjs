@@ -9576,3 +9576,77 @@ test("VulkanWebGPUExecutor destroys overwritten buffer/image IDs and unconfigure
   assert.equal(ex.state.buffers.size, 0);
   assert.equal(ex.state.images.size, 0);
 });
+
+test("VulkanWebGPUExecutor preserves >2GiB IB offsets, avoids copyNonShared alloc in PUSH_CONSTANTS, and uses MRU buffer in UPDATE_BUFFER", () => {
+  const vbBinds = [];
+  const ibBinds = [];
+  const writeBuffers = [];
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    queue: {
+      writeBuffer: (buf, off, data) => writeBuffers.push({ buf, off, data: new Uint8Array(data) }),
+      writeTexture: () => {},
+      submit: () => {},
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setVertexBuffer: (slot, _buf, offset) => vbBinds.push({ slot, offset }),
+        setIndexBuffer: (_buf, fmt, offset) => ibBinds.push({ fmt, offset }),
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDev });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 16, height: 16, mipLevels: 1, format: 37, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 64, usage: 0x80 | 0x40 },
+    // Repeated UPDATE_BUFFER hits getBufferFast MRU cache
+    { type: FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, bufferId: 10, dstOffset: 1, data: new Uint8Array([1, 2, 3]) },
+    { type: FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, bufferId: 10, dstOffset: 4, data: new Uint8Array([4, 5, 6, 7]) },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 16, height: 16, colorImageId: 1, clearColor: [0, 0, 0, 1] },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, bufferId: 10, offsetBytes: 17 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 10, indexType: 0, offsetBytes: 0x80000003 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_INDEX_BUFFER, bufferId: 10, indexType: 1, offsetBytes: Infinity },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.deepEqual(vbBinds, [{ slot: 0, offset: 16 }]);
+  assert.deepEqual(ibBinds, [
+    { fmt: "uint16", offset: 0x80000002 },
+    { fmt: "uint32", offset: 0 },
+  ]);
+  assert.ok(ex.state.stats.mruBufferHits >= 1);
+
+  // PUSH_CONSTANTS writes from shadowPushData without allocating a fresh Uint8Array copy
+  const OrigU8 = globalThis.Uint8Array;
+  let u8Allocs = 0;
+  globalThis.Uint8Array = function (...args) {
+    u8Allocs++;
+    return new OrigU8(...args);
+  };
+  const pushPayload = new OrigU8(16).fill(0xab);
+  try {
+    ex.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 0, data: pushPayload },
+    ]);
+  } finally {
+    globalThis.Uint8Array = OrigU8;
+  }
+  // Note: mockDev.queue.writeBuffer above does `new Uint8Array(data)` (1 alloc), so executor itself made 0 Uint8Array allocs
+  assert.equal(u8Allocs, 1);
+  assert.equal(writeBuffers[writeBuffers.length - 1].data[0], 0xab);
+
+  ex.destroy();
+});
