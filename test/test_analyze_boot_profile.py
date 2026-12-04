@@ -1088,6 +1088,34 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["code_cache_hydrated_entries"]["delta"], 24576)
         self.assertEqual(rows["code_cache_bytes_saved"]["delta"], 134217728)
 
+    def test_code_cache_by_round_and_per_worker_breakdown_without_double_counting(self):
+        stats = [
+            {"round": 1, "phase": "prewarm", "entries": 0, "hydratedEntries": 0, "hydratedMs": 0},
+            {"round": 1, "phase": "live", "hits": 100, "misses": 2000, "totalCompileMs": 1200.5, "hydratedEntries": 0, "hydratedMs": 0, "lazyMaterializations": 0, "lazyMaterializeMs": 0},
+            {"round": 1, "phase": "post-round", "entries": 2000, "hydratedEntries": 2000, "hydratedMs": 45.2},
+            {"round": 2, "phase": "prewarm", "entries": 2000, "hydratedEntries": 2000, "hydratedMs": 50.0, "hostHydrateStats": {"requests": 2, "idbReads": 1, "sharedHits": 1, "errors": 0, "ttlEvictions": 0}},
+            {"round": 2, "phase": "live", "hits": 1900, "misses": 100, "totalCompileMs": 80.0, "hydratedEntries": 2000, "hydratedMs": 51.0, "lazyMaterializations": 1900, "lazyMaterializeMs": 420.0},
+            {"round": 2, "phase": "live", "hits": 500, "misses": 10, "totalCompileMs": 12.0, "hydratedEntries": 2000, "hydratedMs": 52.0, "lazyMaterializations": 500, "lazyMaterializeMs": 95.0},
+            {"round": 2, "phase": "post-round", "entries": 2110, "hydratedEntries": 2110, "hydratedMs": 55.0, "hostHydrateStats": {"requests": 3, "idbReads": 1, "sharedHits": 2, "errors": 0, "ttlEvictions": 1}},
+        ]
+        log = f"CODE_CACHE_STATS: {json.dumps(stats)}\n"
+        rep = mod.parse_boot_log_text(log)
+        by_round = rep["code_cache_by_round"]
+        self.assertEqual(by_round["round1"]["hits"], 100)
+        self.assertEqual(by_round["round1"]["misses"], 2000)
+        self.assertEqual(len(by_round["round1"]["workers"]), 1)
+        self.assertEqual(by_round["round2"]["hits"], 2400)
+        self.assertEqual(by_round["round2"]["misses"], 110)
+        self.assertAlmostEqual(by_round["round2"]["totalCompileMs"], 92.0)
+        self.assertEqual(by_round["round2"]["lazyMaterializations"], 2400)
+        self.assertAlmostEqual(by_round["round2"]["lazyMaterializeMs"], 515.0)
+        self.assertEqual(by_round["round2"]["hydratedEntries"], 2000)
+        self.assertEqual(by_round["round2"]["hostHydrateStats"]["sharedHits"], 2)
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Code Cache By Round", md)
+        self.assertIn("- round2: live_workers=`2`, hits=`2400`, misses=`110`", md)
+        self.assertIn("worker#2 (live): hits=`500`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
