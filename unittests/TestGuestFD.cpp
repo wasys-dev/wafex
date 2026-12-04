@@ -129,6 +129,20 @@ int main() {
       assert(Src.find("std::malloc") == std::string::npos);
       assert(Src.find("std::vector") == std::string::npos);
     }
+
+    // 6. GuestUtimens / GuestStat / GuestStatx use stack PATH_MAX buffers with zero heap allocations.
+    for (const char* RelPath :
+         {"Source/Interface/HLE/GuestUtimens.cpp", "Source/Interface/HLE/GuestStat.cpp", "Source/Interface/HLE/GuestStatx.cpp"}) {
+      const std::string Src = ReadFileStr(Root + RelPath);
+      assert(Src.find("char HostPath[PATH_MAX];") != std::string::npos);
+      assert(Src.find("FEXWasmCopyGuestPath") != std::string::npos);
+      assert(Src.find("std::malloc") == std::string::npos);
+      assert(Src.find("std::vector") == std::string::npos);
+    }
+    const std::string UtimensSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestUtimens.cpp");
+    assert(UtimensSrc.find("UTIME_OMIT") != std::string::npos);
+    const std::string StatxSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestStatx.cpp");
+    assert(StatxSrc.find("AT_EMPTY_PATH") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);
