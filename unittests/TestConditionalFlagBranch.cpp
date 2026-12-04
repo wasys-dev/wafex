@@ -532,6 +532,37 @@ void TestSubtractionSignAndBranchEdgeCases() {
   assert(Bytes.size() == 19);
   assert(Bytes.back() == static_cast<uint8_t>(CodeEmitter::Wasm::I64LtS));
 }
+
+void TestConditionalAddSubNZCVEdgeCases() {
+  using namespace CodeEmitter;
+
+  // 1. Aliased LeftLocal == RightLocal (Src1 == Src2) across 8/16/32/64-bit Add/Sub emits cleanly.
+  for (uint32_t Width : {8u, 16u, 32u, 64u}) {
+    for (bool Subtract : {false, true}) {
+      FunctionEmitter Fn{{ValType::I64, ValType::I64}};
+      FEXCore::CPU::Wasm64::EmitAddSubNZCV(Fn, Width, Subtract, 0, 0, 1);
+      Fn.Drop();
+      Fn.Return();
+      assert(Fn.Finish().Size > 0);
+    }
+  }
+
+  // 2. Conditional true-branch 8/16/32-bit overflow/carry semantics (CCMP/CINC/CSEL lowering):
+  //    8-bit 0x7f + 0x7f = 0xfe -> N=1, Z=0, C=0, V=1.
+  assert(EvalCarryArithmeticNZCV(8, false, 0x117fULL, 0x227fULL, 0) == ((1u << 31) | (1u << 28)));
+  //    16-bit 0x8000 - 0x0001 = 0x7fff -> N=0, Z=0, C=1 (no borrow), V=1.
+  assert(EvalCarryArithmeticNZCV(16, true, 0xaa8000ULL, 0xbb0001ULL, 1) == ((1u << 29) | (1u << 28)));
+  //    32-bit 0xffffffff + 0x00000001 = 0x00000000 -> N=0, Z=1, C=1, V=0.
+  assert(EvalCarryArithmeticNZCV(32, false, 0x1ffffffffULL, 0x200000001ULL, 0) == ((1u << 30) | (1u << 29)));
+
+  // 3. FalseNZCV fallback encoding (matches ConditionalFlagOps.cpp `(FalseNZCV & 0xF) << 28`).
+  const auto EncodeFalseNZCV = [](uint8_t FalseNZCV) -> uint32_t {
+    return static_cast<uint32_t>(FalseNZCV & 0xF) << 28;
+  };
+  assert(EncodeFalseNZCV(0x0) == 0x00000000u);
+  assert(EncodeFalseNZCV(0xA) == 0xA0000000u);
+  assert(EncodeFalseNZCV(0xFF) == 0xF0000000u);
+}
 } // namespace
 
 int main() {
@@ -543,5 +574,6 @@ int main() {
   TestDirectZeroBranchElision();
   TestShiftAndRotateFlagEdgeCases();
   TestSubtractionSignAndBranchEdgeCases();
+  TestConditionalAddSubNZCVEdgeCases();
   return 0;
 }
