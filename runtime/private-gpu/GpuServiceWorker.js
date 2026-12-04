@@ -174,6 +174,7 @@ async function prewarmResources() {
 async function ensureInitialized() {
   if (gpuBridge) return gpuBridge;
   if (!initPromise) {
+    const epochAtStart = bridgeEpoch;
     initPromise = (async () => {
       try {
         await prewarmResources();
@@ -182,6 +183,9 @@ async function ensureInitialized() {
             prewarmedGpuDevice?.destroy?.();
           } catch {}
           prewarmedGpuDevice = null;
+          return null;
+        }
+        if (epochAtStart !== bridgeEpoch) {
           return null;
         }
         const OffscreenCtor = globalThis.OffscreenCanvas;
@@ -225,6 +229,13 @@ async function ensureInitialized() {
           webgpuFailReason = "configure threw: " + String(err);
           webgpuCtx = null;
         }
+        if (!webgpuCtx && wgpuCanvas) {
+          try {
+            wgpuCanvas.width = 0;
+            wgpuCanvas.height = 0;
+          } catch {}
+          wgpuCanvas = undefined;
+        }
       } else {
         webgpuFailReason = !prewarmedGpuDevice
           ? "prewarmedGpuDevice is null (" + prewarmReason + ")"
@@ -241,6 +252,13 @@ async function ensureInitialized() {
           }
         } catch {
           webgl2Ctx = null;
+        }
+        if (!webgl2Ctx && glCanvas) {
+          try {
+            glCanvas.width = 0;
+            glCanvas.height = 0;
+          } catch {}
+          glCanvas = undefined;
         }
       }
 
@@ -299,7 +317,8 @@ async function ensureInitialized() {
           if (isWebgl2) {
             webgl2Ctx.flush?.();
           }
-          const bitmap = srcCanvas.transferToImageBitmap();
+          const bitmap = srcCanvas.transferToImageBitmap?.();
+          if (!bitmap) return;
           frameBitmapMsg.bitmap = bitmap;
           frameBitmapMsg.backend = isWebgl2 ? "webgl2" : "webgpu";
           frameBitmapMsg.detail = isWebgl2
@@ -344,6 +363,26 @@ async function ensureInitialized() {
       return gpuBridge;
       } catch (err) {
         initPromise = null;
+        if (!gpuBridge) {
+          try {
+            activeWebgpuCtx?.unconfigure?.();
+          } catch {}
+          activeWebgpuCtx = null;
+          if (activeWgpuCanvas) {
+            try {
+              activeWgpuCanvas.width = 0;
+              activeWgpuCanvas.height = 0;
+            } catch {}
+            activeWgpuCanvas = null;
+          }
+          if (activeGlCanvas) {
+            try {
+              activeGlCanvas.width = 0;
+              activeGlCanvas.height = 0;
+            } catch {}
+            activeGlCanvas = null;
+          }
+        }
         gpuFns = gpuBridge?.imports?.fex_gpu_v1 ?? null;
       const wgslStats =
           typeof prewarmedWgslCache.getStats === "function"
@@ -439,8 +478,16 @@ function handleRpc(bridge, req, port) {
       case "context_destroy":
         rc = fns.context_destroy(req.ctxHandle);
         if (port) {
-          portContexts.get(port)?.delete(req.ctxHandle);
-          portCtrlSabs.get(port)?.delete(req.ctrl);
+          const ctxSet = portContexts.get(port);
+          if (ctxSet) {
+            ctxSet.delete(req.ctxHandle);
+            if (ctxSet.size === 0) portContexts.delete(port);
+          }
+          const sabSet = portCtrlSabs.get(port);
+          if (sabSet) {
+            sabSet.delete(req.ctrl);
+            if (sabSet.size === 0) portCtrlSabs.delete(port);
+          }
         }
         ctrlViewCache.delete(req.ctrl);
         if (lastCtrlSab === req.ctrl) {

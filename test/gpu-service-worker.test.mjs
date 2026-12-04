@@ -880,3 +880,114 @@ test("GpuServiceWorker detaches listener on device.lost and re-acquires fresh GP
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker does not leak OffscreenCanvases or bridge when reset races with prewarmResources", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+  const canvases = [];
+  const ports = [];
+  let resolveAdapter1 = null;
+  let requestAdapterCalls = 0;
+
+  try {
+    globalThis.fetch = async () => ({ ok: false });
+    globalThis.OffscreenCanvas = class MockOffscreenCanvas {
+      constructor(w, h) {
+        this.width = w;
+        this.height = h;
+        canvases.push(this);
+      }
+      getContext(kind) {
+        if (kind === "webgpu") {
+          return {
+            configure() {},
+            unconfigure() {},
+            getCurrentTexture: () => ({ createView: () => ({}) }),
+          };
+        }
+        return null;
+      }
+      transferToImageBitmap() {
+        return { close() {} };
+      }
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        gpu: {
+          getPreferredCanvasFormat: () => "bgra8unorm",
+          requestAdapter: () => {
+            requestAdapterCalls++;
+            if (requestAdapterCalls === 1) {
+              return new Promise((resolve) => {
+                resolveAdapter1 = resolve;
+              });
+            }
+            return Promise.resolve({
+              features: new Set(),
+              info: { description: "Adapter-2" },
+              requestDevice: async () => ({
+                features: new Set(),
+                limits: {},
+                lost: new Promise(() => {}),
+                addEventListener() {},
+                removeEventListener() {},
+                createCommandEncoder: () => ({ finish: () => ({}) }),
+                queue: { submit() {} },
+                destroy() {},
+              }),
+            });
+          },
+        },
+      },
+    });
+    globalThis.self = {
+      postMessage() {},
+      close() {},
+      onmessage: null,
+    };
+
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?resetrace=${Date.now()}_${Math.random()}`);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(canvases.length, 0);
+
+    // Reset while initial prewarmResources() is still pending
+    await globalThis.self.onmessage({ data: { type: "reset" } });
+    // Now resolve the stale first adapter request
+    resolveAdapter1({
+      features: new Set(),
+      info: { description: "StaleAdapter" },
+      requestDevice: async () => ({
+        features: new Set(),
+        limits: {},
+        lost: new Promise(() => {}),
+        addEventListener() {},
+        removeEventListener() {},
+        createCommandEncoder: () => ({ finish: () => ({}) }),
+        queue: { submit() {} },
+        destroy() {},
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    // Stale ensureInitialized must abort before allocating OffscreenCanvases
+    assert.equal(canvases.length, 0);
+
+    // Fresh attach_client succeeds cleanly
+    const p2 = { onmessage: null, start() {}, close() {} };
+    ports.push(p2);
+    await globalThis.self.onmessage({ data: { type: "attach_client", port: p2 } });
+    assert.equal(canvases.length, 2);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+    assert.ok(canvases.every((c) => c.width === 0 && c.height === 0));
+  } finally {
+    for (const p of ports) p.onmessage = null;
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});
