@@ -65,6 +65,25 @@ export interface AudioConsumeResult {
   pcm: Uint8Array;
 }
 
+export interface AudioImportsErrorEvent {
+  op: string;
+  errno: number;
+  reason: string;
+}
+
+export interface AudioImportsStats {
+  streams: number;
+  retired: boolean;
+  streamOpenCalls?: number;
+  streamOpenFailures?: number;
+  lastOpenError?: string | null;
+  writeNotifyCalls?: number;
+  writeNotifyEbadf?: number;
+  queuedFrames?: number;
+  underruns?: number;
+  underrunFrames?: number;
+}
+
 export function createAudioImports(options: {
   memory: WebAssembly.Memory;
   onStreamOpen?: (event: AudioStreamOpenEvent) => void;
@@ -72,6 +91,9 @@ export function createAudioImports(options: {
   onPcmChunk?: (chunk: AudioPcmChunkEvent) => void;
   onStreamPause?: (event: AudioStreamPauseEvent) => void;
   onStreamClose?: (event: AudioStreamCloseEvent) => void;
+  onError?: (event: AudioImportsErrorEvent) => void;
+  player?: { getStats?: () => Partial<AudioImportsStats> | null } | null;
+  getPlayerStats?: (() => Partial<AudioImportsStats> | null) | null;
   maxStreams?: number;
 }): {
   imports: {
@@ -90,6 +112,7 @@ export function createAudioImports(options: {
   };
   getStream(handle: number): AudioStreamInfo | undefined;
   consumeFrames(handle: number, maxFrames: number): AudioConsumeResult | null;
+  getStats(): AudioImportsStats;
   retire(): void;
   close(): void;
 };
