@@ -192,3 +192,21 @@ test("SoftwareRasterizer reuses cached Uint32Array and DataView across repeated 
   assert.equal(dvAllocs, 0);
   assert.equal(fb[(4 * 8 + 4) * 4 + 3], 255);
 });
+
+test("SoftwareRasterizer guards Infinity count/stride/width and huge viewport coordinates without 32-bit wraparound", () => {
+  const fb = new Uint8Array(4 * 4 * 4).fill(9);
+  const verts = makeVertices([-0.8, 0.8, 0.8, 0.8, 0.0, -0.8]);
+
+  // Infinity count/width/stride are safe no-ops (must not hang)
+  clearRgbaBuffer(fb, Infinity, 4, null, 1, 0, 0, 1);
+  drawTrianglesToRgbaBuffer(fb, 4, 4, null, { vertexBytes: verts, count: Infinity });
+  assert.equal(fb[0], 9);
+
+  // Huge viewport x (1e12) does not wrap via `| 0` into negative coordinates
+  clearRgbaBuffer(fb, 4, 4, { x: 1e12, y: 0, width: 4, height: 4 }, 1, 0, 0, 1);
+  assert.equal(fb[0], 9);
+
+  // Huge viewport width (1e12) clamps cleanly to framebuffer width
+  clearRgbaBuffer(fb, 4, 4, { x: 0, y: 0, width: 1e12, height: 4 }, 1, 0, 0, 1);
+  assert.deepEqual(Array.from(fb.subarray(0, 4)), [255, 0, 0, 255]);
+});
