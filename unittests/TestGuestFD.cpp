@@ -87,6 +87,19 @@ int main() {
   assert(LargeFds[0].revents == 0);
   assert((LargeFds[LargeCount - 1].revents & POLLIN) != 0);
 
+  // 4. Exact stack-boundary poll path (nfds == kGuestPollStackFDCount).
+  std::array<struct pollfd, FEX::HLE::kGuestPollStackFDCount> BoundaryFds {};
+  for (auto& Entry : BoundaryFds) {
+    Entry.fd = -1;
+    Entry.events = POLLIN;
+    Entry.revents = 0x7fff;
+  }
+  BoundaryFds.back().fd = PipeFds[1];
+  BoundaryFds.back().events = POLLOUT;
+  assert(FEXWasmGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(BoundaryFds.data()), BoundaryFds.size(), 0) == 1);
+  assert(BoundaryFds.front().revents == 0);
+  assert((BoundaryFds.back().revents & POLLOUT) != 0);
+
   (void)::close(PipeFds[0]);
   (void)::close(PipeFds[1]);
   return 0;
