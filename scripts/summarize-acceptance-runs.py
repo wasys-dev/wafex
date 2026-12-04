@@ -213,6 +213,63 @@ def _extract_code_cache_by_round(summary: dict[str, object]) -> dict[str, dict[s
 _WHDR_DONE_RE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 _AUDIO_STATUS_LINE_RE = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
 _WASM_TRAP_FRAME_RE = re.compile(r"\bat\s+(?:(.+?)\s+\((wasm://wasm/[^\s)]+)\)|(wasm://wasm/[^\s)]+))")
+_X_ERROR_RE = re.compile(r"\bX Error of failed request:\s*(.+?)\s*$")
+_X_ERROR_OPCODE_RE = re.compile(r"\bMajor opcode of failed request:\s*(.+?)\s*$")
+_X_ERROR_RESOURCE_RE = re.compile(r"\bResource id in failed request:\s*(.+?)\s*$")
+
+
+def _extract_x_errors(summary: dict[str, object]) -> list[dict[str, object]]:
+    existing = summary.get("x_errors")
+    if isinstance(existing, list) and existing:
+        out: list[dict[str, object]] = []
+        for item in existing:
+            if isinstance(item, dict) and item.get("error"):
+                out.append(
+                    {
+                        "error": str(item["error"]),
+                        "major_opcode": item.get("major_opcode"),
+                        "resource_id": item.get("resource_id"),
+                    }
+                )
+        if out:
+            return out[:8]
+    sources: list[str] = []
+    failures = summary.get("failures")
+    if isinstance(failures, list):
+        sources.extend(str(f) for f in failures)
+    for k in ("console_text", "console_tail", "log_text"):
+        if isinstance(summary.get(k), str):
+            sources.append(summary[k])
+    rounds = summary.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if isinstance(r, dict):
+                for k in ("console_text", "console_tail"):
+                    if isinstance(r.get(k), str):
+                        sources.append(r[k])
+    errors: list[dict[str, object]] = []
+    current: dict[str, object] | None = None
+    for src in sources:
+        current = None
+        for line in src.splitlines():
+            m = _X_ERROR_RE.search(line)
+            if m:
+                current = {
+                    "error": m.group(1).strip(),
+                    "major_opcode": None,
+                    "resource_id": None,
+                }
+                if len(errors) < 8:
+                    errors.append(current)
+            elif current is not None:
+                if mo := _X_ERROR_OPCODE_RE.search(line):
+                    current["major_opcode"] = mo.group(1).strip()
+                elif mr := _X_ERROR_RESOURCE_RE.search(line):
+                    current["resource_id"] = mr.group(1).strip()
+                    current = None
+                elif not any(tok in line for tok in ("Minor opcode of failed request:", "Serial number of failed request:", "Current serial number in output stream:")):
+                    current = None
+    return errors
 
 
 def _extract_wasm_traps(summary: dict[str, object]) -> list[str]:
@@ -654,6 +711,20 @@ def extract_run_row(
     wasm_traps = _extract_wasm_traps(summary)
     if wasm_traps:
         row["wasm_traps"] = wasm_traps
+    x_errors = _extract_x_errors(summary)
+    if x_errors:
+        row["x_errors"] = x_errors
+        first = x_errors[0]
+        row["x_error_warning"] = {
+            "x_error": True,
+            "count": len(x_errors),
+            "bad_window": any("BadWindow" in str(e.get("error") or "") for e in x_errors),
+            "message": (
+                f"X Error detected: count={len(x_errors)}, "
+                f"first={first.get('error')} "
+                f"(opcode={first.get('major_opcode')}, resource={first.get('resource_id')})"
+            ),
+        }
     return row
 
 
@@ -807,7 +878,7 @@ def summarize_runs(
     total = len(rows)
     warnings: list[str] = []
     for row in rows:
-        for wk in ("code_cache_warning", "input_probe_warning"):
+        for wk in ("code_cache_warning", "input_probe_warning", "x_error_warning"):
             w = row.get(wk)
             if isinstance(w, dict) and w.get("message"):
                 warnings.append(f"{row['run']}: {w['message']}")
@@ -1234,7 +1305,7 @@ def format_markdown_report(
                 if has_round_cc:
                     d_cells.append(_format_code_cache_cell(d.get("codeCacheStats")))
                 lines.append("| " + " | ".join(d_cells) + " |")
-    failed_rows = [row for row in rows if not row["ok"] and (row["failures"] or row.get("wasm_traps"))]
+    failed_rows = [row for row in rows if not row["ok"] and (row["failures"] or row.get("wasm_traps") or row.get("x_errors"))]
     if failed_rows:
         lines.extend(["", "## Failures"])
         for row in failed_rows:
@@ -1250,9 +1321,13 @@ def format_markdown_report(
                 lines.append(f"- `{row['run']}`: failed")
             for trap in row.get("wasm_traps") or []:
                 lines.append(f"  - wasm_trap: `{trap}`")
+            for xe in row.get("x_errors") or []:
+                lines.append(
+                    f"  - x_error: `{xe.get('error')}` (opcode=`{xe.get('major_opcode')}`, resource=`{xe.get('resource_id')}`)"
+                )
     warn_items: list[tuple[str, str]] = []
     for row in rows:
-        for wk in ("code_cache_warning", "input_probe_warning"):
+        for wk in ("code_cache_warning", "input_probe_warning", "x_error_warning"):
             w = row.get(wk)
             if isinstance(w, dict) and w.get("message"):
                 warn_items.append((str(row["run"]), str(w["message"])))
