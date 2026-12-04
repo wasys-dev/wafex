@@ -2309,6 +2309,34 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `split_win_createwin_ms` | 1500ms | 500ms |", md)
         self.assertIn("| `split_win_first_msg_ms` | 250ms | 100ms |", md)
 
+    def test_sample_syscall_dense_windows(self):
+        log_text = "\n".join(
+            [
+                "Round 1: [APP] [fex-sample] tid=83 dt_ms=2695 steps=8448 cont=4421 sys_cnt=4027 reason=1 sys=14 rip=0xffffffe91006 prev=0xfffffff16ab4 rsp=0x7ffffe0fea40 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x7c006",
+                "Round 1: [APP] [fex-sample] tid=83 dt_ms=3617 steps=8960 cont=4421 sys_cnt=4539 reason=1 sys=14 rip=0xffffffe91006 prev=0xfffffff16ab4 rsp=0x7ffffe0fea40 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x7c006",
+                "Round 1: [APP] [fex-sample] tid=83 dt_ms=2045 steps=9216 cont=4421 sys_cnt=4795 reason=1 sys=20 rip=0xfffffff16ab2 prev=0xffffffe91008 rsp=0x7ffffe0fe8e8 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x101ab2",
+                "Round 1: [APP] [fex-sample] tid=83 dt_ms=2959 steps=9728 cont=4421 sys_cnt=5307 reason=1 sys=14 rip=0xffffffe91006 prev=0xffffffe91008 rsp=0x7ffffe0fea00 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x7c006",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log_text)
+        windows = rep["sample"]["syscall_dense_windows"]
+        self.assertEqual(len(windows), 3)
+        self.assertEqual(windows[0]["tid"], "83")
+        self.assertEqual(windows[0]["sys_delta"], 512)
+        self.assertEqual(windows[0]["steps_delta"], 512)
+        self.assertEqual(windows[0]["sys_ratio"], 1.0)
+        self.assertEqual(windows[0]["ms_per_sys"], 7.06)
+        self.assertEqual(windows[0]["name"], "rt_sigprocmask")
+        summary = rep["sample"]["syscall_dense_summary"]
+        self.assertEqual(summary["window_count"], 3)
+        self.assertEqual(summary["total_sys_delta"], 1280)
+        self.assertEqual(summary["total_steps_delta"], 1280)
+        self.assertEqual(summary["total_dt_ms"], 8621)
+        self.assertEqual(summary["avg_ms_per_sys"], 6.74)
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### `[fex-sample]` Syscall-Dense Windows", md)
+        self.assertIn("| 83 | 14 | rt_sigprocmask | `libc.so.6` | 3617 | 512/512 | 7.06 |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

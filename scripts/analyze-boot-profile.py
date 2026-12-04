@@ -335,6 +335,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     spin_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "syscalls": 0})
     sample_by_mod: dict[str, dict[str, int]] = defaultdict(lambda: {"hits": 0, "dt_ms": 0})
     sample_sys_hits: dict[str, int] = defaultdict(int)
+    last_sample_by_tid: dict[str, tuple[int, int]] = {}
+    sample_syscall_dense_windows: list[dict[str, Any]] = []
     per_tid_stats: dict[str, dict[str, Any]] = defaultdict(
         lambda: {
             "sample_hits": 0,
@@ -811,6 +813,31 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             tid_entry["sample_by_mod"][mod] += dt_ms
             if kv.get("reason") == "1" and kv.get("sys"):
                 sample_sys_hits[kv["sys"]] += 1
+            if kv.get("steps") is not None and kv.get("sys_cnt") is not None:
+                cur_steps = _safe_int(kv.get("steps"), -1)
+                cur_sys_cnt = _safe_int(kv.get("sys_cnt"), -1)
+                if cur_steps >= 0 and cur_sys_cnt >= 0:
+                    prev_sample = last_sample_by_tid.get(tid)
+                    if prev_sample is not None:
+                        prev_steps, prev_sys_cnt = prev_sample
+                        steps_delta = cur_steps - prev_steps
+                        sys_delta = cur_sys_cnt - prev_sys_cnt
+                        if steps_delta > 0 and sys_delta > 0 and (sys_delta / steps_delta) >= 0.5:
+                            sys_nr = kv.get("sys")
+                            sample_syscall_dense_windows.append(
+                                {
+                                    "tid": tid,
+                                    "dt_ms": dt_ms,
+                                    "steps_delta": steps_delta,
+                                    "sys_delta": sys_delta,
+                                    "sys_ratio": round(sys_delta / steps_delta, 4),
+                                    "ms_per_sys": round(dt_ms / sys_delta, 2),
+                                    "sys": sys_nr,
+                                    "name": syscall_name(sys_nr) if sys_nr else None,
+                                    "module": mod,
+                                }
+                            )
+                    last_sample_by_tid[tid] = (cur_steps, cur_sys_cnt)
             if current_split_phase in split_phase_stats:
                 ps = split_phase_stats[current_split_phase]
                 ps["sample_hits"] += 1
@@ -1304,6 +1331,27 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     ]
                 }
                 if sample_sys_hits
+                else {}
+            ),
+            **(
+                {
+                    "syscall_dense_windows": sorted(
+                        sample_syscall_dense_windows,
+                        key=lambda w: (-w["dt_ms"], -w["sys_delta"], w["tid"]),
+                    ),
+                    "syscall_dense_summary": {
+                        "window_count": len(sample_syscall_dense_windows),
+                        "total_dt_ms": sum(w["dt_ms"] for w in sample_syscall_dense_windows),
+                        "total_steps_delta": sum(w["steps_delta"] for w in sample_syscall_dense_windows),
+                        "total_sys_delta": sum(w["sys_delta"] for w in sample_syscall_dense_windows),
+                        "avg_ms_per_sys": round(
+                            sum(w["dt_ms"] for w in sample_syscall_dense_windows)
+                            / sum(w["sys_delta"] for w in sample_syscall_dense_windows),
+                            2,
+                        ),
+                    },
+                }
+                if sample_syscall_dense_windows
                 else {}
             ),
         },
@@ -2120,6 +2168,19 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
         for srow in report["sample"]["by_sys"][:5]:
             lines.append(f"| {srow['sys']} | {srow.get('name') or '-'} | {srow['hits']} |")
+    if report["sample"].get("syscall_dense_windows"):
+        sds = report["sample"].get("syscall_dense_summary") or {}
+        lines += [
+            "",
+            f"### `[fex-sample]` Syscall-Dense Windows (windows={sds.get('window_count')}, avg={sds.get('avg_ms_per_sys')} ms/sys)",
+            "| tid | sys | name | module | dt_ms | sys_delta/steps_delta | ms_per_sys |",
+            "| ---: | ---: | --- | --- | ---: | ---: | ---: |",
+        ]
+        for wrow in report["sample"]["syscall_dense_windows"][:10]:
+            lines.append(
+                f"| {wrow['tid']} | {wrow.get('sys') or '-'} | {wrow.get('name') or '-'} | "
+                f"`{wrow['module']}` | {wrow['dt_ms']} | {wrow['sys_delta']}/{wrow['steps_delta']} | {wrow['ms_per_sys']} |"
+            )
 
     lines += [
         "",
