@@ -1747,7 +1747,8 @@ def patch_compiled_index_js(index_text):
                                         filtered.push(op);
                                     }
                                     else {
-                                        if (op.bytes && op.bytes.byteLength > 0) {
+                                        const alreadySeen = seen.has(op.hash);
+                                        if (op.bytes && op.bytes.byteLength > 0 && !(alreadySeen && mirror.rows.has(op.hash))) {
                                             const prevMirror = mirror.rows.get(op.hash);
                                             if (prevMirror) {
                                                 mirror.totalBytes = Math.max(0, mirror.totalBytes - (prevMirror.bytes?.byteLength || 0));
@@ -1763,7 +1764,7 @@ def patch_compiled_index_js(index_text):
                                                     mirror.totalBytes = Math.max(0, mirror.totalBytes - (oldestRow.bytes?.byteLength || 0));
                                             }
                                         }
-                                        if (!seen.has(op.hash)) {
+                                        if (!alreadySeen) {
                                             if (seen.size < 32768) {
                                                 seen.add(op.hash);
                                                 newlySeen.push(op.hash);
@@ -1787,6 +1788,8 @@ def patch_compiled_index_js(index_text):
                                                 const fop = filtered[i];
                                                 if (fop.op === "delete") {
                                                     packedEntry.forceRebuild = true;
+                                                    if (fop.hash)
+                                                        packedEntry.deletedHashes?.add(fop.hash);
                                                 }
                                                 else if (fop.hash) {
                                                     packedEntry.deltaHashes.add(fop.hash);
@@ -1953,6 +1956,7 @@ def patch_compiled_index_js(index_text):
                                                     let off = 16;
                                                     for (let i = 0; i < validCount; i++) {
                                                         const { hb, ab, rb } = encoded[i];
+                                                        encoded[i] = null;
                                                         const abLen = ab ? ab.byteLength : 0;
                                                         dv.setUint32(off, hb.byteLength, true);
                                                         dv.setUint32(off + 4, abLen, true);
@@ -1968,11 +1972,22 @@ def patch_compiled_index_js(index_text):
                                                         off += rb.byteLength;
                                                         off = (off + 3) & ~3;
                                                     }
-                                                    return { sharedBuffer: sab, count: validCount, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set() };
+                                                    return { sharedBuffer: sab, count: validCount, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set(), deletedHashes: new Set() };
                                                 };
                                                 packed = packHostCacheRows(rows);
                                                 globalThis.__fexCodeCacheHostPacked.set(dbName, packed);
                                                 hStats.packedRebuilds = (hStats.packedRebuilds || 0) + 1;
+                                                if (mirrorEntry && mirrorEntry.rows.size > 0) {
+                                                    mirrorEntry.rows.clear();
+                                                    mirrorEntry.totalBytes = 0;
+                                                }
+                                                const curHp = globalThis.__fexCodeCacheHostHydratePromises?.get(dbName);
+                                                if (curHp && !curHp.__fexPackedBacked) {
+                                                    const compactSentinel = Promise.resolve([]);
+                                                    compactSentinel.__fexPackedBacked = true;
+                                                    compactSentinel.__fexPackedOwner = curHp;
+                                                    globalThis.__fexCodeCacheHostHydratePromises.set(dbName, compactSentinel);
+                                                }
                                                 port.postMessage({ sharedBuffer: packed.sharedBuffer, count: packed.count });
                                             }
                                             else {
@@ -2061,6 +2076,40 @@ def patch_compiled_index_js(index_text):
                                 }
                                 const hydratePromises = globalThis.__fexCodeCacheHostHydratePromises;
                                 let hydratePromise = hydratePromises.get(dbName);
+                                if (hydratePromise && message.supportsPacked === true && typeof SharedArrayBuffer === "function") {
+                                    const fastPacked = globalThis.__fexCodeCacheHostPacked?.get(dbName);
+                                    if (fastPacked) {
+                                        const rawDirtyThresh = globalThis.__fexCodeCacheHostPackedDirtyThreshold;
+                                        const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 2048;
+                                        const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
+                                        const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
+                                        const nowMs = Date.now();
+                                        const needRebuild = fastPacked.forceRebuild
+                                            || fastPacked.dirtyOps >= dirtyThresh
+                                            || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
+                                        if (!needRebuild) {
+                                            hStats.sharedHits += 1;
+                                            const mirrorEntry = globalThis.__fexCodeCacheHostMirror?.get(dbName);
+                                            let deltaRows = null;
+                                            if (fastPacked.deltaHashes && fastPacked.deltaHashes.size > 0 && mirrorEntry && mirrorEntry.rows.size > 0) {
+                                                deltaRows = [];
+                                                for (const dh of fastPacked.deltaHashes) {
+                                                    const dr = mirrorEntry.rows.get(dh);
+                                                    if (dr && dr.bytes && dr.bytes.byteLength > 0) {
+                                                        deltaRows.push(dr);
+                                                    }
+                                                }
+                                                if (deltaRows.length === 0)
+                                                    deltaRows = null;
+                                            }
+                                            try {
+                                                port.postMessage(deltaRows ? { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count, deltaRows } : { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count });
+                                            }
+                                            catch { }
+                                            break;
+                                        }
+                                    }
+                                }
                                 if (hydratePromise) {
                                     hStats.sharedHits += 1;
                                 } else {
@@ -2174,7 +2223,8 @@ def patch_compiled_index_js(index_text):
                                         const timer = setTimeout(() => {
                                             if (hTimers?.get(dbName) === timer)
                                                 hTimers.delete(dbName);
-                                            if (hydratePromises.get(dbName) === hydratePromise) {
+                                            const curHp = hydratePromises.get(dbName);
+                                            if (curHp === hydratePromise || curHp?.__fexPackedOwner === hydratePromise) {
                                                 hydratePromises.delete(dbName);
                                                 hStats.ttlEvictions += 1;
                                             }
@@ -2185,11 +2235,53 @@ def patch_compiled_index_js(index_text):
                                 }
                                 void hydratePromise.then((baseRows) => {
                                     const mirrorEntry = globalThis.__fexCodeCacheHostMirror?.get(dbName);
+                                    let effectiveBase = baseRows;
+                                    if ((!Array.isArray(effectiveBase) || effectiveBase.length === 0) && hydratePromise.__fexPackedBacked) {
+                                        const curPacked = globalThis.__fexCodeCacheHostPacked?.get(dbName);
+                                        if (curPacked?.sharedBuffer && curPacked.count > 0) {
+                                            const sab = curPacked.sharedBuffer;
+                                            const u8 = new Uint8Array(sab);
+                                            const dv = new DataView(sab);
+                                            if (u8.byteLength >= 16 && dv.getUint32(0, true) === 0x46455843 && dv.getUint32(4, true) === 1) {
+                                                const rowCount = Math.min(curPacked.count >>> 0, dv.getUint32(8, true));
+                                                const dec = typeof TextDecoder === "function" ? new TextDecoder() : null;
+                                                const decAscii = (start, len) => {
+                                                    if (len === 0) return "";
+                                                    let s = "";
+                                                    for (let k = 0; k < len; k++) {
+                                                        const c = u8[start + k];
+                                                        if (c >= 0x80 && dec) return dec.decode(u8.slice(start, start + len));
+                                                        s += String.fromCharCode(c);
+                                                    }
+                                                    return s;
+                                                };
+                                                const unpacked = [];
+                                                let off = 16;
+                                                for (let k = 0; k < rowCount && off + 12 <= u8.byteLength; k++) {
+                                                    const hLen = dv.getUint32(off, true);
+                                                    const aLen = dv.getUint32(off + 4, true);
+                                                    const bLen = dv.getUint32(off + 8, true);
+                                                    off += 12;
+                                                    if (off + hLen + aLen + bLen > u8.byteLength) break;
+                                                    const hash = decAscii(off, hLen);
+                                                    off += hLen;
+                                                    const abiKey = aLen > 0 ? decAscii(off, aLen) : "";
+                                                    off += aLen;
+                                                    const bytes = u8.subarray(off, off + bLen);
+                                                    off = (off + bLen + 3) & ~3;
+                                                    if (hash && !curPacked.deletedHashes?.has(hash)) {
+                                                        unpacked.push({ hash, abiKey, bytes });
+                                                    }
+                                                }
+                                                effectiveBase = unpacked;
+                                            }
+                                        }
+                                    }
                                     if (!mirrorEntry || mirrorEntry.rows.size === 0) {
-                                        respond(baseRows, mirrorEntry);
+                                        respond(effectiveBase, mirrorEntry);
                                         return;
                                     }
-                                    if (!Array.isArray(baseRows) || baseRows.length === 0) {
+                                    if (!Array.isArray(effectiveBase) || effectiveBase.length === 0) {
                                         const mRows = Array.from(mirrorEntry.rows.values());
                                         hStats.lastRowCount = mRows.length;
                                         respond(mRows, mirrorEntry);
@@ -2203,8 +2295,8 @@ def patch_compiled_index_js(index_text):
                                             merged.push(mr);
                                         }
                                     }
-                                    for (let i = baseRows.length - 1; i >= 0 && merged.length < 24576; i--) {
-                                        const br = baseRows[i];
+                                    for (let i = effectiveBase.length - 1; i >= 0 && merged.length < 24576; i--) {
+                                        const br = effectiveBase[i];
                                         if (br?.hash && !seenMerge.has(br.hash)) {
                                             seenMerge.add(br.hash);
                                             merged.push(br);
