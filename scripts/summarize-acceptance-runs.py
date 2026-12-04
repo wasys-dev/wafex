@@ -216,6 +216,55 @@ _WASM_TRAP_FRAME_RE = re.compile(r"\bat\s+(?:(.+?)\s+\((wasm://wasm/[^\s)]+)\)|(
 _X_ERROR_RE = re.compile(r"\bX Error of failed request:\s*(.+?)\s*$")
 _X_ERROR_OPCODE_RE = re.compile(r"\bMajor opcode of failed request:\s*(.+?)\s*$")
 _X_ERROR_RESOURCE_RE = re.compile(r"\bResource id in failed request:\s*(.+?)\s*$")
+_FEX_JIT_TRAP_RE = re.compile(r"\[fex-jit-trap\]\s+(.*)")
+
+
+def _extract_jit_traps(summary: dict[str, object]) -> list[dict[str, object]]:
+    existing = summary.get("jit_traps")
+    if isinstance(existing, list) and existing:
+        out: list[dict[str, object]] = []
+        for item in existing:
+            if isinstance(item, dict):
+                out.append(dict(item))
+        if out:
+            return out[:8]
+    sources: list[str] = []
+    failures = summary.get("failures")
+    if isinstance(failures, list):
+        sources.extend(str(f) for f in failures)
+    for k in ("console_text", "console_tail", "log_text"):
+        if isinstance(summary.get(k), str):
+            sources.append(summary[k])
+    rounds = summary.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if isinstance(r, dict):
+                for k in ("console_text", "console_tail"):
+                    if isinstance(r.get(k), str):
+                        sources.append(r[k])
+    traps: list[dict[str, object]] = []
+    for src in sources:
+        norm_src = src.replace("\\r\\n", "\n").replace("\\n", "\n")
+        for line in norm_src.splitlines():
+            m = _FEX_JIT_TRAP_RE.search(line)
+            if not m:
+                continue
+            raw_jt = m.group(1).strip()
+            prefix, err_sep, err_val = raw_jt.partition(" err=")
+            kv = dict(re.findall(r"([a-zA-Z0-9_]+)=([^\s]+)", prefix if err_sep else raw_jt))
+            traps.append(
+                {
+                    "first_slot": int(kv["firstSlot"]) if "firstSlot" in kv and kv["firstSlot"].lstrip("-").isdigit() else None,
+                    "ord": int(kv["ord"]) if "ord" in kv and kv["ord"].lstrip("-").isdigit() else None,
+                    "funcs": int(kv["funcs"]) if "funcs" in kv and kv["funcs"].lstrip("-").isdigit() else None,
+                    "frame": kv.get("frame"),
+                    "err": err_val.strip() if err_sep else kv.get("err"),
+                    "raw": raw_jt,
+                }
+            )
+            if len(traps) >= 8:
+                return traps
+    return traps
 
 
 def _extract_x_errors(summary: dict[str, object]) -> list[dict[str, object]]:
@@ -726,6 +775,19 @@ def extract_run_row(
                 f"(opcode={first.get('major_opcode')}, resource={first.get('resource_id')})"
             ),
         }
+    jit_traps = _extract_jit_traps(summary)
+    if jit_traps:
+        row["jit_traps"] = jit_traps
+        first_jt = jit_traps[0]
+        row["jit_trap_warning"] = {
+            "jit_trap": True,
+            "count": len(jit_traps),
+            "message": (
+                f"JIT trap detected: count={len(jit_traps)}, "
+                f"firstSlot={first_jt.get('first_slot')}, ord={first_jt.get('ord')}, "
+                f"frame={first_jt.get('frame')}, err={first_jt.get('err')}"
+            ),
+        }
     return row
 
 
@@ -879,7 +941,7 @@ def summarize_runs(
     total = len(rows)
     warnings: list[str] = []
     for row in rows:
-        for wk in ("code_cache_warning", "input_probe_warning", "x_error_warning"):
+        for wk in ("code_cache_warning", "input_probe_warning", "x_error_warning", "jit_trap_warning"):
             w = row.get(wk)
             if isinstance(w, dict) and w.get("message"):
                 warnings.append(f"{row['run']}: {w['message']}")
@@ -1306,7 +1368,7 @@ def format_markdown_report(
                 if has_round_cc:
                     d_cells.append(_format_code_cache_cell(d.get("codeCacheStats")))
                 lines.append("| " + " | ".join(d_cells) + " |")
-    failed_rows = [row for row in rows if not row["ok"] and (row["failures"] or row.get("wasm_traps") or row.get("x_errors"))]
+    failed_rows = [row for row in rows if not row["ok"] and (row["failures"] or row.get("wasm_traps") or row.get("x_errors") or row.get("jit_traps"))]
     if failed_rows:
         lines.extend(["", "## Failures"])
         for row in failed_rows:
@@ -1326,9 +1388,11 @@ def format_markdown_report(
                 lines.append(
                     f"  - x_error: `{xe.get('error')}` (opcode=`{xe.get('major_opcode')}`, resource=`{xe.get('resource_id')}`)"
                 )
+            for jt in row.get("jit_traps") or []:
+                lines.append(f"  - jit_trap: `{jt.get('raw')}`")
     warn_items: list[tuple[str, str]] = []
     for row in rows:
-        for wk in ("code_cache_warning", "input_probe_warning", "x_error_warning"):
+        for wk in ("code_cache_warning", "input_probe_warning", "x_error_warning", "jit_trap_warning"):
             w = row.get(wk)
             if isinstance(w, dict) and w.get("message"):
                 warn_items.append((str(row["run"]), str(w["message"])))

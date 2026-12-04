@@ -2653,3 +2653,47 @@ test("summarize-acceptance-runs.py parses x_errors with escaped \\n in failures"
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts [fex-jit-trap] into jit_traps, Failures, and Warnings", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-jit-trap-"));
+  try {
+    const jsonPath = path.join(dir, "w192-jit-trap.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "input-probe",
+        ok: false,
+        app_exit: 1,
+        rounds_count: 1,
+        gpu_presents: 0,
+        failures: [
+          "round 1: [fex-jit-trap] firstSlot=1024 ord=6 funcs=12 frame=0x7ffffffedbc8 err=memory access out of bounds\\nDXVK_APP_EXIT=1",
+        ],
+        rounds: [{ round: 1, app_exit: 1, gpu_presents: 0 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--markdown-out", mdOut, "--out-json", jsonOut], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.jit_traps.length, 1);
+    assert.equal(row.jit_traps[0].first_slot, 1024);
+    assert.equal(row.jit_traps[0].ord, 6);
+    assert.equal(row.jit_traps[0].funcs, 12);
+    assert.equal(row.jit_traps[0].frame, "0x7ffffffedbc8");
+    assert.equal(row.jit_traps[0].err, "memory access out of bounds");
+    assert.ok(agg.warnings.some((w) => w.includes("JIT trap detected: count=1, firstSlot=1024, ord=6")));
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /jit_trap: `firstSlot=1024 ord=6 funcs=12 frame=0x7ffffffedbc8 err=memory access out of bounds`/);
+    assert.match(md, /## Warnings/);
+    assert.match(md, /JIT trap detected: count=1, firstSlot=1024, ord=6/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
