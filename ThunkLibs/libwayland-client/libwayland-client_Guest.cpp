@@ -942,6 +942,29 @@ void RemoveProxy(GuestWlProxy* px) noexcept {
       RemoveEntriesByData(g_keyboards, &g_keyboard_count, px);
     } else if (px->kind == PROXY_POINTER) {
       RemoveEntriesByData(g_pointers, &g_pointer_count, px);
+    } else if (px->kind == PROXY_XDG_TOPLEVEL) {
+      for (size_t i = 0; i < g_toplevel_count;) {
+        if (g_toplevels[i] &&
+            (g_toplevels[i]->data == px ||
+             (px->handle && g_toplevels[i]->toplevel == static_cast<xdg_toplevel*>(px->handle)))) {
+          std::free(g_toplevels[i]);
+          g_toplevels[i] = g_toplevels[g_toplevel_count - 1];
+          --g_toplevel_count;
+        } else {
+          ++i;
+        }
+      }
+    } else if (px->kind == PROXY_SURFACE && px->handle && !px->is_wrapper) {
+      auto* surf = static_cast<wl_surface*>(px->handle);
+      for (size_t i = 0; i < g_attach_count;) {
+        if (g_attaches[i] && g_attaches[i]->surface == surf) {
+          std::free(g_attaches[i]);
+          g_attaches[i] = g_attaches[g_attach_count - 1];
+          --g_attach_count;
+        } else {
+          ++i;
+        }
+      }
     }
     if (px->wake_thread_started) {
       __atomic_store_n(&px->wake_stop, 1u, __ATOMIC_RELEASE);

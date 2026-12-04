@@ -2024,6 +2024,11 @@ int main() {
           std::string::npos);
     CHECK(guest_src.find("RemoveEntriesByData(g_pointers, &g_pointer_count, px);", rm_pos) !=
           std::string::npos);
+    CHECK(guest_src.find("px->kind == PROXY_XDG_TOPLEVEL", rm_pos) != std::string::npos);
+    CHECK(guest_src.find("g_toplevels[i]->toplevel == static_cast<xdg_toplevel*>(px->handle)", rm_pos) !=
+          std::string::npos);
+    CHECK(guest_src.find("px->kind == PROXY_SURFACE && px->handle && !px->is_wrapper", rm_pos) !=
+          std::string::npos);
   }
 
   return 0;
