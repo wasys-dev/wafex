@@ -370,20 +370,17 @@ public:
   OwnedBuffer(const OwnedBuffer&) = delete;
   OwnedBuffer& operator=(const OwnedBuffer&) = delete;
   ~OwnedBuffer() {
-    std::free(Data);
+    if (UsingHeap) {
+      std::free(Data);
+    }
   }
 
   bool Allocate(std::size_t Size) noexcept {
-    Data = std::malloc(Size == 0 ? 1 : Size);
-    if (Data) {
-      std::memset(Data, 0, Size == 0 ? 1 : Size);
-    }
-    return Data != nullptr;
+    return AllocateImpl(Size, true);
   }
 
   bool AllocateUninitialized(std::size_t Size) noexcept {
-    Data = std::malloc(Size == 0 ? 1 : Size);
-    return Data != nullptr;
+    return AllocateImpl(Size, false);
   }
 
   void* Get() const noexcept {
@@ -391,7 +388,30 @@ public:
   }
 
 private:
+  bool AllocateImpl(std::size_t Size, bool ZeroInit) noexcept {
+    if (UsingHeap) {
+      std::free(Data);
+      Data = nullptr;
+      UsingHeap = false;
+    }
+    const std::size_t AllocSize = Size == 0 ? 1 : Size;
+    if (AllocSize <= sizeof(StackStorage)) {
+      Data = StackStorage;
+      UsingHeap = false;
+    } else {
+      Data = std::malloc(AllocSize);
+      UsingHeap = Data != nullptr;
+    }
+    if (ZeroInit && Data != nullptr) {
+      std::memset(Data, 0, AllocSize);
+    }
+    return Data != nullptr;
+  }
+
+  static constexpr std::size_t kStackBytes = 256;
+  alignas(8) std::byte StackStorage[kStackBytes];
   void* Data {};
+  bool UsingHeap {false};
 };
 
 class ScopedFD final {
