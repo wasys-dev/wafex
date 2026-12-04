@@ -331,6 +331,12 @@ test("build-d3d11-scene.py --interactive builds deterministic PE32+ with input-d
     const comboBytes = fs.readFileSync(comboExeA);
     assert.ok(comboBytes.includes(Buffer.from("DX11_SCENE_INTERACTIVE_READY", "ascii")));
     assert.ok(comboBytes.includes(Buffer.from("DX11_SCENE_INTERACTIVE_INPUT_OK", "ascii")));
+
+    const sceneSrc = fs.readFileSync(path.join(REPO_ROOT, "test", "fixtures", "d3d11-scene-win64.c"), "utf8");
+    assert.match(
+      sceneSrc,
+      /#if D3D11_INTERACTIVE\s+HWND hwnd = CreateWindowExA\(\s*0x00000008u \/\* WS_EX_TOPMOST \*\/,[\s\S]*?0, 0, 640, 480,/,
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
