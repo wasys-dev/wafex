@@ -918,6 +918,35 @@ void Test32BitCompatAddressAndStackWraparoundSequences() {
   }
 }
 
+void TestCompat32StringOpTruncationSequences() {
+  using namespace CodeEmitter;
+
+  // Verify 32-bit RDI/RSI/RCX wraparound + zero-extension sequence (i32.wrap_i64; i64.extend_i32_u)
+  // used by StringOps.cpp for OP_WASMREPMEMSET32 / OP_WASMREPMEMCPY32 entry normalization and advance.
+  FunctionEmitter FE{{ValType::I64, ValType::I64}};
+  // Entry ECX normalization: 0x1_0000_0000ULL -> 0 (loop skipped).
+  FE.LocalGet(0);
+  FE.I32WrapI64();
+  FE.I64ExtendI32U();
+  FE.Drop();
+  // 32-bit RDI advance: (RDI + stride) & 0xffffffff.
+  FE.LocalGet(0);
+  FE.LocalGet(1);
+  FE.I64Add();
+  FE.I32WrapI64();
+  FE.I64ExtendI32U();
+  FE.Return();
+  const auto Body = FE.Finish();
+  assert(Body.Data != nullptr && Body.Size > 0);
+  size_t WrapExtendPairs = 0;
+  for (size_t I = 0; I + 1 < Body.Size; ++I) {
+    if (Body.Data[I] == 0xA7 && Body.Data[I + 1] == 0xAD) {
+      ++WrapExtendPairs;
+    }
+  }
+  assert(WrapExtendPairs == 2);
+}
+
 } // namespace
 
 int main() {
@@ -939,6 +968,7 @@ int main() {
   TestVectorSIMDFastPaths();
   TestBoundaryConstantsAndReturnCallIndirect();
   Test32BitCompatAddressAndStackWraparoundSequences();
+  TestCompat32StringOpTruncationSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
