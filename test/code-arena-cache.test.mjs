@@ -7229,3 +7229,89 @@ test("PersistentCodeCache records hydratedMs when idb is null and skips readonly
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("hydrateCompiledModules handles empty/corrupt batches, maxEntries cap, existing compiled modules, and TTL expiry", async () => {
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    abiKey: "v1",
+    maxEntries: 2,
+    onPersist: () => {},
+    batchFlushMs: 60000,
+    idleModuleEvictMs: 500,
+    now: () => fakeNow,
+  });
+  await cache.ready;
+
+  // Empty / null / primitive / corrupt batches return 0 without throwing
+  assert.equal(cache.hydrateCompiledModules(null), 0);
+  assert.equal(cache.hydrateCompiledModules(undefined), 0);
+  assert.equal(cache.hydrateCompiledModules([]), 0);
+  assert.equal(cache.hydrateCompiledModules(123), 0);
+  assert.equal(cache.hydrateCompiledModules([null, "bad", ["", {}], ["h-null", null], ["h-prim", 42]]), 0);
+  assert.equal(cache.getStats().entries, 0);
+
+  const m0 = makeWasm64Module(1n);
+  const m1 = makeWasm64Module(2n);
+  const m2 = makeWasm64Module(3n);
+  const h0 = hashWasmBytes(m0);
+  const h1 = hashWasmBytes(m1);
+  const h2 = hashWasmBytes(m2);
+  const mod0 = new WebAssembly.Module(m0);
+  const mod1 = new WebAssembly.Module(m1);
+  const mod2 = new WebAssembly.Module(m2);
+  const mod0Alt = new WebAssembly.Module(m0);
+
+  // Install 3 modules with maxEntries=2 -> evicts oldest, keeps entries <= 2
+  assert.equal(
+    cache.hydrateCompiledModules([
+      [h0, mod0],
+      [h1, mod1],
+      [h2, mod2],
+    ]),
+    3,
+  );
+  assert.equal(cache.getStats().entries, 2);
+  assert.equal(cache.get(h0), undefined);
+  assert.equal(cache.get(h1), mod1);
+  assert.equal(cache.get(h2), mod2);
+
+  // Already-compiled entry is NOT overwritten by hydrateCompiledModules
+  assert.equal(cache.hydrateCompiledModules([[`v1:${h1}`, mod0Alt]]), 0);
+  assert.equal(cache.get(h1), mod1);
+
+  // Seed a lazy entry with bytes, hydrate it, then verify grace window behavior
+  cache.clear();
+  cache.getOrCompile(m0);
+  fakeNow = 2000;
+  assert.equal(cache.evictIdleModules(fakeNow, 500), 1);
+  assert.equal(cache.hydrateCompiledModules([[h0, mod0]]), 1);
+  assert.equal(cache.evictIdleModules(fakeNow + 200, 500), 0);
+  assert.equal(cache.get(h0), mod0);
+
+  await cache.close();
+  assert.equal(cache.hydrateCompiledModules([[h1, mod1]]), 0);
+});
+
+test("selectPrecompileCandidates handles empty/corrupt inputs, negative hits clamping, tie-breaking, and limit boundaries", () => {
+  assert.deepEqual(selectPrecompileCandidates(null), []);
+  assert.deepEqual(selectPrecompileCandidates(undefined), []);
+  assert.deepEqual(selectPrecompileCandidates([]), []);
+  assert.deepEqual(selectPrecompileCandidates(new Map()), []);
+  assert.deepEqual(selectPrecompileCandidates([null, "x", 42, { hits: 5, byteLength: 7 }, { hits: 5, byteLength: NaN }]), []);
+
+  // Negative hits clamp to 0; tie-break by byteLength descending, then insertion order
+  const a = { hash: "neg", hits: -10, byteLength: 128 };
+  const b = { hash: "zero-big", hits: 0, byteLength: 512 };
+  const c = { hash: "zero-same-1", hits: 0, byteLength: 256 };
+  const d = { hash: "zero-same-2", hits: 0, byteLength: 256 };
+  const res = selectPrecompileCandidates([a, c, b, d], 10);
+  assert.deepEqual(
+    res.map((x) => x.hash),
+    ["zero-big", "zero-same-1", "zero-same-2", "neg"],
+  );
+
+  // NaN / Infinity limit falls back to 256 cap; limit <= 0 returns []
+  assert.deepEqual(selectPrecompileCandidates([a, b], -1), []);
+  assert.equal(selectPrecompileCandidates([a, b], Infinity).length, 2);
+  assert.equal(selectPrecompileCandidates([a, b], NaN).length, 2);
+});
