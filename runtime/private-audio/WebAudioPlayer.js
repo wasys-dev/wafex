@@ -8,6 +8,7 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
     super();
     this.queue = [];
     this.queueChannels = [];
+    this.queueHandles = [];
     this.queueHead = 0;
     this.readIndex = 0;
     this.paused = false;
@@ -38,18 +39,48 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
         const frames = ch === 2 ? (msg.samples.length >>> 1) : ch === 1 ? msg.samples.length : Math.floor(msg.samples.length / ch);
         this.queue.push(msg.samples);
         this.queueChannels.push(ch);
+        this.queueHandles.push(msg.handle ?? 0);
         this.queuedFrames += frames;
         this.hasReceivedPcm = true;
         this.inUnderrun = false;
       } else if (msg.type === "pause") {
-        this.paused = Boolean(msg.paused);
-        this.inUnderrun = false;
+        if (msg.handle === undefined) {
+          this.paused = Boolean(msg.paused);
+          this.inUnderrun = false;
+        }
       } else if (msg.type === "clear") {
-        this.queue.length = 0;
-        this.queueChannels.length = 0;
-        this.queueHead = 0;
-        this.readIndex = 0;
-        this.queuedFrames = 0;
+        if (msg.handle === undefined) {
+          this.queue.length = 0;
+          this.queueChannels.length = 0;
+          this.queueHandles.length = 0;
+          this.queueHead = 0;
+          this.readIndex = 0;
+          this.queuedFrames = 0;
+        } else {
+          const targetHandle = msg.handle;
+          if (this.queueHead < this.queueHandles.length && this.queueHandles[this.queueHead] === targetHandle) {
+            this.readIndex = 0;
+          }
+          let writeIdx = 0;
+          let remainingFrames = 0;
+          for (let i = this.queueHead; i < this.queue.length; i += 1) {
+            if (this.queueHandles[i] === targetHandle) continue;
+            const s = this.queue[i];
+            const c = this.queueChannels[i] || 2;
+            const h = this.queueHandles[i];
+            this.queue[writeIdx] = s;
+            this.queueChannels[writeIdx] = c;
+            this.queueHandles[writeIdx] = h;
+            const totalSamples = writeIdx === 0 && i === this.queueHead ? (s.length - this.readIndex) : s.length;
+            remainingFrames += c === 2 ? (totalSamples >>> 1) : c === 1 ? totalSamples : Math.floor(totalSamples / c);
+            writeIdx += 1;
+          }
+          this.queue.length = writeIdx;
+          this.queueChannels.length = writeIdx;
+          this.queueHandles.length = writeIdx;
+          this.queueHead = 0;
+          this.queuedFrames = remainingFrames;
+        }
         this.inUnderrun = false;
         this.postStats();
       } else if (msg.type === "stats") {
@@ -92,6 +123,7 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
           if (this.queueHead >= 32 && this.queueHead * 2 >= this.queue.length) {
             this.queue = this.queue.slice(this.queueHead);
             this.queueChannels = this.queueChannels.slice(this.queueHead);
+            this.queueHandles = this.queueHandles.slice(this.queueHead);
             this.queueHead = 0;
           }
         }
@@ -122,9 +154,12 @@ function computeRms(samples) {
   let sumSq = 0;
   for (let i = 0; i < samples.length; i += 1) {
     const v = samples[i];
-    sumSq += v * v;
+    if (Number.isFinite(v)) {
+      sumSq += v * v;
+    }
   }
-  return Math.sqrt(sumSq / samples.length);
+  const rms = Math.sqrt(sumSq / samples.length);
+  return Number.isFinite(rms) ? rms : 0;
 }
 
 export function createWebAudioPlayer(options = {}) {
@@ -416,7 +451,7 @@ export function createWebAudioPlayer(options = {}) {
     return true;
   }
 
-  function closeStream(handle) {
+  function closeStreamInternal(handle, skipWorkletClear) {
     const existed = streams.delete(handle);
     if (existed) {
       if (pendingWorkletChunks.length > 0) {
@@ -436,7 +471,7 @@ export function createWebAudioPlayer(options = {}) {
         lastStreamHandle = -1;
         lastStream = null;
       }
-      if (workletReady && workletNode && workletNode.port) {
+      if (!skipWorkletClear && workletReady && workletNode && workletNode.port) {
         try {
           workletNode.port.postMessage({ type: "clear", handle });
         } catch {
@@ -446,6 +481,10 @@ export function createWebAudioPlayer(options = {}) {
       emitState({ type: "close", handle, backend });
     }
     return existed;
+  }
+
+  function closeStream(handle) {
+    return closeStreamInternal(handle, false);
   }
 
   function getQueuedFrames() {
@@ -479,9 +518,13 @@ export function createWebAudioPlayer(options = {}) {
     if (closed) return;
     closed = true;
     pendingWorkletChunks.length = 0;
+    pendingWorkletFrames = 0;
+    workletQueuedFrames = 0;
     for (const handle of streams.keys()) {
-      closeStream(handle);
+      closeStreamInternal(handle, true);
     }
+    lastStreamHandle = -1;
+    lastStream = null;
     if (workletNode) {
       try {
         workletNode.port?.postMessage({ type: "clear" });
