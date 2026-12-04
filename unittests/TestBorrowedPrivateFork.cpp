@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "FEXWasm/AnonymousMapping.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestMemoryCache.h"
@@ -6,10 +7,12 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -268,6 +271,70 @@ int main() {
     std::vector<WasmGuestAddressSpace::Mapping> DFMaps;
     CHECK(DFChild->CaptureMappings(DFMaps) == 0);
     CHECK(DFMaps.empty());
+  }
+
+  // AnonymousMapping & GuestBacking bounds, overflow, and zero-length guards.
+  {
+    WasmGuestAddressSpace BoundsAS;
+
+    errno = 0;
+    CHECK(!FEX::HLE::PrepareWasmAnonymousMapping(BoundsAS, 0, 0, WasmGuestAddressSpace::Read, false, false, false).has_value());
+    CHECK(errno == EINVAL);
+
+    errno = 0;
+    CHECK(!FEX::HLE::PrepareWasmAnonymousMapping(
+             BoundsAS, 0, std::numeric_limits<uint64_t>::max(), WasmGuestAddressSpace::Read, false, false, false)
+             .has_value());
+    CHECK(errno == ENOMEM);
+
+    errno = 0;
+    CHECK(!FEX::HLE::PrepareWasmAnonymousMapping(
+             BoundsAS, 0x10000ULL, 4096, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, true, false, false,
+             0, {}, WasmGuestAddressSpace::Read)
+             .has_value());
+    CHECK(errno == EACCES);
+
+    errno = 0;
+    CHECK(!FEX::HLE::PrepareWasmAnonymousMapping(
+             BoundsAS, 0x10000ULL, 4096, WasmGuestAddressSpace::Read, true, false, false, 0x10000ULL)
+             .has_value());
+    CHECK(errno == ENOMEM);
+
+    errno = 0;
+    CHECK(!FEX::HLE::FindFreeWasmGuestRange(BoundsAS, 0, 4096, 4096).has_value());
+    CHECK(errno == ENOMEM);
+
+    errno = 0;
+    CHECK(WasmGuestBacking::Allocate(0) == nullptr);
+    CHECK(errno == EINVAL);
+
+    errno = 0;
+    CHECK(WasmGuestPrivateFileState::Create(0, 0) == nullptr);
+    CHECK(errno == EINVAL);
+    errno = 0;
+    CHECK(WasmGuestPrivateFileState::Create(4097, 0) == nullptr);
+    CHECK(errno == EINVAL);
+
+    auto CowState = WasmGuestPrivateFileState::Create(8192, 8192);
+    CHECK(CowState != nullptr);
+    CowState->MarkCowRange(4096, 0);
+    CowState->MarkCowRange(8192, 4096);
+    CHECK(!CowState->IsCowPage(4096));
+    CHECK(!CowState->IsCowPage(8192));
+    CowState->ClearCowRange(8192, 4096);
+
+    errno = 0;
+    CHECK(!WasmGuestBacking::MapFile(-1, 0, 0, false, false).has_value());
+    CHECK(errno == EINVAL);
+
+    errno = 0;
+    const uint64_t NearOffMax = static_cast<uint64_t>(std::numeric_limits<off_t>::max()) & ~4095ULL;
+    CHECK(!WasmGuestBacking::MapFile(-1, NearOffMax, 8192, false, false).has_value());
+    CHECK(errno == EOVERFLOW);
+
+    errno = 0;
+    CHECK(!WasmGuestBacking::InspectBrokeredWritableFile(-1).has_value());
+    CHECK(errno == EBADF);
   }
 
   return 0;
