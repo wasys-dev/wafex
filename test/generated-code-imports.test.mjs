@@ -415,3 +415,64 @@ test("GeneratedCodeImports shares cached WebAssembly.Module across arenas and cl
 
   adapter.close();
 });
+
+test("createGeneratedCodeImports retire/close releases memory, helpers, codeCache, and onPublishError references", async () => {
+  let mem = testMemory();
+  let helperObj = {
+    fn: (arg) => {
+      adapterRef.retire();
+      retiredDuringInvoke = true;
+      return arg + 42n;
+    },
+  };
+  let cacheObj = {
+    getOrCompile(bytes) {
+      return new WebAssembly.Module(bytes);
+    },
+  };
+  let errCb = () => {};
+
+  const memRef = new WeakRef(mem);
+  const helperRef = new WeakRef(helperObj);
+  const cacheRef = new WeakRef(cacheObj);
+  const errRef = new WeakRef(errCb);
+
+  let retiredDuringInvoke = false;
+  let adapterRef = createGeneratedCodeImports({
+    memory: mem,
+    helpers: { helper: helperObj.fn },
+    maxSlots: 8,
+    maxBytes: 4096,
+    maxArenas: 1,
+    codeCache: cacheObj,
+    onPublishError: errCb,
+  });
+  const host = adapterRef.imports.fex_jit_v1;
+  const callHelperMod = makeModule([[0x20, 0, 0x10, 0]], { helpers: ["helper"] });
+  new Uint8Array(mem.buffer, 0, callHelperMod.byteLength).set(callHelperMod);
+  const id = host.create();
+  assert.ok(host.publish(id, 0, 0n, BigInt(callHelperMod.byteLength), 1) > 0n);
+  assert.equal(host.invoke(id, 0, 0, 8n), 50n);
+  assert.equal(retiredDuringInvoke, true);
+
+  // After retire() unwinds, adapter rejects new creates/publishes/invokes
+  assert.equal(host.create(), 0);
+  assert.equal(host.publish(id, 1, 0n, BigInt(callHelperMod.byteLength), 1), 0n);
+  assert.throws(() => host.invoke(id, 0, 0, 1n), TypeError);
+  assert.equal(host.release(id, 0), 0);
+  assert.equal(host.destroy(id), 0);
+
+  // Drop local refs and verify WeakRefs if globalThis.gc is available
+  mem = null;
+  helperObj = null;
+  cacheObj = null;
+  errCb = null;
+  if (typeof globalThis.gc === "function") {
+    await new Promise((r) => setTimeout(r, 0));
+    globalThis.gc();
+    assert.equal(memRef.deref(), undefined);
+    assert.equal(helperRef.deref(), undefined);
+    assert.equal(cacheRef.deref(), undefined);
+    assert.equal(errRef.deref(), undefined);
+  }
+});
