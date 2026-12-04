@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <sys/stat.h>
@@ -286,6 +287,22 @@ int main() {
     assert(AlsaSrc.find("const snd_pcm_uframes_t write_frames = std::min(size, max_frames);") != std::string::npos);
     assert(AlsaSrc.find("const uint32_t free_bytes = (used < pcm->ring_capacity) ? (pcm->ring_capacity - used) : 0u;") !=
            std::string::npos);
+  }
+
+  // 16. SelectGuestIOBuffer rejects Count * sizeof(T) overflow and SelectGuestIOBounceBuffer handles null stack buffer.
+  {
+    struct iovec StackVec[FEX::HLE::kGuestIOVectorStackCount] {};
+    FEX::HLE::GuestIOHeapAlloc<struct iovec> VecHeapAlloc {nullptr};
+    assert(FEX::HLE::SelectGuestIOBuffer(0, StackVec, FEX::HLE::kGuestIOVectorStackCount, VecHeapAlloc) == StackVec);
+    assert(VecHeapAlloc == nullptr);
+
+    constexpr std::size_t OverflowCount = (std::numeric_limits<std::size_t>::max() / sizeof(struct iovec)) + 1;
+    assert(FEX::HLE::SelectGuestIOBuffer(OverflowCount, StackVec, FEX::HLE::kGuestIOVectorStackCount, VecHeapAlloc) == nullptr);
+    assert(VecHeapAlloc == nullptr);
+
+    FEX::HLE::GuestIOBounceBuffer NullStackAlloc {nullptr};
+    std::byte* HeapOnly = FEX::HLE::SelectGuestIOBounceBuffer(64, &Dummy, nullptr, 0, NullStackAlloc);
+    assert(HeapOnly != nullptr && HeapOnly != &Dummy && NullStackAlloc.get() == HeapOnly);
   }
 
   return 0;
