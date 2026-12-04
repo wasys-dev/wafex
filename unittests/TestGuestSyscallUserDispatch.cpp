@@ -117,5 +117,22 @@ int main() {
   FEXWasmClearSyscallUserDispatchForThread(nullptr);
   CHECK(FEXWasmTrySyscallUserDispatch(nullptr, 0x400000ULL) == 0);
 
+  // WoW64 Compat32 scenario: 64-bit dispatcher range (> 4 GiB) allows 64-bit dispatcher PC
+  // while dispatching 32-bit guest PCs (< 4 GiB) according to selector.
+  selector = 1;
+  constexpr uint64_t Wow64DispatcherBase = 0x7F00'0000'0000ULL;
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, Wow64DispatcherBase, 0x10000ULL, SelAddr) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, Wow64DispatcherBase + 0x1234ULL) == 0);
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x0040'1000ULL) == 1);
+  selector = 0;
+  CHECK(FEXWasmTrySyscallUserDispatch(FrameA, 0x0040'1000ULL) == 0);
+  FEXWasmClearSyscallUserDispatchForThread(FrameA);
+
+  // Faulting selector at UINTPTR_MAX is rejected with -EINVAL.
+  g_fault_addr = std::numeric_limits<std::uintptr_t>::max();
+  CHECK(FEXWasmSetSyscallUserDispatch64(FrameA, 1, 0x700000ULL, 0x1000ULL, g_fault_addr) ==
+        static_cast<uint64_t>(-EINVAL));
+  g_fault_addr = 0;
+
   return 0;
 }
