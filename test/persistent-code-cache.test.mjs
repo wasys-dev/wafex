@@ -244,3 +244,34 @@ test("createPersistentCodeCache close() force-nudges uncollected released module
   await cache.close();
   assert.equal(nudges, 2);
 });
+
+test("createPersistentCodeCache hydrateFromPackedBuffer defaults to header rowCount when count is omitted", async () => {
+  const bytesA = makeWasmBytes(41, 32);
+  const hashA = hashWasmBytes(bytesA);
+  const enc = new TextEncoder();
+  const hb = enc.encode(hashA);
+  const total = (16 + 12 + hb.byteLength + bytesA.byteLength + 3) & ~3;
+  const sab = new SharedArrayBuffer(total);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, 1, true);
+  dv.setUint32(16, hb.byteLength, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, bytesA.byteLength, true);
+  u8.set(hb, 28);
+  u8.set(bytesA, 28 + hb.byteLength);
+
+  const cache = createPersistentCodeCache({
+    compileModule: (b) => ({ len: b.byteLength }),
+    hydrateFromHost: async () => ({ sharedBuffer: sab }),
+  });
+
+  await cache.ready;
+  assert.equal(cache.getStats().hydratedEntries, 1);
+  assert.equal(cache.getOrCompile(bytesA).len, 32);
+  assert.equal(cache.getStats().hits, 1);
+  assert.equal(cache.getStats().lazyMaterializations, 1);
+  await cache.close();
+});
