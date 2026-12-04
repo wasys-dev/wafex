@@ -9500,3 +9500,79 @@ test("VulkanWebGPUExecutor avoids Set allocation in resolveDynamicGraphicsPipeli
   ex.destroy();
   assert.equal(ex.state.shaderModuleCache.size, 0);
 });
+
+test("VulkanWebGPUExecutor destroys overwritten buffer/image IDs and unconfigures canvasContext + clears wgslCache on destroy()", () => {
+  const destroyedBufferIds = [];
+  const destroyedTextureIds = [];
+  let nextBufTag = 0;
+  let nextTexTag = 0;
+  let unconfigureCount = 0;
+  const mockDev = {
+    features: new Set(),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => {
+      const tag = ++nextBufTag;
+      return { ...desc, tag, destroy: () => destroyedBufferIds.push(tag) };
+    },
+    createTexture: (desc) => {
+      const tag = ++nextTexTag;
+      return { ...desc, tag, createView: () => ({ tag }), destroy: () => destroyedTextureIds.push(tag) };
+    },
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: () => {},
+      copyBufferToTexture: () => {},
+      copyTextureToTexture: () => {},
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvasContext: {
+      configure: () => {},
+      unconfigure: () => {
+        unconfigureCount++;
+      },
+      getCurrentTexture: () => ({ width: 32, height: 32, createView: () => ({}) }),
+    },
+  });
+
+  // Minimal valid SPIR-V header? Use // WGSL passthrough so wgslCache is populated cleanly.
+  const wgsl = new TextEncoder().encode(
+    `// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  ex.wgslCache.set("dummy-hash", "// WGSL cached");
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 10, dispHandle: 1, width: 32, height: 32, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 128, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 2, width: 16, height: 16, mipLevels: 1, format: 37, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 2, width: 32, height: 32, mipLevels: 1, format: 37, usage: 0x10 },
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 0, data: new Uint8Array(32) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: wgsl },
+  ]);
+
+  // First buffer (tag=1) and first image (tag=3, after 2 swapchain images) must be destroyed on ID overwrite
+  assert.deepEqual(destroyedBufferIds, [1]);
+  assert.ok(destroyedTextureIds.includes(3));
+  assert.ok(ex.wgslCache.size >= 1);
+
+  ex.destroy();
+  assert.equal(unconfigureCount, 1);
+  assert.equal(ex.wgslCache.size, 0);
+  assert.equal(ex.state.shadowPushData.byteLength, 0);
+  assert.equal(ex.state.activeSwapchainId, 0);
+  assert.equal(ex.state.inRenderPass, false);
+  assert.equal(ex.state.lastDrawError, null);
+  assert.equal(ex.state.stats.lastDrawError, null);
+  assert.equal(ex.state.stats.lastClearColor, null);
+  assert.equal(ex.state.buffers.size, 0);
+  assert.equal(ex.state.images.size, 0);
+});

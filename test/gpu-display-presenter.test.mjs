@@ -567,3 +567,36 @@ test("GpuDisplayPresenter deletes vertex shader on fragment compile failure, ski
   assert.equal(ctx2d.puts.length, 1);
   c2dPresenter.destroy();
 });
+
+test("GpuDisplayPresenter releases textures, program, and event listeners across context loss and multi-round destroy()", () => {
+  for (let round = 0; round < 3; round++) {
+    const gl = makeMockWebGL2Context();
+    const listeners = new Map();
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: (k) => (k === "webgl2" ? gl : null),
+      addEventListener: (ev, fn) => listeners.set(ev, fn),
+      removeEventListener: (ev, fn) => {
+        if (listeners.get(ev) === fn) listeners.delete(ev);
+      },
+    };
+    const presenter = createGpuDisplayPresenter({ canvas });
+    assert.equal(presenter.disp_surface_create(1, 16, 16), true);
+    assert.equal(presenter.disp_surface_present(1, 0, 0, 16, 16, new Uint8Array(16 * 16 * 4)), true);
+    assert.equal(listeners.size, 2);
+
+    // Context lost then restored recreates texture cleanly
+    listeners.get("webglcontextlost")({ preventDefault() {} });
+    assert.equal(presenter.getStats().contextLost, true);
+    listeners.get("webglcontextrestored")();
+    assert.equal(presenter.getStats().contextLost, false);
+
+    presenter.destroy();
+    assert.equal(presenter.getStats().destroyed, true);
+    assert.equal(presenter.getStats().surfaceCount, 0);
+    assert.equal(listeners.size, 0);
+    assert.equal(gl.calls.filter((c) => c[0] === "deleteTexture").length, 1);
+    assert.equal(gl.calls.filter((c) => c[0] === "deleteProgram").length, 1);
+  }
+});

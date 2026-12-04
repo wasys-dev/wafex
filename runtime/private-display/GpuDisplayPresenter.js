@@ -164,6 +164,9 @@ export function createGpuDisplayPresenter(options = {}) {
     contextLost = true;
     program = null;
     uTexLoc = null;
+    for (const surf of surfaces.values()) {
+      surf.texture = null;
+    }
     resetGlState();
   };
 
