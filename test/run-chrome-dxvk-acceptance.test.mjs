@@ -3677,7 +3677,7 @@ test("fex-browser-runner.html and run-chrome-dxvk-acceptance.py forward startup-
     assert.ok(html.includes(`line.includes("${tok}")`), `fex-browser-runner.html missing ${tok}`);
   }
   const py = fs.readFileSync(ACCEPTANCE_PY, "utf8");
-  for (const tok of ["SPLIT_", "STARTUP_SPLIT_", "WOW64_PROBE_", "[fex-alsa]", "[fex-wl]"]) {
+  for (const tok of ["SPLIT_", "STARTUP_SPLIT_", "WOW64_", "[fex-alsa]", "[fex-wl]"]) {
     assert.ok(py.includes(`"${tok}"`), `run-chrome-dxvk-acceptance.py missing ${tok}`);
   }
 });
