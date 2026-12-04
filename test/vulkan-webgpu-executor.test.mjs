@@ -9719,3 +9719,74 @@ test("VulkanWebGPUExecutor bounds entry.variants at 256 and bounds layout caches
 
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor detects RTT self-sampling through imageViewId and repacks unaligned BC1 mipmap without shadow", () => {
+  const enc = new TextEncoder();
+  const vsCode = enc.encode(
+    `// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n`,
+  );
+  const fsCode = enc.encode(
+    `// WGSL\n@group(0) @binding(0) var tex0: texture_2d<f32>;\n@fragment fn main() -> @location(0) vec4<f32> { return textureLoad(tex0, vec2<i32>(0, 0), 0); }\n`,
+  );
+  const b2tCalls = [];
+  const b2bCalls = [];
+  const bgViews = [];
+  const mockDev = {
+    features: new Set(["texture-compression-bc"]),
+    createShaderModule: ({ code }) => ({ code }),
+    createBuffer: (desc) => ({ ...desc, tag: desc.size === 256 || desc.usage === (0x0008 | 0x0004) ? "scratch" : "src", destroy: () => {} }),
+    createTexture: (desc) => ({
+      ...desc,
+      createView: (vd) => ({ isDummy: desc.size?.[0] === 1 && desc.size?.[1] === 1, vd }),
+      destroy: () => {},
+    }),
+    createSampler: (desc) => ({ ...desc }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: (desc) => {
+      bgViews.push(desc.entries[0]?.resource);
+      return { desc };
+    },
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (src, sOff, dst, dOff, len) => b2bCalls.push({ sOff, dOff, len }),
+      copyBufferToTexture: (src, dst, size) => b2tCalls.push({ buf: src.buffer, bpr: src.bytesPerRow, size }),
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDev });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 1024, usage: 0x01 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 11, width: 16, height: 16, mipLevels: 1, format: 133, usage: 0x04 },
+    // Unaligned multi-row BC1 upload (16x16 -> rawBpr=32, 4 block rows, no bufferShadow) repacks via uploadScratch
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 1, imageId: 11, width: 16, height: 16, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 32, rowsPerImage: 4 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 16, height: 16, mipLevels: 1, format: 37, usage: 0x14 },
+    // Create imageView 20 pointing to base imageId 10, bind base imageId 10 in group, and render to framebufferId 20
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW_EXT, viewId: 20, imageId: 10, viewType: 1, format: 37, aspectMask: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsCode },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsCode },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 30, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BIND_GROUP, groupId: 40, layoutId: 0, entries: [{ binding: 0, kind: 2, imageViewId: 10 }] },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 20, width: 16, height: 16, loadOp: 1, r: 0, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 30 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_BIND_GROUP, bindPoint: 0, setIndex: 0, groupId: 40, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(b2bCalls.length, 4);
+  assert.equal(b2tCalls.length, 1);
+  assert.equal(b2tCalls[0].bpr, 256);
+  // RTT conflict via imageViewId 20 -> base imageId 10 must substitute dummy view instead of real view
+  assert.ok(bgViews.length >= 1);
+  assert.equal(bgViews[bgViews.length - 1]?.isDummy, true);
+  ex.destroy();
+});
