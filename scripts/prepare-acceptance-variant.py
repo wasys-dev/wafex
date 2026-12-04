@@ -231,43 +231,46 @@ exec /usr/local/bin/wine-fast-run "$@"
 """
 
 
-def set_user_reg_driver(reg_text: str, key: str, value: str) -> str:
-    """Ensure [Software\\\\Wine\\\\Drivers] has "<key>"="<value>" in user.reg."""
+def set_user_reg_value(reg_text: str, section: str, key: str, value: str) -> str:
+    """Ensure <section> has "<key>"="<value>" in user.reg."""
     target_line = f'"{key}"="{value}"'
     lines = reg_text.splitlines()
-    if target_line in lines:
-        return reg_text
-
     out: list[str] = []
-    found_drv = False
-    in_drv = False
+    found_sec = False
+    in_sec = False
     replaced = False
     key_prefix = f'"{key}"='
     for line in lines:
-        if line.startswith("[Software\\\\Wine\\\\Drivers]"):
-            found_drv = True
-            in_drv = True
+        if line.startswith(section):
+            found_sec = True
+            in_sec = True
             out.append(line)
         elif line.startswith("["):
-            if in_drv and not replaced:
+            if in_sec and not replaced:
                 out.append(target_line)
                 replaced = True
-            in_drv = False
+            in_sec = False
             out.append(line)
-        elif in_drv and line.startswith(key_prefix):
-            out.append(target_line)
-            replaced = True
+        elif in_sec and line.startswith(key_prefix):
+            if not replaced:
+                out.append(target_line)
+                replaced = True
         else:
             out.append(line)
 
-    if in_drv and not replaced:
+    if in_sec and not replaced:
         out.append(target_line)
-    if not found_drv:
+    if not found_sec:
         if out and out[-1] != "":
             out.append("")
-        out.append("[Software\\\\Wine\\\\Drivers]")
+        out.append(section)
         out.append(target_line)
     return "\n".join(out) + "\n"
+
+
+def set_user_reg_driver(reg_text: str, key: str, value: str) -> str:
+    """Ensure [Software\\\\Wine\\\\Drivers] has "<key>"="<value>" in user.reg."""
+    return set_user_reg_value(reg_text, "[Software\\\\Wine\\\\Drivers]", key, value)
 
 
 def set_user_reg_graphics_driver(reg_text: str, driver: str = "x11") -> str:
@@ -1373,6 +1376,8 @@ def main() -> None:
                     updated_reg, _ = strip_autorun_winemenubuilder_text(updated_reg)
                     if not audio_alsa:
                         updated_reg = set_user_reg_driver(updated_reg, "Audio", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXIM", "N")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                 if audio_alsa:
                     updated_reg = set_user_reg_driver(updated_reg, "Audio", "alsa")
                 reg_host.write_text(updated_reg, encoding="utf-8")
