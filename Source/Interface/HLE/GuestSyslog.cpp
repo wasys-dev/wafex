@@ -79,17 +79,22 @@ std::uint64_t GuestSyslog(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Type
     return SyscallResult(SyslogRaw(Type, InvalidUserPointer, Length));
   }
 
-  std::unique_ptr<std::uint8_t, decltype(&std::free)> Buffer {
-    static_cast<std::uint8_t*>(std::malloc(Amount)), &std::free,
-  };
-  if (!Buffer) {
-    return ErrorResult(ENOMEM);
+  constexpr std::size_t kStackSyslogBytes = 512;
+  std::uint8_t StackBuffer[kStackSyslogBytes];
+  std::unique_ptr<std::uint8_t, decltype(&std::free)> HeapBuffer {nullptr, &std::free};
+  std::uint8_t* BufferPtr = StackBuffer;
+  if (Amount > sizeof(StackBuffer)) {
+    HeapBuffer.reset(static_cast<std::uint8_t*>(std::malloc(Amount)));
+    if (!HeapBuffer) {
+      return ErrorResult(ENOMEM);
+    }
+    BufferPtr = HeapBuffer.get();
   }
 
   // The kernel sees a host-owned output area for this single operation. Its
   // read cursor/clear side effects are committed before guest copyout and are
   // intentionally not rolled back if that later copy faults.
-  const long HostBuffer = static_cast<long>(reinterpret_cast<std::uintptr_t>(Buffer.get()));
+  const long HostBuffer = static_cast<long>(reinterpret_cast<std::uintptr_t>(BufferPtr));
   const long Result = SyslogRaw(Type, HostBuffer, Length);
   if (Result < 0) {
     return SyscallResult(Result);
@@ -101,7 +106,7 @@ std::uint64_t GuestSyslog(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Type
     return 0;
   }
 
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), Buffer.get(),
+  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), BufferPtr,
                                           static_cast<std::size_t>(Result));
   return CopyError == 0 ? static_cast<std::uint64_t>(Result) : ErrorResult(CopyError);
 }
