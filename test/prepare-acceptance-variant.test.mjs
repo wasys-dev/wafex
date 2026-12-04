@@ -3224,6 +3224,8 @@ test("prepare-acceptance-variant.py --fast-boot disables heavy autostart service
     const userReg = debugfsCat(outImg, "/tmp/wineprefix/user.reg").toString("utf8");
     assert.match(userReg, /^"Graphics"="x11"$/m);
     assert.match(userReg, /^"Audio"=""$/m);
+    assert.match(userReg, /\[Software\\\\Wine\\\\X11 Driver\]\n"UseXIM"="N"/);
+    assert.match(userReg, /\[Control Panel\\\\Desktop\]\n"FontSmoothing"="0"/);
     assert.doesNotMatch(userReg, /winemenubuilder/i);
 
     const sysReg = debugfsCat(outImg, "/tmp/wineprefix/system.reg").toString("utf8");
