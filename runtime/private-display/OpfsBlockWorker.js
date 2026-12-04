@@ -1,14 +1,115 @@
 // SPDX-License-Identifier: MIT
-// Sparse-extent & clean-flush hygiene adapted from pithings/unkernel (js/core/opfs-disk.ts, MIT);
+// Sparse-extent, clean-flush, and snapshot metadata persistence adapted from
+// pithings/unkernel (js/core/opfs-disk.ts & js/core/block.ts, MIT);
 // see THIRD_PARTY_NOTICES.md.
 
 let fileHandle = null;
 let syncHandle = null;
 let dirtySinceFlush = false;
+let diskRoot = null;
+let diskName = "";
+let diskTotalBytes = 0;
+let diskUid = "";
+let diskWriteGeneration = 0;
+let diskSealed = false;
+let metaDirty = false;
 let scratchBuffer = null;
 let cachedScratchLen = 0;
 let cachedScratchView = null;
 const EMPTY_U8 = new Uint8Array(0);
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) >>> 0 : (c >>> 1);
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Utf8(str) {
+  const bytes = TEXT_ENCODER.encode(str);
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.byteLength; i++) {
+    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function computeMetaCrc32(uid, writeGeneration, totalBytes) {
+  return crc32Utf8(`${uid}\n${writeGeneration}\n${totalBytes}`);
+}
+
+function generateDiskUid(name) {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `opfs-${name}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function readDiskMeta(root, name, mainFileHandle) {
+  if (!root || typeof root.getFileHandle !== "function") return null;
+  try {
+    const metaHandle = await root.getFileHandle(`${name}.meta`, { create: false });
+    if (!metaHandle || metaHandle === mainFileHandle || typeof metaHandle.getFile !== "function") {
+      return null;
+    }
+    const file = await metaHandle.getFile();
+    const rawText = typeof file?.text === "function"
+      ? await file.text()
+      : TEXT_DECODER.decode(new Uint8Array(await file.arrayBuffer()));
+    if (!rawText) return null;
+    const parsed = JSON.parse(rawText);
+    if (
+      !parsed ||
+      typeof parsed.uid !== "string" ||
+      parsed.uid.length === 0 ||
+      !Number.isSafeInteger(parsed.writeGeneration) ||
+      parsed.writeGeneration < 0 ||
+      !Number.isSafeInteger(parsed.totalBytes) ||
+      parsed.totalBytes <= 0 ||
+      parsed.crc32 !== computeMetaCrc32(parsed.uid, parsed.writeGeneration, parsed.totalBytes)
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function writeDiskMeta(root, name, mainFileHandle, uid, writeGeneration, totalBytes) {
+  if (!root || typeof root.getFileHandle !== "function") return false;
+  try {
+    const metaHandle = await root.getFileHandle(`${name}.meta`, { create: true });
+    if (!metaHandle || metaHandle === mainFileHandle || typeof metaHandle.createWritable !== "function") {
+      return false;
+    }
+    const payload = JSON.stringify({
+      uid,
+      writeGeneration,
+      totalBytes,
+      crc32: computeMetaCrc32(uid, writeGeneration, totalBytes),
+    });
+    const writable = await metaHandle.createWritable();
+    try {
+      if (typeof writable.truncate === "function") {
+        await writable.truncate(0);
+      }
+      await writable.write(payload);
+    } finally {
+      await writable.close();
+    }
+    return true;
+  } catch {
+    // Ignore .meta persistence failure on minimal mock storage roots.
+  }
+  return false;
+}
 const readOpts = { at: 0 };
 const writeOpts = { at: 0 };
 const transferList = [null];
@@ -87,6 +188,13 @@ function clearWorkerState() {
   syncHandle = null;
   fileHandle = null;
   dirtySinceFlush = false;
+  diskRoot = null;
+  diskName = "";
+  diskTotalBytes = 0;
+  diskUid = "";
+  diskWriteGeneration = 0;
+  diskSealed = false;
+  metaDirty = false;
   scratchBuffer = null;
   cachedScratchLen = 0;
   cachedScratchView = null;
@@ -98,7 +206,15 @@ export async function handleOpfsWorkerMessage(msg) {
 
   try {
     if (op === "open") {
-      const { name = "fex-disk.img", totalBytes, reset = false, deferFinalize = false, sparse = false } = msg;
+      const {
+        name = "fex-disk.img",
+        totalBytes,
+        reset = false,
+        deferFinalize = false,
+        sparse = false,
+        uid: requestedUid = null,
+        writeGeneration: requestedWriteGen = 0,
+      } = msg;
       if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0) {
         throw new RangeError("OpfsBlockWorker open requires a positive totalBytes");
       }
@@ -107,6 +223,10 @@ export async function handleOpfsWorkerMessage(msg) {
           if (dirtySinceFlush) {
             syncHandle.flush?.();
             dirtySinceFlush = false;
+          }
+          if (metaDirty && diskRoot && diskName) {
+            await writeDiskMeta(diskRoot, diskName, fileHandle, diskUid, diskWriteGeneration, diskTotalBytes);
+            metaDirty = false;
           }
         } catch {
           // ignore flush error before reopen
@@ -119,12 +239,34 @@ export async function handleOpfsWorkerMessage(msg) {
           syncHandle = null;
           fileHandle = null;
           dirtySinceFlush = false;
+          metaDirty = false;
         }
       }
       const root = await navigator.storage.getDirectory();
       fileHandle = await root.getFileHandle(name, { create: true });
       syncHandle = await createSyncAccessHandleWithRetry(fileHandle);
       dirtySinceFlush = false;
+      diskRoot = root;
+      diskName = name;
+      diskTotalBytes = totalBytes;
+      diskSealed = false;
+      const existingMeta = await readDiskMeta(root, name, fileHandle);
+      if (!reset && existingMeta && existingMeta.totalBytes === totalBytes) {
+        diskUid =
+          typeof requestedUid === "string" && requestedUid.length > 0
+            ? requestedUid
+            : existingMeta.uid;
+        diskWriteGeneration = existingMeta.writeGeneration;
+        metaDirty = diskUid !== existingMeta.uid;
+      } else {
+        diskUid =
+          typeof requestedUid === "string" && requestedUid.length > 0
+            ? requestedUid
+            : existingMeta?.uid || generateDiskUid(name);
+        diskWriteGeneration =
+          Number.isSafeInteger(requestedWriteGen) && requestedWriteGen >= 0 ? requestedWriteGen : 0;
+        metaDirty = true;
+      }
       try {
         const existingSize = syncHandle.getSize();
         const needsSeed = Boolean(reset) || (!sparse && existingSize !== totalBytes) || existingSize > totalBytes;
@@ -146,7 +288,14 @@ export async function handleOpfsWorkerMessage(msg) {
             syncHandle.flush();
           }
         }
-        self.postMessage({ id, ok: true, existingSize, needsSeed });
+        self.postMessage({
+          id,
+          ok: true,
+          existingSize,
+          needsSeed,
+          uid: diskUid,
+          writeGeneration: diskWriteGeneration,
+        });
       } catch (openErr) {
         try {
           syncHandle.close();
@@ -166,6 +315,10 @@ export async function handleOpfsWorkerMessage(msg) {
           if (dirtySinceFlush) {
             syncHandle.flush();
             dirtySinceFlush = false;
+          }
+          if (metaDirty && diskRoot && diskName) {
+            await writeDiskMeta(diskRoot, diskName, fileHandle, diskUid, diskWriteGeneration, diskTotalBytes);
+            metaDirty = false;
           }
         } finally {
           try {
@@ -249,8 +402,13 @@ export async function handleOpfsWorkerMessage(msg) {
       }
       if (bytesWritten > 0) {
         dirtySinceFlush = true;
+        if (diskSealed) {
+          diskWriteGeneration += 1;
+          diskSealed = false;
+          metaDirty = true;
+        }
       }
-      self.postMessage({ id, ok: true, bytesWritten });
+      self.postMessage({ id, ok: true, bytesWritten, writeGeneration: diskWriteGeneration });
       return;
     }
 
@@ -266,7 +424,48 @@ export async function handleOpfsWorkerMessage(msg) {
         syncHandle.flush();
         dirtySinceFlush = false;
       }
-      self.postMessage({ id, ok: true, skipped: !didFlush });
+      if (didFlush || metaDirty) {
+        await writeDiskMeta(diskRoot, diskName, fileHandle, diskUid, diskWriteGeneration, diskTotalBytes);
+        metaDirty = false;
+      }
+      self.postMessage({
+        id,
+        ok: true,
+        skipped: !didFlush,
+        uid: diskUid,
+        writeGeneration: diskWriteGeneration,
+      });
+      return;
+    }
+
+    if (op === "get_snapshot_state") {
+      self.postMessage({
+        id,
+        ok: true,
+        uid: diskUid,
+        writeGeneration: diskWriteGeneration,
+        totalBytes: diskTotalBytes,
+        dirtySinceFlush,
+        sealed: diskSealed,
+      });
+      return;
+    }
+
+    if (op === "seal_snapshot") {
+      if (dirtySinceFlush) {
+        syncHandle.flush();
+        dirtySinceFlush = false;
+      }
+      diskSealed = true;
+      await writeDiskMeta(diskRoot, diskName, fileHandle, diskUid, diskWriteGeneration, diskTotalBytes);
+      metaDirty = false;
+      self.postMessage({
+        id,
+        ok: true,
+        uid: diskUid,
+        writeGeneration: diskWriteGeneration,
+        totalBytes: diskTotalBytes,
+      });
       return;
     }
 

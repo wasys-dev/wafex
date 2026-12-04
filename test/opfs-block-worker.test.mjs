@@ -479,3 +479,201 @@ test("OpfsBlockWorker handles transient open retry, reopen cleanup, and close cl
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+
+test("OpfsBlockWorker persists <name>.meta with CRC-32, restores uid/writeGeneration on reopen, and handles get_snapshot_state/seal_snapshot", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const files = new Map();
+  const replies = [];
+
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle(name, opts = {}) {
+              if (!files.has(name)) {
+                if (!opts.create) {
+                  throw new Error(`NotFoundError: ${name}`);
+                }
+                files.set(name, new Uint8Array(0));
+              }
+              return {
+                async getFile() {
+                  const buf = files.get(name) ?? new Uint8Array(0);
+                  return {
+                    size: buf.byteLength,
+                    async text() {
+                      return new TextDecoder().decode(buf);
+                    },
+                  };
+                },
+                async createWritable() {
+                  let pending = new Uint8Array(0);
+                  return {
+                    async truncate(sz) {
+                      const next = new Uint8Array(sz);
+                      next.set(pending.subarray(0, Math.min(pending.byteLength, sz)), 0);
+                      pending = next;
+                    },
+                    async write(data) {
+                      const bytes =
+                        typeof data === "string"
+                          ? new TextEncoder().encode(data)
+                          : new Uint8Array(data);
+                      pending = bytes;
+                    },
+                    async close() {
+                      files.set(name, pending);
+                    },
+                  };
+                },
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => (files.get(name) ?? new Uint8Array(0)).byteLength,
+                    truncate(sz) {
+                      const cur = files.get(name) ?? new Uint8Array(0);
+                      const next = new Uint8Array(sz);
+                      next.set(cur.subarray(0, Math.min(cur.byteLength, sz)), 0);
+                      files.set(name, next);
+                    },
+                    read(dst, { at }) {
+                      const cur = files.get(name) ?? new Uint8Array(0);
+                      if (at >= cur.byteLength) return 0;
+                      const slice = cur.subarray(at, Math.min(cur.byteLength, at + dst.byteLength));
+                      dst.set(slice, 0);
+                      return slice.byteLength;
+                    },
+                    write(src, { at }) {
+                      let cur = files.get(name) ?? new Uint8Array(0);
+                      if (at + src.byteLength > cur.byteLength) {
+                        const grown = new Uint8Array(at + src.byteLength);
+                        grown.set(cur, 0);
+                        cur = grown;
+                      }
+                      cur.set(src, at);
+                      files.set(name, cur);
+                      return src.byteLength;
+                    },
+                    flush() {},
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import(
+      `../runtime/private-display/OpfsBlockWorker.js?meta=${Date.now()}`
+    );
+
+    // 1. Open with explicit uid, write, seal_snapshot -> persists disk.img.meta with CRC-32
+    await handleOpfsWorkerMessage({
+      id: 1,
+      op: "open",
+      name: "disk.img",
+      totalBytes: 8192,
+      sparse: true,
+      uid: "worker-uid-200",
+    });
+    assert.equal(replies.at(-1).uid, "worker-uid-200");
+    assert.equal(replies.at(-1).writeGeneration, 0);
+
+    await handleOpfsWorkerMessage({
+      id: 2,
+      op: "write",
+      offset: 0,
+      buffer: new Uint8Array(512).fill(0x5a).buffer,
+    });
+    await handleOpfsWorkerMessage({ id: 3, op: "seal_snapshot" });
+    assert.deepEqual(
+      {
+        ok: replies.at(-1).ok,
+        uid: replies.at(-1).uid,
+        writeGeneration: replies.at(-1).writeGeneration,
+        totalBytes: replies.at(-1).totalBytes,
+      },
+      { ok: true, uid: "worker-uid-200", writeGeneration: 0, totalBytes: 8192 },
+    );
+
+    // 2. Write after seal_snapshot increments writeGeneration to 1, flush updates .meta
+    await handleOpfsWorkerMessage({
+      id: 4,
+      op: "write",
+      offset: 512,
+      buffer: new Uint8Array(512).fill(0x7b).buffer,
+    });
+    assert.equal(replies.at(-1).writeGeneration, 1);
+
+    await handleOpfsWorkerMessage({ id: 5, op: "get_snapshot_state" });
+    assert.deepEqual(
+      {
+        uid: replies.at(-1).uid,
+        writeGeneration: replies.at(-1).writeGeneration,
+        totalBytes: replies.at(-1).totalBytes,
+        dirtySinceFlush: replies.at(-1).dirtySinceFlush,
+        sealed: replies.at(-1).sealed,
+      },
+      {
+        uid: "worker-uid-200",
+        writeGeneration: 1,
+        totalBytes: 8192,
+        dirtySinceFlush: true,
+        sealed: false,
+      },
+    );
+
+    await handleOpfsWorkerMessage({ id: 6, op: "flush" });
+    await handleOpfsWorkerMessage({ id: 7, op: "close" });
+
+    const metaJson = JSON.parse(new TextDecoder().decode(files.get("disk.img.meta")));
+    assert.equal(metaJson.uid, "worker-uid-200");
+    assert.equal(metaJson.writeGeneration, 1);
+    assert.equal(metaJson.totalBytes, 8192);
+    assert.equal(typeof metaJson.crc32, "number");
+
+    // 3. Reopen restores uid & writeGeneration=1 from disk.img.meta
+    await handleOpfsWorkerMessage({
+      id: 8,
+      op: "open",
+      name: "disk.img",
+      totalBytes: 8192,
+      sparse: true,
+    });
+    assert.equal(replies.at(-1).uid, "worker-uid-200");
+    assert.equal(replies.at(-1).writeGeneration, 1);
+    await handleOpfsWorkerMessage({ id: 9, op: "close" });
+
+    // 4. Corrupt CRC-32 in .meta falls back cleanly to writeGeneration=0
+    metaJson.crc32 = (metaJson.crc32 ^ 0xff) >>> 0;
+    files.set("disk.img.meta", new TextEncoder().encode(JSON.stringify(metaJson)));
+    await handleOpfsWorkerMessage({
+      id: 10,
+      op: "open",
+      name: "disk.img",
+      totalBytes: 8192,
+      sparse: true,
+    });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(replies.at(-1).writeGeneration, 0);
+    await handleOpfsWorkerMessage({ id: 11, op: "close" });
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
