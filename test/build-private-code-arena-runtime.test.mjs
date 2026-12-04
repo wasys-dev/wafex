@@ -758,3 +758,93 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "ch3": ch3, "same12": w1 == w2, "hasOn
   assert.equal(errors[0][2], "bad-0");
   assert.deepEqual(errors[9][3], { id: 1, generation: 9, size: 16n, count: 1 });
 });
+
+test("patch_compiled_index_js prioritizes IDB precompile candidates by hit count then byte size", async () => {
+  const indexPatched = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+p1, ch1 = m.patch_compiled_index_js(stub)
+assert ch1
+p2, ch2 = m.patch_compiled_index_js(p1)
+assert not ch2
+print(p1)
+`);
+
+  const makeSizedWasm = (extraBytes) => {
+    const base = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    if (extraBytes <= 0) return base;
+    const out = new Uint8Array(base.length + 2 + 2 + extraBytes);
+    out.set(base, 0);
+    out[base.length] = 0; // custom section
+    out[base.length + 1] = 2 + extraBytes;
+    out[base.length + 2] = 1;
+    out[base.length + 3] = 0x78;
+    return out;
+  };
+
+  // Seed in non-optimal IDB order: hottest/largest are NOT at the end of rows.
+  const seedRows = [
+    { hash: "hot-small", abiKey: "abi1", hits: 10, bytes: makeSizedWasm(2) },
+    { hash: "hottest", abiKey: "abi1", hits: 50, bytes: makeSizedWasm(4) },
+    { hash: "cold-large", abiKey: "abi1", hits: 0, bytes: makeSizedWasm(20) },
+    { hash: "hot-large", abiKey: "abi1", hitCount: 10, bytes: makeSizedWasm(12) },
+    { hash: "cold-small", abiKey: "abi1", hits: 0, bytes: makeSizedWasm(0) },
+  ];
+
+  const hostGlobals = {
+    __fexCodeCacheHostPrecompileMax: 3,
+    indexedDB: {
+      open: () => {
+        const req = { result: null, onsuccess: null };
+        queueMicrotask(() => {
+          const store = {
+            getAll: () => {
+              const g = { result: seedRows, onsuccess: null };
+              queueMicrotask(() => g.onsuccess?.());
+              return g;
+            },
+            put: () => {},
+            delete: () => {},
+          };
+          req.result = {
+            objectStoreNames: { contains: () => true },
+            transaction: () => ({ objectStore: () => store }),
+            close: () => {},
+          };
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    },
+  };
+
+  const switchBody = indexPatched.slice(
+    indexPatched.indexOf('case "code_cache_put":'),
+    indexPatched.lastIndexOf("}"),
+  );
+  const dispatchHost = new Function(
+    "globalThis",
+    "indexedDB",
+    `return async (message) => { switch (message.type) { ${switchBody} } };`,
+  )(hostGlobals, hostGlobals.indexedDB);
+
+  await dispatchHost({
+    type: "code_cache_hydrate_req",
+    dbName: "rank-db",
+    supportsPacked: true,
+    supportsCompiledModules: true,
+    port: { postMessage: () => {} },
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const modMap = hostGlobals.__fexCodeCacheHostCompiledModules?.get("rank-db");
+  assert.ok(modMap instanceof Map);
+  assert.equal(modMap.size, 3);
+  assert.equal(modMap.has("abi1:hottest"), true);
+  assert.equal(modMap.has("abi1:hot-large"), true);
+  assert.equal(modMap.has("abi1:hot-small"), true);
+  assert.equal(modMap.has("abi1:cold-large"), false);
+  assert.equal(modMap.has("abi1:cold-small"), false);
+});
