@@ -363,3 +363,43 @@ test("createPersistentCodeCache hydrateIncremental absorbs mid-round deltaRows a
   assert.equal(cache.getStats().sharedModuleHits, 1);
   await cache.close();
 });
+
+test("build-private-code-arena-runtime triggers early-bootstrap packed rebuild and preserves MRU mirror blocks", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const script = path.join(root, "scripts", "build-private-code-arena-runtime.py");
+  const pyOut = execFileSync(
+    "python3",
+    [
+      "-c",
+      `import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(script)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = '''switch (message.type) {
+                        case "worker_exit": {
+                            break;
+                        }
+}'''
+i1, ch1 = m.patch_compiled_index_js(stub)
+i2, ch2 = m.patch_compiled_index_js(i1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": i1 == i2,
+    "hasEarlyBootstrap512": "fastPacked.dirtyOps >= 512 && fastPacked.count < 2048" in i1,
+    "hasEarlyBootstrap2x": "mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096" in i1,
+    "hasMruMirrorTouch": "mirror.rows.set(op.hash, existingMirror);" in i1,
+}))`,
+    ],
+    { encoding: "utf8" },
+  );
+  const res = JSON.parse(pyOut);
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.hasEarlyBootstrap512, true);
+  assert.equal(res.hasEarlyBootstrap2x, true);
+  assert.equal(res.hasMruMirrorTouch, true);
+});
