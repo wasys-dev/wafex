@@ -908,7 +908,7 @@ export function createPersistentCodeCache({
     const prev = mem.get(hash);
     if (prev) {
       totalBytes -= prev.byteLength;
-      subRetainedBytes(prev);
+      releaseEntryBytes(prev);
       if (prev.module !== null) {
         prev.module = null;
         nudger.onRelease();
@@ -1469,6 +1469,7 @@ export function createPersistentCodeCache({
         entry.module = null;
         nudger.onRelease();
       }
+      releaseEntryBytes(entry);
     }
     mem.clear();
     emittedCompiledHashes?.clear();
@@ -1559,6 +1560,7 @@ export function createPersistentCodeCache({
           entry.module = null;
           nudger.onRelease();
         }
+        releaseEntryBytes(entry);
       }
       mem.clear();
       emittedCompiledHashes?.clear();

@@ -318,6 +318,7 @@ export class GeneratedCodeArena {
       this.#codeCache = null;
       this.#gcNudger = null;
       this.#cacheOptsCopy = null;
+      this.#pendingFunctionCount = 0;
       this.#closed = true;
     }
   }
