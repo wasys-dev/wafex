@@ -11,6 +11,7 @@ let wgslCacheHits = 0;
 let wgslCacheMisses = 0;
 let lastCacheKey = -1;
 let lastCacheEntry = null;
+let mruTailKey = -1;
 
 function readU32LE(bytes, byteOffset) {
   return (
@@ -387,9 +388,10 @@ export function translateSpirvToWgsl(bytes, _info) {
   }
   const cachedEntry = wgslLruCache.get(cacheKey);
   if (cachedEntry && spirvMatchesEntry(cachedEntry, bytes, alignedU32, wordCountTotal)) {
-    if (wgslLruCache.size > 1) {
+    if (wgslLruCache.size > 1 && mruTailKey !== cacheKey) {
       wgslLruCache.delete(cacheKey);
       wgslLruCache.set(cacheKey, cachedEntry);
+      mruTailKey = cacheKey;
     }
     lastCacheKey = cacheKey;
     lastCacheEntry = cachedEntry;
@@ -1668,8 +1670,13 @@ export function translateSpirvToWgsl(bytes, _info) {
 
   lines.push("}");
   const wgsl = lines.join("\n") + "\n";
-  const newEntry = { wgsl, bytes: new Uint8Array(bytes), words };
+  const newEntry = {
+    wgsl,
+    bytes: new Uint8Array(words.buffer, words.byteOffset, words.byteLength),
+    words,
+  };
   wgslLruCache.set(cacheKey, newEntry);
+  mruTailKey = cacheKey;
   lastCacheKey = cacheKey;
   lastCacheEntry = newEntry;
   if (wgslLruCache.size > MAX_WGSL_LRU_ENTRIES) {
@@ -1683,25 +1690,37 @@ export function translateSpirvToWgsl(bytes, _info) {
   return wgsl;
 }
 
+const EMPTY_WGSL_BINDINGS = Object.freeze([]);
+const parsedBindingsCache = new Map();
+const WGSL_RESOURCE_BINDING_RE =
+  /(?:(\/\*\s*fex_push_const\s*\*\/)\s*)?(?:@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*(\d+)\s*\)|@binding\s*\(\s*(\d+)\s*\)\s*@group\s*\(\s*(\d+)\s*\))\s*var(?:\s*<\s*([^>]+?)\s*>)?\s+([A-Za-z_]\w*)\s*:\s*([^;=]+)\s*;/g;
+
 /**
  * Parses WGSL resource declarations in either `@group(G) @binding(B)` or
  * `@binding(B) @group(G)` order, including multi-line declarations and
  * `var<storage, read_write>` / `fex_push_const` tagged declarations.
  */
 export function parseWgslResourceBindings(wgsl) {
-  if (typeof wgsl !== "string" || wgsl.length === 0) return [];
+  if (typeof wgsl !== "string" || wgsl.length === 0) return EMPTY_WGSL_BINDINGS;
+  const cached = parsedBindingsCache.get(wgsl);
+  if (cached) return cached;
   const results = [];
-  const re =
-    /(?:(\/\*\s*fex_push_const\s*\*\/)\s*)?(?:@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*(\d+)\s*\)|@binding\s*\(\s*(\d+)\s*\)\s*@group\s*\(\s*(\d+)\s*\))\s*var(?:\s*<\s*([^>]+?)\s*>)?\s+([A-Za-z_]\w*)\s*:\s*([^;=]+)\s*;/g;
+  WGSL_RESOURCE_BINDING_RE.lastIndex = 0;
   let m;
-  while ((m = re.exec(wgsl)) !== null) {
+  while ((m = WGSL_RESOURCE_BINDING_RE.exec(wgsl)) !== null) {
     const isPushConstant = Boolean(m[1]);
     const group = Number(m[2] !== undefined ? m[2] : m[5]);
     const binding = Number(m[3] !== undefined ? m[3] : m[4]);
     const addrSpace = m[6] ? m[6].replace(/\s+/g, " ").trim() : null;
     const name = m[7];
     const type = m[8].replace(/\s+/g, " ").trim();
-    results.push({ group, binding, addrSpace, name, type, isPushConstant });
+    results.push(Object.freeze({ group, binding, addrSpace, name, type, isPushConstant }));
   }
-  return results;
+  const frozen = Object.freeze(results);
+  if (parsedBindingsCache.size >= MAX_WGSL_LRU_ENTRIES) {
+    const oldest = parsedBindingsCache.keys().next().value;
+    parsedBindingsCache.delete(oldest);
+  }
+  parsedBindingsCache.set(wgsl, frozen);
+  return frozen;
 }

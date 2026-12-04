@@ -927,3 +927,57 @@ test("SpirvToWgsl translates ImageQuerySize/SizeLod/Levels (incl. 2D array vec3)
   assert.match(wgsl, /firstLeadingBit\(1i\)/);
   assert.match(wgsl, /firstLeadingBit\(170u\)/);
 });
+
+test("SpirvToWgsl reuses cached translations across alternating shaders and caches parseWgslResourceBindings", async () => {
+  const { getCacheStats } = await import("../runtime/private-gpu/SpirvToWgsl.js");
+  const op = (opcode, ...args) => [((args.length + 1) << 16) | opcode, ...args];
+  const makeCompute = (val) =>
+    new Uint8Array(
+      new Uint32Array([
+        0x07230203, 0x00010000, 0, 10, 0,
+        ...op(17, 1),
+        ...op(14, 0, 1),
+        ...op(15, 5, 2, 0x6e69616d, 0),
+        ...op(16, 2, 17, 1, 1, 1),
+        ...op(19, 3),
+        ...op(33, 4, 3),
+        ...op(21, 5, 32, 0),
+        ...op(43, 5, 6, val),
+        ...op(54, 3, 2, 0, 4),
+        ...op(248, 7),
+        ...op(253),
+        ...op(56),
+      ]).buffer,
+    );
+
+  const spvA = makeCompute(0x101);
+  const spvB = makeCompute(0x202);
+  const unalignedB = new Uint8Array(spvB.byteLength + 2).subarray(2);
+  unalignedB.set(spvB);
+
+  const before = getCacheStats();
+  const wgslA1 = translateSpirvToWgsl(spvA);
+  const wgslB1 = translateSpirvToWgsl(spvB);
+  const afterMisses = getCacheStats();
+  assert.equal(afterMisses.misses, before.misses + 2);
+
+  // Alternating A -> B -> unaligned B -> A all hit the LRU cache with 0 misses
+  assert.equal(translateSpirvToWgsl(spvA), wgslA1);
+  assert.equal(translateSpirvToWgsl(spvB), wgslB1);
+  assert.equal(translateSpirvToWgsl(unalignedB), wgslB1);
+  assert.equal(translateSpirvToWgsl(spvA), wgslA1);
+  const afterHits = getCacheStats();
+  assert.equal(afterHits.misses, afterMisses.misses);
+  assert.equal(afterHits.hits, afterMisses.hits + 4);
+
+  // parseWgslResourceBindings returns cached frozen array for identical WGSL
+  assert.equal(parseWgslResourceBindings(""), parseWgslResourceBindings(""));
+  const sample = "@group(0) @binding(1) var<uniform> ubo : vec4<f32>;\n";
+  const b1 = parseWgslResourceBindings(sample);
+  const b2 = parseWgslResourceBindings(sample);
+  assert.equal(b1, b2);
+  assert.equal(Object.isFrozen(b1), true);
+  assert.equal(b1.length, 1);
+  assert.equal(b1[0].group, 0);
+  assert.equal(b1[0].binding, 1);
+});
