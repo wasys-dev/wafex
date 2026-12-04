@@ -740,6 +740,7 @@ export function createPersistentCodeCache({
   }
 
   function scheduleBatchFlush() {
+    if (closed) return;
     if ((openedDb !== null || typeof onPersist === "function") && queuedWrites.size >= BATCH_FLUSH_THRESHOLD) {
       flushRemainingSync();
       return;
@@ -1038,7 +1039,7 @@ export function createPersistentCodeCache({
 
   function flushRemainingSync() {
     cancelScheduledTimer();
-    if (queuedWrites.size === 0 && !queuedClear) return;
+    if (closed || (queuedWrites.size === 0 && !queuedClear)) return;
     if (typeof onPersist === "function") {
       const doClear = queuedClear;
       queuedClear = false;
@@ -1059,9 +1060,10 @@ export function createPersistentCodeCache({
   }
 
   async function flush() {
+    if (closed) return;
     flushRemainingSync();
     await ready;
-    while (pendingWrites.size > 0 || queuedWrites.size > 0 || queuedClear) {
+    while (!closed && (pendingWrites.size > 0 || queuedWrites.size > 0 || queuedClear)) {
       if (queuedWrites.size > 0 || queuedClear) {
         if (openedDb !== null || typeof onPersist === "function") {
           flushRemainingSync();
@@ -1087,6 +1089,10 @@ export function createPersistentCodeCache({
       if (closed) return;
       await flush();
       closed = true;
+      cancelScheduledTimer();
+      queuedWrites.clear();
+      queuedBytes = 0;
+      queuedClear = false;
       mem.clear();
       persistedHashes.clear();
       totalBytes = 0;
