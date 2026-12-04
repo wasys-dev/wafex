@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-private-code-arena-runtime.py");
+const RUNNER_HTML = path.join(REPO_ROOT, "test", "fex-browser-runner.html");
+
+function runPython(code) {
+  return execFileSync("python3", ["-c", code], { encoding: "utf8" });
+}
+
+test("patch_compiled_index_js and patch_compiled_worker_js are idempotent and wire growable SAB + compiledModules", () => {
+  const out = runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+
+idx_stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+p1, ch1 = m.patch_compiled_index_js(idx_stub)
+p2, ch2 = m.patch_compiled_index_js(p1)
+
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+'''
+w1, wch1 = m.patch_compiled_worker_js(w_stub)
+w2, wch2 = m.patch_compiled_worker_js(w1)
+
+print(json.dumps({
+    "ch1": ch1, "ch2": ch2,
+    "wch1": wch1, "wch2": wch2,
+    "hasMaxByteLength": "maxByteLength" in p1,
+    "hasCompiledModules": "__fexCodeCacheHostCompiledModules" in p1,
+    "hasModuleShare": "code_cache_module_share" in p1,
+    "hasFallback": "compiledModuleFallbacks" in p1,
+    "hasSupportsCompiled": "supportsCompiledModules" in w1,
+}));
+`);
+  const parsed = JSON.parse(out.trim());
+  assert.equal(parsed.ch1, true);
+  assert.equal(parsed.ch2, false);
+  assert.equal(parsed.wch1, true);
+  assert.equal(parsed.hasMaxByteLength, true);
+  assert.equal(parsed.hasCompiledModules, true);
+  assert.equal(parsed.hasModuleShare, true);
+  assert.equal(parsed.hasFallback, true);
+  assert.equal(parsed.hasSupportsCompiled, true);
+});
+
+test("patch_compiled_index_js growable SAB packing, compiledModules LRU sharing, and structured-clone fallback", () => {
+  const fnBody = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+patched, ch = m.patch_compiled_index_js(stub)
+assert ch
+print(patched)
+`);
+
+  // Minimal valid 8-byte Wasm module (\0asm + version 1)
+  const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const wasmMod = new WebAssembly.Module(wasmBytes);
+
+  const g = {
+    SharedArrayBuffer,
+    Uint8Array,
+    DataView,
+    WebAssembly,
+    Map,
+    Set,
+    Promise,
+    Array,
+    Math,
+    Number,
+    String,
+    Date,
+    TextEncoder,
+    setTimeout,
+    clearTimeout,
+    __fexCodeCacheHostMaxCompiledModules: 2,
+    __fexCodeCacheHostHydratePromises: new Map([["db1", Promise.resolve([])]]),
+    __fexCodeCacheHostHydrateStats: { requests: 0, sharedHits: 0, idbReads: 0, ttlEvictions: 0, packedRebuilds: 0 },
+    __fexCodeCacheHostMirror: new Map([
+      ["db1", { rows: new Map([["h1", { hash: "h1", abiKey: "abi", bytes: wasmBytes }]]), totalBytes: 8 }],
+    ]),
+  };
+
+  const dispatch = new Function(
+    "globalThis",
+    "indexedDB",
+    "return async (message) => { " + fnBody + " };",
+  )(g, { open: () => ({}) });
+
+  // 1. Share 3 modules -> bounded LRU of 2 keeps h2, h3
+  dispatch({ type: "code_cache_module_share", dbName: "db1", hash: "h1", module: wasmMod });
+  dispatch({ type: "code_cache_module_share", dbName: "db1", hash: "h2", module: wasmMod });
+  dispatch({ type: "code_cache_module_share", dbName: "db1", hash: "h3", module: wasmMod });
+  const modMap = g.__fexCodeCacheHostCompiledModules.get("db1");
+  assert.deepEqual(Array.from(modMap.keys()), ["h2", "h3"]);
+
+  // 2. Hydrate request with supportsCompiledModules + structured-clone success
+  const posted = [];
+  g.__fexCodeCacheHostHydratePromises.set("db1", Promise.resolve([{ hash: "h1", abiKey: "abi", bytes: wasmBytes }]));
+  return dispatch({
+    type: "code_cache_hydrate_req",
+    dbName: "db1",
+    supportsPacked: true,
+    supportsCompiledModules: true,
+    port: { postMessage: (msg) => posted.push(msg) },
+  }).then(async () => {
+    // Wait a microtask for hydratePromise.then
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(posted.length, 1);
+    assert.ok(posted[0].sharedBuffer instanceof SharedArrayBuffer);
+    assert.equal(posted[0].compiledModules.length, 2);
+    assert.equal(g.__fexCodeCacheHostHydrateStats.compiledModuleShares, 1);
+
+    // 3. Fast-path with structured-clone failure on compiledModules -> falls back cleanly to bytes-only
+    const fallbackPosted = [];
+    await dispatch({
+      type: "code_cache_hydrate_req",
+      dbName: "db1",
+      supportsPacked: true,
+      supportsCompiledModules: true,
+      port: {
+        postMessage: (msg) => {
+          if (msg.compiledModules) throw new Error("DataCloneError");
+          fallbackPosted.push(msg);
+        },
+      },
+    });
+    assert.equal(fallbackPosted.length, 1);
+    assert.equal(fallbackPosted[0].compiledModules, undefined);
+    assert.ok(fallbackPosted[0].sharedBuffer instanceof SharedArrayBuffer);
+    assert.equal(g.__fexCodeCacheHostHydrateStats.compiledModuleFallbacks, 1);
+  });
+});
+
+test("fex-browser-runner.html forwards gcStats in codeCacheStats snapshots", () => {
+  const html = fs.readFileSync(RUNNER_HTML, "utf8");
+  assert.match(html, /msg\.stats\.gcStats\s*\?\s*\{\s*gcStats:\s*\{\s*\.\.\.msg\.stats\.gcStats\s*\}\s*\}\s*:\s*\{\}/);
+});

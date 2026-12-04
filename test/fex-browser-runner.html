@@ -798,7 +798,12 @@ function setupDisplayBridge(
       if (!Array.isArray(globalThis.__fexCodeCacheStats)) {
         globalThis.__fexCodeCacheStats = [];
       }
-      globalThis.__fexCodeCacheStats.push({ round: currentCodeCacheRound, phase: "live", ...msg.stats });
+      globalThis.__fexCodeCacheStats.push({
+        round: currentCodeCacheRound,
+        phase: "live",
+        ...msg.stats,
+        ...(msg.stats.gcStats ? { gcStats: { ...msg.stats.gcStats } } : {}),
+      });
       compactLiveCodeCacheStats(globalThis.__fexCodeCacheStats, currentCodeCacheRound, 32);
     } else if (msg.type === "gpu_backend_info") {
       if (msg.sharedInputRing) {
