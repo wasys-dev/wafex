@@ -949,3 +949,106 @@ test("OpfsBlockWorker skips redundant all-zero writes on known-zero pages and tr
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockWorker read skips syncHandle.read() on knownZeroPages and detects non-zero tail bytes", async () => {
+  const files = new Map();
+  let syncReadCalls = 0;
+  let syncWriteCalls = 0;
+  const replies = [];
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+
+  globalThis.self = {
+    postMessage: (msg) => replies.push(msg),
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle(name) {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => (files.get(name) || new Uint8Array(0)).byteLength,
+                    truncate(sz) {
+                      const cur = files.get(name) || new Uint8Array(0);
+                      const next = new Uint8Array(sz);
+                      next.set(cur.subarray(0, Math.min(cur.byteLength, sz)), 0);
+                      files.set(name, next);
+                    },
+                    read(buf, { at }) {
+                      syncReadCalls += 1;
+                      const cur = files.get(name) || new Uint8Array(0);
+                      const dst = new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+                      const end = Math.min(cur.byteLength, at + dst.byteLength);
+                      if (end <= at) return 0;
+                      dst.set(cur.subarray(at, end), 0);
+                      return end - at;
+                    },
+                    write(buf, { at }) {
+                      syncWriteCalls += 1;
+                      let cur = files.get(name) || new Uint8Array(0);
+                      const src = new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+                      if (at + src.byteLength > cur.byteLength) {
+                        const grown = new Uint8Array(at + src.byteLength);
+                        grown.set(cur, 0);
+                        cur = grown;
+                      }
+                      cur.set(src, at);
+                      files.set(name, cur);
+                      return src.byteLength;
+                    },
+                    flush() {},
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import(
+      `../runtime/private-display/OpfsBlockWorker.js?zeroread=${Date.now()}`
+    );
+
+    await handleOpfsWorkerMessage({
+      id: 1,
+      op: "open",
+      name: "zero-read.img",
+      totalBytes: 8192,
+      sparse: true,
+      reset: true,
+    });
+
+    // 1. Read from known-zero page skips syncHandle.read()
+    await handleOpfsWorkerMessage({ id: 2, op: "read", offset: 0, length: 4096 });
+    assert.equal(syncReadCalls, 0);
+    assert.equal(replies.at(-1).skippedZeroRead, true);
+    assert.equal(new Uint8Array(replies.at(-1).buffer).every((b) => b === 0), true);
+
+    // 2. Write with non-zero tail byte (unaligned length 7) must NOT be treated as all-zero
+    const tailNonZero = new Uint8Array(7);
+    tailNonZero[6] = 0x9e;
+    await handleOpfsWorkerMessage({ id: 3, op: "write", offset: 0, buffer: tailNonZero });
+    assert.equal(syncWriteCalls, 1);
+
+    // 3. Reading page 0 now hits syncHandle.read() and returns the tail byte
+    await handleOpfsWorkerMessage({ id: 4, op: "read", offset: 0, length: 16 });
+    assert.equal(syncReadCalls, 1);
+    assert.equal(replies.at(-1).skippedZeroRead, undefined);
+    assert.equal(new Uint8Array(replies.at(-1).buffer)[6], 0x9e);
+
+    await handleOpfsWorkerMessage({ id: 5, op: "close" });
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});

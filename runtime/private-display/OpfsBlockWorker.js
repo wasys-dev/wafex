@@ -22,7 +22,19 @@ let knownZeroPages = null;
 let skippedZeroWrites = 0;
 
 function isAllZero(bytes) {
-  for (let i = 0; i < bytes.byteLength; i += 1) {
+  const len = bytes.byteLength;
+  let i = 0;
+  if ((bytes.byteOffset & 3) === 0 && len >= 4) {
+    const wordCount = len >>> 2;
+    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, wordCount);
+    for (let w = 0; w < wordCount; w += 1) {
+      if (words[w] !== 0) {
+        return false;
+      }
+    }
+    i = wordCount << 2;
+  }
+  for (; i < len; i += 1) {
     if (bytes[i] !== 0) {
       return false;
     }
@@ -409,6 +421,19 @@ export async function handleOpfsWorkerMessage(msg) {
         transferList[0] = empty;
         try {
           self.postMessage({ id, ok: true, buffer: empty, bytesRead: 0 }, transferList);
+        } finally {
+          transferList[0] = null;
+        }
+        return;
+      }
+      if (arePagesKnownZero(offset, length)) {
+        const zeroOut = new ArrayBuffer(length);
+        transferList[0] = zeroOut;
+        try {
+          self.postMessage(
+            { id, ok: true, buffer: zeroOut, bytesRead: length, skippedZeroRead: true },
+            transferList,
+          );
         } finally {
           transferList[0] = null;
         }
