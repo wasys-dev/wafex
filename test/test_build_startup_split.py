@@ -98,6 +98,22 @@ class BuildStartupSplitTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("clang not found or not executable", res.stderr)
 
+    def test_dxvk_guest_runner_startup_split_markers_and_timeout_cleanup(self) -> None:
+        runner_c = (REPO_ROOT / "scripts" / "dxvk-guest-runner.c").read_text(encoding="utf-8")
+        for token in (
+            '"startup-split"',
+            "pe_noop.exe",
+            "pe_win.exe",
+            "SPLIT_NOOP_LAUNCH",
+            "SPLIT_NOOP_EXIT",
+            "SPLIT_WIN_LAUNCH",
+            "SPLIT_WIN_EXIT",
+            "STARTUP_SPLIT_OK=1",
+            "STARTUP_SPLIT_OK=0",
+            "kill(sp_pid, SIGKILL)",
+        ):
+            self.assertIn(token, runner_c)
+
 
 if __name__ == "__main__":
     unittest.main()
