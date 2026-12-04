@@ -1477,6 +1477,8 @@ export function createVulkanWebGPUExecutor({
     targetsCache: new Map(),
     encoderDesc: {},
     blitBindGroupLayouts: new Map(),
+    blitBindGroups: new Map(),
+    specF32View: new DataView(new ArrayBuffer(4)),
     queryPools: new Map(),
     depthBias: null,
     readbackScratch: null,
@@ -2453,6 +2455,24 @@ export function createVulkanWebGPUExecutor({
       return state.dummyBuffer ?? null;
     };
 
+    const getCachedBindGroupLayout = (pipeline, groupIndex) => {
+      if (typeof pipeline?.getBindGroupLayout !== "function") return null;
+      let layout = pipeline.__fexBglCache?.get(groupIndex) ?? null;
+      if (!layout) {
+        try {
+          layout = pipeline.getBindGroupLayout(groupIndex);
+          if (layout) {
+            if (!pipeline.__fexBglCache) {
+              pipeline.__fexBglCache = new Map();
+            }
+            pipeline.__fexBglCache.set(groupIndex, layout);
+          }
+        } catch {
+          layout = null;
+        }
+      }
+      return layout;
+    };
     const bindPushConstantsIfNeeded = (pass, pipelineEntry) => {
       const pushGroup = pipelineEntry?.pushConstantGroup;
       const activePipe =
@@ -2477,8 +2497,10 @@ export function createVulkanWebGPUExecutor({
       if (bg) {
         state.stats.bindGroupCacheHits++;
       } else {
+        const layout = getCachedBindGroupLayout(activePipe, pushGroup);
+        if (!layout) return;
         bg = device.createBindGroup({
-          layout: activePipe.getBindGroupLayout(pushGroup),
+          layout,
           entries: [{ binding: 0, resource: { buffer: buf } }],
         });
         perSlot.set(key, bg);
@@ -2578,20 +2600,7 @@ export function createVulkanWebGPUExecutor({
           if (boundObj) {
             state.stats.bindGroupCacheHits++;
           } else {
-            let layout = targetPipeline.__fexBglCache?.get(setIndex) ?? null;
-            if (!layout) {
-              try {
-                layout = targetPipeline.getBindGroupLayout(setIndex);
-                if (layout) {
-                  if (!targetPipeline.__fexBglCache) {
-                    targetPipeline.__fexBglCache = new Map();
-                  }
-                  targetPipeline.__fexBglCache.set(setIndex, layout);
-                }
-              } catch {
-                layout = null;
-              }
-            }
+            const layout = getCachedBindGroupLayout(targetPipeline, setIndex);
             if (!layout) {
               return;
             }
@@ -2599,7 +2608,11 @@ export function createVulkanWebGPUExecutor({
             const sigParts = [`${setIndex}:${isCompute ? "c" : "g"}`];
             const expectedSet = activeEntry?.expectedBindGroups?.get(setIndex);
             if (expectedSet && expectedSet.size > 0) {
-              const sortedBindings = [...expectedSet.keys()].sort((a, b) => a - b);
+              let sortedBindings = expectedSet.__sortedBindings;
+              if (!sortedBindings) {
+                sortedBindings = [...expectedSet.keys()].sort((a, b) => a - b);
+                expectedSet.__sortedBindings = sortedBindings;
+              }
               sigParts.push("exp:" + sortedBindings.join(","));
               for (const binding of sortedBindings) {
                 const spec = expectedSet.get(binding);
@@ -2790,8 +2803,7 @@ export function createVulkanWebGPUExecutor({
       }
       if (declared.size === 0) return undefined;
       const out = {};
-      const f32Buf = new ArrayBuffer(4);
-      const f32View = new DataView(f32Buf);
+      const f32View = state.specF32View;
       let count = 0;
       for (const e of specEntries) {
         if ((e.stageBits & stageMask) === 0) continue;
@@ -3322,13 +3334,21 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         blitBgl = blitPipeline.getBindGroupLayout(0);
         state.blitBindGroupLayouts.set(dstFmt, blitBgl);
       }
-      const bg = device.createBindGroup({
-        layout: blitBgl,
-        entries: [
-          { binding: 0, resource: resolveImageView(srcImageId) ?? srcTex.createView() },
-          { binding: 1, resource: smp },
-        ],
-      });
+      const srcView = resolveImageView(srcImageId) ?? srcTex.createView();
+      const blitBgKey = `${dstFmt}|${getBglObjId(srcView)}|${smpKey}`;
+      let bg = state.blitBindGroups.get(blitBgKey);
+      if (!bg) {
+        bg = device.createBindGroup({
+          layout: blitBgl,
+          entries: [
+            { binding: 0, resource: srcView },
+            { binding: 1, resource: smp },
+          ],
+        });
+        cacheSetBounded(state.blitBindGroups, blitBgKey, bg, MAX_BIND_GROUP_CACHE);
+      } else {
+        state.stats.bindGroupCacheHits++;
+      }
       if (!dstView || !(dstW >= 1) || !(dstH >= 1)) return false;
       try {
         const pass = ensureEncoder().beginRenderPass({
@@ -6723,6 +6743,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.blitShaderModule = null;
     state.blitSamplers?.clear?.();
     state.blitBindGroupLayouts?.clear?.();
+    state.blitBindGroups?.clear?.();
     state.instances?.clear?.();
     state.devices?.clear?.();
     state.mruBufferId = -1;
