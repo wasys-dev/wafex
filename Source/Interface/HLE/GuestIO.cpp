@@ -494,17 +494,24 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   if (!GetGuestIOAmount(Count, Amount)) {
     return ErrorResult(EINVAL);
   }
-  if (Amount != 0 && (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0)) {
-    if (Address > UINTPTR_MAX ||
-        !IsUnmappedGrowDownGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read)) {
-      return ErrorResult(EFAULT);
-    }
-    const int DescriptorError = ValidateFDForGrowDownIO(FD, true);
-    if (DescriptorError != 0) {
-      return ErrorResult(DescriptorError);
-    }
-    if (FEXWasmPrepareGuestRangeForIO(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read) != 0) {
-      return ErrorResult(EFAULT);
+  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
+  bool CopiedToStack = false;
+  if (Amount != 0) {
+    if (Amount <= sizeof(StackBuffer) && Address <= UINTPTR_MAX &&
+        FEXWasmCopyFromUser(StackBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) == 0) {
+      CopiedToStack = true;
+    } else if (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
+      if (Address > UINTPTR_MAX ||
+          !IsUnmappedGrowDownGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read)) {
+        return ErrorResult(EFAULT);
+      }
+      const int DescriptorError = ValidateFDForGrowDownIO(FD, true);
+      if (DescriptorError != 0) {
+        return ErrorResult(DescriptorError);
+      }
+      if (FEXWasmPrepareGuestRangeForIO(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read) != 0) {
+        return ErrorResult(EFAULT);
+      }
     }
   }
 
@@ -527,15 +534,20 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   const int WriteFD = DuplicatedFD >= 0 ? DuplicatedFD : Descriptor;
 
   std::byte DummyBuffer {};
-  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
   std::byte* Buffer = AllocateBounceBuffer(Amount, Address, WriteFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer,
                                            HasKnownDirectIO ? &KnownDirectIO : nullptr);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
-  if (Amount != 0 && FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
-    return ErrorResult(EFAULT);
+  if (Amount != 0) {
+    if (CopiedToStack) {
+      if (Buffer != StackBuffer) {
+        std::memcpy(Buffer, StackBuffer, Amount);
+      }
+    } else if (FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+      return ErrorResult(EFAULT);
+    }
   }
 
   if (DuplicatedFD >= 0) {
@@ -639,18 +651,29 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
     return GuestWrite(Frame, static_cast<uint64_t>(StableDescriptor), Address, Count, HostWriteOperation);
   }
 
-  if (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
+  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
+  bool CopiedToStack = false;
+  if (Amount <= sizeof(StackBuffer)) {
+    if (Address > UINTPTR_MAX ||
+        FEXWasmCopyFromUser(StackBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+      return ErrorResult(EFAULT);
+    }
+    CopiedToStack = true;
+  } else if (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
     return ErrorResult(EFAULT);
   }
 
   std::byte DummyBuffer {};
-  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
   std::byte* Buffer = AllocateBounceBuffer(Amount, Address, StableDescriptor, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
-  if (FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+  if (CopiedToStack) {
+    if (Buffer != StackBuffer) {
+      std::memcpy(Buffer, StackBuffer, Amount);
+    }
+  } else if (FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
     return ErrorResult(EFAULT);
   }
   if (BorrowOriginalFD && !FEX::HLE::WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(GuestDescriptor)) {
