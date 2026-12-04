@@ -2969,5 +2969,121 @@ test("OpfsBlockDevice sparse knownZeroPages bitset skips backing reads on zero p
   await zeroInitDev.write(pageSize, new Uint8Array(512).fill(0x7c));
   await zeroInitDev.read(pageSize, out);
   assert.equal(out[0], 0x7c);
+  const snapState = await zeroInitDev.getSnapshotStateAsync();
+  assert.equal(snapState.zeroPageReadHits, 1);
+  assert.equal(snapState.skippedZeroWrites, 0);
   await zeroInitDev.close();
+});
+
+test("OpfsBlockDevice exposes zeroPageReadHits and worker skippedZeroWrites in getStats() and getSnapshotStateAsync()", async () => {
+  const pageSize = 4096;
+  const capacity = 4 * pageSize;
+  const files = new Map();
+  let syncWriteCalls = 0;
+  const origWorker = globalThis.Worker;
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle(name) {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => (files.get(name) || new Uint8Array(0)).byteLength,
+                    truncate(sz) {
+                      const cur = files.get(name) || new Uint8Array(0);
+                      const next = new Uint8Array(sz);
+                      next.set(cur.subarray(0, Math.min(cur.byteLength, sz)), 0);
+                      files.set(name, next);
+                    },
+                    read(buf, { at }) {
+                      const cur = files.get(name) || new Uint8Array(0);
+                      const dst = new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+                      const end = Math.min(cur.byteLength, at + dst.byteLength);
+                      if (end <= at) return 0;
+                      dst.set(cur.subarray(at, end), 0);
+                      return end - at;
+                    },
+                    write(buf, { at }) {
+                      syncWriteCalls += 1;
+                      let cur = files.get(name) || new Uint8Array(0);
+                      const src = new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+                      if (at + src.byteLength > cur.byteLength) {
+                        const grown = new Uint8Array(at + src.byteLength);
+                        grown.set(cur, 0);
+                        cur = grown;
+                      }
+                      cur.set(src, at);
+                      files.set(name, cur);
+                      return src.byteLength;
+                    },
+                    flush() {},
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  const workerMod = await import(`../runtime/private-display/OpfsBlockWorker.js?w207stats=${Date.now()}`);
+  globalThis.Worker = class ZeroStatsWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+    }
+    postMessage(msg) {
+      globalThis.self = {
+        postMessage: (reply) => queueMicrotask(() => this.onmessage?.({ data: reply })),
+      };
+      workerMod.handleOpfsWorkerMessage(msg);
+    }
+    terminate() {}
+  };
+
+  try {
+    const dev = await createOpfsBlockDevice({
+      name: "worker-zero-stats-w207.img",
+      capacity,
+      pageSize,
+      maxCachedBytes: pageSize * 2,
+      reset: true,
+      assumeZeroInit: true,
+    });
+    assert.equal(dev.getStats().backend, "worker-sync-access-handle");
+    assert.equal(dev.getStats().zeroPageReadHits, 0);
+    assert.equal(dev.getStats().skippedZeroWrites, 0);
+
+    // 1. Read known-zero page -> increments zeroPageReadHits
+    const probe = new Uint8Array(512);
+    await dev.read(0, probe);
+    assert.equal(dev.getStats().zeroPageReadHits, 1);
+
+    // 2. Write all-zero page and flush -> worker skips syncHandle.write() and increments skippedZeroWrites
+    await dev.write(pageSize, new Uint8Array(pageSize));
+    await dev.flush();
+    assert.equal(syncWriteCalls, 0);
+    assert.equal(dev.getStats().skippedZeroWrites, 1);
+
+    // 3. getSnapshotStateAsync() forwards skippedZeroWrites from OpfsBlockWorker and includes zeroPageReadHits
+    const state = await dev.getSnapshotStateAsync();
+    assert.equal(state.zeroPageReadHits, 1);
+    assert.equal(state.skippedZeroWrites, 1);
+
+    await dev.close();
+  } finally {
+    globalThis.Worker = origWorker;
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
 });
