@@ -1185,6 +1185,7 @@ def patch_compiled_worker_js(worker_text):
         and "supportsPacked" in worker_text
         and "const compiledModules = d?.compiledModules ?? null;" in worker_text
         and "onModuleCompiled" in worker_text
+        and "maybe_rehydrate_shared_code_cache" in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
         and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
         and ("createAudioImports({" not in worker_text or "sharedRegistrySab" in worker_text)
@@ -1332,6 +1333,55 @@ const emit_code_cache_stats = (cache) => {
 };""",
             1,
         )
+    if "maybe_rehydrate_shared_code_cache" not in patched and "void get_shared_code_cache();" in patched:
+        patched = patched.replace(
+            "void get_shared_code_cache();",
+            """void get_shared_code_cache();
+let code_cache_rehydrated_once = false;
+const maybe_rehydrate_shared_code_cache = (cache) => {
+    if (code_cache_rehydrated_once || !cache || typeof cache.hydrateIncremental !== "function" || typeof postMessage !== "function" || typeof MessageChannel !== "function")
+        return;
+    const st = cache.getStats?.();
+    const hd = st?.hydrateDebug;
+    if (!hd || (hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024))
+        return;
+    code_cache_rehydrated_once = true;
+    try {
+        const ch = new MessageChannel();
+        let settled = false;
+        const cleanup = () => {
+            if (settled)
+                return;
+            settled = true;
+            try {
+                ch.port1.onmessage = null;
+                ch.port1.close();
+            }
+            catch { }
+        };
+        const timer = setTimeout(cleanup, 10000);
+        ch.port1.onmessage = (ev) => {
+            clearTimeout(timer);
+            cleanup();
+            const d = ev?.data;
+            if (!d || shared_code_cache !== cache)
+                return;
+            try {
+                cache.hydrateIncremental({
+                    sharedBuffer: d.sharedBuffer ?? null,
+                    count: d.count,
+                    deltaRows: Array.isArray(d.deltaRows) ? d.deltaRows : null,
+                    compiledModules: d.compiledModules ?? null,
+                });
+            }
+            catch { }
+        };
+        postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+    }
+    catch { }
+};""",
+            1,
+        )
 
     retire_clear_anchor = "    active_generated_code_retires.clear();\n};"
     if retire_clear_anchor in patched and "shared_code_cache = undefined;" not in patched:
@@ -1339,6 +1389,8 @@ const emit_code_cache_stats = (cache) => {
             retire_clear_anchor,
             """    active_generated_code_retires.clear();
     shared_compiled_modules.clear();
+    code_cache_rehydrated_once = false;
+    code_cache_publish_count = 0;
     if (shared_code_cache) {
         const cache = shared_code_cache;
         shared_code_cache = undefined;
@@ -1347,6 +1399,12 @@ const emit_code_cache_stats = (cache) => {
         void cache.close().catch(() => { });
     }
 };""",
+            1,
+        )
+    if "code_cache_rehydrated_once = false;" not in patched and "    shared_compiled_modules.clear();" in patched:
+        patched = patched.replace(
+            "    shared_compiled_modules.clear();",
+            "    shared_compiled_modules.clear();\n    code_cache_rehydrated_once = false;\n    code_cache_publish_count = 0;",
             1,
         )
     retire_emit_anchor = "        shared_code_cache = undefined;\n        emit_code_cache_stats(cache);"
@@ -1832,10 +1890,26 @@ const await_shared_code_cache_ready = async (mod) => {
             """                    publish: (id, generation, bytes, size, count) => {
                         const res = generatedImports().publish(id, generation, bytes, size, count);
                         if ((++code_cache_publish_count & 63) === 0 && shared_code_cache) {
+                            if (code_cache_publish_count >= 128) {
+                                maybe_rehydrate_shared_code_cache(shared_code_cache);
+                            }
                             emit_code_cache_stats(shared_code_cache);
                         }
                         return res;
                     },""",
+            1,
+        )
+    elif "maybe_rehydrate_shared_code_cache(" not in patched and "if ((++code_cache_publish_count & 63) === 0 && shared_code_cache) {" in patched:
+        patched = patched.replace(
+            """                        if ((++code_cache_publish_count & 63) === 0 && shared_code_cache) {
+                            emit_code_cache_stats(shared_code_cache);
+                        }""",
+            """                        if ((++code_cache_publish_count & 63) === 0 && shared_code_cache) {
+                            if (code_cache_publish_count >= 128) {
+                                maybe_rehydrate_shared_code_cache(shared_code_cache);
+                            }
+                            emit_code_cache_stats(shared_code_cache);
+                        }""",
             1,
         )
     old_start_ack_try = """    try {

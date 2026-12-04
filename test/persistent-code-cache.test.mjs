@@ -403,3 +403,132 @@ print(json.dumps({
   assert.equal(res.hasEarlyBootstrap2x, true);
   assert.equal(res.hasMruMirrorTouch, true);
 });
+
+test("createPersistentCodeCache applies deltaRows on all_early_keys packed hydrate and supports cold hydrateIncremental", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const modBytes1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const modBytes2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
+  const h1 = hashWasmBytes(modBytes1);
+  const h2 = hashWasmBytes(modBytes2);
+
+  function packRows(rows) {
+    const enc = new TextEncoder();
+    const recs = rows.map((r) => ({ hb: enc.encode(r.hash), ab: enc.encode(r.abiKey || ""), rb: r.bytes }));
+    let total = 16;
+    for (const r of recs) total += (12 + r.hb.byteLength + r.ab.byteLength + r.rb.byteLength + 3) & ~3;
+    const sab = new SharedArrayBuffer(total);
+    const u8 = new Uint8Array(sab);
+    const dv = new DataView(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, recs.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of recs) {
+      dv.setUint32(off, r.hb.byteLength, true);
+      dv.setUint32(off + 4, r.ab.byteLength, true);
+      dv.setUint32(off + 8, r.rb.byteLength, true);
+      off += 12;
+      u8.set(r.hb, off); off += r.hb.byteLength;
+      u8.set(r.ab, off); off += r.ab.byteLength;
+      u8.set(r.rb, off); off += r.rb.byteLength;
+      off = (off + 3) & ~3;
+    }
+    return sab;
+  }
+
+  let releaseHost;
+  const hostGate = new Promise((resolve) => { releaseHost = resolve; });
+  const cacheEarly = createPersistentCodeCache({
+    maxEntries: 16,
+    compile: async (bytes) => ({ bytes }),
+    hydrateFromHost: async () => {
+      await hostGate;
+      return {
+        sharedBuffer: packRows([{ hash: h1, bytes: modBytes1 }]),
+        count: 1,
+        deltaRows: [{ hash: h2, abiKey: "", bytes: modBytes2 }],
+      };
+    },
+  });
+  await cacheEarly.getOrCompile(modBytes1);
+  releaseHost();
+  await cacheEarly.ready;
+  const stEarly = cacheEarly.getStats();
+  assert.equal(stEarly.hydrateDebug.rowCount, 1);
+  assert.equal(stEarly.hydrateDebug.deltaCount, 1);
+  assert.equal(stEarly.hydrateDebug.skipReason, null);
+  assert.ok(cacheEarly.getOrCompile(modBytes2) instanceof WebAssembly.Module);
+  assert.equal(stEarly.entries, 2);
+  await cacheEarly.close();
+
+  const cacheCold = createPersistentCodeCache({
+    maxEntries: 16,
+    hydrateFromHost: async () => [],
+  });
+  await cacheCold.ready;
+  assert.equal(cacheCold.getStats().hydrateDebug.sharedBufferBytes, 0);
+  assert.equal(cacheCold.getStats().hydrateDebug.rowCount, 0);
+  const added = cacheCold.hydrateIncremental({
+    sharedBuffer: packRows([
+      { hash: h1, bytes: modBytes1 },
+      { hash: h2, bytes: modBytes2 },
+    ]),
+    count: 2,
+  });
+  assert.equal(added, 2);
+  const stCold = cacheCold.getStats();
+  assert.ok(stCold.hydrateDebug.sharedBufferBytes > 0);
+  assert.equal(stCold.hydrateDebug.rowCount, 2);
+  assert.equal(stCold.hydrateDebug.skipReason, null);
+  assert.ok(cacheCold.getOrCompile(modBytes1) instanceof WebAssembly.Module);
+  assert.ok(cacheCold.getOrCompile(modBytes2) instanceof WebAssembly.Module);
+  assert.equal(cacheCold.getStats().hits, 2);
+  await cacheCold.close();
+});
+
+test("build-private-code-arena-runtime wires one-shot maybe_rehydrate_shared_code_cache in worker.js idempotently", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const pyOut = execFileSync(
+    "python3",
+    [
+      "-c",
+      `import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", "scripts/build-private-code-arena-runtime.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+const retire_active_generated_code = () => {
+    active_generated_code_retires.clear();
+};
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+                    publish: (id, generation, bytes, size, count) => generatedImports().publish(id, generation, bytes, size, count),
+'''
+w1, ch1 = m.patch_compiled_worker_js(stub)
+w2, ch2 = m.patch_compiled_worker_js(w1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": w1 == w2,
+    "hasRehydrateFn": "const maybe_rehydrate_shared_code_cache = (cache) => {" in w1,
+    "hasPublishTrigger": "maybe_rehydrate_shared_code_cache(shared_code_cache);" in w1,
+    "hasIncrementalCall": "cache.hydrateIncremental({" in w1,
+}))`,
+    ],
+    { encoding: "utf8" },
+  );
+  const res = JSON.parse(pyOut);
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.hasRehydrateFn, true);
+  assert.equal(res.hasPublishTrigger, true);
+  assert.equal(res.hasIncrementalCall, true);
+});
