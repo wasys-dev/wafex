@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT
+// Adapted in part from MIT pithings/unkernel (js/core/snapshot.ts,
+// Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>); see THIRD_PARTY_NOTICES.md.
+
+import { decodeMemorySnapshot, encodeMemorySnapshot } from "./SnapshotCodec.mjs";
+import { getSnapshot, isSnapshotCompatible, putSnapshot } from "./SnapshotStore.mjs";
+
+function resolveDiskTotalBytes(blockDeviceState) {
+  if (!blockDeviceState || typeof blockDeviceState !== "object") {
+    throw new TypeError("SnapshotManager requires blockDeviceState");
+  }
+  const totalBytes = blockDeviceState.capacity ?? blockDeviceState.totalBytes;
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < 0) {
+    throw new RangeError("SnapshotManager blockDeviceState requires valid capacity or totalBytes");
+  }
+  return totalBytes;
+}
+
+/**
+ * Encode `memoryView` sparsely and persist it in `store` bound to
+ * `blockDeviceState` (`uid`, `writeGeneration`, `capacity`/`totalBytes`).
+ */
+export async function saveMemorySnapshot({
+  store,
+  diskId,
+  blockDeviceState,
+  memoryView,
+  extraMeta = {},
+}) {
+  if (!store) throw new TypeError("saveMemorySnapshot requires a SnapshotStore");
+  const totalBytes = resolveDiskTotalBytes(blockDeviceState);
+  const snapshotBytes = encodeMemorySnapshot(memoryView, {
+    ...extraMeta,
+    diskUid: blockDeviceState.uid,
+    diskWriteGeneration: blockDeviceState.writeGeneration,
+  });
+  const record = await putSnapshot(store, {
+    diskId,
+    uid: blockDeviceState.uid,
+    writeGeneration: blockDeviceState.writeGeneration,
+    totalBytes,
+    snapshotBytes,
+  });
+  return {
+    saved: true,
+    diskId: record.diskId,
+    uid: record.uid,
+    writeGeneration: record.writeGeneration,
+    totalBytes: record.totalBytes,
+    snapshotBytes: record.snapshotBytes.byteLength,
+    updatedAtMs: record.updatedAtMs,
+  };
+}
+
+/**
+ * Load and validate a snapshot from `store` against `blockDeviceState`,
+ * restoring directly into `memoryView` when compatible.
+ */
+export async function restoreMemorySnapshot({
+  store,
+  diskId,
+  blockDeviceState,
+  memoryView,
+  expectedFingerprint = null,
+}) {
+  if (!store) throw new TypeError("restoreMemorySnapshot requires a SnapshotStore");
+  const totalBytes = resolveDiskTotalBytes(blockDeviceState);
+  const record = await getSnapshot(store, diskId);
+  if (!record) {
+    return { restored: false, reason: "not-found" };
+  }
+  if (record.uid !== blockDeviceState.uid) {
+    return { restored: false, reason: "uid-mismatch" };
+  }
+  if (record.writeGeneration !== blockDeviceState.writeGeneration) {
+    return { restored: false, reason: "write-generation-mismatch" };
+  }
+  if (record.totalBytes !== totalBytes) {
+    return { restored: false, reason: "total-bytes-mismatch" };
+  }
+  if (
+    !isSnapshotCompatible(record, {
+      uid: blockDeviceState.uid,
+      writeGeneration: blockDeviceState.writeGeneration,
+      totalBytes,
+    })
+  ) {
+    return { restored: false, reason: "incompatible" };
+  }
+
+  try {
+    const decoded = decodeMemorySnapshot(record.snapshotBytes, {
+      expectedFingerprint,
+      expectedDiskUid: blockDeviceState.uid,
+      expectedDiskWriteGeneration: blockDeviceState.writeGeneration,
+      target: memoryView,
+    });
+    return {
+      restored: true,
+      stats: {
+        diskId: record.diskId,
+        uid: record.uid,
+        writeGeneration: record.writeGeneration,
+        totalBytes: record.totalBytes,
+        memoryBytes: decoded.meta.memoryBytes,
+        nonZeroPages: decoded.meta.nonZeroPages,
+        snapshotBytes: record.snapshotBytes.byteLength,
+      },
+    };
+  } catch (err) {
+    const msg = err?.message ?? String(err);
+    const reason = /fingerprint mismatch/i.test(msg) ? "fingerprint-mismatch" : "decode-error";
+    return { restored: false, reason, error: msg };
+  }
+}
