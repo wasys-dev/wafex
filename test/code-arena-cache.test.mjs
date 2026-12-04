@@ -7174,3 +7174,58 @@ test("selectPrecompileCandidates avoids cloning entries with matching hash and p
   await cache.close();
   assert.equal(await cache.precompileTopCandidates(null, 16), 0);
 });
+
+test("PersistentCodeCache records hydratedMs when idb is null and skips readonly hydration tx if closed before openDb resolves", async () => {
+  let clock = 100;
+  const cacheNoIdb = createPersistentCodeCache({
+    idb: null,
+    now: () => {
+      clock += 5;
+      return clock;
+    },
+  });
+  await cacheNoIdb.ready;
+  assert.ok(cacheNoIdb.getStats().hydratedMs > 0);
+  await cacheNoIdb.close();
+
+  // Delayed openDb where close() is called before open() resolves -> no readonly "modules" tx opened
+  let readonlyTxOpened = false;
+  let resolveOpen;
+  const delayedIdb = {
+    open: () => {
+      const req = { result: null, onsuccess: null, onupgradeneeded: null, onerror: null };
+      new Promise((r) => {
+        resolveOpen = r;
+      }).then(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          transaction: (_store, mode) => {
+            if (mode === "readonly") readonlyTxOpened = true;
+            return {
+              objectStore: () => ({ getAll: () => ({ onsuccess: null, onerror: null }) }),
+              oncomplete: null,
+            };
+          },
+          close: () => {},
+        };
+        req.onsuccess?.({ target: req });
+      });
+      return req;
+    },
+  };
+
+  const origIdb = globalThis.indexedDB;
+  globalThis.indexedDB = delayedIdb;
+  try {
+    const cacheDelayed = createPersistentCodeCache({});
+    // Trigger close() before open() resolves, then resolve open()
+    const closePromise = cacheDelayed.close();
+    await new Promise((r) => setTimeout(r, 5));
+    resolveOpen();
+    await closePromise;
+    assert.equal(readonlyTxOpened, false);
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});
