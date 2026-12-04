@@ -608,7 +608,7 @@ int WasmGuestAddressSpace::SetForkPolicy(uint64_t Base, uint64_t Length, bool En
     }
     auto It = std::prev(Updated.Regions.upper_bound(Base));
     const auto OffsetRegion = [](Region& Slice, uint64_t Offset) {
-      if (!Slice.BusError) Slice.HostBase += Offset;
+      if (!Slice.BusError && !Slice.LazyUnbacked) Slice.HostBase += Offset;
       if (Slice.FileSource) Slice.FileOffset += Offset;
       if (Slice.PrivateFileState) Slice.PrivateFileImageOffset += Offset;
       if (Slice.SharedAnonymousSource) Slice.SharedAnonymousOffset += Offset;
@@ -924,7 +924,7 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
         Updated->HasSharedFileMappings = true;
       }
       const uint64_t End = Mapping.Base + Mapping.Length;
-      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      const uint64_t HostBase = Mapping.LazyUnbacked ? 0 : Mapping.BackingBase.value_or(Mapping.Base);
       const auto Previous = Updated->Regions.rbegin();
       const uint64_t PreviousHostEnd =
         Previous == Updated->Regions.rend() ? 0 : Previous->second.HostBase + (Previous->second.End - Previous->first);
@@ -952,7 +952,7 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
 
     for (const Mapping& Mapping : Overlays) {
       const uint64_t End = Mapping.Base + Mapping.Length;
-      const uint64_t HostBase = Mapping.BackingBase.value_or(Mapping.Base);
+      const uint64_t HostBase = Mapping.LazyUnbacked ? 0 : Mapping.BackingBase.value_or(Mapping.Base);
       const int OverlayResult = MapSnapshot(*Updated, Mapping.Base, End, HostBase, Mapping.Protection, Mapping.MaximumProtection, true,
                                             Mapping.BackingOwner, Mapping.BusError, Mapping.Shared, Mapping.FileSource, Mapping.FileOffset,
                                             Mapping.PrivateFileState, Mapping.PrivateFileImageOffset, Mapping.SharedFileChunk, Mapping.GrowDown,
@@ -1693,7 +1693,7 @@ bool WasmGuestAddressSpace::HasOtherFutexAliasLocked(uint64_t GuestAddress, uint
   const uint64_t GuestEnd = GuestAddress + Length;
   const uint64_t HostEnd = HostAddress + Length;
   for (const auto& [RegionGuestBase, Region] : State->Regions) {
-    if (Region.BusError || Region.AuxiliaryReadBacking) {
+    if (Region.BusError || Region.LazyUnbacked || Region.AuxiliaryReadBacking) {
       continue;
     }
     if (Region.End < RegionGuestBase) {

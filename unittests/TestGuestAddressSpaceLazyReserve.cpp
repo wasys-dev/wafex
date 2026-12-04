@@ -395,6 +395,60 @@ int main() {
     CHECK(AddressSpace.MapBacking(0x40001000ULL, 0x40001000ULL, 4096ULL,
                                   WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, false, {},
                                   WasmGuestAddressSpace::Read) == -EACCES);
+
+    // Highest valid page-aligned range and wraparound rejection.
+    constexpr uint64_t LastPage = std::numeric_limits<uint64_t>::max() - 4095ULL - 4096ULL;
+    CHECK(AddressSpace.MapBacking(LastPage, 0x40002000ULL, 4096ULL, WasmGuestAddressSpace::Read, false) == 0);
+    CHECK(AddressSpace.MapBacking(LastPage, 0x40002000ULL, 8192ULL, WasmGuestAddressSpace::Read, true) == -EINVAL);
+    CHECK(AddressSpace.MapBacking(std::numeric_limits<uint64_t>::max() - 4095ULL, 0x40002000ULL, 4096ULL,
+                                  WasmGuestAddressSpace::Read, false) == -EINVAL);
+    CHECK(AddressSpace.Unmap(LastPage, 8192ULL) == -EINVAL);
+    CHECK(AddressSpace.Protect(LastPage, 8192ULL, WasmGuestAddressSpace::Read) == -EINVAL);
+    CHECK(AddressSpace.Unmap(LastPage, 4096ULL) == 0);
+
+    // Range splitting & re-merging across Map(Replace=true), Protect, and Unmap.
+    CHECK(AddressSpace.MapBacking(0x50000000ULL, 0x60000000ULL, 4096ULL * 4,
+                                  WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, false) == 0);
+    CHECK(AddressSpace.Protect(0x50001000ULL, 4096ULL, WasmGuestAddressSpace::Read) == 0);
+    CHECK(AddressSpace.Protect(0x50001000ULL, 4096ULL, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write) == 0);
+    CHECK(AddressSpace.Unmap(0x50001000ULL, 4096ULL * 2) == 0);
+    CHECK(AddressSpace.MapBacking(0x50001000ULL, 0x60001000ULL, 4096ULL * 2,
+                                  WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, false) == 0);
+    std::vector<WasmGuestAddressSpace::Mapping> Captured;
+    CHECK(AddressSpace.CaptureMappings(Captured) == 0);
+    bool FoundMerged = false;
+    for (const auto& Entry : Captured) {
+      if (Entry.Base == 0x50000000ULL) {
+        CHECK(Entry.Length == 4096ULL * 4);
+        CHECK(Entry.BackingBase == 0x60000000ULL);
+        FoundMerged = true;
+      }
+    }
+    CHECK(FoundMerged);
+    CHECK(AddressSpace.MapBacking(0x50001000ULL, 0x70000000ULL, 4096ULL, WasmGuestAddressSpace::Read, true) == 0);
+    CHECK(AddressSpace.Unmap(0x50000000ULL, 4096ULL * 4) == 0);
+
+    // SetDontFork / SetWipeOnFork splitting a LazyUnbacked region preserves HostBase == 0,
+    // and PrepareMappings accepts LazyUnbacked at non-zero Base.
+    WasmGuestAddressSpace::Mapping LazyMap {};
+    LazyMap.Base = 0x80000000ULL;
+    LazyMap.Length = 4096ULL * 3;
+    LazyMap.Protection = 0;
+    LazyMap.MaximumProtection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    LazyMap.LazyUnbacked = true;
+    WasmGuestAddressSpace::PreparedMappings Prepared;
+    CHECK(AddressSpace.PrepareMappings(std::span<const WasmGuestAddressSpace::Mapping>(&LazyMap, 1), Prepared) == 0);
+    CHECK(AddressSpace.PublishMappings(std::move(Prepared)) == 0);
+    CHECK(AddressSpace.SetDontFork(0x80001000ULL, 4096ULL, true) == 0);
+    CHECK(AddressSpace.CaptureMappings(Captured) == 0);
+    for (const auto& Entry : Captured) {
+      if (Entry.Base >= 0x80000000ULL && Entry.Base < 0x80003000ULL) {
+        CHECK(Entry.LazyUnbacked);
+        CHECK(Entry.BackingBase.value_or(0) == 0);
+      }
+    }
+    CHECK(AddressSpace.Protect(0x80001000ULL, 4096ULL, WasmGuestAddressSpace::Read) == 0);
+    CHECK(AddressSpace.Unmap(0x80000000ULL, 4096ULL * 3) == 0);
   }
 
   return 0;
