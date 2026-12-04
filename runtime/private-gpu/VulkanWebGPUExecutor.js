@@ -1538,6 +1538,63 @@ export function createVulkanWebGPUExecutor({
     mruSwapchain: null,
   };
 
+  // Reusable per-batch scratch state so executeBatch() does not allocate 7 Maps + state objects per submit.
+  const passLastBindGroups = new Map();
+  const computeLastBindGroups = new Map();
+  const passBoundDescriptorSets = new Map();
+  const cmdBoundDescriptorSets = new Map();
+  const passLastVertexBuffers = new Map();
+  const cmdBoundVertexBuffers = new Map();
+  const computeBoundDescriptorSets = new Map();
+  const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
+  const cmdBoundIndexBuffer = { buf: null, bufferId: 0, indexFormat: null, offset: 0 };
+  const dynOffsetScratch = [0];
+  const dynamicState = {
+    cullMode: null,
+    frontFace: null,
+    topology: null,
+    depthTestEnable: null,
+    depthWriteEnable: null,
+    depthCompare: null,
+    stencilTestEnable: null,
+    depthBounds: null,
+    blendEnable: null,
+    colorWriteMask: null,
+    vertexStrides: null,
+  };
+  const resetDynamicState = () => {
+    dynamicState.cullMode = null;
+    dynamicState.frontFace = null;
+    dynamicState.topology = null;
+    dynamicState.depthTestEnable = null;
+    dynamicState.depthWriteEnable = null;
+    dynamicState.depthCompare = null;
+    dynamicState.stencilTestEnable = null;
+    dynamicState.depthBounds = null;
+    dynamicState.blendEnable = null;
+    dynamicState.colorWriteMask = null;
+    dynamicState.vertexStrides?.clear();
+    return dynamicState;
+  };
+  const resetBatchScratch = () => {
+    passLastBindGroups.clear();
+    computeLastBindGroups.clear();
+    passBoundDescriptorSets.clear();
+    cmdBoundDescriptorSets.clear();
+    passLastVertexBuffers.clear();
+    cmdBoundVertexBuffers.clear();
+    computeBoundDescriptorSets.clear();
+    passLastIndexBuffer.buf = null;
+    passLastIndexBuffer.indexFormat = null;
+    passLastIndexBuffer.offset = 0;
+    cmdBoundIndexBuffer.buf = null;
+    cmdBoundIndexBuffer.bufferId = 0;
+    cmdBoundIndexBuffer.indexFormat = null;
+    cmdBoundIndexBuffer.offset = 0;
+    dynOffsetScratch[0] = 0;
+    resetDynamicState();
+  };
+
   function getBufferFast(id) {
     if (id === state.mruBufferId && state.mruBuffer !== null) {
       state.stats.mruBufferHits++;
@@ -1810,6 +1867,7 @@ export function createVulkanWebGPUExecutor({
       executeBatchSoftware(commands);
       return;
     }
+    resetBatchScratch();
     let encoder = null;
     let renderPass = null;
     let activeRenderPassDesc = null;
@@ -1822,42 +1880,18 @@ export function createVulkanWebGPUExecutor({
     let activeGraphicsPipelineEntry = null;
     let cmdActiveGraphicsPipelineEntry = null;
     let passLastPipeline = null;
-    const passLastBindGroups = new Map();
-    const computeLastBindGroups = new Map();
-    const passBoundDescriptorSets = new Map();
-    const cmdBoundDescriptorSets = new Map();
-    const passLastVertexBuffers = new Map();
-    const cmdBoundVertexBuffers = new Map();
     let cmdViewport = null;
     let cmdScissor = null;
     let cmdBlendConstant = null;
     let cmdStencilReference = null;
     let activeRenderPassImageIds = [];
-    const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
-    const cmdBoundIndexBuffer = { buf: null, bufferId: 0, indexFormat: null, offset: 0 };
-    const dynOffsetScratch = [0];
     let activeComputePipeline = null;
     let activeComputePipelineEntry = null;
-    const computeBoundDescriptorSets = new Map();
     let pushSlotIndex = 0;
     let didDrawSincePush = false;
     let didRecordEncoderWork = false;
     let shadowPushData = state.shadowPushData;
     let shadowPushLen = 0;
-    const resetDynamicState = () => ({
-      cullMode: null,
-      frontFace: null,
-      topology: null,
-      depthTestEnable: null,
-      depthWriteEnable: null,
-      depthCompare: null,
-      stencilTestEnable: null,
-      depthBounds: null,
-      blendEnable: null,
-      colorWriteMask: null,
-      vertexStrides: null,
-    });
-    let dynamicState = resetDynamicState();
 
     const ensureEncoder = () => {
       if (!encoder) {
@@ -1945,7 +1979,7 @@ export function createVulkanWebGPUExecutor({
         cmdStencilReference = null;
         state.depthBias = null;
         activeRenderPassImageIds = [];
-        dynamicState = resetDynamicState();
+        resetDynamicState();
       }
     };
     const logGpuTrace = (msg) => {
@@ -3587,7 +3621,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               if (bufLimit > 0) alignedEnd = Math.min(alignedEnd, bufLimit - (bufLimit % 4));
               const alignedLen = alignedEnd - alignedOff;
               if (alignedLen > 0) {
-                const padded = new Uint8Array(alignedLen);
+                const padded = ensureTransferBuffer(alignedLen).subarray(0, alignedLen);
+                padded.fill(0);
                 if (shadow && shadow.byteLength > alignedOff) {
                   const sEnd = Math.min(shadow.byteLength, alignedEnd);
                   if (sEnd > alignedOff) padded.set(shadow.subarray(alignedOff, sEnd), 0);
@@ -3656,12 +3691,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   flushEncoder();
                 }
                 const chunkBytes = Math.min(fillSize, 1024 * 1024);
-                const words = new Uint32Array(chunkBytes >>> 2);
+                const tb = ensureTransferBuffer(chunkBytes);
+                const words = new Uint32Array(tb.buffer, tb.byteOffset, chunkBytes >>> 2);
                 words.fill(fillVal);
                 for (let written = 0; written < fillSize; written += chunkBytes) {
                   const len = Math.min(chunkBytes, fillSize - written);
-                  const slice = len === chunkBytes ? words : words.subarray(0, len >>> 2);
-                  device.queue.writeBuffer(buf, dstOff + written, copyNonShared(slice));
+                  device.queue.writeBuffer(buf, dstOff + written, tb.subarray(0, len));
                 }
               }
             }
@@ -6673,6 +6708,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     }
 
     flushEncoder();
+    resetBatchScratch();
   }
 
   function destroy() {
@@ -6737,7 +6773,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.specConstants?.clear?.();
     state.setLayouts?.clear?.();
     state.bindGroupLayoutCache.clear();
+    state.pipelineLayouts.clear();
     state.pipelineLayoutCache.clear();
+    state.targetsCache.clear();
+    state.softBuffers?.clear?.();
+    state.softFramebuffers?.clear?.();
+    state.frameSwapchainTex = null;
+    state.frameSwapchainView = null;
+    state.depthBias = null;
+    resetBatchScratch();
     state.blitPipelines?.clear?.();
     state.blitShaderModules?.clear?.();
     state.blitShaderModule = null;
