@@ -2012,7 +2012,12 @@ def patch_compiled_index_js(index_text):
                                     }
                                     else {
                                         const alreadySeen = seen.has(op.hash);
-                                        if (op.bytes && op.bytes.byteLength > 0 && !(alreadySeen && mirror.rows.has(op.hash))) {
+                                        if (alreadySeen && mirror.rows.has(op.hash)) {
+                                            const existingMirror = mirror.rows.get(op.hash);
+                                            mirror.rows.delete(op.hash);
+                                            mirror.rows.set(op.hash, existingMirror);
+                                        }
+                                        else if (op.bytes && op.bytes.byteLength > 0) {
                                             const prevMirror = mirror.rows.get(op.hash);
                                             if (prevMirror) {
                                                 mirror.totalBytes = Math.max(0, mirror.totalBytes - (prevMirror.bytes?.byteLength || 0));
@@ -2191,6 +2196,8 @@ def patch_compiled_index_js(index_text):
                                             const needRebuild = !packed
                                                 || packed.forceRebuild
                                                 || packed.dirtyOps >= dirtyThresh
+                                                || (packed.dirtyOps >= 512 && packed.count < 2048)
+                                                || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
                                                 || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
                                                 || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
                                             if (needRebuild) {
@@ -2411,6 +2418,8 @@ def patch_compiled_index_js(index_text):
                                         const mirrorEntry = globalThis.__fexCodeCacheHostMirror?.get(dbName);
                                         const needRebuild = fastPacked.forceRebuild
                                             || fastPacked.dirtyOps >= dirtyThresh
+                                            || (fastPacked.dirtyOps >= 512 && fastPacked.count < 2048)
+                                            || (fastPacked.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
                                             || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
                                         if (!needRebuild) {
