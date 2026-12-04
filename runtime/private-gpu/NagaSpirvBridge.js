@@ -1062,9 +1062,19 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     lastNagaStats.size = lruCache.size;
   };
   syncGlobalStats();
-  const bytes = wasmBytes instanceof Uint8Array
-    ? wasmBytes
-    : new Uint8Array(wasmBytes);
+  let bytes;
+  if (wasmBytes instanceof Uint8Array) {
+    bytes = wasmBytes;
+  } else if (wasmBytes instanceof ArrayBuffer) {
+    bytes = new Uint8Array(wasmBytes);
+  } else if (ArrayBuffer.isView(wasmBytes)) {
+    bytes = new Uint8Array(wasmBytes.buffer, wasmBytes.byteOffset, wasmBytes.byteLength);
+  } else {
+    throw new TypeError("createNagaSpirvCompiler: expected Uint8Array or ArrayBuffer");
+  }
+  if (bytes.byteLength === 0) {
+    throw new RangeError("createNagaSpirvCompiler: empty Wasm module");
+  }
   const mod = new WebAssembly.Module(bytes);
   const instance = new WebAssembly.Instance(mod, {});
   const { memory, alloc, dealloc, spv_to_wgsl } = instance.exports;
@@ -1091,7 +1101,7 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
       cachedMemBuffer = buf;
       cachedMemU8 = new Uint8Array(buf);
       cachedMemU32 = new Uint32Array(buf);
-      cachedMemView = new DataView(buf);
+      cachedMemView = null;
     }
   }
 
@@ -1155,12 +1165,18 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
       return cached.wgsl;
     }
     misses++;
+    let spvCopied = false;
     if (spv === null) {
-      spv = alignedU32 !== null
-        ? new Uint8Array(alignedU32.buffer, alignedU32.byteOffset, byteLength)
-        : new Uint8Array(spvBytes);
+      if (alignedU32 !== null) {
+        spv = new Uint8Array(alignedU32.buffer, alignedU32.byteOffset, byteLength);
+      } else {
+        spv = new Uint8Array(spvBytes);
+        spvCopied = true;
+      }
+    } else if (spvBytes instanceof ArrayBuffer) {
+      spvCopied = true;
     }
-    const origBytes = new Uint8Array(spv);
+    const origBytes = spvCopied ? spv : new Uint8Array(spv);
     const origWords =
       origBytes.byteLength >= 4
         ? new Uint32Array(origBytes.buffer, origBytes.byteOffset, origBytes.byteLength >>> 2)
@@ -1195,6 +1211,7 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
         outPtr = cachedMemU32[idx];
         outLen = cachedMemU32[idx + 1];
       } else {
+        if (!cachedMemView) cachedMemView = new DataView(cachedMemBuffer);
         outPtr = cachedMemView.getUint32(scratchPtr, true);
         outLen = cachedMemView.getUint32(scratchPtr + 4, true);
       }
@@ -1224,6 +1241,7 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     }
     const wgsl = sanitizeNonFiniteBitcastWgsl(lowerPushConstantsWgsl(text).wgsl);
     const newEntry = { wgsl, bytes: origBytes, words: origWords, stageTag };
+    if (lruCache.has(cacheKey)) lruCache.delete(cacheKey);
     lruCache.set(cacheKey, newEntry);
     mruTailKey = cacheKey;
     lastKey = cacheKey;

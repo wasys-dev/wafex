@@ -1250,3 +1250,27 @@ test("createNagaSpirvCompiler Uint8Array cache hits perform zero Uint32Array all
   }
   assert.equal(compiler.getCacheStats().hits, 2);
 });
+
+test("createNagaSpirvCompiler validates wasmBytes input and avoids DataView on aligned scratch", () => {
+  assert.throws(() => createNagaSpirvCompiler(null), TypeError);
+  assert.throws(() => createNagaSpirvCompiler("bad"), TypeError);
+  assert.throws(() => createNagaSpirvCompiler(new Uint8Array(0)), RangeError);
+
+  const OrigDataView = globalThis.DataView;
+  let dvAllocs = 0;
+  globalThis.DataView = class CountingDataView extends OrigDataView {
+    constructor(...args) {
+      dvAllocs++;
+      super(...args);
+    }
+  };
+  try {
+    const compiler = createNagaSpirvCompiler(fs.readFileSync(findNagaWasmPath()));
+    const vs = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(0.0); }\n", "vert");
+    const wgsl = compiler(vs);
+    assert.match(wgsl, /@vertex/);
+    assert.equal(dvAllocs, 0);
+  } finally {
+    globalThis.DataView = OrigDataView;
+  }
+});
