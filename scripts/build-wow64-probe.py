@@ -707,10 +707,9 @@ void mainCRTStartup(void) {
   dev->lpVtbl->Release(dev);
   sc->lpVtbl->Release(sc);
   DestroyWindow(hwnd);
-#else
+#endif
   static const char msg[] = "WOW64_PROBE_OK\n";
   print_lit(msg, (DWORD)(sizeof(msg) - 1));
-#endif
   TerminateProcess(GetCurrentProcess(), 0);
   ExitProcess(0);
 }
