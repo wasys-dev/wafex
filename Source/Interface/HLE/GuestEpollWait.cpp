@@ -36,6 +36,20 @@ static_assert(sizeof(((struct timespec*)nullptr)->tv_nsec) == sizeof(std::int64_
 #error "Wasm64 epoll_pwait2 compatibility requires the Linux epoll_pwait2 syscall"
 #endif
 
+#if defined(ARCHITECTURE_wasm64)
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+#endif
+
+namespace {
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
+} // namespace
+
 namespace {
 constexpr std::uint64_t KernelSignalSetSize = sizeof(std::uint64_t);
 constexpr std::int64_t NanosecondsPerSecond = 1'000'000'000;
@@ -134,6 +148,9 @@ int CopyHostEventsToGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
 long RawEpollPwait(std::int32_t EpollFD, HostEventBuffer& Buffer, std::int32_t MaxEvents, std::int32_t Timeout,
                    std::uint64_t GuestSignalMask, std::uint64_t SignalSetSize, std::uint64_t HostSignalMask) noexcept {
   const void* SignalMask = GuestSignalMask == 0 ? nullptr : &HostSignalMask;
+  if (SignalMask == nullptr) {
+    FlushDeferredHostSignalMask();
+  }
   errno = 0;
   return ::syscall(static_cast<long>(SYS_epoll_pwait), static_cast<long>(EpollFD), HostAddress(Buffer.SyscallPointer()),
                    static_cast<long>(MaxEvents), static_cast<long>(Timeout), HostAddress(SignalMask), static_cast<unsigned long>(SignalSetSize));
@@ -142,6 +159,9 @@ long RawEpollPwait(std::int32_t EpollFD, HostEventBuffer& Buffer, std::int32_t M
 long RawEpollPwait2(std::int32_t EpollFD, HostEventBuffer& Buffer, std::int32_t MaxEvents, const struct timespec* Timeout,
                     std::uint64_t GuestSignalMask, std::uint64_t SignalSetSize, std::uint64_t HostSignalMask) noexcept {
   const void* SignalMask = GuestSignalMask == 0 ? nullptr : &HostSignalMask;
+  if (SignalMask == nullptr) {
+    FlushDeferredHostSignalMask();
+  }
   errno = 0;
   return ::syscall(static_cast<long>(SYS_epoll_pwait2), static_cast<long>(EpollFD), HostAddress(Buffer.SyscallPointer()),
                    static_cast<long>(MaxEvents), Timeout == nullptr ? 0L : HostAddress(Timeout), HostAddress(SignalMask),

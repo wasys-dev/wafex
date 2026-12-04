@@ -33,6 +33,20 @@ static_assert(sizeof(((struct timespec*)nullptr)->tv_nsec) == sizeof(std::int64_
 #error "Wasm64 pselect6 compatibility requires the Linux pselect6 syscall"
 #endif
 
+#if defined(ARCHITECTURE_wasm64)
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+#endif
+
+namespace {
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
+} // namespace
+
 namespace {
 constexpr std::size_t kStackFdSetBytes = 128; // 1024 FDs
 constexpr std::size_t kStackFdSetWords = kStackFdSetBytes / sizeof(std::uint64_t);
@@ -109,6 +123,9 @@ int CopyGuestFDSetOut(GuestFDSet& Set, std::size_t Size) noexcept {
 
 long RawPselect6(std::int32_t NFDS, GuestFDSet& ReadSet, GuestFDSet& WriteSet, GuestFDSet& ExceptSet, struct timespec* Timeout,
                  KernelSigsetArg* SignalArg) noexcept {
+  if (SignalArg == nullptr) {
+    FlushDeferredHostSignalMask();
+  }
   errno = 0;
   return ::syscall(static_cast<long>(SYS_pselect6), static_cast<long>(NFDS), HostAddress(ReadSet.HostPointer()),
                    HostAddress(WriteSet.HostPointer()), HostAddress(ExceptSet.HostPointer()),
@@ -352,6 +369,9 @@ int CopyGuestFDSet32Out(GuestFDSet32& Set, std::size_t GuestWordCount) noexcept 
 
 long RawPselect6(std::int32_t NFDS, GuestFDSet32& ReadSet, GuestFDSet32& WriteSet, GuestFDSet32& ExceptSet,
                  struct timespec* Timeout, KernelSigsetArg* SignalArg) noexcept {
+  if (SignalArg == nullptr) {
+    FlushDeferredHostSignalMask();
+  }
   errno = 0;
   return ::syscall(static_cast<long>(SYS_pselect6), static_cast<long>(NFDS), HostAddress(ReadSet.HostPointer()),
                    HostAddress(WriteSet.HostPointer()), HostAddress(ExceptSet.HostPointer()),

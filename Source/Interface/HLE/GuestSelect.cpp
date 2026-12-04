@@ -35,6 +35,20 @@ static_assert(offsetof(struct timespec, tv_nsec) == 8);
 #error "Wasm64 select compatibility requires the Linux pselect6 syscall"
 #endif
 
+#if defined(ARCHITECTURE_wasm64)
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+#endif
+
+namespace {
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
+} // namespace
+
 namespace {
 constexpr std::size_t kStackFDSetWords = 16; // 1024 FDs (128 bytes)
 using OwnedBuffer = std::unique_ptr<void, decltype(&std::free)>;
@@ -166,6 +180,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSelect(FEXCore::Core
     // Let the kernel produce EINVAL after it has started the timeout, as the
     // x86 select syscall does. This also lets pselect6 update the remaining
     // timeout on the same error path.
+    FlushDeferredHostSignalMask();
     errno = 0;
     const long RawResult =
       ::syscall(static_cast<long>(SYS_pselect6), static_cast<long>(NFDS), 0L, 0L, 0L, GuestTimeout == 0 ? 0L : HostAddress(&KernelTimeout), 0L);
@@ -214,6 +229,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSelect(FEXCore::Core
   // The target libc select wrapper uses pselect6 but discards its temporary
   // remaining timespec. Issue that syscall with our own timespec so the
   // kernel's timeout update is preserved for select's timeval ABI.
+  FlushDeferredHostSignalMask();
   errno = 0;
   const long RawResult = ::syscall(static_cast<long>(SYS_pselect6), static_cast<long>(NFDS), HostAddress(ReadSet.HostPointer()),
                                    HostAddress(WriteSet.HostPointer()), HostAddress(ExceptSet.HostPointer()),
@@ -392,6 +408,7 @@ GuestTimeval32 ConvertTimespecToTimeval32(const struct timespec& Host) noexcept 
 
 long RawPselect6(std::int32_t NFDS, GuestFDSet32& ReadSet, GuestFDSet32& WriteSet, GuestFDSet32& ExceptSet,
                  struct timespec* Timeout) noexcept {
+  FlushDeferredHostSignalMask();
   errno = 0;
   return ::syscall(static_cast<long>(SYS_pselect6), static_cast<long>(NFDS), HostAddress(ReadSet.HostPointer()),
                    HostAddress(WriteSet.HostPointer()), HostAddress(ExceptSet.HostPointer()),

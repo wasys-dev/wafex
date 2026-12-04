@@ -66,7 +66,24 @@ std::uint64_t ErrorResult(int Error) {
   return static_cast<std::uint64_t>(-Error);
 }
 
+#if defined(ARCHITECTURE_wasm64)
+} // namespace
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+namespace {
+#endif
+
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
+
 long SetSignalMask(const std::uint64_t& Mask, std::uint64_t* PreviousMask = nullptr) {
+  if (PreviousMask != nullptr) {
+    FlushDeferredHostSignalMask();
+  }
   return ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
                    static_cast<long>(reinterpret_cast<std::uintptr_t>(&Mask)),
                    static_cast<long>(reinterpret_cast<std::uintptr_t>(PreviousMask)),
