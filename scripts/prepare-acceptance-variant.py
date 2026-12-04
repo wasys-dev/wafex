@@ -481,6 +481,8 @@ def run_debugfs_write(image_path: Path, commands: list[str]) -> None:
         "could not allocate block",
         "ext2_et_",
         "no space left",
+        "no free space in the directory",
+        "make_link:",
         "file not found",
         "file exists",
         "permission denied",
@@ -1592,7 +1594,7 @@ def main() -> None:
                 verified_entries.append(write_and_verify_file(out_path, src_p, dst_p, mode_octal))
             if wow64_hardlinks:
                 syswow64_dir = "/tmp/wineprefix/drive_c/windows/syswow64"
-                ensure_ext4_parents(out_path, f"{syswow64_dir}/.")
+                ensure_ext4_dir(out_path, syswow64_dir, "040755")
                 ls_res = run_debugfs_read(out_path, f'ls -l "{syswow64_dir}"')
                 existing_syswow64: set[str] = set()
                 if ls_res.returncode == 0:
@@ -1600,6 +1602,18 @@ def main() -> None:
                         parts = line.strip().split()
                         if parts and parts[-1] not in (".", ".."):
                             existing_syswow64.add(parts[-1])
+                stat_dir_res = run_debugfs_read(out_path, f'stat "{syswow64_dir}"')
+                cur_dir_size = 4096
+                if stat_dir_res.returncode == 0:
+                    size_m = SIZE_RE.search(stat_dir_res.stdout)
+                    if size_m:
+                        cur_dir_size = max(4096, int(size_m.group(1)))
+                cur_blocks = max(1, cur_dir_size // 4096)
+                needed_blocks = max(1, (len(wow64_hardlinks) + len(existing_syswow64) + 59) // 60) + 1
+                if needed_blocks > cur_blocks:
+                    expand_cmds = [f'expand_dir "{syswow64_dir}"'] * (needed_blocks - cur_blocks)
+                    for idx in range(0, len(expand_cmds), 64):
+                        run_debugfs_write(out_path, expand_cmds[idx : idx + 64])
                 hl_cmds: list[str] = []
                 for src_ext4, dst_ext4 in wow64_hardlinks:
                     if Path(dst_ext4).name in existing_syswow64:
@@ -1608,6 +1622,13 @@ def main() -> None:
                     hl_cmds.append(f'set_inode_field "{src_ext4}" links_count 2')
                 for idx in range(0, len(hl_cmds), 200):
                     run_debugfs_write(out_path, hl_cmds[idx : idx + 200])
+                verify_dsts = {wow64_hardlinks[0][1], wow64_hardlinks[-1][1]}
+                for _, dst_ext4 in wow64_hardlinks:
+                    if Path(dst_ext4).name.lower() in ("kernel32.dll", "kernelbase.dll", "ntdll.dll"):
+                        verify_dsts.add(dst_ext4)
+                for dst_ext4 in sorted(verify_dsts):
+                    if not ext4_path_exists(out_path, dst_ext4):
+                        raise RuntimeError(f"WoW64 hardlink missing after debugfs write: {dst_ext4}")
                 for src_ext4, dst_ext4 in wow64_hardlinks:
                     verified_entries.append(
                         {"ext4Path": dst_ext4, "hardlinkTarget": src_ext4, "verified": True}
@@ -1615,6 +1636,17 @@ def main() -> None:
             if include_wow64:
                 for wine_i386_link in ("/usr/lib/wine/i386-windows", "/usr/lib/i386-linux-gnu/wine/i386-windows"):
                     ensure_ext4_parents(out_path, wine_i386_link)
+                    if ext4_path_exists(out_path, wine_i386_link):
+                        link_stat = run_debugfs_read(out_path, f'stat "{wine_i386_link}"')
+                        if link_stat.returncode == 0 and "Type: directory" in link_stat.stdout:
+                            dir_ls = run_debugfs_read(out_path, f'ls -l "{wine_i386_link}"')
+                            dir_entries = [
+                                line.strip().split()[-1]
+                                for line in dir_ls.stdout.splitlines()
+                                if line.strip() and line.strip().split()[-1] not in (".", "..")
+                            ]
+                            if not dir_entries:
+                                run_debugfs_write(out_path, [f'rmdir "{wine_i386_link}"'])
                     if not ext4_path_exists(out_path, wine_i386_link):
                         run_debugfs_write(
                             out_path,

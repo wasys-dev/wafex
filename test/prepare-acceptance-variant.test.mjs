@@ -3948,3 +3948,64 @@ test("prepare-acceptance-variant.py --wow64-deb resolves intra-package symlinks 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py expands syswow64 dir for >200 DLLs and replaces empty i386-windows dir with symlink", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-wow64-expand-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    fs.mkdirSync(path.join(seedDir, "tmp/wineprefix/drive_c/windows/syswow64"), { recursive: true });
+    fs.mkdirSync(path.join(seedDir, "usr/lib/i386-linux-gnu/wine/i386-windows"), { recursive: true });
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedDir, "-m", "0", "-F", baseImg, "8M"],
+      { stdio: "pipe" },
+    );
+
+    const debRoot = path.join(tmpDir, "deb-root");
+    const i386Dir = path.join(debRoot, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debRoot, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(debRoot, "DEBIAN/control"),
+      "Package: libwine-expand-test\nVersion: 1.0\nArchitecture: i386\nMaintainer: test <test@example.com>\nDescription: test\n",
+      "utf8",
+    );
+    fs.writeFileSync(path.join(i386Dir, "kernel32.dll"), "MZ_K32_220", "utf8");
+    fs.writeFileSync(path.join(i386Dir, "ntdll.dll"), "MZ_NTDLL_220", "utf8");
+    for (let i = 0; i < 218; i++) {
+      fs.writeFileSync(path.join(i386Dir, `zz_mod_${String(i).padStart(3, "0")}.dll`), `MZ_${i}`, "utf8");
+    }
+    const debPath = path.join(tmpDir, "libwine-220.deb");
+    execFileSync("dpkg-deb", ["--build", debRoot, debPath], { stdio: "pipe" });
+
+    const outImg = path.join(tmpDir, "out.ext4");
+    execFileSync(
+      "python3",
+      [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--include-wow64", "--wow64-deb", debPath],
+      { stdio: "pipe" },
+    );
+
+    const k32Stat = execFileSync(
+      "debugfs",
+      ["-R", 'stat "/tmp/wineprefix/drive_c/windows/syswow64/kernel32.dll"', outImg],
+      { encoding: "utf8" },
+    );
+    assert.match(k32Stat, /Links:\s+2\b/);
+    const lastStat = execFileSync(
+      "debugfs",
+      ["-R", 'stat "/tmp/wineprefix/drive_c/windows/syswow64/zz_mod_217.dll"', outImg],
+      { encoding: "utf8" },
+    );
+    assert.match(lastStat, /Links:\s+2\b/);
+    const symStat = execFileSync(
+      "debugfs",
+      ["-R", 'stat "/usr/lib/i386-linux-gnu/wine/i386-windows"', outImg],
+      { encoding: "utf8" },
+    );
+    assert.match(symStat, /Type:\s+symlink\b/);
+    assert.match(symStat, /\/usr\/lib\/x86_64-linux-gnu\/wine\/i386-windows/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
