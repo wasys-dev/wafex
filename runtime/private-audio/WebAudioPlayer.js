@@ -12,6 +12,7 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
     this.queueHead = 0;
     this.readIndex = 0;
     this.paused = false;
+    this.pausedHandles = new Set();
     this.queuedFrames = 0;
     this.underruns = 0;
     this.underrunFrames = 0;
@@ -46,8 +47,12 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
       } else if (msg.type === "pause") {
         if (msg.handle === undefined) {
           this.paused = Boolean(msg.paused);
-          this.inUnderrun = false;
+        } else if (msg.paused) {
+          this.pausedHandles.add(msg.handle);
+        } else {
+          this.pausedHandles.delete(msg.handle);
         }
+        this.inUnderrun = false;
       } else if (msg.type === "clear") {
         if (msg.handle === undefined) {
           this.queue.length = 0;
@@ -56,8 +61,11 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
           this.queueHead = 0;
           this.readIndex = 0;
           this.queuedFrames = 0;
+          this.pausedHandles.clear();
+          this.hasReceivedPcm = false;
         } else {
           const targetHandle = msg.handle;
+          this.pausedHandles.delete(targetHandle);
           if (this.queueHead < this.queueHandles.length && this.queueHandles[this.queueHead] === targetHandle) {
             this.readIndex = 0;
           }
@@ -80,6 +88,9 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
           this.queueHandles.length = writeIdx;
           this.queueHead = 0;
           this.queuedFrames = remainingFrames;
+          if (writeIdx === 0) {
+            this.hasReceivedPcm = false;
+          }
         }
         this.inUnderrun = false;
         this.postStats();
@@ -93,7 +104,12 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
     if (!out || out.length === 0) return true;
     const chCount = out.length;
     const frameCount = out[0].length;
-    if (this.paused) {
+    if (
+      this.paused ||
+      (this.pausedHandles.size > 0 &&
+        this.queueHead < this.queueHandles.length &&
+        this.pausedHandles.has(this.queueHandles[this.queueHead]))
+    ) {
       for (let c = 0; c < chCount; c += 1) out[c].fill(0);
       return true;
     }

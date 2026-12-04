@@ -701,3 +701,43 @@ test("FexPcmWorkletProcessor isolates clear(handle) per stream and WebAudioPlaye
   assert.ok(Number.isFinite(player.getStats().peakRms));
   player.close();
 });
+
+test("FexPcmWorkletProcessor resets hasReceivedPcm on clear and honors per-handle pause/resume without underruns", () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
+  let Ctor = null;
+  class BaseProc {
+    constructor() {
+      this.posted = [];
+      this.port = { onmessage: null, postMessage: (msg) => this.posted.push(msg) };
+    }
+  }
+  new Function("AudioWorkletProcessor", "registerProcessor", `${m[1]}; return FexPcmWorkletProcessor;`)(
+    BaseProc,
+    (_n, cls) => {
+      Ctor = cls;
+    },
+  );
+  const proc = new Ctor();
+  proc.port.onmessage({ data: { type: "pcm", handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.4, 0.6]) } });
+  proc.port.onmessage({ data: { type: "pause", handle: 1, paused: true } });
+
+  const outL = new Float32Array(2);
+  const outR = new Float32Array(2);
+  proc.process([], [[outL, outR]]);
+  assert.deepEqual(Array.from(outL), [0, 0]);
+  assert.equal(proc.queuedFrames, 2);
+  assert.equal(proc.underruns, 0);
+
+  // Resume handle 1 -> plays queued frames
+  proc.port.onmessage({ data: { type: "pause", handle: 1, paused: false } });
+  proc.process([], [[outL, outR]]);
+  assert.ok(Math.abs(outL[0] - 0.4) < 1e-6);
+  assert.equal(proc.queuedFrames, 0);
+
+  // Clear handle 1 (last stream) resets hasReceivedPcm so subsequent idle process() does NOT count phantom underruns
+  proc.port.onmessage({ data: { type: "clear", handle: 1 } });
+  proc.process([], [[outL, outR]]);
+  assert.equal(proc.underruns, 0);
+  assert.equal(proc.underrunFrames, 0);
+});
