@@ -155,6 +155,28 @@ int main() {
     assert(FileHandleSrc.find("FEXWasmCopyGuestPath") != std::string::npos);
     assert(FileHandleSrc.find("std::malloc") == std::string::npos);
     assert(FileHandleSrc.find("std::vector") == std::string::npos);
+
+    // 8. GuestFileFlags, GuestFileAllocation, and GuestFileTransfer enforce overflow/bounds/Frame guards without heap allocations.
+    const std::string FileFlagsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileFlags.cpp");
+    assert(FileFlagsSrc.find("std::malloc") == std::string::npos);
+    assert(FileFlagsSrc.find("std::vector") == std::string::npos);
+    assert(FileFlagsSrc.find("std::array<char, FSLABEL_MAX>") != std::string::npos);
+    assert(FileFlagsSrc.find("if (Frame == nullptr)") != std::string::npos);
+    assert(FileFlagsSrc.find("return ErrorResult(ENOTTY);") != std::string::npos);
+
+    const std::string FileAllocSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileAllocation.cpp");
+    assert(FileAllocSrc.find("std::malloc") == std::string::npos);
+    assert(FileAllocSrc.find("std::vector") == std::string::npos);
+    assert(FileAllocSrc.find("Value > std::numeric_limits<std::uint64_t>::max() - (Alignment - 1)") != std::string::npos);
+    assert(FileAllocSrc.find("Offset > std::numeric_limits<std::int64_t>::max() - Length") != std::string::npos);
+    assert(FileAllocSrc.find("if (Frame == nullptr)") != std::string::npos);
+
+    const std::string FileTransferSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileTransfer.cpp");
+    assert(FileTransferSrc.find("std::malloc") == std::string::npos);
+    assert(FileTransferSrc.find("std::vector") == std::string::npos);
+    assert(FileTransferSrc.find("if (Frame == nullptr)") != std::string::npos);
+    assert(FileTransferSrc.find("if (Length == 0)") != std::string::npos);
+    assert(FileTransferSrc.find("(Flags & ~SpliceFlagsAll) != 0") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);
