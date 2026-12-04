@@ -1137,6 +1137,8 @@ def patch_compiled_worker_js(worker_text):
         and "await_shared_code_cache_ready" in worker_text
         and "setTimeout(resolve, 25000)" in worker_text
         and "hydrateFromHost" in worker_text
+        and "setTimeout(() => finish(null), 30000)" in worker_text
+        and "let ch = null;" in worker_text
     ):
         return worker_text, False
 
@@ -1189,7 +1191,7 @@ const get_shared_code_cache = () => {
                         };
                         try {
                             ch = new MessageChannel();
-                            timer = setTimeout(() => finish(null), 15000);
+                            timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
                         }
@@ -1386,7 +1388,7 @@ const emit_code_cache_stats = (cache) => {
                         };
                         try {
                             ch = new MessageChannel();
-                            timer = setTimeout(() => finish(null), 15000);
+                            timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
                         }
@@ -1398,6 +1400,68 @@ const emit_code_cache_stats = (cache) => {
                 onPersist: (batch) => {""",
             1,
         )
+
+    old_unhoisted_hydrate = """                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
+                    ? () => new Promise((resolve) => {
+                        try {
+                            const ch = new MessageChannel();
+                            let settled = false;
+                            const finish = (rows) => {
+                                if (settled)
+                                    return;
+                                settled = true;
+                                clearTimeout(timer);
+                                try {
+                                    ch.port1.onmessage = null;
+                                    ch.port1.close();
+                                }
+                                catch { }
+                                resolve(rows);
+                            };
+                            const timer = setTimeout(() => finish(null), 15000);
+                            ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
+                        }
+                        catch {
+                            resolve(null);
+                        }
+                    })
+                    : null,"""
+    new_hoisted_hydrate = """                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
+                    ? () => new Promise((resolve) => {
+                        let ch = null;
+                        let timer;
+                        let settled = false;
+                        const finish = (rows) => {
+                            if (settled)
+                                return;
+                            settled = true;
+                            if (timer !== undefined)
+                                clearTimeout(timer);
+                            try {
+                                if (ch) {
+                                    ch.port1.onmessage = null;
+                                    ch.port1.close();
+                                }
+                            }
+                            catch { }
+                            resolve(rows);
+                        };
+                        try {
+                            ch = new MessageChannel();
+                            timer = setTimeout(() => finish(null), 30000);
+                            ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);
+                        }
+                        catch {
+                            finish(null);
+                        }
+                    })
+                    : null,"""
+    if old_unhoisted_hydrate in patched:
+        patched = patched.replace(old_unhoisted_hydrate, new_hoisted_hydrate, 1)
+    if "setTimeout(() => finish(null), 15000)" in patched:
+        patched = patched.replace("setTimeout(() => finish(null), 15000)", "setTimeout(() => finish(null), 30000)", 1)
 
     if "await_shared_code_cache_ready" not in patched and "void get_shared_code_cache();" in patched:
         patched = patched.replace(
@@ -1424,8 +1488,43 @@ const await_shared_code_cache_ready = async () => {
 };""",
             1,
         )
+    old_await_no_clear = """const await_shared_code_cache_ready = async () => {
+    const cache = get_shared_code_cache();
+    if (!cache?.ready)
+        return;
+    try {
+        await Promise.race([
+            cache.ready,
+            new Promise((resolve) => setTimeout(resolve, 2000)),
+        ]);
+    }
+    catch { }
+};"""
+    new_await_with_clear = """const await_shared_code_cache_ready = async () => {
+    const cache = get_shared_code_cache();
+    if (!cache?.ready)
+        return;
+    let timer;
+    try {
+        await Promise.race([
+            cache.ready,
+            new Promise((resolve) => {
+                timer = setTimeout(resolve, 25000);
+            }),
+        ]);
+    }
+    catch { }
+    finally {
+        if (timer !== undefined)
+            clearTimeout(timer);
+    }
+};"""
+    if old_await_no_clear in patched:
+        patched = patched.replace(old_await_no_clear, new_await_with_clear, 1)
     if "timer = setTimeout(resolve, 2000);" in patched:
         patched = patched.replace("timer = setTimeout(resolve, 2000);", "timer = setTimeout(resolve, 25000);", 1)
+    if "setTimeout(resolve, 2000)" in patched:
+        patched = patched.replace("setTimeout(resolve, 2000)", "setTimeout(resolve, 25000)", 1)
 
     if "await await_shared_code_cache_ready();" not in patched:
         if "message.port.onmessage = ({ data }) => {" in patched:

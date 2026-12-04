@@ -4500,3 +4500,106 @@ test("fex-browser-runner probeCodeCache includes __fexCodeCacheHostHydrateStats 
     /const hostHydrateStats = globalThis\.__fexCodeCacheHostHydrateStats[\s\S]{0,160}?globalThis\.__fexCodeCacheStats\.push\(\{[\s\S]{0,160}?\.\.\.\(hostHydrateStats \? \{ hostHydrateStats \} : \{\}\)/,
   );
 });
+
+test("patch_compiled_worker_js upgrades Wave-170 worker.js (2000 -> 25000, 15000 -> 30000, hoisted ch/timer)", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w174-upgrade-worker-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    const wave170Worker = [
+      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+      'import { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";',
+      "const active_generated_code_retires = new Set();",
+      "let shared_code_cache;",
+      "const get_shared_code_cache = () => {",
+      "    if (!shared_code_cache) {",
+      "        try {",
+      "            shared_code_cache = createPersistentCodeCache({",
+      '                dbName: "fex-wasm-code-cache",',
+      "                maxEntries: 24576,",
+      "                maxTotalBytes: 192 * 1024 * 1024,",
+      '                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"',
+      "                    ? () => new Promise((resolve) => {",
+      "                        try {",
+      "                            const ch = new MessageChannel();",
+      "                            let settled = false;",
+      "                            const finish = (rows) => {",
+      "                                if (settled)",
+      "                                    return;",
+      "                                settled = true;",
+      "                                clearTimeout(timer);",
+      "                                try {",
+      "                                    ch.port1.onmessage = null;",
+      "                                    ch.port1.close();",
+      "                                }",
+      "                                catch { }",
+      "                                resolve(rows);",
+      "                            };",
+      "                            const timer = setTimeout(() => finish(null), 15000);",
+      "                            ch.port1.onmessage = (ev) => finish(Array.isArray(ev?.data?.rows) ? ev.data.rows : null);",
+      '                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", port: ch.port2 }, [ch.port2]);',
+      "                        }",
+      "                        catch {",
+      "                            resolve(null);",
+      "                        }",
+      "                    })",
+      "                    : null,",
+      "                onPersist: (batch) => {",
+      '                    postMessage({ type: "code_cache_put", batch }, transfer);',
+      "                },",
+      "            });",
+      "        } catch {}",
+      "    }",
+      "    return shared_code_cache;",
+      "};",
+      "void get_shared_code_cache();",
+      "const await_shared_code_cache_ready = async () => {",
+      "    const cache = get_shared_code_cache();",
+      "    if (!cache?.ready) return;",
+      "    try {",
+      "        await Promise.race([",
+      "            cache.ready,",
+      "            new Promise((resolve) => setTimeout(resolve, 2000)),",
+      "        ]);",
+      "    } catch {}",
+      "};",
+      "const emit_code_cache_stats = () => {};",
+      "const retire_active_generated_code = () => { cache.flushSync?.(); };",
+      "function init() { return () => createGeneratedCodeImports({ codeCache: get_shared_code_cache() }); }",
+    ].join("\n");
+    fs.writeFileSync(path.join(kernelDist, "worker.js"), wave170Worker, "utf8");
+    const out1 = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(out1.workerPatched, true);
+    const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
+    assert.match(workerAfter, /setTimeout\(resolve,\s*25000\)/);
+    assert.doesNotMatch(workerAfter, /setTimeout\(resolve,\s*2000\)/);
+    assert.match(workerAfter, /setTimeout\(\(\) => finish\(null\),\s*30000\)/);
+    assert.doesNotMatch(workerAfter, /setTimeout\(\(\) => finish\(null\),\s*15000\)/);
+    assert.match(workerAfter, /let ch = null;/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
