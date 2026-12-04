@@ -40,6 +40,11 @@ int main() {
   assert(FEX::HLE::SelectGuestIOBounceBuffer(0, &Dummy, StackBuffer, sizeof(StackBuffer), HeapAlloc) == &Dummy);
   assert(HeapAlloc == nullptr);
 
+  static_assert(FEX::HLE::kGuestIOStackBounceSize >= 32768, "stack bounce buffer should cover <=32KiB I/O");
+  assert(FEX::HLE::SelectGuestIOBounceBuffer(16384, &Dummy, StackBuffer, sizeof(StackBuffer), HeapAlloc) ==
+         StackBuffer);
+  assert(HeapAlloc == nullptr);
+
   assert(FEX::HLE::SelectGuestIOBounceBuffer(FEX::HLE::kGuestIOStackBounceSize, &Dummy, StackBuffer, sizeof(StackBuffer), HeapAlloc) ==
          StackBuffer);
   assert(HeapAlloc == nullptr);

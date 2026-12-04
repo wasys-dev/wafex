@@ -25,7 +25,7 @@ struct FreeGuestIOAlloc {
 template<typename T>
 using GuestIOHeapAlloc = std::unique_ptr<T, FreeGuestIOAlloc<T>>;
 
-inline constexpr std::size_t kGuestIOStackBounceSize = 4096;
+inline constexpr std::size_t kGuestIOStackBounceSize = 32768;
 inline constexpr std::size_t kGuestIOVectorStackCount = 16;
 
 /// Selects a stack buffer for <= StackCount elements, falling back to heap
