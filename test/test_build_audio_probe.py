@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import pathlib
@@ -9,6 +10,10 @@ import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "build-audio-probe.py"
+SPEC = importlib.util.spec_from_file_location("build_audio_probe", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
 
 
 def run_builder(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -85,6 +90,42 @@ class BuildAudioProbeTests(unittest.TestCase):
             res = run_builder("--output", str(pathlib.Path(tmp) / "audio_probe.exe"), env=env)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("clang not found or not executable", res.stderr)
+
+    def test_verify_pe64_header_and_hold_ms_max_boundary(self) -> None:
+        def make_pe64(machine: int, opt_magic: int) -> bytearray:
+            buf = bytearray(0x80)
+            buf[0:2] = b"MZ"
+            buf[0x3C:0x40] = (0x40).to_bytes(4, "little")
+            buf[0x40:0x44] = b"PE\x00\x00"
+            buf[0x44:0x46] = machine.to_bytes(2, "little")
+            buf[0x58:0x5A] = opt_magic.to_bytes(2, "little")
+            return buf
+
+        MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B)))
+        with self.assertRaisesRegex(RuntimeError, "missing MZ"):
+            MOD.verify_pe64_header(b"BAD")
+        with self.assertRaisesRegex(RuntimeError, "invalid e_lfanew"):
+            bad_off = make_pe64(0x8664, 0x020B)
+            bad_off[0x3C:0x40] = (0x10).to_bytes(4, "little")
+            MOD.verify_pe64_header(bytes(bad_off))
+        with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ AMD64 machine 0x8664"):
+            MOD.verify_pe64_header(bytes(make_pe64(0x014C, 0x020B)))
+        with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ optional magic 0x020b"):
+            MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x010B)))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            manifest_path = tmp_path / "max_hold.json"
+            res = run_builder(
+                "--output", str(tmp_path / "audio_probe.exe"),
+                "--manifest-out", str(manifest_path),
+                "--hold-ms", "4294967295",
+                "--dry-run",
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["holdMs"], 4294967295)
+            self.assertEqual(manifest["defines"]["AUDIO_PROBE_HOLD_MS"], 4294967295)
 
 
 if __name__ == "__main__":
