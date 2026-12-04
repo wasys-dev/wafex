@@ -546,27 +546,41 @@ function probeWebGl2() {
 }
 
 function probeAudio() {
-  const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
-  const hasAudioContext = typeof AudioCtx === "function";
-  const hasAudioWorklet =
-    typeof globalThis.AudioWorkletNode === "function" ||
-    Boolean(
-      AudioCtx?.prototype &&
-        typeof AudioCtx.prototype === "object" &&
-        "audioWorklet" in AudioCtx.prototype,
-    );
-  return {
-    hasAudioContext,
-    hasAudioWorklet,
-    state: null,
-  };
+  try {
+    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    const hasAudioContext = typeof AudioCtx === "function";
+    const hasAudioWorklet =
+      typeof globalThis.AudioWorkletNode === "function" ||
+      Boolean(
+        AudioCtx?.prototype &&
+          typeof AudioCtx.prototype === "object" &&
+          "audioWorklet" in AudioCtx.prototype,
+      );
+    return {
+      hasAudioContext,
+      hasAudioWorklet,
+      state: null,
+    };
+  } catch {
+    return {
+      hasAudioContext: false,
+      hasAudioWorklet: false,
+      state: null,
+    };
+  }
 }
 
 export async function probeBrowserEnvironment(options = {}) {
   const timeoutMs = options.timeoutMs ?? 2500;
   const [webgpu, opfs] = await Promise.all([probeWebGpu(timeoutMs), probeOpfs(timeoutMs)]);
+  let userAgent = "";
+  try {
+    userAgent = String(globalThis.navigator?.userAgent || "");
+  } catch {
+    userAgent = "";
+  }
   const snapshot = {
-    userAgent: String(globalThis.navigator?.userAgent || ""),
+    userAgent,
     crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
     hasSharedArrayBuffer: typeof globalThis.SharedArrayBuffer === "function",
     hasWasm64Shared: probeWasm64Shared(),
@@ -581,7 +595,8 @@ export async function probeBrowserEnvironment(options = {}) {
 }
 
 export function renderEnvDiagnosticsBanner(container, report) {
-  if (!container || !report) return;
+  const doc = globalThis.document;
+  if (!container || !report || typeof doc?.createElement !== "function") return;
   if (typeof container.replaceChildren === "function") {
     container.replaceChildren();
   } else {
@@ -602,13 +617,13 @@ export function renderEnvDiagnosticsBanner(container, report) {
   container.style.borderRadius = "6px";
   container.style.padding = isError || isWarn ? "10px 12px" : "6px 10px";
 
-  const header = document.createElement("div");
+  const header = doc.createElement("div");
   header.style.display = "flex";
   header.style.flexWrap = "wrap";
   header.style.alignItems = "center";
   header.style.gap = "8px";
 
-  const badge = document.createElement("span");
+  const badge = doc.createElement("span");
   badge.textContent = palette.label;
   badge.style.background = palette.badgeBg;
   badge.style.color = "#fff";
@@ -617,7 +632,7 @@ export function renderEnvDiagnosticsBanner(container, report) {
   badge.style.fontWeight = "700";
   header.appendChild(badge);
 
-  const summaryText = document.createElement("span");
+  const summaryText = doc.createElement("span");
   const featuresSuffix = report.summary?.webgpuFeatures ? ` (${report.summary.webgpuFeatures})` : "";
   const wasmSabReady =
     Boolean(report.summary?.wasm64Shared) &&
@@ -632,15 +647,15 @@ export function renderEnvDiagnosticsBanner(container, report) {
 
   const issues = [...(report.errors || []), ...(report.warnings || [])];
   if (issues.length > 0) {
-    const list = document.createElement("ul");
+    const list = doc.createElement("ul");
     list.style.margin = "8px 0 6px 18px";
     list.style.padding = "0";
     for (const issue of issues) {
-      const li = document.createElement("li");
+      const li = doc.createElement("li");
       li.style.marginBottom = "4px";
-      const strong = document.createElement("strong");
+      const strong = doc.createElement("strong");
       strong.textContent = `[${issue.code}] ${issue.title}: `;
-      const span = document.createElement("span");
+      const span = doc.createElement("span");
       span.textContent = issue.detail;
       li.appendChild(strong);
       li.appendChild(span);
@@ -649,14 +664,14 @@ export function renderEnvDiagnosticsBanner(container, report) {
     container.appendChild(list);
 
     if (report.recommendedCommand) {
-      const cmdWrap = document.createElement("div");
+      const cmdWrap = doc.createElement("div");
       cmdWrap.style.display = "flex";
       cmdWrap.style.flexWrap = "wrap";
       cmdWrap.style.alignItems = "center";
       cmdWrap.style.gap = "8px";
       cmdWrap.style.marginTop = "6px";
 
-      const pre = document.createElement("pre");
+      const pre = doc.createElement("pre");
       pre.textContent = report.recommendedCommand;
       pre.style.margin = "0";
       pre.style.padding = "6px 8px";
@@ -666,7 +681,7 @@ export function renderEnvDiagnosticsBanner(container, report) {
       pre.style.flex = "1 1 auto";
       cmdWrap.appendChild(pre);
 
-      const copyBtn = document.createElement("button");
+      const copyBtn = doc.createElement("button");
       copyBtn.type = "button";
       copyBtn.textContent = "Copy flags";
       copyBtn.style.cursor = "pointer";
