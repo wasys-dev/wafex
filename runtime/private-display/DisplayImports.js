@@ -784,17 +784,17 @@ export function createDisplayImports({
     if (!Number.isSafeInteger(addr)) return -EINVAL;
 
     const minBytes = FEX_DISP_EVENT_RING_HEADER_BYTES;
-    const buffer = refreshSharedMemory(memory, addr + minBytes);
-    if (addr > buffer.byteLength || minBytes > buffer.byteLength - addr) {
-      return -EINVAL;
-    }
-
+    let buffer = memory.buffer;
     if (
       cachedRingBuffer !== buffer ||
       cachedRingAddr !== addr ||
       !cachedRingView ||
       cachedRingView.byteLength < minBytes
     ) {
+      buffer = refreshSharedMemory(memory, addr + minBytes);
+      if (addr > buffer.byteLength || minBytes > buffer.byteLength - addr) {
+        return -EINVAL;
+      }
       cachedRingBuffer = buffer;
       cachedRingAddr = addr;
       cachedRingBytes = buffer.byteLength - addr;
@@ -805,15 +805,11 @@ export function createDisplayImports({
     const rawCapacity = cachedRingI32 ? (cachedRingI32[2] >>> 0) : view.getUint32(8, true);
     const capacity = rawCapacity || FEX_DISP_EVENT_RING_CAPACITY;
     const totalRingBytes = FEX_DISP_EVENT_RING_HEADER_BYTES + capacity * FEX_DISP_EVENT_BYTES;
-    const fullBuffer = refreshSharedMemory(memory, addr + totalRingBytes);
-    if (addr > fullBuffer.byteLength || totalRingBytes > fullBuffer.byteLength - addr) {
-      return -EINVAL;
-    }
-    if (
-      cachedRingBuffer !== fullBuffer ||
-      cachedRingAddr !== addr ||
-      cachedRingView.byteLength < totalRingBytes
-    ) {
+    if (cachedRingView.byteLength < totalRingBytes) {
+      const fullBuffer = refreshSharedMemory(memory, addr + totalRingBytes);
+      if (addr > fullBuffer.byteLength || totalRingBytes > fullBuffer.byteLength - addr) {
+        return -EINVAL;
+      }
       cachedRingBuffer = fullBuffer;
       cachedRingAddr = addr;
       cachedRingBytes = totalRingBytes;
