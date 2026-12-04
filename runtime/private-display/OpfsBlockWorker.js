@@ -17,6 +17,54 @@ let scratchBuffer = null;
 let cachedScratchLen = 0;
 let cachedScratchView = null;
 const EMPTY_U8 = new Uint8Array(0);
+const WORKER_ZERO_PAGE_SIZE = 4096;
+let knownZeroPages = null;
+let skippedZeroWrites = 0;
+
+function isAllZero(bytes) {
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    if (bytes[i] !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function arePagesKnownZero(offset, length) {
+  if (!knownZeroPages || length <= 0) {
+    return false;
+  }
+  const firstPage = Math.floor(offset / WORKER_ZERO_PAGE_SIZE);
+  const lastPage = Math.floor((offset + length - 1) / WORKER_ZERO_PAGE_SIZE);
+  for (let page = firstPage; page <= lastPage; page += 1) {
+    if ((knownZeroPages[page >>> 5] & (1 << (page & 31))) === 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function markKnownZeroPages(offset, length) {
+  if (!knownZeroPages || length <= 0) {
+    return;
+  }
+  const firstFullPage = Math.ceil(offset / WORKER_ZERO_PAGE_SIZE);
+  const lastExclusivePage = Math.floor((offset + length) / WORKER_ZERO_PAGE_SIZE);
+  for (let page = firstFullPage; page < lastExclusivePage; page += 1) {
+    knownZeroPages[page >>> 5] |= 1 << (page & 31);
+  }
+}
+
+function clearKnownZeroPages(offset, length) {
+  if (!knownZeroPages || length <= 0) {
+    return;
+  }
+  const firstPage = Math.floor(offset / WORKER_ZERO_PAGE_SIZE);
+  const lastPage = Math.floor((offset + length - 1) / WORKER_ZERO_PAGE_SIZE);
+  for (let page = firstPage; page <= lastPage; page += 1) {
+    knownZeroPages[page >>> 5] &= ~(1 << (page & 31));
+  }
+}
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 const CRC32_TABLE = (() => {
@@ -198,6 +246,8 @@ function clearWorkerState() {
   scratchBuffer = null;
   cachedScratchLen = 0;
   cachedScratchView = null;
+  knownZeroPages = null;
+  skippedZeroWrites = 0;
 }
 
 export async function handleOpfsWorkerMessage(msg) {
@@ -269,6 +319,17 @@ export async function handleOpfsWorkerMessage(msg) {
       }
       try {
         const existingSize = syncHandle.getSize();
+        const totalPages = Math.ceil(totalBytes / WORKER_ZERO_PAGE_SIZE);
+        knownZeroPages = new Uint32Array((totalPages + 31) >>> 5);
+        skippedZeroWrites = 0;
+        if (reset || existingSize === 0) {
+          knownZeroPages.fill(0xffffffff);
+        } else {
+          const existingPages = Math.ceil(existingSize / WORKER_ZERO_PAGE_SIZE);
+          for (let page = existingPages; page < totalPages; page += 1) {
+            knownZeroPages[page >>> 5] |= 1 << (page & 31);
+          }
+        }
         const needsSeed = Boolean(reset) || (!sparse && existingSize !== totalBytes) || existingSize > totalBytes;
         if (needsSeed) {
           if (deferFinalize) {
@@ -390,6 +451,18 @@ export async function handleOpfsWorkerMessage(msg) {
         self.postMessage({ id, ok: true, bytesWritten: 0, writeGeneration: diskWriteGeneration });
         return;
       }
+      const allZero = isAllZero(view);
+      if (allZero && arePagesKnownZero(offset, view.byteLength)) {
+        skippedZeroWrites += 1;
+        self.postMessage({
+          id,
+          ok: true,
+          bytesWritten: view.byteLength,
+          writeGeneration: diskWriteGeneration,
+          skippedZeroWrite: true,
+        });
+        return;
+      }
       writeOpts.at = offset;
       const bytesWritten = syncHandle.write(view, writeOpts);
       if (bytesWritten !== view.byteLength) {
@@ -405,6 +478,11 @@ export async function handleOpfsWorkerMessage(msg) {
         );
       }
       if (bytesWritten > 0) {
+        if (allZero && bytesWritten === view.byteLength) {
+          markKnownZeroPages(offset, bytesWritten);
+        } else {
+          clearKnownZeroPages(offset, bytesWritten);
+        }
         dirtySinceFlush = true;
         if (diskSealed) {
           diskWriteGeneration += 1;
@@ -451,6 +529,7 @@ export async function handleOpfsWorkerMessage(msg) {
         totalBytes: diskTotalBytes,
         dirtySinceFlush,
         sealed: diskSealed,
+        skippedZeroWrites,
       });
       return;
     }
