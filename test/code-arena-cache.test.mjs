@@ -5828,3 +5828,37 @@ test("index.js keeps host hydrate promise and packed SAB alive for 1800000ms wit
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("PersistentCodeCache coalesces multi-turn cold-compile puts within batchFlushMs into a single transaction", async () => {
+  const batches = [];
+  const cache = createPersistentCodeCache({
+    onPersist: (batch) => batches.push(batch),
+    compileModule: (b) => new WebAssembly.Module(b),
+  });
+  await cache.ready;
+
+  // 5 separate microtask turns of 2 compiles each (< 64 total) within 16ms window
+  for (let turn = 0; turn < 5; turn++) {
+    cache.getOrCompile(makeWasm64Module(BigInt(turn * 2)));
+    cache.getOrCompile(makeWasm64Module(BigInt(turn * 2 + 1)));
+    await Promise.resolve();
+  }
+  assert.equal(batches.length, 0);
+  assert.equal(cache.getStats().idbPendingOps, 10);
+
+  // Wait for 16ms batch window to flush all 10 in 1 transaction
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].ops.length, 10);
+  assert.equal(cache.getStats().idbTransactions, 1);
+  assert.equal(cache.getStats().idbPendingOps, 0);
+
+  // Explicit flush() / close() bypasses the 16ms timer immediately
+  cache.getOrCompile(makeWasm64Module(100n));
+  const t0 = Date.now();
+  await cache.flush();
+  assert.ok(Date.now() - t0 < 50);
+  assert.equal(batches.length, 2);
+  assert.equal(batches[1].ops.length, 1);
+  await cache.close();
+});
