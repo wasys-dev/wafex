@@ -196,7 +196,7 @@ def _extract_wasm_traps(summary: dict[str, object]) -> list[str]:
     return frames
 
 
-def _check_cc_stats_list_timeout(entries: list[object]) -> dict[str, object] | None:
+def _check_cc_stats_list_timeout(entries: list[object], require_post_hydrated: bool = True) -> dict[str, object] | None:
     dicts = [e for e in entries if isinstance(e, dict)]
     if not dicts:
         return None
@@ -209,12 +209,8 @@ def _check_cc_stats_list_timeout(entries: list[object]) -> dict[str, object] | N
     scoped = dicts[r2_start:] if r2_start is not None else dicts
     live_entries = [e for e in scoped if e.get("phase") == "live"]
     post_entries = [e for e in scoped if e.get("phase") == "post-round"]
-    if not live_entries or not post_entries:
-        return None
     max_post_hydrated = max((int(e.get("hydratedEntries") or 0) for e in post_entries), default=0)
-    if max_post_hydrated <= 0:
-        return None
-    if all(int(e.get("hydratedEntries") or 0) == 0 for e in live_entries):
+    if live_entries and post_entries and max_post_hydrated > 0 and all(int(e.get("hydratedEntries") or 0) == 0 for e in live_entries):
         max_post_ms = max((float(e.get("hydratedMs") or 0.0) for e in post_entries), default=0.0)
         return {
             "hydration_timeout": True,
@@ -226,29 +222,64 @@ def _check_cc_stats_list_timeout(entries: list[object]) -> dict[str, object] | N
                 f"while post-round hydrated {max_post_hydrated} entries in {round(max_post_ms, 1)}ms"
             ),
         }
+    hh_list = [e.get("hostHydrateStats") for e in scoped if isinstance(e.get("hostHydrateStats"), dict)]
+    if not hh_list:
+        hh_list = [e.get("hostHydrateStats") for e in dicts if isinstance(e.get("hostHydrateStats"), dict)]
+    max_hh_req = max((int(h.get("requests") or 0) for h in hh_list), default=0)
+    max_hh_rows = max((int(h.get("lastRowCount") or 0) for h in hh_list), default=0)
+    max_hh_ms = max((float(h.get("lastHydrateMs") or 0.0) for h in hh_list), default=0.0)
+    max_entries = max((int(e.get("entries") or 0) for e in scoped), default=0)
+    target_entries = live_entries if live_entries else scoped
+    if target_entries and all(int(e.get("hydratedEntries") or 0) == 0 for e in target_entries) and (
+        max_hh_req > 0 or max_hh_rows > 0 or (not require_post_hydrated and r2_start is not None and max_entries > 0)
+    ):
+        return {
+            "hydration_timeout": True,
+            "live_workers_zero_hydrated": len(target_entries),
+            "post_round_hydrated_entries": max_hh_rows or max_entries,
+            "post_round_hydrated_ms": round(max_hh_ms, 1),
+            "host_hydrate_requests": max_hh_req,
+            "message": (
+                f"warm-cache hydration regression: {len(target_entries)} worker snapshot(s) had hydratedEntries=0 "
+                f"while hostHydrateStats.requests={max_hh_req}, lastRowCount={max_hh_rows}, entries={max_entries}"
+            ),
+        }
     return None
 
 
 def _detect_warm_cache_hydration_timeout(summary: dict[str, object]) -> dict[str, object] | None:
     rounds = summary.get("rounds")
-    if isinstance(rounds, list) and len(rounds) >= 2:
-        for r in rounds[1:]:
+    if isinstance(rounds, list):
+        start_idx = 1 if len(rounds) >= 2 else 0
+        for r in rounds[start_idx:]:
             if isinstance(r, dict):
                 r_cc = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
                 if isinstance(r_cc, list):
-                    found = _check_cc_stats_list_timeout(r_cc)
+                    found = _check_cc_stats_list_timeout(r_cc, require_post_hydrated=False)
                     if found is not None:
                         return found
     top_cc = summary.get("codeCacheStats") if summary.get("codeCacheStats") is not None else summary.get("code_cache_stats")
     if isinstance(top_cc, list):
-        has_r2_marker = any(
-            isinstance(e, dict) and isinstance(e.get("round"), int) and not isinstance(e.get("round"), bool) and e["round"] >= 2
-            for e in top_cc
-        )
-        rounds_count = summary.get("rounds_count")
-        is_multi_round = has_r2_marker or (isinstance(rounds_count, int) and rounds_count >= 2) or (isinstance(rounds, list) and len(rounds) >= 2)
-        if is_multi_round:
-            return _check_cc_stats_list_timeout(top_cc)
+        found = _check_cc_stats_list_timeout(top_cc, require_post_hydrated=False)
+        if found is not None:
+            return found
+    if isinstance(top_cc, dict):
+        hh = summary.get("hostHydrateStats") if isinstance(summary.get("hostHydrateStats"), dict) else top_cc.get("hostHydrateStats")
+        hh_req = int(hh.get("requests") or 0) if isinstance(hh, dict) else 0
+        hh_rows = int(hh.get("lastRowCount") or 0) if isinstance(hh, dict) else 0
+        hyd = int(top_cc.get("hydratedEntries") or 0)
+        if hyd == 0 and (hh_req > 0 or hh_rows > 0):
+            return {
+                "hydration_timeout": True,
+                "live_workers_zero_hydrated": 1,
+                "post_round_hydrated_entries": hh_rows,
+                "post_round_hydrated_ms": round(float(hh.get("lastHydrateMs") or 0.0), 1) if isinstance(hh, dict) else 0.0,
+                "host_hydrate_requests": hh_req,
+                "message": (
+                    f"warm-cache hydration regression: hostHydrateStats.requests={hh_req} "
+                    f"(lastRowCount={hh_rows}) while codeCacheStats.hydratedEntries=0"
+                ),
+            }
     return None
 
 

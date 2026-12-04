@@ -890,6 +890,7 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         )
         rep = mod.parse_boot_log_text(log)
         traps = rep["wasm_traps"]
+        self.assertEqual(rep["wasm_trap_count"], 1)
         self.assertEqual(len(traps), 3)
         self.assertEqual(traps[0]["func"], "libasound-host.so.snd_pcm_info_set_subdevice")
         self.assertEqual(traps[0]["location"], "wasm://wasm/libasound-host.so-00031e2a:wasm-function[160]:0x7ba3")
@@ -940,6 +941,30 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_compare_markdown(comp)
         self.assertIn("- wineserver_mode: `x86_64` -> `wasm64`", md)
         self.assertIn("- wasm_traps: `1` -> `0` (delta `-1`)", md)
+
+    def test_wasm_trap_count_counts_events_not_stack_frames(self) -> None:
+        base_log = "DXVK_TIMING xwayland_s=7.0 explorer_s=240.0 app_s=450.0\n"
+        opt_log = "\n".join(
+            [
+                "DXVK_TIMING xwayland_s=8.0 explorer_s=235.0 app_s=406.0",
+                "error running user module: RuntimeError: unreachable",
+                "    at wasm://wasm/0257afae:wasm-function[14434]:0x712c05",
+                "    at wasm://wasm/0257afae:wasm-function[7236]:0x490f62",
+                "    at wasm://wasm/0257afae:wasm-function[4851]:0x37ca71",
+                "    at wasm://wasm/0257afae:wasm-function[4490]:0x354016",
+                "    at wasm://wasm/0257afae:wasm-function[4437]:0x34d1a6",
+                "    at wasm://wasm/0257afae:wasm-function[4438]:0x34d1c9",
+                "    at wasm://wasm/0257afae:wasm-function[36]:0x231b39",
+                "    at call_start (http://127.0.0.1:39791/kernel/dist/worker.js:361:9)",
+                "[APP] ShellExecuteEx failed: Internal error.",
+            ]
+        )
+        opt_rep = mod.parse_boot_log_text(opt_log)
+        self.assertEqual(opt_rep["wasm_trap_count"], 1)
+        self.assertEqual(len(opt_rep["wasm_traps"]), 7)
+        comp = mod.compare_reports(mod.parse_boot_log_text(base_log), opt_rep)
+        self.assertEqual(comp["wasm_traps"], {"baseline": 0, "optimized": 1, "delta": 1})
+        self.assertIn("- wasm_traps: `0` -> `1` (delta `+1`)", mod.format_compare_markdown(comp))
 
     def test_host_mem_chrome_rss_trend_calculation(self) -> None:
         log = "\n".join(
@@ -1422,6 +1447,106 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md_comp = mod.format_compare_markdown(comp)
         self.assertIn("- wow64_probe:", md_comp)
         self.assertIn("probe_ok=True", md_comp)
+
+    def test_hydration_regression_warning_when_host_requests_nonzero_and_live_hydrated_zero(self):
+        stats = [
+            {"round": 1, "phase": "live", "hits": 108, "misses": 9940, "entries": 10048, "hydratedEntries": 0, "hydratedMs": 0.0},
+            {"round": 1, "phase": "live", "hits": 0, "misses": 5952, "entries": 5952, "hydratedEntries": 0, "hydratedMs": 0.0},
+            {
+                "round": 1,
+                "phase": "post-round",
+                "entries": 24576,
+                "hydratedEntries": 0,
+                "hydratedMs": 0.0,
+                "hostHydrateStats": {"requests": 21, "idbReads": 16, "sharedHits": 5, "lastRowCount": 24576, "lastHydrateMs": 2291.0},
+            },
+        ]
+        rep = mod.parse_boot_log_text(f"CODE_CACHE_STATS: {json.dumps(stats)}\n")
+        diag = rep["code_cache_diagnostics"]
+        self.assertIsNotNone(diag)
+        self.assertTrue(diag["hydration_timeout"])
+        self.assertEqual(diag["host_hydrate_requests"], 21)
+        self.assertEqual(diag["post_round_hydrated_entries"], 24576)
+        md = mod.format_markdown_report(rep)
+        self.assertIn("WARNING:", md)
+        self.assertIn("warm-cache hydration regression", md)
+
+    def test_compare_markdown_includes_audio_input_wow64_and_host_hydrate_regression(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            b_log = tmp_dir / "base.log"
+            b_sum = tmp_dir / "base.summary.json"
+            o_log = tmp_dir / "opt.log"
+            o_sum = tmp_dir / "opt.summary.json"
+            b_stats = [
+                {"round": 1, "phase": "live", "hits": 0, "misses": 500, "entries": 500, "hydratedEntries": 0, "hydratedMs": 0.0},
+                {
+                    "round": 1,
+                    "phase": "post-round",
+                    "entries": 24576,
+                    "hydratedEntries": 0,
+                    "hostHydrateStats": {"requests": 21, "idbReads": 16, "sharedHits": 5, "lastRowCount": 24576, "lastHydrateMs": 2200.0},
+                },
+            ]
+            o_stats = [
+                {"round": 1, "phase": "live", "hits": 480, "misses": 20, "entries": 500, "hydratedEntries": 24576, "hydratedMs": 120.0},
+                {
+                    "round": 1,
+                    "phase": "post-round",
+                    "entries": 24576,
+                    "hydratedEntries": 24576,
+                    "hostHydrateStats": {"requests": 4, "idbReads": 1, "sharedHits": 3, "lastRowCount": 24576, "lastHydrateMs": 80.0},
+                },
+            ]
+            b_log.write_text(
+                "\n".join(
+                    [
+                        "[+5.000s] [APP] WOW64_PROBE_FAIL=ShellExecuteEx",
+                        f"CODE_CACHE_STATS: {json.dumps(b_stats)}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            o_log.write_text(
+                "\n".join(
+                    [
+                        "[+4.000s] [APP] WOW64_PROBE_OK",
+                        f"CODE_CACHE_STATS: {json.dumps(o_stats)}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            b_sum.write_text(
+                json.dumps(
+                    {
+                        "audio_status": "state=suspended chunks=0 frames=0 rms=0.0",
+                        "input_status": "state=ready rings=40 events=0 keys=0 mouse=0",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            o_sum.write_text(
+                json.dumps(
+                    {
+                        "audio_status": "state=running chunks=5 frames=11025 rms=0.35",
+                        "input_status": "state=active rings=42 events=8 keys=3 mouse=5",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            b_rep = mod.parse_boot_log_file(b_log)
+            o_rep = mod.parse_boot_log_file(o_log)
+            comp = mod.compare_reports(b_rep, o_rep)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(rows["wow64_probe_ok"]["delta"], 1)
+            self.assertEqual(rows["host_hydrate_regression"]["delta"], -1)
+            md = mod.format_compare_markdown(comp)
+            self.assertIn("`wow64_probe_ok`", md)
+            self.assertIn("`host_hydrate_regression`", md)
+            self.assertIn("chunks=5, frames=11025, rms=0.35", md)
+            self.assertIn("rings=42, events=8, keys=3, mouse=5", md)
+            self.assertIn("fail=WOW64_PROBE_FAIL=ShellExecuteEx", md)
+            self.assertIn("REGRESSION(live_hyd=0)", md)
 
 
 if __name__ == "__main__":

@@ -2364,3 +2364,45 @@ test("summarize-acceptance-runs.py extracts hostHydrateStats from list-form code
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py warns on single-round hostHydrateStats.requests > 0 with live hydratedEntries == 0", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-hydrate-reg-"));
+  try {
+    const jsonPath = path.join(dir, "w180a-reg.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "audio-probe",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 0,
+        codeCacheStats: [
+          { round: 1, phase: "live", hits: 108, misses: 9940, entries: 10048, hydratedEntries: 0, hydratedMs: 0 },
+          {
+            round: 1,
+            phase: "post-round",
+            entries: 24576,
+            hydratedEntries: 0,
+            hostHydrateStats: { requests: 21, idbReads: 16, sharedHits: 5, lastRowCount: 24576, lastHydrateMs: 2291.0 },
+          },
+        ],
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 0 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--markdown-out", mdOut, "--out-json", jsonOut], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.rows[0].code_cache_warning.hydration_timeout, true);
+    assert.equal(agg.warnings.length, 1);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /## Warnings/);
+    assert.match(md, /warm-cache hydration regression/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

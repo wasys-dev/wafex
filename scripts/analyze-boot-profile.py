@@ -62,6 +62,7 @@ RE_WGSL_GPU_WARN = re.compile(
     r"(?:\[(?:vulkan-webgpu|fex-webgpu|fex-gpu-worker)\].*\b(?:warn|warning|error|fail)\b|\bWGSL\b.*\b(?:warn|warning|error|fail)\b|validation error)",
     re.IGNORECASE,
 )
+RE_WASM_TRAP_HEADER = re.compile(r"(?:\berror running user module:\s*|\bRuntimeError:\s*)")
 RE_WASM_TRAP_FRAME = re.compile(r"\bat\s+(?:(.+?)\s+\((wasm://wasm/[^\s)]+)\)|(wasm://wasm/[^\s)]+))")
 
 RE_KV = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
@@ -90,7 +91,25 @@ def _safe_int(val: str | None, default: int = 0) -> int:
 
 
 def detect_warm_cache_hydration_timeout(code_cache_stats: Any) -> dict[str, Any] | None:
-    """Detect when Round 2 live workers have hydratedEntries == 0 while post-round has hydratedEntries > 0."""
+    """Detect when hostHydrateStats/entries indicate warm cache exists while live workers have hydratedEntries == 0."""
+    if isinstance(code_cache_stats, dict):
+        hh = code_cache_stats.get("hostHydrateStats")
+        hh_req = int(hh.get("requests") or 0) if isinstance(hh, dict) else 0
+        hh_rows = int(hh.get("lastRowCount") or 0) if isinstance(hh, dict) else 0
+        hyd = int(code_cache_stats.get("hydratedEntries") or 0)
+        if hyd == 0 and (hh_req > 0 or hh_rows > 0):
+            return {
+                "hydration_timeout": True,
+                "live_workers_zero_hydrated": 1,
+                "post_round_hydrated_entries": hh_rows,
+                "post_round_hydrated_ms": round(float(hh.get("lastHydrateMs") or 0.0), 1) if isinstance(hh, dict) else 0.0,
+                "host_hydrate_requests": hh_req,
+                "message": (
+                    f"warm-cache hydration regression: hostHydrateStats.requests={hh_req} "
+                    f"(lastRowCount={hh_rows}) while codeCacheStats.hydratedEntries=0"
+                ),
+            }
+        return None
     if not isinstance(code_cache_stats, list) or not code_cache_stats:
         return None
     entries = [e for e in code_cache_stats if isinstance(e, dict)]
@@ -104,12 +123,8 @@ def detect_warm_cache_hydration_timeout(code_cache_stats: Any) -> dict[str, Any]
     scoped = entries[r2_start:] if r2_start is not None else entries
     live_entries = [e for e in scoped if e.get("phase") == "live"]
     post_entries = [e for e in scoped if e.get("phase") == "post-round"]
-    if not live_entries or not post_entries:
-        return None
     max_post_hydrated = max((int(e.get("hydratedEntries") or 0) for e in post_entries), default=0)
-    if max_post_hydrated <= 0:
-        return None
-    if all(int(e.get("hydratedEntries") or 0) == 0 for e in live_entries):
+    if live_entries and post_entries and max_post_hydrated > 0 and all(int(e.get("hydratedEntries") or 0) == 0 for e in live_entries):
         max_post_ms = max((float(e.get("hydratedMs") or 0.0) for e in post_entries), default=0.0)
         return {
             "hydration_timeout": True,
@@ -119,6 +134,28 @@ def detect_warm_cache_hydration_timeout(code_cache_stats: Any) -> dict[str, Any]
             "message": (
                 f"warm-cache hydration timeout: {len(live_entries)} live worker(s) had hydratedEntries=0 "
                 f"while post-round hydrated {max_post_hydrated} entries in {round(max_post_ms, 1)}ms"
+            ),
+        }
+    hh_list = [e.get("hostHydrateStats") for e in scoped if isinstance(e.get("hostHydrateStats"), dict)]
+    if not hh_list:
+        hh_list = [e.get("hostHydrateStats") for e in entries if isinstance(e.get("hostHydrateStats"), dict)]
+    max_hh_req = max((int(h.get("requests") or 0) for h in hh_list), default=0)
+    max_hh_rows = max((int(h.get("lastRowCount") or 0) for h in hh_list), default=0)
+    max_hh_ms = max((float(h.get("lastHydrateMs") or 0.0) for h in hh_list), default=0.0)
+    max_entries = max((int(e.get("entries") or 0) for e in scoped), default=0)
+    target_entries = live_entries if live_entries else scoped
+    if target_entries and all(int(e.get("hydratedEntries") or 0) == 0 for e in target_entries) and (
+        max_hh_req > 0 or max_hh_rows > 0 or (r2_start is not None and max_entries > 0)
+    ):
+        return {
+            "hydration_timeout": True,
+            "live_workers_zero_hydrated": len(target_entries),
+            "post_round_hydrated_entries": max_hh_rows or max_entries,
+            "post_round_hydrated_ms": round(max_hh_ms, 1),
+            "host_hydrate_requests": max_hh_req,
+            "message": (
+                f"warm-cache hydration regression: {len(target_entries)} worker snapshot(s) had hydratedEntries=0 "
+                f"while hostHydrateStats.requests={max_hh_req}, lastRowCount={max_hh_rows}, entries={max_entries}"
             ),
         }
     return None
@@ -307,6 +344,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     }
     wasm_trap_frames: list[dict[str, str | None]] = []
     seen_wasm_traps: set[str] = set()
+    wasm_trap_count = 0
+    in_wasm_trap = False
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -644,13 +683,21 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             uncaptured_errors += 1
         if m := RE_WGSL_GPU_WARN.search(line):
             wgsl_gpu_warnings += 1
-        if m := RE_WASM_TRAP_FRAME.search(line):
+        if RE_WASM_TRAP_HEADER.search(line):
+            wasm_trap_count += 1
+            in_wasm_trap = True
+        elif m := RE_WASM_TRAP_FRAME.search(line):
+            if not in_wasm_trap:
+                wasm_trap_count += 1
+                in_wasm_trap = True
             func_name = m.group(1).strip() if m.group(1) else None
             loc = m.group(2) or m.group(3)
             raw_frame = f"at {func_name} ({loc})" if func_name else f"at {loc}"
             if raw_frame not in seen_wasm_traps and len(wasm_trap_frames) < 20:
                 seen_wasm_traps.add(raw_frame)
                 wasm_trap_frames.append({"func": func_name, "location": loc, "raw": raw_frame, "ts_s": ts_s})
+        elif not line.lstrip().startswith("at "):
+            in_wasm_trap = False
         if ("GPU_STATUS:" in line or "#gpu-status" in line or "[fex-webgpu]" in line or "[fex-gpu-worker]" in line) and (
             pm := RE_GPU_PRESENTS.search(line)
         ):
@@ -938,6 +985,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "input_probe": input_probe_summary,
         "wow64_probe": wow64_probe_summary,
         "startup_split": startup_split_summary,
+        "wasm_trap_count": wasm_trap_count,
         "wasm_traps": wasm_trap_frames,
     }
 
@@ -1228,9 +1276,30 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 rows.append(metric_row(f"input_{k}", b_ip_nums.get(k), o_ip_nums.get(k), ""))
         comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
     if baseline.get("wow64_probe") is not None or optimized.get("wow64_probe") is not None:
+        b_wp = baseline.get("wow64_probe") or {}
+        o_wp = optimized.get("wow64_probe") or {}
+        rows.append(
+            metric_row(
+                "wow64_probe_ok",
+                (1 if b_wp.get("probe_ok") else 0) if b_wp else None,
+                (1 if o_wp.get("probe_ok") else 0) if o_wp else None,
+                "",
+            )
+        )
         comp["wow64_probe"] = {"baseline": baseline.get("wow64_probe"), "optimized": optimized.get("wow64_probe")}
-    if b_hh or o_hh:
-        comp["host_hydrate_stats"] = {"baseline": baseline.get("host_hydrate_stats"), "optimized": optimized.get("host_hydrate_stats")}
+    b_diag = baseline.get("code_cache_diagnostics")
+    o_diag = optimized.get("code_cache_diagnostics")
+    b_hh_reg = bool(isinstance(b_diag, dict) and b_diag.get("hydration_timeout"))
+    o_hh_reg = bool(isinstance(o_diag, dict) and o_diag.get("hydration_timeout"))
+    if b_hh or o_hh or b_hh_reg or o_hh_reg:
+        if b_hh_reg or o_hh_reg:
+            rows.append(metric_row("host_hydrate_regression", 1 if b_hh_reg else 0, 1 if o_hh_reg else 0, ""))
+        comp["host_hydrate_stats"] = {
+            "baseline": baseline.get("host_hydrate_stats"),
+            "optimized": optimized.get("host_hydrate_stats"),
+            "baseline_regression": b_hh_reg,
+            "optimized_regression": o_hh_reg,
+        }
     b_sp = baseline.get("startup_split") or {}
     o_sp = optimized.get("startup_split") or {}
     if any(
@@ -1242,8 +1311,14 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         rows.append(metric_row("startup_split_win_ms", b_sp.get("win_ms"), o_sp.get("win_ms"), "ms"))
         rows.append(metric_row("startup_split_win_overhead_ms", b_sp.get("win_overhead_ms"), o_sp.get("win_overhead_ms"), "ms"))
         comp["startup_split"] = {"baseline": baseline.get("startup_split"), "optimized": optimized.get("startup_split")}
-    b_traps = len(baseline.get("wasm_traps") or [])
-    o_traps = len(optimized.get("wasm_traps") or [])
+    def _trap_count(rep: dict[str, Any]) -> int:
+        cnt = rep.get("wasm_trap_count")
+        if isinstance(cnt, int):
+            return cnt
+        return len(rep.get("wasm_traps") or [])
+
+    b_traps = _trap_count(baseline)
+    o_traps = _trap_count(optimized)
     if b_traps > 0 or o_traps > 0:
         comp["wasm_traps"] = {"baseline": b_traps, "optimized": o_traps, "delta": o_traps - b_traps}
     b_by_sys = (baseline.get("slow_sys") or {}).get("by_sys") or {}
@@ -1602,9 +1677,11 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         o_ap_nums = _extract_numeric_kv(o_ap.get("audio_status_kv"), o_ap.get("audio_summary"), ("chunks", "frames", "rms"))
         b_extra = "".join(f", {k}={b_ap_nums[k]}" for k in ("chunks", "frames", "rms") if k in b_ap_nums)
         o_extra = "".join(f", {k}={o_ap_nums[k]}" for k in ("chunks", "frames", "rms") if k in o_ap_nums)
+        b_st = f", status={b_ap['audio_status']}" if b_ap.get("audio_status") and not b_extra else ""
+        o_st = f", status={o_ap['audio_status']}" if o_ap.get("audio_status") and not o_extra else ""
         lines.append(
-            f"- audio_probe: `probe_ok={b_ap.get('probe_ok')}, whdr_done={b_ap.get('whdr_done')}{b_extra}` -> "
-            f"`probe_ok={o_ap.get('probe_ok')}, whdr_done={o_ap.get('whdr_done')}{o_extra}`"
+            f"- audio_probe: `probe_ok={b_ap.get('probe_ok')}, whdr_done={b_ap.get('whdr_done')}{b_extra}{b_st}` -> "
+            f"`probe_ok={o_ap.get('probe_ok')}, whdr_done={o_ap.get('whdr_done')}{o_extra}{o_st}`"
         )
     ip_comp = comp.get("input_probe")
     if isinstance(ip_comp, dict):
@@ -1614,17 +1691,21 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         o_ip_nums = _extract_numeric_kv(o_ip.get("input_status_kv"), o_ip.get("input_summary"), ("rings", "events", "keys", "mouse"))
         b_extra = "".join(f", {k}={b_ip_nums[k]}" for k in ("rings", "events", "keys", "mouse") if k in b_ip_nums)
         o_extra = "".join(f", {k}={o_ip_nums[k]}" for k in ("rings", "events", "keys", "mouse") if k in o_ip_nums)
+        b_st = f", status={b_ip['input_status']}" if b_ip.get("input_status") and not b_extra else ""
+        o_st = f", status={o_ip['input_status']}" if o_ip.get("input_status") and not o_extra else ""
         lines.append(
-            f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}{b_extra}` -> "
-            f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}{o_extra}`"
+            f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}{b_extra}{b_st}` -> "
+            f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}{o_extra}{o_st}`"
         )
     wp_comp = comp.get("wow64_probe")
     if isinstance(wp_comp, dict):
         b_wp = wp_comp.get("baseline") or {}
         o_wp = wp_comp.get("optimized") or {}
+        b_fail = f", fail={','.join(b_wp['fail_markers'])}" if b_wp.get("fail_markers") else ""
+        o_fail = f", fail={','.join(o_wp['fail_markers'])}" if o_wp.get("fail_markers") else ""
         lines.append(
-            f"- wow64_probe: `probe_ok={b_wp.get('probe_ok')}, markers={','.join(b_wp.get('markers') or []) or 'none'}` -> "
-            f"`probe_ok={o_wp.get('probe_ok')}, markers={','.join(o_wp.get('markers') or []) or 'none'}`"
+            f"- wow64_probe: `probe_ok={b_wp.get('probe_ok')}, markers={','.join(b_wp.get('markers') or []) or 'none'}{b_fail}` -> "
+            f"`probe_ok={o_wp.get('probe_ok')}, markers={','.join(o_wp.get('markers') or []) or 'none'}{o_fail}`"
         )
     sp_comp = comp.get("startup_split")
     if isinstance(sp_comp, dict):
@@ -1638,9 +1719,11 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     if isinstance(hh_comp, dict):
         b_hh = hh_comp.get("baseline") or {}
         o_hh = hh_comp.get("optimized") or {}
+        b_reg = ", REGRESSION(live_hyd=0)" if hh_comp.get("baseline_regression") else ""
+        o_reg = ", REGRESSION(live_hyd=0)" if hh_comp.get("optimized_regression") else ""
         lines.append(
-            f"- host_hydrate_stats: `req={b_hh.get('requests')}, idbReads={b_hh.get('idbReads')}, sharedHits={b_hh.get('sharedHits')}, rows={b_hh.get('lastRowCount')}, ms={b_hh.get('lastHydrateMs')}` -> "
-            f"`req={o_hh.get('requests')}, idbReads={o_hh.get('idbReads')}, sharedHits={o_hh.get('sharedHits')}, rows={o_hh.get('lastRowCount')}, ms={o_hh.get('lastHydrateMs')}`"
+            f"- host_hydrate_stats: `req={b_hh.get('requests')}, idbReads={b_hh.get('idbReads')}, sharedHits={b_hh.get('sharedHits')}, rows={b_hh.get('lastRowCount')}, ms={b_hh.get('lastHydrateMs')}{b_reg}` -> "
+            f"`req={o_hh.get('requests')}, idbReads={o_hh.get('idbReads')}, sharedHits={o_hh.get('sharedHits')}, rows={o_hh.get('lastRowCount')}, ms={o_hh.get('lastHydrateMs')}{o_reg}`"
         )
     wt_comp = comp.get("wasm_traps")
     if isinstance(wt_comp, dict):
