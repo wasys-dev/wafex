@@ -1274,3 +1274,33 @@ test("createNagaSpirvCompiler validates wasmBytes input and avoids DataView on a
     globalThis.DataView = OrigDataView;
   }
 });
+
+test("lowerPushConstantsWgsl avoids dynamic RegExp allocations and unaligned compiler cache hit reuses word comparison", () => {
+  const OrigRegExp = globalThis.RegExp;
+  let regexpAllocs = 0;
+  globalThis.RegExp = function (...args) {
+    regexpAllocs += 1;
+    return new OrigRegExp(...args);
+  };
+  try {
+    const noPush = lowerPushConstantsWgsl("@group(1) @binding(0) var<uniform> u: vec4<f32>;\n");
+    assert.equal(noPush.pushConstantGroup, null);
+    const withPush = lowerPushConstantsWgsl(
+      "@group(1) @binding(0) var<uniform> u: vec4<f32>;\nvar<push_constant> pc: vec4<f32>;\n",
+    );
+    assert.equal(withPush.pushConstantGroup, 2);
+    assert.equal(regexpAllocs, 0);
+  } finally {
+    globalThis.RegExp = OrigRegExp;
+  }
+
+  // Unaligned Uint8Array cache hit uses word comparison and increments hits cleanly
+  const compiler = createNagaSpirvCompiler(fs.readFileSync(findNagaWasmPath()));
+  const vs = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(0.0); }\n", "vert");
+  const raw = new ArrayBuffer(vs.byteLength + 2);
+  const unaligned = new Uint8Array(raw, 2, vs.byteLength);
+  unaligned.set(vs);
+  const expected = compiler(unaligned);
+  assert.equal(compiler(unaligned), expected);
+  assert.equal(compiler.getCacheStats().hits, 1);
+});

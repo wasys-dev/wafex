@@ -1083,4 +1083,20 @@ test("SpirvToWgsl rejects truncated operand word counts, avoids extra Uint32Arra
   const emptyB = parseWgslResourceBindings("@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }");
   assert.equal(emptyA.length, 0);
   assert.equal(emptyA, emptyB);
+
+  // 5. parseWgslResourceBindings hits 1-entry MRU cache without Map.prototype.get on consecutive calls
+  const mruWgsl = "@group(1) @binding(3) var<uniform> mru_ubo : vec4<f32>;\n";
+  const mruFirst = parseWgslResourceBindings(mruWgsl);
+  const origMapGet = Map.prototype.get;
+  let mapGetCalls = 0;
+  Map.prototype.get = function (...args) {
+    mapGetCalls += 1;
+    return origMapGet.apply(this, args);
+  };
+  try {
+    assert.equal(parseWgslResourceBindings(mruWgsl), mruFirst);
+    assert.equal(mapGetCalls, 0);
+  } finally {
+    Map.prototype.get = origMapGet;
+  }
 });

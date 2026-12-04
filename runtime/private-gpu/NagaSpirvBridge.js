@@ -732,29 +732,51 @@ const PUSH_GROUP_TAG_RE = /\/\/\s*fex_push_group=(\d+)/;
  * @param {string} wgsl
  * @returns {{ wgsl: string, pushConstantGroup: number | null }}
  */
+const INLINE_PUSH_CONST_RE =
+  /\/\*\s*fex_push_const\s*\*\/\s*(?:@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*0\s*\)|@binding\s*\(\s*0\s*\)\s*@group\s*\(\s*(\d+)\s*\))/;
+const GROUP_INDEX_RE = /@group\s*\(\s*(\d+)\s*\)/g;
+
 export function lowerPushConstantsWgsl(wgsl) {
   if (typeof wgsl !== "string") {
     return { wgsl, pushConstantGroup: null };
   }
-  const tagMatch = wgsl.match(PUSH_GROUP_TAG_RE);
-  if (tagMatch) {
-    return { wgsl, pushConstantGroup: Number(tagMatch[1]) };
+  if (wgsl.includes("fex_push_group=")) {
+    const tagMatch = wgsl.match(PUSH_GROUP_TAG_RE);
+    if (tagMatch) {
+      return { wgsl, pushConstantGroup: Number(tagMatch[1]) };
+    }
   }
-  const inlineTagMatch = wgsl.match(
-    /\/\*\s*fex_push_const\s*\*\/\s*(?:@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*0\s*\)|@binding\s*\(\s*0\s*\)\s*@group\s*\(\s*(\d+)\s*\))/,
-  );
-  if (inlineTagMatch) {
-    return {
-      wgsl,
-      pushConstantGroup: Number(inlineTagMatch[1] !== undefined ? inlineTagMatch[1] : inlineTagMatch[2]),
-    };
+  if (wgsl.includes("fex_push_const")) {
+    const inlineTagMatch = wgsl.match(INLINE_PUSH_CONST_RE);
+    if (inlineTagMatch) {
+      return {
+        wgsl,
+        pushConstantGroup: Number(inlineTagMatch[1] !== undefined ? inlineTagMatch[1] : inlineTagMatch[2]),
+      };
+    }
+  }
+  if (!wgsl.includes("immediate") && !wgsl.includes("push_constant")) {
+    return { wgsl, pushConstantGroup: null };
   }
   PUSH_CONST_RE.lastIndex = 0;
   if (!PUSH_CONST_RE.test(wgsl)) {
     return { wgsl, pushConstantGroup: null };
   }
+  let usedGroupMask = 0;
+  let usedGroupsHigh = null;
+  if (wgsl.includes("@group")) {
+    GROUP_INDEX_RE.lastIndex = 0;
+    let gm;
+    while ((gm = GROUP_INDEX_RE.exec(wgsl)) !== null) {
+      const g = Number(gm[1]);
+      if (g < 31) usedGroupMask |= 1 << g;
+      else (usedGroupsHigh ??= new Set()).add(g);
+    }
+  }
   let pushGroup = 1;
-  while (new RegExp(`@group\\s*\\(\\s*${pushGroup}\\s*\\)`).test(wgsl)) {
+  while (
+    pushGroup < 31 ? (usedGroupMask & (1 << pushGroup)) !== 0 : Boolean(usedGroupsHigh?.has(pushGroup))
+  ) {
     pushGroup++;
   }
   PUSH_CONST_RE.lastIndex = 0;
@@ -1027,11 +1049,17 @@ function hashSpirv53BitKey(bytes, alignedU32, len, stageTag = -1) {
 function spirvMatchesEntry(entry, bytes, alignedU32, byteLength, stageTag = -1) {
   if ((entry.stageTag ?? -1) !== stageTag) return false;
   if (entry.bytes.byteLength !== byteLength) return false;
-  if (alignedU32 !== null && entry.words !== null) {
+  if (entry.words !== null) {
     const cachedWords = entry.words;
     const wordCount = byteLength >>> 2;
-    for (let i = 0; i < wordCount; i++) {
-      if (cachedWords[i] !== alignedU32[i]) return false;
+    if (alignedU32 !== null) {
+      for (let i = 0; i < wordCount; i++) {
+        if (cachedWords[i] !== alignedU32[i]) return false;
+      }
+    } else {
+      for (let i = 0, off = 0; i < wordCount; i++, off += 4) {
+        if (cachedWords[i] !== (readU32LE(bytes, off) >>> 0)) return false;
+      }
     }
     if ((byteLength & 3) !== 0) {
       const cachedBytes = entry.bytes;
