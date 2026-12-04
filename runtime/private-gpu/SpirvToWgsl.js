@@ -35,10 +35,11 @@ function hashSpirv53BitKey(bytes, wordCount) {
 }
 
 function spirvMatchesEntry(entry, bytes) {
-  const cachedBytes = entry.bytes;
-  if (cachedBytes.byteLength !== bytes.byteLength) return false;
-  for (let i = 0; i < bytes.byteLength; i++) {
-    if (cachedBytes[i] !== bytes[i]) return false;
+  const cachedWords = entry.words;
+  const wordCount = cachedWords.length;
+  if (bytes.byteLength !== wordCount * 4) return false;
+  for (let i = 0, off = 0; i < wordCount; i++, off += 4) {
+    if (cachedWords[i] !== readU32LE(bytes, off)) return false;
   }
   return true;
 }
@@ -1708,6 +1709,7 @@ export function translateSpirvToWgsl(bytes, _info) {
 const EMPTY_WGSL_BINDINGS = Object.freeze([]);
 const parsedBindingsCache = new Map();
 let parsedBindingsMruKey = "";
+let parsedBindingsMruVal = EMPTY_WGSL_BINDINGS;
 const WGSL_RESOURCE_BINDING_RE =
   /(?:(\/\*\s*fex_push_const\s*\*\/)\s*)?(?:@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*(\d+)\s*\)|@binding\s*\(\s*(\d+)\s*\)\s*@group\s*\(\s*(\d+)\s*\))\s*var(?:\s*<\s*([^>]+?)\s*>)?\s+([A-Za-z_]\w*)\s*:\s*([^;=]+)\s*;/g;
 
@@ -1718,13 +1720,15 @@ const WGSL_RESOURCE_BINDING_RE =
  */
 export function parseWgslResourceBindings(wgsl) {
   if (typeof wgsl !== "string" || wgsl.length === 0) return EMPTY_WGSL_BINDINGS;
+  if (wgsl === parsedBindingsMruKey) return parsedBindingsMruVal;
   const cached = parsedBindingsCache.get(wgsl);
   if (cached) {
     if (parsedBindingsCache.size > 1 && parsedBindingsMruKey !== wgsl) {
       parsedBindingsCache.delete(wgsl);
       parsedBindingsCache.set(wgsl, cached);
-      parsedBindingsMruKey = wgsl;
     }
+    parsedBindingsMruKey = wgsl;
+    parsedBindingsMruVal = cached;
     return cached;
   }
   const results = [];
@@ -1743,9 +1747,13 @@ export function parseWgslResourceBindings(wgsl) {
   if (parsedBindingsCache.size >= MAX_WGSL_LRU_ENTRIES) {
     const oldest = parsedBindingsCache.keys().next().value;
     parsedBindingsCache.delete(oldest);
-    if (oldest === parsedBindingsMruKey) parsedBindingsMruKey = "";
+    if (oldest === parsedBindingsMruKey) {
+      parsedBindingsMruKey = "";
+      parsedBindingsMruVal = EMPTY_WGSL_BINDINGS;
+    }
   }
   parsedBindingsCache.set(wgsl, frozen);
   parsedBindingsMruKey = wgsl;
+  parsedBindingsMruVal = frozen;
   return frozen;
 }
