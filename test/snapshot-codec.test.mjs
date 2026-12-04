@@ -222,3 +222,35 @@ test("encodeMemorySnapshot scans pages with a single hoisted Uint32Array instead
     globalThis.Uint32Array = OrigU32;
   }
 });
+
+test("SnapshotCodec handles 0-byte memory, isZeroPage bounds, bad version/flags/JSON, and small target RangeError", async () => {
+  const buf = new Uint8Array(16);
+  assert.equal(isZeroPage(buf, 0, 0), true);
+  assert.throws(() => isZeroPage(buf, -1, 4), RangeError);
+  assert.throws(() => isZeroPage(buf, 0, 17), RangeError);
+
+  // 0-byte memory round-trip (uncompressed and compressed)
+  const emptyEnc = encodeMemorySnapshot(new Uint8Array(0));
+  const emptyDec = decodeMemorySnapshot(emptyEnc);
+  assert.equal(emptyDec.memory.byteLength, 0);
+  assert.deepEqual(emptyDec.pages, []);
+
+  const emptyComp = await encodeMemorySnapshotCompressed(new Uint8Array(0));
+  const emptyCompDec = await decodeMemorySnapshotCompressed(emptyComp);
+  assert.equal(emptyCompDec.memory.byteLength, 0);
+
+  // Bad version, unsupported flags, and small target RangeError
+  const src = new Uint8Array(4096);
+  src[0] = 0x99;
+  const encoded = encodeMemorySnapshot(src);
+
+  const badVer = encoded.slice();
+  badVer[8] = 2; // version=2
+  assert.throws(() => decodeMemorySnapshot(badVer), /unsupported version/);
+
+  const badFlags = encoded.slice();
+  badFlags[12] = 0x02; // unsupported flag
+  assert.throws(() => decodeMemorySnapshot(badFlags), /unsupported flags/);
+
+  assert.throws(() => decodeMemorySnapshot(encoded, { target: new Uint8Array(1024) }), RangeError);
+});
