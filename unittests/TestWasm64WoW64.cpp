@@ -49,7 +49,14 @@ void TestWow64Compat32ModeAndIRCompile() {
   CHECK(Seg != nullptr);
   CHECK(Seg->L == 0 && Seg->D == 1);
 
-  // 2. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
+  // 2. Verify RIP normalization in Compat32Mode (CS=0x23) vs 64-bit mode (CS=0x33).
+  constexpr uint64_t HighRIP = 0x12345678'0040'1000ULL;
+  CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, HighRIP) == 0x0040'1000ULL);
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, HighRIP));
+  CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
+  CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, HighRIP) == HighRIP);
+
+  // 3. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
   const std::string FrontendPath =
     std::string(FEX_WASM_SOURCE_DIR) + "/FEXCore/Source/Interface/Core/Frontend.cpp";
   std::ifstream In(FrontendPath);

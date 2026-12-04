@@ -99,6 +99,7 @@ CPU::CodeManager& ContextImpl::GetWasmCodeManager(Core::InternalThreadState* Thr
 
 std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
   auto* Thread = Frame->Thread;
+  GuestRIP = FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, Config.Is64BitMode, GuestRIP);
   SyscallHandler->PreCompile();
   auto Lock = GuardSignalDeferringSection<std::shared_lock>(CodeInvalidationMutex, Thread);
   auto& Manager = GetWasmCodeManager(Thread);
