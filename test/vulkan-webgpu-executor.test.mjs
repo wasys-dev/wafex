@@ -8609,3 +8609,47 @@ test("VulkanWebGPUExecutor clamps vertexStride to maxVertexBufferArrayStride, gu
   assert.deepEqual(indirectDispatches, [{ size: 24, off: 4 }]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor caches GPUSampler instances across identical VK_CREATE_SAMPLER descriptors", () => {
+  let samplerCreateCount = 0;
+  const fakeDevice = {
+    features: new Set(),
+    createShaderModule: () => ({}),
+    createBuffer: (d) => ({ size: d.size, destroy: () => {} }),
+    createTexture: (d) => ({
+      width: d.size.width,
+      height: d.size.height,
+      depthOrArrayLayers: d.size.depthOrArrayLayers ?? 1,
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      createView: () => ({}),
+      destroy: () => {},
+    }),
+    createSampler: (desc) => {
+      samplerCreateCount++;
+      return { id: samplerCreateCount, desc };
+    },
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({ finish: () => ({}) }),
+    queue: { submit: () => {} },
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: fakeDevice,
+    canvas: { width: 64, height: 64 },
+    format: "bgra8unorm",
+  });
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 1, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 0, addressModeV: 0, addressModeW: 0, maxAnisotropy: 4 },
+    // Identical descriptor with different samplerId must hit samplerCache
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 2, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 0, addressModeV: 0, addressModeW: 0, maxAnisotropy: 4 },
+    // Different compareEnable must create a new sampler
+    { type: FexGpuVulkanOpcode.VK_CREATE_SAMPLER, samplerId: 3, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 2, addressModeV: 2, addressModeW: 2, compareEnable: true, compareOp: 3 },
+  ]);
+
+  assert.equal(samplerCreateCount, 2);
+  ex.destroy();
+});

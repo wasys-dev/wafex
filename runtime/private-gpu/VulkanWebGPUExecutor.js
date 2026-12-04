@@ -1411,6 +1411,7 @@ export function createVulkanWebGPUExecutor({
     imageViews: new Map(),
     imageViewMeta: new Map(),
     samplers: new Map(),
+    samplerCache: new Map(),
     unnormalizedSamplers: new Set(),
     comparisonSamplers: new Set(),
     setLayouts: new Map(),
@@ -3827,17 +3828,22 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const lodMaxClamp = Number.isFinite(cmd.maxLod)
             ? Math.min(32, Math.max(lodMinClamp, cmd.maxLod))
             : 32;
-          const sampler = device.createSampler?.({
-            magFilter,
-            minFilter,
-            mipmapFilter,
-            addressModeU,
-            addressModeV,
-            addressModeW,
-            ...(hasLodClamp ? { lodMinClamp, lodMaxClamp } : {}),
-            ...(compareOp ? { compare: compareOp } : {}),
-            ...(maxAnisotropy > 1 ? { maxAnisotropy } : {}),
-          }) ?? {};
+          const samplerKey = `${magFilter}|${minFilter}|${mipmapFilter}|${addressModeU}|${addressModeV}|${addressModeW}|${hasLodClamp ? `${lodMinClamp}:${lodMaxClamp}` : ""}|${compareOp || ""}|${maxAnisotropy}`;
+          let sampler = state.samplerCache.get(samplerKey);
+          if (!sampler) {
+            sampler = device.createSampler?.({
+              magFilter,
+              minFilter,
+              mipmapFilter,
+              addressModeU,
+              addressModeV,
+              addressModeW,
+              ...(hasLodClamp ? { lodMinClamp, lodMaxClamp } : {}),
+              ...(compareOp ? { compare: compareOp } : {}),
+              ...(maxAnisotropy > 1 ? { maxAnisotropy } : {}),
+            }) ?? {};
+            state.samplerCache.set(samplerKey, sampler);
+          }
           state.samplers.set(cmd.samplerId, sampler);
           if (compareOp) {
             state.comparisonSamplers.add(cmd.samplerId);
@@ -6602,6 +6608,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.dummySampler = null;
     state.dummyComparisonSampler = null;
     state.samplers.clear();
+    state.samplerCache.clear();
     state.unnormalizedSamplers.clear();
     state.comparisonSamplers.clear();
     for (const slot of state.pushConstantSlots) slot?.buffer?.destroy?.();
