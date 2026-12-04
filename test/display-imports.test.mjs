@@ -2016,3 +2016,39 @@ test("DisplayImports guards null events in pushEventToSharedRing/pushEvent and c
 
   disp.retire();
 });
+
+test("DisplayImports guards 4GiB/NaN wraparound in clipboard, surface_present, and writeSurfaceRgba and supports Uint32Array in writeSurfaceRgba", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+  const presents = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => presents.push(ev),
+  });
+  const api = disp.imports.fex_disp_v1;
+  const h = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 4096n, 16);
+  assert.ok(h > 0);
+
+  // clipboard_set / clipboard_get reject NaN and >2GiB wraparound
+  assert.equal(api.clipboard_set(1024n, 0x100000004), -22);
+  assert.equal(api.clipboard_set(1024n, Number.NaN), -22);
+  assert.equal(api.clipboard_get(2048n, 0x100000004), -22);
+  assert.equal(api.clipboard_get(2048n, Number.NaN), -22);
+
+  // surface_present rejects 4GiB-wrapping and NaN coords/dims
+  assert.equal(api.surface_present(h, 0, 0, 0x100000000, 0x100000000, 0), -22);
+  assert.equal(api.surface_present(h, Number.NaN, 0, 2, 2, 0), -22);
+  assert.equal(presents.length, 0);
+
+  // writeSurfaceRgba rejects NaN/4GiB-wrapping coords and non-TypedArray input
+  assert.equal(disp.writeSurfaceRgba(h, new Uint8Array(16), Number.NaN, 0, 2, 2), -22);
+  assert.equal(disp.writeSurfaceRgba(h, new Uint8Array(16), 0, 0, 0x100000001, 2), -22);
+  assert.equal(disp.writeSurfaceRgba(h, [1, 2, 3, 4], 0, 0, 1, 1), -22);
+
+  // writeSurfaceRgba accepts Uint32Array on ABGR8888 without element-vs-byte indexing bugs
+  const u32 = new Uint32Array([0x44332211, 0x88776655]);
+  assert.equal(disp.writeSurfaceRgba(h, u32, 0, 0, 2, 1), 0);
+  const memBytes = new Uint8Array(memory.buffer, 4096, 8);
+  assert.deepEqual(Array.from(memBytes), [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+
+  disp.retire();
+});

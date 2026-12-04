@@ -695,6 +695,8 @@ export function createDisplayImports({
     surface.rgbaU32 = null;
     surface.rgbaSubarray = null;
     surface.writeSrcBuffer = null;
+    surface.writeSrcOffset = -1;
+    surface.writeSrcLen = -1;
     surface.writeSrcU32 = null;
     if (id === lastSurfaceId) {
       lastSurfaceId = -1;
@@ -709,6 +711,22 @@ export function createDisplayImports({
     const id = handle | 0;
     const surface = getSurfaceFast(id);
     if (!surface) return -EBADF;
+    if (
+      !Number.isInteger(x) ||
+      x < -0x80000000 ||
+      x > 0xffffffff ||
+      !Number.isInteger(y) ||
+      y < -0x80000000 ||
+      y > 0xffffffff ||
+      !Number.isInteger(w) ||
+      w < -0x80000000 ||
+      w > 0xffffffff ||
+      !Number.isInteger(h) ||
+      h < -0x80000000 ||
+      h > 0xffffffff
+    ) {
+      return -EINVAL;
+    }
 
     const uFlags = flags >>> 0;
     let rx = x | 0;
@@ -913,8 +931,8 @@ export function createDisplayImports({
     if (utf8Ptr === null || utf8Ptr === undefined) return -EINVAL;
     const addr = typeof utf8Ptr === "bigint" ? Number(utf8Ptr) : Number(utf8Ptr);
     if (!Number.isSafeInteger(addr) || addr < 0) return -EINVAL;
+    if (!Number.isInteger(utf8Len) || utf8Len < 0 || utf8Len > 0x7fffffff) return -EINVAL;
     const len = utf8Len | 0;
-    if (len < 0) return -EINVAL;
     if (len === 0) {
       lastClipboardText = "";
       writeClipboardToSharedBuffer(clipboardBuffer, "");
@@ -953,8 +971,8 @@ export function createDisplayImports({
     if (outPtr === null || outPtr === undefined) return -EINVAL;
     const addr = typeof outPtr === "bigint" ? Number(outPtr) : Number(outPtr);
     if (!Number.isSafeInteger(addr) || addr < 0) return -EINVAL;
+    if (!Number.isInteger(outCap) || outCap < 0 || outCap > 0x7fffffff) return -EINVAL;
     const cap = outCap | 0;
-    if (cap < 0) return -EINVAL;
     const sharedText = readClipboardFromSharedBuffer(clipboardBuffer);
     const text = sharedText || lastClipboardText;
     if (text !== lastEncodedClipboardText) {
@@ -985,6 +1003,8 @@ export function createDisplayImports({
       surface.rgbaU32 = null;
       surface.rgbaSubarray = null;
       surface.writeSrcBuffer = null;
+      surface.writeSrcOffset = -1;
+      surface.writeSrcLen = -1;
       surface.writeSrcU32 = null;
       try {
         onSurfaceDestroy?.({ handle });
@@ -1003,6 +1023,7 @@ export function createDisplayImports({
     cachedMemBuffer = null;
     cachedMemU8 = null;
     cachedClipboardScratch = null;
+    lastClipboardText = "";
     lastEncodedClipboardText = "";
     lastEncodedClipboardBytes = EMPTY_U8;
   }
@@ -1025,14 +1046,30 @@ export function createDisplayImports({
     const id = handle | 0;
     const surface = getSurfaceFast(id);
     if (!surface) return -EBADF;
+    if (
+      !Number.isInteger(x) ||
+      x < 0 ||
+      x > 0xffffffff ||
+      !Number.isInteger(y) ||
+      y < 0 ||
+      y > 0xffffffff ||
+      (w !== undefined && (!Number.isInteger(w) || w <= 0 || w > 0xffffffff)) ||
+      (h !== undefined && (!Number.isInteger(h) || h <= 0 || h > 0xffffffff))
+    ) {
+      return -EINVAL;
+    }
     const rx = x >>> 0;
     const ry = y >>> 0;
+    if (rx >= surface.width || ry >= surface.height) {
+      return -EINVAL;
+    }
     const rw = (w === undefined ? surface.width - rx : w) >>> 0;
     const rh = (h === undefined ? surface.height - ry : h) >>> 0;
     if (rx + rw > surface.width || ry + rh > surface.height || rw === 0 || rh === 0) {
       return -EINVAL;
     }
-    if (!rgbaPixels || rgbaPixels.byteLength < rw * rh * 4) {
+    const expectedBytes = rw * rh * 4;
+    if (!rgbaPixels || !ArrayBuffer.isView(rgbaPixels) || rgbaPixels.byteLength < expectedBytes) {
       return -EINVAL;
     }
     const buffer = refreshSharedMemory(memory, surface.shmAddr + surface.byteLength);
@@ -1042,14 +1079,18 @@ export function createDisplayImports({
     ensureSurfaceViews(surface, buffer);
     const dst = surface.shmView;
     const srcRowBytes = rw * 4;
+    const srcBytes =
+      rgbaPixels.BYTES_PER_ELEMENT > 1
+        ? new Uint8Array(rgbaPixels.buffer, rgbaPixels.byteOffset, expectedBytes)
+        : rgbaPixels;
     if (surface.format === FexDispPixelFormat.ABGR8888) {
       if (rx === 0 && rw === surface.width && surface.strideBytes === srcRowBytes) {
-        dst.set(rgbaPixels.subarray(0, srcRowBytes * rh), ry * surface.strideBytes);
+        dst.set(srcBytes.subarray(0, srcRowBytes * rh), ry * surface.strideBytes);
         return 0;
       }
       for (let row = 0; row < rh; row++) {
         const dstStart = (ry + row) * surface.strideBytes + rx * 4;
-        dst.set(rgbaPixels.subarray(row * srcRowBytes, (row + 1) * srcRowBytes), dstStart);
+        dst.set(srcBytes.subarray(row * srcRowBytes, (row + 1) * srcRowBytes), dstStart);
       }
       return 0;
     }
@@ -1101,10 +1142,10 @@ export function createDisplayImports({
       let s = row * srcRowBytes;
       let d = (ry + row) * surface.strideBytes + rx * 4;
       for (let col = 0; col < rw; col++) {
-        const r = rgbaPixels[s];
-        const g = rgbaPixels[s + 1];
-        const b = rgbaPixels[s + 2];
-        const a = rgbaPixels[s + 3];
+        const r = srcBytes[s];
+        const g = srcBytes[s + 1];
+        const b = srcBytes[s + 2];
+        const a = srcBytes[s + 3];
         if (surface.format === FexDispPixelFormat.ARGB8888) {
           dst[d] = b;
           dst[d + 1] = g;
