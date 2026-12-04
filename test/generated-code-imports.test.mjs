@@ -318,3 +318,52 @@ test("GeneratedCodeImports recovers from corrupt lazy hydrated PersistentCodeCac
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("GeneratedCodeImports publish() rejects invalid args before view allocation and caches memory.buffer capacity", () => {
+  const memory = new WebAssembly.Memory({ initial: 1n, maximum: 2n, shared: true, address: "i64" });
+  const adapter = createGeneratedCodeImports({
+    memory,
+    helpers: {},
+    maxSlots: 16,
+    maxBytes: 4096,
+    maxArenas: 1,
+  });
+  const host = adapter.imports.fex_jit_v1;
+  const arenaId = host.create();
+  assert.equal(arenaId, 1);
+
+  const modA = makeModule([addConst(1)]);
+  const modB = makeModule([addConst(2)]);
+  new Uint8Array(memory.buffer, 0, modA.byteLength).set(modA);
+  new Uint8Array(memory.buffer, 256, modB.byteLength).set(modB);
+
+  // Invalid arena/generation/count/size must return 0n without calling new Uint8Array(...)
+  const origU8 = globalThis.Uint8Array;
+  let u8Allocs = 0;
+  globalThis.Uint8Array = new Proxy(origU8, {
+    construct(target, args, newTarget) {
+      u8Allocs += 1;
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  try {
+    assert.equal(host.publish(999, 0, 0n, BigInt(modA.byteLength), 1), 0n);
+    assert.equal(host.publish(arenaId, 1.5, 0n, BigInt(modA.byteLength), 1), 0n);
+    assert.equal(host.publish(arenaId, 0, 0n, BigInt(modA.byteLength), 0), 0n);
+    assert.equal(host.publish(arenaId, 0, -1n, BigInt(modA.byteLength), 1), 0n);
+    assert.equal(host.publish(arenaId, 0, 0n, 4097n, 1), 0n);
+    assert.equal(u8Allocs, 0);
+
+    // Valid publish allocates 1 view; stale generation (<= 0) returns 0n with 0 view allocs
+    assert.ok(host.publish(arenaId, 0, 0n, BigInt(modA.byteLength), 1) > 0n);
+    const afterFirst = u8Allocs;
+    assert.equal(host.publish(arenaId, 0, 256n, BigInt(modB.byteLength), 1), 0n);
+    assert.equal(u8Allocs, afterFirst);
+
+    // Second valid publish succeeds with cached buffer capacity
+    assert.ok(host.publish(arenaId, 1, 256n, BigInt(modB.byteLength), 1) > 0n);
+  } finally {
+    globalThis.Uint8Array = origU8;
+    adapter.close();
+  }
+});
