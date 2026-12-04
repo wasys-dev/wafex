@@ -142,6 +142,259 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             self.assertFalse(summary["ok"])
             self.assertTrue(any("audio_status unhealthy" in f for f in summary["failures"]))
 
+    def test_d3d9_cube_two_round_positive_and_no_draw_negative(self) -> None:
+        d9_markers = [
+            "DX9_CUBE_CREATEWIN_OK",
+            "DX9_CUBE_CREATE9_OK",
+            "DX9_CUBE_DEVICE_OK",
+            "DX9_CUBE_RESOURCES_OK",
+            "DX9_CUBE_FRAME0_OK",
+            "DX9_CUBE_FRAMES_OK",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            pos_eval = td_p / "d9_pos.json"
+            pos_out = td_p / "d9_pos.summary.json"
+            pos_eval.write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "result": "PASS",
+                        "page_errors": [],
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "result": "PASS",
+                                "app_exit": 0,
+                                "markers": d9_markers,
+                                "gpu_presents_delta": 10,
+                                "machine_closed": True,
+                                "page_errors": [],
+                                "geometry_check": {"ok": True, "nonBg": 12100},
+                                "pixel_check": {"ok": True, "nonBgCount": 12100},
+                            },
+                            {
+                                "round": 2,
+                                "result": "PASS",
+                                "app_exit": 0,
+                                "markers": d9_markers,
+                                "gpu_presents_delta": 10,
+                                "machine_closed": True,
+                                "page_errors": [],
+                                "geometry_check": {"ok": True, "nonBg": 12120},
+                                "pixel_check": {"ok": True, "nonBgCount": 12120},
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res_pos = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--self-test-eval", str(pos_eval),
+                    "--profile", "d3d9-cube",
+                    "--rounds", "2",
+                    "--json-out", str(pos_out),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            pos_summary = json.loads(pos_out.read_text(encoding="utf-8"))
+            self.assertTrue(pos_summary["ok"])
+            self.assertEqual(pos_summary["rounds_count"], 2)
+            self.assertEqual(pos_summary["gpu_presents"], 20)
+
+            neg_eval = td_p / "d9_neg.json"
+            neg_out = td_p / "d9_neg.summary.json"
+            neg_eval.write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "result": "PASS",
+                        "page_errors": [],
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "result": "PASS",
+                                "app_exit": 0,
+                                "markers": d9_markers,
+                                "gpu_presents_delta": 10,
+                                "machine_closed": True,
+                                "page_errors": [],
+                                "geometry_check": {"ok": False, "nonBg": 0},
+                                "pixel_check": {"ok": False, "nonBgCount": 0, "failureReasons": ["no-draw clear only"]},
+                            },
+                            {
+                                "round": 2,
+                                "result": "PASS",
+                                "app_exit": 0,
+                                "markers": d9_markers,
+                                "gpu_presents_delta": 10,
+                                "machine_closed": True,
+                                "page_errors": [],
+                                "geometry_check": {"ok": False, "nonBg": 0},
+                                "pixel_check": {"ok": False, "nonBgCount": 0, "failureReasons": ["no-draw clear only"]},
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--self-test-eval", str(neg_eval),
+                    "--profile", "d3d9-cube",
+                    "--rounds", "2",
+                    "--expect-negative", "no-draw",
+                    "--json-out", str(neg_out),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            neg_summary = json.loads(neg_out.read_text(encoding="utf-8"))
+            self.assertTrue(neg_summary["ok"])
+            self.assertTrue(neg_summary["negative_matched"])
+
+            mixed_eval = td_p / "d9_mixed.json"
+            mixed_out = td_p / "d9_mixed.summary.json"
+            mixed_data = json.loads(neg_eval.read_text(encoding="utf-8"))
+            mixed_data["rounds"][1]["geometry_check"] = {"ok": True, "nonBg": 12100}
+            mixed_data["rounds"][1]["pixel_check"] = {"ok": True, "nonBgCount": 12100}
+            mixed_eval.write_text(json.dumps(mixed_data), encoding="utf-8")
+            res_mixed = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--self-test-eval", str(mixed_eval),
+                    "--profile", "d3d9-cube",
+                    "--rounds", "2",
+                    "--expect-negative", "no-draw",
+                    "--json-out", str(mixed_out),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_mixed.returncode, 1)
+            mixed_summary = json.loads(mixed_out.read_text(encoding="utf-8"))
+            self.assertFalse(mixed_summary["ok"])
+            self.assertFalse(mixed_summary["negative_matched"])
+            self.assertTrue(any("passed in round(s) [2]" in f for f in mixed_summary["failures"]))
+
+    def test_d3d11_cube_and_wow64_mode_validation_and_rounds_cli_guard(self) -> None:
+        d11_markers = [
+            "DX11_CUBE_CREATEWIN_OK",
+            "DX11_CUBE_DEVICE_OK",
+            "DX11_CUBE_SWAPCHAIN_OK",
+            "DX11_CUBE_RESOURCES_OK",
+            "DX11_CUBE_SHADERS_OK",
+            "DX11_CUBE_FRAME0_OK",
+            "DX11_CUBE_FRAMES_OK",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            d11_eval = td_p / "d11_single.json"
+            d11_out = td_p / "d11_single.summary.json"
+            d11_eval.write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "gpu_presents": 10,
+                        "canvas_non_zero": 36269,
+                        "page_errors": [],
+                        "markers": d11_markers,
+                        "geometry_check": {"ok": True, "nonBg": 36269},
+                        "pixel_check": {"ok": True, "nonBgCount": 1},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res_d11 = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--self-test-eval", str(d11_eval),
+                    "--profile", "d3d11-cube",
+                    "--json-out", str(d11_out),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_d11.returncode, 1)
+            d11_summary = json.loads(d11_out.read_text(encoding="utf-8"))
+            self.assertTrue(any("pixel_check.nonBgCount=1, expected > 1" in f for f in d11_summary["failures"]))
+
+            w_eval = td_p / "wow64.json"
+            w_out = td_p / "wow64.summary.json"
+            w_eval.write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "result": "PASS",
+                        "page_errors": [],
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "result": "PASS",
+                                "app_exit": 0,
+                                "markers": ["WOW64_D3D11_DRAW_OK"],
+                                "gpu_presents_delta": 0,
+                                "machine_closed": True,
+                                "page_errors": [],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--self-test-eval", str(w_eval),
+                    "--profile", "wow64-probe",
+                    "--wow64-mode", "d3d11-draw",
+                    "--json-out", str(w_out),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertTrue(json.loads(w_out.read_text(encoding="utf-8"))["ok"])
+
+            res_wrong_mode = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--self-test-eval", str(w_eval),
+                    "--profile", "wow64-probe",
+                    "--wow64-mode", "d3d9-draw",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_wrong_mode.returncode, 1)
+
+            res_bad_rounds = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--self-test-eval", str(w_eval),
+                    "--rounds", "0",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_bad_rounds.returncode, 2)
+            self.assertIn("invalid choice: 0", res_bad_rounds.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
