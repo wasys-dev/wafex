@@ -960,6 +960,10 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             header += f" precomp_mods={cc_sum['precompiledModules']}"
         if cc_sum.get("precompileMs") is not None:
             header += f" precomp_ms={cc_sum['precompileMs']}"
+        if cc_sum.get("packedRebuilds") is not None:
+            header += f" packed_rebuilds={cc_sum['packedRebuilds']}"
+        if cc_sum.get("sharedModuleHits") is not None:
+            header += f" shared_mod_hits={cc_sum['sharedModuleHits']}"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]
@@ -1422,6 +1426,8 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
     mod_fallbacks: list[int] = []
     precompiled_mods: list[int] = []
     precompile_ms: list[float] = []
+    packed_rebuilds: list[int] = []
+    shared_mod_hits: list[int] = []
     for e in entries:
         lm = e.get("lazyMaterializations")
         if isinstance(lm, (int, float)) and not isinstance(lm, bool):
@@ -1429,6 +1435,9 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
         lms = e.get("lazyMaterializeMs")
         if isinstance(lms, (int, float)) and not isinstance(lms, bool):
             lazy_ms.append(float(lms))
+        smh = e.get("sharedModuleHits")
+        if isinstance(smh, (int, float)) and not isinstance(smh, bool):
+            shared_mod_hits.append(int(smh))
         gs = e.get("gcStats")
         if isinstance(gs, dict):
             if isinstance(gs.get("nudges"), (int, float)) and not isinstance(gs.get("nudges"), bool):
@@ -1447,6 +1456,8 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
                 precompiled_mods.append(int(hh["precompiledModules"]))
             if isinstance(hh.get("precompileMs"), (int, float)) and not isinstance(hh.get("precompileMs"), bool):
                 precompile_ms.append(float(hh["precompileMs"]))
+            if isinstance(hh.get("packedRebuilds"), (int, float)) and not isinstance(hh.get("packedRebuilds"), bool):
+                packed_rebuilds.append(int(hh["packedRebuilds"]))
     res: dict[str, object] = {}
     if lazy_mats:
         res["lazyMaterializations"] = max(lazy_mats)
@@ -1466,6 +1477,10 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
         res["precompiledModules"] = max(precompiled_mods)
     if precompile_ms:
         res["precompileMs"] = max(precompile_ms)
+    if packed_rebuilds:
+        res["packedRebuilds"] = max(packed_rebuilds)
+    if shared_mod_hits:
+        res["sharedModuleHits"] = max(shared_mod_hits)
     return res
 
 
@@ -1501,6 +1516,7 @@ def summarize_code_cache_stats(
         "lazyMaterializeMs",
         "bytesSaved",
         "hitRate",
+        "sharedModuleHits",
     ):
         if k in code_cache_stats:
             out[k] = code_cache_stats[k]
@@ -1519,6 +1535,8 @@ def summarize_code_cache_stats(
         "compiledModuleFallbacks",
         "precompiledModules",
         "precompileMs",
+        "packedRebuilds",
+        "sharedModuleHits",
     ):
         if pk in peaks:
             out[pk] = peaks[pk]
