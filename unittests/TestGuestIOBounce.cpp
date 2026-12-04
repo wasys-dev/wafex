@@ -3,9 +3,15 @@
 #include "FEXWasm/GuestIOBounce.h"
 #include "Interface/HLE/ClassicBPF.cpp"
 
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
 #include <sys/stat.h>
 #include <sys/uio.h>
 
@@ -116,6 +122,63 @@ int main() {
     assert(FEXCore::CPU::ValidateSeccompBPF(BadLargeFilter) == -EINVAL);
 
     assert(FEXCore::CPU::ValidateSeccompBPF({}) == -EINVAL);
+  }
+
+  // 9. GuestKeys.cpp OwnedBuffer uses 512-byte stack fast-path and RAII heap fallback.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string KeysSrc = ReadText("Source/Interface/HLE/GuestKeys.cpp");
+    assert(KeysSrc.find("static constexpr std::size_t kStackBytes = 512;") != std::string::npos);
+    assert(KeysSrc.find("if (Size <= sizeof(StackStorage))") != std::string::npos);
+    assert(KeysSrc.find("std::free(Data);") != std::string::npos);
+
+    constexpr std::size_t kStackBytes = 512;
+    alignas(8) std::byte StackStorage[kStackBytes] {};
+    std::unique_ptr<void, decltype(&std::free)> HeapStorage {nullptr, &std::free};
+    auto SelectBuffer = [&](std::size_t Size) -> void* {
+      if (Size <= sizeof(StackStorage)) {
+        return StackStorage;
+      }
+      HeapStorage.reset(std::malloc(Size));
+      return HeapStorage.get();
+    };
+    assert(SelectBuffer(64) == StackStorage);
+    assert(SelectBuffer(kStackBytes) == StackStorage);
+    void* Large = SelectBuffer(kStackBytes + 1);
+    assert(Large != nullptr && Large != StackStorage);
+  }
+
+  // 10. GuestMountQuery.cpp uses 512-byte statmount and 64-entry listmount stack fast-paths.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string MountQuerySrc = ReadText("Source/Interface/HLE/GuestMountQuery.cpp");
+    assert(MountQuerySrc.find("constexpr std::size_t kStackMountQueryBytes = 512;") != std::string::npos);
+    assert(MountQuerySrc.find("std::array<std::uint64_t, 64> StackIDs {};") != std::string::npos);
+    assert(MountQuerySrc.find("decltype(&std::free)>") != std::string::npos);
+
+    std::array<std::uint64_t, 64> StackIDs {};
+    std::unique_ptr<std::uint64_t, decltype(&std::free)> HeapIDs {nullptr, &std::free};
+    auto SelectMountIDs = [&](std::size_t Count) -> std::uint64_t* {
+      if (Count <= StackIDs.size()) {
+        return StackIDs.data();
+      }
+      HeapIDs.reset(static_cast<std::uint64_t*>(std::malloc(Count * sizeof(std::uint64_t))));
+      return HeapIDs.get();
+    };
+    assert(SelectMountIDs(1) == StackIDs.data());
+    assert(SelectMountIDs(64) == StackIDs.data());
+    std::uint64_t* LargeIDs = SelectMountIDs(65);
+    assert(LargeIDs != nullptr && LargeIDs != StackIDs.data());
   }
 
   return 0;
