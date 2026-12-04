@@ -9,6 +9,7 @@ import {
   createPersistentCodeCache,
   createWasmModuleGcNudger,
   hashWasmBytes,
+  selectPrecompileCandidates,
 } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 
 function uleb(value) {
@@ -6758,4 +6759,39 @@ test("evictIdleModules clears lastEntry and retains zero strong WeakRef refs aft
     cwd: repoRoot,
     encoding: "utf8",
   });
+});
+
+test("selectPrecompileCandidates prioritizes by hit count then byte size and enforces limit cap", () => {
+  const entries = [
+    { hash: "small-cold", hits: 0, bytes: new Uint8Array(64) },
+    { hash: "large-cold", hits: 0, bytes: new Uint8Array(4096) },
+    { hash: "already-compiled", hits: 100, module: {}, bytes: new Uint8Array(8192) },
+    { hash: "hot-small", hitCount: 10, bytes: new Uint8Array(128) },
+    { hash: "hot-large", hits: 10, bytes: new Uint8Array(2048) },
+    { hash: "hottest", hits: 50, bytes: new Uint8Array(256) },
+    { hash: "too-short", hits: 99, bytes: new Uint8Array(4) },
+  ];
+
+  const top3 = selectPrecompileCandidates(entries, 3);
+  assert.deepEqual(
+    top3.map((e) => e.hash),
+    ["hottest", "hot-large", "hot-small"],
+  );
+
+  const allValid = selectPrecompileCandidates(entries, 10);
+  assert.deepEqual(
+    allValid.map((e) => e.hash),
+    ["hottest", "hot-large", "hot-small", "large-cold", "small-cold"],
+  );
+
+  // Default 256 cap on > 256 Map entries
+  const largeMap = new Map();
+  for (let i = 0; i < 300; i++) {
+    largeMap.set(`k-${i}`, { hits: i, byteLength: 100 + i });
+  }
+  const capped = selectPrecompileCandidates(largeMap);
+  assert.equal(capped.length, 256);
+  assert.equal(capped[0].hash, "k-299");
+  assert.equal(capped[255].hash, "k-44");
+  assert.deepEqual(selectPrecompileCandidates(largeMap, 0), []);
 });

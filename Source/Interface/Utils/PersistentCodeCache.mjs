@@ -1554,3 +1554,58 @@ export function createPersistentCodeCache({
     getStats,
   };
 }
+
+/**
+ * Prioritize uncompiled hydrated/cached Wasm entries for background
+ * precompilation by hit count (descending) then byte size (descending),
+ * capped at `limit` (default 256).
+ */
+export function selectPrecompileCandidates(entries, limit = 256) {
+  const cap = Number.isFinite(limit) ? Math.floor(limit) : 256;
+  if (!entries || cap <= 0) return [];
+  const list = [];
+  const pushCandidate = (item, fallbackKey = null) => {
+    if (!item || typeof item !== "object") return;
+    if (item.module !== null && item.module !== undefined) return;
+    const byteLength = Number.isFinite(item.byteLength)
+      ? item.byteLength
+      : item.bytes?.byteLength ?? 0;
+    if (byteLength < 8) return;
+    const hitScore = Number.isFinite(item.hits)
+      ? item.hits
+      : Number.isFinite(item.hitCount)
+        ? item.hitCount
+        : 0;
+    const hash = item.hash ?? fallbackKey;
+    list.push({
+      hash,
+      entry: item,
+      hits: Math.max(0, hitScore),
+      byteLength,
+    });
+  };
+
+  if (entries instanceof Map) {
+    for (const [k, v] of entries.entries()) {
+      pushCandidate(v, k);
+    }
+  } else if (typeof entries[Symbol.iterator] === "function") {
+    for (const item of entries) {
+      if (Array.isArray(item) && item.length >= 2) {
+        pushCandidate(item[1], item[0]);
+      } else {
+        pushCandidate(item);
+      }
+    }
+  }
+
+  list.sort((a, b) => {
+    if (b.hits !== a.hits) return b.hits - a.hits;
+    return b.byteLength - a.byteLength;
+  });
+
+  if (list.length > cap) {
+    list.length = cap;
+  }
+  return list.map((c) => (c.hash !== undefined && c.hash !== null ? { ...c.entry, hash: c.hash } : c.entry));
+}
