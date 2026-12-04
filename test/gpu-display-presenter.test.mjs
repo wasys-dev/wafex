@@ -493,3 +493,48 @@ test("GpuDisplayPresenter promotes hot Canvas2D ImageData rects in LRU cache wit
     else globalThis.ImageData = origImageData;
   }
 });
+
+test("GpuDisplayPresenter reuses Canvas2D ImageData cache across resize and cleans up surface on deleteTexture throw", () => {
+  const ctx2d = makeMockCanvas2dContext();
+  const c2dCanvas = { width: 0, height: 0, getContext: (k) => (k === "2d" ? ctx2d : null) };
+  const origImageData = globalThis.ImageData;
+  let imageDataAllocs = 0;
+  globalThis.ImageData = class MockImageData {
+    constructor(w, h) {
+      imageDataAllocs += 1;
+      this.width = w;
+      this.height = h;
+      this.data = new Uint8ClampedArray(w * h * 4);
+    }
+  };
+  try {
+    const presenter = createGpuDisplayPresenter({ canvas: c2dCanvas, preferWebGL2: false });
+    assert.equal(presenter.disp_surface_create(1, 16, 16), true);
+    const dirty = new Uint8Array(4 * 4 * 4).fill(0x55);
+    assert.equal(presenter.disp_surface_present(1, 0, 0, 4, 4, dirty), true);
+    assert.equal(imageDataAllocs, 1);
+
+    // Resize surface in Canvas2D mode: reuses existing surface and cached 4x4 ImageData
+    assert.equal(presenter.disp_surface_create(1, 32, 24), true);
+    assert.equal(c2dCanvas.width, 32);
+    assert.equal(c2dCanvas.height, 24);
+    assert.equal(presenter.disp_surface_present(1, 8, 8, 4, 4, dirty), true);
+    assert.equal(imageDataAllocs, 1);
+    presenter.destroy();
+  } finally {
+    if (origImageData === undefined) delete globalThis.ImageData;
+    else globalThis.ImageData = origImageData;
+  }
+
+  // disp_surface_destroy removes surface even if gl.deleteTexture throws
+  const gl = makeMockWebGL2Context();
+  const glCanvas = { width: 0, height: 0, getContext: (k) => (k === "webgl2" ? gl : null) };
+  const glPresenter = createGpuDisplayPresenter({ canvas: glCanvas });
+  assert.equal(glPresenter.disp_surface_create(1, 16, 16), true);
+  gl.deleteTexture = () => {
+    throw new Error("deleteTexture boom");
+  };
+  assert.throws(() => glPresenter.disp_surface_destroy(1), /deleteTexture boom/);
+  assert.equal(glPresenter.getStats().surfaceCount, 0);
+  glPresenter.destroy();
+});
