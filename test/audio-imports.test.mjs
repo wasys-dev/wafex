@@ -957,3 +957,41 @@ test("AudioImports forwards WebAudioPlayer queuedFrames and underruns via getSta
   audio.retire();
   assert.equal(audio.getStats().retired, true);
 });
+
+test("AudioImports F32LE stream_write_notify copies directly without f32View.subarray() across ring wraparound", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const chunks = [];
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (c) => chunks.push(c.samples.slice()),
+  });
+  const api = audio.imports.fex_audio_v1;
+  const ringOffset = 4096;
+  const capBytes = 16; // 4 float32 samples
+  const h = api.stream_open(48000, 1, FexAudioFormat.F32LE, BigInt(ringOffset), capBytes);
+  assert.ok(h > 0);
+
+  const origSubarray = Float32Array.prototype.subarray;
+  let guestF32SubarrayCalls = 0;
+  Float32Array.prototype.subarray = function (...args) {
+    if (this.buffer === memory.buffer) {
+      guestF32SubarrayCalls += 1;
+    }
+    return origSubarray.apply(this, args);
+  };
+
+  try {
+    // Advance read/write pos to offset 12 so the next 12-byte write wraps around the 16-byte ring
+    writeRingBytes(memory, ringOffset, capBytes, new Uint8Array(new Float32Array([0.1, 0.2, 0.3]).buffer));
+    assert.equal(api.stream_write_notify(h, 12), 12);
+    writeRingBytes(memory, ringOffset, capBytes, new Uint8Array(new Float32Array([0.25, -0.5, 0.75]).buffer));
+    assert.equal(api.stream_write_notify(h, 12), 12);
+
+    assert.equal(guestF32SubarrayCalls, 0);
+    assert.equal(chunks.length, 2);
+    assert.deepEqual(Array.from(chunks[1]), [0.25, -0.5, 0.75]);
+  } finally {
+    Float32Array.prototype.subarray = origSubarray;
+  }
+  audio.retire();
+});
