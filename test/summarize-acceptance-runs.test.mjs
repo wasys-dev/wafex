@@ -2617,3 +2617,39 @@ test("summarize-acceptance-runs.py extracts x_errors (X Error / BadWindow) into 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py parses x_errors with escaped \\n in failures", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-xerr-esc-"));
+  try {
+    const jsonPath = path.join(dir, "w189a-xerr.summary.json");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "input-probe",
+        ok: false,
+        app_exit: 1,
+        rounds_count: 1,
+        gpu_presents: 0,
+        failures: [
+          "result is 'FAIL: X Error of failed request:  BadWindow (invalid Window parameter)\\n[APP]   Major opcode of failed request:  1 (X_CreateWindow)\\n[APP]   Resource id in failed request:  0x400006\\nDXVK_APP_EXIT=1'",
+        ],
+        rounds: [{ round: 1, app_exit: 1, gpu_presents: 0 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--out-json", jsonOut], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.x_errors.length, 1);
+    assert.equal(row.x_errors[0].error, "BadWindow (invalid Window parameter)");
+    assert.equal(row.x_errors[0].major_opcode, "1 (X_CreateWindow)");
+    assert.equal(row.x_errors[0].resource_id, "0x400006");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
