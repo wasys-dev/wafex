@@ -401,13 +401,13 @@ static void print_interactive_counts(const char* prefix, uint32_t keys, uint32_t
 
 static LRESULT wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 #if D3D11_INTERACTIVE
-  if (msg == 0x0100u || msg == 0x0102u) { /* WM_KEYDOWN / WM_CHAR */
+  if (msg == 0x0100u || msg == 0x0102u || msg == 0x0104u) { /* WM_KEYDOWN / WM_CHAR / WM_SYSKEYDOWN */
     ++g_interactive_key_count;
     g_interactive_input_seen = 1;
   } else if (msg == 0x0200u) { /* WM_MOUSEMOVE */
     ++g_interactive_move_count;
     g_interactive_input_seen = 1;
-  } else if (msg == 0x0201u || msg == 0x0204u || msg == 0x0207u) { /* WM_*BUTTONDOWN */
+  } else if (msg == 0x0201u || msg == 0x0202u || msg == 0x0204u || msg == 0x0207u) { /* WM_*BUTTON* */
     ++g_interactive_click_count;
     g_interactive_input_seen = 1;
   }
