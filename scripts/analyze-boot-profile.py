@@ -1305,17 +1305,10 @@ def _extract_numeric_kv(kv: dict[str, Any] | None, summary: dict[str, Any] | Non
     return out
 
 
-def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> None:
-    summary_path = log_path.with_suffix(".summary.json")
-    if not summary_path.is_file():
-        return
-    try:
-        data = json.loads(summary_path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, json.JSONDecodeError):
-        return
-    if not isinstance(data, dict):
-        return
+AUDIO_SUMMARY_NUM_KEYS = ("streams", "chunks", "frames", "rms", "wait_ms", "openCalls", "openFail")
 
+
+def _merge_summary_probes(report: dict[str, Any], data: dict[str, Any]) -> None:
     rounds = data.get("rounds") if isinstance(data.get("rounds"), list) else []
 
     raw_audio_status = data.get("audio_status")
@@ -1325,6 +1318,8 @@ def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> Non
                 raw_audio_status = r["audio_status"]
                 break
     raw_audio_summary = data.get("audio_summary") if isinstance(data.get("audio_summary"), dict) else None
+    if raw_audio_summary is not None and "audio_frames" in raw_audio_summary and "frames" not in raw_audio_summary:
+        raw_audio_summary = {**raw_audio_summary, "frames": raw_audio_summary["audio_frames"]}
     if raw_audio_status is not None or raw_audio_summary is not None:
         ap = report.get("audio_probe")
         if not isinstance(ap, dict):
@@ -1341,9 +1336,20 @@ def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> Non
         if isinstance(raw_audio_status, str) and raw_audio_status.strip() and not ap.get("audio_status"):
             ap["audio_status"] = raw_audio_status.strip()
             ap["audio_status_kv"] = parse_kv_fields(ap["audio_status"]) or None
-        merged_audio_nums = _extract_numeric_kv(ap.get("audio_status_kv"), raw_audio_summary, ("chunks", "frames", "rms"))
-        if merged_audio_nums:
-            ap["audio_summary"] = merged_audio_nums
+        merged_audio: dict[str, Any] = dict(
+            _extract_numeric_kv(ap.get("audio_status_kv"), raw_audio_summary, AUDIO_SUMMARY_NUM_KEYS)
+        )
+        if raw_audio_summary is not None:
+            if isinstance(raw_audio_summary.get("whdr_done"), bool):
+                merged_audio["whdr_done"] = raw_audio_summary["whdr_done"]
+                if ap.get("whdr_done") is None:
+                    ap["whdr_done"] = raw_audio_summary["whdr_done"]
+            for str_key in ("state", "lastOpenError"):
+                val = raw_audio_summary.get(str_key)
+                if isinstance(val, str) and val.strip():
+                    merged_audio[str_key] = val.strip()
+        if merged_audio:
+            ap["audio_summary"] = merged_audio
 
     raw_input_status = data.get("input_status")
     if (not isinstance(raw_input_status, str) or not raw_input_status.strip()) and rounds:
@@ -1374,6 +1380,19 @@ def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> Non
         merged_input_nums = _extract_numeric_kv(ip.get("input_status_kv"), raw_input_summary, ("rings", "events", "keys", "mouse"))
         if merged_input_nums:
             ip["input_summary"] = merged_input_nums
+
+
+def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> None:
+    summary_path = log_path.with_suffix(".summary.json")
+    if not summary_path.is_file():
+        return
+    try:
+        data = json.loads(summary_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(data, dict):
+        return
+    _merge_summary_probes(report, data)
 
 
 def _collect_unique_round_errors(data: dict[str, Any], key: str, limit: int = 20) -> list[str]:
@@ -1466,6 +1485,7 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
 
     report["wine_errors"] = _collect_unique_round_errors(data, "wine_errors")
     report["wasm_errors"] = _collect_unique_round_errors(data, "wasm_errors")
+    _merge_summary_probes(report, data)
     return report
 
 
@@ -1479,7 +1499,18 @@ def parse_boot_log_file(path: str | Path) -> dict[str, Any]:
         except json.JSONDecodeError:
             parsed = None
         if isinstance(parsed, dict) and any(
-            k in parsed for k in ("rounds", "timing", "codeCacheSummary", "host_mem", "hostHydrateStats")
+            k in parsed
+            for k in (
+                "rounds",
+                "timing",
+                "codeCacheSummary",
+                "host_mem",
+                "hostHydrateStats",
+                "audio_summary",
+                "audio_status",
+                "input_summary",
+                "input_status",
+            )
         ):
             report = parse_summary_json_data(parsed)
             _merge_companion_summary_json(report, log_path)
@@ -1713,11 +1744,11 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     if baseline.get("audio_probe") is not None or optimized.get("audio_probe") is not None:
         b_ap = baseline.get("audio_probe") or {}
         o_ap = optimized.get("audio_probe") or {}
-        b_ap_nums = _extract_numeric_kv(b_ap.get("audio_status_kv"), b_ap.get("audio_summary"), ("chunks", "frames", "rms"))
-        o_ap_nums = _extract_numeric_kv(o_ap.get("audio_status_kv"), o_ap.get("audio_summary"), ("chunks", "frames", "rms"))
-        for k in ("chunks", "frames", "rms"):
+        b_ap_nums = _extract_numeric_kv(b_ap.get("audio_status_kv"), b_ap.get("audio_summary"), ("chunks", "frames", "rms", "wait_ms"))
+        o_ap_nums = _extract_numeric_kv(o_ap.get("audio_status_kv"), o_ap.get("audio_summary"), ("chunks", "frames", "rms", "wait_ms"))
+        for k in ("chunks", "frames", "rms", "wait_ms"):
             if k in b_ap_nums or k in o_ap_nums:
-                rows.append(metric_row(f"audio_{k}", b_ap_nums.get(k), o_ap_nums.get(k), ""))
+                rows.append(metric_row(f"audio_{k}", b_ap_nums.get(k), o_ap_nums.get(k), "ms" if k == "wait_ms" else ""))
         comp["audio_probe"] = {"baseline": baseline.get("audio_probe"), "optimized": optimized.get("audio_probe")}
     if baseline.get("input_probe") is not None or optimized.get("input_probe") is not None:
         b_ip = baseline.get("input_probe") or {}
@@ -2243,10 +2274,10 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     if isinstance(ap_comp, dict):
         b_ap = ap_comp.get("baseline") or {}
         o_ap = ap_comp.get("optimized") or {}
-        b_ap_nums = _extract_numeric_kv(b_ap.get("audio_status_kv"), b_ap.get("audio_summary"), ("chunks", "frames", "rms"))
-        o_ap_nums = _extract_numeric_kv(o_ap.get("audio_status_kv"), o_ap.get("audio_summary"), ("chunks", "frames", "rms"))
-        b_extra = "".join(f", {k}={b_ap_nums[k]}" for k in ("chunks", "frames", "rms") if k in b_ap_nums)
-        o_extra = "".join(f", {k}={o_ap_nums[k]}" for k in ("chunks", "frames", "rms") if k in o_ap_nums)
+        b_ap_nums = _extract_numeric_kv(b_ap.get("audio_status_kv"), b_ap.get("audio_summary"), ("chunks", "frames", "rms", "wait_ms"))
+        o_ap_nums = _extract_numeric_kv(o_ap.get("audio_status_kv"), o_ap.get("audio_summary"), ("chunks", "frames", "rms", "wait_ms"))
+        b_extra = "".join(f", {k}={b_ap_nums[k]}" for k in ("chunks", "frames", "rms", "wait_ms") if k in b_ap_nums)
+        o_extra = "".join(f", {k}={o_ap_nums[k]}" for k in ("chunks", "frames", "rms", "wait_ms") if k in o_ap_nums)
         b_st = f", status={b_ap['audio_status']}" if b_ap.get("audio_status") and not b_extra else ""
         o_st = f", status={o_ap['audio_status']}" if o_ap.get("audio_status") and not o_extra else ""
         lines.append(

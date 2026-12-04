@@ -2050,6 +2050,64 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertEqual(rows["host_hydrate_packed_rebuilds"]["delta"], -3)
             self.assertEqual(rows["host_hydrate_compiled_module_shares"]["delta"], 100)
 
+    def test_summary_json_audio_summary_extraction_and_compare(self):
+        with tempfile.TemporaryDirectory() as td:
+            base_p = Path(td) / "base.summary.json"
+            opt_p = Path(td) / "opt.summary.json"
+            base_p.write_text(
+                json.dumps(
+                    {
+                        "audio_summary": {
+                            "streams": 1,
+                            "chunks": 2,
+                            "audio_frames": 1024,
+                            "rms": 0.12,
+                            "whdr_done": False,
+                            "wait_ms": 500,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            opt_p.write_text(
+                json.dumps(
+                    {
+                        "audio_summary": {
+                            "streams": 1,
+                            "chunks": 12,
+                            "frames": 5292,
+                            "rms": 0.45,
+                            "whdr_done": True,
+                            "wait_ms": 180,
+                            "openCalls": 1,
+                            "openFail": 0,
+                            "lastOpenError": "none",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            b_rep = mod.parse_boot_log_file(base_p)
+            o_rep = mod.parse_boot_log_file(opt_p)
+            self.assertEqual(b_rep["audio_probe"]["whdr_done"], False)
+            self.assertEqual(b_rep["audio_probe"]["audio_summary"]["frames"], 1024)
+            self.assertEqual(b_rep["audio_probe"]["audio_summary"]["wait_ms"], 500)
+            self.assertEqual(o_rep["audio_probe"]["whdr_done"], True)
+            self.assertEqual(o_rep["audio_probe"]["audio_summary"]["frames"], 5292)
+            self.assertEqual(o_rep["audio_probe"]["audio_summary"]["chunks"], 12)
+            self.assertEqual(o_rep["audio_probe"]["audio_summary"]["wait_ms"], 180)
+            self.assertEqual(o_rep["audio_probe"]["audio_summary"]["openCalls"], 1)
+            self.assertEqual(o_rep["audio_probe"]["audio_summary"]["lastOpenError"], "none")
+
+            comp = mod.compare_reports(b_rep, o_rep)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(rows["audio_chunks"]["delta"], 10)
+            self.assertEqual(rows["audio_frames"]["delta"], 4268)
+            self.assertAlmostEqual(rows["audio_rms"]["delta"], 0.33)
+            self.assertEqual(rows["audio_wait_ms"]["delta"], -320)
+            md = mod.format_compare_markdown(comp)
+            self.assertIn("chunks=12, frames=5292, rms=0.45, wait_ms=180", md)
+
 
 if __name__ == "__main__":
     unittest.main()
