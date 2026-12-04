@@ -8967,3 +8967,100 @@ test("VulkanWebGPUExecutor maps extended VkFormat/BCn/sRGB formats, reuses trans
   assert.equal(writeTexCalls[0].buffer, writeTexCalls[1].buffer); // reused transferBuffer
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor caches blitBindGroups across frames and caches push-constant getBindGroupLayout", () => {
+  let createBindGroupCalls = 0;
+  let blitGetBglCalls = 0;
+  let gfxGetBglCalls = 0;
+  const mockDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createSampler: () => ({}),
+    createTexture: (desc) => {
+      const view = { desc };
+      return { desc, createView: () => view };
+    },
+    createBuffer: (desc) => ({ size: desc.size, destroy: () => {} }),
+    createBindGroup: (desc) => {
+      createBindGroupCalls++;
+      return { desc };
+    },
+    createRenderPipeline: (desc) => {
+      const isBlit = desc.vertex?.entryPoint === "vs_main";
+      return {
+        getBindGroupLayout: () => {
+          if (isBlit) blitGetBglCalls++;
+          else gfxGetBglCalls++;
+          return {};
+        },
+      };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeTexture: () => {},
+      writeBuffer: () => {},
+      submit: () => {},
+    },
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: mockDevice });
+  // 1. Repeated VK_CMD_BLIT_IMAGE with same (srcImageId, dstFormat, filter) hits blitBindGroups
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 16, height: 16, mipLevels: 1, format: 37, usage: 0x06 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 11, width: 16, height: 16, mipLevels: 1, format: 37, usage: 0x12 },
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE,
+      srcImageId: 10,
+      dstImageId: 11,
+      srcX0: 0, srcY0: 0, srcX1: 16, srcY1: 16,
+      dstX0: 0, dstY0: 0, dstX1: 8, dstY1: 8,
+      filter: 1,
+    },
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_BLIT_IMAGE,
+      srcImageId: 10,
+      dstImageId: 11,
+      srcX0: 0, srcY0: 0, srcX1: 16, srcY1: 16,
+      dstX0: 0, dstY0: 0, dstX1: 8, dstY1: 8,
+      filter: 1,
+    },
+  ]);
+  assert.equal(blitGetBglCalls, 1);
+  assert.equal(createBindGroupCalls, 1);
+  assert.equal(ex.getStats().bindGroupCacheHits, 1);
+
+  // 2. Multiple push-constant slot rotations on a graphics pipeline call getBindGroupLayout once
+  const vsPushWgsl = `// WGSL
+var<push_constant> pc: vec4<f32>;
+@vertex fn main() -> @builtin(position) vec4<f32> { return pc; }
+`;
+  const fsWgsl = `// WGSL
+@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
+`;
+  const enc = new TextEncoder();
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: enc.encode(vsPushWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: enc.encode(fsWgsl) },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 20, vsModuleId: 1, fsModuleId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 16, height: 16, colorImageId: 11, clearColor: [0, 0, 0, 1] },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, pipelineId: 20, bindPoint: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, offset: 0, data: new Uint8Array(16) },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, offset: 0, data: new Uint8Array(16).fill(1) },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+  assert.equal(gfxGetBglCalls, 1);
+  ex.destroy();
+});
