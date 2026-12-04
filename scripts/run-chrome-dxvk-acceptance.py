@@ -1647,26 +1647,21 @@ def _start_isolated_xvfb() -> tuple[subprocess.Popen[bytes] | None, str | None]:
         os.close(r_fd)
 
 
-def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> int:
-    from playwright.sync_api import sync_playwright
-
-    script_dir = Path(__file__).resolve().parent
-    jit_root = script_dir.parent
-    swarm_root = jit_root.parent / ".swarm-tmp"
-    runtime_dir = swarm_root / "gui-smoke-runtime" / "runtime"
-    kernel_dir = swarm_root / "gui-smoke-runtime" / "kernel"
-    kernel_dist = (kernel_dir / "dist").resolve()
-
-    initramfs_path, disk_img_path = resolve_live_paths(args.initramfs, args.disk_img)
-    static_assets = build_static_assets(
-        jit_root, swarm_root, runtime_dir, kernel_dir, initramfs_path, disk_img_path
-    )
-
+def create_acceptance_http_server(
+    static_assets: dict[str, tuple[Path, str]],
+    kernel_dist: Path,
+) -> socketserver.ThreadingMixIn:
     bytes_re = re.compile(rb'(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["\'])@lowland/bytes\2')
 
     class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         daemon_threads = True
         allow_reuse_address = True
+
+        def handle_error(self, request, client_address):
+            exc = sys.exc_info()[1]
+            if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                return
+            super().handle_error(request, client_address)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt, *a):
@@ -1687,77 +1682,98 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             self._serve(True)
 
         def _serve(self, send_body: bool):
-            route = self.path.partition("?")[0]
-            rewrite = False
-            if route in static_assets:
-                path, ctype = static_assets[route]
-            elif route.startswith("/kernel/dist/"):
-                rel = route[len("/kernel/dist/"):]
-                cand = (kernel_dist / rel).resolve()
-                if not cand.is_relative_to(kernel_dist) or not cand.is_file():
+            try:
+                route = self.path.partition("?")[0]
+                rewrite = False
+                if route in static_assets:
+                    path, ctype = static_assets[route]
+                elif route.startswith("/kernel/dist/"):
+                    rel = route[len("/kernel/dist/"):]
+                    cand = (kernel_dist / rel).resolve()
+                    if not cand.is_relative_to(kernel_dist) or not cand.is_file():
+                        self.send_error(404)
+                        return
+                    path, ctype = cand, "application/javascript; charset=utf-8"
+                    rewrite = cand.suffix in (".js", ".mjs")
+                else:
                     self.send_error(404)
                     return
-                path, ctype = cand, "application/javascript; charset=utf-8"
-                rewrite = cand.suffix in (".js", ".mjs")
-            else:
-                self.send_error(404)
-                return
-            if not path.is_file():
-                self.send_error(404)
-                return
-            if rewrite:
-                body = bytes_re.sub(rb"\1\2/bytes.js\2", path.read_bytes())
+                if not path.is_file():
+                    self.send_error(404)
+                    return
+                if rewrite:
+                    body = bytes_re.sub(rb"\1\2/bytes.js\2", path.read_bytes())
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    if send_body:
+                        self.wfile.write(body)
+                    return
+                size = path.stat().st_size
+                rng = self.headers.get("Range")
+                if rng and rng.startswith("bytes="):
+                    spec = rng[6:].split(",")[0].strip()
+                    s_part, _, e_part = spec.partition("-")
+                    start = int(s_part) if s_part else 0
+                    end = int(e_part) if e_part else size - 1
+                    if start < 0 or end >= size or start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.end_headers()
+                        return
+                    length = end - start + 1
+                    self.send_response(206)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                    self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    if send_body:
+                        with path.open("rb") as f:
+                            f.seek(start)
+                            rem = length
+                            while rem > 0:
+                                chunk = f.read(min(1024 * 1024, rem))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                rem -= len(chunk)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                if send_body:
-                    self.wfile.write(body)
-                return
-            size = path.stat().st_size
-            rng = self.headers.get("Range")
-            if rng and rng.startswith("bytes="):
-                spec = rng[6:].split(",")[0].strip()
-                s_part, _, e_part = spec.partition("-")
-                start = int(s_part) if s_part else 0
-                end = int(e_part) if e_part else size - 1
-                if start < 0 or end >= size or start > end:
-                    self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.end_headers()
-                    return
-                length = end - start + 1
-                self.send_response(206)
-                self.send_header("Content-Type", ctype)
                 self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-                self.send_header("Content-Length", str(length))
+                self.send_header("Content-Length", str(size))
                 self.end_headers()
                 if send_body:
                     with path.open("rb") as f:
-                        f.seek(start)
-                        rem = length
-                        while rem > 0:
-                            chunk = f.read(min(1024 * 1024, rem))
+                        while True:
+                            chunk = f.read(1024 * 1024)
                             if not chunk:
                                 break
                             self.wfile.write(chunk)
-                            rem -= len(chunk)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(size))
-            self.end_headers()
-            if send_body:
-                with path.open("rb") as f:
-                    while True:
-                        chunk = f.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.close_connection = True
 
-    server = ThreadedHTTPServer(("127.0.0.1", 0), Handler)
+    return ThreadedHTTPServer(("127.0.0.1", 0), Handler)
+
+
+def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> int:
+    from playwright.sync_api import sync_playwright
+
+    script_dir = Path(__file__).resolve().parent
+    jit_root = script_dir.parent
+    swarm_root = jit_root.parent / ".swarm-tmp"
+    runtime_dir = swarm_root / "gui-smoke-runtime" / "runtime"
+    kernel_dir = swarm_root / "gui-smoke-runtime" / "kernel"
+    kernel_dist = (kernel_dir / "dist").resolve()
+
+    initramfs_path, disk_img_path = resolve_live_paths(args.initramfs, args.disk_img)
+    static_assets = build_static_assets(
+        jit_root, swarm_root, runtime_dir, kernel_dir, initramfs_path, disk_img_path
+    )
+
+    server = create_acceptance_http_server(static_assets, kernel_dist)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
