@@ -3615,7 +3615,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         case FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER:
         case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
-          const buf = state.buffers.get(cmd.bufferId);
+          const buf = getBufferFast(cmd.bufferId);
           const dataLen = cmd.data?.byteLength || 0;
           const dstOff = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
           const bufLimit = state.bufferSizes.get(cmd.bufferId) || 0;
@@ -3658,7 +3658,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 const copyCount = Math.min(uploadBytes, alignedLen - leadPad);
                 if (copyCount > 0) {
-                  padded.set(cmd.data.subarray(0, copyCount), leadPad);
+                  padded.set(copyCount === dataLen ? cmd.data : cmd.data.subarray(0, copyCount), leadPad);
                 }
                 device.queue.writeBuffer(buf, alignedOff, padded);
               }
@@ -5154,7 +5154,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const buf = getBufferFast(cmd.bufferId);
           if (buf) {
             const indexFormat = cmd.indexType === 1 ? "uint32" : "uint16";
-            const offset = Math.max(0, cmd.offsetBytes || 0) & (cmd.indexType === 1 ? ~3 : ~1);
+            const align = cmd.indexType === 1 ? 4 : 2;
+            let offset = Number.isFinite(cmd.offsetBytes) ? Math.max(0, Math.trunc(cmd.offsetBytes)) : 0;
+            offset = offset - (offset % align);
             cmdBoundIndexBuffer.buf = buf;
             cmdBoundIndexBuffer.bufferId = cmd.bufferId;
             cmdBoundIndexBuffer.indexFormat = indexFormat;
@@ -6405,7 +6407,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const alignedWriteLen = (shadowPushLen + 3) & ~3;
           const buf = getPushBuffer(pushSlotIndex, alignedWriteLen || alignedEnd);
           if (buf && alignedWriteLen > 0) {
-            device.queue.writeBuffer(buf, 0, copyNonShared(shadowPushData.subarray(0, alignedWriteLen)));
+            device.queue.writeBuffer(buf, 0, shadowPushData.subarray(0, alignedWriteLen));
           }
           if (renderPass && activeGraphicsPipelineEntry) {
             bindPushConstantsIfNeeded(renderPass, activeGraphicsPipelineEntry);
