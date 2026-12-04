@@ -4331,3 +4331,31 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("inspectGeneratedCode validates imports without TextDecoder allocations and rejects reserved names with wrong kind", async () => {
+  const { inspectGeneratedCode } = await import("../Source/Interface/Utils/GeneratedCodeModule.mjs");
+  const origDecode = TextDecoder.prototype.decode;
+  let decodeCalls = 0;
+  TextDecoder.prototype.decode = function (...args) {
+    decodeCalls++;
+    return origDecode.apply(this, args);
+  };
+  try {
+    const valid = makeWasm64Module(0n);
+    inspectGeneratedCode(valid, 1);
+    assert.equal(decodeCalls, 0);
+
+    // Build a module with env.memory imported as kind=0 (function) instead of kind=2 (memory)
+    const badImportModule = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x06, 0x01, 0x60, 0x01, 0x7e, 0x01, 0x7e,
+      0x02, 0x0d, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x00, 0x00,
+      0x03, 0x02, 0x01, 0x00,
+      0x07, 0x06, 0x01, 0x02, 0x62, 0x30, 0x00, 0x01,
+      0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
+    ]);
+    assert.throws(() => inspectGeneratedCode(badImportModule, 1), /unexpected import/);
+  } finally {
+    TextDecoder.prototype.decode = origDecode;
+  }
+});
