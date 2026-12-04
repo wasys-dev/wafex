@@ -1,0 +1,105 @@
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "scripts" / "build-wow64-probe.py"
+
+
+def run_builder(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        text=True,
+        capture_output=True,
+    )
+
+
+class BuildWow64ProbeTests(unittest.TestCase):
+    def test_rejects_invalid_cli_flags_and_ranges(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_exe = str(pathlib.Path(tmp) / "wow64_probe.exe")
+            bad_cases = [
+                (["--output", "   ", "--dry-run"], "--output must be non-empty"),
+                (["--output", out_exe, "--manifest-out", "   ", "--dry-run"], "--manifest-out must be non-empty"),
+                (["--output", out_exe, "--gui", "--d3d9", "--dry-run"], "not allowed with argument"),
+                (["--output", out_exe, "--no-draw", "--dry-run"], "--no-draw requires --d3d9-draw or --d3d11-draw"),
+                (["--output", out_exe, "--hold-ms", "-1", "--dry-run"], "--hold-ms must be between 0 and 4294967295"),
+                (["--output", out_exe, "--hold-ms", "4294967296", "--dry-run"], "--hold-ms must be between 0 and 4294967295"),
+            ]
+            for cli_args, expected_err in bad_cases:
+                res = run_builder(*cli_args)
+                self.assertNotEqual(res.returncode, 0, msg=f"expected failure for {cli_args}")
+                self.assertIn(expected_err, res.stderr, msg=f"stderr mismatch for {cli_args}")
+
+    def test_rejects_directory_output_and_manifest_collision_even_in_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            res_dir_out = run_builder("--output", str(tmp_path), "--dry-run")
+            self.assertNotEqual(res_dir_out.returncode, 0)
+            self.assertIn("--output must not be a directory", res_dir_out.stderr)
+
+            res_dir_manifest = run_builder("--output", str(tmp_path / "probe.exe"), "--manifest-out", str(tmp_path), "--dry-run")
+            self.assertNotEqual(res_dir_manifest.returncode, 0)
+            self.assertIn("--manifest-out must not be a directory", res_dir_manifest.stderr)
+
+            colliding = str(tmp_path / "same.exe")
+            res_collision = run_builder("--output", colliding, "--manifest-out", colliding, "--dry-run")
+            self.assertNotEqual(res_collision.returncode, 0)
+            self.assertIn("--manifest-out must differ from --output", res_collision.stderr)
+
+    def test_dry_run_manifests_for_all_probe_modes(self) -> None:
+        modes = [
+            ([], "WOW64_PROBE_OK", {"gui": False, "d3d9": False, "d3d9Draw": False, "d3d11": False, "d3d11Draw": False, "noDraw": False, "holdMs": 0}),
+            (["--gui"], "WOW64_GUI_PROBE_OK", {"gui": True}),
+            (["--d3d9"], "WOW64_D3D9_PROBE_OK", {"d3d9": True}),
+            (["--d3d9-draw", "--no-draw", "--hold-ms", "250"], "WOW64_D3D9_DRAW_OK", {"d3d9Draw": True, "noDraw": True, "holdMs": 250}),
+            (["--d3d11"], "WOW64_D3D11_PROBE_OK", {"d3d11": True}),
+            (["--d3d11-draw", "--no-draw"], "WOW64_D3D11_DRAW_OK", {"d3d11Draw": True, "noDraw": True}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            for idx, (extra_args, expected_marker, expected_fields) in enumerate(modes):
+                out_exe = tmp_path / f"probe_{idx}.exe"
+                manifest_path = tmp_path / f"manifest_{idx}.json"
+                res = run_builder(
+                    "--output", str(out_exe),
+                    "--manifest-out", str(manifest_path),
+                    "--dry-run",
+                    *extra_args,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertFalse(out_exe.exists())
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["format"], "PE32")
+                self.assertEqual(manifest["machine"], "I386")
+                self.assertEqual(manifest["machineCode"], "0x014c")
+                self.assertEqual(manifest["optionalMagic"], "0x10b")
+                self.assertEqual(manifest["marker"], expected_marker)
+                self.assertTrue(manifest["dryRun"])
+                self.assertEqual(manifest["sizeBytes"], 0)
+                self.assertIsNone(manifest["sha256"])
+                for key, val in expected_fields.items():
+                    self.assertEqual(manifest[key], val, msg=f"mismatch on {key} for {extra_args}")
+
+    def test_missing_tool_override_reports_clear_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_exe = pathlib.Path(tmp) / "probe.exe"
+            env = dict(os.environ)
+            env["CLANG"] = str(pathlib.Path(tmp) / "nonexistent-clang")
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--output", str(out_exe)],
+                text=True,
+                capture_output=True,
+                env=env,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("clang not found or not executable", res.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

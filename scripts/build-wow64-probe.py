@@ -734,6 +734,21 @@ def find_tool(label: str, names: tuple[str, ...], fallbacks: tuple[str, ...] = (
     raise RuntimeError(f"{label} not found (tried {', '.join(names)})")
 
 
+def resolve_marker(args: argparse.Namespace) -> str:
+    """Return the expected stdout success marker for the selected probe mode."""
+    if args.gui:
+        return "WOW64_GUI_PROBE_OK"
+    if args.d3d9_draw:
+        return "WOW64_D3D9_DRAW_OK"
+    if args.d3d9:
+        return "WOW64_D3D9_PROBE_OK"
+    if args.d3d11_draw:
+        return "WOW64_D3D11_DRAW_OK"
+    if args.d3d11:
+        return "WOW64_D3D11_PROBE_OK"
+    return "WOW64_PROBE_OK"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build standalone Win32 (i386) PE32 WoW64 probe executable")
     parser.add_argument("--output", required=True, help="Output .exe path")
@@ -748,19 +763,23 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
-    if args.hold_ms < 0:
-        parser.error("--hold-ms must be >= 0")
+    if not str(args.output).strip():
+        parser.error("--output must be non-empty")
+    if args.manifest_out and not str(args.manifest_out).strip():
+        parser.error("--manifest-out must be non-empty when provided")
+    if args.hold_ms < 0 or args.hold_ms > 0xFFFFFFFF:
+        parser.error("--hold-ms must be between 0 and 4294967295")
     if args.no_draw and not (args.d3d9_draw or args.d3d11_draw):
         parser.error("--no-draw requires --d3d9-draw or --d3d11-draw")
 
     out_path = pathlib.Path(args.output).resolve()
-    if not args.dry_run and out_path.exists() and out_path.is_dir():
+    if out_path.exists() and out_path.is_dir():
         parser.error(f"--output must not be a directory: {out_path}")
     manifest_path = pathlib.Path(args.manifest_out).resolve() if args.manifest_out else None
     if manifest_path is not None:
         if manifest_path.exists() and manifest_path.is_dir():
             parser.error(f"--manifest-out must not be a directory: {manifest_path}")
-        if not args.dry_run and manifest_path == out_path:
+        if manifest_path == out_path:
             parser.error(f"--manifest-out must differ from --output: {manifest_path}")
 
     if not args.dry_run:
@@ -840,13 +859,7 @@ def main() -> None:
             "d3d11Draw": bool(args.d3d11_draw),
             "noDraw": bool(args.no_draw),
             "holdMs": int(args.hold_ms),
-            "marker": (
-                "WOW64_GUI_PROBE_OK" if args.gui
-                else ("WOW64_D3D9_DRAW_OK" if args.d3d9_draw
-                      else ("WOW64_D3D9_PROBE_OK" if args.d3d9
-                            else ("WOW64_D3D11_DRAW_OK" if args.d3d11_draw
-                                  else ("WOW64_D3D11_PROBE_OK" if args.d3d11 else "WOW64_PROBE_OK"))))
-            ),
+            "marker": resolve_marker(args),
             "dryRun": bool(args.dry_run),
             "output": str(out_path),
             "sizeBytes": 0 if out_bytes is None else len(out_bytes),
