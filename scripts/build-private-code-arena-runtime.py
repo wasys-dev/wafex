@@ -1146,6 +1146,7 @@ def patch_compiled_worker_js(worker_text):
         and ("user?.module ?? " in worker_text or "await await_shared_code_cache_ready(" not in worker_text)
         and "supportsPacked" in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
+        and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
     ):
         return worker_text, False
 
@@ -1651,11 +1652,33 @@ const await_shared_code_cache_ready = async (mod) => {
                     },""",
             1,
         )
+    old_start_ack_try = """    try {
+        start(init);
+        retire_active_dynamic_worker();
+    }
+    catch (error) {
+        if (!init.shared_user_prepare || !init.user_copy_status) {
+            retire_active_dynamic_worker();
+            throw error;
+        }"""
+    new_start_ack_try = """    try {
+        start(init);
+        retire_active_generated_code();
+        retire_active_dynamic_worker();
+    }
+    catch (error) {
+        if (!init.shared_user_prepare || !init.user_copy_status) {
+            retire_active_generated_code();
+            retire_active_dynamic_worker();
+            throw error;
+        }"""
+    if old_start_ack_try in patched:
+        patched = patched.replace(old_start_ack_try, new_start_ack_try, 1)
     return patched, True
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 30000" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1886,9 +1909,9 @@ def patch_compiled_index_js(index_text):
                                             }
                                             let packed = globalThis.__fexCodeCacheHostPacked.get(dbName);
                                             const rawDirtyThresh = globalThis.__fexCodeCacheHostPackedDirtyThreshold;
-                                            const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 256;
+                                            const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 2048;
                                             const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
-                                            const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 5000;
+                                            const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 30000;
                                             const nowMs = Date.now();
                                             const needRebuild = !packed
                                                 || packed.forceRebuild

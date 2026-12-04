@@ -5530,3 +5530,86 @@ test("PersistentCodeCache hydrateFromPackedBuffer streams entries without tempor
   assert.equal(deleted.length, 2);
   await cache.close();
 });
+
+test("patch_compiled_worker_js retires shared_code_cache in start_with_shared_ack and fex-browser-runner closes host cache on post-round", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w186-retire-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => {",
+        "    active_generated_code_retires.clear();",
+        "};",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+        "function start_with_shared_ack(init) {",
+        "    try {",
+        "        start(init);",
+        "        retire_active_dynamic_worker();",
+        "    }",
+        "    catch (error) {",
+        "        if (!init.shared_user_prepare || !init.user_copy_status) {",
+        "            retire_active_dynamic_worker();",
+        "            throw error;",
+        "        }",
+        "    }",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+    const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
+    assert.match(workerAfter, /start\(init\);\s*retire_active_generated_code\(\);\s*retire_active_dynamic_worker\(\);/);
+    assert.match(workerAfter, /if \(!init\.shared_user_prepare \|\| !init\.user_copy_status\) \{\s*retire_active_generated_code\(\);/);
+
+    const out2 = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(out2.workerPatched, false);
+
+    const runnerHtml = fs.readFileSync(path.join(repoRoot, "test/fex-browser-runner.html"), "utf8");
+    assert.match(runnerHtml, /if \(phase === "post-round"\) \{[\s\S]*__fexCloseHostCodeCache\?\.\(\);[\s\S]*createPersistentCodeCache/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
