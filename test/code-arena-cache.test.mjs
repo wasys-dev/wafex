@@ -6646,3 +6646,65 @@ test("createGeneratedCodeImports fast-paths repeated invoke and invalidates last
   assert.equal(api.destroy(arenaId), 1);
   adapter.close();
 });
+
+test("PersistentCodeCache onModuleCompiled emits once per key on compile/materialize/set, re-emits after eviction, and swallows throws", async () => {
+  const m0 = makeWasm64Module(41n);
+  const m1 = makeWasm64Module(42n);
+  const h0 = hashWasmBytes(m0);
+  const h1 = hashWasmBytes(m1);
+  const emitted = [];
+  let shouldThrow = true;
+
+  // 1. getOrCompile miss + set() + eviction re-emit + throw safety
+  const cache = createPersistentCodeCache({
+    maxEntries: 1,
+    onModuleCompiled: (key, mod) => {
+      emitted.push([key, mod]);
+      if (shouldThrow) {
+        throw new Error("structured clone failed");
+      }
+    },
+  });
+  await cache.ready;
+
+  const mod0 = cache.getOrCompile(m0);
+  assert.ok(mod0 instanceof WebAssembly.Module);
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0][0], h0);
+
+  // Cache hit must not re-emit; set() on same key must not re-emit while still cached.
+  cache.getOrCompile(m0);
+  cache.set(h0, mod0, m0);
+  assert.equal(emitted.length, 1);
+
+  // Compiling m1 evicts m0 (maxEntries=1); re-compiling m0 afterwards must re-emit.
+  shouldThrow = false;
+  cache.getOrCompile(m1);
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[1][0], h1);
+
+  cache.getOrCompile(m0);
+  assert.equal(emitted.length, 3);
+  assert.equal(emitted[2][0], h0);
+
+  // set() on a fresh key emits once.
+  cache.set("custom-key", mod0);
+  assert.equal(emitted.length, 4);
+  assert.equal(emitted[3][0], "custom-key");
+  await cache.close();
+
+  // 2. materializeEntry from packed/host hydration also invokes onModuleCompiled once.
+  const emittedLazy = [];
+  const lazyCache = createPersistentCodeCache({
+    hydrateFromHost: async () => [{ hash: h0, abiKey: "", bytes: m0 }],
+    onModuleCompiled: (key, mod) => emittedLazy.push([key, mod]),
+  });
+  await lazyCache.ready;
+  assert.equal(emittedLazy.length, 0);
+  assert.ok(lazyCache.getOrCompile(m0) instanceof WebAssembly.Module);
+  assert.equal(emittedLazy.length, 1);
+  assert.equal(emittedLazy[0][0], h0);
+  assert.ok(lazyCache.get(h0) instanceof WebAssembly.Module);
+  assert.equal(emittedLazy.length, 1);
+  await lazyCache.close();
+});

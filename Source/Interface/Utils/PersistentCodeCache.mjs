@@ -272,6 +272,7 @@ export function createPersistentCodeCache({
   maxPendingBytes = undefined,
   batchFlushMs = 16,
   onPersist = null,
+  onModuleCompiled = null,
   hydrateFromHost = null,
   compileModule = (bytes) => new WebAssembly.Module(bytes),
   gcNudger = null,
@@ -295,6 +296,22 @@ export function createPersistentCodeCache({
         : 192 * 1024 * 1024;
   const expectedAbiKey = abiKey ? String(abiKey) : "";
   const mem = new Map();
+  const emittedCompiledHashes = typeof onModuleCompiled === "function" ? new Set() : null;
+
+  function emitModuleCompiled(hashKey, module) {
+    if (!emittedCompiledHashes || closed || !hashKey || module === null || module === undefined) {
+      return;
+    }
+    if (emittedCompiledHashes.has(hashKey)) {
+      return;
+    }
+    emittedCompiledHashes.add(hashKey);
+    try {
+      onModuleCompiled(hashKey, module);
+    } catch {
+      // Ignore callback errors so compilation and caching never fail.
+    }
+  }
 
   function toCacheKey(hash) {
     return expectedAbiKey ? `${expectedAbiKey}:${hash}` : hash;
@@ -839,6 +856,7 @@ export function createPersistentCodeCache({
       const oldestKey = mem.keys().next().value;
       const oldestEntry = mem.get(oldestKey);
       mem.delete(oldestKey);
+      emittedCompiledHashes?.delete(oldestKey);
       if (oldestEntry) {
         totalBytes = Math.max(0, totalBytes - oldestEntry.byteLength);
         subRetainedBytes(oldestEntry);
@@ -1112,6 +1130,7 @@ export function createPersistentCodeCache({
       }
     }
     mem.delete(key);
+    emittedCompiledHashes?.delete(key);
     evictions++;
     if (isCompileError) compileErrors++;
     if (key === lastKey) {
@@ -1167,6 +1186,7 @@ export function createPersistentCodeCache({
     }
     nudger.onCompile(mod);
     releaseEntryBytes(entry);
+    emitModuleCompiled(key, mod);
     return mod;
   }
 
@@ -1286,6 +1306,7 @@ export function createPersistentCodeCache({
     if (canPersist && !closed) {
       persistEntry(hash, owned);
     }
+    emitModuleCompiled(hash, module);
     return module;
   }
 
@@ -1341,6 +1362,7 @@ export function createPersistentCodeCache({
     lastEntry = entry;
     lastLen = -1;
     evictIfNeeded();
+    emitModuleCompiled(key, module);
   }
 
   function clear() {
@@ -1351,6 +1373,7 @@ export function createPersistentCodeCache({
       }
     }
     mem.clear();
+    emittedCompiledHashes?.clear();
     cachedU32Buf = null;
     cachedU32View = null;
     lastKey = null;
@@ -1444,6 +1467,7 @@ export function createPersistentCodeCache({
         }
       }
       mem.clear();
+      emittedCompiledHashes?.clear();
       persistedHashes.clear();
       cachedU32Buf = null;
       cachedU32View = null;
