@@ -88,12 +88,23 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
         "AUDIO_PROBE_WRITE_OK",
         "AUDIO_PROBE_OK",
     ],
+    "startup-split": [
+        "SPLIT_NOOP_LAUNCH",
+        "SPLIT_NOOP_ENTRY",
+        "SPLIT_NOOP_EXIT",
+        "SPLIT_WIN_LAUNCH",
+        "SPLIT_WIN_ENTRY",
+        "SPLIT_WIN_CREATEWIN_OK",
+        "SPLIT_WIN_FIRST_MSG_OK",
+        "SPLIT_WIN_EXIT",
+        "STARTUP_SPLIT_OK",
+    ],
 }
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 CUBE_PROFILES = {"d3d9-cube", "d3d11-cube", "d3d11-scene"}
 PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
-PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe"}
+PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe", "startup-split"}
 
 WOW64_MODE_MARKERS: dict[str, str] = {
     "console": "WOW64_PROBE_OK",
@@ -105,7 +116,7 @@ WOW64_MODE_MARKERS: dict[str, str] = {
 }
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
-_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
+_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64|SPLIT_WIN)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
 _WINESERVER_EXITED_RE = re.compile(
     r"\bDXVK_WINESERVER_EXITED(?:\s+status=(-?\d+)(?:\s+phase=([A-Za-z0-9_-]+))?|=([^\s,;]+))?"
 )
@@ -973,7 +984,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe"],
+        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe", "startup-split"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )

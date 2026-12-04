@@ -2668,3 +2668,46 @@ test("prepare-acceptance-variant.py --inject overwrites existing ext4 symlink wi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --profile startup-split stages pe_noop.exe, pe_win.exe, and profile", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-startup-split-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const dryOut = path.join(tmpDir, "startup-split-dry.ext4");
+    const drySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", dryOut, "--profile", "startup-split", "--dry-run", "--pre-check"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(drySummary.dryRun, true);
+    assert.equal(drySummary.profile, "startup-split");
+    assert.equal(drySummary.builtStartupSplitManifest.dryRun, true);
+    assert.deepEqual(drySummary.plannedWrites, [
+      "/etc/dxvk-runner-profile",
+      "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe",
+      "/tmp/wineprefix/drive_c/windows/system32/pe_win.exe",
+    ]);
+
+    const realOut = path.join(tmpDir, "startup-split-real.ext4");
+    const realSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", realOut, "--profile", "startup-split"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(realSummary.profile, "startup-split");
+    assert.equal(realSummary.builtStartupSplitManifest.format, "PE32+");
+    assert.equal(debugfsCat(realOut, "/etc/dxvk-runner-profile").toString("utf8"), "startup-split\n");
+    const noopBytes = debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe");
+    const winBytes = debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/system32/pe_win.exe");
+    assert.equal(noopBytes.subarray(0, 2).toString("ascii"), "MZ");
+    assert.equal(winBytes.subarray(0, 2).toString("ascii"), "MZ");
+    assert.ok(noopBytes.includes(Buffer.from("SPLIT_NOOP_ENTRY", "ascii")));
+    assert.ok(winBytes.includes(Buffer.from("SPLIT_WIN_FIRST_MSG_OK", "ascii")));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

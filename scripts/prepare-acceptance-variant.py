@@ -34,6 +34,7 @@ PROFILE_DEFAULT_TARGETS = {
     "wow64-probe": "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe",
     "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input_probe.exe",
     "audio-probe": "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe",
+    "startup-split": "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe",
 }
 
 PROFILE_STALE_HYPHEN_PES = {
@@ -573,7 +574,7 @@ def build_profile_pe(
         cmd.append("--dry-run")
     if extra_args:
         cmd.extend(extra_args)
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     if not dry_run:
         validate_pe_file(exe_path, f"built {profile}{suffix} PE")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -610,7 +611,7 @@ def build_external_input_probe(work_tmp: Path, dry_run: bool = False) -> tuple[P
     ]
     if dry_run:
         cmd.append("--dry-run")
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     if not dry_run:
         validate_pe_file(exe_path, "built input-probe --external PE")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -637,11 +638,39 @@ def build_audio_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict
     ]
     if dry_run:
         cmd.append("--dry-run")
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     if not dry_run:
         validate_pe_file(exe_path, "built audio-probe PE")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     return exe_path, manifest
+
+
+def build_startup_split_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, Path, dict]:
+    override = os.environ.get("BUILD_STARTUP_SPLIT_SCRIPT", "").strip()
+    builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-startup-split-probe.py")
+    if not builder.is_file():
+        raise FileNotFoundError(f"Builder script for startup-split not found: {builder}")
+
+    out_dir = work_tmp / "startup-split"
+    noop_path = out_dir / "pe_noop.exe"
+    win_path = out_dir / "pe_win.exe"
+    manifest_path = work_tmp / "startup-split.json"
+    cmd = [
+        "python3",
+        str(builder),
+        "--output-dir",
+        str(out_dir),
+        "--manifest-out",
+        str(manifest_path),
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+    if not dry_run:
+        validate_pe_file(noop_path, "built startup-split pe_noop.exe")
+        validate_pe_file(win_path, "built startup-split pe_win.exe")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return noop_path, win_path, manifest
 
 
 def build_wow64_probe(work_tmp: Path, mode: str = "d3d11", dry_run: bool = False) -> tuple[Path, dict]:
@@ -664,11 +693,39 @@ def build_wow64_probe(work_tmp: Path, mode: str = "d3d11", dry_run: bool = False
         cmd.append(f"--{mode}")
     if dry_run:
         cmd.append("--dry-run")
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     if not dry_run:
         validate_pe_file(exe_path, f"built wow64-probe ({mode}) PE")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     return exe_path, manifest
+
+
+def build_startup_split_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, Path, dict]:
+    override = os.environ.get("BUILD_STARTUP_SPLIT_SCRIPT", "").strip()
+    builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-startup-split-probe.py")
+    if not builder.is_file():
+        raise FileNotFoundError(f"Builder script for startup-split not found: {builder}")
+
+    out_dir = work_tmp / "startup-split"
+    noop_path = out_dir / "pe_noop.exe"
+    win_path = out_dir / "pe_win.exe"
+    manifest_path = work_tmp / "startup-split.json"
+    cmd = [
+        "python3",
+        str(builder),
+        "--output-dir",
+        str(out_dir),
+        "--manifest-out",
+        str(manifest_path),
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+    if not dry_run:
+        validate_pe_file(noop_path, "built startup-split pe_noop.exe")
+        validate_pe_file(win_path, "built startup-split pe_win.exe")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return noop_path, win_path, manifest
 
 
 def main() -> None:
@@ -926,6 +983,7 @@ def main() -> None:
     built_input_probe_manifest = None
     built_audio_probe_manifest = None
     built_wow64_probe_manifest = None
+    built_startup_split_manifest = None
     removed_entries = []
     verified_entries = []
     pre_check_report = None
@@ -952,6 +1010,18 @@ def main() -> None:
                 dry_run=args.dry_run,
             )
             injections.append((built_wow64_pe, PROFILE_DEFAULT_TARGETS["wow64-probe"], "0100755"))
+        if args.profile == "startup-split" and not any(
+            dst_p in (
+                "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe",
+                "/tmp/wineprefix/drive_c/windows/system32/pe_win.exe",
+            )
+            for _, dst_p, _ in injections
+        ):
+            built_noop_pe, built_win_pe, built_startup_split_manifest = build_startup_split_probe(
+                tmp_dir, dry_run=args.dry_run
+            )
+            injections.append((built_noop_pe, "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe", "0100755"))
+            injections.append((built_win_pe, "/tmp/wineprefix/drive_c/windows/system32/pe_win.exe", "0100755"))
         profile_extra_args: list[str] = []
         if args.bcn:
             profile_extra_args.append("--bcn")
@@ -1129,6 +1199,7 @@ def main() -> None:
         "builtInputProbeManifest": built_input_probe_manifest,
         "builtAudioProbeManifest": built_audio_probe_manifest,
         "builtWow64ProbeManifest": built_wow64_probe_manifest,
+        "builtStartupSplitManifest": built_startup_split_manifest,
         "builtProfileManifest": built_profile_manifest,
         "builtNegativeManifest": built_manifest,
         "plannedRemovals": removals,

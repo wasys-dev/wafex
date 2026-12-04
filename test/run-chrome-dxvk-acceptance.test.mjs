@@ -3522,3 +3522,91 @@ print("OK")
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py --profile startup-split validates all 9 startup-split markers", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-startup-split-"));
+  try {
+    const markers = [
+      "SPLIT_NOOP_LAUNCH",
+      "SPLIT_NOOP_ENTRY",
+      "SPLIT_NOOP_EXIT",
+      "SPLIT_WIN_LAUNCH",
+      "SPLIT_WIN_ENTRY",
+      "SPLIT_WIN_CREATEWIN_OK",
+      "SPLIT_WIN_FIRST_MSG_OK",
+      "SPLIT_WIN_EXIT",
+      "STARTUP_SPLIT_OK",
+    ];
+    const passIn = path.join(dir, "pass.json");
+    const passOut = path.join(dir, "pass-summary.json");
+    fs.writeFileSync(
+      passIn,
+      JSON.stringify({
+        result: "PASS",
+        timed_out: false,
+        stalled: false,
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            gpu_presents_delta: 0,
+            markers,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: [...markers, "DXVK_RUNNER_PASS", "::vm-test::pass"].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passIn, "--profile", "startup-split", "--json-out", passOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0, passRes.stderr);
+    const passSummary = JSON.parse(fs.readFileSync(passOut, "utf8"));
+    assert.equal(passSummary.ok, true);
+
+    const failIn = path.join(dir, "fail.json");
+    const failOut = path.join(dir, "fail-summary.json");
+    const missingMarkers = markers.filter((m) => m !== "SPLIT_WIN_FIRST_MSG_OK");
+    fs.writeFileSync(
+      failIn,
+      JSON.stringify({
+        result: "FAIL",
+        timed_out: false,
+        stalled: false,
+        rounds: [
+          {
+            round: 1,
+            result: "FAIL",
+            app_exit: 2,
+            markers: missingMarkers,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: missingMarkers.join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const failRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", failIn, "--profile", "startup-split", "--json-out", failOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(failRes.status, 1);
+    const failSummary = JSON.parse(fs.readFileSync(failOut, "utf8"));
+    assert.equal(failSummary.ok, false);
+    assert.ok(failSummary.failures.some((f) => f.includes("SPLIT_WIN_FIRST_MSG_OK")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
