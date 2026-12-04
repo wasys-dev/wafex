@@ -231,5 +231,20 @@ int main() {
     assert(ProcQuerySrc.find("std::vector") == std::string::npos);
   }
 
+  // 14. GuestAddressSpace Unmap/Protect/SetForkPolicy/CheckLocked overflow & alignment bounds.
+  {
+    assert(AddressSpace.Unmap(0x10001, 0x1000) == -EINVAL);
+    assert(AddressSpace.Unmap(0x10000, 0) == -EINVAL);
+    assert(AddressSpace.Unmap(std::numeric_limits<std::uint64_t>::max() - 0xFFFULL, 0x2000) == -EINVAL);
+    assert(AddressSpace.Protect(0x10000, 0x1000, 0x80000000U) == -EINVAL);
+    assert(AddressSpace.SetWipeOnFork(0x90000, 0x1000, true) == -ENOMEM);
+    assert(AddressSpace.SetDontFork(0x10001, 0x1000, true) == -EINVAL);
+
+    FEXCore::CPU::WasmGuestMemoryGuard Guard;
+    const auto OverflowCheck =
+      AddressSpace.CheckLocked(std::numeric_limits<std::uint64_t>::max() - 0xFFFULL, 0x2000, 0, Guard);
+    assert(OverflowCheck.Kind == FEXCore::CPU::WasmGuestAddressSpace::CheckKind::Unmapped);
+  }
+
   return 0;
 }
