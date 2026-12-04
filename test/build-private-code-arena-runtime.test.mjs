@@ -1389,3 +1389,9 @@ print(json.dumps({
   );
   assert.equal(res.nudgeCount, 2);
 });
+
+test("fex-browser-runner.html forwards msg.stats (including hydrateDebug) in codeCacheStats snapshots", () => {
+  const runnerHtml = fs.readFileSync(RUNNER_HTML, "utf8");
+  assert.match(runnerHtml, /code_cache_stats/);
+  assert.match(runnerHtml, /\.\.\.msg\.stats/);
+});
