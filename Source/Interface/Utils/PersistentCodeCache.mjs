@@ -1202,6 +1202,11 @@ export function createPersistentCodeCache({
       ) {
         entry.module = null;
         entry.lazy = true;
+        if (entry === lastEntry) {
+          lastKey = null;
+          lastEntry = null;
+          lastLen = -1;
+        }
         idleModuleDrops += 1;
         dropped += 1;
         nudger.onRelease();
