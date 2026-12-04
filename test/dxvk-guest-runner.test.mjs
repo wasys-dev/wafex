@@ -259,3 +259,16 @@ test("dxvk-guest-runner.c emits DXVK_APP_EXIT=0 + DXVK_TIMING on startup-split p
   assert.match(src, /DXVK_APP_EXIT=0 elapsed=%ds/);
   assert.match(src, /if \(strcmp\(profile->name, "audio-probe"\) == 0\)\s*\{\s*setenv\("FEX_ALSA_DEBUG", "1", 1\);/);
 });
+
+test("dxvk-guest-runner.c dumps explorer/wineserver /proc/<pid>/stat and /proc/<app_pid>/task/*/stat after two zero d_stime watchdog ticks", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /read_proc_stat_fields\(/);
+  assert.match(src, /dump_watchdog_stall_state\(elapsed, app_pid, exp_pid, ws_pid\)/);
+  assert.match(src, /if \(main_found && mdstime == 0\)/);
+  assert.match(src, /app_zero_d_stime_streak >= 2 && !app_stall_watchdog_dumped/);
+  assert.match(src, /dump_single_proc_stat\(elapsed, "explorer", exp_pid\)/);
+  assert.match(src, /dump_single_proc_stat\(elapsed, "wineserver", ws_pid\)/);
+  assert.match(src, /\[WATCHDOG t=%ds\] role=%s pid=%d st=%c utime=%llu stime=%llu/);
+  assert.match(src, /\[WATCHDOG-TID t=%ds\] pid=%d tid=%s stat=%s/);
+  assert.match(src, /\/proc\/%d\/task\/%s\/stat/);
+});
