@@ -4603,3 +4603,56 @@ test("patch_compiled_worker_js upgrades Wave-170 worker.js (2000 -> 25000, 15000
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("PersistentCodeCache hydrateFromHost at 24576 scale triggers lazyMaterializations and releases retainedBytes cleanly", async () => {
+  const N = 24576;
+  const hostRows = new Array(N);
+  const sampleMods = [];
+  for (let i = 0; i < N; i++) {
+    const bytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]);
+    const hash = hashWasmBytes(bytes);
+    hostRows[i] = { hash, abiKey: "", bytes };
+    if (i < 5) sampleMods.push(bytes);
+  }
+  const persistCalls = [];
+  let compiles = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 24576,
+    maxTotalBytes: 192 * 1024 * 1024,
+    hydrateFromHost: async () => hostRows,
+    onPersist: (batch) => persistCalls.push(batch),
+    compileModule: (b) => {
+      compiles++;
+      return { len: b.byteLength };
+    },
+  });
+  await cache.ready;
+  const sReady = cache.getStats();
+  assert.equal(sReady.hydratedEntries, N);
+  assert.equal(sReady.lazyMaterializations, 0);
+  assert.equal(sReady.compileCount, 0);
+  assert.equal(sReady.retainedBytes, N * 10);
+
+  for (const mod of sampleMods) {
+    cache.getOrCompile(mod);
+  }
+  const sAfter1 = cache.getStats();
+  assert.equal(sAfter1.hits, 5);
+  assert.equal(sAfter1.lazyMaterializations, 5);
+  assert.equal(compiles, 5);
+  assert.equal(sAfter1.retainedBytes, (N - 5) * 10);
+  assert.equal(persistCalls.length, 0);
+
+  // Second lookup hits materialized module without re-materializing
+  for (const mod of sampleMods) {
+    cache.getOrCompile(mod);
+  }
+  const sAfter2 = cache.getStats();
+  assert.equal(sAfter2.hits, 10);
+  assert.equal(sAfter2.lazyMaterializations, 5);
+  assert.equal(compiles, 5);
+
+  await cache.close();
+  assert.equal(cache.getStats().totalBytes, 0);
+  assert.equal(cache.getStats().retainedBytes, 0);
+});
