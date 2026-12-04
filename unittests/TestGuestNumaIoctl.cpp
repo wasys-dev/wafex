@@ -175,6 +175,45 @@ int main() {
            mpHeap64 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
   }
 
+  // 7. GuestSocketIoctl boundary tests: null Frame, SIOCOUTQ/TIOCOUTQ, EFAULT/EBADF, FIONCLEX, 0x54xx/0x89xx edges.
+  {
+    assert(FEXWasmGuestSocketIoctl64(nullptr, 0, SIOCOUTQ, 0) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+    assert(FEXWasmGuestUnhandledIoctl(nullptr, 0, FIOCLEX, 0) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+
+    int sock[2] {-1, -1};
+    assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, sock) == 0);
+    int outq = -1;
+    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCOUTQ, reinterpret_cast<std::uintptr_t>(&outq)) == 0);
+    assert(outq == 0);
+    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCOUTQ, 0) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+    assert(FEXWasmGuestSocketIoctl64(&Frame, sock[0], SIOCATMARK, 0) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+    assert(FEXWasmGuestSocketIoctl64(&Frame, -1, FIOSETOWN, reinterpret_cast<std::uintptr_t>(&outq)) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(EBADF)));
+    ::close(sock[0]);
+    ::close(sock[1]);
+
+    int pfd[2] {-1, -1};
+    assert(::pipe(pfd) == 0);
+    assert(FEXWasmGuestUnhandledIoctl(&Frame, pfd[0], FIONCLEX, 0) == 0);
+    ::close(pfd[0]);
+    ::close(pfd[1]);
+
+    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x5400, 0) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
+    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x54FF, 0) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
+    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x8900, 0) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
+    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, 0x89FF, 0) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
+    assert(FEXWasmGuestUnhandledIoctl(&Frame, 0, _IOC(_IOC_NONE, 'x', 1, 4), 0) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
+  }
+
   std::printf("TestGuestNumaIoctl: all pass\n");
   return 0;
 }
