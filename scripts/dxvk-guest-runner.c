@@ -799,7 +799,8 @@ int main(void) {
   setenv("WINEESYNC", "0", 0);
   setenv("WINEDLLOVERRIDES",
          "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
-         "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,winedbg.exe=",
+         "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,"
+         "spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe=",
          0);
   setenv("FEX_USE_WASM64_WINESERVER", "0", 1);
   setenv("FEX_WL_DEBUG", debug_mode ? "1" : "0", 1);
