@@ -1147,6 +1147,7 @@ def patch_compiled_worker_js(worker_text):
         and ("user?.module ?? " in worker_text or "await await_shared_code_cache_ready(" not in worker_text)
         and "supportsPacked" in worker_text
         and "const compiledModules = d?.compiledModules ?? null;" in worker_text
+        and "onModuleCompiled" in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
         and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
     ):
@@ -1172,6 +1173,7 @@ def patch_compiled_worker_js(worker_text):
             retire_anchor,
             """const active_generated_code_retires = new Set();
 let shared_code_cache;
+const shared_compiled_modules = new Set();
 const get_shared_code_cache = () => {
     if (!shared_code_cache) {
         try {
@@ -1245,6 +1247,22 @@ const get_shared_code_cache = () => {
                     }
                     catch { }
                 },
+                onModuleCompiled: (hash, module) => {
+                    try {
+                        if (!hash || !module || shared_compiled_modules.has(hash))
+                            return;
+                        if (shared_compiled_modules.size >= 4096) {
+                            const oldest = shared_compiled_modules.values().next().value;
+                            if (oldest !== undefined)
+                                shared_compiled_modules.delete(oldest);
+                        }
+                        shared_compiled_modules.add(hash);
+                        if (typeof postMessage === "function") {
+                            postMessage({ type: "code_cache_module_share", dbName: "fex-wasm-code-cache", hash, module });
+                        }
+                    }
+                    catch { }
+                },
             });
         }
         catch {
@@ -1280,6 +1298,7 @@ const emit_code_cache_stats = (cache) => {
         patched = patched.replace(
             retire_clear_anchor,
             """    active_generated_code_retires.clear();
+    shared_compiled_modules.clear();
     if (shared_code_cache) {
         const cache = shared_code_cache;
         shared_code_cache = undefined;

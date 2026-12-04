@@ -250,3 +250,82 @@ print(w1)
   assert.deepEqual(r4, { compiledModules: [["h4", "m4"]] });
   assert.deepEqual(hydratedCalls[2], [["h4", "m4"]]);
 });
+
+test("patch_compiled_worker_js onModuleCompiled posts code_cache_module_share, deduplicates, and catches clone errors", () => {
+  const patchedWorker = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+'''
+w1, ch1 = m.patch_compiled_worker_js(w_stub)
+assert ch1
+print(w1)
+`);
+
+  const startIdx = patchedWorker.indexOf("let shared_code_cache;");
+  const endIdx = patchedWorker.indexOf("// Eagerly start IndexedDB hydration");
+  assert.ok(startIdx >= 0 && endIdx > startIdx);
+  const block = patchedWorker.slice(startIdx, endIdx);
+
+  let capturedOpts = null;
+  const posted = [];
+  let shouldThrow = false;
+  const fn = new Function(
+    "createPersistentCodeCache",
+    "postMessage",
+    "MessageChannel",
+    `${block}\nreturn get_shared_code_cache();`,
+  );
+  fn(
+    (opts) => {
+      capturedOpts = opts;
+      return {};
+    },
+    (msg) => {
+      if (shouldThrow) throw new Error("DataCloneError");
+      posted.push(msg);
+    },
+    class MockMessageChannel {
+      constructor() {
+        this.port1 = { onmessage: null, close() {} };
+        this.port2 = {};
+      }
+    },
+  );
+
+  assert.equal(typeof capturedOpts.onModuleCompiled, "function");
+
+  // 1. Valid compile -> posts code_cache_module_share
+  capturedOpts.onModuleCompiled("hash-a", "mod-a");
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0], {
+    type: "code_cache_module_share",
+    dbName: "fex-wasm-code-cache",
+    hash: "hash-a",
+    module: "mod-a",
+  });
+
+  // 2. Duplicate hash -> deduplicated
+  capturedOpts.onModuleCompiled("hash-a", "mod-a");
+  assert.equal(posted.length, 1);
+
+  // 3. Invalid inputs -> ignored
+  capturedOpts.onModuleCompiled("", "mod-b");
+  capturedOpts.onModuleCompiled("hash-b", null);
+  assert.equal(posted.length, 1);
+
+  // 4. postMessage throws DataCloneError -> swallowed cleanly
+  shouldThrow = true;
+  assert.doesNotThrow(() => {
+    capturedOpts.onModuleCompiled("hash-c", "mod-c");
+  });
+});
