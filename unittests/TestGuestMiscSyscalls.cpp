@@ -435,5 +435,45 @@ int main() {
     assert(SocketSrc.find("std::vector") == std::string::npos);
   }
 
+  // 17. GuestXAttr / GuestXattrAt / GuestXAttrWrite use stack bounce buffers with RAII heap fallback.
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+
+    const std::string XAttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestXAttr.cpp");
+    assert(XAttrSrc.find("constexpr std::size_t kStackXAttrBounceBytes = 512;") != std::string::npos);
+    assert(XAttrSrc.find("std::vector") == std::string::npos);
+
+    const std::string XAttrWriteSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestXAttrWrite.cpp");
+    assert(XAttrWriteSrc.find("constexpr std::size_t kStackXAttrWriteBytes = 512;") != std::string::npos);
+    assert(XAttrWriteSrc.find("std::vector") == std::string::npos);
+
+    const std::string XAttrAtSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestXattrAt.cpp");
+    assert(XAttrAtSrc.find("SelectGuestIOBounceBuffer") != std::string::npos);
+    assert(XAttrAtSrc.find("kGuestIOStackBounceSize") != std::string::npos);
+    assert(XAttrAtSrc.find("std::vector") == std::string::npos);
+
+    std::byte Dummy {};
+    std::byte Stack[512] {};
+    FEX::HLE::GuestIOBounceBuffer Heap {nullptr};
+    assert(FEX::HLE::SelectGuestIOBounceBuffer(0, &Dummy, Stack, sizeof(Stack), Heap) == &Dummy);
+    assert(FEX::HLE::SelectGuestIOBounceBuffer(512, &Dummy, Stack, sizeof(Stack), Heap) == Stack && Heap == nullptr);
+    std::byte* Large = FEX::HLE::SelectGuestIOBounceBuffer(513, &Dummy, Stack, sizeof(Stack), Heap);
+    assert(Large != nullptr && Large != Stack && Heap.get() == Large);
+  }
+
   return 0;
 }
