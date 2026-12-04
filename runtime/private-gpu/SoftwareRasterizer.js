@@ -6,6 +6,70 @@ const IS_LITTLE_ENDIAN = (() => {
   return new Uint8Array(buf)[0] === 4;
 })();
 
+let cachedFb = null;
+let cachedFbBuf = null;
+let cachedFbOff = -1;
+let cachedFbLen = -1;
+let cachedFb32 = null;
+
+function getFb32(fb) {
+  if (
+    !IS_LITTLE_ENDIAN ||
+    !ArrayBuffer.isView(fb) ||
+    (fb.byteOffset & 3) !== 0 ||
+    (fb.byteLength & 3) !== 0
+  ) {
+    return null;
+  }
+  const buf = fb.buffer;
+  const off = fb.byteOffset;
+  const len = fb.byteLength;
+  if (
+    fb === cachedFb &&
+    buf === cachedFbBuf &&
+    off === cachedFbOff &&
+    len === cachedFbLen &&
+    cachedFb32 !== null
+  ) {
+    return cachedFb32;
+  }
+  const u32 = new Uint32Array(buf, off, len >>> 2);
+  cachedFb = fb;
+  cachedFbBuf = buf;
+  cachedFbOff = off;
+  cachedFbLen = len;
+  cachedFb32 = u32;
+  return u32;
+}
+
+let cachedVb = null;
+let cachedVbBuf = null;
+let cachedVbOff = -1;
+let cachedVbLen = -1;
+let cachedVbView = null;
+
+function getVertexDataView(vertexBytes) {
+  const buf = vertexBytes.buffer;
+  const off = vertexBytes.byteOffset;
+  const len = vertexBytes.byteLength;
+  if (
+    vertexBytes === cachedVb &&
+    buf === cachedVbBuf &&
+    off === cachedVbOff &&
+    len === cachedVbLen &&
+    cachedVbView !== null
+  ) {
+    return cachedVbView;
+  }
+  const dv = new DataView(buf, off, len);
+  cachedVb = vertexBytes;
+  cachedVbBuf = buf;
+  cachedVbOff = off;
+  cachedVbLen = len;
+  cachedVbView = dv;
+  return dv;
+}
+
 function clampByte(v) {
   if (!Number.isFinite(v)) return v === Infinity ? 255 : 0;
   const n = Math.round(v * 255);
@@ -13,7 +77,7 @@ function clampByte(v) {
 }
 
 export function clearRgbaBuffer(fb, width, height, viewport, r, g, b, a) {
-  if (!fb || typeof fb.byteLength !== "number" || width <= 0 || height <= 0 || fb.byteLength < width * height * 4) {
+  if (!fb || typeof fb.byteLength !== "number" || !(width > 0) || !(height > 0) || fb.byteLength < width * height * 4) {
     return;
   }
   const cr = clampByte(r);
@@ -26,9 +90,9 @@ export function clearRgbaBuffer(fb, width, height, viewport, r, g, b, a) {
   const vh = viewport ? Math.min(height - vy, Math.max(0, viewport.height | 0)) : height;
   if (vw <= 0 || vh <= 0) return;
 
-  if (IS_LITTLE_ENDIAN && ArrayBuffer.isView(fb) && (fb.byteOffset & 3) === 0 && (fb.byteLength & 3) === 0) {
+  const fb32 = getFb32(fb);
+  if (fb32) {
     const rgba32 = (cr | (cg << 8) | (cb << 16) | (ca << 24)) >>> 0;
-    const fb32 = new Uint32Array(fb.buffer, fb.byteOffset, fb.byteLength >>> 2);
     if (vx === 0 && vw === width) {
       fb32.fill(rgba32, vy * width, (vy + vh) * width);
       return;
@@ -69,22 +133,23 @@ export function drawTrianglesToRgbaBuffer(
   viewport,
   { vertexBytes = null, stride = 0, offset = 0, first = 0, count = 3 } = {},
 ) {
-  if (!fb || typeof fb.byteLength !== "number" || width <= 0 || height <= 0 || fb.byteLength < width * height * 4) {
+  if (!fb || typeof fb.byteLength !== "number" || !(width > 0) || !(height > 0) || fb.byteLength < width * height * 4) {
     return;
   }
   const vx = viewport ? Math.max(0, viewport.x | 0) : 0;
   const vy = viewport ? Math.max(0, viewport.y | 0) : 0;
   const vw = viewport ? Math.min(width - vx, Math.max(0, viewport.width | 0)) : width;
   const vh = viewport ? Math.min(height - vy, Math.max(0, viewport.height | 0)) : height;
-  if (vw <= 0 || vh <= 0 || count < 3) return;
+  if (vw <= 0 || vh <= 0 || !(count >= 3)) return;
 
   let view = null;
   if (vertexBytes != null) {
     if (!vertexBytes.buffer || vertexBytes.buffer.byteLength === 0) {
       return;
     }
-    view = new DataView(vertexBytes.buffer, vertexBytes.byteOffset, vertexBytes.byteLength);
+    view = getVertexDataView(vertexBytes);
   }
+  const fb32 = getFb32(fb);
   const effectiveStride = stride > 0 ? stride : 8;
   const safeOffset = Number.isFinite(offset) && offset >= 0 ? offset : 0;
   const safeFirst = Number.isFinite(first) && first >= 0 ? first : 0;
@@ -95,42 +160,36 @@ export function drawTrianglesToRgbaBuffer(
   const centerY = vy + halfH;
   const viewLen = view ? view.byteLength : 0;
 
-  const readScreenX = (index) => {
-    let nx;
-    if (view) {
-      const byteOff = safeOffset + index * effectiveStride;
-      if (byteOff >= 0 && byteOff + 8 <= viewLen) {
-        nx = view.getFloat32(byteOff, true);
-        return centerX + nx * halfW;
-      }
-    }
-    const mod = index % 3;
-    nx = mod === 0 ? 0.0 : mod === 1 ? -0.5 : 0.5;
-    return centerX + nx * halfW;
-  };
-
-  const readScreenY = (index) => {
-    let ny;
-    if (view) {
-      const byteOff = safeOffset + index * effectiveStride;
-      if (byteOff >= 0 && byteOff + 8 <= viewLen) {
-        ny = view.getFloat32(byteOff + 4, true);
-        return centerY - ny * halfH;
-      }
-    }
-    const mod = index % 3;
-    ny = mod === 0 ? 0.5 : -0.5;
-    return centerY - ny * halfH;
-  };
-
   for (let i = 0; i + 2 < count; i += 3) {
     const idx0 = safeFirst + i;
-    const x0 = readScreenX(idx0);
-    const y0 = readScreenY(idx0);
-    const x1 = readScreenX(idx0 + 1);
-    const y1 = readScreenY(idx0 + 1);
-    const x2 = readScreenX(idx0 + 2);
-    const y2 = readScreenY(idx0 + 2);
+    const off0 = safeOffset + idx0 * effectiveStride;
+    const off1 = off0 + effectiveStride;
+    const off2 = off1 + effectiveStride;
+    let x0, y0, x1, y1, x2, y2;
+    if (view && off0 >= 0 && off0 + 8 <= viewLen) {
+      x0 = centerX + view.getFloat32(off0, true) * halfW;
+      y0 = centerY - view.getFloat32(off0 + 4, true) * halfH;
+    } else {
+      const m0 = idx0 % 3;
+      x0 = centerX + (m0 === 0 ? 0.0 : m0 === 1 ? -0.5 : 0.5) * halfW;
+      y0 = centerY - (m0 === 0 ? 0.5 : -0.5) * halfH;
+    }
+    if (view && off1 >= 0 && off1 + 8 <= viewLen) {
+      x1 = centerX + view.getFloat32(off1, true) * halfW;
+      y1 = centerY - view.getFloat32(off1 + 4, true) * halfH;
+    } else {
+      const m1 = (idx0 + 1) % 3;
+      x1 = centerX + (m1 === 0 ? 0.0 : m1 === 1 ? -0.5 : 0.5) * halfW;
+      y1 = centerY - (m1 === 0 ? 0.5 : -0.5) * halfH;
+    }
+    if (view && off2 >= 0 && off2 + 8 <= viewLen) {
+      x2 = centerX + view.getFloat32(off2, true) * halfW;
+      y2 = centerY - view.getFloat32(off2 + 4, true) * halfH;
+    } else {
+      const m2 = (idx0 + 2) % 3;
+      x2 = centerX + (m2 === 0 ? 0.0 : m2 === 1 ? -0.5 : 0.5) * halfW;
+      y2 = centerY - (m2 === 0 ? 0.5 : -0.5) * halfH;
+    }
 
     const area = edgeFn(x0, y0, x1, y1, x2, y2);
     if (!Number.isFinite(area) || area === 0) continue;
@@ -155,6 +214,37 @@ export function drawTrianglesToRgbaBuffer(
     let w0Row = edgeFn(x1, y1, x2, y2, startPx, startPy) * sign;
     let w1Row = edgeFn(x2, y2, x0, y0, startPx, startPy) * sign;
     let w2Row = edgeFn(x0, y0, x1, y1, startPx, startPy) * sign;
+
+    if (fb32) {
+      let rowPx = minY * width + minX;
+      for (let y = minY; y <= maxY; y++) {
+        let w0 = w0Row;
+        let w1 = w1Row;
+        let w2 = w2Row;
+        let px = rowPx;
+        for (let x = minX; x <= maxX; x++) {
+          if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
+            const b0 = w0 * invArea;
+            const b1 = w1 * invArea;
+            const b2 = w2 * invArea;
+            const r = Math.round(b0 * 255 + b1 * 64 + b2 * 64);
+            const g = Math.round(b0 * 64 + b1 * 255 + b2 * 64);
+            const b = Math.round(b0 * 64 + b1 * 64 + b2 * 255);
+            fb32[px] = (r | (g << 8) | (b << 16) | 0xff000000) >>> 0;
+          }
+          w0 += dx0;
+          w1 += dx1;
+          w2 += dx2;
+          px += 1;
+        }
+        w0Row += dy0;
+        w1Row += dy1;
+        w2Row += dy2;
+        rowPx += width;
+      }
+      continue;
+    }
+
     let rowBaseOff = (minY * width + minX) * 4;
     const rowStrideBytes = width * 4;
 
