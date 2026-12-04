@@ -36,7 +36,7 @@ std::uint64_t ErrorResult(int Error) noexcept {
 }
 
 bool ValidateGuestRange(Core::CpuStateFrame* Frame, std::uint64_t Address, std::size_t Size, std::uint32_t Protection) noexcept {
-  if (Address > UINTPTR_MAX) {
+  if (Address > UINTPTR_MAX || Size > UINTPTR_MAX - Address) {
     return false;
   }
   return FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
@@ -101,6 +101,9 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
     return ErrorResult(EINVAL);
   }
   const std::size_t DescriptorBytes = static_cast<std::size_t>(Nfds) * sizeof(struct pollfd);
+  if (!ValidateGuestRange(Frame, GuestFds, DescriptorBytes, CPU::WasmGuestAddressSpace::Write)) {
+    return ErrorResult(EFAULT);
+  }
   std::array<struct pollfd, FEX::HLE::kGuestPollStackFDCount> StackDescriptors {};
   FEX::HLE::GuestPollHeapAlloc HeapDescriptors {nullptr, &std::free};
   struct pollfd* Descriptors =
@@ -109,9 +112,6 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
     return ErrorResult(ENOMEM);
   }
   if (FEXWasmCopyFromUser(Descriptors, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestFds)), DescriptorBytes) != 0) {
-    return ErrorResult(EFAULT);
-  }
-  if (!ValidateGuestRange(Frame, GuestFds, DescriptorBytes, CPU::WasmGuestAddressSpace::Write)) {
     return ErrorResult(EFAULT);
   }
 

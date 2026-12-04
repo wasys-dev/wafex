@@ -54,10 +54,21 @@ extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyToUser(void* Dest, const void* 
 int main() {
   FEXCore::Core::CpuStateFrame Frame {};
 
-  // 1. Null frame / nfds==0 / null GuestFds fast paths.
+  // 1. Null frame / nfds==0 / null GuestFds / wraparound / RLIMIT_NOFILE fast paths.
   assert(FEXWasmGuestPoll(nullptr, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
   assert(FEXWasmGuestPoll(&Frame, 0xdeadbeefULL, 0, 0) == 0);
   assert(FEXWasmGuestPoll(&Frame, 0, 1, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestPoll(&Frame, UINTPTR_MAX - 3, 1, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestPoll(&Frame, 0x1000ULL, UINT32_MAX, 0) == static_cast<std::uint64_t>(-EINVAL));
+  assert(FEXWasmGuestPipe(&Frame, UINTPTR_MAX - 3) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestPipe2(&Frame, UINTPTR_MAX - 3, O_CLOEXEC) == static_cast<std::uint64_t>(-EFAULT));
+
+  // FEXWasmGuestPipe round-trip.
+  int PlainPipeFds[2] {-1, -1};
+  assert(FEXWasmGuestPipe(&Frame, reinterpret_cast<std::uintptr_t>(PlainPipeFds)) == 0);
+  assert(PlainPipeFds[0] >= 0 && PlainPipeFds[1] >= 0);
+  (void)::close(PlainPipeFds[0]);
+  (void)::close(PlainPipeFds[1]);
 
   // 2. Pipe2 + stack-buffer poll path (nfds <= kGuestPollStackFDCount).
   int PipeFds[2] {-1, -1};
