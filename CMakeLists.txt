@@ -968,7 +968,18 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   endif()
   if(_FEX_WASM_DIR)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat/FEXCore/Config/ConfigValues.inl"
-      "OPT_BASE(bool, General, IS64BIT_MODE, Is64BitMode, false)\nOPT_BASE(bool, General, PROFILESTATS, ProfileStats, false)\n")
+      "OPT_BASE(bool, General, IS64BIT_MODE, Is64BitMode, false)\n"
+      "OPT_BASE(bool, General, PROFILESTATS, ProfileStats, false)\n"
+      "OPT_BASE(bool, General, INTERPRETER_INSTALLED, InterpreterInstalled, false)\n"
+      "OPT_BASE(fextl::string, General, APP_FILENAME, AppFilename, \"\")\n"
+      "OPT_BASE(fextl::string, General, ROOTFS, RootFS, \"\")\n"
+      "OPT_BASE(fextl::string, General, THUNKGUESTLIBS, ThunkGuestLibs, \"\")\n"
+      "OPT_BASE(fextl::string, General, THUNKCONFIG, ThunkConfig, \"\")\n"
+      "OPT_BASE(fextl::string, General, APP_CONFIG_NAME, AppConfigName, \"\")\n"
+      "OPT_BASE(uint64_t, General, SMCCHECKS, SMCChecks, 0)\n"
+      "OPT_BASE(bool, General, NEEDSSECCOMP, NeedsSeccomp, false)\n"
+      "OPT_BASE(bool, General, ENABLECODECACHINGWIP, EnableCodeCaching, false)\n"
+      "#undef OPT_BASE\n")
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat/FEXCore/Config/ConfigOptions.inl" "")
     add_executable(TestWineSehContext
       unittests/TestWineSehContext.cpp
@@ -1004,6 +1015,7 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     target_compile_options(TestGuestStatEmptyPath PRIVATE
       $<$<CXX_COMPILER_ID:GNU>:-Wno-changes-meaning>
       -include x86intrin.h)
+    target_compile_definitions(TestGuestStatEmptyPath PRIVATE ARCHITECTURE_x86_64=1)
     add_test(NAME GuestStatEmptyPath COMMAND TestGuestStatEmptyPath)
   endif()
 
