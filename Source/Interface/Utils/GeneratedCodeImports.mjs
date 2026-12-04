@@ -28,7 +28,7 @@ export function createGeneratedCodeImports({
   if (!Number.isInteger(maxArenas) || maxArenas <= 0 || maxArenas > maxArenaId)
     throw new RangeError("invalid generated code arena capacity");
   const maxBytesBig = BigInt(maxBytes);
-  const hasOnPublishError = typeof onPublishError === "function";
+  let hasOnPublishError = typeof onPublishError === "function";
   const arenas = new Map();
   let nextId = 1;
   let activeInvocations = 0;
@@ -210,6 +210,11 @@ export function createGeneratedCodeImports({
       lastArena = null;
       cachedBuffer = null;
       cachedCapacityBig = 0n;
+      memory = null;
+      helpers = null;
+      codeCache = null;
+      onPublishError = null;
+      hasOnPublishError = false;
     }
   }
 
