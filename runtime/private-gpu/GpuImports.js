@@ -687,7 +687,15 @@ export function createSoftwareRasterBackend({ display, nagaCompile, persistentCa
       });
     },
     destroyContext(ctx) {
-      contexts.delete(ctx.handle);
+      const state = contexts.get(ctx.handle);
+      if (state) {
+        state.shaders.clear();
+        state.programs.clear();
+        state.buffers.clear();
+        state.textures.clear();
+        if (state.vkCommands) state.vkCommands.length = 0;
+        contexts.delete(ctx.handle);
+      }
     },
     destroy() {
       vulkanExecutor?.destroy?.();
@@ -708,7 +716,14 @@ export function createSoftwareRasterBackend({ display, nagaCompile, persistentCa
         }
         switch (cmd.type) {
           case FexGpuOpcode.VIEWPORT:
-            state.viewport = { x: cmd.x, y: cmd.y, width: cmd.width, height: cmd.height };
+            if (state.viewport) {
+              state.viewport.x = cmd.x;
+              state.viewport.y = cmd.y;
+              state.viewport.width = cmd.width;
+              state.viewport.height = cmd.height;
+            } else {
+              state.viewport = { x: cmd.x, y: cmd.y, width: cmd.width, height: cmd.height };
+            }
             break;
           case FexGpuOpcode.CLEAR_COLOR:
             state.clearColor = [cmd.r, cmd.g, cmd.b, cmd.a];
@@ -824,7 +839,6 @@ export function createTraceBackend({ onBatch, onSwapBuffers } = {}) {
       contexts.delete(ctx.handle);
     },
     destroy() {
-      vulkanExecutor?.destroy?.();
       contexts.clear();
     },
     executeBatch(ctx, commands, flags) {
@@ -916,12 +930,12 @@ export function createWebGPUBackend({
     return device.createRenderPipeline({
       layout: "auto",
       vertex: {
-        module: device.createShaderModule({ code: prog.vs }),
+        module: prog.vsModule ?? (prog.vsModule = device.createShaderModule({ code: prog.vs })),
         entryPoint: "main",
         ...(buffers.length > 0 ? { buffers } : {}),
       },
       fragment: {
-        module: device.createShaderModule({ code: prog.fs }),
+        module: prog.fsModule ?? (prog.fsModule = device.createShaderModule({ code: prog.fs })),
         entryPoint: "main",
         targets: [{ format }],
       },
@@ -993,6 +1007,7 @@ export function createWebGPUBackend({
         } else {
           if (cmd.type === FexGpuOpcode.CREATE_SHADER) {
             const src = decoder.decode(cmd.sourceBytes);
+            cmd._decodedSource = src;
             if (/^\s*(?:\/\/\s*WGSL|@vertex|@fragment|@compute)/.test(src)) {
               state.hasWgslShader = true;
             }
@@ -1049,7 +1064,14 @@ export function createWebGPUBackend({
       for (const cmd of commands) {
         switch (cmd.type) {
           case FexGpuOpcode.VIEWPORT:
-            state.viewport = { x: cmd.x, y: cmd.y, width: cmd.width, height: cmd.height };
+            if (state.viewport) {
+              state.viewport.x = cmd.x;
+              state.viewport.y = cmd.y;
+              state.viewport.width = cmd.width;
+              state.viewport.height = cmd.height;
+            } else {
+              state.viewport = { x: cmd.x, y: cmd.y, width: cmd.width, height: cmd.height };
+            }
             if (cmd.width > 0 && cmd.height > 0 && canvas && (canvas.width !== cmd.width || canvas.height !== cmd.height)) {
               canvas.width = cmd.width;
               canvas.height = cmd.height;
@@ -1067,11 +1089,12 @@ export function createWebGPUBackend({
           case FexGpuOpcode.CREATE_SHADER:
             state.shaders.set(cmd.shaderId, {
               shaderType: cmd.shaderType,
-              code: decoder.decode(cmd.sourceBytes),
+              code: cmd._decodedSource ?? decoder.decode(cmd.sourceBytes),
+              module: null,
             });
             break;
           case FexGpuOpcode.CREATE_PROGRAM:
-            state.programs.set(cmd.programId, { vsId: 0, fsId: 0, vs: null, fs: null, pipeline: null, dirtyLayout: false });
+            state.programs.set(cmd.programId, { vsId: 0, fsId: 0, vs: null, fs: null, vsModule: null, fsModule: null, pipeline: null, dirtyLayout: false });
             break;
           case FexGpuOpcode.LINK_PROGRAM: {
             const prog = state.programs.get(cmd.programId) ?? {};
@@ -1081,6 +1104,14 @@ export function createWebGPUBackend({
             const fs = state.shaders.get(cmd.fsId);
             prog.vs = vs?.code ?? null;
             prog.fs = fs?.code ?? null;
+            if (vs && !vs.module && prog.vs && device.createShaderModule) {
+              vs.module = device.createShaderModule({ code: prog.vs });
+            }
+            if (fs && !fs.module && prog.fs && device.createShaderModule) {
+              fs.module = device.createShaderModule({ code: prog.fs });
+            }
+            prog.vsModule = vs?.module ?? null;
+            prog.fsModule = fs?.module ?? null;
             prog.pipeline = buildRenderPipeline(state, prog);
             prog.dirtyLayout = false;
             state.programs.set(cmd.programId, prog);

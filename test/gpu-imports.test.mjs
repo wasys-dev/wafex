@@ -14,6 +14,7 @@ import {
   FexGpuSubmitFlags,
   copyStagingRange,
   createGpuImports,
+  createSoftwareRasterBackend,
   createStagingSlab,
   createWebGL2Backend,
   createWebGPUBackend,
@@ -2037,4 +2038,52 @@ test("normalizeGlslTo300Es handles non-string input and WebGL2 backend guards nu
   assert.equal(shaderSourceCalls, 0);
   backend.destroyContext(ctx);
   backend.destroy();
+});
+
+test("createWebGPUBackend caches GPUShaderModule across repeated LINK_PROGRAM and createSoftwareRasterBackend cleans up on destroyContext", () => {
+  let shaderModuleCount = 0;
+  let pipelineCount = 0;
+  const mockDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: (desc) => {
+      shaderModuleCount += 1;
+      return { desc };
+    },
+    createRenderPipeline: () => {
+      pipelineCount += 1;
+      return {};
+    },
+    createCommandEncoder: () => ({ finish: () => ({}) }),
+    queue: { submit: () => {} },
+  };
+  const wgpu = createWebGPUBackend({ device: mockDevice });
+  const ctx = { handle: 1 };
+  wgpu.createContext(ctx);
+  const enc = new TextEncoder();
+  wgpu.executeBatch(ctx, [
+    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: enc.encode("@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }") },
+    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 2, shaderType: 0x8b30, sourceBytes: enc.encode("@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }") },
+    { type: FexGpuOpcode.CREATE_PROGRAM, programId: 10 },
+    { type: FexGpuOpcode.LINK_PROGRAM, programId: 10, vsId: 1, fsId: 2 },
+    { type: FexGpuOpcode.LINK_PROGRAM, programId: 10, vsId: 1, fsId: 2 },
+  ]);
+  assert.equal(shaderModuleCount, 2); // cached across repeated LINK_PROGRAM
+  assert.equal(pipelineCount, 2);
+  wgpu.destroyContext(ctx);
+  wgpu.destroy();
+
+  const sw = createSoftwareRasterBackend();
+  sw.createContext(ctx);
+  sw.executeBatch(ctx, [
+    { type: FexGpuOpcode.VIEWPORT, x: 0, y: 0, width: 32, height: 32 },
+    { type: FexGpuOpcode.VIEWPORT, x: 1, y: 2, width: 16, height: 16 },
+    { type: FexGpuOpcode.CREATE_SHADER, shaderId: 1, shaderType: 0x8b31, sourceBytes: new Uint8Array(4) },
+  ]);
+  const st = sw.contexts.get(1);
+  assert.deepEqual(st.viewport, { x: 1, y: 2, width: 16, height: 16 });
+  sw.destroyContext(ctx);
+  assert.equal(st.shaders.size, 0);
+  assert.equal(sw.contexts.size, 0);
+  sw.destroy();
 });
