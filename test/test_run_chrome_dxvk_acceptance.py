@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import subprocess
 import sys
@@ -6,6 +7,10 @@ import unittest
 from pathlib import Path
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "run-chrome-dxvk-acceptance.py"
+SPEC = importlib.util.spec_from_file_location("run_chrome_dxvk_acceptance", SCRIPT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
 
 
 class RunChromeDxvkAcceptanceTests(unittest.TestCase):
@@ -394,6 +399,76 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             )
             self.assertEqual(res_bad_rounds.returncode, 2)
             self.assertIn("invalid choice: 0", res_bad_rounds.stderr)
+
+    def test_wow64_probe_all_six_modes_milestone_formatting_and_cli_guard(self) -> None:
+        modes = (
+            ("console", "WOW64_PROBE_OK"),
+            ("gui", "WOW64_GUI_PROBE_OK"),
+            ("d3d9", "WOW64_D3D9_PROBE_OK"),
+            ("d3d11", "WOW64_D3D11_PROBE_OK"),
+            ("d3d9-draw", "WOW64_D3D9_DRAW_OK"),
+            ("d3d11-draw", "WOW64_D3D11_DRAW_OK"),
+        )
+        for _, marker in modes:
+            self.assertIsNotNone(MOD.format_milestone_line(marker, 1.25))
+        self.assertIsNotNone(MOD.format_milestone_line("WOW64_D3D11_DRAW_FAIL=pixel", 2.5))
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            for mode_name, marker in modes:
+                ev_p = td_p / f"{mode_name}.json"
+                out_p = td_p / f"{mode_name}.summary.json"
+                ev_p.write_text(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "result": "PASS",
+                            "page_errors": [],
+                            "rounds": [
+                                {
+                                    "round": 1,
+                                    "result": "PASS",
+                                    "app_exit": 0,
+                                    "markers": [marker],
+                                    "gpu_presents_delta": 0,
+                                    "machine_closed": True,
+                                    "page_errors": [],
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT_PATH),
+                        "--self-test-eval", str(ev_p),
+                        "--profile", "wow64-probe",
+                        "--wow64-mode", mode_name,
+                        "--json-out", str(out_p),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                summary = json.loads(out_p.read_text(encoding="utf-8"))
+                self.assertTrue(summary["ok"])
+                self.assertEqual(summary["wow64_mode"], mode_name)
+
+            res_bad = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--self-test-eval", str(td_p / "console.json"),
+                    "--profile", "d3d9-cube",
+                    "--wow64-mode", "gui",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_bad.returncode, 2)
+            self.assertIn("--wow64-mode requires --profile wow64-probe", res_bad.stderr)
 
 
 if __name__ == "__main__":
