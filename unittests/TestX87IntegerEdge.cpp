@@ -80,5 +80,67 @@ int main() {
   assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 1 &&
          Frame.State.flags[X87FLAG_B_LOC] == 1);
 
+  // 7. Exact boundaries (INT16_MIN, INT16_MAX, INT32_MIN, INT64_MIN): IE=0, PE=0.
+  ResetFlags(Frame);
+  auto Res16Min = EvaluateX87IntegerStore({IntegerBit, SignBit | (Bias + 15)}, X87IntegerStoreSize::Bits16, 0x037F, false);
+  assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits16, Res16Min) ==
+         static_cast<uint64_t>(static_cast<int64_t>(INT16_MIN)));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+
+  ResetFlags(Frame);
+  auto Res16Max = EvaluateX87IntegerStore({uint64_t {0x7fff} << 49, Bias + 14}, X87IntegerStoreSize::Bits16, 0x037F, false);
+  assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits16, Res16Max) == 32767ULL);
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+
+  ResetFlags(Frame);
+  auto Res32Min = EvaluateX87IntegerStore({IntegerBit, SignBit | (Bias + 31)}, X87IntegerStoreSize::Bits32, 0x037F, false);
+  assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits32, Res32Min) ==
+         static_cast<uint64_t>(static_cast<int64_t>(INT32_MIN)));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+
+  ResetFlags(Frame);
+  auto Res64Min = EvaluateX87IntegerStore({IntegerBit, SignBit | (Bias + 63)}, X87IntegerStoreSize::Bits64, 0x037F, false);
+  assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits64, Res64Min) ==
+         static_cast<uint64_t>(INT64_MIN));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+
+  // 8. One-past-boundary overflow (+32768.0 -> int16, +2147483648.0 -> int32) and QNaN: IE=1, PE=0, indefinite.
+  ResetFlags(Frame);
+  auto Res16Over = EvaluateX87IntegerStore({IntegerBit, Bias + 15}, X87IntegerStoreSize::Bits16, 0x037F, false);
+  assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits16, Res16Over) ==
+         static_cast<uint64_t>(static_cast<int64_t>(INT16_MIN)));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+
+  ResetFlags(Frame);
+  auto Res32Over = EvaluateX87IntegerStore({IntegerBit, Bias + 31}, X87IntegerStoreSize::Bits32, 0x037F, false);
+  assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits32, Res32Over) ==
+         static_cast<uint64_t>(static_cast<int64_t>(INT32_MIN)));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+
+  ResetFlags(Frame);
+  auto Res16QNaN = EvaluateX87IntegerStore({IntegerBit | (uint64_t {1} << 62), MaxExponent}, X87IntegerStoreSize::Bits16, 0x037F, false);
+  assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits16, Res16QNaN) ==
+         static_cast<uint64_t>(static_cast<int64_t>(INT16_MIN)));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+
+  // 9. All 4 rounding modes on -2.5 (RNE=-2, Floor=-3, Ceil=-2, Trunc=-2) and -0.0 -> 0.
+  const X87ExtractValue NegTwoPointFive {uint64_t {5} << 61, SignBit | (Bias + 1)};
+  struct RoundCase {
+    uint16_t FCW;
+    int64_t Expected;
+  };
+  for (const auto& RC : {RoundCase {0x037F, -2}, RoundCase {0x077F, -3}, RoundCase {0x0B7F, -2}, RoundCase {0x0F7F, -2}}) {
+    ResetFlags(Frame);
+    auto Res = EvaluateX87IntegerStore(NegTwoPointFive, X87IntegerStoreSize::Bits32, RC.FCW, false);
+    assert(CommitScalarIntegerConversion(&Frame, RC.FCW, X87IntegerStoreSize::Bits32, Res) ==
+           static_cast<uint64_t>(RC.Expected));
+    assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_PE_LOC] == 1);
+  }
+
+  ResetFlags(Frame);
+  auto ResNegZero = EvaluateX87IntegerStore({0, SignBit}, X87IntegerStoreSize::Bits64, 0x037F, false);
+  assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits64, ResNegZero) == 0ULL);
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
+
   return 0;
 }
