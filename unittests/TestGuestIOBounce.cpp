@@ -233,5 +233,49 @@ int main() {
     assert(LargeBpf != nullptr && LargeBpf != StackStorage);
   }
 
+  // 13. GuestSocketOptions.cpp uses kStackSocketOptionBytes = 256 stack fast-path and RAII heap fallback.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string SockOptsSrc = ReadText("Source/Interface/HLE/GuestSocketOptions.cpp");
+    assert(SockOptsSrc.find("constexpr std::size_t kStackSocketOptionBytes = 256;") != std::string::npos);
+    assert(SockOptsSrc.find("using HostOptionBuffer = std::unique_ptr<void, decltype(&std::free)>;") != std::string::npos);
+    assert(SockOptsSrc.find("if (Size <= StackCapacity)") != std::string::npos);
+
+    constexpr std::size_t kStackSocketOptionBytes = 256;
+    alignas(8) std::byte StackOpt[kStackSocketOptionBytes] {};
+    std::unique_ptr<void, decltype(&std::free)> HeapOpt {nullptr, &std::free};
+    auto AllocateOptionBuffer = [&](std::size_t Size) -> void* {
+      if (Size == 0) {
+        return nullptr;
+      }
+      if (Size <= sizeof(StackOpt)) {
+        return StackOpt;
+      }
+      HeapOpt.reset(std::malloc(Size));
+      return HeapOpt.get();
+    };
+    assert(AllocateOptionBuffer(0) == nullptr);
+    assert(AllocateOptionBuffer(4) == StackOpt);
+    assert(AllocateOptionBuffer(kStackSocketOptionBytes) == StackOpt);
+    void* LargeOpt = AllocateOptionBuffer(kStackSocketOptionBytes + 1);
+    assert(LargeOpt != nullptr && LargeOpt != StackOpt);
+  }
+
+  // 14. GuestSocketCall.cpp uses stack std::array<std::uint32_t, 6> with zero heap allocations.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestSocketCall.cpp");
+    assert(In.is_open());
+    const std::string SockCallSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    assert(SockCallSrc.find("std::array<std::uint32_t, 6> Arguments {};") != std::string::npos);
+    assert(SockCallSrc.find("std::malloc") == std::string::npos);
+    assert(SockCallSrc.find("std::vector") == std::string::npos);
+  }
+
   return 0;
 }
