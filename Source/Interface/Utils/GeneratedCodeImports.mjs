@@ -28,6 +28,7 @@ export function createGeneratedCodeImports({
   if (!Number.isInteger(maxArenas) || maxArenas <= 0 || maxArenas > maxArenaId)
     throw new RangeError("invalid generated code arena capacity");
   const maxBytesBig = BigInt(maxBytes);
+  const hasOnPublishError = typeof onPublishError === "function";
   const arenas = new Map();
   let nextId = 1;
   let activeInvocations = 0;
@@ -117,7 +118,7 @@ export function createGeneratedCodeImports({
       record.lastGenLease = lease;
       return BigInt(lease.firstSlot);
     } catch (err) {
-      if (typeof onPublishError === "function") {
+      if (hasOnPublishError) {
         try {
           onPublishError(err, { id, generation, size, count });
         } catch {
@@ -132,11 +133,18 @@ export function createGeneratedCodeImports({
     if (retired) return 0;
     const record = getArenaFast(id);
     if (!record) return 0;
-    const key = generationKey(generation);
-    if (key === undefined) return 0;
-    const lease = key === record.lastGenKey && record.lastGenLease !== null
-      ? record.lastGenLease
-      : record.generations.get(key);
+    let key;
+    let lease;
+    if (generation === record.lastGenRaw && record.lastGenLease !== null) {
+      key = record.lastGenKey;
+      lease = record.lastGenLease;
+    } else {
+      key = generationKey(generation);
+      if (key === undefined) return 0;
+      lease = key === record.lastGenKey && record.lastGenLease !== null
+        ? record.lastGenLease
+        : record.generations.get(key);
+    }
     if (!lease || !record.arena.release(lease)) return 0;
     record.generations.delete(key);
     if (record.lastGenKey === key) {
@@ -156,7 +164,8 @@ export function createGeneratedCodeImports({
       lease = record.lastGenLease;
     } else {
       const key = generationKey(generation);
-      if (key !== undefined && key === record.lastGenKey && record.lastGenLease !== null) {
+      if (key === undefined) throw new TypeError("unknown generated code arena or generation");
+      if (key === record.lastGenKey && record.lastGenLease !== null) {
         lease = record.lastGenLease;
         record.lastGenRaw = generation;
       } else {
