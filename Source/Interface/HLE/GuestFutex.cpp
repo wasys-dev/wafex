@@ -1140,6 +1140,20 @@ uint64_t RunWaitPrepared(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSp
     return ErrorResult(AddressError);
   }
 
+  if (!SharedMode) {
+    // Fast-fail contended private FUTEX_WAIT (-EAGAIN) without acquiring
+    // FutexQueueMutex or bouncing ActiveFutexWaiters across threads.
+    FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+    uint32_t GuestValue {};
+    const int ReadError = ReadFutexWordLocked(Frame, GuestAddress, false, GuestValue, MemoryGuard);
+    if (ReadError != 0) {
+      return ErrorResult(ReadError);
+    }
+    if (GuestValue != ExpectedValue) {
+      return ErrorResult(EAGAIN);
+    }
+  }
+
   WaitGroup Group {};
   Waiter Entry {};
   Entry.Group = &Group;
@@ -1656,13 +1670,6 @@ uint64_t RunFutex(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, ui
     return RunWakeOp(Frame, AddressSpaceIdentity, GuestAddress, GuestAddress2, Operation, Value, TimeoutOrValue2, Value3);
   }
 
-  if (Command == FUTEX_WAKE_BITSET && Value3 == 0) {
-    return ErrorResult(EINVAL);
-  }
-  const int AddressError = ValidateNumericFutexAddress(GuestAddress);
-  if (AddressError != 0) {
-    return ErrorResult(AddressError);
-  }
   const uint32_t WakeBitset = Command == FUTEX_WAKE_BITSET ? Value3 : FUTEX_BITSET_MATCH_ANY;
   return WakeGuestWaiters(Frame, AddressSpaceIdentity, GuestAddress, SharedMode, Value, WakeBitset);
 }
