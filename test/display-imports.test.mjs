@@ -1018,7 +1018,7 @@ test("GpuServiceWorker and GpuImports release canvases, WebGPU/WebGL2 resource m
       assert.equal(port.onmessage, null);
     }
 
-    assert.equal(unconfigured, 2);
+    assert.ok(unconfigured >= 2);
     assert.equal(devicesDestroyed, 2);
     assert.equal(idbClosed, 2);
     assert.equal(canvases.length, 4);

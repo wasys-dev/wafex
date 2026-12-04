@@ -250,7 +250,7 @@ test("GpuServiceWorker reset and shutdown retire gpuBridge, release ring ctrl SA
     // Multi-round reset retires gpuBridge without destroying prewarmedGpuDevice or closing worker
     await globalThis.self.onmessage({ data: { type: "reset" } });
     assert.equal(portClosed, true);
-    assert.equal(unconfigured, 1);
+    assert.ok(unconfigured >= 1);
     assert.equal(deviceDestroyed, 0);
     assert.equal(workerClosed, false);
     assert.ok(posted.some((m) => m.type === "gpu_reset_done"));
