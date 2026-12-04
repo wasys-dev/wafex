@@ -438,7 +438,50 @@ static unsigned long long update_tid_delta(int tid, unsigned long long stime_v) 
   return stime_v;
 }
 
-static void dump_tids(int elapsed, pid_t app_pid, char* main_st_out, unsigned long long* main_stime_out) {
+static int read_proc_stat_fields(const char* stat_path, char* st_out,
+                                 unsigned long long* ut_out, unsigned long long* stime_out,
+                                 char* raw_out, size_t raw_sz) {
+  int fd = open(stat_path, O_RDONLY);
+  if (fd < 0) return 0;
+  char sbuf[512];
+  ssize_t n = read(fd, sbuf, sizeof(sbuf) - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  sbuf[n] = 0;
+
+  if (raw_out && raw_sz > 0) {
+    size_t copy_len = (size_t)n;
+    while (copy_len > 0 && (sbuf[copy_len - 1] == '\n' || sbuf[copy_len - 1] == '\r')) {
+      --copy_len;
+    }
+    if (copy_len >= raw_sz) copy_len = raw_sz - 1;
+    memcpy(raw_out, sbuf, copy_len);
+    raw_out[copy_len] = '\0';
+  }
+
+  char state = '?';
+  unsigned long long ut = 0, stime_v = 0;
+  char* rp = strrchr(sbuf, ')');
+  if (rp && rp[1] == ' ') {
+    state = rp[2];
+    char* p = rp + 4;
+    int field = 4;
+    while (*p && field <= 15) {
+      if (field == 14) ut = strtoull(p, NULL, 10);
+      if (field == 15) { stime_v = strtoull(p, NULL, 10); break; }
+      while (*p && *p != ' ') ++p;
+      while (*p == ' ') ++p;
+      ++field;
+    }
+  }
+  if (st_out) *st_out = state;
+  if (ut_out) *ut_out = ut;
+  if (stime_out) *stime_out = stime_v;
+  return 1;
+}
+
+static void dump_tids(int elapsed, pid_t app_pid, char* main_st_out, unsigned long long* main_stime_out,
+                      unsigned long long* main_d_stime_out, int* main_found_out) {
   char tp[300];
   snprintf(tp, sizeof(tp), "/proc/%d/task", (int)app_pid);
   DIR* td = opendir(tp);
@@ -446,35 +489,17 @@ static void dump_tids(int elapsed, pid_t app_pid, char* main_st_out, unsigned lo
   struct dirent* te;
   while ((te = readdir(td)) != NULL) {
     if (te->d_name[0] < '0' || te->d_name[0] > '9') continue;
-    char sp[360], wp[360], cp[360], sbuf[512], wbuf[128], cbuf[64];
+    char sp[360], wp[360], cp[360], wbuf[128], cbuf[64];
     snprintf(sp, sizeof(sp), "/proc/%d/task/%s/stat", (int)app_pid, te->d_name);
     snprintf(wp, sizeof(wp), "/proc/%d/task/%s/wchan", (int)app_pid, te->d_name);
     snprintf(cp, sizeof(cp), "/proc/%d/task/%s/comm", (int)app_pid, te->d_name);
-    int fd = open(sp, O_RDONLY);
-    if (fd < 0) continue;
-    ssize_t n = read(fd, sbuf, sizeof(sbuf) - 1);
-    close(fd);
-    if (n <= 0) continue;
-    sbuf[n] = 0;
 
     char state = '?';
     unsigned long long ut = 0, stime_v = 0;
-    char* rp = strrchr(sbuf, ')');
-    if (rp && rp[1] == ' ') {
-      state = rp[2];
-      char* p = rp + 4;
-      int field = 4;
-      while (*p && field <= 15) {
-        if (field == 14) ut = strtoull(p, NULL, 10);
-        if (field == 15) { stime_v = strtoull(p, NULL, 10); break; }
-        while (*p && *p != ' ') ++p;
-        while (*p == ' ') ++p;
-        ++field;
-      }
-    }
+    if (!read_proc_stat_fields(sp, &state, &ut, &stime_v, NULL, 0)) continue;
 
     cbuf[0] = '\0';
-    fd = open(cp, O_RDONLY);
+    int fd = open(cp, O_RDONLY);
     if (fd >= 0) {
       ssize_t cn = read(fd, cbuf, sizeof(cbuf) - 1);
       close(fd);
@@ -498,13 +523,51 @@ static void dump_tids(int elapsed, pid_t app_pid, char* main_st_out, unsigned lo
       }
     }
     int tid_num = atoi(te->d_name);
+    unsigned long long d_stime = update_tid_delta(tid_num, stime_v);
     if (tid_num == (int)app_pid) {
       if (main_st_out) *main_st_out = state;
       if (main_stime_out) *main_stime_out = stime_v;
+      if (main_d_stime_out) *main_d_stime_out = d_stime;
+      if (main_found_out) *main_found_out = 1;
     }
-    unsigned long long d_stime = update_tid_delta(tid_num, stime_v);
     log_line("[TID t=%ds] pid=%d tid=%s st=%c comm=%.16s utime=%llu stime=%llu d_stime=%llu wchan=%.32s",
              elapsed, (int)app_pid, te->d_name, state, cbuf[0] ? cbuf : "-", ut, stime_v, d_stime, wbuf);
+  }
+  closedir(td);
+}
+
+static void dump_single_proc_stat(int elapsed, const char* role, pid_t pid) {
+  if (pid <= 0) {
+    log_line("[WATCHDOG t=%ds] role=%s pid=%d st=- stime=0", elapsed, role, (int)pid);
+    return;
+  }
+  char sp[128];
+  snprintf(sp, sizeof(sp), "/proc/%d/stat", (int)pid);
+  char st = '?';
+  unsigned long long ut = 0, stime_v = 0;
+  if (!read_proc_stat_fields(sp, &st, &ut, &stime_v, NULL, 0)) {
+    log_line("[WATCHDOG t=%ds] role=%s pid=%d st=? stime=0", elapsed, role, (int)pid);
+    return;
+  }
+  log_line("[WATCHDOG t=%ds] role=%s pid=%d st=%c utime=%llu stime=%llu",
+           elapsed, role, (int)pid, st, ut, stime_v);
+}
+
+static void dump_watchdog_stall_state(int elapsed, pid_t app_pid, pid_t exp_pid, pid_t ws_pid) {
+  dump_single_proc_stat(elapsed, "explorer", exp_pid);
+  dump_single_proc_stat(elapsed, "wineserver", ws_pid);
+
+  char tp[128];
+  snprintf(tp, sizeof(tp), "/proc/%d/task", (int)app_pid);
+  DIR* td = opendir(tp);
+  if (!td) return;
+  struct dirent* te;
+  while ((te = readdir(td)) != NULL) {
+    if (te->d_name[0] < '0' || te->d_name[0] > '9') continue;
+    char sp[360], raw[512];
+    snprintf(sp, sizeof(sp), "/proc/%d/task/%s/stat", (int)app_pid, te->d_name);
+    if (!read_proc_stat_fields(sp, NULL, NULL, NULL, raw, sizeof(raw))) continue;
+    log_line("[WATCHDOG-TID t=%ds] pid=%d tid=%s stat=%s", elapsed, (int)app_pid, te->d_name, raw);
   }
   closedir(td);
 }
@@ -1221,6 +1284,8 @@ int main(void) {
   int app_status = -1;
   unsigned long long prev_main_stime = (unsigned long long)-1;
   int main_frozen_streak = 0;
+  int app_zero_d_stime_streak = 0;
+  int app_stall_watchdog_dumped = 0;
 
   for (;;) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -1242,7 +1307,19 @@ int main(void) {
       next_proc += 30;
       char mst = '?';
       unsigned long long mstime = 0;
-      dump_tids(elapsed, app_pid, &mst, &mstime);
+      unsigned long long mdstime = 0;
+      int main_found = 0;
+      dump_tids(elapsed, app_pid, &mst, &mstime, &mdstime, &main_found);
+      if (main_found && mdstime == 0) {
+        app_zero_d_stime_streak++;
+        if (app_zero_d_stime_streak >= 2 && !app_stall_watchdog_dumped) {
+          dump_watchdog_stall_state(elapsed, app_pid, exp_pid, ws_pid);
+          app_stall_watchdog_dumped = 1;
+        }
+      } else {
+        app_zero_d_stime_streak = 0;
+        app_stall_watchdog_dumped = 0;
+      }
       if (g_saw_swapchain && mst == 'S' && mstime == prev_main_stime) {
         main_frozen_streak++;
       } else {
