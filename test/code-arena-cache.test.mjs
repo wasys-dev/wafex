@@ -6287,8 +6287,16 @@ test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path 
     assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
     assert.equal(globalThis.__fexCodeCacheHostHydrateStats.sharedHits, 1);
 
-    // Delete h1 (forces rebuild): must unpack packed SAB, exclude h1, include h2, and clear mirror again.
+    // Delete h1 (< 4096 threshold): stays on fast-path without packedRebuilds.
     handle({ type: "code_cache_put", batch: { dbName, ops: [{ hash: "h1", op: "delete" }] } });
+    const r3Fast = await new Promise((resolve) => {
+      handle({ type: "code_cache_hydrate_req", dbName, supportsPacked: true, port: { postMessage: resolve } });
+    });
+    assert.equal(r3Fast.sharedBuffer, r1.sharedBuffer);
+    assert.equal(globalThis.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+
+    // Trigger explicit rebuild: must unpack packed SAB, exclude h1, include h2, and clear mirror again.
+    globalThis.__fexCodeCacheHostPacked.get(dbName).forceRebuild = true;
     const r3 = await new Promise((resolve) => {
       handle({ type: "code_cache_hydrate_req", dbName, supportsPacked: true, port: { postMessage: resolve } });
     });
