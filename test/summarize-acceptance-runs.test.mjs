@@ -2565,3 +2565,55 @@ test("summarize-acceptance-runs.py extracts host_hydrate idbReads, ttlEvictions,
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts x_errors (X Error / BadWindow) into JSON, Failures, and Warnings", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-xerr-"));
+  try {
+    const jsonPath = path.join(dir, "w187a-xerr.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "input-probe",
+        ok: false,
+        app_exit: 1,
+        rounds_count: 1,
+        gpu_presents: 0,
+        failures: ["round 1: app_exit is 1, expected 0"],
+        rounds: [
+          {
+            round: 1,
+            app_exit: 1,
+            gpu_presents: 0,
+            console_tail: [
+              "Round 1: [APP] X Error of failed request:  BadWindow (invalid Window parameter)",
+              "Round 1: [APP]   Major opcode of failed request:  1 (X_CreateWindow)",
+              "Round 1: [APP]   Resource id in failed request:  0x400006",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--markdown-out", mdOut, "--out-json", jsonOut], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.x_errors.length, 1);
+    assert.equal(row.x_errors[0].error, "BadWindow (invalid Window parameter)");
+    assert.equal(row.x_errors[0].major_opcode, "1 (X_CreateWindow)");
+    assert.equal(row.x_errors[0].resource_id, "0x400006");
+    assert.equal(row.x_error_warning.bad_window, true);
+    assert.ok(agg.warnings.some((w) => w.includes("X Error detected: count=1, first=BadWindow")));
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /x_error: `BadWindow \(invalid Window parameter\)` \(opcode=`1 \(X_CreateWindow\)`, resource=`0x400006`\)/);
+    assert.match(md, /## Warnings/);
+    assert.match(md, /X Error detected: count=1, first=BadWindow/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
