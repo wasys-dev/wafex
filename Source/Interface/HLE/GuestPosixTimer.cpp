@@ -103,40 +103,27 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
-bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::size_t Size,
-                        std::uint32_t Protection) noexcept {
-  if (Size == 0) {
-    return true;
-  }
-  return Address <= UINTPTR_MAX && FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
-}
-
-bool CopyFromGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, void* HostDestination,
+bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination,
                    std::size_t Size) noexcept {
-  return ValidateGuestRange(Frame, Address, Size, FEXCore::CPU::WasmGuestAddressSpace::Read) &&
+  return (Size == 0 || Address <= UINTPTR_MAX) &&
          FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
-bool CopyToGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, const void* HostSource,
+bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource,
                  std::size_t Size) noexcept {
-  return ValidateGuestRange(Frame, Address, Size, FEXCore::CPU::WasmGuestAddressSpace::Write) &&
+  return (Size == 0 || Address <= UINTPTR_MAX) &&
          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 
-bool ValidateGuestRange32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::size_t Size,
-                          std::uint32_t Protection) noexcept {
-  return Address <= UINT32_MAX && FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
-}
-
-bool CopyFromGuest32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, void* HostDestination,
+bool CopyFromGuest32(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination,
                      std::size_t Size) noexcept {
-  return ValidateGuestRange32(Frame, Address, Size, FEXCore::CPU::WasmGuestAddressSpace::Read) &&
+  return (Size == 0 || Address <= UINT32_MAX) &&
          FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
-bool CopyToGuest32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, const void* HostSource,
+bool CopyToGuest32(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource,
                    std::size_t Size) noexcept {
-  return ValidateGuestRange32(Frame, Address, Size, FEXCore::CPU::WasmGuestAddressSpace::Write) &&
+  return (Size == 0 || Address <= UINT32_MAX) &&
          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 
