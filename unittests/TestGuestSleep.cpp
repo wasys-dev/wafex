@@ -75,5 +75,41 @@ int main() {
   assert(FEXWasmGuestClockNanosleep(&Frame, CLOCK_MONOTONIC, 0, reinterpret_cast<std::uintptr_t>(&ZeroReq), 0) == 0);
   assert(RefreshCalls == 2);
 
+  // Null Frame and null GuestRequest fail fast with -EFAULT without refresh.
+  assert(FEXWasmGuestNanosleep(nullptr, reinterpret_cast<std::uintptr_t>(&ZeroReq), 0) ==
+         static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestClockNanosleep(nullptr, CLOCK_MONOTONIC, 0, reinterpret_cast<std::uintptr_t>(&ZeroReq), 0) ==
+         static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestNanosleep32(nullptr, reinterpret_cast<std::uintptr_t>(&InvalidReq32), 0) ==
+         static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestClockNanosleep32(nullptr, CLOCK_MONOTONIC, 0, reinterpret_cast<std::uintptr_t>(&InvalidReq32), 0) ==
+         static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestNanosleep(&Frame, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestClockNanosleep(&Frame, CLOCK_MONOTONIC, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestNanosleep32(&Frame, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestClockNanosleep32(&Frame, CLOCK_MONOTONIC, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+
+  // Negative tv_sec / tv_nsec fail with -EINVAL without refresh.
+  timespec NegSec {.tv_sec = -1, .tv_nsec = 0};
+  timespec NegNsec {.tv_sec = 0, .tv_nsec = -1};
+  assert(FEXWasmGuestNanosleep(&Frame, reinterpret_cast<std::uintptr_t>(&NegSec), 0) ==
+         static_cast<std::uint64_t>(-EINVAL));
+  assert(FEXWasmGuestNanosleep(&Frame, reinterpret_cast<std::uintptr_t>(&NegNsec), 0) ==
+         static_cast<std::uint64_t>(-EINVAL));
+  assert(RefreshCalls == 2);
+
+  // 32-bit zero-length sleep and TIMER_ABSTIME (ignoring non-zero GuestRemaining) succeed and refresh.
+  struct {
+    std::int32_t Seconds;
+    std::int32_t Nanoseconds;
+  } ZeroReq32 {.Seconds = 0, .Nanoseconds = 0};
+  assert(FEXWasmGuestNanosleep32(&Frame, reinterpret_cast<std::uintptr_t>(&ZeroReq32), 0) == 0);
+  assert(FEXWasmGuestClockNanosleep32(&Frame, CLOCK_MONOTONIC, 0, reinterpret_cast<std::uintptr_t>(&ZeroReq32), 0) == 0);
+  assert(FEXWasmGuestClockNanosleep(&Frame, CLOCK_MONOTONIC, TIMER_ABSTIME, reinterpret_cast<std::uintptr_t>(&ZeroReq),
+                                    0xdeadbeefULL) == 0);
+  assert(FEXWasmGuestClockNanosleep32(&Frame, CLOCK_MONOTONIC, TIMER_ABSTIME, reinterpret_cast<std::uintptr_t>(&ZeroReq32),
+                                      0xdeadbeefULL) == 0);
+  assert(RefreshCalls == 6);
+
   return 0;
 }
