@@ -1641,6 +1641,30 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["wl_poll_events"]["delta"], 2)
         self.assertIn("- wayland_input:", mod.format_compare_markdown(comp))
 
+    def test_x_error_badwindow_extraction_warning_and_compare(self) -> None:
+        b_log = "\n".join(
+            [
+                "Round 1: [APP] X Error of failed request:  BadWindow (invalid Window parameter)",
+                "Round 1: [APP]   Major opcode of failed request:  1 (X_CreateWindow)",
+                "Round 1: [APP]   Resource id in failed request:  0x400006",
+            ]
+        )
+        o_log = "Round 1: [APP] INPUT_PROBE_OK\n"
+        b_rep = mod.parse_boot_log_text(b_log)
+        o_rep = mod.parse_boot_log_text(o_log)
+        self.assertEqual(b_rep["x_error_count"], 1)
+        self.assertEqual(b_rep["x_errors"][0]["error"], "BadWindow (invalid Window parameter)")
+        self.assertEqual(b_rep["x_errors"][0]["major_opcode"], "1 (X_CreateWindow)")
+        self.assertEqual(b_rep["x_errors"][0]["resource_id"], "0x400006")
+        self.assertTrue(b_rep["x_error_warning"]["bad_window"])
+        self.assertIsNone(o_rep["x_error_warning"])
+        md = mod.format_markdown_report(b_rep)
+        self.assertIn("### X11 Errors (1)", md)
+        self.assertIn("- WARNING: `X Error detected: count=1, first=BadWindow (invalid Window parameter)", md)
+        comp = mod.compare_reports(b_rep, o_rep)
+        self.assertEqual(comp["x_errors"], {"baseline": 1, "optimized": 0, "delta": -1})
+        self.assertIn("- x_errors: `1` -> `0` (delta `-1`)", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -59,6 +59,9 @@ RE_SAMPLE = re.compile(r"\[fex-sample\]\s+(.*)")
 RE_THR = re.compile(r"\[fex-thr\]\s+(.*)")
 RE_MMAP = re.compile(r"\[fex-mmap\]\s+(.*)")
 RE_FEX_WL = re.compile(r"\[fex-wl(?:-guest)?\]\s+(.*)")
+RE_X_ERROR = re.compile(r"\bX Error of failed request:\s*(.+?)\s*$")
+RE_X_ERROR_OPCODE = re.compile(r"\bMajor opcode of failed request:\s*(.+?)\s*$")
+RE_X_ERROR_RESOURCE = re.compile(r"\bResource id in failed request:\s*(.+?)\s*$")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
 RE_WGSL_GPU_WARN = re.compile(
@@ -360,6 +363,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wl_forward_motion = 0
     wl_forward_button = 0
     wl_sids: set[int] = set()
+    x_errors: list[dict[str, Any]] = []
+    current_x_error: dict[str, Any] | None = None
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -756,6 +761,23 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 wl_forward_motion += 1
             elif rest.startswith("ForwardPointerButton "):
                 wl_forward_button += 1
+        if m := RE_X_ERROR.search(line):
+            current_x_error = {
+                "error": m.group(1).strip(),
+                "major_opcode": None,
+                "resource_id": None,
+                "ts_s": ts_s,
+            }
+            if len(x_errors) < 20:
+                x_errors.append(current_x_error)
+        elif current_x_error is not None:
+            if m := RE_X_ERROR_OPCODE.search(line):
+                current_x_error["major_opcode"] = m.group(1).strip()
+            elif m := RE_X_ERROR_RESOURCE.search(line):
+                current_x_error["resource_id"] = m.group(1).strip()
+                current_x_error = None
+            elif not any(tok in line for tok in ("Minor opcode of failed request:", "Serial number of failed request:", "Current serial number in output stream:")):
+                current_x_error = None
 
     slow_sys_list = sorted(slow_by_sys_mod.values(), key=lambda x: (-x["ms"], x["sys"], x["module"]))
     slow_sys_by_nr_list = sorted(slow_by_nr.values(), key=lambda x: (-x["ms"], -x["count"], x["sys"]))
@@ -1050,6 +1072,22 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "startup_split": startup_split_summary,
         "wasm_trap_count": wasm_trap_count,
         "wasm_traps": wasm_trap_frames,
+        "x_error_count": len(x_errors),
+        "x_errors": x_errors,
+        "x_error_warning": (
+            {
+                "x_error": True,
+                "count": len(x_errors),
+                "bad_window": any("BadWindow" in str(e.get("error") or "") for e in x_errors),
+                "message": (
+                    f"X Error detected: count={len(x_errors)}, "
+                    f"first={x_errors[0].get('error')} "
+                    f"(opcode={x_errors[0].get('major_opcode')}, resource={x_errors[0].get('resource_id')})"
+                ),
+            }
+            if x_errors
+            else None
+        ),
         "wayland_input": (
             {
                 "poll_calls": wl_poll_calls,
@@ -1413,6 +1451,10 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     o_traps = _trap_count(optimized)
     if b_traps > 0 or o_traps > 0:
         comp["wasm_traps"] = {"baseline": b_traps, "optimized": o_traps, "delta": o_traps - b_traps}
+    b_xe = int(baseline.get("x_error_count") or len(baseline.get("x_errors") or []))
+    o_xe = int(optimized.get("x_error_count") or len(optimized.get("x_errors") or []))
+    if b_xe > 0 or o_xe > 0:
+        comp["x_errors"] = {"baseline": b_xe, "optimized": o_xe, "delta": o_xe - b_xe}
     b_by_sys = (baseline.get("slow_sys") or {}).get("by_sys") or {}
     o_by_sys = (optimized.get("slow_sys") or {}).get("by_sys") or {}
     if b_by_sys or o_by_sys:
@@ -1676,6 +1718,19 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
         for tf in traps:
             lines.append(f"- `{tf['raw']}`")
+    if report.get("x_errors"):
+        xes = report["x_errors"]
+        lines += [
+            "",
+            f"### X11 Errors ({len(xes)})",
+        ]
+        xw = report.get("x_error_warning")
+        if isinstance(xw, dict) and xw.get("message"):
+            lines.append(f"- WARNING: `{xw['message']}`")
+        for xe in xes:
+            lines.append(
+                f"- `{xe.get('error')}` (opcode=`{xe.get('major_opcode')}`, resource=`{xe.get('resource_id')}`)"
+            )
     if report.get("code_cache_stats") is not None:
         cc = report["code_cache_stats"]
         lines += [
@@ -1850,6 +1905,9 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     wt_comp = comp.get("wasm_traps")
     if isinstance(wt_comp, dict):
         lines.append(f"- wasm_traps: `{wt_comp.get('baseline')}` -> `{wt_comp.get('optimized')}` (delta `{wt_comp.get('delta'):+d}`)")
+    xe_comp = comp.get("x_errors")
+    if isinstance(xe_comp, dict):
+        lines.append(f"- x_errors: `{xe_comp.get('baseline')}` -> `{xe_comp.get('optimized')}` (delta `{xe_comp.get('delta'):+d}`)")
     top3 = comp.get("slow_sys_top3")
     if isinstance(top3, list) and top3:
         lines += [
