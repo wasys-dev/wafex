@@ -97,8 +97,13 @@ struct BorrowedChildDispatch {
 constinit thread_local BorrowedChildDispatch* BorrowedChild {};
 constexpr std::uint64_t BorrowedBlockedSignals = ~std::uint64_t {0};
 
+bool IsForkEnvFlagEnabled(const char* Val) noexcept {
+  return Val != nullptr && Val[0] != '\0' && std::strcmp(Val, "0") != 0 &&
+         std::strcmp(Val, "false") != 0 && std::strcmp(Val, "FALSE") != 0;
+}
+
 bool ShouldTraceFork() noexcept {
-  static const bool TraceFork = std::getenv("FEX_WASM_TRACE_FORK") != nullptr;
+  static const bool TraceFork = IsForkEnvFlagEnabled(std::getenv("FEX_WASM_TRACE_FORK"));
   return TraceFork;
 }
 
