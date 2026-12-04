@@ -63,17 +63,19 @@ export function createMultiWindowCompositor(options = {}) {
     if (!win) {
       return false;
     }
-    win.zIndex = nextZIndex;
-    nextZIndex += 1;
-    if (win.wrapper && win.wrapper.style) {
-      win.wrapper.style.zIndex = String(win.zIndex);
+    if (activeHandle !== handle) {
+      win.zIndex = nextZIndex;
+      nextZIndex += 1;
+      if (win.wrapper && win.wrapper.style) {
+        win.wrapper.style.zIndex = String(win.zIndex);
+      }
+      activeHandle = handle;
+      if (typeof onFocus === "function") {
+        onFocus({ handle });
+      }
     }
     if (win.canvas && typeof win.canvas.focus === "function") {
       win.canvas.focus();
-    }
-    activeHandle = handle;
-    if (typeof onFocus === "function") {
-      onFocus({ handle });
     }
     return true;
   }
@@ -230,7 +232,11 @@ export function createMultiWindowCompositor(options = {}) {
     if (!win) {
       return false;
     }
-    win.title = String(title ?? "");
+    const nextTitle = String(title ?? "");
+    if (win.title === nextTitle) {
+      return true;
+    }
+    win.title = nextTitle;
     if (win.titleEl) {
       win.titleEl.textContent = win.title;
     }
