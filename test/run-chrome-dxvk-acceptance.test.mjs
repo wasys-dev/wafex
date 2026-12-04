@@ -4457,3 +4457,74 @@ test("run-chrome-dxvk-acceptance.py scans top-level console_text and page_errors
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py surfaces packedRebuilds and sharedModuleHits in codeCacheSummary and ACCEPTANCE_TABLE", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-rebuilds-smh-"));
+  try {
+    const evalJson = path.join(dir, "eval.json");
+    const jsonOut = path.join(dir, "summary.json");
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        ok: true,
+        result: "PASS",
+        page_errors: [],
+        codeCacheStats: [
+          {
+            round: 1,
+            phase: "live",
+            hits: 200,
+            misses: 10,
+            sharedModuleHits: 18,
+            hostHydrateStats: { requests: 2, packedRebuilds: 1 },
+          },
+          {
+            round: 2,
+            phase: "live",
+            hits: 500,
+            misses: 2,
+            sharedModuleHits: 95,
+            hostHydrateStats: { requests: 4, packedRebuilds: 3 },
+          },
+        ],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            timed_out: false,
+            stalled: false,
+            page_errors: [],
+            console_text: "AUDIO_PROBE_OPEN_OK\nAUDIO_PROBE_WRITE_OK\nAUDIO_PROBE_OK\nDXVK_APP_EXIT=0\n::vm-test::pass",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "audio-probe", "--json-out", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(summary.codeCacheSummary.packedRebuilds, 3);
+    assert.equal(summary.codeCacheSummary.sharedModuleHits, 95);
+
+    const fmtCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+summary = json.loads(${JSON.stringify(JSON.stringify(summary))})
+print(mod.format_acceptance_table(summary))
+`;
+    const table = execFileSync("python3", ["-c", fmtCheck], { encoding: "utf8" });
+    assert.match(table, /packed_rebuilds=3 shared_mod_hits=95/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
