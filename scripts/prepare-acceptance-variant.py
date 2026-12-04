@@ -1215,6 +1215,17 @@ def main() -> None:
                     dst_cache = f"/tmp/fontconfig-cache/{cache_file.name}"
                     verified_entries.append(write_and_verify_file(out_path, cache_file, dst_cache, "0100644"))
                     fontconfig_cache_files.append(dst_cache)
+                conf_avail = "/usr/share/fontconfig/conf.avail"
+                conf_avail_bak = "/usr/share/fontconfig/conf.avail.bak"
+                if ext4_path_exists(out_path, conf_avail) and not ext4_path_exists(out_path, conf_avail_bak):
+                    run_debugfs_write(
+                        out_path,
+                        [
+                            f'ln "{conf_avail}" "{conf_avail_bak}"',
+                            f'unlink "{conf_avail}"',
+                        ],
+                    )
+                    ensure_ext4_dir(out_path, conf_avail, "040755")
             if fast_wine_x11:
                 x11_file = tmp_dir / "wine-x11-run"
                 x11_file.write_text(FAST_WINE_X11_RUN, encoding="utf-8")
