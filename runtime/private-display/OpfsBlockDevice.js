@@ -611,15 +611,24 @@ export async function createOpfsBlockDevice(options = {}) {
       }
     };
 
-    // Coalesce contiguous dirty pages into single write spans.
+    // Coalesce contiguous dirty pages into single write spans, capped to bound
+    // transient scratch and worker-transfer memory on large flushes.
+    const maxCoalesceRunBytes = Math.max(pageSize * 2, 1024 * 1024);
     const runs = [];
     let currentRun = [entries[0]];
+    let currentRunBytes = entries[0][1].data.byteLength;
     for (let i = 1; i < entries.length; i++) {
-      if (entries[i][0] === currentRun[currentRun.length - 1][0] + 1) {
+      const nextBytes = entries[i][1].data.byteLength;
+      if (
+        entries[i][0] === currentRun[currentRun.length - 1][0] + 1 &&
+        currentRunBytes + nextBytes <= maxCoalesceRunBytes
+      ) {
         currentRun.push(entries[i]);
+        currentRunBytes += nextBytes;
       } else {
         runs.push(currentRun);
         currentRun = [entries[i]];
+        currentRunBytes = nextBytes;
       }
     }
     runs.push(currentRun);
@@ -1328,6 +1337,7 @@ export async function createOpfsBlockDevice(options = {}) {
           inFlightPrefetches.clear();
           inFlightEvictions.clear();
           dirtySectors.clear();
+          coalesceScratch = null;
           lastPageIndex = -1;
           lastPageBuf = null;
           mruTailPageIndex = -1;
