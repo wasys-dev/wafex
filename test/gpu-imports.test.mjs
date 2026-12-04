@@ -2087,3 +2087,105 @@ test("createWebGPUBackend caches GPUShaderModule across repeated LINK_PROGRAM an
   assert.equal(sw.contexts.size, 0);
   sw.destroy();
 });
+
+test("GpuImports WebGL2 guards null createProgram, WebGPUBackend drains vkCommands on error, and ring reset recovers after decode error", () => {
+  // 1. WebGL2 backend ignores null createProgram() (e.g. lost context) without storing null
+  const progCalls = [];
+  const glMock = {
+    createShader: () => null,
+    createProgram: () => null,
+    attachShader: () => {},
+    linkProgram: () => {},
+    useProgram: (p) => progCalls.push(p),
+  };
+  const glBackend = createWebGL2Backend({ gl: glMock });
+  const glCtx = { handle: 1 };
+  glBackend.createContext(glCtx);
+  glBackend.executeBatch(glCtx, [
+    { type: FexGpuOpcode.CREATE_PROGRAM, programId: 42 },
+    { type: FexGpuOpcode.USE_PROGRAM, programId: 42 },
+  ]);
+  assert.deepEqual(progCalls, [null]);
+  glBackend.destroy();
+
+  // 2. WebGPUBackend drains glCommands even when glFallback.executeBatch throws, so next batch does not replay failed commands
+  let glFail = true;
+  let viewportCalls = 0;
+  const wgpu = createWebGPUBackend({
+    device: {
+      createShaderModule: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+      createCommandEncoder: () => ({ finish: () => ({}) }),
+    },
+    gl: {
+      viewport() {
+        viewportCalls++;
+        if (glFail) throw new Error("gl boom");
+      },
+    },
+  });
+  const wgCtx = { handle: 1 };
+  wgpu.createContext(wgCtx);
+  assert.throws(
+    () =>
+      wgpu.executeBatch(wgCtx, [
+        { type: FexGpuOpcode.VIEWPORT, x: 0, y: 0, width: 16, height: 16 },
+        { type: FexGpuOpcode.VIEWPORT, x: 0, y: 0, width: 32, height: 32 },
+      ]),
+    /gl boom/,
+  );
+  assert.equal(viewportCalls, 1);
+  glFail = false;
+  viewportCalls = 0;
+  wgpu.executeBatch(wgCtx, [{ type: FexGpuOpcode.VIEWPORT, x: 0, y: 0, width: 64, height: 64 }]);
+  assert.equal(viewportCalls, 1); // previous failed glCommands were drained
+  wgpu.destroy();
+
+  // 3. Ring reset recovery: after decodeRingRange error (-22), resetting readOffset == writeOffset recovers cleanly
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+  const dv = new DataView(memory.buffer);
+  const ringPtr = 1024;
+  const dataBytes = 128;
+  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
+  dv.setUint32(ringPtr + 0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(ringPtr + 4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(ringPtr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(ringPtr + 12, dataBytes, true);
+  dv.setUint32(ringPtr + 16, 0, true);
+  dv.setUint32(ringPtr + 20, 0, true);
+  dv.setUint32(ringPtr + 24, 0, true);
+  dv.setUint32(ringPtr + 28, 0, true);
+
+  let batches = 0;
+  const gpu = createGpuImports({
+    memory,
+    backend: {
+      kind: "mock",
+      createContext() {},
+      destroyContext() {},
+      executeBatch() {
+        batches++;
+      },
+    },
+  });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
+  assert.ok(ctx > 0);
+  // Write bad packet at offset 0 -> -EINVAL
+  writeHeader(dv, ringPtr + FEX_GPU_RING_HEADER_BYTES, 0x7fff, 8);
+  assert.equal(api.submit(ctx, 8, FexGpuSubmitFlags.NONE), -22);
+  // Reset ring readOffset = 8, writeOffset = 8 -> submit_seq advances and next valid packet succeeds
+  dv.setUint32(ringPtr + 16, 8, true);
+  assert.equal(api.submit(ctx, 8, FexGpuSubmitFlags.NONE), 0);
+  writeHeader(dv, ringPtr + FEX_GPU_RING_HEADER_BYTES + 8, FexGpuOpcode.CLEAR, 16);
+  assert.equal(api.submit(ctx, 24, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(batches, 1);
+  gpu.retire();
+});
