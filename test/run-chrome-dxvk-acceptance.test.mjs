@@ -3488,3 +3488,37 @@ print(json.dumps(defaults))
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py HTTP server suppresses benign BrokenPipeError on early client disconnect", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-http-broken-pipe-"));
+  try {
+    const bigFile = path.join(dir, "big.bin");
+    fs.writeFileSync(bigFile, Buffer.alloc(4 * 1024 * 1024, 0x41));
+    const pyCheck = `
+import importlib.util, socket, threading, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+srv = mod.create_acceptance_http_server({"/big.bin": (Path(${JSON.stringify(bigFile)}), "application/octet-stream")}, Path(${JSON.stringify(dir)}))
+port = srv.server_address[1]
+t = threading.Thread(target=srv.serve_forever, daemon=True)
+t.start()
+try:
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(b"GET /big.bin HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n")
+        s.recv(128)
+    time.sleep(0.15)
+finally:
+    srv.shutdown()
+    srv.server_close()
+print("OK")
+`;
+    const res = spawnSync("python3", ["-c", pyCheck], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), "OK");
+    assert.equal(res.stderr.trim(), "");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -267,3 +267,75 @@ test("GpuServiceWorker reset and shutdown retire gpuBridge, release ring ctrl SA
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker caches Int32Array ctrl views per SharedArrayBuffer across interleaved threads", async () => {
+  const origSelf = globalThis.self;
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, "navigator")?.value;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+
+  let attachedPort = null;
+  globalThis.self = {
+    location: { href: "http://127.0.0.1/runtime/private-gpu/GpuServiceWorker.js" },
+    postMessage: () => {},
+    close: () => {},
+  };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { gpu: undefined } });
+  globalThis.OffscreenCanvas = class {
+    constructor(w, h) { this.width = w; this.height = h; }
+    getContext() { return null; }
+  };
+  globalThis.fetch = async () => { throw new Error("no wasm"); };
+
+  try {
+    const modUrl = new URL(`../runtime/private-gpu/GpuServiceWorker.js?t=${Date.now()}_cache`, import.meta.url);
+    await import(modUrl.href);
+
+    const port = {
+      onmessage: null,
+      start: () => {},
+      close: () => {},
+    };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port } });
+    attachedPort = port;
+
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const hdr = new DataView(mem.buffer, 1024, 32);
+    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(8, 32, true);
+    hdr.setUint32(12, 4096 - 32, true);
+    const ctrlA = new Int32Array(new SharedArrayBuffer(16));
+    const ctrlB = new Int32Array(new SharedArrayBuffer(16));
+
+    port.onmessage({
+      data: { op: "context_create", dispHandle: 1, cmdRingPtr: 1024n, cmdRingBytes: 4096, stagingPtr: 8192n, stagingBytes: 4096, memory: mem, ctrl: ctrlA.buffer },
+    });
+    const ctxHandle = Atomics.load(ctrlA, 1);
+    assert.ok(ctxHandle > 0);
+
+    // Interleaved empty submits from thread A and thread B
+    for (let i = 0; i < 4; i++) {
+      Atomics.store(ctrlA, 0, 0);
+      port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 0, flags: 0, ctrl: ctrlA.buffer } });
+      assert.equal(Atomics.load(ctrlA, 0), 1);
+      assert.equal(Atomics.load(ctrlA, 1), 0);
+
+      Atomics.store(ctrlB, 0, 0);
+      port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 0, flags: 0, ctrl: ctrlB.buffer } });
+      assert.equal(Atomics.load(ctrlB, 0), 1);
+      assert.equal(Atomics.load(ctrlB, 1), 0);
+    }
+
+    port.onmessage({ data: { op: "context_destroy", ctxHandle, ctrl: ctrlA.buffer } });
+    assert.equal(Atomics.load(ctrlA, 1), 0);
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    if (attachedPort) attachedPort.onmessage = null;
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});

@@ -5,6 +5,7 @@
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/UserMemory.h"
 
+#include <array>
 #include <cerrno>
 #include <climits>
 #include <cstddef>
@@ -72,8 +73,10 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollWait(
   if (Count > std::numeric_limits<std::size_t>::max() / sizeof(struct epoll_event)) {
     return ErrorResult(EINVAL);
   }
-  const std::size_t HostBufferSize = Count * sizeof(struct epoll_event);
-  auto* HostEvents = static_cast<struct epoll_event*>(std::malloc(HostBufferSize));
+  std::array<struct epoll_event, FEX::HLE::EpollInternal::kGuestEpollStackEventCount> StackEvents {};
+  FEX::HLE::EpollInternal::GuestEpollHeapAlloc HeapEvents {nullptr, &std::free};
+  auto* HostEvents =
+    FEX::HLE::EpollInternal::SelectGuestEpollBuffer(Count, StackEvents.data(), StackEvents.size(), HeapEvents);
   if (HostEvents == nullptr) {
     return ErrorResult(ENOMEM);
   }
@@ -83,26 +86,21 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollWait(
   const int Result = ::epoll_wait(EpollFD, HostEvents, MaxEvents, Timeout);
   if (Result == -1) {
     const int Error = errno;
-    std::free(HostEvents);
     return ErrorResult(Error);
   }
   if (Result > MaxEvents) {
-    std::free(HostEvents);
     return ErrorResult(EIO);
   }
   if (Result == 0) {
-    std::free(HostEvents);
     return 0;
   }
 
   const std::size_t ReturnedCount = static_cast<std::size_t>(Result);
   if (ReturnedCount > std::numeric_limits<std::size_t>::max() / sizeof(LinuxX64EpollEvent)) {
-    std::free(HostEvents);
     return ErrorResult(EOVERFLOW);
   }
   const std::size_t GuestBufferSize = ReturnedCount * sizeof(LinuxX64EpollEvent);
   if (GuestBufferSize > std::numeric_limits<std::uint64_t>::max() - GuestEvents) {
-    std::free(HostEvents);
     return ErrorResult(EFAULT);
   }
 
@@ -118,6 +116,5 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollWait(
   }
 
   const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestEvents)), HostEvents, GuestBufferSize);
-  std::free(HostEvents);
   return CopyError == 0 ? static_cast<std::uint64_t>(Result) : ErrorResult(CopyError);
 }

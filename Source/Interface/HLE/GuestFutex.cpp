@@ -498,10 +498,6 @@ int GetFutexWordPointerLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Gues
     return 0;
   }
 
-  const auto Access = AddressSpace->CheckLocked(GuestAddress, sizeof(uint32_t), RequiredProtection, MemoryGuard);
-  if (Access.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None) {
-    return EFAULT;
-  }
   const auto Translation = AddressSpace->TranslateLocked(GuestAddress, sizeof(uint32_t), RequiredProtection, MemoryGuard);
   if (Translation.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None || Translation.Length < sizeof(uint32_t) ||
       Translation.HostAddress > UINTPTR_MAX) {
@@ -736,6 +732,9 @@ bool CanRunPIRequeueOperation(const PIFutexAddressRecord* SourceRecord,
 
 int CheckPIRegistrationForWaitLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSpaceIdentity, uint64_t GuestAddress,
                                      uint32_t GuestValue, const FEXCore::CPU::WasmGuestMemoryGuard& MemoryGuard) noexcept {
+  if (PIFutexAddresses == nullptr) {
+    return 0;
+  }
 #if defined(ARCHITECTURE_wasm64)
   auto* AddressSpace = Frame->WasmAddressSpace;
   if (AddressSpace == nullptr || !AddressSpace->PermissionsEnabledLocked(MemoryGuard)) {
@@ -778,6 +777,9 @@ int CheckPIRegistrationForWaitLocked(FEXCore::Core::CpuStateFrame* Frame, uint64
 
 int CheckPIQueueOperationLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSpaceIdentity, uint64_t GuestAddress,
                                 bool Mutation, const FEXCore::CPU::WasmGuestMemoryGuard& MemoryGuard) noexcept {
+  if (PIFutexAddresses == nullptr) {
+    return 0;
+  }
 #if defined(ARCHITECTURE_wasm64)
   auto* AddressSpace = Frame->WasmAddressSpace;
   if (AddressSpace == nullptr || !AddressSpace->PermissionsEnabledLocked(MemoryGuard)) {
@@ -856,7 +858,7 @@ uint64_t WakeGuestWaiters(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressS
     return 0;
   }
   int PIError {};
-  {
+  if (PIFutexAddresses != nullptr) {
     FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
     PIError = CheckPIQueueOperationLocked(Frame, AddressSpaceIdentity, GuestAddress, false, MemoryGuard);
   }
@@ -1047,7 +1049,7 @@ uint64_t RunRequeue(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestSource, u
     }
   }
 
-  {
+  if (PIFutexAddresses != nullptr) {
     FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
     const int SourcePIError =
       CheckPIQueueOperationLocked(Frame, AddressSpaceIdentity, GuestSource, true, MemoryGuard);

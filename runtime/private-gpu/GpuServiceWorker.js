@@ -353,19 +353,20 @@ async function ensureInitialized() {
 // Start prewarming immediately on worker startup.
 void ensureInitialized();
 
-let lastCtrlSab = null;
-let lastCtrlView = null;
+let ctrlViewCache = new WeakMap();
+
+function getCtrlView(sab) {
+  let view = ctrlViewCache.get(sab);
+  if (!view) {
+    view = new Int32Array(sab);
+    ctrlViewCache.set(sab, view);
+  }
+  return view;
+}
 
 function handleRpc(bridge, req) {
   if (!req || !req.ctrl || req.ctrl.byteLength < 8) return;
-  let ctrl;
-  if (req.ctrl === lastCtrlSab && lastCtrlView !== null) {
-    ctrl = lastCtrlView;
-  } else {
-    ctrl = new Int32Array(req.ctrl);
-    lastCtrlSab = req.ctrl;
-    lastCtrlView = ctrl;
-  }
+  const ctrl = getCtrlView(req.ctrl);
   let rc = -22;
   try {
     const fns = bridge.imports.fex_gpu_v1;
@@ -385,8 +386,7 @@ function handleRpc(bridge, req) {
         break;
       case "context_destroy":
         rc = fns.context_destroy(req.ctxHandle);
-        lastCtrlSab = null;
-        lastCtrlView = null;
+        ctrlViewCache.delete(req.ctrl);
         break;
       default:
         rc = -22;
@@ -468,10 +468,7 @@ self.onmessage = async (event) => {
       if (!ev.data) return;
       if (shuttingDown || !gpuBridge) {
         if (ev.data.ctrl) {
-          const ctrl =
-            ev.data.ctrl === lastCtrlSab && lastCtrlView !== null
-              ? lastCtrlView
-              : new Int32Array(ev.data.ctrl);
+          const ctrl = getCtrlView(ev.data.ctrl);
           Atomics.store(ctrl, 1, -19);
           Atomics.store(ctrl, 0, 1);
           Atomics.notify(ctrl, 0);
@@ -495,8 +492,7 @@ self.onmessage = async (event) => {
       } catch {}
     }
     attachedPorts.clear();
-    lastCtrlSab = null;
-    lastCtrlView = null;
+    ctrlViewCache = new WeakMap();
     initPromise = null;
     try {
       activeWebgpuCtx?.unconfigure?.();
@@ -539,8 +535,7 @@ self.onmessage = async (event) => {
         } catch {}
       }
       attachedPorts.clear();
-      lastCtrlSab = null;
-      lastCtrlView = null;
+      ctrlViewCache = new WeakMap();
       initPromise = null;
       prewarmedNagaCompile = undefined;
       try {
