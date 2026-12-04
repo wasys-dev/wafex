@@ -532,3 +532,70 @@ print(json.dumps({
   assert.equal(res.hasPublishTrigger, true);
   assert.equal(res.hasIncrementalCall, true);
 });
+
+test("PersistentCodeCache hydrateIncremental shares compiledModules without duplicating bytes and host modMap preserves hot blocks", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const modBytes1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const modBytes2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
+  const h1 = hashWasmBytes(modBytes1);
+  const h2 = hashWasmBytes(modBytes2);
+  const mod1 = new WebAssembly.Module(modBytes1);
+  const mod2 = new WebAssembly.Module(modBytes2);
+
+  const cache = createPersistentCodeCache({
+    maxEntries: 16,
+    hydrateFromHost: async () => [{ hash: h1, abiKey: "", bytes: modBytes1 }],
+  });
+  await cache.ready;
+  assert.equal(cache.getStats().totalBytes, modBytes1.length);
+
+  // Sharing compiledModules for existing lazy entry (h1) releases its raw bytes;
+  // sharing compiledModules for unseen entry (h2) adds 0 raw bytes.
+  cache.hydrateIncremental({
+    compiledModules: [
+      [h1, mod1],
+      [h2, mod2],
+    ],
+  });
+  const st = cache.getStats();
+  assert.equal(st.retainedBytes, 0);
+  assert.equal(st.totalBytes, modBytes1.length);
+  assert.equal(st.entries, 2);
+  assert.equal(cache.getOrCompile(modBytes1), mod1);
+  assert.equal(cache.getOrCompile(modBytes2), mod2);
+  assert.equal(cache.getStats().sharedModuleHits, 2);
+  await cache.close();
+
+  const { execFileSync } = await import("node:child_process");
+  const pyOut = execFileSync(
+    "python3",
+    [
+      "-c",
+      `import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", "scripts/build-private-code-arena-runtime.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+stub = '''switch (message.type) {
+                        case "worker_exit": {
+                            break;
+                        }
+}'''
+i1, ch1 = m.patch_compiled_index_js(stub)
+i2, ch2 = m.patch_compiled_index_js(i1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": i1 == i2,
+    "hasModHits": "modMap.__hits" in i1,
+    "hasHitProbe": "if (++probed >= 16)" in i1,
+}))`,
+    ],
+    { encoding: "utf8" },
+  );
+  const res = JSON.parse(pyOut);
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.hasModHits, true);
+  assert.equal(res.hasHitProbe, true);
+});

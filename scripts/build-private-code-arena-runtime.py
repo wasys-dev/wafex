@@ -1186,6 +1186,7 @@ def patch_compiled_worker_js(worker_text):
         and "const compiledModules = d?.compiledModules ?? null;" in worker_text
         and "onModuleCompiled" in worker_text
         and "maybe_rehydrate_shared_code_cache" in worker_text
+        and "shared_compiled_modules.size >= 4096" not in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
         and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
         and ("createAudioImports({" not in worker_text or "sharedRegistrySab" in worker_text)
@@ -1292,7 +1293,7 @@ const get_shared_code_cache = () => {
                     try {
                         if (!hash || !module || shared_compiled_modules.has(hash))
                             return;
-                        if (shared_compiled_modules.size >= 4096) {
+                        if (shared_compiled_modules.size >= 6144) {
                             const oldest = shared_compiled_modules.values().next().value;
                             if (oldest !== undefined)
                                 shared_compiled_modules.delete(oldest);
@@ -1714,7 +1715,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                     try {
                         if (!hash || !module || shared_compiled_modules.has(hash))
                             return;
-                        if (shared_compiled_modules.size >= 4096) {
+                        if (shared_compiled_modules.size >= 6144) {
                             const oldest = shared_compiled_modules.values().next().value;
                             if (oldest !== undefined)
                                 shared_compiled_modules.delete(oldest);
@@ -1728,6 +1729,8 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                 },""",
                 1,
             )
+    if "shared_compiled_modules.size >= 4096" in patched:
+        patched = patched.replace("shared_compiled_modules.size >= 4096", "shared_compiled_modules.size >= 6144")
     if "setTimeout(() => finish(null), 15000)" in patched:
         patched = patched.replace("setTimeout(() => finish(null), 15000)", "setTimeout(() => finish(null), 30000)", 1)
 
@@ -2008,7 +2011,7 @@ def _upgrade_index_audio_registry(text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2699,7 +2702,9 @@ def patch_compiled_index_js(index_text):
                                                         }
                                                         const batchPromises = [];
                                                         for (let j = i; j < i + 4 && j < ranked.length; j++) {
-                                                            const r = ranked[j]?.r;
+                                                            const rowItem = ranked[j];
+                                                            const r = rowItem?.r;
+                                                            const hitScore = rowItem?.hits || 0;
                                                             ranked[j] = null;
                                                             if (!r || !r.hash || !r.bytes)
                                                                 continue;
@@ -2723,10 +2728,15 @@ def patch_compiled_index_js(index_text):
                                                                 if (!modMap.has(key)) {
                                                                     if (modMap.size >= maxMods) {
                                                                         const oldest = modMap.keys().next().value;
-                                                                        if (oldest !== undefined)
+                                                                        if (oldest !== undefined) {
                                                                             modMap.delete(oldest);
+                                                                            modMap.__hits?.delete(oldest);
+                                                                        }
                                                                     }
                                                                     modMap.set(key, mod);
+                                                                    if (!modMap.__hits)
+                                                                        modMap.__hits = new Map();
+                                                                    modMap.__hits.set(key, Math.max(modMap.__hits.get(key) || 0, hitScore));
                                                                     hStats.precompiledModules = (hStats.precompiledModules || 0) + 1;
                                                                 }
                                                             }).catch(() => { });
@@ -2838,18 +2848,37 @@ def patch_compiled_index_js(index_text):
                                 modMap = new Map();
                                 globalThis.__fexCodeCacheHostCompiledModules.set(dbName, modMap);
                             }
+                            if (!modMap.__hits)
+                                modMap.__hits = new Map();
+                            const modHits = modMap.__hits;
                             const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
                             const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 4096;
                             const recordMod = (hash, mod) => {
                                 if (!hash || !(mod instanceof WebAssembly.Module))
                                     return;
+                                modHits.set(hash, (modHits.get(hash) || 0) + 1);
                                 if (modMap.has(hash)) {
                                     modMap.delete(hash);
                                 }
                                 else if (modMap.size >= maxMods) {
-                                    const oldest = modMap.keys().next().value;
-                                    if (oldest !== undefined)
-                                        modMap.delete(oldest);
+                                    let victim;
+                                    let victimHits = Infinity;
+                                    let probed = 0;
+                                    for (const k of modMap.keys()) {
+                                        const h = modHits.get(k) || 0;
+                                        if (h < victimHits) {
+                                            victim = k;
+                                            victimHits = h;
+                                            if (h <= 1)
+                                                break;
+                                        }
+                                        if (++probed >= 16)
+                                            break;
+                                    }
+                                    if (victim !== undefined) {
+                                        modMap.delete(victim);
+                                        modHits.delete(victim);
+                                    }
                                 }
                                 modMap.set(hash, mod);
                             };
