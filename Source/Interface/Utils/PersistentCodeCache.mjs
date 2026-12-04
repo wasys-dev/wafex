@@ -734,6 +734,68 @@ export function createPersistentCodeCache({
     return installed;
   }
 
+  /**
+   * Prioritize and precompile up to `limit` uncompiled entries in `mem`
+   * using `selectPrecompileCandidates` with bounded concurrency.
+   */
+  async function precompileTopCandidates(compileFn = compileModule, limit = 256, options = {}) {
+    if (closed || mem.size === 0) return 0;
+    const compile = typeof compileFn === "function" ? compileFn : compileModule;
+    const rawConcurrency =
+      typeof options === "number" ? options : options?.concurrency;
+    const maxConcurrency =
+      Number.isFinite(rawConcurrency) && rawConcurrency > 0
+        ? Math.floor(rawConcurrency)
+        : 4;
+    const candidates = selectPrecompileCandidates(mem, limit);
+    if (candidates.length === 0) return 0;
+
+    let nextIndex = 0;
+    let compiled = 0;
+    const workerCount = Math.min(maxConcurrency, candidates.length);
+
+    async function worker() {
+      while (!closed) {
+        const idx = nextIndex++;
+        if (idx >= candidates.length) break;
+        const candidate = candidates[idx];
+        const key = candidate.hash;
+        const memEntry = key !== undefined && key !== null ? mem.get(key) : null;
+        if (!memEntry || memEntry.module !== null) continue;
+        const compileBytes = memEntry.packedU8
+          ? memEntry.packedU8.slice(memEntry.packedOff, memEntry.packedOff + memEntry.byteLength)
+          : memEntry.bytes
+            ? typeof SharedArrayBuffer !== "undefined" && memEntry.bytes.buffer instanceof SharedArrayBuffer
+              ? new Uint8Array(memEntry.bytes)
+              : memEntry.bytes
+            : null;
+        if (!compileBytes) continue;
+        try {
+          const mod = await compile(compileBytes, candidate);
+          if (closed) break;
+          const current = mem.get(key);
+          if (!current || current !== memEntry || current.module !== null) continue;
+          if (!mod || (typeof mod !== "object" && typeof mod !== "function")) continue;
+          current.module = mod;
+          current.lazy = false;
+          if (idleEvictThresholdMs > 0) {
+            sampledNowMs = nowMs();
+            current.lastUsedAt = sampledNowMs;
+          }
+          nudger.onCompile(mod);
+          releaseEntryBytes(current);
+          emitModuleCompiled(key, mod);
+          compiled += 1;
+        } catch {
+          compileErrors++;
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return compiled;
+  }
+
   const ready = (async () => {
     const hydrateStart = nowMs();
     if (typeof hydrateFromHost === "function") {
@@ -1240,6 +1302,7 @@ export function createPersistentCodeCache({
       const mod = lastEntry.module ?? materializeEntry(lastKey, lastEntry);
       if (mod !== null) {
         if (idleEvictThresholdMs > 0) lastEntry.lastUsedAt = sampledNowMs;
+        lastEntry.hits = (lastEntry.hits ?? 0) + 1;
         hits++;
         bytesSaved += len;
         return mod;
@@ -1254,6 +1317,7 @@ export function createPersistentCodeCache({
         const mod = existing.module ?? materializeEntry(hash, existing);
         if (mod !== null) {
           if (idleEvictThresholdMs > 0) existing.lastUsedAt = sampledNowMs;
+          existing.hits = (existing.hits ?? 0) + 1;
           touchLru(hash, existing, true);
           lastKey = hash;
           lastEntry = existing;
@@ -1325,7 +1389,10 @@ export function createPersistentCodeCache({
         return undefined;
       }
       const mod = lastEntry.module ?? materializeEntry(key, lastEntry);
-      if (mod !== null && idleEvictThresholdMs > 0) lastEntry.lastUsedAt = sampledNowMs;
+      if (mod !== null) {
+        if (idleEvictThresholdMs > 0) lastEntry.lastUsedAt = sampledNowMs;
+        lastEntry.hits = (lastEntry.hits ?? 0) + 1;
+      }
       return mod === null ? undefined : mod;
     }
     const entry = mem.get(key);
@@ -1337,6 +1404,7 @@ export function createPersistentCodeCache({
     const mod = entry.module ?? materializeEntry(key, entry);
     if (mod === null) return undefined;
     if (idleEvictThresholdMs > 0) entry.lastUsedAt = sampledNowMs;
+    entry.hits = (entry.hits ?? 0) + 1;
     touchLru(key, entry, true);
     lastKey = key;
     lastEntry = entry;
@@ -1548,9 +1616,65 @@ export function createPersistentCodeCache({
     clear,
     evictIdleModules,
     hydrateCompiledModules,
+    precompileTopCandidates,
     flush,
     flushSync: flushRemainingSync,
     close,
     getStats,
   };
+}
+
+/**
+ * Prioritize uncompiled hydrated/cached Wasm entries for background
+ * precompilation by hit count (descending) then byte size (descending),
+ * capped at `limit` (default 256).
+ */
+export function selectPrecompileCandidates(entries, limit = 256) {
+  const cap = Number.isFinite(limit) ? Math.floor(limit) : 256;
+  if (!entries || cap <= 0) return [];
+  const list = [];
+  const pushCandidate = (item, fallbackKey = null) => {
+    if (!item || typeof item !== "object") return;
+    if (item.module !== null && item.module !== undefined) return;
+    const byteLength = Number.isFinite(item.byteLength)
+      ? item.byteLength
+      : item.bytes?.byteLength ?? 0;
+    if (byteLength < 8) return;
+    const hitScore = Number.isFinite(item.hits)
+      ? item.hits
+      : Number.isFinite(item.hitCount)
+        ? item.hitCount
+        : 0;
+    const hash = item.hash ?? fallbackKey;
+    list.push({
+      hash,
+      entry: item,
+      hits: Math.max(0, hitScore),
+      byteLength,
+    });
+  };
+
+  if (entries instanceof Map) {
+    for (const [k, v] of entries.entries()) {
+      pushCandidate(v, k);
+    }
+  } else if (typeof entries[Symbol.iterator] === "function") {
+    for (const item of entries) {
+      if (Array.isArray(item) && item.length >= 2) {
+        pushCandidate(item[1], item[0]);
+      } else {
+        pushCandidate(item);
+      }
+    }
+  }
+
+  list.sort((a, b) => {
+    if (b.hits !== a.hits) return b.hits - a.hits;
+    return b.byteLength - a.byteLength;
+  });
+
+  if (list.length > cap) {
+    list.length = cap;
+  }
+  return list.map((c) => (c.hash !== undefined && c.hash !== null ? { ...c.entry, hash: c.hash } : c.entry));
 }
