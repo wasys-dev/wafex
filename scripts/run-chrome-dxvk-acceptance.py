@@ -1550,6 +1550,10 @@ def summarize_code_cache_stats(
         for k in ("hits", "misses", "stores", "entries", "hydratedEntries", "bytesSaved", "hitRate"):
             if k in last and k not in out:
                 out[k] = last[k]
+        for e in reversed(live or post or entries):
+            if isinstance(e.get("hydrateDebug"), dict):
+                out["hydrateDebug"] = dict(e["hydrateDebug"])
+                break
         return out or None
     if not isinstance(code_cache_stats, dict):
         return None
@@ -1571,6 +1575,8 @@ def summarize_code_cache_stats(
     ):
         if k in code_cache_stats:
             out[k] = code_cache_stats[k]
+    if isinstance(code_cache_stats.get("hydrateDebug"), dict):
+        out["hydrateDebug"] = dict(code_cache_stats["hydrateDebug"])
     peak_entries: list[dict[str, object]] = [code_cache_stats]
     if isinstance(round_summaries, list):
         for rs in round_summaries:

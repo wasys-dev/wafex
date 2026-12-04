@@ -4817,3 +4817,21 @@ test("run-chrome-dxvk-acceptance.py extract_wow64_probe_summary parses WOW64_*_O
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py summarize_code_cache_stats preserves hydrateDebug", () => {
+  const py = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+hd = {"sharedBufferBytes": 1048576, "rowCount": 9367, "deltaCount": 12, "modCount": 372, "skipReason": "compiled_only_no_shared_buffer"}
+s_list = mod.summarize_code_cache_stats([{"round": 1, "phase": "live", "hits": 46, "misses": 6354, "hydrateDebug": hd}])
+assert s_list["hydrateDebug"] == hd
+s_dict = mod.summarize_code_cache_stats({"hits": 10, "misses": 2, "hydrateDebug": hd})
+assert s_dict["hydrateDebug"] == hd
+print("HYDRATE_DEBUG_OK")
+`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert.match(out, /HYDRATE_DEBUG_OK/);
+});

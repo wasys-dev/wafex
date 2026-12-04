@@ -1040,6 +1040,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "bytesSaved",
                 "retainedBytes",
                 "gcStats",
+                "hydrateDebug",
                 "wineserver_mode",
                 "chrome_low_mem",
             )
@@ -1622,6 +1623,16 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
     cc_sum = data.get("codeCacheSummary")
     if isinstance(cc_sum, dict):
         report["code_cache_summary"] = dict(cc_sum)
+        if isinstance(cc_sum.get("hydrateDebug"), dict):
+            report["hydrate_debug"] = dict(cc_sum["hydrateDebug"])
+    if "hydrate_debug" not in report:
+        if isinstance(cc_stats, dict) and isinstance(cc_stats.get("hydrateDebug"), dict):
+            report["hydrate_debug"] = dict(cc_stats["hydrateDebug"])
+        elif isinstance(cc_stats, list):
+            for item in reversed(cc_stats):
+                if isinstance(item, dict) and isinstance(item.get("hydrateDebug"), dict):
+                    report["hydrate_debug"] = dict(item["hydrateDebug"])
+                    break
 
     hh_stats = data.get("hostHydrateStats") if isinstance(data.get("hostHydrateStats"), dict) else None
     if hh_stats is None and isinstance(report.get("code_cache_by_round"), dict):
@@ -2433,37 +2444,57 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         cc_diag = report.get("code_cache_diagnostics")
         if isinstance(cc_diag, dict) and cc_diag.get("hydration_timeout"):
             lines.append(f"- WARNING: `{cc_diag['message']}`")
-        cc_by_round = report.get("code_cache_by_round")
-        if isinstance(cc_by_round, dict) and cc_by_round:
-            lines += ["", "### Code Cache By Round"]
-            for r_key, r_data in cc_by_round.items():
-                lines.append(
-                    f"- {r_key}: live_workers=`{len(r_data.get('workers') or [])}`, "
-                    f"hits=`{r_data.get('hits')}`, misses=`{r_data.get('misses')}`, "
-                    f"totalCompileMs=`{r_data.get('totalCompileMs')}`, "
-                    f"lazyMaterializations=`{r_data.get('lazyMaterializations')}`, "
-                    f"lazyMaterializeMs=`{r_data.get('lazyMaterializeMs')}`, "
-                    f"hydratedEntries=`{r_data.get('hydratedEntries')}`, "
-                    f"hydratedMs=`{r_data.get('hydratedMs')}`"
+        hd = report.get("hydrate_debug")
+        if not isinstance(hd, dict) and isinstance(cc, dict) and isinstance(cc.get("hydrateDebug"), dict):
+            hd = cc["hydrateDebug"]
+        if isinstance(hd, dict) and hd:
+            lines.append(
+                f"- hydrateDebug: sharedBufferBytes=`{hd.get('sharedBufferBytes')}`, "
+                f"rowCount=`{hd.get('rowCount')}`, deltaCount=`{hd.get('deltaCount')}`, "
+                f"modCount=`{hd.get('modCount')}`, skipReason=`{hd.get('skipReason')}`"
+            )
+    elif isinstance(report.get("hydrate_debug"), dict) and report["hydrate_debug"]:
+        hd = report["hydrate_debug"]
+        lines += [
+            "",
+            "### Code Cache Stats",
+            (
+                f"- hydrateDebug: sharedBufferBytes=`{hd.get('sharedBufferBytes')}`, "
+                f"rowCount=`{hd.get('rowCount')}`, deltaCount=`{hd.get('deltaCount')}`, "
+                f"modCount=`{hd.get('modCount')}`, skipReason=`{hd.get('skipReason')}`"
+            ),
+        ]
+    cc_by_round = report.get("code_cache_by_round")
+    if isinstance(cc_by_round, dict) and cc_by_round:
+        lines += ["", "### Code Cache By Round"]
+        for r_key, r_data in cc_by_round.items():
+            lines.append(
+                f"- {r_key}: live_workers=`{len(r_data.get('workers') or [])}`, "
+                f"hits=`{r_data.get('hits')}`, misses=`{r_data.get('misses')}`, "
+                f"totalCompileMs=`{r_data.get('totalCompileMs')}`, "
+                f"lazyMaterializations=`{r_data.get('lazyMaterializations')}`, "
+                f"lazyMaterializeMs=`{r_data.get('lazyMaterializeMs')}`, "
+                f"hydratedEntries=`{r_data.get('hydratedEntries')}`, "
+                f"hydratedMs=`{r_data.get('hydratedMs')}`"
+            )
+            if isinstance(r_data.get("hostHydrateStats"), dict):
+                hs = r_data["hostHydrateStats"]
+                hs_line = (
+                    f"  - hostHydrateStats: requests=`{hs.get('requests')}`, "
+                    f"idbReads=`{hs.get('idbReads')}`, sharedHits=`{hs.get('sharedHits')}`, "
+                    f"lastRowCount=`{hs.get('lastRowCount')}`, lastHydrateMs=`{hs.get('lastHydrateMs')}`, "
+                    f"errors=`{hs.get('errors')}`, ttlEvictions=`{hs.get('ttlEvictions')}`"
                 )
-                if isinstance(r_data.get("hostHydrateStats"), dict):
-                    hs = r_data["hostHydrateStats"]
-                    hs_line = (
-                        f"  - hostHydrateStats: requests=`{hs.get('requests')}`, "
-                        f"idbReads=`{hs.get('idbReads')}`, sharedHits=`{hs.get('sharedHits')}`, "
-                        f"lastRowCount=`{hs.get('lastRowCount')}`, lastHydrateMs=`{hs.get('lastHydrateMs')}`, "
-                        f"errors=`{hs.get('errors')}`, ttlEvictions=`{hs.get('ttlEvictions')}`"
-                    )
-                    for extra_k in ("packedRebuilds", "compiledModuleShares", "compiledModuleFallbacks", "precompiledModules", "precompileMs"):
-                        if extra_k in hs:
-                            hs_line += f", {extra_k}=`{hs.get(extra_k)}`"
-                    lines.append(hs_line)
-                for idx, w in enumerate(r_data.get("workers") or [], start=1):
-                    lines.append(
-                        f"  - worker#{idx} (live): hits=`{w.get('hits')}`, misses=`{w.get('misses')}`, "
-                        f"hydratedEntries=`{w.get('hydratedEntries')}`, hydratedMs=`{w.get('hydratedMs')}`, "
-                        f"totalCompileMs=`{w.get('totalCompileMs')}`, lazyMaterializeMs=`{w.get('lazyMaterializeMs')}`"
-                    )
+                for extra_k in ("packedRebuilds", "compiledModuleShares", "compiledModuleFallbacks", "precompiledModules", "precompileMs"):
+                    if extra_k in hs:
+                        hs_line += f", {extra_k}=`{hs.get(extra_k)}`"
+                lines.append(hs_line)
+            for idx, w in enumerate(r_data.get("workers") or [], start=1):
+                lines.append(
+                    f"  - worker#{idx} (live): hits=`{w.get('hits')}`, misses=`{w.get('misses')}`, "
+                    f"hydratedEntries=`{w.get('hydratedEntries')}`, hydratedMs=`{w.get('hydratedMs')}`, "
+                    f"totalCompileMs=`{w.get('totalCompileMs')}`, lazyMaterializeMs=`{w.get('lazyMaterializeMs')}`"
+                )
     if report.get("host_mem"):
         hm = report["host_mem"]
         lines += [
