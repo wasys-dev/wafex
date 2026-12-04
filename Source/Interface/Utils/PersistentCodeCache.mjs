@@ -376,6 +376,9 @@ export function createPersistentCodeCache({
         let hostResult = await hydrateFromHost();
         if (hostResult && typeof hostResult === "object" && !Array.isArray(hostResult) && hostResult.sharedBuffer) {
           hydrateFromPackedBuffer(hostResult.sharedBuffer, hostResult.count);
+          if (Array.isArray(hostResult.deltaRows) && hostResult.deltaRows.length > 0) {
+            hydrateFromRowList(hostResult.deltaRows);
+          }
           hostResult = null;
           hydratedMs = Math.max(0, nowMs() - hydrateStart);
           return;
