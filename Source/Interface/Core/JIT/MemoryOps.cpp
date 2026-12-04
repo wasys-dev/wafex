@@ -124,12 +124,17 @@ std::optional<uint32_t> MemoryLoadDestinationLocal(IR::Ref CodeNode, IR::RegClas
 
 void EmitMemoryAddress(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Addr,
                        IR::OrderedNodeWrapper Offset, IR::MemOffsetType OffsetType, uint8_t OffsetScale, uint64_t GuestEntry) {
+  bool Is32BitBase = false;
   if (!Addr.IsImmediate()) {
     const auto* AddressHeader = IR.GetOp<IR::IROp_Header>(Addr);
     Require(AddressHeader->Size == IR::OpSize::i32Bit || AddressHeader->Size == IR::OpSize::i64Bit, "Wasm64 memory address base must be an "
                                                                                                     "i32 or i64 GPR value");
+    Is32BitBase = AddressHeader->Size == IR::OpSize::i32Bit;
   }
   EmitValue(Function, IR, Addr, GuestEntry);
+  if (Is32BitBase) {
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+  }
   if (Offset.IsInvalid()) {
     return;
   }
@@ -160,6 +165,9 @@ void EmitMemoryAddress(CodeEmitter::FunctionEmitter& Function, const IR::IRListV
       if (Scaled != 0) {
         Function.I64Const(std::bit_cast<int64_t>(Scaled));
         Function.I64Add();
+        if (Is32BitBase) {
+          NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+        }
       }
       return;
     }
@@ -191,6 +199,9 @@ void EmitMemoryAddress(CodeEmitter::FunctionEmitter& Function, const IR::IRListV
     }
   }
   Function.I64Add();
+  if (Is32BitBase) {
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+  }
 }
 
 
@@ -452,11 +463,13 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_POP: {
     const auto* Pop = IR.GetOp<IR::IROp_Pop>(CodeNode);
     const uint32_t ValueBytes = ScalarSize(Pop->Size);
+    (void)RequireIntegerBitWidth(IROp->Size);
     const uint32_t AddressLocal = StackOutputLocal(IR, Pop->InoutAddr, "pop address");
     const uint32_t ValueLocal = StackOutputLocal(IR, Pop->OutValue, "pop value");
     Require(AddressLocal != ValueLocal, "Wasm64 pop address and value outputs alias");
 
     EmitValue(Function, IR, Pop->InoutAddr, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(WasmScratchLocal0);
 
     Function.LocalGet(WasmScratchLocal0);
@@ -465,6 +478,7 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
 
     Function.LocalGet(WasmScratchLocal0);
     EmitStackPointerAdd(Function, ValueBytes);
+    NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(AddressLocal);
     Function.LocalGet(WasmScratchLocal1);
     Function.LocalSet(ValueLocal);
@@ -473,12 +487,14 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_POPTWO: {
     const auto* Pop = IR.GetOp<IR::IROp_PopTwo>(CodeNode);
     const uint32_t ValueBytes = ScalarSize(Pop->Size);
+    (void)RequireIntegerBitWidth(IROp->Size);
     const uint32_t AddressLocal = StackOutputLocal(IR, Pop->InoutAddr, "pop-two address");
     const uint32_t Value1Local = StackOutputLocal(IR, Pop->OutValue1, "pop-two first value");
     const uint32_t Value2Local = StackOutputLocal(IR, Pop->OutValue2, "pop-two second value");
     Require(AddressLocal != Value1Local && AddressLocal != Value2Local, "Wasm64 pop-two address aliases a value output");
 
     EmitValue(Function, IR, Pop->InoutAddr, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(WasmScratchLocal0);
 
     Function.LocalGet(WasmScratchLocal0);
@@ -487,11 +503,13 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
 
     Function.LocalGet(WasmScratchLocal0);
     EmitStackPointerAdd(Function, ValueBytes);
+    NormalizeIntegerTop(Function, IROp->Size);
     EmitGuestMemoryLoad(*this, Pop->Size);
     Function.LocalSet(WasmScratchLocal2);
 
     Function.LocalGet(WasmScratchLocal0);
     EmitStackPointerAdd(Function, 2 * ValueBytes);
+    NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(AddressLocal);
     Function.LocalGet(WasmScratchLocal1);
     Function.LocalSet(Value1Local);

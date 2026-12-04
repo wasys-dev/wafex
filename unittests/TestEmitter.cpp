@@ -862,6 +862,62 @@ void TestBoundaryConstantsAndReturnCallIndirect() {
   assert(Body.Data != nullptr && Body.Size > 0);
 }
 
+void Test32BitCompatAddressAndStackWraparoundSequences() {
+  using namespace CodeEmitter;
+  // 1. i32Bit base + UXTW scaled offset + i32Bit wraparound:
+  //    base -> i32.wrap_i64; i64.extend_i32_u
+  //    offset -> i32.wrap_i64; i64.extend_i32_u; shl 2; i64.add
+  //    wrap -> i32.wrap_i64; i64.extend_i32_u
+  {
+    FunctionEmitter FE{{ValType::I64, ValType::I64}};
+    FE.LocalGet(0);
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.LocalGet(1);
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.I64Const(2);
+    FE.I64Shl();
+    FE.I64Add();
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.Return();
+    const auto Body = FE.Finish();
+    // Contains three (i32.wrap_i64 = 0xA7, i64.extend_i32_u = 0xAD) pairs.
+    unsigned WrapExtendCount = 0;
+    for (size_t I = 0; I + 1 < Body.Size; ++I) {
+      if (Body.Data[I] == 0xA7 && Body.Data[I + 1] == 0xAD) {
+        ++WrapExtendCount;
+      }
+    }
+    assert(WrapExtendCount == 3);
+  }
+
+  // 2. SXTW offset extension + 32-bit stack pointer wraparound (OP_POP / OP_POPTWO).
+  {
+    FunctionEmitter FE{{ValType::I64}};
+    FE.LocalGet(0);
+    FE.I64Const(32);
+    FE.I64Shl();
+    FE.I64Const(32);
+    FE.I64ShrS();
+    FE.I64Const(4);
+    FE.I64Add();
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+    bool HasWrapExtend = false;
+    for (size_t I = 0; I + 1 < Body.Size; ++I) {
+      if (Body.Data[I] == 0xA7 && Body.Data[I + 1] == 0xAD) {
+        HasWrapExtend = true;
+      }
+    }
+    assert(HasWrapExtend);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -882,6 +938,7 @@ int main() {
   TestRedundantMaskAndBitfieldElision();
   TestVectorSIMDFastPaths();
   TestBoundaryConstantsAndReturnCallIndirect();
+  Test32BitCompatAddressAndStackWraparoundSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
