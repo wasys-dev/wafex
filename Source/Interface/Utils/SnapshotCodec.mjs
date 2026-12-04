@@ -200,6 +200,9 @@ async function runTransformStream(StreamCtor, bytes) {
     }
   }
   await writePromise;
+  if (chunks.length === 1) {
+    return chunks[0];
+  }
   const out = new Uint8Array(total);
   let off = 0;
   for (let i = 0; i < chunks.length; i++) {
@@ -214,7 +217,11 @@ async function deflatePayload(bytes) {
     return runTransformStream(CompressionStream, bytes);
   }
   const zlib = await import("node:zlib");
-  return new Uint8Array(zlib.deflateSync(bytes));
+  const input =
+    typeof SharedArrayBuffer === "function" && bytes.buffer instanceof SharedArrayBuffer
+      ? new Uint8Array(bytes)
+      : bytes;
+  return new Uint8Array(zlib.deflateSync(input));
 }
 
 async function inflatePayload(bytes) {
@@ -222,7 +229,11 @@ async function inflatePayload(bytes) {
     return runTransformStream(DecompressionStream, bytes);
   }
   const zlib = await import("node:zlib");
-  return new Uint8Array(zlib.inflateSync(bytes));
+  const input =
+    typeof SharedArrayBuffer === "function" && bytes.buffer instanceof SharedArrayBuffer
+      ? new Uint8Array(bytes)
+      : bytes;
+  return new Uint8Array(zlib.inflateSync(input));
 }
 
 /**

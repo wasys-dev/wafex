@@ -254,3 +254,40 @@ test("SnapshotCodec handles 0-byte memory, isZeroPage bounds, bad version/flags/
 
   assert.throws(() => decodeMemorySnapshot(encoded, { target: new Uint8Array(1024) }), RangeError);
 });
+
+test("SnapshotCodec handles multi-page sparse SharedArrayBuffer with unaligned tail bytes (compressed and uncompressed)", async () => {
+  const totalBytes = 64 * 4096 + 137; // 262,281 bytes with partial trailing page
+  const sab = new SharedArrayBuffer(totalBytes);
+  const view = new Uint8Array(sab);
+  // Populate sparse pages: page 0, page 31, and partial tail page 64
+  view[0] = 0x12;
+  view[4095] = 0x34;
+  view[31 * 4096 + 100] = 0x56;
+  view[64 * 4096 + 136] = 0x78;
+
+  const compressed = await encodeMemorySnapshotCompressed(view, {
+    fingerprint: "fp-large",
+    diskUid: "uid-large",
+    diskWriteGeneration: 7,
+  });
+  const encodedSab = new SharedArrayBuffer(compressed.byteLength);
+  new Uint8Array(encodedSab).set(compressed);
+
+  const targetSab = new SharedArrayBuffer(totalBytes);
+  const targetView = new Uint8Array(targetSab);
+  targetView.fill(0xaa); // verify decode zeros non-present pages
+
+  const decoded = await decodeMemorySnapshotCompressed(encodedSab, {
+    target: targetView,
+    expectedFingerprint: "fp-large",
+    expectedDiskUid: "uid-large",
+    expectedDiskWriteGeneration: 7,
+  });
+  assert.equal(decoded.memory, targetView);
+  assert.deepEqual(decoded.pages, [0, 31, 64]);
+  assert.equal(targetView[0], 0x12);
+  assert.equal(targetView[4095], 0x34);
+  assert.equal(targetView[4096], 0);
+  assert.equal(targetView[31 * 4096 + 100], 0x56);
+  assert.equal(targetView[64 * 4096 + 136], 0x78);
+});

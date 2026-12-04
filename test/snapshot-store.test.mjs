@@ -417,3 +417,41 @@ test("SnapshotStore putSnapshot(takeOwnership: true) reuses exact standalone Uin
 
   await store.close();
 });
+
+test("SnapshotStore normalizes SharedArrayBuffer input and enforces maxTotalBytes eviction across rounds", async () => {
+  let clock = 100;
+  const store = createSnapshotStore({
+    indexedDB: null,
+    maxSnapshots: 4,
+    maxTotalBytes: 100,
+    now: () => ++clock,
+  });
+  await store.ready;
+
+  const sab = new SharedArrayBuffer(60);
+  new Uint8Array(sab).fill(0x5a);
+  const r1 = await putSnapshot(store, {
+    diskId: "d1",
+    uid: "u1",
+    writeGeneration: 1,
+    totalBytes: 4096,
+    snapshotBytes: sab,
+  });
+  assert.equal(r1.snapshotBytes.byteLength, 60);
+  assert.equal(r1.snapshotBytes[0], 0x5a);
+  assert.equal(r1.snapshotBytes.buffer instanceof ArrayBuffer, true);
+
+  // Second 60-byte snapshot exceeds maxTotalBytes=100, so oldest ("d1") is evicted
+  await putSnapshot(store, {
+    diskId: "d2",
+    uid: "u2",
+    writeGeneration: 2,
+    totalBytes: 4096,
+    snapshotBytes: new Uint8Array(60).fill(0x7b),
+  });
+  assert.equal(await getSnapshot(store, "d1"), null);
+  const list = await listSnapshots(store);
+  assert.deepEqual(list.map((r) => r.diskId), ["d2"]);
+
+  await store.close();
+});
