@@ -3218,3 +3218,62 @@ test("OpfsBlockDevice writeZeroes skips OPFS read on full-page miss and no-ops o
   assert.equal(dev2.getStats().dirtyPageCount, 0);
   await dev2.close();
 });
+
+test("OpfsBlockDevice caps dirty-page coalesce flush span at 1 MiB and clears cache on close", async () => {
+  const pageSize = 65536;
+  const totalPages = 32; // 2 MiB contiguous dirty span
+  const capacity = totalPages * pageSize;
+  const backing = new Uint8Array(capacity);
+  const writeSpans = [];
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => capacity,
+            truncate() {},
+            read(dst, { at }) {
+              const slice = backing.subarray(at, at + dst.byteLength);
+              dst.set(slice, 0);
+              return slice.byteLength;
+            },
+            write(src, { at }) {
+              writeSpans.push(src.byteLength);
+              backing.set(src, at);
+              return src.byteLength;
+            },
+            flush() {},
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  const dev = await createOpfsBlockDevice({
+    name: "flush-cap.img",
+    capacity,
+    pageSize,
+    maxCachedBytes: 4 * 1024 * 1024,
+    storageRoot,
+  });
+
+  for (let p = 0; p < totalPages; p++) {
+    const buf = new Uint8Array(pageSize).fill((p + 1) & 0xff);
+    await dev.write(p * pageSize, buf);
+  }
+  assert.equal(dev.getStats().cachedPages, totalPages);
+  assert.equal(dev.getStats().dirtyPageCount, totalPages);
+
+  await dev.flush();
+  assert.equal(dev.getStats().dirtyPageCount, 0);
+  assert.equal(writeSpans.length, 2);
+  assert.ok(writeSpans.every((len) => len <= 1024 * 1024));
+  for (let p = 0; p < totalPages; p++) {
+    assert.equal(backing[p * pageSize], (p + 1) & 0xff);
+  }
+
+  await dev.close();
+  assert.equal(dev.getStats().cachedPages, 0);
+  assert.equal(dev.getStats().closed, true);
+});
