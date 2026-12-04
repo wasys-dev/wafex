@@ -2136,6 +2136,7 @@ test("summarize-acceptance-runs.py falls back to rounds[].host_mem, rounds[].aud
     assert.equal(agg.rows[0].host_mem.peak_chrome_rss_mib, 6200.0);
     assert.equal(agg.rows[0].host_mem.chrome_rss_mib_delta, 2200.0);
     assert.equal(agg.rows[0].host_mem.peak_swap_used_mib, 32.0);
+    assert.equal(agg.rows[0].host_mem.swap_used_mib_delta, 32.0);
     assert.equal(agg.rows[0].input_status, "events=5 state=ok");
     assert.equal(agg.rows[1].host_mem.peak_chrome_rss_mib, 5100.0);
     assert.equal(agg.rows[1].audio_probe.audio_status, "state=running frames=256");

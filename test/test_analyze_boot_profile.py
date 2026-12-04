@@ -1716,6 +1716,47 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(comp["jit_traps"], {"baseline": 2, "optimized": 0, "delta": -2})
         self.assertIn("- jit_traps: `2` -> `0` (delta `-2`)", mod.format_compare_markdown(comp))
 
+    def test_input_probe_latency_metrics_and_compare(self) -> None:
+        b_log = "\n".join(
+            [
+                "[+100.000s] [APP] INPUT_PROBE_READY",
+                "[+102.500s] INPUT_PROBE_CDP_DISPATCHED key=KeyA mouse=click",
+                "[+104.250s] [APP] INPUT_MOUSE_MOVE_OK",
+                "[+105.000s] [APP] INPUT_MOUSE_CLICK_OK",
+                "[+105.500s] [APP] INPUT_KEY_OK",
+                "[+106.000s] [APP] INPUT_PROBE_OK",
+            ]
+        )
+        o_log = "\n".join(
+            [
+                "[+ 90.000s] [APP] INPUT_PROBE_READY",
+                "[+ 91.000s] INPUT_PROBE_CDP_DISPATCHED key=KeyA mouse=click",
+                "[+ 91.500s] [APP] INPUT_MOUSE_MOVE_OK",
+                "[+ 92.000s] [APP] INPUT_PROBE_OK",
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(b_log)
+        o_rep = mod.parse_boot_log_text(o_log)
+        self.assertEqual(
+            b_rep["input_probe"]["latencies"],
+            {
+                "ready_to_cdp_s": 2.5,
+                "ready_to_mouse_move_s": 4.25,
+                "ready_to_mouse_click_s": 5.0,
+                "ready_to_key_s": 5.5,
+                "ready_to_probe_ok_s": 6.0,
+                "cdp_to_probe_ok_s": 3.5,
+            },
+        )
+        md = mod.format_markdown_report(b_rep)
+        self.assertIn("- latencies: `ready_to_cdp_s=2.500s, ready_to_mouse_move_s=4.250s", md)
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["input_ready_to_mouse_move_s"]["baseline"], 4.25)
+        self.assertEqual(rows["input_ready_to_mouse_move_s"]["optimized"], 1.5)
+        self.assertEqual(rows["input_ready_to_probe_ok_s"]["baseline"], 6.0)
+        self.assertEqual(rows["input_ready_to_probe_ok_s"]["optimized"], 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()
