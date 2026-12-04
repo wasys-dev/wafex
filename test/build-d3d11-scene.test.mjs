@@ -302,6 +302,35 @@ test("build-d3d11-scene.py --interactive builds deterministic PE32+ with input-d
     const im = JSON.parse(fs.readFileSync(intMf, "utf8"));
     assert.equal(im.interactive, true);
     assert.equal(im.interactiveWaitMs, 45000);
+
+    // Combined --interactive --bc3 --dynamic-vb build for Wave 185 live acceptance
+    const comboExeA = path.join(tmpDir, "interactive_bc3_dyn_a.exe");
+    const comboExeB = path.join(tmpDir, "interactive_bc3_dyn_b.exe");
+    const comboMf = path.join(tmpDir, "interactive_bc3_dyn.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", comboExeA, "--interactive", "--bc3", "--dynamic-vb", "--manifest-out", comboMf],
+      { stdio: "pipe" },
+    );
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", comboExeB, "--interactive", "--bc3", "--dynamic-vb"],
+      { stdio: "pipe" },
+    );
+    assertValidPe32Plus(comboExeA);
+    assert.equal(fs.readFileSync(comboExeA).equals(fs.readFileSync(comboExeB)), true);
+    const cm = JSON.parse(fs.readFileSync(comboMf, "utf8"));
+    assert.equal(cm.interactive, true);
+    assert.equal(cm.interactiveWaitMs, 45000);
+    assert.equal(cm.textureFormat, "DXGI_FORMAT_BC3_UNORM");
+    assert.equal(cm.dynamicVb, true);
+    assert.equal(cm.defines.D3D11_INTERACTIVE, 1);
+    assert.equal(cm.defines.D3D11_INTERACTIVE_WAIT_MS, 45000);
+    assert.equal(cm.defines.D3D11_USE_BC3, 1);
+    assert.equal(cm.defines.D3D11_DYNAMIC_VB, 1);
+    const comboBytes = fs.readFileSync(comboExeA);
+    assert.ok(comboBytes.includes(Buffer.from("DX11_SCENE_INTERACTIVE_READY", "ascii")));
+    assert.ok(comboBytes.includes(Buffer.from("DX11_SCENE_INTERACTIVE_INPUT_OK", "ascii")));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
