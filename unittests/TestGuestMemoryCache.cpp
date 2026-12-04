@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -156,6 +157,44 @@ int main() {
   const uint64_t GuestPage3 = GuestPage + 2 * WasmMemoryPageSize;
   Cache.Insert(GuestPage3 + 1, HostPage, 3, Id1, EpochNow);
   assert(Cache.Lookup(GuestPage3 + 0x10, 8, 1, Id1, EpochNow) == 0);
+
+  // Cross-page access and mismatched AddressSpaceIdentity miss cleanly.
+  assert(Cache.Lookup(GuestPage + WasmMemoryPageSize - 4, 8, 1, Id1, EpochNow) == 0);
+  assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1 + 1, EpochNow) == 0);
+
+  // LinuxModuleTransport, CallbackRegistry, and CallbackTrampoline retain bounds and leak-safety guards.
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+
+    const std::string TransportSrc = ReadFileStr(Root + "Source/Interface/Utils/LinuxModuleTransport.cpp");
+    assert(TransportSrc.find("Shift < 35") != std::string::npos);
+    assert(TransportSrc.find("Shift < 64") != std::string::npos);
+    assert(TransportSrc.find("dlclose(Handle)") != std::string::npos);
+    assert(TransportSrc.find("HasExpectedBlockExports") != std::string::npos);
+
+    const std::string RegistrySrc = ReadFileStr(Root + "Source/Interface/Thunk/CallbackRegistry.cpp");
+    assert(RegistrySrc.find("MaxCallbackParameters = 256") != std::string::npos);
+    assert(RegistrySrc.find("SlotConflicts(") != std::string::npos);
+    assert(RegistrySrc.find("Record->Info.CallCallback = nullptr") != std::string::npos);
+
+    const std::string TrampolineSrc = ReadFileStr(Root + "Source/Interface/Thunk/CallbackTrampoline.cpp");
+    assert(TrampolineSrc.find("MaxCallbackParameters = 256") != std::string::npos);
+    assert(TrampolineSrc.find("MaxMemory64Pages = uint64_t{1} << 48") != std::string::npos);
+  }
 
   return 0;
 }
