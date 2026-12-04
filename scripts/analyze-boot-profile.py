@@ -50,7 +50,7 @@ RE_SPLIT_WIN_ENTRY = re.compile(r"\bSPLIT_WIN_ENTRY\b")
 RE_SPLIT_WIN_CREATEWIN_OK = re.compile(r"\bSPLIT_WIN_CREATEWIN_OK\b")
 RE_SPLIT_WIN_FIRST_MSG_OK = re.compile(r"\bSPLIT_WIN_FIRST_MSG_OK\b")
 RE_SPLIT_WIN_EXIT = re.compile(r"\bSPLIT_WIN_EXIT\b(.*)$")
-RE_STARTUP_SPLIT_OK = re.compile(r"\bSTARTUP_SPLIT_OK=([01])\b(.*)$")
+RE_STARTUP_SPLIT_OK = re.compile(r"\bSTARTUP_SPLIT_OK(?:=([01]))?\b(.*)$")
 RE_SPLIT_WIN_FAIL = re.compile(r"\bSPLIT_WIN_FAIL\b(.*)$")
 
 RE_SLOW_SYS = re.compile(r"\[fex-slow-sys\]\s+(.*)")
@@ -384,12 +384,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wow64_fail_markers: list[str] = []
     seen_wow64_telemetry = False
     split_noop_launch_ts_ms: int | None = None
+    split_noop_launch_ts_s: float | None = None
     split_noop_entry = False
     split_noop_entry_ts_s: float | None = None
     split_noop_exit_ts_ms: int | None = None
     split_noop_exit_status: int | None = None
     split_noop_dt_ms: int | None = None
     split_win_launch_ts_ms: int | None = None
+    split_win_launch_ts_s: float | None = None
     split_win_entry = False
     split_win_entry_ts_s: float | None = None
     split_win_createwin_ok = False
@@ -670,6 +672,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             kv = parse_kv_fields(m.group(1))
             if "ts_ms" in kv:
                 split_noop_launch_ts_ms = _safe_int(kv["ts_ms"], 0)
+            if split_noop_launch_ts_s is None:
+                if ts_s is not None:
+                    split_noop_launch_ts_s = ts_s
+                elif split_noop_launch_ts_ms is not None:
+                    split_noop_launch_ts_s = split_noop_launch_ts_ms / 1000.0
             current_split_phase = "pe_noop"
             seen_startup_split = True
         if RE_SPLIT_NOOP_ENTRY.search(line):
@@ -692,6 +699,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             kv = parse_kv_fields(m.group(1))
             if "ts_ms" in kv:
                 split_win_launch_ts_ms = _safe_int(kv["ts_ms"], 0)
+            if split_win_launch_ts_s is None:
+                if ts_s is not None:
+                    split_win_launch_ts_s = ts_s
+                elif split_win_launch_ts_ms is not None:
+                    split_win_launch_ts_s = split_win_launch_ts_ms / 1000.0
             current_split_phase = "pe_win_pre_createwin"
             seen_startup_split = True
         if RE_SPLIT_WIN_ENTRY.search(line):
@@ -723,7 +735,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             current_split_phase = "post_split"
             seen_startup_split = True
         if m := RE_STARTUP_SPLIT_OK.search(line):
-            startup_split_ok = m.group(1) == "1"
+            startup_split_ok = (m.group(1) != "0") if m.group(1) is not None else True
             kv = parse_kv_fields(m.group(2))
             if "ts_ms" in kv:
                 startup_split_ts_ms = _safe_int(kv["ts_ms"], 0)
@@ -1098,6 +1110,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         win_overhead_ms = (
             (eff_win_ms - eff_noop_ms) if (eff_win_ms is not None and eff_noop_ms is not None) else None
         )
+        noop_entry_from_launch_s = (
+            round(split_noop_entry_ts_s - split_noop_launch_ts_s, 3)
+            if (split_noop_entry_ts_s is not None and split_noop_launch_ts_s is not None)
+            else None
+        )
+        win_entry_from_launch_s = (
+            round(split_win_entry_ts_s - split_win_launch_ts_s, 3)
+            if (split_win_entry_ts_s is not None and split_win_launch_ts_s is not None)
+            else None
+        )
         win_createwin_from_entry_s = (
             round(split_win_createwin_ts_s - split_win_entry_ts_s, 3)
             if (split_win_createwin_ts_s is not None and split_win_entry_ts_s is not None)
@@ -1106,6 +1128,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         win_first_msg_from_createwin_s = (
             round(split_win_first_msg_ts_s - split_win_createwin_ts_s, 3)
             if (split_win_first_msg_ts_s is not None and split_win_createwin_ts_s is not None)
+            else None
+        )
+        pre_window_s = (
+            round(split_win_createwin_ts_s - split_win_launch_ts_s, 3)
+            if (split_win_createwin_ts_s is not None and split_win_launch_ts_s is not None)
             else None
         )
         phase_breakdown: dict[str, dict[str, Any]] = {}
@@ -1169,8 +1196,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "win_exit_status": split_win_exit_status,
             "win_exit_ts_ms": split_win_exit_ts_ms,
             "win_dt_ms": split_win_dt_ms,
+            "noop_entry_from_launch_s": noop_entry_from_launch_s,
+            "win_entry_from_launch_s": win_entry_from_launch_s,
             "win_createwin_from_entry_s": win_createwin_from_entry_s,
             "win_first_msg_from_createwin_s": win_first_msg_from_createwin_s,
+            "pre_window_s": pre_window_s,
             "fail_markers": split_fail_markers,
             "phase_breakdown": phase_breakdown,
             "code_cache_by_round": code_cache_xref or None,
