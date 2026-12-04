@@ -1116,6 +1116,51 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- round2: live_workers=`2`, hits=`2400`, misses=`110`", md)
         self.assertIn("worker#2 (live): hits=`500`", md)
 
+    def test_startup_split_telemetry_and_markdown(self):
+        log = "\n".join(
+            [
+                "[+45.000s] WINE_READY_OK=1 reason=explorer-desktop",
+                "[+45.100s] SPLIT_NOOP_LAUNCH ts_ms=45100 pe=C:\\windows\\system32\\pe_noop.exe",
+                "[+62.300s] [APP] SPLIT_NOOP_ENTRY",
+                "[+62.500s] SPLIT_NOOP_EXIT status=0 ts_ms=62500 dt_ms=17400",
+                "[+62.600s] SPLIT_WIN_LAUNCH ts_ms=62600 pe=C:\\windows\\system32\\pe_win.exe",
+                "[+80.000s] [APP] SPLIT_WIN_ENTRY",
+                "[+95.500s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                "[+96.250s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                "[+96.400s] SPLIT_WIN_EXIT status=0 ts_ms=96400 dt_ms=33800",
+                "[+96.410s] STARTUP_SPLIT_OK=1 ts_ms=96410 noop_ms=17400 win_ms=33800",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        sp = rep["startup_split"]
+        self.assertIsNotNone(sp)
+        self.assertTrue(sp["ok"])
+        self.assertEqual(sp["ts_ms"], 96410)
+        self.assertEqual(sp["noop_ms"], 17400)
+        self.assertEqual(sp["win_ms"], 33800)
+        self.assertEqual(sp["win_overhead_ms"], 16400)
+        self.assertEqual(sp["noop_launch_ts_ms"], 45100)
+        self.assertTrue(sp["noop_entry"])
+        self.assertEqual(sp["noop_exit_status"], 0)
+        self.assertEqual(sp["noop_exit_ts_ms"], 62500)
+        self.assertEqual(sp["win_launch_ts_ms"], 62600)
+        self.assertTrue(sp["win_entry"])
+        self.assertTrue(sp["win_createwin_ok"])
+        self.assertTrue(sp["win_first_msg_ok"])
+        self.assertEqual(sp["win_exit_status"], 0)
+        self.assertEqual(sp["win_exit_ts_ms"], 96400)
+        self.assertAlmostEqual(sp["win_createwin_from_entry_s"], 15.5)
+        self.assertAlmostEqual(sp["win_first_msg_from_createwin_s"], 0.75)
+        self.assertEqual(sp["fail_markers"], [])
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Startup Split", md)
+        self.assertIn("noop_ms: `17400`, win_ms: `33800`, win_overhead_ms: `16400`", md)
+        self.assertIn("entry->createwin=`15.5`, createwin->first_msg=`0.75`", md)
+
+        plain_rep = mod.parse_boot_log_text("[+10.000s] WINE_READY_OK=1 reason=explorer-desktop\n")
+        self.assertIsNone(plain_rep["startup_split"])
+
 
 if __name__ == "__main__":
     unittest.main()
