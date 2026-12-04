@@ -1148,6 +1148,10 @@ def main() -> None:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
+    if args.app_winedebug is not None:
+        if not args.app_winedebug.strip() or "\n" in args.app_winedebug or "\r" in args.app_winedebug:
+            raise ValueError("--app-winedebug must be a non-empty single-line Wine debug specification")
+
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
     fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug)
     audio_alsa = args.profile == "audio-probe"
@@ -1239,6 +1243,7 @@ def main() -> None:
     wow64_staged_count = 0
     dxvk_x32_staged: list[str] = []
     tmp_dir = Path(tempfile.mkdtemp(prefix="prep-variant-"))
+    wrote_out_image = False
     try:
         if args.input_probe_external and not any(
             dst_p == PROFILE_DEFAULT_TARGETS["input-probe"] for _, dst_p, _ in injections
@@ -1339,9 +1344,11 @@ def main() -> None:
             )
             injections.append((built_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
 
+        cached_inj_bytes: int | None = None
         if args.pre_check:
-            inj_bytes = sum(src_p.stat().st_size if src_p.exists() else 0 for src_p, _, _ in injections)
-            if ws_src is not None:
+            cached_inj_bytes = sum(src_p.stat().st_size if src_p.is_file() else 0 for src_p, _, _ in injections)
+            inj_bytes = cached_inj_bytes
+            if ws_src is not None and ws_src.is_file():
                 inj_bytes += ws_src.stat().st_size
             inj_inodes = (
                 len(injections)
@@ -1363,8 +1370,13 @@ def main() -> None:
 
         if not args.dry_run:
             subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
+            wrote_out_image = True
             os.chmod(out_path, 0o644)
-            total_inj_bytes = sum(src_p.stat().st_size for src_p, _, _ in injections if src_p.is_file())
+            total_inj_bytes = (
+                cached_inj_bytes
+                if cached_inj_bytes is not None
+                else sum(src_p.stat().st_size for src_p, _, _ in injections if src_p.is_file())
+            )
             if ws_src is not None and ws_src.is_file():
                 total_inj_bytes += ws_src.stat().st_size
             if fast_fontconfig:
@@ -1420,7 +1432,12 @@ def main() -> None:
                 verified_entries.append(
                     write_and_verify_file(out_path, asound_file, ASOUND_CONF_TARGET, "0100644")
                 )
-            if (fast_wine_x11 or audio_alsa) and ext4_path_exists(out_path, WINE_USER_REG_TARGET):
+            has_user_reg = (
+                ext4_path_exists(out_path, WINE_USER_REG_TARGET)
+                if (fast_wine_x11 or audio_alsa)
+                else False
+            )
+            if has_user_reg:
                 reg_host = tmp_dir / "user.reg"
                 dump_ext4_file(out_path, WINE_USER_REG_TARGET, reg_host)
                 updated_reg = reg_host.read_text(encoding="utf-8", errors="replace")
@@ -1450,7 +1467,7 @@ def main() -> None:
                     verified_entries.append(
                         write_and_verify_file(out_path, sys_host, WINE_SYSTEM_REG_TARGET, "0100644")
                     )
-            if fast_wine_x11 and ext4_path_exists(out_path, WINE_USER_REG_TARGET):
+            if fast_wine_x11 and has_user_reg:
                 ready_file = tmp_dir / ".fex-x11-ready"
                 ready_file.write_text("x11\n", encoding="utf-8")
                 verified_entries.append(
@@ -1515,6 +1532,10 @@ def main() -> None:
                         "verified": True,
                     }
                 )
+    except Exception:
+        if wrote_out_image:
+            out_path.unlink(missing_ok=True)
+        raise
     finally:
         def _chmod_retry(func, p, _exc_info):
             try:
