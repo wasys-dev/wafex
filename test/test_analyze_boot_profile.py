@@ -1988,6 +1988,68 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `code_cache_shared_module_hits` | 12hits | 95hits | +83 |", md)
         self.assertIn("rebuilds=1", md)
 
+    def test_summary_json_native_input_and_compare(self):
+        with tempfile.TemporaryDirectory() as td:
+            base_p = Path(td) / "base.summary.json"
+            opt_p = Path(td) / "opt.summary.json"
+            base_p.write_text(
+                json.dumps(
+                    {
+                        "profile": "d3d11-scene",
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "timing": {"xwayland_s": 2.0, "explorer_s": 20.0, "app_s": 60.0},
+                                "wine_errors": ["ShellExecuteEx failed: File not found."],
+                                "wasm_errors": ["RuntimeError: unreachable"],
+                            }
+                        ],
+                        "host_mem": {"peak_chrome_rss_mib": 6200.0, "swap_used_mib_delta": 500.0},
+                        "codeCacheSummary": {"hits": 200, "misses": 10, "sharedModuleHits": 10},
+                        "hostHydrateStats": {"requests": 2, "packedRebuilds": 4, "compiledModuleShares": 20},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            opt_p.write_text(
+                json.dumps(
+                    {
+                        "profile": "d3d11-scene",
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "timing": {"xwayland_s": 1.0, "explorer_s": 5.0, "app_s": 15.0},
+                            }
+                        ],
+                        "host_mem": {"peak_chrome_rss_mib": 4100.0, "swap_used_mib_delta": 100.0},
+                        "codeCacheSummary": {"hits": 500, "misses": 2, "sharedModuleHits": 95},
+                        "hostHydrateStats": {"requests": 4, "packedRebuilds": 1, "compiledModuleShares": 120},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            b_rep = mod.parse_boot_log_file(base_p)
+            self.assertEqual(b_rep["stages"]["explorer_s"], 20.0)
+            self.assertEqual(b_rep["stages"]["app_s"], 60.0)
+            self.assertEqual(b_rep["wine_errors"], ["ShellExecuteEx failed: File not found."])
+            self.assertEqual(b_rep["wasm_errors"], ["RuntimeError: unreachable"])
+
+            res = subprocess.run(
+                [sys.executable, str(mod.__file__), "--compare", str(base_p), str(opt_p), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(res.stdout)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(rows["explorer_s"]["speedup"], 4.0)
+            self.assertEqual(rows["app_s"]["speedup"], 4.0)
+            self.assertEqual(rows["chrome_rss_peak_mib"]["delta"], -2100.0)
+            self.assertEqual(rows["swap_used_delta_mib"]["delta"], -400.0)
+            self.assertEqual(rows["code_cache_shared_module_hits"]["delta"], 85)
+            self.assertEqual(rows["host_hydrate_packed_rebuilds"]["delta"], -3)
+            self.assertEqual(rows["host_hydrate_compiled_module_shares"]["delta"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()
