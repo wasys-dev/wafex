@@ -91,14 +91,16 @@ def main() -> None:
     src_path = repo_root / "test" / "fixtures" / "d3d11-scene-win64.c"
     if not src_path.is_file():
         raise FileNotFoundError(f"Missing D3D11 scene source fixture: {src_path}")
+    if not str(args.output).strip():
+        parser.error("--output must be non-empty")
     out_path = pathlib.Path(args.output).resolve()
-    if not args.dry_run and out_path.exists() and out_path.is_dir():
+    if out_path.exists() and out_path.is_dir():
         parser.error(f"--output must not be a directory: {out_path}")
     manifest_path = pathlib.Path(args.manifest_out).resolve() if args.manifest_out else None
     if manifest_path is not None:
         if manifest_path.exists() and manifest_path.is_dir():
             parser.error(f"--manifest-out must not be a directory: {manifest_path}")
-        if not args.dry_run and manifest_path == out_path:
+        if manifest_path == out_path:
             parser.error(f"--manifest-out must differ from --output: {manifest_path}")
 
     defines = {
@@ -197,7 +199,11 @@ def main() -> None:
             "clearRgb": [16, 32, 64],
             "windowSize": [int(args.size), int(args.size)],
             "rttSize": [64, 64],
-            "features": ["rtt", "directional-light", "alpha-blend", "depth-buffer", "multi-draw"],
+            "features": (
+                ["rtt", "directional-light", "alpha-blend", "depth-buffer", "multi-draw", "interactive"]
+                if args.interactive
+                else ["rtt", "directional-light", "alpha-blend", "depth-buffer", "multi-draw"]
+            ),
         }
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
