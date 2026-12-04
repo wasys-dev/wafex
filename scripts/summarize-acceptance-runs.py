@@ -283,6 +283,49 @@ def _detect_warm_cache_hydration_timeout(summary: dict[str, object]) -> dict[str
     return None
 
 
+def _detect_input_probe_warning(summary: dict[str, object], row: dict[str, object]) -> dict[str, object] | None:
+    profile = str(row.get("profile") or summary.get("profile") or "").strip()
+    if profile != "input-probe":
+        return None
+    console_parts: list[str] = []
+    if isinstance(summary.get("console_tail"), str):
+        console_parts.append(summary["console_tail"])
+    rounds = summary.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if isinstance(r, dict) and isinstance(r.get("console_tail"), str):
+                console_parts.append(r["console_tail"])
+    console_text = "\n".join(console_parts)
+    ready_seen = bool(
+        summary.get("input_probe_ready") is True
+        or ("INPUT_PROBE_READY" in console_text)
+    )
+    cdp_dispatched = bool(
+        summary.get("input_probe_cdp_dispatched") is True
+        or ("INPUT_PROBE_CDP_DISPATCHED" in console_text)
+    )
+    events: int | None = None
+    ins = row.get("input_summary")
+    if isinstance(ins, dict) and isinstance(ins.get("events"), int) and not isinstance(ins.get("events"), bool):
+        events = ins["events"]
+    elif isinstance(row.get("input_status"), str):
+        m = re.search(r"\bevents=(\d+)\b", row["input_status"])
+        if m:
+            events = int(m.group(1))
+    if (ready_seen and not cdp_dispatched) or events == 0:
+        return {
+            "input_probe_stall": True,
+            "ready_seen": ready_seen,
+            "cdp_dispatched": cdp_dispatched,
+            "events": events,
+            "message": (
+                f"input-probe stall: ready_seen={ready_seen}, "
+                f"cdp_dispatched={cdp_dispatched}, events={events}"
+            ),
+        }
+    return None
+
+
 def _extract_wineserver_info(summary: dict[str, object]) -> dict[str, object] | None:
     ws = summary.get("wineserver")
     info: dict[str, object] = dict(ws) if isinstance(ws, dict) else {}
@@ -544,6 +587,9 @@ def extract_run_row(
         row["input_status"] = input_status.strip()
     if isinstance(input_summary, dict) and input_summary:
         row["input_summary"] = dict(input_summary)
+    ip_warn = _detect_input_probe_warning(summary, row)
+    if ip_warn is not None:
+        row["input_probe_warning"] = ip_warn
     wasm_traps = _extract_wasm_traps(summary)
     if wasm_traps:
         row["wasm_traps"] = wasm_traps
@@ -698,11 +744,12 @@ def summarize_runs(
     )
     passed = sum(1 for row in rows if row["ok"])
     total = len(rows)
-    warnings = [
-        f"{row['run']}: {row['code_cache_warning']['message']}"
-        for row in rows
-        if isinstance(row.get("code_cache_warning"), dict) and row["code_cache_warning"].get("message")
-    ]
+    warnings: list[str] = []
+    for row in rows:
+        for wk in ("code_cache_warning", "input_probe_warning"):
+            w = row.get(wk)
+            if isinstance(w, dict) and w.get("message"):
+                warnings.append(f"{row['run']}: {w['message']}")
     out: dict[str, object] = {
         "total": total,
         "passed": passed,
@@ -1110,11 +1157,16 @@ def format_markdown_report(
                 lines.append(f"- `{row['run']}`: failed")
             for trap in row.get("wasm_traps") or []:
                 lines.append(f"  - wasm_trap: `{trap}`")
-    warn_rows = [row for row in rows if isinstance(row.get("code_cache_warning"), dict)]
-    if warn_rows:
+    warn_items: list[tuple[str, str]] = []
+    for row in rows:
+        for wk in ("code_cache_warning", "input_probe_warning"):
+            w = row.get(wk)
+            if isinstance(w, dict) and w.get("message"):
+                warn_items.append((str(row["run"]), str(w["message"])))
+    if warn_items:
         lines.extend(["", "## Warnings"])
-        for row in warn_rows:
-            lines.append(f"- `{row['run']}`: {row['code_cache_warning']['message']}")
+        for run_name, msg in warn_items:
+            lines.append(f"- `{run_name}`: {msg}")
     dashboard = agg.get("category_dashboard") or []
     if dashboard:
         lines.extend(

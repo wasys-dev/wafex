@@ -1548,6 +1548,44 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertIn("fail=WOW64_PROBE_FAIL=ShellExecuteEx", md)
             self.assertIn("REGRESSION(live_hyd=0)", md)
 
+    def test_input_probe_ready_without_cdp_or_events_zero_emits_warning(self) -> None:
+        stall_log = "\n".join(
+            [
+                "Round 1: DXVK_RUNNER_START mode=dxvk profile=input-probe pe=C:\\windows\\system32\\input_probe.exe marker=INPUT_PROBE_OK",
+                "Round 1: [APP] INPUT_PROBE_READY",
+                "INPUT_STATUS: state=ready rings=40 events=0 keys=0 mouse=0",
+                "Round 1: [APP] INPUT_PROBE_FAIL=timeout",
+            ]
+        )
+        rep = mod.parse_boot_log_text(stall_log)
+        ip = rep["input_probe"]
+        self.assertTrue(ip["ready_seen"])
+        self.assertFalse(ip["cdp_dispatched"])
+        self.assertTrue(ip["warning"]["input_probe_stall"])
+        md = mod.format_markdown_report(rep)
+        self.assertIn("- WARNING: `input-probe stall: ready_seen=True, cdp_dispatched=False, events=0`", md)
+
+        ok_log = "\n".join(
+            [
+                "Round 1: DXVK_RUNNER_START mode=dxvk profile=input-probe pe=C:\\windows\\system32\\input_probe.exe marker=INPUT_PROBE_OK",
+                "Round 1: [APP] INPUT_PROBE_READY",
+                "INPUT_PROBE_CDP_DISPATCHED key=Space mouse=click",
+                "INPUT_STATUS: state=active rings=40 events=3 keys=1 mouse=2",
+                "Round 1: [APP] INPUT_PROBE_OK",
+            ]
+        )
+        ok_rep = mod.parse_boot_log_text(ok_log)
+        self.assertNotIn("warning", ok_rep["input_probe"])
+
+        wow64_log = "\n".join(
+            [
+                "Round 1: DXVK_RUNNER_START mode=dxvk profile=wow64-probe pe=C:\\windows\\system32\\wow64_probe.exe marker=WOW64_PROBE_OK",
+                "INPUT_STATUS: state=ready rings=40 events=0 keys=0 mouse=0",
+            ]
+        )
+        wow64_rep = mod.parse_boot_log_text(wow64_log)
+        self.assertNotIn("warning", wow64_rep["input_probe"])
+
 
 if __name__ == "__main__":
     unittest.main()
