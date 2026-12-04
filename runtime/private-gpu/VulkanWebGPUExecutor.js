@@ -8,6 +8,9 @@ const MAX_BIND_GROUP_CACHE = 4096;
 const MAX_RENDER_PIPELINE_CACHE = 1024;
 const MAX_SHADER_CACHE = 1024;
 const MAX_REMAPPED_SHADER_CACHE = 512;
+const MAX_SAMPLER_CACHE = 1024;
+const mapSamplerAddressMode = (m) =>
+  m === 0 ? "repeat" : m === 1 ? "mirror-repeat" : "clamp-to-edge";
 const UINT_SINT_RE = /(?:uint|sint)$/;
 const stripSrgbSuffix = (fmt) => (fmt.endsWith("-srgb") ? fmt.slice(0, -5) : fmt);
 
@@ -2142,6 +2145,24 @@ export function createVulkanWebGPUExecutor({
         activeRenderPassDesc = null;
       }
     };
+    const syncPassIndexBuffer = (pass) => {
+      if (
+        cmdBoundIndexBuffer.buf &&
+        typeof pass.setIndexBuffer === "function" &&
+        (passLastIndexBuffer.buf !== cmdBoundIndexBuffer.buf ||
+          passLastIndexBuffer.indexFormat !== cmdBoundIndexBuffer.indexFormat ||
+          passLastIndexBuffer.offset !== cmdBoundIndexBuffer.offset)
+      ) {
+        passLastIndexBuffer.buf = cmdBoundIndexBuffer.buf;
+        passLastIndexBuffer.indexFormat = cmdBoundIndexBuffer.indexFormat;
+        passLastIndexBuffer.offset = cmdBoundIndexBuffer.offset;
+        pass.setIndexBuffer(
+          cmdBoundIndexBuffer.buf,
+          cmdBoundIndexBuffer.indexFormat,
+          cmdBoundIndexBuffer.offset,
+        );
+      }
+    };
     const clearColorViewSafe = (enc, view, clearValue, depthSlice) => {
       if (!view) return;
       try {
@@ -3937,11 +3958,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const magFilter = unfilterable || cmd.magFilter === 0 ? "nearest" : "linear";
           const minFilter = unfilterable || cmd.minFilter === 0 ? "nearest" : "linear";
           const mipmapFilter = unfilterable || cmd.mipmapMode === 0 ? "nearest" : "linear";
-          const mapAddr = (m) =>
-            m === 0 ? "repeat" : m === 1 ? "mirror-repeat" : "clamp-to-edge";
-          const addressModeU = mapAddr(cmd.addressModeU ?? 2);
-          const addressModeV = mapAddr(cmd.addressModeV ?? cmd.addressModeU ?? 2);
-          const addressModeW = mapAddr(cmd.addressModeW ?? cmd.addressModeU ?? 2);
+          const addressModeU = mapSamplerAddressMode(cmd.addressModeU ?? 2);
+          const addressModeV = mapSamplerAddressMode(cmd.addressModeV ?? cmd.addressModeU ?? 2);
+          const addressModeW = mapSamplerAddressMode(cmd.addressModeW ?? cmd.addressModeU ?? 2);
           const allLinear = magFilter === "linear" && minFilter === "linear" && mipmapFilter === "linear";
           const rawAniso = Number.isFinite(cmd.maxAnisotropy) ? cmd.maxAnisotropy : 1;
           const maxAnisotropy =
@@ -3968,7 +3987,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ...(compareOp ? { compare: compareOp } : {}),
               ...(maxAnisotropy > 1 ? { maxAnisotropy } : {}),
             }) ?? {};
-            state.samplerCache.set(samplerKey, sampler);
+            cacheSetBounded(state.samplerCache, samplerKey, sampler, MAX_SAMPLER_CACHE);
           }
           state.samplers.set(cmd.samplerId, sampler);
           if (compareOp) {
@@ -5169,22 +5188,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               : 0;
             const vertexOffset = Number.isFinite(cmd.vertexOffset) ? (cmd.vertexOffset | 0) : 0;
             runDrawSafe(() => {
-              if (
-                cmdBoundIndexBuffer.buf &&
-                typeof renderPass.setIndexBuffer === "function" &&
-                (passLastIndexBuffer.buf !== cmdBoundIndexBuffer.buf ||
-                  passLastIndexBuffer.indexFormat !== cmdBoundIndexBuffer.indexFormat ||
-                  passLastIndexBuffer.offset !== cmdBoundIndexBuffer.offset)
-              ) {
-                passLastIndexBuffer.buf = cmdBoundIndexBuffer.buf;
-                passLastIndexBuffer.indexFormat = cmdBoundIndexBuffer.indexFormat;
-                passLastIndexBuffer.offset = cmdBoundIndexBuffer.offset;
-                renderPass.setIndexBuffer(
-                  cmdBoundIndexBuffer.buf,
-                  cmdBoundIndexBuffer.indexFormat,
-                  cmdBoundIndexBuffer.offset,
-                );
-              }
+              syncPassIndexBuffer(renderPass);
               renderPass.drawIndexed(
                 cmd.indexCount >>> 0,
                 cmd.instanceCount >>> 0,
@@ -5291,21 +5295,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const count = Math.min(reqCount, maxDraws);
             if (count > 0) {
               runDrawSafe(() => {
-                if (
-                  typeof renderPass.setIndexBuffer === "function" &&
-                  (passLastIndexBuffer.buf !== cmdBoundIndexBuffer.buf ||
-                    passLastIndexBuffer.indexFormat !== cmdBoundIndexBuffer.indexFormat ||
-                    passLastIndexBuffer.offset !== cmdBoundIndexBuffer.offset)
-                ) {
-                  passLastIndexBuffer.buf = cmdBoundIndexBuffer.buf;
-                  passLastIndexBuffer.indexFormat = cmdBoundIndexBuffer.indexFormat;
-                  passLastIndexBuffer.offset = cmdBoundIndexBuffer.offset;
-                  renderPass.setIndexBuffer(
-                    cmdBoundIndexBuffer.buf,
-                    cmdBoundIndexBuffer.indexFormat,
-                    cmdBoundIndexBuffer.offset,
-                  );
-                }
+                syncPassIndexBuffer(renderPass);
                 for (let i = 0; i < count; i++) {
                   renderPass.drawIndexedIndirect(buf, baseOff + i * stride);
                 }
