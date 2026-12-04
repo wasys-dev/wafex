@@ -357,7 +357,7 @@ int fex_wl_keyboard_add_listener(wl_keyboard* keyboard, const wl_keyboard_listen
   }
   MutexGuard lock(&g_wl_guest_mutex);
   for (size_t i = 0; i < g_keyboard_count; ++i) {
-    if (g_keyboards[i] && g_keyboards[i]->keyboard == keyboard) {
+    if (g_keyboards[i] && g_keyboards[i]->keyboard == keyboard && g_keyboards[i]->data == data) {
       g_keyboards[i]->listener = *listener;
       g_keyboards[i]->data = data;
       return 0;
@@ -381,7 +381,7 @@ int fex_wl_pointer_add_listener(wl_pointer* pointer, const wl_pointer_listener* 
   }
   MutexGuard lock(&g_wl_guest_mutex);
   for (size_t i = 0; i < g_pointer_count; ++i) {
-    if (g_pointers[i] && g_pointers[i]->pointer == pointer) {
+    if (g_pointers[i] && g_pointers[i]->pointer == pointer && g_pointers[i]->data == data) {
       g_pointers[i]->listener = *listener;
       g_pointers[i]->data = data;
       return 0;
@@ -893,6 +893,19 @@ GuestWlProxy* AllocProxy(GuestProxyKind kind, void* handle, uint32_t version, wl
   return px;
 }
 
+template <typename EntryT>
+void RemoveEntriesByData(EntryT** entries, size_t* count, const void* data) noexcept {
+  for (size_t i = 0; i < *count;) {
+    if (entries[i] && entries[i]->data == data) {
+      std::free(entries[i]);
+      entries[i] = entries[*count - 1];
+      --(*count);
+    } else {
+      ++i;
+    }
+  }
+}
+
 void RemoveProxy(GuestWlProxy* px) noexcept {
   if (!px) return;
   bool join_wake = false;
@@ -924,15 +937,11 @@ void RemoveProxy(GuestWlProxy* px) noexcept {
       }
     }
     if (px->kind == PROXY_REGISTRY) {
-      for (size_t i = 0; i < g_registry_count;) {
-        if (g_registries[i] && g_registries[i]->data == px) {
-          std::free(g_registries[i]);
-          g_registries[i] = g_registries[g_registry_count - 1];
-          --g_registry_count;
-        } else {
-          ++i;
-        }
-      }
+      RemoveEntriesByData(g_registries, &g_registry_count, px);
+    } else if (px->kind == PROXY_KEYBOARD) {
+      RemoveEntriesByData(g_keyboards, &g_keyboard_count, px);
+    } else if (px->kind == PROXY_POINTER) {
+      RemoveEntriesByData(g_pointers, &g_pointer_count, px);
     }
     if (px->wake_thread_started) {
       __atomic_store_n(&px->wake_stop, 1u, __ATOMIC_RELEASE);

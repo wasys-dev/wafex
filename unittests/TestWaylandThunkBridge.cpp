@@ -2010,6 +2010,20 @@ int main() {
     CHECK(guest_src.find("p->kind == PROXY_SEAT && p->seat_info_pending && p->listener") !=
           std::string::npos);
     CHECK(guest_src.find("px->seat_info_pending = true;") != std::string::npos);
+
+    // Wave 198: multi-wl_keyboard/wl_pointer (handle && data) + RemoveProxy cleanup
+    CHECK(guest_src.find("g_keyboards[i]->keyboard == keyboard && g_keyboards[i]->data == data") !=
+          std::string::npos);
+    CHECK(guest_src.find("g_pointers[i]->pointer == pointer && g_pointers[i]->data == data") !=
+          std::string::npos);
+    const size_t rm_pos = guest_src.find("void RemoveProxy(GuestWlProxy* px)");
+    CHECK(rm_pos != std::string::npos);
+    CHECK(guest_src.find("RemoveEntriesByData(g_registries, &g_registry_count, px);", rm_pos) !=
+          std::string::npos);
+    CHECK(guest_src.find("RemoveEntriesByData(g_keyboards, &g_keyboard_count, px);", rm_pos) !=
+          std::string::npos);
+    CHECK(guest_src.find("RemoveEntriesByData(g_pointers, &g_pointer_count, px);", rm_pos) !=
+          std::string::npos);
   }
 
   return 0;
