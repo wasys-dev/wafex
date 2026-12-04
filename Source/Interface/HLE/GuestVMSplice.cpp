@@ -70,15 +70,21 @@ struct FreeAllocation {
 template<typename T>
 using MallocAllocation = std::unique_ptr<T, FreeAllocation<T>>;
 
+constexpr std::uint32_t kStackIovecCount = 16;
+
 using RawGuestIovecs = MallocAllocation<GuestIovec>;
 struct HostIovecBuilder {
-  iovec* Vectors {};
+  iovec StackVectors[kStackIovecCount] {};
+  iovec* Vectors {StackVectors};
   std::uint32_t Count {};
-  std::uint32_t Capacity {};
+  std::uint32_t Capacity {kStackIovecCount};
   std::uint32_t LastGuestIovec {std::numeric_limits<std::uint32_t>::max()};
+  bool UsingHeapVectors {false};
 
   ~HostIovecBuilder() {
-    std::free(Vectors);
+    if (UsingHeapVectors) {
+      std::free(Vectors);
+    }
   }
 
   HostIovecBuilder() = default;
@@ -111,15 +117,20 @@ struct HostIovecBuilder {
       return false;
     }
     if (Count == Capacity) {
-      const std::uint32_t NewCapacity = Capacity == 0 ? 8 : std::min<std::uint32_t>(Capacity * 2, GuestIovMax);
+      const std::uint32_t NewCapacity = std::min<std::uint32_t>(Capacity * 2, GuestIovMax);
       if (NewCapacity <= Capacity) {
         Error = ENOMEM;
         return false;
       }
-      void* NewVectors = std::realloc(Vectors, static_cast<std::size_t>(NewCapacity) * sizeof(iovec));
+      const std::size_t NewBytes = static_cast<std::size_t>(NewCapacity) * sizeof(iovec);
+      void* NewVectors = UsingHeapVectors ? std::realloc(Vectors, NewBytes) : std::malloc(NewBytes);
       if (NewVectors == nullptr) {
         Error = ENOMEM;
         return false;
+      }
+      if (!UsingHeapVectors) {
+        std::memcpy(NewVectors, StackVectors, static_cast<std::size_t>(Count) * sizeof(iovec));
+        UsingHeapVectors = true;
       }
       Vectors = static_cast<iovec*>(NewVectors);
       Capacity = NewCapacity;
@@ -338,9 +349,15 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
     return ErrorResult(EFAULT);
   }
 
-  RawGuestIovecs GuestIovecs {static_cast<GuestIovec*>(std::malloc(HostOwnedBytes))};
-  if (!GuestIovecs) {
-    return ErrorResult(ENOMEM);
+  GuestIovec StackGuestIovecs[kStackIovecCount];
+  RawGuestIovecs HeapGuestIovecs {nullptr};
+  GuestIovec* GuestIovecsPtr = StackGuestIovecs;
+  if (Count > kStackIovecCount) {
+    HeapGuestIovecs.reset(static_cast<GuestIovec*>(std::malloc(HostOwnedBytes)));
+    if (!HeapGuestIovecs) {
+      return ErrorResult(ENOMEM);
+    }
+    GuestIovecsPtr = HeapGuestIovecs.get();
   }
 
   // copy_iovec_from_user checks each signed iov_len while importing the
@@ -361,7 +378,7 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
     if (Entry.Length > MaximumLength) {
       return ErrorResult(EINVAL);
     }
-    GuestIovecs.get()[Index] = Entry;
+    GuestIovecsPtr[Index] = Entry;
   }
 
   // x86-64 vmsplice imports one iovec through import_ubuf, which caps its
@@ -369,13 +386,13 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   // length first, then trim the aggregate to MAX_RW_COUNT.
   std::uint64_t SelectedTotal {};
   for (std::uint32_t Index = 0; Index < Count; ++Index) {
-    const GuestIovec Entry = GuestIovecs.get()[Index];
+    const GuestIovec Entry = GuestIovecsPtr[Index];
     const std::uint64_t NumericLength = Count == 1 ? std::min(Entry.Length, GuestMaxRWCount) : Entry.Length;
     if (!IsGuestNumericRange(Entry.Base, NumericLength, IovecFormat)) {
       return ErrorResult(EFAULT);
     }
     const std::uint64_t SelectedLength = std::min(Entry.Length, GuestMaxRWCount - SelectedTotal);
-    GuestIovecs.get()[Index].Length = SelectedLength;
+    GuestIovecsPtr[Index].Length = SelectedLength;
     SelectedTotal += SelectedLength;
   }
 
@@ -416,7 +433,7 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
     if (HasFaultSuffix) {
       break;
     }
-    const GuestIovec& Entry = GuestIovecs.get()[Index];
+    const GuestIovec& Entry = GuestIovecsPtr[Index];
     const int TranslateResult =
       AppendTranslatedRange(Mappings, PermissionsEnabled, RequiredProtection, Index, Entry.Base, Entry.Length, HostVectors, HasFaultSuffix);
     if (TranslateResult != 0) {
@@ -442,7 +459,7 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
       // when the remainder faults. The exact copied prefix is not returned;
       // conservatively dirty all valid destination spans actually submitted
       // before our synthetic fault suffix so a later msync cannot lose bytes.
-      MarkCapturedSharedFileWrites(Mappings, GuestIovecs.get(), Count, SelectedTotal, RequiredProtection);
+      MarkCapturedSharedFileWrites(Mappings, GuestIovecsPtr, Count, SelectedTotal, RequiredProtection);
     }
     return ErrorResult(Error);
   }
@@ -450,7 +467,7 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
     return ErrorResult(EIO);
   }
   if (HostWritesGuestMemory && PermissionsEnabled) {
-    MarkCapturedSharedFileWrites(Mappings, GuestIovecs.get(), Count, static_cast<std::uint64_t>(Result), RequiredProtection);
+    MarkCapturedSharedFileWrites(Mappings, GuestIovecsPtr, Count, static_cast<std::uint64_t>(Result), RequiredProtection);
   }
   return static_cast<std::uint64_t>(Result);
 }

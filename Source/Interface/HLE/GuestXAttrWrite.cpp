@@ -21,6 +21,7 @@
 namespace FEX::HLE {
 namespace {
 constexpr std::size_t XAttrNameCapacity = XATTR_NAME_MAX + 1;
+constexpr std::size_t kStackXAttrWriteBytes = 512;
 
 struct FreeBuffer {
   void operator()(std::byte* Buffer) const noexcept {
@@ -56,7 +57,9 @@ bool ValidSetXAttrFlags(int Flags) noexcept {
   return (Flags & ~(XATTR_CREATE | XATTR_REPLACE)) == 0;
 }
 
-uint64_t CopyValue(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestValue, uint64_t Size, BounceBuffer& Value) noexcept {
+uint64_t CopyValue(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestValue, uint64_t Size, std::byte* StackValue,
+                   std::size_t StackCapacity, BounceBuffer& HeapValue, const std::byte*& ValuePtr) noexcept {
+  ValuePtr = nullptr;
   if (Size > XATTR_SIZE_MAX) {
     return ErrorResult(E2BIG);
   }
@@ -67,13 +70,18 @@ uint64_t CopyValue(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestValue, uin
     return ErrorResult(EFAULT);
   }
 
-  Value.reset(static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(Size))));
-  if (!Value) {
-    return ErrorResult(ENOMEM);
+  std::byte* TargetBuffer = StackValue;
+  if (Size > StackCapacity) {
+    HeapValue.reset(static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(Size))));
+    if (!HeapValue) {
+      return ErrorResult(ENOMEM);
+    }
+    TargetBuffer = HeapValue.get();
   }
-  if (FEXWasmCopyFromUser(Value.get(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestValue)), static_cast<std::size_t>(Size)) != 0) {
+  if (FEXWasmCopyFromUser(TargetBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestValue)), static_cast<std::size_t>(Size)) != 0) {
     return ErrorResult(EFAULT);
   }
+  ValuePtr = TargetBuffer;
   return 0;
 }
 
@@ -98,8 +106,10 @@ uint64_t PathSetXAttr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
     return ErrorResult(NameError);
   }
 
-  BounceBuffer Value {nullptr};
-  const uint64_t CopyValueError = CopyValue(Frame, GuestValue, Size, Value);
+  std::byte StackValue[kStackXAttrWriteBytes];
+  BounceBuffer HeapValue {nullptr};
+  const std::byte* ValuePtr = nullptr;
+  const uint64_t CopyValueError = CopyValue(Frame, GuestValue, Size, StackValue, sizeof(StackValue), HeapValue, ValuePtr);
   if (CopyValueError != 0) {
     return CopyValueError;
   }
@@ -110,7 +120,7 @@ uint64_t PathSetXAttr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
     return ErrorResult(PathError);
   }
 
-  return HostResult(HostOperation(*Manager, HostPath, HostName, Size == 0 ? nullptr : Value.get(), static_cast<std::size_t>(Size), Flags));
+  return HostResult(HostOperation(*Manager, HostPath, HostName, ValuePtr, static_cast<std::size_t>(Size), Flags));
 }
 
 template<typename Operation>
@@ -131,13 +141,15 @@ uint64_t FDSetXAttr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestN
     return ErrorResult(NameError);
   }
 
-  BounceBuffer Value {nullptr};
-  const uint64_t CopyValueError = CopyValue(Frame, GuestValue, Size, Value);
+  std::byte StackValue[kStackXAttrWriteBytes];
+  BounceBuffer HeapValue {nullptr};
+  const std::byte* ValuePtr = nullptr;
+  const uint64_t CopyValueError = CopyValue(Frame, GuestValue, Size, StackValue, sizeof(StackValue), HeapValue, ValuePtr);
   if (CopyValueError != 0) {
     return CopyValueError;
   }
 
-  return HostResult(HostOperation(FD, HostName, Size == 0 ? nullptr : Value.get(), static_cast<std::size_t>(Size), Flags));
+  return HostResult(HostOperation(FD, HostName, ValuePtr, static_cast<std::size_t>(Size), Flags));
 }
 
 template<typename Operation>
