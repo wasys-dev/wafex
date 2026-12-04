@@ -78,10 +78,11 @@ void LoweringContext::Op_StoreRegister(IR::Ref CodeNode, const IR::IROp_Header* 
                                                                                                  "16 guest GPRs");
   Require(IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit, "Wasm64 only supports 32/64-bit guest GPR register stores");
   const uint32_t DestLocal = WasmFixedRegisterLocalBase + Destination.Reg;
-  if (IsSameGPRLocal(IR, Store->Value, DestLocal)) {
+  if (IROp->Size == IR::OpSize::i64Bit && IsSameGPRLocal(IR, Store->Value, DestLocal)) {
     return;
   }
   EmitValue(Function, IR, Store->Value, GuestEntry);
+  NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(DestLocal);
   return;
 }
