@@ -3,6 +3,8 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <limits>
+#include <string>
 
 namespace {
 bool Expect(bool Condition, const char* Name) {
@@ -86,6 +88,53 @@ int main() {
                "MaskWasmHostSignals preserves empty guest mask");
   Ok &= Expect(FEX::HLE::MaskWasmHostSignals(kUsr1Bit, 0) == kUsr1Bit,
                "MaskWasmHostSignals preserves unrequired guest mask");
+  Ok &= Expect(FEX::HLE::MaskWasmHostSignals(std::numeric_limits<std::uint64_t>::max(), kSegvBit) ==
+                 (std::numeric_limits<std::uint64_t>::max() & ~(kKillBit | kStopBit | kSegvBit)),
+               "MaskWasmHostSignals strips SIGKILL/SIGSTOP/required from full 64-bit mask");
+  Ok &= Expect(FEX::HLE::MaskWasmHostSignals(std::numeric_limits<std::uint64_t>::max(),
+                                             std::numeric_limits<std::uint64_t>::max()) == 0,
+               "MaskWasmHostSignals returns 0 when all signals are required");
+
+  // RestartSyscall / -EINTR flags without ValidSyscall must still defer;
+  // ValidSyscall | RestartSyscall delivers immediately even with Result >= 0.
+  Ok &= Expect(ShouldDeferAsyncSignalDuringSyscall(true, true, false, false, 1, true,
+                                                   SignalSyscallState {.Result = -EINTR, .Flags = 0}),
+               "-EINTR without ValidSyscall defers async signal");
+  Ok &= Expect(ShouldDeferAsyncSignalDuringSyscall(true, true, false, false, 1, true,
+                                                   SignalSyscallState {.Result = -512, .Flags = RestartSyscall}),
+               "RestartSyscall without ValidSyscall defers async signal");
+  Ok &= Expect(!ShouldDeferAsyncSignalDuringSyscall(true, true, false, false, 1, true,
+                                                    SignalSyscallState {.Result = 0, .Flags = ValidSyscall | RestartSyscall}),
+               "ValidSyscall | RestartSyscall with Result=0 delivers immediately");
+  Ok &= Expect(ShouldDeferAsyncSignalDuringSyscall(true, true, false, false, 1, true,
+                                                   SignalSyscallState {.Result = -512, .Flags = ValidSyscall}),
+               "ValidSyscall with -512 and no RestartSyscall defers async signal");
+
+  // SignalQueue.cpp retains pre-reserved capacity guard, signal bounds check, and zero mallocs.
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    Ok &= Expect(Pos != std::string::npos, "locate repo root from __FILE__");
+    if (Pos != std::string::npos) {
+      const std::string Path = TestFile.substr(0, Pos) + "Source/Interface/HLE/SignalQueue.cpp";
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      Ok &= Expect(FP != nullptr, "open SignalQueue.cpp");
+      if (FP != nullptr) {
+        std::string Src;
+        char Buf[4096];
+        while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+          Src.append(Buf, N);
+        }
+        std::fclose(FP);
+        Ok &= Expect(Src.find("Deferred.size() >= Deferred.capacity()") != std::string::npos,
+                     "SignalQueue checks pre-reserved deferred capacity");
+        Ok &= Expect(Src.find("Signal <= 0 ||\n      Signal > static_cast<int>(MAX_SIGNALS)") != std::string::npos,
+                     "SignalQueue validates signal bounds");
+        Ok &= Expect(Src.find("std::malloc") == std::string::npos,
+                     "SignalQueue has no std::malloc");
+      }
+    }
+  }
 
   if (!Ok) {
     return 1;
