@@ -401,6 +401,96 @@ void TestDirectZeroBranchElision() {
     assert(FinishInstructionBytes(Eqz64) == Expected64);
   }
 }
+
+// Reference model matching ShiftFlagOps.cpp's EmitVariableShiftFlags / EmitRotateFlags.
+uint32_t EvalShiftFlagsNZCV(uint32_t Width, uint32_t ShiftType, bool InvertCF, uint64_t Src1, uint64_t RawCount,
+                            uint64_t UntruncatedResult, uint32_t PriorNZCV, uint64_t PFInput, uint64_t& OutPF) {
+  const uint32_t Mask = Width == 64 ? 0x3fu : 0x1fu;
+  const uint32_t Count = static_cast<uint32_t>(RawCount) & Mask;
+  const uint64_t WidthMask = LowMask(Width);
+  if (Count == 0) {
+    OutPF = PFInput;
+    return PriorNZCV;
+  }
+  OutPF = UntruncatedResult & WidthMask;
+  const uint32_t N = static_cast<uint32_t>((UntruncatedResult >> (Width - 1)) & 1u);
+  const uint32_t Z = (UntruncatedResult & WidthMask) == 0 ? 1u : 0u;
+
+  uint64_t CFBit = 0;
+  if (ShiftType == 0 && Width < 32) { // LSL < 32
+    CFBit = (UntruncatedResult >> Width) & 1u;
+  } else if (ShiftType == 0) { // LSL 32/64
+    CFBit = ((Src1 & WidthMask) >> (Width - Count)) & 1u;
+  } else if (ShiftType == 2) { // ASR
+    const int64_t SignedSrc = static_cast<int64_t>((Src1 & WidthMask) << (64 - Width)) >> (64 - Width);
+    CFBit = (static_cast<uint64_t>(SignedSrc) >> (Count - 1)) & 1u;
+  } else { // LSR
+    CFBit = ((Src1 & WidthMask) >> (Count - 1)) & 1u;
+  }
+  if (InvertCF) {
+    CFBit ^= 1u;
+  }
+
+  uint32_t VBit = 0;
+  if (ShiftType == 2) { // ASR preserves prior V
+    VBit = (PriorNZCV >> 28) & 1u;
+  } else {
+    VBit = static_cast<uint32_t>(((Src1 ^ UntruncatedResult) >> (Width - 1)) & 1u);
+  }
+  return (N << 31) | (Z << 30) | (static_cast<uint32_t>(CFBit) << 29) | (VBit << 28);
+}
+
+uint32_t EvalRotateFlagsNZCV(uint32_t Width, bool Left, uint64_t Result, uint64_t RawCount, uint32_t PriorNZCV) {
+  const uint32_t Mask = Width == 64 ? 0x3fu : 0x1fu;
+  const uint32_t Count = static_cast<uint32_t>(RawCount) & Mask;
+  if (Count == 0) {
+    return PriorNZCV;
+  }
+  const uint32_t NZ = PriorNZCV & ((1u << 31) | (1u << 30));
+  const uint32_t CFBit = (static_cast<uint32_t>((Result >> (Left ? 0u : (Width - 1u))) & 1u)) ^ 1u; // Inverted CF
+  const uint32_t MSB = static_cast<uint32_t>((Result >> (Width - 1u)) & 1u);
+  const uint32_t Other = Left
+    ? static_cast<uint32_t>(Result & 1u)
+    : static_cast<uint32_t>((Result >> (Width - 2u)) & 1u);
+  const uint32_t VBit = MSB ^ Other;
+  return NZ | (CFBit << 29) | (VBit << 28);
+}
+
+void TestShiftAndRotateFlagEdgeCases() {
+  const uint32_t Prior = (1u << 31) | (1u << 28); // N=1, V=1
+  uint64_t PF = 0;
+
+  // 1. Masked count == 0 (count=32 for 8/16/32-bit, count=64 for 64-bit) preserves PriorNZCV & PFInput.
+  assert(EvalShiftFlagsNZCV(8, 0, false, 0xff, 32, 0xff, Prior, 0x42, PF) == Prior);
+  assert(PF == 0x42);
+  assert(EvalShiftFlagsNZCV(64, 1, false, 0xff, 64, 0xff, Prior, 0x99, PF) == Prior);
+  assert(PF == 0x99);
+  assert(EvalRotateFlagsNZCV(8, true, 0x81, 32, Prior) == Prior);
+
+  // 2. 8-bit LSL count == 8 (Width) captures bit 0 as CF and sets Z=1; count == 9 clears CF.
+  const uint32_t Lsl8At8 = EvalShiftFlagsNZCV(8, 0, false, 0x81, 8, 0x81u << 8, Prior, 0, PF);
+  assert(Lsl8At8 == ((1u << 30) | (1u << 29) | (1u << 28))); // Z=1, C=1, V=1 (0x81 ^ 0x00 bit7)
+  assert(PF == 0x00);
+  const uint32_t Lsl8At9 = EvalShiftFlagsNZCV(8, 0, false, 0x81, 9, 0x81u << 9, Prior, 0, PF);
+  assert(Lsl8At9 == ((1u << 30) | (1u << 28))); // Z=1, C=0
+
+  // 3. 8-bit ASR negative with count == 10 (> Width) preserves sign bit in CF=1 and preserves prior V.
+  const uint32_t Asr8Neg = EvalShiftFlagsNZCV(8, 2, false, 0x80, 10, 0xff, (1u << 28), 0, PF);
+  assert(Asr8Neg == ((1u << 31) | (1u << 29) | (1u << 28))); // N=1, C=1, V preserved=1
+  assert(PF == 0xff);
+
+  // 4. 8-bit LSR with count == 10 (> Width) yields C=0, Z=1, N=0.
+  const uint32_t Lsr8 = EvalShiftFlagsNZCV(8, 1, false, 0x80, 10, 0x00, Prior, 0, PF);
+  assert(Lsr8 == ((1u << 30) | (1u << 28))); // Z=1, C=0, V=(0x80^0x00)>>7=1
+
+  // 5. 8-bit ROL with count == 8 (8 & 0x1f != 0) still updates inverted CF and OF while preserving N/Z.
+  const uint32_t Rol8 = EvalRotateFlagsNZCV(8, true, 0x80, 8, (1u << 30)); // Z=1 preserved, Result=0x80 -> CF=0(inv=1), OF=1^0=1
+  assert(Rol8 == ((1u << 30) | (1u << 29) | (1u << 28)));
+
+  // 6. 16-bit ROR with count == 1 on 0x0001 -> Result=0x8000 -> CF=1(inv=0), OF=bit15^bit14=1^0=1.
+  const uint32_t Ror16 = EvalRotateFlagsNZCV(16, false, 0x8000, 1, 0u);
+  assert(Ror16 == (1u << 28));
+}
 } // namespace
 
 int main() {
@@ -410,5 +500,6 @@ int main() {
   TestFusedCompareAndBranchAndByteSavings();
   TestZeroComparisonPeepholeInConditionalBranch();
   TestDirectZeroBranchElision();
+  TestShiftAndRotateFlagEdgeCases();
   return 0;
 }
