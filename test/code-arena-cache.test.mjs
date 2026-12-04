@@ -5,6 +5,7 @@ import test from "node:test";
 import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
 import {
   createPersistentCodeCache,
+  createWasmModuleGcNudger,
   hashWasmBytes,
 } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 
@@ -6370,4 +6371,115 @@ test("PersistentCodeCache hydrateFromPackedBuffer byte-matches ABI, validates ma
   assert.equal(cache.getStats().hits, 1);
   assert.equal(cache.getStats().retainedBytes, 0);
   await cache.close();
+});
+
+test("createWasmModuleGcNudger tracks uncollected modules, doubles backoff after patienceMs, and halves on RangeError", () => {
+  let clock = 1000;
+  const nudgeCalls = [];
+  let failRange = false;
+  const nudger = createWasmModuleGcNudger({
+    nudgeThreshold: 4,
+    initialNudgeBytes: 64 * 1024 * 1024,
+    maxNudgeBytes: 512 * 1024 * 1024,
+    patienceMs: 5000,
+    now: () => clock,
+    nudgeFn: (bytes) => {
+      nudgeCalls.push(bytes);
+      if (failRange) {
+        throw new RangeError("OOM");
+      }
+    },
+  });
+
+  for (let i = 0; i < 3; i++) {
+    nudger.onCompile({});
+    nudger.onRelease();
+  }
+  assert.equal(nudger.getStats().nudges, 0);
+  assert.equal(nudger.getStats().uncollected, 3);
+
+  // 4th release crosses threshold -> 64 MiB nudge.
+  nudger.onCompile({});
+  nudger.onRelease();
+  assert.equal(nudger.getStats().nudges, 1);
+  assert.equal(nudger.getStats().lastNudgeBytes, 64 * 1024 * 1024);
+
+  // Within patienceMs -> no extra nudge.
+  clock += 1000;
+  nudger.onRelease();
+  assert.equal(nudger.getStats().nudges, 1);
+
+  // After patienceMs -> doubles 64 -> 128 -> 256 -> 512 (clamped).
+  clock += 5000;
+  nudger.onRelease();
+  assert.equal(nudger.getStats().lastNudgeBytes, 128 * 1024 * 1024);
+  clock += 5000;
+  nudger.onRelease();
+  assert.equal(nudger.getStats().lastNudgeBytes, 256 * 1024 * 1024);
+  clock += 5000;
+  nudger.onRelease();
+  assert.equal(nudger.getStats().lastNudgeBytes, 512 * 1024 * 1024);
+  clock += 5000;
+  nudger.onRelease();
+  assert.equal(nudger.getStats().lastNudgeBytes, 512 * 1024 * 1024);
+
+  // RangeError halves target size without incrementing nudges.
+  failRange = true;
+  clock += 5000;
+  nudger.onRelease();
+  assert.equal(nudger.getStats().nudges, 5);
+  failRange = false;
+  clock += 5000;
+  nudger.onRelease();
+  assert.equal(nudger.getStats().nudges, 6);
+  assert.equal(nudger.getStats().lastNudgeBytes, 512 * 1024 * 1024);
+});
+
+test("PersistentCodeCache evictIdleModules drops stale modules while preserving bytes for lazy re-materialization and GeneratedCodeArena tracks standalone gcStats", async () => {
+  let clock = 1000;
+  let compiles = 0;
+  const m0 = makeWasm64Module(11n);
+  const m1 = makeWasm64Module(12n);
+
+  const cache = createPersistentCodeCache({
+    onPersist: () => {},
+    batchFlushMs: 60_000, // keep bytes in-memory on entry before flush
+    idleModuleEvictMs: 60_000,
+    now: () => clock,
+    compileModule: (b) => {
+      compiles++;
+      return new WebAssembly.Module(b);
+    },
+  });
+  await cache.ready;
+
+  assert.ok(cache.getOrCompile(m0) instanceof WebAssembly.Module);
+  clock += 30_000;
+  assert.ok(cache.getOrCompile(m1) instanceof WebAssembly.Module);
+  assert.equal(compiles, 2);
+
+  // At clock = 61_000: m0 is 60s idle (dropped), m1 is 30s idle (kept).
+  clock = 61_000;
+  const dropped = cache.evictIdleModules(clock, 60_000);
+  assert.equal(dropped, 1);
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 1);
+  assert.equal(cache.getStats().gcStats.released, 1);
+
+  // m1 is still hot (no recompile); m0 lazily re-materializes from preserved bytes.
+  assert.ok(cache.getOrCompile(m1) instanceof WebAssembly.Module);
+  assert.equal(compiles, 2);
+  assert.ok(cache.getOrCompile(m0) instanceof WebAssembly.Module);
+  assert.equal(compiles, 3);
+  assert.equal(cache.getStats().lazyMaterializations, 1);
+  await cache.close();
+
+  // Standalone GeneratedCodeArena without codeCache tracks gcStats.
+  const memory = new WebAssembly.Memory({ address: "i64", initial: 1n, maximum: 1n, shared: true });
+  const arena = new GeneratedCodeArena({ memory, maxSlots: 16, maxBytes: 1024 * 1024 });
+  const lease = arena.publish(m0, 1);
+  const aStats = arena.getStats();
+  assert.equal(aStats.codeCacheStats, null);
+  assert.equal(aStats.gcStats.released, 1);
+  assert.equal(arena.release(lease), true);
+  arena.close();
 });

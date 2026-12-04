@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Adapted in part from MIT pithings/unkernel (js/core/jit.ts) and
+// MIT/Apache-2.0 tidemarksh/tidemark (packages/engine/src/index.ts); see THIRD_PARTY_NOTICES.md.
 
 const FNV_OFFSET_32 = 0x811c9dc5;
 const FNV_PRIME_32 = 0x01000193;
@@ -132,6 +134,131 @@ function bytesEqual(a, b, aWords = null) {
 }
 
 /**
+ * Track compiled `WebAssembly.Module` instances via `FinalizationRegistry` and
+ * nudge V8 GC using short-lived `ArrayBuffer` + `transfer(0)` allocations with
+ * exponential backoff when uncollected released modules accumulate.
+ */
+export function createWasmModuleGcNudger({
+  nudgeThreshold = 64,
+  initialNudgeBytes = 64 * 1024 * 1024,
+  maxNudgeBytes = 512 * 1024 * 1024,
+  patienceMs = 5000,
+  now = () => (typeof performance?.now === "function" ? performance.now() : Date.now()),
+  nudgeFn = null,
+} = {}) {
+  const threshold = Math.max(1, nudgeThreshold | 0);
+  const initBytes = Math.max(1024, Math.floor(initialNudgeBytes));
+  const maxBytes = Math.max(initBytes, Math.floor(maxNudgeBytes));
+  const patience = Math.max(0, patienceMs);
+
+  let released = 0;
+  let collected = 0;
+  let nudges = 0;
+  let lastNudgeBytes = 0;
+  let currentNudgeBytes = initBytes;
+  let lastNudgeAtMs = 0;
+  let lastNudgeCollected = 0;
+  let hasNudged = false;
+
+  const registry =
+    typeof FinalizationRegistry === "function"
+      ? new FinalizationRegistry(() => {
+          collected += 1;
+        })
+      : null;
+
+  function track(module) {
+    if (!registry || (typeof module !== "object" && typeof module !== "function") || module === null) {
+      return;
+    }
+    try {
+      registry.register(module, undefined);
+    } catch {
+      // Ignore non-registerable mock values.
+    }
+  }
+
+  function maybeNudge() {
+    const uncollected = Math.max(0, released - collected);
+    if (uncollected < threshold) {
+      if (collected > lastNudgeCollected) {
+        currentNudgeBytes = initBytes;
+        hasNudged = false;
+      }
+      return false;
+    }
+    const nowTime = now();
+    let targetBytes = currentNudgeBytes;
+    if (!hasNudged || collected > lastNudgeCollected) {
+      targetBytes = initBytes;
+    } else if (nowTime - lastNudgeAtMs >= patience) {
+      targetBytes = Math.min(maxBytes, currentNudgeBytes * 2);
+    } else {
+      return false;
+    }
+
+    if (typeof nudgeFn === "function") {
+      try {
+        nudgeFn(targetBytes);
+      } catch (err) {
+        if (err instanceof RangeError) {
+          currentNudgeBytes = Math.max(1024 * 1024, Math.floor(targetBytes / 2));
+        }
+        return false;
+      }
+    } else if (typeof ArrayBuffer === "function" && typeof ArrayBuffer.prototype.transfer === "function") {
+      try {
+        const buf = new ArrayBuffer(targetBytes);
+        buf.transfer(0);
+      } catch (err) {
+        if (err instanceof RangeError) {
+          currentNudgeBytes = Math.max(1024 * 1024, Math.floor(targetBytes / 2));
+        }
+        return false;
+      }
+    } else {
+      return false;
+    }
+
+    nudges += 1;
+    lastNudgeBytes = targetBytes;
+    currentNudgeBytes = targetBytes;
+    lastNudgeAtMs = nowTime;
+    lastNudgeCollected = collected;
+    hasNudged = true;
+    return true;
+  }
+
+  function onCompile(module) {
+    track(module);
+    maybeNudge();
+  }
+
+  function onRelease() {
+    released += 1;
+    maybeNudge();
+  }
+
+  function getStats() {
+    return {
+      released,
+      collected,
+      uncollected: Math.max(0, released - collected),
+      nudges,
+      lastNudgeBytes,
+    };
+  }
+
+  return {
+    track,
+    onCompile,
+    onRelease,
+    maybeNudge,
+    getStats,
+  };
+}
+
+/**
  * Persistent LRU cache for compiled `WebAssembly.Module` instances keyed by
  * emitted Wasm byte hash, backed by IndexedDB in browser contexts with a clean
  * in-memory fallback in Node/headless environments.
@@ -147,6 +274,9 @@ export function createPersistentCodeCache({
   onPersist = null,
   hydrateFromHost = null,
   compileModule = (bytes) => new WebAssembly.Module(bytes),
+  gcNudger = null,
+  idleModuleEvictMs = 60_000,
+  now = null,
 } = {}) {
   const cap = Math.max(1, maxEntries | 0);
   const byteCap =
@@ -184,6 +314,8 @@ export function createPersistentCodeCache({
   let lazyMaterializeMs = 0;
   let totalCompileMs = 0;
   let lastCompileMs = 0;
+  let idleModuleDrops = 0;
+  let accessCount = 0;
   let lastKey = null;
   let lastEntry = null;
   let lastH1 = 0;
@@ -191,8 +323,15 @@ export function createPersistentCodeCache({
   let lastLen = -1;
 
   function nowMs() {
+    if (typeof now === "function") return now();
     return typeof performance?.now === "function" ? performance.now() : Date.now();
   }
+
+  const nudger = gcNudger ?? createWasmModuleGcNudger({ now: nowMs });
+  const idleEvictThresholdMs =
+    typeof idleModuleEvictMs === "number" && Number.isFinite(idleModuleEvictMs) && idleModuleEvictMs > 0
+      ? idleModuleEvictMs
+      : 0;
 
   const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
   const hasIdb = Boolean(idb && typeof idb.open === "function");
@@ -608,6 +747,10 @@ export function createPersistentCodeCache({
     if (prev) {
       totalBytes -= prev.byteLength;
       subRetainedBytes(prev);
+      if (prev.module !== null) {
+        prev.module = null;
+        nudger.onRelease();
+      }
       mem.delete(hash);
     }
     mem.set(hash, entry);
@@ -631,6 +774,10 @@ export function createPersistentCodeCache({
       if (oldestEntry) {
         totalBytes = Math.max(0, totalBytes - oldestEntry.byteLength);
         subRetainedBytes(oldestEntry);
+        if (oldestEntry.module !== null) {
+          oldestEntry.module = null;
+          nudger.onRelease();
+        }
       }
       evictions++;
       if (oldestKey === lastKey) {
@@ -891,6 +1038,10 @@ export function createPersistentCodeCache({
     if (prev) {
       totalBytes = Math.max(0, totalBytes - prev.byteLength);
       subRetainedBytes(prev);
+      if (prev.module !== null) {
+        prev.module = null;
+        nudger.onRelease();
+      }
     }
     mem.delete(key);
     evictions++;
@@ -942,14 +1093,43 @@ export function createPersistentCodeCache({
     lazyMaterializeMs += Math.max(0, nowMs() - t0);
     entry.module = mod;
     entry.lazy = false;
+    entry.lastUsedAt = nowMs();
+    nudger.onCompile(mod);
     releaseEntryBytes(entry);
     return mod;
+  }
+
+  function evictIdleModules(nowTime = nowMs(), idleMs = idleEvictThresholdMs) {
+    if (closed || !(idleMs > 0)) return 0;
+    let dropped = 0;
+    for (const entry of mem.values()) {
+      if (
+        entry.module !== null &&
+        (entry.bytes !== null || entry.packedU8 !== null) &&
+        typeof entry.lastUsedAt === "number" &&
+        nowTime - entry.lastUsedAt >= idleMs
+      ) {
+        entry.module = null;
+        entry.lazy = true;
+        idleModuleDrops += 1;
+        dropped += 1;
+        nudger.onRelease();
+      }
+    }
+    return dropped;
+  }
+
+  function maybeCheckIdleModules() {
+    if (idleEvictThresholdMs > 0 && (++accessCount & 63) === 0) {
+      evictIdleModules(nowMs(), idleEvictThresholdMs);
+    }
   }
 
   function getOrCompile(bytes, { takeOwnership = false, beforeCompile = null } = {}) {
     if (!(bytes instanceof Uint8Array)) {
       throw new TypeError("getOrCompile requires a Uint8Array");
     }
+    maybeCheckIdleModules();
     const len = computeHashPair(bytes);
     const h1 = lastHashH1;
     const h2 = lastHashH2;
@@ -962,6 +1142,7 @@ export function createPersistentCodeCache({
     ) {
       const mod = lastEntry.module ?? materializeEntry(lastKey, lastEntry);
       if (mod !== null) {
+        lastEntry.lastUsedAt = nowMs();
         hits++;
         bytesSaved += len;
         return mod;
@@ -975,6 +1156,7 @@ export function createPersistentCodeCache({
       } else if (entryBytesMatch(existing, bytes)) {
         const mod = existing.module ?? materializeEntry(hash, existing);
         if (mod !== null) {
+          existing.lastUsedAt = nowMs();
           touchLru(hash, existing, true);
           lastKey = hash;
           lastEntry = existing;
@@ -1005,7 +1187,9 @@ export function createPersistentCodeCache({
     compileCount++;
     totalCompileMs += compileElapsed;
     lastCompileMs = compileElapsed;
+    nudger.onCompile(module);
     if (closed) {
+      nudger.onRelease();
       return module;
     }
     const entry = {
@@ -1017,6 +1201,7 @@ export function createPersistentCodeCache({
       packedU8: null,
       packedOff: 0,
       byteLength: owned.byteLength,
+      lastUsedAt: nowMs(),
     };
     touchLru(hash, entry);
     lastKey = hash;
@@ -1033,6 +1218,8 @@ export function createPersistentCodeCache({
   }
 
   function get(hash) {
+    if (closed) return undefined;
+    maybeCheckIdleModules();
     const key = toCacheKey(hash);
     if (key === lastKey && lastEntry !== null) {
       if ((lastEntry.abiKey ?? "") !== expectedAbiKey || (lastEntry.module == null && !lastEntry.lazy)) {
@@ -1040,6 +1227,7 @@ export function createPersistentCodeCache({
         return undefined;
       }
       const mod = lastEntry.module ?? materializeEntry(key, lastEntry);
+      if (mod !== null) lastEntry.lastUsedAt = nowMs();
       return mod === null ? undefined : mod;
     }
     const entry = mem.get(key);
@@ -1050,6 +1238,7 @@ export function createPersistentCodeCache({
     }
     const mod = entry.module ?? materializeEntry(key, entry);
     if (mod === null) return undefined;
+    entry.lastUsedAt = nowMs();
     touchLru(key, entry, true);
     lastKey = key;
     lastEntry = entry;
@@ -1061,6 +1250,9 @@ export function createPersistentCodeCache({
     if (closed) return;
     const key = toCacheKey(hash);
     const byteLength = bytes instanceof Uint8Array ? bytes.byteLength : 0;
+    if (module !== null && module !== undefined) {
+      nudger.track(module);
+    }
     const entry = {
       module,
       lazy: false,
@@ -1070,6 +1262,7 @@ export function createPersistentCodeCache({
       packedU8: null,
       packedOff: 0,
       byteLength,
+      lastUsedAt: nowMs(),
     };
     touchLru(key, entry, false);
     lastKey = key;
@@ -1079,6 +1272,12 @@ export function createPersistentCodeCache({
   }
 
   function clear() {
+    for (const entry of mem.values()) {
+      if (entry.module !== null) {
+        entry.module = null;
+        nudger.onRelease();
+      }
+    }
     mem.clear();
     cachedU32Buf = null;
     cachedU32View = null;
@@ -1166,6 +1365,12 @@ export function createPersistentCodeCache({
       queuedWrites.clear();
       queuedBytes = 0;
       queuedClear = false;
+      for (const entry of mem.values()) {
+        if (entry.module !== null) {
+          entry.module = null;
+          nudger.onRelease();
+        }
+      }
       mem.clear();
       persistedHashes.clear();
       cachedU32Buf = null;
@@ -1224,6 +1429,10 @@ export function createPersistentCodeCache({
       idbPendingOps: queuedWrites.size,
       idbDroppedPendingOps,
       idbDeduplicatedPuts,
+      gcStats: {
+        ...nudger.getStats(),
+        idleModuleDrops,
+      },
       backend: hasIdb ? "indexeddb" : "memory",
       closed,
     };
@@ -1236,6 +1445,7 @@ export function createPersistentCodeCache({
     get,
     set,
     clear,
+    evictIdleModules,
     flush,
     flushSync: flushRemainingSync,
     close,

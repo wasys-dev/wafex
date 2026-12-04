@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
+// Adapted in part from MIT pithings/unkernel (js/core/jit.ts) and
+// MIT/Apache-2.0 tidemarksh/tidemark (packages/engine/src/index.ts); see THIRD_PARTY_NOTICES.md.
 import { inspectGeneratedCode } from "./GeneratedCodeModule.mjs";
+import { createWasmModuleGcNudger } from "./PersistentCodeCache.mjs";
 
 const BLOCK_EXPORT_NAMES = Array.from({ length: 32 }, (_, i) => `b${i}`);
 const nowMs = typeof performance?.now === "function" ? () => performance.now() : () => Date.now();
@@ -24,6 +27,7 @@ export class GeneratedCodeArena {
   #retired = false;
   #closed = false;
   #codeCache = null;
+  #gcNudger = null;
   #importObject = null;
   #lastLease = null;
   #publishCount = 0;
@@ -33,7 +37,7 @@ export class GeneratedCodeArena {
   #pendingFunctionCount = 0;
   #cacheOptsCopy = null;
 
-  constructor({ memory, helpers = {}, maxSlots, maxBytes, codeCache = null }) {
+  constructor({ memory, helpers = {}, maxSlots, maxBytes, codeCache = null, gcNudger = null }) {
     if (!(memory instanceof WebAssembly.Memory)) throw new TypeError("expected Wasm memory");
     if (!Number.isSafeInteger(maxSlots) || maxSlots <= 0 || maxSlots >= Number.MAX_SAFE_INTEGER)
       throw new RangeError("maxSlots must be a positive safe slot capacity");
@@ -59,6 +63,7 @@ export class GeneratedCodeArena {
     this.#maxSlots = maxSlots;
     this.#maxBytes = maxBytes;
     this.#codeCache = codeCache ?? null;
+    this.#gcNudger = gcNudger ?? (this.#codeCache ? null : createWasmModuleGcNudger());
     if (this.#codeCache) {
       const beforeCompile = (owned) => inspectGeneratedCode(owned, this.#pendingFunctionCount);
       this.#cacheOptsCopy = { takeOwnership: false, beforeCompile };
@@ -101,6 +106,7 @@ export class GeneratedCodeArena {
     let lease;
     try {
       let module;
+      let standaloneCompiled = false;
       if (this.#codeCache) {
         // Pass bytes directly (including SharedArrayBuffer views) so cache hits
         // hash in-place with zero copy; misses copy once via takeOwnership:false.
@@ -110,8 +116,14 @@ export class GeneratedCodeArena {
         const ownedBytes = new Uint8Array(bytes);
         inspectGeneratedCode(ownedBytes, functionCount);
         module = new WebAssembly.Module(ownedBytes);
+        standaloneCompiled = true;
+        this.#gcNudger?.onCompile(module);
       }
       const instance = new WebAssembly.Instance(module, this.#importObject);
+      if (standaloneCompiled) {
+        module = null;
+        this.#gcNudger?.onRelease();
+      }
       const end = firstSlot + functionCount;
       lease = Object.freeze({ firstSlot, functionCount });
       let installed = 0;
@@ -258,6 +270,7 @@ export class GeneratedCodeArena {
       totalPublishMs: this.#totalPublishMs,
       avgPublishMs: this.#publishCount > 0 ? this.#totalPublishMs / this.#publishCount : 0,
       codeCacheStats: this.#codeCache ? this.#codeCache.getStats() : null,
+      gcStats: this.#codeCache ? this.#codeCache.getStats().gcStats : (this.#gcNudger ? this.#gcNudger.getStats() : null),
     };
   }
 
@@ -290,6 +303,7 @@ export class GeneratedCodeArena {
       this.#table = null;
       this.#funcs = null;
       this.#codeCache = null;
+      this.#gcNudger = null;
       this.#cacheOptsCopy = null;
       this.#closed = true;
     }
