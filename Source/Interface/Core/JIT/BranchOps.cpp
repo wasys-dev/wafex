@@ -429,6 +429,9 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   // Evaluate and store NewRIP before materializing guest registers or branching to SharedTailExit.
   Function.LocalGet(WasmStateParameter);
   EmitValue(Function, IR, Exit->NewRIP, GuestEntry);
+  if (!Exit->NewRIP.IsImmediate() && IR.GetOp<IR::IROp_Header>(Exit->NewRIP)->Size == IR::OpSize::i32Bit) {
+    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+  }
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
   if (SharedTailExitDepth != 0) {
     const auto Depth = Function.CurrentControlDepth();

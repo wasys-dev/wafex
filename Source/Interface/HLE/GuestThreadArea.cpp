@@ -55,6 +55,10 @@ const void* GuestConstPointer(std::uint64_t Address) noexcept {
   return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address));
 }
 
+bool GuestRangeFits(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
+}
+
 bool IsLDTEmpty(const UserDesc32& Desc) noexcept {
   return Desc.BaseAddress == 0 && Desc.Limit == 0 && (Desc.Flags & ContentsMask) == 0 && (Desc.Flags & ReadExecOnly) != 0 &&
          (Desc.Flags & Seg32Bit) == 0 && (Desc.Flags & LimitInPages) == 0 && (Desc.Flags & SegNotPresent) != 0 &&
@@ -167,7 +171,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSetThreadArea32(FEXC
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   UserDesc32 Desc {};
-  if (FEXWasmCopyFromUser(&Desc, GuestConstPointer(GuestUserDesc), sizeof(Desc)) != 0) {
+  if (!GuestRangeFits(GuestUserDesc, sizeof(Desc)) ||
+      FEXWasmCopyFromUser(&Desc, GuestConstPointer(GuestUserDesc), sizeof(Desc)) != 0) {
     return ErrorResult(EFAULT);
   }
   if (!IsTLSDescriptorValid(Desc)) {
@@ -206,7 +211,8 @@ FEXWasmGuestSnapshotThreadArea32(FEXCore::Core::CpuStateFrame* Frame, std::uint6
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   UserDesc32 Desc {};
-  if (FEXWasmCopyFromUser(&Desc, GuestConstPointer(GuestUserDesc), sizeof(Desc)) != 0) {
+  if (!GuestRangeFits(GuestUserDesc, sizeof(Desc)) ||
+      FEXWasmCopyFromUser(&Desc, GuestConstPointer(GuestUserDesc), sizeof(Desc)) != 0) {
     return ErrorResult(EFAULT);
   }
   if (!IsTLSDescriptorValid(Desc)) {
@@ -255,7 +261,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetThreadArea32(FEXC
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   std::uint32_t Entry {};
-  if (FEXWasmCopyFromUser(&Entry, GuestConstPointer(GuestUserDesc), sizeof(Entry)) != 0) {
+  if (!GuestRangeFits(GuestUserDesc, sizeof(UserDesc32)) ||
+      FEXWasmCopyFromUser(&Entry, GuestConstPointer(GuestUserDesc), sizeof(Entry)) != 0) {
     return ErrorResult(EFAULT);
   }
   if (Entry < TLSFirstEntry || Entry > TLSLastEntry) {
@@ -281,7 +288,8 @@ FEXWasmTryInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   std::uint8_t Insn[2] {};
   {
     FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-    if (FEXWasmCopyFromUser(Insn, GuestConstPointer(GuestRIP), sizeof(Insn)) != 0) {
+    if (!GuestRangeFits(GuestRIP, sizeof(Insn)) ||
+        FEXWasmCopyFromUser(Insn, GuestConstPointer(GuestRIP), sizeof(Insn)) != 0) {
       return false;
     }
   }
