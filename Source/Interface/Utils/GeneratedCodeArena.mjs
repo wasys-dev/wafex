@@ -91,10 +91,12 @@ export class GeneratedCodeArena {
       throw new RangeError("generated code byte capacity exceeded");
     const free = this.#free;
     let freeIndex = -1;
-    for (let i = 0; i < free.length; i++) {
-      if (free[i].count >= functionCount) {
-        freeIndex = i;
-        break;
+    if (free.length > 0) {
+      for (let i = 0; i < free.length; i++) {
+        if (free[i].count >= functionCount) {
+          freeIndex = i;
+          break;
+        }
       }
     }
     const firstSlot = freeIndex < 0 ? this.#nextSlot : free[freeIndex].first;
@@ -147,11 +149,18 @@ export class GeneratedCodeArena {
         const exports = instance.exports;
         const table = this.#table;
         const funcs = this.#funcs;
-        for (; installed < functionCount; installed++) {
-          const exportName = installed < BLOCK_EXPORT_NAMES.length ? BLOCK_EXPORT_NAMES[installed] : `b${installed}`;
-          const fn = exports[exportName];
-          table.set(BigInt(firstSlot + installed), fn);
-          funcs[firstSlot + installed] = fn;
+        if (functionCount === 1) {
+          const fn = exports.b0;
+          table.set(BigInt(firstSlot), fn);
+          funcs[firstSlot] = fn;
+          installed = 1;
+        } else {
+          for (; installed < functionCount; installed++) {
+            const exportName = installed < BLOCK_EXPORT_NAMES.length ? BLOCK_EXPORT_NAMES[installed] : `b${installed}`;
+            const fn = exports[exportName];
+            table.set(BigInt(firstSlot + installed), fn);
+            funcs[firstSlot + installed] = fn;
+          }
         }
       } catch (error) {
         const table = this.#table;
