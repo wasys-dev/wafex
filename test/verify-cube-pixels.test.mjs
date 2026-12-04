@@ -140,6 +140,50 @@ test("verify-cube-pixels.py passes on 4-quadrant textured cube silhouette and re
     assert.equal(shadedReport.ok, true);
     assert.equal(shadedReport.colorsOk, true);
     assert.deepEqual(shadedReport.presentColors, ["red", "green", "blue", "yellow"]);
+
+    // 6. Missing file exits 2 cleanly; 1x1 image fails invalid-image-dimensions even with --expect-negative no-draw
+    const missingRes = spawnSync("python3", [VERIFY_CUBE_PY, path.join(tmpDir, "missing.png")], { encoding: "utf8" });
+    assert.equal(missingRes.status, 2);
+    assert.match(missingRes.stderr, /verify-cube-pixels:/);
+
+    const tinyPng = path.join(tmpDir, "cube-1x1.png");
+    fs.writeFileSync(tinyPng, makePng(1, 1, () => [16, 32, 64]));
+    const tinyNegRes = spawnSync("python3", [VERIFY_CUBE_PY, tinyPng, "--expect-negative", "no-draw"], {
+      encoding: "utf8",
+    });
+    assert.equal(tinyNegRes.status, 1);
+    const tinyReport = JSON.parse(tinyNegRes.stdout);
+    assert.equal(tinyReport.ok, false);
+    assert.deepEqual(tinyReport.failureReasons, ["invalid-image-dimensions"]);
+    assert.equal(tinyReport.negativeMatched, false);
+
+    // 7. Solid non-bg color image and cropped cube touching corner both fail
+    const solidRedPng = path.join(tmpDir, "cube-solid-red.png");
+    fs.writeFileSync(solidRedPng, makePng(256, 256, () => [240, 24, 24]));
+    const solidRes = spawnSync("python3", [VERIFY_CUBE_PY, solidRedPng], { encoding: "utf8" });
+    assert.equal(solidRes.status, 1);
+    const solidReport = JSON.parse(solidRes.stdout);
+    assert.equal(solidReport.ok, false);
+    assert.equal(solidReport.cornersOk, false);
+    assert.ok(solidReport.failureReasons.includes("corners-not-bg"));
+    assert.ok(solidReport.failureReasons.includes("insufficient-cube-colors"));
+
+    const croppedPng = path.join(tmpDir, "cube-cropped.png");
+    fs.writeFileSync(
+      croppedPng,
+      makePng(256, 256, (x, y) => {
+        if (x < 128 && y < 128) return [240, 24, 24];
+        if (x >= 128 && y < 128) return [24, 240, 24];
+        if (x < 128 && y >= 128) return [24, 24, 240];
+        return [240, 240, 24];
+      }),
+    );
+    const croppedRes = spawnSync("python3", [VERIFY_CUBE_PY, croppedPng], { encoding: "utf8" });
+    assert.equal(croppedRes.status, 1);
+    const croppedReport = JSON.parse(croppedRes.stdout);
+    assert.equal(croppedReport.ok, false);
+    assert.equal(croppedReport.cornersOk, false);
+    assert.deepEqual(croppedReport.failureReasons, ["corners-not-bg"]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
