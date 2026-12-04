@@ -1283,3 +1283,89 @@ test("OpfsBlockWorker flush with finalizeTotalBytes truncates+flushes when clean
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockWorker resets snapshot and scratch state cleanly across close and abortSeed rounds", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const replies = [];
+  let currentSize = 8192;
+  const backing = new Uint8Array(8192).fill(0x33);
+
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => currentSize,
+                    truncate(sz) {
+                      currentSize = sz;
+                    },
+                    read(dst, { at = 0 } = {}) {
+                      const len = Math.min(dst.byteLength, Math.max(0, currentSize - at));
+                      dst.set(backing.subarray(at, at + len));
+                      return len;
+                    },
+                    write(src, { at = 0 } = {}) {
+                      backing.set(src, at);
+                      currentSize = Math.max(currentSize, at + src.byteLength);
+                      return src.byteLength;
+                    },
+                    flush() {},
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import(
+      `../runtime/private-display/OpfsBlockWorker.js?roundreset=${Date.now()}`
+    );
+
+    await handleOpfsWorkerMessage({ id: 1, op: "open", name: "round.img", totalBytes: 8192 });
+    await handleOpfsWorkerMessage({ id: 2, op: "read", offset: 0, length: 4096 });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(replies.at(-1).bytesRead, 4096);
+    await handleOpfsWorkerMessage({ id: 3, op: "close" });
+    assert.equal(replies.at(-1).ok, true);
+
+    // Reopen with deferFinalize and abortSeed -> state must be cleared again
+    await handleOpfsWorkerMessage({
+      id: 4,
+      op: "open",
+      name: "round.img",
+      totalBytes: 8192,
+      reset: true,
+      deferFinalize: true,
+    });
+    assert.equal(replies.at(-1).ok, true);
+    await handleOpfsWorkerMessage({ id: 5, op: "abortSeed" });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(currentSize, 0);
+
+    // Operations after abortSeed must fail as not open
+    await handleOpfsWorkerMessage({ id: 6, op: "get_snapshot_state" });
+    assert.equal(replies.at(-1).ok, false);
+    assert.match(replies.at(-1).error, /not open/);
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
