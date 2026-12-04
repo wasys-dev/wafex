@@ -1336,6 +1336,60 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         comp = mod.compare_reports(rep, mod.parse_boot_log_text("[+5.000s] DXVK_XWAYLAND_READY=1 elapsed=5.0s\n"))
         self.assertNotIn("startup_split", comp)
 
+    def test_companion_summary_json_audio_and_input_status_compare(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            b_log = tmp_dir / "base.log"
+            b_sum = tmp_dir / "base.summary.json"
+            o_log = tmp_dir / "opt.log"
+            o_sum = tmp_dir / "opt.summary.json"
+            b_log.write_text("[+5.000s] DXVK_XWAYLAND_READY=1 elapsed=5.0s\n", encoding="utf-8")
+            o_log.write_text("[+4.000s] DXVK_XWAYLAND_READY=1 elapsed=4.0s\n", encoding="utf-8")
+            b_sum.write_text(
+                json.dumps(
+                    {
+                        "audio_status": "state=suspended chunks=0 frames=0 rms=0.0",
+                        "audio_summary": {"chunks": 0, "frames": 0, "rms": 0.0},
+                        "input_status": "state=ready rings=40 events=0 keys=0 mouse=0",
+                        "input_summary": {"rings": 40, "events": 0, "keys": 0, "mouse": 0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            o_sum.write_text(
+                json.dumps(
+                    {
+                        "audio_status": "state=running chunks=4 frames=8820 rms=0.42",
+                        "audio_summary": {"chunks": 4, "frames": 8820, "rms": 0.42},
+                        "input_status": "state=active rings=42 events=6 keys=2 mouse=4",
+                        "input_summary": {"rings": 42, "events": 6, "keys": 2, "mouse": 4},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            b_rep = mod.parse_boot_log_file(b_log)
+            o_rep = mod.parse_boot_log_file(o_log)
+            self.assertEqual(b_rep["audio_probe"]["audio_summary"]["frames"], 0)
+            self.assertEqual(o_rep["audio_probe"]["audio_summary"]["chunks"], 4)
+            self.assertAlmostEqual(o_rep["audio_probe"]["audio_summary"]["rms"], 0.42)
+            self.assertEqual(o_rep["input_probe"]["input_summary"]["events"], 6)
+            self.assertEqual(o_rep["input_probe"]["input_summary"]["keys"], 2)
+            self.assertEqual(o_rep["input_probe"]["input_summary"]["mouse"], 4)
+
+            comp = mod.compare_reports(b_rep, o_rep)
+            rows = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(rows["audio_chunks"]["delta"], 4)
+            self.assertEqual(rows["audio_frames"]["delta"], 8820)
+            self.assertAlmostEqual(rows["audio_rms"]["delta"], 0.42)
+            self.assertEqual(rows["input_rings"]["delta"], 2)
+            self.assertEqual(rows["input_events"]["delta"], 6)
+            self.assertEqual(rows["input_keys"]["delta"], 2)
+            self.assertEqual(rows["input_mouse"]["delta"], 4)
+
+            md = mod.format_compare_markdown(comp)
+            self.assertIn("chunks=4, frames=8820, rms=0.42", md)
+            self.assertIn("rings=42, events=6, keys=2, mouse=4", md)
+
 
 if __name__ == "__main__":
     unittest.main()

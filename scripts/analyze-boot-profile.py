@@ -919,9 +919,114 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     }
 
 
+def _safe_num(val: Any) -> int | float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return val
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            return int(s)
+        except ValueError:
+            try:
+                return float(s)
+            except ValueError:
+                return None
+    return None
+
+
+def _extract_numeric_kv(kv: dict[str, Any] | None, summary: dict[str, Any] | None, keys: tuple[str, ...]) -> dict[str, int | float]:
+    out: dict[str, int | float] = {}
+    for k in keys:
+        v = None
+        if isinstance(summary, dict) and k in summary:
+            v = _safe_num(summary.get(k))
+        if v is None and isinstance(kv, dict) and k in kv:
+            v = _safe_num(kv.get(k))
+        if v is not None:
+            out[k] = v
+    return out
+
+
+def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> None:
+    summary_path = log_path.with_suffix(".summary.json")
+    if not summary_path.is_file():
+        return
+    try:
+        data = json.loads(summary_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(data, dict):
+        return
+
+    rounds = data.get("rounds") if isinstance(data.get("rounds"), list) else []
+
+    raw_audio_status = data.get("audio_status")
+    if (not isinstance(raw_audio_status, str) or not raw_audio_status.strip()) and rounds:
+        for r in reversed(rounds):
+            if isinstance(r, dict) and isinstance(r.get("audio_status"), str) and r["audio_status"].strip():
+                raw_audio_status = r["audio_status"]
+                break
+    raw_audio_summary = data.get("audio_summary") if isinstance(data.get("audio_summary"), dict) else None
+    if raw_audio_status is not None or raw_audio_summary is not None:
+        ap = report.get("audio_probe")
+        if not isinstance(ap, dict):
+            ap = {
+                "open_ok": False,
+                "write_ok": False,
+                "whdr_done": None,
+                "probe_ok": False,
+                "audio_status": None,
+                "audio_status_kv": None,
+                "fail_markers": [],
+            }
+            report["audio_probe"] = ap
+        if isinstance(raw_audio_status, str) and raw_audio_status.strip() and not ap.get("audio_status"):
+            ap["audio_status"] = raw_audio_status.strip()
+            ap["audio_status_kv"] = parse_kv_fields(ap["audio_status"]) or None
+        merged_audio_nums = _extract_numeric_kv(ap.get("audio_status_kv"), raw_audio_summary, ("chunks", "frames", "rms"))
+        if merged_audio_nums:
+            ap["audio_summary"] = merged_audio_nums
+
+    raw_input_status = data.get("input_status")
+    if (not isinstance(raw_input_status, str) or not raw_input_status.strip()) and rounds:
+        for r in reversed(rounds):
+            if isinstance(r, dict) and isinstance(r.get("input_status"), str) and r["input_status"].strip():
+                raw_input_status = r["input_status"]
+                break
+    raw_input_summary = data.get("input_summary") if isinstance(data.get("input_summary"), dict) else None
+    if raw_input_status is not None or raw_input_summary is not None:
+        ip = report.get("input_probe")
+        if not isinstance(ip, dict):
+            ip = {
+                "createwin_ok": False,
+                "cdp_dispatched": False,
+                "cdp_kv": None,
+                "key_ok": False,
+                "mouse_move_ok": False,
+                "mouse_click_ok": False,
+                "probe_ok": False,
+                "input_status": None,
+                "input_status_kv": None,
+                "fail_markers": [],
+            }
+            report["input_probe"] = ip
+        if isinstance(raw_input_status, str) and raw_input_status.strip() and not ip.get("input_status"):
+            ip["input_status"] = raw_input_status.strip()
+            ip["input_status_kv"] = parse_kv_fields(ip["input_status"]) or None
+        merged_input_nums = _extract_numeric_kv(ip.get("input_status_kv"), raw_input_summary, ("rings", "events", "keys", "mouse"))
+        if merged_input_nums:
+            ip["input_summary"] = merged_input_nums
+
+
 def parse_boot_log_file(path: str | Path) -> dict[str, Any]:
-    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    log_path = Path(path)
+    text = log_path.read_text(encoding="utf-8", errors="replace")
     report = parse_boot_log_text(text)
+    _merge_companion_summary_json(report, log_path)
     report["path"] = str(path)
     return report
 
@@ -1082,8 +1187,22 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     if b_lm is not None or o_lm is not None:
         comp["chrome_low_mem"] = {"baseline": b_lm, "optimized": o_lm}
     if baseline.get("audio_probe") is not None or optimized.get("audio_probe") is not None:
+        b_ap = baseline.get("audio_probe") or {}
+        o_ap = optimized.get("audio_probe") or {}
+        b_ap_nums = _extract_numeric_kv(b_ap.get("audio_status_kv"), b_ap.get("audio_summary"), ("chunks", "frames", "rms"))
+        o_ap_nums = _extract_numeric_kv(o_ap.get("audio_status_kv"), o_ap.get("audio_summary"), ("chunks", "frames", "rms"))
+        for k in ("chunks", "frames", "rms"):
+            if k in b_ap_nums or k in o_ap_nums:
+                rows.append(metric_row(f"audio_{k}", b_ap_nums.get(k), o_ap_nums.get(k), ""))
         comp["audio_probe"] = {"baseline": baseline.get("audio_probe"), "optimized": optimized.get("audio_probe")}
     if baseline.get("input_probe") is not None or optimized.get("input_probe") is not None:
+        b_ip = baseline.get("input_probe") or {}
+        o_ip = optimized.get("input_probe") or {}
+        b_ip_nums = _extract_numeric_kv(b_ip.get("input_status_kv"), b_ip.get("input_summary"), ("rings", "events", "keys", "mouse"))
+        o_ip_nums = _extract_numeric_kv(o_ip.get("input_status_kv"), o_ip.get("input_summary"), ("rings", "events", "keys", "mouse"))
+        for k in ("rings", "events", "keys", "mouse"):
+            if k in b_ip_nums or k in o_ip_nums:
+                rows.append(metric_row(f"input_{k}", b_ip_nums.get(k), o_ip_nums.get(k), ""))
         comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
     if b_hh or o_hh:
         comp["host_hydrate_stats"] = {"baseline": baseline.get("host_hydrate_stats"), "optimized": optimized.get("host_hydrate_stats")}
@@ -1445,17 +1564,25 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     if isinstance(ap_comp, dict):
         b_ap = ap_comp.get("baseline") or {}
         o_ap = ap_comp.get("optimized") or {}
+        b_ap_nums = _extract_numeric_kv(b_ap.get("audio_status_kv"), b_ap.get("audio_summary"), ("chunks", "frames", "rms"))
+        o_ap_nums = _extract_numeric_kv(o_ap.get("audio_status_kv"), o_ap.get("audio_summary"), ("chunks", "frames", "rms"))
+        b_extra = "".join(f", {k}={b_ap_nums[k]}" for k in ("chunks", "frames", "rms") if k in b_ap_nums)
+        o_extra = "".join(f", {k}={o_ap_nums[k]}" for k in ("chunks", "frames", "rms") if k in o_ap_nums)
         lines.append(
-            f"- audio_probe: `probe_ok={b_ap.get('probe_ok')}, whdr_done={b_ap.get('whdr_done')}` -> "
-            f"`probe_ok={o_ap.get('probe_ok')}, whdr_done={o_ap.get('whdr_done')}`"
+            f"- audio_probe: `probe_ok={b_ap.get('probe_ok')}, whdr_done={b_ap.get('whdr_done')}{b_extra}` -> "
+            f"`probe_ok={o_ap.get('probe_ok')}, whdr_done={o_ap.get('whdr_done')}{o_extra}`"
         )
     ip_comp = comp.get("input_probe")
     if isinstance(ip_comp, dict):
         b_ip = ip_comp.get("baseline") or {}
         o_ip = ip_comp.get("optimized") or {}
+        b_ip_nums = _extract_numeric_kv(b_ip.get("input_status_kv"), b_ip.get("input_summary"), ("rings", "events", "keys", "mouse"))
+        o_ip_nums = _extract_numeric_kv(o_ip.get("input_status_kv"), o_ip.get("input_summary"), ("rings", "events", "keys", "mouse"))
+        b_extra = "".join(f", {k}={b_ip_nums[k]}" for k in ("rings", "events", "keys", "mouse") if k in b_ip_nums)
+        o_extra = "".join(f", {k}={o_ip_nums[k]}" for k in ("rings", "events", "keys", "mouse") if k in o_ip_nums)
         lines.append(
-            f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}` -> "
-            f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}`"
+            f"- input_probe: `probe_ok={b_ip.get('probe_ok')}, cdp_dispatched={b_ip.get('cdp_dispatched')}{b_extra}` -> "
+            f"`probe_ok={o_ip.get('probe_ok')}, cdp_dispatched={o_ip.get('cdp_dispatched')}{o_extra}`"
         )
     sp_comp = comp.get("startup_split")
     if isinstance(sp_comp, dict):
