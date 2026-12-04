@@ -23,6 +23,7 @@ const onUncapturedError = (ev) => {
 };
 
 let gpuBridge = null;
+let gpuFns = null;
 let initPromise = null;
 let shuttingDown = false;
 let shutdownPromise = null;
@@ -30,6 +31,15 @@ let activeWebgpuCtx = null;
 let activeWgpuCanvas = null;
 let activeGlCanvas = null;
 const attachedPorts = new Set();
+const bitmapTransfer = [null];
+const frameBitmapMsg = {
+  type: "gpu_frame_bitmap",
+  bitmap: null,
+  backend: "",
+  detail: "",
+  width: 0,
+  height: 0,
+};
 
 async function prewarmResources() {
   const gNav = globalThis.navigator;
@@ -263,45 +273,33 @@ async function ensureInitialized() {
         persistentCache: workerWgslCache,
         onSwapBuffers(ev) {
           if (shuttingDown) return;
-          if (ev.backend === "webgl2" && webgl2Ctx && glCanvas) {
+          const isWebgl2 = ev.backend === "webgl2" && webgl2Ctx && glCanvas;
+          const srcCanvas = isWebgl2 ? glCanvas : wgpuCanvas;
+          if (!srcCanvas) return;
+          if (isWebgl2) {
             webgl2Ctx.flush?.();
-            const bitmap = glCanvas.transferToImageBitmap();
-            try {
-              self.postMessage(
-                {
-                  type: "gpu_frame_bitmap",
-                  bitmap,
-                  backend: "webgl2",
-                  detail: ev.detail || glDetail,
-                  width: glCanvas.width,
-                  height: glCanvas.height,
-                },
-                [bitmap],
-              );
-            } catch {
-              bitmap.close?.();
-            }
-          } else if (wgpuCanvas) {
-            const bitmap = wgpuCanvas.transferToImageBitmap();
-            try {
-              self.postMessage(
-                {
-                  type: "gpu_frame_bitmap",
-                  bitmap,
-                  backend: "webgpu",
-                  detail: ev.detail || prewarmedAdapterDetail || "webgpu",
-                  width: wgpuCanvas.width,
-                  height: wgpuCanvas.height,
-                },
-                [bitmap],
-              );
-            } catch {
-              bitmap.close?.();
-            }
+          }
+          const bitmap = srcCanvas.transferToImageBitmap();
+          frameBitmapMsg.bitmap = bitmap;
+          frameBitmapMsg.backend = isWebgl2 ? "webgl2" : "webgpu";
+          frameBitmapMsg.detail = isWebgl2
+            ? ev.detail || glDetail
+            : ev.detail || prewarmedAdapterDetail || "webgpu";
+          frameBitmapMsg.width = srcCanvas.width;
+          frameBitmapMsg.height = srcCanvas.height;
+          bitmapTransfer[0] = bitmap;
+          try {
+            self.postMessage(frameBitmapMsg, bitmapTransfer);
+          } catch {
+            bitmap.close?.();
+          } finally {
+            bitmapTransfer[0] = null;
+            frameBitmapMsg.bitmap = null;
           }
         },
       });
 
+      gpuFns = gpuBridge.imports.fex_gpu_v1;
       const wgslStats =
         typeof prewarmedWgslCache.getStats === "function"
           ? prewarmedWgslCache.getStats()
@@ -326,7 +324,8 @@ async function ensureInitialized() {
       return gpuBridge;
       } catch (err) {
         initPromise = null;
-        const wgslStats =
+        gpuFns = gpuBridge.imports.fex_gpu_v1;
+      const wgslStats =
           typeof prewarmedWgslCache.getStats === "function"
             ? prewarmedWgslCache.getStats()
             : null;
@@ -369,7 +368,7 @@ function handleRpc(bridge, req) {
   const ctrl = getCtrlView(req.ctrl);
   let rc = -22;
   try {
-    const fns = bridge.imports.fex_gpu_v1;
+    const fns = gpuFns ?? bridge.imports.fex_gpu_v1;
     switch (req.op) {
       case "context_create":
         rc = fns.context_create(
@@ -424,6 +423,41 @@ function buildGpuStatus() {
     attachedPorts: attachedPorts.size,
     shuttingDown,
   };
+}
+
+function cleanupActiveBridge() {
+  for (const port of attachedPorts) {
+    try {
+      port.onmessage = null;
+      port.close();
+    } catch {}
+  }
+  attachedPorts.clear();
+  ctrlViewCache = new WeakMap();
+  initPromise = null;
+  try {
+    activeWebgpuCtx?.unconfigure?.();
+  } catch {}
+  activeWebgpuCtx = null;
+  if (activeWgpuCanvas) {
+    try {
+      activeWgpuCanvas.width = 0;
+      activeWgpuCanvas.height = 0;
+    } catch {}
+    activeWgpuCanvas = null;
+  }
+  if (activeGlCanvas) {
+    try {
+      activeGlCanvas.width = 0;
+      activeGlCanvas.height = 0;
+    } catch {}
+    activeGlCanvas = null;
+  }
+  try {
+    gpuBridge?.retire();
+  } catch {}
+  gpuBridge = null;
+  gpuFns = null;
 }
 
 self.onmessage = async (event) => {
@@ -485,37 +519,7 @@ self.onmessage = async (event) => {
       msg.port.close();
     } catch {}
   } else if (msg.type === "reset") {
-    for (const port of attachedPorts) {
-      try {
-        port.onmessage = null;
-        port.close();
-      } catch {}
-    }
-    attachedPorts.clear();
-    ctrlViewCache = new WeakMap();
-    initPromise = null;
-    try {
-      activeWebgpuCtx?.unconfigure?.();
-    } catch {}
-    activeWebgpuCtx = null;
-    if (activeWgpuCanvas) {
-      try {
-        activeWgpuCanvas.width = 0;
-        activeWgpuCanvas.height = 0;
-      } catch {}
-      activeWgpuCanvas = null;
-    }
-    if (activeGlCanvas) {
-      try {
-        activeGlCanvas.width = 0;
-        activeGlCanvas.height = 0;
-      } catch {}
-      activeGlCanvas = null;
-    }
-    try {
-      gpuBridge?.retire();
-    } catch {}
-    gpuBridge = null;
+    cleanupActiveBridge();
     try {
       await prewarmedWgslCache.flush?.();
     } catch {}
@@ -528,38 +532,8 @@ self.onmessage = async (event) => {
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
       shuttingDown = true;
-      for (const port of attachedPorts) {
-        try {
-          port.onmessage = null;
-          port.close();
-        } catch {}
-      }
-      attachedPorts.clear();
-      ctrlViewCache = new WeakMap();
-      initPromise = null;
       prewarmedNagaCompile = undefined;
-      try {
-        activeWebgpuCtx?.unconfigure?.();
-      } catch {}
-      activeWebgpuCtx = null;
-      if (activeWgpuCanvas) {
-        try {
-          activeWgpuCanvas.width = 0;
-          activeWgpuCanvas.height = 0;
-        } catch {}
-        activeWgpuCanvas = null;
-      }
-      if (activeGlCanvas) {
-        try {
-          activeGlCanvas.width = 0;
-          activeGlCanvas.height = 0;
-        } catch {}
-        activeGlCanvas = null;
-      }
-      try {
-        gpuBridge?.retire();
-      } catch {}
-      gpuBridge = null;
+      cleanupActiveBridge();
       try {
         await prewarmedWgslCache.flush?.();
       } catch {}

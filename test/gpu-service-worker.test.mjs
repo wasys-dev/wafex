@@ -339,3 +339,109 @@ test("GpuServiceWorker caches Int32Array ctrl views per SharedArrayBuffer across
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker reuses frameBitmapMsg/transferList on PRESENT and closes bitmap on postMessage failure", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+
+  const posted = [];
+  let failPostBitmap = false;
+  let closedBitmaps = 0;
+  let attachedPort = null;
+
+  globalThis.fetch = undefined;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  globalThis.OffscreenCanvas = class MockSwapOffscreenCanvas {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+    }
+    getContext(kind) {
+      if (kind !== "webgl2") return null;
+      return {
+        getParameter: () => "mock-gl",
+        flush: () => {},
+        clearColor: () => {},
+        clear: () => {},
+        viewport: () => {},
+      };
+    }
+    transferToImageBitmap() {
+      return {
+        close: () => {
+          closedBitmaps += 1;
+        },
+      };
+    }
+  };
+  globalThis.self = {
+    postMessage(msg, transfer) {
+      if (msg?.type === "gpu_frame_bitmap") {
+        if (failPostBitmap) throw new Error("postMessage failed");
+        posted.push({ msg, transfer, bitmap: msg.bitmap, transfer0: transfer?.[0] });
+      }
+    },
+    close() {},
+  };
+
+  try {
+    const modUrl = new URL(`../runtime/private-gpu/GpuServiceWorker.js?t=${Date.now()}_swap`, import.meta.url);
+    await import(modUrl.href);
+
+    const port = { onmessage: null, start: () => {}, close: () => {} };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port } });
+    attachedPort = port;
+
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const hdr = new DataView(mem.buffer, 1024, 32);
+    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(8, 32, true);
+    hdr.setUint32(12, 4096 - 32, true);
+    const ctrl = new Int32Array(new SharedArrayBuffer(16));
+
+    port.onmessage({
+      data: { op: "context_create", dispHandle: 1, cmdRingPtr: 1024n, cmdRingBytes: 4096, stagingPtr: 8192n, stagingBytes: 4096, memory: mem, ctrl: ctrl.buffer },
+    });
+    const ctxHandle = Atomics.load(ctrl, 1);
+    assert.ok(ctxHandle > 0);
+
+    // Two SWAP_BUFFERS submits reuse the same message/transfer containers and clear bitmap ref after postMessage.
+    const writeSwapPacket = (ringOffset) => {
+      const p = 1024 + 32 + ringOffset;
+      const pdv = new DataView(mem.buffer, p, 16);
+      pdv.setUint16(0, 15, true); // FexGpuOpcode.SWAP_BUFFERS
+      pdv.setUint16(2, 0, true);
+      pdv.setUint32(4, 16, true);
+      pdv.setInt32(8, 1, true);
+      pdv.setUint32(12, 0, true);
+    };
+    writeSwapPacket(0);
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 16, flags: 1, ctrl: ctrl.buffer } });
+    writeSwapPacket(16);
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 32, flags: 1, ctrl: ctrl.buffer } });
+    assert.equal(posted.length, 2);
+    assert.equal(posted[0].msg, posted[1].msg);
+    assert.equal(posted[0].transfer, posted[1].transfer);
+    assert.equal(posted[0].msg.bitmap, null);
+    assert.equal(posted[0].transfer[0], null);
+    assert.notEqual(posted[0].bitmap, null);
+
+    // If postMessage throws, bitmap.close() is called cleanly.
+    failPostBitmap = true;
+    writeSwapPacket(32);
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 48, flags: 1, ctrl: ctrl.buffer } });
+    assert.equal(closedBitmaps, 1);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    if (attachedPort) attachedPort.onmessage = null;
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});

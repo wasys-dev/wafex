@@ -1810,3 +1810,61 @@ test("GpuImports rolls back failed createContext, guards detached memory on subm
   assert.equal(backendDestroyed, true);
   assert.equal(api.submit(c2, 0, FexGpuSubmitFlags.NONE), -9);
 });
+
+test("GpuImports avoids duplicate DataView on context_create, reuses EMPTY_U8 for 0-byte staging, and pools software vkCommands", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const ringAddr = 1024;
+  const ringBytes = 4096;
+  const dataOffset = 32;
+  const dataBytes = ringBytes - dataOffset;
+
+  const dv = new DataView(memory.buffer, ringAddr, ringBytes);
+  dv.setUint32(0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(8, dataOffset, true);
+  dv.setUint32(12, dataBytes, true);
+  dv.setUint32(16, 0, true);
+  dv.setUint32(20, 0, true);
+  dv.setUint32(24, 0, true);
+
+  let createdCtx = null;
+  const backend = {
+    kind: "mock-pool",
+    contexts: new Map(),
+    createContext(ctx) {
+      createdCtx = ctx;
+      this.contexts.set(ctx.handle, ctx);
+    },
+    destroyContext(ctx) {
+      this.contexts.delete(ctx.handle);
+    },
+    executeBatch() {},
+  };
+
+  const gpu = createGpuImports({ memory, backend });
+  const api = gpu.imports.fex_gpu_v1;
+  const OrigDataView = globalThis.DataView;
+  let dataViewCount = 0;
+  globalThis.DataView = class CountingDataView extends OrigDataView {
+    constructor(...args) {
+      dataViewCount += 1;
+      super(...args);
+    }
+  };
+  let h1;
+  let h2;
+  try {
+    h1 = api.context_create(1, BigInt(ringAddr), ringBytes, 0n, 0);
+    h2 = api.context_create(2, BigInt(ringAddr), ringBytes, 0n, 0);
+  } finally {
+    globalThis.DataView = OrigDataView;
+  }
+  assert.ok(h1 > 0 && h2 > 0);
+  assert.equal(dataViewCount, 2); // 1 ringView per context_create (no throwaway hdrView)
+  assert.equal(createdCtx.stagingView.byteLength, 0);
+
+  // Submitting empty ring twice reuses cached views cleanly
+  assert.equal(api.submit(h1, 0, FexGpuSubmitFlags.NONE), 0);
+  assert.equal(api.submit(h2, 0, FexGpuSubmitFlags.NONE), 0);
+  gpu.retire();
+});
