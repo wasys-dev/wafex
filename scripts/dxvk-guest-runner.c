@@ -1138,6 +1138,13 @@ int main(void) {
   }
 
   if (strcmp(profile->name, "startup-split") == 0) {
+    const char* split_prefix = getenv("WINEPREFIX");
+    if (!split_prefix || !*split_prefix) split_prefix = "/tmp/wineprefix";
+    if (!win_pe_exists(split_prefix, "C:\\windows\\system32\\pe_win.exe")) {
+      log_line("DXVK_RUNNER_FAIL reason=missing-pe pe=C:\\windows\\system32\\pe_win.exe");
+      cleanup_children_and_sockets(exp_pid, xw_pid);
+      return 2;
+    }
     struct timespec split_t0;
     clock_gettime(CLOCK_MONOTONIC, &split_t0);
     const char* split_pes[2] = {target_pe, "C:\\windows\\system32\\pe_win.exe"};
@@ -1213,7 +1220,11 @@ int main(void) {
             usleep(50000);
             (void)waitpid(sp_pid, &st, WNOHANG);
           }
+          flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+          if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
+          flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
           flush_pipe_reader(&sp_reader, "APP", NULL, NULL, 1);
+          log_line("DXVK_SPLIT_TIMEOUT step=%d pe=%s elapsed=%ds", step, split_pes[step], app_timeout_sec);
           split_rc = 124;
           break;
         }
@@ -1229,7 +1240,13 @@ int main(void) {
 
       if (!sp_exited || sp_status != 0) {
         split_ok = 0;
-        if (split_rc == 0) split_rc = (sp_status > 0) ? sp_status : 2;
+        if (split_rc == 0) {
+          if (sp_status < 0) {
+            split_rc = 128 + (-sp_status);
+          } else {
+            split_rc = (sp_status > 0) ? sp_status : 2;
+          }
+        }
         break;
       }
     }
