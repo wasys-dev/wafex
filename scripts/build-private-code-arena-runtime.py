@@ -674,8 +674,11 @@ def patch_audio_kernel(source):
       channels: number;
       samples: ArrayBuffer;
     }
+  | { type: "audio_open"; handle: number; sampleRate: number; channels: number; format: number; stats?: unknown }
   | { type: "audio_pause"; handle: number; paused: boolean }
   | { type: "audio_close"; handle: number }
+  | { type: "audio_error"; op: string; errno: number; reason: string }
+  | { type: "audio_stats"; stats: unknown }
   | {
       type: "display_init";
       sharedClipboardBuffer: SharedArrayBuffer | ArrayBuffer;
@@ -730,14 +733,34 @@ const retire_active_audios = () => {
               [buf],
             );
           }},
+          onStreamOpen(ev) {{
+            postMessage({{
+              type: "audio_open",
+              handle: ev.handle,
+              sampleRate: ev.sampleRate,
+              channels: ev.channels,
+              format: ev.format,
+              stats: audioBridge?.getStats?.(),
+            }});
+          }},
           onStreamPause(ev) {{
             postMessage({{ type: "audio_pause", handle: ev.handle, paused: ev.paused }});
           }},
           onStreamClose(ev) {{
             postMessage({{ type: "audio_close", handle: ev.handle }});
           }},
+          onError(ev) {{
+            postMessage({{ type: "audio_error", op: ev.op, errno: ev.errno, reason: ev.reason }});
+          }},
         }});
-        active_audio_retires.add(() => audioBridge?.retire());
+        active_audio_retires.add(() => {{
+          if (audioBridge) {{
+            try {{
+              postMessage({{ type: "audio_stats", stats: audioBridge.getStats() }});
+            }} catch {{}}
+            audioBridge.retire();
+          }}
+        }});
       }}
       return audioBridge;
     }};
@@ -792,9 +815,12 @@ const retire_active_audios = () => {
     replace_once(
         index,
         anchor,
-        '''            case "audio_pcm":
+        '''            case "audio_open":
+            case "audio_pcm":
             case "audio_pause":
-            case "audio_close": {
+            case "audio_close":
+            case "audio_error":
+            case "audio_stats": {
               const sink = (globalThis as { __fexAudioSink?: (msg: unknown) => void }).__fexAudioSink;
               sink?.(message);
               break;
@@ -1159,6 +1185,7 @@ def patch_compiled_worker_js(worker_text):
         and "const compiledModules = d?.compiledModules ?? null;" in worker_text
         and "onModuleCompiled" in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
+        and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
         and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
     ):
         return worker_text, False
@@ -1754,6 +1781,17 @@ const await_shared_code_cache_ready = async (mod) => {
         patched = re.sub(
             r"([ \t]*)onPcmChunk\(chunk\)\s*\{\s*\n([ \t]*)const buf = chunk\.samples\.buffer;",
             r"\1onPcmChunk(chunk) {\n\2const owned = chunk.samples.slice();\n\2const buf = owned.buffer;",
+            patched,
+            count=1,
+        )
+    if "onStreamClose(ev)" in patched and "onError(ev)" not in patched:
+        patched = re.sub(
+            r'([ \t]*)onStreamClose\(ev\)\s*\{\s*\n([ \t]*)postMessage\(\{\s*type:\s*"audio_close",\s*handle:\s*ev\.handle\s*\}\);\s*\n\1\},',
+            (
+                r'\1onStreamOpen(ev) {\n\2postMessage({ type: "audio_open", handle: ev.handle, sampleRate: ev.sampleRate, channels: ev.channels, format: ev.format, stats: audioBridge?.getStats?.() });\n\1},\n'
+                r'\1onStreamClose(ev) {\n\2postMessage({ type: "audio_close", handle: ev.handle });\n\1},\n'
+                r'\1onError(ev) {\n\2postMessage({ type: "audio_error", op: ev.op, errno: ev.errno, reason: ev.reason });\n\1},'
+            ),
             patched,
             count=1,
         )
