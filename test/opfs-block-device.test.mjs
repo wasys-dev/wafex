@@ -731,7 +731,9 @@ test("OpfsBlockDevice protects active multi-page span during eviction and OpfsBl
   try {
     await import("../runtime/private-display/OpfsBlockWorker.js");
     globalThis.self.onmessage({ data: { id: 1, op: "open", name: "t.img", totalBytes: 4096, reset: true } });
-    globalThis.self.onmessage({ data: { id: 2, op: "write", offset: 0, buffer: new ArrayBuffer(512) } });
+    const writeBuf = new ArrayBuffer(512);
+    new Uint8Array(writeBuf)[0] = 0x5a;
+    globalThis.self.onmessage({ data: { id: 2, op: "write", offset: 0, buffer: writeBuf } });
     globalThis.self.onmessage({ data: { id: 3, op: "close" } });
     await new Promise((r) => setTimeout(r, 30));
 
