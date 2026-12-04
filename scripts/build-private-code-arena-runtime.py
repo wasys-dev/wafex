@@ -2686,7 +2686,88 @@ def sync_runtime_dir(args):
     )
 
 
+def check_sync_runtime_dir(args):
+    runtime_dir = args.check_sync
+    if runtime_dir.is_symlink() or not runtime_dir.is_dir():
+        raise ValueError(f"--check-sync must be an existing non-symlink directory: {runtime_dir}")
+    resolved = runtime_dir.resolve(strict=True)
+    kernel_dist = resolved / "kernel" / "dist"
+    code_arena_dir = kernel_dist / "private-code-arena"
+    for required in (kernel_dist, code_arena_dir):
+        if not required.is_dir():
+            raise ValueError(f"runtime directory missing required folder: {required}")
+
+    runtime_groups = (
+        ("private-display", DISP_SOURCES),
+        ("private-audio", AUDIO_SOURCES),
+        ("private-gpu", GPU_SOURCES),
+    )
+    mismatches = []
+    checked_files = []
+    for subdir, names in runtime_groups:
+        src_dir = PROJECT / "runtime" / subdir
+        for base_dir in (kernel_dist / subdir, resolved / "runtime" / subdir):
+            if not base_dir.is_dir():
+                continue
+            for name in names:
+                src_file = src_dir / f"{name}.js"
+                if not src_file.is_file():
+                    continue
+                dst_file = base_dir / f"{name}.js"
+                if not dst_file.is_file():
+                    mismatches.append({"path": str(dst_file), "reason": "missing"})
+                elif dst_file.read_bytes() != src_file.read_bytes():
+                    mismatches.append({"path": str(dst_file), "reason": "content-mismatch"})
+                else:
+                    checked_files.append(str(dst_file))
+
+    js_files = sorted(
+        {
+            p
+            for root in (kernel_dist, resolved / "runtime")
+            if root.is_dir()
+            for p in root.rglob("*.js")
+            if "node_modules" not in p.parts
+        }
+    )
+    syntax_errors = []
+    node_exe = shutil.which("node")
+    if node_exe:
+        for target in js_files:
+            res = subprocess.run([node_exe, "--check", str(target)], capture_output=True, text=True)
+            if res.returncode != 0:
+                syntax_errors.append(
+                    {
+                        "path": str(target),
+                        "reason": "syntax-error",
+                        "stderr": res.stderr.strip(),
+                    }
+                )
+
+    ok = not mismatches and not syntax_errors
+    print(
+        json.dumps(
+            {
+                "ok": ok,
+                "runtimeDir": str(resolved),
+                "checkedFiles": len(checked_files),
+                "jsSyntaxChecked": len(js_files),
+                "mismatches": mismatches,
+                "syntaxErrors": syntax_errors,
+            },
+            indent=2,
+        )
+    )
+    if not ok:
+        raise ValueError(
+            f"--check-sync failed: {len(mismatches)} mismatch(es), {len(syntax_errors)} syntax error(s)"
+        )
+
+
 def build(args):
+    if args.check_sync is not None:
+        check_sync_runtime_dir(args)
+        return
     if args.sync_runtime_dir is not None:
         sync_runtime_dir(args)
         return
@@ -2812,6 +2893,11 @@ def main():
         "--sync-runtime-dir",
         type=Path,
         help="Sync wired PersistentCodeCache + private-code-arena/*.js + worker.js into an existing external runtime directory.",
+    )
+    parser.add_argument(
+        "--check-sync",
+        type=Path,
+        help="Verify synced private-display/private-audio/private-gpu files match runtime/private-* byte-for-byte and all .js files pass node --check without modifying the directory.",
     )
     parser.add_argument(
         "--update-code-arena-only",
