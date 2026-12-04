@@ -3156,3 +3156,65 @@ test("OpfsBlockDevice multi-page read skips OPFS on knownZeroPages and avoids su
 
   await dev.close();
 });
+
+test("OpfsBlockDevice writeZeroes skips OPFS read on full-page miss and no-ops on uncached knownZeroPages", async () => {
+  const pageSize = 4096;
+  const capacity = 4 * pageSize;
+  const backing = new Uint8Array(capacity).fill(0xaa);
+  let syncReadCalls = 0;
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => capacity,
+            truncate() {},
+            read(dst, { at }) {
+              syncReadCalls += 1;
+              const slice = backing.subarray(at, at + dst.byteLength);
+              dst.set(slice, 0);
+              return slice.byteLength;
+            },
+            write(src, { at }) {
+              backing.set(src, at);
+              return src.byteLength;
+            },
+            flush() {},
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  // 1. Non-zero disk: full-page writeZeroes miss skips syncHandle.read() and zeroes backing on flush
+  const dev1 = await createOpfsBlockDevice({
+    name: "writezeroes-full-miss.img",
+    capacity,
+    pageSize,
+    maxCachedBytes: 2 * pageSize,
+    storageRoot,
+  });
+  await dev1.writeZeroes(pageSize, pageSize);
+  assert.equal(syncReadCalls, 0);
+  await dev1.flush();
+  assert.equal(backing.subarray(pageSize, 2 * pageSize).every((b) => b === 0), true);
+  await dev1.close();
+
+  // 2. assumeZeroInit disk: writeZeroes on uncached knownZeroPages is synchronous and allocates no pages
+  syncReadCalls = 0;
+  const dev2 = await createOpfsBlockDevice({
+    name: "writezeroes-known-zero.img",
+    capacity,
+    pageSize,
+    maxCachedBytes: 2 * pageSize,
+    storageRoot,
+    assumeZeroInit: true,
+  });
+  const written = dev2.writeZeroes(0, 2 * pageSize);
+  assert.equal(written, 2 * pageSize);
+  assert.equal(syncReadCalls, 0);
+  assert.equal(dev2.getStats().cachedPages, 0);
+  assert.equal(dev2.getStats().dirtyPageCount, 0);
+  await dev2.close();
+});
