@@ -246,5 +246,31 @@ int main() {
     assert(OverflowCheck.Kind == FEXCore::CPU::WasmGuestAddressSpace::CheckKind::Unmapped);
   }
 
+  // 15. Unmapped holes between mapped regions, wraparound near UINT64_MAX, and set_mempolicy_home_node edge cases.
+  {
+    FEXWasm::SetGuestMemoryLockTestAddressSpace(&AddressSpace);
+    assert(AddressSpace.Map(0x30000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read) == 0);
+    assert(AddressSpace.Map(0x32000, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read) == 0);
+
+    // Spanning an unmapped hole [0x31000, 0x32000) fails with ENOMEM for mlock, munlock, mlock2, and set_mempolicy_home_node.
+    assert(FEXWasmGuestMlock64(&Frame, 0x30000, 0x3000) == Err(ENOMEM));
+    assert(FEXWasmGuestMunlock64(&Frame, 0x30000, 0x3000) == Err(ENOMEM));
+    assert(FEXWasmGuestMlock264(&Frame, 0x30000, 0x3000, 1) == Err(ENOMEM));
+    assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x30000, 0x3000, 0, 0) == Err(ENOMEM));
+
+    // Unaligned range crossing from mapped 0x30000 into unmapped 0x31000 fails; within mapped [0x30000, 0x31000) succeeds.
+    assert(FEXWasmGuestMlock64(&Frame, 0x30FFF, 2) == Err(ENOMEM));
+    assert(FEXWasmGuestMlock64(&Frame, 0x30FFF, 1) == 0);
+
+    // Wraparound near UINT64_MAX (Addr + Len overflow and End + GuestPageMask overflow).
+    assert(FEXWasmGuestMlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 0xFFFULL, 0x2000) == Err(ENOMEM));
+    assert(FEXWasmGuestMunlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 0x100ULL, 0x200) == Err(ENOMEM));
+    assert(FEXWasmGuestMlock264(&Frame, std::numeric_limits<std::uint64_t>::max() - 0x100ULL, 0x200, 1) == Err(ENOMEM));
+
+    // set_mempolicy_home_node unaligned start with len == 0 -> EINVAL; >= GuestTaskAddressLimit with len > 0 -> ENOMEM.
+    assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x30001, 0, 0, 0) == Err(EINVAL));
+    assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, std::uint64_t {1} << 48, 0x1000, 0, 0) == Err(ENOMEM));
+  }
+
   return 0;
 }
