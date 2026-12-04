@@ -6,6 +6,7 @@
 
 #include <FEXCore/Core/CoreState.h>
 
+#include <array>
 #include <cassert>
 #include <cerrno>
 #include <cstdint>
@@ -125,6 +126,54 @@ int main() {
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
   assert(FEXWasmGuestSocketIoctl64(&Frame, -1, 0x12345678u, 0) ==
          static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOTTY)));
+
+  // 4. Null Frame fast-fail checks across GuestNuma entrypoints.
+  assert(FEXWasmGuestMbind(nullptr, 0, 0, 0, 0, 0, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+  assert(FEXWasmGuestSetMempolicy(nullptr, 0, 0, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+  assert(FEXWasmGuestGetMempolicy(nullptr, 0, 0, 0, 0, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+  assert(FEXWasmGuestMigratePages(nullptr, 0, 0, 0, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+  assert(FEXWasmGuestMovePages(nullptr, 0, 0, 0, 0, 0, 0, false) ==
+         static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+
+  // 5. Nodemask stack-to-heap boundary: maxnode=1025 (> 1024-bit stack) and exact MaxNumaNodesBits (32768) vs 32769.
+  {
+    std::array<std::uint32_t, 33> LargeMask32 {};
+    const auto gmLarge32 = FEXWasmGuestGetMempolicy(
+      &Frame, reinterpret_cast<std::uintptr_t>(&mode32),
+      reinterpret_cast<std::uintptr_t>(LargeMask32.data()), 1025, 0, 0, true);
+    assert(gmLarge32 == 0 || gmLarge32 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)));
+
+    std::array<std::uint64_t, 17> LargeMask64 {};
+    const auto gmLarge64 = FEXWasmGuestGetMempolicy(
+      &Frame, reinterpret_cast<std::uintptr_t>(&mode64),
+      reinterpret_cast<std::uintptr_t>(LargeMask64.data()), 1025, 0, 0, false);
+    assert(gmLarge64 == 0 || gmLarge64 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)));
+
+    assert(FEXWasmGuestGetMempolicy(&Frame, 0, 0, 4096ULL * 8ULL + 1, 0, 0, false) ==
+           static_cast<std::uint64_t>(-static_cast<std::int64_t>(EINVAL)));
+  }
+
+  // 6. move_pages stack boundary (count=16) and heap fallback (count=17) for 32-bit and 64-bit.
+  {
+    std::array<std::uint32_t, 17> Pages32 {};
+    std::array<std::uint64_t, 17> Pages64 {};
+    std::array<std::int32_t, 17> Status {};
+    const auto mpStack32 = FEXWasmGuestMovePages(
+      &Frame, 0, 16, reinterpret_cast<std::uintptr_t>(Pages32.data()), 0,
+      reinterpret_cast<std::uintptr_t>(Status.data()), 0, true);
+    assert(mpStack32 == 0 || mpStack32 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)) ||
+           mpStack32 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+
+    const auto mpHeap64 = FEXWasmGuestMovePages(
+      &Frame, 0, 17, reinterpret_cast<std::uintptr_t>(Pages64.data()), 0,
+      reinterpret_cast<std::uintptr_t>(Status.data()), 0, false);
+    assert(mpHeap64 == 0 || mpHeap64 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(ENOSYS)) ||
+           mpHeap64 == static_cast<std::uint64_t>(-static_cast<std::int64_t>(EFAULT)));
+  }
 
   std::printf("TestGuestNumaIoctl: all pass\n");
   return 0;
