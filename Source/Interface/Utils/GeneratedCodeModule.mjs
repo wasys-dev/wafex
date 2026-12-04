@@ -68,17 +68,31 @@ class Reader {
   }
 
   u32() {
+    if (this.offset < this.end) {
+      const first = this.bytes[this.offset];
+      if (first < 0x80) {
+        this.offset++;
+        return first;
+      }
+    }
     let result = 0;
     for (let shift = 0; shift <= 28; shift += 7) {
       const byte = this.byte();
       if (shift === 28 && byte > 15) invalid("u32 overflow");
-      result += (byte & 127) * 2 ** shift;
+      result = (result | ((byte & 127) << shift)) >>> 0;
       if (!(byte & 128)) return result;
     }
     invalid("u32 overflow");
   }
 
   u64NonZero() {
+    if (this.offset < this.end) {
+      const first = this.bytes[this.offset];
+      if (first < 0x80) {
+        this.offset++;
+        return first !== 0;
+      }
+    }
     let nonZero = false;
     for (let i = 0; i < 10; i++) {
       const byte = this.byte();
@@ -171,9 +185,18 @@ const sharedSectionReader = new Reader(null, 0, 0);
 export function inspectGeneratedCode(bytes, functionCount) {
   if (!Number.isSafeInteger(functionCount) || functionCount <= 0) invalid("invalid block count");
   if (!(bytes instanceof Uint8Array)) invalid("expected Uint8Array");
-  if (bytes.byteLength < 8) invalid("wrong WebAssembly header");
-  for (let i = 0; i < 8; i++) {
-    if (bytes[i] !== header[i]) invalid("wrong WebAssembly header");
+  if (
+    bytes.byteLength < 8 ||
+    bytes[0] !== header[0] ||
+    bytes[1] !== header[1] ||
+    bytes[2] !== header[2] ||
+    bytes[3] !== header[3] ||
+    bytes[4] !== header[4] ||
+    bytes[5] !== header[5] ||
+    bytes[6] !== header[6] ||
+    bytes[7] !== header[7]
+  ) {
+    invalid("wrong WebAssembly header");
   }
   const source = sharedSourceReader;
   const section = sharedSectionReader;
