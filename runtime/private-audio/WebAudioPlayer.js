@@ -89,6 +89,7 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
           this.queueHead = 0;
           this.queuedFrames = remainingFrames;
           if (writeIdx === 0) {
+            this.readIndex = 0;
             this.hasReceivedPcm = false;
           }
         }
@@ -564,11 +565,19 @@ export function createWebAudioPlayer(options = {}) {
     lastStreamHandle = -1;
     lastStream = null;
     if (workletNode) {
-      try {
-        workletNode.port?.postMessage({ type: "clear" });
-        workletNode.port?.close?.();
-      } catch {
-        // ignore
+      const port = workletNode.port;
+      if (port) {
+        try {
+          port.postMessage?.({ type: "clear" });
+        } catch {
+          // ignore
+        }
+        port.onmessage = null;
+        try {
+          port.close?.();
+        } catch {
+          // ignore
+        }
       }
       try {
         workletNode.disconnect();

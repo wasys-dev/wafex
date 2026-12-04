@@ -712,6 +712,94 @@ void TestResolveFunctionHotPathStates() {
   assert(Manager.GetRetirementStatus(H2) == CodeRetirementStatus::Released);
 }
 
+void TestAbandonedFlushAndDeferredSlotReuseInvariants() {
+  struct State {
+    bool AllowCommit = false;
+    bool AllowRelease = false;
+    uint32_t Commits = 0;
+    uint32_t Releases = 0;
+    uint64_t NextSlot = 1;
+    bool ReuseFreed = false;
+    uint64_t FreedSlot = 0;
+  } S;
+
+  BatchModuleCodeManager::Config Config;
+  Config.BlocksPerGeneration = 2;
+  Config.MaximumMemoryPages = 262144;
+  Config.MaximumTableSlot = 4;
+  Config.UserData = &S;
+  Config.Commit = [](void *Opaque, uint32_t, uint8_t const *, size_t,
+                     uint64_t *OutSlots, size_t Count) -> bool {
+    auto &St = *static_cast<State *>(Opaque);
+    ++St.Commits;
+    if (!St.AllowCommit) {
+      return false;
+    }
+    for (size_t I = 0; I < Count; ++I) {
+      if (St.ReuseFreed && St.FreedSlot != 0) {
+        OutSlots[I] = St.FreedSlot;
+        St.FreedSlot = 0;
+      } else {
+        OutSlots[I] = St.NextSlot++;
+      }
+    }
+    return true;
+  };
+  Config.Release = [](void *Opaque, uint32_t, uint64_t const *Slots,
+                      size_t Count) -> CodeReleaseResult {
+    auto &St = *static_cast<State *>(Opaque);
+    ++St.Releases;
+    if (!St.AllowRelease) {
+      return CodeReleaseResult::Deferred;
+    }
+    if (Count > 0) {
+      St.FreedSlot = Slots[0];
+    }
+    return CodeReleaseResult::Released;
+  };
+
+  BatchModuleCodeManager Manager{Config};
+  CodeEmitter::FunctionType Type{{CodeEmitter::ValType::I64},
+                                 {CodeEmitter::ValType::I64}};
+
+  // 1. Failed automatic flush leaves H1, H2 pending; destroying only H1 keeps generation alive.
+  const CodeHandle H1 = Manager.CreateFunction(Body(), Type, nullptr);
+  const CodeHandle H2 = Manager.CreateFunction(Body(), Type, nullptr);
+  assert(H1.Valid() && H2.Valid());
+  assert(S.Commits == 1);
+  Manager.DestroyFunction(H1);
+  assert(Manager.GetRetirementStatus(H1) == CodeRetirementStatus::NotRetired);
+  assert(!Manager.Flush()); // H2 still alive, so Commit is retried and fails again.
+
+  // 2. Destroying H2 allows Flush() to discard the abandoned generation without calling Commit.
+  Manager.DestroyFunction(H2);
+  const uint32_t CommitsBeforeDiscard = S.Commits;
+  assert(Manager.Flush());
+  assert(S.Commits == CommitsBeforeDiscard);
+  assert(Manager.GetRetirementStatus(H1) == CodeRetirementStatus::Released);
+  assert(Manager.GetRetirementStatus(H2) == CodeRetirementStatus::Released);
+
+  // 3. Publish a generation, destroy both handles with Deferred release, then retry and reuse slot.
+  S.AllowCommit = true;
+  const CodeHandle H3 = Manager.CreateFunction(Body(), Type, nullptr);
+  const CodeHandle H4 = Manager.CreateFunction(Body(), Type, nullptr);
+  assert(Manager.ResolveFunction(H3) == 1ULL);
+  assert(Manager.ResolveFunction(H4) == 2ULL);
+  Manager.DestroyFunction(H3);
+  Manager.DestroyFunction(H4);
+  assert(Manager.GetRetirementStatus(H3) == CodeRetirementStatus::Deferred);
+
+  // Retry via Flush() once AllowRelease=true -> releases slots 1, 2 for reuse.
+  S.AllowRelease = true;
+  S.ReuseFreed = true;
+  assert(Manager.Flush());
+  assert(Manager.GetRetirementStatus(H3) == CodeRetirementStatus::Released);
+  const CodeHandle H5 = Manager.CreateFunction(Body(), Type, nullptr);
+  const CodeHandle H6 = Manager.CreateFunction(Body(), Type, nullptr);
+  assert(Manager.ResolveFunction(H5) == 1ULL);
+  assert(Manager.ResolveFunction(H6) == 3ULL);
+}
+
 } // namespace
 
 int main(int Argc, char **Argv) {
@@ -728,6 +816,7 @@ int main(int Argc, char **Argv) {
   TestFunctionImportsUseAbsoluteIndicesAndDefinedExportNames(&ImportedModule);
   TestPerModuleUsedImportsSubsetAndEmpty();
   TestResolveFunctionHotPathStates();
+  TestAbandonedFlushAndDeferredSlotReuseInvariants();
 
   // Optional binary output lets the private Node probe execute the actual
   // CodeManager module without making ordinary unit-test runs write files.

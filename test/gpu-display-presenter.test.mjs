@@ -647,3 +647,49 @@ test("GpuDisplayPresenter destroy() unbinds WebGL2 texture/program, deletes reso
   assert.equal(presenter.disp_surface_create(3, 8, 8), false);
   assert.equal(presenter.disp_surface_present(1, 0, 0, 8, 8, new Uint8Array(8 * 8 * 4)), false);
 });
+
+test("GpuDisplayPresenter rolls back program on failed context restore and recovers on subsequent restore", () => {
+  const gl = makeMockWebGL2Context();
+  const origCreateTex = gl.createTexture;
+  const deletedPrograms = [];
+  let nextProgId = 0;
+  let failCreateTex = false;
+  gl.createProgram = () => ({ id: ++nextProgId });
+  gl.deleteProgram = (p) => deletedPrograms.push(p.id);
+  gl.createTexture = () => {
+    if (failCreateTex) throw new Error("createTexture failed on restore");
+    return origCreateTex();
+  };
+
+  const listeners = new Map();
+  const errors = [];
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: (k) => (k === "webgl2" ? gl : null),
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: (name, fn) => {
+      if (listeners.get(name) === fn) listeners.delete(name);
+    },
+  };
+
+  const presenter = createGpuDisplayPresenter({ canvas, onError: (e) => errors.push(e) });
+  assert.equal(presenter.disp_surface_create(1, 8, 8), true);
+
+  // Lose context, then fail first restore inside initGlTexture -> program 2 must be deleted and contextLost stays true
+  listeners.get("webglcontextlost")({ preventDefault() {} });
+  failCreateTex = true;
+  listeners.get("webglcontextrestored")();
+  assert.equal(presenter.getStats().contextLost, true);
+  assert.equal(errors.length, 1);
+  assert.deepEqual(deletedPrograms, [2]);
+
+  // Second restore succeeds -> contextLost=false and present succeeds
+  failCreateTex = false;
+  listeners.get("webglcontextrestored")();
+  assert.equal(presenter.getStats().contextLost, false);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 8, 8, new Uint8Array(8 * 8 * 4)), true);
+
+  presenter.destroy();
+  assert.deepEqual(deletedPrograms, [2, 3]);
+});

@@ -2712,6 +2712,7 @@ test("prepare-acceptance-variant.py --profile startup-split stages pe_noop.exe, 
       ),
     );
     assert.equal(realSummary.profile, "startup-split");
+    assert.equal(realSummary.winSubsystem, "console");
     assert.equal(realSummary.builtStartupSplitManifest.format, "PE32+");
     assert.equal(debugfsCat(realOut, "/etc/dxvk-runner-profile").toString("utf8"), "startup-split\n");
     const noopBytes = debugfsCat(realOut, "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe");
@@ -2720,6 +2721,58 @@ test("prepare-acceptance-variant.py --profile startup-split stages pe_noop.exe, 
     assert.equal(winBytes.subarray(0, 2).toString("ascii"), "MZ");
     assert.ok(noopBytes.includes(Buffer.from("SPLIT_NOOP_ENTRY", "ascii")));
     assert.ok(winBytes.includes(Buffer.from("SPLIT_WIN_FIRST_MSG_OK", "ascii")));
+
+    const winGuiOut = path.join(tmpDir, "startup-split-win-gui.ext4");
+    const winGuiDrySummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          winGuiOut,
+          "--profile",
+          "startup-split",
+          "--win-subsystem",
+          "windows",
+          "--dry-run",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(winGuiDrySummary.winSubsystem, "windows");
+    assert.equal(winGuiDrySummary.builtStartupSplitManifest.winSubsystem, "windows");
+    assert.equal(winGuiDrySummary.builtStartupSplitManifest.subsystem, "WINDOWS_GUI");
+
+    const winGuiSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          winGuiOut,
+          "--profile",
+          "startup-split",
+          "--win-subsystem",
+          "windows",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(winGuiSummary.winSubsystem, "windows");
+    assert.equal(winGuiSummary.builtStartupSplitManifest.winSubsystem, "windows");
+    assert.equal(winGuiSummary.builtStartupSplitManifest.subsystem, "WINDOWS_GUI");
+    const guiNoopBytes = debugfsCat(winGuiOut, "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe");
+    const guiWinBytes = debugfsCat(winGuiOut, "/tmp/wineprefix/drive_c/windows/system32/pe_win.exe");
+    const readPeSubsystem = (buf) => {
+      const peOff = buf.readUInt32LE(0x3c);
+      return buf.readUInt16LE(peOff + 24 + 68);
+    };
+    assert.equal(readPeSubsystem(guiNoopBytes), 3); // IMAGE_SUBSYSTEM_WINDOWS_CUI
+    assert.equal(readPeSubsystem(guiWinBytes), 2); // IMAGE_SUBSYSTEM_WINDOWS_GUI
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

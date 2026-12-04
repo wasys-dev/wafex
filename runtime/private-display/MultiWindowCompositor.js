@@ -45,6 +45,7 @@ export function createMultiWindowCompositor(options = {}) {
   let lastWinHandle = -1;
   let lastWinEntry = null;
   let cachedWindowIds = null;
+  let destroyed = false;
 
   function getWindowFast(handle) {
     if (handle === lastWinHandle && lastWinEntry !== null) {
@@ -59,6 +60,9 @@ export function createMultiWindowCompositor(options = {}) {
   }
 
   function focusWindow(handle) {
+    if (destroyed) {
+      return false;
+    }
     const win = getWindowFast(handle);
     if (!win) {
       return false;
@@ -81,7 +85,7 @@ export function createMultiWindowCompositor(options = {}) {
   }
 
   function onSurfaceCreate(ev) {
-    if (!ev) return false;
+    if (destroyed || !ev) return false;
     const { handle, width, height, title } = ev;
     if (
       !Number.isInteger(handle) ||
@@ -171,7 +175,7 @@ export function createMultiWindowCompositor(options = {}) {
   }
 
   function onSurfacePresent(ev) {
-    if (!ev) return false;
+    if (destroyed || !ev) return false;
     const handle = ev.handle;
     const width = ev.width;
     const height = ev.height;
@@ -239,6 +243,9 @@ export function createMultiWindowCompositor(options = {}) {
   }
 
   function onSurfaceTitle(handle, title) {
+    if (destroyed) {
+      return false;
+    }
     const win = getWindowFast(handle);
     if (!win) {
       return false;
@@ -330,11 +337,16 @@ export function createMultiWindowCompositor(options = {}) {
   }
 
   function destroy() {
+    if (destroyed) return;
+    destroyed = true;
     activeHandle = null;
     while (windows.size > 0) {
       const handle = windows.keys().next().value;
       onSurfaceDestroy({ handle });
     }
+    lastWinHandle = -1;
+    lastWinEntry = null;
+    cachedWindowIds = null;
   }
 
   return {

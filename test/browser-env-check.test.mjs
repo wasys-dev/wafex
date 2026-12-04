@@ -979,3 +979,41 @@ test("BrowserEnvCheck handles crossOriginIsolated+!SharedArrayBuffer in banner, 
     else globalThis.AudioContext = prevAudioCtx;
   }
 });
+
+test("probeBrowserEnvironment handles throwing navigator/AudioContext getters and renderEnvDiagnosticsBanner is safe without document", async () => {
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevAudioDesc = Object.getOwnPropertyDescriptor(globalThis, "AudioContext");
+  const prevDoc = globalThis.document;
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      get() {
+        throw new Error("SecurityError: navigator blocked");
+      },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "AudioContext", {
+      get() {
+        throw new Error("SecurityError: AudioContext blocked");
+      },
+      configurable: true,
+    });
+    delete globalThis.document;
+
+    const { snapshot, report } = await probeBrowserEnvironment({ timeoutMs: 20 });
+    assert.equal(snapshot.userAgent, "");
+    assert.deepEqual(snapshot.audio, { hasAudioContext: false, hasAudioWorklet: false, state: null });
+    assert.equal(snapshot.webgpu.supported, false);
+    assert.equal(snapshot.opfs.supported, false);
+
+    // Must be a no-op rather than throwing ReferenceError when document is absent.
+    const dummyContainer = { style: {}, textContent: "untouched" };
+    renderEnvDiagnosticsBanner(dummyContainer, report);
+    assert.equal(dummyContainer.textContent, "untouched");
+  } finally {
+    if (prevDoc !== undefined) globalThis.document = prevDoc;
+    if (prevNavDesc) Object.defineProperty(globalThis, "navigator", prevNavDesc);
+    else delete globalThis.navigator;
+    if (prevAudioDesc) Object.defineProperty(globalThis, "AudioContext", prevAudioDesc);
+    else delete globalThis.AudioContext;
+  }
+});

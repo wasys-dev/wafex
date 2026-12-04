@@ -795,3 +795,66 @@ test("WebAudioPlayer rejects NaN sampleRate/channels and FexPcmWorkletProcessor 
     Array.prototype.slice = origSlice;
   }
 });
+
+test("WebAudioPlayer close() detaches worklet port.onmessage, closes port, and disconnects even when postMessage throws", async () => {
+  const origNode = globalThis.AudioWorkletNode;
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+
+  let portClosed = false;
+  let disconnected = false;
+  let createdPort = null;
+  let revokedUrl = null;
+  class MockWorkletNode {
+    constructor() {
+      this.port = {
+        onmessage: null,
+        postMessage: (msg) => {
+          if (msg?.type === "clear") throw new Error("detached port");
+        },
+        close: () => {
+          portClosed = true;
+        },
+      };
+      createdPort = this.port;
+    }
+    connect() {}
+    disconnect() {
+      disconnected = true;
+    }
+  }
+  class MockCtx {
+    constructor() {
+      this.state = "running";
+      this.destination = {};
+      this.audioWorklet = { addModule: async () => {} };
+    }
+    close() {
+      this.state = "closed";
+      return Promise.resolve();
+    }
+  }
+
+  globalThis.AudioWorkletNode = MockWorkletNode;
+  URL.createObjectURL = () => "blob:mock-worklet-close";
+  URL.revokeObjectURL = (u) => {
+    revokedUrl = u;
+  };
+  try {
+    const p = createWebAudioPlayer({ audioContextCtor: MockCtx });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(createdPort);
+    assert.equal(typeof createdPort.onmessage, "function");
+
+    p.close();
+    assert.equal(createdPort.onmessage, null);
+    assert.equal(portClosed, true);
+    assert.equal(disconnected, true);
+    assert.equal(revokedUrl, "blob:mock-worklet-close");
+  } finally {
+    if (origNode === undefined) delete globalThis.AudioWorkletNode;
+    else globalThis.AudioWorkletNode = origNode;
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
+});

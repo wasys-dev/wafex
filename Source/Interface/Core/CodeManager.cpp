@@ -161,7 +161,7 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
     return {};
   }
 
-  if (!DiscardAbandonedGeneration()) {
+  if (!DiscardAbandonedGeneration() || GenerationExhausted) {
     return {};
   }
 

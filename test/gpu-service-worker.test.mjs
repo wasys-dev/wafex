@@ -775,3 +775,108 @@ test("GpuServiceWorker reuses prewarmedGpuDevice across reset/re-attach without 
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker detaches listener on device.lost and re-acquires fresh GPUDevice after reset", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+  const posted = [];
+  const ports = [];
+  let requestAdapterCalls = 0;
+  let requestDeviceCalls = 0;
+  let removedListeners = 0;
+  let resolveLost1 = null;
+
+  try {
+    globalThis.fetch = async () => ({ ok: false });
+    globalThis.OffscreenCanvas = class MockOffscreenCanvas {
+      constructor(w, h) {
+        this.width = w;
+        this.height = h;
+      }
+      getContext(kind) {
+        if (kind === "webgpu") {
+          return {
+            configure() {},
+            unconfigure() {},
+            getCurrentTexture: () => ({ createView: () => ({}) }),
+          };
+        }
+        return null;
+      }
+      transferToImageBitmap() {
+        return { close() {} };
+      }
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        gpu: {
+          getPreferredCanvasFormat: () => "bgra8unorm",
+          requestAdapter: async () => {
+            requestAdapterCalls++;
+            return {
+              features: new Set(),
+              info: { description: `Adapter-${requestAdapterCalls}` },
+              requestDevice: async () => {
+                requestDeviceCalls++;
+                const isFirst = requestDeviceCalls === 1;
+                return {
+                  features: new Set(),
+                  limits: {},
+                  lost: isFirst
+                    ? new Promise((resolve) => {
+                        resolveLost1 = resolve;
+                      })
+                    : new Promise(() => {}),
+                  addEventListener() {},
+                  removeEventListener() {
+                    removedListeners++;
+                  },
+                  createCommandEncoder: () => ({ finish: () => ({}) }),
+                  queue: { submit() {} },
+                  destroy() {},
+                };
+              },
+            };
+          },
+        },
+      },
+    });
+    globalThis.self = {
+      postMessage(msg) {
+        posted.push(msg);
+      },
+      close() {},
+      onmessage: null,
+    };
+
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?devlost=${Date.now()}_${Math.random()}`);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(requestDeviceCalls, 1);
+
+    // Trigger device.lost on device 1
+    resolveLost1({ reason: "destroyed", message: "mock gpu lost" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(removedListeners, 1);
+    assert.ok(posted.some((m) => m.type === "gpu_device_lost" && m.deviceLostCount === 1));
+
+    // Reset + attach_client must acquire a fresh GPUDevice (requestDeviceCalls === 2)
+    await globalThis.self.onmessage({ data: { type: "reset" } });
+    const p2 = { onmessage: null, start() {}, close() {} };
+    ports.push(p2);
+    await globalThis.self.onmessage({ data: { type: "attach_client", port: p2 } });
+    assert.equal(requestAdapterCalls, 2);
+    assert.equal(requestDeviceCalls, 2);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    for (const p of ports) p.onmessage = null;
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});

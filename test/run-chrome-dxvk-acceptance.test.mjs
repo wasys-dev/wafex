@@ -4528,3 +4528,149 @@ print(mod.format_acceptance_table(summary))
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py extracts startup_split metadata and throttles external CDP input retries", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-w225b-"));
+  try {
+    const evalJson = path.join(dir, "startup-split.eval.json");
+    const jsonOut = path.join(dir, "startup-split.summary.json");
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "startup-split",
+        result: "PASS",
+        app_exit: 0,
+        page_errors: [],
+        markers: [
+          "SPLIT_NOOP_LAUNCH",
+          "SPLIT_NOOP_ENTRY",
+          "SPLIT_NOOP_EXIT",
+          "SPLIT_WIN_LAUNCH",
+          "SPLIT_WIN_ENTRY",
+          "SPLIT_WIN_CREATEWIN_OK",
+          "SPLIT_WIN_FIRST_MSG_OK",
+          "SPLIT_WIN_EXIT",
+          "STARTUP_SPLIT_OK",
+        ],
+        console_text: [
+          "SPLIT_NOOP_LAUNCH ts_ms=1000",
+          "SPLIT_NOOP_ENTRY",
+          "SPLIT_NOOP_EXIT status=0 ts_ms=15500 dt_ms=14500",
+          "SPLIT_WIN_LAUNCH ts_ms=16000",
+          "SPLIT_WIN_ENTRY",
+          "SPLIT_WIN_CREATEWIN_OK",
+          "SPLIT_WIN_FIRST_MSG_OK",
+          "SPLIT_WIN_EXIT status=0 ts_ms=418000 dt_ms=402000",
+          "STARTUP_SPLIT_OK ts_ms=418100 noop_ms=14500 win_ms=402000",
+          "DXVK_APP_EXIT=0",
+          "::vm-test::pass",
+        ].join("\n"),
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "startup-split", "--json-out", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(summary.ok, true);
+    assert.deepEqual(summary.startup_split, {
+      noop_ms: 14500,
+      win_ms: 402000,
+      ok: true,
+      win_overhead_ms: 387500,
+    });
+
+    const cdpPy = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class FakeLocator:
+    def bounding_box(self):
+        return {"x": 10, "y": 20, "width": 640, "height": 480}
+
+class FakePage:
+    def evaluate(self, js):
+        if "#fex-display" in js:
+            return {"ready": True, "selector": "#fex-display", "width": 640, "height": 480, "hidden": False, "multiCanvasCount": 0}
+        return {"inputStatus": "ok", "pushCount": 5, "ringCount": 1, "hasWaylandCompositor": True}
+    def locator(self, sel):
+        return FakeLocator()
+
+class FakeCdp:
+    def __init__(self):
+        self.calls = []
+    def send(self, method, params):
+        self.calls.append((method, params))
+
+cdp = FakeCdp()
+page = FakePage()
+attempts = {}
+last_push = {}
+not_ready = set()
+last_ts = {}
+t = [10.0]
+
+# Not ready while only DXVK_RUNNER_START is present
+assert not mod.maybe_dispatch_input_probe(
+    profile="input-probe", interactive=False, done_count=0,
+    console_lines=["DXVK_RUNNER_START profile=input-probe INPUT_PROBE_READY"],
+    round_console_start=0, injected_attempts=attempts,
+    last_push_count_by_round=last_push, not_ready_logged_rounds=not_ready,
+    cdp_session=cdp, page=page, last_dispatch_ts_by_round=last_ts, now_fn=lambda: t[0],
+)
+assert len(cdp.calls) == 0
+
+# First dispatch succeeds after INPUT_PROBE_READY
+lines = ["INPUT_PROBE_READY"]
+assert mod.maybe_dispatch_input_probe(
+    profile="input-probe", interactive=False, done_count=0,
+    console_lines=lines, round_console_start=0, injected_attempts=attempts,
+    last_push_count_by_round=last_push, not_ready_logged_rounds=not_ready,
+    cdp_session=cdp, page=page, last_dispatch_ts_by_round=last_ts, now_fn=lambda: t[0],
+)
+assert attempts[1] == 1
+assert len(cdp.calls) == 5
+
+# Throttled within min_retry_interval_s (1.0s < 2.0s)
+t[0] = 11.0
+assert not mod.maybe_dispatch_input_probe(
+    profile="input-probe", interactive=False, done_count=0,
+    console_lines=lines, round_console_start=0, injected_attempts=attempts,
+    last_push_count_by_round=last_push, not_ready_logged_rounds=not_ready,
+    cdp_session=cdp, page=page, last_dispatch_ts_by_round=last_ts, now_fn=lambda: t[0],
+)
+assert attempts[1] == 1
+
+# Retries after interval elapses (>= 2.0s)
+t[0] = 12.5
+assert mod.maybe_dispatch_input_probe(
+    profile="input-probe", interactive=False, done_count=0,
+    console_lines=lines, round_console_start=0, injected_attempts=attempts,
+    last_push_count_by_round=last_push, not_ready_logged_rounds=not_ready,
+    cdp_session=cdp, page=page, last_dispatch_ts_by_round=last_ts, now_fn=lambda: t[0],
+)
+assert attempts[1] == 2
+
+# Stops once INPUT_PROBE_OK arrives
+lines.append("INPUT_PROBE_OK")
+t[0] = 20.0
+assert not mod.maybe_dispatch_input_probe(
+    profile="input-probe", interactive=False, done_count=0,
+    console_lines=lines, round_console_start=0, injected_attempts=attempts,
+    last_push_count_by_round=last_push, not_ready_logged_rounds=not_ready,
+    cdp_session=cdp, page=page, last_dispatch_ts_by_round=last_ts, now_fn=lambda: t[0],
+)
+print("CDP_RETRY_OK")
+`;
+    const cdpRes = execFileSync("python3", ["-c", cdpPy], { encoding: "utf8" });
+    assert.match(cdpRes, /CDP_RETRY_OK/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
