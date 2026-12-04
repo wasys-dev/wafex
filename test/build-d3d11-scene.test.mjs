@@ -253,3 +253,56 @@ test("build-d3d11-scene.py consecutive --bcn and --bc3 --dynamic-vb builds are d
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-d3d11-scene.py --interactive builds deterministic PE32+ with input-driven color/pose markers", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "d3d11-scene-interactive-"));
+  try {
+    const dryExe = path.join(tmpDir, "dry.exe");
+    const dryMf = path.join(tmpDir, "dry.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--output", dryExe, "--interactive", "--interactive-wait-ms", "12000", "--dry-run", "--manifest-out", dryMf],
+      { stdio: "pipe" },
+    );
+    assert.equal(fs.existsSync(dryExe), false);
+    const dm = JSON.parse(fs.readFileSync(dryMf, "utf8"));
+    assert.equal(dm.interactive, true);
+    assert.equal(dm.interactiveWaitMs, 12000);
+    assert.equal(dm.defines.D3D11_INTERACTIVE, 1);
+    assert.equal(dm.defines.D3D11_INTERACTIVE_WAIT_MS, 12000);
+
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--output", dryExe, "--interactive", "--interactive-wait-ms", "-1", "--dry-run"], {
+        stdio: "pipe",
+      });
+    });
+
+    const baseExe = path.join(tmpDir, "base.exe");
+    const intExeA = path.join(tmpDir, "interactive_a.exe");
+    const intExeB = path.join(tmpDir, "interactive_b.exe");
+    const intMf = path.join(tmpDir, "interactive.json");
+    execFileSync("python3", [BUILD_SCRIPT, "--output", baseExe], { stdio: "pipe" });
+    execFileSync("python3", [BUILD_SCRIPT, "--output", intExeA, "--interactive", "--manifest-out", intMf], { stdio: "pipe" });
+    execFileSync("python3", [BUILD_SCRIPT, "--output", intExeB, "--interactive"], { stdio: "pipe" });
+
+    assertValidPe32Plus(intExeA);
+    assert.equal(fs.readFileSync(intExeA).equals(fs.readFileSync(intExeB)), true);
+    assert.equal(fs.readFileSync(intExeA).equals(fs.readFileSync(baseExe)), false);
+
+    const bytes = fs.readFileSync(intExeA);
+    for (const marker of [
+      "DX11_SCENE_INTERACTIVE_READY",
+      "DX11_SCENE_INTERACTIVE_INPUT_OK",
+      "DX11_SCENE_INTERACTIVE_FAIL=timeout",
+      "SetForegroundWindow",
+      "SetFocus",
+    ]) {
+      assert.ok(bytes.includes(Buffer.from(marker, "ascii")), `expected ${marker} in interactive PE`);
+    }
+    const im = JSON.parse(fs.readFileSync(intMf, "utf8"));
+    assert.equal(im.interactive, true);
+    assert.equal(im.interactiveWaitMs, 15000);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

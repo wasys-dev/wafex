@@ -29,6 +29,7 @@ EXPORTS
   GetModuleHandleA
   Sleep
   TerminateProcess
+  GetTickCount
 """
 
 USER32_DEF = """LIBRARY USER32.dll
@@ -38,6 +39,8 @@ EXPORTS
   DefWindowProcA
   ShowWindow
   UpdateWindow
+  SetForegroundWindow
+  SetFocus
   PeekMessageA
   TranslateMessage
   DispatchMessageA
@@ -70,6 +73,8 @@ def main() -> None:
     parser.add_argument("--dynamic-vb", action="store_true", help="Use D3D11_USAGE_DYNAMIC + Map(D3D11_MAP_WRITE_DISCARD) per frame")
     parser.add_argument("--bcn", action="store_true", help="Sample 64x64 DXGI_FORMAT_BC1_UNORM compressed texture on background cube")
     parser.add_argument("--bc3", action="store_true", help="Sample 64x64 DXGI_FORMAT_BC3_UNORM compressed texture on background cube")
+    parser.add_argument("--interactive", action="store_true", help="Wait for external keyboard/mouse input and visibly update clear color + cube pose")
+    parser.add_argument("--interactive-wait-ms", type=int, default=15000, help="Timeout in ms waiting for external input in --interactive mode (default: 15000)")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
@@ -79,6 +84,8 @@ def main() -> None:
         parser.error("--hold-ms must be between 0 and 4294967295")
     if args.size < 64 or args.size > 4096:
         parser.error("--size must be in [64, 4096]")
+    if args.interactive_wait_ms < 0 or args.interactive_wait_ms > 0xFFFFFFFF:
+        parser.error("--interactive-wait-ms must be between 0 and 4294967295")
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     src_path = repo_root / "test" / "fixtures" / "d3d11-scene-win64.c"
@@ -102,6 +109,9 @@ def main() -> None:
         "D3D11_USE_BCN": 1 if args.bcn else 0,
         "D3D11_USE_BC3": 1 if args.bc3 else 0,
     }
+    if args.interactive:
+        defines["D3D11_INTERACTIVE"] = 1
+        defines["D3D11_INTERACTIVE_WAIT_MS"] = int(args.interactive_wait_ms)
 
     if not args.dry_run:
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,6 +147,8 @@ def main() -> None:
                 f"-DD3D11_DYNAMIC_VB={defines['D3D11_DYNAMIC_VB']}",
                 f"-DD3D11_USE_BCN={defines['D3D11_USE_BCN']}",
                 f"-DD3D11_USE_BC3={defines['D3D11_USE_BC3']}",
+                f"-DD3D11_INTERACTIVE={1 if args.interactive else 0}",
+                f"-DD3D11_INTERACTIVE_WAIT_MS={int(args.interactive_wait_ms)}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -175,6 +187,8 @@ def main() -> None:
             "dynamicVb": bool(args.dynamic_vb),
             "useBcn": bool(args.bcn),
             "useBc3": bool(args.bc3),
+            "interactive": bool(args.interactive),
+            "interactiveWaitMs": int(args.interactive_wait_ms) if args.interactive else None,
             "textureFormat": (
                 "DXGI_FORMAT_BC3_UNORM" if args.bc3
                 else ("DXGI_FORMAT_BC1_UNORM" if args.bcn else "DXGI_FORMAT_R8G8B8A8_UNORM")

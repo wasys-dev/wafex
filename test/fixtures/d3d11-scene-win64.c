@@ -25,6 +25,14 @@
 #define D3D11_USE_BC3 0
 #endif
 
+#ifndef D3D11_INTERACTIVE
+#define D3D11_INTERACTIVE 0
+#endif
+
+#ifndef D3D11_INTERACTIVE_WAIT_MS
+#define D3D11_INTERACTIVE_WAIT_MS 15000u
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -281,12 +289,15 @@ __declspec(dllimport) void* GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 __declspec(dllimport) HMODULE GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) void Sleep(DWORD dwMilliseconds);
 __declspec(dllimport) BOOL TerminateProcess(HANDLE hProcess, UINT uExitCode);
+__declspec(dllimport) DWORD GetTickCount(void);
 
 __declspec(dllimport) WORD RegisterClassExA(const WNDCLASSEXA* lpwcx);
 __declspec(dllimport) HWND CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, void* lpParam);
 __declspec(dllimport) LRESULT DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 __declspec(dllimport) BOOL ShowWindow(HWND hWnd, int nCmdShow);
 __declspec(dllimport) BOOL UpdateWindow(HWND hWnd);
+__declspec(dllimport) BOOL SetForegroundWindow(HWND hWnd);
+__declspec(dllimport) HWND SetFocus(HWND hWnd);
 __declspec(dllimport) BOOL PeekMessageA(MSG* lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg);
 __declspec(dllimport) BOOL TranslateMessage(const MSG* lpMsg);
 __declspec(dllimport) LRESULT DispatchMessageA(const MSG* lpMsg);
@@ -349,7 +360,58 @@ static void build_mvp(float out[16], float yaw, float pitch, float tx, float tz)
   mat4_mul(out, m2, proj);
 }
 
+static volatile uint32_t g_interactive_input_seen = 0;
+static volatile uint32_t g_interactive_key_count = 0;
+static volatile uint32_t g_interactive_move_count = 0;
+static volatile uint32_t g_interactive_click_count = 0;
+
+static void append_u32(char* buf, size_t* pos, size_t cap, uint32_t val) {
+  char digits[16];
+  size_t n = 0;
+  if (val == 0) {
+    digits[n++] = '0';
+  } else {
+    while (val > 0 && n < sizeof(digits)) {
+      digits[n++] = (char)('0' + (val % 10u));
+      val /= 10u;
+    }
+  }
+  while (n > 0 && *pos + 1 < cap) {
+    buf[(*pos)++] = digits[--n];
+  }
+}
+
+static void print_interactive_counts(const char* prefix, uint32_t keys, uint32_t moves, uint32_t clicks) {
+  char buf[160];
+  size_t pos = 0;
+  for (size_t i = 0; prefix[i] && pos + 1 < sizeof(buf); ++i) buf[pos++] = prefix[i];
+  const char* k_lbl = " key=";
+  for (size_t i = 0; k_lbl[i] && pos + 1 < sizeof(buf); ++i) buf[pos++] = k_lbl[i];
+  append_u32(buf, &pos, sizeof(buf), keys);
+  const char* m_lbl = " move=";
+  for (size_t i = 0; m_lbl[i] && pos + 1 < sizeof(buf); ++i) buf[pos++] = m_lbl[i];
+  append_u32(buf, &pos, sizeof(buf), moves);
+  const char* c_lbl = " click=";
+  for (size_t i = 0; c_lbl[i] && pos + 1 < sizeof(buf); ++i) buf[pos++] = c_lbl[i];
+  append_u32(buf, &pos, sizeof(buf), clicks);
+  if (pos + 1 < sizeof(buf)) buf[pos++] = '\n';
+  buf[pos] = '\0';
+  print_str(buf);
+}
+
 static LRESULT wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+#if D3D11_INTERACTIVE
+  if (msg == 0x0100u || msg == 0x0102u) { /* WM_KEYDOWN / WM_CHAR */
+    ++g_interactive_key_count;
+    g_interactive_input_seen = 1;
+  } else if (msg == 0x0200u) { /* WM_MOUSEMOVE */
+    ++g_interactive_move_count;
+    g_interactive_input_seen = 1;
+  } else if (msg == 0x0201u || msg == 0x0204u || msg == 0x0207u) { /* WM_*BUTTONDOWN */
+    ++g_interactive_click_count;
+    g_interactive_input_seen = 1;
+  }
+#endif
   return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
@@ -372,6 +434,10 @@ void mainCRTStartup(void) {
   if (!hwnd) fail_hr("CREATEWIN", (HRESULT)0x80004005u, 1);
   ShowWindow(hwnd, 1);
   UpdateWindow(hwnd);
+#if D3D11_INTERACTIVE
+  SetForegroundWindow(hwnd);
+  SetFocus(hwnd);
+#endif
   print_str("DX11_SCENE_CREATEWIN_OK\n");
 
   HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
@@ -685,18 +751,38 @@ void mainCRTStartup(void) {
   print_str("DX11_SCENE_SHADERS_OK\n");
 
   const float clear_bg[4] = {16.0f / 255.0f, 32.0f / 255.0f, 64.0f / 255.0f, 1.0f};
+  const float clear_active[4] = {0.1f, 0.75f, 0.35f, 1.0f};
   const float clear_rtt[4] = {0.2f, 0.2f, 0.2f, 1.0f};
   const D3D11_VIEWPORT rtt_vp = {0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f};
   const D3D11_VIEWPORT main_vp = {0.0f, 0.0f, (float)D3D11_WINDOW_SIZE, (float)D3D11_WINDOW_SIZE, 0.0f, 1.0f};
   const UINT stride = sizeof(SceneVertex);
   const UINT offset = 0;
 
+#if D3D11_INTERACTIVE
+  const DWORD interactive_start_ms = GetTickCount();
+  int interactive_ready_printed = 0;
+  int interactive_done = 0;
+  for (int frame = 0; !interactive_done; ++frame) {
+    MSG msg;
+    while (PeekMessageA(&msg, NULL, 0, 0, 1)) {
+      TranslateMessage(&msg);
+      DispatchMessageA(&msg);
+    }
+    const int active = g_interactive_input_seen != 0;
+    const float yaw_off = active ? 0.75f : 0.0f;
+    const float tx_off = active ? 0.35f : 0.0f;
+    const float* cur_clear = active ? clear_active : clear_bg;
+#else
   for (int frame = 0; frame < 10; ++frame) {
     MSG msg;
     while (PeekMessageA(&msg, NULL, 0, 0, 1)) {
       TranslateMessage(&msg);
       DispatchMessageA(&msg);
     }
+    const float yaw_off = 0.0f;
+    const float tx_off = 0.0f;
+    const float* cur_clear = clear_bg;
+#endif
 
     SceneCB cb_data;
     cb_data.lightDir[0] = 0.4f; cb_data.lightDir[1] = 0.6f; cb_data.lightDir[2] = -0.8f; cb_data.lightDir[3] = 0.0f;
@@ -741,7 +827,7 @@ void mainCRTStartup(void) {
     ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &rtv, dsv);
     ctx->lpVtbl->OMSetDepthStencilState(ctx, ds_state, 0);
     ctx->lpVtbl->RSSetViewports(ctx, 1, &main_vp);
-    ctx->lpVtbl->ClearRenderTargetView(ctx, rtv, clear_bg);
+    ctx->lpVtbl->ClearRenderTargetView(ctx, rtv, cur_clear);
     ctx->lpVtbl->ClearDepthStencilView(ctx, dsv, 1, 1.0f, 0);
     ctx->lpVtbl->PSSetShader(ctx, ps_main, NULL, 0);
     ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &rtt_srv);
@@ -752,7 +838,7 @@ void mainCRTStartup(void) {
 #if D3D11_USE_BCN || D3D11_USE_BC3
     ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &bcn_srv);
 #endif
-    build_mvp(cb_data.mvp, 0.55f + (float)frame * 0.05f, 0.35f, -0.35f, 3.2f);
+    build_mvp(cb_data.mvp, 0.55f + (float)frame * 0.05f + yaw_off, 0.35f, -0.35f + tx_off, 3.2f);
     cb_data.tint[0] = 1.0f; cb_data.tint[1] = 1.0f; cb_data.tint[2] = 1.0f; cb_data.tint[3] = 1.0f;
     ctx->lpVtbl->UpdateSubresource(ctx, cb, 0, NULL, &cb_data, 0, 0);
     ctx->lpVtbl->OMSetBlendState(ctx, NULL, NULL, 0xffffffffu);
@@ -764,7 +850,7 @@ void mainCRTStartup(void) {
 #if D3D11_USE_BCN || D3D11_USE_BC3
     ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &rtt_srv);
 #endif
-    build_mvp(cb_data.mvp, -0.45f - (float)frame * 0.04f, 0.25f, 0.45f, 2.7f);
+    build_mvp(cb_data.mvp, -0.45f - (float)frame * 0.04f - yaw_off, 0.25f, 0.45f - tx_off, 2.7f);
     cb_data.tint[0] = 1.0f; cb_data.tint[1] = 1.0f; cb_data.tint[2] = 1.0f; cb_data.tint[3] = 0.65f;
     ctx->lpVtbl->UpdateSubresource(ctx, cb, 0, NULL, &cb_data, 0, 0);
     ctx->lpVtbl->OMSetBlendState(ctx, blend_state, NULL, 0xffffffffu);
@@ -775,6 +861,26 @@ void mainCRTStartup(void) {
     hr = swapchain->lpVtbl->Present(swapchain, 0, 0);
     if (hr < 0) fail_hr("PRESENT", hr, 6);
     if (frame == 0) print_str("DX11_SCENE_FRAME0_OK\n");
+#if D3D11_INTERACTIVE
+    if (!interactive_ready_printed) {
+      print_str("DX11_SCENE_INTERACTIVE_READY\n");
+      interactive_ready_printed = 1;
+    }
+    if (active) {
+      print_interactive_counts(
+          "DX11_SCENE_INTERACTIVE_INPUT_OK",
+          g_interactive_key_count,
+          g_interactive_move_count,
+          g_interactive_click_count);
+      interactive_done = 1;
+    } else if ((uint32_t)(GetTickCount() - interactive_start_ms) >= (uint32_t)D3D11_INTERACTIVE_WAIT_MS) {
+      print_interactive_counts("DX11_SCENE_INTERACTIVE_FAIL=timeout", 0, 0, 0);
+      TerminateProcess(GetCurrentProcess(), 1);
+      ExitProcess(1);
+    } else {
+      Sleep(50);
+    }
+#endif
   }
   print_str("DX11_SCENE_FRAMES_OK\n");
 
