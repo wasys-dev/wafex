@@ -228,11 +228,24 @@ public:
   OwnedBuffer(const OwnedBuffer&) = delete;
   OwnedBuffer& operator=(const OwnedBuffer&) = delete;
   ~OwnedBuffer() {
-    std::free(Data);
+    if (UsingHeap) {
+      std::free(Data);
+    }
   }
 
   bool Allocate(std::size_t Size) noexcept {
-    Data = std::malloc(Size == 0 ? 1 : Size);
+    if (UsingHeap) {
+      std::free(Data);
+      Data = nullptr;
+      UsingHeap = false;
+    }
+    if (Size <= sizeof(StackStorage)) {
+      Data = StackStorage;
+      Capacity = Size;
+      return true;
+    }
+    Data = std::malloc(Size);
+    UsingHeap = Data != nullptr;
     Capacity = Size;
     return Data != nullptr;
   }
@@ -246,8 +259,11 @@ public:
   }
 
 private:
+  static constexpr std::size_t kStackBytes = 512;
+  alignas(8) std::byte StackStorage[kStackBytes];
   void* Data {};
   std::size_t Capacity {};
+  bool UsingHeap {false};
 };
 
 std::uint64_t AddKeyPayload(FEXCore::Core::CpuStateFrame* Frame, const void* Type, const void* Description, std::uint64_t GuestPayload,

@@ -95,6 +95,7 @@ FEXWasmGuestInterfaceList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   const std::uint64_t GuestBuffer = Ifconf.Buffer;
   const std::int32_t RequestedLength = Ifconf.Length;
   std::array<std::byte, sizeof(X64IfreqStorage)> DummyBuffer {};
+  alignas(X64IfreqStorage) std::array<std::byte, 512> StackBuffer {};
   std::unique_ptr<std::byte, decltype(&std::free)> OwnedBuffer {nullptr, &std::free};
   void* HostBuffer = nullptr;
 
@@ -104,11 +105,16 @@ FEXWasmGuestInterfaceList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
     // that case from the NULL-buffer size-query form.
     HostBuffer = DummyBuffer.data();
     if (RequestedLength >= static_cast<std::int32_t>(sizeof(X64IfreqStorage))) {
-      OwnedBuffer.reset(static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(RequestedLength))));
-      if (!OwnedBuffer) {
-        return NegativeErrno(ENOMEM);
+      const auto BufferSize = static_cast<std::size_t>(RequestedLength);
+      if (BufferSize <= StackBuffer.size()) {
+        HostBuffer = StackBuffer.data();
+      } else {
+        OwnedBuffer.reset(static_cast<std::byte*>(std::malloc(BufferSize)));
+        if (!OwnedBuffer) {
+          return NegativeErrno(ENOMEM);
+        }
+        HostBuffer = OwnedBuffer.get();
       }
-      HostBuffer = OwnedBuffer.get();
     }
   }
 
@@ -141,7 +147,8 @@ FEXWasmGuestInterfaceList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
         return NegativeErrno(EFAULT);
       }
 
-      const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(Destination), OwnedBuffer.get() + Offset, sizeof(X64IfreqStorage));
+      const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(Destination),
+                                              static_cast<const std::byte*>(HostBuffer) + Offset, sizeof(X64IfreqStorage));
       if (CopyError != 0) {
         // The kernel preserves already copied records but skips ifc_len when
         // a later ifreq copy faults. Keep the same prefix behavior.
@@ -232,15 +239,23 @@ FEXWasmGuestInterfaceList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
       return NegativeErrno(EOVERFLOW);
     }
 
+    alignas(X64IfreqStorage) std::array<std::byte, 512> StackBuffer32 {};
+    void* HostBuffer32 = DummyBuffer.data();
     if (HostCapacity64 != 0) {
-      OwnedBuffer.reset(static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(HostCapacity64))));
-      if (!OwnedBuffer) {
-        return NegativeErrno(ENOMEM);
+      const auto BufferSize = static_cast<std::size_t>(HostCapacity64);
+      if (BufferSize <= StackBuffer32.size()) {
+        HostBuffer32 = StackBuffer32.data();
+      } else {
+        OwnedBuffer.reset(static_cast<std::byte*>(std::malloc(BufferSize)));
+        if (!OwnedBuffer) {
+          return NegativeErrno(ENOMEM);
+        }
+        HostBuffer32 = OwnedBuffer.get();
       }
     }
 
     HostIfconf.Length = static_cast<std::int32_t>(HostCapacity64);
-    HostIfconf.Buffer = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(OwnedBuffer ? OwnedBuffer.get() : DummyBuffer.data()));
+    HostIfconf.Buffer = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(HostBuffer32));
     Result = RawIfconfIoctl(FD, &HostIfconf);
     GuestResult = FinishSyscall(Result);
     if (Result != 0) {
@@ -263,7 +278,7 @@ FEXWasmGuestInterfaceList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
       }
 
       const auto Destination = static_cast<std::uintptr_t>(static_cast<std::uint64_t>(GuestBuffer) + Offset);
-      const auto* Source = OwnedBuffer.get() + Index * HostRecordSize;
+      const auto* Source = static_cast<const std::byte*>(HostBuffer32) + Index * HostRecordSize;
       if (FEXWasmCopyToUser(reinterpret_cast<void*>(Destination), Source, GuestRecordSize) != 0) {
         // Match dev_ifconf's prefix behavior: retain already copied records,
         // but do not update the outer length after a nested copy fault.
