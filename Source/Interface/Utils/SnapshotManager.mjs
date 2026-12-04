@@ -2,7 +2,11 @@
 // Adapted in part from MIT pithings/unkernel (js/core/snapshot.ts,
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>); see THIRD_PARTY_NOTICES.md.
 
-import { decodeMemorySnapshot, encodeMemorySnapshot } from "./SnapshotCodec.mjs";
+import {
+  decodeMemorySnapshotCompressed,
+  encodeMemorySnapshot,
+  encodeMemorySnapshotCompressed,
+} from "./SnapshotCodec.mjs";
 import { deleteSnapshot, getSnapshot, isSnapshotCompatible, putSnapshot } from "./SnapshotStore.mjs";
 
 function resolveDiskTotalBytes(blockDeviceState) {
@@ -26,14 +30,19 @@ export async function saveMemorySnapshot({
   blockDeviceState,
   memoryView,
   extraMeta = {},
+  compress = false,
 }) {
   if (!store) throw new TypeError("saveMemorySnapshot requires a SnapshotStore");
   const totalBytes = resolveDiskTotalBytes(blockDeviceState);
-  const snapshotBytes = encodeMemorySnapshot(memoryView, {
+  const encodeMeta = {
     ...extraMeta,
     diskUid: blockDeviceState.uid,
     diskWriteGeneration: blockDeviceState.writeGeneration,
-  });
+  };
+  const shouldCompress = Boolean(compress || extraMeta?.compress);
+  const snapshotBytes = shouldCompress
+    ? await encodeMemorySnapshotCompressed(memoryView, { ...encodeMeta, compress: true })
+    : encodeMemorySnapshot(memoryView, encodeMeta);
   const record = await putSnapshot(store, {
     diskId,
     uid: blockDeviceState.uid,
@@ -89,7 +98,7 @@ export async function restoreMemorySnapshot({
   }
 
   try {
-    const decoded = decodeMemorySnapshot(record.snapshotBytes, {
+    const decoded = await decodeMemorySnapshotCompressed(record.snapshotBytes, {
       expectedFingerprint,
       expectedDiskUid: blockDeviceState.uid,
       expectedDiskWriteGeneration: blockDeviceState.writeGeneration,
