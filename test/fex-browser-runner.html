@@ -232,6 +232,13 @@ async function runRound(kernel, initcpio, round, createDisk) {
         line.includes("WINE_READY_") ||
         line.includes("DX9_") ||
         line.includes("DX11_") ||
+        line.includes("SPLIT_") ||
+        line.includes("STARTUP_SPLIT_") ||
+        line.includes("AUDIO_PROBE_") ||
+        line.includes("INPUT_PROBE_") ||
+        line.includes("WOW64_PROBE_") ||
+        line.includes("[fex-alsa]") ||
+        line.includes("[fex-wl]") ||
         line.includes("::vm-test::") ||
         line.includes("[APP]")
       ) {

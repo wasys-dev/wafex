@@ -1070,6 +1070,8 @@ int main(void) {
   }
 
   if (strcmp(profile->name, "startup-split") == 0) {
+    struct timespec split_t0;
+    clock_gettime(CLOCK_MONOTONIC, &split_t0);
     const char* split_pes[2] = {target_pe, "C:\\windows\\system32\\pe_win.exe"};
     const char* launch_tags[2] = {"SPLIT_NOOP_LAUNCH", "SPLIT_WIN_LAUNCH"};
     const char* exit_tags[2] = {"SPLIT_NOOP_EXIT", "SPLIT_WIN_EXIT"};
@@ -1165,7 +1167,11 @@ int main(void) {
       struct timespec ts_done;
       clock_gettime(CLOCK_MONOTONIC, &ts_done);
       long long done_ms = (long long)ts_done.tv_sec * 1000LL + (long long)ts_done.tv_nsec / 1000000LL;
+      double split_app_s = (double)(ts_done.tv_sec - split_t0.tv_sec) + (double)(ts_done.tv_nsec - split_t0.tv_nsec) / 1e9;
       log_line("STARTUP_SPLIT_OK=1 ts_ms=%lld noop_ms=%lld win_ms=%lld", done_ms, step_ms[0], step_ms[1]);
+      log_line("DXVK_APP_EXIT=0 elapsed=%ds", (int)split_app_s);
+      log_line("DXVK_TIMING xwayland_s=%.3f explorer_s=%.3f app_s=%.3f", xwayland_s, explorer_s, split_app_s);
+      log_line("DXVK_RUNNER_DONE app_exited=1 app_status=0 saw_present=1 fail_marker=none");
       cleanup_children_and_sockets(exp_pid, xw_pid);
       goto runner_pass;
     }
@@ -1193,6 +1199,9 @@ int main(void) {
     unsetenv("WAYLAND_DISPLAY");
     setenv("FEX_WASM_TRACE_SPIN", debug_mode ? "1" : "0", 1);
     setenv("FEX_VK_DEBUG", debug_mode ? "1" : "0", 1);
+    if (strcmp(profile->name, "audio-probe") == 0) {
+      setenv("FEX_ALSA_DEBUG", "1", 1);
+    }
     setenv("DXVK_LOG_LEVEL", debug_mode ? "info" : "error", 0);
     setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 0);
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 0);

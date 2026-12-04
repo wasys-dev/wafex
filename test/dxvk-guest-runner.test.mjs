@@ -251,3 +251,11 @@ test("dxvk-guest-runner.c supports wineserver-wasm64 prelaunch, bind mount, exit
     assert.ok(src.includes(`"${prof}"`), `missing profile ${prof}`);
   }
 });
+
+test("dxvk-guest-runner.c emits DXVK_APP_EXIT=0 + DXVK_TIMING on startup-split pass and sets FEX_ALSA_DEBUG=1 for audio-probe", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.ok(src.includes('"startup-split"'));
+  assert.match(src, /STARTUP_SPLIT_OK=1 ts_ms=%lld noop_ms=%lld win_ms=%lld/);
+  assert.match(src, /DXVK_APP_EXIT=0 elapsed=%ds/);
+  assert.match(src, /if \(strcmp\(profile->name, "audio-probe"\) == 0\)\s*\{\s*setenv\("FEX_ALSA_DEBUG", "1", 1\);/);
+});
