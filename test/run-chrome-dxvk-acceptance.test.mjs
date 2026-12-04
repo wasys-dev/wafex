@@ -4220,6 +4220,8 @@ test("run-chrome-dxvk-acceptance.py extracts hostHydrateStats compiledModuleShar
               sharedHits: 0,
               compiledModuleShares: 12,
               compiledModuleFallbacks: 1,
+              precompiledModules: 16,
+              precompileMs: 45.2,
             },
           },
           {
@@ -4233,6 +4235,8 @@ test("run-chrome-dxvk-acceptance.py extracts hostHydrateStats compiledModuleShar
               sharedHits: 1,
               compiledModuleShares: 42,
               compiledModuleFallbacks: 3,
+              precompiledModules: 256,
+              precompileMs: 189.5,
             },
           },
         ],
@@ -4262,6 +4266,8 @@ test("run-chrome-dxvk-acceptance.py extracts hostHydrateStats compiledModuleShar
     const summary = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
     assert.equal(summary.codeCacheSummary.compiledModuleShares, 42);
     assert.equal(summary.codeCacheSummary.compiledModuleFallbacks, 3);
+    assert.equal(summary.codeCacheSummary.precompiledModules, 256);
+    assert.equal(summary.codeCacheSummary.precompileMs, 189.5);
 
     const fmtCheck = `
 import importlib.util, json
@@ -4272,7 +4278,7 @@ summary = json.loads(${JSON.stringify(JSON.stringify(summary))})
 print(mod.format_acceptance_table(summary))
 `;
     const table = execFileSync("python3", ["-c", fmtCheck], { encoding: "utf8" });
-    assert.match(table, /mod_shares=42 mod_fallbacks=3/);
+    assert.match(table, /mod_shares=42 mod_fallbacks=3 precomp_mods=256 precomp_ms=189\.5/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
