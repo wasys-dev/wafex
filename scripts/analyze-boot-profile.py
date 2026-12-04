@@ -40,6 +40,16 @@ RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
 RE_INPUT_PROBE_CDP = re.compile(r"\bINPUT_PROBE_CDP_DISPATCHED\b(.*)$")
 RE_INPUT_STATUS = re.compile(r"\bINPUT_STATUS:\s*(.*)")
+RE_SPLIT_NOOP_LAUNCH = re.compile(r"\bSPLIT_NOOP_LAUNCH\b(.*)$")
+RE_SPLIT_NOOP_ENTRY = re.compile(r"\bSPLIT_NOOP_ENTRY\b")
+RE_SPLIT_NOOP_EXIT = re.compile(r"\bSPLIT_NOOP_EXIT\b(.*)$")
+RE_SPLIT_WIN_LAUNCH = re.compile(r"\bSPLIT_WIN_LAUNCH\b(.*)$")
+RE_SPLIT_WIN_ENTRY = re.compile(r"\bSPLIT_WIN_ENTRY\b")
+RE_SPLIT_WIN_CREATEWIN_OK = re.compile(r"\bSPLIT_WIN_CREATEWIN_OK\b")
+RE_SPLIT_WIN_FIRST_MSG_OK = re.compile(r"\bSPLIT_WIN_FIRST_MSG_OK\b")
+RE_SPLIT_WIN_EXIT = re.compile(r"\bSPLIT_WIN_EXIT\b(.*)$")
+RE_STARTUP_SPLIT_OK = re.compile(r"\bSTARTUP_SPLIT_OK=([01])\b(.*)$")
+RE_SPLIT_WIN_FAIL = re.compile(r"\bSPLIT_WIN_FAIL\b(.*)$")
 
 RE_SLOW_SYS = re.compile(r"\[fex-slow-sys\]\s+(.*)")
 RE_SPIN_SYS = re.compile(r"\[fex-spin-sys\]\s+(.*)")
@@ -252,6 +262,28 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     input_status_kv: dict[str, str] | None = None
     input_fail_markers: list[str] = []
     seen_input_telemetry = False
+    split_noop_launch_ts_ms: int | None = None
+    split_noop_entry = False
+    split_noop_entry_ts_s: float | None = None
+    split_noop_exit_ts_ms: int | None = None
+    split_noop_exit_status: int | None = None
+    split_noop_dt_ms: int | None = None
+    split_win_launch_ts_ms: int | None = None
+    split_win_entry = False
+    split_win_entry_ts_s: float | None = None
+    split_win_createwin_ok = False
+    split_win_createwin_ts_s: float | None = None
+    split_win_first_msg_ok = False
+    split_win_first_msg_ts_s: float | None = None
+    split_win_exit_ts_ms: int | None = None
+    split_win_exit_status: int | None = None
+    split_win_dt_ms: int | None = None
+    startup_split_ok: bool | None = None
+    startup_split_ts_ms: int | None = None
+    startup_split_noop_ms: int | None = None
+    startup_split_win_ms: int | None = None
+    split_fail_markers: list[str] = []
+    seen_startup_split = False
     wasm_trap_frames: list[dict[str, str | None]] = []
     seen_wasm_traps: set[str] = set()
 
@@ -448,6 +480,69 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 audio_status_str = ""
                 audio_status_kv = None
             seen_audio_telemetry = True
+        if m := RE_SPLIT_NOOP_LAUNCH.search(line):
+            kv = parse_kv_fields(m.group(1))
+            if "ts_ms" in kv:
+                split_noop_launch_ts_ms = _safe_int(kv["ts_ms"], 0)
+            seen_startup_split = True
+        if RE_SPLIT_NOOP_ENTRY.search(line):
+            split_noop_entry = True
+            if split_noop_entry_ts_s is None and ts_s is not None:
+                split_noop_entry_ts_s = ts_s
+            seen_startup_split = True
+        if m := RE_SPLIT_NOOP_EXIT.search(line):
+            kv = parse_kv_fields(m.group(1))
+            if "status" in kv:
+                split_noop_exit_status = _safe_int(kv["status"], -1)
+            if "ts_ms" in kv:
+                split_noop_exit_ts_ms = _safe_int(kv["ts_ms"], 0)
+            if "dt_ms" in kv:
+                split_noop_dt_ms = _safe_int(kv["dt_ms"], 0)
+            seen_startup_split = True
+        if m := RE_SPLIT_WIN_LAUNCH.search(line):
+            kv = parse_kv_fields(m.group(1))
+            if "ts_ms" in kv:
+                split_win_launch_ts_ms = _safe_int(kv["ts_ms"], 0)
+            seen_startup_split = True
+        if RE_SPLIT_WIN_ENTRY.search(line):
+            split_win_entry = True
+            if split_win_entry_ts_s is None and ts_s is not None:
+                split_win_entry_ts_s = ts_s
+            seen_startup_split = True
+        if RE_SPLIT_WIN_CREATEWIN_OK.search(line):
+            split_win_createwin_ok = True
+            if split_win_createwin_ts_s is None and ts_s is not None:
+                split_win_createwin_ts_s = ts_s
+            seen_startup_split = True
+        if RE_SPLIT_WIN_FIRST_MSG_OK.search(line):
+            split_win_first_msg_ok = True
+            if split_win_first_msg_ts_s is None and ts_s is not None:
+                split_win_first_msg_ts_s = ts_s
+            seen_startup_split = True
+        if m := RE_SPLIT_WIN_EXIT.search(line):
+            kv = parse_kv_fields(m.group(1))
+            if "status" in kv:
+                split_win_exit_status = _safe_int(kv["status"], -1)
+            if "ts_ms" in kv:
+                split_win_exit_ts_ms = _safe_int(kv["ts_ms"], 0)
+            if "dt_ms" in kv:
+                split_win_dt_ms = _safe_int(kv["dt_ms"], 0)
+            seen_startup_split = True
+        if m := RE_STARTUP_SPLIT_OK.search(line):
+            startup_split_ok = m.group(1) == "1"
+            kv = parse_kv_fields(m.group(2))
+            if "ts_ms" in kv:
+                startup_split_ts_ms = _safe_int(kv["ts_ms"], 0)
+            if "noop_ms" in kv:
+                startup_split_noop_ms = _safe_int(kv["noop_ms"], 0)
+            if "win_ms" in kv:
+                startup_split_win_ms = _safe_int(kv["win_ms"], 0)
+            seen_startup_split = True
+        if m := RE_SPLIT_WIN_FAIL.search(line):
+            tok = m.group(0).strip()
+            if tok not in split_fail_markers:
+                split_fail_markers.append(tok)
+            seen_startup_split = True
 
         if m := RE_SLOW_SYS.search(line):
             kv = parse_kv_fields(m.group(1))
@@ -624,6 +719,54 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     code_cache_diag = detect_warm_cache_hydration_timeout(code_cache_stats)
     code_cache_by_round = summarize_code_cache_by_round(code_cache_stats)
 
+    startup_split_summary: dict[str, Any] | None = None
+    if seen_startup_split:
+        eff_noop_ms = startup_split_noop_ms
+        if eff_noop_ms is None:
+            eff_noop_ms = split_noop_dt_ms
+        if eff_noop_ms is None and split_noop_launch_ts_ms is not None and split_noop_exit_ts_ms is not None:
+            eff_noop_ms = split_noop_exit_ts_ms - split_noop_launch_ts_ms
+        eff_win_ms = startup_split_win_ms
+        if eff_win_ms is None:
+            eff_win_ms = split_win_dt_ms
+        if eff_win_ms is None and split_win_launch_ts_ms is not None and split_win_exit_ts_ms is not None:
+            eff_win_ms = split_win_exit_ts_ms - split_win_launch_ts_ms
+        win_overhead_ms = (
+            (eff_win_ms - eff_noop_ms) if (eff_win_ms is not None and eff_noop_ms is not None) else None
+        )
+        win_createwin_from_entry_s = (
+            round(split_win_createwin_ts_s - split_win_entry_ts_s, 3)
+            if (split_win_createwin_ts_s is not None and split_win_entry_ts_s is not None)
+            else None
+        )
+        win_first_msg_from_createwin_s = (
+            round(split_win_first_msg_ts_s - split_win_createwin_ts_s, 3)
+            if (split_win_first_msg_ts_s is not None and split_win_createwin_ts_s is not None)
+            else None
+        )
+        startup_split_summary = {
+            "ok": startup_split_ok,
+            "ts_ms": startup_split_ts_ms,
+            "noop_ms": eff_noop_ms,
+            "win_ms": eff_win_ms,
+            "win_overhead_ms": win_overhead_ms,
+            "noop_launch_ts_ms": split_noop_launch_ts_ms,
+            "noop_entry": split_noop_entry,
+            "noop_exit_status": split_noop_exit_status,
+            "noop_exit_ts_ms": split_noop_exit_ts_ms,
+            "noop_dt_ms": split_noop_dt_ms,
+            "win_launch_ts_ms": split_win_launch_ts_ms,
+            "win_entry": split_win_entry,
+            "win_createwin_ok": split_win_createwin_ok,
+            "win_first_msg_ok": split_win_first_msg_ok,
+            "win_exit_status": split_win_exit_status,
+            "win_exit_ts_ms": split_win_exit_ts_ms,
+            "win_dt_ms": split_win_dt_ms,
+            "win_createwin_from_entry_s": win_createwin_from_entry_s,
+            "win_first_msg_from_createwin_s": win_first_msg_from_createwin_s,
+            "fail_markers": split_fail_markers,
+        }
+
     return {
         "stages": stages,
         "milestones": milestones,
@@ -666,6 +809,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "host_mem": host_mem_summary,
         "audio_probe": audio_probe_summary,
         "input_probe": input_probe_summary,
+        "startup_split": startup_split_summary,
         "wasm_traps": wasm_trap_frames,
     }
 
@@ -1015,6 +1159,21 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- input_status: `{ip.get('input_status')}`")
         if ip.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(ip['fail_markers'])}`")
+    if report.get("startup_split"):
+        sp = report["startup_split"]
+        lines += [
+            "",
+            "### Startup Split",
+            f"- ok: `{sp.get('ok')}`, noop_ms: `{sp.get('noop_ms')}`, win_ms: `{sp.get('win_ms')}`, win_overhead_ms: `{sp.get('win_overhead_ms')}`",
+            f"- noop: launch_ts_ms=`{sp.get('noop_launch_ts_ms')}`, entry=`{sp.get('noop_entry')}`, exit_status=`{sp.get('noop_exit_status')}`, exit_ts_ms=`{sp.get('noop_exit_ts_ms')}`, dt_ms=`{sp.get('noop_dt_ms')}`",
+            f"- win: launch_ts_ms=`{sp.get('win_launch_ts_ms')}`, entry=`{sp.get('win_entry')}`, createwin_ok=`{sp.get('win_createwin_ok')}`, first_msg_ok=`{sp.get('win_first_msg_ok')}`, exit_status=`{sp.get('win_exit_status')}`, exit_ts_ms=`{sp.get('win_exit_ts_ms')}`, dt_ms=`{sp.get('win_dt_ms')}`",
+        ]
+        if sp.get("win_createwin_from_entry_s") is not None or sp.get("win_first_msg_from_createwin_s") is not None:
+            lines.append(
+                f"- win_deltas_s: entry->createwin=`{sp.get('win_createwin_from_entry_s')}`, createwin->first_msg=`{sp.get('win_first_msg_from_createwin_s')}`"
+            )
+        if sp.get("fail_markers"):
+            lines.append(f"- fail_markers: `{', '.join(sp['fail_markers'])}`")
     if report.get("wasm_traps"):
         traps = report["wasm_traps"]
         lines += [

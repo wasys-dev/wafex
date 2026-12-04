@@ -60,10 +60,103 @@ def _extract_round_details(summary: dict[str, object]) -> list[dict[str, object]
             "presentColors": present_colors,
         }
         cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
+        if isinstance(cc_stats, list):
+            cc_stats = _aggregate_cc_entries_for_round(cc_stats, int(detail["round"]))
         if isinstance(cc_stats, dict):
             detail["codeCacheStats"] = cc_stats
         details.append(detail)
     return details
+
+
+def _aggregate_cc_entries_for_round(entries: list[object], round_num: int) -> dict[str, object] | None:
+    has_round_tags = any(isinstance(e, dict) and isinstance(e.get("round"), int) and not isinstance(e.get("round"), bool) for e in entries)
+    selected: list[dict[str, object]] = []
+    if has_round_tags:
+        inferred = 1
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            rv = e.get("round")
+            if isinstance(rv, int) and not isinstance(rv, bool) and rv > 0:
+                inferred = rv
+            if inferred == round_num:
+                selected.append(e)
+            if e.get("phase") == "post-round" and isinstance(rv, int):
+                inferred = rv + 1
+    else:
+        selected = [e for e in entries if isinstance(e, dict)]
+    if not selected:
+        return None
+    live = [e for e in selected if e.get("phase") == "live"]
+    post = [e for e in selected if e.get("phase") == "post-round"]
+    src = live if live else selected
+    hits = sum(int(e.get("hits") or 0) for e in src)
+    misses = sum(int(e.get("misses") or 0) for e in src)
+    stores = sum(int(e.get("stores") or 0) for e in src)
+    compile_ms = round(sum(float(e.get("totalCompileMs") or 0.0) for e in src), 2)
+    lazy_mat = sum(int(e.get("lazyMaterializations") or 0) for e in src)
+    lazy_ms = round(sum(float(e.get("lazyMaterializeMs") or 0.0) for e in src), 2)
+    bytes_saved = sum(int(e.get("bytesSaved") or 0) for e in src)
+    hyd_entries = max((int(e.get("hydratedEntries") or 0) for e in live), default=0) if live else 0
+    if hyd_entries == 0 and post:
+        hyd_entries = max((int(e.get("hydratedEntries") or 0) for e in post), default=0)
+    hyd_ms = round(max((float(e.get("hydratedMs") or 0.0) for e in live), default=0.0), 2) if live else 0.0
+    if hyd_ms == 0.0 and post:
+        hyd_ms = round(max((float(e.get("hydratedMs") or 0.0) for e in post), default=0.0), 2)
+    entries_count = max((int(e.get("entries") or 0) for e in (post or src)), default=0)
+    return {
+        "round": round_num,
+        "workers": len(live),
+        "hits": hits,
+        "misses": misses,
+        "stores": stores,
+        "entries": entries_count,
+        "totalCompileMs": compile_ms,
+        "lazyMaterializations": lazy_mat,
+        "lazyMaterializeMs": lazy_ms,
+        "hydratedEntries": hyd_entries,
+        "hydratedMs": hyd_ms,
+        "bytesSaved": bytes_saved,
+    }
+
+
+def _extract_code_cache_by_round(summary: dict[str, object]) -> dict[str, dict[str, object]] | None:
+    existing = summary.get("code_cache_by_round")
+    if isinstance(existing, dict) and existing:
+        out: dict[str, dict[str, object]] = {}
+        for k, v in existing.items():
+            if isinstance(v, dict):
+                out[str(k)] = dict(v)
+        if out:
+            return out
+    rounds = summary.get("rounds")
+    by_round: dict[str, dict[str, object]] = {}
+    if isinstance(rounds, list):
+        for idx, r in enumerate(rounds):
+            if not isinstance(r, dict):
+                continue
+            r_num = int(r.get("round") or (idx + 1))
+            r_cc = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
+            if isinstance(r_cc, list):
+                agg = _aggregate_cc_entries_for_round(r_cc, r_num)
+                if agg:
+                    by_round[f"round{r_num}"] = agg
+            elif isinstance(r_cc, dict):
+                by_round[f"round{r_num}"] = dict(r_cc)
+    if by_round:
+        return by_round
+    top_cc = summary.get("codeCacheStats") if summary.get("codeCacheStats") is not None else summary.get("code_cache_stats")
+    if isinstance(top_cc, list) and top_cc:
+        round_nums: list[int] = []
+        for e in top_cc:
+            if isinstance(e, dict) and isinstance(e.get("round"), int) and not isinstance(e.get("round"), bool):
+                if e["round"] not in round_nums:
+                    round_nums.append(e["round"])
+        for r_num in sorted(round_nums or [1]):
+            agg = _aggregate_cc_entries_for_round(top_cc, r_num)
+            if agg:
+                by_round[f"round{r_num}"] = agg
+    return by_round or None
 
 
 _WHDR_DONE_RE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
@@ -348,6 +441,9 @@ def extract_run_row(
                     break
     if isinstance(cc_stats, dict):
         row["codeCacheStats"] = cc_stats
+    cc_by_round = _extract_code_cache_by_round(summary)
+    if cc_by_round is not None:
+        row["code_cache_by_round"] = cc_by_round
     cc_warn = _detect_warm_cache_hydration_timeout(summary)
     if cc_warn is not None:
         row["code_cache_warning"] = cc_warn
@@ -643,6 +739,30 @@ def _format_warm_cache_cell(row: dict[str, object]) -> str:
     return f"{hyd_s}/{saved_s}"
 
 
+def _format_cc_by_round_cell(cc_by_round: object) -> str:
+    if not isinstance(cc_by_round, dict) or not cc_by_round:
+        return "-"
+    r1 = cc_by_round.get("round1") if isinstance(cc_by_round.get("round1"), dict) else None
+    r2 = cc_by_round.get("round2") if isinstance(cc_by_round.get("round2"), dict) else None
+    if r1 and r2:
+        c1 = float(r1.get("totalCompileMs") or 0.0)
+        c2 = float(r2.get("totalCompileMs") or 0.0)
+        h1 = int(r1.get("hits") or 0)
+        h2 = int(r2.get("hits") or 0)
+        l2 = int(r2.get("lazyMaterializations") or 0)
+        hyd2 = int(r2.get("hydratedEntries") or 0)
+        return f"{c1:.0f}->{c2:.0f}ms/{h1}->{h2}h/lm={l2}/hyd={hyd2}"
+    r = r2 or r1
+    if not r:
+        return "-"
+    return (
+        f"{float(r.get('totalCompileMs') or 0.0):.0f}ms/"
+        f"{int(r.get('hits') or 0)}h/"
+        f"lm={int(r.get('lazyMaterializations') or 0)}/"
+        f"hyd={int(r.get('hydratedEntries') or 0)}"
+    )
+
+
 def _format_host_mem_cell(hm: object) -> str:
     if not isinstance(hm, dict):
         return "-"
@@ -717,6 +837,14 @@ def format_markdown_report(
         or (isinstance(row.get("codeCacheStats"), dict) and (row["codeCacheStats"].get("hydratedEntries") is not None or row["codeCacheStats"].get("bytesSaved") is not None))
         for row in rows
     )
+    has_cc_by_round = any(
+        isinstance(row.get("code_cache_by_round"), dict)
+        and any(
+            isinstance(rv, dict) and any(k in rv for k in ("totalCompileMs", "lazyMaterializations", "hydratedEntries"))
+            for rv in row["code_cache_by_round"].values()
+        )
+        for row in rows
+    )
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
     has_host_mem = any(isinstance(row.get("host_mem"), dict) for row in rows)
     has_audio_probe = any(isinstance(row.get("audio_probe"), dict) for row in rows)
@@ -741,6 +869,9 @@ def format_markdown_report(
         aligns.append("---:")
     if has_warm_cache:
         headers.append("warm_cache (hyd/saved)")
+        aligns.append("---")
+    if has_cc_by_round:
+        headers.append("r1_vs_r2_cc (compile/hits/lazy/hyd)")
         aligns.append("---")
     if has_wineserver:
         headers.append("wineserver")
@@ -785,6 +916,8 @@ def format_markdown_report(
             cells.append(_format_lazy_mat_cell(row.get("codeCacheSummary")))
         if has_warm_cache:
             cells.append(_format_warm_cache_cell(row))
+        if has_cc_by_round:
+            cells.append(_format_cc_by_round_cell(row.get("code_cache_by_round")))
         if has_wineserver:
             cells.append(_format_wineserver_cell(row.get("wineserver")))
         if has_host_mem:

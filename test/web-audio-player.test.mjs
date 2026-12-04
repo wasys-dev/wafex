@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 
 import { createWebAudioPlayer } from "../runtime/private-audio/WebAudioPlayer.js";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 function makeMockBuffersourceCtor({ suspended = false, onResume, onClose } = {}) {
   const scheduled = [];
@@ -579,4 +583,39 @@ test("WebAudioPlayer pendingWorkletChunks enforces 64-chunk cap, closeStream pur
     URL.createObjectURL = origCreateUrl;
     URL.revokeObjectURL = origRevokeUrl;
   }
+});
+
+test("FexPcmWorkletProcessor duplicates mono (channels=1) samples to L/R without 2x stride skip", () => {
+  const src = fs.readFileSync(
+    path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"),
+    "utf8",
+  );
+  const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
+  assert.ok(m, "WORKLET_PROCESSOR_SOURCE should exist");
+
+  let registeredCtor = null;
+  class MockAudioWorkletProcessor {
+    constructor() {
+      this.port = { onmessage: null };
+    }
+  }
+  const fn = new Function(
+    "AudioWorkletProcessor",
+    "registerProcessor",
+    `${m[1]}; return FexPcmWorkletProcessor;`,
+  );
+  const Ctor = fn(MockAudioWorkletProcessor, (_name, cls) => {
+    registeredCtor = cls;
+  });
+  assert.equal(registeredCtor, Ctor);
+
+  const proc = new Ctor();
+  const mono = new Float32Array([0.125, -0.25, 0.5, -0.75]);
+  proc.port.onmessage({ data: { type: "pcm", handle: 1, sampleRate: 44100, channels: 1, samples: mono } });
+
+  const outL = new Float32Array(4);
+  const outR = new Float32Array(4);
+  assert.equal(proc.process([], [[outL, outR]]), true);
+  assert.deepEqual(Array.from(outL), [0.125, -0.25, 0.5, -0.75]);
+  assert.deepEqual(Array.from(outR), [0.125, -0.25, 0.5, -0.75]);
 });

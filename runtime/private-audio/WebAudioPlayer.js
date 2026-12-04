@@ -5,6 +5,7 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.queue = [];
+    this.queueChannels = [];
     this.queueHead = 0;
     this.readIndex = 0;
     this.paused = false;
@@ -12,11 +13,14 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
       const msg = ev.data;
       if (!msg) return;
       if (msg.type === "pcm" && msg.samples) {
+        const ch = msg.channels > 0 ? (msg.channels | 0) : 2;
         this.queue.push(msg.samples);
+        this.queueChannels.push(ch);
       } else if (msg.type === "pause") {
         this.paused = Boolean(msg.paused);
       } else if (msg.type === "clear") {
         this.queue.length = 0;
+        this.queueChannels.length = 0;
         this.queueHead = 0;
         this.readIndex = 0;
       }
@@ -38,15 +42,23 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
       let sampleR = 0;
       if (this.queueHead < this.queue.length) {
         const cur = this.queue[this.queueHead];
-        sampleL = cur[this.readIndex] || 0;
-        sampleR = cur[this.readIndex + 1] !== undefined ? cur[this.readIndex + 1] : sampleL;
-        this.readIndex += chCount >= 2 ? 2 : 1;
+        const srcCh = this.queueChannels[this.queueHead] || 2;
+        if (srcCh === 1) {
+          sampleL = cur[this.readIndex] || 0;
+          sampleR = sampleL;
+          this.readIndex += 1;
+        } else {
+          sampleL = cur[this.readIndex] || 0;
+          sampleR = cur[this.readIndex + 1] !== undefined ? cur[this.readIndex + 1] : sampleL;
+          this.readIndex += srcCh;
+        }
         if (this.readIndex >= cur.length) {
           this.queue[this.queueHead] = null;
           this.queueHead += 1;
           this.readIndex = 0;
           if (this.queueHead >= 32 && this.queueHead * 2 >= this.queue.length) {
             this.queue = this.queue.slice(this.queueHead);
+            this.queueChannels = this.queueChannels.slice(this.queueHead);
             this.queueHead = 0;
           }
         }

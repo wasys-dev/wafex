@@ -310,6 +310,51 @@ void TestAvailClampedToBufferSizeAndRecover() {
   assert(snd_pcm_close(pcm) == 0);
 }
 
+void TestMono44100AudioProbeWriteAndDrain() {
+  fex::alsa::ResetBridgeStateForTesting();
+  MockAlsaAudio mock;
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = MockNotify,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  snd_pcm_hw_params_t hw{};
+  assert(snd_pcm_hw_params_any(pcm, &hw) == 0);
+  assert(snd_pcm_hw_params_set_access(pcm, &hw, SND_PCM_ACCESS_RW_INTERLEAVED) == 0);
+  assert(snd_pcm_hw_params_set_format(pcm, &hw, SND_PCM_FORMAT_S16_LE) == 0);
+  assert(snd_pcm_hw_params_set_channels(pcm, &hw, 1) == 0);
+  unsigned int rate = 44100;
+  int dir = 0;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, &hw, &rate, &dir) == 0 && rate == 44100);
+  assert(snd_pcm_hw_params(pcm, &hw) == 0);
+  assert(mock.open_calls == 1 && mock.last_sample_rate == 44100 && mock.last_channels == 1 &&
+         mock.last_format == FEX_AUDIO_FORMAT_S16LE);
+
+  assert(snd_pcm_prepare(pcm) == 0);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
+
+  // Write 4410 frames (0.1s of 44100 Hz mono S16_LE = 8820 bytes).
+  std::vector<int16_t> mono_samples(4410, 1000);
+  assert(snd_pcm_frames_to_bytes(pcm, 4410) == 8820);
+  assert(snd_pcm_writei(pcm, mono_samples.data(), 4410) == 4410);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING);
+  assert(mock.notify_calls == 1);
+
+  snd_pcm_sframes_t delay = -1;
+  assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 4410);
+  assert(snd_pcm_avail_update(pcm) == static_cast<snd_pcm_sframes_t>((65536u - 8820u) / 2u));
+  assert(snd_pcm_drain(pcm) == 0);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
+  assert(snd_pcm_close(pcm) == 0);
+  assert(mock.close_calls == 1);
+}
+
 } // namespace
 
 int main() {
@@ -319,5 +364,6 @@ int main() {
   TestOversizedWriteiClampsToRingCapacityAndDrains();
   TestPodStructSizesAndGuestValueCopyMarshaling();
   TestAvailClampedToBufferSizeAndRecover();
+  TestMono44100AudioProbeWriteAndDrain();
   return 0;
 }
