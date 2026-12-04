@@ -1032,3 +1032,55 @@ test("SpirvToWgsl avoids Uint32Array allocation on cache hits and promotes parse
   // Still cached because it was promoted
   assert.equal(parseWgslResourceBindings(hotWgsl), hotParsed);
 });
+
+test("SpirvToWgsl rejects truncated operand word counts, avoids extra Uint32Array on cache miss, and reuses EMPTY_WGSL_BINDINGS", () => {
+  // 1. Truncated OpEntryPoint (wc=2 < 4) -> throws truncated instruction
+  const truncEp = new Uint8Array(
+    new Uint32Array([0x07230203, 0x00010000, 0, 8, 0, 15 | (2 << 16), 5]).buffer,
+  );
+  assert.throws(() => translateSpirvToWgsl(truncEp), /truncated instruction at word 5/);
+
+  // 2. Truncated OpTypeInt (wc=2 < 4) -> throws truncated instruction
+  const truncInt = new Uint8Array(
+    new Uint32Array([0x07230203, 0x00010000, 0, 8, 0, 21 | (2 << 16), 2]).buffer,
+  );
+  assert.throws(() => translateSpirvToWgsl(truncInt), /truncated instruction at word 5/);
+
+  // 3. Cache miss allocates only 1 Uint32Array (words), not a second temporary view over bytes
+  const op = (word0, ...args) => [word0 | ((1 + args.length) << 16), ...args];
+  const spv = new Uint8Array(
+    new Uint32Array([
+      0x07230203, 0x00010000, 0, 16, 0,
+      ...op(17, 1),
+      ...op(14, 0, 1),
+      ...op(15, 5, 4, 0x6e69616d, 0), // "main\0"
+      ...op(16, 4, 17, 2, 1, 1),
+      ...op(19, 2),
+      ...op(33, 3, 2),
+      ...op(54, 2, 4, 0, 3),
+      ...op(248, 5),
+      ...op(253),
+      ...op(56),
+    ]).buffer,
+  );
+  const OrigUint32Array = globalThis.Uint32Array;
+  let u32MissAllocs = 0;
+  globalThis.Uint32Array = function (...args) {
+    u32MissAllocs++;
+    return new OrigUint32Array(...args);
+  };
+  let wgsl = "";
+  try {
+    wgsl = translateSpirvToWgsl(spv);
+  } finally {
+    globalThis.Uint32Array = OrigUint32Array;
+  }
+  assert.match(wgsl, /@compute/);
+  assert.equal(u32MissAllocs, 1);
+
+  // 4. parseWgslResourceBindings reuses EMPTY_WGSL_BINDINGS when no bindings exist
+  const emptyA = parseWgslResourceBindings("@compute @workgroup_size(1) fn main() {}");
+  const emptyB = parseWgslResourceBindings("@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }");
+  assert.equal(emptyA.length, 0);
+  assert.equal(emptyA, emptyB);
+});
