@@ -97,25 +97,35 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
+    for flag, val in (
+        ("--output-dir", args.output_dir),
+        ("--noop-output", args.noop_output),
+        ("--win-output", args.win_output),
+        ("--manifest-out", args.manifest_out),
+    ):
+        if val and not str(val).strip():
+            parser.error(f"{flag} must be non-empty when provided")
 
     if not args.output_dir and not (args.noop_output and args.win_output):
         parser.error("Specify --output-dir or both --noop-output and --win-output")
 
     out_dir = pathlib.Path(args.output_dir).resolve() if args.output_dir else None
+    if out_dir is not None and out_dir.exists() and not out_dir.is_dir():
+        parser.error(f"--output-dir must be a directory: {out_dir}")
     noop_out = pathlib.Path(args.noop_output).resolve() if args.noop_output else (out_dir / "pe_noop.exe")
     win_out = pathlib.Path(args.win_output).resolve() if args.win_output else (out_dir / "pe_win.exe")
     if noop_out == win_out:
         parser.error(f"--noop-output and --win-output must differ: {noop_out}")
 
     for label, p in (("--noop-output", noop_out), ("--win-output", win_out)):
-        if not args.dry_run and p.exists() and p.is_dir():
+        if p.exists() and p.is_dir():
             parser.error(f"{label} must not be a directory: {p}")
 
     manifest_path = pathlib.Path(args.manifest_out).resolve() if args.manifest_out else None
     if manifest_path is not None:
         if manifest_path.exists() and manifest_path.is_dir():
             parser.error(f"--manifest-out must not be a directory: {manifest_path}")
-        if not args.dry_run and manifest_path in (noop_out, win_out):
+        if manifest_path in (noop_out, win_out):
             parser.error(f"--manifest-out must differ from outputs: {manifest_path}")
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
