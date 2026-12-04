@@ -3189,3 +3189,50 @@ test("prepare-acceptance-variant.py --profile d3d11-scene --bc3 --dynamic-vb --i
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --fast-boot disables heavy autostart services, audio probing, winemenubuilder, and grep spin in wine-x11-run", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-fast-trim-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    fs.mkdirSync(path.join(seedDir, "tmp/wineprefix/drive_c/windows/system32"), { recursive: true });
+    fs.mkdirSync(path.join(seedDir, "usr/local/bin"), { recursive: true });
+    fs.mkdirSync(path.join(seedDir, "etc/fonts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(seedDir, "tmp/wineprefix/user.reg"),
+      'WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n"Graphics"="wayland,x11"\n\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run] 1700000000\n"winemenubuilder"="C:\\\\windows\\\\system32\\\\winemenubuilder.exe -a -r"\n',
+    );
+    fs.writeFileSync(
+      path.join(seedDir, "tmp/wineprefix/system.reg"),
+      'WINE REGISTRY Version 2\n\n[System\\\\CurrentControlSet\\\\Services\\\\Spooler] 1700000000\n"Start"=dword:00000002\n\n[System\\\\CurrentControlSet\\\\Services\\\\WineBus] 1700000000\n"Start"=dword:00000003\n',
+    );
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync("mke2fs", ["-q", "-t", "ext4", "-d", seedDir, baseImg, "16M"], { stdio: "pipe" });
+
+    const outImg = path.join(tmpDir, "trimmed.ext4");
+    execFileSync(
+      "python3",
+      [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--fast-boot"],
+      { encoding: "utf8" },
+    );
+
+    const x11Run = debugfsCat(outImg, "/usr/local/bin/wine-x11-run").toString("utf8");
+    assert.match(x11Run, /\[ ! -f "\$WINEPREFIX\/\.fex-x11-ready" \]/);
+    assert.match(x11Run, /export FONTCONFIG_FILE="\$\{FONTCONFIG_FILE:-\/etc\/fonts\/fonts\.conf\}"/);
+    assert.match(x11Run, /export WINEDEBUG="\$\{WINEDEBUG:--all\}"/);
+    assert.match(x11Run, /export WINE_DISABLE_BOOT="\$\{WINE_DISABLE_BOOT:-1\}"/);
+
+    const userReg = debugfsCat(outImg, "/tmp/wineprefix/user.reg").toString("utf8");
+    assert.match(userReg, /^"Graphics"="x11"$/m);
+    assert.match(userReg, /^"Audio"=""$/m);
+    assert.doesNotMatch(userReg, /winemenubuilder/i);
+
+    const sysReg = debugfsCat(outImg, "/tmp/wineprefix/system.reg").toString("utf8");
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\Spooler\][\s\S]*"Start"=dword:00000004/);
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\WineBus\][\s\S]*"Start"=dword:00000003/);
+
+    assert.equal(debugfsCat(outImg, "/tmp/wineprefix/.fex-x11-ready").toString("utf8"), "x11\n");
+    assert.equal(debugfsCat(outImg, "/tmp/wineprefix/.update-timestamp").toString("utf8"), "disable\n");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
