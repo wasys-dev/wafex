@@ -1146,6 +1146,7 @@ def patch_compiled_worker_js(worker_text):
         and "await_shared_code_cache_ready(message?.module)" not in worker_text
         and ("user?.module ?? " in worker_text or "await await_shared_code_cache_ready(" not in worker_text)
         and "supportsPacked" in worker_text
+        and "const compiledModules = d?.compiledModules ?? null;" in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
         and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
     ):
@@ -1203,7 +1204,19 @@ const get_shared_code_cache = () => {
                             timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
-                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules: d.compiledModules } : Array.isArray(d?.rows) ? d.rows : null);
+                                const compiledModules = d?.compiledModules ?? null;
+                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
+                                    shared_code_cache.hydrateCompiledModules(compiledModules);
+                                }
+                                if (d?.sharedBuffer) {
+                                    finish({ sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules });
+                                }
+                                else if (Array.isArray(d?.rows)) {
+                                    finish(compiledModules ? { rows: d.rows, compiledModules } : d.rows);
+                                }
+                                else {
+                                    finish(compiledModules ? { compiledModules } : null);
+                                }
                             };
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
                         }
@@ -1403,7 +1416,19 @@ const emit_code_cache_stats = (cache) => {
                             timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
-                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules: d.compiledModules } : Array.isArray(d?.rows) ? d.rows : null);
+                                const compiledModules = d?.compiledModules ?? null;
+                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
+                                    shared_code_cache.hydrateCompiledModules(compiledModules);
+                                }
+                                if (d?.sharedBuffer) {
+                                    finish({ sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules });
+                                }
+                                else if (Array.isArray(d?.rows)) {
+                                    finish(compiledModules ? { rows: d.rows, compiledModules } : d.rows);
+                                }
+                                else {
+                                    finish(compiledModules ? { compiledModules } : null);
+                                }
                             };
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
                         }
@@ -1467,7 +1492,19 @@ const emit_code_cache_stats = (cache) => {
                             timer = setTimeout(() => finish(null), 30000);
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
-                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules: d.compiledModules } : Array.isArray(d?.rows) ? d.rows : null);
+                                const compiledModules = d?.compiledModules ?? null;
+                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
+                                    shared_code_cache.hydrateCompiledModules(compiledModules);
+                                }
+                                if (d?.sharedBuffer) {
+                                    finish({ sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules });
+                                }
+                                else if (Array.isArray(d?.rows)) {
+                                    finish(compiledModules ? { rows: d.rows, compiledModules } : d.rows);
+                                }
+                                else {
+                                    finish(compiledModules ? { compiledModules } : null);
+                                }
                             };
                             postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
                         }

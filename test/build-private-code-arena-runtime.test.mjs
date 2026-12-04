@@ -152,3 +152,101 @@ test("fex-browser-runner.html forwards gcStats in codeCacheStats snapshots", () 
   const html = fs.readFileSync(RUNNER_HTML, "utf8");
   assert.match(html, /msg\.stats\.gcStats\s*\?\s*\{\s*gcStats:\s*\{\s*\.\.\.msg\.stats\.gcStats\s*\}\s*\}\s*:\s*\{\}/);
 });
+
+test("patch_compiled_worker_js hydrateFromHost forwards compiledModules and calls hydrateCompiledModules", async () => {
+  const patchedWorker = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+'''
+w1, ch1 = m.patch_compiled_worker_js(w_stub)
+assert ch1
+w2, _ = m.patch_compiled_worker_js(w1)
+assert w2 == w1
+print(w1)
+`);
+
+  // Extract the get_shared_code_cache block from patchedWorker
+  const startIdx = patchedWorker.indexOf("let shared_code_cache;");
+  const endIdx = patchedWorker.indexOf("// Eagerly start IndexedDB hydration");
+  assert.ok(startIdx >= 0 && endIdx > startIdx);
+  const block = patchedWorker.slice(startIdx, endIdx);
+
+  let capturedOpts = null;
+  const hydratedCalls = [];
+  const mockCache = {
+    hydrateCompiledModules: (mods) => hydratedCalls.push(mods),
+  };
+  let nextPort1 = null;
+  const postedReqs = [];
+  class MockMessageChannel {
+    constructor() {
+      this.port1 = { onmessage: null, close() {} };
+      this.port2 = {};
+      nextPort1 = this.port1;
+    }
+  }
+  const fn = new Function(
+    "createPersistentCodeCache",
+    "postMessage",
+    "MessageChannel",
+    `${block}\nreturn get_shared_code_cache();`,
+  );
+  const cache = fn(
+    (opts) => {
+      capturedOpts = opts;
+      return mockCache;
+    },
+    (msg) => postedReqs.push(msg),
+    MockMessageChannel,
+  );
+  assert.equal(cache, mockCache);
+  assert.equal(typeof capturedOpts.hydrateFromHost, "function");
+
+  // 1. sharedBuffer + compiledModules
+  const p1 = capturedOpts.hydrateFromHost();
+  assert.equal(postedReqs[0].supportsCompiledModules, true);
+  nextPort1.onmessage({
+    data: { sharedBuffer: "sab", count: 2, deltaRows: ["d"], compiledModules: [["h1", "m1"]] },
+  });
+  const r1 = await p1;
+  assert.deepEqual(r1, {
+    sharedBuffer: "sab",
+    count: 2,
+    deltaRows: ["d"],
+    compiledModules: [["h1", "m1"]],
+  });
+  assert.deepEqual(hydratedCalls[0], [["h1", "m1"]]);
+
+  // 2. rows + compiledModules (no sharedBuffer)
+  const p2 = capturedOpts.hydrateFromHost();
+  nextPort1.onmessage({
+    data: { rows: [{ hash: "h2" }], compiledModules: [["h2", "m2"]] },
+  });
+  const r2 = await p2;
+  assert.deepEqual(r2, { rows: [{ hash: "h2" }], compiledModules: [["h2", "m2"]] });
+  assert.deepEqual(hydratedCalls[1], [["h2", "m2"]]);
+
+  // 3. rows only (no compiledModules)
+  const p3 = capturedOpts.hydrateFromHost();
+  nextPort1.onmessage({ data: { rows: [{ hash: "h3" }] } });
+  const r3 = await p3;
+  assert.deepEqual(r3, [{ hash: "h3" }]);
+  assert.equal(hydratedCalls.length, 2);
+
+  // 4. compiledModules only
+  const p4 = capturedOpts.hydrateFromHost();
+  nextPort1.onmessage({ data: { compiledModules: [["h4", "m4"]] } });
+  const r4 = await p4;
+  assert.deepEqual(r4, { compiledModules: [["h4", "m4"]] });
+  assert.deepEqual(hydratedCalls[2], [["h4", "m4"]]);
+});
