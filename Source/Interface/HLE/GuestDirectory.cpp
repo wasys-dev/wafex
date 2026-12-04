@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestDirectory.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/UserMemory.h"
 
 #include "LinuxSyscalls/Syscalls.h"
@@ -416,14 +417,12 @@ std::uint64_t GetDents(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std
   const std::uint32_t BatchCount = Count < MaxBatchBytes ? Count : MaxBatchBytes;
   static_assert(sizeof(std::size_t) >= sizeof(std::uint32_t));
   std::byte DummyBuffer {};
-  HostBuffer Allocation {nullptr};
-  std::byte* Buffer = &DummyBuffer;
-  if (BatchCount != 0) {
-    Allocation.reset(static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(BatchCount))));
-    if (!Allocation) {
-      return ErrorResult(ENOMEM);
-    }
-    Buffer = Allocation.get();
+  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
+  FEX::HLE::GuestIOBounceBuffer Allocation {nullptr};
+  std::byte* Buffer =
+    FEX::HLE::SelectGuestIOBounceBuffer(static_cast<std::size_t>(BatchCount), &DummyBuffer, StackBuffer, sizeof(StackBuffer), Allocation);
+  if (!Buffer) {
+    return ErrorResult(ENOMEM);
   }
 
   std::uint64_t Result {};
