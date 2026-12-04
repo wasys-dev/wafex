@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Queued-frame delay tracking, underrun accounting, and clean stop-drain reset
+// adapted from MIT-licensed pithings/unkernel (js/core/sound-ring.ts); see THIRD_PARTY_NOTICES.md.
 
 const WORKLET_PROCESSOR_SOURCE = `
 class FexPcmWorkletProcessor extends AudioWorkletProcessor {
@@ -9,20 +11,46 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
     this.queueHead = 0;
     this.readIndex = 0;
     this.paused = false;
+    this.queuedFrames = 0;
+    this.underruns = 0;
+    this.underrunFrames = 0;
+    this.hasReceivedPcm = false;
+    this.inUnderrun = false;
+    this.processCalls = 0;
     this.port.onmessage = (ev) => {
       const msg = ev.data;
       if (!msg) return;
       if (msg.type === "pcm" && msg.samples) {
         const ch = msg.channels > 0 ? (msg.channels | 0) : 2;
+        const frames = ch === 2 ? (msg.samples.length >>> 1) : ch === 1 ? msg.samples.length : Math.floor(msg.samples.length / ch);
         this.queue.push(msg.samples);
         this.queueChannels.push(ch);
+        this.queuedFrames += frames;
+        this.hasReceivedPcm = true;
+        this.inUnderrun = false;
       } else if (msg.type === "pause") {
         this.paused = Boolean(msg.paused);
+        this.inUnderrun = false;
       } else if (msg.type === "clear") {
         this.queue.length = 0;
         this.queueChannels.length = 0;
         this.queueHead = 0;
         this.readIndex = 0;
+        this.queuedFrames = 0;
+        this.inUnderrun = false;
+        this.port.postMessage?.({
+          type: "stats",
+          queuedFrames: 0,
+          underruns: this.underruns,
+          underrunFrames: this.underrunFrames,
+        });
+      } else if (msg.type === "stats") {
+        this.port.postMessage?.({
+          type: "stats",
+          queuedFrames: this.queuedFrames,
+          underruns: this.underruns,
+          underrunFrames: this.underrunFrames,
+        });
       }
     };
   }
@@ -41,6 +69,7 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
       let sampleL = 0;
       let sampleR = 0;
       if (this.queueHead < this.queue.length) {
+        this.inUnderrun = false;
         const cur = this.queue[this.queueHead];
         const srcCh = this.queueChannels[this.queueHead] || 2;
         if (srcCh === 1) {
@@ -52,6 +81,7 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
           sampleR = cur[this.readIndex + 1] !== undefined ? cur[this.readIndex + 1] : sampleL;
           this.readIndex += srcCh;
         }
+        if (this.queuedFrames > 0) this.queuedFrames -= 1;
         if (this.readIndex >= cur.length) {
           this.queue[this.queueHead] = null;
           this.queueHead += 1;
@@ -62,9 +92,24 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
             this.queueHead = 0;
           }
         }
+      } else if (this.hasReceivedPcm) {
+        if (!this.inUnderrun) {
+          this.inUnderrun = true;
+          this.underruns += 1;
+        }
+        this.underrunFrames += 1;
       }
       if (out0) out0[f] = sampleL;
       if (out1) out1[f] = sampleR;
+    }
+    this.processCalls += 1;
+    if ((this.processCalls & 15) === 0) {
+      this.port.postMessage?.({
+        type: "stats",
+        queuedFrames: this.queuedFrames,
+        underruns: this.underruns,
+        underrunFrames: this.underrunFrames,
+      });
     }
     return true;
   }
@@ -120,6 +165,7 @@ export function createWebAudioPlayer(options = {}) {
           .then(() => {
             if (closed || !ctx || ctx.state === "closed") {
               pendingWorkletChunks.length = 0;
+            pendingWorkletFrames = 0;
               return;
             }
             workletNode = new AudioWorkletNode(ctx, "fex-pcm-worklet", {
@@ -130,6 +176,15 @@ export function createWebAudioPlayer(options = {}) {
             if (ctx.destination) {
               workletNode.connect(ctx.destination);
             }
+            if (workletNode.port) {
+              workletNode.port.onmessage = (ev) => {
+                const msg = ev?.data;
+                if (!msg || msg.type !== "stats") return;
+                if (typeof msg.queuedFrames === "number") workletQueuedFrames = Math.max(0, msg.queuedFrames | 0);
+                if (typeof msg.underruns === "number") workletUnderruns = Math.max(0, msg.underruns | 0);
+                if (typeof msg.underrunFrames === "number") workletUnderrunFrames = Math.max(0, msg.underrunFrames | 0);
+              };
+            }
             workletReady = true;
             for (let i = 0; i < pendingWorkletChunks.length; i += 1) {
               const c = pendingWorkletChunks[i];
@@ -138,8 +193,11 @@ export function createWebAudioPlayer(options = {}) {
               postWorkletPcm(c.handle, c.sampleRate, c.channels, c.samples);
               framesPlayed += c.frames;
               s.framesPlayed += c.frames;
+              workletQueuedFrames += c.frames;
             }
             pendingWorkletChunks.length = 0;
+            pendingWorkletFrames = 0;
+            pendingWorkletFrames = 0;
           })
           .catch(() => {
             if (!closed) {
@@ -156,6 +214,7 @@ export function createWebAudioPlayer(options = {}) {
               }
             }
             pendingWorkletChunks.length = 0;
+            pendingWorkletFrames = 0;
           })
           .finally(() => {
             if (workletBlobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
@@ -182,6 +241,11 @@ export function createWebAudioPlayer(options = {}) {
   let chunksReceived = 0;
   let framesEnqueued = 0;
   let framesPlayed = 0;
+  let pendingWorkletFrames = 0;
+  let workletQueuedFrames = 0;
+  let workletUnderruns = 0;
+  let workletUnderrunFrames = 0;
+  let lastSampleRate = 48000;
   let peakRms = 0;
   let lastRms = 0;
   let closed = false;
@@ -282,6 +346,7 @@ export function createWebAudioPlayer(options = {}) {
     chunksReceived += 1;
     framesEnqueued += frames;
     stream.framesEnqueued += frames;
+    lastSampleRate = sampleRate;
 
     if (!stream.paused) {
       if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function" && !resumePromise) {
@@ -301,9 +366,11 @@ export function createWebAudioPlayer(options = {}) {
           postWorkletPcm(handle, sampleRate, channels, f32);
           framesPlayed += frames;
           stream.framesPlayed += frames;
+          workletQueuedFrames += frames;
         } else {
           if (pendingWorkletChunks.length >= MAX_PENDING_WORKLET_CHUNKS) {
-            pendingWorkletChunks.shift();
+            const dropped = pendingWorkletChunks.shift();
+            if (dropped) pendingWorkletFrames = Math.max(0, pendingWorkletFrames - dropped.frames);
           }
           pendingWorkletChunks.push({
             handle,
@@ -312,6 +379,7 @@ export function createWebAudioPlayer(options = {}) {
             samples: new Float32Array(f32),
             frames,
           });
+          pendingWorkletFrames += frames;
         }
       } else if (backend === "buffersource" && ctx && ctx.state !== "closed") {
         scheduleBufferSource(f32, sampleRate, channels, frames);
@@ -350,9 +418,15 @@ export function createWebAudioPlayer(options = {}) {
       if (pendingWorkletChunks.length > 0) {
         for (let i = pendingWorkletChunks.length - 1; i >= 0; i -= 1) {
           if (pendingWorkletChunks[i].handle === handle) {
+            pendingWorkletFrames = Math.max(0, pendingWorkletFrames - pendingWorkletChunks[i].frames);
             pendingWorkletChunks.splice(i, 1);
           }
         }
+      }
+      if (streams.size === 0) {
+        nextStartTime = 0;
+        pendingWorkletFrames = 0;
+        workletQueuedFrames = 0;
       }
       if (handle === lastStreamHandle) {
         lastStreamHandle = -1;
@@ -370,12 +444,27 @@ export function createWebAudioPlayer(options = {}) {
     return existed;
   }
 
+  function getQueuedFrames() {
+    if (closed) return 0;
+    if (backend === "audioworklet") {
+      return workletReady ? workletQueuedFrames : pendingWorkletFrames;
+    }
+    if (backend === "buffersource" && ctx && typeof ctx.currentTime === "number") {
+      const remSec = Math.max(0, nextStartTime - ctx.currentTime);
+      return Math.round(remSec * lastSampleRate);
+    }
+    return 0;
+  }
+
   function getStats() {
     return {
       streams: streams.size,
       chunksReceived,
       framesEnqueued,
       framesPlayed,
+      queuedFrames: getQueuedFrames(),
+      underruns: workletUnderruns,
+      underrunFrames: workletUnderrunFrames,
       peakRms,
       lastRms,
       backend,

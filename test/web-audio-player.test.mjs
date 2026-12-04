@@ -619,3 +619,46 @@ test("FexPcmWorkletProcessor duplicates mono (channels=1) samples to L/R without
   assert.deepEqual(Array.from(outL), [0.125, -0.25, 0.5, -0.75]);
   assert.deepEqual(Array.from(outR), [0.125, -0.25, 0.5, -0.75]);
 });
+
+test("WebAudioPlayer tracks queuedFrames, underruns, and resets queued state on closeStream", () => {
+  const { MockAudioContext } = makeMockBuffersourceCtor();
+  const player = createWebAudioPlayer({ audioContextCtor: MockAudioContext });
+  assert.equal(player.getStats().queuedFrames, 0);
+
+  player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: new Float32Array(4800 * 2) });
+  assert.equal(player.getStats().queuedFrames, 4800);
+
+  // Closing the last stream cleanly resets queuedFrames / nextStartTime
+  assert.equal(player.closeStream(1), true);
+  assert.equal(player.getStats().queuedFrames, 0);
+  player.close();
+
+  // Verify FexPcmWorkletProcessor underrun & queuedFrames accounting after first PCM
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
+  let Ctor = null;
+  class BaseProc {
+    constructor() {
+      this.posted = [];
+      this.port = { onmessage: null, postMessage: (msg) => this.posted.push(msg) };
+    }
+  }
+  new Function("AudioWorkletProcessor", "registerProcessor", `${m[1]}; return FexPcmWorkletProcessor;`)(
+    BaseProc,
+    (_n, cls) => {
+      Ctor = cls;
+    },
+  );
+  const proc = new Ctor();
+  proc.port.onmessage({ data: { type: "pcm", handle: 1, sampleRate: 48000, channels: 2, samples: new Float32Array([0.1, -0.1, 0.2, -0.2]) } });
+  assert.equal(proc.queuedFrames, 2);
+  const out = [[new Float32Array(5), new Float32Array(5)]];
+  proc.process([], out);
+  assert.equal(proc.queuedFrames, 0);
+  assert.equal(proc.underruns, 1);
+  assert.equal(proc.underrunFrames, 3);
+
+  proc.port.onmessage({ data: { type: "clear" } });
+  assert.equal(proc.queuedFrames, 0);
+  assert.ok(proc.posted.some((p) => p.type === "stats" && p.queuedFrames === 0 && p.underruns === 1));
+});
