@@ -1208,7 +1208,11 @@ int main(void) {
         if ((int)(st1.tv_sec - st0.tv_sec) >= app_timeout_sec) {
           kill(sp_pid, SIGTERM);
           usleep(200000);
-          (void)waitpid(sp_pid, &st, WNOHANG);
+          if (waitpid(sp_pid, &st, WNOHANG) == 0) {
+            kill(sp_pid, SIGKILL);
+            usleep(50000);
+            (void)waitpid(sp_pid, &st, WNOHANG);
+          }
           flush_pipe_reader(&sp_reader, "APP", NULL, NULL, 1);
           split_rc = 124;
           break;
@@ -1243,6 +1247,10 @@ int main(void) {
       cleanup_children_and_sockets(exp_pid, xw_pid);
       goto runner_pass;
     }
+    struct timespec ts_fail;
+    clock_gettime(CLOCK_MONOTONIC, &ts_fail);
+    long long fail_ms = (long long)ts_fail.tv_sec * 1000LL + (long long)ts_fail.tv_nsec / 1000000LL;
+    log_line("STARTUP_SPLIT_OK=0 ts_ms=%lld noop_ms=%lld win_ms=%lld", fail_ms, step_ms[0], step_ms[1]);
     log_line("DXVK_RUNNER_FAIL reason=startup-split noop=%d win_entry=%d win_create=%d win_msg=%d fail_marker=%s",
              g_saw_split_noop_entry, g_saw_split_win_entry, g_saw_split_win_createwin, g_saw_split_win_first_msg,
              g_app_fail_marker[0] ? g_app_fail_marker : "none");
