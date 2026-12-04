@@ -2698,3 +2698,62 @@ test("summarize-acceptance-runs.py extracts [fex-jit-trap] into jit_traps, Failu
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts gcStats, max_lazy_materialize_ms, and total_compile_ms", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-gc-stats-"));
+  try {
+    const jsonPath = path.join(dir, "w195-gc.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 9,
+        codeCacheStats: [
+          {
+            round: 1,
+            phase: "live",
+            hits: 900,
+            misses: 100,
+            hitRate: 0.9,
+            totalCompileMs: 400.5,
+            lazyMaterializeMs: 120.25,
+            retainedBytes: 64 * 1024 * 1024,
+            gcStats: { nudges: 2, uncollected: 15, idleModuleDrops: 8 },
+          },
+          {
+            round: 1,
+            phase: "live",
+            hits: 950,
+            misses: 50,
+            hitRate: 0.95,
+            totalCompileMs: 150.25,
+            lazyMaterializeMs: 310.5,
+            retainedBytes: 80 * 1024 * 1024,
+            gcStats: { nudges: 4, uncollected: 22, idleModuleDrops: 12 },
+          },
+        ],
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 9 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--markdown-out", mdOut, "--out-json", jsonOut], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.max_lazy_materialize_ms, 310.5);
+    assert.equal(row.total_compile_ms, 550.75);
+    assert.deepEqual(row.gc_stats, { nudges: 4, uncollected: 22, idleModuleDrops: 12 });
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /hit=95\.00%\/ret=80\.00MiB\/gc=4\/22\/12/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

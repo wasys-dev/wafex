@@ -1777,6 +1777,35 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("listeners=0/0/0` -> `", mod.format_compare_markdown(comp))
         self.assertIn("listeners=1/1/2`", mod.format_compare_markdown(comp))
 
+    def test_code_cache_gc_stats_and_compile_ms_compare(self) -> None:
+        b_log = "CODE_CACHE_STATS: " + json.dumps(
+            {
+                "hits": 500,
+                "misses": 500,
+                "totalCompileMs": 1200.5,
+                "lazyMaterializeMs": 450.0,
+                "gcStats": {"nudges": 3, "uncollected": 40, "idleModuleDrops": 10, "released": 50, "collected": 10},
+            }
+        )
+        o_log = "CODE_CACHE_STATS: " + json.dumps(
+            {
+                "hits": 950,
+                "misses": 50,
+                "totalCompileMs": 200.0,
+                "lazyMaterializeMs": 80.0,
+                "gcStats": {"nudges": 1, "uncollected": 5, "idleModuleDrops": 2, "released": 50, "collected": 45},
+            }
+        )
+        b_rep = mod.parse_boot_log_text(b_log)
+        o_rep = mod.parse_boot_log_text(o_log)
+        self.assertIn("- gcStats: nudges=`3`, uncollected=`40`, idleModuleDrops=`10`", mod.format_markdown_report(b_rep))
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["code_cache_compile_ms"]["delta"], -1000.5)
+        self.assertEqual(rows["gc_nudges"]["delta"], -2)
+        self.assertEqual(rows["gc_uncollected"]["delta"], -35)
+        self.assertEqual(rows["gc_idle_module_drops"]["delta"], -8)
+
 
 if __name__ == "__main__":
     unittest.main()

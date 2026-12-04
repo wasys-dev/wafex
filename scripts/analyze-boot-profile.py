@@ -927,8 +927,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "hydratedMs",
                 "lazyMaterializations",
                 "lazyMaterializeMs",
+                "totalCompileMs",
                 "bytesSaved",
                 "retainedBytes",
+                "gcStats",
                 "wineserver_mode",
                 "chrome_low_mem",
             )
@@ -1493,6 +1495,21 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 "B",
             )
         )
+    if "totalCompileMs" in b_cc or "totalCompileMs" in o_cc:
+        rows.append(
+            metric_row(
+                "code_cache_compile_ms",
+                b_cc.get("totalCompileMs"),
+                o_cc.get("totalCompileMs"),
+                "ms",
+            )
+        )
+    b_gc = b_cc.get("gcStats") if isinstance(b_cc.get("gcStats"), dict) else {}
+    o_gc = o_cc.get("gcStats") if isinstance(o_cc.get("gcStats"), dict) else {}
+    if b_gc or o_gc:
+        rows.append(metric_row("gc_nudges", b_gc.get("nudges"), o_gc.get("nudges"), "nudges"))
+        rows.append(metric_row("gc_uncollected", b_gc.get("uncollected"), o_gc.get("uncollected"), "refs"))
+        rows.append(metric_row("gc_idle_module_drops", b_gc.get("idleModuleDrops"), o_gc.get("idleModuleDrops"), "drops"))
     b_hm = baseline.get("host_mem") or {}
     o_hm = optimized.get("host_mem") or {}
     if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib", "swap_used_mib_delta")):
@@ -1935,7 +1952,18 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 cc_line += f", hydratedMs=`{cc.get('hydratedMs')}`"
             if "retainedBytes" in cc:
                 cc_line += f", retainedBytes=`{cc.get('retainedBytes')}`"
+            if "totalCompileMs" in cc:
+                cc_line += f", totalCompileMs=`{cc.get('totalCompileMs')}`"
             lines.append(cc_line)
+            if isinstance(cc.get("gcStats"), dict):
+                gs = cc["gcStats"]
+                lines.append(
+                    f"- gcStats: nudges=`{gs.get('nudges')}`, "
+                    f"uncollected=`{gs.get('uncollected')}`, "
+                    f"idleModuleDrops=`{gs.get('idleModuleDrops')}`, "
+                    f"released=`{gs.get('released')}`, "
+                    f"collected=`{gs.get('collected')}`"
+                )
         cc_diag = report.get("code_cache_diagnostics")
         if isinstance(cc_diag, dict) and cc_diag.get("hydration_timeout"):
             lines.append(f"- WARNING: `{cc_diag['message']}`")
