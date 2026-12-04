@@ -114,7 +114,11 @@ export class GeneratedCodeArena {
         // Pass bytes directly (including SharedArrayBuffer views) so cache hits
         // hash in-place with zero copy; misses copy once via takeOwnership:false.
         this.#pendingFunctionCount = functionCount;
-        module = this.#codeCache.getOrCompile(bytes, this.#cacheOptsCopy);
+        try {
+          module = this.#codeCache.getOrCompile(bytes, this.#cacheOptsCopy);
+        } finally {
+          this.#pendingFunctionCount = 0;
+        }
       } else {
         const isSab = HAS_SHARED_ARRAY_BUFFER && bytes.buffer instanceof SharedArrayBuffer;
         const ownedBytes = isSab ? new Uint8Array(bytes) : bytes;
@@ -123,10 +127,14 @@ export class GeneratedCodeArena {
         standaloneCompiled = true;
         this.#gcNudger?.onCompile(module);
       }
-      let instance = new WebAssembly.Instance(module, this.#importObject);
-      module = null;
-      if (standaloneCompiled) {
-        this.#gcNudger?.onRelease();
+      let instance;
+      try {
+        instance = new WebAssembly.Instance(module, this.#importObject);
+      } finally {
+        module = null;
+        if (standaloneCompiled) {
+          this.#gcNudger?.onRelease();
+        }
       }
       const end = firstSlot + functionCount;
       lease = Object.freeze({ firstSlot, functionCount });

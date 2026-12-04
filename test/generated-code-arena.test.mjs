@@ -1100,3 +1100,52 @@ test("GeneratedCodeArena single-slot release fast-path coalesces free ranges and
   arena.close();
   assert.equal(arena.getStats().closed, true);
 });
+
+test("GeneratedCodeArena balances gcNudger onCompile/onRelease when instantiation fails and defers retire() until invoke completes", () => {
+  const memory = testMemory();
+  let compiles = 0;
+  let releases = 0;
+  const fakeNudger = {
+    onCompile() {
+      compiles++;
+    },
+    onRelease() {
+      releases++;
+    },
+    getStats() {
+      return { compiles, releases };
+    },
+  };
+  let arena;
+  arena = new GeneratedCodeArena({
+    memory,
+    helpers: {
+      defer_retire() {
+        arena.retire();
+        assert.equal(arena.getStats().retired, true);
+        assert.equal(arena.getStats().closed, false);
+        return 0n;
+      },
+    },
+    maxSlots: 4,
+    maxBytes: 4096,
+    gcNudger: fakeNudger,
+  });
+
+  // Missing helper import triggers WebAssembly.LinkError during instantiation after onCompile().
+  const missingHelperMod = generatedModule([[0x20, 0]], { helpers: ["missing_helper"] });
+  assert.throws(() => arena.publish(missingHelperMod, 1), WebAssembly.LinkError);
+  assert.equal(compiles, 1);
+  assert.equal(releases, 1);
+  assert.equal(arena.getStats().publishFailures, 1);
+  assert.equal(arena.getStats().liveLeases, 0);
+
+  // Calling retire() inside an active invoke() defers close() until invoke() returns.
+  const callHelperMod = generatedModule([[0x20, 0, 0x10, 0, 0x1a, 0x20, 0]], { helpers: ["defer_retire"] });
+  const lease = arena.publish(callHelperMod, 1);
+  assert.equal(compiles, 2);
+  assert.equal(releases, 2);
+  assert.equal(arena.invoke(lease, 0, 42n), 42n);
+  assert.equal(arena.getStats().closed, true);
+  assert.equal(arena.getStats().gcStats, null);
+});
