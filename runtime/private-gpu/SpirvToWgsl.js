@@ -1035,6 +1035,17 @@ export function translateSpirvToWgsl(bytes, _info) {
     exprs.set(resId, name);
     exprTypes.set(resId, resTypeId);
   };
+  const getImageType = (id) => {
+    let imgT = types.get(exprTypes.get(id));
+    if (imgT?.kind === "sampled_image") imgT = types.get(imgT.imageType);
+    return imgT;
+  };
+  const formatSampleCoordArgs = (imgT, coordExpr) => {
+    if (!imgT?.arrayed) return coordExpr;
+    if (imgT.dim === 3) return `(${coordExpr}).xyz, i32((${coordExpr}).w)`;
+    if (imgT.dim === 0) return `(${coordExpr}).x, i32((${coordExpr}).y)`;
+    return `(${coordExpr}).xy, i32((${coordExpr}).z)`;
+  };
   const parseImageOperands = (w, maskIdx) => {
     let bias = null;
     let lod = null;
@@ -1243,12 +1254,13 @@ export function translateSpirvToWgsl(bytes, _info) {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
+        const coordArgs = formatSampleCoordArgs(getImageType(w[2]), getVal(w[3]));
         const { bias, constOff } = parseImageOperands(w, 4);
         const offArg = constOff ? `, ${constOff}` : "";
         if (bias !== null) {
-          emitLet(w[1], w[0], `textureSampleBias(${tex}, ${samp}, ${getVal(w[3])}, ${bias}${offArg})`);
+          emitLet(w[1], w[0], `textureSampleBias(${tex}, ${samp}, ${coordArgs}, ${bias}${offArg})`);
         } else {
-          emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${getVal(w[3])}${offArg})`);
+          emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${coordArgs}${offArg})`);
         }
         break;
       }
@@ -1256,12 +1268,13 @@ export function translateSpirvToWgsl(bytes, _info) {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
+        const coordArgs = formatSampleCoordArgs(getImageType(w[2]), getVal(w[3]));
         const { lod, gradDx, gradDy, constOff } = parseImageOperands(w, 4);
         const offArg = constOff ? `, ${constOff}` : "";
         if (gradDx !== null && gradDy !== null) {
-          emitLet(w[1], w[0], `textureSampleGrad(${tex}, ${samp}, ${getVal(w[3])}, ${gradDx}, ${gradDy}${offArg})`);
+          emitLet(w[1], w[0], `textureSampleGrad(${tex}, ${samp}, ${coordArgs}, ${gradDx}, ${gradDy}${offArg})`);
         } else {
-          emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${getVal(w[3])}, ${lod ?? "0.0"}${offArg})`);
+          emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${coordArgs}, ${lod ?? "0.0"}${offArg})`);
         }
         break;
       }
@@ -1269,18 +1282,20 @@ export function translateSpirvToWgsl(bytes, _info) {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
+        const coordArgs = formatSampleCoordArgs(getImageType(w[2]), getVal(w[3]));
         const { constOff } = parseImageOperands(w, 5);
         const offArg = constOff ? `, ${constOff}` : "";
-        emitLet(w[1], w[0], `textureSampleCompare(${tex}, ${samp}, ${getVal(w[3])}, ${getVal(w[4])}${offArg})`);
+        emitLet(w[1], w[0], `textureSampleCompare(${tex}, ${samp}, ${coordArgs}, ${getVal(w[4])}${offArg})`);
         break;
       }
       case OP.IMAGE_SAMPLE_DREF_EXPLICIT_LOD: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
+        const coordArgs = formatSampleCoordArgs(getImageType(w[2]), getVal(w[3]));
         const { constOff } = parseImageOperands(w, 5);
         const offArg = constOff ? `, ${constOff}` : "";
-        emitLet(w[1], w[0], `textureSampleCompareLevel(${tex}, ${samp}, ${getVal(w[3])}, ${getVal(w[4])}${offArg})`);
+        emitLet(w[1], w[0], `textureSampleCompareLevel(${tex}, ${samp}, ${coordArgs}, ${getVal(w[4])}${offArg})`);
         break;
       }
       case OP.IMAGE_SAMPLE_PROJ_IMPLICIT_LOD:
@@ -1288,13 +1303,21 @@ export function translateSpirvToWgsl(bytes, _info) {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
+        const imgT = getImageType(w[2]);
         const cExpr = getVal(w[3]);
         const cTypeId = constants.get(w[3])?.typeId ?? exprTypes.get(w[3]);
         const cType = cTypeId !== undefined ? types.get(cTypeId) : null;
-        const projCoord =
-          cType?.count === 3
-            ? `(${cExpr}.xy / ${cExpr}.z)`
-            : `(${cExpr}.xy / ${cExpr}.w)`;
+        let projCoord;
+        if (imgT?.dim === 2) {
+          projCoord = `(${cExpr}.xyz / ${cExpr}.w)`;
+        } else if (imgT?.dim === 0 || cType?.count === 2) {
+          projCoord = `(${cExpr}.x / ${cExpr}.y)`;
+        } else {
+          projCoord =
+            cType?.count === 3
+              ? `(${cExpr}.xy / ${cExpr}.z)`
+              : `(${cExpr}.xy / ${cExpr}.w)`;
+        }
         const { bias, lod, gradDx, gradDy, constOff } = parseImageOperands(w, 4);
         const offArg = constOff ? `, ${constOff}` : "";
         if (inst.op === OP.IMAGE_SAMPLE_PROJ_EXPLICIT_LOD) {

@@ -1327,3 +1327,85 @@ test("SpirvToWgsl handles ImageFetch on 2D array / storage textures and ImageQue
   assert.match(wgsl, /vec3<i32>\(textureDimensions\(tex_12, 0i\)\)/);
   assert.match(wgsl, /vec3<i32>\(vec2<i32>\(textureDimensions\(tex_10, 0i\)\), i32\(textureNumLayers\(tex_10\)\)\)/);
 });
+
+test("SpirvToWgsl handles OpDot (DP3/DP4), arrayed 2d_array sampling, and 3D/1D projective sampling", () => {
+  const op = (word0, ...args) => [word0 | ((1 + args.length) << 16), ...args];
+  const f32Bits = (v) => {
+    const dv = new DataView(new ArrayBuffer(4));
+    dv.setFloat32(0, v, true);
+    return dv.getUint32(0, true);
+  };
+  const spv = new Uint8Array(
+    new Uint32Array([
+      0x07230203, 0x00010000, 0, 70, 0,
+      ...op(17, 1), // Shader
+      ...op(14, 0, 1), // Logical GLSL450
+      ...op(15, 4, 1, 0x6e69616d, 0, 14), // Fragment "main"
+      ...op(16, 1, 7), // OriginUpperLeft
+      ...op(71, 10, 34, 0), // DescriptorSet 0
+      ...op(71, 10, 33, 0), // Binding 0 (2d_array)
+      ...op(71, 11, 34, 0), // DescriptorSet 0
+      ...op(71, 11, 33, 1), // Binding 1 (3d)
+      ...op(71, 12, 34, 0), // DescriptorSet 0
+      ...op(71, 12, 33, 2), // Binding 2 (1d)
+      ...op(71, 14, 30, 0), // Location 0 out
+      // Types
+      ...op(19, 2), // void
+      ...op(22, 4, 32), // f32
+      ...op(23, 5, 4, 2), // vec2<f32>
+      ...op(23, 6, 4, 3), // vec3<f32>
+      ...op(23, 7, 4, 4), // vec4<f32>
+      ...op(33, 8, 2), // fn () -> void
+      ...op(25, 20, 4, 1, 0, 1, 0, 1, 0), // texture_2d_array<f32> (dim=1, arrayed=1, sampled=1)
+      ...op(25, 21, 4, 2, 0, 0, 0, 1, 0), // texture_3d<f32> (dim=2, arrayed=0, sampled=1)
+      ...op(25, 22, 4, 0, 0, 0, 0, 1, 0), // texture_1d<f32> (dim=0, arrayed=0, sampled=1)
+      ...op(27, 23, 20), // SampledImage 2d_array
+      ...op(27, 24, 21), // SampledImage 3d
+      ...op(27, 25, 22), // SampledImage 1d
+      ...op(32, 26, 0, 23), // ptr UniformConstant SampledImage 2d_array
+      ...op(32, 27, 0, 24), // ptr UniformConstant SampledImage 3d
+      ...op(32, 28, 0, 25), // ptr UniformConstant SampledImage 1d
+      ...op(32, 29, 3, 7), // ptr Output vec4<f32>
+      // Constants
+      ...op(43, 4, 30, f32Bits(0.5)), // f32 0.5
+      ...op(43, 4, 31, f32Bits(1.0)), // f32 1.0
+      ...op(44, 5, 32, 30, 31), // vec2<f32>(0.5, 1.0)
+      ...op(44, 6, 33, 30, 30, 31), // vec3<f32>(0.5, 0.5, 1.0)
+      ...op(44, 7, 34, 30, 30, 30, 31), // vec4<f32>(0.5, 0.5, 0.5, 1.0)
+      // Vars
+      ...op(59, 26, 10, 0),
+      ...op(59, 27, 11, 0),
+      ...op(59, 28, 12, 0),
+      ...op(59, 29, 14, 3),
+      // Body
+      ...op(54, 2, 1, 0, 8),
+      ...op(248, 40),
+      ...op(61, 23, 41, 10), // load SampledImage 2d_array
+      ...op(61, 24, 42, 11), // load SampledImage 3d
+      ...op(61, 25, 43, 12), // load SampledImage 1d
+      // OpImageSampleExplicitLod on 2d_array with Lod=0.5
+      ...op(88, 7, 44, 41, 33, 0x02, 30),
+      // OpImageSampleProjImplicitLod on 3d (vec4 -> .xyz / .w)
+      ...op(91, 7, 45, 42, 34),
+      // OpImageSampleProjImplicitLod on 1d (vec2 -> .x / .y)
+      ...op(91, 7, 46, 43, 32),
+      // OpDot DP3 & DP4
+      ...op(148, 4, 47, 33, 33),
+      ...op(148, 4, 48, 34, 34),
+      ...op(80, 7, 49, 47, 48, 47, 48), // CompositeConstruct vec4(dp3, dp4, dp3, dp4)
+      ...op(62, 14, 49),
+      ...op(253),
+      ...op(56),
+    ]).buffer,
+  );
+
+  const wgsl = translateSpirvToWgsl(spv);
+  assert.match(
+    wgsl,
+    /textureSampleLevel\(tex_10, tex_10_sampler, \(vec3<f32>\([^)]+\)\)\.xy, i32\(\(vec3<f32>\([^)]+\)\)\.z\), 0\.5\)/,
+  );
+  assert.match(wgsl, /textureSample\(tex_11, tex_11_sampler, \(vec4<f32>\([^)]+\)\.xyz \/ vec4<f32>\([^)]+\)\.w\)\)/);
+  assert.match(wgsl, /textureSample\(tex_12, tex_12_sampler, \(vec2<f32>\([^)]+\)\.x \/ vec2<f32>\([^)]+\)\.y\)\)/);
+  assert.match(wgsl, /dot\(vec3<f32>\([^)]+\), vec3<f32>\([^)]+\)\)/);
+  assert.match(wgsl, /dot\(vec4<f32>\([^)]+\), vec4<f32>\([^)]+\)\)/);
+});
