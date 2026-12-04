@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestBacking.h"
 #include "FEXWasm/GuestMemoryCache.h"
+#include "FEXWasm/SharedAnonymousBacking.h"
 #include "FEXWasm/SharedFileBacking.h"
 
 #include <sys/mman.h>
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <span>
 #include <unordered_map>
@@ -339,6 +341,51 @@ int main() {
     CHECK(PermsEnabled);
     CHECK(SharedCaptured.size() == 1);
     CHECK(SharedCaptured[0].Base == 0x200000ULL);
+  }
+
+  // 8) SharedAnonymousBacking & SharedFileBacking bounds, zero-length, and overflow guards.
+  {
+    errno = 0;
+    CHECK(!WasmGuestSharedAnonymousSource::Create({}, 0x10000ULL, 4096).get());
+    CHECK(errno == EINVAL);
+
+    auto AnonBacking = WasmGuestBacking::Allocate(8192);
+    CHECK(AnonBacking != nullptr);
+    const uint64_t Base = AnonBacking->HostBase();
+    CHECK(!WasmGuestSharedAnonymousSource::Create(AnonBacking, Base, 0));
+    CHECK(!WasmGuestSharedAnonymousSource::Create(AnonBacking, Base + 1, 4096));
+    CHECK(!WasmGuestSharedAnonymousSource::Create(AnonBacking, Base, 4097));
+    CHECK(!WasmGuestSharedAnonymousSource::Create(AnonBacking, Base - 4096, 4096));
+    CHECK(!WasmGuestSharedAnonymousSource::Create(AnonBacking, Base + 4096, 8192));
+    auto ValidAnon = WasmGuestSharedAnonymousSource::Create(AnonBacking, Base + 4096, 4096);
+    CHECK(ValidAnon != nullptr && ValidAnon->HostBase() == Base + 4096 && ValidAnon->Size() == 4096);
+
+    errno = 0;
+    CHECK(!ProcA.GetSharedFileBacking().AcquirePage(SourceA, 1, 4096).has_value());
+    CHECK(errno == EINVAL);
+    errno = 0;
+    CHECK(!ProcA.GetSharedFileBacking().AcquirePage(SourceA, 0, 4097).has_value());
+    CHECK(errno == EINVAL);
+    errno = 0;
+    const uint64_t MaxOff = static_cast<uint64_t>(std::numeric_limits<off_t>::max()) + 1ULL;
+    CHECK(!ProcA.GetSharedFileBacking().AcquirePage(SourceA, MaxOff & ~4095ULL, 4096).has_value());
+    CHECK(errno == EOVERFLOW);
+
+    WasmGuestSharedFileChunk::DirtyPageSnapshot Snap {};
+    CHECK(!PageA->Owner->SnapshotDirtyRange(0, 0, 0, Snap));
+    CHECK(!PageA->Owner->SnapshotDirtyRange(0, 4096, 1, Snap));
+    CHECK(!PageA->Owner->SnapshotDirtyRange(0, 4000, 100, Snap));
+
+    std::vector<std::shared_ptr<WasmGuestSharedFileChunk>> ChunksA;
+    CHECK(ProcA.GetSharedFileBacking().CollectFileChunks(
+            static_cast<uint64_t>(St.st_dev), static_cast<uint64_t>(St.st_ino), ChunksA) == 0);
+    const std::array<std::byte, 4> FourBytes {};
+    ProcA.GetSharedFileBacking().UpdateInitializedBytes(ChunksA, 0, {});
+    ProcA.GetSharedFileBacking().UpdateInitializedBytes(ChunksA, std::numeric_limits<uint64_t>::max() - 1, FourBytes);
+    ProcA.GetSharedFileBacking().MergeInitializedBytesPreservingDirty(ChunksA, 0, {});
+    ProcA.GetSharedFileBacking().MergeInitializedBytesPreservingDirty(
+      ChunksA, std::numeric_limits<uint64_t>::max() - 1, FourBytes);
+    ProcA.GetSharedFileBacking().ZeroInitializedRange(ChunksA, 4096, 4096);
   }
 
   ::close(TempFD);
