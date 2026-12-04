@@ -10,12 +10,13 @@
 
 namespace FEX::HLE {
 
-inline constexpr std::size_t kGuestPathCopyChunkSize = 64;
+inline constexpr std::size_t kGuestPathCopyChunkSize = 256;
 inline constexpr std::size_t kGuestPathCopyPageSize = 4096;
 
 // Copies a NUL-terminated guest path into HostBuffer using page-clamped
-// chunked reads (up to 64 bytes per CopyFromUser call) to avoid per-byte
-// VMA/memory-guard overhead on hot path syscalls such as newfstatat.
+// chunked reads (up to 256 bytes per CopyFromUser call) to avoid per-byte
+// and multi-chunk VMA/memory-guard overhead on hot path syscalls such as
+// newfstatat, statx, and openat2.
 // Falls back to 1-byte reads if a chunk read faults before the page boundary.
 template <typename CopyFn>
 int CopyGuestPathChunked(std::uint64_t GuestAddress, char* HostBuffer, std::size_t Capacity, CopyFn&& CopyFromUser) noexcept {
