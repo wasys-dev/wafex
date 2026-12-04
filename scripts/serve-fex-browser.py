@@ -77,6 +77,7 @@ def parse_cpu_count(value):
 
 def handler_for(assets, kernel_dist):
     verify_isolation_headers(dict(SECURITY_HEADERS))
+    kernel_dist_resolved = Path(kernel_dist).resolve() if kernel_dist is not None else None
     kernel_cache = {}
     kernel_prefix_len = len(KERNEL_PREFIX)
 
@@ -84,16 +85,16 @@ def handler_for(assets, kernel_dist):
         cached = kernel_cache.get(route)
         if cached is not None:
             return cached
-        if not route.startswith(KERNEL_PREFIX):
+        if kernel_dist_resolved is None or not route.startswith(KERNEL_PREFIX):
             return None
         module = route[kernel_prefix_len:]
         if not KERNEL_MODULE.fullmatch(module):
             return None
         try:
-            candidate = (kernel_dist / module).resolve(strict=True)
+            candidate = (kernel_dist_resolved / module).resolve(strict=True)
         except (OSError, RuntimeError):
             return None
-        if not candidate.is_relative_to(kernel_dist) or candidate.suffix not in (".js", ".mjs") or not candidate.is_file():
+        if not candidate.is_relative_to(kernel_dist_resolved) or candidate.suffix not in (".js", ".mjs") or not candidate.is_file():
             return None
         try:
             raw = candidate.read_bytes()
