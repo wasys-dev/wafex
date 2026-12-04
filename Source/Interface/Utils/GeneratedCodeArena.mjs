@@ -123,9 +123,9 @@ export class GeneratedCodeArena {
         standaloneCompiled = true;
         this.#gcNudger?.onCompile(module);
       }
-      const instance = new WebAssembly.Instance(module, this.#importObject);
+      let instance = new WebAssembly.Instance(module, this.#importObject);
+      module = null;
       if (standaloneCompiled) {
-        module = null;
         this.#gcNudger?.onRelease();
       }
       const end = firstSlot + functionCount;
@@ -146,7 +146,8 @@ export class GeneratedCodeArena {
           this.#funcs.length = capacity;
           this.#funcs.fill(null, currentLength, capacity);
         }
-        const exports = instance.exports;
+        let exports = instance.exports;
+        instance = null;
         const table = this.#table;
         const funcs = this.#funcs;
         if (functionCount === 1) {
@@ -162,6 +163,7 @@ export class GeneratedCodeArena {
             funcs[firstSlot + installed] = fn;
           }
         }
+        exports = null;
       } catch (error) {
         const table = this.#table;
         const funcs = this.#funcs;
@@ -231,9 +233,14 @@ export class GeneratedCodeArena {
     const count = lease.functionCount;
     const table = this.#table;
     const funcs = this.#funcs;
-    for (let index = 0; index < count; index++) {
-      table.set(BigInt(first + index), null);
-      funcs[first + index] = null;
+    if (count === 1) {
+      table.set(BigInt(first), null);
+      funcs[first] = null;
+    } else {
+      for (let index = 0; index < count; index++) {
+        table.set(BigInt(first + index), null);
+        funcs[first + index] = null;
+      }
     }
     this.#leases.delete(lease);
     this.#bytes -= recordBytes;
