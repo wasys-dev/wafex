@@ -7,6 +7,7 @@
 
 #include <FEXCore/Core/CoreState.h>
 
+#include <array>
 #include <cassert>
 #include <cerrno>
 #include <cstdint>
@@ -138,6 +139,31 @@ int main() {
   }
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> SharedFiles;
   assert(AddressSpace.CaptureSharedFileMappings(SharedFiles) == 0 && SharedFiles.empty());
+
+  // 10. GuestTaskAddressLimit exact boundary and overflow rounding.
+  constexpr std::uint64_t TaskTopPage = (std::uint64_t {1} << 48) - 0x1000;
+  assert(AddressSpace.Map(TaskTopPage, 0x1000, FEXCore::CPU::WasmGuestAddressSpace::Read) == 0);
+  assert(FEXWasmGuestMlock64(&Frame, TaskTopPage, 0x1000) == 0);
+  assert(FEXWasmGuestMlock64(&Frame, TaskTopPage, 0x1001) == Err(ENOMEM));
+
+  // 11. ValidateGuestString PATH_MAX boundary (NUL within PATH_MAX -> EPERM, no NUL -> ENAMETOOLONG).
+  {
+    std::array<char, 4096> MaxPath {};
+    MaxPath.fill('a');
+    MaxPath.back() = '\0';
+    const auto MaxPathAddr = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(MaxPath.data()));
+    assert(FEXWasmGuestAcct64(&Frame, MaxPathAddr) == Err(EPERM));
+
+    MaxPath.back() = 'a';
+    assert(FEXWasmGuestAcct64(&Frame, MaxPathAddr) == Err(ENAMETOOLONG));
+    assert(FEXWasmGuestSwapon64(&Frame, MaxPathAddr, 0) == Err(ENAMETOOLONG));
+    assert(FEXWasmGuestSwapoff64(&Frame, MaxPathAddr) == Err(ENAMETOOLONG));
+  }
+
+  // 12. Null AddressSpace returns ENOMEM for non-zero Len and 0 for Len == 0.
+  FEXWasm::SetGuestMemoryLockTestAddressSpace(nullptr);
+  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0x1000) == Err(ENOMEM));
+  assert(FEXWasmGuestMlock64(&Frame, 0x10000, 0) == 0);
 
   return 0;
 }
