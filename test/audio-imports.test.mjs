@@ -929,3 +929,31 @@ test("AudioImports unaligned DataView fallback wraps uint32 2^32 across non-pow2
     else globalThis.AudioContext = origAudioCtx;
   }
 });
+
+test("AudioImports forwards WebAudioPlayer queuedFrames and underruns via getStats() and defers u8View", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  let mockPlayerStats = { streams: 1, queuedFrames: 1024, underruns: 2, underrunFrames: 256 };
+  const audio = createAudioImports({
+    memory,
+    player: { getStats: () => mockPlayerStats },
+    onPcmChunk: () => {},
+  });
+  const api = audio.imports.fex_audio_v1;
+  const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  assert.ok(h > 0);
+  writeRingBytes(memory, 4096, 256, new Uint8Array(16));
+  assert.equal(api.stream_write_notify(h, 16), 16);
+
+  assert.deepEqual(audio.getStats(), {
+    streams: 1,
+    retired: false,
+    queuedFrames: 1024,
+    underruns: 2,
+    underrunFrames: 256,
+  });
+
+  mockPlayerStats = { streams: 0, queuedFrames: 0, underruns: 2, underrunFrames: 256 };
+  assert.equal(audio.getStats().queuedFrames, 0);
+  audio.retire();
+  assert.equal(audio.getStats().retired, true);
+});

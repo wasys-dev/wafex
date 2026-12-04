@@ -70,6 +70,8 @@ export function createAudioImports(options) {
     onPcmChunk,
     onStreamPause,
     onStreamClose,
+    player,
+    getPlayerStats,
     maxStreams = 16,
   } = options || {};
 
@@ -117,7 +119,7 @@ export function createAudioImports(options) {
     stream.hdrU32 = (stream.ringOffset & 3) === 0 ? new Uint32Array(buffer, stream.ringOffset, 8) : null;
     stream.hdrView = stream.hdrU32 ? null : new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
     stream.dataView = null;
-    stream.u8View = new Uint8Array(buffer);
+    stream.u8View = null;
     stream.i16View =
       stream.format === FexAudioFormat.S16LE && (buffer.byteLength & 1) === 0
         ? new Int16Array(buffer)
@@ -490,7 +492,7 @@ export function createAudioImports(options) {
       const dataBase = stream.dataBase;
       const start = stream.isPow2Cap ? (readPos & stream.capMask) : ((readPos % stream.capacityBytes) >>> 0);
       const firstLen = Math.min(bytesRead, stream.capacityBytes - start);
-      const u8 = stream.u8View;
+      const u8 = stream.u8View || (stream.u8View = new Uint8Array(buffer));
       pcm.set(u8.subarray(dataBase + start, dataBase + start + firstLen), 0);
       if (firstLen < bytesRead) {
         const secondLen = bytesRead - firstLen;
@@ -551,6 +553,24 @@ export function createAudioImports(options) {
       };
     },
     consumeFrames,
+    getStats() {
+      const pStats =
+        typeof getPlayerStats === "function"
+          ? getPlayerStats()
+          : player && typeof player.getStats === "function"
+            ? player.getStats()
+            : null;
+      const out = {
+        streams: streams.size,
+        retired,
+      };
+      if (pStats && typeof pStats === "object") {
+        if (typeof pStats.queuedFrames === "number") out.queuedFrames = pStats.queuedFrames;
+        if (typeof pStats.underruns === "number") out.underruns = pStats.underruns;
+        if (typeof pStats.underrunFrames === "number") out.underrunFrames = pStats.underrunFrames;
+      }
+      return out;
+    },
     retire,
     close: retire,
   };

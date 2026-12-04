@@ -126,6 +126,7 @@ def _extract_code_cache_peaks(
     cc_summary: object,
 ) -> dict[str, object]:
     entries: list[dict[str, object]] = []
+    seen_entry_ids: set[int] = set()
     for candidate in (
         summary.get("codeCacheStats"),
         summary.get("code_cache_stats"),
@@ -133,9 +134,14 @@ def _extract_code_cache_peaks(
         cc_summary,
     ):
         if isinstance(candidate, dict):
-            entries.append(candidate)
+            if id(candidate) not in seen_entry_ids:
+                seen_entry_ids.add(id(candidate))
+                entries.append(candidate)
         elif isinstance(candidate, list):
-            entries.extend(e for e in candidate if isinstance(e, dict))
+            for e in candidate:
+                if isinstance(e, dict) and id(e) not in seen_entry_ids:
+                    seen_entry_ids.add(id(e))
+                    entries.append(e)
     rounds = summary.get("rounds")
     if isinstance(rounds, list):
         for r in rounds:
@@ -143,13 +149,23 @@ def _extract_code_cache_peaks(
                 continue
             r_cc = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
             if isinstance(r_cc, dict):
-                entries.append(r_cc)
+                if id(r_cc) not in seen_entry_ids:
+                    seen_entry_ids.add(id(r_cc))
+                    entries.append(r_cc)
             elif isinstance(r_cc, list):
-                entries.extend(e for e in r_cc if isinstance(e, dict))
+                for e in r_cc:
+                    if isinstance(e, dict) and id(e) not in seen_entry_ids:
+                        seen_entry_ids.add(id(e))
+                        entries.append(e)
 
     hit_rates: list[float] = []
     lazy_mats: list[int] = []
+    lazy_ms: list[float] = []
+    compile_ms: list[float] = []
     retained: list[int] = []
+    gc_nudges: list[int] = []
+    gc_uncollected: list[int] = []
+    gc_idle_drops: list[int] = []
     for e in entries:
         hr = e.get("hitRate")
         if isinstance(hr, (int, float)) and not isinstance(hr, bool):
@@ -157,17 +173,44 @@ def _extract_code_cache_peaks(
         lm = e.get("lazyMaterializations")
         if isinstance(lm, (int, float)) and not isinstance(lm, bool):
             lazy_mats.append(int(lm))
+        lms = e.get("lazyMaterializeMs")
+        if isinstance(lms, (int, float)) and not isinstance(lms, bool):
+            lazy_ms.append(float(lms))
+        cms = e.get("totalCompileMs")
+        if isinstance(cms, (int, float)) and not isinstance(cms, bool):
+            compile_ms.append(float(cms))
         rb = e.get("retainedBytes")
         if isinstance(rb, (int, float)) and not isinstance(rb, bool):
             retained.append(int(rb))
+        gs = e.get("gcStats")
+        if isinstance(gs, dict):
+            if isinstance(gs.get("nudges"), (int, float)) and not isinstance(gs.get("nudges"), bool):
+                gc_nudges.append(int(gs["nudges"]))
+            if isinstance(gs.get("uncollected"), (int, float)) and not isinstance(gs.get("uncollected"), bool):
+                gc_uncollected.append(int(gs["uncollected"]))
+            if isinstance(gs.get("idleModuleDrops"), (int, float)) and not isinstance(gs.get("idleModuleDrops"), bool):
+                gc_idle_drops.append(int(gs["idleModuleDrops"]))
 
     out: dict[str, object] = {}
     if hit_rates:
         out["max_hit_rate"] = round(max(hit_rates), 4)
     if lazy_mats:
         out["max_lazy_materializations"] = max(lazy_mats)
+    if lazy_ms:
+        out["max_lazy_materialize_ms"] = round(max(lazy_ms), 2)
+    if compile_ms:
+        out["total_compile_ms"] = round(sum(compile_ms), 2)
     if retained:
         out["retained_bytes_mib"] = round(max(retained) / (1024 * 1024), 2)
+    if gc_nudges or gc_uncollected or gc_idle_drops:
+        gc_out: dict[str, int] = {}
+        if gc_nudges:
+            gc_out["nudges"] = max(gc_nudges)
+        if gc_uncollected:
+            gc_out["uncollected"] = max(gc_uncollected)
+        if gc_idle_drops:
+            gc_out["idleModuleDrops"] = max(gc_idle_drops)
+        out["gc_stats"] = gc_out
     return out
 
 
@@ -1067,6 +1110,9 @@ def _format_cc_peaks_cell(row: dict[str, object]) -> str:
     ret = row.get("retained_bytes_mib")
     if isinstance(ret, (int, float)) and not isinstance(ret, bool):
         parts.append(f"ret={ret:.2f}MiB")
+    gs = row.get("gc_stats")
+    if isinstance(gs, dict) and gs:
+        parts.append(f"gc={gs.get('nudges', 0)}/{gs.get('uncollected', 0)}/{gs.get('idleModuleDrops', 0)}")
     return "/".join(parts) if parts else "-"
 
 
