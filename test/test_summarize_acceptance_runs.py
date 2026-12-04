@@ -109,6 +109,86 @@ class SummarizeAcceptanceRunsTests(unittest.TestCase):
             self.assertIn("/reb=2/mod=1200/1", md)
             self.assertIn("4124/210(+86) MiB", md)
 
+    def test_surfaces_audio_frames_whdr_done_wait_ms_and_cube_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            aud_path = Path(td) / "audio-probe.json"
+            d9_path = Path(td) / "d3d9-cube.json"
+            d11_path = Path(td) / "d3d11-cube.json"
+            aud_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "accept",
+                        "profile": "audio-probe",
+                        "ok": True,
+                        "app_exit": 0,
+                        "rounds_count": 1,
+                        "gpu_presents": 0,
+                        "audio_summary": {
+                            "state": "running",
+                            "audio_frames": 5292,
+                            "whdr_done": True,
+                            "wait_ms": 340,
+                        },
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "app_exit": 0,
+                                "markers": ["AUDIO_PROBE_OPEN_OK", "AUDIO_PROBE_WRITE_OK", "AUDIO_PROBE_OK"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            d9_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "accept",
+                        "profile": "d3d9-cube",
+                        "ok": True,
+                        "app_exit": 0,
+                        "rounds_count": 1,
+                        "gpu_presents": 10,
+                        "dynamicVb": True,
+                        "rounds": [{"round": 1, "app_exit": 0, "gpu_presents": 10, "nonBgCount": 12100}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            d11_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "accept",
+                        "profile": "d3d11-cube",
+                        "ok": True,
+                        "app_exit": 0,
+                        "rounds_count": 1,
+                        "gpu_presents": 10,
+                        "bc3": True,
+                        "rounds": [{"round": 1, "app_exit": 0, "gpu_presents": 10, "nonBgCount": 36269}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            entries = [
+                MOD.load_summary_entry(str(aud_path)),
+                MOD.load_summary_entry(str(d9_path)),
+                MOD.load_summary_entry(str(d11_path)),
+            ]
+            agg = MOD.summarize_runs(entries)
+            rows = {r["profile"]: r for r in agg["rows"]}
+
+            aud = rows["audio-probe"]
+            self.assertEqual(aud["audio_frames"], 5292)
+            self.assertIs(aud["whdr_done"], True)
+            self.assertEqual(aud["audio_wait_ms"], 340)
+
+            md = MOD.format_markdown_report(entries)
+            self.assertIn("open/write/whdr=1/ok/frames=5292/wait=340ms", md)
+            self.assertIn("d3d9-cube:PASS(presents=10,nonBg=12100,dynamicVb)", md)
+            self.assertIn("d3d11-cube:PASS(presents=10,nonBg=36269,bc3)", md)
+
 
 if __name__ == "__main__":
     unittest.main()

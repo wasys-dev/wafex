@@ -607,10 +607,14 @@ def _extract_audio_probe_info(summary: dict[str, object]) -> dict[str, object] |
         seen = True
     if isinstance(summary.get("audio_summary"), dict) and summary["audio_summary"]:
         audio_summary = dict(summary["audio_summary"])
+        if "audio_frames" in audio_summary and "frames" not in audio_summary:
+            audio_summary["frames"] = audio_summary["audio_frames"]
         seen = True
     if isinstance(summary.get("whdr_done"), bool):
         whdr_done = summary["whdr_done"]
         seen = True
+    elif audio_summary is not None and isinstance(audio_summary.get("whdr_done"), bool):
+        whdr_done = audio_summary["whdr_done"]
 
     rounds = summary.get("rounds")
     if isinstance(rounds, list):
@@ -830,6 +834,16 @@ def extract_run_row(
     audio_info = _extract_audio_probe_info(summary)
     if audio_info is not None:
         row["audio_probe"] = audio_info
+        if audio_info.get("whdr_done") is not None:
+            row["whdr_done"] = audio_info["whdr_done"]
+        aud_sum = audio_info.get("audio_summary")
+        if isinstance(aud_sum, dict):
+            aud_frames = aud_sum.get("frames", aud_sum.get("audio_frames"))
+            if isinstance(aud_frames, (int, float)) and not isinstance(aud_frames, bool):
+                row["audio_frames"] = int(aud_frames)
+            aud_wait = aud_sum.get("wait_ms")
+            if isinstance(aud_wait, (int, float)) and not isinstance(aud_wait, bool):
+                row["audio_wait_ms"] = int(aud_wait) if isinstance(aud_wait, int) else float(aud_wait)
     sp = summary.get("startup_split") if isinstance(summary.get("startup_split"), dict) else summary.get("startupSplit")
     if isinstance(sp, dict) and sp:
         row["startup_split"] = dict(sp)
@@ -1291,10 +1305,13 @@ def _format_audio_probe_cell(audio: object) -> str:
         parts.append("ok")
     summary_dict = audio.get("audio_summary")
     if isinstance(summary_dict, dict):
-        if "frames" in summary_dict:
-            parts.append(f"frames={summary_dict['frames']}")
+        frames_val = summary_dict.get("frames", summary_dict.get("audio_frames"))
+        if frames_val is not None:
+            parts.append(f"frames={frames_val}")
         elif "state" in summary_dict:
             parts.append(f"state={summary_dict['state']}")
+        if summary_dict.get("wait_ms") is not None:
+            parts.append(f"wait={summary_dict['wait_ms']}ms")
     elif isinstance(audio.get("audio_status"), str) and audio["audio_status"] and not parts:
         parts.append(audio["audio_status"])
     return "/".join(parts) if parts else "-"
