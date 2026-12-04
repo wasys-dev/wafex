@@ -43,6 +43,9 @@
 #include <vector>
 
 namespace FEX::HLE {
+#if defined(ARCHITECTURE_wasm64)
+void FEXWasmFlushDeferredHostSignalMask();
+#endif
 namespace {
 
 using ForkWipeRange = FEXCore::CPU::WasmGuestAddressSpace::ForkWipeRange;
@@ -65,14 +68,6 @@ constinit thread_local WasmForkStack ActiveForkStack {};
 std::uint64_t ErrorResult(int Error) {
   return static_cast<std::uint64_t>(-Error);
 }
-
-#if defined(ARCHITECTURE_wasm64)
-} // namespace
-namespace FEX::HLE {
-void FEXWasmFlushDeferredHostSignalMask();
-}
-namespace {
-#endif
 
 void FlushDeferredHostSignalMask() {
 #if defined(ARCHITECTURE_wasm64)
@@ -774,11 +769,11 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
       }
       return LaunchBorrowedChild(Frame, GuestStackPointer, /*PrivateCopy=*/true, Flags, Args.child_tid);
     }
-#endif
     if (ShouldTraceFork()) {
       std::fprintf(stderr, "[fex-fork] TryWasmGuestFork: type=%d flags=0x%llx multithreaded -> EOPNOTSUPP\n",
                    static_cast<int>(Clone.Type), static_cast<unsigned long long>(Flags));
     }
+#endif
     return ErrorResult(EOPNOTSUPP);
   }
 
