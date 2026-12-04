@@ -205,7 +205,9 @@ bool SignalDelegator::HandleWasmGuestFault(FEXCore::Core::InternalThreadState* T
     // matching grow-down VMA. Clear it before restoring host signals, then let
     // the dispatcher retry the same guest instruction.
     ClearFault.Clear();
-    ApplyHostSignalMask(PreviousHostMask);
+    if (PreviousHostMask != UINT64_MAX) {
+      ApplyHostSignalMask(PreviousHostMask);
+    }
     return true;
   }
 #endif
@@ -215,7 +217,9 @@ bool SignalDelegator::HandleWasmGuestFault(FEXCore::Core::InternalThreadState* T
     // A borrowed child must not enter handlers owned by its suspended parent.
     // The dispatcher observes its stopped state after this safe boundary.
     ClearFault.Clear();
-    ApplyHostSignalMask(PreviousHostMask);
+    if (PreviousHostMask != UINT64_MAX) {
+      ApplyHostSignalMask(PreviousHostMask);
+    }
     return true;
   }
 #endif
