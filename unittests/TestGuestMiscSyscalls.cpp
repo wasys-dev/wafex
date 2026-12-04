@@ -507,6 +507,21 @@ int main() {
     assert(TimerFDSrc.find("FitsGuestRange32") != std::string::npos);
     assert(TimerFDSrc.find("sizeof(GuestItimerspec64) == 32") != std::string::npos);
     assert(TimerFDSrc.find("sizeof(GuestItimerspec32) == 16") != std::string::npos);
+
+    // 19. GuestFileAttributes and GuestFilePosition use stack/fixed-width paths and guard Frame/user copies without heap allocations.
+    const std::string AttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileAttributes.cpp");
+    assert(AttrSrc.find("std::malloc") == std::string::npos);
+    assert(AttrSrc.find("std::vector") == std::string::npos);
+    assert(AttrSrc.find("char HostPath[PATH_MAX];") != std::string::npos);
+    assert(AttrSrc.find("FEXWasmCopyGuestPath") != std::string::npos);
+    assert(AttrSrc.find("if (Frame == nullptr)") != std::string::npos);
+
+    const std::string PosSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilePosition.cpp");
+    assert(PosSrc.find("std::malloc") == std::string::npos);
+    assert(PosSrc.find("std::vector") == std::string::npos);
+    assert(PosSrc.find("sizeof(off_t) == sizeof(std::int64_t)") != std::string::npos);
+    assert(PosSrc.find("if (Frame == nullptr)") != std::string::npos);
+    assert(PosSrc.find("FEXWasmCopyToUser") != std::string::npos);
   }
 
   return 0;
