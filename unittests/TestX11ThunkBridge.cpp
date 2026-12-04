@@ -238,6 +238,11 @@ int main() {
   std::memset(&ev, 0xA5, sizeof(ev));
   CHECK(fex_XPending(dpy2) == 0);
   CHECK(fex_XNextEvent(dpy2, &ev) == 0 && ev.type == 0);
+  CHECK(fex_XCreateSimpleWindow(dpy2, 0, 0, 0, 0, 100, 0, 0, 0) == 0);
+  CHECK(fex_XCreateSimpleWindow(dpy2, 0, 0, 0, 100, 0, 0, 0, 0) == 0);
+  CHECK(fex_XCreateSimpleWindow(dpy2, 0, 0, 0, 65536u, 65536u, 0, 0, 0) == 0);
+  CHECK(fex_XCreateSimpleWindow(dpy2, 0, 0, 0, 0x20000000u, 1u, 0, 0, 0) == 0);
+  CHECK(fex_XResizeWindow(dpy2, 1, 65536u, 65536u) == 0);
   fex_XCloseDisplay(dpy2);
 
   return 0;
