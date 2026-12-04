@@ -289,6 +289,7 @@ export function evaluateBrowserEnvironment(snapshot, options = {}) {
       webgl2: formatWebGl2Summary(webgl2),
       opfs: opfs ? (opfs.supported ? "ready" : "unavailable") : "unknown",
       crossOriginIsolated: Boolean(snap.crossOriginIsolated),
+      hasSharedArrayBuffer: Boolean(snap.hasSharedArrayBuffer),
       wasm64Shared: Boolean(snap.hasWasm64Shared),
     },
   };
@@ -549,7 +550,11 @@ function probeAudio() {
   const hasAudioContext = typeof AudioCtx === "function";
   const hasAudioWorklet =
     typeof globalThis.AudioWorkletNode === "function" ||
-    Boolean(AudioCtx?.prototype && "audioWorklet" in AudioCtx.prototype);
+    Boolean(
+      AudioCtx?.prototype &&
+        typeof AudioCtx.prototype === "object" &&
+        "audioWorklet" in AudioCtx.prototype,
+    );
   return {
     hasAudioContext,
     hasAudioWorklet,
@@ -614,10 +619,14 @@ export function renderEnvDiagnosticsBanner(container, report) {
 
   const summaryText = document.createElement("span");
   const featuresSuffix = report.summary?.webgpuFeatures ? ` (${report.summary.webgpuFeatures})` : "";
+  const wasmSabReady =
+    Boolean(report.summary?.wasm64Shared) &&
+    Boolean(report.summary?.crossOriginIsolated) &&
+    report.summary?.hasSharedArrayBuffer !== false;
   summaryText.textContent =
     `WebGPU: ${report.summary?.webgpu ?? "unknown"}${featuresSuffix} | ` +
     `WebGL2: ${report.summary?.webgl2 ?? "unknown"} | ` +
-    `Wasm64+SAB: ${report.summary?.wasm64Shared && report.summary?.crossOriginIsolated ? "ready" : "missing"}`;
+    `Wasm64+SAB: ${wasmSabReady ? "ready" : "missing"}`;
   header.appendChild(summaryText);
   container.appendChild(header);
 
