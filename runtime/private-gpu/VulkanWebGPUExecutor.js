@@ -1549,6 +1549,8 @@ export function createVulkanWebGPUExecutor({
   const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
   const cmdBoundIndexBuffer = { buf: null, bufferId: 0, indexFormat: null, offset: 0 };
   const dynOffsetScratch = [0];
+  const cmdViewportScratch = { x: 0, y: 0, width: 0, height: 0, minDepth: 0, maxDepth: 1 };
+  const cmdScissorScratch = { x: 0, y: 0, width: 0, height: 0 };
   const dynamicState = {
     cullMode: null,
     frontFace: null,
@@ -5072,7 +5074,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (buf) {
             let offset = Number.isFinite(cmd.offsetBytes) ? Math.max(0, Math.trunc(cmd.offsetBytes)) : 0;
             offset = offset - (offset % 4);
-            cmdBoundVertexBuffers.set(slot, { buf, offset, bufferId: cmd.bufferId });
+            const prevCmdVb = cmdBoundVertexBuffers.get(slot);
+            if (prevCmdVb) {
+              prevCmdVb.buf = buf;
+              prevCmdVb.offset = offset;
+              prevCmdVb.bufferId = cmd.bufferId;
+            } else {
+              cmdBoundVertexBuffers.set(slot, { buf, offset, bufferId: cmd.bufferId });
+            }
             if (renderPass) {
               const cached = passLastVertexBuffers.get(slot);
               if (cached) {
@@ -5185,14 +5194,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT_WITH_COUNT && cmd.count === 0) {
             break;
           }
-          cmdViewport = {
-            x: cmd.x,
-            y: cmd.y,
-            width: cmd.width,
-            height: cmd.height,
-            minDepth: cmd.minDepth,
-            maxDepth: cmd.maxDepth,
-          };
+          cmdViewportScratch.x = cmd.x;
+          cmdViewportScratch.y = cmd.y;
+          cmdViewportScratch.width = cmd.width;
+          cmdViewportScratch.height = cmd.height;
+          cmdViewportScratch.minDepth = cmd.minDepth;
+          cmdViewportScratch.maxDepth = cmd.maxDepth;
+          cmdViewport = cmdViewportScratch;
           if (renderPass) applyViewportToPass(renderPass, cmdViewport);
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR:
@@ -5200,7 +5208,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR_WITH_COUNT && cmd.count === 0) {
             break;
           }
-          cmdScissor = { x: cmd.x, y: cmd.y, width: cmd.width, height: cmd.height };
+          cmdScissorScratch.x = cmd.x;
+          cmdScissorScratch.y = cmd.y;
+          cmdScissorScratch.width = cmd.width;
+          cmdScissorScratch.height = cmd.height;
+          cmdScissor = cmdScissorScratch;
           if (renderPass) applyScissorToPass(renderPass, cmdScissor);
           break;
         case FexGpuVulkanOpcode.VK_CMD_DISPATCH:
@@ -6351,6 +6363,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             state.didDrawSincePush = false;
           }
           const dstOffset = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
+          if (dstOffset >= 65536) break;
           const rawDataLen = cmd.data?.byteLength ?? (Number.isFinite(cmd.dataBytes) ? Math.max(0, Math.trunc(cmd.dataBytes)) : 0);
           const endByte = Math.min(65536, dstOffset + rawDataLen);
           const copyLen = Math.max(0, endByte - dstOffset);
@@ -6362,7 +6375,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             state.shadowPushData = grown;
           }
           if (copyLen > 0 && cmd.data) {
-            shadowPushData.set(cmd.data.subarray(0, copyLen), dstOffset);
+            shadowPushData.set(
+              copyLen === cmd.data.byteLength ? cmd.data : cmd.data.subarray(0, copyLen),
+              dstOffset,
+            );
           }
           if (endByte > shadowPushLen) {
             shadowPushLen = endByte;
