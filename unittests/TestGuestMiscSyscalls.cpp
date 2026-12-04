@@ -217,6 +217,10 @@ int main() {
     struct epoll_event* BigEvents = FEX::HLE::EpollInternal::SelectGuestEpollBuffer(
       FEX::HLE::EpollInternal::kGuestEpollStackEventCount + 1, StackEvents, FEX::HLE::EpollInternal::kGuestEpollStackEventCount, HeapEvents);
     assert(BigEvents != nullptr && BigEvents != StackEvents && HeapEvents.get() == BigEvents);
+
+    assert(FEX::HLE::EpollInternal::SelectGuestEpollBuffer(
+             std::numeric_limits<std::size_t>::max(), StackEvents, FEX::HLE::EpollInternal::kGuestEpollStackEventCount, HeapEvents) ==
+           nullptr);
   }
 
   // 9. GuestTimeValidation fast-fail clock-id and timespec checks.
