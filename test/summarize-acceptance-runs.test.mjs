@@ -2757,3 +2757,60 @@ test("summarize-acceptance-runs.py extracts gcStats, max_lazy_materialize_ms, an
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py extracts hostHydrateStats sharedHits, compiledModuleShares, and compiledModuleFallbacks", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-mod-share-"));
+  try {
+    const jsonPath = path.join(dir, "w197-mod-share.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        mode: "accept",
+        profile: "d3d11-scene",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 9,
+        codeCacheStats: [
+          {
+            round: 1,
+            phase: "live",
+            hits: 4800000,
+            misses: 1000,
+            entries: 24576,
+            hydratedEntries: 24576,
+            hostHydrateStats: {
+              requests: 23,
+              idbReads: 1,
+              sharedHits: 22,
+              ttlEvictions: 0,
+              packedRebuilds: 1,
+              compiledModuleShares: 1200,
+              compiledModuleFallbacks: 2,
+              lastRowCount: 24576,
+              lastHydrateMs: 450.0,
+            },
+          },
+        ],
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 9 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync("python3", [SUMMARIZE_PY, jsonPath, "--markdown-out", mdOut, "--out-json", jsonOut], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.host_hydrate_shared_hits, 22);
+    assert.equal(row.host_hydrate_packed_rebuilds, 1);
+    assert.equal(row.host_hydrate_compiled_module_shares, 1200);
+    assert.equal(row.host_hydrate_compiled_module_fallbacks, 2);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| 23\/1\/22\/24576r\/450ms\/ttl=0\/reb=1\/mod=1200\/2 \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -758,8 +758,11 @@ def extract_run_row(
         row["hostHydrateStats"] = dict(hh_stats)
         for hh_src, row_dst in (
             ("idbReads", "host_hydrate_idb_reads"),
+            ("sharedHits", "host_hydrate_shared_hits"),
             ("ttlEvictions", "host_hydrate_ttl_evictions"),
             ("packedRebuilds", "host_hydrate_packed_rebuilds"),
+            ("compiledModuleShares", "host_hydrate_compiled_module_shares"),
+            ("compiledModuleFallbacks", "host_hydrate_compiled_module_fallbacks"),
         ):
             val = hh_stats.get(hh_src)
             if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -1174,6 +1177,14 @@ def _format_host_hydrate_cell(hh: object) -> str:
     reb = hh.get("packedRebuilds")
     if isinstance(reb, (int, float)) and not isinstance(reb, bool):
         out += f"/reb={int(reb)}"
+    mod_sh = hh.get("compiledModuleShares")
+    mod_fb = hh.get("compiledModuleFallbacks")
+    if (isinstance(mod_sh, (int, float)) and not isinstance(mod_sh, bool)) or (
+        isinstance(mod_fb, (int, float)) and not isinstance(mod_fb, bool)
+    ):
+        sh_v = int(mod_sh) if isinstance(mod_sh, (int, float)) and not isinstance(mod_sh, bool) else 0
+        fb_v = int(mod_fb) if isinstance(mod_fb, (int, float)) and not isinstance(mod_fb, bool) else 0
+        out += f"/mod={sh_v}/{fb_v}"
     return out
 
 
