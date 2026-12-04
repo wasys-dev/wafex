@@ -74,7 +74,7 @@ def main() -> None:
     parser.add_argument("--bcn", action="store_true", help="Sample 64x64 DXGI_FORMAT_BC1_UNORM compressed texture on background cube")
     parser.add_argument("--bc3", action="store_true", help="Sample 64x64 DXGI_FORMAT_BC3_UNORM compressed texture on background cube")
     parser.add_argument("--interactive", action="store_true", help="Wait for external keyboard/mouse input and visibly update clear color + cube pose")
-    parser.add_argument("--interactive-wait-ms", type=int, default=15000, help="Timeout in ms waiting for external input in --interactive mode (default: 15000)")
+    parser.add_argument("--interactive-wait-ms", type=int, default=45000, help="Timeout in ms waiting for external input in --interactive mode (default: 45000)")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()

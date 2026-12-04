@@ -3841,14 +3841,30 @@ with contextlib.redirect_stdout(buf):
         cdp_session=cdp,
         page=FakePage(True),
     )
-print(json.dumps({"dispatched": dispatched, "attempts": attempts, "pushes": pushes, "calls": len(cdp.calls), "skipped_other": skipped_other, "logs": buf.getvalue()}))
+    scene_attempts = {}
+    scene_pushes = {}
+    dispatched_scene = mod.maybe_dispatch_input_probe(
+        profile="d3d11-scene",
+        interactive=True,
+        done_count=0,
+        console_lines=["DX11_SCENE_FRAME0_OK", "DX11_SCENE_INTERACTIVE_READY"],
+        round_console_start=0,
+        injected_attempts=scene_attempts,
+        last_push_count_by_round=scene_pushes,
+        not_ready_logged_rounds=set(),
+        cdp_session=cdp,
+        page=FakePage(True),
+    )
+print(json.dumps({"dispatched": dispatched, "attempts": attempts, "pushes": pushes, "calls": len(cdp.calls), "skipped_other": skipped_other, "dispatched_scene": dispatched_scene, "scene_attempts": scene_attempts, "logs": buf.getvalue()}))
 `;
   const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
   assert.equal(data.dispatched, true);
   assert.equal(data.attempts["1"], 1);
   assert.equal(data.pushes["1"], 5);
-  assert.equal(data.calls, 5);
+  assert.equal(data.calls, 10);
   assert.equal(data.skipped_other, false);
+  assert.equal(data.dispatched_scene, true);
+  assert.equal(data.scene_attempts["1"], 1);
   assert.match(data.logs, /INPUT_PROBE_CDP_DISPATCHED round=1 attempt=1 pushCount=5 pushDelta=5 ringCount=1/);
 
   const accSrc = fs.readFileSync(ACCEPTANCE_PY, "utf8");

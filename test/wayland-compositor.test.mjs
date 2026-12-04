@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 
 import {
+  DOM_CODE_TO_EVDEV,
   WL_SHM_FORMAT_ABGR8888,
   WL_SHM_FORMAT_ARGB8888,
   attachDisplayInput,
@@ -763,5 +765,138 @@ test("attachDisplayInput wires DOM key/mouse events on #fex-display to WaylandCo
   bridge.detach();
   assert.equal(canvasListeners.size, 0);
   assert.equal(winListeners.size, 0);
+  compositor.destroy();
+});
+
+test("WaylandCompositor auto-enters foreground xdg_toplevel on first key or pointer event when unfocused", () => {
+  const kbdEvents = [];
+  const ptrEvents = [];
+  const compositor = createWaylandCompositor({
+    onKeyboardEvent: (ev) => kbdEvents.push(ev),
+    onPointerEvent: (ev) => ptrEvents.push(ev),
+  });
+
+  const sid1 = compositor.createSurface();
+  const xdg1 = compositor.getXdgSurface(sid1);
+  compositor.getToplevel(xdg1);
+
+  const sid2 = compositor.createSurface();
+  const xdg2 = compositor.getXdgSurface(sid2);
+  compositor.getToplevel(xdg2);
+
+  assert.equal(compositor.seat.keyboardFocus, 0);
+  assert.equal(compositor.seat.pointerFocus, 0);
+
+  // Keyboard press before clicking canvas auto-enters foreground xdg_toplevel (sid2)
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 1, keyOrButton: 30, modifiers: 0 });
+  compositor.dispatchInputEvent({ type: 3, timestampMs: 2, keyOrButton: 30, modifiers: 0 });
+  assert.equal(compositor.seat.keyboardFocus, sid2);
+  assert.deepEqual(
+    kbdEvents.map((e) => [e.kind, e.surfaceId, e.key, e.state]),
+    [
+      ["enter", sid2, undefined, undefined],
+      ["key", sid2, 30, 1],
+      ["key", sid2, 30, 0],
+    ],
+  );
+
+  // Pointer motion/button before pointer_enter auto-enters foreground xdg_toplevel (sid2)
+  compositor.dispatchInputEvent({ type: 4, timestampMs: 3, x: 42, y: 84 });
+  compositor.dispatchInputEvent({ type: 5, timestampMs: 4, keyOrButton: 1, x: 42, y: 84 });
+  assert.equal(compositor.seat.pointerFocus, sid2);
+  assert.deepEqual(
+    ptrEvents.map((e) => [e.kind, e.surfaceId, e.x, e.y]),
+    [
+      ["enter", sid2, 42, 84],
+      ["motion", sid2, 42, 84],
+      ["button", sid2, 42, 84],
+    ],
+  );
+
+  compositor.destroy();
+});
+
+test("DOM_CODE_TO_EVDEV, attachDisplayInput, and fex-browser-runner map Space/Escape/Enter/Arrows/WASD and scaled multi-window mouse coords", () => {
+  const expectedCodes = {
+    Space: 57,
+    Escape: 1,
+    Enter: 28,
+    ArrowUp: 103,
+    ArrowLeft: 105,
+    ArrowRight: 106,
+    ArrowDown: 108,
+    KeyW: 17,
+    KeyA: 30,
+    KeyS: 31,
+    KeyD: 32,
+  };
+  for (const [code, evdev] of Object.entries(expectedCodes)) {
+    assert.equal(DOM_CODE_TO_EVDEV[code], evdev, `DOM_CODE_TO_EVDEV.${code}`);
+  }
+
+  const runnerHtml = fs.readFileSync(
+    new URL("./fex-browser-runner.html", import.meta.url),
+    "utf8",
+  );
+  for (const [code, evdev] of Object.entries(expectedCodes)) {
+    assert.match(runnerHtml, new RegExp(`\\b${code}:\\s*${evdev}\\b`));
+  }
+  assert.match(runnerHtml, /attachCanvasInputListeners\(\s*multiWinContainer,/);
+
+  const kbdEvents = [];
+  const ptrEvents = [];
+  const ringEvents = [];
+  const compositor = createWaylandCompositor({
+    onKeyboardEvent: (ev) => kbdEvents.push(ev),
+    onPointerEvent: (ev) => ptrEvents.push(ev),
+  });
+  const sid = compositor.createSurface();
+  const xdg = compositor.getXdgSurface(sid);
+  compositor.getToplevel(xdg);
+
+  const canvasListeners = new Map();
+  const winListeners = new Map();
+  const mockCanvas = {
+    width: 256,
+    height: 256,
+    // Simulate a second multi-window canvas at (300, 80) scaled down to 128x128 CSS px
+    getBoundingClientRect: () => ({ left: 300, top: 80, width: 128, height: 128 }),
+    focus: () => {},
+    addEventListener: (t, fn) => canvasListeners.set(t, fn),
+    removeEventListener: (t) => canvasListeners.delete(t),
+  };
+  const mockWindow = {
+    addEventListener: (t, fn) => winListeners.set(t, fn),
+    removeEventListener: (t) => winListeners.delete(t),
+  };
+
+  const bridge = attachDisplayInput(mockCanvas, {
+    compositor,
+    windowTarget: mockWindow,
+    pushToRing: (ev) => ringEvents.push(ev),
+  });
+
+  for (const code of Object.keys(expectedCodes)) {
+    winListeners.get("keydown")({ code });
+  }
+  assert.deepEqual(
+    kbdEvents.filter((e) => e.kind === "key").map((e) => [e.surfaceId, e.key, e.state]),
+    Object.values(expectedCodes).map((evdev) => [sid, evdev, 1]),
+  );
+
+  // (300 + 32, 80 + 64) in 128x128 CSS -> (64, 128) in 256x256 canvas
+  canvasListeners.get("mousemove")({ clientX: 332, clientY: 144, movementX: 2, movementY: 4 });
+  canvasListeners.get("mousedown")({ clientX: 332, clientY: 144, button: 0 });
+  assert.deepEqual(
+    ptrEvents.map((e) => [e.kind, e.surfaceId, e.x, e.y, e.button]),
+    [
+      ["enter", sid, 64, 128, undefined],
+      ["motion", sid, 64, 128, undefined],
+      ["button", sid, 64, 128, 1],
+    ],
+  );
+  assert.equal(ringEvents.at(-1).keyOrButton, 1);
+
+  bridge.detach();
   compositor.destroy();
 });
