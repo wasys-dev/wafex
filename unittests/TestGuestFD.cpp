@@ -177,6 +177,18 @@ int main() {
     assert(FileTransferSrc.find("if (Frame == nullptr)") != std::string::npos);
     assert(FileTransferSrc.find("if (Length == 0)") != std::string::npos);
     assert(FileTransferSrc.find("(Flags & ~SpliceFlagsAll) != 0") != std::string::npos);
+
+    // 9. GuestSocket and GuestSocketOptions enforce compat32/bounds/overflow guards.
+    const std::string SocketSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocket.cpp");
+    assert(SocketSrc.find("ClampGuestSocketIOAmount") != std::string::npos);
+    assert(SocketSrc.find("IsValidGuestSockaddrLength") != std::string::npos);
+    assert(SocketSrc.find("if (GuestCapacity < 0)") != std::string::npos);
+    assert(SocketSrc.find("std::malloc") == std::string::npos);
+
+    const std::string SockOptSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocketOptions.cpp");
+    assert(SockOptSrc.find("static_assert(sizeof(CompatSocketTimeval) == 8);") != std::string::npos);
+    assert(SockOptSrc.find("const bool CompatLengthOverflow = !Guest64Bit && Optlen > INT32_MAX - 4;") != std::string::npos);
+    assert(SockOptSrc.find("GuestOutputSize = std::min(GuestCapacity, sizeof(CompatOutput));") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);
