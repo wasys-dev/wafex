@@ -29,6 +29,11 @@ static_assert(SIOCOUTQNSD == 0x894B);
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
 }
+
+bool GuestArgumentFitsHostInt(std::uint64_t GuestArgument) noexcept {
+  return GuestArgument != 0 &&
+         GuestArgument <= static_cast<std::uint64_t>(UINTPTR_MAX) - (sizeof(int) - 1);
+}
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
@@ -54,7 +59,8 @@ FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, 
     if (Result == -1) {
       return ErrorResult(errno == 0 ? EIO : errno);
     }
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
+    if (!GuestArgumentFitsHostInt(GuestArgument) ||
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);
@@ -63,7 +69,8 @@ FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, 
   case FIOSETOWN: {
     int Value {};
     const void* Argument = reinterpret_cast<const void*>(UINTPTR_MAX);
-    if (FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) == 0) {
+    if (GuestArgumentFitsHostInt(GuestArgument) &&
+        FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) == 0) {
       Argument = &Value;
     }
     errno = 0;
