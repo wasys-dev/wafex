@@ -1525,6 +1525,13 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         rows.append(metric_row("host_hydrate_shared_hits", b_hh.get("sharedHits"), o_hh.get("sharedHits"), "hits"))
         rows.append(metric_row("host_hydrate_last_rows", b_hh.get("lastRowCount"), o_hh.get("lastRowCount"), "rows"))
         rows.append(metric_row("host_hydrate_last_ms", b_hh.get("lastHydrateMs"), o_hh.get("lastHydrateMs"), "ms"))
+        for hh_k, m_name, unit in (
+            ("packedRebuilds", "host_hydrate_packed_rebuilds", "rebuilds"),
+            ("compiledModuleShares", "host_hydrate_compiled_module_shares", "shares"),
+            ("compiledModuleFallbacks", "host_hydrate_compiled_module_fallbacks", "fallbacks"),
+        ):
+            if hh_k in b_hh or hh_k in o_hh:
+                rows.append(metric_row(m_name, b_hh.get(hh_k), o_hh.get(hh_k), unit))
     comp: dict[str, Any] = {
         "baseline": baseline.get("path", "baseline"),
         "optimized": optimized.get("path", "optimized"),
@@ -1982,12 +1989,16 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 )
                 if isinstance(r_data.get("hostHydrateStats"), dict):
                     hs = r_data["hostHydrateStats"]
-                    lines.append(
+                    hs_line = (
                         f"  - hostHydrateStats: requests=`{hs.get('requests')}`, "
                         f"idbReads=`{hs.get('idbReads')}`, sharedHits=`{hs.get('sharedHits')}`, "
                         f"lastRowCount=`{hs.get('lastRowCount')}`, lastHydrateMs=`{hs.get('lastHydrateMs')}`, "
                         f"errors=`{hs.get('errors')}`, ttlEvictions=`{hs.get('ttlEvictions')}`"
                     )
+                    for extra_k in ("packedRebuilds", "compiledModuleShares", "compiledModuleFallbacks"):
+                        if extra_k in hs:
+                            hs_line += f", {extra_k}=`{hs.get(extra_k)}`"
+                    lines.append(hs_line)
                 for idx, w in enumerate(r_data.get("workers") or [], start=1):
                     lines.append(
                         f"  - worker#{idx} (live): hits=`{w.get('hits')}`, misses=`{w.get('misses')}`, "
@@ -2103,9 +2114,19 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         o_hh = hh_comp.get("optimized") or {}
         b_reg = ", REGRESSION(live_hyd=0)" if hh_comp.get("baseline_regression") else ""
         o_reg = ", REGRESSION(live_hyd=0)" if hh_comp.get("optimized_regression") else ""
+        b_extra = "".join(
+            f", {lbl}={b_hh.get(k)}"
+            for k, lbl in (("packedRebuilds", "rebuilds"), ("compiledModuleShares", "modShares"), ("compiledModuleFallbacks", "modFallbacks"))
+            if k in b_hh
+        )
+        o_extra = "".join(
+            f", {lbl}={o_hh.get(k)}"
+            for k, lbl in (("packedRebuilds", "rebuilds"), ("compiledModuleShares", "modShares"), ("compiledModuleFallbacks", "modFallbacks"))
+            if k in o_hh
+        )
         lines.append(
-            f"- host_hydrate_stats: `req={b_hh.get('requests')}, idbReads={b_hh.get('idbReads')}, sharedHits={b_hh.get('sharedHits')}, rows={b_hh.get('lastRowCount')}, ms={b_hh.get('lastHydrateMs')}{b_reg}` -> "
-            f"`req={o_hh.get('requests')}, idbReads={o_hh.get('idbReads')}, sharedHits={o_hh.get('sharedHits')}, rows={o_hh.get('lastRowCount')}, ms={o_hh.get('lastHydrateMs')}{o_reg}`"
+            f"- host_hydrate_stats: `req={b_hh.get('requests')}, idbReads={b_hh.get('idbReads')}, sharedHits={b_hh.get('sharedHits')}, rows={b_hh.get('lastRowCount')}, ms={b_hh.get('lastHydrateMs')}{b_extra}{b_reg}` -> "
+            f"`req={o_hh.get('requests')}, idbReads={o_hh.get('idbReads')}, sharedHits={o_hh.get('sharedHits')}, rows={o_hh.get('lastRowCount')}, ms={o_hh.get('lastHydrateMs')}{o_extra}{o_reg}`"
         )
     wt_comp = comp.get("wasm_traps")
     if isinstance(wt_comp, dict):

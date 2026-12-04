@@ -1806,6 +1806,58 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["gc_uncollected"]["delta"], -35)
         self.assertEqual(rows["gc_idle_module_drops"]["delta"], -8)
 
+    def test_host_hydrate_compiled_module_shares_and_packed_rebuilds_compare(self) -> None:
+        b_log = "CODE_CACHE_STATS: " + json.dumps(
+            [
+                {
+                    "round": 1,
+                    "phase": "post-round",
+                    "entries": 24576,
+                    "hydratedEntries": 24576,
+                    "hostHydrateStats": {
+                        "requests": 23,
+                        "idbReads": 13,
+                        "sharedHits": 10,
+                        "packedRebuilds": 9,
+                        "compiledModuleShares": 0,
+                        "compiledModuleFallbacks": 0,
+                        "lastRowCount": 24576,
+                        "lastHydrateMs": 2127.0,
+                    },
+                }
+            ]
+        )
+        o_log = "CODE_CACHE_STATS: " + json.dumps(
+            [
+                {
+                    "round": 1,
+                    "phase": "post-round",
+                    "entries": 24576,
+                    "hydratedEntries": 24576,
+                    "hostHydrateStats": {
+                        "requests": 23,
+                        "idbReads": 1,
+                        "sharedHits": 22,
+                        "packedRebuilds": 1,
+                        "compiledModuleShares": 1200,
+                        "compiledModuleFallbacks": 2,
+                        "lastRowCount": 24576,
+                        "lastHydrateMs": 450.0,
+                    },
+                }
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(b_log)
+        o_rep = mod.parse_boot_log_text(o_log)
+        self.assertIn("compiledModuleShares=`1200`, compiledModuleFallbacks=`2`", mod.format_markdown_report(o_rep))
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["host_hydrate_shared_hits"]["delta"], 12)
+        self.assertEqual(rows["host_hydrate_packed_rebuilds"]["delta"], -8)
+        self.assertEqual(rows["host_hydrate_compiled_module_shares"]["delta"], 1200)
+        self.assertEqual(rows["host_hydrate_compiled_module_fallbacks"]["delta"], 2)
+        self.assertIn("rebuilds=1, modShares=1200, modFallbacks=2", mod.format_compare_markdown(comp))
+
 
 if __name__ == "__main__":
     unittest.main()
