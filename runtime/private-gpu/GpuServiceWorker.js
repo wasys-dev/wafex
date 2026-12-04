@@ -99,7 +99,11 @@ async function prewarmResources() {
                 lastDeviceLostMessage = String(info?.message || "");
                 if (prewarmedGpuDevice === dev) {
                   prewarmedGpuDevice = null;
+                  prewarmedGpuAdapter = null;
                   prewarmReason = `lost:${lastDeviceLostReason}`;
+                  try {
+                    dev.removeEventListener?.("uncapturederror", onUncapturedError);
+                  } catch {}
                 }
                 try {
                   self.postMessage({
