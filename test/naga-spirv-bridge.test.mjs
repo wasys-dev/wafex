@@ -1163,3 +1163,68 @@ test("sanitizeNonFiniteBitcastWgsl places diagnostic(off, derivative_uniformity)
   assert.ok(out3.includes("let h = 0.0h / 0.0h;"));
   assert.equal(sanitizeNonFiniteBitcastWgsl(out3), out3);
 });
+
+
+test("createIndexedDbWgslCache loadAll enforces maxEntries cap and createNagaSpirvCompiler supports clearCache()", async () => {
+  const origIdb = globalThis.indexedDB;
+  const rows = [
+    { hash: "h1", wgsl: "fn f1() {}" },
+    { hash: "h2", wgsl: "fn f2() {}" },
+    { hash: "h3", wgsl: "fn f3() {}" },
+    { hash: "h4", wgsl: "fn f4() {}" },
+  ];
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {},
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  getAll() {
+                    const r = { result: rows, onsuccess: null, onerror: null };
+                    queueMicrotask(() => r.onsuccess?.());
+                    return r;
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createIndexedDbWgslCache("w198-cap-db", { maxEntries: 2 });
+    const loaded = await cache.loadAll();
+    assert.equal(loaded, 4);
+    assert.equal(cache.size(), 2);
+    assert.equal(cache.getStats().evictions, 2);
+    assert.equal(await cache.get("h1"), undefined);
+    assert.equal(await cache.get("h3"), "fn f3() {}");
+    assert.equal(await cache.get("h4"), "fn f4() {}");
+    await cache.close();
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+
+  const compiler = createNagaSpirvCompiler(fs.readFileSync(findNagaWasmPath()));
+  const vs = compileGlslToSpirv("#version 450\nvoid main() { gl_Position = vec4(0.0); }\n", "vert");
+  compiler(vs);
+  assert.equal(compiler.getCacheStats().size, 1);
+  compiler.clearCache();
+  assert.equal(compiler.getCacheStats().size, 0);
+  compiler(vs);
+  assert.equal(compiler.getCacheStats().size, 1);
+});

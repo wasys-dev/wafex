@@ -1055,6 +1055,7 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
   let misses = 0;
   let lastKey = -1;
   let lastEntry = null;
+  let mruTailKey = -1;
   const syncGlobalStats = () => {
     lastNagaStats.hits = hits;
     lastNagaStats.misses = misses;
@@ -1148,8 +1149,11 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     }
     const cached = lruCache.get(cacheKey);
     if (cached && spirvMatchesEntry(cached, spv, alignedU32, byteLength, stageTag)) {
-      lruCache.delete(cacheKey);
-      lruCache.set(cacheKey, cached);
+      if (lruCache.size > 1 && mruTailKey !== cacheKey) {
+        lruCache.delete(cacheKey);
+        lruCache.set(cacheKey, cached);
+        mruTailKey = cacheKey;
+      }
       lastKey = cacheKey;
       lastEntry = cached;
       hits++;
@@ -1227,6 +1231,7 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
     const wgsl = sanitizeNonFiniteBitcastWgsl(lowerPushConstantsWgsl(text).wgsl);
     const newEntry = { wgsl, bytes: origBytes, words: origWords, stageTag };
     lruCache.set(cacheKey, newEntry);
+    mruTailKey = cacheKey;
     lastKey = cacheKey;
     lastEntry = newEntry;
     if (lruCache.size > cap) {
@@ -1242,6 +1247,13 @@ export function createNagaSpirvCompiler(wasmBytes, { maxCacheEntries = DEFAULT_N
   }
 
   nagaCompile.getCacheStats = () => ({ hits, misses, size: lruCache.size });
+  nagaCompile.clearCache = () => {
+    lruCache.clear();
+    lastKey = -1;
+    lastEntry = null;
+    mruTailKey = -1;
+    syncGlobalStats();
+  };
   return nagaCompile;
 }
 
@@ -1258,10 +1270,13 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1", { maxEntr
   let misses = 0;
   let evictions = 0;
   let idbErrors = 0;
+  let mruTailHash = null;
 
   function touchLru(hash, wgsl) {
+    if (mruTailHash === hash && mem.get(hash) === wgsl) return;
     if (mem.has(hash)) mem.delete(hash);
     mem.set(hash, wgsl);
+    mruTailHash = hash;
   }
 
   function evictMemoryIfNeeded() {
@@ -1508,13 +1523,14 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1", { maxEntr
             for (const row of rows) {
               if (row && typeof row.hash === "string" && typeof row.wgsl === "string") {
                 const healed = sanitizeNonFiniteBitcastWgsl(row.wgsl);
-                mem.set(row.hash, healed);
+                touchLru(row.hash, healed);
                 if (targetMap && typeof targetMap.set === "function") {
                   targetMap.set(row.hash, healed);
                 }
                 count++;
               }
             }
+            evictMemoryIfNeeded();
             finish(false);
           };
           req.onerror = () => finish(true);
