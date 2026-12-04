@@ -184,6 +184,23 @@ int main() {
     WrapIovMsg.msg_iovlen = 1;
     assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&WrapIovMsg), 0) ==
            static_cast<std::uint64_t>(-EFAULT));
+
+    // UINTPTR_MAX wraparound on msghdr, msg_control, and sendmmsg GuestMessages.
+    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], std::numeric_limits<std::uintptr_t>::max() - 8, 0) ==
+           static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestRecvMsg(&Frame, Sockets[1], std::numeric_limits<std::uintptr_t>::max() - 8, 0) ==
+           static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], std::numeric_limits<std::uintptr_t>::max() - 8, 1, 0) ==
+           static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], 0x1000ULL, 0, 0) == 0);
+    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], 0x1000ULL, 1, static_cast<std::int32_t>(0x80000000U)) ==
+           static_cast<std::uint64_t>(-EINVAL));
+
+    msghdr WrapCtrlMsg {};
+    WrapCtrlMsg.msg_control = reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max() - 4);
+    WrapCtrlMsg.msg_controllen = 16;
+    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&WrapCtrlMsg), 0) ==
+           static_cast<std::uint64_t>(-EFAULT));
   }
 
   (void)::close(PipeFds[0]);
