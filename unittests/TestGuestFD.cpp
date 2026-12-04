@@ -143,6 +143,18 @@ int main() {
     assert(UtimensSrc.find("UTIME_OMIT") != std::string::npos);
     const std::string StatxSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestStatx.cpp");
     assert(StatxSrc.find("AT_EMPTY_PATH") != std::string::npos);
+
+    // 7. GuestDirectory and GuestFileHandle use stack buffers with zero small-buffer heap allocations.
+    const std::string DirSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestDirectory.cpp");
+    assert(DirSrc.find("StackRawBuffer[MinimumHostBuffer]") != std::string::npos);
+    assert(DirSrc.find("SelectGuestIOBounceBuffer") != std::string::npos);
+    assert(DirSrc.find("std::vector") == std::string::npos);
+
+    const std::string FileHandleSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileHandle.cpp");
+    assert(FileHandleSrc.find("char HostPath[PATH_MAX];") != std::string::npos);
+    assert(FileHandleSrc.find("FEXWasmCopyGuestPath") != std::string::npos);
+    assert(FileHandleSrc.find("std::malloc") == std::string::npos);
+    assert(FileHandleSrc.find("std::vector") == std::string::npos);
   }
 
   (void)::close(PipeFds[0]);
