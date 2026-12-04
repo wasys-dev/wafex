@@ -947,6 +947,11 @@ test("AudioImports forwards WebAudioPlayer queuedFrames and underruns via getSta
   assert.deepEqual(audio.getStats(), {
     streams: 1,
     retired: false,
+    streamOpenCalls: 1,
+    streamOpenFailures: 0,
+    lastOpenError: null,
+    writeNotifyCalls: 1,
+    writeNotifyEbadf: 0,
     queuedFrames: 1024,
     underruns: 2,
     underrunFrames: 256,
@@ -1039,4 +1044,56 @@ test("AudioImports F32LE stream_write_notify copies directly without f32View.sub
     Float32Array.prototype.subarray = origSubarray;
   }
   audio.retire();
+});
+
+test("AudioImports tracks streamOpenCalls/Failures/lastOpenError, writeNotifyCalls/Ebadf, and rate-limits onError/warn", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const errors = [];
+  const audio = createAudioImports({
+    memory,
+    onError: (ev) => errors.push(ev),
+  });
+  const api = audio.imports.fex_audio_v1;
+
+  // Trigger 10 stream_open failures -> onError rate-limited to 8
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal(api.stream_open(0, 2, FexAudioFormat.F32LE, 4096n, 256), -22);
+  }
+  assert.equal(errors.length, 8);
+  assert.equal(errors[0].op, "stream_open");
+  assert.equal(errors[0].errno, -22);
+  assert.match(errors[0].reason, /invalid params/);
+
+  // Open 1 valid stream + 1 valid write + 2 EBADF writes
+  const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+  assert.ok(h > 0);
+  writeRingBytes(memory, 4096, 256, new Uint8Array(16));
+  assert.equal(api.stream_write_notify(h, 16), 16);
+  assert.equal(api.stream_write_notify(999, 16), -9);
+  assert.equal(api.stream_write_notify(998, 16), -9);
+
+  const st = audio.getStats();
+  assert.equal(st.streamOpenCalls, 11);
+  assert.equal(st.streamOpenFailures, 10);
+  assert.match(st.lastOpenError, /invalid params/);
+  assert.equal(st.writeNotifyCalls, 3);
+  assert.equal(st.writeNotifyEbadf, 2);
+  audio.retire();
+
+  // Also verify console.warn fallback is rate-limited when onError is not provided
+  const origWarn = console.warn;
+  let warnCalls = 0;
+  console.warn = () => {
+    warnCalls += 1;
+  };
+  try {
+    const audioNoCb = createAudioImports({ memory });
+    for (let i = 0; i < 10; i += 1) {
+      assert.equal(audioNoCb.imports.fex_audio_v1.stream_open(48000, 0, FexAudioFormat.S16LE, 4096n, 256), -22);
+    }
+    assert.equal(warnCalls, 8);
+    audioNoCb.retire();
+  } finally {
+    console.warn = origWarn;
+  }
 });

@@ -72,6 +72,7 @@ export function createAudioImports(options) {
     onStreamClose,
     player,
     getPlayerStats,
+    onError,
     maxStreams = 16,
   } = options || {};
 
@@ -81,12 +82,36 @@ export function createAudioImports(options) {
 
   const hasOnStreamWrite = typeof onStreamWrite === "function";
   const hasOnPcmChunk = typeof onPcmChunk === "function";
+  const hasOnError = typeof onError === "function";
 
   const streams = new Map();
   let nextHandle = 1;
   let lastStreamId = -1;
   let lastStream = null;
   let retired = false;
+  let streamOpenCalls = 0;
+  let streamOpenFailures = 0;
+  let lastOpenError = null;
+  let writeNotifyCalls = 0;
+  let writeNotifyEbadf = 0;
+  const MAX_OPEN_ERROR_LOGS = 8;
+
+  function recordOpenFailure(errno, reason) {
+    streamOpenFailures += 1;
+    lastOpenError = reason;
+    if (streamOpenFailures <= MAX_OPEN_ERROR_LOGS) {
+      if (hasOnError) {
+        try {
+          onError({ op: "stream_open", errno, reason });
+        } catch {
+          // ignore onError callback failures
+        }
+      } else {
+        console.warn(`[fex-audio] stream_open failed (${errno}): ${reason}`);
+      }
+    }
+    return errno;
+  }
 
   function getStreamFast(handle) {
     if (handle === lastStreamId && lastStream !== null) {
@@ -135,14 +160,15 @@ export function createAudioImports(options) {
   }
 
   function stream_open(sampleRate, channels, format, ringGuestPtr, capacityBytes) {
-    if (retired) return -EINVAL;
+    streamOpenCalls += 1;
+    if (retired) return recordOpenFailure(-EINVAL, "retired");
     if (
       !Number.isInteger(sampleRate) ||
       !Number.isInteger(channels) ||
       !Number.isInteger(format) ||
       !Number.isInteger(capacityBytes)
     ) {
-      return -EINVAL;
+      return recordOpenFailure(-EINVAL, "non-integer arguments");
     }
     const rate = sampleRate >>> 0;
     const ch = channels >>> 0;
@@ -159,24 +185,30 @@ export function createAudioImports(options) {
       bps === 0 ||
       capacityBytes <= 0
     ) {
-      return -EINVAL;
+      return recordOpenFailure(
+        -EINVAL,
+        `invalid params rate=${sampleRate} ch=${channels} fmt=${format} cap=${capacityBytes}`,
+      );
     }
     if ((cap % frameBytes) !== 0) {
-      return -EINVAL;
+      return recordOpenFailure(-EINVAL, `capacity ${capacityBytes} not aligned to frameBytes ${frameBytes}`);
     }
     if (streams.size >= maxStreams) {
-      return -ENOMEM;
+      return recordOpenFailure(-ENOMEM, `maxStreams (${maxStreams}) reached`);
     }
     const ringOffset = toGuestOffset(ringGuestPtr);
     const totalBytes = FEX_AUDIO_RING_HEADER_BYTES + cap;
     const buffer = refreshSharedMemory(memory, ringOffset + totalBytes);
     if (!buffer || ringOffset <= 0 || ringOffset + totalBytes > buffer.byteLength) {
-      return -EINVAL;
+      return recordOpenFailure(
+        -EINVAL,
+        `invalid ring ptr=${ringGuestPtr} totalBytes=${totalBytes} memBytes=${buffer?.byteLength ?? 0}`,
+      );
     }
 
     const handle = allocateHandle();
     if (handle <= 0) {
-      return -ENOMEM;
+      return recordOpenFailure(-ENOMEM, "handle exhaustion");
     }
 
     const isPow2Frame = (frameBytes & (frameBytes - 1)) === 0;
@@ -247,7 +279,7 @@ export function createAudioImports(options) {
           frameBytes,
           capacityBytes: cap,
         });
-      } catch {
+      } catch (err) {
         streams.delete(handle);
         stream.cachedBuffer = null;
         stream.hdrU32 = null;
@@ -260,15 +292,17 @@ export function createAudioImports(options) {
           lastStreamId = -1;
           lastStream = null;
         }
-        return -EINVAL;
+        return recordOpenFailure(-EINVAL, `onStreamOpen threw: ${err?.message || String(err)}`);
       }
     }
     return handle;
   }
 
   function stream_write_notify(handle, bytesWritten) {
+    writeNotifyCalls += 1;
     const stream = getStreamFast(handle);
     if (!stream) {
+      writeNotifyEbadf += 1;
       return -EBADF;
     }
     const written = bytesWritten >>> 0;
@@ -280,6 +314,7 @@ export function createAudioImports(options) {
         buffer = refreshSharedMemory(memory, stream.ringEndBytes);
       }
       if (!buffer || buffer.byteLength < stream.ringEndBytes) {
+        writeNotifyEbadf += 1;
         return -EBADF;
       }
       ensureStreamViews(stream, buffer);
@@ -567,6 +602,11 @@ export function createAudioImports(options) {
       const out = {
         streams: streams.size,
         retired,
+        streamOpenCalls,
+        streamOpenFailures,
+        lastOpenError,
+        writeNotifyCalls,
+        writeNotifyEbadf,
       };
       if (pStats && typeof pStats === "object") {
         if (typeof pStats.queuedFrames === "number") out.queuedFrames = pStats.queuedFrames;
