@@ -859,7 +859,9 @@ def build_audio_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, dict
     return exe_path, manifest
 
 
-def build_startup_split_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, Path, dict]:
+def build_startup_split_probe(
+    work_tmp: Path, win_subsystem: str = "console", dry_run: bool = False
+) -> tuple[Path, Path, dict]:
     override = os.environ.get("BUILD_STARTUP_SPLIT_SCRIPT", "").strip()
     builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-startup-split-probe.py")
     if not builder.is_file():
@@ -876,6 +878,8 @@ def build_startup_split_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Pa
         str(out_dir),
         "--manifest-out",
         str(manifest_path),
+        "--win-subsystem",
+        win_subsystem,
     ]
     if dry_run:
         cmd.append("--dry-run")
@@ -914,7 +918,9 @@ def build_wow64_probe(work_tmp: Path, mode: str = "d3d11", dry_run: bool = False
     return exe_path, manifest
 
 
-def build_startup_split_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Path, Path, dict]:
+def build_startup_split_probe(
+    work_tmp: Path, win_subsystem: str = "console", dry_run: bool = False
+) -> tuple[Path, Path, dict]:
     override = os.environ.get("BUILD_STARTUP_SPLIT_SCRIPT", "").strip()
     builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-startup-split-probe.py")
     if not builder.is_file():
@@ -931,6 +937,8 @@ def build_startup_split_probe(work_tmp: Path, dry_run: bool = False) -> tuple[Pa
         str(out_dir),
         "--manifest-out",
         str(manifest_path),
+        "--win-subsystem",
+        win_subsystem,
     ]
     if dry_run:
         cmd.append("--dry-run")
@@ -1045,6 +1053,12 @@ def main() -> None:
         choices=("console", "gui", "d3d9", "d3d11", "d3d9-draw", "d3d11-draw"),
         default="d3d11",
         help="Mode for auto-built wow64_probe.exe when --profile wow64-probe is used without --inject (default: d3d11).",
+    )
+    parser.add_argument(
+        "--win-subsystem",
+        choices=("console", "windows"),
+        default="console",
+        help="PE subsystem for pe_win.exe when --profile startup-split is used without --inject (default: console).",
     )
     parser.add_argument(
         "--dxvk-tarball",
@@ -1297,7 +1311,7 @@ def main() -> None:
             for _, dst_p, _ in injections
         ):
             built_noop_pe, built_win_pe, built_startup_split_manifest = build_startup_split_probe(
-                tmp_dir, dry_run=args.dry_run
+                tmp_dir, win_subsystem=args.win_subsystem, dry_run=args.dry_run
             )
             injections.append((built_noop_pe, "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe", "0100755"))
             injections.append((built_win_pe, "/tmp/wineprefix/drive_c/windows/system32/pe_win.exe", "0100755"))
@@ -1622,6 +1636,7 @@ def main() -> None:
         "dynamicVb": bool(args.dynamic_vb),
         "interactive": bool(args.interactive),
         "wow64Mode": args.wow64_mode if args.profile == "wow64-probe" else None,
+        "winSubsystem": args.win_subsystem if args.profile == "startup-split" else None,
         "builtInputProbeManifest": built_input_probe_manifest,
         "builtAudioProbeManifest": built_audio_probe_manifest,
         "builtWow64ProbeManifest": built_wow64_probe_manifest,
