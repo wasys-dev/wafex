@@ -125,10 +125,12 @@ def load_xwd_rgb(data: bytes):
     bytes_per_line = fields[12]
     ncolors = fields[19]
     offset = header_size + ncolors * 12
-    pixels = bytearray(width * height * 3)
     step = bpp // 8
     if step not in (3, 4):
         raise ValueError(f"unsupported XWD bpp={bpp}")
+    if width <= 0 or height <= 0 or bytes_per_line < width * step or offset + height * bytes_per_line > len(data):
+        raise ValueError("truncated or invalid XWD pixel data")
+    pixels = bytearray(width * height * 3)
     for y in range(height):
         row_off = offset + y * bytes_per_line
         dst_base = y * width * 3
@@ -183,7 +185,7 @@ def verify_cube_pixels(
     bg_color: tuple[int, int, int] = BG_COLOR,
     profile: str = "d3d11-cube",
 ):
-    if width <= 0 or height <= 0 or len(rgb) < width * height * 3:
+    if width < 16 or height < 16 or len(rgb) < width * height * 3:
         return {
             "ok": False,
             "profile": profile,
