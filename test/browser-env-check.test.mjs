@@ -791,3 +791,71 @@ test("probeWebGpu probes texture-compression-bc and timestamp-query features and
     }
   }
 });
+
+test("probeWebGpu short-circuits on timeout without 3x retry or late unhandledRejection, and banner handles sync clipboard throw", async () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevDoc = globalThis.document;
+  let requestCalls = 0;
+  let lateReject = null;
+
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        gpu: {
+          requestAdapter() {
+            requestCalls += 1;
+            return new Promise((_, reject) => {
+              lateReject = reject;
+            });
+          },
+        },
+        clipboard: {
+          writeText() {
+            throw new Error("sync clipboard denied");
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const gpuRes = await probeWebGpu(10);
+    assert.equal(gpuRes.supported, true);
+    assert.equal(gpuRes.hasAdapter, false);
+    assert.equal(requestCalls, 1);
+
+    // Late rejection after timeout must not trigger unhandledRejection
+    lateReject?.(new Error("late adapter rejection"));
+    await new Promise((r) => setTimeout(r, 5));
+
+    // Banner fallback when container lacks replaceChildren and clipboard.writeText throws synchronously
+    const clickHandlers = [];
+    const makeEl = (tag) => ({
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      textContent: "",
+      appendChild(c) {
+        this.children.push(c);
+      },
+      addEventListener(ev, fn) {
+        if (ev === "click") clickHandlers.push({ el: this, fn });
+      },
+    });
+    globalThis.document = { createElement: makeEl };
+    const banner = makeEl("div");
+    const warnReport = evaluateBrowserEnvironment(baseSnapshot({ webgpu: gpuRes }), { requireGpu: true });
+    renderEnvDiagnosticsBanner(banner, warnReport);
+    assert.equal(clickHandlers.length, 1);
+    clickHandlers[0].fn();
+    assert.equal(clickHandlers[0].el.textContent, "Copy failed");
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    if (prevDesc) {
+      Object.defineProperty(globalThis, "navigator", prevDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
