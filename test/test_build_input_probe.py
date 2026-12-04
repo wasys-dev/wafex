@@ -108,13 +108,14 @@ class BuildInputProbeTests(unittest.TestCase):
             self.assertIn("clang not found or not executable", res.stderr)
 
     def test_verify_pe64_header_and_external_timeout_override(self) -> None:
-        def make_pe64(machine: int, opt_magic: int) -> bytearray:
-            buf = bytearray(0x80)
+        def make_pe64(machine: int, opt_magic: int, subsystem: int = 3) -> bytearray:
+            buf = bytearray(0xC0)
             buf[0:2] = b"MZ"
             buf[0x3C:0x40] = (0x40).to_bytes(4, "little")
             buf[0x40:0x44] = b"PE\x00\x00"
             buf[0x44:0x46] = machine.to_bytes(2, "little")
             buf[0x58:0x5A] = opt_magic.to_bytes(2, "little")
+            buf[0x9C:0x9E] = subsystem.to_bytes(2, "little")
             return buf
 
         MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B)))
