@@ -149,7 +149,7 @@ set -eu
 export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"
 unset WAYLAND_DISPLAY
 export DISPLAY="${DISPLAY:-:0}"
-export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine/x86_64-windows:/usr/lib/x86_64-linux-gnu/wine/i386-windows:/usr/lib/i386-linux-gnu/wine/i386-windows:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix:/usr/lib/x86_64-linux-gnu/wine:/usr/lib/wine}"
+export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine}"
 if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then
   if command -v grep >/dev/null 2>&1 && grep -qx '"Graphics"="x11"' "$WINEPREFIX/user.reg" 2>/dev/null; then
     :

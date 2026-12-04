@@ -2579,7 +2579,7 @@ test("prepare-acceptance-variant.py auto-grows cloned ext4 and creates missing s
   }
 });
 
-test("prepare-acceptance-variant.py --include-wow64 --fast-boot sets x86_64-linux-gnu/wine/i386-windows in WINEDLLPATH and finds worktree-parent dxvk-2.4.1.tar.gz", () => {
+test("prepare-acceptance-variant.py --include-wow64 --fast-boot sets parent wine dirs in WINEDLLPATH without x86_64-windows and finds worktree-parent dxvk-2.4.1.tar.gz", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-winedllpath-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
@@ -2623,8 +2623,12 @@ test("prepare-acceptance-variant.py --include-wow64 --fast-boot sets x86_64-linu
     );
     const wineX11Run = debugfsCat(outReal, "/usr/local/bin/wine-x11-run").toString("utf8");
     assert.ok(
-      wineX11Run.includes("/usr/lib/x86_64-linux-gnu/wine/i386-windows"),
-      "expected wine-x11-run WINEDLLPATH to include /usr/lib/x86_64-linux-gnu/wine/i386-windows",
+      wineX11Run.includes('WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine}"'),
+      "expected wine-x11-run WINEDLLPATH to use parent wine directories",
+    );
+    assert.ok(
+      !wineX11Run.includes("/x86_64-windows") && !wineX11Run.includes("/i386-windows"),
+      "expected wine-x11-run WINEDLLPATH not to include arch-specific subdirs",
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

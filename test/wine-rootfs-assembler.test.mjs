@@ -985,7 +985,7 @@ test("assemble-wine-rootfs.py overwrites pre-existing deb SONAME symlinks with g
   }
 });
 
-test("assemble-wine-rootfs.py records preseededHasKernel32 and includes x86_64-windows in WINEDLLPATH", () => {
+test("assemble-wine-rootfs.py records preseededHasKernel32 and sets parent wine dirs in WINEDLLPATH", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-preseed-kernel32-"));
   try {
     const preseedNoK32 = path.join(tmpDir, "preseed-no-k32");
@@ -1014,8 +1014,9 @@ test("assemble-wine-rootfs.py records preseededHasKernel32 and includes x86_64-w
     const fastRunText = fs.readFileSync(path.join(workDir1, "rootfs/usr/local/bin/wine-fast-run"), "utf8");
     assert.match(
       fastRunText,
-      /WINEDLLPATH="\$\{WINEDLLPATH:-\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-windows:\/usr\/lib\/i386-linux-gnu\/wine\/i386-windows:\/usr\/lib\/x86_64-linux-gnu\/wine\/x86_64-unix:\/usr\/lib\/x86_64-linux-gnu\/wine:\/usr\/lib\/wine\}"/,
+      /WINEDLLPATH="\$\{WINEDLLPATH:-\/usr\/lib\/x86_64-linux-gnu\/wine:\/usr\/lib\/i386-linux-gnu\/wine:\/usr\/lib\/wine\}"/,
     );
+    assert.doesNotMatch(fastRunText, /WINEDLLPATH=.*x86_64-windows/);
     assert.match(fastRunText, /command -v cp >\/dev\/null 2>&1/);
     assert.match(fastRunText, /\$WINEPREFIX\/drive_c\/windows\/system32\/zlib1\.dll/);
     assert.match(fastRunText, /\$WINEPREFIX\/drive_c\/windows\/syswow64\/zlib1\.dll/);
@@ -2370,7 +2371,7 @@ test("assemble-wine-rootfs supports --wineserver-wasm64 + --include-wow64 combo,
       encoding: "utf8",
       env: { PATH: process.env.PATH, WINELOADER: "/usr/bin/printenv" },
     }).trim();
-    assert.match(dllPath, /\/usr\/lib\/i386-linux-gnu\/wine\/i386-windows/);
+    assert.equal(dllPath, "/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine");
 
     const emptyWs = path.join(tmpDir, "empty-ws");
     fs.writeFileSync(emptyWs, "");
