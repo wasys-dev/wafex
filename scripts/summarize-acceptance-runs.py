@@ -763,6 +763,7 @@ def extract_run_row(
             ("packedRebuilds", "host_hydrate_packed_rebuilds"),
             ("compiledModuleShares", "host_hydrate_compiled_module_shares"),
             ("compiledModuleFallbacks", "host_hydrate_compiled_module_fallbacks"),
+            ("precompiledModules", "host_hydrate_precompiled_modules"),
         ):
             val = hh_stats.get(hh_src)
             if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -1185,6 +1186,9 @@ def _format_host_hydrate_cell(hh: object) -> str:
         sh_v = int(mod_sh) if isinstance(mod_sh, (int, float)) and not isinstance(mod_sh, bool) else 0
         fb_v = int(mod_fb) if isinstance(mod_fb, (int, float)) and not isinstance(mod_fb, bool) else 0
         out += f"/mod={sh_v}/{fb_v}"
+    pre = hh.get("precompiledModules")
+    if isinstance(pre, (int, float)) and not isinstance(pre, bool):
+        out += f"/pre={int(pre)}"
     return out
 
 
