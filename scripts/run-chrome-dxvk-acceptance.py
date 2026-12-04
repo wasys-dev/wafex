@@ -1615,13 +1615,51 @@ def should_retry_input_probe(
     return should_dispatch_input_probe(console_lines, round_console_start)
 
 
-def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
-    ready = page.evaluate(
-        "() => { const c = document.querySelector('#fex-display'); if (c && typeof c.focus === 'function') c.focus(); return !!(c && c.width > 0 && c.height > 0); }"
+def inspect_input_probe_canvas(page: object) -> dict[str, object]:
+    """Locate and focus the active visible display canvas (#fex-display or #multi-windows canvas)."""
+    raw = page.evaluate(
+        """() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    if (el.closest && el.closest('[hidden]')) return false;
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+    return true;
+  };
+  const main = document.querySelector('#fex-display');
+  const multi = Array.from(document.querySelectorAll('#multi-windows canvas'));
+  const mainW = main ? (main.width | 0) : 0;
+  const mainH = main ? (main.height | 0) : 0;
+  const mainVisible = isVisible(main);
+  if (main && mainVisible && mainW > 0 && mainH > 0) {
+    if (typeof main.focus === 'function') main.focus();
+    return { ready: true, selector: '#fex-display', width: mainW, height: mainH, hidden: false, multiCanvasCount: multi.length };
+  }
+  for (let i = 0; i < multi.length; i++) {
+    const mc = multi[i];
+    const mw = mc ? (mc.width | 0) : 0;
+    const mh = mc ? (mc.height | 0) : 0;
+    if (mc && isVisible(mc) && mw > 0 && mh > 0) {
+      if (mc.tabIndex < 0) mc.tabIndex = 0;
+      if (typeof mc.focus === 'function') mc.focus();
+      mc.setAttribute('data-fex-cdp-target', '1');
+      return { ready: true, selector: '#multi-windows canvas[data-fex-cdp-target="1"]', width: mw, height: mh, hidden: false, multiCanvasCount: multi.length };
+    }
+  }
+  return { ready: false, selector: '#fex-display', width: mainW, height: mainH, hidden: !mainVisible, multiCanvasCount: multi.length };
+}"""
     )
-    if not ready:
+    if isinstance(raw, bool):
+        return {"ready": raw, "selector": "#fex-display", "width": 0, "height": 0, "hidden": not raw, "multiCanvasCount": 0}
+    return raw if isinstance(raw, dict) else {"ready": False, "selector": "#fex-display", "width": 0, "height": 0, "hidden": True, "multiCanvasCount": 0}
+
+
+def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
+    info = inspect_input_probe_canvas(page)
+    if not info.get("ready"):
         return False
-    box = page.locator("#fex-display").bounding_box()
+    selector = str(info.get("selector") or "#fex-display")
+    box = page.locator(selector).bounding_box()
     for method, params in build_input_probe_cdp_sequence(box):
         cdp_session.send(method, params)
     return True
@@ -1918,6 +1956,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             cdp_session = ctx.new_cdp_session(page)
             injected_attempts: dict[int, int] = {}
             last_push_count_by_round: dict[int, int] = {}
+            not_ready_logged_rounds: set[int] = set()
             prev_done_count = 0
             prev_cc_len = 0
             round_console_start = 0
@@ -1987,6 +2026,15 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                         f"pushDelta={(push_count - prev_push) if isinstance(push_count, int) else 'na'} "
                                         f"ringCount={ring_count} "
                                         f"hasWayland={inp_diag.get('hasWaylandCompositor')}",
+                                        flush=True,
+                                    )
+                                elif cur_round not in not_ready_logged_rounds:
+                                    not_ready_logged_rounds.add(cur_round)
+                                    c_info = inspect_input_probe_canvas(page)
+                                    print(
+                                        f"INPUT_PROBE_CDP_NOT_READY round={cur_round} "
+                                        f"width={c_info.get('width')} height={c_info.get('height')} "
+                                        f"hidden={c_info.get('hidden')} multiCanvasCount={c_info.get('multiCanvasCount')}",
                                         flush=True,
                                     )
                             except Exception as inp_err:

@@ -3280,6 +3280,56 @@ print(json.dumps({
   assert.equal(diag.ok.hasWaylandCompositor, true);
   assert.deepEqual(diag.ok.inputState, { keys: 1 });
   assert.deepEqual(diag.broken, {});
+
+  const fallbackCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+class FakeLoc:
+    def bounding_box(self):
+        return {"x": 10.0, "y": 20.0, "width": 256.0, "height": 256.0}
+class FallbackPage:
+    def __init__(self):
+        self.selectors = []
+    def evaluate(self, js):
+        return {"ready": True, "selector": '#multi-windows canvas[data-fex-cdp-target="1"]', "width": 256, "height": 256, "hidden": False, "multiCanvasCount": 1}
+    def locator(self, sel):
+        self.selectors.append(sel)
+        return FakeLoc()
+class NotReadyPage:
+    def evaluate(self, js):
+        return {"ready": False, "selector": "#fex-display", "width": 0, "height": 0, "hidden": True, "multiCanvasCount": 0}
+class FakeCdp:
+    def __init__(self):
+        self.calls = []
+    def send(self, m, p):
+        self.calls.append((m, p))
+fp = FallbackPage()
+cdp = FakeCdp()
+ok_fb = mod.dispatch_input_probe_cdp(cdp, fp)
+nr = NotReadyPage()
+ok_nr = mod.dispatch_input_probe_cdp(cdp, nr)
+info_nr = mod.inspect_input_probe_canvas(nr)
+print(json.dumps({"ok_fb": ok_fb, "selectors": fp.selectors, "calls": len(cdp.calls), "ok_nr": ok_nr, "info_nr": info_nr}))
+`;
+  const fb = JSON.parse(execFileSync("python3", ["-c", fallbackCheck], { encoding: "utf8" }));
+  assert.equal(fb.ok_fb, true);
+  assert.deepEqual(fb.selectors, ['#multi-windows canvas[data-fex-cdp-target="1"]']);
+  assert.equal(fb.calls, 5);
+  assert.equal(fb.ok_nr, false);
+  assert.deepEqual(fb.info_nr, {
+    ready: false,
+    selector: "#fex-display",
+    width: 0,
+    height: 0,
+    hidden: true,
+    multiCanvasCount: 0,
+  });
+
+  const runnerHtml = fs.readFileSync(new URL("./fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(runnerHtml, /attachCanvasInputListeners\(canvas, \(\) => canvas\);/);
+  assert.match(runnerHtml, /attachCanvasInputListeners\(\s*multiWinContainer,/);
 });
 
 test("run-chrome-dxvk-acceptance.py supports --input-probe-external flag and extracts INPUT_PROBE_CREATEWIN_OK / AUDIO_PROBE_OPEN_OK milestones", () => {
