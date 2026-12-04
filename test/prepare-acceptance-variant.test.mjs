@@ -2403,6 +2403,15 @@ test("prepare-acceptance-variant.py combines --wineserver-wasm64, --include-wow6
       debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/d3d9.dll").toString("ascii"),
       "MZ-DXVK-X32-D3D9",
     );
+    assert.equal(
+      debugfsCat(outImg, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/d3d9.dll").toString("ascii"),
+      "MZ-I386-D3D9",
+    );
+    const wineX11Run = debugfsCat(outImg, "/usr/local/bin/wine-x11-run").toString("utf8");
+    assert.ok(
+      wineX11Run.includes('WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine}"'),
+    );
+    assert.equal(wineX11Run.includes("/x86_64-windows"), false);
     assert.match(debugfsCat(outImg, "/tmp/wineprefix/user.reg").toString("utf8"), /^"Graphics"="x11"$/m);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2751,6 +2760,80 @@ test("prepare-acceptance-variant.py --profile wow64-probe --include-wow64 --wow6
     assert.equal(summary.builtWow64ProbeManifest.marker, "WOW64_PROBE_OK");
     assert.ok(summary.plannedWrites.includes("/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe"));
     assert.ok(summary.plannedWrites.includes("/usr/local/bin/wine-x11-run"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py --profile wow64-probe --wow64-mode gui --include-wow64 --fast-boot --pre-check stages PE32 GUI, i386-windows, and WINEDLLPATH", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-gui-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    const sys32 = path.join(seedDir, "tmp/wineprefix/drive_c/windows/system32");
+    const etcDir = path.join(seedDir, "etc");
+    fs.mkdirSync(sys32, { recursive: true });
+    fs.mkdirSync(etcDir, { recursive: true });
+    fs.writeFileSync(path.join(etcDir, "dxvk-runner-profile"), "d3d9-triangle\n");
+    const baseImg = path.join(tmpDir, "base-32m.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedDir, "-m", "0", "-F", baseImg, "32M"],
+      { stdio: "pipe" },
+    );
+
+    const debPkg = path.join(tmpDir, "deb-pkg");
+    const i386Dir = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386Dir, { recursive: true });
+    fs.writeFileSync(path.join(debPkg, "DEBIAN/control"), "Package: libwine\nVersion: 9.0\nArchitecture: i386\nDescription: test\n");
+    fs.writeFileSync(path.join(i386Dir, "ntdll.dll"), "MZ-WINE-I386-NTDLL");
+    const wow64Deb = path.join(tmpDir, "libwine_9.0_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debPkg, wow64Deb], { stdio: "pipe" });
+
+    const outImg = path.join(tmpDir, "wow64-gui.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--profile",
+          "wow64-probe",
+          "--wow64-mode",
+          "gui",
+          "--include-wow64",
+          "--wow64-deb",
+          wow64Deb,
+          "--fast-boot",
+          "--pre-check",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(summary.profile, "wow64-probe");
+    assert.equal(summary.wow64Mode, "gui");
+    assert.equal(summary.includeWow64, true);
+    assert.equal(summary.fastBoot, true);
+    assert.equal(summary.preCheck.ok, true);
+    assert.equal(summary.builtWow64ProbeManifest.machine, "I386");
+    assert.equal(summary.builtWow64ProbeManifest.gui, true);
+    assert.equal(summary.builtWow64ProbeManifest.marker, "WOW64_GUI_PROBE_OK");
+
+    const guiPe = debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe");
+    const peOff = guiPe.readUInt32LE(0x3c);
+    assert.equal(guiPe.readUInt16LE(peOff + 4), 0x014c);
+    assert.equal(guiPe.readUInt16LE(peOff + 24), 0x10b);
+    assert.ok(guiPe.includes(Buffer.from("WOW64_GUI_PROBE_OK\n")));
+    assert.equal(debugfsCat(outImg, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll").toString("ascii"), "MZ-WINE-I386-NTDLL");
+    assert.equal(debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/ntdll.dll").toString("ascii"), "MZ-WINE-I386-NTDLL");
+    const wineX11Run = debugfsCat(outImg, "/usr/local/bin/wine-x11-run").toString("utf8");
+    assert.ok(
+      wineX11Run.includes('WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine}"'),
+    );
+    assert.equal(wineX11Run.includes("/x86_64-windows"), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

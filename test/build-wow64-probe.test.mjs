@@ -253,10 +253,11 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
   }
 });
 
-test("build-wow64-probe.py --d3d9-draw and --d3d11-draw consecutive builds have deterministic sha256", () => {
+test("build-wow64-probe.py --gui, --d3d9-draw, and --d3d11-draw consecutive builds have deterministic sha256", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wow64-probe-det-"));
   try {
     const combos = [
+      { name: "gui", flags: ["--gui"] },
       { name: "d3d9_draw", flags: ["--d3d9-draw"] },
       { name: "d3d9_draw_nodraw", flags: ["--d3d9-draw", "--no-draw"] },
       { name: "d3d11_draw", flags: ["--d3d11-draw"] },
