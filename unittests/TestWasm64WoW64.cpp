@@ -56,7 +56,49 @@ void TestWow64Compat32ModeAndIRCompile() {
   CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
   CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, HighRIP) == HighRIP);
 
-  // 3. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
+  // 3. Verify FS (TEB32) / GS (TEB64) retention across segment init, signal entry, and inherited LDT binding.
+  Frame.State.fs_idx = 0x63;
+  Frame.State.fs_cached = 0x7ffdf000ULL;
+  Frame.State.gs_idx = 0;
+  Frame.State.gs_cached = 0x7ffe0000ULL;
+  FEX::HLE::FEXWasmInitializeThreadSegments(&Frame, &Thread, false, true);
+  CHECK(Frame.State.cs_idx == 0x33 && Frame.State.ss_idx == 0x2b);
+  CHECK(Frame.State.ds_idx == 0 && Frame.State.es_idx == 0);
+  CHECK(Frame.State.fs_idx == 0x63 && Frame.State.fs_cached == 0x7ffdf000ULL);
+  CHECK(Frame.State.gs_idx == 0 && Frame.State.gs_cached == 0x7ffe0000ULL);
+
+  // Verify GDT[4..6] flat base/limit/flags.
+  CHECK(FEXCore::Core::CPUState::CalculateGDTBase(Thread.gdt[4]) == 0);
+  CHECK(Thread.gdt[4].L == 0 && Thread.gdt[4].D == 1 && Thread.gdt[4].P == 1 && Thread.gdt[4].DPL == 3);
+  CHECK(FEXCore::Core::CPUState::CalculateGDTBase(Thread.gdt[5]) == 0);
+  CHECK(Thread.gdt[5].L == 0 && Thread.gdt[5].D == 1 && Thread.gdt[5].P == 1 && Thread.gdt[5].DPL == 3);
+  CHECK(FEXCore::Core::CPUState::CalculateGDTBase(Thread.gdt[6]) == 0);
+  CHECK(Thread.gdt[6].L == 1 && Thread.gdt[6].D == 0 && Thread.gdt[6].P == 1 && Thread.gdt[6].DPL == 3);
+
+  // 64-bit signal entry restores CS=0x33 and replaces invalid SS (e.g. 0 or code selector 0x23) with 0x2b.
+  Frame.State.cs_idx = 0x23;
+  Frame.State.ss_idx = 0x23;
+  FEX::HLE::FEXWasmSetSignalEntrySegments(&Frame, &Thread, true);
+  CHECK(Frame.State.cs_idx == 0x33 && Frame.State.ss_idx == 0x2b);
+  CHECK(Frame.State.fs_cached == 0x7ffdf000ULL && Frame.State.gs_cached == 0x7ffe0000ULL);
+
+  // 32-bit signal entry sets CS=0x23, SS=DS=ES=0x2b while preserving FS/GS.
+  FEX::HLE::FEXWasmSetSignalEntrySegments(&Frame, &Thread, false);
+  CHECK(Frame.State.cs_idx == 0x23 && Frame.State.ss_idx == 0x2b);
+  CHECK(Frame.State.ds_idx == 0x2b && Frame.State.es_idx == 0x2b);
+  CHECK(Frame.State.fs_cached == 0x7ffdf000ULL && Frame.State.gs_cached == 0x7ffe0000ULL);
+
+  // Inherited thread rebinds LDT array without clobbering existing selectors or FS/GS.
+  FEXCore::Core::CPUState::gdt_segment FakeLdt[2] {};
+  Thread.ldt_entries = FakeLdt;
+  Thread.ldt_entry_count = 2;
+  FEX::HLE::FEXWasmInitializeThreadSegments(&Frame, &Thread, true, true);
+  CHECK(Frame.State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_LDT] == FakeLdt);
+  CHECK(Frame.State.cs_idx == 0x23 && Frame.State.fs_cached == 0x7ffdf000ULL);
+  Thread.ldt_entries = nullptr;
+  Thread.ldt_entry_count = 0;
+
+  // 4. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
   const std::string FrontendPath =
     std::string(FEX_WASM_SOURCE_DIR) + "/FEXCore/Source/Interface/Core/Frontend.cpp";
   std::ifstream In(FrontendPath);
