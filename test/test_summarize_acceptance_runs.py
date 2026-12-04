@@ -314,6 +314,53 @@ class SummarizeAcceptanceRunsTests(unittest.TestCase):
             self.assertIn("events=7/state=ok", md)
             self.assertIn("noop=5000ms/win=22000ms/ovh=17000ms", md)
 
+    def test_surfaces_startup_split_substages_and_syscall_dense_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sp_path = Path(td) / "startup-split-substages.json"
+            sp_path.write_text(
+                json.dumps(
+                    {
+                        "mode": "accept",
+                        "profile": "startup-split",
+                        "ok": True,
+                        "app_exit": 0,
+                        "rounds_count": 1,
+                        "gpu_presents": 0,
+                        "startup_split": {
+                            "noop_ms": 4500,
+                            "win_ms": 402000,
+                            "win_overhead_ms": 397500,
+                            "split_noop_entry_ms": 4250,
+                            "split_win_pre_entry_ms": 400000,
+                            "split_win_createwin_ms": 1500,
+                            "split_win_first_msg_ms": 250,
+                        },
+                        "syscall_dense_summary": {
+                            "window_count": 32,
+                            "total_dt_ms": 95000,
+                            "total_sys_delta": 15676,
+                            "avg_ms_per_sys": 6.06,
+                        },
+                        "rounds": [{"round": 1, "app_exit": 0, "gpu_presents": 0}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            entries = [MOD.load_summary_entry(str(sp_path))]
+            agg = MOD.summarize_runs(entries)
+            row = agg["rows"][0]
+            self.assertEqual(row["startup_split"]["split_noop_entry_ms"], 4250)
+            self.assertEqual(row["startup_split"]["split_win_pre_entry_ms"], 400000)
+            self.assertEqual(row["startup_split"]["split_win_createwin_ms"], 1500)
+            self.assertEqual(row["startup_split"]["split_win_first_msg_ms"], 250)
+            self.assertEqual(row["syscall_dense_summary"]["avg_ms_per_sys"], 6.06)
+
+            md = MOD.format_markdown_report(entries)
+            self.assertIn("noop_ent=4250ms/win_pre=400000ms/cw=1500ms/msg=250ms", md)
+            self.assertIn("| syscall_dense (win/sys/ms) |", md)
+            self.assertIn("| 32w/15676sys/6.06ms |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
