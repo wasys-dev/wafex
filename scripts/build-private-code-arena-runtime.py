@@ -22,7 +22,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 NAMESPACE = "fex_jit_v1"
 IMPORTS = ("create", "destroy", "publish", "release", "invoke")
 ARENA_SOURCES = ("PersistentCodeCache", "GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
-OPTIONAL_ARENA_SOURCES = ("SnapshotCodec", "SnapshotStore")
+OPTIONAL_ARENA_SOURCES = ("SnapshotCodec", "SnapshotStore", "SnapshotManager")
 
 
 def active_arena_sources():

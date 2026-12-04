@@ -611,8 +611,18 @@ const active_generated_code_retires = new Set();
 
     assert.equal(fs.existsSync(path.join(arenaDir, "SnapshotCodec.js")), true);
     assert.equal(fs.existsSync(path.join(mirroredArena, "SnapshotCodec.js")), true);
-    const hasSnapshotStore = fs.existsSync(path.join(REPO_ROOT, "Source/Interface/Utils/SnapshotStore.mjs"));
-    assert.equal(fs.existsSync(path.join(arenaDir, "SnapshotStore.js")), hasSnapshotStore);
+    for (const modName of ["SnapshotCodec", "SnapshotStore", "SnapshotManager"]) {
+      const mjsExists = fs.existsSync(path.join(REPO_ROOT, `Source/Interface/Utils/${modName}.mjs`));
+      assert.equal(mjsExists, true, `${modName}.mjs should exist`);
+      const outPath = path.join(arenaDir, `${modName}.js`);
+      assert.equal(fs.existsSync(outPath), true, `${modName}.js should be synced`);
+      assert.equal(fs.existsSync(path.join(mirroredArena, `${modName}.js`)), true);
+      execFileSync(process.execPath, ["--check", outPath], { stdio: "pipe" });
+    }
+    const syncedMgr = fs.readFileSync(path.join(arenaDir, "SnapshotManager.js"), "utf8");
+    assert.match(syncedMgr, /"\.\/SnapshotCodec\.js"/);
+    assert.match(syncedMgr, /"\.\/SnapshotStore\.js"/);
+    assert.doesNotMatch(syncedMgr, /"\.\/Snapshot(?:Codec|Store)\.mjs"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
