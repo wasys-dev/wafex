@@ -981,3 +981,54 @@ test("SpirvToWgsl reuses cached translations across alternating shaders and cach
   assert.equal(b1[0].group, 0);
   assert.equal(b1[0].binding, 1);
 });
+
+test("SpirvToWgsl avoids Uint32Array allocation on cache hits and promotes parseWgslResourceBindings LRU", () => {
+  const op = (word0, ...args) => [word0 | ((1 + args.length) << 16), ...args];
+  const spv = new Uint8Array(
+    new Uint32Array([
+      0x07230203, 0x00010000, 0, 12, 0,
+      ...op(17, 1),
+      ...op(14, 0, 1),
+      ...op(15, 5, 4, "main"),
+      ...op(16, 4, 17),
+      ...op(19, 2),
+      ...op(33, 3, 2),
+      ...op(54, 2, 4, 0, 3),
+      ...op(248, 5),
+      ...op(253),
+      ...op(56),
+    ]).buffer,
+  );
+  // Warm cache
+  const expectedWgsl = translateSpirvToWgsl(spv);
+  assert.match(expectedWgsl, /@compute/);
+
+  // Intercept globalThis.Uint32Array to verify cache hits perform 0 Uint32Array allocations
+  const OrigUint32Array = globalThis.Uint32Array;
+  let u32AllocCount = 0;
+  globalThis.Uint32Array = function (...args) {
+    u32AllocCount++;
+    return new OrigUint32Array(...args);
+  };
+  try {
+    const hitWgsl = translateSpirvToWgsl(spv);
+    assert.equal(hitWgsl, expectedWgsl);
+    assert.equal(u32AllocCount, 0);
+  } finally {
+    globalThis.Uint32Array = OrigUint32Array;
+  }
+
+  // Verify parseWgslResourceBindings promotes LRU hits so a hot entry survives >256 cold entries
+  const hotWgsl = "@group(0) @binding(7) var<uniform> hot_ubo : vec4<f32>;\n";
+  const hotParsed = parseWgslResourceBindings(hotWgsl);
+  for (let i = 0; i < 200; i++) {
+    parseWgslResourceBindings(`@group(0) @binding(${i}) var<uniform> cold_a_${i} : vec4<f32>;\n`);
+  }
+  // Re-access hotWgsl -> promoted to MRU tail
+  assert.equal(parseWgslResourceBindings(hotWgsl), hotParsed);
+  for (let i = 200; i < 300; i++) {
+    parseWgslResourceBindings(`@group(0) @binding(${i}) var<uniform> cold_b_${i} : vec4<f32>;\n`);
+  }
+  // Still cached because it was promoted
+  assert.equal(parseWgslResourceBindings(hotWgsl), hotParsed);
+});
