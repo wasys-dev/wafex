@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "FEXWasm/SignalMaskCache.h"
 #include "FEXWasm/SignalSyscallDecision.h"
 
 #include <cerrno>
@@ -131,6 +132,8 @@ int main() {
                      "SignalQueue.cpp exposes FEXWasmApplyHostSignalMaskIfChanged");
         Ok &= Expect(Src.find("FEXWasmInvalidateHostSignalMaskCache") != std::string::npos,
                      "SignalQueue.cpp invalidates host signal mask cache on kernel-frame/default mask change");
+        Ok &= Expect(Src.find("FEXWasmFlushDeferredHostSignalMask") != std::string::npos,
+                     "SignalQueue.cpp exposes FEXWasmFlushDeferredHostSignalMask");
         Ok &= Expect(Src.find("Deferred.size() >= Deferred.capacity()") != std::string::npos,
                      "SignalQueue checks pre-reserved deferred capacity");
         Ok &= Expect(Src.find("Signal <= 0 ||\n      Signal > static_cast<int>(MAX_SIGNALS)") != std::string::npos,
@@ -139,6 +142,70 @@ int main() {
                      "SignalQueue has no std::malloc");
       }
     }
+  }
+
+  // SignalMaskCache lazy user-space async signal masking state machine.
+  {
+    FEX::HLE::SignalMaskCache Cache {};
+    constexpr std::uint64_t kUsr1 = std::uint64_t {1} << (10 - 1);
+    constexpr std::uint64_t kUsr2 = std::uint64_t {1} << (12 - 1);
+    constexpr std::uint64_t kTerm = std::uint64_t {1} << (15 - 1);
+
+    // 1. Uninitialized cache must apply in kernel even if all bits are in InstalledHostHandlerMask.
+    Ok &= Expect(Cache.ShouldApplyLazy(kUsr1, kUsr1 | kUsr2),
+                 "uninitialized SignalMaskCache requires kernel apply");
+    Ok &= Expect(!Cache.HasDeferredHostMask,
+                 "uninitialized SignalMaskCache does not mark deferred before apply");
+
+    Cache.NoteApplied(kUsr1);
+    Ok &= Expect(Cache.AppliedHostMask.has_value() && *Cache.AppliedHostMask == kUsr1,
+                 "NoteApplied initializes AppliedHostMask");
+    Ok &= Expect(!Cache.HasDeferredHostMask,
+                 "NoteApplied clears HasDeferredHostMask");
+
+    // 2. Identical mask skips kernel and clears deferred flag.
+    Ok &= Expect(!Cache.ShouldApplyLazy(kUsr1, kUsr1 | kUsr2),
+                 "identical mask skips kernel apply");
+    Ok &= Expect(!Cache.HasDeferredHostMask,
+                 "identical mask keeps HasDeferredHostMask=false");
+
+    // 3. Differing bits all covered by InstalledHostHandlerMask -> skip kernel & record deferred mask.
+    Ok &= Expect(!Cache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2),
+                 "lazy mask with covered diff skips kernel apply");
+    Ok &= Expect(Cache.HasDeferredHostMask && Cache.DesiredHostMask == (kUsr1 | kUsr2),
+                 "lazy mask records DesiredHostMask and HasDeferredHostMask=true");
+    Ok &= Expect(Cache.AppliedHostMask.has_value() && *Cache.AppliedHostMask == kUsr1,
+                 "lazy mask leaves AppliedHostMask at kernel-applied mask");
+
+    // 4. FlushDeferred returns DesiredHostMask when HasDeferredHostMask is true.
+    const auto FlushVal = Cache.TakeDeferredMaskToFlush();
+    Ok &= Expect(FlushVal.has_value() && *FlushVal == (kUsr1 | kUsr2),
+                 "TakeDeferredMaskToFlush returns deferred DesiredHostMask");
+    Cache.NoteApplied(*FlushVal);
+    Ok &= Expect(!Cache.HasDeferredHostMask,
+                 "NoteApplied after flush clears HasDeferredHostMask");
+    Ok &= Expect(!Cache.TakeDeferredMaskToFlush().has_value(),
+                 "TakeDeferredMaskToFlush is no-op when clean");
+
+    // 5. Differing bit NOT in InstalledHostHandlerMask -> must apply in kernel immediately.
+    Ok &= Expect(Cache.ShouldApplyLazy(kUsr1 | kUsr2 | kTerm, kUsr1 | kUsr2),
+                 "uncovered diff bit forces kernel apply");
+
+    // 6. Deferred mask toggled back to AppliedHostMask clears HasDeferredHostMask without flush.
+    Cache.NoteApplied(kUsr1);
+    Ok &= Expect(!Cache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2),
+                 "lazy mask sets deferred");
+    Ok &= Expect(!Cache.ShouldApplyLazy(kUsr1, kUsr1 | kUsr2),
+                 "reverting to AppliedHostMask skips kernel and clears deferred");
+    Ok &= Expect(!Cache.HasDeferredHostMask && !Cache.TakeDeferredMaskToFlush().has_value(),
+                 "reverting to AppliedHostMask clears HasDeferredHostMask");
+
+    // 7. Invalidate resets AppliedHostMask, DesiredHostMask, and HasDeferredHostMask.
+    Ok &= Expect(!Cache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2),
+                 "set deferred before Invalidate");
+    Cache.Invalidate();
+    Ok &= Expect(!Cache.AppliedHostMask.has_value() && !Cache.HasDeferredHostMask && Cache.DesiredHostMask == 0,
+                 "Invalidate resets all SignalMaskCache state");
   }
 
   if (!Ok) {
