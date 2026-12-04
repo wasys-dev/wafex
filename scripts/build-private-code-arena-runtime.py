@@ -2038,6 +2038,13 @@ def patch_compiled_index_js(index_text):
                                 if (batch.clear || filtered.length > 0) {
                                     if (batch.clear) {
                                         globalThis.__fexCodeCacheHostPacked?.delete(dbName);
+                                        globalThis.__fexCodeCacheHostCompiledModules?.delete(dbName);
+                                        globalThis.__fexCodeCacheHostHydratePromises?.delete(dbName);
+                                        const clearTimer = globalThis.__fexCodeCacheHostHydrateTimers?.get(dbName);
+                                        if (clearTimer !== undefined) {
+                                            clearTimeout(clearTimer);
+                                            globalThis.__fexCodeCacheHostHydrateTimers.delete(dbName);
+                                        }
                                     }
                                     else {
                                         const packedEntry = globalThis.__fexCodeCacheHostPacked?.get(dbName);
@@ -2291,7 +2298,21 @@ def patch_compiled_index_js(index_text):
                                                     if (deltaRows.length === 0)
                                                         deltaRows = null;
                                                 }
-                                                port.postMessage(deltaRows ? { sharedBuffer: packed.sharedBuffer, count: packed.count, deltaRows } : { sharedBuffer: packed.sharedBuffer, count: packed.count });
+                                                const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
+                                                const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
+                                                    ? Array.from(modMap.entries())
+                                                    : null;
+                                                const payload = deltaRows ? { sharedBuffer: packed.sharedBuffer, count: packed.count, deltaRows } : { sharedBuffer: packed.sharedBuffer, count: packed.count };
+                                                try {
+                                                    port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
+                                                    if (compiledList)
+                                                        hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
+                                                }
+                                                catch {
+                                                    if (compiledList)
+                                                        hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
+                                                    port.postMessage(payload);
+                                                }
                                             }
                                         }
                                         else {

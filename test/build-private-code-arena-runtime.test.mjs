@@ -1345,3 +1345,27 @@ print(json.dumps({
   assert.equal(res.rankedClears, 2);
   assert.equal(res.dropsBaseRows, true);
 });
+
+test("patch_compiled_index_js clears compactSentinel on batch.clear and attaches compiledModules in queued respond", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = '''switch (message.type) {
+                        case "worker_exit": {
+                            break;
+                        }
+}'''
+i1, _ = m.patch_compiled_index_js(stub)
+print(json.dumps({
+    "clearsHydratePromise": 'globalThis.__fexCodeCacheHostHydratePromises?.delete(dbName);' in i1,
+    "clearsCompiledModules": 'globalThis.__fexCodeCacheHostCompiledModules?.delete(dbName);' in i1,
+    "compiledSharesCount": i1.count('hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;'),
+}))
+`),
+  );
+  assert.equal(res.clearsHydratePromise, true);
+  assert.equal(res.clearsCompiledModules, true);
+  assert.equal(res.compiledSharesCount, 3);
+});

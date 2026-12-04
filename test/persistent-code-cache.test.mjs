@@ -142,3 +142,78 @@ test("selectPrecompileCandidates ranks by hits descending then byteLength descen
   );
   assert.deepEqual(selectPrecompileCandidates(null, 5), []);
 });
+
+test("createPersistentCodeCache combines packed sharedBuffer, deltaRows, and compiledModules without truncating", async () => {
+  const bytesA = makeWasmBytes(21, 32);
+  const bytesB = makeWasmBytes(22, 48);
+  const bytesC = makeWasmBytes(23, 64);
+  const hashA = hashWasmBytes(bytesA);
+  const hashB = hashWasmBytes(bytesB);
+  const hashC = hashWasmBytes(bytesC);
+
+  // Pack A and B into the FEXC v1 packed buffer format.
+  const enc = new TextEncoder();
+  const pack = (rows) => {
+    let total = 16;
+    const encoded = rows.map((r) => {
+      const hb = enc.encode(r.hash);
+      total += (12 + hb.byteLength + r.bytes.byteLength + 3) & ~3;
+      return { hb, rb: r.bytes };
+    });
+    const sab = new SharedArrayBuffer(total);
+    const u8 = new Uint8Array(sab);
+    const dv = new DataView(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, rows.length, true);
+    let off = 16;
+    for (const { hb, rb } of encoded) {
+      dv.setUint32(off, hb.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, rb.byteLength, true);
+      off += 12;
+      u8.set(hb, off);
+      off += hb.byteLength;
+      u8.set(rb, off);
+      off = (off + rb.byteLength + 3) & ~3;
+    }
+    return sab;
+  };
+
+  const sharedModA = { shared: "A" };
+  let compiled = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 64,
+    compileModule: (b) => {
+      compiled += 1;
+      return { compiled, len: b.byteLength };
+    },
+    hydrateFromHost: async () => ({
+      sharedBuffer: pack([
+        { hash: hashA, bytes: bytesA },
+        { hash: hashB, bytes: bytesB },
+      ]),
+      count: 2,
+      deltaRows: [{ hash: hashC, abiKey: "", bytes: bytesC }],
+      compiledModules: [[hashA, sharedModA]],
+    }),
+  });
+
+  await cache.ready;
+  const statsBefore = cache.getStats();
+  assert.equal(statsBefore.entries, 3);
+  assert.equal(statsBefore.hydratedEntries, 3);
+  assert.equal(statsBefore.evictions, 0);
+
+  assert.equal(cache.getOrCompile(bytesA), sharedModA);
+  const modB = cache.getOrCompile(bytesB);
+  const modC = cache.getOrCompile(bytesC);
+  assert.equal(modB.len, 48);
+  assert.equal(modC.len, 64);
+  const statsAfter = cache.getStats();
+  assert.equal(statsAfter.hits, 3);
+  assert.equal(statsAfter.misses, 0);
+  assert.equal(statsAfter.sharedModuleHits, 1);
+  assert.equal(statsAfter.lazyMaterializations, 2);
+  await cache.close();
+});
