@@ -201,6 +201,10 @@ void EmitSubtractionSignCondition(CodeEmitter::FunctionEmitter& Function, const 
     EmitCompareOperand(Function, IR, CondJump->Cmp1, Width, GuestEntry, false);
     EmitCompareOperand(Function, IR, CondJump->Cmp2, Width, GuestEntry, false);
     Function.I64Sub();
+    if (Width < 64) {
+      Function.I64Const(64 - Width);
+      Function.I64Shl();
+    }
     Function.I64Const(0);
     if (SignSet) {
       Function.I64LtS();

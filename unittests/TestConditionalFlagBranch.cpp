@@ -491,6 +491,47 @@ void TestShiftAndRotateFlagEdgeCases() {
   const uint32_t Ror16 = EvalRotateFlagsNZCV(16, false, 0x8000, 1, 0u);
   assert(Ror16 == (1u << 28));
 }
+
+bool EvalSubtractionSign(uint32_t Width, bool SignSet, uint64_t RawA, uint64_t RawB) {
+  const uint64_t Mask = LowMask(Width);
+  const uint64_t A = RawA & Mask;
+  const uint64_t B = RawB & Mask;
+  const int64_t Shifted = static_cast<int64_t>((A - B) << (64 - Width));
+  return SignSet ? (Shifted < 0) : (Shifted >= 0);
+}
+
+void TestSubtractionSignAndBranchEdgeCases() {
+  using CodeEmitter::FunctionEmitter;
+  using CodeEmitter::ValType;
+
+  // 1. 8-bit / 16-bit MI/PL subtraction sign (matches BranchOps.cpp EmitSubtractionSignCondition):
+  //    0x80 - 0x00 = 0x80 -> bit 7 is 1 (MI=true, PL=false), whereas unshifted i64(0x80) >= 0 would be wrong.
+  assert(EvalSubtractionSign(8, true, 0x1280ULL, 0x3400ULL) == true);
+  assert(EvalSubtractionSign(8, false, 0x1280ULL, 0x3400ULL) == false);
+  //    0x00 - 0xff = 0x01 -> bit 7 is 0 (MI=false, PL=true), whereas unshifted i64(-255) < 0 would be wrong.
+  assert(EvalSubtractionSign(8, true, 0x00ULL, 0xffULL) == false);
+  assert(EvalSubtractionSign(8, false, 0x00ULL, 0xffULL) == true);
+  //    16-bit: 0x8000 - 0x0001 = 0x7fff -> bit 15 is 0 (MI=false, PL=true).
+  assert(EvalSubtractionSign(16, true, 0x8000ULL, 0x0001ULL) == false);
+  assert(EvalSubtractionSign(16, false, 0x8000ULL, 0x0001ULL) == true);
+
+  // 2. Verify Wasm bytecode sequence for 8-bit MI (shift-left by 56 before i64.const 0; i64.lt_s).
+  FunctionEmitter Fn{{ValType::I64, ValType::I64}};
+  Fn.LocalGet(0);
+  Fn.I64Const(0xff);
+  Fn.I64And();
+  Fn.LocalGet(1);
+  Fn.I64Const(0xff);
+  Fn.I64And();
+  Fn.I64Sub();
+  Fn.I64Const(56);
+  Fn.I64Shl();
+  Fn.I64Const(0);
+  Fn.I64LtS();
+  const auto Bytes = FinishInstructionBytes(Fn);
+  assert(Bytes.size() == 19);
+  assert(Bytes.back() == static_cast<uint8_t>(CodeEmitter::Wasm::I64LtS));
+}
 } // namespace
 
 int main() {
@@ -501,5 +542,6 @@ int main() {
   TestZeroComparisonPeepholeInConditionalBranch();
   TestDirectZeroBranchElision();
   TestShiftAndRotateFlagEdgeCases();
+  TestSubtractionSignAndBranchEdgeCases();
   return 0;
 }
