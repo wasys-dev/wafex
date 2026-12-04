@@ -7315,3 +7315,147 @@ test("selectPrecompileCandidates handles empty/corrupt inputs, negative hits cla
   assert.equal(selectPrecompileCandidates([a, b], Infinity).length, 2);
   assert.equal(selectPrecompileCandidates([a, b], NaN).length, 2);
 });
+
+test("host mirror caps delta retention at 64 MiB / 16384, compactSentinel avoids strong __fexPackedOwner retention, and precompile releases ranked/rows", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w217-retention-"));
+  try {
+    const runtimeDir = path.join(tmpDir, "runtime");
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      [
+        'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+        "const active_generated_code_retires = new Set();",
+        "const retire_active_generated_code = () => { active_generated_code_retires.clear(); };",
+        "function init(context, helpers) {",
+        "    return () =>",
+        "                generatedCode = createGeneratedCodeImports({",
+        "                    memory: context.memory,",
+        "                    helpers,",
+        "                    maxSlots: 16384,",
+        "                    maxBytes: 128 * 1024 * 1024,",
+        "                    maxArenas: 4,",
+        "                });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'function handle(message) {\n    switch (message.type) {\n                        case "worker_exit": {\n                            break;\n                        }\n    }\n}\n',
+      "utf8",
+    );
+    execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+      encoding: "utf8",
+    });
+
+    const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
+    assert.match(indexAfter, /mirror\.rows\.size > 16384 \|\| \(mirror\.totalBytes > 64 \* 1024 \* 1024/);
+    assert.match(indexAfter, /compactSentinel\.__fexPackedOwnerId = curHp\.__fexHydrateId;/);
+    assert.doesNotMatch(indexAfter, /__fexPackedOwner\s*=/);
+    assert.match(indexAfter, /ranked\[j\] = null;/);
+
+    const dbName = "fex-w217-retention-db";
+    const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const idbRows = [
+      { hash: "h1", abiKey: "abi", bytes: wasmBytes.slice(), hits: 5 },
+      { hash: "h2", abiKey: "abi", bytes: wasmBytes.slice(), hits: 2 },
+    ];
+    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            createObjectStore() {},
+            close() {},
+            transaction() {
+              return {
+                onerror: null,
+                onabort: null,
+                oncomplete: null,
+                objectStore() {
+                  return {
+                    getAll() {
+                      const gReq = { result: idbRows, onsuccess: null, onerror: null };
+                      queueMicrotask(() => gReq.onsuccess?.());
+                      return gReq;
+                    },
+                    put() {},
+                    delete() {},
+                    clear() {},
+                  };
+                },
+              };
+            },
+          },
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+
+    const prevTtl = globalThis.__fexCodeCacheHostHydrateTtlMs;
+    globalThis.__fexCodeCacheHostHydrateTtlMs = 20;
+    const handle = handleFn(fakeIdb);
+
+    // 1. Hydrate packs SAB and replaces hydratePromise with compactSentinel without strong __fexPackedOwner ref
+    const reply = await new Promise((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = (ev) => {
+        ch.port1.close();
+        resolve(ev.data);
+      };
+      handle({ type: "code_cache_hydrate_req", dbName, port: ch.port2, supportsPacked: true, supportsCompiledModules: true });
+    });
+    assert.ok(reply.sharedBuffer instanceof SharedArrayBuffer);
+    assert.equal(reply.count, 2);
+
+    const hp = globalThis.__fexCodeCacheHostHydratePromises.get(dbName);
+    assert.equal(hp.__fexPackedBacked, true);
+    assert.equal(typeof hp.__fexPackedOwnerId, "number");
+    assert.equal(hp.__fexPackedOwner, undefined);
+
+    // Wait for async host precompile and TTL eviction to run
+    await new Promise((r) => setTimeout(r, 60));
+    const modMap = globalThis.__fexCodeCacheHostCompiledModules.get(dbName);
+    assert.equal(modMap.size, 2);
+    assert.equal(globalThis.__fexCodeCacheHostHydratePromises.has(dbName), false);
+
+    // 2. Host mirror caps delta retention at 64 MiB without breaking hit rate for recent puts
+    const bigBytes = new Uint8Array(36 * 1024 * 1024);
+    handle({ type: "code_cache_put", batch: { dbName, ops: [{ hash: "b1", abiKey: "abi", bytes: bigBytes }] } });
+    handle({ type: "code_cache_put", batch: { dbName, ops: [{ hash: "b2", abiKey: "abi", bytes: bigBytes.slice() }] } });
+    const mirror = globalThis.__fexCodeCacheHostMirror.get(dbName);
+    assert.equal(mirror.rows.size, 1);
+    assert.equal(mirror.rows.has("b2"), true);
+    assert.equal(mirror.totalBytes, 36 * 1024 * 1024);
+
+    if (prevTtl === undefined) delete globalThis.__fexCodeCacheHostHydrateTtlMs;
+    else globalThis.__fexCodeCacheHostHydrateTtlMs = prevTtl;
+    globalThis.__fexCloseHostCodeCache?.();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

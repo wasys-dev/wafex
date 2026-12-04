@@ -768,10 +768,11 @@ export function createPersistentCodeCache({
         const idx = nextIndex++;
         if (idx >= candidates.length) break;
         const candidate = candidates[idx];
+        candidates[idx] = null;
         const key = candidate.hash;
         const memEntry = candidate.entry;
         if (!memEntry || memEntry.module !== null || mem.get(key) !== memEntry) continue;
-        const compileBytes = memEntry.packedU8
+        let compileBytes = memEntry.packedU8
           ? memEntry.packedU8.slice(memEntry.packedOff, memEntry.packedOff + memEntry.byteLength)
           : memEntry.bytes
             ? HAS_SHARED_ARRAY_BUFFER && memEntry.bytes.buffer instanceof SharedArrayBuffer
@@ -781,6 +782,7 @@ export function createPersistentCodeCache({
         if (!compileBytes) continue;
         try {
           const mod = await compile(compileBytes, candidate);
+          compileBytes = null;
           if (closed) break;
           const current = mem.get(key);
           if (!current || current !== memEntry || current.module !== null) continue;
