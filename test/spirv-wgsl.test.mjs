@@ -1201,3 +1201,65 @@ test("SpirvToWgsl translates D3D9/D3D11 depth/stencil BuiltIns (FrontFacing, Sam
   );
   assert.throws(() => translateSpirvToWgsl(badChainSpv), /AccessChain on unknown type/);
 });
+
+test("SpirvToWgsl forwards ConstOffset on Dref shadow sampling and Grad/ConstOffset on Proj sampling", () => {
+  const op = (word0, ...args) => [word0 | ((1 + args.length) << 16), ...args];
+  const spv = new Uint8Array(
+    new Uint32Array([
+      0x07230203, 0x00010000, 0, 42, 0,
+      ...op(17, 1), // OpCapability Shader
+      ...op(14, 0, 1), // OpMemoryModel Logical GLSL450
+      ...op(15, 4, 1, 0x6e69616d, 0, 14), // Fragment "main"
+      ...op(16, 1, 7), // OriginUpperLeft
+      ...op(71, 12, 34, 0), // DescriptorSet 0
+      ...op(71, 12, 33, 0), // Binding 0 (depth sampler)
+      ...op(71, 13, 34, 0), // DescriptorSet 0
+      ...op(71, 13, 33, 1), // Binding 1 (color sampler)
+      ...op(71, 14, 30, 0), // Location 0 output
+      // Types
+      ...op(19, 2), // void
+      ...op(21, 3, 32, 1), // i32
+      ...op(22, 4, 32), // f32
+      ...op(23, 5, 4, 2), // vec2<f32>
+      ...op(23, 6, 4, 4), // vec4<f32>
+      ...op(23, 7, 3, 2), // vec2<i32>
+      ...op(33, 8, 2), // fn () -> void
+      ...op(25, 9, 4, 1, 1, 0, 0, 1, 0), // depth 2d image
+      ...op(27, 10, 9), // sampled depth image
+      ...op(25, 11, 4, 1, 0, 0, 0, 1, 0), // color 2d image
+      ...op(27, 15, 11), // sampled color image
+      ...op(32, 16, 0, 10), // ptr UniformConstant sampled depth
+      ...op(32, 17, 0, 15), // ptr UniformConstant sampled color
+      ...op(32, 18, 3, 6), // ptr Output vec4<f32>
+      // Constants
+      ...op(43, 3, 20, 1), // i32 1
+      ...op(44, 7, 21, 20, 20), // vec2<i32>(1, 1)
+      ...op(43, 4, 22, 0x3f000000), // f32 0.5
+      ...op(44, 5, 23, 22, 22), // vec2<f32>(0.5, 0.5)
+      ...op(44, 6, 24, 22, 22, 22, 22), // vec4<f32>(0.5)
+      // Variables
+      ...op(59, 16, 12, 0), // depth sampled_image
+      ...op(59, 17, 13, 0), // color sampled_image
+      ...op(59, 18, 14, 3), // out color
+      // Body
+      ...op(54, 2, 1, 0, 8),
+      ...op(248, 30),
+      ...op(61, 10, 31, 12), // load depth sampled_image
+      ...op(61, 15, 32, 13), // load color sampled_image
+      // Dref implicit + ConstOffset (0x08)
+      ...op(89, 4, 33, 31, 23, 22, 0x08, 21),
+      // Dref explicit + Lod | ConstOffset (0x0a)
+      ...op(90, 4, 34, 31, 23, 22, 0x0a, 22, 21),
+      // Proj explicit + Grad | ConstOffset (0x0c)
+      ...op(92, 6, 35, 32, 24, 0x0c, 23, 23, 21),
+      ...op(62, 14, 35),
+      ...op(253),
+      ...op(56),
+    ]).buffer,
+  );
+
+  const wgsl = translateSpirvToWgsl(spv);
+  assert.match(wgsl, /textureSampleCompare\(tex_12, tex_12_sampler, .*vec2<i32>\(1i, 1i\)\)/);
+  assert.match(wgsl, /textureSampleCompareLevel\(tex_12, tex_12_sampler, .*vec2<i32>\(1i, 1i\)\)/);
+  assert.match(wgsl, /textureSampleGrad\(tex_13, tex_13_sampler, .*\.xy \/ .*\.w\).*vec2<i32>\(1i, 1i\)\)/);
+});
