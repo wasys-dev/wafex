@@ -359,6 +359,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     seen_audio_telemetry = False
     runner_profile: str | None = None
     input_ready_seen = False
+    input_ready_ts_s: float | None = None
+    input_cdp_ts_s: float | None = None
+    input_mouse_move_ts_s: float | None = None
+    input_mouse_click_ts_s: float | None = None
+    input_key_ts_s: float | None = None
+    input_probe_ok_ts_s: float | None = None
     input_createwin_ok = False
     input_cdp_dispatched = False
     input_cdp_kv: dict[str, str] = {}
@@ -583,15 +589,23 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 seen_input_telemetry = True
             elif name == "INPUT_KEY_OK":
                 input_key_ok = True
+                if input_key_ts_s is None and ts_s is not None:
+                    input_key_ts_s = ts_s
                 seen_input_telemetry = True
             elif name == "INPUT_MOUSE_MOVE_OK":
                 input_mouse_move_ok = True
+                if input_mouse_move_ts_s is None and ts_s is not None:
+                    input_mouse_move_ts_s = ts_s
                 seen_input_telemetry = True
             elif name == "INPUT_MOUSE_CLICK_OK":
                 input_mouse_click_ok = True
+                if input_mouse_click_ts_s is None and ts_s is not None:
+                    input_mouse_click_ts_s = ts_s
                 seen_input_telemetry = True
             elif name == "INPUT_PROBE_OK":
                 input_probe_ok = True
+                if input_probe_ok_ts_s is None and ts_s is not None:
+                    input_probe_ok_ts_s = ts_s
                 seen_input_telemetry = True
             elif (name.startswith("INPUT_PROBE_") or name.startswith("INPUT_KEY_") or name.startswith("INPUT_MOUSE_")) and name.endswith("_FAIL"):
                 tok = f"{name}={val}" if val is not None else name
@@ -610,9 +624,13 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 seen_wow64_telemetry = True
         if RE_INPUT_PROBE_READY.search(line):
             input_ready_seen = True
+            if input_ready_ts_s is None and ts_s is not None:
+                input_ready_ts_s = ts_s
             seen_input_telemetry = True
         if m := RE_INPUT_PROBE_CDP.search(line):
             input_cdp_dispatched = True
+            if input_cdp_ts_s is None and ts_s is not None:
+                input_cdp_ts_s = ts_s
             input_cdp_kv = parse_kv_fields(m.group(1))
             seen_input_telemetry = True
         if m := RE_INPUT_STATUS.search(line):
@@ -957,6 +975,21 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         }
         if ip_warning is not None:
             input_probe_summary["warning"] = ip_warning
+        ip_latencies: dict[str, float] = {}
+        if input_ready_ts_s is not None:
+            for lat_key, end_ts in (
+                ("ready_to_cdp_s", input_cdp_ts_s),
+                ("ready_to_mouse_move_s", input_mouse_move_ts_s),
+                ("ready_to_mouse_click_s", input_mouse_click_ts_s),
+                ("ready_to_key_s", input_key_ts_s),
+                ("ready_to_probe_ok_s", input_probe_ok_ts_s),
+            ):
+                if end_ts is not None:
+                    ip_latencies[lat_key] = round(end_ts - input_ready_ts_s, 3)
+        if input_cdp_ts_s is not None and input_probe_ok_ts_s is not None:
+            ip_latencies["cdp_to_probe_ok_s"] = round(input_probe_ok_ts_s - input_cdp_ts_s, 3)
+        if ip_latencies:
+            input_probe_summary["latencies"] = ip_latencies
 
     wow64_probe_summary: dict[str, Any] | None = None
     if seen_wow64_telemetry:
@@ -1493,6 +1526,11 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         for k in ("rings", "events", "keys", "mouse"):
             if k in b_ip_nums or k in o_ip_nums:
                 rows.append(metric_row(f"input_{k}", b_ip_nums.get(k), o_ip_nums.get(k), ""))
+        b_lat = b_ip.get("latencies") if isinstance(b_ip.get("latencies"), dict) else {}
+        o_lat = o_ip.get("latencies") if isinstance(o_ip.get("latencies"), dict) else {}
+        for lk in ("ready_to_mouse_move_s", "ready_to_probe_ok_s"):
+            if lk in b_lat or lk in o_lat:
+                rows.append(metric_row(f"input_{lk}", b_lat.get(lk), o_lat.get(lk), "s"))
         comp["input_probe"] = {"baseline": baseline.get("input_probe"), "optimized": optimized.get("input_probe")}
     if baseline.get("wayland_input") is not None or optimized.get("wayland_input") is not None:
         b_wl = baseline.get("wayland_input") or {}
@@ -1750,6 +1788,9 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- input_status: `{ip.get('input_status')}`")
         if ip.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(ip['fail_markers'])}`")
+        if isinstance(ip.get("latencies"), dict) and ip["latencies"]:
+            lat_parts = [f"{k}={v:.3f}s" for k, v in ip["latencies"].items()]
+            lines.append(f"- latencies: `{', '.join(lat_parts)}`")
         if ip.get("warning") and isinstance(ip["warning"], dict) and ip["warning"].get("message"):
             lines.append(f"- WARNING: `{ip['warning']['message']}`")
     if report.get("wayland_input"):
