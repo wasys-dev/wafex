@@ -143,6 +143,20 @@ test("build-input-probe.py compiles valid PE32+ input_probe.exe with WM_KEYDOWN/
     );
     assert.equal(extBytes.equals(fs.readFileSync(extExe2)), true, "consecutive --external builds must be deterministic");
     assert.equal(JSON.parse(fs.readFileSync(extBuildMf2, "utf8")).sha256, parsedExtMf.sha256);
+
+    const defExtMf = path.join(tmpDir, "ext_default_manifest.json");
+    execFileSync(
+      "python3",
+      [BUILD_SCRIPT, "--external", "--dry-run", "--output", path.join(tmpDir, "unused.exe"), "--manifest-out", defExtMf],
+      { stdio: "pipe" },
+    );
+    const defExt = JSON.parse(fs.readFileSync(defExtMf, "utf8"));
+    assert.equal(defExt.timeoutMs, 45000);
+    assert.equal(defExt.defines.INPUT_PROBE_TIMEOUT_MS, 45000);
+    assert.match(
+      src,
+      /if \(g_got_keydown && g_got_mousemove && g_got_lbuttondown\) break;[\s\S]*?INPUT_PROBE_OK\\n[\s\S]*?TerminateProcess\(GetCurrentProcess\(\), 0\);/,
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

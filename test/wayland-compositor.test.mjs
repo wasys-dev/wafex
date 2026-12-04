@@ -954,3 +954,47 @@ test("WaylandCompositor emits monotonic serials and wl_pointer.frame for Space k
 
   compositor.destroy();
 });
+
+test("WaylandCompositor hands off focus to remaining foreground toplevel after active destroy and guards invalid resize", () => {
+  const kbdEvents = [];
+  const ptrEvents = [];
+  const configures = [];
+  const compositor = createWaylandCompositor({
+    onKeyboardEvent: (ev) => kbdEvents.push(ev),
+    onPointerEvent: (ev) => ptrEvents.push(ev),
+    onXdgConfigure: (ev) => configures.push(ev),
+  });
+
+  const s1 = compositor.createSurface();
+  compositor.getToplevel(compositor.getXdgSurface(s1));
+  const s2 = compositor.createSurface();
+  compositor.getToplevel(compositor.getXdgSurface(s2));
+
+  compositor.setKeyboardFocus(s1);
+  compositor.setPointerFocus(s1);
+  compositor.destroySurface(s1);
+  assert.equal(compositor.seat.keyboardFocus, 0);
+  assert.equal(compositor.seat.pointerFocus, 0);
+
+  // Next input auto-enters remaining toplevel s2, and invalid resize (0 / negative) is ignored
+  compositor.dispatchInputEvent({ type: 2, timestampMs: 1, keyOrButton: 57, modifiers: 0 });
+  compositor.dispatchInputEvent({ type: 4, timestampMs: 2, x: 50, y: 60 });
+  compositor.dispatchInputEvent({ type: 8, x: 0, y: 480 });
+  compositor.dispatchInputEvent({ type: 8, x: -10, y: 480 });
+  compositor.dispatchInputEvent({ type: 8, x: 800, y: 600 });
+
+  assert.equal(compositor.seat.keyboardFocus, s2);
+  assert.equal(compositor.seat.pointerFocus, s2);
+  assert.equal(kbdEvents[0].kind, "enter");
+  assert.equal(kbdEvents[0].surfaceId, s2);
+  assert.equal(kbdEvents[1].kind, "key");
+  assert.equal(kbdEvents[1].key, 57);
+  assert.equal(ptrEvents[0].kind, "enter");
+  assert.equal(ptrEvents[0].surfaceId, s2);
+  assert.equal(configures.length, 1);
+  assert.equal(configures[0].surfaceId, s2);
+  assert.equal(configures[0].width, 800);
+  assert.equal(configures[0].height, 600);
+
+  compositor.destroy();
+});

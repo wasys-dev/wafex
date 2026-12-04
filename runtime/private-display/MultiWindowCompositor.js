@@ -274,6 +274,9 @@ export function createMultiWindowCompositor(options = {}) {
         }
       }
       activeHandle = best ? best.handle : null;
+      if (best && best.canvas && typeof best.canvas.focus === "function") {
+        best.canvas.focus();
+      }
     }
     return true;
   }
