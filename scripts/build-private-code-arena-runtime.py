@@ -1738,7 +1738,7 @@ const await_shared_code_cache_ready = async (mod) => {
 # tidemarksh/tidemark packages/engine/src/index.ts (MIT OR Apache-2.0, used under MIT);
 # see THIRD_PARTY_NOTICES.md.
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1754,6 +1754,7 @@ def patch_compiled_index_js(index_text):
                                 }
                                 if (!globalThis.__fexCloseHostCodeCache) {
                                     globalThis.__fexCloseHostCodeCache = () => {
+                                        globalThis.__fexCodeCacheHostPrecompileGen = (globalThis.__fexCodeCacheHostPrecompileGen || 0) + 1;
                                         globalThis.__fexCodeCacheHostSeen?.clear();
                                         globalThis.__fexCodeCacheHostMirror?.clear();
                                         globalThis.__fexCodeCacheHostPacked?.clear();
@@ -2141,6 +2142,7 @@ def patch_compiled_index_js(index_text):
                                 hStats.requests += 1;
                                 if (!globalThis.__fexCloseHostCodeCache) {
                                     globalThis.__fexCloseHostCodeCache = () => {
+                                        globalThis.__fexCodeCacheHostPrecompileGen = (globalThis.__fexCodeCacheHostPrecompileGen || 0) + 1;
                                         globalThis.__fexCodeCacheHostSeen?.clear();
                                         globalThis.__fexCodeCacheHostMirror?.clear();
                                         globalThis.__fexCodeCacheHostPacked?.clear();
@@ -2337,6 +2339,70 @@ def patch_compiled_index_js(index_text):
                                         }, ttlMs);
                                         timer?.unref?.();
                                         hTimers?.set(dbName, timer);
+                                        if (!hydratePromise.__fexPrecompileStarted && typeof WebAssembly?.compile === "function" && rows.length > 0) {
+                                            hydratePromise.__fexPrecompileStarted = true;
+                                            const rawMaxPre = globalThis.__fexCodeCacheHostPrecompileMax;
+                                            const maxPre = typeof rawMaxPre === "number" && Number.isFinite(rawMaxPre) && rawMaxPre >= 0 ? Math.floor(rawMaxPre) : 256;
+                                            const gen = globalThis.__fexCodeCacheHostPrecompileGen || 0;
+                                            if (maxPre > 0) {
+                                                const startIdx = Math.max(0, rows.length - maxPre);
+                                                const toCompile = rows.slice(startIdx);
+                                                void (async () => {
+                                                    if (!globalThis.__fexCodeCacheHostCompiledModules) {
+                                                        globalThis.__fexCodeCacheHostCompiledModules = new Map();
+                                                    }
+                                                    let modMap = globalThis.__fexCodeCacheHostCompiledModules.get(dbName);
+                                                    if (!modMap) {
+                                                        modMap = new Map();
+                                                        globalThis.__fexCodeCacheHostCompiledModules.set(dbName, modMap);
+                                                    }
+                                                    const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
+                                                    const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 4096;
+                                                    for (let i = toCompile.length - 1; i >= 0; i -= 4) {
+                                                        if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen)
+                                                            return;
+                                                        const batchPromises = [];
+                                                        for (let j = i; j > i - 4 && j >= 0; j--) {
+                                                            const r = toCompile[j];
+                                                            if (!r || !r.hash || !r.bytes)
+                                                                continue;
+                                                            const key = r.abiKey ? `${r.abiKey}:${r.hash}` : r.hash;
+                                                            if (modMap.has(key))
+                                                                continue;
+                                                            let src = r.bytes;
+                                                            if (ArrayBuffer.isView(src)) {
+                                                                src = (typeof SharedArrayBuffer === "function" && src.buffer instanceof SharedArrayBuffer)
+                                                                    ? src.slice()
+                                                                    : new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
+                                                            }
+                                                            else if (!(src instanceof ArrayBuffer)) {
+                                                                continue;
+                                                            }
+                                                            if (src.byteLength === 0)
+                                                                continue;
+                                                            batchPromises.push(
+                                                                WebAssembly.compile(src).then((mod) => {
+                                                                    if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen)
+                                                                        return;
+                                                                    if (!modMap.has(key)) {
+                                                                        if (modMap.size >= maxMods) {
+                                                                            const oldest = modMap.keys().next().value;
+                                                                            if (oldest !== undefined)
+                                                                                modMap.delete(oldest);
+                                                                        }
+                                                                        modMap.set(key, mod);
+                                                                        hStats.precompiledModules = (hStats.precompiledModules || 0) + 1;
+                                                                    }
+                                                                }).catch(() => { })
+                                                            );
+                                                        }
+                                                        if (batchPromises.length > 0) {
+                                                            await Promise.all(batchPromises);
+                                                        }
+                                                    }
+                                                })();
+                                            }
+                                        }
                                     });
                                 }
                                 void hydratePromise.then((baseRows) => {
