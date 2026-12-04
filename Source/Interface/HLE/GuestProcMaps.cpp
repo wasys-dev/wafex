@@ -433,10 +433,13 @@ bool FEXWasmTryOpenGuestProcMaps(FEXCore::Core::CpuStateFrame* Frame, const char
 
 bool FEXWasmTryOpenGuestProcMapsAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, const char* OwnedHostPath,
                                    std::uint64_t Flags, std::uint64_t& Result) noexcept {
+  if (!IsSupportedFlags(Flags)) {
+    return false;
+  }
   if (FEXWasmTryOpenGuestProcMaps(Frame, OwnedHostPath, Flags, Result)) {
     return true;
   }
-  if (OwnedHostPath == nullptr || std::strcmp(OwnedHostPath, "maps") != 0 || !IsSupportedFlags(Flags) ||
+  if (OwnedHostPath == nullptr || std::strcmp(OwnedHostPath, "maps") != 0 ||
       !IsCurrentProcDirectoryFD(Frame, DirFD, Flags)) {
     return false;
   }

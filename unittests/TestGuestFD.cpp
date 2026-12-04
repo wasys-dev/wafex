@@ -52,9 +52,10 @@ extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCopyToUser(void* Dest, const void* 
 int main() {
   FEXCore::Core::CpuStateFrame Frame {};
 
-  // 1. Null frame / nfds==0 fast paths.
+  // 1. Null frame / nfds==0 / null GuestFds fast paths.
   assert(FEXWasmGuestPoll(nullptr, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
   assert(FEXWasmGuestPoll(&Frame, 0xdeadbeefULL, 0, 0) == 0);
+  assert(FEXWasmGuestPoll(&Frame, 0, 1, 0) == static_cast<std::uint64_t>(-EFAULT));
 
   // 2. Pipe2 + stack-buffer poll path (nfds <= kGuestPollStackFDCount).
   int PipeFds[2] {-1, -1};
