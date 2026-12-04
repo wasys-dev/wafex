@@ -2193,6 +2193,30 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertEqual(comp["milestones"]["baseline"], ["DX9_CUBE_CREATEWIN_OK", "DX9_CUBE_DEVICE_OK", "DX9_CUBE_FRAMES_OK"])
             self.assertEqual(comp["milestones"]["optimized"], ["DX11_CUBE_CREATEWIN_OK", "DX11_CUBE_DEVICE_OK", "DX11_CUBE_FRAMES_OK"])
 
+    def test_startup_split_pre_window_stage_deltas_and_optional_ok(self):
+        log_text = "\n".join(
+            [
+                "[+10.000s] SPLIT_NOOP_LAUNCH ts_ms=10000",
+                "[+14.250s] SPLIT_NOOP_ENTRY",
+                "[+14.500s] SPLIT_NOOP_EXIT status=0 ts_ms=14500 dt_ms=4500",
+                "[+15.000s] SPLIT_WIN_LAUNCH ts_ms=15000",
+                "[+415.000s] SPLIT_WIN_ENTRY",
+                "[+416.500s] SPLIT_WIN_CREATEWIN_OK",
+                "[+416.750s] SPLIT_WIN_FIRST_MSG_OK",
+                "[+417.000s] SPLIT_WIN_EXIT status=0 ts_ms=417000 dt_ms=402000",
+                "[+417.100s] STARTUP_SPLIT_OK ts_ms=417100 noop_ms=4500 win_ms=402000",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log_text)
+        sp = rep["startup_split"]
+        self.assertTrue(sp["ok"])
+        self.assertEqual(sp["noop_entry_from_launch_s"], 4.25)
+        self.assertEqual(sp["win_entry_from_launch_s"], 400.0)
+        self.assertEqual(sp["win_createwin_from_entry_s"], 1.5)
+        self.assertEqual(sp["win_first_msg_from_createwin_s"], 0.25)
+        self.assertEqual(sp["pre_window_s"], 401.5)
+        self.assertEqual(sp["win_overhead_ms"], 397500)
+
 
 if __name__ == "__main__":
     unittest.main()
