@@ -1035,6 +1035,30 @@ export function translateSpirvToWgsl(bytes, _info) {
     exprs.set(resId, name);
     exprTypes.set(resId, resTypeId);
   };
+  const parseImageOperands = (w, maskIdx) => {
+    let bias = null;
+    let lod = null;
+    let gradDx = null;
+    let gradDy = null;
+    let constOff = null;
+    let sample = null;
+    if (w.length > maskIdx) {
+      const mask = w[maskIdx];
+      let opIdx = maskIdx + 1;
+      if (mask & 0x01) bias = getVal(w[opIdx++]);
+      if (mask & 0x02) lod = getVal(w[opIdx++]);
+      if (mask & 0x04) {
+        gradDx = getVal(w[opIdx++]);
+        gradDy = getVal(w[opIdx++]);
+      }
+      if (mask & 0x08) constOff = getVal(w[opIdx++]);
+      if (mask & 0x10) opIdx++;
+      if (mask & 0x20) opIdx++;
+      if (mask & 0x40) sample = getVal(w[opIdx++]);
+      if (mask & 0x80) opIdx++;
+    }
+    return { bias, lod, gradDx, gradDy, constOff, sample };
+  };
 
   for (const inst of mainFn.insts) {
     const w = inst.words;
@@ -1219,20 +1243,7 @@ export function translateSpirvToWgsl(bytes, _info) {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
-        let bias = null;
-        let constOff = null;
-        if (w.length > 4) {
-          const mask = w[4];
-          let opIdx = 5;
-          if (mask & 0x01) bias = getVal(w[opIdx++]);
-          if (mask & 0x02) opIdx++;
-          if (mask & 0x04) opIdx += 2;
-          if (mask & 0x08) constOff = getVal(w[opIdx++]);
-          if (mask & 0x10) opIdx++;
-          if (mask & 0x20) opIdx++;
-          if (mask & 0x40) opIdx++;
-          if (mask & 0x80) opIdx++;
-        }
+        const { bias, constOff } = parseImageOperands(w, 4);
         const offArg = constOff ? `, ${constOff}` : "";
         if (bias !== null) {
           emitLet(w[1], w[0], `textureSampleBias(${tex}, ${samp}, ${getVal(w[3])}, ${bias}${offArg})`);
@@ -1245,30 +1256,12 @@ export function translateSpirvToWgsl(bytes, _info) {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
-        let lod = "0.0";
-        let gradDx = null;
-        let gradDy = null;
-        let constOff = null;
-        if (w.length > 4) {
-          const mask = w[4];
-          let opIdx = 5;
-          if (mask & 0x01) opIdx++;
-          if (mask & 0x02) lod = getVal(w[opIdx++]);
-          if (mask & 0x04) {
-            gradDx = getVal(w[opIdx++]);
-            gradDy = getVal(w[opIdx++]);
-          }
-          if (mask & 0x08) constOff = getVal(w[opIdx++]);
-          if (mask & 0x10) opIdx++;
-          if (mask & 0x20) opIdx++;
-          if (mask & 0x40) opIdx++;
-          if (mask & 0x80) opIdx++;
-        }
+        const { lod, gradDx, gradDy, constOff } = parseImageOperands(w, 4);
         const offArg = constOff ? `, ${constOff}` : "";
         if (gradDx !== null && gradDy !== null) {
           emitLet(w[1], w[0], `textureSampleGrad(${tex}, ${samp}, ${getVal(w[3])}, ${gradDx}, ${gradDy}${offArg})`);
         } else {
-          emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${getVal(w[3])}, ${lod}${offArg})`);
+          emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${getVal(w[3])}, ${lod ?? "0.0"}${offArg})`);
         }
         break;
       }
@@ -1276,14 +1269,18 @@ export function translateSpirvToWgsl(bytes, _info) {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
-        emitLet(w[1], w[0], `textureSampleCompare(${tex}, ${samp}, ${getVal(w[3])}, ${getVal(w[4])})`);
+        const { constOff } = parseImageOperands(w, 5);
+        const offArg = constOff ? `, ${constOff}` : "";
+        emitLet(w[1], w[0], `textureSampleCompare(${tex}, ${samp}, ${getVal(w[3])}, ${getVal(w[4])}${offArg})`);
         break;
       }
       case OP.IMAGE_SAMPLE_DREF_EXPLICIT_LOD: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
         const samp = si ? si.samp : `${tex}_sampler`;
-        emitLet(w[1], w[0], `textureSampleCompareLevel(${tex}, ${samp}, ${getVal(w[3])}, ${getVal(w[4])})`);
+        const { constOff } = parseImageOperands(w, 5);
+        const offArg = constOff ? `, ${constOff}` : "";
+        emitLet(w[1], w[0], `textureSampleCompareLevel(${tex}, ${samp}, ${getVal(w[3])}, ${getVal(w[4])}${offArg})`);
         break;
       }
       case OP.IMAGE_SAMPLE_PROJ_IMPLICIT_LOD:
@@ -1298,29 +1295,26 @@ export function translateSpirvToWgsl(bytes, _info) {
           cType?.count === 3
             ? `(${cExpr}.xy / ${cExpr}.z)`
             : `(${cExpr}.xy / ${cExpr}.w)`;
+        const { bias, lod, gradDx, gradDy, constOff } = parseImageOperands(w, 4);
+        const offArg = constOff ? `, ${constOff}` : "";
         if (inst.op === OP.IMAGE_SAMPLE_PROJ_EXPLICIT_LOD) {
-          const lod = w.length >= 6 && (w[4] & 2) !== 0 ? getVal(w[5]) : "0.0";
-          emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${projCoord}, ${lod})`);
+          if (gradDx !== null && gradDy !== null) {
+            emitLet(w[1], w[0], `textureSampleGrad(${tex}, ${samp}, ${projCoord}, ${gradDx}, ${gradDy}${offArg})`);
+          } else {
+            emitLet(w[1], w[0], `textureSampleLevel(${tex}, ${samp}, ${projCoord}, ${lod ?? "0.0"}${offArg})`);
+          }
+        } else if (bias !== null) {
+          emitLet(w[1], w[0], `textureSampleBias(${tex}, ${samp}, ${projCoord}, ${bias}${offArg})`);
         } else {
-          emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${projCoord})`);
+          emitLet(w[1], w[0], `textureSample(${tex}, ${samp}, ${projCoord}${offArg})`);
         }
         break;
       }
       case OP.IMAGE_FETCH: {
         const si = sampledImageExprs.get(w[2]);
         const tex = si ? si.tex : getVal(w[2]);
-        let lodOrSample = "0";
-        if (w.length > 4) {
-          const mask = w[4];
-          let opIdx = 5;
-          if (mask & 0x01) opIdx++;
-          if (mask & 0x02) lodOrSample = getVal(w[opIdx++]);
-          if (mask & 0x04) opIdx += 2;
-          if (mask & 0x08) opIdx++;
-          if (mask & 0x10) opIdx++;
-          if (mask & 0x20) opIdx++;
-          if (mask & 0x40) lodOrSample = getVal(w[opIdx++]);
-        }
+        const { lod, sample } = parseImageOperands(w, 4);
+        const lodOrSample = sample ?? lod ?? "0";
         emitLet(w[1], w[0], `textureLoad(${tex}, ${getVal(w[3])}, ${lodOrSample})`);
         break;
       }
