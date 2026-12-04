@@ -78,5 +78,15 @@ int main() {
   assert(Cache.LastEntry0.GuestRIP == 0);
   assert(Cache.LastEntry1.GuestRIP == 0);
 
+  // 3-RIP working set after epoch bump: MRU holds 2 entries, table holds all 3, and Slot==0 is ignored.
+  Cache.Insert(0x601000, 301, E3, E3);
+  Cache.Insert(0x602000, 302, E3, E3);
+  Cache.Insert(0x603000, 303, E3, E3);
+  Cache.Insert(0x604000, 0, E3, E3);
+  assert(Cache.Lookup(0x604000, E3) == 0);
+  assert(Cache.Lookup(0x601000, E3) == 301);
+  assert(Cache.Lookup(0x602000, E3) == 302);
+  assert(Cache.Lookup(0x603000, E3) == 303);
+
   return 0;
 }
