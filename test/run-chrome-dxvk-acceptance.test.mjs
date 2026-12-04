@@ -2863,7 +2863,8 @@ line = mod.format_host_mem_line(r1, round_num=1)
 summary = mod.summarize_host_mem(base, [r1])
 print(json.dumps({"base": base, "r1": r1, "line": line, "summary": summary}))
 `;
-    const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+    const rawOut = execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }).trim().split(/\r?\n/);
+  const data = JSON.parse(rawOut[rawOut.length - 1]);
     assert.equal(data.base.mem_available_mib, 16000);
     assert.equal(data.base.swap_free_mib, 8000);
     assert.equal(data.base.swap_used_mib, 192);
@@ -3244,7 +3245,8 @@ print(json.dumps({
     "stop_at_fail": mod.should_retry_input_probe([*lines_ready, "INPUT_PROBE_FAIL=timeout"], 0, 1, 3),
 }))
 `;
-  const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+  const rawOut = execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }).trim().split(/\r?\n/);
+  const data = JSON.parse(rawOut[rawOut.length - 1]);
   assert.equal(data.large_seq[0][1].x, 128);
   assert.equal(data.large_seq[0][1].y, 128);
   assert.equal(data.large_seq[1][1].buttons, 1);
@@ -3952,7 +3954,8 @@ with contextlib.redirect_stdout(buf):
     )
 print(json.dumps({"dispatched": dispatched, "attempts": attempts, "pushes": pushes, "calls": len(cdp.calls), "skipped_other": skipped_other, "dispatched_scene": dispatched_scene, "scene_attempts": scene_attempts, "logs": buf.getvalue()}))
 `;
-  const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+  const rawOut = execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }).trim().split(/\r?\n/);
+  const data = JSON.parse(rawOut[rawOut.length - 1]);
   assert.equal(data.dispatched, true);
   assert.equal(data.attempts["1"], 1);
   assert.equal(data.pushes["1"], 5);
@@ -3992,11 +3995,76 @@ print(json.dumps({
     "retry_fail": mod.should_retry_input_probe(lines_fail, 0, attempts=0, max_attempts=3),
 }))
 `;
-  const data = JSON.parse(execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }));
+  const rawOut = execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }).trim().split(/\r?\n/);
+  const data = JSON.parse(rawOut[rawOut.length - 1]);
   assert.equal(data.finished_ready, false);
   assert.equal(data.retry_ready, true);
   assert.equal(data.finished_ok, true);
   assert.equal(data.retry_ok, false);
   assert.equal(data.finished_fail, true);
   assert.equal(data.retry_fail, false);
+});
+
+test("maybe_dispatch_input_probe paces retries by min_retry_interval_s up to max_attempts=8", () => {
+  const pyCheck = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class FakeLocator:
+    def bounding_box(self):
+        return {"x": 0.0, "y": 0.0, "width": 640.0, "height": 480.0}
+
+class FakePage:
+    def locator(self, sel):
+        return FakeLocator()
+    def evaluate(self, expr):
+        if "#fex-display" in expr:
+            return {"ready": True, "selector": "#fex-display", "width": 640, "height": 480, "hidden": False, "multiCanvasCount": 0}
+        return {"inputStatus": "state=ready", "pushCount": 10, "ringCount": 1, "hasWaylandCompositor": False}
+
+class FakeCdp:
+    def __init__(self):
+        self.calls = 0
+    def send(self, method, params):
+        self.calls += 1
+
+now_val = [100.0]
+cdp = FakeCdp()
+page = FakePage()
+injected = {}
+last_push = {}
+last_ts = {}
+not_ready = set()
+lines = ["Round 1: [APP] INPUT_PROBE_READY"]
+
+results = []
+for t in [100.0, 100.5, 101.0, 102.1, 102.5, 104.2, 106.3, 108.4, 110.5, 112.6, 114.7, 116.8]:
+    now_val[0] = t
+    ok = mod.maybe_dispatch_input_probe(
+        profile="input-probe",
+        interactive=False,
+        done_count=0,
+        console_lines=lines,
+        round_console_start=0,
+        injected_attempts=injected,
+        last_push_count_by_round=last_push,
+        not_ready_logged_rounds=not_ready,
+        cdp_session=cdp,
+        page=page,
+        last_dispatch_ts_by_round=last_ts,
+        min_retry_interval_s=2.0,
+        max_attempts=8,
+        now_fn=lambda: now_val[0],
+    )
+    results.append(ok)
+
+print(json.dumps({"results": results, "attempts": injected.get(1), "cdp_calls": cdp.calls}))
+`;
+  const rawOut = execFileSync("python3", ["-c", pyCheck], { encoding: "utf8" }).trim().split(/\r?\n/);
+  const data = JSON.parse(rawOut[rawOut.length - 1]);
+  assert.deepEqual(data.results, [true, false, false, true, false, true, true, true, true, true, true, false]);
+  assert.equal(data.attempts, 8);
+  assert.equal(data.cdp_calls, 8 * 5);
 });

@@ -1730,6 +1730,10 @@ def maybe_dispatch_input_probe(
     not_ready_logged_rounds: set[int],
     cdp_session: object,
     page: object,
+    last_dispatch_ts_by_round: dict[int, float] | None = None,
+    min_retry_interval_s: float = 2.0,
+    max_attempts: int = 8,
+    now_fn: object = None,
 ) -> bool:
     """Dispatch external CDP input if readiness marker is present for the current round."""
     if not (profile == "input-probe" or (profile == "d3d11-scene" and interactive)):
@@ -1740,10 +1744,15 @@ def maybe_dispatch_input_probe(
         console_lines,
         round_console_start,
         cur_attempts,
-        3,
+        max_attempts,
         interactive=interactive,
     ):
         return False
+    get_now = now_fn if callable(now_fn) else time.monotonic
+    now = float(get_now())
+    if cur_attempts > 0 and last_dispatch_ts_by_round is not None:
+        if now - last_dispatch_ts_by_round.get(cur_round, 0.0) < min_retry_interval_s:
+            return False
     try:
         if dispatch_input_probe_cdp(cdp_session, page):
             inp_diag = read_input_probe_diagnostics(page)
@@ -1754,6 +1763,8 @@ def maybe_dispatch_input_probe(
                 last_push_count_by_round[cur_round] = push_count
             next_attempts = cur_attempts + 1
             injected_attempts[cur_round] = next_attempts
+            if last_dispatch_ts_by_round is not None:
+                last_dispatch_ts_by_round[cur_round] = now
             print(
                 f"INPUT_PROBE_CDP_DISPATCHED round={cur_round} "
                 f"attempt={next_attempts} "
@@ -2050,6 +2061,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             cdp_session = ctx.new_cdp_session(page)
             injected_attempts: dict[int, int] = {}
             last_push_count_by_round: dict[int, int] = {}
+            last_dispatch_ts_by_round: dict[int, float] = {}
             not_ready_logged_rounds: set[int] = set()
             prev_done_count = 0
             prev_cc_len = 0
@@ -2110,6 +2122,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         not_ready_logged_rounds=not_ready_logged_rounds,
                         cdp_session=cdp_session,
                         page=page,
+                        last_dispatch_ts_by_round=last_dispatch_ts_by_round,
                     )
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
                     maybe_dispatch_input_probe(
@@ -2123,6 +2136,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         not_ready_logged_rounds=not_ready_logged_rounds,
                         cdp_session=cdp_session,
                         page=page,
+                        last_dispatch_ts_by_round=last_dispatch_ts_by_round,
                     )
                     if profile_mismatch_error is not None:
                         break
