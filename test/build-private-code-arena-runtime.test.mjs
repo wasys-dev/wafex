@@ -627,3 +627,74 @@ const active_generated_code_retires = new Set();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("--check-sync verifies private-display/audio/gpu byte-for-byte and runs node --check read-only", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-sync-runtime-"));
+  try {
+    const runtimeDir = path.join(tmpDir, "rt");
+    const kernelDist = path.join(runtimeDir, "kernel", "dist");
+    const arenaDir = path.join(kernelDist, "private-code-arena");
+    fs.mkdirSync(arenaDir, { recursive: true });
+    for (const sub of ["private-display", "private-audio", "private-gpu"]) {
+      fs.mkdirSync(path.join(kernelDist, sub), { recursive: true });
+      fs.mkdirSync(path.join(runtimeDir, "runtime", sub), { recursive: true });
+    }
+    fs.mkdirSync(path.join(runtimeDir, "runtime", "private-code-arena"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      `import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+`,
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'switch (message.type) {\n                        case "code_cache_stats": {\n                            break;\n                        }\n                    }\n',
+    );
+    const cpp = fs.readFileSync(path.join(REPO_ROOT, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+    const helpers = [...new Set([...cpp.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+    fs.writeFileSync(
+      path.join(runtimeDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "0".repeat(40), helpers }),
+    );
+
+    execFileSync("python3", [BUILD_SCRIPT, "--sync-runtime-dir", runtimeDir], { stdio: "pipe" });
+
+    // 1. Clean synced runtime passes --check-sync
+    const okOut = JSON.parse(
+      execFileSync("python3", [BUILD_SCRIPT, "--check-sync", runtimeDir], { encoding: "utf8" }),
+    );
+    assert.equal(okOut.ok, true);
+    assert.deepEqual(okOut.mismatches, []);
+    assert.deepEqual(okOut.syntaxErrors, []);
+    assert.ok(okOut.checkedFiles > 0);
+    assert.ok(okOut.jsSyntaxChecked > 0);
+
+    // 2. Content mismatch in private-display fails --check-sync without modifying file
+    const dispPath = path.join(kernelDist, "private-display", "DisplayImports.js");
+    const origDisp = fs.readFileSync(dispPath, "utf8");
+    const staleDisp = `${origDisp}\n// stale-edit\n`;
+    fs.writeFileSync(dispPath, staleDisp);
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--check-sync", runtimeDir], { stdio: "pipe" });
+    });
+    assert.equal(fs.readFileSync(dispPath, "utf8"), staleDisp);
+    fs.writeFileSync(dispPath, origDisp);
+
+    // 3. Syntax error in private-code-arena/*.js fails --check-sync
+    const brokenPath = path.join(arenaDir, "broken.js");
+    fs.writeFileSync(brokenPath, "const x = (;");
+    assert.throws(() => {
+      execFileSync("python3", [BUILD_SCRIPT, "--check-sync", runtimeDir], { stdio: "pipe" });
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
