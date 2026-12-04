@@ -328,8 +328,9 @@ bool LinuxModuleTransport::Commit(uint32_t Generation, uint8_t const* ModuleByte
     std::fprintf(stderr, "linux module transport: generation %u rejected: null table-slot output\n", Generation);
     return false;
   }
-  if (FunctionCount > std::numeric_limits<uint32_t>::max()) {
-    std::fprintf(stderr, "linux module transport: generation %u rejected: function count exceeds wasm32 indices\n", Generation);
+  if (FunctionCount == 0 || FunctionCount > std::numeric_limits<uint32_t>::max()) {
+    std::fprintf(stderr, "linux module transport: generation %u rejected: invalid function count (%zu)\n",
+                 Generation, FunctionCount);
     return false;
   }
   if (!HasExpectedBlockExports(ModuleBytes, Size, FunctionCount)) {
@@ -485,6 +486,7 @@ CodeReleaseResult LinuxModuleTransport::Release(uint32_t Generation, uint64_t co
     return CodeReleaseResult::Unsupported;
   }
 
+  dlerror();
   if (dlclose(Record.Handle) != 0) {
     char const* Error = dlerror();
     std::fprintf(stderr, "linux module transport: dlclose generation %u failed: %s\n", Generation,
