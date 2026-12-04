@@ -213,10 +213,13 @@ export function createMultiWindowCompositor(options = {}) {
           const srcRowBytes = width * 4;
           const dstRowBytes = win.width * 4;
           const xBytes = x * 4;
+          const winPixels = win.pixels;
           for (let row = rowStart; row < rowEnd; row += 1) {
             const srcOff = row * srcRowBytes;
             const dstOff = (y + row) * dstRowBytes + xBytes;
-            win.pixels.set(pixels.subarray(srcOff, srcOff + copyBytes), dstOff);
+            for (let b = 0; b < copyBytes; b += 1) {
+              winPixels[dstOff + b] = pixels[srcOff + b];
+            }
           }
         }
       }

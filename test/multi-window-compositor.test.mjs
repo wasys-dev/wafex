@@ -229,3 +229,40 @@ test("MultiWindowCompositor skips redundant DOM/zIndex/onFocus work on unchanged
 
   comp.destroy();
 });
+
+test("MultiWindowCompositor dirty-rect onSurfacePresent avoids per-row Uint8Array.subarray allocations", () => {
+  const comp = createMultiWindowCompositor({ createPresenter: () => null });
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 8, height: 8 }), true);
+
+  const dirty = new Uint8Array(4 * 3 * 4);
+  for (let i = 0; i < 4 * 3; i++) {
+    dirty[i * 4 + 0] = 0x11;
+    dirty[i * 4 + 1] = 0x22;
+    dirty[i * 4 + 2] = 0x33;
+    dirty[i * 4 + 3] = 0xff;
+  }
+
+  const origSubarray = Uint8Array.prototype.subarray;
+  let subarrayCalls = 0;
+  Uint8Array.prototype.subarray = function (...args) {
+    subarrayCalls += 1;
+    return origSubarray.apply(this, args);
+  };
+  try {
+    assert.equal(
+      comp.onSurfacePresent({ handle: 1, x: 2, y: 3, width: 4, height: 3, pixels: dirty }),
+      true,
+    );
+    assert.equal(subarrayCalls, 0);
+  } finally {
+    Uint8Array.prototype.subarray = origSubarray;
+  }
+
+  const snap = comp.readPixels(1);
+  // Pixel at (2, 3) is updated; pixel at (0, 0) remains 0
+  const off23 = (3 * 8 + 2) * 4;
+  assert.deepEqual(Array.from(snap.slice(off23, off23 + 4)), [0x11, 0x22, 0x33, 0xff]);
+  assert.deepEqual(Array.from(snap.slice(0, 4)), [0, 0, 0, 0]);
+
+  comp.destroy();
+});
