@@ -9,10 +9,12 @@
 #include <array>
 #include <cassert>
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -147,6 +149,41 @@ int main() {
     const std::string RecvMMsgSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestRecvMMsg.cpp");
     assert(RecvMMsgSrc.find("constexpr std::uint32_t kStackReceiveMessageCount = 8;") != std::string::npos);
     assert(RecvMMsgSrc.find("GuestMMsgHdr64 StackHostMessages[kStackReceiveMessageCount];") != std::string::npos);
+  }
+
+  // Additional cmsg/iovec/bounds/overflow safety checks on GuestMessage.cpp.
+  {
+    assert(FEXWasmGuestSendMsg32(nullptr, Sockets[0], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestRecvMsg32(nullptr, Sockets[1], 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+    assert(FEXWasmGuestSendMMsg64(nullptr, Sockets[0], 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+
+    msghdr BadIovLen {};
+    BadIovLen.msg_iovlen = 1025;
+    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&BadIovLen), 0) ==
+           static_cast<std::uint64_t>(-EINVAL));
+
+    msghdr BadCtrlLen {};
+    BadCtrlLen.msg_controllen = static_cast<std::size_t>(INT_MAX) + 1ULL;
+    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&BadCtrlLen), 0) ==
+           static_cast<std::uint64_t>(-ENOBUFS));
+
+    iovec NegIov {};
+    NegIov.iov_base = SendPayload.data();
+    NegIov.iov_len = static_cast<std::size_t>(-1);
+    msghdr BadNegIovMsg {};
+    BadNegIovMsg.msg_iov = &NegIov;
+    BadNegIovMsg.msg_iovlen = 1;
+    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&BadNegIovMsg), 0) ==
+           static_cast<std::uint64_t>(-EINVAL));
+
+    iovec WrapIov {};
+    WrapIov.iov_base = reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max() - 4);
+    WrapIov.iov_len = 16;
+    msghdr WrapIovMsg {};
+    WrapIovMsg.msg_iov = &WrapIov;
+    WrapIovMsg.msg_iovlen = 1;
+    assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&WrapIovMsg), 0) ==
+           static_cast<std::uint64_t>(-EFAULT));
   }
 
   (void)::close(PipeFds[0]);
