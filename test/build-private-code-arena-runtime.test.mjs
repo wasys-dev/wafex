@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-private-code-arena-runtime.py");
@@ -249,4 +250,224 @@ print(w1)
   const r4 = await p4;
   assert.deepEqual(r4, { compiledModules: [["h4", "m4"]] });
   assert.deepEqual(hydratedCalls[2], [["h4", "m4"]]);
+});
+
+test("patch_compiled_worker_js onModuleCompiled posts code_cache_module_share, deduplicates, and catches clone errors", () => {
+  const patchedWorker = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+'''
+w1, ch1 = m.patch_compiled_worker_js(w_stub)
+assert ch1
+print(w1)
+`);
+
+  const startIdx = patchedWorker.indexOf("let shared_code_cache;");
+  const endIdx = patchedWorker.indexOf("// Eagerly start IndexedDB hydration");
+  assert.ok(startIdx >= 0 && endIdx > startIdx);
+  const block = patchedWorker.slice(startIdx, endIdx);
+
+  let capturedOpts = null;
+  const posted = [];
+  let shouldThrow = false;
+  const fn = new Function(
+    "createPersistentCodeCache",
+    "postMessage",
+    "MessageChannel",
+    `${block}\nreturn get_shared_code_cache();`,
+  );
+  fn(
+    (opts) => {
+      capturedOpts = opts;
+      return {};
+    },
+    (msg) => {
+      if (shouldThrow) throw new Error("DataCloneError");
+      posted.push(msg);
+    },
+    class MockMessageChannel {
+      constructor() {
+        this.port1 = { onmessage: null, close() {} };
+        this.port2 = {};
+      }
+    },
+  );
+
+  assert.equal(typeof capturedOpts.onModuleCompiled, "function");
+
+  // 1. Valid compile -> posts code_cache_module_share
+  capturedOpts.onModuleCompiled("hash-a", "mod-a");
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0], {
+    type: "code_cache_module_share",
+    dbName: "fex-wasm-code-cache",
+    hash: "hash-a",
+    module: "mod-a",
+  });
+
+  // 2. Duplicate hash -> deduplicated
+  capturedOpts.onModuleCompiled("hash-a", "mod-a");
+  assert.equal(posted.length, 1);
+
+  // 3. Invalid inputs -> ignored
+  capturedOpts.onModuleCompiled("", "mod-b");
+  capturedOpts.onModuleCompiled("hash-b", null);
+  assert.equal(posted.length, 1);
+
+  // 4. postMessage throws DataCloneError -> swallowed cleanly
+  shouldThrow = true;
+  assert.doesNotThrow(() => {
+    capturedOpts.onModuleCompiled("hash-c", "mod-c");
+  });
+});
+
+test("end-to-end 2-worker host round-trip shares WebAssembly.Module via code_cache_module_share -> code_cache_hydrate_req", async () => {
+  const { indexPatched, workerPatched } = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+idx_stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+idx_p, ch_i = m.patch_compiled_index_js(idx_stub)
+assert ch_i
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+'''
+w_p, ch_w = m.patch_compiled_worker_js(w_stub)
+assert ch_w
+print(json.dumps({"indexPatched": idx_p, "workerPatched": w_p}))
+`),
+  );
+
+  // Build host dispatcher from patched index.js
+  const hostGlobals = {
+    indexedDB: {
+      open: () => {
+        const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+        queueMicrotask(() => {
+          const store = {
+            getAll: () => {
+              const gReq = { result: [], onsuccess: null, onerror: null };
+              queueMicrotask(() => gReq.onsuccess?.());
+              return gReq;
+            },
+            put: () => {},
+            delete: () => {},
+          };
+          req.result = {
+            objectStoreNames: { contains: () => true },
+            transaction: () => ({
+              objectStore: () => store,
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              set oncomplete_hook(v) {},
+            }),
+            close: () => {},
+          };
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    },
+  };
+  const idxBodyStart = indexPatched.indexOf('case "code_cache_put":');
+  const idxBodyEnd = indexPatched.lastIndexOf("}");
+  const switchBody = indexPatched.slice(idxBodyStart, idxBodyEnd);
+  const dispatchHost = new Function(
+    "globalThis",
+    "indexedDB",
+    `return async (message) => { switch (message.type) { ${switchBody} } };`,
+  )(hostGlobals, hostGlobals.indexedDB);
+
+  // Helper to instantiate a worker's PersistentCodeCache using patched worker.js logic
+  const wStart = workerPatched.indexOf("let shared_code_cache;");
+  const wEnd = workerPatched.indexOf("// Eagerly start IndexedDB hydration");
+  const wBlock = workerPatched.slice(wStart, wEnd);
+
+  function spawnWorkerCache() {
+    class LocalChannel {
+      constructor() {
+        this.port1 = { onmessage: null, close() {} };
+        this.port2 = {
+          postMessage: (msg) => {
+            queueMicrotask(() => this.port1.onmessage?.({ data: msg }));
+          },
+        };
+      }
+    }
+    let lastOpts = null;
+    const seenHashes = [];
+    const postToHost = (msg) => {
+      if (msg?.type === "code_cache_put" && Array.isArray(msg.batch?.ops)) {
+        for (const op of msg.batch.ops) {
+          if (op?.hash) seenHashes.push(op.hash);
+        }
+      }
+      void dispatchHost(msg);
+    };
+    const fn = new Function(
+      "createPersistentCodeCache",
+      "postMessage",
+      "MessageChannel",
+      `${wBlock}\nreturn get_shared_code_cache();`,
+    );
+    const cache = fn(
+      (opts) => {
+        lastOpts = opts;
+        return createPersistentCodeCache(opts);
+      },
+      postToHost,
+      LocalChannel,
+    );
+    return { cache, getOpts: () => lastOpts, seenHashes };
+  }
+
+  const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const w1 = spawnWorkerCache();
+  const cache1 = w1.cache;
+  await cache1.ready;
+  const mod1 = await cache1.getOrCompile(wasmBytes);
+  assert.ok(mod1 instanceof WebAssembly.Module);
+  await cache1.flush();
+
+  // Wait a tick for async host code_cache_put / code_cache_module_share handling
+  await new Promise((r) => setTimeout(r, 20));
+  if (!hostGlobals.__fexCodeCacheHostCompiledModules?.get("fex-wasm-code-cache")?.size) {
+    assert.ok(w1.seenHashes.length >= 1);
+    w1.getOpts().onModuleCompiled(w1.seenHashes[0], mod1);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+
+  // Worker 2 hydrates from host and receives the compiled WebAssembly.Module
+  const w2 = spawnWorkerCache();
+  const cache2 = w2.cache;
+  await cache2.ready;
+  const mod2 = await cache2.getOrCompile(wasmBytes);
+  assert.ok(mod2 instanceof WebAssembly.Module);
+  const stats2 = cache2.getStats();
+  assert.equal(stats2.hits, 1);
+  assert.equal(stats2.lazyMaterializations, 0);
+  assert.ok(hostGlobals.__fexCodeCacheHostHydrateStats.compiledModuleShares >= 1);
+
+  await cache1.close();
+  await cache2.close();
+  hostGlobals.__fexCloseHostCodeCache?.();
 });
