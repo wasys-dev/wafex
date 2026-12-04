@@ -1201,6 +1201,63 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- startup_split:", md)
         self.assertIn("win_overhead_ms=10500", md)
 
+    def test_startup_split_phase_breakdown_and_code_cache_xref(self):
+        stats = [
+            {"round": 1, "phase": "live", "hits": 120, "misses": 800, "totalCompileMs": 950.5, "hydratedEntries": 0, "hydratedMs": 0.0, "lazyMaterializations": 0, "lazyMaterializeMs": 0.0},
+            {"round": 2, "phase": "live", "hits": 780, "misses": 20, "totalCompileMs": 45.0, "hydratedEntries": 800, "hydratedMs": 32.0, "lazyMaterializations": 780, "lazyMaterializeMs": 140.0},
+        ]
+        log = "\n".join(
+            [
+                "[+5.000s] [EXPLORER] [fex-sample] tid=10 dt_ms=1200 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/ntdll.so+0x10",
+                "[+6.000s] [EXPLORER] [fex-slow-sys] tid=10 ms=3000 sys=202 mod=/usr/lib/x86_64-linux-gnu/libc.so.6+0x20",
+                "[+7.000s] [EXPLORER] [fex-thr] tid=10 mode=0 start_rip=0x1000 rsp=0x2000",
+                "[+45.000s] WINE_READY_OK=1 reason=explorer-desktop",
+                "[+45.100s] SPLIT_NOOP_LAUNCH ts_ms=45100",
+                "[+50.000s] [APP] [fex-sample] tid=20 dt_ms=2500 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kernelbase.dll+0x30",
+                "[+52.000s] [APP] [fex-slow-sys] tid=20 ms=4500 sys=0 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/ntdll.so+0x40",
+                "[+53.000s] [APP] [fex-thr] tid=20 mode=0 start_rip=0x3000 rsp=0x4000",
+                "[+53.100s] [APP] [fex-thr] tid=21 mode=0 start_rip=0x3100 rsp=0x4100",
+                "[+62.300s] [APP] SPLIT_NOOP_ENTRY",
+                "[+62.500s] SPLIT_NOOP_EXIT status=0 ts_ms=62500 dt_ms=17400",
+                "[+62.600s] SPLIT_WIN_LAUNCH ts_ms=62600",
+                "[+70.000s] [APP] [fex-sample] tid=30 dt_ms=4100 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/user32.dll+0x50",
+                "[+72.000s] [APP] [fex-slow-sys] tid=30 ms=6200 sys=202 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/win32u.so+0x60",
+                "[+73.000s] [APP] [fex-thr] tid=30 mode=0 start_rip=0x5000 rsp=0x6000",
+                "[+80.000s] [APP] SPLIT_WIN_ENTRY",
+                "[+95.500s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                "[+95.800s] [APP] [fex-sample] tid=30 dt_ms=900 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winex11.so+0x70",
+                "[+96.000s] [APP] [fex-slow-sys] tid=30 ms=800 sys=47 mod=/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winex11.so+0x80",
+                "[+96.100s] [APP] [fex-thr] tid=31 mode=0 start_rip=0x7000 rsp=0x8000",
+                "[+96.250s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                "[+96.400s] SPLIT_WIN_EXIT status=0 ts_ms=96400 dt_ms=33800",
+                "[+96.410s] STARTUP_SPLIT_OK=1 ts_ms=96410 noop_ms=17400 win_ms=33800",
+                f"CODE_CACHE_STATS: {json.dumps(stats)}",
+            ]
+        )
+        rep = mod.parse_boot_log_text(log)
+        pb = rep["startup_split"]["phase_breakdown"]
+        self.assertEqual(pb["explorer"]["sample"]["dt_ms"], 1200)
+        self.assertEqual(pb["explorer"]["slow_sys"]["total_ms"], 3000)
+        self.assertEqual(pb["explorer"]["thr"]["events"], 1)
+        self.assertEqual(pb["pe_noop"]["sample"]["dt_ms"], 2500)
+        self.assertEqual(pb["pe_noop"]["slow_sys"]["by_sys"]["0"], 4500)
+        self.assertEqual(pb["pe_noop"]["thr"]["tid_count"], 2)
+        self.assertEqual(pb["pe_win_pre_createwin"]["sample"]["dt_ms"], 4100)
+        self.assertEqual(pb["pe_win_pre_createwin"]["slow_sys"]["by_sys"]["202"], 6200)
+        self.assertEqual(pb["pe_win_post_createwin"]["sample"]["dt_ms"], 900)
+        self.assertEqual(pb["pe_win_post_createwin"]["slow_sys"]["by_sys"]["47"], 800)
+        self.assertEqual(pb["pe_win_post_createwin"]["thr"]["unique_tids"], ["31"])
+
+        xref = rep["startup_split"]["code_cache_by_round"]
+        self.assertAlmostEqual(xref["round1"]["totalCompileMs"], 950.5)
+        self.assertAlmostEqual(xref["round2"]["lazyMaterializeMs"], 140.0)
+        self.assertAlmostEqual(xref["round2"]["hydratedMs"], 32.0)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("#### Startup Split Phase Breakdown", md)
+        self.assertIn("`pe_win_pre_createwin`", md)
+        self.assertIn("code_cache_xref:", md)
+
 
 if __name__ == "__main__":
     unittest.main()

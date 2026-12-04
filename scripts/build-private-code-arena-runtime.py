@@ -707,7 +707,8 @@ const retire_active_audios = () => {
         audioBridge = createAudioImports({{
           memory: context.memory,
           onPcmChunk(chunk) {{
-            const buf = chunk.samples.buffer as ArrayBuffer;
+            const owned = chunk.samples.slice();
+            const buf = owned.buffer as ArrayBuffer;
             postMessage(
               {{
                 type: "audio_pcm",
@@ -1139,6 +1140,7 @@ def patch_compiled_worker_js(worker_text):
         and "hydrateFromHost" in worker_text
         and "setTimeout(() => finish(null), 30000)" in worker_text
         and "let ch = null;" in worker_text
+        and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
     ):
         return worker_text, False
 
@@ -1525,6 +1527,21 @@ const await_shared_code_cache_ready = async () => {
         patched = patched.replace("timer = setTimeout(resolve, 2000);", "timer = setTimeout(resolve, 25000);", 1)
     if "setTimeout(resolve, 2000)" in patched:
         patched = patched.replace("setTimeout(resolve, 2000)", "setTimeout(resolve, 25000)", 1)
+
+    old_audio_chunk = """                    onPcmChunk(chunk) {
+                        const buf = chunk.samples.buffer;"""
+    new_audio_chunk = """                    onPcmChunk(chunk) {
+                        const owned = chunk.samples.slice();
+                        const buf = owned.buffer;"""
+    if old_audio_chunk in patched:
+        patched = patched.replace(old_audio_chunk, new_audio_chunk, 1)
+    elif "onPcmChunk(chunk)" in patched and "chunk.samples.slice()" not in patched:
+        patched = re.sub(
+            r"([ \t]*)onPcmChunk\(chunk\)\s*\{\s*\n([ \t]*)const buf = chunk\.samples\.buffer;",
+            r"\1onPcmChunk(chunk) {\n\2const owned = chunk.samples.slice();\n\2const buf = owned.buffer;",
+            patched,
+            count=1,
+        )
 
     if "await await_shared_code_cache_ready();" not in patched:
         if "message.port.onmessage = ({ data }) => {" in patched:

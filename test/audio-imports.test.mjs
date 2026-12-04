@@ -718,6 +718,115 @@ test("AudioImports and WebAudioPlayer release streams, AudioContext, and buffers
   }
 });
 
+test("worker.js onPcmChunk slices exact chunk bytes without detaching pcmScratch and patch_compiled_worker_js upgrades legacy workers", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+
+  // 1. Verify AudioImports.onPcmChunk + slice() preserves exact frame count and non-diluted RMS across multiple chunks
+  const mem = new WebAssembly.Memory({ initial: 1 });
+  const player = createWebAudioPlayer();
+  const posted = [];
+  const audio = createAudioImports({
+    memory: mem,
+    onPcmChunk(chunk) {
+      const owned = chunk.samples.slice();
+      const buf = owned.buffer;
+      posted.push({ handle: chunk.handle, sampleRate: chunk.sampleRate, channels: chunk.channels, samples: buf });
+    },
+  });
+  const handle = audio.imports.fex_audio_v1.stream_open(44100, 1, FexAudioFormat.S16LE, 4096n, 256);
+  assert.ok(handle > 0);
+  const pcm16 = new Int16Array([16384, -16384, 16384, -16384]);
+  writeRingBytes(mem, 4096, 256, new Uint8Array(pcm16.buffer));
+  assert.equal(audio.imports.fex_audio_v1.stream_write_notify(handle, 8), 8);
+  writeRingBytes(mem, 4096, 256, new Uint8Array(pcm16.buffer));
+  assert.equal(audio.imports.fex_audio_v1.stream_write_notify(handle, 8), 8);
+  assert.equal(posted.length, 2);
+  assert.equal(posted[0].samples.byteLength, 16);
+  assert.equal(posted[1].samples.byteLength, 16);
+  for (const msg of posted) {
+    player.enqueuePcm({
+      handle: msg.handle,
+      sampleRate: msg.sampleRate,
+      channels: msg.channels,
+      samples: new Float32Array(msg.samples),
+    });
+  }
+  const st = player.getStats();
+  assert.equal(st.streams, 1);
+  assert.equal(st.chunksReceived, 2);
+  assert.equal(st.framesEnqueued, 8);
+  assert.ok(st.peakRms > 0.49 && st.peakRms < 0.51, `expected ~0.5 RMS, got ${st.peakRms}`);
+  audio.retire();
+  player.close();
+
+  // 2. Verify patch_compiled_worker_js upgrades legacy onPcmChunk(chunk) { const buf = chunk.samples.buffer; }
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const builderScript = path.join(repoRoot, "scripts/build-private-code-arena-runtime.py");
+  const cppText = fs.readFileSync(path.join(repoRoot, "Source/Interface/HLE/RuntimeImports.cpp"), "utf8");
+  const helpers = [...new Set([...cppText.matchAll(/"(FEXWasm\w+)"/g)].map((m) => m[1]))].sort();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "w178-audio-patch-"));
+  try {
+    const kernelDist = path.join(tmpDir, "kernel", "dist");
+    const runtimeDir = path.join(tmpDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "private-code-arena-build.json"),
+      JSON.stringify({ distroRevision: "a".repeat(40), helpers }, null, 2),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "<html></html>", "utf8");
+    const legacyWorker = [
+      'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";',
+      'import { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";',
+      "const active_generated_code_retires = new Set();",
+      "let shared_code_cache;",
+      "const get_shared_code_cache = () => {",
+      "    if (!shared_code_cache) {",
+      "        shared_code_cache = createPersistentCodeCache({",
+      '            dbName: "fex-wasm-code-cache",',
+      "            maxEntries: 24576,",
+      "            maxTotalBytes: 192 * 1024 * 1024,",
+      "            hydrateFromHost: () => new Promise((resolve) => { let ch = null; setTimeout(() => finish(null), 30000); }),",
+      "            onPersist: (batch) => { postMessage({ type: \"code_cache_put\", batch }, transfer); },",
+      "        });",
+      "    }",
+      "    return shared_code_cache;",
+      "};",
+      "void get_shared_code_cache();",
+      "const await_shared_code_cache_ready = async () => { setTimeout(resolve, 25000); };",
+      "const emit_code_cache_stats = () => {};",
+      "const retire_active_generated_code = () => { cache.flushSync?.(); };",
+      "function init() {",
+      "    const ensureAudioBridge = () => ({",
+      "        audioBridge: createAudioImports({",
+      "            onPcmChunk(chunk) {",
+      "                const buf = chunk.samples.buffer;",
+      "                postMessage({ type: \"audio_pcm\", samples: buf }, [buf]);",
+      "            },",
+      "        }),",
+      "    });",
+      "    return () => createGeneratedCodeImports({ codeCache: get_shared_code_cache() });",
+      "}",
+    ].join("\n");
+    fs.writeFileSync(path.join(kernelDist, "worker.js"), legacyWorker, "utf8");
+    const out = JSON.parse(
+      execFileSync("python3", [builderScript, "--sync-runtime-dir", tmpDir, "--update-code-arena-only"], {
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(out.workerPatched, true);
+    const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
+    assert.match(workerAfter, /const owned = chunk\.samples\.slice\(\);/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("AudioImports unaligned DataView fallback wraps uint32 2^32 across non-pow2 ring and recovers across multi-round memory.grow + AudioContext resume/close", async () => {
   const origAudioCtx = globalThis.AudioContext;
   let resumeCalls = 0;
