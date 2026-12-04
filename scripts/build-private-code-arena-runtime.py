@@ -1923,10 +1923,12 @@ def _upgrade_index_audio_registry(text):
         if old_audio_cases in patched:
             patched = patched.replace(old_audio_cases, new_audio_cases, 1)
         else:
-            patched = patched.replace(
-                '                        case "audio_close": {',
-                '                        case "audio_open":\n                        case "audio_error":\n                        case "audio_stats":\n                        case "audio_close": {',
-                1,
+            patched = re.sub(
+                r'^([ \t]*)case "audio_close": \{',
+                r'\1case "audio_open":\n\1case "audio_error":\n\1case "audio_stats":\n\1case "audio_close": {',
+                patched,
+                count=1,
+                flags=re.MULTILINE,
             )
     return patched
 

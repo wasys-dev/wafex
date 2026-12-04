@@ -1262,3 +1262,37 @@ print(json.dumps({
   assert.equal(res.iHasSab, true);
   assert.equal(res.iHasAudioCases, true);
 });
+
+test("patch_compiled_index_js upgrades arbitrarily indented audio_close switch cases idempotently", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = '''switch (message.type) {
+            case "audio_close": {
+                break;
+            }
+                        case "code_cache_stats": {
+                            break;
+                        }
+                    }'''
+i1, ch1 = m.patch_compiled_index_js(stub)
+i2, ch2 = m.patch_compiled_index_js(i1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same12": i1 == i2,
+    "hasAudioOpen": '            case "audio_open":' in i1,
+    "hasAudioError": '            case "audio_error":' in i1,
+    "hasAudioStats": '            case "audio_stats":' in i1,
+}))
+`),
+  );
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same12, true);
+  assert.equal(res.hasAudioOpen, true);
+  assert.equal(res.hasAudioError, true);
+  assert.equal(res.hasAudioStats, true);
+});
