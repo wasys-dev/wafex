@@ -7160,3 +7160,17 @@ test("GeneratedCodeImports release() fast-paths lastGenRaw and invoke() rejects 
     adapter.close();
   }
 });
+
+test("selectPrecompileCandidates avoids cloning entries with matching hash and precompileTopCandidates handles limit<=0 and closed state", async () => {
+  const e1 = { hash: "h1", hits: 5, byteLength: 64 };
+  const e2 = { hash: "h2", hits: 10, byteLength: 32 };
+  const selected = selectPrecompileCandidates([e1, e2], 2);
+  assert.equal(selected[0], e2);
+  assert.equal(selected[1], e1);
+
+  const cache = createPersistentCodeCache({ idb: null, onPersist: () => {}, batchFlushMs: 60000 });
+  await cache.ready;
+  assert.equal(await cache.precompileTopCandidates(null, 0), 0);
+  await cache.close();
+  assert.equal(await cache.precompileTopCandidates(null, 16), 0);
+});
