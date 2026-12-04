@@ -1231,6 +1231,13 @@ i_in = '''    const workers = new Set();
                         ...(memoryGrants ? { dylink_memory_grants: memoryGrants } : {}),
                     }
                     : init, init.type === "forwarded_init" ? [init.port] : undefined);
+                        case "audio_pcm":
+                        case "audio_pause":
+                        case "audio_close": {
+                            const sink = globalThis.__fexAudioSink;
+                            sink?.(message);
+                            break;
+                        }
                         case "worker_exit": {
                             break;
                         }
@@ -1243,6 +1250,7 @@ print(json.dumps({
     "wHasSab": "shared_audio_registry_sab" in w1 and "sharedRegistrySab: shared_audio_registry_sab" in w1,
     "ic1": ic1, "ic2": ic2, "isame": i1 == i2,
     "iHasSab": "fexAudioRegistrySab" in i1 and "fex_audio_registry_sab: fexAudioRegistrySab" in i1,
+    "iHasAudioCases": 'case "audio_open":' in i1 and 'case "audio_error":' in i1 and 'case "audio_stats":' in i1,
 }))
 `),
   );
@@ -1252,4 +1260,5 @@ print(json.dumps({
   assert.equal(res.ic1, true);
   assert.equal(res.isame, true);
   assert.equal(res.iHasSab, true);
+  assert.equal(res.iHasAudioCases, true);
 });
