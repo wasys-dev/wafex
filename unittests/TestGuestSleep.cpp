@@ -111,5 +111,29 @@ int main() {
                                       0xdeadbeefULL) == 0);
   assert(RefreshCalls == 6);
 
+  // UINTPTR_MAX wraparound on GuestRequest fails fast with -EFAULT without refresh.
+  assert(FEXWasmGuestNanosleep(&Frame, UINTPTR_MAX - 3, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestClockNanosleep(&Frame, CLOCK_MONOTONIC, 0, UINTPTR_MAX - 3, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestNanosleep32(&Frame, UINTPTR_MAX - 3, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestClockNanosleep32(&Frame, CLOCK_MONOTONIC, 0, UINTPTR_MAX - 3, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(RefreshCalls == 6);
+
+  // Negative 32-bit timespec fields fail with -EINVAL without refresh.
+  struct {
+    std::int32_t Seconds;
+    std::int32_t Nanoseconds;
+  } NegSec32 {.Seconds = -1, .Nanoseconds = 0};
+  assert(FEXWasmGuestNanosleep32(&Frame, reinterpret_cast<std::uintptr_t>(&NegSec32), 0) == static_cast<std::uint64_t>(-EINVAL));
+  assert(FEXWasmGuestClockNanosleep32(&Frame, CLOCK_MONOTONIC, 0, reinterpret_cast<std::uintptr_t>(&NegSec32), 0) ==
+         static_cast<std::uint64_t>(-EINVAL));
+  assert(RefreshCalls == 6);
+
+  // TIMER_ABSTIME ignores wraparound GuestRemaining and still succeeds.
+  assert(FEXWasmGuestClockNanosleep(&Frame, CLOCK_MONOTONIC, TIMER_ABSTIME, reinterpret_cast<std::uintptr_t>(&ZeroReq),
+                                    UINTPTR_MAX - 3) == 0);
+  assert(FEXWasmGuestClockNanosleep32(&Frame, CLOCK_MONOTONIC, TIMER_ABSTIME, reinterpret_cast<std::uintptr_t>(&ZeroReq32),
+                                      UINTPTR_MAX - 3) == 0);
+  assert(RefreshCalls == 8);
+
   return 0;
 }

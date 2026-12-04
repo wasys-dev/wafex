@@ -31,19 +31,39 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
+bool GuestPointerFits(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
+}
+
+bool IsValidTimespec(const timespec& Value) noexcept {
+  return Value.tv_sec >= 0 && Value.tv_nsec >= 0 && Value.tv_nsec < 1'000'000'000L;
+}
+
 int CopyTimespecFromGuest(std::uint64_t Address, timespec* Value) noexcept {
+  if (!GuestPointerFits(Address, sizeof(*Value))) {
+    return EFAULT;
+  }
   return FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value));
 }
 
 int CopyTimespecToGuest(std::uint64_t Address, const timespec* Value) noexcept {
+  if (!GuestPointerFits(Address, sizeof(*Value))) {
+    return EFAULT;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value));
 }
 
 int CopyTimespec32FromGuest(std::uint64_t Address, LinuxX86Timespec32* Value) noexcept {
+  if (!GuestPointerFits(Address, sizeof(*Value))) {
+    return EFAULT;
+  }
   return FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value));
 }
 
 int CopyTimespec32ToGuest(std::uint64_t Address, const LinuxX86Timespec32* Value) noexcept {
+  if (!GuestPointerFits(Address, sizeof(*Value))) {
+    return EFAULT;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value));
 }
 
@@ -67,6 +87,9 @@ FEXWasmGuestNanosleep(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRe
   const int RequestCopyError = CopyTimespecFromGuest(GuestRequest, &Request);
   if (RequestCopyError != 0) {
     return ErrorResult(RequestCopyError);
+  }
+  if (!IsValidTimespec(Request)) {
+    return ErrorResult(EINVAL);
   }
 
   timespec Remaining {};
@@ -101,6 +124,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep(
   if (RequestCopyError != 0) {
     return ErrorResult(RequestCopyError);
   }
+  if (!IsValidTimespec(Request)) {
+    return ErrorResult(EINVAL);
+  }
 
   const bool Absolute = (Flags & TIMER_ABSTIME) != 0;
   timespec Remaining {};
@@ -130,6 +156,9 @@ FEXWasmGuestNanosleep32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
     return ErrorResult(RequestCopyError);
   }
   const timespec Request = ToHostTimespec(GuestRequest32);
+  if (!IsValidTimespec(Request)) {
+    return ErrorResult(EINVAL);
+  }
 
   timespec Remaining {};
   errno = 0;
@@ -165,6 +194,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep32(
     return ErrorResult(RequestCopyError);
   }
   const timespec Request = ToHostTimespec(GuestRequest32);
+  if (!IsValidTimespec(Request)) {
+    return ErrorResult(EINVAL);
+  }
 
   const bool Absolute = (Flags & TIMER_ABSTIME) != 0;
   timespec Remaining {};
