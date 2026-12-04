@@ -386,6 +386,10 @@ export async function handleOpfsWorkerMessage(msg) {
         throw new RangeError("OpfsBlockWorker write requires non-negative safe integer offset and buffer");
       }
       const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+      if (view.byteLength === 0) {
+        self.postMessage({ id, ok: true, bytesWritten: 0, writeGeneration: diskWriteGeneration });
+        return;
+      }
       writeOpts.at = offset;
       const bytesWritten = syncHandle.write(view, writeOpts);
       if (bytesWritten !== view.byteLength) {

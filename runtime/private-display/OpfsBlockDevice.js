@@ -1149,6 +1149,14 @@ export async function createOpfsBlockDevice(options = {}) {
         writeGeneration,
       };
     },
+    verifySnapshotState(record) {
+      if (!record || typeof record !== "object") return false;
+      if (typeof record.uid !== "string" || record.uid.length === 0) return false;
+      if (record.uid !== uid) return false;
+      if (record.writeGeneration !== writeGeneration) return false;
+      if (record.totalBytes !== capacity) return false;
+      return true;
+    },
     async close() {
       if (closePromise) return closePromise;
       closing = true;

@@ -677,3 +677,135 @@ test("OpfsBlockWorker persists <name>.meta with CRC-32, restores uid/writeGenera
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+
+test("OpfsBlockWorker zero-length write does not bump diskWriteGeneration, clear diskSealed, or set metaDirty", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const files = new Map();
+  const replies = [];
+  let syncWriteCalls = 0;
+
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle(name, opts = {}) {
+              if (!files.has(name)) {
+                if (!opts.create) throw new Error(`NotFoundError: ${name}`);
+                files.set(name, new Uint8Array(0));
+              }
+              return {
+                async getFile() {
+                  const buf = files.get(name) ?? new Uint8Array(0);
+                  return {
+                    size: buf.byteLength,
+                    async text() {
+                      return new TextDecoder().decode(buf);
+                    },
+                  };
+                },
+                async createWritable() {
+                  let pending = new Uint8Array(0);
+                  return {
+                    async truncate() {},
+                    async write(data) {
+                      pending = typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+                    },
+                    async close() {
+                      files.set(name, pending);
+                    },
+                  };
+                },
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => (files.get(name) ?? new Uint8Array(0)).byteLength,
+                    truncate(sz) {
+                      const cur = files.get(name) ?? new Uint8Array(0);
+                      const next = new Uint8Array(sz);
+                      next.set(cur.subarray(0, Math.min(cur.byteLength, sz)), 0);
+                      files.set(name, next);
+                    },
+                    read(dst, { at }) {
+                      const cur = files.get(name) ?? new Uint8Array(0);
+                      if (at >= cur.byteLength) return 0;
+                      const slice = cur.subarray(at, Math.min(cur.byteLength, at + dst.byteLength));
+                      dst.set(slice, 0);
+                      return slice.byteLength;
+                    },
+                    write(src, { at }) {
+                      syncWriteCalls += 1;
+                      let cur = files.get(name) ?? new Uint8Array(0);
+                      if (at + src.byteLength > cur.byteLength) {
+                        const grown = new Uint8Array(at + src.byteLength);
+                        grown.set(cur, 0);
+                        cur = grown;
+                      }
+                      cur.set(src, at);
+                      files.set(name, cur);
+                      return src.byteLength;
+                    },
+                    flush() {},
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import(
+      `../runtime/private-display/OpfsBlockWorker.js?zerowrite=${Date.now()}`
+    );
+
+    await handleOpfsWorkerMessage({
+      id: 1,
+      op: "open",
+      name: "zero.img",
+      totalBytes: 4096,
+      sparse: true,
+      uid: "zero-uid-201b",
+    });
+    await handleOpfsWorkerMessage({ id: 2, op: "seal_snapshot" });
+    assert.equal(replies.at(-1).writeGeneration, 0);
+
+    // Zero-length write skips syncHandle.write and preserves sealed=true, writeGeneration=0, dirtySinceFlush=false
+    await handleOpfsWorkerMessage({
+      id: 3,
+      op: "write",
+      offset: 0,
+      buffer: new ArrayBuffer(0),
+    });
+    assert.equal(syncWriteCalls, 0);
+    assert.equal(replies.at(-1).bytesWritten, 0);
+    assert.equal(replies.at(-1).writeGeneration, 0);
+
+    await handleOpfsWorkerMessage({ id: 4, op: "get_snapshot_state" });
+    assert.equal(replies.at(-1).writeGeneration, 0);
+    assert.equal(replies.at(-1).sealed, true);
+    assert.equal(replies.at(-1).dirtySinceFlush, false);
+
+    // Flush on clean handle skips flush
+    await handleOpfsWorkerMessage({ id: 5, op: "flush" });
+    assert.equal(replies.at(-1).skipped, true);
+
+    await handleOpfsWorkerMessage({ id: 6, op: "close" });
+  } finally {
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
