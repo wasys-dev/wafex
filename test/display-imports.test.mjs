@@ -1757,3 +1757,62 @@ test("DisplayImports poll_events allocates single DataView per ring and clipboar
 
   disp.retire();
 });
+
+test("DisplayImports poll_events drains sharedInputRing directly into guest ring without intermediate eventQueue allocations", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const sharedInputRing = createSharedInputRing(8);
+  const disp = createDisplayImports({ memory, sharedInputRing });
+  const api = disp.imports.fex_disp_v1;
+
+  const guestRingPtr = 8192;
+  makeRingInMemory(memory, guestRingPtr, 16);
+
+  // Push 5 events into sharedInputRing
+  for (let i = 0; i < 5; i++) {
+    assert.equal(
+      pushEventToSharedRing(sharedInputRing, {
+        type: FexDispEventType.KEY_DOWN,
+        timestampMs: 100 + i,
+        keyOrButton: 30 + i,
+        modifiers: 1,
+        x: i * 10,
+        y: i * 20,
+        dx: 1,
+        dy: -1,
+      }),
+      true,
+    );
+  }
+
+  // Intercept Array.prototype.push and splice to verify direct Int32Array->Int32Array drain
+  const origPush = Array.prototype.push;
+  const origSplice = Array.prototype.splice;
+  let arrayOps = 0;
+  Array.prototype.push = function (...args) {
+    arrayOps++;
+    return origPush.apply(this, args);
+  };
+  Array.prototype.splice = function (...args) {
+    arrayOps++;
+    return origSplice.apply(this, args);
+  };
+  try {
+    // Direct drain when all 5 events fit in maxEvents = 16 -> 0 Array.push/splice calls
+    assert.equal(api.poll_events(0, BigInt(guestRingPtr), 16), 5);
+    const dv1 = new DataView(memory.buffer, guestRingPtr);
+    assert.equal(dv1.getUint32(4, true), 5); // tail = 5
+    assert.equal(dv1.getUint32(16 + 4, true), 100);
+    assert.equal(dv1.getInt32(16 + 4 * 32 + 8, true), 34);
+    assert.equal(arrayOps, 0);
+  } finally {
+    Array.prototype.push = origPush;
+    Array.prototype.splice = origSplice;
+  }
+
+  const stats = disp.getInputStats();
+  assert.equal(stats.sharedRingPopped, 5);
+  assert.equal(stats.eventsDelivered, 5);
+  assert.equal(stats.queuedEvents, 0);
+
+  disp.retire();
+});

@@ -257,6 +257,40 @@ function popEventsFromSharedRing(sab, maxEvents, outList, cachedWords = null, ca
   return count;
 }
 
+function drainSharedInputRingDirect(words, useAtomics, maxDrain, fullI32) {
+  if (!words || !fullI32 || maxDrain <= 0) return -1;
+  const capacity = words[2] >>> 0;
+  if (capacity === 0 || FEX_DISP_EVENT_RING_HEADER_BYTES + capacity * FEX_DISP_EVENT_BYTES > words.byteLength) {
+    return 0;
+  }
+  let head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
+  const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
+  if (head === tail) return 0;
+  const available = (tail - head) >>> 0;
+  if (available > maxDrain) return -1;
+  let count = 0;
+  while (head !== tail && count < maxDrain) {
+    const slot = (head % capacity) >>> 0;
+    const sOff = 4 + slot * 8;
+    const dOff = 4 + count * 8;
+    fullI32[dOff + 0] = words[sOff + 0];
+    fullI32[dOff + 1] = words[sOff + 1];
+    fullI32[dOff + 2] = words[sOff + 2];
+    fullI32[dOff + 3] = words[sOff + 3];
+    fullI32[dOff + 4] = words[sOff + 4];
+    fullI32[dOff + 5] = words[sOff + 5];
+    fullI32[dOff + 6] = words[sOff + 6];
+    fullI32[dOff + 7] = words[sOff + 7];
+    head = (head + 1) >>> 0;
+    count++;
+  }
+  if (count > 0) {
+    if (useAtomics) Atomics.store(words, 0, head | 0);
+    else words[0] = head | 0;
+  }
+  return count;
+}
+
 // Convert guest pixel formats into Canvas ImageData byte order [R, G, B, A].
 // Little-endian uint32 layouts:
 // - ABGR8888 (3): (a<<24)|(b<<16)|(g<<8)|r -> bytes [r, g, b, a]
@@ -803,47 +837,58 @@ export function createDisplayImports({
     }
 
     pollEventsCalls++;
-    if (sharedInputRing) {
-      sharedRingPopped += popEventsFromSharedRing(
-        sharedInputRing,
-        maxQueuedEvents,
-        eventQueue,
-        sharedInputWords,
-        sharedInputIsSab,
-      );
-    }
-
-    const count = Math.min(limit, capacity, eventQueue.length);
-    if (count > 0) {
+    let count = 0;
+    const directCount =
+      eventQueue.length === 0 && sharedInputRing && sharedInputWords && fullI32
+        ? drainSharedInputRingDirect(sharedInputWords, sharedInputIsSab, Math.min(limit, capacity), fullI32)
+        : -1;
+    if (directCount >= 0) {
+      count = directCount;
+      sharedRingPopped += count;
       eventsDelivered += count;
-      if (fullI32) {
-        for (let i = 0; i < count; i++) {
-          const ev = eventQueue[i];
-          const wOff = 4 + i * 8;
-          fullI32[wOff + 0] = (ev.type ?? 0) | 0;
-          fullI32[wOff + 1] = (ev.timestampMs ?? ev.timestamp_ms ?? 0) | 0;
-          fullI32[wOff + 2] = (ev.keyOrButton ?? ev.key_or_button ?? 0) | 0;
-          fullI32[wOff + 3] = (ev.modifiers ?? 0) | 0;
-          fullI32[wOff + 4] = (ev.x ?? 0) | 0;
-          fullI32[wOff + 5] = (ev.y ?? 0) | 0;
-          fullI32[wOff + 6] = (ev.dx ?? 0) | 0;
-          fullI32[wOff + 7] = (ev.dy ?? 0) | 0;
-        }
-      } else {
-        for (let i = 0; i < count; i++) {
-          const ev = eventQueue[i];
-          const off = FEX_DISP_EVENT_RING_HEADER_BYTES + i * FEX_DISP_EVENT_BYTES;
-          fullView.setUint32(off + 0, (ev.type ?? 0) >>> 0, true);
-          fullView.setUint32(off + 4, (ev.timestampMs ?? ev.timestamp_ms ?? 0) >>> 0, true);
-          fullView.setInt32(off + 8, (ev.keyOrButton ?? ev.key_or_button ?? 0) | 0, true);
-          fullView.setUint32(off + 12, (ev.modifiers ?? 0) >>> 0, true);
-          fullView.setInt32(off + 16, (ev.x ?? 0) | 0, true);
-          fullView.setInt32(off + 20, (ev.y ?? 0) | 0, true);
-          fullView.setInt32(off + 24, (ev.dx ?? 0) | 0, true);
-          fullView.setInt32(off + 28, (ev.dy ?? 0) | 0, true);
-        }
+    } else {
+      if (sharedInputRing) {
+        sharedRingPopped += popEventsFromSharedRing(
+          sharedInputRing,
+          maxQueuedEvents,
+          eventQueue,
+          sharedInputWords,
+          sharedInputIsSab,
+        );
       }
-      eventQueue.splice(0, count);
+
+      count = Math.min(limit, capacity, eventQueue.length);
+      if (count > 0) {
+        eventsDelivered += count;
+        if (fullI32) {
+          for (let i = 0; i < count; i++) {
+            const ev = eventQueue[i];
+            const wOff = 4 + i * 8;
+            fullI32[wOff + 0] = (ev.type ?? 0) | 0;
+            fullI32[wOff + 1] = (ev.timestampMs ?? ev.timestamp_ms ?? 0) | 0;
+            fullI32[wOff + 2] = (ev.keyOrButton ?? ev.key_or_button ?? 0) | 0;
+            fullI32[wOff + 3] = (ev.modifiers ?? 0) | 0;
+            fullI32[wOff + 4] = (ev.x ?? 0) | 0;
+            fullI32[wOff + 5] = (ev.y ?? 0) | 0;
+            fullI32[wOff + 6] = (ev.dx ?? 0) | 0;
+            fullI32[wOff + 7] = (ev.dy ?? 0) | 0;
+          }
+        } else {
+          for (let i = 0; i < count; i++) {
+            const ev = eventQueue[i];
+            const off = FEX_DISP_EVENT_RING_HEADER_BYTES + i * FEX_DISP_EVENT_BYTES;
+            fullView.setUint32(off + 0, (ev.type ?? 0) >>> 0, true);
+            fullView.setUint32(off + 4, (ev.timestampMs ?? ev.timestamp_ms ?? 0) >>> 0, true);
+            fullView.setInt32(off + 8, (ev.keyOrButton ?? ev.key_or_button ?? 0) | 0, true);
+            fullView.setUint32(off + 12, (ev.modifiers ?? 0) >>> 0, true);
+            fullView.setInt32(off + 16, (ev.x ?? 0) | 0, true);
+            fullView.setInt32(off + 20, (ev.y ?? 0) | 0, true);
+            fullView.setInt32(off + 24, (ev.dx ?? 0) | 0, true);
+            fullView.setInt32(off + 28, (ev.dy ?? 0) | 0, true);
+          }
+        }
+        eventQueue.splice(0, count);
+      }
     }
 
     if (fullI32) {
