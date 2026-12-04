@@ -126,6 +126,14 @@ void TestWow64Compat32ModeAndIRCompile() {
   CHECK(Frame.State.fs_idx == 0x63 && Frame.State.fs_cached == Teb32Base);
   CHECK(Frame.State.gs_cached == 0x7FFE'0000ULL);
 
+  // DF flag (RFLAG_DF_RAW_LOC) is preserved across CS=0x23 <-> CS=0x33 transitions.
+  Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] = 1;
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x7F00'0000'2000ULL));
+  CHECK(Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] == 1);
+  CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'3000ULL));
+  CHECK(Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] == 1);
+  Frame.State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] = 0;
+
   // 5. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
   const std::string FrontendPath =
     std::string(FEX_WASM_SOURCE_DIR) + "/FEXCore/Source/Interface/Core/Frontend.cpp";
