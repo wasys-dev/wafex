@@ -7062,3 +7062,54 @@ test("GeneratedCodeArena reuses importObject, avoids non-SAB byte copy, and call
     arenaStandalone.close();
   }
 });
+
+test("PersistentCodeCache tracks sharedModuleHits for hydrateCompiledModules and clears on local recompile/clear", async () => {
+  let clock = 1000;
+  const mShared = makeWasm64Module(1n);
+  const mLocal = makeWasm64Module(2n);
+  const hShared = hashWasmBytes(mShared);
+  const sharedMod = new WebAssembly.Module(mShared);
+
+  let compiles = 0;
+  const cache = createPersistentCodeCache({
+    idb: null,
+    onPersist: () => {},
+    batchFlushMs: 60000,
+    idleModuleEvictMs: 500,
+    now: () => clock,
+    compileModule: (bytes) => {
+      compiles += 1;
+      return new WebAssembly.Module(bytes);
+    },
+  });
+  await cache.ready;
+
+  assert.equal(cache.getStats().sharedModuleHits, 0);
+  assert.equal(cache.hydrateCompiledModules([[hShared, sharedMod]]), 1);
+
+  // Hitting via getOrCompile() and get() increments sharedModuleHits without local compile
+  assert.equal(cache.getOrCompile(mShared), sharedMod);
+  assert.equal(cache.get(hShared), sharedMod);
+  assert.equal(cache.getOrCompile(mShared), sharedMod);
+  assert.equal(compiles, 0);
+  assert.equal(cache.getStats().sharedModuleHits, 3);
+
+  // Local compile miss + subsequent hit does NOT increment sharedModuleHits
+  cache.getOrCompile(mLocal);
+  cache.getOrCompile(mLocal);
+  assert.equal(compiles, 1);
+  assert.equal(cache.getStats().sharedModuleHits, 3);
+
+  // Evict local entry to lazy, then re-materialize locally -> must not count as sharedModuleHit
+  clock = 2000;
+  cache.evictIdleModules(clock, 500);
+  cache.getOrCompile(mLocal);
+  assert.equal(compiles, 2);
+  assert.equal(cache.getStats().sharedModuleHits, 3);
+
+  // clear() resets sharedModuleHits
+  cache.clear();
+  assert.equal(cache.getStats().sharedModuleHits, 0);
+
+  await cache.close();
+});

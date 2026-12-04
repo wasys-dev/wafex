@@ -326,6 +326,7 @@ export function createPersistentCodeCache({
   let compileCount = 0;
   let compileErrors = 0;
   let hydratedEntries = 0;
+  let sharedModuleHits = 0;
   let hydratedMs = 0;
   let lazyMaterializations = 0;
   let lazyMaterializeMs = 0;
@@ -708,6 +709,7 @@ export function createPersistentCodeCache({
         if (existing.module === null) {
           existing.module = mod;
           existing.lazy = false;
+          existing.fromSharedModule = true;
           existing.lastUsedAt = now;
           nudger.track(mod);
           releaseEntryBytes(existing);
@@ -717,6 +719,7 @@ export function createPersistentCodeCache({
         const entry = {
           module: mod,
           lazy: false,
+          fromSharedModule: true,
           abiKey: expectedAbiKey,
           bytes: null,
           words: null,
@@ -782,6 +785,7 @@ export function createPersistentCodeCache({
           if (!mod || (typeof mod !== "object" && typeof mod !== "function")) continue;
           current.module = mod;
           current.lazy = false;
+          current.fromSharedModule = false;
           if (idleEvictThresholdMs > 0) {
             sampledNowMs = nowMs();
             current.lastUsedAt = sampledNowMs;
@@ -1246,6 +1250,7 @@ export function createPersistentCodeCache({
     lazyMaterializeMs += Math.max(0, nowMs() - t0);
     entry.module = mod;
     entry.lazy = false;
+    entry.fromSharedModule = false;
     if (idleEvictThresholdMs > 0) {
       sampledNowMs = nowMs();
       entry.lastUsedAt = sampledNowMs;
@@ -1268,6 +1273,7 @@ export function createPersistentCodeCache({
       ) {
         entry.module = null;
         entry.lazy = true;
+        entry.fromSharedModule = false;
         if (entry === lastEntry) {
           lastKey = null;
           lastEntry = null;
@@ -1303,11 +1309,13 @@ export function createPersistentCodeCache({
       lastH2 === h2 &&
       entryBytesMatch(lastEntry, bytes)
     ) {
+      const wasHit = lastEntry.module !== null;
       const mod = lastEntry.module ?? materializeEntry(lastKey, lastEntry);
       if (mod !== null) {
         if (idleEvictThresholdMs > 0) lastEntry.lastUsedAt = sampledNowMs;
         lastEntry.hits = (lastEntry.hits ?? 0) + 1;
         hits++;
+        if (wasHit && lastEntry.fromSharedModule) sharedModuleHits++;
         bytesSaved += len;
         return mod;
       }
@@ -1318,6 +1326,7 @@ export function createPersistentCodeCache({
       if ((existing.abiKey ?? "") !== expectedAbiKey || (existing.module == null && !existing.lazy)) {
         evictEntry(hash, existing.module == null);
       } else if (entryBytesMatch(existing, bytes)) {
+        const wasHit = existing.module !== null;
         const mod = existing.module ?? materializeEntry(hash, existing);
         if (mod !== null) {
           if (idleEvictThresholdMs > 0) existing.lastUsedAt = sampledNowMs;
@@ -1329,6 +1338,7 @@ export function createPersistentCodeCache({
           lastH2 = h2;
           lastLen = len;
           hits++;
+          if (wasHit && existing.fromSharedModule) sharedModuleHits++;
           bytesSaved += len;
           return mod;
         }
@@ -1392,10 +1402,12 @@ export function createPersistentCodeCache({
         evictEntry(key, lastEntry.module == null);
         return undefined;
       }
+      const wasHit = lastEntry.module !== null;
       const mod = lastEntry.module ?? materializeEntry(key, lastEntry);
       if (mod !== null) {
         if (idleEvictThresholdMs > 0) lastEntry.lastUsedAt = sampledNowMs;
         lastEntry.hits = (lastEntry.hits ?? 0) + 1;
+        if (wasHit && lastEntry.fromSharedModule) sharedModuleHits++;
       }
       return mod === null ? undefined : mod;
     }
@@ -1405,10 +1417,12 @@ export function createPersistentCodeCache({
       evictEntry(key, entry.module == null);
       return undefined;
     }
+    const wasHit = entry.module !== null;
     const mod = entry.module ?? materializeEntry(key, entry);
     if (mod === null) return undefined;
     if (idleEvictThresholdMs > 0) entry.lastUsedAt = sampledNowMs;
     entry.hits = (entry.hits ?? 0) + 1;
+    if (wasHit && entry.fromSharedModule) sharedModuleHits++;
     touchLru(key, entry, true);
     lastKey = key;
     lastEntry = entry;
@@ -1466,6 +1480,7 @@ export function createPersistentCodeCache({
     compileCount = 0;
     compileErrors = 0;
     hydratedEntries = 0;
+    sharedModuleHits = 0;
     lazyMaterializations = 0;
     lazyMaterializeMs = 0;
     totalCompileMs = 0;
@@ -1590,6 +1605,7 @@ export function createPersistentCodeCache({
       compileCount,
       compileErrors,
       hydratedEntries,
+      sharedModuleHits,
       hydratedMs,
       lazyMaterializations,
       lazyMaterializeMs,
