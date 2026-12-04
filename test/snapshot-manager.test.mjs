@@ -244,3 +244,34 @@ test("SnapshotManager validates diskId/memoryView and reports fingerprint-mismat
 
   await store.close();
 });
+
+test("SnapshotManager saveMemorySnapshot avoids redundant Uint8Array copy via takeOwnership", async () => {
+  const store = createSnapshotStore({ indexedDB: null });
+  await store.ready;
+
+  let passedTakeOwnership = false;
+  let capturedBytes = null;
+  const wrappedStore = {
+    ...store,
+    putSnapshot: async (rec) => {
+      passedTakeOwnership = rec.takeOwnership === true;
+      capturedBytes = rec.snapshotBytes;
+      return store.putSnapshot(rec);
+    },
+    getSnapshot: (id) => store.getSnapshot(id),
+  };
+
+  const mem = new Uint8Array(4096 * 2);
+  mem[0] = 0x33;
+  await saveMemorySnapshot({
+    store: wrappedStore,
+    diskId: "zero-copy.img",
+    blockDeviceState: { uid: "u-zc", writeGeneration: 1, capacity: 4096 * 2 },
+    memoryView: mem,
+  });
+  assert.equal(passedTakeOwnership, true);
+  const stored = await store.getSnapshot("zero-copy.img");
+  assert.equal(stored.snapshotBytes, capturedBytes);
+
+  await store.close();
+});

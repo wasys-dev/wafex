@@ -58,6 +58,7 @@ export async function saveMemorySnapshot({
     writeGeneration: blockDeviceState.writeGeneration,
     totalBytes,
     snapshotBytes,
+    takeOwnership: true,
   });
   return {
     saved: true,
