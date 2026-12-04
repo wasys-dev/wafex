@@ -73,6 +73,31 @@ int main() {
   assert(Res32 == 1);
   assert((ReadSet32[static_cast<std::size_t>(PipeFds[0]) / 32] & (1U << (PipeFds[0] % 32))) != 0);
 
+  // 3. Edge cases: null frame, negative nfds, zero nfds.
+  assert(FEXWasmGuestSelect(nullptr, 0, 0, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestSelect(&Frame, -1, 0, 0, 0, 0) == static_cast<std::uint64_t>(-EINVAL));
+  assert(FEXWasmGuestSelect(&Frame, 0, 0, 0, 0, reinterpret_cast<std::uintptr_t>(&ZeroTimeout)) == 0);
+  assert(FEXWasmGuestSelect32(&Frame, -1, 0, 0, 0, 0) == static_cast<std::uint64_t>(-EINVAL));
+  assert(FEXWasmGuestSelect32(&Frame, 0, 0, 0, 0, reinterpret_cast<std::uintptr_t>(&ZeroTimeout32)) == 0);
+
+  // 4. Heap-fallback 64-bit and 32-bit select() paths (nfds > 1024).
+  constexpr int LargeNfds = 1025;
+  std::array<std::uint64_t, 17> LargeReadSet64 {};
+  LargeReadSet64[static_cast<std::size_t>(PipeFds[0]) / 64] |= (1ULL << (PipeFds[0] % 64));
+  const std::uint64_t LargeRes64 = FEXWasmGuestSelect(
+    &Frame, LargeNfds, reinterpret_cast<std::uintptr_t>(LargeReadSet64.data()), 0, 0,
+    reinterpret_cast<std::uintptr_t>(&ZeroTimeout));
+  assert(LargeRes64 == 1);
+  assert((LargeReadSet64[static_cast<std::size_t>(PipeFds[0]) / 64] & (1ULL << (PipeFds[0] % 64))) != 0);
+
+  std::array<std::uint32_t, 33> LargeReadSet32 {};
+  LargeReadSet32[static_cast<std::size_t>(PipeFds[0]) / 32] |= (1U << (PipeFds[0] % 32));
+  const std::uint64_t LargeRes32 = FEXWasmGuestSelect32(
+    &Frame, LargeNfds, reinterpret_cast<std::uintptr_t>(LargeReadSet32.data()), 0, 0,
+    reinterpret_cast<std::uintptr_t>(&ZeroTimeout32));
+  assert(LargeRes32 == 1);
+  assert((LargeReadSet32[static_cast<std::size_t>(PipeFds[0]) / 32] & (1U << (PipeFds[0] % 32))) != 0);
+
   (void)::close(PipeFds[0]);
   (void)::close(PipeFds[1]);
   return 0;
