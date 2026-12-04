@@ -1582,6 +1582,64 @@ const emit_code_cache_stats = (cache) => {
             'finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);',
             1,
         )
+    if 'finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);' in patched:
+        patched = patched.replace(
+            'finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);',
+            """const compiledModules = d?.compiledModules ?? null;
+                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
+                                    shared_code_cache.hydrateCompiledModules(compiledModules);
+                                }
+                                if (d?.sharedBuffer) {
+                                    finish({ sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules });
+                                }
+                                else if (Array.isArray(d?.rows)) {
+                                    finish(compiledModules ? { rows: d.rows, compiledModules } : d.rows);
+                                }
+                                else {
+                                    finish(compiledModules ? { compiledModules } : null);
+                                }""",
+            1,
+        )
+    if 'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);' in patched:
+        patched = patched.replace(
+            'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);',
+            'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);',
+            1,
+        )
+    if "shared_compiled_modules" not in patched and "let shared_code_cache;" in patched:
+        patched = patched.replace(
+            "let shared_code_cache;",
+            "let shared_code_cache;\nconst shared_compiled_modules = new Set();",
+            1,
+        )
+    if "onModuleCompiled" not in patched:
+        persist_end_anchor = """                            postMessage({ type: "code_cache_put", batch }, transfer);
+                        }
+                    }
+                    catch { }
+                },"""
+        if persist_end_anchor in patched:
+            patched = patched.replace(
+                persist_end_anchor,
+                persist_end_anchor + """
+                onModuleCompiled: (hash, module) => {
+                    try {
+                        if (!hash || !module || shared_compiled_modules.has(hash))
+                            return;
+                        if (shared_compiled_modules.size >= 4096) {
+                            const oldest = shared_compiled_modules.values().next().value;
+                            if (oldest !== undefined)
+                                shared_compiled_modules.delete(oldest);
+                        }
+                        shared_compiled_modules.add(hash);
+                        if (typeof postMessage === "function") {
+                            postMessage({ type: "code_cache_module_share", dbName: "fex-wasm-code-cache", hash, module });
+                        }
+                    }
+                    catch { }
+                },""",
+                1,
+            )
     if "setTimeout(() => finish(null), 15000)" in patched:
         patched = patched.replace("setTimeout(() => finish(null), 15000)", "setTimeout(() => finish(null), 30000)", 1)
 
@@ -1768,7 +1826,7 @@ const await_shared_code_cache_ready = async (mod) => {
 # tidemarksh/tidemark packages/engine/src/index.ts (MIT OR Apache-2.0, used under MIT);
 # see THIRD_PARTY_NOTICES.md.
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 8192" in index_text and "deletedHashes?.size || 0) >= 4096" in index_text and "Math.floor(rawMaxPre) : 1024" in index_text and "Math.floor(rawMaxMods) : 2048" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -1879,9 +1937,10 @@ def patch_compiled_index_js(index_text):
                                             for (let i = 0; i < filtered.length; i++) {
                                                 const fop = filtered[i];
                                                 if (fop.op === "delete") {
-                                                    packedEntry.forceRebuild = true;
                                                     if (fop.hash)
                                                         packedEntry.deletedHashes?.add(fop.hash);
+                                                    if ((packedEntry.deletedHashes?.size || 0) >= 4096)
+                                                        packedEntry.forceRebuild = true;
                                                 }
                                                 else if (fop.hash) {
                                                     packedEntry.deltaHashes.add(fop.hash);
@@ -2004,7 +2063,7 @@ def patch_compiled_index_js(index_text):
                                             }
                                             let packed = globalThis.__fexCodeCacheHostPacked.get(dbName);
                                             const rawDirtyThresh = globalThis.__fexCodeCacheHostPackedDirtyThreshold;
-                                            const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 2048;
+                                            const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 8192;
                                             const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
                                             const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
                                             const nowMs = Date.now();
@@ -2203,7 +2262,7 @@ def patch_compiled_index_js(index_text):
                                     const fastPacked = globalThis.__fexCodeCacheHostPacked?.get(dbName);
                                     if (fastPacked) {
                                         const rawDirtyThresh = globalThis.__fexCodeCacheHostPackedDirtyThreshold;
-                                        const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 2048;
+                                        const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 8192;
                                         const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
                                         const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
                                         const nowMs = Date.now();
@@ -2372,7 +2431,7 @@ def patch_compiled_index_js(index_text):
                                         if (!hydratePromise.__fexPrecompileStarted && typeof WebAssembly?.compile === "function" && rows.length > 0) {
                                             hydratePromise.__fexPrecompileStarted = true;
                                             const rawMaxPre = globalThis.__fexCodeCacheHostPrecompileMax;
-                                            const maxPre = typeof rawMaxPre === "number" && Number.isFinite(rawMaxPre) && rawMaxPre >= 0 ? Math.floor(rawMaxPre) : 256;
+                                            const maxPre = typeof rawMaxPre === "number" && Number.isFinite(rawMaxPre) && rawMaxPre >= 0 ? Math.floor(rawMaxPre) : 1024;
                                             const gen = globalThis.__fexCodeCacheHostPrecompileGen || 0;
                                             if (maxPre > 0) {
                                                 const ranked = [];
@@ -2404,7 +2463,7 @@ def patch_compiled_index_js(index_text):
                                                         globalThis.__fexCodeCacheHostCompiledModules.set(dbName, modMap);
                                                     }
                                                     const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
-                                                    const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 4096;
+                                                    const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 2048;
                                                     for (let i = 0; i < ranked.length; i += 4) {
                                                         if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen)
                                                             return;
@@ -2542,7 +2601,7 @@ def patch_compiled_index_js(index_text):
                                 globalThis.__fexCodeCacheHostCompiledModules.set(dbName, modMap);
                             }
                             const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
-                            const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 4096;
+                            const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 2048;
                             const recordMod = (hash, mod) => {
                                 if (!hash || !(mod instanceof WebAssembly.Module))
                                     return;

@@ -848,3 +848,178 @@ print(p1)
   assert.equal(modMap.has("abi1:cold-large"), false);
   assert.equal(modMap.has("abi1:cold-small"), false);
 });
+
+test("patch_compiled_worker_js upgrades already-hoisted worker.js with supportsCompiledModules, compiledModules, and onModuleCompiled", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+w_hoisted = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+let shared_code_cache;
+const get_shared_code_cache = () => {
+    if (!shared_code_cache) {
+        shared_code_cache = createPersistentCodeCache({
+            dbName: "fex-wasm-code-cache",
+            maxEntries: 24576,
+            maxTotalBytes: 192 * 1024 * 1024,
+            hydrateFromHost: () => new Promise((resolve) => {
+                let ch = null;
+                let timer;
+                const finish = (rows) => {};
+                ch = new MessageChannel();
+                timer = setTimeout(() => finish(null), 30000);
+                ch.port1.onmessage = (ev) => {
+                                const d = ev?.data;
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);
+                            };
+                postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);
+            }),
+            onPersist: (batch) => {
+                    try {
+                        if (typeof postMessage === "function") {
+                            postMessage({ type: "code_cache_put", batch }, transfer);
+                        }
+                    }
+                    catch { }
+                },
+        });
+    }
+    return shared_code_cache;
+};
+const module_requests_code_cache = (mod) => true;
+const await_shared_code_cache_ready = async (mod) => {
+    const cache = get_shared_code_cache();
+    await Promise.race([cache?.ready, new Promise((resolve) => setTimeout(resolve, 25000))]);
+    shared_code_cache = undefined;
+    cache.flushSync?.();
+    emit_code_cache_stats(cache);
+};
+// deferred until fex_jit_v1: void get_shared_code_cache();
+function emit_code_cache_stats(cache) {}
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                    codeCache: get_shared_code_cache(),
+                });
+'''
+w1, ch1 = m.patch_compiled_worker_js(w_hoisted)
+w2, ch2 = m.patch_compiled_worker_js(w1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same12": w1 == w2,
+    "hasSupportsCompiled": "supportsCompiledModules: true" in w1,
+    "hasCompiledExtract": "const compiledModules = d?.compiledModules ?? null;" in w1,
+    "hasOnModuleCompiled": "onModuleCompiled:" in w1,
+    "hasModuleShare": "code_cache_module_share" in w1,
+    "hasSharedSet": "const shared_compiled_modules = new Set();" in w1,
+}))
+`),
+  );
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same12, true);
+  assert.equal(res.hasSupportsCompiled, true);
+  assert.equal(res.hasCompiledExtract, true);
+  assert.equal(res.hasOnModuleCompiled, true);
+  assert.equal(res.hasModuleShare, true);
+  assert.equal(res.hasSharedSet, true);
+});
+
+test("patch_compiled_index_js avoids packedRebuilds on < 4096 deletes and upgrades already-patched index.js idempotently", async () => {
+  const upg = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+# Simulate an older already-patched index.js with 2048 dirtyThresh / 256 maxPre / unconditional forceRebuild
+p_cur, _ = m.patch_compiled_index_js(stub)
+p_old = p_cur.replace("rawDirtyThresh : 8192", "rawDirtyThresh : 2048").replace("Math.floor(rawMaxPre) : 1024", "Math.floor(rawMaxPre) : 256")
+p1, ch1 = m.patch_compiled_index_js(p_old)
+p2, ch2 = m.patch_compiled_index_js(p1)
+print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
+`),
+  );
+  assert.equal(upg.ch1, true);
+  assert.equal(upg.ch2, false);
+  assert.equal(upg.same12, true);
+  assert.ok(upg.p1.includes("rawDirtyThresh : 8192"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 1024"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 2048"));
+
+  // Verify < 4096 deletes do NOT set forceRebuild or trigger packedRebuilds
+  const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const seedRows = [
+    { hash: "k-1", abiKey: "abi1", bytes: wasmBytes },
+    { hash: "k-2", abiKey: "abi1", bytes: wasmBytes },
+  ];
+  const hostGlobals = {
+    indexedDB: {
+      open: () => {
+        const req = { result: null, onsuccess: null };
+        queueMicrotask(() => {
+          const store = {
+            getAll: () => {
+              const g = { result: seedRows, onsuccess: null };
+              queueMicrotask(() => g.onsuccess?.());
+              return g;
+            },
+            put: () => {},
+            delete: () => {},
+          };
+          req.result = {
+            objectStoreNames: { contains: () => true },
+            transaction: () => ({ objectStore: () => store }),
+            close: () => {},
+          };
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    },
+  };
+  const switchBody = upg.p1.slice(upg.p1.indexOf('case "code_cache_put":'), upg.p1.lastIndexOf("}"));
+  const dispatchHost = new Function(
+    "globalThis",
+    "indexedDB",
+    `return async (message) => { switch (message.type) { ${switchBody} } };`,
+  )(hostGlobals, hostGlobals.indexedDB);
+
+  // 1. Hydrate once to build packed SAB
+  await dispatchHost({
+    type: "code_cache_hydrate_req",
+    dbName: "del-db",
+    supportsPacked: true,
+    port: { postMessage: () => {} },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const rebuildsBefore = hostGlobals.__fexCodeCacheHostHydrateStats.packedRebuilds;
+  const packedEntry = hostGlobals.__fexCodeCacheHostPacked.get("del-db");
+  assert.equal(packedEntry.forceRebuild, false);
+
+  // 2. Delete 10 entries (< 4096) -> forceRebuild must remain false and second hydrate must not rebuild
+  await dispatchHost({
+    type: "code_cache_put",
+    batch: {
+      dbName: "del-db",
+      ops: Array.from({ length: 10 }, (_, i) => ({ op: "delete", hash: `k-${i + 1}` })),
+    },
+  });
+  assert.equal(packedEntry.deletedHashes.size, 10);
+  assert.equal(packedEntry.forceRebuild, false);
+
+  await dispatchHost({
+    type: "code_cache_hydrate_req",
+    dbName: "del-db",
+    supportsPacked: true,
+    port: { postMessage: () => {} },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(hostGlobals.__fexCodeCacheHostHydrateStats.packedRebuilds, rebuildsBefore);
+});
