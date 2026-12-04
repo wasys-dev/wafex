@@ -1258,6 +1258,62 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("`pe_win_pre_createwin`", md)
         self.assertIn("code_cache_xref:", md)
 
+    def test_compare_host_hydrate_stats_and_swap_delta(self):
+        base_stats = [
+            {
+                "round": 2,
+                "phase": "post-round",
+                "entries": 24576,
+                "hydratedEntries": 24576,
+                "hydratedMs": 2000.0,
+                "hostHydrateStats": {"requests": 90, "idbReads": 1, "sharedHits": 89, "lastRowCount": 24576, "lastHydrateMs": 1850.0, "errors": 0, "ttlEvictions": 0},
+            }
+        ]
+        opt_stats = [
+            {
+                "round": 2,
+                "phase": "post-round",
+                "entries": 24576,
+                "hydratedEntries": 24576,
+                "hydratedMs": 120.0,
+                "hostHydrateStats": {"requests": 6, "idbReads": 1, "sharedHits": 5, "lastRowCount": 24576, "lastHydrateMs": 95.0, "errors": 0, "ttlEvictions": 0},
+            }
+        ]
+        base_log = "\n".join(
+            [
+                "HOST_MEM: mem_available_mib=4000 swap_used_mib=100.0 chrome_rss_mib=2000.0",
+                "HOST_MEM: mem_available_mib=1200 swap_used_mib=17691.0 chrome_rss_mib=6200.0",
+                f"CODE_CACHE_STATS: {json.dumps(base_stats)}",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "HOST_MEM: mem_available_mib=4000 swap_used_mib=100.0 chrome_rss_mib=2000.0",
+                "HOST_MEM: mem_available_mib=3400 swap_used_mib=300.0 chrome_rss_mib=2900.0",
+                f"CODE_CACHE_STATS: {json.dumps(opt_stats)}",
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(base_log)
+        o_rep = mod.parse_boot_log_text(opt_log)
+        self.assertAlmostEqual(b_rep["host_mem"]["swap_used_mib_delta"], 17591.0)
+        self.assertEqual(b_rep["host_hydrate_stats"]["requests"], 90)
+        self.assertEqual(o_rep["host_hydrate_stats"]["lastRowCount"], 24576)
+
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertAlmostEqual(rows["swap_used_delta_mib"]["delta"], -17391.0)
+        self.assertEqual(rows["host_hydrate_requests"]["delta"], -84)
+        self.assertAlmostEqual(rows["host_hydrate_last_ms"]["delta"], -1755.0)
+
+        md_single = mod.format_markdown_report(b_rep)
+        self.assertIn("lastRowCount=`24576`, lastHydrateMs=`1850.0`", md_single)
+        self.assertIn("swap_used_trend: `100.0 -> 17691.0 MiB (+17591.0 MiB)`", md_single)
+
+        md_comp = mod.format_compare_markdown(comp)
+        self.assertIn("`swap_used_delta_mib`", md_comp)
+        self.assertIn("`host_hydrate_requests`", md_comp)
+        self.assertIn("- host_hydrate_stats:", md_comp)
+
 
 if __name__ == "__main__":
     unittest.main()
