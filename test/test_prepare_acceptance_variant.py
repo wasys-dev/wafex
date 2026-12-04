@@ -274,6 +274,86 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertNotEqual(res_empty.returncode, 0)
             self.assertIn("No i386-windows PE files found", res_empty.stderr)
 
+    def test_minimal_fonts_fast_boot_wayland_thunk_and_json_out_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            font_dir = seed_dir / "usr/share/fonts/truetype/dejavu"
+            font_dir.mkdir(parents=True, exist_ok=True)
+            (font_dir / "DejaVuSans.ttf").write_bytes(b"\x00\x01\x00\x00" + b"\x00" * 64)
+            (font_dir / "DejaVuSerif.ttf").write_bytes(b"\x00\x01\x00\x00" + b"\x00" * 64)
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d9-triangle\n", encoding="utf-8")
+            base_img = td_p / "base_fonts.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            out_img = td_p / "minfonts.ext4"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--fast-boot",
+                    "--minimal-fonts",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertTrue(summary["fastBoot"])
+            self.assertTrue(summary["minimalFonts"])
+            removed_paths = {e["ext4Path"] for e in summary["removedFiles"]}
+            self.assertIn("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf", removed_paths)
+            ls_res = subprocess.run(
+                ["debugfs", "-R", "ls /usr/share/fonts/truetype/dejavu", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("DejaVuSans.ttf", ls_res.stdout)
+            self.assertNotIn("DejaVuSerif.ttf", ls_res.stdout)
+
+            bad_thunk = td_p / "bad_thunk.so"
+            bad_thunk.write_bytes(b"NOT_ELF")
+            bad_thunk_out = td_p / "bad_thunk.ext4"
+            res_thunk = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(bad_thunk_out),
+                    "--wayland-guest-thunk", str(bad_thunk),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_thunk.returncode, 0)
+            self.assertFalse(bad_thunk_out.exists())
+
+            colliding_out = td_p / "collide.ext4"
+            res_json_dir = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(colliding_out),
+                    "--fast-boot",
+                    "--json-out", str(td_p),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_json_dir.returncode, 0)
+            self.assertIn("--json-out points to a directory", res_json_dir.stderr)
+            self.assertFalse(colliding_out.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
