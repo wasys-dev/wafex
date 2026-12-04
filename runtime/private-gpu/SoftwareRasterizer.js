@@ -120,6 +120,9 @@ function clipViewport(fb, width, height, viewport) {
   }
   const w = Math.trunc(width);
   const h = Math.trunc(height);
+  if (w <= 0 || h <= 0 || fb.byteLength < w * h * 4) {
+    return false;
+  }
   if (viewport) {
     const rawX = Number.isFinite(viewport.x) ? Math.trunc(viewport.x) : 0;
     const rawY = Number.isFinite(viewport.y) ? Math.trunc(viewport.y) : 0;
