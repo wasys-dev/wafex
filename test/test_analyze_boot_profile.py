@@ -1423,6 +1423,29 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- wow64_probe:", md_comp)
         self.assertIn("probe_ok=True", md_comp)
 
+    def test_hydration_regression_warning_when_host_requests_nonzero_and_live_hydrated_zero(self):
+        stats = [
+            {"round": 1, "phase": "live", "hits": 108, "misses": 9940, "entries": 10048, "hydratedEntries": 0, "hydratedMs": 0.0},
+            {"round": 1, "phase": "live", "hits": 0, "misses": 5952, "entries": 5952, "hydratedEntries": 0, "hydratedMs": 0.0},
+            {
+                "round": 1,
+                "phase": "post-round",
+                "entries": 24576,
+                "hydratedEntries": 0,
+                "hydratedMs": 0.0,
+                "hostHydrateStats": {"requests": 21, "idbReads": 16, "sharedHits": 5, "lastRowCount": 24576, "lastHydrateMs": 2291.0},
+            },
+        ]
+        rep = mod.parse_boot_log_text(f"CODE_CACHE_STATS: {json.dumps(stats)}\n")
+        diag = rep["code_cache_diagnostics"]
+        self.assertIsNotNone(diag)
+        self.assertTrue(diag["hydration_timeout"])
+        self.assertEqual(diag["host_hydrate_requests"], 21)
+        self.assertEqual(diag["post_round_hydrated_entries"], 24576)
+        md = mod.format_markdown_report(rep)
+        self.assertIn("WARNING:", md)
+        self.assertIn("warm-cache hydration regression", md)
+
 
 if __name__ == "__main__":
     unittest.main()
