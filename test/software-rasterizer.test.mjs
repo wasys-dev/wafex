@@ -146,3 +146,49 @@ test("SoftwareRasterizer guards detached buffers, negative viewport/stride/offse
   });
   assert.deepEqual(Array.from(fb.subarray(0, 4)), [0, 128, 0, 255]);
 });
+
+test("SoftwareRasterizer reuses cached Uint32Array and DataView across repeated clear/draw calls and guards NaN dimensions", () => {
+  const fb = new Uint8Array(8 * 8 * 4);
+  const verts = makeVertices([-0.8, 0.8, 0.8, 0.8, 0.0, -0.8]);
+
+  // NaN width/height/count are clean no-ops
+  clearRgbaBuffer(fb, Number.NaN, 8, null, 1, 0, 0, 1);
+  drawTrianglesToRgbaBuffer(fb, 8, Number.NaN, null, { vertexBytes: verts, count: 3 });
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, { vertexBytes: verts, count: Number.NaN });
+  assert.equal(fb[0], 0);
+
+  // Warm MRU caches
+  clearRgbaBuffer(fb, 8, 8, null, 0, 0, 0, 1);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, { vertexBytes: verts, count: 3 });
+
+  const OrigUint32Array = globalThis.Uint32Array;
+  const OrigDataView = globalThis.DataView;
+  let u32Allocs = 0;
+  let dvAllocs = 0;
+  globalThis.Uint32Array = class CountingUint32Array extends OrigUint32Array {
+    constructor(...args) {
+      u32Allocs += 1;
+      super(...args);
+    }
+  };
+  globalThis.DataView = class CountingDataView extends OrigDataView {
+    constructor(...args) {
+      dvAllocs += 1;
+      super(...args);
+    }
+  };
+
+  try {
+    clearRgbaBuffer(fb, 8, 8, null, 0.2, 0.4, 0.6, 1.0);
+    drawTrianglesToRgbaBuffer(fb, 8, 8, null, { vertexBytes: verts, count: 3 });
+    clearRgbaBuffer(fb, 8, 8, { x: 1, y: 1, width: 4, height: 4 }, 1, 0, 0, 1);
+    drawTrianglesToRgbaBuffer(fb, 8, 8, { x: 1, y: 1, width: 4, height: 4 }, { vertexBytes: verts, count: 3 });
+  } finally {
+    globalThis.Uint32Array = OrigUint32Array;
+    globalThis.DataView = OrigDataView;
+  }
+
+  assert.equal(u32Allocs, 0);
+  assert.equal(dvAllocs, 0);
+  assert.equal(fb[(4 * 8 + 4) * 4 + 3], 255);
+});
