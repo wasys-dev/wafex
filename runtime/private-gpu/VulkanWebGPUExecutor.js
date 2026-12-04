@@ -1591,7 +1591,6 @@ export function createVulkanWebGPUExecutor({
     cmdBoundIndexBuffer.bufferId = 0;
     cmdBoundIndexBuffer.indexFormat = null;
     cmdBoundIndexBuffer.offset = 0;
-    dynOffsetScratch[0] = 0;
     resetDynamicState();
   };
 
