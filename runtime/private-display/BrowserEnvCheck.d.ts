@@ -6,10 +6,19 @@ export interface WebGpuEnvSnapshot {
   supported: boolean;
   hasAdapter: boolean;
   isFallbackAdapter: boolean;
+  hasTextureCompressionBc?: boolean;
+  hasTimestampQuery?: boolean;
   vendor: string;
   architecture: string;
   device: string;
   description: string;
+}
+
+export interface OpfsEnvSnapshot {
+  supported: boolean;
+  hasGetDirectory: boolean;
+  hasSyncAccessHandle: boolean;
+  error: string;
 }
 
 export interface WebGl2EnvSnapshot {
@@ -39,6 +48,7 @@ export interface BrowserEnvSnapshot {
   webgpu?: WebGpuEnvSnapshot | null;
   webgl2?: WebGl2EnvSnapshot | null;
   audio?: AudioEnvSnapshot | null;
+  opfs?: OpfsEnvSnapshot | null;
   workerGpuBackend?: WorkerGpuBackendSnapshot | null;
 }
 
@@ -46,6 +56,7 @@ export interface BrowserEnvOptions {
   requireDisplay?: boolean;
   requireGpu?: boolean;
   requireAudio?: boolean;
+  requireOpfs?: boolean;
   timeoutMs?: number;
   workerGpuBackend?: WorkerGpuBackendSnapshot | null;
 }
@@ -70,7 +81,9 @@ export interface BrowserEnvReport {
   recommendedCommand: string;
   summary: {
     webgpu: string;
+    webgpuFeatures: string | null;
     webgl2: string;
+    opfs: "ready" | "unavailable" | "unknown";
     crossOriginIsolated: boolean;
     wasm64Shared: boolean;
   };
@@ -82,6 +95,8 @@ export function evaluateBrowserEnvironment(
   snapshot: BrowserEnvSnapshot,
   options?: BrowserEnvOptions,
 ): BrowserEnvReport;
+export function probeWebGpu(timeoutMs?: number): Promise<WebGpuEnvSnapshot>;
+export function probeOpfs(timeoutMs?: number): Promise<OpfsEnvSnapshot>;
 export function probeBrowserEnvironment(
   options?: BrowserEnvOptions,
 ): Promise<{ snapshot: BrowserEnvSnapshot; report: BrowserEnvReport }>;
