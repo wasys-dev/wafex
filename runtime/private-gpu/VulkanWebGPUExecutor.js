@@ -4853,9 +4853,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(occlusionQuerySet ? { occlusionQuerySet } : {}),
           };
           beginRenderPassSafe(rpDesc);
-          activeRenderPassImageIds = isOffscreen && offscreenView ? [cmd.framebufferId] : [];
           if (isOffscreen && offscreenView) {
-            markImageWritten(cmd.framebufferId);
+            const fbBaseId = state.imageViewMeta.get(cmd.framebufferId)?.imageId;
+            activeRenderPassImageIds =
+              fbBaseId && fbBaseId !== cmd.framebufferId ? [cmd.framebufferId, fbBaseId] : [cmd.framebufferId];
+            markImageWritten(fbBaseId || cmd.framebufferId);
+          } else {
+            activeRenderPassImageIds = [];
           }
           if (debugTrace || globalThis.__fexGpuTrace) {
             logGpuTrace(
@@ -5064,6 +5068,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           beginRenderPassSafe(mrtDesc);
           if (depthView && cmd.depthImageId > 0 && (!depthReadOnly || (depthHasStencil && !stencilReadOnly))) {
             activeIds.push(cmd.depthImageId);
+            const depthBaseId = state.imageViewMeta.get(cmd.depthImageId)?.imageId;
+            if (depthBaseId && depthBaseId !== cmd.depthImageId) {
+              activeIds.push(depthBaseId);
+            }
           }
           activeRenderPassImageIds = activeIds;
           break;
