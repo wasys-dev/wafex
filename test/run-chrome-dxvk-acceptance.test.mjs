@@ -3618,3 +3618,14 @@ test("run-chrome-dxvk-acceptance.py --profile startup-split validates all 9 star
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("fex-browser-runner.html and run-chrome-dxvk-acceptance.py forward startup-split, probe, and thunk debug lines", () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, "test", "fex-browser-runner.html"), "utf8");
+  for (const tok of ["SPLIT_", "STARTUP_SPLIT_", "AUDIO_PROBE_", "INPUT_PROBE_", "WOW64_PROBE_", "[fex-alsa]", "[fex-wl]"]) {
+    assert.ok(html.includes(`line.includes("${tok}")`), `fex-browser-runner.html missing ${tok}`);
+  }
+  const py = fs.readFileSync(ACCEPTANCE_PY, "utf8");
+  for (const tok of ["SPLIT_", "STARTUP_SPLIT_", "WOW64_PROBE_", "[fex-alsa]", "[fex-wl]"]) {
+    assert.ok(py.includes(`"${tok}"`), `run-chrome-dxvk-acceptance.py missing ${tok}`);
+  }
+});

@@ -472,6 +472,65 @@ def ensure_ext4_dir(image_path: Path, ext4_dir: str, mode_octal: str = "041777")
     run_debugfs_write(image_path, cmds)
 
 
+def prebuild_fontconfig_cache(image_path: Path, work_tmp: Path) -> list[Path]:
+    """Pre-generate binary fontconfig cache for /usr/share/fonts/truetype/dejavu."""
+    fc_cache_bin = shutil.which("fc-cache")
+    if not fc_cache_bin:
+        return []
+    font_dir_ext4 = "/usr/share/fonts/truetype/dejavu"
+    if not ext4_path_exists(image_path, font_dir_ext4):
+        return []
+    ls_res = run_debugfs_read(image_path, f"ls -l {font_dir_ext4}")
+    if ls_res.returncode != 0:
+        return []
+    font_names = []
+    for line in ls_res.stdout.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        name = parts[-1]
+        if name in (".", ".."):
+            continue
+        if name.lower().endswith((".ttf", ".otf", ".ttc")):
+            font_names.append(name)
+    if not font_names:
+        return []
+
+    dir_mtime: int | None = None
+    stat_res = run_debugfs_read(image_path, f"stat {font_dir_ext4}")
+    if stat_res.returncode == 0:
+        m = re.search(r"mtime:\s*0x([0-9a-fA-F]+)", stat_res.stdout)
+        if m:
+            dir_mtime = int(m.group(1), 16)
+
+    sysroot = work_tmp / "fc-sysroot"
+    sysroot_etc = sysroot / "etc" / "fonts"
+    sysroot_fonts = sysroot / "usr" / "share" / "fonts" / "truetype" / "dejavu"
+    sysroot_cache = sysroot / "tmp" / "fontconfig-cache"
+    sysroot_etc.mkdir(parents=True, exist_ok=True)
+    sysroot_fonts.mkdir(parents=True, exist_ok=True)
+    sysroot_cache.mkdir(parents=True, exist_ok=True)
+    (sysroot_etc / "fonts.conf").write_text(FAST_FONTCONFIG_XML, encoding="utf-8")
+
+    for name in font_names:
+        dump_ext4_file(image_path, f"{font_dir_ext4}/{name}", sysroot_fonts / name)
+    if dir_mtime is not None:
+        os.utime(sysroot_fonts, (dir_mtime, dir_mtime))
+
+    env = os.environ.copy()
+    env["FONTCONFIG_FILE"] = "/etc/fonts/fonts.conf"
+    env["FONTCONFIG_PATH"] = "/etc/fonts"
+    res = subprocess.run(
+        [fc_cache_bin, "-y", str(sysroot), "-f"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if res.returncode != 0:
+        return []
+    return sorted(p for p in sysroot_cache.iterdir() if p.is_file())
+
+
 def write_and_verify_file(image_path: Path, local_src: Path, ext4_dst: str, mode_octal: str) -> dict:
     expected_size = local_src.stat().st_size
     ensure_ext4_parents(image_path, ext4_dst)
@@ -1005,6 +1064,7 @@ def main() -> None:
     built_startup_split_manifest = None
     removed_entries = []
     verified_entries = []
+    fontconfig_cache_files: list[str] = []
     pre_check_report = None
     wow64_staged_count = 0
     dxvk_x32_staged: list[str] = []
@@ -1120,6 +1180,8 @@ def main() -> None:
             total_inj_bytes = sum(src_p.stat().st_size for src_p, _, _ in injections if src_p.is_file())
             if ws_src is not None and ws_src.is_file():
                 total_inj_bytes += ws_src.stat().st_size
+            if fast_fontconfig:
+                total_inj_bytes += 128 * 1024
             ensure_ext4_capacity(out_path, total_inj_bytes)
 
             removed_entries = [remove_and_verify_file(out_path, rem_p) for rem_p in removals]
@@ -1136,6 +1198,10 @@ def main() -> None:
                     write_and_verify_file(out_path, fc_file, "/etc/fonts/fonts.conf", "0100644")
                 )
                 ensure_ext4_dir(out_path, "/tmp/fontconfig-cache", "041777")
+                for cache_file in prebuild_fontconfig_cache(out_path, tmp_dir):
+                    dst_cache = f"/tmp/fontconfig-cache/{cache_file.name}"
+                    verified_entries.append(write_and_verify_file(out_path, cache_file, dst_cache, "0100644"))
+                    fontconfig_cache_files.append(dst_cache)
             if fast_wine_x11:
                 x11_file = tmp_dir / "wine-x11-run"
                 x11_file.write_text(FAST_WINE_X11_RUN, encoding="utf-8")
@@ -1203,6 +1269,7 @@ def main() -> None:
         "negative": bool(negative_mode),
         "negativeMode": negative_mode,
         "fastFontconfig": fast_fontconfig,
+        "fontconfigCacheFiles": fontconfig_cache_files,
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,

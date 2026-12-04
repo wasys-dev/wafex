@@ -2875,3 +2875,44 @@ test("prepare-acceptance-variant.py --include-wow64 fails fast if libwine_*_i386
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --fast-fontconfig pre-generates binary fontconfig cache when dejavu TTFs exist", () => {
+  const hostDejaVu = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+  if (!fs.existsSync(hostDejaVu)) {
+    return;
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-fc-cache-"));
+  try {
+    const seedDir = path.join(tmpDir, "seed");
+    const fontDir = path.join(seedDir, "usr/share/fonts/truetype/dejavu");
+    fs.mkdirSync(fontDir, { recursive: true });
+    fs.copyFileSync(hostDejaVu, path.join(fontDir, "DejaVuSans.ttf"));
+    const fixedTime = new Date("2023-08-11T01:39:05Z");
+    fs.utimesSync(fontDir, fixedTime, fixedTime);
+
+    const baseImg = path.join(tmpDir, "base.ext4");
+    execFileSync(
+      "mke2fs",
+      ["-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", seedDir, "-m", "0", "-F", baseImg, "8M"],
+      { stdio: "pipe" },
+    );
+
+    const outImg = path.join(tmpDir, "out.ext4");
+    const stdout = execFileSync(
+      "python3",
+      [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--fast-fontconfig"],
+      { encoding: "utf8" },
+    );
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.fastFontconfig, true);
+    assert.ok(Array.isArray(summary.fontconfigCacheFiles));
+    const cacheEntries = summary.fontconfigCacheFiles.filter((p) => /-le64\.cache-/.test(p));
+    assert.ok(cacheEntries.length >= 1, `expected binary fontconfig cache file, got ${JSON.stringify(summary.fontconfigCacheFiles)}`);
+    for (const cachePath of summary.fontconfigCacheFiles) {
+      const data = debugfsCat(outImg, cachePath);
+      assert.ok(data.byteLength > 0, `expected non-empty ${cachePath}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
