@@ -471,3 +471,100 @@ print(json.dumps({"indexPatched": idx_p, "workerPatched": w_p}))
   await cache2.close();
   hostGlobals.__fexCloseHostCodeCache?.();
 });
+
+test("patch_compiled_index_js background precompiles top-N IDB rows and aborts cleanly on __fexCloseHostCodeCache", async () => {
+  const indexPatched = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+p1, ch1 = m.patch_compiled_index_js(stub)
+assert ch1
+p2, ch2 = m.patch_compiled_index_js(p1)
+assert not ch2
+print(p1)
+`);
+
+  const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const seedRows = [
+    { hash: "h-old", abiKey: "abi1", bytes: wasmBytes },
+    { hash: "h-mid", abiKey: "abi1", bytes: wasmBytes },
+    { hash: "h-new", abiKey: "abi1", bytes: wasmBytes },
+  ];
+
+  const hostGlobals = {
+    __fexCodeCacheHostPrecompileMax: 2,
+    indexedDB: {
+      open: () => {
+        const req = { result: null, onsuccess: null };
+        queueMicrotask(() => {
+          const store = {
+            getAll: () => {
+              const g = { result: seedRows, onsuccess: null };
+              queueMicrotask(() => g.onsuccess?.());
+              return g;
+            },
+            put: () => {},
+            delete: () => {},
+          };
+          req.result = {
+            objectStoreNames: { contains: () => true },
+            transaction: () => ({ objectStore: () => store }),
+            close: () => {},
+          };
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    },
+  };
+
+  const switchBody = indexPatched.slice(
+    indexPatched.indexOf('case "code_cache_put":'),
+    indexPatched.lastIndexOf("}"),
+  );
+  const dispatchHost = new Function(
+    "globalThis",
+    "indexedDB",
+    `return async (message) => { switch (message.type) { ${switchBody} } };`,
+  )(hostGlobals, hostGlobals.indexedDB);
+
+  // 1. Trigger hydration -> background precompile compiles top 2 entries ("h-mid", "h-new")
+  const posted1 = [];
+  await dispatchHost({
+    type: "code_cache_hydrate_req",
+    dbName: "pre-db",
+    supportsPacked: true,
+    supportsCompiledModules: true,
+    port: { postMessage: (msg) => posted1.push(msg) },
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const modMap = hostGlobals.__fexCodeCacheHostCompiledModules?.get("pre-db");
+  assert.ok(modMap instanceof Map);
+  assert.equal(modMap.size, 2);
+  assert.equal(modMap.has("abi1:h-old"), false);
+  assert.ok(modMap.get("abi1:h-mid") instanceof WebAssembly.Module);
+  assert.ok(modMap.get("abi1:h-new") instanceof WebAssembly.Module);
+  assert.equal(hostGlobals.__fexCodeCacheHostHydrateStats.precompiledModules, 2);
+
+  // 2. Subsequent hydrate_req gets compiledModules with compiledModuleShares >= 1
+  const posted2 = [];
+  await dispatchHost({
+    type: "code_cache_hydrate_req",
+    dbName: "pre-db",
+    supportsPacked: true,
+    supportsCompiledModules: true,
+    port: { postMessage: (msg) => posted2.push(msg) },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(posted2.length, 1);
+  assert.equal(posted2[0].compiledModules.length, 2);
+  assert.ok(hostGlobals.__fexCodeCacheHostHydrateStats.compiledModuleShares >= 1);
+
+  // 3. Closing host cache mid-precompile aborts cleanly without populating modMap
+  const genBefore = hostGlobals.__fexCodeCacheHostPrecompileGen || 0;
+  hostGlobals.__fexCloseHostCodeCache();
+  assert.equal(hostGlobals.__fexCodeCacheHostPrecompileGen, genBefore + 1);
+  assert.equal(hostGlobals.__fexCodeCacheHostCompiledModules.size, 0);
+});

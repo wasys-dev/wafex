@@ -287,3 +287,33 @@ test("build-wow64-probe.py --gui, --d3d9-draw, and --d3d11-draw consecutive buil
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-wow64-probe.py all 6 WoW64 modes emit FlushFileBuffers + expected diagnostic markers", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wow64-probe-all-"));
+  try {
+    const modes = [
+      { name: "console", flags: [], marker: "WOW64_PROBE_OK" },
+      { name: "gui", flags: ["--gui"], marker: "WOW64_GUI_PROBE_OK" },
+      { name: "d3d9", flags: ["--d3d9"], marker: "WOW64_D3D9_PROBE_OK" },
+      { name: "d3d11", flags: ["--d3d11"], marker: "WOW64_D3D11_PROBE_OK" },
+      { name: "d3d9_draw", flags: ["--d3d9-draw"], marker: "WOW64_D3D9_DRAW_OK" },
+      { name: "d3d11_draw", flags: ["--d3d11-draw"], marker: "WOW64_D3D11_DRAW_OK" },
+    ];
+    for (const mode of modes) {
+      const exePath = path.join(tmpDir, `${mode.name}.exe`);
+      const mfPath = path.join(tmpDir, `${mode.name}.json`);
+      execFileSync("python3", [BUILD_SCRIPT, ...mode.flags, "--output", exePath, "--manifest-out", mfPath], {
+        stdio: "pipe",
+      });
+      const mf = JSON.parse(fs.readFileSync(mfPath, "utf8"));
+      assert.equal(mf.format, "PE32");
+      assert.equal(mf.machineCode, "0x014c");
+      assert.equal(mf.marker, mode.marker);
+      const bin = fs.readFileSync(exePath);
+      assert.ok(bin.includes(Buffer.from("FlushFileBuffers")), `${mode.name} must import FlushFileBuffers`);
+      assert.ok(bin.includes(Buffer.from(`${mode.marker}\n`)), `${mode.name} must embed ${mode.marker}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
