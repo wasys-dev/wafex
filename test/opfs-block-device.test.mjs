@@ -2823,3 +2823,65 @@ test("OpfsBlockDevice synchronizes uid and writeGeneration across OpfsBlockWorke
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+
+test("OpfsBlockDevice zero-length writes preserve writeGeneration/dirtySinceFlush and verifySnapshotState checks uid/writeGeneration/totalBytes", async () => {
+  const capacity = 32768;
+  const backing = new Uint8Array(capacity);
+  const storageRoot = {
+    async getFileHandle() {
+      return {
+        async createSyncAccessHandle() {
+          return {
+            getSize: () => backing.byteLength,
+            truncate() {},
+            read(dst, { at }) {
+              dst.set(backing.subarray(at, at + dst.byteLength));
+              return dst.byteLength;
+            },
+            write(src, { at }) {
+              backing.set(src, at);
+              return src.byteLength;
+            },
+            flush() {},
+            close() {},
+          };
+        },
+      };
+    },
+  };
+
+  const dev = await createOpfsBlockDevice({
+    name: "verify-snap.img",
+    capacity,
+    storageRoot,
+    uid: "verify-uid-201",
+    writeGeneration: 2,
+  });
+
+  const snap = await dev.sealSnapshot();
+  assert.deepEqual(snap, { uid: "verify-uid-201", writeGeneration: 2 });
+
+  // Zero-length write and zero-length writeZeroes must not bump writeGeneration or set dirtySinceFlush
+  assert.equal(await dev.write(0, new Uint8Array(0)), 0);
+  assert.equal(await dev.writeZeroes(0, 0), 0);
+  assert.equal(dev.getSnapshotState().writeGeneration, 2);
+  assert.equal(dev.getSnapshotState().dirtySinceFlush, false);
+  assert.equal(dev.getSnapshotState().sealed, true);
+
+  // verifySnapshotState matches SnapshotStore.isSnapshotCompatible semantics
+  assert.equal(dev.verifySnapshotState({ uid: "verify-uid-201", writeGeneration: 2, totalBytes: capacity }), true);
+  assert.equal(dev.verifySnapshotState(null), false);
+  assert.equal(dev.verifySnapshotState({ uid: "", writeGeneration: 2, totalBytes: capacity }), false);
+  assert.equal(dev.verifySnapshotState({ uid: "other-uid", writeGeneration: 2, totalBytes: capacity }), false);
+  assert.equal(dev.verifySnapshotState({ uid: "verify-uid-201", writeGeneration: 3, totalBytes: capacity }), false);
+  assert.equal(dev.verifySnapshotState({ uid: "verify-uid-201", writeGeneration: 2, totalBytes: capacity + 512 }), false);
+
+  // Non-empty write invalidates sealed snapshot
+  await dev.write(0, new Uint8Array(512).fill(0x99));
+  assert.equal(dev.getSnapshotState().writeGeneration, 3);
+  assert.equal(dev.verifySnapshotState({ uid: "verify-uid-201", writeGeneration: 2, totalBytes: capacity }), false);
+  assert.equal(dev.verifySnapshotState({ uid: "verify-uid-201", writeGeneration: 3, totalBytes: capacity }), true);
+
+  await dev.close();
+});
