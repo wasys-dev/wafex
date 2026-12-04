@@ -76,37 +76,76 @@ function clampByte(v) {
   return n < 0 ? 0 : n > 255 ? 255 : n;
 }
 
+const CLIP_RECT = new Int32Array(4);
+
+function clipViewport(fb, width, height, viewport) {
+  if (
+    !fb ||
+    typeof fb.byteLength !== "number" ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    fb.byteLength < width * height * 4
+  ) {
+    return false;
+  }
+  const w = Math.trunc(width);
+  const h = Math.trunc(height);
+  if (viewport) {
+    const rawX = Number.isFinite(viewport.x) ? Math.trunc(viewport.x) : 0;
+    const rawY = Number.isFinite(viewport.y) ? Math.trunc(viewport.y) : 0;
+    const rawW = Number.isFinite(viewport.width) ? Math.trunc(viewport.width) : 0;
+    const rawH = Number.isFinite(viewport.height) ? Math.trunc(viewport.height) : 0;
+    const vx = Math.max(0, Math.min(w, rawX));
+    const vy = Math.max(0, Math.min(h, rawY));
+    const vw = Math.min(w - vx, Math.max(0, rawW));
+    const vh = Math.min(h - vy, Math.max(0, rawH));
+    if (vw <= 0 || vh <= 0) return false;
+    CLIP_RECT[0] = vx;
+    CLIP_RECT[1] = vy;
+    CLIP_RECT[2] = vw;
+    CLIP_RECT[3] = vh;
+  } else {
+    CLIP_RECT[0] = 0;
+    CLIP_RECT[1] = 0;
+    CLIP_RECT[2] = w;
+    CLIP_RECT[3] = h;
+  }
+  return true;
+}
+
 export function clearRgbaBuffer(fb, width, height, viewport, r, g, b, a) {
-  if (!fb || typeof fb.byteLength !== "number" || !(width > 0) || !(height > 0) || fb.byteLength < width * height * 4) {
+  if (!clipViewport(fb, width, height, viewport)) {
     return;
   }
+  const vx = CLIP_RECT[0];
+  const vy = CLIP_RECT[1];
+  const vw = CLIP_RECT[2];
+  const vh = CLIP_RECT[3];
+  const w = Math.trunc(width);
   const cr = clampByte(r);
   const cg = clampByte(g);
   const cb = clampByte(b);
   const ca = clampByte(a);
-  const vx = viewport ? Math.max(0, viewport.x | 0) : 0;
-  const vy = viewport ? Math.max(0, viewport.y | 0) : 0;
-  const vw = viewport ? Math.min(width - vx, Math.max(0, viewport.width | 0)) : width;
-  const vh = viewport ? Math.min(height - vy, Math.max(0, viewport.height | 0)) : height;
-  if (vw <= 0 || vh <= 0) return;
 
   const fb32 = getFb32(fb);
   if (fb32) {
     const rgba32 = (cr | (cg << 8) | (cb << 16) | (ca << 24)) >>> 0;
-    if (vx === 0 && vw === width) {
-      fb32.fill(rgba32, vy * width, (vy + vh) * width);
+    if (vx === 0 && vw === w) {
+      fb32.fill(rgba32, vy * w, (vy + vh) * w);
       return;
     }
     const yEnd = vy + vh;
     for (let y = vy; y < yEnd; y++) {
-      const rowStart = y * width + vx;
+      const rowStart = y * w + vx;
       fb32.fill(rgba32, rowStart, rowStart + vw);
     }
     return;
   }
 
   for (let y = vy; y < vy + vh; y++) {
-    let off = (y * width + vx) * 4;
+    let off = (y * w + vx) * 4;
     for (let x = 0; x < vw; x++) {
       fb[off] = cr;
       fb[off + 1] = cg;
@@ -133,24 +172,25 @@ export function drawTrianglesToRgbaBuffer(
   viewport,
   { vertexBytes = null, stride = 0, offset = 0, first = 0, count = 3 } = {},
 ) {
-  if (!fb || typeof fb.byteLength !== "number" || !(width > 0) || !(height > 0) || fb.byteLength < width * height * 4) {
+  const safeCount = Number.isFinite(count) ? Math.trunc(count) : 0;
+  if (safeCount < 3 || !clipViewport(fb, width, height, viewport)) {
     return;
   }
-  const vx = viewport ? Math.max(0, viewport.x | 0) : 0;
-  const vy = viewport ? Math.max(0, viewport.y | 0) : 0;
-  const vw = viewport ? Math.min(width - vx, Math.max(0, viewport.width | 0)) : width;
-  const vh = viewport ? Math.min(height - vy, Math.max(0, viewport.height | 0)) : height;
-  if (vw <= 0 || vh <= 0 || !(count >= 3)) return;
+  const vx = CLIP_RECT[0];
+  const vy = CLIP_RECT[1];
+  const vw = CLIP_RECT[2];
+  const vh = CLIP_RECT[3];
+  const w = Math.trunc(width);
 
   let view = null;
   if (vertexBytes != null) {
-    if (!vertexBytes.buffer || vertexBytes.buffer.byteLength === 0) {
+    if (!ArrayBuffer.isView(vertexBytes) || !vertexBytes.buffer || vertexBytes.buffer.byteLength === 0) {
       return;
     }
     view = getVertexDataView(vertexBytes);
   }
   const fb32 = getFb32(fb);
-  const effectiveStride = stride > 0 ? stride : 8;
+  const effectiveStride = Number.isFinite(stride) && stride > 0 ? Math.trunc(stride) : 8;
   const safeOffset = Number.isFinite(offset) && offset >= 0 ? offset : 0;
   const safeFirst = Number.isFinite(first) && first >= 0 ? first : 0;
 
@@ -160,7 +200,7 @@ export function drawTrianglesToRgbaBuffer(
   const centerY = vy + halfH;
   const viewLen = view ? view.byteLength : 0;
 
-  for (let i = 0; i + 2 < count; i += 3) {
+  for (let i = 0; i + 2 < safeCount; i += 3) {
     const idx0 = safeFirst + i;
     const off0 = safeOffset + idx0 * effectiveStride;
     const off1 = off0 + effectiveStride;
