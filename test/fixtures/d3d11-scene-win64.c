@@ -30,7 +30,7 @@
 #endif
 
 #ifndef D3D11_INTERACTIVE_WAIT_MS
-#define D3D11_INTERACTIVE_WAIT_MS 15000u
+#define D3D11_INTERACTIVE_WAIT_MS 45000u
 #endif
 
 typedef int32_t HRESULT;
@@ -759,7 +759,7 @@ void mainCRTStartup(void) {
   const UINT offset = 0;
 
 #if D3D11_INTERACTIVE
-  const DWORD interactive_start_ms = GetTickCount();
+  DWORD interactive_start_ms = 0;
   int interactive_ready_printed = 0;
   int interactive_done = 0;
   for (int frame = 0; !interactive_done; ++frame) {
@@ -865,6 +865,7 @@ void mainCRTStartup(void) {
     if (!interactive_ready_printed) {
       print_str("DX11_SCENE_INTERACTIVE_READY\n");
       interactive_ready_printed = 1;
+      interactive_start_ms = GetTickCount();
     }
     if (active) {
       print_interactive_counts(

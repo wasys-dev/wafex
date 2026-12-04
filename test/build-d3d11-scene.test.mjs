@@ -301,7 +301,7 @@ test("build-d3d11-scene.py --interactive builds deterministic PE32+ with input-d
     }
     const im = JSON.parse(fs.readFileSync(intMf, "utf8"));
     assert.equal(im.interactive, true);
-    assert.equal(im.interactiveWaitMs, 15000);
+    assert.equal(im.interactiveWaitMs, 45000);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
