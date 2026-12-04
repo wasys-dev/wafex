@@ -2198,3 +2198,82 @@ test("OpfsBlockDevice skips redundant syncHandle.flush() during dirty-page LRU e
   }
   await dev.close();
 });
+
+test("OpfsBlockDevice concurrent read/write waits for in-flight dirty LRU eviction writeback", async () => {
+  const pageSize = 4096;
+  const capacity = pageSize * 4;
+  const backing = new Uint8Array(capacity);
+  const rpcLog = [];
+  const OriginalWorker = globalThis.Worker;
+  globalThis.Worker = class DelayedWriteWorker {
+    constructor() {
+      this.onmessage = null;
+      this.onerror = null;
+    }
+    postMessage(msg) {
+      const reply = (payload, delay = 0) => {
+        setTimeout(() => this.onmessage?.({ data: payload }), delay);
+      };
+      const { id, op } = msg;
+      if (op === "open") {
+        reply({ id, ok: true, existingSize: capacity, needsSeed: false });
+      } else if (op === "write") {
+        rpcLog.push(`write:${msg.offset}:start`);
+        const bytes = new Uint8Array(msg.buffer);
+        const delay = msg.offset === 0 ? 25 : 0;
+        setTimeout(() => {
+          backing.set(bytes, msg.offset);
+          rpcLog.push(`write:${msg.offset}:done`);
+          this.onmessage?.({ data: { id, ok: true, bytesWritten: bytes.byteLength } });
+        }, delay);
+      } else if (op === "read") {
+        rpcLog.push(`read:${msg.offset}`);
+        const slice = backing.slice(msg.offset, msg.offset + msg.length);
+        reply({ id, ok: true, buffer: slice.buffer, bytesRead: slice.byteLength });
+      } else if (op === "flush" || op === "close") {
+        reply({ id, ok: true });
+      }
+    }
+    terminate() {}
+  };
+
+  try {
+    const dev = await createOpfsBlockDevice({
+      name: "concurrent-evict.img",
+      capacity,
+      sectorSize: 512,
+      pageSize,
+      maxCachedBytes: pageSize * 2,
+    });
+
+    // Populate cache with dirty pages 0 and 1.
+    await dev.write(0, new Uint8Array(pageSize).fill(0xaa));
+    await dev.write(pageSize, new Uint8Array(pageSize).fill(0xbb));
+
+    // Trigger dirty LRU eviction of page 0 ({ sync: false }) while writing page 2,
+    // then immediately issue a concurrent read AND partial write on page 0 before
+    // the 25ms delayed worker writeback completes.
+    const writePage2 = dev.write(pageSize * 2, new Uint8Array(pageSize).fill(0xcc));
+    const readPage0Out = new Uint8Array(pageSize);
+    const concurrentReadPage0 = dev.read(0, readPage0Out);
+    const concurrentWritePage0Tail = dev.write(512, new Uint8Array(512).fill(0xdd));
+
+    await Promise.all([writePage2, concurrentReadPage0, concurrentWritePage0Tail]);
+
+    // Concurrent read must not observe stale 0x00 bytes from backing; it sees 0xaa
+    // (or 0xdd at [512..1024) if ordered after the concurrent write).
+    assert.equal(readPage0Out[0], 0xaa);
+    assert.equal(rpcLog.indexOf("write:0:done") < rpcLog.indexOf("read:0"), true);
+
+    await dev.flush();
+    const finalPage0 = new Uint8Array(pageSize);
+    await dev.read(0, finalPage0);
+    assert.equal(finalPage0[0], 0xaa);
+    assert.equal(finalPage0[512], 0xdd);
+
+    await dev.close();
+  } finally {
+    if (OriginalWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = OriginalWorker;
+  }
+});

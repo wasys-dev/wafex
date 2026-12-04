@@ -408,6 +408,7 @@ export async function createOpfsBlockDevice(options = {}) {
   const dirtySectors = new Set();
   const prefetchedPages = new Set();
   const inFlightPrefetches = new Map();
+  const inFlightEvictions = new Map();
   let closed = false;
   let closing = false;
   let closePromise = null;
@@ -585,7 +586,15 @@ export async function createOpfsBlockDevice(options = {}) {
       }
       evictions += 1;
       if (evictEntry.dirty) {
-        await writePagesToOpfs([[evictIndex, evictEntry]], { sync: false });
+        const writeback = writePagesToOpfs([[evictIndex, evictEntry]], { sync: false });
+        inFlightEvictions.set(evictIndex, writeback);
+        try {
+          await writeback;
+        } finally {
+          if (inFlightEvictions.get(evictIndex) === writeback) {
+            inFlightEvictions.delete(evictIndex);
+          }
+        }
       }
     }
   }
@@ -664,11 +673,17 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   async function ensurePagesLoaded(firstPage, lastPage) {
-    if (inFlightPrefetches.size > 0) {
+    if (inFlightPrefetches.size > 0 || inFlightEvictions.size > 0) {
       for (let p = firstPage; p <= lastPage; p++) {
-        const inflight = inFlightPrefetches.get(p);
-        if (inflight) {
-          await inflight;
+        while (inFlightEvictions.has(p) || inFlightPrefetches.has(p)) {
+          const inflightEvict = inFlightEvictions.get(p);
+          if (inflightEvict) {
+            await inflightEvict;
+          }
+          const inflight = inFlightPrefetches.get(p);
+          if (inflight) {
+            await inflight;
+          }
         }
       }
     }
@@ -695,7 +710,7 @@ export async function createOpfsBlockDevice(options = {}) {
     if (closed || closing || maxPages <= 2) return;
     for (let ahead = 1; ahead <= 2; ahead++) {
       const p = lastPage + ahead;
-      if (p >= totalPages || pageCache.has(p) || inFlightPrefetches.has(p)) continue;
+      if (p >= totalPages || pageCache.has(p) || inFlightPrefetches.has(p) || inFlightEvictions.has(p)) continue;
       if (pageCache.size + inFlightPrefetches.size >= maxPages) break;
       const promise = loadPage(p)
         .then(() => {
@@ -760,9 +775,15 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   async function writeFullPageMiss(pageIndex, offset, source) {
-    const pending = inFlightPrefetches.get(pageIndex);
-    if (pending) {
-      await pending;
+    while (inFlightEvictions.has(pageIndex) || inFlightPrefetches.has(pageIndex)) {
+      const pendingEvict = inFlightEvictions.get(pageIndex);
+      if (pendingEvict) {
+        await pendingEvict;
+      }
+      const pending = inFlightPrefetches.get(pageIndex);
+      if (pending) {
+        await pending;
+      }
     }
     const existing = pageCache.get(pageIndex);
     if (existing) {
@@ -855,6 +876,9 @@ export async function createOpfsBlockDevice(options = {}) {
   }
 
   async function flushInternal() {
+    if (inFlightEvictions.size > 0) {
+      await Promise.allSettled(inFlightEvictions.values());
+    }
     if (inFlightPrefetches.size > 0) {
       await Promise.allSettled(inFlightPrefetches.values());
     }
@@ -1045,6 +1069,7 @@ export async function createOpfsBlockDevice(options = {}) {
           pageCache.clear();
           prefetchedPages.clear();
           inFlightPrefetches.clear();
+          inFlightEvictions.clear();
           dirtySectors.clear();
           lastPageIndex = -1;
           lastPageBuf = null;
