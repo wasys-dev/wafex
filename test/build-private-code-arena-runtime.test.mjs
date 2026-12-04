@@ -155,6 +155,52 @@ test("fex-browser-runner.html forwards gcStats in codeCacheStats snapshots", () 
   assert.match(html, /msg\.stats\.gcStats\s*\?\s*\{\s*gcStats:\s*\{\s*\.\.\.msg\.stats\.gcStats\s*\}\s*\}\s*:\s*\{\}/);
 });
 
+test("fex-browser-runner.html #audio-status handles audio_open, audio_error, and audio_stats with intact prefix", () => {
+  const html = fs.readFileSync(RUNNER_HTML, "utf8");
+  const start = html.indexOf("if (audioPlayer) {");
+  const end = html.indexOf("globalThis.__fexMultiWindowInfo");
+  assert.ok(start > 0 && end > start, "expected audioPlayer block in fex-browser-runner.html");
+  const block = html.slice(start, end);
+
+  const audioStatus = { textContent: "" };
+  const audioPlayer = {
+    enqueuePcm: () => {},
+    setPaused: () => {},
+    closeStream: () => {},
+    getStats: () => ({
+      backend: "audioworklet",
+      streams: 1,
+      chunksReceived: 4,
+      framesEnqueued: 1024,
+      peakRms: 0.25,
+    }),
+  };
+  const g = {};
+  new Function("audioPlayer", "audioStatus", "globalThis", block)(audioPlayer, audioStatus, g);
+
+  g.__fexAudioSink({ type: "audio_pcm", handle: 1, sampleRate: 48000, channels: 2, samples: new ArrayBuffer(16) });
+  assert.equal(audioStatus.textContent, "audio=audioworklet streams=1 chunks=4 frames=1024 rms=0.250");
+
+  g.__fexAudioSink({ type: "audio_open", handle: 1, stats: { streamOpenCalls: 2, streamOpenFailures: 0, lastOpenError: null } });
+  assert.equal(audioStatus.textContent, "audio=audioworklet streams=1 chunks=4 frames=1024 rms=0.250 open=2/0");
+
+  g.__fexAudioSink({ type: "audio_error", op: "stream_open", errno: -22, reason: "invalid_ring" });
+  assert.equal(audioStatus.textContent, "audio=audioworklet streams=1 chunks=4 frames=1024 rms=0.250 open=2/1 err=invalid_ring");
+
+  g.__fexAudioSink({ type: "audio_stats", stats: { streamOpenCalls: 3, streamOpenFailures: 1, lastOpenError: "invalid_ring" } });
+  assert.equal(audioStatus.textContent, "audio=audioworklet streams=1 chunks=4 frames=1024 rms=0.250 open=3/1 err=invalid_ring");
+  assert.deepEqual(g.__fexAudioStats(), {
+    backend: "audioworklet",
+    streams: 1,
+    chunksReceived: 4,
+    framesEnqueued: 1024,
+    peakRms: 0.25,
+    openCalls: 3,
+    openFail: 1,
+    lastOpenError: "invalid_ring",
+  });
+});
+
 test("patch_compiled_worker_js hydrateFromHost forwards compiledModules and calls hydrateCompiledModules", async () => {
   const patchedWorker = runPython(`
 import importlib.util
