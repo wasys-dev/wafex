@@ -218,10 +218,13 @@ export function createGpuDisplayPresenter(options = {}) {
     const existing = surfaces.get(handle);
     if (existing) {
       if (
-        existing.width === width &&
-        existing.height === height &&
-        (backend !== "webgl2" || existing.texture)
+        (existing.width === width &&
+          existing.height === height &&
+          (backend !== "webgl2" || existing.texture)) ||
+        backend === "canvas2d"
       ) {
+        existing.width = width;
+        existing.height = height;
         ensureCanvasSize(width, height);
         lastSurfaceHandle = handle;
         lastSurface = existing;
@@ -399,17 +402,20 @@ export function createGpuDisplayPresenter(options = {}) {
       lastSurfaceHandle = -1;
       lastSurface = null;
     }
-    if (backend === "webgl2" && gl && surf.texture) {
-      if (glBoundTexture === surf.texture) {
-        glBoundTexture = null;
+    try {
+      if (backend === "webgl2" && gl && surf.texture) {
+        if (glBoundTexture === surf.texture) {
+          glBoundTexture = null;
+        }
+        gl.deleteTexture(surf.texture);
       }
-      gl.deleteTexture(surf.texture);
+    } finally {
       surf.texture = null;
+      surf.cachedImageData = null;
+      surf.cachedImageMap?.clear();
+      surf.cachedImageMap = null;
+      surfaces.delete(handle);
     }
-    surf.cachedImageData = null;
-    surf.cachedImageMap?.clear();
-    surf.cachedImageMap = null;
-    surfaces.delete(handle);
     return true;
   }
 
