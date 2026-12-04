@@ -201,6 +201,35 @@ int main() {
     WrapCtrlMsg.msg_controllen = 16;
     assert(FEXWasmGuestSendMsg(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(&WrapCtrlMsg), 0) ==
            static_cast<std::uint64_t>(-EFAULT));
+
+    // Verify SendMessages stack fast-path (<= 8) and heap fallback (> 8) both send and populate msg_len.
+    std::array<std::uint8_t, 10> Bytes {'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'};
+    std::array<iovec, 10> BatchIovs {};
+    std::array<mmsghdr, 10> BatchMsgs {};
+    for (std::size_t i = 0; i < 10; ++i) {
+      BatchIovs[i].iov_base = &Bytes[i];
+      BatchIovs[i].iov_len = 1;
+      BatchMsgs[i].msg_hdr.msg_iov = &BatchIovs[i];
+      BatchMsgs[i].msg_hdr.msg_iovlen = 1;
+      BatchMsgs[i].msg_len = 0;
+    }
+    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(BatchMsgs.data()), 2, 0) == 2);
+    assert(BatchMsgs[0].msg_len == 1 && BatchMsgs[1].msg_len == 1);
+    std::array<std::uint8_t, 2> SmallRecv {};
+    assert(::recv(Sockets[1], &SmallRecv[0], 1, 0) == 1 && SmallRecv[0] == 'a');
+    assert(::recv(Sockets[1], &SmallRecv[1], 1, 0) == 1 && SmallRecv[1] == 'b');
+    BatchMsgs[0].msg_len = 0;
+    BatchMsgs[1].msg_len = 0;
+
+    assert(FEXWasmGuestSendMMsg64(&Frame, Sockets[0], reinterpret_cast<std::uintptr_t>(BatchMsgs.data()), 10, 0) == 10);
+    for (std::size_t i = 0; i < 10; ++i) {
+      assert(BatchMsgs[i].msg_len == 1);
+    }
+    std::array<std::uint8_t, 10> RecvBuf {};
+    for (std::size_t i = 0; i < 10; ++i) {
+      assert(::recv(Sockets[1], &RecvBuf[i], 1, 0) == 1);
+      assert(RecvBuf[i] == Bytes[i]);
+    }
   }
 
   (void)::close(PipeFds[0]);
