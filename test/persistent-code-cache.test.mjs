@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  hashWasmBytes,
+  createWasmModuleGcNudger,
+  createPersistentCodeCache,
+  selectPrecompileCandidates,
+} from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+
+function makeWasmBytes(seed, len = 32) {
+  const out = new Uint8Array(len);
+  out[0] = 0x00;
+  out[1] = 0x61;
+  out[2] = 0x73;
+  out[3] = 0x6d;
+  out[4] = 0x01;
+  for (let i = 8; i < len; i++) {
+    out[i] = (seed * 31 + i) & 0xff;
+  }
+  return out;
+}
+
+test("hashWasmBytes matches across aligned, unaligned, and SharedArrayBuffer views and rejects invalid input", () => {
+  const bytes = makeWasmBytes(7, 37);
+  const hAligned = hashWasmBytes(bytes);
+
+  const padded = new Uint8Array(bytes.length + 3);
+  padded.set(bytes, 1);
+  const unaligned = padded.subarray(1, 1 + bytes.length);
+  assert.equal(hashWasmBytes(unaligned), hAligned);
+
+  const sab = new SharedArrayBuffer(bytes.length + 4);
+  const sabView = new Uint8Array(sab, 4, bytes.length);
+  sabView.set(bytes);
+  assert.equal(hashWasmBytes(sabView), hAligned);
+
+  assert.throws(() => hashWasmBytes(null), TypeError);
+  assert.throws(() => hashWasmBytes([1, 2, 3]), TypeError);
+});
+
+test("createWasmModuleGcNudger tracks releases, nudges at threshold, and backs off on RangeError", () => {
+  const nudgedSizes = [];
+  let failOnce = true;
+  let clock = 1000;
+  const nudger = createWasmModuleGcNudger({
+    nudgeThreshold: 2,
+    initialNudgeBytes: 4096,
+    maxNudgeBytes: 16384,
+    patienceMs: 100,
+    now: () => clock,
+    nudgeFn: (bytes) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new RangeError("oom");
+      }
+      nudgedSizes.push(bytes);
+    },
+  });
+
+  nudger.onRelease();
+  assert.equal(nudger.getStats().nudges, 0);
+  nudger.onRelease();
+  assert.equal(nudger.getStats().nudges, 0);
+  clock += 150;
+  nudger.onRelease();
+  assert.equal(nudgedSizes.length, 1);
+  assert.equal(nudger.getStats().nudges, 1);
+});
+
+test("createPersistentCodeCache evicts LRU entries cleanly and releases memory on clear() and close()", async () => {
+  let compiled = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 2,
+    maxBytes: 1024,
+    compileModule: (bytes) => ({ id: ++compiled, len: bytes.byteLength }),
+    retainCompiledBytes: true,
+  });
+
+  const b1 = makeWasmBytes(1, 32);
+  const b2 = makeWasmBytes(2, 32);
+  const b3 = makeWasmBytes(3, 32);
+
+  const m1 = cache.getOrCompile(b1);
+  assert.equal(cache.getOrCompile(b1), m1);
+  cache.getOrCompile(b2);
+  cache.getOrCompile(b3);
+
+  const statsAfterEvict = cache.getStats();
+  assert.equal(statsAfterEvict.entries, 2);
+  assert.equal(statsAfterEvict.evictions, 1);
+  assert.equal(statsAfterEvict.hits, 1);
+
+  cache.clear();
+  const statsAfterClear = cache.getStats();
+  assert.equal(statsAfterClear.entries, 0);
+  assert.equal(statsAfterClear.totalBytes, 0);
+  assert.equal(statsAfterClear.retainedBytes, 0);
+
+  cache.getOrCompile(b1);
+  const p1 = cache.close();
+  const p2 = cache.close();
+  assert.equal(p1, p2);
+  await p1;
+  assert.equal(cache.getStats().entries, 0);
+  assert.equal(cache.getStats().retainedBytes, 0);
+  assert.equal(cache.hydrateCompiledModules([[hashWasmBytes(b2), { id: 99 }]]), 0);
+});
+
+test("createPersistentCodeCache close() still cleans up entries even if onPersist throws during flush", async () => {
+  const cache = createPersistentCodeCache({
+    maxEntries: 8,
+    compileModule: () => ({ ok: true }),
+    onPersist: () => {
+      throw new Error("persist failure");
+    },
+    batchFlushMs: 5000,
+  });
+
+  cache.getOrCompile(makeWasmBytes(11, 24));
+  assert.equal(cache.getStats().entries, 1);
+
+  await cache.close();
+  const stats = cache.getStats();
+  assert.equal(stats.entries, 0);
+  assert.equal(stats.totalBytes, 0);
+  assert.equal(stats.retainedBytes, 0);
+});
+
+test("selectPrecompileCandidates ranks by hits descending then byteLength descending", () => {
+  const rows = [
+    { hash: "a", bytes: makeWasmBytes(1, 16), hits: 2 },
+    { hash: "b", bytes: makeWasmBytes(2, 64), hits: 5 },
+    { hash: "c", bytes: makeWasmBytes(3, 128), hits: 5 },
+    { hash: "d", bytes: makeWasmBytes(4, 32), hits: -3 },
+  ];
+  const top2 = selectPrecompileCandidates(rows, 2);
+  assert.deepEqual(
+    top2.map((r) => r.hash),
+    ["c", "b"],
+  );
+  assert.deepEqual(selectPrecompileCandidates(null, 5), []);
+});
