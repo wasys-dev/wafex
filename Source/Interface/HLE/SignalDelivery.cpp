@@ -35,6 +35,8 @@
 #if defined(ARCHITECTURE_wasm64)
 namespace FEX::HLE {
 void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask);
+void FEXWasmApplyHostSignalMaskIfChanged(uint64_t HostMask, uint64_t InstalledHostHandlerMask);
+void FEXWasmFlushDeferredHostSignalMask();
 void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
 void FEXWasmInvalidateHostSignalMaskCache() noexcept;
 

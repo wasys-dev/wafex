@@ -3,6 +3,7 @@
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
 #include "FEXWasm/SignalActionLock.h"
+#include "FEXWasm/SignalMaskCache.h"
 #include "FEXWasm/SignalSyscall.h"
 #include "FEXWasm/SignalSyscallDecision.h"
 
@@ -44,7 +45,7 @@ namespace {
 
   std::atomic<uint64_t> CachedRequiredHostSignals {
     SignalBit(SIGSEGV) | SignalBit(SIGBUS) | SignalBit(SIGILL) | SignalBit(SIGFPE) | SignalBit(SIGTRAP)};
-  thread_local std::optional<uint64_t> CachedAppliedHostSignalMask;
+  thread_local SignalMaskCache CachedAppliedHostSignalMask {};
 
   uint64_t GetContextSignalMask(const ucontext_t* Context) {
     uint64_t Mask {};
@@ -56,17 +57,21 @@ namespace {
     std::memcpy(&Context->uc_sigmask, &Mask, sizeof(Mask));
   }
 
-  void ApplyHostSignalMask(uint64_t Mask) {
-    if (CachedAppliedHostSignalMask.has_value() && *CachedAppliedHostSignalMask == Mask) {
-      return;
-    }
+  void CommitHostSignalMaskSyscall(uint64_t Mask) {
     const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
                                   static_cast<long>(reinterpret_cast<uintptr_t>(&Mask)), 0L, 8L, 0L, 0L);
     if (Result == -1) {
       const int Error = errno;
       ERROR_AND_DIE_FMT("Failed to apply Wasm host signal mask: errno={} ({})", Error, std::strerror(Error));
     }
-    CachedAppliedHostSignalMask = Mask;
+    CachedAppliedHostSignalMask.NoteApplied(Mask);
+  }
+
+  void ApplyHostSignalMask(uint64_t Mask) {
+    if (!CachedAppliedHostSignalMask.ShouldApplyStrict(Mask)) {
+      return;
+    }
+    CommitHostSignalMaskSyscall(Mask);
   }
 
   class ScopedKernelSignalFrame final {
@@ -126,12 +131,27 @@ void FEXWasmApplyHostSignalMaskIfChanged(uint64_t Mask) {
   ApplyHostSignalMask(Mask);
 }
 
+void FEXWasmApplyHostSignalMaskIfChanged(uint64_t HostMask, uint64_t InstalledHostHandlerMask) {
+  if (!CachedAppliedHostSignalMask.ShouldApplyLazy(HostMask, InstalledHostHandlerMask)) {
+    return;
+  }
+  CommitHostSignalMaskSyscall(HostMask);
+}
+
+void FEXWasmFlushDeferredHostSignalMask() {
+  const auto PendingMask = CachedAppliedHostSignalMask.TakeDeferredMaskToFlush();
+  if (!PendingMask.has_value()) {
+    return;
+  }
+  CommitHostSignalMaskSyscall(*PendingMask);
+}
+
 void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept {
-  CachedAppliedHostSignalMask = Mask;
+  CachedAppliedHostSignalMask.NoteApplied(Mask);
 }
 
 void FEXWasmInvalidateHostSignalMaskCache() noexcept {
-  CachedAppliedHostSignalMask.reset();
+  CachedAppliedHostSignalMask.Invalidate();
 }
 
 void SignalDelegator::HandleGuestSignal(ThreadStateObject* Thread, int Signal, void* Info, void* UContext) {
