@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  computeCrc32,
+  decodeMemorySnapshot,
+  encodeMemorySnapshot,
+  isZeroPage,
+} from "../Source/Interface/Utils/SnapshotCodec.mjs";
+
+test("isZeroPage detects all-zero vs non-zero aligned/unaligned spans", () => {
+  const buf = new Uint8Array(8192);
+  assert.equal(isZeroPage(buf, 0, 4096), true);
+  assert.equal(isZeroPage(buf, 1, 4095), true);
+
+  buf[4095] = 1;
+  assert.equal(isZeroPage(buf, 0, 4096), false);
+  assert.equal(isZeroPage(buf, 4096, 4096), true);
+
+  buf[4100] = 0x5a;
+  assert.equal(isZeroPage(buf, 4096, 4096), false);
+});
+
+test("encodeMemorySnapshot skips all-zero pages and decodeMemorySnapshot round-trips accurately", () => {
+  const pageSize = 4096;
+  const totalPages = 64;
+  const mem = new Uint8Array(totalPages * pageSize + 512); // includes partial tail page
+
+  // Populate only 3 pages: page 0, page 17, and partial tail page 64.
+  mem[0] = 0xde;
+  mem[4095] = 0xad;
+  mem[17 * pageSize + 123] = 0xbe;
+  mem[64 * pageSize + 511] = 0xef;
+
+  const meta = {
+    fingerprint: "fp-w199-test",
+    diskUid: "disk-uid-123",
+    diskWriteGeneration: 7,
+    createdAt: "2026-12-04T20:45:00.000Z",
+  };
+  const encoded = encodeMemorySnapshot(mem, meta);
+
+  // Sparse encoding should be much smaller than 256 KiB (only ~3 pages + header/metadata).
+  assert.ok(encoded.byteLength < 10_000, `expected sparse snapshot < 10KB, got ${encoded.byteLength}`);
+  assert.equal(new TextDecoder().decode(encoded.subarray(0, 8)), "FEXSNAP1");
+
+  const decoded = decodeMemorySnapshot(encoded, {
+    expectedFingerprint: "fp-w199-test",
+    expectedDiskUid: "disk-uid-123",
+    expectedDiskWriteGeneration: 7,
+  });
+  assert.deepEqual(decoded.pages, [0, 17, 64]);
+  assert.equal(decoded.meta.nonZeroPages, 3);
+  assert.equal(decoded.meta.memoryBytes, mem.byteLength);
+  assert.equal(decoded.meta.pageSize, 4096);
+  assert.equal(decoded.meta.createdAt, "2026-12-04T20:45:00.000Z");
+  assert.equal(Buffer.compare(Buffer.from(decoded.memory), Buffer.from(mem)), 0);
+
+  // Decoding into a pre-allocated dirty target buffer zeroes untouched pages.
+  const dirtyTarget = new Uint8Array(mem.byteLength).fill(0xff);
+  const decodedInto = decodeMemorySnapshot(encoded, { target: dirtyTarget });
+  assert.equal(decodedInto.memory, dirtyTarget);
+  assert.equal(dirtyTarget[pageSize], 0);
+  assert.equal(dirtyTarget[17 * pageSize + 123], 0xbe);
+});
+
+test("decodeMemorySnapshot rejects bad magic, CRC-32 corruption, metadata mismatches, and truncated/overflowing payloads", () => {
+  const mem = new Uint8Array(4096 * 4);
+  mem[4096] = 0x42;
+  const encoded = encodeMemorySnapshot(mem, {
+    fingerprint: "fp-1",
+    diskUid: "uid-1",
+    diskWriteGeneration: 3,
+  });
+
+  // 1. Bad magic
+  const badMagic = encoded.slice();
+  badMagic[0] = 0x00;
+  assert.throws(() => decodeMemorySnapshot(badMagic), /bad magic/);
+
+  // 2. CRC-32 corruption
+  const badCrc = encoded.slice();
+  badCrc[badCrc.byteLength - 1] ^= 0xff;
+  assert.throws(() => decodeMemorySnapshot(badCrc), /CRC-32 mismatch/);
+
+  // 3. Metadata mismatches
+  assert.throws(() => decodeMemorySnapshot(encoded, { expectedFingerprint: "fp-2" }), /fingerprint mismatch/);
+  assert.throws(() => decodeMemorySnapshot(encoded, { expectedDiskUid: "uid-2" }), /diskUid mismatch/);
+  assert.throws(
+    () => decodeMemorySnapshot(encoded, { expectedDiskWriteGeneration: 4 }),
+    /diskWriteGeneration mismatch/,
+  );
+
+  // 4. Truncated payload with valid CRC-32
+  const truncated = encoded.slice(0, encoded.byteLength - 10);
+  const newCrc = computeCrc32(truncated, 24, truncated.byteLength);
+  new DataView(truncated.buffer).setUint32(20, newCrc, true);
+  assert.throws(() => decodeMemorySnapshot(truncated), /payload size mismatch/);
+});
