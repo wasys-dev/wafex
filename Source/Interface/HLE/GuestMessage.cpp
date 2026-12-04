@@ -96,9 +96,12 @@ static_assert(sizeof(sockaddr_storage) == GuestSockaddrStorageSize);
 struct PreparedSendMessage {
   sockaddr_storage HostAddress {};
   alignas(uint64_t) std::array<std::byte, KernelControlStackSize> ControlStack {};
+  std::array<iovec, FEX::HLE::kGuestIOVectorStackCount> StackHostIOVs {};
   std::byte DummyPayload {};
-  iovec* HostIOVs {};
-  std::byte* Payload {};
+  FEX::HLE::GuestIOHeapAlloc<iovec> HostIOVsHeap {nullptr};
+  iovec* HostIOVsPtr {};
+  FEX::HLE::GuestIOBounceBuffer PayloadHeap {nullptr};
+  std::byte* PayloadPtr {};
   std::byte* ControlHeap {};
   uint64_t GuestMessageLengthAddress {};
   bool GuestMessageLengthWritable {};
@@ -108,8 +111,6 @@ struct PreparedSendMessage {
   PreparedSendMessage& operator=(const PreparedSendMessage&) = delete;
 
   ~PreparedSendMessage() {
-    std::free(HostIOVs);
-    std::free(Payload);
     std::free(ControlHeap);
   }
 };
@@ -338,7 +339,7 @@ int ValidateSocketFD(int32_t FD) noexcept {
 }
 
 int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMMsgHdr64& HostMessage, PreparedSendMessage& Prepared,
-                       uint64_t& SelectedTotalOutput) {
+                       uint64_t& SelectedTotalOutput, std::byte* StackPayload = nullptr, std::size_t StackPayloadCapacity = 0) {
   GuestMsghdr64 GuestMessage {};
   const int HeaderError = ReadGuestMsghdr(GuestMsghdrAddress, ABI, GuestMessage);
   if (HeaderError != 0) {
@@ -374,8 +375,9 @@ int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMM
   if (IOVCount != 0) {
     GuestIOVs = FEX::HLE::SelectGuestIOBuffer(IOVCount, StackGuestIOVs, FEX::HLE::kGuestIOVectorStackCount, GuestIOVsHeap);
     Entries = FEX::HLE::SelectGuestIOBuffer(IOVCount, StackEntries, FEX::HLE::kGuestIOVectorStackCount, EntriesHeap);
-    Prepared.HostIOVs = static_cast<iovec*>(std::malloc(static_cast<std::size_t>(IOVCount) * sizeof(iovec)));
-    if (!GuestIOVs || !Entries || !Prepared.HostIOVs) {
+    Prepared.HostIOVsPtr = FEX::HLE::SelectGuestIOBuffer(
+      IOVCount, Prepared.StackHostIOVs.data(), Prepared.StackHostIOVs.size(), Prepared.HostIOVsHeap);
+    if (!GuestIOVs || !Entries || !Prepared.HostIOVsPtr) {
       return ENOMEM;
     }
     const int IOVError = ReadGuestIOVs(GuestMessage.IOV, IOVCount, ABI, GuestIOVs);
@@ -444,19 +446,18 @@ int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMM
   }
 
   const std::size_t PayloadSize = static_cast<std::size_t>(SelectedTotal);
-  if (PayloadSize != 0) {
-    Prepared.Payload = static_cast<std::byte*>(std::malloc(PayloadSize));
-    if (Prepared.Payload == nullptr) {
-      return ENOMEM;
-    }
+  Prepared.PayloadPtr = FEX::HLE::SelectGuestIOBounceBuffer(
+    PayloadSize, &Prepared.DummyPayload, StackPayload, StackPayloadCapacity, Prepared.PayloadHeap);
+  if (Prepared.PayloadPtr == nullptr) {
+    return ENOMEM;
   }
-  std::byte* PayloadBase = PayloadSize == 0 ? &Prepared.DummyPayload : Prepared.Payload;
+  std::byte* PayloadBase = Prepared.PayloadPtr;
 
   std::size_t PayloadOffset = 0;
   for (uint32_t Index = 0; Index < IOVCount; ++Index) {
     const auto& Entry = Entries[Index];
-    Prepared.HostIOVs[Index].iov_base = PayloadBase + PayloadOffset;
-    Prepared.HostIOVs[Index].iov_len = Entry.SelectedLength;
+    Prepared.HostIOVsPtr[Index].iov_base = PayloadBase + PayloadOffset;
+    Prepared.HostIOVsPtr[Index].iov_len = Entry.SelectedLength;
     PayloadOffset += Entry.SelectedLength;
   }
 
@@ -466,7 +467,7 @@ int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMM
   for (uint32_t Index = 0; Index < IOVCount; ++Index) {
     const auto& Entry = Entries[Index];
     if (Entry.SelectedLength != 0) {
-      if (!CopyFromGuestABI(Prepared.Payload + PayloadOffset, Entry.Base, Entry.SelectedLength, ABI)) {
+      if (!CopyFromGuestABI(PayloadBase + PayloadOffset, Entry.Base, Entry.SelectedLength, ABI)) {
         return EFAULT;
       }
       PayloadOffset += Entry.SelectedLength;
@@ -476,7 +477,7 @@ int PrepareSendMessage(uint64_t GuestMsghdrAddress, GuestMessageABI ABI, GuestMM
   HostMessage = {};
   HostMessage.Header.Name = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(HostAddressPointer));
   HostMessage.Header.NameLength = HostAddressLength;
-  HostMessage.Header.IOV = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(IOVCount == 0 ? nullptr : Prepared.HostIOVs));
+  HostMessage.Header.IOV = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(IOVCount == 0 ? nullptr : Prepared.HostIOVsPtr));
   HostMessage.Header.IOVLength = IOVCount;
   HostMessage.Header.Control = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(HostControl));
   HostMessage.Header.ControlLength = NativeControlLength;
@@ -502,9 +503,11 @@ uint64_t SendMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t G
   }
 
   PreparedSendMessage Prepared;
+  std::byte StackPayload[FEX::HLE::kGuestIOStackBounceSize];
   GuestMMsgHdr64 HostMessage {};
   uint64_t SelectedTotal {};
-  const int PrepareError = PrepareSendMessage(GuestMsghdrAddress, ABI, HostMessage, Prepared, SelectedTotal);
+  const int PrepareError =
+    PrepareSendMessage(GuestMsghdrAddress, ABI, HostMessage, Prepared, SelectedTotal, StackPayload, sizeof(StackPayload));
   if (PrepareError != 0) {
     return ErrorResult(PrepareError);
   }
