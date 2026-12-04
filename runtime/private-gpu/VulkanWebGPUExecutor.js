@@ -2894,10 +2894,16 @@ export function createVulkanWebGPUExecutor({
             depthStencil.depthCompare = dynamicState.depthCompare;
           }
         }
-        if (depthStencil && state.depthBias) {
-          depthStencil.depthBias = state.depthBias.constant;
+        const primTopo = prim.topology || "triangle-list";
+        const isTriTopo = primTopo === "triangle-list" || primTopo === "triangle-strip";
+        if (depthStencil && state.depthBias && isTriTopo) {
+          depthStencil.depthBias = Math.round(state.depthBias.constant);
           depthStencil.depthBiasClamp = state.depthBias.clamp;
           depthStencil.depthBiasSlopeScale = state.depthBias.slope;
+        } else if (depthStencil && !isTriTopo) {
+          delete depthStencil.depthBias;
+          delete depthStencil.depthBiasClamp;
+          delete depthStencil.depthBiasSlopeScale;
         }
         const isIntTarget = Boolean(activeRenderPassFormat && /(?:uint|sint)$/.test(activeRenderPassFormat));
         const applyTargetDynOverrides = (t, targetFmt) => {
@@ -4469,7 +4475,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                               : {}),
                           }
                         : {}),
-                      ...(state.depthBias
+                      ...(state.depthBias && (topology === "triangle-list" || topology === "triangle-strip")
                         ? {
                             depthBias: Math.round(state.depthBias.constant),
                             depthBiasClamp: state.depthBias.clamp,
