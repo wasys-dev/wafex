@@ -2589,6 +2589,44 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### `[APP]` Phase Intervals (user32_load, top 10 of 12, total `2850ms`)", md)
         self.assertIn("| 1 | 1200 | 1.2 | 12.4 | 13.6 | `x11drv:process_attach` -> `x11drv:x11drv_init_thread_data` |", md)
 
+    def test_wine_font_init_stats_and_markdown(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 11.100s] [APP] 0084:trace:font:init_fontconfig init",
+                    '[+ 11.200s] [APP] 0084:trace:font:unix_face_create Testing font file "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"',
+                    '[+ 11.250s] [APP] 0084:trace:font:unix_face_create Testing font file "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"',
+                    '[+ 11.300s] [APP] 0084:trace:font:unix_face_create Testing font file "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"',
+                    '[+ 11.350s] [APP] 0084:trace:font:add_unix_face added "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"',
+                    "[+ 11.400s] [APP] 0084:trace:font:ft_face_get_glyph_metrics glyph 65",
+                    "[+ 11.450s] [APP] 0084:trace:font:ft_face_get_glyph_metrics glyph 66",
+                ]
+            )
+        )
+        fs = rep["wine_diag"]["font_stats"]
+        self.assertIsNotNone(fs)
+        self.assertEqual(fs["trace_font_lines"], 7)
+        self.assertEqual(fs["unix_face_create_total"], 3)
+        self.assertEqual(fs["unix_face_create_unique"], 2)
+        self.assertEqual(fs["add_unix_face_count"], 1)
+        self.assertEqual(fs["glyph_metrics_count"], 2)
+        self.assertEqual(
+            fs["top_font_dirs"],
+            [
+                {"dir": "/usr/share/fonts/truetype/dejavu", "count": 3},
+                {"dir": "/usr/share/fonts/truetype/liberation", "count": 1},
+            ],
+        )
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("#### Wine Font Init Stats", md)
+        self.assertIn(
+            "trace_font_lines=`7`, unix_face_create_total=`3`, unix_face_create_unique=`2`, add_unix_face_count=`1`, glyph_metrics_count=`2`",
+            md,
+        )
+        self.assertIn("| `/usr/share/fonts/truetype/dejavu` | 3 |", md)
+        self.assertIn("| `/usr/share/fonts/truetype/liberation` | 1 |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

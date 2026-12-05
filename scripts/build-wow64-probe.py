@@ -1052,7 +1052,7 @@ def main() -> None:
     mode.add_argument("--d3d9-draw", action="store_true", help="Include 32-bit d3d9.dll 256x256 triangle draw + readback probe")
     mode.add_argument("--d3d11", action="store_true", help="Include 32-bit d3d11.dll D3D11CreateDevice probe")
     mode.add_argument("--d3d11-draw", action="store_true", help="Include 32-bit d3d11.dll 256x256 ClearRenderTargetView + Present + readback probe")
-    parser.add_argument("--no-draw", action="store_true", help="Skip triangle DrawPrimitiveUP in --d3d9-draw (clear-only negative check)")
+    parser.add_argument("--no-draw", action="store_true", help="Skip triangle draw in --d3d9-draw / --d3d11-draw (clear-only negative check)")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms after *_DRAW_OK before destroying window and exiting")
     parser.add_argument("--subsystem", choices=("console", "windows"), default="console", help="PE32 subsystem (default: console)")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")

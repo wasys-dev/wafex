@@ -5024,3 +5024,52 @@ test("run-chrome-dxvk-acceptance.py d3d11-minigame requires >= 2 distinct MINIGA
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py preserves rolled-over early markers from streamed console_text", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-rollover-"));
+  try {
+    const evalJson = path.join(dir, "rollover-startup-split.json");
+    fs.writeFileSync(
+      evalJson,
+      JSON.stringify({
+        result: "PASS",
+        page_errors: [],
+        console_text: [
+          "DXVK_RUNNER_START profile=startup-split",
+          "SPLIT_NOOP_LAUNCH ts_ms=1000",
+          "SPLIT_NOOP_ENTRY",
+          "SPLIT_NOOP_EXIT status=0 ts_ms=1050 dt_ms=50",
+          "SPLIT_WIN_LAUNCH ts_ms=1100",
+          "SPLIT_WIN_ENTRY",
+          "SPLIT_WIN_CREATEWIN_OK",
+          "SPLIT_WIN_FIRST_MSG_OK",
+          "SPLIT_WIN_EXIT status=0 ts_ms=1300 dt_ms=200",
+          "STARTUP_SPLIT_OK=1",
+        ].join("\n"),
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["STARTUP_SPLIT_OK"],
+            gpu_presents_delta: 0,
+            machine_closed: true,
+            page_errors: [],
+            console_text: "SPLIT_WIN_FIRST_MSG_OK\nSPLIT_WIN_EXIT status=0 ts_ms=1300 dt_ms=200\nSTARTUP_SPLIT_OK=1\n",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "startup-split"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const summary = JSON.parse(res.stdout);
+    assert.equal(summary.ok, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

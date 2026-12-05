@@ -171,6 +171,14 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertIn("k_vs_dxbc", src)
         self.assertIn("k_ps_dxbc", src)
 
+    def test_no_draw_mode_shares_clear_color_and_guards_draw_in_d3d9_and_d3d11(self) -> None:
+        src = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("0xFF102040u", src)
+        self.assertIn("static const float clear_color[4] = {16.0f / 255.0f, 32.0f / 255.0f, 64.0f / 255.0f, 1.0f};", src)
+        self.assertEqual(src.count("#if WOW64_NO_DRAW"), 2)
+        self.assertEqual(src.count("if ((center & 0x00FFFFFFu) != (corner & 0x00FFFFFFu))"), 2)
+        self.assertIn("Skip triangle draw in --d3d9-draw / --d3d11-draw", src)
+
 
 if __name__ == "__main__":
     unittest.main()

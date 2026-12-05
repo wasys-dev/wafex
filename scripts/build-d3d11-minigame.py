@@ -197,6 +197,8 @@ def main() -> None:
         "markers": [
             "MINIGAME_READY_OK",
             "MINIGAME_FRAME_STATE=",
+            "MINIGAME_INPUT_DELTA=",
+            "MINIGAME_PIXEL_CHANGE=1",
             "MINIGAME_INPUT_CHANGED_FRAME_OK",
             "MINIGAME_EXIT_OK",
         ],

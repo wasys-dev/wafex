@@ -70,6 +70,8 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             "SPDX-License-Identifier: MIT",
             "MINIGAME_READY_OK",
             "MINIGAME_FRAME_STATE=",
+            "MINIGAME_INPUT_DELTA=",
+            "MINIGAME_PIXEL_CHANGE=1",
             "MINIGAME_INPUT_CHANGED_FRAME_OK",
             "MINIGAME_EXIT_OK",
             "0x0100u /* WM_KEYDOWN */",
@@ -111,7 +113,14 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             self.assertEqual(manifest["shaderModel"], "vs_4_0/ps_4_0")
             self.assertEqual(
                 manifest["markers"],
-                ["MINIGAME_READY_OK", "MINIGAME_FRAME_STATE=", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                [
+                    "MINIGAME_READY_OK",
+                    "MINIGAME_FRAME_STATE=",
+                    "MINIGAME_INPUT_DELTA=",
+                    "MINIGAME_PIXEL_CHANGE=1",
+                    "MINIGAME_INPUT_CHANGED_FRAME_OK",
+                    "MINIGAME_EXIT_OK",
+                ],
             )
             self.assertTrue(manifest["dryRun"])
             self.assertEqual(manifest["sizeBytes"], 0)

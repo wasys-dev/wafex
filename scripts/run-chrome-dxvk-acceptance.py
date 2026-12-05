@@ -126,6 +126,41 @@ _DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64|SPLIT_W
 _MINIGAME_FRAME_STATE_RE = re.compile(r"\bMINIGAME_FRAME_STATE=([^\s]+)")
 
 
+def merge_console_texts(primary: str, extra: str) -> str:
+    """Merge two console logs line-by-line, preserving order without duplicating identical lines."""
+    if not extra:
+        return primary
+    if not primary:
+        return extra
+    primary_lines = primary.splitlines()
+    seen = set(primary_lines)
+    extra_unique = [ln for ln in extra.splitlines() if ln not in seen and not seen.add(ln)]
+    if not extra_unique:
+        return primary
+    return "\n".join([*extra_unique, *primary_lines])
+
+
+def merge_round_streamed_console_text(
+    rounds_data: object,
+    console_lines: list[str],
+    round_console_ranges: dict[int, tuple[int, int]],
+) -> None:
+    """Merge real-time streamed console_lines per round into rounds_data[i]['console_text'] so DOM rollover never drops early markers."""
+    if not isinstance(rounds_data, list):
+        return
+    for idx, r_entry in enumerate(rounds_data):
+        if not isinstance(r_entry, dict):
+            continue
+        r_num = int(r_entry.get("round") or (idx + 1))
+        bounds = round_console_ranges.get(r_num)
+        if bounds is None:
+            continue
+        s_idx, e_idx = bounds
+        streamed = "\n".join(console_lines[max(0, s_idx) : max(0, e_idx)])
+        if streamed:
+            r_entry["console_text"] = merge_console_texts(str(r_entry.get("console_text") or ""), streamed)
+
+
 def extract_minigame_frame_states(text: str) -> list[str]:
     """Extract ordered MINIGAME_FRAME_STATE=<state> tokens from console/log text."""
     states: list[str] = []
@@ -732,6 +767,11 @@ def evaluate_acceptance(
     top_page_err_str = "\n".join(str(pe) for pe in top_page_errs) if isinstance(top_page_errs, list) else ""
 
     if isinstance(rounds, list) and len(rounds) > 0:
+        if len(rounds) == 1 and isinstance(rounds[0], dict) and payload.get("console_text"):
+            rounds[0]["console_text"] = merge_console_texts(
+                str(rounds[0].get("console_text") or ""),
+                str(payload.get("console_text") or ""),
+            )
         seen_round_nums: set[int] = set()
         for idx, r in enumerate(rounds):
             if not isinstance(r, dict):
@@ -2710,6 +2750,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             prev_done_count = 0
             prev_cc_len = 0
             round_console_start = 0
+            round_console_ranges: dict[int, tuple[int, int]] = {}
             page.on("console", on_console)
             page.goto(url, wait_until="domcontentloaded")
             start = time.time()
@@ -2742,7 +2783,12 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                 print(format_host_mem_line(hm, round_num=done_count), flush=True)
                                 host_mem_samples.append({**hm, "round": done_count})
                             prev_done_count = done_count
-                            round_console_start = len(console_lines)
+                            cur_end = len(console_lines)
+                            if done_count >= 1:
+                                for r_num in range(1, done_count + 1):
+                                    if r_num not in round_console_ranges:
+                                        round_console_ranges[r_num] = (round_console_start, cur_end)
+                            round_console_start = cur_end
                             try:
                                 cdp_session.send("HeapProfiler.collectGarbage")
                                 if args.chrome_low_mem:
@@ -2801,6 +2847,13 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
 
             st = page.evaluate(_CANVAS_STATS_JS)
             rounds_data = page.evaluate("() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds() : []")
+            if isinstance(rounds_data, list):
+                for idx, r_entry in enumerate(rounds_data):
+                    if isinstance(r_entry, dict):
+                        r_num = int(r_entry.get("round") or (idx + 1))
+                        if r_num not in round_console_ranges:
+                            round_console_ranges[r_num] = (round_console_start, len(console_lines))
+                merge_round_streamed_console_text(rounds_data, console_lines, round_console_ranges)
             tail_text = page.evaluate(
                 "() => typeof window.__fexReadConsoleTail === 'function' ? window.__fexReadConsoleTail() : ''"
             )
