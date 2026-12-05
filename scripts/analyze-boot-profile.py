@@ -112,6 +112,7 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
     copy_image_to_buffer = 0
     clear_color = 0
     present_paths: dict[str, int] = defaultdict(int)
+    present_modes: dict[str, int] = defaultdict(int)
     src_formats: dict[str, int] = defaultdict(int)
     canvas_formats: dict[str, int] = defaultdict(int)
     bitmap_valid_presents = 0
@@ -126,6 +127,8 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
                 dirty_false_presents += 1
             if kv.get("presentPath"):
                 present_paths[kv["presentPath"]] += 1
+            if kv.get("presentMode"):
+                present_modes[kv["presentMode"]] += 1
             if kv.get("srcFmt"):
                 src_formats[kv["srcFmt"]] += 1
             if kv.get("canvasFmt"):
@@ -153,6 +156,7 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
         "copy_image_to_buffer": copy_image_to_buffer,
         "clear_color": clear_color,
         "present_paths": dict(present_paths),
+        "present_modes": dict(present_modes),
         "src_formats": dict(src_formats),
         "canvas_formats": dict(canvas_formats),
         "bitmap_valid_presents": bitmap_valid_presents,
@@ -218,6 +222,7 @@ def build_black_frame_diagnosis(
         "src_zero_presents": gpu_trace_summary.get("src_zero_presents", 0) if isinstance(gpu_trace_summary, dict) else None,
         "draws": gpu_trace_summary.get("draws", 0) if isinstance(gpu_trace_summary, dict) else None,
         "present_paths": gpu_trace_summary.get("present_paths", {}) if isinstance(gpu_trace_summary, dict) else {},
+        "present_modes": gpu_trace_summary.get("present_modes", {}) if isinstance(gpu_trace_summary, dict) else {},
         "src_formats": gpu_trace_summary.get("src_formats", {}) if isinstance(gpu_trace_summary, dict) else {},
         "canvas_formats": gpu_trace_summary.get("canvas_formats", {}) if isinstance(gpu_trace_summary, dict) else {},
         "bitmap_valid_presents": gpu_trace_summary.get("bitmap_valid_presents", 0) if isinstance(gpu_trace_summary, dict) else 0,
@@ -241,6 +246,8 @@ RE_WATCHDOG_PROC = re.compile(
     r"\[WATCHDOG-PROC\s+t=(\d+)s\]\s+pid=(\d+)\s+ppid=(\d+)\s+comm=(.+?)\s+state=([^\s]+)\s+stime=(\d+)"
 )
 RE_WOW64_CHILD = re.compile(r"\[WOW64-CHILD\s+t=(\d+)s\]\s*(.*)")
+RE_VK_READBACK_OK = re.compile(r"\bVK_READBACK_COHERENT_OK\b")
+RE_VK_READBACK_MISMATCH = re.compile(r"\bVK_READBACK_MISMATCH\b")
 RE_SPLIT_PROC = re.compile(r"\[SPLIT-PROC(?:\s+t=(\d+)s)?\]\s*(.*)")
 RE_GPU_PRESENT_PX = re.compile(r"(\[fex-gpu-present-px\]|GPU_PRESENT_PX_LIVE:)\s*(\{.*\})")
 RE_TID_LAUNCHER = re.compile(r"\[TID\b[^\]]*\]\s*(.*)")
@@ -683,6 +690,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     gpu_trace_raw_lines: list[str] = []
     gpu_trace_live_lines: list[str] = []
     wow64_child_liveness: list[dict[str, Any]] = []
+    vk_readback_ok = False
+    vk_readback_mismatch = False
+    vk_readback_ts_s: float | None = None
+    vk_readback_lines: list[str] = []
     split_proc_samples: list[dict[str, Any]] = []
     gpu_present_px_raw_lines: list[str] = []
     gpu_present_px_live_lines: list[str] = []
@@ -1521,6 +1532,17 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     "d_stime": _safe_int(wkv.get("d_stime"), 0),
                 }
             )
+        if "DXVK_RUNNER_START" not in line:
+            if RE_VK_READBACK_OK.search(line):
+                vk_readback_ok = True
+                if vk_readback_ts_s is None and ts_s is not None:
+                    vk_readback_ts_s = ts_s
+                vk_readback_lines.append(line.strip())
+            if RE_VK_READBACK_MISMATCH.search(line):
+                vk_readback_mismatch = True
+                if vk_readback_ts_s is None and ts_s is not None:
+                    vk_readback_ts_s = ts_s
+                vk_readback_lines.append(line.strip())
         if m := RE_SPLIT_PROC.search(line):
             spkv = parse_kv_fields(m.group(2))
             split_proc_samples.append(
@@ -2262,6 +2284,29 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             **lo_procs,
         }
 
+    vulkan_readback_summary: dict[str, Any] | None = None
+    if vk_readback_ok or vk_readback_mismatch:
+        vulkan_readback_summary = {
+            "ok": bool(vk_readback_ok and not vk_readback_mismatch),
+            "coherent_ok": vk_readback_ok,
+            "mismatch": vk_readback_mismatch,
+            "ts_s": vk_readback_ts_s,
+            "lines": vk_readback_lines,
+        }
+    wow64_child_summary: dict[str, Any] | None = None
+    if wow64_child_liveness:
+        total_d_stime = sum(r["d_stime"] for r in wow64_child_liveness)
+        cpu_bound_cnt = sum(1 for r in wow64_child_liveness if r["st"] == "R" and r["d_stime"] > 0)
+        blocked_cnt = sum(1 for r in wow64_child_liveness if r["st"] == "S" and r["d_stime"] == 0)
+        overall_cls = "CPU_BOUND" if cpu_bound_cnt > blocked_cnt else ("BLOCKED" if blocked_cnt > 0 else "MIXED")
+        wow64_child_summary = {
+            "sample_count": len(wow64_child_liveness),
+            "total_d_stime": total_d_stime,
+            "cpu_bound_count": cpu_bound_cnt,
+            "blocked_count": blocked_cnt,
+            "classification": overall_cls,
+        }
+
     gpu_errors_counts: dict[str, int] = defaultdict(int)
     for ge_msg in _dedup_paired_raw_and_live(gpu_errors_raw_lines, gpu_errors_live_lines):
         gpu_errors_counts[ge_msg] += 1
@@ -2386,6 +2431,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "gpu_backend": gpu_backend,
         "gpu_trace_summary": gpu_trace_summary_obj,
         "wow64_child_liveness": wow64_child_liveness or None,
+        "wow64_child_summary": wow64_child_summary,
+        "vulkan_readback": vulkan_readback_summary,
         "split_proc_samples": split_proc_samples or None,
         "gpu_present_pixel_samples": gpu_present_pixel_samples or None,
         "black_frame_diagnosis": black_frame_diag,
@@ -3507,16 +3554,34 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             )
     if report.get("wow64_child_liveness"):
         wcl = report["wow64_child_liveness"]
+        wcs = report.get("wow64_child_summary")
         lines += [
             "",
             f"### `[WOW64-CHILD]` Liveness ({len(wcl)})",
-            "| t_s | pid | tid | st | comm | stime | d_stime |",
-            "| ---: | ---: | ---: | --- | --- | ---: | ---: |",
+        ]
+        if isinstance(wcs, dict):
+            lines.append(
+                f"- summary: classification=`{wcs.get('classification')}`, total_d_stime=`{wcs.get('total_d_stime')}`, "
+                f"CPU_BOUND=`{wcs.get('cpu_bound_count')}`, BLOCKED=`{wcs.get('blocked_count')}`"
+            )
+        lines += [
+            "| t_s | pid | tid | st | comm | stime | d_stime | classification |",
+            "| ---: | ---: | ---: | --- | --- | ---: | ---: | --- |",
         ]
         for row in wcl:
+            cls_label = "CPU_BOUND" if (row["st"] == "R" and row["d_stime"] > 0) else ("BLOCKED" if (row["st"] == "S" and row["d_stime"] == 0) else "OTHER")
             lines.append(
-                f"| {row['t_s']} | {row['pid']} | {row['tid']} | `{row['st']}` | `{row['comm']}` | {row['stime']} | {row['d_stime']} |"
+                f"| {row['t_s']} | {row['pid']} | {row['tid']} | `{row['st']}` | `{row['comm']}` | {row['stime']} | {row['d_stime']} | `{cls_label}` |"
             )
+    if report.get("vulkan_readback"):
+        vr = report["vulkan_readback"]
+        lines += [
+            "",
+            "### Vulkan Readback",
+            f"- ok: `{vr.get('ok')}`, coherent_ok: `{vr.get('coherent_ok')}`, mismatch: `{vr.get('mismatch')}`, ts_s: `{vr.get('ts_s')}`",
+        ]
+        for ln in vr.get("lines") or []:
+            lines.append(f"- `{ln}`")
     if report.get("gpu_present_pixel_samples"):
         gpx = report["gpu_present_pixel_samples"]
         lines += [
