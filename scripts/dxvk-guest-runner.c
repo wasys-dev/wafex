@@ -232,6 +232,15 @@ static void scrub_stale_tmp_sockets(void) {
   log_line("DXVK_TMP_SCRUBBED removed=%d", removed);
 }
 
+static int is_wasm_binary(const char* path) {
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return 0;
+  unsigned char magic[4] = {0, 0, 0, 0};
+  ssize_t n = read(fd, magic, sizeof(magic));
+  close(fd);
+  return (n == 4 && magic[0] == 0x00 && magic[1] == 'a' && magic[2] == 's' && magic[3] == 'm');
+}
+
 static void bridge_wineserver_file(const char* src, const char* dst) {
   struct stat st;
   if (stat(src, &st) != 0) return;
@@ -1098,9 +1107,15 @@ int main(void) {
   pid_t ws_pid = -1;
   int ws_pipe[2] = {-1, -1};
   struct pipe_reader ws_reader = {-1, {0}, 0};
-  const int has_wineserver_wasm64 = (access("/usr/local/bin/wineserver-wasm64", X_OK) == 0);
+  const int has_local_wasm64 = (access("/usr/local/bin/wineserver-wasm64", X_OK) == 0);
+  const int has_wineserver64 = (access("/usr/lib/wine/wineserver64", X_OK) == 0);
+  const int wineserver64_is_wasm = (has_wineserver64 && is_wasm_binary("/usr/lib/wine/wineserver64"));
+  const int has_wineserver_wasm64 = (has_local_wasm64 || wineserver64_is_wasm);
+  if (has_wineserver_wasm64 || has_wineserver64) {
+    log_line("DXVK_WINESERVER_WASM64=%d", has_wineserver_wasm64 ? 1 : 0);
+  }
   if (!env_flag_enabled("FEX_USE_WASM64_WINESERVER") &&
-      (has_wineserver_wasm64 || access("/usr/lib/wine/wineserver64", X_OK) == 0)) {
+      (has_local_wasm64 || has_wineserver64)) {
     if (pipe2(ws_pipe, O_NONBLOCK) == 0) {
       ws_pid = fork();
       if (ws_pid == 0) {
@@ -1108,7 +1123,7 @@ int main(void) {
         dup2(ws_pipe[1], STDERR_FILENO);
         close(ws_pipe[0]);
         close(ws_pipe[1]);
-        if (has_wineserver_wasm64) {
+        if (has_local_wasm64) {
           execl("/usr/local/bin/wineserver-wasm64", "wineserver-wasm64", "-f", "-p", (char*)NULL);
         }
         execl("/usr/lib/wine/wineserver64", "wineserver64", "-f", "-p", (char*)NULL);

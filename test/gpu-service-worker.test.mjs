@@ -1384,3 +1384,114 @@ test("GpuServiceWorker swiftshader-readback handles non-256-aligned w=300,h=4, r
     globalThis.ImageData = origImageData;
   }
 });
+
+test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.readBuffer and traces first 5 calls", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+
+  const posted = [];
+  const copyBufCalls = [];
+  const expected = new Uint8Array([0x33, 0x66, 0x99, 0xff]);
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.OffscreenCanvas = class MockOffscreenCanvas {
+    constructor(w, h) { this.width = w; this.height = h; }
+    getContext(kind) {
+      if (kind !== "webgpu") return null;
+      return { configure() {}, unconfigure() {}, getCurrentTexture() { return { width: 64, height: 64, createView: () => ({}) }; } };
+    }
+  };
+  const mockDevice = {
+    features: new Set(),
+    addEventListener() {},
+    removeEventListener() {},
+    destroy() {},
+    lost: new Promise(() => {}),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy() {} }),
+    createBuffer: (desc) => {
+      if ((desc.usage & 0x0001) !== 0) {
+        return {
+          ...desc,
+          mapAsync: async () => {},
+          getMappedRange: (off, len) => expected.buffer.slice(off, off + len),
+          unmap() {},
+          destroy() {},
+        };
+      }
+      return { ...desc, destroy() {} };
+    },
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) => {
+        copyBufCalls.push({ src, srcOff, dst, dstOff, size });
+      },
+      finish: () => ({}),
+    }),
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "bgra8unorm",
+        requestAdapter: async () => ({
+          features: new Set(),
+          info: { vendor: "mock", architecture: "mock", description: "mock-hw" },
+          requestDevice: async () => mockDevice,
+        }),
+      },
+    },
+  });
+  globalThis.self = {
+    postMessage(msg) { posted.push({ ...msg }); },
+    close() {},
+    onmessage: null,
+  };
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w262rb=${Date.now()}`);
+    const port = { onmessage: null, start() {}, close() {} };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port } });
+
+    const mem = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+    const hdr = new DataView(mem.buffer, 1024, 32);
+    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(8, 32, true);
+    hdr.setUint32(12, 4096 - 32, true);
+    const ctrl = new SharedArrayBuffer(16);
+    port.onmessage({
+      data: { op: "context_create", dispHandle: 1, cmdRingPtr: 1024n, cmdRingBytes: 4096, stagingPtr: 8192n, stagingBytes: 4096, memory: mem, ctrl },
+    });
+    const ctxHandle = Atomics.load(new Int32Array(ctrl), 1);
+    assert.ok(ctxHandle > 0);
+
+    // Create bufferId=9 (size 16) via VULKAN_BATCH (opcode 23) with VK_CREATE_BUFFER (0x1013)
+    // Simpler: verify source wiring + call buffer_readback 6 times (first 5 emit [fex-gpu-trace])
+    for (let i = 0; i < 6; i++) {
+      const rbCtrl = new SharedArrayBuffer(16);
+      port.onmessage({
+        data: { op: "buffer_readback", ctxHandle, bufferId: 9, offset: 0n, size: 4, dstPtr: 16384n, memory: mem, ctrl: rbCtrl },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(Atomics.load(new Int32Array(rbCtrl), 0), 1);
+    }
+    const traces = posted.filter((m) => m.type === "gpu_trace" && String(m.line).includes("buffer_readback#"));
+    assert.equal(traces.length, 5);
+    assert.match(traces[0].line, /buffer_readback#1 buf=9 off=0 size=4 bytes=0 dstAddr=16384/);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});

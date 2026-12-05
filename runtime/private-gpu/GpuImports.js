@@ -951,6 +951,16 @@ export function createWebGPUBackend({
   return {
     kind: "webgpu",
     detail: glFallback ? `${detail}+${glDetail ?? "webgl2"}` : detail,
+    readBuffer(bufferId, offset = 0, size = 0, ctxHandleOrCtx) {
+      const handle =
+        typeof ctxHandleOrCtx === "object" && ctxHandleOrCtx !== null
+          ? ctxHandleOrCtx.handle
+          : ctxHandleOrCtx;
+      const ctxState = handle !== undefined ? contexts.get(handle) : null;
+      const exec = ctxState?.vulkanExecutor ?? vulkanExecutor;
+      if (!exec || typeof exec.readBuffer !== "function") return null;
+      return exec.readBuffer(bufferId, offset, size);
+    },
     createContext(ctx) {
       glFallback?.createContext(ctx);
       contexts.set(ctx.handle, {

@@ -3187,6 +3187,29 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         cmp_md = mod.format_compare_markdown(comp)
         self.assertIn("| `wineserver_mode` | `x86_64` | `wasm64` | - | - |", cmp_md)
 
+    def test_gpu_trace_begin_rendering_clear_img_and_buffer_readback(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 5.000s] [fex-gpu-trace] clear img=1 rgba=0.60,0.40,0.20,1.00",
+                    "[+ 5.001s] GPU_TRACE_LIVE: [fex-gpu-trace] clear img=1 rgba=0.60,0.40,0.20,1.00",
+                    "[+ 5.100s] [fex-gpu-trace] beginRendering rp=256x256 load=clear depth=true clr=0.06,0.13,0.25",
+                    "[+ 5.200s] [fex-gpu-trace] buffer_readback buf=3 off=0 size=64 bytes=64 dstAddr=0x1000",
+                    "[+ 5.300s] [APP] VK_READBACK_MISMATCH px=0 got=5a5a5a5a",
+                    "[+ 5.301s] [APP] VK_READBACK_MISMATCH px=0 got=5a5a5a5a",
+                ]
+            )
+        )
+        gts = rep["gpu_trace_summary"]
+        self.assertEqual(gts["total_entries"], 3)
+        self.assertEqual(gts["clear_color"], 1)
+        self.assertEqual(gts["begin_render_pass"], 1)
+        self.assertEqual(gts["buffer_readback"], 1)
+        self.assertEqual(len(rep["vulkan_readback"]["lines"]), 1)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("buffer_readback=`1`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

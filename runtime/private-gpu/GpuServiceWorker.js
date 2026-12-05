@@ -16,6 +16,7 @@ let gpuErrorPostCount = 0;
 const MAX_GPU_ERROR_POSTS = 20;
 let gpuTracePostCount = 0;
 let swapPresentTraceCount = 0;
+let bufferReadbackTraceCount = 0;
 const MAX_GPU_TRACE_POSTS = 200;
 if (typeof self?.location?.search === "string" && self.location.search.includes("gpuTrace=1")) {
   globalThis.__fexGpuTrace = true;
@@ -704,7 +705,7 @@ function handleRpc(bridge, req, port) {
         const readSize = typeof req.size === "bigint" ? Number(req.size) : Number(req.size ?? 0);
         const readbackFn =
           typeof bridge?.backend?.readBuffer === "function"
-            ? () => bridge.backend.readBuffer(req.bufferId, readOffset, readSize, dstAddr, req.memory)
+            ? () => bridge.backend.readBuffer(req.bufferId, readOffset, readSize, req.ctxHandle)
             : typeof bridge?.readBuffer === "function"
               ? () => bridge.readBuffer(req.bufferId, readOffset, readSize, dstAddr, req.memory)
               : typeof fns?.buffer_readback === "function" && req.dstPtr !== undefined
@@ -717,6 +718,18 @@ function handleRpc(bridge, req, port) {
         Promise.resolve()
           .then(readbackFn)
           .then((result) => {
+            if (bufferReadbackTraceCount < 5) {
+              bufferReadbackTraceCount++;
+              const bytesLogged =
+                result instanceof Uint8Array
+                  ? result.byteLength
+                  : typeof result === "number"
+                    ? result
+                    : 0;
+              postGpuTrace(
+                `[fex-gpu-trace] buffer_readback#${bufferReadbackTraceCount} buf=${req.bufferId} off=${readOffset} size=${readSize} bytes=${bytesLogged} dstAddr=${dstAddr}`,
+              );
+            }
             if (typeof result === "number") {
               notifyCtrl(ctrl, result);
               return;
@@ -972,6 +985,7 @@ self.onmessage = async (event) => {
     gpuErrorPostCount = 0;
     gpuTracePostCount = 0;
     swapPresentTraceCount = 0;
+    bufferReadbackTraceCount = 0;
     try {
       self.postMessage({ type: "gpu_reset_done" });
     } catch {}

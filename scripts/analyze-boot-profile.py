@@ -111,6 +111,7 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
     draws = 0
     copy_image_to_buffer = 0
     clear_color = 0
+    buffer_readback = 0
     present_paths: dict[str, int] = defaultdict(int)
     present_modes: dict[str, int] = defaultdict(int)
     src_formats: dict[str, int] = defaultdict(int)
@@ -138,14 +139,16 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
                     bitmap_valid_presents += 1
                 elif kv["bitmapValid"].lower() in ("false", "0"):
                     bitmap_invalid_presents += 1
-        if "beginRenderPass" in entry or "VK_CMD_BEGIN_RENDER_PASS" in entry:
+        if "beginRenderPass" in entry or "beginRendering" in entry or "VK_CMD_BEGIN_RENDER_PASS" in entry:
             begin_render_pass += 1
         if re.search(r"\bdraw\b", entry) or "VK_CMD_DRAW" in entry:
             draws += 1
         if "copyImageToBuffer" in entry or "VK_CMD_COPY_IMAGE_TO_BUFFER" in entry:
             copy_image_to_buffer += 1
-        if "clearColor" in entry or "VK_CMD_CLEAR_COLOR_IMAGE" in entry:
+        if "clearColor" in entry or "VK_CMD_CLEAR_COLOR_IMAGE" in entry or re.search(r"\bclear\s+img=", entry):
             clear_color += 1
+        if "buffer_readback" in entry:
+            buffer_readback += 1
     return {
         "total_entries": len(trace_lines),
         "presents": presents,
@@ -155,6 +158,7 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
         "draws": draws,
         "copy_image_to_buffer": copy_image_to_buffer,
         "clear_color": clear_color,
+        "buffer_readback": buffer_readback,
         "present_paths": dict(present_paths),
         "present_modes": dict(present_modes),
         "src_formats": dict(src_formats),
@@ -1537,12 +1541,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 vk_readback_ok = True
                 if vk_readback_ts_s is None and ts_s is not None:
                     vk_readback_ts_s = ts_s
-                vk_readback_lines.append(line.strip())
+                s_ln = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+                if s_ln not in vk_readback_lines:
+                    vk_readback_lines.append(s_ln)
             if RE_VK_READBACK_MISMATCH.search(line):
                 vk_readback_mismatch = True
                 if vk_readback_ts_s is None and ts_s is not None:
                     vk_readback_ts_s = ts_s
-                vk_readback_lines.append(line.strip())
+                s_ln = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+                if s_ln not in vk_readback_lines:
+                    vk_readback_lines.append(s_ln)
         if m := RE_SPLIT_PROC.search(line):
             spkv = parse_kv_fields(m.group(2))
             split_proc_samples.append(
@@ -3540,7 +3548,8 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- entries=`{gts.get('total_entries', 0)}`, presents=`{gts.get('presents', 0)}`, "
             f"src_zero_presents=`{gts.get('src_zero_presents', 0)}`, dirty_false_presents=`{gts.get('dirty_false_presents', 0)}`, "
             f"beginRenderPass=`{gts.get('begin_render_pass', 0)}`, draws=`{gts.get('draws', 0)}`, "
-            f"copyImageToBuffer=`{gts.get('copy_image_to_buffer', 0)}`, clearColor=`{gts.get('clear_color', 0)}`",
+            f"copyImageToBuffer=`{gts.get('copy_image_to_buffer', 0)}`, clearColor=`{gts.get('clear_color', 0)}`, "
+            f"buffer_readback=`{gts.get('buffer_readback', 0)}`",
         ]
         if gts.get("warning"):
             lines.append(f"- {gts['warning']}")
