@@ -4964,9 +4964,11 @@ test("run-chrome-dxvk-acceptance.py d3d11-minigame requires >= 2 distinct MINIGA
             console_text: [
               "MINIGAME_READY_OK",
               "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0",
+              "MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff00ff00,changed:0",
               "MINIGAME_FRAME_STATE=px:0.10,py:0.00,score:1",
               "MINIGAME_INPUT_DELTA=dx:0.10,dy:0.00,dscore:1",
               "MINIGAME_PIXEL_CHANGE=1",
+              "MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff00ff00,changed:1",
               "MINIGAME_INPUT_CHANGED_FRAME_OK",
               "MINIGAME_EXIT_OK",
             ].join("\n"),
@@ -4988,6 +4990,10 @@ test("run-chrome-dxvk-acceptance.py d3d11-minigame requires >= 2 distinct MINIGA
     ]);
     assert.deepEqual(passSummary.minigame_input_deltas, ["dx:0.10,dy:0.00,dscore:1"]);
     assert.equal(passSummary.minigame_pixel_change, true);
+    assert.equal(passSummary.minigame_pixel_readbacks.length, 2);
+    assert.equal(passSummary.minigame_pixel_readbacks[0].bg, "0xff102040");
+    assert.equal(passSummary.minigame_pixel_readbacks[1].changed, true);
+    assert.equal(passSummary.readback_changed, true);
 
     const sameStateJson = path.join(dir, "minigame-same-state.json");
     fs.writeFileSync(
