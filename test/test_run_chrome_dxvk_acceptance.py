@@ -660,6 +660,50 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("missing pixel evidence", joined)
         self.assertIn("requires >= 2 distinct MINIGAME_FRAME_STATE= states", joined)
 
+    def test_merge_round_streamed_console_text_preserves_rolled_over_early_markers(self) -> None:
+        streamed = [
+            "DXVK_RUNNER_START profile=startup-split",
+            "SPLIT_NOOP_LAUNCH ts_ms=1000",
+            "SPLIT_NOOP_ENTRY",
+            "SPLIT_NOOP_EXIT status=0 ts_ms=1050 dt_ms=50",
+            "0024:trace:loaddll:verbose_noise_1",
+            "SPLIT_WIN_LAUNCH ts_ms=1100",
+            "SPLIT_WIN_ENTRY",
+        ]
+        # Simulate DOM log rollover dropping SPLIT_NOOP_LAUNCH and DXVK_RUNNER_START from rounds_data[0]
+        rounds_data = [
+            {
+                "round": 1,
+                "result": "PASS",
+                "app_exit": 0,
+                "markers": [
+                    "SPLIT_NOOP_ENTRY",
+                    "SPLIT_NOOP_EXIT",
+                    "SPLIT_WIN_LAUNCH",
+                    "SPLIT_WIN_ENTRY",
+                    "SPLIT_WIN_CREATEWIN_OK",
+                    "SPLIT_WIN_FIRST_MSG_OK",
+                    "SPLIT_WIN_EXIT",
+                    "STARTUP_SPLIT_OK",
+                ],
+                "gpu_presents_delta": 0,
+                "machine_closed": True,
+                "page_errors": [],
+                "console_text": "0024:trace:loaddll:verbose_noise_1\nSPLIT_WIN_CREATEWIN_OK\nSPLIT_WIN_FIRST_MSG_OK\nSPLIT_WIN_EXIT status=0 ts_ms=1300 dt_ms=200\nSTARTUP_SPLIT_OK=1\n",
+            }
+        ]
+        MOD.merge_round_streamed_console_text(rounds_data, streamed, {1: (0, len(streamed))})
+        ok, fails, _ = MOD.evaluate_acceptance(
+            {"result": "PASS", "page_errors": [], "rounds": rounds_data},
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["startup-split"]),
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok, fails)
+        self.assertIn("SPLIT_NOOP_LAUNCH", rounds_data[0]["console_text"])
+        self.assertIn("DXVK_RUNNER_START", rounds_data[0]["console_text"])
+
 
 if __name__ == "__main__":
     unittest.main()
