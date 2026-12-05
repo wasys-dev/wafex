@@ -1186,6 +1186,7 @@ def patch_compiled_worker_js(worker_text):
         and "const compiledModules = d?.compiledModules ?? null;" in worker_text
         and "onModuleCompiled" in worker_text
         and "maybe_rehydrate_shared_code_cache" in worker_text
+        and "(hd.modCount || 0) >= 1024" in worker_text
         and "shared_compiled_modules.size >= 4096" not in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
         and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
@@ -1344,9 +1345,10 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
         return;
     const st = cache.getStats?.();
     const hd = st?.hydrateDebug;
-    if (!hd || (hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024))
+    if (!hd || (hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024 && (hd.modCount || 0) >= 1024))
         return;
     code_cache_rehydrated_once = true;
+    const hasPacked = hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024;
     try {
         const ch = new MessageChannel();
         let settled = false;
@@ -1369,8 +1371,8 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                 return;
             try {
                 cache.hydrateIncremental({
-                    sharedBuffer: d.sharedBuffer ?? null,
-                    count: d.count,
+                    sharedBuffer: hasPacked ? null : (d.sharedBuffer ?? null),
+                    count: hasPacked ? undefined : d.count,
                     deltaRows: Array.isArray(d.deltaRows) ? d.deltaRows : null,
                     compiledModules: d.compiledModules ?? null,
                 });
@@ -1381,6 +1383,12 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
     }
     catch { }
 };""",
+            1,
+        )
+    elif "(hd.modCount || 0) >= 1024" not in patched and 'if (!hd || (hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024))' in patched:
+        patched = patched.replace(
+            'if (!hd || (hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024))',
+            'if (!hd || (hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024 && (hd.modCount || 0) >= 1024))',
             1,
         )
 
@@ -2011,7 +2019,7 @@ def _upgrade_index_audio_registry(text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2738,7 +2746,7 @@ def patch_compiled_index_js(index_text):
                                                                     modMap.set(key, mod);
                                                                     if (!modMap.__hits)
                                                                         modMap.__hits = new Map();
-                                                                    modMap.__hits.set(key, Math.max(modMap.__hits.get(key) || 0, hitScore));
+                                                                    modMap.__hits.set(key, Math.max(modMap.__hits.get(key) || 0, hitScore, 2));
                                                                     hStats.precompiledModules = (hStats.precompiledModules || 0) + 1;
                                                                 }
                                                             }).catch(() => { });
