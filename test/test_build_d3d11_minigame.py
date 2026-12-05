@@ -78,8 +78,12 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             "0x51u /* 'Q' */",
             "WINDOW_WIDTH 640",
             "WINDOW_HEIGHT 480",
+            "k_vs_dxbc",
+            "k_ps_dxbc",
         ):
             self.assertIn(token, src_text)
+        self.assertNotIn("d3dcompiler_47.dll", src_text)
+        self.assertNotIn("D3DCompile", src_text)
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
@@ -103,6 +107,8 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             self.assertEqual(manifest["windowHeight"], 480)
             self.assertEqual(manifest["timeoutMs"], 15000)
             self.assertEqual(manifest["holdMs"], 50)
+            self.assertTrue(manifest["embeddedDxbc"])
+            self.assertEqual(manifest["shaderModel"], "vs_4_0/ps_4_0")
             self.assertEqual(
                 manifest["markers"],
                 ["MINIGAME_READY_OK", "MINIGAME_FRAME_STATE=", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
@@ -110,6 +116,28 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             self.assertTrue(manifest["dryRun"])
             self.assertEqual(manifest["sizeBytes"], 0)
             self.assertIsNone(manifest["sha256"])
+
+    def test_embedded_dxbc_containers_have_valid_headers_and_chunks(self) -> None:
+        import re
+
+        src_text = FIXTURE.read_text(encoding="utf-8")
+        for sym in ("k_vs_dxbc", "k_ps_dxbc"):
+            m = re.search(rf"{sym}\[(\d+)\]\s*=\s*\{{(.*?)\}};", src_text, re.S)
+            self.assertIsNotNone(m, msg=f"missing {sym}")
+            assert m is not None
+            declared_len = int(m.group(1))
+            raw = bytes(int(tok, 16) for tok in re.findall(r"0x[0-9a-fA-F]{2}", m.group(2)))
+            self.assertEqual(len(raw), declared_len)
+            self.assertEqual(raw[:4], b"DXBC")
+            total_size = int.from_bytes(raw[24:28], "little")
+            chunk_count = int.from_bytes(raw[28:32], "little")
+            self.assertEqual(total_size, len(raw))
+            self.assertEqual(chunk_count, 3)
+            tags = []
+            for idx in range(chunk_count):
+                off = int.from_bytes(raw[32 + idx * 4 : 36 + idx * 4], "little")
+                tags.append(raw[off : off + 4])
+            self.assertEqual(tags, [b"ISGN", b"OSGN", b"SHDR"])
 
     def test_missing_tool_override_reports_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

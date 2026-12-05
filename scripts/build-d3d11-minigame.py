@@ -191,6 +191,8 @@ def main() -> None:
         "windowHeight": 480,
         "timeoutMs": int(args.timeout_ms),
         "holdMs": int(args.hold_ms),
+        "embeddedDxbc": True,
+        "shaderModel": "vs_4_0/ps_4_0",
         "defines": defines,
         "markers": [
             "MINIGAME_READY_OK",
