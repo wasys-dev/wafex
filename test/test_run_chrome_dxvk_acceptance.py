@@ -350,9 +350,10 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                                 "result": "PASS",
                                 "app_exit": 0,
                                 "markers": ["WOW64_D3D11_DRAW_OK"],
-                                "gpu_presents_delta": 0,
+                                "gpu_presents_delta": 1,
                                 "machine_closed": True,
                                 "page_errors": [],
+                                "pixel_check": {"ok": True, "nonBgCount": 256},
                             }
                         ],
                     }
@@ -416,25 +417,27 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
             for mode_name, marker in modes:
+                is_draw = mode_name in ("d3d9-draw", "d3d11-draw")
                 ev_p = td_p / f"{mode_name}.json"
                 out_p = td_p / f"{mode_name}.summary.json"
+                round_entry = {
+                    "round": 1,
+                    "result": "PASS",
+                    "app_exit": 0,
+                    "markers": [marker],
+                    "gpu_presents_delta": 1 if is_draw else 0,
+                    "machine_closed": True,
+                    "page_errors": [],
+                }
+                if is_draw:
+                    round_entry["pixel_check"] = {"ok": True, "nonBgCount": 256}
                 ev_p.write_text(
                     json.dumps(
                         {
                             "ok": True,
                             "result": "PASS",
                             "page_errors": [],
-                            "rounds": [
-                                {
-                                    "round": 1,
-                                    "result": "PASS",
-                                    "app_exit": 0,
-                                    "markers": [marker],
-                                    "gpu_presents_delta": 0,
-                                    "machine_closed": True,
-                                    "page_errors": [],
-                                }
-                            ],
+                            "rounds": [round_entry],
                         }
                     ),
                     encoding="utf-8",
@@ -507,7 +510,7 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                                 "result": "PASS",
                                 "app_exit": 0,
                                 "markers": [marker],
-                                "gpu_presents_delta": 0,
+                                "gpu_presents_delta": 1,
                                 "machine_closed": True,
                                 "page_errors": [],
                                 "png_path": str(draw_png),
@@ -516,7 +519,7 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                         ],
                     },
                     required_markers=[marker],
-                    require_gpu_presents=0,
+                    require_gpu_presents=None,
                     mode="accept",
                     profile="wow64-probe",
                     wow64_mode=mode_name,
@@ -543,15 +546,41 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                         ],
                     },
                     required_markers=[marker],
-                    require_gpu_presents=0,
+                    require_gpu_presents=None,
                     mode="accept",
                     profile="wow64-probe",
                     wow64_mode=mode_name,
                 )
                 self.assertFalse(fail_ok)
                 joined = "\n".join(fail_reasons)
+                self.assertIn("gpu_presents_delta=0 < required 1", joined)
                 self.assertIn("canvas_non_zero=0", joined)
                 self.assertIn("pixel_check failed (wow64-probe)", joined)
+
+                missing_px_ok, missing_px_reasons, _ = MOD.evaluate_acceptance(
+                    {
+                        "result": "PASS",
+                        "page_errors": [],
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "result": "PASS",
+                                "app_exit": 0,
+                                "markers": [marker],
+                                "gpu_presents_delta": 1,
+                                "machine_closed": True,
+                                "page_errors": [],
+                            }
+                        ],
+                    },
+                    required_markers=[marker],
+                    require_gpu_presents=None,
+                    mode="accept",
+                    profile="wow64-probe",
+                    wow64_mode=mode_name,
+                )
+                self.assertFalse(missing_px_ok)
+                self.assertIn("missing pixel evidence", "\n".join(missing_px_reasons))
 
 
 if __name__ == "__main__":

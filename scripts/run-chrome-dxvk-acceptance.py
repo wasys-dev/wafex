@@ -599,7 +599,10 @@ def _evaluate_single_round(
         if pixel_check is None and isinstance(r.get("png_path"), str) and r["png_path"]:
             pixel_check = verify_profile_png_file(Path(r["png_path"]), profile, interactive=interactive)
             r["pixel_check"] = pixel_check
-        if pixel_check is not None:
+        if pixel_check is None:
+            if is_wow64_draw:
+                gf.append(f"{prefix}missing pixel evidence (pixel_check or png_path) for wow64-probe {wow64_mode}")
+        else:
             if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
                 err_detail = (
                     format_pixel_failure_detail(pixel_check)
@@ -609,8 +612,10 @@ def _evaluate_single_round(
                 gf.append(f"{prefix}pixel_check failed ({profile}): {err_detail}")
             else:
                 nb_count = pixel_check.get("nonBgCount")
-                if isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1:
-                    gf.append(f"{prefix}pixel_check.nonBgCount={nb_count}, expected > 1")
+                if (is_wow64_draw and (not isinstance(nb_count, int) or isinstance(nb_count, bool) or nb_count <= 1)) or (
+                    isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1
+                ):
+                    gf.append(f"{prefix}pixel_check.nonBgCount={nb_count!r}, expected > 1")
 
 
 def evaluate_acceptance(
@@ -631,8 +636,10 @@ def evaluate_acceptance(
     input_probe_external: bool = False,
     interactive: bool = False,
 ) -> tuple[bool, list[str], dict[str, object]]:
+    eff_wow64_mode = wow64_mode or (payload.get("wow64_mode") if isinstance(payload.get("wow64_mode"), str) else None)
+    is_wow64_draw = profile == "wow64-probe" and eff_wow64_mode in ("d3d9-draw", "d3d11-draw")
     if require_gpu_presents is None:
-        require_gpu_presents = 0 if profile in PROBE_PROFILES else 1
+        require_gpu_presents = 1 if (profile not in PROBE_PROFILES or is_wow64_draw) else 0
     eff_interactive = bool(interactive or payload.get("interactive") is True)
     effective_markers = list(required_markers)
     if (
@@ -710,7 +717,7 @@ def evaluate_acceptance(
                 failures,
                 round_geom_failures,
                 interactive=eff_interactive,
-                wow64_mode=wow64_mode,
+                wow64_mode=eff_wow64_mode,
             )
             geom_failures.extend(round_geom_failures)
             if len(round_geom_failures) == 0:
@@ -816,7 +823,6 @@ def evaluate_acceptance(
         if gpu_presents < require_gpu_presents:
             failures.append(f"gpu_presents={gpu_presents} < required {require_gpu_presents}")
 
-        is_wow64_draw = profile == "wow64-probe" and wow64_mode in ("d3d9-draw", "d3d11-draw")
         canvas_non_zero = payload.get("canvas_non_zero")
         if (profile not in PROBE_PROFILES or (is_wow64_draw and "canvas_non_zero" in payload)) and (
             not isinstance(canvas_non_zero, int) or isinstance(canvas_non_zero, bool) or canvas_non_zero <= 0
@@ -830,7 +836,10 @@ def evaluate_acceptance(
             if pixel_check is None and isinstance(payload.get("png_path"), str) and payload["png_path"]:
                 pixel_check = verify_profile_png_file(Path(payload["png_path"]), profile, interactive=eff_interactive)
                 payload["pixel_check"] = pixel_check
-            if pixel_check is not None:
+            if pixel_check is None:
+                if is_wow64_draw:
+                    geom_failures.append(f"missing pixel evidence (pixel_check or png_path) for wow64-probe {eff_wow64_mode}")
+            else:
                 if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
                     err_detail = (
                         format_pixel_failure_detail(pixel_check)
@@ -840,8 +849,10 @@ def evaluate_acceptance(
                     geom_failures.append(f"pixel_check failed ({profile}): {err_detail}")
                 else:
                     nb_count = pixel_check.get("nonBgCount")
-                    if isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1:
-                        geom_failures.append(f"pixel_check.nonBgCount={nb_count}, expected > 1")
+                    if (is_wow64_draw and (not isinstance(nb_count, int) or isinstance(nb_count, bool) or nb_count <= 1)) or (
+                        isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1
+                    ):
+                        geom_failures.append(f"pixel_check.nonBgCount={nb_count!r}, expected > 1")
         p_gpu_trace = payload.get("gpu_trace")
         total_gpu_trace_count = (
             len(p_gpu_trace) if isinstance(p_gpu_trace, list) else combined_text.count("[fex-gpu-trace]")
@@ -2795,7 +2806,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.wow64_mode and args.profile != "wow64-probe":
         parser.error("--wow64-mode requires --profile wow64-probe")
     if args.require_gpu_presents is None:
-        args.require_gpu_presents = 0 if args.profile in PROBE_PROFILES else 1
+        is_wow64_draw_cli = args.profile == "wow64-probe" and args.wow64_mode in ("d3d9-draw", "d3d11-draw")
+        args.require_gpu_presents = 1 if (args.profile not in PROBE_PROFILES or is_wow64_draw_cli) else 0
     if args.require_markers:
         required_markers = args.require_markers
     elif args.profile == "wow64-probe" and args.wow64_mode:
