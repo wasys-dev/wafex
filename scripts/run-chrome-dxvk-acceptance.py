@@ -340,7 +340,35 @@ def verify_cube_png_file(png_path: Path, bg_color: tuple[int, int, int] | None =
         return {"ok": False, "error": str(exc), "path": str(png_path)}
 
 
+def verify_wow64_draw_png_file(png_path: Path) -> dict[str, object]:
+    """Verify that a wow64-probe draw PNG contains rendered non-background pixels."""
+    try:
+        mod = _get_verify_pixels_module()
+        width, height, rgb = mod.load_image_rgb(png_path)
+        total_px = width * height
+        if total_px <= 0 or len(rgb) < total_px * 3:
+            return {"ok": False, "error": "empty or truncated PNG pixel buffer", "path": str(png_path)}
+        br_off = (total_px - 1) * 3
+        bg = (rgb[br_off], rgb[br_off + 1], rgb[br_off + 2])
+        non_bg = 0
+        for i in range(0, total_px * 3, 3):
+            if abs(rgb[i] - bg[0]) + abs(rgb[i + 1] - bg[1]) + abs(rgb[i + 2] - bg[2]) > 12:
+                non_bg += 1
+        return {
+            "ok": non_bg > 1,
+            "nonBgCount": non_bg,
+            "width": width,
+            "height": height,
+            "bgRgb": list(bg),
+            "path": str(png_path),
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "path": str(png_path)}
+
+
 def verify_profile_png_file(png_path: Path, profile: str, interactive: bool = False) -> dict[str, object]:
+    if profile == "wow64-probe":
+        return verify_wow64_draw_png_file(png_path)
     if profile in CUBE_PROFILES:
         if profile == "d3d11-scene" and interactive:
             return verify_cube_png_file(png_path, bg_color=D3D11_SCENE_INTERACTIVE_CLEAR_RGB)
@@ -525,6 +553,7 @@ def _evaluate_single_round(
     failures: list[str],
     geom_failures: list[str] | None = None,
     interactive: bool = False,
+    wow64_mode: str | None = None,
 ) -> None:
     prefix = f"round {r.get('round', idx + 1)}: "
     if r.get("result") != "PASS":
@@ -558,8 +587,14 @@ def _evaluate_single_round(
         failures.append(f"{prefix}page_errors must be empty, got {r_page_errors!r}")
 
     gf = geom_failures if geom_failures is not None else failures
-    if profile in PIXEL_PROFILES and mode == "accept":
-        _evaluate_geometry_check(r.get("geometry_check"), prefix, gf)
+    is_wow64_draw = profile == "wow64-probe" and wow64_mode in ("d3d9-draw", "d3d11-draw")
+    if (profile in PIXEL_PROFILES or is_wow64_draw) and mode == "accept":
+        if profile in PIXEL_PROFILES:
+            _evaluate_geometry_check(r.get("geometry_check"), prefix, gf)
+        if is_wow64_draw and "canvas_non_zero" in r:
+            r_cnz = r.get("canvas_non_zero")
+            if not isinstance(r_cnz, int) or isinstance(r_cnz, bool) or r_cnz <= 0:
+                gf.append(f"{prefix}canvas_non_zero={r_cnz!r}, expected > 0")
         pixel_check = r.get("pixel_check")
         if pixel_check is None and isinstance(r.get("png_path"), str) and r["png_path"]:
             pixel_check = verify_profile_png_file(Path(r["png_path"]), profile, interactive=interactive)
@@ -666,7 +701,16 @@ def evaluate_acceptance(
                 seen_round_nums.add(r_num)
             round_geom_failures: list[str] = []
             _evaluate_single_round(
-                r, idx, effective_markers, require_gpu_presents, mode, profile, failures, round_geom_failures, interactive=eff_interactive
+                r,
+                idx,
+                effective_markers,
+                require_gpu_presents,
+                mode,
+                profile,
+                failures,
+                round_geom_failures,
+                interactive=eff_interactive,
+                wow64_mode=wow64_mode,
             )
             geom_failures.extend(round_geom_failures)
             if len(round_geom_failures) == 0:
@@ -772,15 +816,16 @@ def evaluate_acceptance(
         if gpu_presents < require_gpu_presents:
             failures.append(f"gpu_presents={gpu_presents} < required {require_gpu_presents}")
 
+        is_wow64_draw = profile == "wow64-probe" and wow64_mode in ("d3d9-draw", "d3d11-draw")
         canvas_non_zero = payload.get("canvas_non_zero")
-        if profile not in PROBE_PROFILES and (
+        if (profile not in PROBE_PROFILES or (is_wow64_draw and "canvas_non_zero" in payload)) and (
             not isinstance(canvas_non_zero, int) or isinstance(canvas_non_zero, bool) or canvas_non_zero <= 0
         ):
             failures.append(f"canvas_non_zero={canvas_non_zero!r}, expected > 0")
 
         if profile in PIXEL_PROFILES and mode == "accept" and "geometry_check" in payload:
             _evaluate_geometry_check(payload.get("geometry_check"), "", geom_failures)
-        if profile in PIXEL_PROFILES and mode == "accept":
+        if (profile in PIXEL_PROFILES or is_wow64_draw) and mode == "accept":
             pixel_check = payload.get("pixel_check")
             if pixel_check is None and isinstance(payload.get("png_path"), str) and payload["png_path"]:
                 pixel_check = verify_profile_png_file(Path(payload["png_path"]), profile, interactive=eff_interactive)
@@ -2617,7 +2662,9 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                 captured_rounds[r_num] = r_path
                         if r_path is not None and r_path.is_file():
                             r_entry["png_path"] = str(r_path)
-                            if args.profile in PIXEL_PROFILES:
+                            if args.profile in PIXEL_PROFILES or (
+                                args.profile == "wow64-probe" and args.wow64_mode in ("d3d9-draw", "d3d11-draw")
+                            ):
                                 r_entry["pixel_check"] = verify_profile_png_file(r_path, args.profile, interactive=bool(args.interactive))
                 capture_canvas_png(args.capture_png)
             try:

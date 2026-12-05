@@ -470,6 +470,89 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             self.assertEqual(res_bad.returncode, 2)
             self.assertIn("--wow64-mode requires --profile wow64-probe", res_bad.stderr)
 
+    def test_wow64_draw_validates_marker_and_non_background_pixels(self) -> None:
+        import struct
+        import zlib
+
+        def write_png(path: Path, width: int, height: int, fn_rgb) -> None:
+            raw = bytearray()
+            for y in range(height):
+                raw.append(0)
+                for x in range(width):
+                    r, g, b = fn_rgb(x, y)
+                    raw.extend((r, g, b, 255))
+
+            def chunk(tag: bytes, data: bytes) -> bytes:
+                return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+            idat = zlib.compress(bytes(raw))
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            blank_png = td_p / "blank.png"
+            draw_png = td_p / "draw.png"
+            write_png(blank_png, 32, 32, lambda _x, _y: (0, 0, 0))
+            write_png(draw_png, 32, 32, lambda x, y: (220, 40, 40) if (x < 16 and y < 16) else (0, 0, 0))
+
+            for mode_name, marker in (("d3d9-draw", "WOW64_D3D9_DRAW_OK"), ("d3d11-draw", "WOW64_D3D11_DRAW_OK")):
+                pass_ok, pass_fail, pass_sum = MOD.evaluate_acceptance(
+                    {
+                        "result": "PASS",
+                        "page_errors": [],
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "result": "PASS",
+                                "app_exit": 0,
+                                "markers": [marker],
+                                "gpu_presents_delta": 0,
+                                "machine_closed": True,
+                                "page_errors": [],
+                                "png_path": str(draw_png),
+                                "canvas_non_zero": 256,
+                            }
+                        ],
+                    },
+                    required_markers=[marker],
+                    require_gpu_presents=0,
+                    mode="accept",
+                    profile="wow64-probe",
+                    wow64_mode=mode_name,
+                )
+                self.assertTrue(pass_ok, pass_fail)
+                self.assertTrue(pass_sum["wow64_probe"]["probe_ok"])
+
+                fail_ok, fail_reasons, _ = MOD.evaluate_acceptance(
+                    {
+                        "result": "PASS",
+                        "page_errors": [],
+                        "rounds": [
+                            {
+                                "round": 1,
+                                "result": "PASS",
+                                "app_exit": 0,
+                                "markers": [marker],
+                                "gpu_presents_delta": 0,
+                                "machine_closed": True,
+                                "page_errors": [],
+                                "png_path": str(blank_png),
+                                "canvas_non_zero": 0,
+                            }
+                        ],
+                    },
+                    required_markers=[marker],
+                    require_gpu_presents=0,
+                    mode="accept",
+                    profile="wow64-probe",
+                    wow64_mode=mode_name,
+                )
+                self.assertFalse(fail_ok)
+                joined = "\n".join(fail_reasons)
+                self.assertIn("canvas_non_zero=0", joined)
+                self.assertIn("pixel_check failed (wow64-probe)", joined)
+
 
 if __name__ == "__main__":
     unittest.main()
