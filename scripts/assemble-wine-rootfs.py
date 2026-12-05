@@ -728,6 +728,63 @@ def disable_heavy_autostart_services(prefix_dir: Path) -> int:
     return rewritten
 
 
+WINE_FONT_REGISTRY_SECTIONS = (
+    "[Software\\\\Wine\\\\Fonts\\\\External Fonts]",
+    "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Fonts]",
+    "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Fonts]",
+)
+
+
+def prune_wine_registry_fonts_text(reg_text: str) -> tuple[str, int]:
+    """Prune non-DejaVu Z:\\usr\\share\\{fonts,texmf} entries from Wine font registry sections."""
+    lines = reg_text.splitlines()
+    out_lines: list[str] = []
+    in_font_sec = False
+    removed = 0
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_font_sec = any(stripped.startswith(sec) for sec in WINE_FONT_REGISTRY_SECTIONS)
+            out_lines.append(line)
+            continue
+        if in_font_sec and stripped and not stripped.startswith("#"):
+            low = stripped.lower()
+            is_external_unix_font = (
+                "z:\\\\usr\\\\share\\\\fonts\\\\" in low
+                or "z:\\\\usr\\\\share\\\\texmf\\\\" in low
+                or "z:\\usr\\share\\fonts\\" in low
+                or "z:\\usr\\share\\texmf\\" in low
+            )
+            if is_external_unix_font:
+                keep = (
+                    "\\\\truetype\\\\dejavu\\\\" in low
+                    or "\\truetype\\dejavu\\" in low
+                    or low.endswith('.fon"')
+                )
+                if not keep:
+                    removed += 1
+                    continue
+        out_lines.append(line)
+    if removed == 0:
+        return reg_text, 0
+    trailing_nl = "\n" if reg_text.endswith("\n") else ""
+    return "\n".join(out_lines) + trailing_nl, removed
+
+
+def prune_wine_registry_fonts(prefix_dir: Path) -> int:
+    removed_total = 0
+    for reg_name in ("user.reg", "system.reg"):
+        reg_path = prefix_dir / reg_name
+        if not reg_path.is_file():
+            continue
+        orig = reg_path.read_text(encoding="utf-8", errors="replace")
+        pruned, removed = prune_wine_registry_fonts_text(orig)
+        if removed > 0:
+            reg_path.write_text(pruned, encoding="utf-8")
+            removed_total += removed
+    return removed_total
+
+
 def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
     src = preseed_prefix.resolve(strict=True)
     if not src.is_dir():
@@ -741,6 +798,7 @@ def stage_preseed_prefix(rootfs: Path, preseed_prefix: Path):
     wineprefix_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, wineprefix_dst, symlinks=True)
     disabled_count = disable_heavy_autostart_services(wineprefix_dst)
+    prune_wine_registry_fonts(wineprefix_dst)
     has_kernel32 = (wineprefix_dst / "drive_c/windows/system32/kernel32.dll").is_file()
     _, has_sysreg_header = inspect_preseed_system_reg(wineprefix_dst)
     update_ts = wineprefix_dst / ".update-timestamp"
