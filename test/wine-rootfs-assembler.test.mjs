@@ -2282,7 +2282,7 @@ test("dxvk-guest-runner.c uses low-overhead default logging, wineserver -p prest
   assert.match(runnerSrc, /execl\("\/usr\/lib\/wine\/wineserver64", "wineserver64", "-f", "-p"/);
   assert.match(runnerSrc, /reason=sleep[23]/);
   assert.match(runnerSrc, /strcmp\(profile->name, "wow64-probe"\) == 0/);
-  assert.match(runnerSrc, /app_timeout_sec = 1320;/);
+  assert.match(runnerSrc, /app_timeout_sec = 1560;/);
   assert.match(runnerSrc, /parse_timeout_sec_from_file\("\/etc\/dxvk-runner-timeout", app_timeout_sec\)/);
 });
 
