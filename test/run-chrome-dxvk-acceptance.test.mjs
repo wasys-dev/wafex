@@ -4961,6 +4961,7 @@ test("run-chrome-dxvk-acceptance.py d3d11-minigame requires >= 2 distinct MINIGA
             machine_closed: true,
             page_errors: [],
             pixel_check: { ok: true, nonBgCount: 512 },
+            canvas_non_zero: 512,
             console_text: [
               "MINIGAME_READY_OK",
               "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0",
@@ -4996,6 +4997,47 @@ test("run-chrome-dxvk-acceptance.py d3d11-minigame requires >= 2 distinct MINIGA
     assert.equal(passSummary.readback_changed, true);
     assert.equal(passSummary.readback_nonzero, true);
 
+    const zeroCnzJson = path.join(dir, "minigame-zero-cnz.json");
+    fs.writeFileSync(
+      zeroCnzJson,
+      JSON.stringify({
+        result: "PASS",
+        page_errors: [],
+        canvas_non_zero: 0,
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+            gpu_presents_delta: 2,
+            machine_closed: true,
+            page_errors: [],
+            pixel_check: { ok: true, nonBgCount: 512 },
+            console_text: [
+              "MINIGAME_READY_OK",
+              "[fex-gpu-error] Validation error on Queue",
+              "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0",
+              "MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff00ff00,changed:1",
+              "MINIGAME_FRAME_STATE=px:0.10,py:0.00,score:1",
+              "MINIGAME_INPUT_CHANGED_FRAME_OK",
+              "MINIGAME_EXIT_OK",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const zeroCnzRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", zeroCnzJson, "--profile", "d3d11-minigame"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(zeroCnzRes.status, 0);
+    const zeroCnzSummary = JSON.parse(zeroCnzRes.stdout);
+    assert.equal(zeroCnzSummary.ok, false);
+    assert.deepEqual(zeroCnzSummary.gpu_errors, ["[fex-gpu-error] Validation error on Queue"]);
+
     const sameStateJson = path.join(dir, "minigame-same-state.json");
     fs.writeFileSync(
       sameStateJson,
@@ -5012,6 +5054,7 @@ test("run-chrome-dxvk-acceptance.py d3d11-minigame requires >= 2 distinct MINIGA
             machine_closed: true,
             page_errors: [],
             pixel_check: { ok: true, nonBgCount: 512 },
+            canvas_non_zero: 512,
             console_text: [
               "MINIGAME_READY_OK",
               "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0",

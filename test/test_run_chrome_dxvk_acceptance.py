@@ -1097,6 +1097,90 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             self.assertTrue(page2.loc.screenshotted)
             self.assertEqual(p2.read_bytes(), b"screenshot-png")
 
+    def test_d3d11_minigame_rejects_all_black_png_zero_canvas_and_all_zero_readback_and_collects_gpu_errors(self) -> None:
+        import struct
+        import zlib
+
+        def write_solid_png(path: Path, width: int, height: int, rgb_tuple: tuple[int, int, int]) -> None:
+            rows = bytearray()
+            for _ in range(height):
+                rows.append(0)
+                for _ in range(width):
+                    rows.extend(rgb_tuple)
+
+            def chunk(tag: bytes, data: bytes) -> bytes:
+                return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+            idat = zlib.compress(bytes(rows))
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            black_png = Path(tmp) / "black_64x64.png"
+            write_solid_png(black_png, 64, 64, (0, 0, 0))
+            px_res = MOD.verify_wow64_draw_png_file(black_png)
+            self.assertFalse(px_res.get("ok"))
+            self.assertEqual(px_res.get("nonZeroCount"), 0)
+
+            base_round = {
+                "round": 1,
+                "result": "PASS",
+                "app_exit": 0,
+                "markers": ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                "gpu_presents_delta": 2,
+                "machine_closed": True,
+                "page_errors": [],
+                "pixel_check": {"ok": True, "nonBgCount": 512},
+                "console_text": (
+                    "MINIGAME_READY_OK\n"
+                    "[fex-gpu-error] Validation error on Queue\n"
+                    "[fex-gpu-service] uncapturederror: copyTextureToBuffer missing COPY_SRC\n"
+                    "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                    "MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff00ff00,changed:1\n"
+                    "MINIGAME_FRAME_STATE=px:0.10,py:0.00,score:1\n"
+                    "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
+                    "MINIGAME_EXIT_OK\n"
+                ),
+            }
+            # 1. canvas_non_zero=0 must FAIL even in multi-round mode
+            cnz_zero_ok, cnz_zero_fails, cnz_zero_sum = MOD.evaluate_acceptance(
+                {"result": "PASS", "page_errors": [], "canvas_non_zero": 0, "rounds": [dict(base_round)]},
+                required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+                require_gpu_presents=None,
+                mode="accept",
+                profile="d3d11-minigame",
+            )
+            self.assertFalse(cnz_zero_ok)
+            self.assertTrue(any("canvas_non_zero" in f for f in cnz_zero_fails), cnz_zero_fails)
+            self.assertEqual(
+                cnz_zero_sum.get("gpu_errors"),
+                [
+                    "[fex-gpu-error] Validation error on Queue",
+                    "[fex-gpu-service] uncapturederror: copyTextureToBuffer missing COPY_SRC",
+                ],
+            )
+
+            # 2. All-zero MINIGAME_PIXEL_READBACK must FAIL even if canvas_non_zero > 0
+            rb_zero_round = dict(base_round)
+            rb_zero_round["console_text"] = (
+                "MINIGAME_READY_OK\n"
+                "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                "MINIGAME_PIXEL_READBACK=bg:0x00000000,player:0x00000000,changed:0\n"
+                "MINIGAME_FRAME_STATE=px:0.10,py:0.00,score:1\n"
+                "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
+                "MINIGAME_EXIT_OK\n"
+            )
+            rb_zero_ok, rb_zero_fails, rb_zero_sum = MOD.evaluate_acceptance(
+                {"result": "PASS", "page_errors": [], "canvas_non_zero": 512, "rounds": [rb_zero_round]},
+                required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+                require_gpu_presents=None,
+                mode="accept",
+                profile="d3d11-minigame",
+            )
+            self.assertFalse(rb_zero_ok)
+            self.assertFalse(rb_zero_sum["ok"])
+            self.assertTrue(any("MINIGAME_PIXEL_READBACK all-zero" in f for f in rb_zero_fails), rb_zero_fails)
+
 
 if __name__ == "__main__":
     unittest.main()
