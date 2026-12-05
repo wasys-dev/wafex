@@ -923,7 +923,8 @@ export function createPersistentCodeCache({
     if (misses !== 32 && misses !== 128 && (misses < 256 || (misses & 255) !== 0)) return;
     const needsMoreHydration =
       hydrateDebug.skipReason === "all_early_keys" ||
-      hydratedEntries < 4096;
+      hydratedEntries < 4096 ||
+      (hydrateDebug.modCount || 0) < 4096;
     if (
       !needsMoreHydration &&
       hydrateDebug.sharedBufferBytes > 0 &&
@@ -1866,13 +1867,15 @@ export function createPersistentCodeCache({
     if (Array.isArray(deltaRows) && deltaRows.length > 0) {
       hydrateFromRowList(deltaRows);
     }
+    let installedMods = 0;
     if (compiledModules) {
-      hydrateCompiledModules(compiledModules);
+      installedMods = hydrateCompiledModules(compiledModules);
     }
-    if (hydratedEntries > before) {
+    const addedEntries = hydratedEntries - before;
+    if (addedEntries > 0 || installedMods > 0) {
       hydrateDebug.skipReason = null;
     }
-    return hydratedEntries - before;
+    return addedEntries > 0 ? addedEntries : installedMods;
   }
 
   return {
