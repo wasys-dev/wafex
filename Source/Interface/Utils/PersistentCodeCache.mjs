@@ -914,11 +914,11 @@ export function createPersistentCodeCache({
     ) {
       return;
     }
-    if (misses !== 64 && misses !== 256) return;
+    if (misses !== 32 && misses !== 128) return;
     if (
       hydrateDebug.sharedBufferBytes > 0 &&
       hydrateDebug.skipReason !== "all_early_keys" &&
-      (hydrateDebug.rowCount || 0) >= 512
+      (hydrateDebug.rowCount || 0) >= 4096
     ) {
       return;
     }

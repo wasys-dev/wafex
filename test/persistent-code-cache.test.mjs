@@ -839,7 +839,7 @@ print(json.dumps({
   assert.equal(res.hasPrecompileWeight2, true);
 });
 
-test("PersistentCodeCache re-hydrates from host at 64 misses when initial hydration was sparse or all_early_keys", async () => {
+test("PersistentCodeCache re-hydrates from host at 32 and 128 misses when initial hydration was sparse (< 4096 rows) or all_early_keys", async () => {
   const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
 
@@ -854,8 +854,12 @@ test("PersistentCodeCache re-hydrates from host at 64 misses when initial hydrat
       if (hostCalls === 1) {
         return { rows: [] };
       }
+      if (hostCalls === 2) {
+        return {
+          deltaRows: sharedBytesList.slice(0, 5).map((b) => ({ hash: hashWasmBytes(b), abiKey: "", bytes: b })),
+        };
+      }
       return {
-        deltaRows: sharedBytesList.slice(0, 5).map((b) => ({ hash: hashWasmBytes(b), abiKey: "", bytes: b })),
         compiledModules: sharedCompiled.slice(5),
       };
     },
@@ -863,18 +867,28 @@ test("PersistentCodeCache re-hydrates from host at 64 misses when initial hydrat
   await cache.ready;
   assert.equal(hostCalls, 1);
 
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < 32; i++) {
     cache.getOrCompile(makeMod(i));
   }
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(hostCalls, 2);
 
-  for (const b of sharedBytesList) {
+  for (const b of sharedBytesList.slice(0, 5)) {
+    assert.ok(cache.getOrCompile(b) instanceof WebAssembly.Module);
+  }
+
+  for (let i = 32; i < 128; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(hostCalls, 3);
+
+  for (const b of sharedBytesList.slice(5)) {
     assert.ok(cache.getOrCompile(b) instanceof WebAssembly.Module);
   }
   const st = cache.getStats();
   assert.equal(st.hits, 10);
-  assert.equal(st.misses, 64);
+  assert.equal(st.misses, 128);
   assert.equal(st.sharedModuleHits, 5);
   assert.equal(st.hydrateDebug.skipReason, null);
 
