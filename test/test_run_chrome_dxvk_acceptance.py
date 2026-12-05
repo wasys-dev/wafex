@@ -1423,6 +1423,65 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             [{"present": 1, "w": 640, "h": 480, "nonZero": 2048, "centerRgba": [0, 255, 0, 255]}],
         )
 
+    def test_live_gpu_log_forwarding_and_startup_split_sample_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "run.log"
+            trace_lines: list[str] = []
+            with log_path.open("w", encoding="utf-8") as lf:
+                MOD.emit_live_gpu_console_lines(
+                    "[fex-gpu-error] Validation error on Queue",
+                    gpu_trace=True,
+                    gpu_trace_lines=trace_lines,
+                    log_f=lf,
+                )
+                MOD.emit_live_gpu_console_lines(
+                    "[fex-gpu-trace] draw count=6",
+                    gpu_trace=True,
+                    gpu_trace_lines=trace_lines,
+                    log_f=lf,
+                )
+                MOD.emit_live_gpu_console_lines(
+                    '[fex-gpu-present-px] {"present":1,"w":640,"h":480,"nonZero":1024}',
+                    gpu_trace=True,
+                    gpu_trace_lines=trace_lines,
+                    log_f=lf,
+                )
+            logged = log_path.read_text(encoding="utf-8")
+            self.assertIn("GPU_ERROR_LIVE: [fex-gpu-error] Validation error on Queue", logged)
+            self.assertIn("GPU_TRACE_LIVE: [fex-gpu-trace] draw count=6", logged)
+            self.assertIn('GPU_PRESENT_PX_LIVE: [fex-gpu-present-px] {"present":1,"w":640,"h":480,"nonZero":1024}', logged)
+
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": list(MOD.PROFILE_REQUIRED_MARKERS["startup-split"]),
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": (
+                            "[EXPLORER] [fex-sample] mod=ntdll.dll\n"
+                            "[EXPLORER] [fex-sample] mod=kernel32.dll\n"
+                            "[APP] [fex-sample] mod=user32.dll\n"
+                            "STARTUP_SPLIT_OK noop_ms=120 win_ms=340\n"
+                        ),
+                    }
+                ],
+            },
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["startup-split"]),
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok, fails)
+        self.assertEqual(summary.get("app_sample_count"), 1)
+        self.assertEqual(summary.get("explorer_sample_count"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
