@@ -188,6 +188,13 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertEqual(src.count("if ((center & 0x00FFFFFFu) != (corner & 0x00FFFFFFu))"), 2)
         self.assertIn("Skip triangle draw in --d3d9-draw / --d3d11-draw", src)
 
+    def test_draw_probes_use_640x480_three_presents_and_terminate_cleanly(self) -> None:
+        src = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('CreateWindowExA(0, cls_name, "FEX WoW64 D3D9 Draw", 0x90000000u, 0, 0, 640, 480', src)
+        self.assertIn('CreateWindowExA(0, cls_name, "FEX WoW64 D3D11 Draw", 0x90000000u, 0, 0, 640, 480', src)
+        self.assertEqual(src.count("for (int frame = 0; frame < 3; ++frame)"), 2)
+        self.assertIn("TerminateProcess(GetCurrentProcess(), 0);", src)
+
 
 if __name__ == "__main__":
     unittest.main()
