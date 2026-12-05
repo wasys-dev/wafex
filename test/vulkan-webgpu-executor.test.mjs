@@ -10338,3 +10338,101 @@ test("VulkanWebGPUExecutor VK_CMD_COPY_IMAGE_TO_BUFFER flushes work cleanly for 
   assert.deepEqual(Array.from(bytes), [0xff, 0x40, 0x80, 0xff]);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor 4x4 bgra8unorm VK_CMD_CLEAR_COLOR_IMAGE -> VK_CMD_COPY_IMAGE_TO_BUFFER unpacks 256B-aligned rows into 64B dstBuf for readBuffer", async () => {
+  const bufStore = new Map();
+  const texStore = new Map();
+  let nextBufId = 1;
+  const mockDev = {
+    createTexture: (desc) => {
+      const tex = {
+        ...desc,
+        pixels: new Uint8Array(desc.size[0] * desc.size[1] * 4),
+        createView: () => ({ tex }),
+        destroy: () => {},
+      };
+      texStore.set(tex, tex);
+      return tex;
+    },
+    createBuffer: (desc) => {
+      const data = new Uint8Array(desc.size);
+      const buf = {
+        id: nextBufId++,
+        ...desc,
+        data,
+        mapAsync: async () => {},
+        getMappedRange: (off, len) => data.buffer.slice(off, off + len),
+        unmap: () => {},
+        destroy: () => {},
+      };
+      bufStore.set(buf, data);
+      return buf;
+    },
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: () => {},
+      submit: () => {},
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        const att = desc.colorAttachments[0];
+        if (att.loadOp === "clear" && att.view?.tex?.format === "bgra8unorm") {
+          const cv = att.clearValue;
+          const r = Math.round(cv.r * 255) & 0xff;
+          const g = Math.round(cv.g * 255) & 0xff;
+          const b = Math.round(cv.b * 255) & 0xff;
+          const a = Math.round(cv.a * 255) & 0xff;
+          const px = att.view.tex.pixels;
+          for (let i = 0; i < px.length; i += 4) {
+            px[i + 0] = b;
+            px[i + 1] = g;
+            px[i + 2] = r;
+            px[i + 3] = a;
+          }
+        }
+        return { end: () => {} };
+      },
+      copyTextureToBuffer: (src, dst, size) => {
+        const [w, h] = size;
+        const bpr = dst.bytesPerRow;
+        const dstData = bufStore.get(dst.buffer);
+        const srcData = src.texture.pixels;
+        for (let row = 0; row < h; row++) {
+          dstData.set(srcData.subarray(row * w * 4, (row + 1) * w * 4), dst.offset + row * bpr);
+        }
+      },
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) => {
+        const srcData = bufStore.get(src);
+        const dstData = bufStore.get(dst);
+        dstData.set(srcData.subarray(srcOff, srcOff + size), dstOff);
+      },
+      finish: () => ({ finished: true }),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas: { width: 64, height: 64 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+    format: "rgba8unorm",
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 4, height: 4, format: 44, mipLevels: 1, arrayLayers: 1, samples: 1, usage: 0x03 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 20, sizeBytes: 64, usage: 0x02 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 10, r: 0x99 / 255, g: 0x66 / 255, b: 0x33 / 255, a: 1.0, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 10, dstBufferId: 20, dstOffset: 0, bytesPerRow: 16, width: 4, height: 4, mipLevel: 0, arrayLayer: 0 },
+  ]);
+
+  const bytes = await ex.readBuffer(20, 0, 64);
+  assert.equal(bytes.byteLength, 64);
+  for (let i = 0; i < 64; i += 4) {
+    assert.deepEqual(Array.from(bytes.subarray(i, i + 4)), [0x33, 0x66, 0x99, 0xff]);
+  }
+  ex.destroy();
+});
