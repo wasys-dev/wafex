@@ -154,16 +154,19 @@ class BuildWow64ProbeTests(unittest.TestCase):
     def test_stage_progress_markers_and_hex_error_formatting(self) -> None:
         src = SCRIPT.read_text(encoding="utf-8")
         for marker in (
-            "WOW64_D3D9_STAGE=loadlib\\n",
-            "WOW64_D3D9_STAGE=create9\\n",
-            "WOW64_D3D11_STAGE=loadlib\\n",
-            "WOW64_D3D11_STAGE=createdev\\n",
+            "WOW64_D3D9_STAGE=loadlib",
+            "WOW64_D3D9_STAGE=create9",
+            "WOW64_D3D11_STAGE=loadlib",
+            "WOW64_D3D11_STAGE=createdev",
+            " dt_ms=",
             "WOW64_D3D9_PROBE_ERR=",
             "WOW64_D3D9_DRAW_ERR=",
             "WOW64_D3D11_PROBE_ERR=",
             "WOW64_D3D11_DRAW_ERR=",
         ):
             self.assertIn(marker, src)
+        self.assertIn("static void print_stage(const char* prefix, size_t prefix_len, uint32_t dt_ms)", src)
+        self.assertIn("const DWORD start_tick = GetTickCount();", src)
         self.assertIn("static void print_hex_err(const char* prefix, size_t prefix_len, uint32_t code)", src)
         self.assertIn("char buf[64];", src)
         self.assertNotIn("d3dcompiler_47.dll", src)

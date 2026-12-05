@@ -17,6 +17,7 @@ EXPORTS
   GetModuleHandleA@4
   GetProcAddress@8
   GetStdHandle@4
+  GetTickCount@0
   LoadLibraryA@4
   Sleep@4
   TerminateProcess@8
@@ -83,6 +84,7 @@ __declspec(dllimport) DWORD __stdcall GetLastError(void);
 __declspec(dllimport) HINSTANCE __stdcall GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) void* __stdcall GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
+__declspec(dllimport) DWORD __stdcall GetTickCount(void);
 __declspec(dllimport) HMODULE __stdcall LoadLibraryA(LPCSTR lpLibFileName);
 __declspec(dllimport) void __stdcall Sleep(DWORD dwMilliseconds);
 __declspec(dllimport) BOOL __stdcall TerminateProcess(HANDLE hProcess, UINT uExitCode);
@@ -390,7 +392,36 @@ static void print_hex_err(const char* prefix, size_t prefix_len, uint32_t code) 
   print_lit(buf, (DWORD)idx);
 }
 
+static void print_stage(const char* prefix, size_t prefix_len, uint32_t dt_ms) {
+  char buf[64];
+  size_t idx = 0;
+  for (size_t i = 0; i < prefix_len && idx + 18 < sizeof(buf); ++i) {
+    buf[idx++] = prefix[i];
+  }
+  static const char dt_pfx[] = " dt_ms=";
+  for (size_t i = 0; i < sizeof(dt_pfx) - 1; ++i) {
+    buf[idx++] = dt_pfx[i];
+  }
+  char digits[12];
+  size_t nd = 0;
+  if (dt_ms == 0u) {
+    digits[nd++] = '0';
+  } else {
+    while (dt_ms > 0u) {
+      digits[nd++] = (char)('0' + (dt_ms % 10u));
+      dt_ms /= 10u;
+    }
+  }
+  while (nd > 0u) {
+    buf[idx++] = digits[--nd];
+  }
+  buf[idx++] = '\n';
+  print_lit(buf, (DWORD)idx);
+}
+
 void mainCRTStartup(void) {
+  const DWORD start_tick = GetTickCount();
+  (void)start_tick;
 #if WOW64_GUI
   HINSTANCE hinst = GetModuleHandleA(NULL);
   const char* cls_name = "FexWow64GuiProbe";
@@ -426,8 +457,7 @@ void mainCRTStartup(void) {
     ExitProcess(1);
   }
   {
-    static const char stage_msg[] = "WOW64_D3D9_STAGE=loadlib\n";
-    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+    print_stage("WOW64_D3D9_STAGE=loadlib", 24u, (uint32_t)(GetTickCount() - start_tick));
   }
   PFN_Direct3DCreate9 pDirect3DCreate9 = (PFN_Direct3DCreate9)GetProcAddress(d3d9_mod, "Direct3DCreate9");
   if (!pDirect3DCreate9) {
@@ -446,8 +476,7 @@ void mainCRTStartup(void) {
     ExitProcess(3);
   }
   {
-    static const char stage_msg[] = "WOW64_D3D9_STAGE=create9\n";
-    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+    print_stage("WOW64_D3D9_STAGE=create9", 24u, (uint32_t)(GetTickCount() - start_tick));
   }
   d3d9->lpVtbl->Release(d3d9);
   static const char ok_msg[] = "WOW64_D3D9_PROBE_OK\n";
@@ -485,8 +514,7 @@ void mainCRTStartup(void) {
     ExitProcess(3);
   }
   {
-    static const char stage_msg[] = "WOW64_D3D9_STAGE=loadlib\n";
-    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+    print_stage("WOW64_D3D9_STAGE=loadlib", 24u, (uint32_t)(GetTickCount() - start_tick));
   }
   PFN_Direct3DCreate9 pDirect3DCreate9 = (PFN_Direct3DCreate9)GetProcAddress(d3d9_mod, "Direct3DCreate9");
   if (!pDirect3DCreate9) {
@@ -505,8 +533,7 @@ void mainCRTStartup(void) {
     ExitProcess(5);
   }
   {
-    static const char stage_msg[] = "WOW64_D3D9_STAGE=create9\n";
-    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+    print_stage("WOW64_D3D9_STAGE=create9", 24u, (uint32_t)(GetTickCount() - start_tick));
   }
   D3DPRESENT_PARAMETERS d3dpp;
   memset(&d3dpp, 0, sizeof(d3dpp));
@@ -654,8 +681,7 @@ void mainCRTStartup(void) {
     ExitProcess(1);
   }
   {
-    static const char stage_msg[] = "WOW64_D3D11_STAGE=loadlib\n";
-    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+    print_stage("WOW64_D3D11_STAGE=loadlib", 25u, (uint32_t)(GetTickCount() - start_tick));
   }
   PFN_D3D11CreateDevice pD3D11CreateDevice = (PFN_D3D11CreateDevice)GetProcAddress(d3d11_mod, "D3D11CreateDevice");
   if (!pD3D11CreateDevice) {
@@ -681,8 +707,7 @@ void mainCRTStartup(void) {
     ExitProcess(3);
   }
   {
-    static const char stage_msg[] = "WOW64_D3D11_STAGE=createdev\n";
-    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+    print_stage("WOW64_D3D11_STAGE=createdev", 27u, (uint32_t)(GetTickCount() - start_tick));
   }
   ctx->lpVtbl->Release(ctx);
   dev->lpVtbl->Release(dev);
@@ -721,8 +746,7 @@ void mainCRTStartup(void) {
     ExitProcess(3);
   }
   {
-    static const char stage_msg[] = "WOW64_D3D11_STAGE=loadlib\n";
-    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+    print_stage("WOW64_D3D11_STAGE=loadlib", 25u, (uint32_t)(GetTickCount() - start_tick));
   }
   PFN_D3D11CreateDeviceAndSwapChain pCreateDevSC =
       (PFN_D3D11CreateDeviceAndSwapChain)GetProcAddress(d3d11_mod, "D3D11CreateDeviceAndSwapChain");
@@ -760,8 +784,7 @@ void mainCRTStartup(void) {
     ExitProcess(5);
   }
   {
-    static const char stage_msg[] = "WOW64_D3D11_STAGE=createdev\n";
-    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+    print_stage("WOW64_D3D11_STAGE=createdev", 27u, (uint32_t)(GetTickCount() - start_tick));
   }
   static const GUID32 iid_tex2d = {0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}};
   ID3D11Texture2D* backbuf = NULL;
