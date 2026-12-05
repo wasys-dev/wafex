@@ -34,7 +34,7 @@ RE_DXVK_TIMING = re.compile(
     r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
 )
 RE_MILESTONE = re.compile(
-    r"(?<!marker=)\b((?:DX11|DX9|AUDIO_PROBE|INPUT_PROBE|INPUT_KEY|INPUT_MOUSE|WOW64)_(?:[A-Z0-9_]+_)?(?:OK|FAIL))(?:=([^\s]+))?"
+    r"(?<!marker=)\b((?:DX11|DX9|AUDIO_PROBE|INPUT_PROBE|INPUT_KEY|INPUT_MOUSE|WOW64|MINIGAME)_(?:[A-Z0-9_]+_)?(?:OK|FAIL|STAGE))(?:=([^\s]+))?"
 )
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
@@ -407,7 +407,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wow64_probe_ok = False
     wow64_markers: list[str] = []
     wow64_fail_markers: list[str] = []
+    wow64_stages: list[str] = []
     seen_wow64_telemetry = False
+    minigame_ready_ok = False
+    minigame_ready_ts_s: float | None = None
+    minigame_input_changed_frame_ok = False
+    minigame_input_changed_frame_ts_s: float | None = None
+    minigame_exit_ok = False
+    minigame_exit_ts_s: float | None = None
+    minigame_fail_markers: list[str] = []
+    seen_minigame_telemetry = False
     sigmask_processes = 0
     sigmask_lazy_skipped = 0
     sigmask_strict_applied = 0
@@ -675,6 +684,31 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 if tok not in wow64_fail_markers:
                     wow64_fail_markers.append(tok)
                 seen_wow64_telemetry = True
+            elif name.startswith("WOW64_") and name.endswith("_STAGE"):
+                tok = f"{name}={val}" if val is not None else name
+                if tok not in wow64_stages:
+                    wow64_stages.append(tok)
+                seen_wow64_telemetry = True
+            elif name == "MINIGAME_READY_OK":
+                minigame_ready_ok = True
+                if minigame_ready_ts_s is None and ts_s is not None:
+                    minigame_ready_ts_s = ts_s
+                seen_minigame_telemetry = True
+            elif name == "MINIGAME_INPUT_CHANGED_FRAME_OK":
+                minigame_input_changed_frame_ok = True
+                if minigame_input_changed_frame_ts_s is None and ts_s is not None:
+                    minigame_input_changed_frame_ts_s = ts_s
+                seen_minigame_telemetry = True
+            elif name == "MINIGAME_EXIT_OK":
+                minigame_exit_ok = True
+                if minigame_exit_ts_s is None and ts_s is not None:
+                    minigame_exit_ts_s = ts_s
+                seen_minigame_telemetry = True
+            elif name.startswith("MINIGAME_") and name.endswith("_FAIL"):
+                tok = f"{name}={val}" if val is not None else name
+                if tok not in minigame_fail_markers:
+                    minigame_fail_markers.append(tok)
+                seen_minigame_telemetry = True
         if m := RE_FEX_SIGMASK.search(line):
             sigmask_processes += 1
             sigmask_lazy_skipped += int(m.group(1))
@@ -1196,6 +1230,35 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "probe_ok": wow64_probe_ok,
             "markers": wow64_markers,
             "fail_markers": wow64_fail_markers,
+            "stages": wow64_stages,
+        }
+
+    d3d11_minigame_summary: dict[str, Any] | None = None
+    if seen_minigame_telemetry:
+        d3d11_minigame_summary = {
+            "ready_ok": minigame_ready_ok,
+            "input_changed_frame_ok": minigame_input_changed_frame_ok,
+            "exit_ok": minigame_exit_ok,
+            "ok": bool(
+                minigame_ready_ok
+                and minigame_input_changed_frame_ok
+                and minigame_exit_ok
+                and not minigame_fail_markers
+            ),
+            "ready_ts_s": minigame_ready_ts_s,
+            "input_changed_frame_ts_s": minigame_input_changed_frame_ts_s,
+            "exit_ts_s": minigame_exit_ts_s,
+            "ready_to_input_changed_s": (
+                round(minigame_input_changed_frame_ts_s - minigame_ready_ts_s, 3)
+                if (minigame_ready_ts_s is not None and minigame_input_changed_frame_ts_s is not None)
+                else None
+            ),
+            "ready_to_exit_s": (
+                round(minigame_exit_ts_s - minigame_ready_ts_s, 3)
+                if (minigame_ready_ts_s is not None and minigame_exit_ts_s is not None)
+                else None
+            ),
+            "fail_markers": minigame_fail_markers,
         }
 
     host_mem_summary: dict[str, Any] | None = None
@@ -1307,6 +1370,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if (split_win_user32_loaded_ts_s is not None and split_win_entry_ts_s is not None)
             else None
         )
+        win_createwin_from_user32_s = (
+            round(split_win_createwin_ts_s - split_win_user32_loaded_ts_s, 3)
+            if (split_win_createwin_ts_s is not None and split_win_user32_loaded_ts_s is not None)
+            else None
+        )
         split_win_user32_loaded_ms = (
             round((split_win_user32_loaded_ts_s - split_win_entry_ts_s) * 1000)
             if (split_win_user32_loaded_ts_s is not None and split_win_entry_ts_s is not None)
@@ -1382,6 +1450,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "noop_entry_from_launch_s": noop_entry_from_launch_s,
             "win_entry_from_launch_s": win_entry_from_launch_s,
             "win_user32_loaded_from_entry_s": win_user32_loaded_from_entry_s,
+            "win_createwin_from_user32_s": win_createwin_from_user32_s,
             "win_createwin_from_entry_s": win_createwin_from_entry_s,
             "win_first_msg_from_createwin_s": win_first_msg_from_createwin_s,
             "split_noop_entry_ms": split_noop_entry_ms,
@@ -1491,6 +1560,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "audio_probe": audio_probe_summary,
         "input_probe": input_probe_summary,
         "wow64_probe": wow64_probe_summary,
+        "d3d11_minigame": d3d11_minigame_summary,
         "sigmask": (
             {
                 "processes": sigmask_processes,
@@ -2475,8 +2545,25 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             "### WoW64 Probe Telemetry",
             f"- {mode_part}probe_ok: `{wp.get('probe_ok')}`, markers: `{', '.join(wp.get('markers') or []) or 'none'}`",
         ]
+        if wp.get("stages"):
+            lines.append(f"- stages: `{', '.join(wp['stages'])}`")
         if wp.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(wp['fail_markers'])}`")
+    if report.get("d3d11_minigame"):
+        mg = report["d3d11_minigame"]
+        lines += [
+            "",
+            "### D3D11 Minigame Telemetry",
+            f"- ok: `{mg.get('ok')}`, ready_ok: `{mg.get('ready_ok')}`, "
+            f"input_changed_frame_ok: `{mg.get('input_changed_frame_ok')}`, exit_ok: `{mg.get('exit_ok')}`",
+        ]
+        if mg.get("ready_to_input_changed_s") is not None or mg.get("ready_to_exit_s") is not None:
+            lines.append(
+                f"- latencies_s: ready->input_changed=`{mg.get('ready_to_input_changed_s')}`, "
+                f"ready->exit=`{mg.get('ready_to_exit_s')}`"
+            )
+        if mg.get("fail_markers"):
+            lines.append(f"- fail_markers: `{', '.join(mg['fail_markers'])}`")
     if report.get("sigmask"):
         sm = report["sigmask"]
         lines += [
@@ -2812,6 +2899,26 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             f"- startup_split: `ok={b_sp.get('ok')}, noop_ms={b_sp.get('noop_ms')}, win_ms={b_sp.get('win_ms')}, win_overhead_ms={b_sp.get('win_overhead_ms')}` -> "
             f"`ok={o_sp.get('ok')}, noop_ms={o_sp.get('noop_ms')}, win_ms={o_sp.get('win_ms')}, win_overhead_ms={o_sp.get('win_overhead_ms')}`"
         )
+        if any(
+            d.get(k) is not None
+            for d in (b_sp, o_sp)
+            for k in (
+                "win_entry_from_launch_s",
+                "win_user32_loaded_from_entry_s",
+                "win_createwin_from_user32_s",
+                "win_first_msg_from_createwin_s",
+            )
+        ):
+            def _fmt_sp_phases(d: dict[str, Any]) -> str:
+                return (
+                    f"launch->entry={d.get('win_entry_from_launch_s')}, "
+                    f"entry->user32={d.get('win_user32_loaded_from_entry_s')}, "
+                    f"user32->createwin={d.get('win_createwin_from_user32_s')}, "
+                    f"createwin->first_msg={d.get('win_first_msg_from_createwin_s')}"
+                )
+            lines.append(
+                f"- startup_split_phases_s: `{_fmt_sp_phases(b_sp)}` -> `{_fmt_sp_phases(o_sp)}`"
+            )
     hh_comp = comp.get("host_hydrate_stats")
     if isinstance(hh_comp, dict):
         b_hh = hh_comp.get("baseline") or {}

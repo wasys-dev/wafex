@@ -2492,6 +2492,62 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("loaded_dlls (2): `user32.dll, d3d9.dll`", md)
         self.assertIn("fail_markers: `WOW64_D3D9_FAIL=create_device`", md)
 
+    def test_d3d11_minigame_wow64_stages_and_startup_split_user32_compare(self):
+        base_log = "\n".join(
+            [
+                "[+ 10.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=10000",
+                "[+ 12.000s] [APP] SPLIT_WIN_ENTRY",
+                "[+ 13.500s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                "[+ 14.000s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                "[+ 14.250s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                "[+ 14.500s] [APP] SPLIT_WIN_EXIT status=0 ts_ms=14500 dt_ms=4500",
+                "[+ 15.000s] [APP] WOW64_D3D9_STAGE=loadlib",
+                "[+ 15.200s] [APP] WOW64_D3D11_STAGE=createdev",
+                "[+ 16.000s] [APP] MINIGAME_READY_OK",
+                "[+ 16.400s] [APP] MINIGAME_INPUT_CHANGED_FRAME_OK",
+                "[+ 16.900s] [APP] MINIGAME_EXIT_OK",
+            ]
+        )
+        opt_log = "\n".join(
+            [
+                "[+ 10.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=10000",
+                "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+                "[+ 11.500s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                "[+ 11.800s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                "[+ 11.900s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                "[+ 12.000s] [APP] SPLIT_WIN_EXIT status=0 ts_ms=12000 dt_ms=2000",
+            ]
+        )
+        b_rep = mod.parse_boot_log_text(base_log)
+        o_rep = mod.parse_boot_log_text(opt_log)
+
+        mg = b_rep["d3d11_minigame"]
+        self.assertTrue(mg["ok"])
+        self.assertTrue(mg["ready_ok"])
+        self.assertTrue(mg["input_changed_frame_ok"])
+        self.assertTrue(mg["exit_ok"])
+        self.assertAlmostEqual(mg["ready_to_input_changed_s"], 0.4)
+        self.assertAlmostEqual(mg["ready_to_exit_s"], 0.9)
+
+        wp = b_rep["wow64_probe"]
+        self.assertEqual(wp["stages"], ["WOW64_D3D9_STAGE=loadlib", "WOW64_D3D11_STAGE=createdev"])
+
+        self.assertAlmostEqual(b_rep["startup_split"]["win_createwin_from_user32_s"], 0.5)
+        self.assertAlmostEqual(o_rep["startup_split"]["win_createwin_from_user32_s"], 0.3)
+
+        b_md = mod.format_markdown_report(b_rep)
+        self.assertIn("### D3D11 Minigame Telemetry", b_md)
+        self.assertIn("ready->input_changed=`0.4`, ready->exit=`0.9`", b_md)
+        self.assertIn("stages: `WOW64_D3D9_STAGE=loadlib, WOW64_D3D11_STAGE=createdev`", b_md)
+
+        comp = mod.compare_reports(b_rep, o_rep)
+        cmp_md = mod.format_compare_markdown(comp)
+        self.assertIn(
+            "startup_split_phases_s: `launch->entry=2.0, entry->user32=1.5, user32->createwin=0.5, createwin->first_msg=0.25` -> "
+            "`launch->entry=1.0, entry->user32=0.5, user32->createwin=0.3, createwin->first_msg=0.1`",
+            cmp_md,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
