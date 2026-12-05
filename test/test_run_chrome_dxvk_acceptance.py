@@ -890,6 +890,55 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             self.assertIn("cap.round1.input_changed.png", captured_paths)
             self.assertEqual(captured_rounds[1], Path(td) / "cap.round1.png")
 
+    def test_minigame_exit_phase_resets_attempt_budget(self) -> None:
+        from unittest import mock
+
+        class FakeCdp:
+            def __init__(self):
+                self.methods = []
+
+            def send(self, method, params):
+                self.methods.append((method, params))
+
+        class FakePage:
+            def evaluate(self, js):
+                if "multi-windows" in js:
+                    return {"ready": True, "selector": "#fex-display", "width": 640, "height": 480, "hidden": False, "multiCanvasCount": 0}
+                return {"pushCount": 10, "ringCount": 0, "hasWaylandCompositor": True}
+
+            def locator(self, _sel):
+                class Box:
+                    def bounding_box(self_inner):
+                        return {"x": 0.0, "y": 0.0, "width": 640.0, "height": 480.0}
+                return Box()
+
+        cdp = FakeCdp()
+        page = FakePage()
+        injected_attempts = {1: 8}
+        minigame_phase_by_round = {1: "gameplay"}
+        console_lines = ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK"]
+        with mock.patch.object(MOD, "dispatch_input_probe_cdp", return_value=True) as disp_mock:
+            ok = MOD.maybe_dispatch_input_probe(
+                profile="d3d11-minigame",
+                interactive=False,
+                done_count=0,
+                console_lines=console_lines,
+                round_console_start=0,
+                injected_attempts=injected_attempts,
+                last_push_count_by_round={},
+                not_ready_logged_rounds=set(),
+                cdp_session=cdp,
+                page=page,
+                last_dispatch_ts_by_round={1: 100.0},
+                minigame_phase_by_round=minigame_phase_by_round,
+                max_attempts=8,
+                now_fn=lambda: 100.5,
+            )
+        self.assertTrue(ok)
+        self.assertEqual(injected_attempts[1], 1)
+        self.assertEqual(minigame_phase_by_round[1], "exit")
+        disp_mock.assert_called_once_with(cdp, page, profile="d3d11-minigame", minigame_phase="exit")
+
 
 if __name__ == "__main__":
     unittest.main()

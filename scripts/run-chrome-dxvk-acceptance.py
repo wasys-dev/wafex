@@ -2503,15 +2503,6 @@ def maybe_dispatch_input_probe(
         return False
     cur_round = (done_count + 1) if isinstance(done_count, int) else 1
     cur_attempts = injected_attempts.get(cur_round, 0)
-    if not should_retry_input_probe(
-        console_lines,
-        round_console_start,
-        cur_attempts,
-        max_attempts,
-        interactive=interactive,
-        profile=profile,
-    ):
-        return False
     minigame_phase = (
         ("exit" if has_minigame_input_changed(console_lines, round_console_start) else "gameplay")
         if profile == "d3d11-minigame"
@@ -2523,6 +2514,18 @@ def maybe_dispatch_input_probe(
         and minigame_phase_by_round is not None
         and minigame_phase_by_round.get(cur_round) != "exit"
     )
+    if phase_transitioned:
+        cur_attempts = 0
+        injected_attempts[cur_round] = 0
+    if not should_retry_input_probe(
+        console_lines,
+        round_console_start,
+        cur_attempts,
+        max_attempts,
+        interactive=interactive,
+        profile=profile,
+    ):
+        return False
     get_now = now_fn if callable(now_fn) else time.monotonic
     now = float(get_now())
     if cur_attempts > 0 and not phase_transitioned and last_dispatch_ts_by_round is not None:
@@ -2542,13 +2545,14 @@ def maybe_dispatch_input_probe(
                 last_dispatch_ts_by_round[cur_round] = now
             if minigame_phase_by_round is not None and minigame_phase:
                 minigame_phase_by_round[cur_round] = minigame_phase
+            phase_suffix = f" phase={minigame_phase}" if minigame_phase else ""
             print(
                 f"INPUT_PROBE_CDP_DISPATCHED round={cur_round} "
                 f"attempt={next_attempts} "
                 f"pushCount={push_count} "
                 f"pushDelta={(push_count - prev_push) if isinstance(push_count, int) else 'na'} "
                 f"ringCount={ring_count} "
-                f"hasWayland={inp_diag.get('hasWaylandCompositor')}",
+                f"hasWayland={inp_diag.get('hasWaylandCompositor')}{phase_suffix}",
                 flush=True,
             )
             return True
