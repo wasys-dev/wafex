@@ -20,7 +20,19 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#if defined(ARCHITECTURE_wasm64)
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+#endif
+
 namespace {
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
+
 constexpr std::size_t LinuxSockaddrStorageSize = FEX::HLE::kGuestSockaddrStorageSize;
 
 static_assert(sizeof(sockaddr_storage) == LinuxSockaddrStorageSize);
@@ -238,6 +250,9 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRecvFrom(FEXCore::Core::C
   // No guest-memory guard spans this potentially blocking call. If the guest
   // mapping changes after preflight, the packet may be consumed before a copy
   // back reports EFAULT.
+  if ((Flags & MSG_DONTWAIT) == 0) {
+    FlushDeferredHostSignalMask();
+  }
   const ssize_t Result = ::recvfrom(FD, HostBuffer, Amount, Flags, HostAddressPointer, Sockaddr != 0 ? &HostAddressLength : nullptr);
   if (Result < 0) {
     return ErrorResult(errno);
@@ -311,6 +326,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestAccept4(FEXCore::Core::Cp
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   sockaddr_storage HostAddress {};
   socklen_t HostLength = sizeof(HostAddress);
+  FlushDeferredHostSignalMask();
   const int AcceptedFD =
     ::accept4(FD, Sockaddr != 0 ? reinterpret_cast<sockaddr*>(&HostAddress) : nullptr, Sockaddr != 0 ? &HostLength : nullptr, Flags);
   if (AcceptedFD < 0) {
@@ -371,6 +387,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestConnect(FEXCore::Core::Cp
     return ErrorResult(AddressError);
   }
 
+  FlushDeferredHostSignalMask();
   if (::connect(FD, reinterpret_cast<const sockaddr*>(&HostAddress), HostLength) < 0) {
     return ErrorResult(errno);
   }
