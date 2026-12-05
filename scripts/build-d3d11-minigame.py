@@ -194,6 +194,7 @@ def main() -> None:
         "defines": defines,
         "markers": [
             "MINIGAME_READY_OK",
+            "MINIGAME_FRAME_STATE=",
             "MINIGAME_INPUT_CHANGED_FRAME_OK",
             "MINIGAME_EXIT_OK",
         ],
