@@ -796,6 +796,7 @@ void mainCRTStartup(void) {
   ID3D11Device* dev = NULL;
   ID3D11DeviceContext* ctx = NULL;
   UINT fl = 0;
+  print_stage("WOW64_D3D11_STAGE=calling_create_device", 39u, (uint32_t)(GetTickCount() - start_tick));
   HRESULT hr = pD3D11CreateDevice(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
   if (hr < 0) {
     hr = pD3D11CreateDevice(NULL, 5u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
@@ -881,6 +882,7 @@ void mainCRTStartup(void) {
   UINT fl = 0;
   int is_warp = 0;
   HRESULT hr = (HRESULT)0x80004005u;
+  print_stage("WOW64_D3D11_STAGE=calling_create_device", 39u, (uint32_t)(GetTickCount() - start_tick));
   if (pCreateDev) {
     hr = pCreateDev(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
     if (hr < 0 || !dev || !ctx) {
