@@ -2923,6 +2923,36 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("frame_diff: ok=`True`, differingPixels=`320`, readyNonZero=`400`, inputChangedNonZero=`450`", md)
         self.assertIn("webgpu validation error on copyTextureToBuffer", md)
 
+    def test_gpu_trace_summary_and_src_zero_warning_markdown(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] [fex-gpu-trace] clearColor img=7",
+                    "[+ 10.001s] [fex-gpu-trace] beginRenderPass rp=1",
+                    "[+ 10.002s] [fex-gpu-trace] draw vtx=6",
+                    "[+ 10.003s] [fex-gpu-trace] copyImageToBuffer src=7",
+                    "[+ 10.004s] [fex-gpu-trace] present sc=1 slot=0 scImg=7 dirty=false src=0",
+                    "[+ 10.005s] [fex-gpu-trace] present sc=1 slot=1 scImg=8 dirty=true src=8",
+                ]
+            )
+        )
+        gts = rep["gpu_trace_summary"]
+        self.assertIsNotNone(gts)
+        self.assertEqual(gts["total_entries"], 6)
+        self.assertEqual(gts["presents"], 2)
+        self.assertEqual(gts["src_zero_presents"], 1)
+        self.assertEqual(gts["dirty_false_presents"], 1)
+        self.assertEqual(gts["begin_render_pass"], 1)
+        self.assertEqual(gts["draws"], 1)
+        self.assertEqual(gts["copy_image_to_buffer"], 1)
+        self.assertEqual(gts["clear_color"], 1)
+        self.assertEqual(gts["warning"], "WARNING: VK_QUEUE_PRESENT with src=0 (count=1)")
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### GPU Trace Summary", md)
+        self.assertIn("presents=`2`, src_zero_presents=`1`, dirty_false_presents=`1`", md)
+        self.assertIn("WARNING: VK_QUEUE_PRESENT with src=0 (count=1)", md)
+
 
 if __name__ == "__main__":
     unittest.main()

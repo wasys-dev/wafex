@@ -77,6 +77,50 @@ RE_FEX_JIT_TRAP = re.compile(r"\[fex-jit-trap\]\s+(.*)")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
 RE_GPU_ERROR_LINE = re.compile(r"(?:\[fex-gpu-error\]|\[fex-gpu-service\]\s+uncapturederror:|GPU_ERROR_LIVE:)\s*(.+)")
+RE_GPU_TRACE_LINE = re.compile(r"\[fex-gpu-trace\]\s*(.+)")
+
+
+def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
+    if not trace_lines:
+        return None
+    presents = 0
+    src_zero_presents = 0
+    dirty_false_presents = 0
+    begin_render_pass = 0
+    draws = 0
+    copy_image_to_buffer = 0
+    clear_color = 0
+    for entry in trace_lines:
+        if "present" in entry or "VK_QUEUE_PRESENT" in entry:
+            presents += 1
+            kv = parse_kv_fields(entry)
+            if kv.get("src") == "0":
+                src_zero_presents += 1
+            if kv.get("dirty", "").lower() in ("false", "0"):
+                dirty_false_presents += 1
+        if "beginRenderPass" in entry or "VK_CMD_BEGIN_RENDER_PASS" in entry:
+            begin_render_pass += 1
+        if re.search(r"\bdraw\b", entry) or "VK_CMD_DRAW" in entry:
+            draws += 1
+        if "copyImageToBuffer" in entry or "VK_CMD_COPY_IMAGE_TO_BUFFER" in entry:
+            copy_image_to_buffer += 1
+        if "clearColor" in entry or "VK_CMD_CLEAR_COLOR_IMAGE" in entry:
+            clear_color += 1
+    return {
+        "total_entries": len(trace_lines),
+        "presents": presents,
+        "src_zero_presents": src_zero_presents,
+        "dirty_false_presents": dirty_false_presents,
+        "begin_render_pass": begin_render_pass,
+        "draws": draws,
+        "copy_image_to_buffer": copy_image_to_buffer,
+        "clear_color": clear_color,
+        "warning": (
+            f"WARNING: VK_QUEUE_PRESENT with src=0 (count={src_zero_presents})"
+            if src_zero_presents > 0
+            else None
+        ),
+    }
 RE_WGSL_GPU_WARN = re.compile(
     r"(?:\[(?:vulkan-webgpu|fex-webgpu|fex-gpu-worker)\].*\b(?:warn|warning|error|fail)\b|\bWGSL\b.*\b(?:warn|warning|error|fail)\b|validation error)",
     re.IGNORECASE,
@@ -524,6 +568,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     canvas_live_samples: list[dict[str, Any]] = []
     gpu_errors_counts: dict[str, int] = defaultdict(int)
     gpu_error_total = 0
+    gpu_trace_lines: list[str] = []
     seen_minigame_telemetry = False
     sigmask_processes = 0
     sigmask_lazy_skipped = 0
@@ -721,6 +766,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     if isinstance(parsed_acc.get("minigame_frame_diff"), dict):
                         minigame_frame_diff = dict(parsed_acc["minigame_frame_diff"])
                         seen_minigame_telemetry = True
+                    if isinstance(parsed_acc.get("gpu_trace"), list) and not gpu_trace_lines:
+                        gpu_trace_lines.extend(str(x) for x in parsed_acc["gpu_trace"])
             except json.JSONDecodeError:
                 pass
         if m := RE_WINESERVER_MODE.search(line):
@@ -1270,6 +1317,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             ge_msg = m.group(1).strip() or line.strip()
             gpu_errors_counts[ge_msg] += 1
             gpu_error_total += 1
+        if m := RE_GPU_TRACE_LINE.search(line):
+            gpu_trace_lines.append(m.group(1).strip())
         if m := RE_WGSL_GPU_WARN.search(line):
             wgsl_gpu_warnings += 1
         if RE_WASM_TRAP_HEADER.search(line):
@@ -2021,6 +2070,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "d3d11_minigame": d3d11_minigame_summary,
         "minigame": d3d11_minigame_summary,
         "canvas_live_samples": canvas_live_samples or None,
+        "gpu_trace_summary": summarize_gpu_trace_lines(gpu_trace_lines),
         "gpu_errors": (
             {
                 "total_count": gpu_error_total,
@@ -2324,6 +2374,8 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
         report["minigame"] = mg_dst
         if isinstance(report.get("d3d11_minigame"), dict):
             report["d3d11_minigame"]["frame_diff"] = dict(data["minigame_frame_diff"])
+    if isinstance(data.get("gpu_trace"), list) and not report.get("gpu_trace_summary"):
+        report["gpu_trace_summary"] = summarize_gpu_trace_lines([str(x) for x in data["gpu_trace"]])
 
     cc_sum = data.get("codeCacheSummary")
     if isinstance(cc_sum, dict):
@@ -3104,6 +3156,18 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
         for item in ge.get("errors") or []:
             lines.append(f"| {item['count']} | `{item['message']}` |")
+    if report.get("gpu_trace_summary"):
+        gts = report["gpu_trace_summary"]
+        lines += [
+            "",
+            "### GPU Trace Summary",
+            f"- entries=`{gts.get('total_entries', 0)}`, presents=`{gts.get('presents', 0)}`, "
+            f"src_zero_presents=`{gts.get('src_zero_presents', 0)}`, dirty_false_presents=`{gts.get('dirty_false_presents', 0)}`, "
+            f"beginRenderPass=`{gts.get('begin_render_pass', 0)}`, draws=`{gts.get('draws', 0)}`, "
+            f"copyImageToBuffer=`{gts.get('copy_image_to_buffer', 0)}`, clearColor=`{gts.get('clear_color', 0)}`",
+        ]
+        if gts.get("warning"):
+            lines.append(f"- {gts['warning']}")
     if report.get("canvas_live_samples"):
         cls_list = report["canvas_live_samples"]
         lines += [
