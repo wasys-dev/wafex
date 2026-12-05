@@ -1302,6 +1302,57 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             self.assertFalse(fail_sum["ok"])
             self.assertTrue(any("minigame_frame_diff failed" in f for f in fail_reasons), fail_reasons)
 
+    def test_gpu_trace_lines_gpu_status_and_acceptance_table_fields(self) -> None:
+        trace_lines = [
+            "[fex-gpu-trace] beginRenderPass target=sc0",
+            "[fex-gpu-trace] draw count=6",
+            "[fex-gpu-trace] present sc=1 slot=0 scImg=2 dirty=true src=2",
+        ]
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "gpu_status": "gpu=webgpu:swiftshader presents=4 (640x480)",
+                "canvas_non_zero": 4096,
+                "gpu_trace_lines": trace_lines,
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                        "gpu_presents_delta": 2,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "pixel_check": {"ok": True, "nonBgCount": 512},
+                        "minigame_frame_diff": {"ok": True, "differingPixels": 320, "readyNonZero": 500, "inputChangedNonZero": 520, "width": 64, "height": 64},
+                        "console_text": (
+                            "MINIGAME_READY_OK\n"
+                            "[fex-gpu-error] Validation error\n"
+                            "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                            "MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff00ff00,changed:1\n"
+                            "MINIGAME_FRAME_STATE=px:0.20,py:0.00,score:1\n"
+                            "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
+                            "MINIGAME_EXIT_OK\n"
+                        ),
+                    }
+                ],
+            },
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+            require_gpu_presents=None,
+            mode="accept",
+            profile="d3d11-minigame",
+            gpu_trace=True,
+        )
+        self.assertTrue(ok, fails)
+        self.assertEqual(summary["gpu_status"], "gpu=webgpu:swiftshader presents=4 (640x480)")
+        self.assertEqual(summary["gpu_trace_lines"], trace_lines)
+        self.assertEqual(summary["gpu_trace_count"], 3)
+        table = MOD.format_acceptance_table(summary)
+        self.assertIn("minigame_diff=320", table)
+        self.assertIn("gpu_errors=1", table)
+        self.assertIn("gpu_trace=3", table)
+
 
 if __name__ == "__main__":
     unittest.main()

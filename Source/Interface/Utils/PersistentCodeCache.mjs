@@ -282,7 +282,7 @@ export function createPersistentCodeCache({
   compileModule = DEFAULT_COMPILE_MODULE,
   gcNudger = null,
   idleModuleEvictMs = 60_000,
-  rehydrateStaleMs = 5_000,
+  rehydrateStaleMs = 15_000,
   now = null,
 } = {}) {
   const canUseCompileScratch = compileModule === DEFAULT_COMPILE_MODULE;
@@ -881,7 +881,7 @@ export function createPersistentCodeCache({
 
   const MAX_REHYDRATE_ATTEMPTS = 32;
   const staleRehydrateMs =
-    Number.isFinite(rehydrateStaleMs) && rehydrateStaleMs > 0 ? rehydrateStaleMs : 5_000;
+    Number.isFinite(rehydrateStaleMs) && rehydrateStaleMs > 0 ? rehydrateStaleMs : 15_000;
   let readySettled = false;
   let rehydrateInFlight = false;
   let rehydrateGen = 0;
@@ -941,8 +941,14 @@ export function createPersistentCodeCache({
     rehydrateInFlight = true;
     rehydrateStartedAt = nowTime;
     rehydrateAttempts += 1;
+    const rehydrateInfo = {
+      rehydrate: true,
+      hydratedEntries,
+      rowCount: hydrateDebug.rowCount,
+      modCount: hydrateDebug.modCount,
+    };
     void Promise.resolve()
-      .then(() => hydrateFromHost())
+      .then(() => hydrateFromHost(rehydrateInfo))
       .then((res) => {
         if (!closed && rehydrateGen === gen) {
           if (applyHostResult(res) > 0) {

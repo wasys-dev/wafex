@@ -1197,3 +1197,116 @@ test("PersistentCodeCache shares lazily materialized modules to host pool and si
   await worker1.close();
   await worker2.close();
 });
+
+test("PersistentCodeCache passes rehydrate metadata to hydrateFromHost and low-hydration worker absorbs post-rebuild packed entries", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const { execFileSync } = await import("node:child_process");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const packRows = (rows) => {
+    const enc = new TextEncoder();
+    const encoded = rows.map((r) => ({
+      hashBytes: enc.encode(r.hash),
+      bytes: r.bytes,
+    }));
+    let totalBytes = 16;
+    for (const r of encoded) {
+      totalBytes = (totalBytes + 12 + r.hashBytes.byteLength + r.bytes.byteLength + 3) & ~3;
+    }
+    const sab = new SharedArrayBuffer(totalBytes);
+    const dv = new DataView(sab);
+    const u8 = new Uint8Array(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, encoded.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of encoded) {
+      dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, r.bytes.byteLength, true);
+      off += 12;
+      u8.set(r.hashBytes, off);
+      off += r.hashBytes.byteLength;
+      u8.set(r.bytes, off);
+      off = (off + r.bytes.byteLength + 3) & ~3;
+    }
+    return sab;
+  };
+
+  const initialMods = Array.from({ length: 399 }, (_, i) => makeMod(50000 + i));
+  const initialSab = packRows(initialMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+  const rebuiltMods = Array.from({ length: 2400 }, (_, i) => makeMod(50000 + i));
+  const rebuiltSab = packRows(rebuiltMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+
+  const seenInfos = [];
+  let hostRebuilt = false;
+  const cache = createPersistentCodeCache({
+    maxEntries: 24576,
+    hydrateFromHost: async (info) => {
+      seenInfos.push(info ?? null);
+      if (!hostRebuilt) {
+        return { sharedBuffer: initialSab, count: initialMods.length };
+      }
+      return { sharedBuffer: rebuiltSab, count: rebuiltMods.length };
+    },
+  });
+
+  await cache.ready;
+  assert.equal(seenInfos[0], null);
+  assert.equal(cache.getStats().hydratedEntries, 399);
+
+  hostRebuilt = true;
+  for (let i = 0; i < 32; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(seenInfos.length, 2);
+  assert.deepEqual(seenInfos[1], {
+    rehydrate: true,
+    hydratedEntries: 399,
+    rowCount: 399,
+    modCount: 0,
+  });
+  const st = cache.getStats();
+  assert.equal(st.rehydrateAttempts, 1);
+  assert.equal(st.rehydrateHits, 1);
+  assert.equal(st.hydratedEntries, rebuiltMods.length);
+  assert.ok(cache.getOrCompile(rebuiltMods[2000]) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().hits, 1);
+  await cache.close();
+
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const script = path.join(root, "scripts", "build-private-code-arena-runtime.py");
+  const pyOut = execFileSync(
+    "python3",
+    [
+      "-c",
+      `import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(script)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = '''switch (message.type) {
+                        case "worker_exit": {
+                            break;
+                        }
+}'''
+i1, ch1 = m.patch_compiled_index_js(stub)
+i2, ch2 = m.patch_compiled_index_js(i1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": i1 == i2,
+    "hasRehydrateRebuild": "message.rehydrate === true && fastPacked.dirtyOps >= 1024" in i1,
+}))`,
+    ],
+    { encoding: "utf8" },
+  );
+  const res = JSON.parse(pyOut);
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.hasRehydrateRebuild, true);
+});

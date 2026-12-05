@@ -1180,6 +1180,12 @@ def main() -> None:
         help="Inject export FEX_WASM_TRACE_SPIN=\"${FEX_WASM_TRACE_SPIN:-1}\" into /usr/local/bin/wine-x11-run.",
     )
     parser.add_argument(
+        "--runner-timeout",
+        type=int,
+        default=None,
+        help="Optional guest runner timeout in seconds (60..7200) written to /etc/dxvk-runner-timeout.",
+    )
+    parser.add_argument(
         "--wineserver-wasm64",
         type=Path,
         help="Inject replacement wineserver64 (Wasm \\0asm or ELF) after backing up existing /usr/lib/wine/wineserver64.",
@@ -1263,6 +1269,8 @@ def main() -> None:
     )
     parser.add_argument("--json-out", type=Path, help="Optional JSON summary output path.")
     args = parser.parse_args()
+    if args.runner_timeout is not None and (args.runner_timeout < 60 or args.runner_timeout > 7200):
+        parser.error("--runner-timeout must be between 60 and 7200")
     negative_mode = args.negative or ("no-draw" if args.no_draw else None)
 
     base_path = args.base.resolve(strict=True)
@@ -1608,6 +1616,12 @@ def main() -> None:
                 verified_entries.append(
                     write_and_verify_file(out_path, profile_file, "/etc/dxvk-runner-profile", "0100644")
                 )
+            if args.runner_timeout is not None:
+                timeout_file = tmp_dir / "dxvk-runner-timeout"
+                timeout_file.write_text(f"{args.runner_timeout}\n", encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, timeout_file, "/etc/dxvk-runner-timeout", "0100644")
+                )
             if fast_fontconfig:
                 fc_file = tmp_dir / "fonts.conf"
                 fc_file.write_text(FAST_FONTCONFIG_XML, encoding="utf-8")
@@ -1847,6 +1861,7 @@ def main() -> None:
 
     planned_writes = (
         (["/etc/dxvk-runner-profile"] if args.profile else [])
+        + (["/etc/dxvk-runner-timeout"] if args.runner_timeout is not None else [])
         + (["/etc/fonts/fonts.conf"] if fast_fontconfig else [])
         + ([WINE_X11_RUN_TARGET] if fast_wine_x11 else [])
         + ([ASOUND_CONF_TARGET] if audio_alsa else [])
@@ -1870,6 +1885,7 @@ def main() -> None:
         "fastBoot": bool(args.fast_boot),
         "appWinedebug": args.app_winedebug,
         "appTraceSpin": bool(args.app_trace_spin),
+        "runnerTimeoutSec": args.runner_timeout,
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,
         "waylandGuestThunk": str(wayland_thunk_src) if wayland_thunk_src is not None else None,
         "includeWow64": include_wow64,

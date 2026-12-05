@@ -1227,7 +1227,7 @@ const get_shared_code_cache = () => {
                 maxEntries: 24576,
                 maxTotalBytes: 192 * 1024 * 1024,
                 hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
-                    ? () => new Promise((resolve) => {
+                    ? (info) => new Promise((resolve) => {
                         let ch = null;
                         let timer;
                         let settled = false;
@@ -1252,9 +1252,6 @@ const get_shared_code_cache = () => {
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
                                 const compiledModules = d?.compiledModules ?? null;
-                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
-                                    shared_code_cache.hydrateCompiledModules(compiledModules);
-                                }
                                 if (d?.sharedBuffer) {
                                     finish({ sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules });
                                 }
@@ -1265,7 +1262,7 @@ const get_shared_code_cache = () => {
                                     finish(compiledModules ? { compiledModules } : null);
                                 }
                             };
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, rehydrate: Boolean(info?.rehydrate), knownCount: Number.isFinite(info?.hydratedEntries) ? info.hydratedEntries : 0, port: ch.port2 }, [ch.port2]);
                         }
                         catch {
                             finish(null);
@@ -1581,7 +1578,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
         patched = patched.replace(
             "                onPersist: (batch) => {",
             """                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
-                    ? () => new Promise((resolve) => {
+                    ? (info) => new Promise((resolve) => {
                         let ch = null;
                         let timer;
                         let settled = false;
@@ -1606,9 +1603,6 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
                                 const compiledModules = d?.compiledModules ?? null;
-                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
-                                    shared_code_cache.hydrateCompiledModules(compiledModules);
-                                }
                                 if (d?.sharedBuffer) {
                                     finish({ sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules });
                                 }
@@ -1619,7 +1613,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                                     finish(compiledModules ? { compiledModules } : null);
                                 }
                             };
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, rehydrate: Boolean(info?.rehydrate), knownCount: Number.isFinite(info?.hydratedEntries) ? info.hydratedEntries : 0, port: ch.port2 }, [ch.port2]);
                         }
                         catch {
                             finish(null);
@@ -1657,7 +1651,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                     })
                     : null,"""
     new_hoisted_hydrate = """                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
-                    ? () => new Promise((resolve) => {
+                    ? (info) => new Promise((resolve) => {
                         let ch = null;
                         let timer;
                         let settled = false;
@@ -1682,9 +1676,6 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                             ch.port1.onmessage = (ev) => {
                                 const d = ev?.data;
                                 const compiledModules = d?.compiledModules ?? null;
-                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
-                                    shared_code_cache.hydrateCompiledModules(compiledModules);
-                                }
                                 if (d?.sharedBuffer) {
                                     finish({ sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules });
                                 }
@@ -1695,7 +1686,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                                     finish(compiledModules ? { compiledModules } : null);
                                 }
                             };
-                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, rehydrate: Boolean(info?.rehydrate), knownCount: Number.isFinite(info?.hydratedEntries) ? info.hydratedEntries : 0, port: ch.port2 }, [ch.port2]);
                         }
                         catch {
                             finish(null);
@@ -2064,7 +2055,7 @@ def _upgrade_index_audio_registry(text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "message.rehydrate === true" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2330,6 +2321,7 @@ def patch_compiled_index_js(index_text):
                                                 || ((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)
                                                 || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
                                                 || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
+                                                || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 24576)
                                                 || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
                                             if (needRebuild) {
                                                 const packHostCacheRows = (rowList) => {
@@ -2553,6 +2545,7 @@ def patch_compiled_index_js(index_text):
                                             || ((mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 1024)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
+                                            || (message.rehydrate === true && fastPacked.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 24576)
                                             || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
                                         if (!needRebuild) {
                                             hStats.sharedHits += 1;

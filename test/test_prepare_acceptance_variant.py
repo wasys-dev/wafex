@@ -625,6 +625,69 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn("ntdll.dll", ls_syswow.stdout)
             self.assertIn("kernel32.dll", ls_syswow.stdout)
 
+    def test_runner_timeout_validation_dry_run_and_ext4_injection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            out_img = td_p / "out.ext4"
+
+            for bad_val in ("59", "7201"):
+                bad_res = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT_PATH),
+                        "--base", str(base_img),
+                        "--output", str(out_img),
+                        "--runner-timeout", bad_val,
+                        "--dry-run",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(bad_res.returncode, 0)
+                self.assertIn("--runner-timeout must be between 60 and 7200", bad_res.stderr)
+
+            dry_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--fast-boot",
+                    "--runner-timeout", "1800",
+                    "--dry-run",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            dry_summary = json.loads(dry_res.stdout)
+            self.assertEqual(dry_summary["runnerTimeoutSec"], 1800)
+            self.assertIn("/etc/dxvk-runner-timeout", dry_summary["plannedWrites"])
+
+            real_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--fast-boot",
+                    "--runner-timeout", "1800",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            real_summary = json.loads(real_res.stdout)
+            self.assertEqual(real_summary["runnerTimeoutSec"], 1800)
+            cat_res = subprocess.run(
+                ["debugfs", "-R", "cat /etc/dxvk-runner-timeout", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cat_res.stdout.strip(), "1800")
+
 
 if __name__ == "__main__":
     unittest.main()

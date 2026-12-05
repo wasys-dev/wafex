@@ -5426,3 +5426,34 @@ test("run-chrome-dxvk-acceptance.py evaluate_acceptance fails when minigame_fram
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py surfaces gpu_status, gpu_trace_lines, minigame_diff, and gpu_errors in ACCEPTANCE_TABLE", () => {
+  const py = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+lines = mod.extract_gpu_trace_lines("ok\\n[fex-gpu-trace] draw 1\\n[fex-gpu-trace] present sc=1\\n")
+assert lines == ["[fex-gpu-trace] draw 1", "[fex-gpu-trace] present sc=1"], lines
+
+tbl = mod.format_acceptance_table({
+    "ok": True,
+    "mode": "accept",
+    "profile": "d3d11-minigame",
+    "expect_negative": None,
+    "negative_matched": False,
+    "rounds_count": 1,
+    "gpu_presents": 4,
+    "failures": [],
+    "minigame_frame_diff": {"ok": True, "differingPixels": 240},
+    "gpu_errors": ["[fex-gpu-error] e1", "[fex-gpu-error] e2"],
+    "rounds": [],
+})
+assert "minigame_diff=240" in tbl, tbl
+assert "gpu_errors=2" in tbl, tbl
+print("W254_TABLE_FIELDS_OK")
+`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert.match(out, /W254_TABLE_FIELDS_OK/);
+});
