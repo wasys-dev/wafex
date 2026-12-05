@@ -85,6 +85,8 @@ RE_WINE_LOADDLL_PATH = re.compile(r'(?:L)?"([^"]+)"')
 RE_WINE_ERR = re.compile(r"\b[0-9a-fA-F]{4}:err:([^\s:]+):([^\s]+)\s*(.*)")
 RE_WINE_SEH = re.compile(r"\b[0-9a-fA-F]{4}:trace:seh:([^\s]+)\s*(.*)")
 RE_WINE_VULKAN = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|fixme|err):vulkan:([^\s]+)\s*(.*)")
+RE_WINE_FONT_TRACE = re.compile(r"\b[0-9a-fA-F]{4}:trace:font:([^\s]+)\s*(.*)")
+RE_WINE_FONT_UNIX_PATH = re.compile(r'((?:/[^\s"\',;)]+)+)')
 RE_WINE_TRACE_LINE = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|err|fixme|warn):[^\s:]+:[^\s]+\s*.*")
 RE_APP_WINE_CHAN = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|fixme|err|warn):(font|x11drv):([^\s]+)")
 RE_APP_SPLIT_TOK = re.compile(r"\b(SPLIT_[A-Z0-9_]+)\b")
@@ -496,6 +498,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wine_seh_count = 0
     wine_vulkan_count = 0
     wine_last_trace: str | None = None
+    trace_font_lines = 0
+    unix_face_create_total = 0
+    unix_face_create_unique_set: set[str] = set()
+    add_unix_face_count = 0
+    glyph_metrics_count = 0
+    font_dir_counts: dict[str, int] = defaultdict(int)
     app_phase_all_events: list[dict[str, Any]] = []
     app_phase_user32_events: list[dict[str, Any]] = []
     in_user32_load_scope = False
@@ -896,6 +904,30 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             wine_last_trace = line.strip()
         elif RE_WINE_TRACE_LINE.search(line):
             wine_last_trace = line.strip()
+
+        if m := RE_WINE_FONT_TRACE.search(line):
+            font_fn = m.group(1)
+            font_detail = m.group(2).strip()
+            trace_font_lines += 1
+            font_fn_lower = font_fn.lower()
+            font_detail_lower = font_detail.lower()
+            if "unix_face_create" in font_fn_lower or "unix_face_create" in font_detail_lower:
+                unix_face_create_total += 1
+            if "add_unix_face" in font_fn_lower or "add_unix_face" in font_detail_lower:
+                add_unix_face_count += 1
+            if "glyph_metrics" in font_fn_lower or "glyph_metrics" in font_detail_lower:
+                glyph_metrics_count += 1
+            font_path: str | None = None
+            if pm := RE_WINE_LOADDLL_PATH.search(font_detail):
+                font_path = pm.group(1)
+            elif um := RE_WINE_FONT_UNIX_PATH.search(font_detail):
+                font_path = um.group(1)
+            if "unix_face_create" in font_fn_lower or "unix_face_create" in font_detail_lower:
+                unix_face_create_unique_set.add(font_path or font_detail)
+            if font_path and "/" in font_path.replace("\\", "/"):
+                norm_fp = font_path.replace("\\", "/")
+                font_dir = norm_fp.rsplit("/", 1)[0] or "/"
+                font_dir_counts[font_dir] += 1
 
         if ts_s is not None and "[APP]" in line:
             app_payload = line.split("[APP]", 1)[1].strip()
@@ -1507,6 +1539,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         or wine_first_error is not None
         or wine_last_trace is not None
         or wow64_fail_markers
+        or trace_font_lines > 0
     ):
         if wine_first_error is None and wow64_fail_markers:
             wine_first_error = wow64_fail_markers[0]
@@ -1519,6 +1552,21 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "vulkan_count": wine_vulkan_count,
             "fail_markers": wow64_fail_markers,
             "last_trace": wine_last_trace,
+            "font_stats": (
+                {
+                    "trace_font_lines": trace_font_lines,
+                    "unix_face_create_total": unix_face_create_total,
+                    "unix_face_create_unique": len(unix_face_create_unique_set),
+                    "add_unix_face_count": add_unix_face_count,
+                    "glyph_metrics_count": glyph_metrics_count,
+                    "top_font_dirs": [
+                        {"dir": d, "count": c}
+                        for d, c in sorted(font_dir_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+                    ],
+                }
+                if trace_font_lines > 0
+                else None
+            ),
         }
 
     app_phase_intervals_summary: dict[str, Any] | None = None
@@ -2708,6 +2756,25 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- fail_markers: `{', '.join(wd['fail_markers'])}`")
         if wd.get("last_trace"):
             lines.append(f"- last_trace: `{wd['last_trace']}`")
+        fs = wd.get("font_stats")
+        if isinstance(fs, dict) and (fs.get("trace_font_lines") or 0) > 0:
+            lines += [
+                "",
+                "#### Wine Font Init Stats",
+                f"- trace_font_lines=`{fs.get('trace_font_lines', 0)}`, "
+                f"unix_face_create_total=`{fs.get('unix_face_create_total', 0)}`, "
+                f"unix_face_create_unique=`{fs.get('unix_face_create_unique', 0)}`, "
+                f"add_unix_face_count=`{fs.get('add_unix_face_count', 0)}`, "
+                f"glyph_metrics_count=`{fs.get('glyph_metrics_count', 0)}`",
+            ]
+            top_dirs = fs.get("top_font_dirs") or []
+            if top_dirs:
+                lines += [
+                    "| font_dir | count |",
+                    "| --- | ---: |",
+                ]
+                for fd in top_dirs:
+                    lines.append(f"| `{fd['dir']}` | {fd['count']} |")
     if report.get("app_phase_intervals"):
         api = report["app_phase_intervals"]
         lines += [
