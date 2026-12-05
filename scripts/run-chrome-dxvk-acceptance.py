@@ -123,6 +123,20 @@ WOW64_MODE_MARKERS: dict[str, str] = {
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
 _DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64|SPLIT_WIN|MINIGAME)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
+_MINIGAME_FRAME_STATE_RE = re.compile(r"\bMINIGAME_FRAME_STATE=([^\s]+)")
+
+
+def extract_minigame_frame_states(text: str) -> list[str]:
+    """Extract ordered MINIGAME_FRAME_STATE=<state> tokens from console/log text."""
+    states: list[str] = []
+    for ln in text.splitlines():
+        if "DXVK_RUNNER_START" in ln:
+            continue
+        for m in _MINIGAME_FRAME_STATE_RE.finditer(ln):
+            st = m.group(1).strip()
+            if st:
+                states.append(st)
+    return states
 _WINESERVER_EXITED_RE = re.compile(
     r"\bDXVK_WINESERVER_EXITED(?:\s+status=(-?\d+)(?:\s+phase=([A-Za-z0-9_-]+))?|=([^\s,;]+))?"
 )
@@ -584,6 +598,15 @@ def _evaluate_single_round(
     for marker in _find_missing_markers(required_markers, r_markers, r_console, profile):
         failures.append(f"{prefix}missing required marker: {marker}")
 
+    if profile == "d3d11-minigame" and mode == "accept":
+        raw_states = r.get("minigame_frame_states")
+        r_states = [str(s).strip() for s in raw_states if str(s).strip()] if isinstance(raw_states, list) else extract_minigame_frame_states(r_console)
+        distinct_states = list(dict.fromkeys(r_states))
+        if len(distinct_states) < 2:
+            failures.append(
+                f"{prefix}d3d11-minigame requires >= 2 distinct MINIGAME_FRAME_STATE= states, got {len(distinct_states)} ({distinct_states!r})"
+            )
+
     r_presents = r.get("gpu_presents_delta")
     if not isinstance(r_presents, int) or isinstance(r_presents, bool) or r_presents < require_gpu_presents:
         failures.append(f"{prefix}gpu_presents_delta={r_presents!r} < required {require_gpu_presents}")
@@ -828,6 +851,15 @@ def evaluate_acceptance(
         for marker in _find_missing_markers(effective_markers, marker_set, combined_text, profile):
             failures.append(f"missing required marker: {marker}")
 
+        if profile == "d3d11-minigame" and mode == "accept":
+            raw_states = payload.get("minigame_frame_states")
+            top_states = [str(s).strip() for s in raw_states if str(s).strip()] if isinstance(raw_states, list) else extract_minigame_frame_states(combined_text)
+            distinct_states = list(dict.fromkeys(top_states))
+            if len(distinct_states) < 2:
+                failures.append(
+                    f"d3d11-minigame requires >= 2 distinct MINIGAME_FRAME_STATE= states, got {len(distinct_states)} ({distinct_states!r})"
+                )
+
         gpu_status = payload.get("gpu_status")
         gpu_presents = parse_gpu_presents(
             gpu_status if isinstance(gpu_status, str) else None,
@@ -927,6 +959,22 @@ def evaluate_acceptance(
     eff_wow64_mode = wow64_mode or (payload.get("wow64_mode") if isinstance(payload.get("wow64_mode"), str) else None)
     if eff_wow64_mode:
         summary["wow64_mode"] = eff_wow64_mode
+    if profile == "d3d11-minigame":
+        all_states: list[str] = []
+        if isinstance(rounds, list) and rounds:
+            for r in rounds:
+                if isinstance(r, dict):
+                    if isinstance(r.get("minigame_frame_states"), list):
+                        all_states.extend(str(s).strip() for s in r["minigame_frame_states"] if str(s).strip())
+                    else:
+                        all_states.extend(extract_minigame_frame_states(str(r.get("console_text") or "")))
+        if not all_states:
+            if isinstance(payload.get("minigame_frame_states"), list):
+                all_states.extend(str(s).strip() for s in payload["minigame_frame_states"] if str(s).strip())
+            else:
+                top_text = f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}"
+                all_states.extend(extract_minigame_frame_states(top_text))
+        summary["minigame_frame_states"] = list(dict.fromkeys(all_states))
     eff_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
     if eff_ws_mode:
         summary["wineserver_mode"] = eff_ws_mode
