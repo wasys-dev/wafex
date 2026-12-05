@@ -443,6 +443,12 @@ typedef struct {
   float target_y;
   uint32_t target_color_idx;
   uint32_t score;
+  float prev_player_x;
+  float prev_player_y;
+  float prev_target_x;
+  float prev_target_y;
+  uint32_t prev_target_color_idx;
+  uint32_t prev_score;
   int dirty;
   int input_changed;
   int emitted_input_ok;
@@ -450,6 +456,12 @@ typedef struct {
 } GameState;
 
 static GameState g_state = {
+    -0.35f,
+    -0.55f,
+    0.35f,
+    0.20f,
+    0u,
+    0u,
     -0.35f,
     -0.55f,
     0.35f,
@@ -559,6 +571,42 @@ static void print_frame_state(void) {
   if (pos + 1 < sizeof(buf)) buf[pos++] = '\n';
   buf[pos] = '\0';
   print_str(buf);
+}
+
+static void print_input_delta_and_pixel_change(void) {
+  const float dx = g_state.player_x - g_state.prev_player_x;
+  const float dy = g_state.player_y - g_state.prev_player_y;
+  const uint32_t dscore = g_state.score - g_state.prev_score;
+  const int pixel_changed =
+      (g_state.player_x != g_state.prev_player_x ||
+       g_state.player_y != g_state.prev_player_y ||
+       g_state.target_x != g_state.prev_target_x ||
+       g_state.target_y != g_state.prev_target_y ||
+       g_state.target_color_idx != g_state.prev_target_color_idx ||
+       g_state.score != g_state.prev_score)
+          ? 1
+          : 0;
+
+  char buf[128];
+  size_t pos = 0;
+  pos = append_str(buf, pos, sizeof(buf), "MINIGAME_INPUT_DELTA=dx:");
+  pos = append_fixed2(buf, pos, sizeof(buf), dx);
+  pos = append_str(buf, pos, sizeof(buf), ",dy:");
+  pos = append_fixed2(buf, pos, sizeof(buf), dy);
+  pos = append_str(buf, pos, sizeof(buf), ",dscore:");
+  pos = append_u32(buf, pos, sizeof(buf), dscore);
+  if (pos + 1 < sizeof(buf)) buf[pos++] = '\n';
+  buf[pos] = '\0';
+  print_str(buf);
+
+  print_str(pixel_changed ? "MINIGAME_PIXEL_CHANGE=1\n" : "MINIGAME_PIXEL_CHANGE=0\n");
+
+  g_state.prev_player_x = g_state.player_x;
+  g_state.prev_player_y = g_state.player_y;
+  g_state.prev_target_x = g_state.target_x;
+  g_state.prev_target_y = g_state.target_y;
+  g_state.prev_target_color_idx = g_state.target_color_idx;
+  g_state.prev_score = g_state.score;
 }
 
 static size_t emit_quad(
@@ -802,6 +850,7 @@ void mainCRTStartup(void) {
       }
       if (g_state.input_changed) {
         print_frame_state();
+        print_input_delta_and_pixel_change();
         if (!g_state.emitted_input_ok) {
           g_state.emitted_input_ok = 1;
           print_str("MINIGAME_INPUT_CHANGED_FRAME_OK\n");
