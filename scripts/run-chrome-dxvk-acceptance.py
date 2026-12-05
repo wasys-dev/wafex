@@ -476,12 +476,24 @@ def verify_wow64_draw_png_file(png_path: Path) -> dict[str, object]:
 
 def verify_profile_png_file(png_path: Path, profile: str, interactive: bool = False) -> dict[str, object]:
     if profile in ("wow64-probe", "d3d11-minigame"):
-        return verify_wow64_draw_png_file(png_path)
-    if profile in CUBE_PROFILES:
+        res = verify_wow64_draw_png_file(png_path)
+    elif profile in CUBE_PROFILES:
         if profile == "d3d11-scene" and interactive:
-            return verify_cube_png_file(png_path, bg_color=D3D11_SCENE_INTERACTIVE_CLEAR_RGB)
-        return verify_cube_png_file(png_path)
-    return verify_triangle_png_file(png_path)
+            res = verify_cube_png_file(png_path, bg_color=D3D11_SCENE_INTERACTIVE_CLEAR_RGB)
+        else:
+            res = verify_cube_png_file(png_path)
+    else:
+        res = verify_triangle_png_file(png_path)
+    if profile == "d3d11-minigame" and isinstance(res, dict) and res.get("ok"):
+        w = res.get("width")
+        h = res.get("height")
+        if not isinstance(w, int) or isinstance(w, bool) or not isinstance(h, int) or isinstance(h, bool) or w < 64 or h < 64:
+            return {
+                **res,
+                "ok": False,
+                "error": f"PNG dimensions {w}x{h} < 64x64 (cursor canvas rejected)",
+            }
+    return res
 
 
 def parse_gpu_presents(gpu_status: str | None, fallback: int | None = None) -> int:
@@ -737,6 +749,10 @@ def _evaluate_single_round(
                     isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1
                 ):
                     gf.append(f"{prefix}pixel_check.nonBgCount={nb_count!r}, expected > 1")
+                if profile == "d3d11-minigame" and ("width" in pixel_check or "height" in pixel_check):
+                    pw, ph = pixel_check.get("width"), pixel_check.get("height")
+                    if not isinstance(pw, int) or isinstance(pw, bool) or not isinstance(ph, int) or isinstance(ph, bool) or pw < 64 or ph < 64:
+                        gf.append(f"{prefix}pixel_check dimensions {pw}x{ph} < 64x64 (cursor canvas rejected)")
 
 
 def evaluate_acceptance(
@@ -993,6 +1009,10 @@ def evaluate_acceptance(
                         isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1
                     ):
                         geom_failures.append(f"pixel_check.nonBgCount={nb_count!r}, expected > 1")
+                    if profile == "d3d11-minigame" and ("width" in pixel_check or "height" in pixel_check):
+                        pw, ph = pixel_check.get("width"), pixel_check.get("height")
+                        if not isinstance(pw, int) or isinstance(pw, bool) or not isinstance(ph, int) or isinstance(ph, bool) or pw < 64 or ph < 64:
+                            geom_failures.append(f"pixel_check dimensions {pw}x{ph} < 64x64 (cursor canvas rejected)")
         p_gpu_trace = payload.get("gpu_trace")
         total_gpu_trace_count = (
             len(p_gpu_trace) if isinstance(p_gpu_trace, list) else combined_text.count("[fex-gpu-trace]")
@@ -1571,7 +1591,32 @@ def build_runner_url(port: int, args: argparse.Namespace) -> str:
 
 
 _CANVAS_STATS_JS = """() => {
-  const c = document.querySelector('#fex-display');
+  const MIN_CANVAS_DIM = 64;
+  const isVisible = (el) => {
+    if (!el) return false;
+    if (el.closest && el.closest('[hidden]')) return false;
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+    return true;
+  };
+  const main = document.querySelector('#fex-display');
+  const multi = Array.from(document.querySelectorAll('#multi-windows canvas'));
+  let c = null;
+  let bestArea = -1;
+  const consider = (el) => {
+    if (!el || !isVisible(el)) return;
+    const w = el.width | 0;
+    const h = el.height | 0;
+    if (w < MIN_CANVAS_DIM || h < MIN_CANVAS_DIM) return;
+    const area = w * h;
+    if (area > bestArea) {
+      c = el;
+      bestArea = area;
+    }
+  };
+  consider(main);
+  for (let i = 0; i < multi.length; i++) consider(multi[i]);
+  if (!c) c = main;
   const ds = document.querySelector('#display-status')?.textContent || '';
   const gs = document.querySelector('#gpu-status')?.textContent || '';
   const as = document.querySelector('#audio-status')?.textContent || '';
@@ -2444,9 +2489,10 @@ def should_retry_input_probe(
 
 
 def inspect_input_probe_canvas(page: object) -> dict[str, object]:
-    """Locate and focus the active visible display canvas (#fex-display or #multi-windows canvas)."""
+    """Locate and focus the active visible display canvas (>= 64x64, never tiny cursor canvases)."""
     raw = page.evaluate(
         """() => {
+  const MIN_CANVAS_DIM = 64;
   const isVisible = (el) => {
     if (!el) return false;
     if (el.closest && el.closest('[hidden]')) return false;
@@ -2459,20 +2505,41 @@ def inspect_input_probe_canvas(page: object) -> dict[str, object]:
   const mainW = main ? (main.width | 0) : 0;
   const mainH = main ? (main.height | 0) : 0;
   const mainVisible = isVisible(main);
-  if (main && mainVisible && mainW > 0 && mainH > 0) {
-    if (typeof main.focus === 'function') main.focus();
-    return { ready: true, selector: '#fex-display', width: mainW, height: mainH, hidden: false, multiCanvasCount: multi.length };
+  let best = null;
+  let bestArea = -1;
+  let bestIsMain = false;
+  if (main && mainVisible && mainW >= MIN_CANVAS_DIM && mainH >= MIN_CANVAS_DIM) {
+    best = main;
+    bestArea = mainW * mainH;
+    bestIsMain = true;
   }
   for (let i = 0; i < multi.length; i++) {
     const mc = multi[i];
-    const mw = mc ? (mc.width | 0) : 0;
-    const mh = mc ? (mc.height | 0) : 0;
-    if (mc && isVisible(mc) && mw > 0 && mh > 0) {
-      if (mc.tabIndex < 0) mc.tabIndex = 0;
-      if (typeof mc.focus === 'function') mc.focus();
-      mc.setAttribute('data-fex-cdp-target', '1');
-      return { ready: true, selector: '#multi-windows canvas[data-fex-cdp-target="1"]', width: mw, height: mh, hidden: false, multiCanvasCount: multi.length };
+    if (!mc || !isVisible(mc)) continue;
+    const mw = mc.width | 0;
+    const mh = mc.height | 0;
+    if (mw < MIN_CANVAS_DIM || mh < MIN_CANVAS_DIM) continue;
+    const area = mw * mh;
+    if (area > bestArea) {
+      best = mc;
+      bestArea = area;
+      bestIsMain = false;
     }
+  }
+  if (best) {
+    if (bestIsMain) {
+      if (typeof best.focus === 'function') best.focus();
+      return { ready: true, selector: '#fex-display', width: mainW, height: mainH, hidden: false, multiCanvasCount: multi.length };
+    }
+    for (let i = 0; i < multi.length; i++) {
+      if (multi[i] && multi[i] !== best && typeof multi[i].removeAttribute === 'function') {
+        multi[i].removeAttribute('data-fex-cdp-target');
+      }
+    }
+    if (best.tabIndex < 0) best.tabIndex = 0;
+    if (typeof best.focus === 'function') best.focus();
+    best.setAttribute('data-fex-cdp-target', '1');
+    return { ready: true, selector: '#multi-windows canvas[data-fex-cdp-target="1"]', width: best.width | 0, height: best.height | 0, hidden: false, multiCanvasCount: multi.length };
   }
   return { ready: false, selector: '#fex-display', width: mainW, height: mainH, hidden: !mainVisible, multiCanvasCount: multi.length };
 }"""
@@ -2480,6 +2547,81 @@ def inspect_input_probe_canvas(page: object) -> dict[str, object]:
     if isinstance(raw, bool):
         return {"ready": raw, "selector": "#fex-display", "width": 0, "height": 0, "hidden": not raw, "multiCanvasCount": 0}
     return raw if isinstance(raw, dict) else {"ready": False, "selector": "#fex-display", "width": 0, "height": 0, "hidden": True, "multiCanvasCount": 0}
+
+
+def capture_canvas_png_from_page(page: object, dest_path: Path) -> bool:
+    """Capture PNG from the largest visible >=64x64 canvas (falling back to #fex-display)."""
+    try:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        res = page.evaluate(
+            """() => {
+  const MIN_CANVAS_DIM = 64;
+  const isVisible = (el) => {
+    if (!el) return false;
+    if (el.closest && el.closest('[hidden]')) return false;
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+    return true;
+  };
+  const main = document.querySelector('#fex-display');
+  const multi = Array.from(document.querySelectorAll('#multi-windows canvas'));
+  let best = null;
+  let bestArea = -1;
+  let bestIsMain = false;
+  if (main && isVisible(main) && (main.width | 0) >= MIN_CANVAS_DIM && (main.height | 0) >= MIN_CANVAS_DIM) {
+    best = main;
+    bestArea = (main.width | 0) * (main.height | 0);
+    bestIsMain = true;
+  }
+  for (let i = 0; i < multi.length; i++) {
+    const mc = multi[i];
+    if (!mc || !isVisible(mc)) continue;
+    const mw = mc.width | 0;
+    const mh = mc.height | 0;
+    if (mw < MIN_CANVAS_DIM || mh < MIN_CANVAS_DIM) continue;
+    const area = mw * mh;
+    if (area > bestArea) {
+      best = mc;
+      bestArea = area;
+      bestIsMain = false;
+    }
+  }
+  let selector = '#fex-display';
+  const target = best || main;
+  if (best && !bestIsMain) {
+    for (let i = 0; i < multi.length; i++) {
+      if (multi[i] && multi[i] !== best && typeof multi[i].removeAttribute === 'function') {
+        multi[i].removeAttribute('data-fex-cdp-target');
+      }
+    }
+    if (typeof best.setAttribute === 'function') best.setAttribute('data-fex-cdp-target', '1');
+    selector = '#multi-windows canvas[data-fex-cdp-target="1"]';
+  }
+  const dataUrl = (target && (target.width | 0) > 0 && (target.height | 0) > 0 && typeof target.toDataURL === 'function')
+    ? target.toDataURL('image/png')
+    : '';
+  return { selector, dataUrl };
+}"""
+        )
+        selector = "#fex-display"
+        data_url = ""
+        if isinstance(res, dict):
+            selector = str(res.get("selector") or "#fex-display")
+            raw_url = res.get("dataUrl")
+            if isinstance(raw_url, str):
+                data_url = raw_url
+        elif isinstance(res, str):
+            data_url = res
+        if data_url.startswith("data:image/png;base64,"):
+            dest_path.write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
+            return True
+        canvas_loc = page.locator(selector)
+        if canvas_loc.is_visible():
+            canvas_loc.screenshot(path=str(dest_path))
+            return True
+    except Exception as cap_err:
+        print(f"CAPTURE_PNG_WARN: {cap_err}", file=sys.stderr, flush=True)
+    return False
 
 
 def dispatch_input_probe_cdp(
@@ -2913,21 +3055,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         print(f"PROFILE_MISMATCH_FAIL: {mismatch}", file=sys.stderr, flush=True)
 
             def capture_canvas_png(dest_path: Path) -> bool:
-                try:
-                    dest_path.parent.mkdir(parents=True, exist_ok=True)
-                    data_url = page.evaluate(
-                        "() => { const c = document.querySelector('#fex-display'); return (c && c.width > 0 && c.height > 0) ? c.toDataURL('image/png') : ''; }"
-                    )
-                    if isinstance(data_url, str) and data_url.startswith("data:image/png;base64,"):
-                        dest_path.write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
-                        return True
-                    canvas_loc = page.locator("#fex-display")
-                    if canvas_loc.is_visible():
-                        canvas_loc.screenshot(path=str(dest_path))
-                        return True
-                except Exception as cap_err:
-                    print(f"CAPTURE_PNG_WARN: {cap_err}", file=sys.stderr, flush=True)
-                return False
+                return capture_canvas_png_from_page(page, dest_path)
 
             captured_rounds: dict[int, Path] = {}
             round_code_cache_stats: dict[int, object] = {}
