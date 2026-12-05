@@ -438,9 +438,10 @@ static unsigned long long update_tid_delta(int tid, unsigned long long stime_v) 
   return stime_v;
 }
 
-static int read_proc_stat_fields(const char* stat_path, char* st_out,
-                                 unsigned long long* ut_out, unsigned long long* stime_out,
-                                 char* raw_out, size_t raw_sz) {
+static int read_proc_stat_fields_ex(const char* stat_path, char* st_out,
+                                    int* ppid_out, char* comm_out, size_t comm_sz,
+                                    unsigned long long* ut_out, unsigned long long* stime_out,
+                                    char* raw_out, size_t raw_sz) {
   int fd = open(stat_path, O_RDONLY);
   if (fd < 0) return 0;
   char sbuf[512];
@@ -460,13 +461,25 @@ static int read_proc_stat_fields(const char* stat_path, char* st_out,
   }
 
   char state = '?';
+  int ppid = 0;
   unsigned long long ut = 0, stime_v = 0;
+  char* lp = strchr(sbuf, '(');
   char* rp = strrchr(sbuf, ')');
+  if (comm_out && comm_sz > 0) {
+    comm_out[0] = '\0';
+    if (lp && rp && rp > lp + 1) {
+      size_t clen = (size_t)(rp - lp - 1);
+      if (clen >= comm_sz) clen = comm_sz - 1;
+      memcpy(comm_out, lp + 1, clen);
+      comm_out[clen] = '\0';
+    }
+  }
   if (rp && rp[1] == ' ') {
     state = rp[2];
     char* p = rp + 4;
     int field = 4;
     while (*p && field <= 15) {
+      if (field == 4) ppid = atoi(p);
       if (field == 14) ut = strtoull(p, NULL, 10);
       if (field == 15) { stime_v = strtoull(p, NULL, 10); break; }
       while (*p && *p != ' ') ++p;
@@ -475,9 +488,16 @@ static int read_proc_stat_fields(const char* stat_path, char* st_out,
     }
   }
   if (st_out) *st_out = state;
+  if (ppid_out) *ppid_out = ppid;
   if (ut_out) *ut_out = ut;
   if (stime_out) *stime_out = stime_v;
   return 1;
+}
+
+static int read_proc_stat_fields(const char* stat_path, char* st_out,
+                                 unsigned long long* ut_out, unsigned long long* stime_out,
+                                 char* raw_out, size_t raw_sz) {
+  return read_proc_stat_fields_ex(stat_path, st_out, NULL, NULL, 0, ut_out, stime_out, raw_out, raw_sz);
 }
 
 static void dump_tids(int elapsed, pid_t app_pid, char* main_st_out, unsigned long long* main_stime_out,
@@ -560,16 +580,44 @@ static void dump_watchdog_stall_state(int elapsed, pid_t app_pid, pid_t exp_pid,
   char tp[128];
   snprintf(tp, sizeof(tp), "/proc/%d/task", (int)app_pid);
   DIR* td = opendir(tp);
-  if (!td) return;
-  struct dirent* te;
-  while ((te = readdir(td)) != NULL) {
-    if (te->d_name[0] < '0' || te->d_name[0] > '9') continue;
-    char sp[360], raw[512];
-    snprintf(sp, sizeof(sp), "/proc/%d/task/%s/stat", (int)app_pid, te->d_name);
-    if (!read_proc_stat_fields(sp, NULL, NULL, NULL, raw, sizeof(raw))) continue;
-    log_line("[WATCHDOG-TID t=%ds] pid=%d tid=%s stat=%s", elapsed, (int)app_pid, te->d_name, raw);
+  if (td) {
+    struct dirent* te;
+    while ((te = readdir(td)) != NULL) {
+      if (te->d_name[0] < '0' || te->d_name[0] > '9') continue;
+      char sp[360], raw[512];
+      snprintf(sp, sizeof(sp), "/proc/%d/task/%s/stat", (int)app_pid, te->d_name);
+      if (!read_proc_stat_fields(sp, NULL, NULL, NULL, raw, sizeof(raw))) continue;
+      log_line("[WATCHDOG-TID t=%ds] pid=%d tid=%s stat=%s", elapsed, (int)app_pid, te->d_name, raw);
+    }
+    closedir(td);
   }
-  closedir(td);
+
+  DIR* pd = opendir("/proc");
+  if (!pd) return;
+  struct dirent* pe;
+  while ((pe = readdir(pd)) != NULL) {
+    if (pe->d_name[0] < '0' || pe->d_name[0] > '9') continue;
+    int pid = atoi(pe->d_name);
+    if (pid <= 0 || pid == (int)app_pid || pid == (int)exp_pid || pid == (int)ws_pid) continue;
+    char cp[300], cmd_chk[8];
+    snprintf(cp, sizeof(cp), "/proc/%s/cmdline", pe->d_name);
+    int cfd = open(cp, O_RDONLY);
+    ssize_t cn = 0;
+    if (cfd >= 0) {
+      cn = read(cfd, cmd_chk, sizeof(cmd_chk));
+      close(cfd);
+    }
+    if (cn <= 0) continue;
+    char sp[300], comm[64];
+    char st = '?';
+    int ppid = 0;
+    unsigned long long stime_v = 0;
+    snprintf(sp, sizeof(sp), "/proc/%s/stat", pe->d_name);
+    if (!read_proc_stat_fields_ex(sp, &st, &ppid, comm, sizeof(comm), NULL, &stime_v, NULL, 0)) continue;
+    log_line("[WATCHDOG-PROC t=%ds] pid=%d ppid=%d comm=%s state=%c stime=%llu",
+             elapsed, pid, ppid, comm[0] ? comm : "-", st, stime_v);
+  }
+  closedir(pd);
 }
 
 static void dump_procs(int elapsed, pid_t app_pid) {
