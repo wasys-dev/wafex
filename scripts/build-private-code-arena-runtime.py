@@ -2011,7 +2011,7 @@ def _upgrade_index_audio_registry(text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2274,6 +2274,7 @@ def patch_compiled_index_js(index_text):
                                                 || packed.forceRebuild
                                                 || packed.dirtyOps >= dirtyThresh
                                                 || (packed.dirtyOps >= 512 && packed.count < 2048)
+                                                || ((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)
                                                 || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
                                                 || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
                                                 || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
@@ -2496,6 +2497,7 @@ def patch_compiled_index_js(index_text):
                                         const needRebuild = fastPacked.forceRebuild
                                             || fastPacked.dirtyOps >= dirtyThresh
                                             || (fastPacked.dirtyOps >= 512 && fastPacked.count < 2048)
+                                            || ((mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 1024)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
                                             || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
