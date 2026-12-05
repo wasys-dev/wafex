@@ -200,8 +200,9 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.ok(d3d11DrawBytes.includes(Buffer.from("Sleep")), "expected Sleep import when --hold-ms > 0");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("d3d11.dll")), "expected d3d11.dll string");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("D3D11CreateDeviceAndSwapChain")), "expected D3D11CreateDeviceAndSwapChain string");
-    assert.ok(d3d11DrawBytes.includes(Buffer.from("d3dcompiler_47.dll")), "expected d3dcompiler_47.dll string for triangle Draw");
-    assert.ok(d3d11DrawBytes.includes(Buffer.from("D3DCompile")), "expected D3DCompile string for triangle Draw");
+    assert.equal(d3d11DrawBytes.includes(Buffer.from("d3dcompiler_47.dll")), false, "must not depend on d3dcompiler_47.dll");
+    assert.equal(d3d11DrawBytes.includes(Buffer.from("D3DCompile")), false, "must not call runtime D3DCompile");
+    assert.ok(d3d11DrawBytes.includes(Buffer.from("DXBC")), "expected embedded precompiled DXBC shaders");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_DRAW_FAIL=shaders\n")), "expected shader diagnostic");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_DRAW_FAIL=pixel\n")), "expected pixel verification diagnostic");
     assert.ok(buildSrc.includes('static const char mid[] = " CORNER=0x";'), "expected CORNER=0x in D3D11 draw pixel output");

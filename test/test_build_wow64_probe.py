@@ -166,6 +166,10 @@ class BuildWow64ProbeTests(unittest.TestCase):
             self.assertIn(marker, src)
         self.assertIn("static void print_hex_err(const char* prefix, size_t prefix_len, uint32_t code)", src)
         self.assertIn("char buf[64];", src)
+        self.assertNotIn("d3dcompiler_47.dll", src)
+        self.assertNotIn("D3DCompile", src)
+        self.assertIn("k_vs_dxbc", src)
+        self.assertIn("k_ps_dxbc", src)
 
 
 if __name__ == "__main__":
