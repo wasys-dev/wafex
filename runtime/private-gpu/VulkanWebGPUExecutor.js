@@ -1419,6 +1419,7 @@ export function createVulkanWebGPUExecutor({
   persistentCache,
   onPresent,
   debugTrace = false,
+  onTrace,
 } = {}) {
   if (!device && !display) {
     throw new TypeError("createVulkanWebGPUExecutor requires a GPUDevice or display");
@@ -1995,9 +1996,13 @@ export function createVulkanWebGPUExecutor({
     };
     const logGpuTrace = (msg) => {
       if (!(debugTrace || globalThis.__fexGpuTrace)) return;
-      if (state.stats.swapchainPresents < 2 && state.traceLines < 40) {
+      if (state.stats.swapchainPresents < 2 && state.traceLines < 200) {
         state.traceLines++;
         console.warn(`[fex-gpu-trace] ${msg}`);
+        try {
+          onTrace?.(msg);
+          globalThis.__fexGpuTraceCallback?.(msg);
+        } catch {}
       }
     };
     const passLastViewport = { active: false, x: 0, y: 0, w: 0, h: 0, minD: 0, maxD: 0 };
@@ -5089,6 +5094,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
           }
           activeRenderPassImageIds = activeIds;
+          if (debugTrace || globalThis.__fexGpuTrace) {
+            logGpuTrace(
+              `beginRendering rp=${activeRenderPassWidth}x${activeRenderPassHeight} load=${loadOp} depth=${Boolean(depthStencilAttachment)} clr=${clearValue.r.toFixed(2)},${clearValue.g.toFixed(2)},${clearValue.b.toFixed(2)}`,
+            );
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE: {

@@ -87,6 +87,7 @@ def main() -> None:
     parser.add_argument("--timeout-ms", type=int, default=0, help="Optional timeout in ms (0 = wait for Escape/Q/close)")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms before exiting")
     parser.add_argument("--subsystem", choices=("console", "windows"), default="console", help="PE32+ subsystem (default: console)")
+    parser.add_argument("--use-d3dcompile", action="store_true", help="Compile HLSL shaders at runtime via d3dcompiler_47.dll instead of embedded DXBC")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
@@ -118,6 +119,7 @@ def main() -> None:
     defines = {
         "MINIGAME_TIMEOUT_MS": int(args.timeout_ms),
         "MINIGAME_HOLD_MS": int(args.hold_ms),
+        "MINIGAME_USE_D3DCOMPILE": 1 if args.use_d3dcompile else 0,
     }
 
     subsystem_code = 3 if args.subsystem == "console" else 2
@@ -154,6 +156,7 @@ def main() -> None:
                 "-mno-stack-arg-probe",
                 f"-DMINIGAME_TIMEOUT_MS={defines['MINIGAME_TIMEOUT_MS']}",
                 f"-DMINIGAME_HOLD_MS={defines['MINIGAME_HOLD_MS']}",
+                f"-DMINIGAME_USE_D3DCOMPILE={defines['MINIGAME_USE_D3DCOMPILE']}",
                 "-c",
                 str(src_path),
                 "-o",
@@ -192,7 +195,8 @@ def main() -> None:
         "warmupFrames": 3,
         "timeoutMs": int(args.timeout_ms),
         "holdMs": int(args.hold_ms),
-        "embeddedDxbc": True,
+        "embeddedDxbc": not bool(args.use_d3dcompile),
+        "useD3dCompile": bool(args.use_d3dcompile),
         "shaderModel": "vs_4_0/ps_4_0",
         "defines": defines,
         "markers": [

@@ -2953,6 +2953,28 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("presents=`2`, src_zero_presents=`1`, dirty_false_presents=`1`", md)
         self.assertIn("WARNING: VK_QUEUE_PRESENT with src=0 (count=1)", md)
 
+    def test_gpu_trace_live_acceptance_table_minigame_diff_and_gpu_backend(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] GPU_STATUS: gpu=webgpu:swiftshader+WebKit WebGL shader=naga presents=4 (640x480)",
+                    "[+ 10.100s] GPU_TRACE_LIVE: draw vtx=6",
+                    "[+ 10.200s] GPU_TRACE_LIVE: present sc=1 slot=0 scImg=7 dirty=true src=7",
+                    "[+ 12.000s] ACCEPTANCE_TABLE: profile=d3d11-minigame ok=true minigame_diff=480 gpu_errors=0",
+                ]
+            )
+        )
+        self.assertEqual(rep["gpu_backend"], "webgpu:swiftshader+WebKit WebGL")
+        self.assertEqual(rep["gpu_trace_summary"]["total_entries"], 2)
+        self.assertEqual(rep["gpu_trace_summary"]["draws"], 1)
+        self.assertEqual(rep["gpu_trace_summary"]["presents"], 1)
+        self.assertEqual(rep["minigame"]["frame_diff"], {"differingPixels": 480, "ok": True})
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("- GPU Backend: `webgpu:swiftshader+WebKit WebGL`", md)
+        self.assertIn("### GPU Trace Summary", md)
+        self.assertIn("frame_diff: ok=`True`, differingPixels=`480`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

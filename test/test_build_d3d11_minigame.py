@@ -82,10 +82,11 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             "MINIGAME_PIXEL_READBACK=",
             "MINIGAME_READBACK_MAP_FAIL=0x",
             "MINIGAME_STAGE=createwin",
-            "MINIGAME_STAGE=device",
+            "MINIGAME_STAGE=device driver=hw fl=0x",
             "MINIGAME_STAGE=swapchain",
             "MINIGAME_STAGE=shaders",
             "MINIGAME_STAGE=warmup_present",
+            "#define MINIGAME_USE_D3DCOMPILE 0",
             "CreateTexture2D",
             "CopyResource",
             "warmup < 3",
@@ -98,8 +99,7 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             "k_ps_dxbc",
         ):
             self.assertIn(token, src_text)
-        self.assertNotIn("d3dcompiler_47.dll", src_text)
-        self.assertNotIn("D3DCompile", src_text)
+        self.assertIn("#if MINIGAME_USE_D3DCOMPILE", src_text)
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
@@ -124,6 +124,7 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             self.assertEqual(manifest["timeoutMs"], 15000)
             self.assertEqual(manifest["holdMs"], 50)
             self.assertTrue(manifest["embeddedDxbc"])
+            self.assertFalse(manifest["useD3dCompile"])
             self.assertEqual(manifest["shaderModel"], "vs_4_0/ps_4_0")
             self.assertEqual(
                 manifest["markers"],
@@ -279,6 +280,26 @@ class BuildD3d11MinigameTests(unittest.TestCase):
                 self.assertFalse(manifest["dryRun"])
                 self.assertEqual(manifest["sizeBytes"], len(exe_bytes))
                 self.assertIsNotNone(manifest["sha256"])
+                self.assertTrue(manifest["embeddedDxbc"])
+                self.assertFalse(manifest["useD3dCompile"])
+                self.assertNotIn(b"d3dcompiler_47.dll", exe_bytes)
+                self.assertNotIn(b"D3DCompile", exe_bytes)
+
+            d3dcompile_exe = tmp_path / "minigame_d3dcompile.exe"
+            d3dcompile_mf = tmp_path / "minigame_d3dcompile.json"
+            res_dc = run_builder(
+                "--output", str(d3dcompile_exe),
+                "--use-d3dcompile",
+                "--manifest-out", str(d3dcompile_mf),
+            )
+            self.assertEqual(res_dc.returncode, 0, msg=res_dc.stderr)
+            dc_bytes = d3dcompile_exe.read_bytes()
+            MOD.verify_pe64_header(dc_bytes, expected_subsystem=3)
+            self.assertIn(b"d3dcompiler_47.dll", dc_bytes)
+            self.assertIn(b"D3DCompile", dc_bytes)
+            dc_manifest = json.loads(d3dcompile_mf.read_text(encoding="utf-8"))
+            self.assertTrue(dc_manifest["useD3dCompile"])
+            self.assertFalse(dc_manifest["embeddedDxbc"])
 
     def test_com_vtable_slot_indices_match_d3d11_abi(self) -> None:
         import re

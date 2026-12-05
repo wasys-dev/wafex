@@ -43,6 +43,8 @@ RE_MINIGAME_PIXEL_CHANGE = re.compile(r"\bMINIGAME_PIXEL_CHANGE=([01])\b")
 RE_MINIGAME_PIXEL_READBACK = re.compile(r"\bMINIGAME_PIXEL_READBACK=([^\s]+)")
 RE_MINIGAME_STAGE = re.compile(r"\bMINIGAME_STAGE=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_MINIGAME_FRAME_DIFF = re.compile(r"\b(?:MINIGAME_FRAME_DIFF|minigame_frame_diff):\s*(\{.*\})")
+RE_ACCEPTANCE_TABLE_MINIGAME_DIFF = re.compile(r"\bACCEPTANCE_TABLE\b.*\bminigame_diff=(\d+)\b")
+RE_GPU_BACKEND = re.compile(r"\bGPU_STATUS:.*\bgpu=(webgpu:.+?)(?=\s+(?:shader=|presents=|\(\d+x\d+\))|$)")
 RE_DXVK_CANVAS_LIVE = re.compile(r"\bDXVK_CANVAS_LIVE\s+phase=([^\s]+)\s+round=(\d+):\s*(\{.*\})")
 RE_WOW64_STAGE_TIMING = re.compile(r"\b(WOW64_(D3D9|D3D11)_STAGE)=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
@@ -77,7 +79,7 @@ RE_FEX_JIT_TRAP = re.compile(r"\[fex-jit-trap\]\s+(.*)")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
 RE_GPU_ERROR_LINE = re.compile(r"(?:\[fex-gpu-error\]|\[fex-gpu-service\]\s+uncapturederror:|GPU_ERROR_LIVE:)\s*(.+)")
-RE_GPU_TRACE_LINE = re.compile(r"\[fex-gpu-trace\]\s*(.+)")
+RE_GPU_TRACE_LINE = re.compile(r"(?:\[fex-gpu-trace\]|GPU_TRACE_LIVE:)\s*(.+)")
 
 
 def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
@@ -508,6 +510,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     uncaptured_errors = 0
     wgsl_gpu_warnings = 0
     gpu_presents: int | None = None
+    gpu_backend: str | None = None
     wineserver_info: dict[str, Any] = {
         "ready": None,
         "elapsed_s": None,
@@ -1340,6 +1343,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             pm := RE_GPU_PRESENTS.search(line)
         ):
             gpu_presents = int(pm.group(1))
+        if bm := RE_GPU_BACKEND.search(line):
+            gpu_backend = bm.group(1).strip()
+        if minigame_frame_diff is None and (tdm := RE_ACCEPTANCE_TABLE_MINIGAME_DIFF.search(line)):
+            diff_px = int(tdm.group(1))
+            minigame_frame_diff = {"differingPixels": diff_px, "ok": diff_px > 10}
+            seen_minigame_telemetry = True
 
         if m := RE_MMAP.search(line):
             total_mmap_events += 1
@@ -2070,6 +2079,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "d3d11_minigame": d3d11_minigame_summary,
         "minigame": d3d11_minigame_summary,
         "canvas_live_samples": canvas_live_samples or None,
+        "gpu_backend": gpu_backend,
         "gpu_trace_summary": summarize_gpu_trace_lines(gpu_trace_lines),
         "gpu_errors": (
             {
@@ -2998,12 +3008,17 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         gpu.get("gpu_presents") is not None
         or (gpu.get("uncapturederror_count") or 0) > 0
         or (gpu.get("wgsl_gpu_warning_count") or 0) > 0
+        or report.get("gpu_backend")
     ):
         lines += [
             "",
             "### GPU / WGSL Diagnostics",
-            f"- gpu_presents=`{gpu.get('gpu_presents')}`, uncapturederror=`{gpu.get('uncapturederror_count')}`, wgsl_gpu_warnings=`{gpu.get('wgsl_gpu_warning_count')}`",
         ]
+        if report.get("gpu_backend"):
+            lines.append(f"- GPU Backend: `{report['gpu_backend']}`")
+        lines.append(
+            f"- gpu_presents=`{gpu.get('gpu_presents')}`, uncapturederror=`{gpu.get('uncapturederror_count')}`, wgsl_gpu_warnings=`{gpu.get('wgsl_gpu_warning_count')}`"
+        )
 
     ws = report.get("wineserver") or {}
     if any(ws.get(k) is not None for k in ("ready", "sock", "wineprefix_stat", "mode", "pid", "exited", "wasm64", "dir_mismatch")):

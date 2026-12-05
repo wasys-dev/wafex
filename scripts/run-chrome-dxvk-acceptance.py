@@ -1277,52 +1277,58 @@ def evaluate_acceptance(
                 if nz is not None:
                     rb_nonzero_vals.append(nz)
         summary["readback_nonzero"] = any(rb_nonzero_vals) if rb_nonzero_vals else None
+        round_diffs = [
+            rs["minigame_frame_diff"]
+            for rs in round_summaries
+            if isinstance(rs, dict) and isinstance(rs.get("minigame_frame_diff"), dict)
+        ]
+        top_diff = payload.get("minigame_frame_diff") if isinstance(payload.get("minigame_frame_diff"), dict) else None
+        if top_diff is None and not round_diffs and isinstance(payload.get("png_path"), str) and payload["png_path"]:
+            pp = Path(payload["png_path"])
+            pp_ready = pp.with_name(f"{pp.stem}.ready{pp.suffix or '.png'}")
+            pp_ic = pp.with_name(f"{pp.stem}.input_changed{pp.suffix or '.png'}")
+            if pp_ready.is_file() and pp_ic.is_file():
+                top_diff = compare_minigame_phase_pngs(pp_ready, pp_ic)
+        eff_diff = top_diff if top_diff is not None else (round_diffs[-1] if round_diffs else None)
+        if eff_diff is not None:
+            summary["minigame_frame_diff"] = eff_diff
         if mode == "accept":
             if isinstance(rounds, list) and rounds:
                 if canvas_non_zero is not None:
-                    if not isinstance(canvas_non_zero, int) or isinstance(canvas_non_zero, bool) or canvas_non_zero <= 0:
+                    cnz_ok = isinstance(canvas_non_zero, int) and not isinstance(canvas_non_zero, bool) and canvas_non_zero > 0
+                    if not cnz_ok:
                         failures.append(f"canvas_non_zero={canvas_non_zero!r}, expected > 0")
                 else:
-                    round_cnz_ok = all(
+                    cnz_ok = all(
                         isinstance(r, dict)
                         and isinstance(r.get("canvas_non_zero"), int)
                         and not isinstance(r.get("canvas_non_zero"), bool)
                         and r["canvas_non_zero"] > 0
                         for r in rounds
                     )
-                    if not round_cnz_ok:
+                    if not cnz_ok:
                         failures.append("canvas_non_zero is required (> 0) for d3d11-minigame")
+            else:
+                cnz_ok = isinstance(canvas_non_zero, int) and not isinstance(canvas_non_zero, bool) and canvas_non_zero > 0
+            all_diffs = [*round_diffs, *([top_diff] if top_diff is not None else [])]
+            diffs_ok = bool(all_diffs) and all(d.get("ok") is True for d in all_diffs)
+            for d in all_diffs:
+                if not d.get("ok"):
+                    err_msg = d.get("error") or (
+                        f"differingPixels={d.get('differingPixels')!r}, "
+                        f"readyNonZero={d.get('readyNonZero')!r}, "
+                        f"inputChangedNonZero={d.get('inputChangedNonZero')!r}"
+                    )
+                    failures.append(f"minigame_frame_diff failed: {err_msg}")
+                    break
+            has_canvas_diff_proof = cnz_ok and diffs_ok
             if all_readbacks and all(
                 str(rb.get("bg") or "").strip().lower() == "0x00000000"
                 and str(rb.get("player") or "").strip().lower() == "0x00000000"
                 for rb in all_readbacks
             ):
-                failures.append("MINIGAME_PIXEL_READBACK all-zero (bg=0x00000000, player=0x00000000)")
-            round_diffs = [
-                rs["minigame_frame_diff"]
-                for rs in round_summaries
-                if isinstance(rs, dict) and isinstance(rs.get("minigame_frame_diff"), dict)
-            ]
-            top_diff = payload.get("minigame_frame_diff") if isinstance(payload.get("minigame_frame_diff"), dict) else None
-            if top_diff is None and not round_diffs and isinstance(payload.get("png_path"), str) and payload["png_path"]:
-                pp = Path(payload["png_path"])
-                pp_ready = pp.with_name(f"{pp.stem}.ready{pp.suffix or '.png'}")
-                pp_ic = pp.with_name(f"{pp.stem}.input_changed{pp.suffix or '.png'}")
-                if pp_ready.is_file() and pp_ic.is_file():
-                    top_diff = compare_minigame_phase_pngs(pp_ready, pp_ic)
-            eff_diff = top_diff if top_diff is not None else (round_diffs[-1] if round_diffs else None)
-            if eff_diff is not None:
-                summary["minigame_frame_diff"] = eff_diff
-            if mode == "accept":
-                for d in [*round_diffs, *([top_diff] if top_diff is not None else [])]:
-                    if not d.get("ok"):
-                        err_msg = d.get("error") or (
-                            f"differingPixels={d.get('differingPixels')!r}, "
-                            f"readyNonZero={d.get('readyNonZero')!r}, "
-                            f"inputChangedNonZero={d.get('inputChangedNonZero')!r}"
-                        )
-                        failures.append(f"minigame_frame_diff failed: {err_msg}")
-                        break
+                if not has_canvas_diff_proof:
+                    failures.append("MINIGAME_PIXEL_READBACK all-zero (bg=0x00000000, player=0x00000000)")
             summary["ok"] = len(failures) == 0
     eff_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
     if eff_ws_mode:

@@ -10104,3 +10104,74 @@ test("VulkanWebGPUExecutor VK_QUEUE_PRESENT falls back to dirty swapchain image 
   assert.equal(ex.state.imageMeta.get(3).dirty, false);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor invokes onTrace on BEGIN_RENDERING, CLEAR_COLOR_IMAGE, DRAW, and QUEUE_PRESENT", () => {
+  const traces = [];
+  const mockDev = {
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setVertexBuffer: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+      copyTextureToTexture: () => {},
+      finish: () => ({}),
+    }),
+  };
+  const mockCanvas = { width: 0, height: 0 };
+  const mockCanvasCtx = {
+    configure: () => {},
+    getCurrentTexture: () => ({ width: 640, height: 480, createView: () => ({}) }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas: mockCanvas,
+    canvasContext: mockCanvasCtx,
+    format: "bgra8unorm",
+    debugTrace: true,
+    onTrace: (line) => traces.push(line),
+  });
+
+  const dummySpirv = new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 640, height: 480, format: 44, minImageCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 640, height: 480, format: 44, usage: 0x10 | 0x01 | 0x02 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, imageViewId: 11, imageId: 10, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 30, code: dummySpirv },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 31, code: dummySpirv },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 40, setLayouts: [] },
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE,
+      pipelineId: 50,
+      layoutId: 40,
+      vsModuleId: 30,
+      psModuleId: 31,
+      colorFormats: [44],
+      depthFormat: 0,
+      topology: 3,
+    },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 10, r: 0.1, g: 0.2, b: 0.3, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, colorImageIds: [11], flags: 1, width: 640, height: 480 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 50 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, srcImageId: 10, dispHandle: 1 },
+  ]);
+
+  assert.ok(traces.some((l) => l.startsWith("clear img=")));
+  assert.ok(traces.some((l) => l.startsWith("beginRendering rp=")));
+  assert.ok(traces.some((l) => l.startsWith("draw pipe=")));
+  assert.ok(traces.some((l) => l.startsWith("present sc=")));
+  ex.destroy();
+});

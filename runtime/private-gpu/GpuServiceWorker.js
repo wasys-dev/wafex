@@ -14,10 +14,26 @@ let uncapturedErrorCount = 0;
 let lastUncapturedError = "";
 let gpuErrorPostCount = 0;
 const MAX_GPU_ERROR_POSTS = 20;
+let gpuTracePostCount = 0;
+const MAX_GPU_TRACE_POSTS = 200;
+if (typeof self?.location?.search === "string" && self.location.search.includes("gpuTrace=1")) {
+  globalThis.__fexGpuTrace = true;
+}
 let deviceLostCount = 0;
 let lastDeviceLostReason = "";
 let lastDeviceLostMessage = "";
 const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1", { maxEntries: 1024 });
+const postGpuTrace = (line) => {
+  if (gpuTracePostCount < MAX_GPU_TRACE_POSTS) {
+    gpuTracePostCount++;
+    try {
+      self.postMessage({ type: "gpu_trace", line: String(line || "") });
+    } catch {}
+  }
+};
+if (globalThis.__fexGpuTrace) {
+  globalThis.__fexGpuTraceCallback = postGpuTrace;
+}
 const postGpuError = (message, countOverride = null) => {
   const count = countOverride ?? uncapturedErrorCount;
   if (gpuErrorPostCount < MAX_GPU_ERROR_POSTS) {
@@ -319,6 +335,9 @@ async function ensureInitialized() {
             : { backend: prewarmedWgslCache.backend, entries: prewarmedWgslCache.size() },
       };
 
+      if (globalThis.__fexGpuTrace) {
+        globalThis.__fexGpuTraceCallback = postGpuTrace;
+      }
       gpuBridge = createGpuImports({
         allowPerContextMemory: true,
         maxContexts: 64,
@@ -332,6 +351,8 @@ async function ensureInitialized() {
         detail: webgpuCtx ? prewarmedAdapterDetail || "webgpu" : glDetail || "trace",
         nagaCompile: prewarmedNagaCompile,
         persistentCache: workerWgslCache,
+        debugTrace: Boolean(globalThis.__fexGpuTrace),
+        onTrace: postGpuTrace,
         onSwapBuffers(ev) {
           if (shuttingDown) return;
           const isWebgl2 = ev.backend === "webgl2" && webgl2Ctx && glCanvas;
@@ -598,6 +619,16 @@ function cleanupActiveBridge() {
 self.onmessage = async (event) => {
   const msg = event.data;
   if (!msg || typeof msg !== "object") return;
+  if (msg.type === "init") {
+    if (msg.gpuTrace) {
+      globalThis.__fexGpuTrace = true;
+      globalThis.__fexGpuTraceCallback = postGpuTrace;
+    } else if (msg.gpuTrace === false) {
+      globalThis.__fexGpuTrace = false;
+      globalThis.__fexGpuTraceCallback = null;
+    }
+    return;
+  }
   if (msg.type === "get_status") {
     const status = { type: "gpu_status", ...buildGpuStatus() };
     try {
@@ -690,6 +721,7 @@ self.onmessage = async (event) => {
     uncapturedErrorCount = 0;
     lastUncapturedError = "";
     gpuErrorPostCount = 0;
+    gpuTracePostCount = 0;
     try {
       self.postMessage({ type: "gpu_reset_done" });
     } catch {}
