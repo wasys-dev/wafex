@@ -141,6 +141,25 @@ static int parse_timeout_sec_from_ms_env(const char* name, int default_sec) {
   return (int)sec;
 }
 
+static int parse_timeout_sec_from_file(const char* path, int default_sec) {
+  FILE* fp = fopen(path, "r");
+  if (!fp) return default_sec;
+  char buf[64];
+  size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+  fclose(fp);
+  if (n == 0) return default_sec;
+  buf[n] = '\0';
+  char* end = NULL;
+  errno = 0;
+  long val = strtol(buf, &end, 10);
+  if (errno != 0 || end == buf) return default_sec;
+  while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
+  if (*end != '\0') return default_sec;
+  if (val < 60) val = 60;
+  if (val > 1800) val = 1800;
+  return (int)val;
+}
+
 static int decode_wait_status(int st) {
   if (WIFEXITED(st)) return WEXITSTATUS(st);
   if (WIFSIGNALED(st)) return -WTERMSIG(st);
@@ -839,7 +858,14 @@ int main(void) {
   scrub_stale_tmp_sockets();
 
   const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG") || env_flag_enabled("DXVK_GUEST_RUNNER_DEBUG");
-  const int app_timeout_sec = parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 960);
+  const int base_timeout_sec = parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 960);
+  int app_timeout_sec = base_timeout_sec;
+  if (!getenv("DXVK_GUEST_RUNNER_TIMEOUT_MS")) {
+    if (strcmp(profile->name, "wow64-probe") == 0) {
+      app_timeout_sec = 1320;
+    }
+    app_timeout_sec = parse_timeout_sec_from_file("/etc/dxvk-runner-timeout", app_timeout_sec);
+  }
   setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
   setenv("HOME", "/root", 1);
   setenv("WINEPREFIX", "/tmp/wineprefix", 1);
