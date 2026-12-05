@@ -20,6 +20,7 @@ import {
   createWebGPUBackend,
   normalizeGlslTo300Es,
 } from "../runtime/private-gpu/GpuImports.js";
+import { FexGpuVulkanOpcode } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
 
 function initRing(memory, ringOffset, ringBytes) {
   const view = new DataView(memory.buffer, ringOffset, FEX_GPU_RING_HEADER_BYTES);
@@ -2289,4 +2290,51 @@ test("GpuImports fex_gpu_v1.buffer_readback copies backend bytes into guest memo
   const ctx2 = api2.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
   assert.equal(api2.buffer_readback(ctx2, 7, 0n, dstPtr, 4), -38);
   gpuNoReadback.retire();
+});
+
+test("createWebGPUBackend exposes readBuffer forwarding to VulkanWebGPUExecutor.readBuffer", async () => {
+  const copyBufCalls = [];
+  const expected = new Uint8Array([0x12, 0x34, 0x56, 0x78]);
+  const mockDevice = {
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createBuffer: (desc) => {
+      if ((desc.usage & 0x0001) !== 0) {
+        return {
+          ...desc,
+          mapAsync: async () => {},
+          getMappedRange: (off, len) => expected.buffer.slice(off, off + len),
+          unmap: () => {},
+          destroy: () => {},
+        };
+      }
+      return { ...desc, destroy: () => {} };
+    },
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) => {
+        copyBufCalls.push({ src, srcOff, dst, dstOff, size });
+      },
+      finish: () => ({}),
+    }),
+  };
+  const backend = createWebGPUBackend({
+    device: mockDevice,
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+    canvas: { width: 64, height: 64 },
+  });
+  const ctx = { handle: 1 };
+  backend.createContext(ctx);
+  backend.executeBatch(ctx, [{ type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 5, sizeBytes: 16, usage: 0x80 }], 0);
+  const out = await backend.readBuffer(5, 0, 4, ctx.handle);
+  assert.equal(copyBufCalls.length, 1);
+  assert.deepEqual(Array.from(out), [0x12, 0x34, 0x56, 0x78]);
+  assert.equal(await backend.readBuffer(999, 0, 4), null);
+  backend.destroyContext(ctx);
+  backend.destroy();
 });
