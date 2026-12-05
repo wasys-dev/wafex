@@ -86,6 +86,25 @@ RE_WINE_ERR = re.compile(r"\b[0-9a-fA-F]{4}:err:([^\s:]+):([^\s]+)\s*(.*)")
 RE_WINE_SEH = re.compile(r"\b[0-9a-fA-F]{4}:trace:seh:([^\s]+)\s*(.*)")
 RE_WINE_VULKAN = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|fixme|err):vulkan:([^\s]+)\s*(.*)")
 RE_WINE_TRACE_LINE = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|err|fixme|warn):[^\s:]+:[^\s]+\s*.*")
+RE_APP_WINE_CHAN = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|fixme|err|warn):(font|x11drv):([^\s]+)")
+RE_APP_SPLIT_TOK = re.compile(r"\b(SPLIT_[A-Z0-9_]+)\b")
+RE_APP_PHASE_FALLBACK = re.compile(r"\b(loaddll|font|x11drv)\b")
+
+
+def _classify_app_phase_event(app_payload: str) -> tuple[str, str] | None:
+    if m := RE_WINE_LOADDLL.search(app_payload):
+        detail = m.group(1).strip()
+        pm = RE_WINE_LOADDLL_PATH.search(detail)
+        dll_tok = pm.group(1) if pm else detail
+        dll_name = dll_tok.replace("\\", "/").rsplit("/", 1)[-1]
+        return ("loaddll", f"loaddll:{dll_name or detail[:48]}")
+    if m := RE_APP_WINE_CHAN.search(app_payload):
+        return (m.group(1), f"{m.group(1)}:{m.group(2)}")
+    if m := RE_APP_SPLIT_TOK.search(app_payload):
+        return ("SPLIT", m.group(1))
+    if m := RE_APP_PHASE_FALLBACK.search(app_payload):
+        return (m.group(1), app_payload[:64])
+    return None
 
 X64_SYSCALL_NAMES: dict[str, str] = {
     "0": "read",
@@ -477,6 +496,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wine_seh_count = 0
     wine_vulkan_count = 0
     wine_last_trace: str | None = None
+    app_phase_all_events: list[dict[str, Any]] = []
+    app_phase_user32_events: list[dict[str, Any]] = []
+    in_user32_load_scope = False
+    seen_user32_load_scope = False
     wl_seen = False
     wl_poll_calls = 0
     wl_poll_nonzero_calls = 0
@@ -873,6 +896,20 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             wine_last_trace = line.strip()
         elif RE_WINE_TRACE_LINE.search(line):
             wine_last_trace = line.strip()
+
+        if ts_s is not None and "[APP]" in line:
+            app_payload = line.split("[APP]", 1)[1].strip()
+            if RE_SPLIT_WIN_ENTRY.search(app_payload):
+                in_user32_load_scope = True
+                seen_user32_load_scope = True
+            classified = _classify_app_phase_event(app_payload)
+            if classified is not None:
+                ev = {"ts_s": ts_s, "category": classified[0], "label": classified[1]}
+                app_phase_all_events.append(ev)
+                if in_user32_load_scope:
+                    app_phase_user32_events.append(ev)
+            if in_user32_load_scope and RE_SPLIT_WIN_USER32_LOADED_OK.search(app_payload):
+                in_user32_load_scope = False
 
         if m := RE_SLOW_SYS.search(line):
             kv = parse_kv_fields(m.group(1))
@@ -1484,6 +1521,34 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "last_trace": wine_last_trace,
         }
 
+    app_phase_intervals_summary: dict[str, Any] | None = None
+    scoped_app_events = app_phase_user32_events if seen_user32_load_scope else app_phase_all_events
+    if len(scoped_app_events) >= 2:
+        raw_intervals: list[dict[str, Any]] = []
+        for prev_ev, curr_ev in zip(scoped_app_events, scoped_app_events[1:]):
+            dt_s = round(curr_ev["ts_s"] - prev_ev["ts_s"], 3)
+            dt_ms = round((curr_ev["ts_s"] - prev_ev["ts_s"]) * 1000)
+            raw_intervals.append(
+                {
+                    "dt_ms": dt_ms,
+                    "dt_s": dt_s,
+                    "start_ts_s": prev_ev["ts_s"],
+                    "end_ts_s": curr_ev["ts_s"],
+                    "from_category": prev_ev["category"],
+                    "to_category": curr_ev["category"],
+                    "from_event": prev_ev["label"],
+                    "to_event": curr_ev["label"],
+                }
+            )
+        top10_intervals = sorted(raw_intervals, key=lambda iv: (-iv["dt_ms"], iv["start_ts_s"]))[:10]
+        app_phase_intervals_summary = {
+            "scope": "user32_load" if seen_user32_load_scope else "all_app",
+            "event_count": len(scoped_app_events),
+            "interval_count": len(raw_intervals),
+            "total_dt_ms": round((scoped_app_events[-1]["ts_s"] - scoped_app_events[0]["ts_s"]) * 1000),
+            "top10": top10_intervals,
+        }
+
     return {
         "stages": stages,
         "milestones": milestones,
@@ -1582,6 +1647,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "startup_split": startup_split_summary,
         "watchdog_procs": watchdog_procs,
         "wine_diag": wine_diag_summary,
+        "app_phase_intervals": app_phase_intervals_summary,
         "wasm_trap_count": wasm_trap_count,
         "wasm_traps": wasm_trap_frames,
         "jit_trap_count": jit_trap_count,
@@ -2642,6 +2708,18 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- fail_markers: `{', '.join(wd['fail_markers'])}`")
         if wd.get("last_trace"):
             lines.append(f"- last_trace: `{wd['last_trace']}`")
+    if report.get("app_phase_intervals"):
+        api = report["app_phase_intervals"]
+        lines += [
+            "",
+            f"### `[APP]` Phase Intervals ({api.get('scope')}, top {len(api.get('top10') or [])} of {api.get('interval_count')}, total `{api.get('total_dt_ms')}ms`)",
+            "| # | dt_ms | dt_s | start_s | end_s | from -> to |",
+            "| ---: | ---: | ---: | ---: | ---: | --- |",
+        ]
+        for idx, iv in enumerate(api.get("top10") or [], 1):
+            lines.append(
+                f"| {idx} | {iv['dt_ms']} | {iv['dt_s']} | {iv['start_ts_s']} | {iv['end_ts_s']} | `{iv['from_event']}` -> `{iv['to_event']}` |"
+            )
     if report.get("wasm_traps"):
         traps = report["wasm_traps"]
         lines += [

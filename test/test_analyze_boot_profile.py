@@ -2548,6 +2548,47 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             cmp_md,
         )
 
+    def test_app_phase_intervals_top10_user32_scope_and_markdown(self):
+        lines = [
+            "[+ 9.500s] [APP] SPLIT_NOOP_LAUNCH ts_ms=9500",
+            "[+ 10.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=10000",
+            "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+            "[+ 11.100s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\gdi32.dll\" at 7B000000",
+            "[+ 11.150s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\advapi32.dll\" at 7B100000",
+            "[+ 11.180s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\rpcrt4.dll\" at 7B200000",
+            "[+ 11.200s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\sechost.dll\" at 7B300000",
+            "[+ 11.220s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\ole32.dll\" at 7B400000",
+            "[+ 11.250s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\imm32.dll\" at 7B500000",
+            "[+ 11.550s] [APP] 0084:trace:font:init_fontconfig init",
+            "[+ 12.250s] [APP] 0084:trace:font:load_system_fonts done",
+            "[+ 12.400s] [APP] 0084:trace:x11drv:process_attach init",
+            "[+ 13.600s] [APP] 0084:trace:x11drv:x11drv_init_thread_data display",
+            "[+ 13.800s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\user32.dll\" at 7BC10000",
+            "[+ 13.850s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+            "[+ 20.000s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\d3d11.dll\" at 7A000000",
+            "[+ 20.100s] [APP] SPLIT_WIN_CREATEWIN_OK",
+        ]
+        rep = mod.parse_boot_log_text("\n".join(lines))
+        api = rep["app_phase_intervals"]
+        self.assertIsNotNone(api)
+        self.assertEqual(api["scope"], "user32_load")
+        self.assertEqual(api["event_count"], 13)
+        self.assertEqual(api["interval_count"], 12)
+        self.assertEqual(api["total_dt_ms"], 2850)
+        self.assertEqual(len(api["top10"]), 10)
+        self.assertEqual(api["top10"][0]["dt_ms"], 1200)
+        self.assertEqual(api["top10"][0]["from_event"], "x11drv:process_attach")
+        self.assertEqual(api["top10"][0]["to_event"], "x11drv:x11drv_init_thread_data")
+        self.assertEqual(api["top10"][1]["dt_ms"], 700)
+        self.assertEqual(api["top10"][1]["from_event"], "font:init_fontconfig")
+        self.assertEqual(api["top10"][1]["to_event"], "font:load_system_fonts")
+        # Ensure post-user32 d3d11.dll / SPLIT_WIN_CREATEWIN_OK interval (6150ms) is excluded
+        self.assertTrue(all(iv["to_event"] != "loaddll:d3d11.dll" for iv in api["top10"]))
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### `[APP]` Phase Intervals (user32_load, top 10 of 12, total `2850ms`)", md)
+        self.assertIn("| 1 | 1200 | 1.2 | 12.4 | 13.6 | `x11drv:process_attach` -> `x11drv:x11drv_init_thread_data` |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
