@@ -15,9 +15,21 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 
+#if defined(ARCHITECTURE_wasm64)
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+#endif
+
 namespace {
 using FEX::HLE::Wasm::GuestRusage64;
 using FEX::HLE::Wasm::GuestTimeval64;
+
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
@@ -51,6 +63,9 @@ std::uint64_t RunGuestWait4(std::int32_t Pid, std::uint64_t GuestStatus, std::in
   struct rusage HostUsage {};
   int* Status = GuestStatus == 0 ? nullptr : &HostStatus;
   struct rusage* Usage = GuestRusage == 0 ? nullptr : &HostUsage;
+  if ((Options & WNOHANG) == 0) {
+    FlushDeferredHostSignalMask();
+  }
   const pid_t Result = ::wait4(static_cast<pid_t>(Pid), Status, Options, Usage);
   if (Result == -1) {
     const int Error = errno;
