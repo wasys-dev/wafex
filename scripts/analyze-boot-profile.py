@@ -42,6 +42,7 @@ RE_MINIGAME_INPUT_DELTA = re.compile(r"\bMINIGAME_INPUT_DELTA=([^\s]+)")
 RE_MINIGAME_PIXEL_CHANGE = re.compile(r"\bMINIGAME_PIXEL_CHANGE=([01])\b")
 RE_MINIGAME_PIXEL_READBACK = re.compile(r"\bMINIGAME_PIXEL_READBACK=([^\s]+)")
 RE_MINIGAME_STAGE = re.compile(r"\bMINIGAME_STAGE=([^\s]+)(?:\s+dt_ms=(\d+))?")
+RE_MINIGAME_FRAME_DIFF = re.compile(r"\b(?:MINIGAME_FRAME_DIFF|minigame_frame_diff):\s*(\{.*\})")
 RE_DXVK_CANVAS_LIVE = re.compile(r"\bDXVK_CANVAS_LIVE\s+phase=([^\s]+)\s+round=(\d+):\s*(\{.*\})")
 RE_WOW64_STAGE_TIMING = re.compile(r"\b(WOW64_(D3D9|D3D11)_STAGE)=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
@@ -75,7 +76,7 @@ RE_XWAYLAND_FATAL = re.compile(r"(?:Segmentation fault|Fatal server error|X conn
 RE_FEX_JIT_TRAP = re.compile(r"\[fex-jit-trap\]\s+(.*)")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
-RE_GPU_ERROR_LINE = re.compile(r"(?:\[fex-gpu-error\]|\[fex-gpu-service\]\s+uncapturederror:)\s*(.+)")
+RE_GPU_ERROR_LINE = re.compile(r"(?:\[fex-gpu-error\]|\[fex-gpu-service\]\s+uncapturederror:|GPU_ERROR_LIVE:)\s*(.+)")
 RE_WGSL_GPU_WARN = re.compile(
     r"(?:\[(?:vulkan-webgpu|fex-webgpu|fex-gpu-worker)\].*\b(?:warn|warning|error|fail)\b|\bWGSL\b.*\b(?:warn|warning|error|fail)\b|validation error)",
     re.IGNORECASE,
@@ -360,6 +361,67 @@ def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | Non
     return {f"round{r}": rounds_map[r] for r in sorted(rounds_map)}
 
 
+def summarize_code_cache_rehydration(code_cache_stats: Any) -> dict[str, Any] | None:
+    items: list[dict[str, Any]] = []
+    if isinstance(code_cache_stats, dict):
+        items = [code_cache_stats]
+    elif isinstance(code_cache_stats, list):
+        items = [x for x in code_cache_stats if isinstance(x, dict)]
+    if not items:
+        return None
+
+    dedup: dict[Any, dict[str, Any]] = {}
+    for idx, item in enumerate(items):
+        worker_key = item.get("workerId") or item.get("label") or (f"pid:{item['pid']}" if "pid" in item else f"idx_{idx}")
+        dedup[(item.get("round"), worker_key)] = item
+
+    processes: list[dict[str, Any]] = []
+    for (rnd, w_key), item in dedup.items():
+        hits = int(item.get("hits") or 0)
+        misses = int(item.get("misses") or 0)
+        total = hits + misses
+        if total > 0:
+            hit_rate = round(hits / total, 4)
+        elif isinstance(item.get("hitRate"), (int, float)) and not isinstance(item.get("hitRate"), bool):
+            hit_rate = round(float(item["hitRate"]), 4)
+        else:
+            hit_rate = 0.0
+        reh_att = int(item.get("rehydrateAttempts") or 0)
+        reh_hits = int(item.get("rehydrateHits") or 0)
+        lazy_mat = int(item.get("lazyMaterializations") or 0)
+        lazy_ms = round(float(item.get("lazyMaterializeMs") or 0.0), 2)
+        shared_hits = int(item.get("sharedModuleHits") or 0)
+        low_flag = bool(misses >= 1000 and hit_rate < 0.25)
+        processes.append(
+            {
+                "worker": str(w_key),
+                "round": rnd,
+                "hits": hits,
+                "misses": misses,
+                "hitRate": hit_rate,
+                "rehydrateAttempts": reh_att,
+                "rehydrateHits": reh_hits,
+                "lazyMaterializations": lazy_mat,
+                "lazyMaterializeMs": lazy_ms,
+                "sharedModuleHits": shared_hits,
+                "low_hit_rate_flag": low_flag,
+            }
+        )
+
+    flagged = [p for p in processes if p["low_hit_rate_flag"]]
+    return {
+        "process_count": len(processes),
+        "rehydrateAttempts": sum(p["rehydrateAttempts"] for p in processes),
+        "rehydrateHits": sum(p["rehydrateHits"] for p in processes),
+        "lazyMaterializations": sum(p["lazyMaterializations"] for p in processes),
+        "lazyMaterializeMs": round(sum(p["lazyMaterializeMs"] for p in processes), 2),
+        "sharedModuleHits": sum(p["sharedModuleHits"] for p in processes),
+        "low_hit_rate_count": len(flagged),
+        "flagged_processes": flagged,
+        "processes": processes,
+    }
+
+
 def parse_boot_log_text(text: str) -> dict[str, Any]:
     stages: dict[str, Any] = {
         "xwayland_s": None,
@@ -458,6 +520,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     minigame_pixel_changes: list[int] = []
     minigame_pixel_readbacks: list[dict[str, Any]] = []
     minigame_stages: list[dict[str, Any]] = []
+    minigame_frame_diff: dict[str, Any] | None = None
     canvas_live_samples: list[dict[str, Any]] = []
     gpu_errors_counts: dict[str, int] = defaultdict(int)
     gpu_error_total = 0
@@ -655,6 +718,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                         input_status_str = parsed_acc["input_status"].strip()
                         input_status_kv = parse_kv_fields(input_status_str) or None
                         seen_input_telemetry = True
+                    if isinstance(parsed_acc.get("minigame_frame_diff"), dict):
+                        minigame_frame_diff = dict(parsed_acc["minigame_frame_diff"])
+                        seen_minigame_telemetry = True
             except json.JSONDecodeError:
                 pass
         if m := RE_WINESERVER_MODE.search(line):
@@ -835,6 +901,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     }
                 )
                 seen_minigame_telemetry = True
+            if m := RE_MINIGAME_FRAME_DIFF.search(line):
+                try:
+                    parsed_fd = json.loads(m.group(1))
+                    if isinstance(parsed_fd, dict):
+                        minigame_frame_diff = parsed_fd
+                        seen_minigame_telemetry = True
+                except json.JSONDecodeError:
+                    pass
         if m := RE_DXVK_CANVAS_LIVE.search(line):
             try:
                 cl_stats = json.loads(m.group(3))
@@ -1502,6 +1576,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "pixel_readbacks": minigame_pixel_readbacks,
             "readback_all_zero": readback_all_zero,
             "stages": minigame_stages,
+            "frame_diff": minigame_frame_diff,
             "fail_markers": minigame_fail_markers,
         }
 
@@ -1544,6 +1619,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
     code_cache_diag = detect_warm_cache_hydration_timeout(code_cache_stats)
     code_cache_by_round = summarize_code_cache_by_round(code_cache_stats)
+    code_cache_rehydration = summarize_code_cache_rehydration(code_cache_stats)
     host_hydrate_stats: dict[str, Any] | None = None
     if isinstance(code_cache_by_round, dict):
         for r_val in code_cache_by_round.values():
@@ -1934,6 +2010,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "code_cache_stats": code_cache_stats,
         "code_cache_summary": code_cache_summary,
         "code_cache_by_round": code_cache_by_round,
+        "code_cache_rehydration": code_cache_rehydration,
         "code_cache_diagnostics": code_cache_diag,
         "host_hydrate_stats": host_hydrate_stats,
         "host_mem": host_mem_summary,
@@ -2240,6 +2317,13 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
     if cc_stats is not None:
         report["code_cache_stats"] = cc_stats
         report["code_cache_by_round"] = summarize_code_cache_by_round(cc_stats)
+        report["code_cache_rehydration"] = summarize_code_cache_rehydration(cc_stats)
+    if isinstance(data.get("minigame_frame_diff"), dict):
+        mg_dst = report.get("minigame") if isinstance(report.get("minigame"), dict) else {}
+        mg_dst["frame_diff"] = dict(data["minigame_frame_diff"])
+        report["minigame"] = mg_dst
+        if isinstance(report.get("d3d11_minigame"), dict):
+            report["d3d11_minigame"]["frame_diff"] = dict(data["minigame_frame_diff"])
 
     cc_sum = data.get("codeCacheSummary")
     if isinstance(cc_sum, dict):
@@ -2990,6 +3074,12 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             )
         if mg.get("readback_all_zero"):
             lines.append("- WARNING: `MINIGAME_PIXEL_READBACK all-zero (bg=0x00000000, player=0x00000000)`")
+        if isinstance(mg.get("frame_diff"), dict):
+            fd = mg["frame_diff"]
+            lines.append(
+                f"- frame_diff: ok=`{fd.get('ok')}`, differingPixels=`{fd.get('differingPixels')}`, "
+                f"readyNonZero=`{fd.get('readyNonZero')}`, inputChangedNonZero=`{fd.get('inputChangedNonZero')}`"
+            )
         if mg.get("stages"):
             lines += [
                 "",
@@ -3298,6 +3388,28 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 f"modCount=`{hd.get('modCount')}`, skipReason=`{hd.get('skipReason')}`"
             ),
         ]
+    cc_reh = report.get("code_cache_rehydration")
+    if isinstance(cc_reh, dict) and cc_reh.get("processes"):
+        lines += [
+            "",
+            "### Code Cache Rehydration",
+            f"- aggregate: processes=`{cc_reh.get('process_count', 0)}`, "
+            f"rehydrateAttempts=`{cc_reh.get('rehydrateAttempts', 0)}`, "
+            f"rehydrateHits=`{cc_reh.get('rehydrateHits', 0)}`, "
+            f"lazyMaterializations=`{cc_reh.get('lazyMaterializations', 0)}`, "
+            f"lazyMaterializeMs=`{cc_reh.get('lazyMaterializeMs', 0)}`, "
+            f"sharedModuleHits=`{cc_reh.get('sharedModuleHits', 0)}`, "
+            f"low_hit_rate_flagged=`{cc_reh.get('low_hit_rate_count', 0)}`",
+            "| worker | hits | misses | hitRate | rehydrateAttempts | rehydrateHits | lazyMat | lazyMatMs | sharedModHits | flag |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        ]
+        for p in cc_reh["processes"]:
+            flag_str = "LOW_HIT_RATE" if p.get("low_hit_rate_flag") else "-"
+            lines.append(
+                f"| `{p.get('worker')}` | {p.get('hits', 0)} | {p.get('misses', 0)} | {p.get('hitRate', 0.0)} | "
+                f"{p.get('rehydrateAttempts', 0)} | {p.get('rehydrateHits', 0)} | {p.get('lazyMaterializations', 0)} | "
+                f"{p.get('lazyMaterializeMs', 0)} | {p.get('sharedModuleHits', 0)} | {flag_str} |"
+            )
     cc_by_round = report.get("code_cache_by_round")
     if isinstance(cc_by_round, dict) and cc_by_round:
         lines += ["", "### Code Cache By Round"]
