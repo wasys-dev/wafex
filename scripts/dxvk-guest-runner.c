@@ -1040,8 +1040,7 @@ int main(void) {
     rb_elapsed = (int)(rb_now.tv_sec - rb_t0.tv_sec);
     log_line("DXVK_APP_EXIT=%d elapsed=%ds", rb_status, rb_elapsed);
     if (rb_exited && rb_status == 0 && g_saw_present_frames_ok) {
-      log_line("DXVK_RUNNER_PASS profile=%s", profile->name);
-      return 0;
+      goto runner_pass;
     }
     log_line("DXVK_RUNNER_FAIL reason=app-exit status=%d saw_done=%d fail_marker=%s",
              rb_status, g_saw_present_frames_ok, g_app_fail_marker[0] ? g_app_fail_marker : "none");
