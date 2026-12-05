@@ -3362,7 +3362,11 @@ static VkResult fexfn_impl_libvulkan_fex_vkMergePipelineCaches(VkDevice a, VkPip
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkGetFenceStatus(VkDevice a, VkFence b) {
-  return ::fex_vkGetFenceStatus(a, b);
+  const VkResult rc = ::fex_vkGetFenceStatus(a, b);
+  if (rc == VK_SUCCESS) {
+    SyncHostGuestMapsForDevice(a);
+  }
+  return rc;
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkResetDescriptorPool(VkDevice a, VkDescriptorPool b,

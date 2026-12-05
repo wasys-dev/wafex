@@ -364,6 +364,17 @@ def extract_gpu_error_lines(text: str, limit: int = 20) -> list[str]:
     return _extract_unique_matching_lines(text, _GPU_ERROR_TOKENS, limit=limit)
 
 
+_DXVK_WINESERVER_WASM64_RE = re.compile(r"\bDXVK_WINESERVER_WASM64=(0|1)\b")
+
+
+def extract_wineserver_mode(text: str) -> str | None:
+    """Infer 'wasm64' or 'x86_64' from DXVK_WINESERVER_WASM64=1|0 in console/log text."""
+    matches = _DXVK_WINESERVER_WASM64_RE.findall(text)
+    if not matches:
+        return None
+    return "wasm64" if matches[-1] == "1" else "x86_64"
+
+
 def extract_gpu_trace_lines(text: str) -> list[str]:
     """Extract [fex-gpu-trace] lines in chronological order from console/log text."""
     return [ln.strip() for ln in text.splitlines() if "[fex-gpu-trace]" in ln and ln.strip()]
@@ -1461,7 +1472,25 @@ def evaluate_acceptance(
                 if not has_canvas_diff_proof:
                     failures.append("MINIGAME_PIXEL_READBACK all-zero (bg=0x00000000, player=0x00000000)")
             summary["ok"] = len(failures) == 0
-    eff_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
+    all_ws_text = "\n".join(
+        [
+            str(payload.get("console_text") or ""),
+            str(payload.get("log_text") or ""),
+            *[
+                f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
+                for r in (rounds if isinstance(rounds, list) else [])
+                if isinstance(r, dict)
+            ],
+        ]
+    )
+    if profile == "vulkan-readback":
+        if "VK_READBACK_MISMATCH" in all_ws_text:
+            summary["vk_readback"] = "mismatch"
+        elif "VK_READBACK_COHERENT_OK" in all_ws_text:
+            summary["vk_readback"] = "ok"
+    inferred_ws_mode = extract_wineserver_mode(all_ws_text)
+    raw_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
+    eff_ws_mode = inferred_ws_mode if (raw_ws_mode in (None, "", "auto") and inferred_ws_mode) else raw_ws_mode
     if eff_ws_mode:
         summary["wineserver_mode"] = eff_ws_mode
         summary["wineserver"] = {"mode": eff_ws_mode}
@@ -1628,7 +1657,10 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         header += " input_probe_external=true"
     ws_mode = summary.get("wineserver_mode")
     if isinstance(ws_mode, str) and ws_mode:
-        header += f" wineserver_mode={ws_mode}"
+        header += f" wineserver_mode={ws_mode} wineserver={ws_mode}"
+    vk_rb = summary.get("vk_readback")
+    if isinstance(vk_rb, str) and vk_rb:
+        header += f" vk_readback={vk_rb}"
     audio_sum = summary.get("audio_summary")
     if isinstance(audio_sum, dict):
         if "frames" in audio_sum:
