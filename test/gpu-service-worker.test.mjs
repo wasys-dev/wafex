@@ -991,3 +991,90 @@ test("GpuServiceWorker does not leak OffscreenCanvases or bridge when reset race
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker posts rate-limited gpu_error messages on uncapturederror and configures COPY_SRC usage", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+
+  const posted = [];
+  const configureCalls = [];
+  const listeners = new Map();
+  const mockDevice = {
+    features: new Set(),
+    lost: new Promise(() => {}),
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    destroy() {},
+  };
+
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.OffscreenCanvas = class {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+    }
+    getContext(kind) {
+      if (kind !== "webgpu") return null;
+      return {
+        configure(desc) {
+          configureCalls.push(desc);
+        },
+        unconfigure() {},
+      };
+    }
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "bgra8unorm",
+        requestAdapter: async () => ({
+          features: new Set(),
+          info: { description: "Mock Err Adapter" },
+          requestDevice: async () => mockDevice,
+        }),
+      },
+    },
+  });
+  globalThis.self = {
+    postMessage(msg) {
+      posted.push(msg);
+    },
+    close() {},
+    onmessage: null,
+  };
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w252err=${Date.now()}`);
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.ok(configureCalls.length >= 1);
+    assert.ok((configureCalls[0].usage & 0x01) !== 0, "expected GPUTextureUsage.COPY_SRC in configure()");
+
+    const errHandlers = listeners.get("uncapturederror");
+    assert.ok(errHandlers && errHandlers.size >= 1);
+    for (let i = 1; i <= 25; i++) {
+      for (const fn of errHandlers) fn({ error: { message: `err-${i}` } });
+    }
+    const gpuErrors = posted.filter((m) => m.type === "gpu_error");
+    assert.equal(gpuErrors.length, 21);
+    assert.equal(gpuErrors[0].count, 1);
+    assert.match(gpuErrors[0].message, /uncapturederror: err-1/);
+    assert.match(gpuErrors[20].message, /rate-limit reached/);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});

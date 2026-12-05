@@ -748,6 +748,7 @@ function setupDisplayBridge(
   let gpuPresentCount = 0;
   let gpuRoundPresents = 0;
   let gpuFirstPresentMs = 0;
+  let gpuErrorCount = 0;
   let gpuBackendLabel = "";
   let gpuCompilerLabel = "";
   const formatFps = (count, firstMs, nowMs) => {
@@ -803,6 +804,7 @@ function setupDisplayBridge(
     dispFirstPresentMs = 0;
     gpuRoundPresents = 0;
     gpuFirstPresentMs = 0;
+    gpuErrorCount = 0;
     globalThis.__fexCleanupRoundResources?.({ final: false });
   };
   const updateDisplayStatus = (handle, width, height, dispPresenter, fps = null) => {
@@ -813,7 +815,8 @@ function setupDisplayBridge(
   };
   const updateGpuStatus = (suffix) => {
     const compilerTag = gpuCompilerLabel ? ` shader=${gpuCompilerLabel}` : "";
-    gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag}${suffix}`;
+    const errTag = gpuErrorCount > 0 ? ` err=${gpuErrorCount}` : "";
+    gpuStatus.textContent = `gpu=${gpuBackendLabel}${compilerTag}${suffix}${errTag}`;
   };
   globalThis.__fexDisplaySink = (msg) => {
     if (msg.type === "display_init") {
@@ -847,11 +850,17 @@ function setupDisplayBridge(
         maxConcurrentWindows = Math.max(maxConcurrentWindows, compositor.getWindowCount());
       }
       const dispPresenter = ensurePresenter();
-      if (dispPresenter) {
-        dispPresenter.onSurfaceCreate(msg);
-      } else {
-        canvas.width = msg.width;
-        canvas.height = msg.height;
+      const isSmallOrCursor = (msg.width || 0) < 64 || (msg.height || 0) < 64;
+      const isSmallerThanActiveGpu =
+        gpuRoundPresents > 0 && ((msg.width || 0) < canvas.width || (msg.height || 0) < canvas.height);
+      const skipPrimaryCanvas = gpuRoundPresents > 0 && (isSmallOrCursor || isSmallerThanActiveGpu);
+      if (!skipPrimaryCanvas) {
+        if (dispPresenter) {
+          dispPresenter.onSurfaceCreate(msg);
+        } else {
+          canvas.width = msg.width;
+          canvas.height = msg.height;
+        }
       }
       if (msg.sharedInputRing) {
         registerInputRing(msg.sharedInputRing);
@@ -867,13 +876,19 @@ function setupDisplayBridge(
       if (compositor) {
         compositor.onSurfacePresent(presentEv);
       }
-      if (dispPresenter) {
-        dispPresenter.onPresent(presentEv);
-      } else {
-        const c2d = ensureCtx2d();
-        if (c2d) {
-          const imageData = new ImageData(pixelsCopy, msg.width, msg.height);
-          c2d.putImageData(imageData, msg.x, msg.y);
+      const isSmallOrCursor = (msg.width || 0) < 64 || (msg.height || 0) < 64;
+      const isSmallerThanActiveGpu =
+        gpuRoundPresents > 0 && ((msg.width || 0) < canvas.width || (msg.height || 0) < canvas.height);
+      const skipPrimaryCanvas = gpuRoundPresents > 0 && (isSmallOrCursor || isSmallerThanActiveGpu);
+      if (!skipPrimaryCanvas) {
+        if (dispPresenter) {
+          dispPresenter.onPresent(presentEv);
+        } else {
+          const c2d = ensureCtx2d();
+          if (c2d) {
+            const imageData = new ImageData(pixelsCopy, msg.width, msg.height);
+            c2d.putImageData(imageData, msg.x, msg.y);
+          }
         }
       }
       presentCount++;
@@ -930,6 +945,10 @@ function setupDisplayBridge(
         gpuBackendLabel = `${msg.backend}:${msg.detail || ""}`;
       }
       updateGpuStatus(` presents=${gpuPresentCount} fps=${fps} (${canvas.width}x${canvas.height})`);
+    } else if (msg.type === "gpu_error") {
+      gpuErrorCount = Math.max(gpuErrorCount + 1, Number(msg.count || 0) || 0);
+      console.warn("[fex-gpu-error]", msg.message);
+      updateGpuStatus(` presents=${gpuPresentCount}`);
     }
   };
 }

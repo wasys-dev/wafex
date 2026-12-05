@@ -12,15 +12,36 @@ let prewarmedWgslLoaded = false;
 let prewarmReason = "not-started";
 let uncapturedErrorCount = 0;
 let lastUncapturedError = "";
+let gpuErrorPostCount = 0;
+const MAX_GPU_ERROR_POSTS = 20;
 let deviceLostCount = 0;
 let lastDeviceLostReason = "";
 let lastDeviceLostMessage = "";
 const prewarmedWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1", { maxEntries: 1024 });
+const postGpuError = (message, countOverride = null) => {
+  const count = countOverride ?? uncapturedErrorCount;
+  if (gpuErrorPostCount < MAX_GPU_ERROR_POSTS) {
+    gpuErrorPostCount++;
+    try {
+      self.postMessage({ type: "gpu_error", count, message: String(message || "") });
+    } catch {}
+  } else if (gpuErrorPostCount === MAX_GPU_ERROR_POSTS) {
+    gpuErrorPostCount++;
+    try {
+      self.postMessage({
+        type: "gpu_error",
+        count,
+        message: `rate-limit reached (${MAX_GPU_ERROR_POSTS}+ gpu errors); suppressing further per-error posts`,
+      });
+    } catch {}
+  }
+};
 const onUncapturedError = (ev) => {
   uncapturedErrorCount++;
   const msg = ev?.error?.message || String(ev?.error || ev);
   lastUncapturedError = msg;
   console.warn("[fex-gpu-service] uncapturederror:", msg);
+  postGpuError(`uncapturederror: ${msg}`, uncapturedErrorCount);
 };
 
 let gpuBridge = null;
@@ -113,6 +134,7 @@ async function prewarmResources() {
                     deviceLostCount,
                   });
                 } catch {}
+                postGpuError(`device.lost (${lastDeviceLostReason}): ${lastDeviceLostMessage}`, uncapturedErrorCount);
               },
               () => {},
             );
@@ -209,6 +231,7 @@ async function ensureInitialized() {
               webgpuCtx.configure({
                 device: prewarmedGpuDevice,
                 format: prewarmedGpuFormat,
+                usage: 0x10 | 0x01 | 0x02, // RENDER_ATTACHMENT | COPY_SRC | COPY_DST
                 alphaMode: "opaque",
                 ...(srgbViewFmt ? { viewFormats: [srgbViewFmt] } : {}),
               });
@@ -501,6 +524,7 @@ function handleRpc(bridge, req, port) {
     }
   } catch (err) {
     console.warn("[fex-gpu-service] rpc error:", err);
+    postGpuError(`rpc error: ${err?.message || String(err)}`, uncapturedErrorCount);
     rc = -22;
   }
   notifyCtrl(ctrl, rc);
@@ -665,6 +689,7 @@ self.onmessage = async (event) => {
     } catch {}
     uncapturedErrorCount = 0;
     lastUncapturedError = "";
+    gpuErrorPostCount = 0;
     try {
       self.postMessage({ type: "gpu_reset_done" });
     } catch {}
