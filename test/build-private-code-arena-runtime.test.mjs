@@ -291,14 +291,14 @@ print(w1)
   nextPort1.onmessage({ data: { rows: [{ hash: "h3" }] } });
   const r3 = await p3;
   assert.deepEqual(r3, [{ hash: "h3" }]);
-  assert.equal(hydratedCalls.length, 2);
+  assert.equal(hydratedCalls.length, 0);
 
   // 4. compiledModules only
   const p4 = capturedOpts.hydrateFromHost();
   nextPort1.onmessage({ data: { compiledModules: [["h4", "m4"]] } });
   const r4 = await p4;
   assert.deepEqual(r4, { compiledModules: [["h4", "m4"]] });
-  assert.deepEqual(hydratedCalls[2], [["h4", "m4"]]);
+  assert.equal(hydratedCalls.length, 0);
 });
 
 test("patch_compiled_worker_js onModuleCompiled posts code_cache_module_share, deduplicates, and catches clone errors", () => {
