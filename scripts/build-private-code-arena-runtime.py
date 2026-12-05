@@ -1168,6 +1168,7 @@ def patch_compiled_worker_js(worker_text):
     and "supportsCompiledModules" in worker_text
         and "emit_code_cache_stats" in worker_text
         and ("let code_cache_publish_count = 0;" not in worker_text or "code_cache_total_publish_ms" in worker_text)
+        and ("let code_cache_publish_count = 0;" not in worker_text or "rehydrateAttempts" in worker_text)
         and "maxTotalBytes" in worker_text
         and "flushSync" in worker_text
         and "maxEntries: 24576" in worker_text
@@ -1337,6 +1338,8 @@ const emit_code_cache_stats = (cache) => {
                     totalPublishMs: st.totalPublishMs ?? code_cache_total_publish_ms,
                     totalHashMs: st.totalHashMs ?? 0,
                     totalInstantiateMs: st.totalInstantiateMs ?? 0,
+                    rehydrateAttempts: st.rehydrateAttempts ?? 0,
+                    rehydrateHits: st.rehydrateHits ?? 0,
                 }
                 : st;
             postMessage({ type: "code_cache_stats", stats });
@@ -1361,9 +1364,17 @@ const emit_code_cache_stats = (cache) => {
                     totalPublishMs: st.totalPublishMs ?? code_cache_total_publish_ms,
                     totalHashMs: st.totalHashMs ?? 0,
                     totalInstantiateMs: st.totalInstantiateMs ?? 0,
+                    rehydrateAttempts: st.rehydrateAttempts ?? 0,
+                    rehydrateHits: st.rehydrateHits ?? 0,
                 }
                 : st;
             postMessage({ type: "code_cache_stats", stats });""",
+            1,
+        )
+    elif "rehydrateAttempts" not in patched and "totalInstantiateMs: st.totalInstantiateMs ?? 0," in patched:
+        patched = patched.replace(
+            "totalInstantiateMs: st.totalInstantiateMs ?? 0,",
+            "totalInstantiateMs: st.totalInstantiateMs ?? 0,\n                    rehydrateAttempts: st.rehydrateAttempts ?? 0,\n                    rehydrateHits: st.rehydrateHits ?? 0,",
             1,
         )
     if "maybe_rehydrate_shared_code_cache" not in patched and "void get_shared_code_cache();" in patched:

@@ -1395,3 +1395,41 @@ test("fex-browser-runner.html forwards msg.stats (including hydrateDebug) in cod
   assert.match(runnerHtml, /code_cache_stats/);
   assert.match(runnerHtml, /\.\.\.msg\.stats/);
 });
+
+test("patch_compiled_worker_js emit_code_cache_stats forwards rehydrateAttempts and rehydrateHits idempotently", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+const retire_active_generated_code = () => {
+    active_generated_code_retires.clear();
+};
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+                    publish: (id, generation, bytes, size, count) => generatedImports().publish(id, generation, bytes, size, count),
+'''
+w1, ch1 = m.patch_compiled_worker_js(w_stub)
+w2, ch2 = m.patch_compiled_worker_js(w1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": w1 == w2,
+    "hasAttempts": "rehydrateAttempts: st.rehydrateAttempts ?? 0," in w1,
+    "hasHits": "rehydrateHits: st.rehydrateHits ?? 0," in w1,
+}))
+`),
+  );
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.hasAttempts, true);
+  assert.equal(res.hasHits, true);
+});
