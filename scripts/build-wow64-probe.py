@@ -263,6 +263,37 @@ struct ID3D11PixelShader { const IUnknown32Vtbl* lpVtbl; };
 struct ID3D11InputLayout { const IUnknown32Vtbl* lpVtbl; };
 struct ID3D11Buffer { const IUnknown32Vtbl* lpVtbl; };
 
+typedef struct IDXGIDevice IDXGIDevice;
+typedef struct IDXGIAdapter IDXGIAdapter;
+typedef struct IDXGIFactory IDXGIFactory;
+
+typedef struct IDXGIDeviceVtbl {
+  HRESULT (__stdcall *QueryInterface)(IDXGIDevice*, const GUID32*, void**);
+  uint32_t (__stdcall *AddRef)(IDXGIDevice*);
+  uint32_t (__stdcall *Release)(IDXGIDevice*);
+  void* s3_6[4];
+  HRESULT (__stdcall *GetAdapter)(IDXGIDevice*, IDXGIAdapter**);
+} IDXGIDeviceVtbl;
+struct IDXGIDevice { const IDXGIDeviceVtbl* lpVtbl; };
+
+typedef struct IDXGIAdapterVtbl {
+  HRESULT (__stdcall *QueryInterface)(IDXGIAdapter*, const GUID32*, void**);
+  uint32_t (__stdcall *AddRef)(IDXGIAdapter*);
+  uint32_t (__stdcall *Release)(IDXGIAdapter*);
+  void* s3_5[3];
+  HRESULT (__stdcall *GetParent)(IDXGIAdapter*, const GUID32*, void**);
+} IDXGIAdapterVtbl;
+struct IDXGIAdapter { const IDXGIAdapterVtbl* lpVtbl; };
+
+typedef struct IDXGIFactoryVtbl {
+  HRESULT (__stdcall *QueryInterface)(IDXGIFactory*, const GUID32*, void**);
+  uint32_t (__stdcall *AddRef)(IDXGIFactory*);
+  uint32_t (__stdcall *Release)(IDXGIFactory*);
+  void* s3_9[7];
+  HRESULT (__stdcall *CreateSwapChain)(IDXGIFactory*, void* pDevice, const DXGI_SWAP_CHAIN_DESC* pDesc, IDXGISwapChain** ppSwapChain);
+} IDXGIFactoryVtbl;
+struct IDXGIFactory { const IDXGIFactoryVtbl* lpVtbl; };
+
 typedef struct IDXGISwapChainVtbl {
   HRESULT (__stdcall *QueryInterface)(IDXGISwapChain*, const GUID32*, void**);
   uint32_t (__stdcall *AddRef)(IDXGISwapChain*);
@@ -323,6 +354,9 @@ typedef struct ID3D11DeviceContextVtbl {
 } ID3D11DeviceContextVtbl;
 struct ID3D11DeviceContext { const ID3D11DeviceContextVtbl* lpVtbl; };
 
+_Static_assert(offsetof(IDXGIDeviceVtbl, GetAdapter) == 7u * 4u, "IDXGIDevice::GetAdapter slot");
+_Static_assert(offsetof(IDXGIAdapterVtbl, GetParent) == 6u * 4u, "IDXGIAdapter::GetParent slot");
+_Static_assert(offsetof(IDXGIFactoryVtbl, CreateSwapChain) == 10u * 4u, "IDXGIFactory::CreateSwapChain slot");
 _Static_assert(offsetof(IDXGISwapChainVtbl, Present) == 8u * 4u, "IDXGISwapChain::Present slot");
 _Static_assert(offsetof(IDXGISwapChainVtbl, GetBuffer) == 9u * 4u, "IDXGISwapChain::GetBuffer slot");
 _Static_assert(offsetof(ID3D11DeviceVtbl, CreateBuffer) == 3u * 4u, "ID3D11Device::CreateBuffer slot");
@@ -454,6 +488,31 @@ static void print_stage(const char* prefix, size_t prefix_len, uint32_t dt_ms) {
   while (nd > 0u) {
     buf[idx++] = digits[--nd];
   }
+  buf[idx++] = '\n';
+  print_lit(buf, (DWORD)idx);
+}
+
+static void print_d3d11_create_device_stage(uint32_t dt_ms, int is_warp, uint32_t fl) {
+  char buf[96];
+  size_t idx = 0;
+  static const char pfx[] = "WOW64_D3D11_STAGE=create_device dt_ms=";
+  for (size_t i = 0; i < sizeof(pfx) - 1; ++i) buf[idx++] = pfx[i];
+  char digits[12];
+  size_t nd = 0;
+  if (dt_ms == 0u) {
+    digits[nd++] = '0';
+  } else {
+    uint32_t v = dt_ms;
+    while (v > 0u) {
+      digits[nd++] = (char)('0' + (v % 10u));
+      v /= 10u;
+    }
+  }
+  while (nd > 0u) buf[idx++] = digits[--nd];
+  const char* drv = is_warp ? " driver=warp fl=0x" : " driver=hw fl=0x";
+  for (size_t i = 0; drv[i] != '\0'; ++i) buf[idx++] = drv[i];
+  static const char hex[] = "0123456789abcdef";
+  for (int sh = 28; sh >= 0; sh -= 4) buf[idx++] = hex[(fl >> sh) & 0xfu];
   buf[idx++] = '\n';
   print_lit(buf, (DWORD)idx);
 }
@@ -791,9 +850,11 @@ void mainCRTStartup(void) {
   {
     print_stage("WOW64_D3D11_STAGE=loadlib", 25u, (uint32_t)(GetTickCount() - start_tick));
   }
+  PFN_D3D11CreateDevice pCreateDev =
+      (PFN_D3D11CreateDevice)GetProcAddress(d3d11_mod, "D3D11CreateDevice");
   PFN_D3D11CreateDeviceAndSwapChain pCreateDevSC =
       (PFN_D3D11CreateDeviceAndSwapChain)GetProcAddress(d3d11_mod, "D3D11CreateDeviceAndSwapChain");
-  if (!pCreateDevSC) {
+  if (!pCreateDev && !pCreateDevSC) {
     print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=getproc\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
@@ -818,18 +879,68 @@ void mainCRTStartup(void) {
   ID3D11Device* dev = NULL;
   ID3D11DeviceContext* ctx = NULL;
   UINT fl = 0;
-  HRESULT hr = pCreateDevSC(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &sd, &sc, &dev, &fl, &ctx);
+  int is_warp = 0;
+  HRESULT hr = (HRESULT)0x80004005u;
+  if (pCreateDev) {
+    hr = pCreateDev(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
+    if (hr < 0 || !dev || !ctx) {
+      is_warp = 1;
+      hr = pCreateDev(NULL, 5u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
+    }
+    if (hr < 0 || !dev || !ctx) {
+      print_hex_err("WOW64_D3D11_DRAW_FAIL=create_device hr=", 39u, (uint32_t)hr);
+      TerminateProcess(GetCurrentProcess(), 5);
+      ExitProcess(5);
+    }
+    print_d3d11_create_device_stage((uint32_t)(GetTickCount() - start_tick), is_warp, fl);
+    static const GUID32 iid_dxgi_dev = {0x54ec77fau, 0x1377u, 0x44e6u, {0x8cu, 0x32u, 0x88u, 0xfdu, 0x5fu, 0x44u, 0xc8u, 0x4cu}};
+    static const GUID32 iid_dxgi_factory = {0x7b7166ecu, 0x21c7u, 0x44aeu, {0xb2u, 0x1au, 0xc9u, 0xaeu, 0x32u, 0x1au, 0xe3u, 0x69u}};
+    IDXGIDevice* dxgi_dev = NULL;
+    IDXGIAdapter* dxgi_adapter = NULL;
+    IDXGIFactory* dxgi_factory = NULL;
+    int dxgi_chain_ok = 0;
+    hr = dev->lpVtbl->QueryInterface(dev, &iid_dxgi_dev, (void**)&dxgi_dev);
+    if (hr < 0 || !dxgi_dev) {
+      print_hex_err("WOW64_D3D11_DRAW_ERR=qi_dxgi_device hr=", 39u, (uint32_t)hr);
+    } else {
+      hr = dxgi_dev->lpVtbl->GetAdapter(dxgi_dev, &dxgi_adapter);
+      if (hr < 0 || !dxgi_adapter) {
+        print_hex_err("WOW64_D3D11_DRAW_ERR=getadapter hr=", 35u, (uint32_t)hr);
+      } else {
+        hr = dxgi_adapter->lpVtbl->GetParent(dxgi_adapter, &iid_dxgi_factory, (void**)&dxgi_factory);
+        if (hr < 0 || !dxgi_factory) {
+          print_hex_err("WOW64_D3D11_DRAW_ERR=getparent_factory hr=", 42u, (uint32_t)hr);
+        } else {
+          dxgi_chain_ok = 1;
+          hr = dxgi_factory->lpVtbl->CreateSwapChain(dxgi_factory, dev, &sd, &sc);
+        }
+      }
+    }
+    if (dxgi_factory) dxgi_factory->lpVtbl->Release(dxgi_factory);
+    if (dxgi_adapter) dxgi_adapter->lpVtbl->Release(dxgi_adapter);
+    if (dxgi_dev) dxgi_dev->lpVtbl->Release(dxgi_dev);
+    if (!dxgi_chain_ok && pCreateDevSC) {
+      ctx->lpVtbl->Release(ctx);
+      dev->lpVtbl->Release(dev);
+      ctx = NULL;
+      dev = NULL;
+      sc = NULL;
+      hr = pCreateDevSC(NULL, is_warp ? 5u : 1u, NULL, 0u, feature_levels, 2u, 7u, &sd, &sc, &dev, &fl, &ctx);
+    }
+  } else {
+    hr = pCreateDevSC(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &sd, &sc, &dev, &fl, &ctx);
+    if (hr >= 0 && dev && ctx) {
+      print_d3d11_create_device_stage((uint32_t)(GetTickCount() - start_tick), 0, fl);
+    }
+  }
   if (hr < 0 || !sc || !dev || !ctx) {
     print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)hr);
-    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=createdevice\n";
+    static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=create_swapchain\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 5);
     ExitProcess(5);
   }
-  {
-    print_stage("WOW64_D3D11_STAGE=createdev", 27u, (uint32_t)(GetTickCount() - start_tick));
-    print_stage("WOW64_D3D11_STAGE=create_device", 31u, (uint32_t)(GetTickCount() - start_tick));
-  }
+  print_stage("WOW64_D3D11_STAGE=create_swapchain", 34u, (uint32_t)(GetTickCount() - start_tick));
   static const GUID32 iid_tex2d = {0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}};
   ID3D11Texture2D* backbuf = NULL;
   hr = sc->lpVtbl->GetBuffer(sc, 0u, &iid_tex2d, (void**)&backbuf);

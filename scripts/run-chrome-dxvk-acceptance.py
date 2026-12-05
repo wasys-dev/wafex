@@ -364,6 +364,26 @@ def extract_gpu_error_lines(text: str, limit: int = 20) -> list[str]:
 def extract_gpu_trace_lines(text: str) -> list[str]:
     """Extract [fex-gpu-trace] lines in chronological order from console/log text."""
     return [ln.strip() for ln in text.splitlines() if "[fex-gpu-trace]" in ln and ln.strip()]
+
+
+def extract_gpu_present_pixel_samples(text: str) -> list[object]:
+    """Extract [fex-gpu-present-px] payloads (parsed JSON dict when valid, else raw line)."""
+    samples: list[object] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if "[fex-gpu-present-px]" not in line:
+            continue
+        after = line.split("[fex-gpu-present-px]", 1)[1].strip()
+        if after.startswith("{"):
+            try:
+                parsed = json.loads(after)
+                if isinstance(parsed, dict):
+                    samples.append(parsed)
+                    continue
+            except json.JSONDecodeError:
+                pass
+        samples.append(line)
+    return samples
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "DXVK_EXPLORER_READY",
@@ -1422,6 +1442,22 @@ def evaluate_acceptance(
                 all_gpu_errors.append(s_ge)
     if all_gpu_errors:
         summary["gpu_errors"] = all_gpu_errors
+    all_present_px: list[object] = []
+    if isinstance(payload.get("gpu_present_pixel_samples"), list):
+        all_present_px.extend(payload["gpu_present_pixel_samples"])
+    else:
+        for r_item in (rounds if isinstance(rounds, list) else []):
+            if isinstance(r_item, dict):
+                if isinstance(r_item.get("gpu_present_pixel_samples"), list):
+                    all_present_px.extend(r_item["gpu_present_pixel_samples"])
+                else:
+                    all_present_px.extend(extract_gpu_present_pixel_samples(str(r_item.get("console_text") or "")))
+        if not all_present_px:
+            all_present_px.extend(
+                extract_gpu_present_pixel_samples(f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}")
+            )
+    if all_present_px:
+        summary["gpu_present_pixel_samples"] = all_present_px
     return len(failures) == 0, failures, summary
 
 
@@ -3302,6 +3338,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     log_f.flush()
                 if any(tok in line for tok in _GPU_ERROR_TOKENS):
                     print(f"GPU_ERROR_LIVE: {line}", file=sys.stderr, flush=True)
+                if "[fex-gpu-present-px]" in line:
+                    print(f"GPU_PRESENT_PX_LIVE: {line.strip()}", flush=True)
                 if "[fex-gpu-trace]" in line:
                     gpu_trace_lines.append(line.strip())
                     if args.gpu_trace:
