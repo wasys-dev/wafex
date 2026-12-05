@@ -201,6 +201,7 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.equal(d3d11DrawBytes.readUInt16LE(d3d11DrawPeOff + 4), 0x014c);
     assert.equal(d3d11DrawBytes.readUInt16LE(d3d11DrawPeOff + 24), 0x10b);
     assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_DRAW_OK\n")), "expected WOW64_D3D11_DRAW_OK string");
+    assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_DRAW_FAIL=map\n")), "expected map fail diagnostic");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("USER32.dll")), "expected USER32.dll import");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("Sleep")), "expected Sleep import when --hold-ms > 0");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("d3d11.dll")), "expected d3d11.dll string");

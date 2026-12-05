@@ -318,6 +318,8 @@ typedef struct ID3D11DeviceContextVtbl {
   void (__stdcall *CopyResource)(ID3D11DeviceContext*, void* pDstResource, void* pSrcResource);
   void* s48_49[2];
   void (__stdcall *ClearRenderTargetView)(ID3D11DeviceContext*, ID3D11RenderTargetView*, const float ColorRGBA[4]);
+  void* s51_110[60];
+  void (__stdcall *Flush)(ID3D11DeviceContext*);
 } ID3D11DeviceContextVtbl;
 struct ID3D11DeviceContext { const ID3D11DeviceContextVtbl* lpVtbl; };
 
@@ -341,6 +343,8 @@ _Static_assert(offsetof(ID3D11DeviceContextVtbl, OMSetRenderTargets) == 33u * 4u
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, RSSetViewports) == 44u * 4u, "ID3D11DeviceContext::RSSetViewports slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, CopyResource) == 47u * 4u, "ID3D11DeviceContext::CopyResource slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, ClearRenderTargetView) == 50u * 4u, "ID3D11DeviceContext::ClearRenderTargetView slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, Flush) == 111u * 4u, "ID3D11DeviceContext::Flush slot");
+_Static_assert(sizeof(ID3D11DeviceContextVtbl) == 112u * 4u, "ID3D11DeviceContextVtbl 112 slots");
 
 typedef HRESULT (__stdcall *PFN_D3D11CreateDevice)(
     void* pAdapter,
@@ -979,6 +983,7 @@ void mainCRTStartup(void) {
     ExitProcess(8);
   }
   ctx->lpVtbl->CopyResource(ctx, staging, backbuf);
+  ctx->lpVtbl->Flush(ctx);
   D3D11_MAPPED_SUBRESOURCE mapped;
   memset(&mapped, 0, sizeof(mapped));
   hr = ctx->lpVtbl->Map(ctx, staging, 0u, 1u /* D3D11_MAP_READ */, 0u, &mapped);
