@@ -478,7 +478,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     startup_split_win_ms: int | None = None
     split_fail_markers: list[str] = []
     seen_startup_split = False
-    STARTUP_SPLIT_PHASES = ("explorer", "pe_noop", "pe_win_pre_createwin", "pe_win_post_createwin")
+    STARTUP_SPLIT_PHASES = (
+        "explorer",
+        "pe_noop",
+        "pe_win_pre_createwin",
+        "pe_win_user32_load",
+        "pe_win_post_user32",
+        "pe_win_post_createwin",
+    )
     current_split_phase = "explorer"
     split_phase_stats: dict[str, dict[str, Any]] = {
         phase: {
@@ -855,13 +862,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             split_win_entry = True
             if split_win_entry_ts_s is None and ts_s is not None:
                 split_win_entry_ts_s = ts_s
-            if current_split_phase in ("explorer", "pe_noop"):
-                current_split_phase = "pe_win_pre_createwin"
+            if current_split_phase in ("explorer", "pe_noop", "pe_win_pre_createwin"):
+                current_split_phase = "pe_win_user32_load"
             seen_startup_split = True
         if RE_SPLIT_WIN_USER32_LOADED_OK.search(line):
             split_win_user32_loaded = True
             if split_win_user32_loaded_ts_s is None and ts_s is not None:
                 split_win_user32_loaded_ts_s = ts_s
+            if current_split_phase in ("explorer", "pe_noop", "pe_win_pre_createwin", "pe_win_user32_load"):
+                current_split_phase = "pe_win_post_user32"
             seen_startup_split = True
         if RE_SPLIT_WIN_CREATEWIN_OK.search(line):
             split_win_createwin_ok = True
@@ -1479,8 +1488,29 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if (split_win_createwin_ts_s is not None and split_win_launch_ts_s is not None)
             else None
         )
+        if not split_win_user32_loaded:
+            dst_ps = split_phase_stats["pe_win_pre_createwin"]
+            src_ps = split_phase_stats["pe_win_user32_load"]
+            dst_ps["sample_hits"] += src_ps["sample_hits"]
+            dst_ps["sample_dt_ms"] += src_ps["sample_dt_ms"]
+            for mod_k, mod_v in src_ps["sample_by_mod"].items():
+                dst_ps["sample_by_mod"][mod_k]["hits"] += mod_v["hits"]
+                dst_ps["sample_by_mod"][mod_k]["dt_ms"] += mod_v["dt_ms"]
+            dst_ps["slow_sys_count"] += src_ps["slow_sys_count"]
+            dst_ps["slow_sys_ms"] += src_ps["slow_sys_ms"]
+            for nr_k, nr_v in src_ps["slow_sys_by_nr"].items():
+                dst_ps["slow_sys_by_nr"][nr_k] += nr_v
+            for smod_k, smod_v in src_ps["slow_sys_by_mod"].items():
+                dst_ps["slow_sys_by_mod"][smod_k] += smod_v
+            dst_ps["thr_events"] += src_ps["thr_events"]
+            dst_ps["thr_tids"].update(src_ps["thr_tids"])
+        active_split_phases = (
+            STARTUP_SPLIT_PHASES
+            if split_win_user32_loaded
+            else ("explorer", "pe_noop", "pe_win_pre_createwin", "pe_win_post_createwin")
+        )
         phase_breakdown: dict[str, dict[str, Any]] = {}
-        for phase in STARTUP_SPLIT_PHASES:
+        for phase in active_split_phases:
             ps = split_phase_stats[phase]
             top_sample_mods = [
                 {"module": mod, "hits": v["hits"], "dt_ms": v["dt_ms"]}
@@ -2759,7 +2789,16 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 "| phase | sample (hits / dt_ms) | slow_sys (cnt / ms) | thr (events / tids) | top_sample_mods | top_slow_sys |",
                 "| --- | ---: | ---: | ---: | --- | --- |",
             ]
-            for phase in ("explorer", "pe_noop", "pe_win_pre_createwin", "pe_win_post_createwin"):
+            for phase in (
+                "explorer",
+                "pe_noop",
+                "pe_win_pre_createwin",
+                "pe_win_user32_load",
+                "pe_win_post_user32",
+                "pe_win_post_createwin",
+            ):
+                if phase not in pb:
+                    continue
                 p_data = pb.get(phase) or {}
                 sm = p_data.get("sample") or {}
                 ss = p_data.get("slow_sys") or {}
