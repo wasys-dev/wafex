@@ -175,6 +175,23 @@ void TestWow64Compat32ModeAndIRCompile() {
     const std::string VkRtSrc((std::istreambuf_iterator<char>(VkRtIn)), std::istreambuf_iterator<char>());
     CHECK(VkRtSrc.find("uint64_t cmd_ring_ptr") != std::string::npos);
     CHECK(VkRtSrc.find("uint64_t staging_ptr") != std::string::npos);
+
+    // Verify FloatConditionOps / ScalarFloatCompareOps / FusedFloatOps MXCSR DAZ, NaN/DE, and FMA priority invariants.
+    std::ifstream FcIn(RepoRoot + "Source/Interface/Core/JIT/FloatConditionOps.cpp");
+    CHECK(FcIn.is_open());
+    const std::string FcSrc((std::istreambuf_iterator<char>(FcIn)), std::istreambuf_iterator<char>());
+    CHECK(FcSrc.find("MXCSRDAZBit = 6") != std::string::npos);
+    CHECK(FcSrc.find("EmitSSEArithmeticExceptionIf(Context, WasmScratchLocal2);") != std::string::npos);
+
+    std::ifstream SfcIn(RepoRoot + "Source/Interface/Core/JIT/ScalarFloatCompareOps.cpp");
+    CHECK(SfcIn.is_open());
+    const std::string SfcSrc((std::istreambuf_iterator<char>(SfcIn)), std::istreambuf_iterator<char>());
+    CHECK(SfcSrc.find("EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);") != std::string::npos);
+
+    std::ifstream FmaIn(RepoRoot + "Source/Interface/Core/JIT/FusedFloatOps.cpp");
+    CHECK(FmaIn.is_open());
+    const std::string FmaSrc((std::istreambuf_iterator<char>(FmaIn)), std::istreambuf_iterator<char>());
+    CHECK(FmaSrc.find("EmitFilterFusedFlagsByInstructionPriority(Function);") != std::string::npos);
   }
 
   // 5. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
