@@ -2452,6 +2452,46 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| 42 | 105 | 83 | `wow64_probe.exe` | `S` | 17 |", md)
         self.assertIn("| 42 | 91 | 1 | `rpcss.exe` | `S` | 3 |", md)
 
+    def test_wine_diag_and_split_win_user32_loaded_ok(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=10000",
+                    "[+ 11.200s] [APP] SPLIT_WIN_ENTRY",
+                    "[+ 11.450s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\user32.dll\" at 7BC10000",
+                    "[+ 11.500s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                    "[+ 12.000s] [APP] 0084:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\syswow64\\\\d3d9.dll\" at 7A000000",
+                    "[+ 12.100s] [APP] 0084:trace:vulkan:wine_vk_init_once init",
+                    "[+ 12.200s] [APP] 0084:err:d3d:wined3d_adapter_gl_init Failed to init",
+                    "[+ 12.300s] [APP] 0084:trace:seh:dispatch_exception code=c0000005",
+                    "[+ 12.400s] [APP] WOW64_D3D9_FAIL=create_device",
+                    "[+ 12.500s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                    "[+ 12.600s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                    "[+ 12.700s] [APP] SPLIT_WIN_EXIT status=0 ts_ms=12700 dt_ms=2700",
+                ]
+            )
+        )
+        sp = rep["startup_split"]
+        self.assertTrue(sp["win_user32_loaded"])
+        self.assertAlmostEqual(sp["win_user32_loaded_from_entry_s"], 0.3)
+        self.assertEqual(sp["split_win_user32_loaded_ms"], 300)
+
+        wd = rep["wine_diag"]
+        self.assertEqual(wd["loaded_dlls"], ["user32.dll", "d3d9.dll"])
+        self.assertEqual(wd["loaded_dll_count"], 2)
+        self.assertEqual(wd["error_count"], 1)
+        self.assertEqual(wd["seh_count"], 1)
+        self.assertEqual(wd["vulkan_count"], 1)
+        self.assertEqual(wd["fail_markers"], ["WOW64_D3D9_FAIL=create_device"])
+        self.assertIn("err:d3d:wined3d_adapter_gl_init", wd["first_error"])
+        self.assertIn("trace:seh:dispatch_exception", wd["last_trace"])
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("entry->user32=`0.3`", md)
+        self.assertIn("### Wine / `[APP]` Diagnostics", md)
+        self.assertIn("loaded_dlls (2): `user32.dll, d3d9.dll`", md)
+        self.assertIn("fail_markers: `WOW64_D3D9_FAIL=create_device`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

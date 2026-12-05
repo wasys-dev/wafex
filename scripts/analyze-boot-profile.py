@@ -47,6 +47,7 @@ RE_SPLIT_NOOP_ENTRY = re.compile(r"\bSPLIT_NOOP_ENTRY\b")
 RE_SPLIT_NOOP_EXIT = re.compile(r"\bSPLIT_NOOP_EXIT\b(.*)$")
 RE_SPLIT_WIN_LAUNCH = re.compile(r"\bSPLIT_WIN_LAUNCH\b(.*)$")
 RE_SPLIT_WIN_ENTRY = re.compile(r"\bSPLIT_WIN_ENTRY\b")
+RE_SPLIT_WIN_USER32_LOADED_OK = re.compile(r"\bSPLIT_WIN_USER32_LOADED_OK\b")
 RE_SPLIT_WIN_CREATEWIN_OK = re.compile(r"\bSPLIT_WIN_CREATEWIN_OK\b")
 RE_SPLIT_WIN_FIRST_MSG_OK = re.compile(r"\bSPLIT_WIN_FIRST_MSG_OK\b")
 RE_SPLIT_WIN_EXIT = re.compile(r"\bSPLIT_WIN_EXIT\b(.*)$")
@@ -79,6 +80,12 @@ RE_FEX_SIGMASK = re.compile(
 RE_WATCHDOG_PROC = re.compile(
     r"\[WATCHDOG-PROC\s+t=(\d+)s\]\s+pid=(\d+)\s+ppid=(\d+)\s+comm=(.+?)\s+state=([^\s]+)\s+stime=(\d+)"
 )
+RE_WINE_LOADDLL = re.compile(r"\b[0-9a-fA-F]{4}:trace:loaddll:[^\s:]+\s+(.*)")
+RE_WINE_LOADDLL_PATH = re.compile(r'(?:L)?"([^"]+)"')
+RE_WINE_ERR = re.compile(r"\b[0-9a-fA-F]{4}:err:([^\s:]+):([^\s]+)\s*(.*)")
+RE_WINE_SEH = re.compile(r"\b[0-9a-fA-F]{4}:trace:seh:([^\s]+)\s*(.*)")
+RE_WINE_VULKAN = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|fixme|err):vulkan:([^\s]+)\s*(.*)")
+RE_WINE_TRACE_LINE = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|err|fixme|warn):[^\s:]+:[^\s]+\s*.*")
 
 X64_SYSCALL_NAMES: dict[str, str] = {
     "0": "read",
@@ -419,6 +426,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     split_win_launch_ts_s: float | None = None
     split_win_entry = False
     split_win_entry_ts_s: float | None = None
+    split_win_user32_loaded = False
+    split_win_user32_loaded_ts_s: float | None = None
     split_win_createwin_ok = False
     split_win_createwin_ts_s: float | None = None
     split_win_first_msg_ok = False
@@ -452,6 +461,13 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     seen_wasm_traps: set[str] = set()
     wasm_trap_count = 0
     in_wasm_trap = False
+    wine_loaded_dlls: list[str] = []
+    wine_loaded_dlls_seen: set[str] = set()
+    wine_first_error: str | None = None
+    wine_diag_error_count = 0
+    wine_seh_count = 0
+    wine_vulkan_count = 0
+    wine_last_trace: str | None = None
     wl_seen = False
     wl_poll_calls = 0
     wl_poll_nonzero_calls = 0
@@ -757,6 +773,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if current_split_phase in ("explorer", "pe_noop"):
                 current_split_phase = "pe_win_pre_createwin"
             seen_startup_split = True
+        if RE_SPLIT_WIN_USER32_LOADED_OK.search(line):
+            split_win_user32_loaded = True
+            if split_win_user32_loaded_ts_s is None and ts_s is not None:
+                split_win_user32_loaded_ts_s = ts_s
+            seen_startup_split = True
         if RE_SPLIT_WIN_CREATEWIN_OK.search(line):
             split_win_createwin_ok = True
             if split_win_createwin_ts_s is None and ts_s is not None:
@@ -793,6 +814,31 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if tok not in split_fail_markers:
                 split_fail_markers.append(tok)
             seen_startup_split = True
+
+        if m := RE_WINE_LOADDLL.search(line):
+            detail = m.group(1).strip()
+            pm = RE_WINE_LOADDLL_PATH.search(detail)
+            dll_tok = pm.group(1) if pm else detail
+            dll_name = dll_tok.replace("\\", "/").rsplit("/", 1)[-1]
+            if dll_name and dll_name not in wine_loaded_dlls_seen and len(wine_loaded_dlls) < 128:
+                wine_loaded_dlls_seen.add(dll_name)
+                wine_loaded_dlls.append(dll_name)
+            wine_last_trace = line.strip()
+        if RE_WINE_ERR.search(line):
+            wine_diag_error_count += 1
+            if wine_first_error is None:
+                wine_first_error = line.strip()
+            wine_last_trace = line.strip()
+        if RE_WINE_SEH.search(line):
+            wine_seh_count += 1
+            if wine_first_error is None:
+                wine_first_error = line.strip()
+            wine_last_trace = line.strip()
+        if RE_WINE_VULKAN.search(line):
+            wine_vulkan_count += 1
+            wine_last_trace = line.strip()
+        elif RE_WINE_TRACE_LINE.search(line):
+            wine_last_trace = line.strip()
 
         if m := RE_SLOW_SYS.search(line):
             kv = parse_kv_fields(m.group(1))
@@ -1256,6 +1302,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if (split_win_first_msg_ts_s is not None and split_win_createwin_ts_s is not None)
             else None
         )
+        win_user32_loaded_from_entry_s = (
+            round(split_win_user32_loaded_ts_s - split_win_entry_ts_s, 3)
+            if (split_win_user32_loaded_ts_s is not None and split_win_entry_ts_s is not None)
+            else None
+        )
+        split_win_user32_loaded_ms = (
+            round((split_win_user32_loaded_ts_s - split_win_entry_ts_s) * 1000)
+            if (split_win_user32_loaded_ts_s is not None and split_win_entry_ts_s is not None)
+            else None
+        )
         pre_window_s = (
             round(split_win_createwin_ts_s - split_win_launch_ts_s, 3)
             if (split_win_createwin_ts_s is not None and split_win_launch_ts_s is not None)
@@ -1317,6 +1373,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "noop_dt_ms": split_noop_dt_ms,
             "win_launch_ts_ms": split_win_launch_ts_ms,
             "win_entry": split_win_entry,
+            "win_user32_loaded": split_win_user32_loaded,
             "win_createwin_ok": split_win_createwin_ok,
             "win_first_msg_ok": split_win_first_msg_ok,
             "win_exit_status": split_win_exit_status,
@@ -1324,16 +1381,38 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "win_dt_ms": split_win_dt_ms,
             "noop_entry_from_launch_s": noop_entry_from_launch_s,
             "win_entry_from_launch_s": win_entry_from_launch_s,
+            "win_user32_loaded_from_entry_s": win_user32_loaded_from_entry_s,
             "win_createwin_from_entry_s": win_createwin_from_entry_s,
             "win_first_msg_from_createwin_s": win_first_msg_from_createwin_s,
             "split_noop_entry_ms": split_noop_entry_ms,
             "split_win_pre_entry_ms": split_win_pre_entry_ms,
+            "split_win_user32_loaded_ms": split_win_user32_loaded_ms,
             "split_win_createwin_ms": split_win_createwin_ms,
             "split_win_first_msg_ms": split_win_first_msg_ms,
             "pre_window_s": pre_window_s,
             "fail_markers": split_fail_markers,
             "phase_breakdown": phase_breakdown,
             "code_cache_by_round": code_cache_xref or None,
+        }
+
+    wine_diag_summary: dict[str, Any] | None = None
+    if (
+        wine_loaded_dlls
+        or wine_first_error is not None
+        or wine_last_trace is not None
+        or wow64_fail_markers
+    ):
+        if wine_first_error is None and wow64_fail_markers:
+            wine_first_error = wow64_fail_markers[0]
+        wine_diag_summary = {
+            "loaded_dlls": wine_loaded_dlls,
+            "loaded_dll_count": len(wine_loaded_dlls),
+            "first_error": wine_first_error,
+            "error_count": wine_diag_error_count,
+            "seh_count": wine_seh_count,
+            "vulkan_count": wine_vulkan_count,
+            "fail_markers": wow64_fail_markers,
+            "last_trace": wine_last_trace,
         }
 
     return {
@@ -1432,6 +1511,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         ),
         "startup_split": startup_split_summary,
         "watchdog_procs": watchdog_procs,
+        "wine_diag": wine_diag_summary,
         "wasm_trap_count": wasm_trap_count,
         "wasm_traps": wasm_trap_frames,
         "jit_trap_count": jit_trap_count,
@@ -2428,9 +2508,9 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- noop: launch_ts_ms=`{sp.get('noop_launch_ts_ms')}`, entry=`{sp.get('noop_entry')}`, exit_status=`{sp.get('noop_exit_status')}`, exit_ts_ms=`{sp.get('noop_exit_ts_ms')}`, dt_ms=`{sp.get('noop_dt_ms')}`",
             f"- win: launch_ts_ms=`{sp.get('win_launch_ts_ms')}`, entry=`{sp.get('win_entry')}`, createwin_ok=`{sp.get('win_createwin_ok')}`, first_msg_ok=`{sp.get('win_first_msg_ok')}`, exit_status=`{sp.get('win_exit_status')}`, exit_ts_ms=`{sp.get('win_exit_ts_ms')}`, dt_ms=`{sp.get('win_dt_ms')}`",
         ]
-        if sp.get("win_createwin_from_entry_s") is not None or sp.get("win_first_msg_from_createwin_s") is not None:
+        if sp.get("win_user32_loaded_from_entry_s") is not None or sp.get("win_createwin_from_entry_s") is not None or sp.get("win_first_msg_from_createwin_s") is not None:
             lines.append(
-                f"- win_deltas_s: entry->createwin=`{sp.get('win_createwin_from_entry_s')}`, createwin->first_msg=`{sp.get('win_first_msg_from_createwin_s')}`"
+                f"- win_deltas_s: entry->user32=`{sp.get('win_user32_loaded_from_entry_s')}`, entry->createwin=`{sp.get('win_createwin_from_entry_s')}`, createwin->first_msg=`{sp.get('win_first_msg_from_createwin_s')}`"
             )
         if sp.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(sp['fail_markers'])}`")
@@ -2461,6 +2541,20 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 for rk, rv in cc_xref.items()
             ]
             lines.append(f"- code_cache_xref: `{', '.join(parts)}`")
+    if report.get("wine_diag"):
+        wd = report["wine_diag"]
+        lines += [
+            "",
+            "### Wine / `[APP]` Diagnostics",
+            f"- loaded_dlls ({wd.get('loaded_dll_count', 0)}): `{', '.join(wd.get('loaded_dlls') or []) or 'none'}`",
+            f"- errors=`{wd.get('error_count', 0)}`, seh=`{wd.get('seh_count', 0)}`, vulkan=`{wd.get('vulkan_count', 0)}`",
+        ]
+        if wd.get("first_error"):
+            lines.append(f"- first_error: `{wd['first_error']}`")
+        if wd.get("fail_markers"):
+            lines.append(f"- fail_markers: `{', '.join(wd['fail_markers'])}`")
+        if wd.get("last_trace"):
+            lines.append(f"- last_trace: `{wd['last_trace']}`")
     if report.get("wasm_traps"):
         traps = report["wasm_traps"]
         lines += [
