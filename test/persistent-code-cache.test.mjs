@@ -938,6 +938,12 @@ test("PersistentCodeCache re-hydrates at 256 misses when ready settled late or i
   assert.ok(cache.getOrCompile(sharedModBytes) instanceof WebAssembly.Module);
   assert.equal(cache.getStats().hits, 1);
   assert.equal(cache.getStats().misses, 256);
+  assert.equal(cache.getStats().rehydrateAttempts, 1);
+  assert.equal(cache.getStats().rehydrateHits, 1);
+
+  cache.clear();
+  assert.equal(cache.getStats().rehydrateAttempts, 0);
+  assert.equal(cache.getStats().rehydrateHits, 0);
 
   await cache.close();
 });

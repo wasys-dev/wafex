@@ -881,6 +881,7 @@ export function createPersistentCodeCache({
   let readySettled = false;
   let rehydrateInFlight = false;
   let rehydrateAttempts = 0;
+  let rehydrateHits = 0;
 
   function applyHostResult(hostResult) {
     if (!hostResult || closed) return 0;
@@ -928,7 +929,9 @@ export function createPersistentCodeCache({
       .then(() => hydrateFromHost())
       .then((res) => {
         if (!closed) {
-          applyHostResult(res);
+          if (applyHostResult(res) > 0) {
+            rehydrateHits += 1;
+          }
         }
       })
       .catch(() => {})
@@ -1680,6 +1683,7 @@ export function createPersistentCodeCache({
     lastCompileMs = 0;
     totalHashMs = 0;
     rehydrateAttempts = 0;
+    rehydrateHits = 0;
     rehydrateInFlight = false;
     sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
     lastIdleSweepMs = sampledNowMs;
@@ -1810,6 +1814,8 @@ export function createPersistentCodeCache({
       sharedModuleHits,
       hydratedMs,
       hydrateDebug: { ...hydrateDebug },
+      rehydrateAttempts,
+      rehydrateHits,
       lazyMaterializations,
       lazyMaterializeMs,
       totalCompileMs,
