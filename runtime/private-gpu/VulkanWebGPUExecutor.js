@@ -6956,7 +6956,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     const rawOffset = typeof offset === "bigint" ? Number(offset) : Number(offset || 0);
     const rawSize = typeof size === "bigint" ? Number(size) : Number(size || 0);
     const readOffset = Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0);
-    const bufSize = Number(srcBuf.size) || 0;
+    const bufSize = Number(srcBuf.size) || state.bufferSizes.get(bufferId) || 0;
     const reqSize =
       rawSize > 0
         ? Math.min(rawSize, Math.max(0, bufSize - readOffset))

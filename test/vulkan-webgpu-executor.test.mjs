@@ -10278,3 +10278,63 @@ test("VulkanWebGPUExecutor invokes onTrace on BEGIN_RENDERING, CLEAR_COLOR_IMAGE
   assert.match(scPresentTrace, /dirtyBeforePresent=true/);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor VK_CMD_COPY_IMAGE_TO_BUFFER flushes work cleanly for subsequent readBuffer", async () => {
+  const submitLog = [];
+  const copyTexToBufCalls = [];
+  const copyBufToBufCalls = [];
+  const expected = new Uint8Array([0xff, 0x40, 0x80, 0xff]);
+  const mockDev = {
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createBuffer: (desc) => {
+      if ((desc.usage & 0x0001) !== 0) {
+        return {
+          ...desc,
+          mapAsync: async () => {},
+          getMappedRange: (off, len) => expected.buffer.slice(off, off + len),
+          unmap: () => {},
+          destroy: () => {},
+        };
+      }
+      return { ...desc, destroy: () => {} };
+    },
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: () => {},
+      submit: (cmds) => { submitLog.push(cmds); },
+    },
+    createCommandEncoder: () => ({
+      copyTextureToBuffer: (src, dst, size) => {
+        copyTexToBufCalls.push({ src, dst, size });
+      },
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) => {
+        copyBufToBufCalls.push({ src, srcOff, dst, dstOff, size });
+      },
+      finish: () => ({ finished: true }),
+    }),
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas: { width: 64, height: 64 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+    format: "rgba8unorm",
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 7, width: 2, height: 2, format: 37, mipLevels: 1, arrayLayers: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 12, sizeBytes: 1024, usage: 0x02 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 7, dstBufferId: 12, dstOffset: 0, bytesPerRow: 256, width: 1, height: 1, mipLevel: 0, arrayLayer: 0 },
+  ]);
+  assert.equal(copyTexToBufCalls.length, 1);
+  assert.equal(submitLog.length, 1, "executeBatch must flush/submit COPY_IMAGE_TO_BUFFER before readBuffer");
+  const bytes = await ex.readBuffer(12, 0, 4);
+  assert.equal(copyBufToBufCalls.length, 1);
+  assert.equal(submitLog.length, 2);
+  assert.deepEqual(Array.from(bytes), [0xff, 0x40, 0x80, 0xff]);
+  ex.destroy();
+});
