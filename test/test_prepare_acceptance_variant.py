@@ -399,6 +399,36 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
         self.assertIn("sserife.fon", pruned_min)
         self.assertIn("DejaVuSans.ttf", pruned_min)
 
+    def test_app_trace_spin_enables_fast_wine_x11_and_injects_env_var(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            out_img = td_p / "trace-spin.ext4"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--app-trace-spin",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertTrue(summary["fastWineX11"])
+            self.assertTrue(summary["appTraceSpin"])
+            cat_res = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('export FEX_WASM_TRACE_SPIN="${FEX_WASM_TRACE_SPIN:-1}"', cat_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

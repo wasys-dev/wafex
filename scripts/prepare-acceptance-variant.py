@@ -1105,6 +1105,11 @@ def main() -> None:
         help="Override WINEDEBUG in wine-x11-run when WINEDEBUG is '-all' (leaves explorer's '-all,trace+explorer' untouched).",
     )
     parser.add_argument(
+        "--app-trace-spin",
+        action="store_true",
+        help="Inject export FEX_WASM_TRACE_SPIN=\"${FEX_WASM_TRACE_SPIN:-1}\" into /usr/local/bin/wine-x11-run.",
+    )
+    parser.add_argument(
         "--wineserver-wasm64",
         type=Path,
         help="Inject replacement wineserver64 (Wasm \\0asm or ELF) after backing up existing /usr/lib/wine/wineserver64.",
@@ -1282,7 +1287,7 @@ def main() -> None:
 
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
     minimal_fonts = bool(args.minimal_fonts)
-    fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug)
+    fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug or args.app_trace_spin)
     audio_alsa = args.profile == "audio-probe"
 
     wow64_debs: list[Path] = []
@@ -1584,6 +1589,12 @@ def main() -> None:
                         'export WINEDEBUG="${WINEDEBUG:--all}"\nexport FEX_ALSA_DEBUG="${FEX_ALSA_DEBUG:-1}"\n',
                         1,
                     )
+                if args.app_trace_spin:
+                    x11_script = x11_script.replace(
+                        'export WINEDEBUG="${WINEDEBUG:--all}"\n',
+                        'export WINEDEBUG="${WINEDEBUG:--all}"\nexport FEX_WASM_TRACE_SPIN="${FEX_WASM_TRACE_SPIN:-1}"\n',
+                        1,
+                    )
                 x11_file.write_text(x11_script, encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, x11_file, WINE_X11_RUN_TARGET, "0100755")
@@ -1797,6 +1808,7 @@ def main() -> None:
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),
         "appWinedebug": args.app_winedebug,
+        "appTraceSpin": bool(args.app_trace_spin),
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,
         "waylandGuestThunk": str(wayland_thunk_src) if wayland_thunk_src is not None else None,
         "includeWow64": include_wow64,
