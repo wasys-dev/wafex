@@ -53,8 +53,11 @@ int32_t fex_gpu_buffer_readback(int32_t ctx_handle, uint32_t buffer_id, uint64_t
 
 } // extern "C"
 #else
-static int32_t fex_gpu_buffer_readback(int32_t ctx_handle, uint32_t buffer_id, uint64_t offset,
-                                       uint64_t dst_ptr, uint32_t size_bytes) {
+extern "C" {
+
+__attribute__((weak))
+int32_t fex_gpu_buffer_readback(int32_t ctx_handle, uint32_t buffer_id, uint64_t offset,
+                                uint64_t dst_ptr, uint32_t size_bytes) {
   (void)ctx_handle;
   (void)buffer_id;
   (void)offset;
@@ -62,6 +65,8 @@ static int32_t fex_gpu_buffer_readback(int32_t ctx_handle, uint32_t buffer_id, u
   (void)size_bytes;
   return -38;
 }
+
+} // extern "C"
 #endif
 
 #if !defined(__wasm__)
@@ -435,6 +440,7 @@ struct VkBuffer_T {
   VkFlags usage = 0;
   VkDeviceMemory bound_memory = nullptr;
   VkDeviceSize bound_offset = 0;
+  bool gpu_written = false;
 };
 
 struct VkDeviceMemory_T {
@@ -1196,7 +1202,8 @@ VkResult fex_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* pAllo
 namespace {
 
 void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
-                             VkDeviceSize mem_offset, VkDeviceSize mem_size) {
+                             VkDeviceSize mem_offset, VkDeviceSize mem_size,
+                             bool force_readback = false) {
   if (!device || device->ctx_handle <= 0 || !memory || !memory->mapped || memory->data.empty() ||
       mem_offset >= memory->data.size()) {
     return;
@@ -1210,7 +1217,7 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
   }
   for (const auto& binding : memory->bound_buffers) {
     VkBuffer buf = binding.buffer;
-    if (!buf || buf->id == 0 || buf->size == 0) {
+    if (!buf || buf->id == 0 || buf->size == 0 || (!force_readback && !buf->gpu_written)) {
       continue;
     }
     const VkDeviceSize buf_end =
@@ -1250,7 +1257,7 @@ VkResult fex_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize of
   if ((flags & 0x80000000u) != 0u) {
     if (device) {
       std::lock_guard<std::recursive_mutex> lk(device->mu);
-      SyncMemoryReadbackRange(device, memory, offset, size);
+      SyncMemoryReadbackRange(device, memory, offset, size, true);
     }
     *ppData = memory->data.data() + offset;
     return VK_SUCCESS;
@@ -1631,6 +1638,10 @@ void fex_vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
         flags |= FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_BUFFER;
       }
       for (uint32_t d = 0; d < count; ++d) {
+        if ((flags & FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_BUFFER) != 0u &&
+            w.pBufferInfo[d].buffer) {
+          w.pBufferInfo[d].buffer->gpu_written = true;
+        }
         FexGpuVkCmdCreateBindGroup pkt{};
         pkt.bind_group_id = w.dstSet->id;
         pkt.layout_id = w.dstSet->layout_id;
@@ -4027,6 +4038,9 @@ void fex_vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBu
   if (!commandBuffer || !commandBuffer->recording || !pRegions) {
     return;
   }
+  if (dstBuffer) {
+    dstBuffer->gpu_written = true;
+  }
   for (uint32_t i = 0; i < regionCount; ++i) {
     FexGpuVkCmdCopyBuffer pkt{};
     pkt.src_buffer_id = srcBuffer ? srcBuffer->id : 0u;
@@ -4535,6 +4549,9 @@ void fex_vkCmdCopyImageToBuffer(VkCommandBuffer commandBuffer, VkImage srcImage,
   if (!commandBuffer || !commandBuffer->recording || regionCount == 0u || !pRegions) {
     return;
   }
+  if (dstBuffer) {
+    dstBuffer->gpu_written = true;
+  }
   const uint32_t vk_format = srcImage ? srcImage->format : 0u;
   for (uint32_t i = 0; i < regionCount; ++i) {
     const auto& r = pRegions[i];
@@ -4952,6 +4969,7 @@ void fex_vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, ui
   if (!commandBuffer || !commandBuffer->device || !dstBuffer || dataSize == 0 || !pData) {
     return;
   }
+  dstBuffer->gpu_written = true;
   auto* dev = commandBuffer->device;
   const uint32_t bytes = static_cast<uint32_t>(dataSize);
   FexGpuVkCmdUploadStaging pkt{};
@@ -4982,6 +5000,7 @@ static void fex_vkCmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffe
   if (!commandBuffer || !dstBuffer || size == 0u) {
     return;
   }
+  dstBuffer->gpu_written = true;
   uint64_t fill_bytes = size;
   if (dstBuffer->size > 0u) {
     if (dstOffset >= dstBuffer->size) {

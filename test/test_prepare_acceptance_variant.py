@@ -770,6 +770,34 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn("/usr/lib/x86_64-linux-gnu/libvulkan.so.1", summary["plannedWrites"])
             self.assertIn("/usr/local/lib/fex-emu/HostThunks/libvulkan-host.so", summary["plannedWrites"])
 
+    def test_wineserver_wasm64_with_fast_boot_preserves_env_in_wine_x11_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            base_img = _create_base_ext4(tmp_dir)
+            out_img = tmp_dir / "out.ext4"
+            ws_wasm = tmp_dir / "wineserver-wasm64"
+            ws_wasm.write_bytes(b"\x00asm\x01\x00\x00\x00" + b"\x00" * 16)
+
+            subprocess.run(
+                [
+                    sys.executable, str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--wineserver-wasm64", str(ws_wasm),
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_res = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("export FEX_USE_WASM64_WINESERVER=1", cat_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

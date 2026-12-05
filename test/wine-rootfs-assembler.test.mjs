@@ -2282,7 +2282,7 @@ test("dxvk-guest-runner.c uses low-overhead default logging, wineserver -p prest
   assert.match(runnerSrc, /execl\("\/usr\/lib\/wine\/wineserver64", "wineserver64", "-f", "-p"/);
   assert.match(runnerSrc, /reason=sleep[23]/);
   assert.match(runnerSrc, /strcmp\(profile->name, "wow64-probe"\) == 0/);
-  assert.match(runnerSrc, /app_timeout_sec = 1560;/);
+  assert.match(runnerSrc, /app_timeout_sec = 2100;/);
   assert.match(runnerSrc, /parse_timeout_sec_from_file\("\/etc\/dxvk-runner-timeout", app_timeout_sec\)/);
   assert.match(runnerSrc, /"vulkan-readback"/);
   assert.match(runnerSrc, /\/usr\/local\/bin\/vulkan-readback-guest/);

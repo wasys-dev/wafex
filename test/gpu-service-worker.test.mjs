@@ -1174,3 +1174,213 @@ test("GpuServiceWorker onSwapBuffers emits [fex-gpu-trace] for first 5 presents 
   assert.match(src, /isSwiftShader = Boolean\(webgpuCtx && \/swiftshader\/i\.test\(prewarmedAdapterDetail \|\| ""\)\)/);
   assert.match(src, /presentMode=swiftshader-readback/);
 });
+
+test("GpuServiceWorker swiftshader-readback handles non-256-aligned w=300,h=4, resize reallocation, and retire() during pending mapAsync", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+  const origCreateImageBitmap = globalThis.createImageBitmap;
+  const origImageData = globalThis.ImageData;
+
+  const posted = [];
+  const createdTextures = [];
+  const createdBuffers = [];
+  let pendingMapResolvers = [];
+  let canvasW = 300;
+  let canvasH = 4;
+
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.ImageData = class MockImageData {
+    constructor(data, width, height) {
+      this.data = data;
+      this.width = width;
+      this.height = height;
+    }
+  };
+  globalThis.createImageBitmap = async (imgData) => ({
+    width: imgData.width,
+    height: imgData.height,
+    data: imgData.data,
+    close() {},
+  });
+  globalThis.OffscreenCanvas = class MockOffscreenCanvas {
+    constructor(w, h) {
+      this.width = canvasW || w;
+      this.height = canvasH || h;
+    }
+    getContext(kind) {
+      if (kind !== "webgpu") return null;
+      return { configure() {}, unconfigure() {}, getCurrentTexture() { return null; } };
+    }
+  };
+
+  const mockDevice = {
+    features: new Set(),
+    addEventListener() {},
+    removeEventListener() {},
+    destroy() {},
+    lost: new Promise(() => {}),
+    createTexture(desc) {
+      const tex = { ...desc, destroyed: false, createView: () => ({}), destroy() { this.destroyed = true; } };
+      createdTextures.push(tex);
+      return tex;
+    },
+    createBuffer(desc) {
+      const bpr = Math.ceil((canvasW * 4) / 256) * 256;
+      const buf = {
+        ...desc,
+        destroyed: false,
+        unmapped: false,
+        mapAsync() {
+          return new Promise((resolve) => pendingMapResolvers.push(resolve));
+        },
+        getMappedRange(off, len) {
+          const out = new Uint8Array(len);
+          for (let row = 0; row < canvasH; row++) {
+            out[row * bpr + 0] = 10 + row;
+            out[row * bpr + 1] = 20 + row;
+            out[row * bpr + 2] = 30 + row;
+            out[row * bpr + 3] = 255;
+            const last = row * bpr + (canvasW - 1) * 4;
+            out[last + 0] = 99;
+            out[last + 1] = 88;
+            out[last + 2] = 77;
+            out[last + 3] = 255;
+          }
+          return out.buffer;
+        },
+        unmap() { this.unmapped = true; },
+        destroy() { this.destroyed = true; },
+      };
+      createdBuffers.push(buf);
+      return buf;
+    },
+    createCommandEncoder() {
+      return {
+        copyTextureToBuffer() {},
+        finish() { return {}; },
+      };
+    },
+    queue: { submit() {} },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "rgba8unorm",
+        requestAdapter: async () => ({
+          features: new Set(),
+          info: { vendor: "google", architecture: "swiftshader", description: "swiftshader" },
+          requestDevice: async () => mockDevice,
+        }),
+      },
+    },
+  });
+  globalThis.self = {
+    postMessage(msg) { posted.push({ ...msg }); },
+    close() {},
+    onmessage: null,
+  };
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w260ss=${Date.now()}`);
+    const port = { onmessage: null, start() {}, close() {} };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port } });
+
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const hdr = new DataView(mem.buffer, 1024, 32);
+    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(8, 32, true);
+    hdr.setUint32(12, 4096 - 32, true);
+    const ctrl = new SharedArrayBuffer(16);
+
+    port.onmessage({
+      data: { op: "context_create", dispHandle: 1, cmdRingPtr: 1024n, cmdRingBytes: 4096, stagingPtr: 8192n, stagingBytes: 4096, memory: mem, ctrl },
+    });
+    const ctxHandle = Atomics.load(new Int32Array(ctrl), 1);
+    assert.ok(ctxHandle > 0);
+
+    // Emit SWAP_BUFFERS (opcode 15, 16 bytes) at w=300, h=4 (non-256-aligned: bpr=1280).
+    const cmdView = new DataView(mem.buffer, 1024 + 32, 64);
+    cmdView.setUint16(0, 15, true); // SWAP_BUFFERS
+    cmdView.setUint16(2, 0, true);
+    cmdView.setUint32(4, 16, true);
+    cmdView.setInt32(8, 1, true);
+    cmdView.setUint32(12, 0, true);
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 16, flags: 0, ctrl } });
+
+    assert.equal(createdTextures.length, 1);
+    assert.deepEqual(createdTextures[0].size, [300, 4, 1]);
+    assert.equal(createdBuffers.length, 1);
+    assert.equal(createdBuffers[0].size, 1280 * 4);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pendingMapResolvers.length, 1);
+    pendingMapResolvers.shift()();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const bmps1 = posted.filter((m) => m.type === "gpu_frame_bitmap");
+    assert.equal(bmps1.length, 1);
+    assert.equal(bmps1[0].width, 300);
+    assert.equal(bmps1[0].height, 4);
+    assert.equal(bmps1[0].bitmap.data.length, 300 * 4 * 4);
+    assert.deepEqual(Array.from(bmps1[0].bitmap.data.slice(0, 4)), [10, 20, 30, 255]);
+    assert.deepEqual(Array.from(bmps1[0].bitmap.data.slice(300 * 4, 300 * 4 + 4)), [11, 21, 31, 255]);
+    const lastRowPx0 = 3 * 300 * 4 + 299 * 4;
+    assert.deepEqual(Array.from(bmps1[0].bitmap.data.slice(lastRowPx0, lastRowPx0 + 4)), [99, 88, 77, 255]);
+
+    // Trigger a second present, then retire/reset during pending mapAsync; verify clean exit without posting bitmap.
+    cmdView.setUint16(16 + 0, 15, true);
+    cmdView.setUint16(16 + 2, 0, true);
+    cmdView.setUint32(16 + 4, 16, true);
+    cmdView.setInt32(16 + 8, 1, true);
+    cmdView.setUint32(16 + 12, 0, true);
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 32, flags: 0, ctrl } });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pendingMapResolvers.length, 1);
+    const pendingResolve = pendingMapResolvers.shift();
+    await globalThis.self.onmessage({ data: { type: "reset" } });
+    pendingResolve();
+    await new Promise((r) => setTimeout(r, 20));
+    const bmpsAfterReset = posted.filter((m) => m.type === "gpu_frame_bitmap");
+    assert.equal(bmpsAfterReset.length, 1, "in-flight mapAsync resolved after reset must not post bitmap");
+    assert.equal(createdTextures[0].destroyed, true);
+    assert.equal(createdBuffers[0].destroyed, true);
+
+    // Re-attach at 640x480 and verify reallocated offscreen texture & staging buffer.
+    canvasW = 640;
+    canvasH = 480;
+    const port2 = { onmessage: null, start() {}, close() {} };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port: port2 } });
+    hdr.setUint32(16, 0, true); // reset readOffset
+    hdr.setUint32(20, 0, true);
+    port2.onmessage({
+      data: { op: "context_create", dispHandle: 1, cmdRingPtr: 1024n, cmdRingBytes: 4096, stagingPtr: 8192n, stagingBytes: 4096, memory: mem, ctrl },
+    });
+    const ctxHandle2 = Atomics.load(new Int32Array(ctrl), 1);
+    assert.ok(ctxHandle2 > 0);
+    port2.onmessage({ data: { op: "submit", ctxHandle: ctxHandle2, writeOffset: 16, flags: 0, ctrl } });
+    assert.equal(createdTextures.length, 2);
+    assert.deepEqual(createdTextures[1].size, [640, 480, 1]);
+    assert.equal(createdBuffers.length, 2);
+    assert.equal(createdBuffers[1].size, 2560 * 480);
+    await new Promise((r) => setTimeout(r, 0));
+    pendingMapResolvers.shift()();
+    await new Promise((r) => setTimeout(r, 20));
+    const bmps2 = posted.filter((m) => m.type === "gpu_frame_bitmap");
+    assert.equal(bmps2.length, 2);
+    assert.equal(bmps2[1].width, 640);
+    assert.equal(bmps2[1].height, 480);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+    globalThis.createImageBitmap = origCreateImageBitmap;
+    globalThis.ImageData = origImageData;
+  }
+});

@@ -3117,6 +3117,37 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### `[SPLIT-PROC]` Samples (1)", md)
         self.assertIn("| 6.0 | 85 | `pe_win.exe` | `pipe_read` | `pipe:[12345]` |", md)
 
+    def test_vulkan_readback_present_mode_and_wow64_child_classification(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 5.000s] VK_READBACK_COHERENT_OK bytes=16",
+                    "[+ 6.000s] [fex-gpu-trace] present#1 backend=webgpu:swiftshader presentMode=swiftshader-readback srcFmt=rgba8unorm canvasFmt=rgba8unorm bitmapValid=true",
+                    "[WOW64-CHILD t=30s] pid=105 tid=105 st=R comm=wow64_probe.exe stime=120 d_stime=45",
+                    "[WOW64-CHILD t=60s] pid=105 tid=105 st=R comm=wow64_probe.exe stime=190 d_stime=70",
+                    "[WOW64-CHILD t=90s] pid=105 tid=105 st=S comm=wow64_probe.exe stime=190 d_stime=0",
+                ]
+            )
+        )
+        self.assertEqual(rep["vulkan_readback"]["ok"], True)
+        self.assertEqual(rep["vulkan_readback"]["coherent_ok"], True)
+        self.assertEqual(rep["vulkan_readback"]["mismatch"], False)
+        self.assertEqual(rep["gpu_trace_summary"]["present_modes"], {"swiftshader-readback": 1})
+        self.assertEqual(rep["black_frame_diagnosis"]["present_modes"], {"swiftshader-readback": 1})
+
+        wcs = rep["wow64_child_summary"]
+        self.assertEqual(wcs["sample_count"], 3)
+        self.assertEqual(wcs["total_d_stime"], 115)
+        self.assertEqual(wcs["cpu_bound_count"], 2)
+        self.assertEqual(wcs["blocked_count"], 1)
+        self.assertEqual(wcs["classification"], "CPU_BOUND")
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Vulkan Readback", md)
+        self.assertIn("ok: `True`, coherent_ok: `True`, mismatch: `False`", md)
+        self.assertIn("classification=`CPU_BOUND`, total_d_stime=`115`, CPU_BOUND=`2`, BLOCKED=`1`", md)
+        self.assertIn("| 90 | 105 | 105 | `S` | `wow64_probe.exe` | 190 | 0 | `BLOCKED` |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

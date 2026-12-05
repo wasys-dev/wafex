@@ -369,6 +369,22 @@ def extract_gpu_trace_lines(text: str) -> list[str]:
     return [ln.strip() for ln in text.splitlines() if "[fex-gpu-trace]" in ln and ln.strip()]
 
 
+_PRESENT_MODE_RE = re.compile(r"\bpresentMode=([^\s,;]+)")
+
+
+def extract_present_modes(lines: list[str]) -> list[str]:
+    """Extract unique presentMode=<mode> values in order from GPU trace lines."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for ln in lines:
+        for m in _PRESENT_MODE_RE.finditer(ln):
+            val = m.group(1).strip()
+            if val and val not in seen:
+                seen.add(val)
+                out.append(val)
+    return out
+
+
 def extract_gpu_present_pixel_samples(text: str) -> list[object]:
     """Extract [fex-gpu-present-px] payloads (parsed JSON dict when valid, else raw line)."""
     samples: list[object] = []
@@ -1298,6 +1314,10 @@ def evaluate_acceptance(
     }
     if gpu_trace or all_trace_lines:
         summary["gpu_trace_lines"] = all_trace_lines
+    present_modes = extract_present_modes(all_trace_lines)
+    if present_modes:
+        summary["present_modes"] = present_modes
+        summary["presentMode"] = present_modes[-1]
     if top_timing is not None:
         summary["timing"] = top_timing
     if timing_delta is not None:
@@ -1589,6 +1609,13 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
     )
     if summary.get("gpu_trace") is True:
         header += f" gpu_trace={summary.get('gpu_trace_count', 0)}"
+    pm = summary.get("presentMode")
+    if not isinstance(pm, str) or not pm:
+        pms = summary.get("present_modes")
+        if isinstance(pms, list) and pms:
+            pm = ",".join(str(x) for x in pms if str(x).strip())
+    if isinstance(pm, str) and pm:
+        header += f" presentMode={pm}"
     if summary.get("bcn") is True:
         header += " bcn=true"
     if summary.get("bc3") is True:
@@ -1771,7 +1798,9 @@ class _AcceptanceArgParser(argparse.ArgumentParser):
                 ns.runtime_seconds = 300
             elif prof == "wow64-probe":
                 wm = getattr(ns, "wow64_mode", None)
-                if wm in WOW64_DRAW_RUNTIME_MODES:
+                if wm == "d3d11-draw":
+                    ns.runtime_seconds = 2400
+                elif wm in WOW64_DRAW_RUNTIME_MODES:
                     ns.runtime_seconds = 2100
                 elif wm in WOW64_LONG_RUNTIME_MODES:
                     ns.runtime_seconds = 1800
@@ -1794,7 +1823,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--runtime-seconds",
         type=int,
         default=None,
-        help="Guest runtimeSeconds budget (default: 2100 for wow64-probe d3d9-draw/d3d11-draw, 1800 for d3d9/d3d11, 1500 otherwise)",
+        help="Guest runtimeSeconds budget (default: 2400 for wow64-probe d3d11-draw, 2100 for d3d9-draw, 1800 for d3d9/d3d11, 300 for vulkan-readback, 1500 otherwise)",
     )
     parser.add_argument(
         "--require-marker",
