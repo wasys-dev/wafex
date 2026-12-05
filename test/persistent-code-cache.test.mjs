@@ -738,3 +738,60 @@ test("PersistentCodeCache evictIdleModules drops byte-released and shared module
 
   await cache.close();
 });
+
+test("build-private-code-arena-runtime triggers modCount < 1024 one-shot rehydrate and weights precompiled modules >= 2", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const pyOut = execFileSync(
+    "python3",
+    [
+      "-c",
+      `import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", "scripts/build-private-code-arena-runtime.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+const retire_active_generated_code = () => {
+    active_generated_code_retires.clear();
+};
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+                    publish: (id, generation, bytes, size, count) => generatedImports().publish(id, generation, bytes, size, count),
+'''
+w1, wch1 = m.patch_compiled_worker_js(w_stub)
+w2, wch2 = m.patch_compiled_worker_js(w1)
+i_stub = '''switch (message.type) {
+                        case "worker_exit": {
+                            break;
+                        }
+}'''
+i1, ich1 = m.patch_compiled_index_js(i_stub)
+i2, ich2 = m.patch_compiled_index_js(i1)
+print(json.dumps({
+    "wch1": wch1,
+    "wch2": wch2,
+    "wsame": w1 == w2,
+    "ich1": ich1,
+    "ich2": ich2,
+    "isame": i1 == i2,
+    "hasModCount1024": "(hd.modCount || 0) >= 1024" in w1,
+    "hasPrecompileWeight2": "Math.max(modMap.__hits.get(key) || 0, hitScore, 2)" in i1,
+}))`,
+    ],
+    { encoding: "utf8" },
+  );
+  const res = JSON.parse(pyOut);
+  assert.equal(res.wch1, true);
+  assert.equal(res.wch2, false);
+  assert.equal(res.wsame, true);
+  assert.equal(res.ich1, true);
+  assert.equal(res.ich2, false);
+  assert.equal(res.isame, true);
+  assert.equal(res.hasModCount1024, true);
+  assert.equal(res.hasPrecompileWeight2, true);
+});
