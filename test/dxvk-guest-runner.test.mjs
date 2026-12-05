@@ -289,3 +289,10 @@ test("dxvk-guest-runner.c hardens startup-split pe_win.exe check, timeout flush,
   assert.match(src, /if \(sp_status < 0\)\s*\{\s*split_rc = 128 \+ \(-sp_status\);/);
   assert.match(src, /dup2\(sp_pipe\[1\], STDOUT_FILENO\);\s*dup2\(sp_pipe\[1\], STDERR_FILENO\);/);
 });
+
+test("dxvk-guest-runner.c stall watchdog scans /proc and logs live child processes with pid/ppid/comm/state/stime", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /read_proc_stat_fields_ex\(/);
+  assert.match(src, /\[WATCHDOG-PROC t=%ds\] pid=%d ppid=%d comm=%s state=%c stime=%llu/);
+  assert.match(src, /pid == \(int\)app_pid \|\| pid == \(int\)exp_pid \|\| pid == \(int\)ws_pid/);
+});
