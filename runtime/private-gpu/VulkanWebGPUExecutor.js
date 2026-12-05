@@ -5456,10 +5456,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER: {
           endCompute();
           endRender();
-          const srcTex = getImageFast(cmd.srcImageId);
+          const srcIsSwapchain =
+            cmd.srcImageId === state.activeSwapchainId || state.swapchains.has(cmd.srcImageId);
+          const srcTex = srcIsSwapchain ? getFrameSwapchainTex() : getImageFast(cmd.srcImageId);
           const dstBuf = getBufferFast(cmd.dstBufferId);
           if (srcTex && dstBuf && cmd.width > 0 && cmd.height > 0) {
-            const srcMeta = state.imageMeta.get(cmd.srcImageId);
+            const scMeta = srcIsSwapchain ? getSwapchainFast(cmd.srcImageId || state.activeSwapchainId) : null;
+            const srcMeta = srcIsSwapchain
+              ? {
+                  width: scMeta?.width || srcTex.width || cmd.width,
+                  height: scMeta?.height || srcTex.height || cmd.height,
+                  format: scMeta?.wgpuFormat ?? format,
+                  mipLevels: 1,
+                  depthOrLayers: 1,
+                  samples: 1,
+                  isCompressed: false,
+                }
+              : state.imageMeta.get(cmd.srcImageId);
             const srcFmt = srcMeta?.format;
             if ((srcMeta?.samples || 1) > 1 || srcFmt === "depth24plus") {
               break;
@@ -6654,16 +6667,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE: {
           endCompute();
           endRender();
-          const srcTex = getImageFast(cmd.srcImageId);
+          const srcIsSwapchain =
+            cmd.srcImageId === state.activeSwapchainId || state.swapchains.has(cmd.srcImageId);
+          const srcTex = srcIsSwapchain ? getFrameSwapchainTex() : getImageFast(cmd.srcImageId);
           const dstIsSwapchain =
             cmd.dstImageId === state.activeSwapchainId || state.swapchains.has(cmd.dstImageId);
           const dstTex = dstIsSwapchain ? getFrameSwapchainTex() : getImageFast(cmd.dstImageId);
           if (srcTex && dstTex && cmd.width > 0 && cmd.height > 0) {
-            const srcMeta = state.imageMeta.get(cmd.srcImageId);
             const scMeta = getSwapchainFast(state.activeSwapchainId);
+            const srcMeta = srcIsSwapchain ? scMeta : state.imageMeta.get(cmd.srcImageId);
             const dstMeta = dstIsSwapchain ? scMeta : state.imageMeta.get(cmd.dstImageId);
             if ((srcMeta?.samples || 1) !== (dstMeta?.samples || 1)) break;
-            const srcFmt = srcMeta?.format;
+            const srcFmt = srcIsSwapchain ? (scMeta?.wgpuFormat ?? format) : srcMeta?.format;
             const scFmt = scMeta?.wgpuFormat;
             const dstFmt = dstIsSwapchain
               ? (scFmt ?? format)

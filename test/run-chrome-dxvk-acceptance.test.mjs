@@ -5189,7 +5189,10 @@ assert "minigame_states=2" in tbl, tbl
 assert "minigame_pixel_change=true" in tbl, tbl
 
 p = mod.build_parser()
-for wm in ("d3d9", "d3d9-draw", "d3d11", "d3d11-draw"):
+for wm in ("d3d9-draw", "d3d11-draw"):
+    a = p.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
+    assert a.runtime_seconds == 2100, (wm, a.runtime_seconds)
+for wm in ("d3d9", "d3d11"):
     a = p.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
     assert a.runtime_seconds == 1800, (wm, a.runtime_seconds)
 assert p.parse_args(["--profile", "wow64-probe", "--wow64-mode", "console"]).runtime_seconds == 1500
@@ -5366,4 +5369,60 @@ print(json.dumps({"statsJs": mod._CANVAS_STATS_JS, "probeJs": probe_js, "capJs":
     Buffer.from(c3.dataUrl.split(",")[1], "base64").toString("utf8"),
     "main640:640x480",
   );
+});
+
+test("run-chrome-dxvk-acceptance.py evaluate_acceptance fails when minigame_frame_diff.ok is false", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-framediff-"));
+  try {
+    const failJson = path.join(dir, "minigame-framediff-fail.json");
+    fs.writeFileSync(
+      failJson,
+      JSON.stringify({
+        result: "PASS",
+        page_errors: [],
+        canvas_non_zero: 512,
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+            gpu_presents_delta: 2,
+            machine_closed: true,
+            page_errors: [],
+            pixel_check: { ok: true, nonBgCount: 512 },
+            minigame_frame_diff: {
+              ok: false,
+              differingPixels: 0,
+              readyNonZero: 512,
+              inputChangedNonZero: 512,
+              width: 64,
+              height: 64,
+            },
+            console_text: [
+              "MINIGAME_READY_OK",
+              "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0",
+              "MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff00ff00,changed:1",
+              "MINIGAME_FRAME_STATE=px:0.10,py:0.00,score:1",
+              "MINIGAME_INPUT_CHANGED_FRAME_OK",
+              "MINIGAME_EXIT_OK",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", failJson, "--profile", "d3d11-minigame"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(res.status, 0);
+    const summary = JSON.parse(res.stdout);
+    assert.equal(summary.ok, false);
+    assert.equal(summary.minigame_frame_diff.ok, false);
+    assert.ok(summary.failures.some((f) => f.includes("minigame_frame_diff failed")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

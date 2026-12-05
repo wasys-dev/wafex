@@ -1104,3 +1104,96 @@ test("PersistentCodeCache supersedes wedged rehydrateInFlight after rehydrateSta
 
   await cache.close();
 });
+
+test("PersistentCodeCache shares lazily materialized modules to host pool and sibling with >=4096 lazy rows rehydrates them as sharedModuleHits", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const packRows = (rows) => {
+    const enc = new TextEncoder();
+    const encoded = rows.map((r) => ({
+      hashBytes: enc.encode(r.hash),
+      bytes: r.bytes,
+    }));
+    let totalBytes = 16;
+    for (const r of encoded) {
+      totalBytes = (totalBytes + 12 + r.hashBytes.byteLength + r.bytes.byteLength + 3) & ~3;
+    }
+    const sab = new SharedArrayBuffer(totalBytes);
+    const dv = new DataView(sab);
+    const u8 = new Uint8Array(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, encoded.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of encoded) {
+      dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, r.bytes.byteLength, true);
+      off += 12;
+      u8.set(r.hashBytes, off);
+      off += r.hashBytes.byteLength;
+      u8.set(r.bytes, off);
+      off = (off + r.bytes.byteLength + 3) & ~3;
+    }
+    return sab;
+  };
+
+  const packedCount = 4096;
+  const allMods = Array.from({ length: packedCount }, (_, i) => makeMod(40000 + i));
+  const packedSab = packRows(allMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+  const hostPool = new Map();
+
+  // Worker 1: hydrates 4096 lazy entries, lazily materializes first 8, and publishes via onModuleCompiled
+  const worker1 = createPersistentCodeCache({
+    maxEntries: 8192,
+    onModuleCompiled: (hash, mod) => {
+      if (!hostPool.has(hash) && hostPool.size < 4096) {
+        hostPool.set(hash, mod);
+      }
+    },
+    hydrateFromHost: async () => ({ sharedBuffer: packedSab, count: packedCount }),
+  });
+  await worker1.ready;
+
+  for (let i = 0; i < 8; i++) {
+    assert.ok(worker1.getOrCompile(allMods[i]) instanceof WebAssembly.Module);
+  }
+  assert.equal(worker1.getStats().lazyMaterializations, 8);
+  assert.equal(hostPool.size, 8);
+
+  // Worker 2: hydrates 4096 lazy entries (modCount=0 initially), then after 32 misses rehydrates hostPool
+  let worker2HostCalls = 0;
+  const worker2 = createPersistentCodeCache({
+    maxEntries: 8192,
+    hydrateFromHost: async () => {
+      worker2HostCalls += 1;
+      if (worker2HostCalls === 1) {
+        return { sharedBuffer: packedSab, count: packedCount };
+      }
+      return { compiledModules: Array.from(hostPool.entries()) };
+    },
+  });
+  await worker2.ready;
+  assert.equal(worker2.getStats().hydratedEntries, packedCount);
+  assert.equal(worker2.getStats().hydrateDebug.modCount, 0);
+
+  for (let i = 0; i < 32; i++) {
+    worker2.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  assert.equal(worker2.getStats().rehydrateAttempts, 1);
+  assert.equal(worker2.getStats().rehydrateHits, 1);
+  assert.equal(worker2.getStats().hydrateDebug.modCount, 8);
+
+  for (let i = 0; i < 8; i++) {
+    assert.ok(worker2.getOrCompile(allMods[i]) instanceof WebAssembly.Module);
+  }
+  const st2 = worker2.getStats();
+  assert.equal(st2.sharedModuleHits, 8);
+  assert.equal(st2.lazyMaterializations, 0);
+
+  await worker1.close();
+  await worker2.close();
+});

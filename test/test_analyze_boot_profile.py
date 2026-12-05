@@ -2869,6 +2869,60 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `device` | - | 250 | 11.25 |", md)
         self.assertIn("| `warmup_present` | - | 500 | 11.75 |", md)
 
+    def test_code_cache_rehydration_gpu_error_live_and_minigame_frame_diff(self):
+        cc_stats = [
+            {
+                "workerId": "w1",
+                "round": 1,
+                "hits": 200,
+                "misses": 1800,
+                "rehydrateAttempts": 2,
+                "rehydrateHits": 1,
+                "lazyMaterializations": 50,
+                "lazyMaterializeMs": 120.5,
+                "sharedModuleHits": 15,
+            },
+            {
+                "workerId": "w2",
+                "round": 1,
+                "hits": 4000,
+                "misses": 500,
+                "rehydrateAttempts": 1,
+                "rehydrateHits": 1,
+                "lazyMaterializations": 10,
+                "lazyMaterializeMs": 20.0,
+                "sharedModuleHits": 300,
+            },
+        ]
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    f"[+ 8.000s] CODE_CACHE_STATS: {json.dumps(cc_stats)}",
+                    "[+ 9.000s] GPU_ERROR_LIVE: webgpu validation error on copyTextureToBuffer",
+                    '[+ 10.000s] ACCEPTANCE_SUMMARY: {"minigame_frame_diff": {"ok": true, "differingPixels": 320, "readyNonZero": 400, "inputChangedNonZero": 450}}',
+                ]
+            )
+        )
+        reh = rep["code_cache_rehydration"]
+        self.assertEqual(reh["process_count"], 2)
+        self.assertEqual(reh["rehydrateAttempts"], 3)
+        self.assertEqual(reh["rehydrateHits"], 2)
+        self.assertEqual(reh["lazyMaterializations"], 60)
+        self.assertAlmostEqual(reh["lazyMaterializeMs"], 140.5)
+        self.assertEqual(reh["sharedModuleHits"], 315)
+        self.assertEqual(reh["low_hit_rate_count"], 1)
+        self.assertEqual(reh["flagged_processes"][0]["worker"], "w1")
+
+        self.assertEqual(rep["gpu_errors"]["total_count"], 1)
+        self.assertEqual(rep["gpu_errors"]["errors"][0]["message"], "webgpu validation error on copyTextureToBuffer")
+        self.assertEqual(rep["minigame"]["frame_diff"]["differingPixels"], 320)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Code Cache Rehydration", md)
+        self.assertIn("| `w1` | 200 | 1800 | 0.1 | 2 | 1 | 50 | 120.5 | 15 | LOW_HIT_RATE |", md)
+        self.assertIn("frame_diff: ok=`True`, differingPixels=`320`, readyNonZero=`400`, inputChangedNonZero=`450`", md)
+        self.assertIn("webgpu validation error on copyTextureToBuffer", md)
+
 
 if __name__ == "__main__":
     unittest.main()

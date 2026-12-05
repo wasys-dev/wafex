@@ -862,7 +862,7 @@ int main(void) {
   int app_timeout_sec = base_timeout_sec;
   if (!getenv("DXVK_GUEST_RUNNER_TIMEOUT_MS")) {
     if (strcmp(profile->name, "wow64-probe") == 0) {
-      app_timeout_sec = 1320;
+      app_timeout_sec = 1560;
     }
     app_timeout_sec = parse_timeout_sec_from_file("/etc/dxvk-runner-timeout", app_timeout_sec);
   }

@@ -9938,3 +9938,111 @@ test("VulkanWebGPUExecutor includes GPUTextureUsage.COPY_SRC on swapchain canvas
   }
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor handles d3d11-minigame color-only BGRA8 clear, non-indexed draw, copyImageToBuffer, and present", () => {
+  const draws = [];
+  const copyTexToTex = [];
+  const copyTexToBuf = [];
+  const clearColors = [];
+  const presents = [];
+  let submits = 0;
+
+  const mockDev = {
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: () => {},
+      submit: () => {
+        submits++;
+      },
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        clearColors.push(desc.colorAttachments[0].clearValue);
+        return {
+          setPipeline: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setVertexBuffer: () => {},
+          draw: (vc, ic, fv, fi) => draws.push({ vc, ic, fv, fi }),
+          end: () => {},
+        };
+      },
+      copyTextureToTexture: (src, dst, size) => copyTexToTex.push({ src, dst, size }),
+      copyTextureToBuffer: (src, dst, size) => copyTexToBuf.push({ src, dst, size }),
+      copyBufferToBuffer: () => {},
+      finish: () => ({}),
+    }),
+  };
+
+  const mockCanvas = { width: 0, height: 0 };
+  const mockCanvasCtx = {
+    configure: () => {},
+    getCurrentTexture: () => ({
+      width: 640,
+      height: 480,
+      createView: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas: mockCanvas,
+    canvasContext: mockCanvasCtx,
+    format: "bgra8unorm",
+    onPresent: (info) => presents.push(info),
+  });
+
+  const dummySpirv = new Uint32Array([0x07230203, 0x00010000, 0, 1, 0]);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 7, width: 640, height: 480, format: 44, minImageCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 10, width: 640, height: 480, format: 44, usage: 0x10 | 0x01 | 0x02 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, imageViewId: 11, imageId: 10, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 12, width: 640, height: 480, format: 44, usage: 0x01 | 0x02 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 20, size: 64 * 24, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 21, size: 640 * 480 * 4, usage: 0x02 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 30, code: dummySpirv },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 31, code: dummySpirv },
+    { type: FexGpuVulkanOpcode.VK_CREATE_PIPELINE_LAYOUT, layoutId: 40, setLayouts: [] },
+    {
+      type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE,
+      pipelineId: 50,
+      layoutId: 40,
+      vsModuleId: 30,
+      psModuleId: 31,
+      vertexBindings: [{ binding: 0, stride: 24, inputRate: 0 }],
+      vertexAttributes: [
+        { location: 0, binding: 0, format: 103, offset: 0 },
+        { location: 1, binding: 0, format: 109, offset: 8 },
+      ],
+      colorFormats: [44],
+      depthFormat: 0,
+      topology: 3,
+    },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 11, flags: 1, width: 640, height: 480, r: 0.06, g: 0.11, b: 0.22, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 50 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 0, buffers: [{ bufferId: 20, offset: 0 }] },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 66, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE, srcImageId: 10, dstImageId: 12, width: 640, height: 480 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 12, dstBufferId: 21, width: 640, height: 480, bytesPerRow: 2560, rowsPerImage: 480 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, srcImageId: 10, dispHandle: 7 },
+  ]);
+
+  assert.equal(clearColors.length, 1);
+  assert.ok(Math.abs(clearColors[0].b - 0.22) < 1e-5);
+  assert.equal(draws.length, 1);
+  assert.equal(draws[0].vc, 66);
+  assert.equal(copyTexToTex.length, 2); // VK_CMD_COPY_IMAGE + VK_QUEUE_PRESENT
+  assert.equal(copyTexToBuf.length, 1);
+  assert.deepEqual(copyTexToBuf[0].size, [640, 480, 1]);
+  assert.equal(copyTexToBuf[0].dst.bytesPerRow, 2560);
+  assert.equal(presents.length, 1);
+  assert.ok(submits >= 1);
+  ex.destroy();
+});
