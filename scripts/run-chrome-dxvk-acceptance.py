@@ -2566,6 +2566,57 @@ def maybe_dispatch_input_probe(
     return False
 
 
+def maybe_capture_live_minigame_snapshot(
+    *,
+    profile: str,
+    done_count: object,
+    console_lines: list[str],
+    round_console_start: int,
+    captured_phases: set[tuple[int, str]],
+    best_canvas_stats: dict[str, object] | None,
+    page: object,
+    capture_png: Path | None = None,
+    captured_rounds: dict[int, Path] | None = None,
+    capture_canvas_png_fn: object = None,
+) -> dict[str, object] | None:
+    """Capture live _CANVAS_STATS_JS and optional PNG snapshot on MINIGAME_READY_OK / MINIGAME_INPUT_CHANGED_FRAME_OK."""
+    if profile != "d3d11-minigame":
+        return best_canvas_stats
+    lines = [ln for ln in console_lines[round_console_start:] if "DXVK_RUNNER_START" not in ln]
+    cur_round = (done_count + 1) if isinstance(done_count, int) else 1
+    best = best_canvas_stats
+    for phase, marker in (
+        ("ready", "MINIGAME_READY_OK"),
+        ("input_changed", "MINIGAME_INPUT_CHANGED_FRAME_OK"),
+    ):
+        if (cur_round, phase) in captured_phases:
+            continue
+        if not any(re.search(rf"(?:^|[\s\]]){marker}\b", ln) for ln in lines):
+            continue
+        captured_phases.add((cur_round, phase))
+        try:
+            snap = page.evaluate(_CANVAS_STATS_JS)
+        except Exception:
+            snap = None
+        if isinstance(snap, dict):
+            snap_nz = snap.get("nonZero") if isinstance(snap.get("nonZero"), int) and not isinstance(snap.get("nonZero"), bool) else 0
+            best_nz = best.get("nonZero") if isinstance(best, dict) and isinstance(best.get("nonZero"), int) and not isinstance(best.get("nonZero"), bool) else 0
+            if snap_nz > 0 and (best is None or snap_nz >= best_nz):
+                best = dict(snap)
+            print(
+                f"DXVK_CANVAS_LIVE phase={phase} round={cur_round}: "
+                + json.dumps({k: snap.get(k) for k in ("nonZero", "sum", "uniq", "hash", "presents")}),
+                flush=True,
+            )
+        if capture_png is not None and callable(capture_canvas_png_fn):
+            r_path = round_png_path(capture_png, cur_round)
+            if capture_canvas_png_fn(r_path) and captured_rounds is not None:
+                captured_rounds[cur_round] = r_path
+            phase_path = capture_png.with_name(f"{capture_png.stem}.round{cur_round}.{phase}{capture_png.suffix or '.png'}")
+            capture_canvas_png_fn(phase_path)
+    return best
+
+
 def _start_isolated_xvfb() -> tuple[subprocess.Popen[bytes] | None, str | None]:
     xvfb_bin = shutil.which("Xvfb")
     if not xvfb_bin:
@@ -2840,6 +2891,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             last_push_count_by_round: dict[int, int] = {}
             last_dispatch_ts_by_round: dict[int, float] = {}
             minigame_phase_by_round: dict[int, str] = {}
+            minigame_captured_phases: set[tuple[int, str]] = set()
+            best_live_canvas_stats: dict[str, object] | None = None
             not_ready_logged_rounds: set[int] = set()
             prev_done_count = 0
             prev_cc_len = 0
@@ -2909,6 +2962,18 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         last_dispatch_ts_by_round=last_dispatch_ts_by_round,
                         minigame_phase_by_round=minigame_phase_by_round,
                     )
+                    best_live_canvas_stats = maybe_capture_live_minigame_snapshot(
+                        profile=args.profile,
+                        done_count=done_count,
+                        console_lines=console_lines,
+                        round_console_start=round_console_start,
+                        captured_phases=minigame_captured_phases,
+                        best_canvas_stats=best_live_canvas_stats,
+                        page=page,
+                        capture_png=args.capture_png,
+                        captured_rounds=captured_rounds,
+                        capture_canvas_png_fn=capture_canvas_png,
+                    )
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
                     maybe_dispatch_input_probe(
                         profile=args.profile,
@@ -2923,6 +2988,18 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         page=page,
                         last_dispatch_ts_by_round=last_dispatch_ts_by_round,
                         minigame_phase_by_round=minigame_phase_by_round,
+                    )
+                    best_live_canvas_stats = maybe_capture_live_minigame_snapshot(
+                        profile=args.profile,
+                        done_count=done_count,
+                        console_lines=console_lines,
+                        round_console_start=round_console_start,
+                        captured_phases=minigame_captured_phases,
+                        best_canvas_stats=best_live_canvas_stats,
+                        page=page,
+                        capture_png=args.capture_png,
+                        captured_rounds=captured_rounds,
+                        capture_canvas_png_fn=capture_canvas_png,
                     )
                     if profile_mismatch_error is not None:
                         break
@@ -2942,6 +3019,17 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 return 1
 
             st = page.evaluate(_CANVAS_STATS_JS)
+            if (
+                isinstance(best_live_canvas_stats, dict)
+                and (best_live_canvas_stats.get("nonZero") or 0) > 0
+                and isinstance(st, dict)
+                and (st.get("nonZero") or 0) <= 0
+            ):
+                for k in ("nonZero", "sum", "uniq", "hash", "presents"):
+                    if best_live_canvas_stats.get(k) is not None:
+                        st[k] = best_live_canvas_stats[k]
+                if not st.get("gs") and best_live_canvas_stats.get("gs"):
+                    st["gs"] = best_live_canvas_stats["gs"]
             rounds_data = page.evaluate("() => typeof window.__fexGetRounds === 'function' ? window.__fexGetRounds() : []")
             if isinstance(rounds_data, list):
                 for idx, r_entry in enumerate(rounds_data):

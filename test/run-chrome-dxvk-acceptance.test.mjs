@@ -5147,3 +5147,41 @@ print("MINIGAME_TABLE_AND_WOW64_RUNTIME_OK")
   const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
   assert.match(out, /MINIGAME_TABLE_AND_WOW64_RUNTIME_OK/);
 });
+
+test("run-chrome-dxvk-acceptance.py maybe_capture_live_minigame_snapshot preserves best non-zero canvas sample", () => {
+  const py = `
+import importlib.util, pathlib, tempfile
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class FakePage:
+    def __init__(self):
+        self.vals = [
+            {"nonZero": 300, "sum": 5000, "uniq": 3, "hash": "a", "presents": 3},
+            {"nonZero": 0, "sum": 0, "uniq": 1, "hash": "z", "presents": 4},
+        ]
+        self.i = 0
+    def evaluate(self, _s):
+        v = self.vals[self.i]
+        self.i += 1
+        return v
+
+phases = set()
+page = FakePage()
+best = mod.maybe_capture_live_minigame_snapshot(
+    profile="d3d11-minigame",
+    done_count=0,
+    console_lines=["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK"],
+    round_console_start=0,
+    captured_phases=phases,
+    best_canvas_stats=None,
+    page=page,
+)
+assert best["nonZero"] == 300, best
+assert (1, "ready") in phases and (1, "input_changed") in phases
+print("MINIGAME_LIVE_SNAPSHOT_OK")
+`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert.match(out, /MINIGAME_LIVE_SNAPSHOT_OK/);
+});

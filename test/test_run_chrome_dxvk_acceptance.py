@@ -828,6 +828,68 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             parsed = parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
             self.assertGreaterEqual(parsed.runtime_seconds, 1500)
 
+    def test_maybe_capture_live_minigame_snapshot_keeps_best_nonzero_sample(self) -> None:
+        class FakePage:
+            def __init__(self):
+                self.samples = [
+                    {"nonZero": 420, "sum": 9000, "uniq": 4, "hash": "aa", "presents": 3, "gs": "presents=3"},
+                    {"nonZero": 850, "sum": 18000, "uniq": 6, "hash": "bb", "presents": 4, "gs": "presents=4"},
+                ]
+                self.idx = 0
+
+            def evaluate(self, _js):
+                val = self.samples[self.idx]
+                self.idx += 1
+                return val
+
+        with tempfile.TemporaryDirectory() as td:
+            cap_path = Path(td) / "cap.png"
+            captured_rounds = {}
+            captured_paths = []
+            captured_phases = set()
+            page = FakePage()
+
+            def fake_cap(p: Path) -> bool:
+                p.write_bytes(b"PNG")
+                captured_paths.append(p.name)
+                return True
+
+            lines = ["MINIGAME_READY_OK"]
+            best = MOD.maybe_capture_live_minigame_snapshot(
+                profile="d3d11-minigame",
+                done_count=0,
+                console_lines=lines,
+                round_console_start=0,
+                captured_phases=captured_phases,
+                best_canvas_stats=None,
+                page=page,
+                capture_png=cap_path,
+                captured_rounds=captured_rounds,
+                capture_canvas_png_fn=fake_cap,
+            )
+            self.assertEqual(best["nonZero"], 420)
+            self.assertIn((1, "ready"), captured_phases)
+
+            lines.append("MINIGAME_INPUT_CHANGED_FRAME_OK")
+            best = MOD.maybe_capture_live_minigame_snapshot(
+                profile="d3d11-minigame",
+                done_count=0,
+                console_lines=lines,
+                round_console_start=0,
+                captured_phases=captured_phases,
+                best_canvas_stats=best,
+                page=page,
+                capture_png=cap_path,
+                captured_rounds=captured_rounds,
+                capture_canvas_png_fn=fake_cap,
+            )
+            self.assertEqual(best["nonZero"], 850)
+            self.assertEqual(best["presents"], 4)
+            self.assertIn((1, "input_changed"), captured_phases)
+            self.assertIn("cap.round1.ready.png", captured_paths)
+            self.assertIn("cap.round1.input_changed.png", captured_paths)
+            self.assertEqual(captured_rounds[1], Path(td) / "cap.round1.png")
+
 
 if __name__ == "__main__":
     unittest.main()
