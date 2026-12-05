@@ -359,6 +359,11 @@ def extract_wasm_error_lines(text: str, limit: int = 20) -> list[str]:
 def extract_gpu_error_lines(text: str, limit: int = 20) -> list[str]:
     """Extract up to `limit` unique WebGPU error / uncapturederror lines from logs."""
     return _extract_unique_matching_lines(text, _GPU_ERROR_TOKENS, limit=limit)
+
+
+def extract_gpu_trace_lines(text: str) -> list[str]:
+    """Extract [fex-gpu-trace] lines in chronological order from console/log text."""
+    return [ln.strip() for ln in text.splitlines() if "[fex-gpu-trace]" in ln and ln.strip()]
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "DXVK_EXPLORER_READY",
@@ -1139,6 +1144,29 @@ def evaluate_acceptance(
     input_status_str, input_summary = validate_input_status(payload, profile, mode, failures, interactive=eff_interactive)
     timing_delta = compute_multi_round_timing_delta(round_summaries)
 
+    top_gpu_status = payload.get("gpu_status") if isinstance(payload.get("gpu_status"), str) else ""
+    all_trace_lines: list[str] = []
+    if isinstance(payload.get("gpu_trace_lines"), list):
+        all_trace_lines = [str(ln).strip() for ln in payload["gpu_trace_lines"] if str(ln).strip()]
+    else:
+        for r_item in (rounds if isinstance(rounds, list) else []):
+            if isinstance(r_item, dict):
+                if isinstance(r_item.get("gpu_trace"), list):
+                    all_trace_lines.extend(str(ln).strip() for ln in r_item["gpu_trace"] if str(ln).strip())
+                else:
+                    all_trace_lines.extend(extract_gpu_trace_lines(str(r_item.get("console_text") or "")))
+        if isinstance(payload.get("gpu_trace"), list):
+            for ln in payload["gpu_trace"]:
+                s_ln = str(ln).strip()
+                if s_ln and s_ln not in all_trace_lines:
+                    all_trace_lines.append(s_ln)
+        else:
+            for ln in extract_gpu_trace_lines(f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}"):
+                if ln not in all_trace_lines:
+                    all_trace_lines.append(ln)
+    if all_trace_lines:
+        total_gpu_trace_count = max(total_gpu_trace_count, len(all_trace_lines))
+
     summary = {
         "mode": mode,
         "profile": profile,
@@ -1149,6 +1177,7 @@ def evaluate_acceptance(
         "app_exit": app_exit,
         "rounds_count": len(rounds) if isinstance(rounds, list) else 0,
         "rounds": round_summaries,
+        "gpu_status": top_gpu_status,
         "gpu_presents": gpu_presents,
         "gpu_trace": bool(gpu_trace),
         "gpu_trace_count": total_gpu_trace_count,
@@ -1156,6 +1185,8 @@ def evaluate_acceptance(
         "page_errors_count": len(page_errors) if isinstance(page_errors, list) else -1,
         "failures": failures,
     }
+    if gpu_trace or all_trace_lines:
+        summary["gpu_trace_lines"] = all_trace_lines
     if top_timing is not None:
         summary["timing"] = top_timing
     if timing_delta is not None:
@@ -1444,6 +1475,12 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         mg_px_chg = summary.get("minigame_pixel_change")
         if isinstance(mg_px_chg, bool):
             header += f" minigame_pixel_change={'true' if mg_px_chg else 'false'}"
+    mg_diff = summary.get("minigame_frame_diff")
+    if isinstance(mg_diff, dict) and "differingPixels" in mg_diff:
+        header += f" minigame_diff={mg_diff['differingPixels']}"
+    gpu_errs = summary.get("gpu_errors")
+    if isinstance(gpu_errs, list) and len(gpu_errs) > 0:
+        header += f" gpu_errors={len(gpu_errs)}"
     td = summary.get("timing_delta")
     if isinstance(td, dict) and td.get("app_s_delta") is not None:
         header += f" app_delta={td['app_s_delta']}s"
@@ -3245,6 +3282,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             browser.on("disconnected", lambda: print("CHROME_BROWSER_DISCONNECTED", file=sys.stderr, flush=True))
 
             live_start = time.monotonic()
+            gpu_trace_lines: list[str] = []
 
             def on_console(msg):
                 nonlocal profile_mismatch_error
@@ -3258,6 +3296,13 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     log_f.flush()
                 if any(tok in line for tok in _GPU_ERROR_TOKENS):
                     print(f"GPU_ERROR_LIVE: {line}", file=sys.stderr, flush=True)
+                if "[fex-gpu-trace]" in line:
+                    gpu_trace_lines.append(line.strip())
+                    if args.gpu_trace:
+                        if len(gpu_trace_lines) <= 80:
+                            print(f"GPU_TRACE_LIVE: {line.strip()}", flush=True)
+                        elif len(gpu_trace_lines) == 81:
+                            print("GPU_TRACE_LIVE: ... truncated after 80 lines ...", flush=True)
                 for milestone in extract_milestone_lines(line, time.monotonic() - live_start):
                     print(milestone, flush=True)
                 if profile_mismatch_error is None:
@@ -3561,6 +3606,10 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     }
     if st.get("ins") is not None:
         payload["input_status"] = st.get("ins") or ""
+    if args.gpu_trace or gpu_trace_lines:
+        payload["gpu_trace_lines"] = gpu_trace_lines
+    if args.gpu_trace and len(gpu_trace_lines) > 80:
+        print(f"GPU_TRACE_LIVE_SUMMARY: total={len(gpu_trace_lines)} printed=80 truncated={len(gpu_trace_lines) - 80}", flush=True)
     if profile_mismatch_error is not None:
         payload["profile_mismatch"] = profile_mismatch_error
     if host_mem_summary is not None:
