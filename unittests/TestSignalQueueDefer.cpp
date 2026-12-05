@@ -290,6 +290,34 @@ int main() {
                  "unblocking back to AppliedHostMask stays 0 syscalls");
     Ok &= Expect(!Cache.HasDeferredHostMask,
                  "unblocking back to AppliedHostMask clears HasDeferredHostMask");
+
+    // 10. Wine SIG_BLOCK -> SIG_SETMASK(old) 512-round-trip elision check:
+    // Covered signals elide all 1024 ShouldApplyLazy calls (0 kernel rt_sigprocmask);
+    // uncovered signals trigger UncoveredMaskBits + UnblockBits on each pair.
+    FEX::HLE::SignalMaskCache WineCache {};
+    FEX::HLE::SignalMaskCacheStats WineStats {};
+    WineCache.NoteApplied(0);
+    const std::uint64_t WineInstalled = kUsr1 | kUsr2;
+    for (int Round = 0; Round < 512; ++Round) {
+      Ok &= Expect(!WineCache.ShouldApplyLazy(kUsr1 | kUsr2, WineInstalled, &WineStats),
+                   "Wine SIG_BLOCK covered signals elides kernel rt_sigprocmask");
+      Ok &= Expect(!WineCache.ShouldApplyLazy(0, WineInstalled, &WineStats),
+                   "Wine SIG_SETMASK(old) back to 0 elides kernel rt_sigprocmask");
+    }
+    Ok &= Expect(WineStats.LazySkippedCount == 1024 && WineStats.LazyAppliedCount == 0 &&
+                   WineStats.UncoveredMaskBits == 0 && !WineCache.HasDeferredHostMask,
+                 "Wine 512x covered SIG_BLOCK->SIG_SETMASK(old) incurs 0 host syscalls");
+
+    // If a blocking boundary flushes the deferred mask before SIG_SETMASK(old),
+    // SIG_SETMASK(old) sees UnblockBits != 0 and applies immediately.
+    Ok &= Expect(!WineCache.ShouldApplyLazy(kUsr1, WineInstalled, &WineStats),
+                 "Wine SIG_BLOCK before blocking boundary is deferred");
+    const auto WineFlushed = WineCache.TakeDeferredMaskToFlush(&WineStats);
+    Ok &= Expect(WineFlushed.has_value() && *WineFlushed == kUsr1 && WineStats.FlushCount == 1,
+                 "blocking boundary flushes deferred Wine SIG_BLOCK mask");
+    WineCache.NoteApplied(*WineFlushed);
+    Ok &= Expect(WineCache.ShouldApplyLazy(0, WineInstalled, &WineStats) && WineStats.LazyAppliedCount == 1,
+                 "Wine SIG_SETMASK(old) after flush unblocks kernel-blocked bit");
   }
 
   if (!Ok) {
