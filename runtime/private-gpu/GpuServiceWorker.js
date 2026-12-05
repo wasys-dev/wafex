@@ -409,13 +409,16 @@ async function ensureInitialized() {
           }
         : webgpuCtx;
       const runSwiftshaderReadback = async ({ texObj, w, h, detailStr, epoch }) => {
-        if (shuttingDown || epoch !== bridgeEpoch || !texObj?._raw || !prewarmedGpuDevice) {
+        const liveTex = swiftshaderOffscreenTex?._raw ? swiftshaderOffscreenTex : texObj;
+        if (shuttingDown || epoch !== bridgeEpoch || !liveTex?._raw || !prewarmedGpuDevice) {
           swiftshaderReadbackInFlight = false;
           swiftshaderPendingReadback = null;
           return;
         }
-        const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
-        const needed = bytesPerRow * h;
+        const readW = Math.max(1, liveTex.width | 0);
+        const readH = Math.max(1, liveTex.height | 0);
+        const bytesPerRow = Math.ceil((readW * 4) / 256) * 256;
+        const needed = bytesPerRow * readH;
         const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
         const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;
         if (!swiftshaderStagingBuf || swiftshaderStagingBytes < needed) {
@@ -431,9 +434,9 @@ async function ensureInitialized() {
         const staging = swiftshaderStagingBuf;
         const enc = prewarmedGpuDevice.createCommandEncoder();
         enc.copyTextureToBuffer(
-          { texture: texObj._raw },
-          { buffer: staging, bytesPerRow, rowsPerImage: h },
-          { width: w, height: h, depthOrArrayLayers: 1 },
+          { texture: liveTex._raw },
+          { buffer: staging, bytesPerRow, rowsPerImage: readH },
+          { width: readW, height: readH, depthOrArrayLayers: 1 },
         );
         prewarmedGpuDevice.queue.submit([enc.finish()]);
         try {
@@ -452,13 +455,13 @@ async function ensureInitialized() {
           let rgbaBytes;
           try {
             const mapped = new Uint8Array(staging.getMappedRange(0, needed));
-            if (bytesPerRow === w * 4) {
+            if (bytesPerRow === readW * 4) {
               rgbaBytes = new Uint8ClampedArray(mapped);
             } else {
-              rgbaBytes = new Uint8ClampedArray(w * h * 4);
-              for (let row = 0; row < h; row++) {
+              rgbaBytes = new Uint8ClampedArray(readW * readH * 4);
+              for (let row = 0; row < readH; row++) {
                 const srcOff = row * bytesPerRow;
-                rgbaBytes.set(mapped.subarray(srcOff, srcOff + w * 4), row * w * 4);
+                rgbaBytes.set(mapped.subarray(srcOff, srcOff + readW * 4), row * readW * 4);
               }
             }
           } finally {
@@ -468,7 +471,7 @@ async function ensureInitialized() {
           }
           const bitmap =
             typeof createImageBitmap === "function" && typeof ImageData === "function"
-              ? await createImageBitmap(new ImageData(rgbaBytes, w, h))
+              ? await createImageBitmap(new ImageData(rgbaBytes, readW, readH))
               : null;
           if (shuttingDown || epoch !== bridgeEpoch) {
             bitmap?.close?.();
@@ -479,15 +482,15 @@ async function ensureInitialized() {
             const bitmapSize = bitmap ? `${bitmap.width}x${bitmap.height}` : "none";
             const bitmapValid = Boolean(bitmap && bitmap.width > 0 && bitmap.height > 0);
             postGpuTrace(
-              `[fex-gpu-trace] present#${swapPresentTraceCount} backend=webgpu:${detailStr} presentMode=swiftshader-readback canvasSize=${w}x${h} bitmapSize=${bitmapSize} bitmapValid=${bitmapValid} uncapturedErrorCount=${uncapturedErrorCount} lastUncapturedError=${JSON.stringify(lastUncapturedError || "")}`,
+              `[fex-gpu-trace] present#${swapPresentTraceCount} backend=webgpu:${detailStr} presentMode=swiftshader-readback canvasSize=${readW}x${readH} bitmapSize=${bitmapSize} bitmapValid=${bitmapValid} uncapturedErrorCount=${uncapturedErrorCount} lastUncapturedError=${JSON.stringify(lastUncapturedError || "")}`,
             );
           }
           if (!bitmap) return;
           frameBitmapMsg.bitmap = bitmap;
           frameBitmapMsg.backend = "webgpu";
           frameBitmapMsg.detail = detailStr;
-          frameBitmapMsg.width = w;
-          frameBitmapMsg.height = h;
+          frameBitmapMsg.width = readW;
+          frameBitmapMsg.height = readH;
           bitmapTransfer[0] = bitmap;
           try {
             self.postMessage(frameBitmapMsg, bitmapTransfer);
