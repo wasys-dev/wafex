@@ -126,6 +126,7 @@ _DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64|SPLIT_W
 _MINIGAME_FRAME_STATE_RE = re.compile(r"\bMINIGAME_FRAME_STATE=([^\s]+)")
 _MINIGAME_INPUT_DELTA_RE = re.compile(r"\bMINIGAME_INPUT_DELTA=([^\s]+)")
 _MINIGAME_PIXEL_CHANGE_RE = re.compile(r"\bMINIGAME_PIXEL_CHANGE=([01]|true|false)\b", re.IGNORECASE)
+_MINIGAME_PIXEL_READBACK_RE = re.compile(r"\bMINIGAME_PIXEL_READBACK=([^\s]+)")
 
 
 def merge_console_texts(primary: str, extra: str) -> str:
@@ -200,6 +201,30 @@ def extract_minigame_pixel_change(text: str) -> bool | None:
     if not seen:
         return None
     return any(seen)
+
+
+def extract_minigame_pixel_readbacks(text: str) -> list[dict[str, object]]:
+    """Extract structured MINIGAME_PIXEL_READBACK= entries from console/log text."""
+    out: list[dict[str, object]] = []
+    for ln in text.splitlines():
+        if "DXVK_RUNNER_START" in ln:
+            continue
+        for m in _MINIGAME_PIXEL_READBACK_RE.finditer(ln):
+            raw = m.group(1).strip()
+            if not raw:
+                continue
+            entry: dict[str, object] = {"raw": raw}
+            for part in raw.split(","):
+                if ":" in part:
+                    k, v = part.split(":", 1)
+                    k = k.strip()
+                    v = v.strip()
+                    if k == "changed":
+                        entry["changed"] = v.lower() in ("1", "true")
+                    elif k in ("bg", "player"):
+                        entry[k] = v
+            out.append(entry)
+    return out
 _WINESERVER_EXITED_RE = re.compile(
     r"\bDXVK_WINESERVER_EXITED(?:\s+status=(-?\d+)(?:\s+phase=([A-Za-z0-9_-]+))?|=([^\s,;]+))?"
 )
@@ -1075,6 +1100,24 @@ def evaluate_acceptance(
                     px_changes.append(t_pxc)
         summary["minigame_input_deltas"] = list(dict.fromkeys(all_deltas))
         summary["minigame_pixel_change"] = any(px_changes) if px_changes else None
+
+        all_readbacks: list[dict[str, object]] = []
+        if isinstance(rounds, list) and rounds:
+            for r in rounds:
+                if isinstance(r, dict):
+                    if isinstance(r.get("minigame_pixel_readbacks"), list):
+                        all_readbacks.extend(rb for rb in r["minigame_pixel_readbacks"] if isinstance(rb, dict))
+                    else:
+                        all_readbacks.extend(extract_minigame_pixel_readbacks(str(r.get("console_text") or "")))
+        if not all_readbacks:
+            if isinstance(payload.get("minigame_pixel_readbacks"), list):
+                all_readbacks.extend(rb for rb in payload["minigame_pixel_readbacks"] if isinstance(rb, dict))
+            else:
+                top_text = f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}"
+                all_readbacks.extend(extract_minigame_pixel_readbacks(top_text))
+        summary["minigame_pixel_readbacks"] = all_readbacks
+        rb_changed_vals = [bool(rb.get("changed")) for rb in all_readbacks if "changed" in rb]
+        summary["readback_changed"] = any(rb_changed_vals) if rb_changed_vals else None
     eff_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
     if eff_ws_mode:
         summary["wineserver_mode"] = eff_ws_mode

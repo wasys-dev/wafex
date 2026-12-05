@@ -2761,6 +2761,26 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `d3d11` | `createdev` | 980 | 11.0 |", md)
         self.assertIn("pixel_readbacks: `bg:0xff102040,player:0xff20d060,changed:0, bg:0xff102040,player:0xff20d060,changed:1`", md)
 
+    def test_xwayland_fatal_errors_and_markdown(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 5.000s] (EE) Caught signal 11 (Segmentation fault). Server aborting",
+                    "[+ 5.001s] (EE) Fatal server error:",
+                    "[+ 5.002s] X connection to :0 broken (explicit kill or server shutdown).",
+                ]
+            )
+        )
+        self.assertEqual(len(rep["xwayland_errors"]), 3)
+        self.assertIn("Segmentation fault", rep["xwayland_errors"][0])
+        self.assertIn("Fatal server error", rep["xwayland_errors"][1])
+        self.assertIn("X connection to :0 broken", rep["xwayland_errors"][2])
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Xwayland Fatal Errors (3)", md)
+        self.assertIn("Segmentation fault", md)
+        self.assertIn("X connection to :0 broken", md)
+
 
 if __name__ == "__main__":
     unittest.main()
