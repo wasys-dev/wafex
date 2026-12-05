@@ -3221,10 +3221,17 @@ def maybe_capture_live_minigame_snapshot(
     capture_png: Path | None = None,
     captured_rounds: dict[int, Path] | None = None,
     capture_canvas_png_fn: object = None,
+    ready_presents_by_round: dict[int, int] | None = None,
+    max_present_wait_s: float = 2.0,
+    poll_interval_s: float = 0.1,
+    now_fn: object = None,
+    sleep_fn: object = None,
 ) -> dict[str, object] | None:
     """Capture live _CANVAS_STATS_JS and optional PNG snapshot on MINIGAME_READY_OK / MINIGAME_INPUT_CHANGED_FRAME_OK."""
     if profile != "d3d11-minigame":
         return best_canvas_stats
+    get_now = now_fn if callable(now_fn) else time.monotonic
+    do_sleep = sleep_fn if callable(sleep_fn) else time.sleep
     lines = [ln for ln in console_lines[round_console_start:] if "DXVK_RUNNER_START" not in ln]
     cur_round = (done_count + 1) if isinstance(done_count, int) else 1
     best = best_canvas_stats
@@ -3241,6 +3248,43 @@ def maybe_capture_live_minigame_snapshot(
             snap = page.evaluate(_CANVAS_STATS_JS)
         except Exception:
             snap = None
+        if phase == "ready" and isinstance(snap, dict) and isinstance(ready_presents_by_round, dict):
+            rp = parse_gpu_presents(
+                snap.get("gs") if isinstance(snap.get("gs"), str) else None,
+                snap.get("presents") if isinstance(snap.get("presents"), int) else 0,
+            )
+            ready_presents_by_round[cur_round] = rp
+        if phase == "input_changed":
+            ready_p = (
+                ready_presents_by_round.get(cur_round)
+                if isinstance(ready_presents_by_round, dict) and cur_round in ready_presents_by_round
+                else (
+                    best.get("presents")
+                    if isinstance(best, dict) and isinstance(best.get("presents"), int) and not isinstance(best.get("presents"), bool)
+                    else None
+                )
+            )
+            if ready_p is not None and max_present_wait_s > 0:
+                cur_p = parse_gpu_presents(
+                    snap.get("gs") if isinstance(snap, dict) and isinstance(snap.get("gs"), str) else None,
+                    snap.get("presents") if isinstance(snap, dict) and isinstance(snap.get("presents"), int) else 0,
+                )
+                deadline = get_now() + max_present_wait_s
+                while cur_p <= ready_p and get_now() < deadline:
+                    do_sleep(poll_interval_s)
+                    try:
+                        gs_text = page.evaluate("() => document.querySelector('#gpu-status')?.textContent || ''")
+                    except Exception:
+                        break
+                    cur_p = parse_gpu_presents(gs_text if isinstance(gs_text, str) else None, fallback=cur_p)
+                    if cur_p > ready_p:
+                        try:
+                            updated_snap = page.evaluate(_CANVAS_STATS_JS)
+                            if isinstance(updated_snap, dict):
+                                snap = updated_snap
+                        except Exception:
+                            pass
+                        break
         if isinstance(snap, dict):
             snap_nz = snap.get("nonZero") if isinstance(snap.get("nonZero"), int) and not isinstance(snap.get("nonZero"), bool) else 0
             best_nz = best.get("nonZero") if isinstance(best, dict) and isinstance(best.get("nonZero"), int) and not isinstance(best.get("nonZero"), bool) else 0
@@ -3545,6 +3589,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             last_dispatch_ts_by_round: dict[int, float] = {}
             minigame_phase_by_round: dict[int, str] = {}
             minigame_captured_phases: set[tuple[int, str]] = set()
+            minigame_ready_presents_by_round: dict[int, int] = {}
             best_live_canvas_stats: dict[str, object] | None = None
             not_ready_logged_rounds: set[int] = set()
             prev_done_count = 0
@@ -3630,6 +3675,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         capture_png=args.capture_png,
                         captured_rounds=captured_rounds,
                         capture_canvas_png_fn=capture_canvas_png,
+                        ready_presents_by_round=minigame_ready_presents_by_round,
                     )
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
                     maybe_dispatch_input_probe(
@@ -3657,6 +3703,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         capture_png=args.capture_png,
                         captured_rounds=captured_rounds,
                         capture_canvas_png_fn=capture_canvas_png,
+                        ready_presents_by_round=minigame_ready_presents_by_round,
                     )
                     if profile_mismatch_error is not None:
                         break
