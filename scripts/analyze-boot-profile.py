@@ -1515,7 +1515,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if m := RE_GPU_TRACE_LINE.search(line):
             gt_tag = m.group(1)
             gt_msg = m.group(2).strip()
-            if gt_msg.startswith("[fex-gpu-trace]"):
+            while gt_msg.startswith("[fex-gpu-trace]"):
                 gt_msg = gt_msg[len("[fex-gpu-trace]"):].strip()
             if gt_tag == "GPU_TRACE_LIVE:":
                 gpu_trace_live_lines.append(gt_msg)
