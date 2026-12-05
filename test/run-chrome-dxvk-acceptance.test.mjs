@@ -3976,7 +3976,7 @@ print(json.dumps({"dispatched": dispatched, "attempts": attempts, "pushes": push
     accSrc,
     /maybe_dispatch_input_probe\([\s\S]*?res = page\.evaluate\([\s\S]*?maybe_dispatch_input_probe\(/,
   );
-  assert.match(accSrc, /if args\.profile == "input-probe" or args\.interactive:\s+page\.wait_for_timeout\(500\)/);
+  assert.match(accSrc, /if args\.profile == "input-probe" or args\.interactive or args\.profile == "d3d11-minigame":\s+page\.wait_for_timeout\(500\)/);
 });
 
 test("has_input_probe_finished ignores DXVK_RUNNER_START marker=INPUT_PROBE_OK and only triggers on standalone markers", () => {
