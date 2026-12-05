@@ -1149,3 +1149,40 @@ test("GeneratedCodeArena balances gcNudger onCompile/onRelease when instantiatio
   assert.equal(arena.getStats().closed, true);
   assert.equal(arena.getStats().gcStats, null);
 });
+
+test('GeneratedCodeArena and PersistentCodeCache getStats() expose totalPublishMs, totalHashMs, and totalInstantiateMs', async () => {
+  const { createPersistentCodeCache } = await import('../Source/Interface/Utils/PersistentCodeCache.mjs');
+  const memory = new WebAssembly.Memory({ initial: 1n, maximum: 1n, shared: true, address: 'i64' });
+  const codeCache = createPersistentCodeCache({ maxEntries: 16 });
+  await codeCache.ready;
+
+  const arena = new GeneratedCodeArena({
+    memory,
+    helpers: {},
+    maxSlots: 8,
+    maxBytes: 4096,
+    codeCache,
+  });
+
+  const modBytes = generatedModule([[0x20, 0]]);
+  const lease1 = arena.publish(modBytes, 1);
+  const lease2 = arena.publish(modBytes, 1);
+  assert.ok(lease1);
+  assert.ok(lease2);
+
+  const cStats = codeCache.getStats();
+  assert.equal(typeof cStats.totalHashMs, 'number');
+  assert.ok(cStats.totalHashMs >= 0);
+
+  const aStats = arena.getStats();
+  assert.equal(aStats.publishCount, 2);
+  assert.equal(typeof aStats.totalPublishMs, 'number');
+  assert.ok(aStats.totalPublishMs >= 0);
+  assert.equal(typeof aStats.totalHashMs, 'number');
+  assert.ok(aStats.totalHashMs >= cStats.totalHashMs);
+  assert.equal(typeof aStats.totalInstantiateMs, 'number');
+  assert.ok(aStats.totalInstantiateMs >= 0);
+
+  arena.close();
+  await codeCache.close();
+});

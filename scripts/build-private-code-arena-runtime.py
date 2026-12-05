@@ -1167,6 +1167,7 @@ def patch_compiled_worker_js(worker_text):
         and "codeCache: get_shared_code_cache()" in worker_text
     and "supportsCompiledModules" in worker_text
         and "emit_code_cache_stats" in worker_text
+        and ("let code_cache_publish_count = 0;" not in worker_text or "code_cache_total_publish_ms" in worker_text)
         and "maxTotalBytes" in worker_text
         and "flushSync" in worker_text
         and "maxEntries: 24576" in worker_text
@@ -1323,16 +1324,46 @@ void get_shared_code_cache();""",
             "void get_shared_code_cache();",
             """void get_shared_code_cache();
 let code_cache_publish_count = 0;
+let code_cache_total_publish_ms = 0;
 const emit_code_cache_stats = (cache) => {
     if (!cache)
         return;
     try {
         if (typeof postMessage === "function") {
-            postMessage({ type: "code_cache_stats", stats: cache.getStats() });
+            const st = cache.getStats();
+            const stats = st && typeof st === "object"
+                ? {
+                    ...st,
+                    totalPublishMs: st.totalPublishMs ?? code_cache_total_publish_ms,
+                    totalHashMs: st.totalHashMs ?? 0,
+                    totalInstantiateMs: st.totalInstantiateMs ?? 0,
+                }
+                : st;
+            postMessage({ type: "code_cache_stats", stats });
         }
     }
     catch { }
 };""",
+            1,
+        )
+    elif "code_cache_total_publish_ms" not in patched and "let code_cache_publish_count = 0;" in patched:
+        patched = patched.replace(
+            "let code_cache_publish_count = 0;",
+            "let code_cache_publish_count = 0;\nlet code_cache_total_publish_ms = 0;",
+            1,
+        )
+        patched = patched.replace(
+            'postMessage({ type: "code_cache_stats", stats: cache.getStats() });',
+            """const st = cache.getStats();
+            const stats = st && typeof st === "object"
+                ? {
+                    ...st,
+                    totalPublishMs: st.totalPublishMs ?? code_cache_total_publish_ms,
+                    totalHashMs: st.totalHashMs ?? 0,
+                    totalInstantiateMs: st.totalInstantiateMs ?? 0,
+                }
+                : st;
+            postMessage({ type: "code_cache_stats", stats });""",
             1,
         )
     if "maybe_rehydrate_shared_code_cache" not in patched and "void get_shared_code_cache();" in patched:
@@ -1400,6 +1431,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
     shared_compiled_modules.clear();
     code_cache_rehydrated_once = false;
     code_cache_publish_count = 0;
+    code_cache_total_publish_ms = 0;
     if (shared_code_cache) {
         const cache = shared_code_cache;
         shared_code_cache = undefined;
@@ -1899,7 +1931,9 @@ const await_shared_code_cache_ready = async (mod) => {
         patched = patched.replace(
             pub_anchor,
             """                    publish: (id, generation, bytes, size, count) => {
+                        const tPub = typeof performance?.now === "function" ? performance.now() : Date.now();
                         const res = generatedImports().publish(id, generation, bytes, size, count);
+                        code_cache_total_publish_ms += Math.max(0, (typeof performance?.now === "function" ? performance.now() : Date.now()) - tPub);
                         if ((++code_cache_publish_count & 63) === 0 && shared_code_cache) {
                             if (code_cache_publish_count >= 128) {
                                 maybe_rehydrate_shared_code_cache(shared_code_cache);

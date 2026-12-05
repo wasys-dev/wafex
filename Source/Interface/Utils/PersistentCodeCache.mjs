@@ -354,6 +354,7 @@ export function createPersistentCodeCache({
   let lazyMaterializeMs = 0;
   let totalCompileMs = 0;
   let lastCompileMs = 0;
+  let totalHashMs = 0;
   let idleModuleDrops = 0;
   let accessCount = 0;
   let lastKey = null;
@@ -366,6 +367,7 @@ export function createPersistentCodeCache({
     if (typeof now === "function") return now();
     return typeof performance?.now === "function" ? performance.now() : Date.now();
   }
+  const wallNowMs = typeof performance?.now === "function" ? () => performance.now() : () => Date.now();
 
   const nudger = gcNudger ?? createWasmModuleGcNudger({ now: nowMs });
   const idleEvictThresholdMs =
@@ -1411,7 +1413,9 @@ export function createPersistentCodeCache({
       throw new TypeError("getOrCompile requires a Uint8Array");
     }
     maybeCheckIdleModules();
+    const hashStart = wallNowMs();
     const len = computeHashPair(bytes);
+    totalHashMs += Math.max(0, wallNowMs() - hashStart);
     const h1 = lastHashH1;
     const h2 = lastHashH2;
     if (
@@ -1612,6 +1616,7 @@ export function createPersistentCodeCache({
     lazyMaterializeMs = 0;
     totalCompileMs = 0;
     lastCompileMs = 0;
+    totalHashMs = 0;
     sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
     lastIdleSweepMs = sampledNowMs;
     txEpoch += 1;
@@ -1746,6 +1751,7 @@ export function createPersistentCodeCache({
       totalCompileMs,
       avgCompileMs: compileCount > 0 ? totalCompileMs / compileCount : 0,
       lastCompileMs,
+      totalHashMs,
       idbErrors,
       idbTransactions,
       idbCommittedTransactions: committedTx,

@@ -35,6 +35,7 @@ export class GeneratedCodeArena {
   #publishFailures = 0;
   #releaseCount = 0;
   #totalPublishMs = 0;
+  #totalInstantiateMs = 0;
   #pendingFunctionCount = 0;
   #cacheOptsCopy = null;
 
@@ -127,10 +128,12 @@ export class GeneratedCodeArena {
         standaloneCompiled = true;
         this.#gcNudger?.onCompile(module);
       }
+      const instStart = nowMs();
       let instance;
       try {
         instance = new WebAssembly.Instance(module, this.#importObject);
       } finally {
+        this.#totalInstantiateMs += Math.max(0, nowMs() - instStart);
         module = null;
         if (standaloneCompiled) {
           this.#gcNudger?.onRelease();
@@ -306,6 +309,8 @@ export class GeneratedCodeArena {
       releaseCount: this.#releaseCount,
       totalPublishMs: this.#totalPublishMs,
       avgPublishMs: this.#publishCount > 0 ? this.#totalPublishMs / this.#publishCount : 0,
+      totalHashMs: codeCacheStats ? (codeCacheStats.totalHashMs ?? 0) : 0,
+      totalInstantiateMs: this.#totalInstantiateMs,
       codeCacheStats,
       gcStats: codeCacheStats ? codeCacheStats.gcStats : (this.#gcNudger ? this.#gcNudger.getStats() : null),
     };
