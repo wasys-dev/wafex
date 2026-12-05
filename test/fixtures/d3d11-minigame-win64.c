@@ -514,32 +514,46 @@ static void check_player_target_hit(void) {
   }
 }
 
+static int apply_move_key(WPARAM key, int is_char) {
+  const float step = 0.12f;
+  if ((!is_char && (key == 0x1Bu /* VK_ESCAPE */ || key == 0x51u /* 'Q' */)) ||
+      (is_char && (key == 'q' || key == 'Q'))) {
+    g_state.should_exit = 1;
+    return 1;
+  }
+  int moved = 0;
+  if ((!is_char && (key == 0x25u /* VK_LEFT */ || key == 0x41u /* 'A' */)) ||
+      (is_char && (key == 'a' || key == 'A'))) {
+    g_state.player_x = clampf(g_state.player_x - step, -0.82f, 0.82f);
+    moved = 1;
+  } else if ((!is_char && (key == 0x27u /* VK_RIGHT */ || key == 0x44u /* 'D' */)) ||
+             (is_char && (key == 'd' || key == 'D'))) {
+    g_state.player_x = clampf(g_state.player_x + step, -0.82f, 0.82f);
+    moved = 1;
+  } else if ((!is_char && (key == 0x26u /* VK_UP */ || key == 0x57u /* 'W' */)) ||
+             (is_char && (key == 'w' || key == 'W'))) {
+    g_state.player_y = clampf(g_state.player_y + step, -0.78f, 0.65f);
+    moved = 1;
+  } else if ((!is_char && (key == 0x28u /* VK_DOWN */ || key == 0x53u /* 'S' */)) ||
+             (is_char && (key == 's' || key == 'S'))) {
+    g_state.player_y = clampf(g_state.player_y - step, -0.78f, 0.65f);
+    moved = 1;
+  }
+  if (moved) {
+    check_player_target_hit();
+    g_state.dirty = 1;
+    g_state.input_changed = 1;
+  }
+  return moved;
+}
+
 static LRESULT wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == 0x0100u /* WM_KEYDOWN */) {
-    const float step = 0.12f;
-    if (wp == 0x1Bu /* VK_ESCAPE */ || wp == 0x51u /* 'Q' */) {
-      g_state.should_exit = 1;
-      return 0;
-    }
-    int moved = 0;
-    if (wp == 0x25u /* VK_LEFT */ || wp == 0x41u /* 'A' */) {
-      g_state.player_x = clampf(g_state.player_x - step, -0.82f, 0.82f);
-      moved = 1;
-    } else if (wp == 0x27u /* VK_RIGHT */ || wp == 0x44u /* 'D' */) {
-      g_state.player_x = clampf(g_state.player_x + step, -0.82f, 0.82f);
-      moved = 1;
-    } else if (wp == 0x26u /* VK_UP */ || wp == 0x57u /* 'W' */) {
-      g_state.player_y = clampf(g_state.player_y + step, -0.78f, 0.65f);
-      moved = 1;
-    } else if (wp == 0x28u /* VK_DOWN */ || wp == 0x53u /* 'S' */) {
-      g_state.player_y = clampf(g_state.player_y - step, -0.78f, 0.65f);
-      moved = 1;
-    }
-    if (moved) {
-      check_player_target_hit();
-      g_state.dirty = 1;
-      g_state.input_changed = 1;
-    }
+    apply_move_key(wp, 0);
+    return 0;
+  }
+  if (msg == 0x0102u /* WM_CHAR */) {
+    apply_move_key(wp, 1);
     return 0;
   }
   if (msg == 0x0201u /* WM_LBUTTONDOWN */) {
@@ -689,9 +703,9 @@ void mainCRTStartup(void) {
       0,
       cls_name,
       "FEX D3D11 MiniGame",
-      0x10CF0000u, /* WS_OVERLAPPEDWINDOW | WS_VISIBLE */
-      40,
-      40,
+      0x90000000u, /* WS_POPUP | WS_VISIBLE */
+      0,
+      0,
       WINDOW_WIDTH,
       WINDOW_HEIGHT,
       NULL,
@@ -809,7 +823,33 @@ void mainCRTStartup(void) {
   const UINT stride = sizeof(GameVertex);
   const UINT offset = 0;
   const uint64_t start_ms = GetTickCount64();
-  int ready_emitted = 0;
+
+  /* Render and present 3 warmup frames so initial canvas is guaranteed non-black (presents >= 3). */
+  for (int warmup = 0; warmup < 3; ++warmup) {
+    vert_count = build_scene_vertices(verts);
+    ctx->lpVtbl->UpdateSubresource(ctx, vb, 0, NULL, verts, 0, 0);
+
+    const float clear_tint = (float)(g_state.target_color_idx & 3u) * 0.03f;
+    const float clear_color[4] = {0.06f + clear_tint, 0.11f, 0.22f + clear_tint * 0.5f, 1.0f};
+
+    ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &rtv, NULL);
+    ctx->lpVtbl->RSSetViewports(ctx, 1, &vp);
+    ctx->lpVtbl->ClearRenderTargetView(ctx, rtv, clear_color);
+    ctx->lpVtbl->IASetInputLayout(ctx, input_layout);
+    ctx->lpVtbl->IASetVertexBuffers(ctx, 0, 1, &vb, &stride, &offset);
+    ctx->lpVtbl->IASetPrimitiveTopology(ctx, 4 /* D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST */);
+    ctx->lpVtbl->VSSetShader(ctx, vs, NULL, 0);
+    ctx->lpVtbl->PSSetShader(ctx, ps, NULL, 0);
+    ctx->lpVtbl->Draw(ctx, vert_count, 0);
+
+    hr = swapchain->lpVtbl->Present(swapchain, 0, 0);
+    if (hr < 0) {
+      fail_hr("PRESENT", hr, 5);
+    }
+  }
+  g_state.dirty = 0;
+  print_str("MINIGAME_READY_OK\n");
+  print_frame_state();
 
   while (!g_state.should_exit) {
     MSG msg;
@@ -817,11 +857,8 @@ void mainCRTStartup(void) {
       TranslateMessage(&msg);
       DispatchMessageA(&msg);
     }
-    if (g_state.should_exit) {
-      break;
-    }
 
-    if (g_state.dirty || !ready_emitted) {
+    if (g_state.dirty) {
       vert_count = build_scene_vertices(verts);
       ctx->lpVtbl->UpdateSubresource(ctx, vb, 0, NULL, verts, 0, 0);
 
@@ -843,11 +880,6 @@ void mainCRTStartup(void) {
         fail_hr("PRESENT", hr, 5);
       }
 
-      if (!ready_emitted) {
-        ready_emitted = 1;
-        print_str("MINIGAME_READY_OK\n");
-        print_frame_state();
-      }
       if (g_state.input_changed) {
         print_frame_state();
         print_input_delta_and_pixel_change();
@@ -860,6 +892,10 @@ void mainCRTStartup(void) {
       g_state.dirty = 0;
     }
 
+    if (g_state.should_exit) {
+      break;
+    }
+
 #if MINIGAME_TIMEOUT_MS > 0
     if (GetTickCount64() - start_ms >= (uint64_t)MINIGAME_TIMEOUT_MS) {
       break;
@@ -868,7 +904,7 @@ void mainCRTStartup(void) {
     (void)start_ms;
 #endif
 
-    Sleep(16);
+    Sleep(150);
   }
 
 #if MINIGAME_HOLD_MS > 0

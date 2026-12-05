@@ -189,6 +189,7 @@ def main() -> None:
         "sha256": None if out_bytes is None else hashlib.sha256(out_bytes).hexdigest(),
         "windowWidth": 640,
         "windowHeight": 480,
+        "warmupFrames": 3,
         "timeoutMs": int(args.timeout_ms),
         "holdMs": int(args.hold_ms),
         "embeddedDxbc": True,
