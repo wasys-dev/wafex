@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: MIT
+import importlib.util
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "scripts" / "build-d3d11-minigame.py"
+FIXTURE = REPO_ROOT / "test" / "fixtures" / "d3d11-minigame-win64.c"
+SPEC = importlib.util.spec_from_file_location("build_d3d11_minigame", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
+
+
+def run_builder(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        text=True,
+        capture_output=True,
+        env=env,
+    )
+
+
+class BuildD3d11MinigameTests(unittest.TestCase):
+    def test_rejects_invalid_cli_flags_and_ranges(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_exe = str(pathlib.Path(tmp) / "minigame.exe")
+            bad_cases = [
+                (["--output", "   ", "--dry-run"], "--output must be non-empty"),
+                (["--output", out_exe, "--manifest-out", "   ", "--dry-run"], "--manifest-out must be non-empty"),
+                (["--output", out_exe, "--timeout-ms", "-1", "--dry-run"], "--timeout-ms must be between 0 and 4294967295"),
+                (["--output", out_exe, "--timeout-ms", "4294967296", "--dry-run"], "--timeout-ms must be between 0 and 4294967295"),
+                (["--output", out_exe, "--hold-ms", "-1", "--dry-run"], "--hold-ms must be between 0 and 4294967295"),
+                (["--output", out_exe, "--hold-ms", "4294967296", "--dry-run"], "--hold-ms must be between 0 and 4294967295"),
+                (["--output", out_exe, "--subsystem", "invalid", "--dry-run"], "invalid choice: 'invalid'"),
+            ]
+            for cli_args, expected_err in bad_cases:
+                res = run_builder(*cli_args)
+                self.assertNotEqual(res.returncode, 0, msg=f"expected failure for {cli_args}")
+                self.assertIn(expected_err, res.stderr, msg=f"stderr mismatch for {cli_args}")
+
+    def test_rejects_directory_output_and_manifest_collision_even_in_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            res_dir_out = run_builder("--output", str(tmp_path), "--dry-run")
+            self.assertNotEqual(res_dir_out.returncode, 0)
+            self.assertIn("--output must not be a directory", res_dir_out.stderr)
+
+            res_dir_manifest = run_builder(
+                "--output", str(tmp_path / "minigame.exe"), "--manifest-out", str(tmp_path), "--dry-run"
+            )
+            self.assertNotEqual(res_dir_manifest.returncode, 0)
+            self.assertIn("--manifest-out must not be a directory", res_dir_manifest.stderr)
+
+            colliding = str(tmp_path / "same.exe")
+            res_collision = run_builder("--output", colliding, "--manifest-out", colliding, "--dry-run")
+            self.assertNotEqual(res_collision.returncode, 0)
+            self.assertIn("--manifest-out must differ from --output", res_collision.stderr)
+
+    def test_dry_run_manifest_and_fixture_markers(self) -> None:
+        src_text = FIXTURE.read_text(encoding="utf-8")
+        for token in (
+            "SPDX-License-Identifier: MIT",
+            "MINIGAME_READY_OK",
+            "MINIGAME_INPUT_CHANGED_FRAME_OK",
+            "MINIGAME_EXIT_OK",
+            "0x0100u /* WM_KEYDOWN */",
+            "0x0201u /* WM_LBUTTONDOWN */",
+            "0x1Bu /* VK_ESCAPE */",
+            "0x51u /* 'Q' */",
+            "WINDOW_WIDTH 640",
+            "WINDOW_HEIGHT 480",
+        ):
+            self.assertIn(token, src_text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            out_exe = tmp_path / "minigame.exe"
+            manifest_path = tmp_path / "minigame.json"
+            res = run_builder(
+                "--output", str(out_exe),
+                "--manifest-out", str(manifest_path),
+                "--timeout-ms", "15000",
+                "--hold-ms", "50",
+                "--subsystem", "windows",
+                "--dry-run",
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertFalse(out_exe.exists())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["format"], "PE32+")
+            self.assertEqual(manifest["machine"], "AMD64")
+            self.assertEqual(manifest["subsystem"], "WINDOWS_GUI")
+            self.assertEqual(manifest["windowWidth"], 640)
+            self.assertEqual(manifest["windowHeight"], 480)
+            self.assertEqual(manifest["timeoutMs"], 15000)
+            self.assertEqual(manifest["holdMs"], 50)
+            self.assertEqual(
+                manifest["markers"],
+                ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+            )
+            self.assertTrue(manifest["dryRun"])
+            self.assertEqual(manifest["sizeBytes"], 0)
+            self.assertIsNone(manifest["sha256"])
+
+    def test_missing_tool_override_reports_clear_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["CLANG"] = str(pathlib.Path(tmp) / "nonexistent-clang")
+            res = run_builder("--output", str(pathlib.Path(tmp) / "minigame.exe"), env=env)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("clang not found or not executable", res.stderr)
+
+    def test_verify_pe64_header_accepts_amd64_and_rejects_pe32_or_corrupt(self) -> None:
+        def make_pe64(machine: int, opt_magic: int, subsystem: int | None = None) -> bytearray:
+            buf = bytearray(0xA0 if subsystem is not None else 0x80)
+            buf[0:2] = b"MZ"
+            buf[0x3C:0x40] = (0x40).to_bytes(4, "little")
+            buf[0x40:0x44] = b"PE\x00\x00"
+            buf[0x44:0x46] = machine.to_bytes(2, "little")
+            buf[0x58:0x5A] = opt_magic.to_bytes(2, "little")
+            if subsystem is not None:
+                buf[0x9C:0x9E] = subsystem.to_bytes(2, "little")
+            return buf
+
+        MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B)))
+        MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B, subsystem=3)), expected_subsystem=3)
+        MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B, subsystem=2)), expected_subsystem=2)
+        with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ subsystem 2, got 3"):
+            MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x020B, subsystem=3)), expected_subsystem=2)
+        with self.assertRaisesRegex(RuntimeError, "missing MZ"):
+            MOD.verify_pe64_header(b"BAD")
+        with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ AMD64 machine 0x8664"):
+            MOD.verify_pe64_header(bytes(make_pe64(0x014C, 0x020B)))
+        with self.assertRaisesRegex(RuntimeError, "Expected PE32\\+ optional magic 0x020b"):
+            MOD.verify_pe64_header(bytes(make_pe64(0x8664, 0x010B)))
+
+    def test_offline_compile_and_pe64_verification(self) -> None:
+        has_tools = all(
+            shutil.which(tool) is not None
+            for tool in ("clang", "lld-link")
+        ) and any(
+            shutil.which(tool) is not None
+            for tool in ("llvm-dlltool", "llvm-dlltool-18", "llvm-dlltool-22")
+        )
+        if not has_tools:
+            self.skipTest("clang/lld-link/llvm-dlltool not available in PATH")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            out_exe = tmp_path / "minigame.exe"
+            manifest_path = tmp_path / "minigame.json"
+            res = run_builder(
+                "--output", str(out_exe),
+                "--manifest-out", str(manifest_path),
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertTrue(out_exe.is_file())
+            exe_bytes = out_exe.read_bytes()
+            MOD.verify_pe64_header(exe_bytes, expected_subsystem=3)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertFalse(manifest["dryRun"])
+            self.assertEqual(manifest["sizeBytes"], len(exe_bytes))
+            self.assertIsNotNone(manifest["sha256"])
+
+
+if __name__ == "__main__":
+    unittest.main()
