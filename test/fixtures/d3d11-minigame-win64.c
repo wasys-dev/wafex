@@ -10,6 +10,10 @@
 #define MINIGAME_HOLD_MS 0
 #endif
 
+#ifndef MINIGAME_USE_D3DCOMPILE
+#define MINIGAME_USE_D3DCOMPILE 0
+#endif
+
 #define WINDOW_WIDTH 640
 #define WINDOW_HEIGHT 480
 
@@ -183,6 +187,17 @@ typedef struct ID3D11DeviceContext ID3D11DeviceContext;
 typedef struct ID3D11Texture2D ID3D11Texture2D;
 typedef struct ID3D11RenderTargetView ID3D11RenderTargetView;
 typedef struct ID3D11VertexShader ID3D11VertexShader;
+#if MINIGAME_USE_D3DCOMPILE
+typedef struct ID3DBlob ID3DBlob;
+typedef struct ID3DBlobVtbl {
+  HRESULT (*QueryInterface)(ID3DBlob*, const GUID*, void**);
+  uint32_t (*AddRef)(ID3DBlob*);
+  uint32_t (*Release)(ID3DBlob*);
+  void* (*GetBufferPointer)(ID3DBlob*);
+  size_t (*GetBufferSize)(ID3DBlob*);
+} ID3DBlobVtbl;
+struct ID3DBlob { const ID3DBlobVtbl* lpVtbl; };
+#endif
 typedef struct ID3D11PixelShader ID3D11PixelShader;
 typedef struct ID3D11InputLayout ID3D11InputLayout;
 typedef struct ID3D11Buffer ID3D11Buffer;
@@ -397,6 +412,21 @@ typedef HRESULT (*PFN_D3D11CreateDeviceAndSwapChain)(
     ID3D11Device** ppDevice,
     UINT* pFeatureLevel,
     ID3D11DeviceContext** ppImmediateContext);
+
+#if MINIGAME_USE_D3DCOMPILE
+typedef HRESULT (*PFN_D3DCompile)(
+    const void* pSrcData,
+    size_t SrcDataSize,
+    LPCSTR pSourceName,
+    const void* pDefines,
+    void* pInclude,
+    LPCSTR pEntrypoint,
+    LPCSTR pTarget,
+    UINT Flags1,
+    UINT Flags2,
+    ID3DBlob** ppCode,
+    ID3DBlob** ppErrorMsgs);
+#endif
 
 /* Precompiled DXBC vs_4_0: float2 POSITION + float4 COLOR -> SV_Position + COLOR */
 static const uint8_t k_vs_dxbc[356] = {
@@ -911,10 +941,12 @@ void mainCRTStartup(void) {
   ID3D11DeviceContext* ctx = NULL;
   UINT fl = 0;
 
+  int used_warp = 0;
   HRESULT hr = pCreateDevSC(
       NULL, 1 /* HARDWARE */, NULL, 0, feature_levels, 2, 7 /* SDK_VERSION */,
       &scd, &swapchain, &dev, &fl, &ctx);
   if (hr < 0) {
+    used_warp = 1;
     hr = pCreateDevSC(
         NULL, 5 /* WARP */, NULL, 0, feature_levels, 2, 7,
         &scd, &swapchain, &dev, &fl, &ctx);
@@ -922,7 +954,15 @@ void mainCRTStartup(void) {
   if (hr < 0 || !dev || !ctx || !swapchain) {
     fail_hr("DEVICE", hr, 2);
   }
-  print_str("MINIGAME_STAGE=device\n");
+  {
+    char dbuf[96];
+    size_t dpos = 0;
+    dpos = append_str(dbuf, dpos, sizeof(dbuf), used_warp ? "MINIGAME_STAGE=device driver=warp fl=0x" : "MINIGAME_STAGE=device driver=hw fl=0x");
+    dpos = append_hex32(dbuf, dpos, sizeof(dbuf), fl);
+    if (dpos + 1 < sizeof(dbuf)) dbuf[dpos++] = '\n';
+    dbuf[dpos] = '\0';
+    print_str(dbuf);
+  }
 
   const GUID iid_tex2d = {0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}};
   ID3D11Texture2D* backbuffer = NULL;
@@ -956,13 +996,66 @@ void mainCRTStartup(void) {
   }
   print_str("MINIGAME_STAGE=swapchain\n");
 
+#if MINIGAME_USE_D3DCOMPILE
+  HMODULE comp_mod = LoadLibraryA("d3dcompiler_47.dll");
+  if (!comp_mod) {
+    fail_hr("SHADERS", (HRESULT)0x8007007Eu, 4);
+  }
+  PFN_D3DCompile pD3DCompile = (PFN_D3DCompile)GetProcAddress(comp_mod, "D3DCompile");
+  if (!pD3DCompile) {
+    fail_hr("SHADERS", (HRESULT)0x8007007Fu, 4);
+  }
+  const char* vs_src =
+      "struct VSIn { float2 pos : POSITION; float4 col : COLOR; };\n"
+      "struct VSOut { float4 pos : SV_Position; float4 col : COLOR; };\n"
+      "VSOut main(VSIn i) {\n"
+      "  VSOut o;\n"
+      "  o.pos = float4(i.pos, 0.0, 1.0);\n"
+      "  o.col = i.col;\n"
+      "  return o;\n"
+      "}\n";
+  const char* ps_src =
+      "struct PSIn { float4 pos : SV_Position; float4 col : COLOR; };\n"
+      "float4 main(PSIn i) : SV_Target {\n"
+      "  return i.col;\n"
+      "}\n";
+  ID3DBlob* vs_blob = NULL;
+  ID3DBlob* ps_blob = NULL;
+  ID3DBlob* err_blob = NULL;
+  hr = pD3DCompile(vs_src, cstr_len(vs_src), "vs.hlsl", NULL, NULL, "main", "vs_4_0", 0, 0, &vs_blob, &err_blob);
+  if (err_blob) {
+    err_blob->lpVtbl->Release(err_blob);
+    err_blob = NULL;
+  }
+  if (hr < 0 || !vs_blob) {
+    fail_hr("SHADERS", hr, 4);
+  }
+  hr = pD3DCompile(ps_src, cstr_len(ps_src), "ps.hlsl", NULL, NULL, "main", "ps_4_0", 0, 0, &ps_blob, &err_blob);
+  if (err_blob) {
+    err_blob->lpVtbl->Release(err_blob);
+    err_blob = NULL;
+  }
+  if (hr < 0 || !ps_blob) {
+    fail_hr("SHADERS", hr, 4);
+  }
+  const void* vs_code = vs_blob->lpVtbl->GetBufferPointer(vs_blob);
+  size_t vs_size = vs_blob->lpVtbl->GetBufferSize(vs_blob);
+  const void* ps_code = ps_blob->lpVtbl->GetBufferPointer(ps_blob);
+  size_t ps_size = ps_blob->lpVtbl->GetBufferSize(ps_blob);
+#else
+  const void* vs_code = k_vs_dxbc;
+  size_t vs_size = sizeof(k_vs_dxbc);
+  const void* ps_code = k_ps_dxbc;
+  size_t ps_size = sizeof(k_ps_dxbc);
+#endif
+
   ID3D11VertexShader* vs = NULL;
-  hr = dev->lpVtbl->CreateVertexShader(dev, k_vs_dxbc, sizeof(k_vs_dxbc), NULL, &vs);
+  hr = dev->lpVtbl->CreateVertexShader(dev, vs_code, vs_size, NULL, &vs);
   if (hr < 0 || !vs) {
     fail_hr("SHADERS", hr, 4);
   }
   ID3D11PixelShader* ps = NULL;
-  hr = dev->lpVtbl->CreatePixelShader(dev, k_ps_dxbc, sizeof(k_ps_dxbc), NULL, &ps);
+  hr = dev->lpVtbl->CreatePixelShader(dev, ps_code, ps_size, NULL, &ps);
   if (hr < 0 || !ps) {
     fail_hr("SHADERS", hr, 4);
   }
@@ -974,8 +1067,12 @@ void mainCRTStartup(void) {
   ID3D11InputLayout* input_layout = NULL;
   hr = dev->lpVtbl->CreateInputLayout(
       dev, layout_desc, 2,
-      k_vs_dxbc, sizeof(k_vs_dxbc),
+      vs_code, vs_size,
       &input_layout);
+#if MINIGAME_USE_D3DCOMPILE
+  vs_blob->lpVtbl->Release(vs_blob);
+  ps_blob->lpVtbl->Release(ps_blob);
+#endif
   if (hr < 0 || !input_layout) {
     fail_hr("SHADERS", hr, 4);
   }
