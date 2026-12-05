@@ -856,6 +856,40 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertIn("export FEX_USE_WASM64_WINESERVER=1", cat_x11.stdout)
 
+    def test_wineserver_wasm64_with_d3d11_minigame_d3d11_cube_and_wow64_probe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            base_img = _create_base_ext4(tmp_dir)
+            ws_wasm = tmp_dir / "wineserver-wasm64"
+            ws_wasm.write_bytes(b"\x00asm\x01\x00\x00\x00" + b"\x00" * 16)
+
+            for prof, expected_pe in (
+                ("d3d11-minigame", "/tmp/wineprefix/drive_c/windows/system32/d3d11_minigame.exe"),
+                ("d3d11-cube", "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe"),
+                ("wow64-probe", "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe"),
+            ):
+                out_img = tmp_dir / f"out-{prof}.ext4"
+                cmd = [
+                    sys.executable, str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--wineserver-wasm64", str(ws_wasm),
+                    "--profile", prof,
+                    "--fast-boot",
+                    "--dry-run",
+                ]
+                if prof == "wow64-probe":
+                    cmd.extend(["--wow64-mode", "d3d11-draw"])
+                res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+                summary = json.loads(res.stdout)
+                self.assertEqual(summary["profile"], prof)
+                self.assertEqual(summary["wineserverWasm64"], str(ws_wasm.resolve()))
+                self.assertIn("/usr/local/bin/wineserver-wasm64", summary["plannedWrites"])
+                self.assertIn("/usr/lib/wine/wineserver64", summary["plannedWrites"])
+                self.assertIn("/usr/local/bin/wine-x11-run", summary["plannedWrites"])
+                self.assertIn("/etc/dxvk-runner-profile", summary["plannedWrites"])
+                self.assertIn(expected_pe, summary["plannedWrites"])
+
 
 if __name__ == "__main__":
     unittest.main()
