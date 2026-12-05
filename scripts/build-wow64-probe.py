@@ -767,7 +767,7 @@ void mainCRTStartup(void) {
   sd.BufferDesc.Height = 480u;
   sd.BufferDesc.RefreshRate.Numerator = 60u;
   sd.BufferDesc.RefreshRate.Denominator = 1u;
-  sd.BufferDesc.Format = 28u; /* DXGI_FORMAT_R8G8B8A8_UNORM */
+  sd.BufferDesc.Format = 87u; /* DXGI_FORMAT_B8G8R8A8_UNORM */
   sd.SampleDesc.Count = 1u;
   sd.BufferUsage = 0x20u; /* DXGI_USAGE_RENDER_TARGET_OUTPUT */
   sd.BufferCount = 1u;
@@ -930,7 +930,7 @@ void mainCRTStartup(void) {
   st_desc.Height = 480u;
   st_desc.MipLevels = 1u;
   st_desc.ArraySize = 1u;
-  st_desc.Format = 28u;
+  st_desc.Format = 87u; /* DXGI_FORMAT_B8G8R8A8_UNORM */
   st_desc.SampleDesc.Count = 1u;
   st_desc.Usage = 3u; /* D3D11_USAGE_STAGING */
   st_desc.CPUAccessFlags = 0x20000u; /* D3D11_CPU_ACCESS_READ */

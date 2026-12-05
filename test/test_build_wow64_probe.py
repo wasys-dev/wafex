@@ -194,6 +194,9 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertIn('CreateWindowExA(0, cls_name, "FEX WoW64 D3D11 Draw", 0x90000000u, 0, 0, 640, 480', src)
         self.assertEqual(src.count("for (int frame = 0; frame < 3; ++frame)"), 2)
         self.assertIn("TerminateProcess(GetCurrentProcess(), 0);", src)
+        self.assertIn("sd.BufferDesc.Format = 87u;", src)
+        self.assertIn("st_desc.Format = 87u;", src)
+        self.assertNotIn("Format = 28u;", src)
 
 
 if __name__ == "__main__":
