@@ -198,6 +198,13 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertIn("st_desc.Format = 87u;", src)
         self.assertNotIn("Format = 28u;", src)
 
+    def test_com_vtable_slot_static_asserts_present(self) -> None:
+        src = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("offsetof(ID3D11DeviceContextVtbl, ClearRenderTargetView) == 50u * 4u", src)
+        self.assertIn("offsetof(ID3D11DeviceContextVtbl, CopyResource) == 47u * 4u", src)
+        self.assertIn("offsetof(ID3D11DeviceContextVtbl, Draw) == 13u * 4u", src)
+        self.assertIn("offsetof(IDirect3DDevice9Vtbl, DrawPrimitiveUP) == 83u * 4u", src)
+
 
 if __name__ == "__main__":
     unittest.main()
