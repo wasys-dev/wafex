@@ -49,7 +49,19 @@
 #define SO_TIMESTAMPING_NEW 65
 #endif
 
+#if defined(ARCHITECTURE_wasm64)
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+#endif
+
 namespace FEXWasm::GuestMessageInternal {
+
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
 
 constexpr uint64_t GuestPageSize = 4096;
 constexpr uint64_t GuestMaxRWCount = static_cast<uint64_t>(INT_MAX) & ~(GuestPageSize - 1);
@@ -1062,6 +1074,9 @@ uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   // Keep the kernel ABI's full-width input capacities and returned lengths;
   // the SDK libc wrapper narrows these fields and rewrites ancillary data.
   const int32_t HostFlags = ABI == GuestMessageABI::X86_32 ? static_cast<int32_t>(static_cast<uint32_t>(Flags) & ~MsgCmsgCompat) : Flags;
+  if ((static_cast<uint32_t>(HostFlags) & MSG_DONTWAIT) == 0) {
+    FlushDeferredHostSignalMask();
+  }
   const long Result =
     FEXWasm::HostSyscall(SYS_recvmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&Prepared.HostMessage)),
                          static_cast<long>(HostFlags));

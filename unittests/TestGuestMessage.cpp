@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <limits>
 #include <string>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -230,6 +231,75 @@ int main() {
       assert(::recv(Sockets[1], &RecvBuf[i], 1, 0) == 1);
       assert(RecvBuf[i] == Bytes[i]);
     }
+
+    // Verify Compat32 sendmsg/recvmsg SCM_RIGHTS FD passing.
+
+    struct alignas(4) CompatCmsgHdr {
+      std::uint32_t Length;
+      std::int32_t Level;
+      std::int32_t Type;
+    };
+    struct alignas(4) CompatIov {
+      std::uint32_t Base;
+      std::uint32_t Length;
+    };
+    struct alignas(4) CompatMsghdr {
+      std::uint32_t Name;
+      std::int32_t NameLength;
+      std::uint32_t IOV;
+      std::uint32_t IOVLength;
+      std::uint32_t Control;
+      std::uint32_t ControlLength;
+      std::int32_t Flags;
+    };
+    // Allocate a low (<4GiB) mmap region for Compat32 pointers on 64-bit host tests.
+    void* LowMem = ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    assert(LowMem != MAP_FAILED);
+    auto* BasePtr = static_cast<std::byte*>(LowMem);
+    std::uint8_t* SendByte32 = reinterpret_cast<std::uint8_t*>(BasePtr + 0);
+    *SendByte32 = 0x5a;
+    std::uint8_t* RecvByte32 = reinterpret_cast<std::uint8_t*>(BasePtr + 16);
+    *RecvByte32 = 0;
+    auto* IovSend32 = reinterpret_cast<CompatIov*>(BasePtr + 32);
+    IovSend32->Base = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(SendByte32));
+    IovSend32->Length = 1;
+    auto* IovRecv32 = reinterpret_cast<CompatIov*>(BasePtr + 48);
+    IovRecv32->Base = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(RecvByte32));
+    IovRecv32->Length = 1;
+
+    auto* CtrlSend32 = reinterpret_cast<std::byte*>(BasePtr + 64);
+    CompatCmsgHdr SendCmsg {static_cast<std::uint32_t>(sizeof(CompatCmsgHdr) + sizeof(std::int32_t)), SOL_SOCKET, SCM_RIGHTS};
+    std::memcpy(CtrlSend32, &SendCmsg, sizeof(SendCmsg));
+    std::memcpy(CtrlSend32 + sizeof(SendCmsg), &PipeFds[0], sizeof(std::int32_t));
+
+    auto* CtrlRecv32 = reinterpret_cast<std::byte*>(BasePtr + 128);
+    std::memset(CtrlRecv32, 0, 64);
+
+    auto* MsgSend32 = reinterpret_cast<CompatMsghdr*>(BasePtr + 256);
+    *MsgSend32 = {};
+    MsgSend32->IOV = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(IovSend32));
+    MsgSend32->IOVLength = 1;
+    MsgSend32->Control = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(CtrlSend32));
+    MsgSend32->ControlLength = static_cast<std::uint32_t>(sizeof(CompatCmsgHdr) + sizeof(std::int32_t));
+
+    auto* MsgRecv32 = reinterpret_cast<CompatMsghdr*>(BasePtr + 320);
+    *MsgRecv32 = {};
+    MsgRecv32->IOV = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(IovRecv32));
+    MsgRecv32->IOVLength = 1;
+    MsgRecv32->Control = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(CtrlRecv32));
+    MsgRecv32->ControlLength = 64;
+
+    assert(FEXWasmGuestSendMsg32(&Frame, Sockets[0], static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(MsgSend32)), 0) == 1);
+    assert(FEXWasmGuestRecvMsg32(&Frame, Sockets[1], static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(MsgRecv32)), 0) == 1);
+    assert(*RecvByte32 == 0x5a);
+    CompatCmsgHdr RecvCmsg {};
+    std::memcpy(&RecvCmsg, CtrlRecv32, sizeof(RecvCmsg));
+    assert(RecvCmsg.Level == SOL_SOCKET && RecvCmsg.Type == SCM_RIGHTS);
+    std::int32_t PassedFD = -1;
+    std::memcpy(&PassedFD, CtrlRecv32 + sizeof(RecvCmsg), sizeof(PassedFD));
+    assert(PassedFD >= 0 && PassedFD != PipeFds[0]);
+    (void)::close(PassedFD);
+    (void)::munmap(LowMem, 4096);
   }
 
   (void)::close(PipeFds[0]);

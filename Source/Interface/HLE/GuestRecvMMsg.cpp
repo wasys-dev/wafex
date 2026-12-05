@@ -20,8 +20,20 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#if defined(ARCHITECTURE_wasm64)
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+#endif
+
 namespace FEXWasm::GuestMessageInternal {
 namespace {
+  void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+    FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+  }
+
   struct X86KernelTimespec64 {
     std::int64_t Seconds;
     std::int64_t Nanoseconds;
@@ -246,6 +258,9 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   errno = 0;
   const std::uint32_t HostFlags =
     ABI == GuestMessageABI::X86_32 ? static_cast<std::uint32_t>(Flags) & ~0x80000000U : static_cast<std::uint32_t>(Flags);
+  if ((HostFlags & MSG_DONTWAIT) == 0) {
+    FlushDeferredHostSignalMask();
+  }
   const long RawResult =
     FEXWasm::HostSyscall(static_cast<long>(SYS_recvmmsg), static_cast<long>(FD),
                          HostAddress(HostVLen == 0 ? nullptr : HostMessagesPtr), static_cast<unsigned long>(HostVLen),
