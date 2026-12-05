@@ -1345,6 +1345,59 @@ void TestCompat32ScalarFloatAndIntConvertSequences() {
   }
 }
 
+void TestCompat32VectorShiftAndBitmaskSequences() {
+  using namespace CodeEmitter;
+
+  // 1. 64-bit MMX vector shift + upper-64-bit zeroing (i64x2.shl + i64x2.replace_lane 1).
+  {
+    FunctionEmitter FE{{ValType::V128}};
+    FE.LocalGet(0);
+    FE.I32Const(4);
+    FE.I64x2Shl();
+    FE.I64Const(0);
+    assert(FE.I64x2ReplaceLane(1));
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. Overshift zeroing (i64.const 0; i64x2.splat) and arithmetic overshift clamp (i32x4.shr_s by 31).
+  {
+    FunctionEmitter FE{{ValType::V128}};
+    FE.I64Const(0);
+    FE.I64x2Splat();
+    FE.Drop();
+    FE.LocalGet(0);
+    FE.I32Const(31);
+    FE.I32x4ShrS();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 3. PMOVMSKB / MOVMSKPS / MOVMSKPD with i64.extend_i32_u upper-32-bit zeroing,
+  //    plus 64-bit MMX bitmask lane-count masking (i32.const 0xff; i32.and).
+  {
+    FunctionEmitter FE{{ValType::V128}};
+    FE.LocalGet(0);
+    FE.I8x16Bitmask();
+    FE.I32Const(0xff);
+    FE.I32And();
+    FE.I64ExtendI32U();
+    FE.Drop();
+    FE.LocalGet(0);
+    FE.I32x4Bitmask();
+    FE.I64ExtendI32U();
+    FE.Drop();
+    FE.LocalGet(0);
+    FE.I64x2Bitmask();
+    FE.I64ExtendI32U();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1377,6 +1430,7 @@ int main() {
   TestVectorFloatCompareShuffleSequences();
   TestCompat32CpuidXgetbvZeroExtendSequences();
   TestCompat32ScalarFloatAndIntConvertSequences();
+  TestCompat32VectorShiftAndBitmaskSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
