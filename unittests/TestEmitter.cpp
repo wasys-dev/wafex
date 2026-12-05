@@ -1311,6 +1311,40 @@ void TestCompat32CpuidXgetbvZeroExtendSequences() {
   }
 }
 
+void TestCompat32ScalarFloatAndIntConvertSequences() {
+  using namespace CodeEmitter;
+
+  // 1. ScalarIntegerFloatOps i32 -> f64 (v128.const 0; i32.wrap_i64; f64.convert_i32_s; i64.reinterpret_f64; i64x2.replace_lane 0).
+  {
+    FunctionEmitter FE{{ValType::I64}};
+    FE.V128Const(std::array<uint8_t, 16> {});
+    FE.LocalGet(0);
+    FE.I32WrapI64();
+    FE.F64ConvertI32S();
+    FE.I64ReinterpretF64();
+    assert(FE.I64x2ReplaceLane(0));
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. ScalarFloatOps f32 lane-0 extract + insert back into Vector1.
+  {
+    FunctionEmitter FE{{ValType::V128, ValType::I64}};
+    FE.LocalGet(0);
+    assert(FE.I32x4ExtractLane(0));
+    FE.I64ExtendI32U();
+    FE.Drop();
+    FE.LocalGet(0);
+    FE.LocalGet(1);
+    FE.I32WrapI64();
+    assert(FE.I32x4ReplaceLane(0));
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1342,6 +1376,7 @@ int main() {
   TestFloatCompareAndFmaWasmSequences();
   TestVectorFloatCompareShuffleSequences();
   TestCompat32CpuidXgetbvZeroExtendSequences();
+  TestCompat32ScalarFloatAndIntConvertSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
