@@ -345,7 +345,8 @@ async function ensureInitialized() {
       let swiftshaderOffscreenView = null;
       let swiftshaderStagingBuf = null;
       let swiftshaderStagingBytes = 0;
-      let swiftshaderStagingBusy = false;
+      let swiftshaderReadbackInFlight = false;
+      let swiftshaderPendingReadback = null;
       let swiftshaderReadbackChain = Promise.resolve();
       const ensureSwiftshaderOffscreenTex = (w, h) => {
         const width = Math.max(1, w | 0);
@@ -402,10 +403,111 @@ async function ensureInitialized() {
               } catch {}
               swiftshaderStagingBuf = null;
               swiftshaderStagingBytes = 0;
-              swiftshaderStagingBusy = false;
+              swiftshaderReadbackInFlight = false;
+              swiftshaderPendingReadback = null;
             },
           }
         : webgpuCtx;
+      const runSwiftshaderReadback = async ({ texObj, w, h, detailStr, epoch }) => {
+        if (shuttingDown || epoch !== bridgeEpoch || !texObj?._raw || !prewarmedGpuDevice) {
+          swiftshaderReadbackInFlight = false;
+          swiftshaderPendingReadback = null;
+          return;
+        }
+        const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
+        const needed = bytesPerRow * h;
+        const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
+        const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;
+        if (!swiftshaderStagingBuf || swiftshaderStagingBytes < needed) {
+          try {
+            swiftshaderStagingBuf?.destroy?.();
+          } catch {}
+          swiftshaderStagingBuf = prewarmedGpuDevice.createBuffer({
+            size: needed,
+            usage: MAP_READ | COPY_DST,
+          });
+          swiftshaderStagingBytes = needed;
+        }
+        const staging = swiftshaderStagingBuf;
+        const enc = prewarmedGpuDevice.createCommandEncoder();
+        enc.copyTextureToBuffer(
+          { texture: texObj._raw },
+          { buffer: staging, bytesPerRow, rowsPerImage: h },
+          { width: w, height: h, depthOrArrayLayers: 1 },
+        );
+        prewarmedGpuDevice.queue.submit([enc.finish()]);
+        try {
+          const READ_MODE = typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1;
+          try {
+            await staging.mapAsync(READ_MODE);
+          } catch {
+            return;
+          }
+          if (shuttingDown || epoch !== bridgeEpoch) {
+            try {
+              staging.unmap();
+            } catch {}
+            return;
+          }
+          let rgbaBytes;
+          try {
+            const mapped = new Uint8Array(staging.getMappedRange(0, needed));
+            if (bytesPerRow === w * 4) {
+              rgbaBytes = new Uint8ClampedArray(mapped);
+            } else {
+              rgbaBytes = new Uint8ClampedArray(w * h * 4);
+              for (let row = 0; row < h; row++) {
+                const srcOff = row * bytesPerRow;
+                rgbaBytes.set(mapped.subarray(srcOff, srcOff + w * 4), row * w * 4);
+              }
+            }
+          } finally {
+            try {
+              staging.unmap();
+            } catch {}
+          }
+          const bitmap =
+            typeof createImageBitmap === "function" && typeof ImageData === "function"
+              ? await createImageBitmap(new ImageData(rgbaBytes, w, h))
+              : null;
+          if (shuttingDown || epoch !== bridgeEpoch) {
+            bitmap?.close?.();
+            return;
+          }
+          if (swapPresentTraceCount < 5) {
+            swapPresentTraceCount++;
+            const bitmapSize = bitmap ? `${bitmap.width}x${bitmap.height}` : "none";
+            const bitmapValid = Boolean(bitmap && bitmap.width > 0 && bitmap.height > 0);
+            postGpuTrace(
+              `[fex-gpu-trace] present#${swapPresentTraceCount} backend=webgpu:${detailStr} presentMode=swiftshader-readback canvasSize=${w}x${h} bitmapSize=${bitmapSize} bitmapValid=${bitmapValid} uncapturedErrorCount=${uncapturedErrorCount} lastUncapturedError=${JSON.stringify(lastUncapturedError || "")}`,
+            );
+          }
+          if (!bitmap) return;
+          frameBitmapMsg.bitmap = bitmap;
+          frameBitmapMsg.backend = "webgpu";
+          frameBitmapMsg.detail = detailStr;
+          frameBitmapMsg.width = w;
+          frameBitmapMsg.height = h;
+          bitmapTransfer[0] = bitmap;
+          try {
+            self.postMessage(frameBitmapMsg, bitmapTransfer);
+          } catch {
+            bitmap.close?.();
+          } finally {
+            bitmapTransfer[0] = null;
+            frameBitmapMsg.bitmap = null;
+          }
+        } finally {
+          if (swiftshaderPendingReadback && !shuttingDown && swiftshaderPendingReadback.epoch === bridgeEpoch) {
+            const next = swiftshaderPendingReadback;
+            swiftshaderPendingReadback = null;
+            swiftshaderReadbackChain = runSwiftshaderReadback(next).catch(() => {});
+          } else {
+            swiftshaderPendingReadback = null;
+            swiftshaderReadbackInFlight = false;
+          }
+        }
+      };
       gpuBridge = createGpuImports({
         allowPerContextMemory: true,
         maxContexts: 64,
@@ -432,115 +534,15 @@ async function ensureInitialized() {
             if (!texObj?._raw) return;
             const w = Math.max(1, texObj.width | 0);
             const h = Math.max(1, texObj.height | 0);
-            const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
-            const needed = bytesPerRow * h;
-            const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
-            const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;
-            let staging;
-            let ephemeralStaging = false;
-            if (!swiftshaderStagingBusy) {
-              if (!swiftshaderStagingBuf || swiftshaderStagingBytes < needed) {
-                try {
-                  swiftshaderStagingBuf?.destroy?.();
-                } catch {}
-                swiftshaderStagingBuf = prewarmedGpuDevice.createBuffer({
-                  size: needed,
-                  usage: MAP_READ | COPY_DST,
-                });
-                swiftshaderStagingBytes = needed;
-              }
-              staging = swiftshaderStagingBuf;
-              swiftshaderStagingBusy = true;
-            } else {
-              staging = prewarmedGpuDevice.createBuffer({
-                size: needed,
-                usage: MAP_READ | COPY_DST,
-              });
-              ephemeralStaging = true;
-            }
-            const enc = prewarmedGpuDevice.createCommandEncoder();
-            enc.copyTextureToBuffer(
-              { texture: texObj._raw },
-              { buffer: staging, bytesPerRow, rowsPerImage: h },
-              { width: w, height: h, depthOrArrayLayers: 1 },
-            );
-            prewarmedGpuDevice.queue.submit([enc.finish()]);
             const detailStr = ev.detail || prewarmedAdapterDetail || "webgpu";
-            const readbackEpoch = bridgeEpoch;
-            swiftshaderReadbackChain = swiftshaderReadbackChain
-              .then(async () => {
-                try {
-                  if (shuttingDown || readbackEpoch !== bridgeEpoch) return;
-                  const READ_MODE = typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1;
-                  try {
-                    await staging.mapAsync(READ_MODE);
-                  } catch {
-                    return;
-                  }
-                  if (shuttingDown || readbackEpoch !== bridgeEpoch) {
-                    try {
-                      staging.unmap();
-                    } catch {}
-                    return;
-                  }
-                  let rgbaBytes;
-                  try {
-                    const mapped = new Uint8Array(staging.getMappedRange(0, needed));
-                    if (bytesPerRow === w * 4) {
-                      rgbaBytes = new Uint8ClampedArray(mapped);
-                    } else {
-                      rgbaBytes = new Uint8ClampedArray(w * h * 4);
-                      for (let row = 0; row < h; row++) {
-                        const srcOff = row * bytesPerRow;
-                        rgbaBytes.set(mapped.subarray(srcOff, srcOff + w * 4), row * w * 4);
-                      }
-                    }
-                  } finally {
-                    try {
-                      staging.unmap();
-                    } catch {}
-                  }
-                  const bitmap =
-                    typeof createImageBitmap === "function" && typeof ImageData === "function"
-                      ? await createImageBitmap(new ImageData(rgbaBytes, w, h))
-                      : null;
-                  if (shuttingDown || readbackEpoch !== bridgeEpoch) {
-                    bitmap?.close?.();
-                    return;
-                  }
-                  if (swapPresentTraceCount < 5) {
-                    swapPresentTraceCount++;
-                    const bitmapSize = bitmap ? `${bitmap.width}x${bitmap.height}` : "none";
-                    const bitmapValid = Boolean(bitmap && bitmap.width > 0 && bitmap.height > 0);
-                    postGpuTrace(
-                      `[fex-gpu-trace] present#${swapPresentTraceCount} backend=webgpu:${detailStr} presentMode=swiftshader-readback canvasSize=${w}x${h} bitmapSize=${bitmapSize} bitmapValid=${bitmapValid} uncapturedErrorCount=${uncapturedErrorCount} lastUncapturedError=${JSON.stringify(lastUncapturedError || "")}`,
-                    );
-                  }
-                  if (!bitmap) return;
-                  frameBitmapMsg.bitmap = bitmap;
-                  frameBitmapMsg.backend = "webgpu";
-                  frameBitmapMsg.detail = detailStr;
-                  frameBitmapMsg.width = w;
-                  frameBitmapMsg.height = h;
-                  bitmapTransfer[0] = bitmap;
-                  try {
-                    self.postMessage(frameBitmapMsg, bitmapTransfer);
-                  } catch {
-                    bitmap.close?.();
-                  } finally {
-                    bitmapTransfer[0] = null;
-                    frameBitmapMsg.bitmap = null;
-                  }
-                } finally {
-                  if (ephemeralStaging) {
-                    try {
-                      staging.destroy?.();
-                    } catch {}
-                  } else {
-                    swiftshaderStagingBusy = false;
-                  }
-                }
-              })
+            const reqJob = { texObj, w, h, detailStr, epoch: bridgeEpoch };
+            if (swiftshaderReadbackInFlight) {
+              swiftshaderPendingReadback = reqJob;
+              return;
+            }
+            swiftshaderReadbackInFlight = true;
+            swiftshaderReadbackChain = Promise.resolve()
+              .then(() => runSwiftshaderReadback(reqJob))
               .catch(() => {});
             return;
           }

@@ -1682,6 +1682,34 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             logged = log_path.read_text(encoding="utf-8")
             self.assertEqual(logged.count("GPU_BACKEND_LIVE: webgpu:swiftshader+WebKit"), 1)
 
+    def test_vulkan_readback_accepts_vm_test_pass_and_coherent_ok(self) -> None:
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["VK_READBACK_COHERENT_OK"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": "::vm-test::pass\nVK_READBACK_COHERENT_OK\nDXVK_APP_EXIT=0\n",
+                    }
+                ],
+            },
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["vulkan-readback"]),
+            require_gpu_presents=0,
+            mode="accept",
+            profile="vulkan-readback",
+        )
+        self.assertTrue(ok, fails)
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary.get("vk_readback"), "ok")
+        self.assertIn("vk_readback=ok", MOD.format_acceptance_table(summary))
+
 
 if __name__ == "__main__":
     unittest.main()

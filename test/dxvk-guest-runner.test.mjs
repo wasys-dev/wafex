@@ -322,3 +322,10 @@ test("dxvk-guest-runner.c detects Wasm magic in /usr/lib/wine/wineserver64 and e
   assert.match(src, /is_wasm_binary\("\/usr\/lib\/wine\/wineserver64"\)/);
   assert.match(src, /DXVK_WINESERVER_WASM64=%d/);
 });
+
+test("dxvk-guest-runner.c samples SPLIT-PROC during startup-split step 1 even when debug_mode is off", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /const int split_sample_interval = trace_split_verbose \? 30 : 60;/);
+  assert.match(src, /const int trace_split_proc = \(step == 1\);/);
+  assert.match(src, /sample_split_proc\(sp_pid\);/);
+});

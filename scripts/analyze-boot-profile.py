@@ -555,7 +555,10 @@ def summarize_code_cache_rehydration(code_cache_stats: Any) -> dict[str, Any] | 
         lazy_mat = int(item.get("lazyMaterializations") or 0)
         lazy_ms = round(float(item.get("lazyMaterializeMs") or 0.0), 2)
         shared_hits = int(item.get("sharedModuleHits") or 0)
+        hd = item.get("hydrateDebug") if isinstance(item.get("hydrateDebug"), dict) else {}
+        skip_reason = hd.get("skipReason") if "skipReason" in hd else item.get("skipReason")
         low_flag = bool(misses >= 1000 and hit_rate < 0.25)
+        anomaly_flag = bool(skip_reason == "all_early_keys" and hit_rate < 0.1)
         processes.append(
             {
                 "worker": str(w_key),
@@ -568,11 +571,14 @@ def summarize_code_cache_rehydration(code_cache_stats: Any) -> dict[str, Any] | 
                 "lazyMaterializations": lazy_mat,
                 "lazyMaterializeMs": lazy_ms,
                 "sharedModuleHits": shared_hits,
+                "skipReason": skip_reason,
                 "low_hit_rate_flag": low_flag,
+                "rehydration_anomaly": anomaly_flag,
             }
         )
 
     flagged = [p for p in processes if p["low_hit_rate_flag"]]
+    anomalies = [p for p in processes if p["rehydration_anomaly"]]
     return {
         "process_count": len(processes),
         "rehydrateAttempts": sum(p["rehydrateAttempts"] for p in processes),
@@ -582,6 +588,8 @@ def summarize_code_cache_rehydration(code_cache_stats: Any) -> dict[str, Any] | 
         "sharedModuleHits": sum(p["sharedModuleHits"] for p in processes),
         "low_hit_rate_count": len(flagged),
         "flagged_processes": flagged,
+        "anomaly_count": len(anomalies),
+        "anomaly_processes": anomalies,
         "processes": processes,
     }
 
@@ -3934,16 +3942,26 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"lazyMaterializations=`{cc_reh.get('lazyMaterializations', 0)}`, "
             f"lazyMaterializeMs=`{cc_reh.get('lazyMaterializeMs', 0)}`, "
             f"sharedModuleHits=`{cc_reh.get('sharedModuleHits', 0)}`, "
-            f"low_hit_rate_flagged=`{cc_reh.get('low_hit_rate_count', 0)}`",
+            f"low_hit_rate_flagged=`{cc_reh.get('low_hit_rate_count', 0)}`, "
+            f"anomalies=`{cc_reh.get('anomaly_count', 0)}`",
             "| worker | hits | misses | hitRate | rehydrateAttempts | rehydrateHits | lazyMat | lazyMatMs | sharedModHits | flag |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
         ]
         for p in cc_reh["processes"]:
-            flag_str = "LOW_HIT_RATE" if p.get("low_hit_rate_flag") else "-"
+            flags = []
+            if p.get("rehydration_anomaly"):
+                flags.append("ALL_EARLY_KEYS_ANOMALY")
+            if p.get("low_hit_rate_flag"):
+                flags.append("LOW_HIT_RATE")
+            flag_str = ",".join(flags) if flags else "-"
             lines.append(
                 f"| `{p.get('worker')}` | {p.get('hits', 0)} | {p.get('misses', 0)} | {p.get('hitRate', 0.0)} | "
                 f"{p.get('rehydrateAttempts', 0)} | {p.get('rehydrateHits', 0)} | {p.get('lazyMaterializations', 0)} | "
                 f"{p.get('lazyMaterializeMs', 0)} | {p.get('sharedModuleHits', 0)} | {flag_str} |"
+            )
+        if (cc_reh.get("anomaly_count") or 0) > 0:
+            lines.append(
+                f"- WARNING: `code_cache_rehydration anomaly: {cc_reh['anomaly_count']} worker(s) stuck on skipReason=all_early_keys with hitRate < 0.1`"
             )
     cc_by_round = report.get("code_cache_by_round")
     if isinstance(cc_by_round, dict) and cc_by_round:

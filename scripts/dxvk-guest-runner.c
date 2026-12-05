@@ -1469,8 +1469,10 @@ int main(void) {
       struct pipe_reader sp_reader = {sp_pipe[0], {0}, 0};
       int sp_exited = 0;
       int sp_status = -1;
-      int next_split_sample = 30;
-      const int trace_split_proc = (step == 1) && (debug_mode || env_flag_enabled("FEX_WASM_TRACE_SPIN"));
+      const int trace_split_verbose = (debug_mode || env_flag_enabled("FEX_WASM_TRACE_SPIN"));
+      const int split_sample_interval = trace_split_verbose ? 30 : 60;
+      int next_split_sample = split_sample_interval;
+      const int trace_split_proc = (step == 1);
 
       for (;;) {
         stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -1498,7 +1500,7 @@ int main(void) {
         }
         clock_gettime(CLOCK_MONOTONIC, &st1);
         if (trace_split_proc && (int)(st1.tv_sec - st0.tv_sec) >= next_split_sample) {
-          next_split_sample += 30;
+          next_split_sample += split_sample_interval;
           sample_split_proc(sp_pid);
         }
         if ((int)(st1.tv_sec - st0.tv_sec) >= app_timeout_sec) {

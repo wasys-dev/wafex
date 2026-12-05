@@ -1387,3 +1387,114 @@ test("PersistentCodeCache stuck on skipReason=all_early_keys (rowCount=128) inge
 
   await cache.close();
 });
+
+test("PersistentCodeCache recovers from rowCount=128/deltaCount=256 all_early_keys and fires deferred rehydratePending once in-flight clears", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const packRows = (rows) => {
+    const enc = new TextEncoder();
+    const encoded = rows.map((r) => ({
+      hashBytes: enc.encode(r.hash),
+      bytes: r.bytes,
+    }));
+    let totalBytes = 16;
+    for (const r of encoded) {
+      totalBytes = (totalBytes + 12 + r.hashBytes.byteLength + r.bytes.byteLength + 3) & ~3;
+    }
+    const sab = new SharedArrayBuffer(totalBytes);
+    const dv = new DataView(sab);
+    const u8 = new Uint8Array(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, encoded.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of encoded) {
+      dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, r.bytes.byteLength, true);
+      off += 12;
+      u8.set(r.hashBytes, off);
+      off += r.hashBytes.byteLength;
+      u8.set(r.bytes, off);
+      off = (off + r.bytes.byteLength + 3) & ~3;
+    }
+    return sab;
+  };
+
+  const earlyPackedMods = Array.from({ length: 128 }, (_, i) => makeMod(70000 + i));
+  const deltaMods = Array.from({ length: 256 }, (_, i) => makeMod(71000 + i));
+  const fullPackedMods = [
+    ...earlyPackedMods,
+    ...deltaMods,
+    ...Array.from({ length: 640 }, (_, i) => makeMod(72000 + i)),
+  ];
+  const smallSab = packRows(earlyPackedMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+  const fullSab = packRows(fullPackedMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+  const deltaRows = deltaMods.map((b) => ({ hash: hashWasmBytes(b), abiKey: "", bytes: b }));
+
+  let releaseSlowAttempt;
+  const slowGate = new Promise((resolve) => {
+    releaseSlowAttempt = resolve;
+  });
+  let hostCalls = 0;
+  let hostRebuilt = false;
+
+  const cache = createPersistentCodeCache({
+    maxEntries: 24576,
+    hydrateFromHost: async () => {
+      hostCalls += 1;
+      if (hostCalls === 1) {
+        return { sharedBuffer: smallSab, count: 128, deltaRows };
+      }
+      if (hostCalls === 2) {
+        await slowGate;
+        return { sharedBuffer: smallSab, count: 128 };
+      }
+      if (hostRebuilt) {
+        return { sharedBuffer: fullSab, count: fullPackedMods.length };
+      }
+      return { sharedBuffer: smallSab, count: 128 };
+    },
+  });
+
+  for (const b of earlyPackedMods) {
+    cache.getOrCompile(b);
+  }
+  await cache.ready;
+  assert.equal(cache.getStats().hydratedEntries, 256);
+
+  // Trigger attempt 1 at 128 -> 256 misses (actually 128 early + 128 misses = 256)
+  // Actually earlyMods were 128 misses already; 256th miss triggers attempt 1 (slowGate)
+  for (let i = 0; i < 128; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cache.getStats().rehydrateAttempts, 1);
+
+  // Hit 512 misses while attempt 1 is still in-flight -> sets rehydratePending
+  for (let i = 128; i < 384; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  assert.equal(cache.getStats().rehydrateAttempts, 1);
+
+  // Release slow attempt 1 (returns smallSab -> skipReason: "all_early_keys") and rebuild host
+  releaseSlowAttempt();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(cache.getStats().hydrateDebug.skipReason, "all_early_keys");
+
+  hostRebuilt = true;
+  // Next miss (513, non-256 boundary) fires deferred rehydratePending and ingests fullSab
+  cache.getOrCompile(makeMod(9999));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const st = cache.getStats();
+  assert.equal(st.rehydrateAttempts, 2);
+  assert.equal(st.rehydrateHits, 1);
+  assert.equal(st.hydrateDebug.skipReason, null);
+  assert.equal(st.hydratedEntries, 256 + 640);
+  assert.ok(cache.getOrCompile(fullPackedMods[fullPackedMods.length - 1]) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().hits, 1);
+
+  await cache.close();
+});

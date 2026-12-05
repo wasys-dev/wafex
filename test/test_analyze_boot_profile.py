@@ -3224,6 +3224,32 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rep["gpu_trace_summary"]["buffer_readback"], 1)
         self.assertTrue(rep["vulkan_readback"]["ok"])
 
+    def test_code_cache_rehydration_all_early_keys_anomaly_flag(self):
+        cc_stats = [
+            {
+                "workerId": "w_stuck",
+                "round": 1,
+                "hits": 7,
+                "misses": 993,
+                "rehydrateAttempts": 8,
+                "rehydrateHits": 0,
+                "lazyMaterializations": 0,
+                "lazyMaterializeMs": 0.0,
+                "sharedModuleHits": 0,
+                "hydrateDebug": {"rowCount": 128, "deltaCount": 256, "modCount": 400, "skipReason": "all_early_keys"},
+            }
+        ]
+        rep = mod.parse_boot_log_text(f"[+ 8.000s] CODE_CACHE_STATS: {json.dumps(cc_stats)}")
+        reh = rep["code_cache_rehydration"]
+        self.assertEqual(reh["anomaly_count"], 1)
+        self.assertEqual(reh["anomaly_processes"][0]["worker"], "w_stuck")
+        self.assertTrue(reh["processes"][0]["rehydration_anomaly"])
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("anomalies=`1`", md)
+        self.assertIn("ALL_EARLY_KEYS_ANOMALY", md)
+        self.assertIn("WARNING: `code_cache_rehydration anomaly: 1 worker(s) stuck on skipReason=all_early_keys with hitRate < 0.1`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
