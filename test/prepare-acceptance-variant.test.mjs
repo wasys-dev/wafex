@@ -42,6 +42,9 @@ test("prepare-acceptance-variant.py clones base ext4, overwrites d3d9_triangle.e
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-test-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const baseBytesBefore = fs.readFileSync(baseImg);
     const noDrawPe = path.join(tmpDir, "d3d9-triangle-nodraw.exe");
     const noDrawPayload = Buffer.from("MZ-NODRAW-PE-PAYLOAD-1234567890");
@@ -95,6 +98,9 @@ test("prepare-acceptance-variant.py prepares d3d11-triangle variant and enforces
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-d11-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const d11Pe = path.join(tmpDir, "d3d11-triangle.exe");
     const d11Payload = Buffer.from("MZ-D3D11-TRIANGLE-PE-XYZ");
     fs.writeFileSync(d11Pe, d11Payload);
@@ -139,6 +145,9 @@ test("prepare-acceptance-variant.py --remove deletes stale files idempotently an
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-remove-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const outImg = path.join(tmpDir, "w119-removed.ext4");
     const stdout = execFileSync(
       "python3",
@@ -186,6 +195,9 @@ test("prepare-acceptance-variant.py supports D3D11 negative test via --profile d
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-d11-neg-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     // Inject a stale hyphenated d3d11-triangle.exe into a seeded base image
     const staleImg = path.join(tmpDir, "base-with-stale-d11.ext4");
     const stalePe = path.join(tmpDir, "stale-d11.exe");
@@ -260,6 +272,9 @@ test("prepare-acceptance-variant.py and build-d3d11-triangle.py reject missing t
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-err-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const emptyPe = path.join(tmpDir, "empty.exe");
     const badPe = path.join(tmpDir, "corrupt.exe");
     const validPe = path.join(tmpDir, "valid.exe");
@@ -427,6 +442,9 @@ test("prepare-acceptance-variant.py --profile d3d11-triangle --negative no-draw 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-d11-autobuild-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const staleImg = path.join(tmpDir, "stale-d11.ext4");
     const stalePe = path.join(tmpDir, "stale.exe");
     fs.writeFileSync(stalePe, Buffer.from("MZ-STALE-D3D11"));
@@ -528,6 +546,9 @@ test("prepare-acceptance-variant.py and assemble-wine-rootfs.py reject path coll
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-collide-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const outImg = path.join(tmpDir, "out.ext4");
 
     // 1. --output pointing to an existing directory is rejected cleanly
@@ -688,6 +709,9 @@ test("prepare-acceptance-variant.py supports --profile d3d11-triangle --no-draw 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-nodraw-dry-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const outImg = path.join(tmpDir, "w123-d11-nodraw-dry.ext4");
     const jsonOut = path.join(tmpDir, "dry-summary.json");
     const stdout = execFileSync(
@@ -735,6 +759,9 @@ test("prepare-acceptance-variant.py rejects --inject non-existent, directory, em
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-inject-err-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const outImg = path.join(tmpDir, "out.ext4");
     const missingSrc = path.join(tmpDir, "missing.exe");
     const emptyExe = path.join(tmpDir, "empty.exe");
@@ -1160,6 +1187,9 @@ test("prepare-acceptance-variant.py supports --profile d3d9-cube --negative no-d
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-d9-cube-dry-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const outImg = path.join(tmpDir, "d9-cube-dry.ext4");
     const mockBuilder = path.join(tmpDir, "mock-build-d3d9-cube.py");
     fs.writeFileSync(
@@ -1213,6 +1243,9 @@ test("prepare-acceptance-variant.py supports --profile wow64-probe and --profile
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-probes-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     for (const [profile, exeName] of [
       ["wow64-probe", "wow64_probe.exe"],
       ["input-probe", "input_probe.exe"],
@@ -1253,6 +1286,9 @@ test("prepare-acceptance-variant.py --pre-check validates ext4 free blocks/inode
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-precheck-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const scenePe = path.join(tmpDir, "d3d11_scene.exe");
     const sceneBytes = Buffer.from("MZ-D3D11-SCENE-PE");
     fs.writeFileSync(scenePe, sceneBytes);
@@ -1323,6 +1359,9 @@ test("prepare-acceptance-variant.py --wow64-deb --dxvk-tarball --include-wow64 -
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-deb-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
 
     // Build a minimal .deb containing usr/lib/i386-linux-gnu/wine/i386-windows/{ntdll.dll,d3d9.dll}
     const debPkgRoot = path.join(tmpDir, "deb-pkg");
@@ -1401,6 +1440,9 @@ test("prepare-acceptance-variant.py --input-probe-external and --profile wow64-p
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-w133-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
 
     // 1. --input-probe-external builds and injects external input_probe.exe
     const mockInputBuilder = path.join(tmpDir, "mock-build-input-probe.py");
@@ -1530,6 +1572,9 @@ test("prepare-acceptance-variant.py supports --profile audio-probe with --dry-ru
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-audio-probe-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const mockAudioBuilder = path.join(tmpDir, "mock-build-audio-probe.py");
     fs.writeFileSync(
       mockAudioBuilder,
@@ -1609,6 +1654,9 @@ test("prepare-acceptance-variant.py auto-builds --profile wow64-probe --wow64-mo
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-autobuild-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const mockWow64Builder = path.join(tmpDir, "mock-build-wow64-probe.py");
     fs.writeFileSync(
       mockWow64Builder,
@@ -1708,6 +1756,9 @@ test("prepare-acceptance-variant.py auto-builds --profile d3d11-scene and --prof
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-scene-cube-autobuild-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const mockSceneBuilder = path.join(tmpDir, "mock-build-d3d11-scene.py");
     fs.writeFileSync(
       mockSceneBuilder,
@@ -1795,6 +1846,9 @@ test("prepare-acceptance-variant.py --profile d3d11-cube --bcn forwards --bcn wi
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-cube-bcn-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const mockCubeBuilder = path.join(tmpDir, "mock-build-d3d11-cube.py");
     fs.writeFileSync(
       mockCubeBuilder,
@@ -1899,6 +1953,9 @@ test("prepare-acceptance-variant.py --dynamic-vb forwards --dynamic-vb for d3d11
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-dynamic-vb-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const mockDynamicBuilder = path.join(tmpDir, "mock-build-dynamic-vb.py");
     fs.writeFileSync(
       mockDynamicBuilder,
@@ -2011,6 +2068,9 @@ test("prepare-acceptance-variant.py cleans prep-variant-* tmpdirs in finally acr
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-w138-cleanup-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const isolatedTmp = path.join(tmpDir, "isolated-tmp");
     fs.mkdirSync(isolatedTmp, { recursive: true });
 
@@ -2142,6 +2202,9 @@ test("prepare-acceptance-variant.py supports --bc3 and d3d11-scene --bcn/--bc3/-
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-scene-bc3-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const mockBuilder = path.join(tmpDir, "mock-build-scene-bcn.py");
     fs.writeFileSync(
       mockBuilder,
@@ -2557,7 +2620,10 @@ test("prepare-acceptance-variant.py Wave 151-153 image combos pass --pre-check w
 test("prepare-acceptance-variant.py auto-grows cloned ext4 and creates missing syswow64 parent for large injections", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-autogrow-"));
   try {
-    const baseImg = createBaseExt4(tmpDir); // 4 MiB ext4 without syswow64
+    const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" }); // 4 MiB ext4 without syswow64
     const bigPe = path.join(tmpDir, "big_dxdiag.exe");
     fs.writeFileSync(bigPe, Buffer.concat([Buffer.from("MZ"), Buffer.alloc(6 * 1024 * 1024 - 2, 0x41)]));
     const outImg = path.join(tmpDir, "grown.ext4");
@@ -2592,6 +2658,9 @@ test("prepare-acceptance-variant.py --include-wow64 --fast-boot sets parent wine
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-winedllpath-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const outImg = path.join(tmpDir, "wow64-winedllpath.ext4");
     const summary = JSON.parse(
       execFileSync(
@@ -2648,6 +2717,9 @@ test("prepare-acceptance-variant.py --inject overwrites existing ext4 symlink wi
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-inject-symlink-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const outImg = path.join(tmpDir, "inject-over-symlink.ext4");
     const ext4Target = "/tmp/injected_over_symlink.exe";
     execFileSync("debugfs", ["-w", "-R", `symlink "${ext4Target}" "/nonexistent/target"`, baseImg], {
@@ -2686,6 +2758,9 @@ test("prepare-acceptance-variant.py --profile startup-split stages pe_noop.exe, 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-startup-split-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const dryOut = path.join(tmpDir, "startup-split-dry.ext4");
     const drySummary = JSON.parse(
       execFileSync(
@@ -2782,6 +2857,9 @@ test("prepare-acceptance-variant.py --profile wow64-probe --include-wow64 --wow6
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-console-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const outImg = path.join(tmpDir, "wow64-console.ext4");
     const summary = JSON.parse(
       execFileSync(
@@ -2896,6 +2974,9 @@ test("prepare-acceptance-variant.py --include-wow64 fails fast if libwine_*_i386
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-missing-deb-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const emptyDebDir = path.join(tmpDir, "empty-debs");
     fs.mkdirSync(emptyDebDir, { recursive: true });
     const outImg = path.join(tmpDir, "wow64-missing.ext4");
@@ -2974,6 +3055,9 @@ test("prepare-acceptance-variant.py --interactive forwards --interactive to d3d1
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-interactive-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const dryOut = path.join(tmpDir, "interactive-dry.ext4");
     const drySummary = JSON.parse(
       execFileSync(
@@ -3022,7 +3106,10 @@ test("prepare-acceptance-variant.py --interactive forwards --interactive to d3d1
 test("prepare-acceptance-variant.py --pre-check with --include-wow64 reports autoGrowRequired and succeeds when auto-grow fits host free space", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-precheck-autogrow-"));
   try {
-    const baseImg = createBaseExt4(tmpDir); // 4 MiB ext4
+    const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" }); // 4 MiB ext4
     const debPkg = path.join(tmpDir, "deb-pkg");
     const i386Dir = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
     fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
@@ -3097,6 +3184,9 @@ test("prepare-acceptance-variant.py --profile d3d11-scene --interactive --fast-b
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-scene-int-fast-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const dryOut = path.join(tmpDir, "scene-int-dry.ext4");
     const drySummary = JSON.parse(
       execFileSync(
@@ -3160,6 +3250,9 @@ test("prepare-acceptance-variant.py --profile d3d11-scene --bc3 --dynamic-vb --i
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-scene-full-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const dummyWasm = path.join(tmpDir, "wineserver-wasm64.wasm");
     fs.writeFileSync(dummyWasm, Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
     const dryOut = path.join(tmpDir, "scene-full-dry.ext4");
@@ -3366,6 +3459,9 @@ test("prepare-acceptance-variant.py --wow64-deb --profile wow64-probe --wow64-mo
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-wow64-console-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const debPkg = path.join(tmpDir, "deb-pkg");
     const i386Dir = path.join(debPkg, "usr/lib/i386-linux-gnu/wine/i386-windows");
     fs.mkdirSync(path.join(debPkg, "DEBIAN"), { recursive: true });
@@ -3777,6 +3873,9 @@ test("prepare-acceptance-variant.py --app-subsystem forwards --subsystem to cube
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-app-sub-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const readPeSubsystem = (buf) => {
       const peOff = buf.readUInt32LE(0x3c);
       return buf.readUInt16LE(peOff + 24 + 68);
@@ -3911,6 +4010,9 @@ test("prepare-acceptance-variant.py --wow64-deb resolves intra-package symlinks 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-wow64-sym-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const debRoot = path.join(tmpDir, "deb-root");
     const i386Dir = path.join(debRoot, "usr/lib/i386-linux-gnu/wine/i386-windows");
     fs.mkdirSync(path.join(debRoot, "DEBIAN"), { recursive: true });
@@ -4014,6 +4116,9 @@ test("prepare-acceptance-variant.py DXVK x32 syswow64 DLLs are not clobbered by 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-wow64-dxvk-"));
   try {
     const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
     const debRoot = path.join(tmpDir, "deb-root");
     const i386Dir = path.join(debRoot, "usr/lib/i386-linux-gnu/wine/i386-windows");
     fs.mkdirSync(path.join(debRoot, "DEBIAN"), { recursive: true });
@@ -4070,6 +4175,40 @@ test("prepare-acceptance-variant.py DXVK x32 syswow64 DLLs are not clobbered by 
       execFileSync("debugfs", ["-R", 'stat "/tmp/wineprefix/drive_c/windows/syswow64/kernel32.dll"', outImg], { encoding: "utf8" }),
       /Links:\s+2\b/,
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("prepare-acceptance-variant.py --include-wow64 stages syswow64/winevulkan.json and Wow6432Node Vulkan Drivers", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-vk-wow64-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const sysRegSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(sysRegSeed, "WINE REGISTRY Version 2\n", "utf8");
+    execFileSync("debugfs", ["-w", "-R", `write ${sysRegSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
+
+    const debRoot = path.join(tmpDir, "deb-root");
+    const debI386Dir = path.join(debRoot, "usr/lib/x86_64-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(debI386Dir, { recursive: true });
+    fs.writeFileSync(path.join(debI386Dir, "kernel32.dll"), "WINE_K32_PE", "utf8");
+    fs.mkdirSync(path.join(debRoot, "DEBIAN"), { recursive: true });
+    fs.writeFileSync(path.join(debRoot, "DEBIAN/control"), "Package: libwine\nVersion: 1.0\nArchitecture: i386\nMaintainer: test <test@example.com>\nDescription: test\n", "utf8");
+    const debPath = path.join(tmpDir, "libwine_1.0_i386.deb");
+    execFileSync("dpkg-deb", ["--build", debRoot, debPath], { stdio: "pipe" });
+
+    const outImg = path.join(tmpDir, "out.ext4");
+    execFileSync(
+      "python3",
+      [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--include-wow64", "--wow64-deb", debPath],
+      { encoding: "utf8" },
+    );
+
+    const vkJson = debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/winevulkan.json").toString("utf8");
+    assert.match(vkJson, /winevulkan\.dll/);
+    const sysReg = debugfsCat(outImg, "/tmp/wineprefix/system.reg").toString("utf8");
+    assert.match(sysReg, /\[Software\\\\Wow6432Node\\\\Khronos\\\\Vulkan\\\\Drivers\]/);
+    assert.match(sysReg, /"C:\\\\windows\\\\syswow64\\\\winevulkan\.json"=dword:00000000/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

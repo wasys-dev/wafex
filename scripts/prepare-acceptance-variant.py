@@ -300,6 +300,34 @@ def strip_autorun_winemenubuilder_text(reg_text: str) -> tuple[str, int]:
     return "\n".join(out_lines) + "\n", removed
 
 
+DEFAULT_WINEVULKAN_JSON = (
+    '{\n'
+    '    "file_format_version": "1.0.0",\n'
+    '    "ICD": {\n'
+    '        "library_path": ".\\\\winevulkan.dll",\n'
+    '        "api_version": "1.3.272"\n'
+    '    }\n'
+    '}\n'
+)
+
+
+def ensure_wow64_vulkan_drivers_text(sys_reg_text: str) -> tuple[str, int]:
+    """Ensure Wow6432Node\\Khronos\\Vulkan\\Drivers points at syswow64\\winevulkan.json."""
+    lower = sys_reg_text.lower()
+    if (
+        "[software\\\\wow6432node\\\\khronos\\\\vulkan\\\\drivers]" in lower
+        and "syswow64\\\\winevulkan.json" in lower
+    ):
+        return sys_reg_text, 0
+    prefix = "" if (not sys_reg_text or sys_reg_text.endswith("\n")) else "\n"
+    addition = (
+        f'{prefix}\n'
+        '[Software\\\\Wow6432Node\\\\Khronos\\\\Vulkan\\\\Drivers] 1796350528\n'
+        '"C:\\\\windows\\\\syswow64\\\\winevulkan.json"=dword:00000000\n'
+    )
+    return sys_reg_text + addition, 1
+
+
 def disable_heavy_autostart_services_text(sys_reg_text: str) -> tuple[str, int]:
     """Set Start=4 for heavy Wine autostart services and strip winemenubuilder autorun."""
     lines = sys_reg_text.splitlines()
@@ -1554,11 +1582,17 @@ def main() -> None:
                 verified_entries.append(
                     write_and_verify_file(out_path, reg_host, WINE_USER_REG_TARGET, "0100644")
                 )
-            if fast_wine_x11 and ext4_path_exists(out_path, WINE_SYSTEM_REG_TARGET):
+            if (fast_wine_x11 or include_wow64) and ext4_path_exists(out_path, WINE_SYSTEM_REG_TARGET):
                 sys_host = tmp_dir / "system.reg"
                 dump_ext4_file(out_path, WINE_SYSTEM_REG_TARGET, sys_host)
-                orig_sys = sys_host.read_text(encoding="utf-8", errors="replace")
-                updated_sys, sys_changed = disable_heavy_autostart_services_text(orig_sys)
+                updated_sys = sys_host.read_text(encoding="utf-8", errors="replace")
+                sys_changed = 0
+                if fast_wine_x11:
+                    updated_sys, svc_changed = disable_heavy_autostart_services_text(updated_sys)
+                    sys_changed += svc_changed
+                if include_wow64:
+                    updated_sys, vk_changed = ensure_wow64_vulkan_drivers_text(updated_sys)
+                    sys_changed += vk_changed
                 if sys_changed > 0:
                     sys_host.write_text(updated_sys, encoding="utf-8")
                     verified_entries.append(
@@ -1634,6 +1668,18 @@ def main() -> None:
                         {"ext4Path": dst_ext4, "hardlinkTarget": src_ext4, "verified": True}
                     )
             if include_wow64:
+                syswow64_dir = "/tmp/wineprefix/drive_c/windows/syswow64"
+                ensure_ext4_dir(out_path, syswow64_dir, "040755")
+                sys32_vk_json = "/tmp/wineprefix/drive_c/windows/system32/winevulkan.json"
+                syswow64_vk_json = f"{syswow64_dir}/winevulkan.json"
+                vk_json_host = tmp_dir / "winevulkan.json"
+                if ext4_path_exists(out_path, sys32_vk_json):
+                    dump_ext4_file(out_path, sys32_vk_json, vk_json_host)
+                else:
+                    vk_json_host.write_text(DEFAULT_WINEVULKAN_JSON, encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, vk_json_host, syswow64_vk_json, "0100644")
+                )
                 for wine_i386_link in ("/usr/lib/wine/i386-windows", "/usr/lib/i386-linux-gnu/wine/i386-windows"):
                     ensure_ext4_parents(out_path, wine_i386_link)
                     if ext4_path_exists(out_path, wine_i386_link):
