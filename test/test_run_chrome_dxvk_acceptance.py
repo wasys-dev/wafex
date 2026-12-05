@@ -945,6 +945,119 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertEqual(minigame_phase_by_round[1], "exit")
         disp_mock.assert_called_once_with(cdp, page, profile="d3d11-minigame", minigame_phase="exit")
 
+    def test_verify_profile_png_file_rejects_cursor_sized_png_for_minigame(self) -> None:
+        import struct
+        import zlib
+
+        def write_two_color_png(path: Path, width: int, height: int) -> None:
+            rows = bytearray()
+            for y in range(height):
+                rows.append(0)
+                for x in range(width):
+                    if x < width // 2 and y < height // 2:
+                        rows.extend((0, 255, 0))
+                    else:
+                        rows.extend((16, 32, 64))
+
+            def chunk(tag: bytes, data: bytes) -> bytes:
+                return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+            idat = zlib.compress(bytes(rows))
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            small_png = Path(tmp) / "cursor_16x16.png"
+            valid_png = Path(tmp) / "game_64x64.png"
+            write_two_color_png(small_png, 16, 16)
+            write_two_color_png(valid_png, 64, 64)
+
+            bad = MOD.verify_profile_png_file(small_png, "d3d11-minigame")
+            self.assertFalse(bad.get("ok"))
+            self.assertIn("64x64", str(bad.get("error", "")))
+
+            good = MOD.verify_profile_png_file(valid_png, "d3d11-minigame")
+            self.assertTrue(good.get("ok"), good)
+            self.assertEqual(good.get("width"), 64)
+            self.assertEqual(good.get("height"), 64)
+
+            eval_ok, eval_fails, _ = MOD.evaluate_acceptance(
+                {
+                    "result": "PASS",
+                    "page_errors": [],
+                    "rounds": [
+                        {
+                            "round": 1,
+                            "result": "PASS",
+                            "app_exit": 0,
+                            "markers": ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                            "gpu_presents_delta": 2,
+                            "machine_closed": True,
+                            "page_errors": [],
+                            "png_path": str(small_png),
+                            "console_text": (
+                                "MINIGAME_READY_OK\n"
+                                "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                                "MINIGAME_FRAME_STATE=px:0.10,py:0.00,score:1\n"
+                                "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
+                                "MINIGAME_EXIT_OK\n"
+                            ),
+                        }
+                    ],
+                },
+                required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+                require_gpu_presents=None,
+                mode="accept",
+                profile="d3d11-minigame",
+            )
+            self.assertFalse(eval_ok)
+            self.assertTrue(any("64x64" in f for f in eval_fails), eval_fails)
+
+    def test_capture_canvas_png_from_page_uses_selected_selector_and_data_url(self) -> None:
+        import base64
+
+        png_bytes = b"\x89PNG\r\n\x1a\nfake"
+        b64 = base64.b64encode(png_bytes).decode("ascii")
+
+        class FakeLocator:
+            def __init__(self, target_bytes: bytes):
+                self.target_bytes = target_bytes
+                self.screenshotted = False
+
+            def is_visible(self) -> bool:
+                return True
+
+            def screenshot(self, path: str) -> None:
+                self.screenshotted = True
+                Path(path).write_bytes(self.target_bytes)
+
+        class FakePage:
+            def __init__(self, eval_ret):
+                self.eval_ret = eval_ret
+                self.selectors = []
+                self.loc = FakeLocator(b"screenshot-png")
+
+            def evaluate(self, _js: str):
+                return self.eval_ret
+
+            def locator(self, sel: str):
+                self.selectors.append(sel)
+                return self.loc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = Path(tmp) / "from_data_url.png"
+            page1 = FakePage({"selector": '#multi-windows canvas[data-fex-cdp-target="1"]', "dataUrl": f"data:image/png;base64,{b64}"})
+            self.assertTrue(MOD.capture_canvas_png_from_page(page1, p1))
+            self.assertEqual(p1.read_bytes(), png_bytes)
+            self.assertEqual(page1.selectors, [])
+
+            p2 = Path(tmp) / "from_locator.png"
+            page2 = FakePage({"selector": '#multi-windows canvas[data-fex-cdp-target="1"]', "dataUrl": ""})
+            self.assertTrue(MOD.capture_canvas_png_from_page(page2, p2))
+            self.assertEqual(page2.selectors, ['#multi-windows canvas[data-fex-cdp-target="1"]'])
+            self.assertTrue(page2.loc.screenshotted)
+            self.assertEqual(p2.read_bytes(), b"screenshot-png")
+
 
 if __name__ == "__main__":
     unittest.main()

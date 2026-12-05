@@ -5191,3 +5191,133 @@ print("MINIGAME_LIVE_SNAPSHOT_OK")
   const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
   assert.match(out, /MINIGAME_LIVE_SNAPSHOT_OK/);
 });
+
+test("run-chrome-dxvk-acceptance.py canvas selection ignores <64x64 cursor canvases across stats, capture, and input probe", () => {
+  const pyExtract = `
+import importlib.util, inspect, json, re
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+probe_src = inspect.getsource(mod.inspect_input_probe_canvas)
+cap_src = inspect.getsource(mod.capture_canvas_png_from_page)
+probe_js = re.search(r'raw = page\\.evaluate\\(\\s*"""([\\s\\S]*?)"""\\s*\\)', probe_src).group(1)
+cap_js = re.search(r'res = page\\.evaluate\\(\\s*"""([\\s\\S]*?)"""\\s*\\)', cap_src).group(1)
+print(json.dumps({"statsJs": mod._CANVAS_STATS_JS, "probeJs": probe_js, "capJs": cap_js}))
+`;
+  const { statsJs, probeJs, capJs } = JSON.parse(
+    execFileSync("python3", ["-c", pyExtract], { encoding: "utf8" }),
+  );
+
+  function makeCanvas({ width, height, visible = true, tag = "c", fillRgb = [10, 20, 30] }) {
+    const attrs = {};
+    return {
+      tag,
+      width,
+      height,
+      tabIndex: -1,
+      focused: false,
+      _visible: visible,
+      attrs,
+      closest(sel) {
+        return sel === "[hidden]" && !this._visible ? this : null;
+      },
+      focus() {
+        this.focused = true;
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      removeAttribute(k) {
+        delete this.attrs[k];
+      },
+      getContext(kind) {
+        if (kind !== "2d") return null;
+        const data = new Uint8ClampedArray(this.width * this.height * 4);
+        for (let i = 0; i < data.length; i += 4) {
+          data[i] = fillRgb[0];
+          data[i + 1] = fillRgb[1];
+          data[i + 2] = fillRgb[2];
+          data[i + 3] = 255;
+        }
+        return {
+          getImageData: () => ({ data }),
+        };
+      },
+      toDataURL() {
+        return `data:image/png;base64,${Buffer.from(`${this.tag}:${this.width}x${this.height}`).toString("base64")}`;
+      },
+    };
+  }
+
+  function runEval(jsStr, main, multi) {
+    globalThis.document = {
+      querySelector(sel) {
+        if (sel === "#fex-display") return main;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === "#multi-windows canvas") return multi;
+        return [];
+      },
+    };
+    globalThis.getComputedStyle = (el) => ({
+      display: el._visible ? "block" : "none",
+      visibility: el._visible ? "visible" : "hidden",
+    });
+    try {
+      // eslint-disable-next-line no-new-func
+      return new Function(`return (${jsStr})();`)();
+    } finally {
+      delete globalThis.document;
+      delete globalThis.getComputedStyle;
+    }
+  }
+
+  // Case 1: hidden 0x0 #fex-display + 16x16 cursor + 800x600 game canvas -> must pick 800x600
+  const mainHidden = makeCanvas({ width: 0, height: 0, visible: false, tag: "main" });
+  const cursor16 = makeCanvas({ width: 16, height: 16, visible: true, tag: "cursor16", fillRgb: [255, 255, 255] });
+  const game800 = makeCanvas({ width: 800, height: 600, visible: true, tag: "game800", fillRgb: [16, 32, 64] });
+  const s1 = runEval(statsJs, mainHidden, [cursor16, game800]);
+  assert.equal(s1.width, 800);
+  assert.equal(s1.height, 600);
+  const p1 = runEval(probeJs, mainHidden, [cursor16, game800]);
+  assert.equal(p1.ready, true);
+  assert.equal(p1.selector, '#multi-windows canvas[data-fex-cdp-target="1"]');
+  assert.equal(p1.width, 800);
+  assert.equal(p1.height, 600);
+  assert.equal(cursor16.attrs["data-fex-cdp-target"], undefined);
+  assert.equal(game800.attrs["data-fex-cdp-target"], "1");
+  const c1 = runEval(capJs, mainHidden, [cursor16, game800]);
+  assert.equal(c1.selector, '#multi-windows canvas[data-fex-cdp-target="1"]');
+  assert.equal(
+    Buffer.from(c1.dataUrl.split(",")[1], "base64").toString("utf8"),
+    "game800:800x600",
+  );
+
+  // Case 2: hidden 0x0 #fex-display + ONLY 16x16 cursor canvas -> never pick cursor; fall back to #fex-display
+  const s2 = runEval(statsJs, mainHidden, [cursor16]);
+  assert.equal(s2.width, 0);
+  assert.equal(s2.height, 0);
+  const p2 = runEval(probeJs, mainHidden, [cursor16]);
+  assert.equal(p2.ready, false);
+  assert.equal(p2.selector, "#fex-display");
+  const c2 = runEval(capJs, mainHidden, [cursor16]);
+  assert.equal(c2.selector, "#fex-display");
+  assert.equal(c2.dataUrl, "");
+
+  // Case 3: visible 640x480 #fex-display + 10x16 arrow cursor -> pick #fex-display
+  const main640 = makeCanvas({ width: 640, height: 480, visible: true, tag: "main640" });
+  const cursor10 = makeCanvas({ width: 10, height: 16, visible: true, tag: "cursor10" });
+  const s3 = runEval(statsJs, main640, [cursor10]);
+  assert.equal(s3.width, 640);
+  assert.equal(s3.height, 480);
+  const p3 = runEval(probeJs, main640, [cursor10]);
+  assert.equal(p3.ready, true);
+  assert.equal(p3.selector, "#fex-display");
+  const c3 = runEval(capJs, main640, [cursor10]);
+  assert.equal(c3.selector, "#fex-display");
+  assert.equal(
+    Buffer.from(c3.dataUrl.split(",")[1], "base64").toString("utf8"),
+    "main640:640x480",
+  );
+});

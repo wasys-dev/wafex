@@ -294,6 +294,67 @@ typedef struct ID3D11DeviceContextVtbl {
   void (*UpdateSubresource)(ID3D11DeviceContext*, void* pDstResource, UINT DstSubresource, const void* pDstBox, const void* pSrcData, UINT SrcRowPitch, UINT SrcDepthPitch); /* 48 */
   void* CopyStructureCount;                                                                                         /* 49 */
   void (*ClearRenderTargetView)(ID3D11DeviceContext*, ID3D11RenderTargetView*, const float ColorRGBA[4]);           /* 50 */
+  void* ClearUnorderedAccessViewUint;                                                                               /* 51 */
+  void* ClearUnorderedAccessViewFloat;                                                                              /* 52 */
+  void* ClearDepthStencilView;                                                                                      /* 53 */
+  void* GenerateMips;                                                                                               /* 54 */
+  void* SetResourceMinLOD;                                                                                          /* 55 */
+  void* GetResourceMinLOD;                                                                                          /* 56 */
+  void* ResolveSubresource;                                                                                         /* 57 */
+  void* ExecuteCommandList;                                                                                         /* 58 */
+  void* HSSetShaderResources;                                                                                       /* 59 */
+  void* HSSetShader;                                                                                                /* 60 */
+  void* HSSetSamplers;                                                                                              /* 61 */
+  void* HSSetConstantBuffers;                                                                                       /* 62 */
+  void* DSSetShaderResources;                                                                                       /* 63 */
+  void* DSSetShader;                                                                                                /* 64 */
+  void* DSSetSamplers;                                                                                              /* 65 */
+  void* DSSetConstantBuffers;                                                                                       /* 66 */
+  void* CSSetShaderResources;                                                                                       /* 67 */
+  void* CSSetUnorderedAccessViews;                                                                                  /* 68 */
+  void* CSSetShader;                                                                                                /* 69 */
+  void* CSSetSamplers;                                                                                              /* 70 */
+  void* CSSetConstantBuffers;                                                                                       /* 71 */
+  void* VSGetConstantBuffers;                                                                                       /* 72 */
+  void* PSGetShaderResources;                                                                                       /* 73 */
+  void* PSGetShader;                                                                                                /* 74 */
+  void* PSGetSamplers;                                                                                              /* 75 */
+  void* VSGetShader;                                                                                                /* 76 */
+  void* PSGetConstantBuffers;                                                                                       /* 77 */
+  void* IAGetInputLayout;                                                                                           /* 78 */
+  void* IAGetVertexBuffers;                                                                                         /* 79 */
+  void* IAGetIndexBuffer;                                                                                           /* 80 */
+  void* GSGetConstantBuffers;                                                                                       /* 81 */
+  void* GSGetShader;                                                                                                /* 82 */
+  void* IAGetPrimitiveTopology;                                                                                     /* 83 */
+  void* VSGetShaderResources;                                                                                       /* 84 */
+  void* VSGetSamplers;                                                                                              /* 85 */
+  void* GetPredication;                                                                                             /* 86 */
+  void* GSGetShaderResources;                                                                                       /* 87 */
+  void* GSGetSamplers;                                                                                              /* 88 */
+  void* OMGetRenderTargets;                                                                                         /* 89 */
+  void* OMGetRenderTargetsAndUnorderedAccessViews;                                                                  /* 90 */
+  void* OMGetBlendState;                                                                                            /* 91 */
+  void* OMGetDepthStencilState;                                                                                     /* 92 */
+  void* SOGetTargets;                                                                                               /* 93 */
+  void* RSGetState;                                                                                                 /* 94 */
+  void* RSGetViewports;                                                                                             /* 95 */
+  void* RSGetScissorRects;                                                                                          /* 96 */
+  void* HSGetShaderResources;                                                                                       /* 97 */
+  void* HSGetShader;                                                                                                /* 98 */
+  void* HSGetSamplers;                                                                                              /* 99 */
+  void* HSGetConstantBuffers;                                                                                       /* 100 */
+  void* DSGetShaderResources;                                                                                       /* 101 */
+  void* DSGetShader;                                                                                                /* 102 */
+  void* DSGetSamplers;                                                                                              /* 103 */
+  void* DSGetConstantBuffers;                                                                                       /* 104 */
+  void* CSGetShaderResources;                                                                                       /* 105 */
+  void* CSGetUnorderedAccessViews;                                                                                  /* 106 */
+  void* CSGetShader;                                                                                                /* 107 */
+  void* CSGetSamplers;                                                                                              /* 108 */
+  void* CSGetConstantBuffers;                                                                                       /* 109 */
+  void* ClearState;                                                                                                 /* 110 */
+  void (*Flush)(ID3D11DeviceContext*);                                                                              /* 111 */
 } ID3D11DeviceContextVtbl;
 struct ID3D11DeviceContext {
   const ID3D11DeviceContextVtbl* lpVtbl;
@@ -950,6 +1011,8 @@ void mainCRTStartup(void) {
     ctx->lpVtbl->Draw(ctx, vert_count, 0);
     if (warmup == 2) {
       ctx->lpVtbl->CopyResource(ctx, staging_tex, backbuffer);
+      ctx->lpVtbl->Flush(ctx);
+      readback_and_log_pixels(ctx, staging_tex);
     }
 
     hr = swapchain->lpVtbl->Present(swapchain, 0, 0);
@@ -960,7 +1023,6 @@ void mainCRTStartup(void) {
   g_state.dirty = 0;
   print_str("MINIGAME_READY_OK\n");
   print_frame_state();
-  readback_and_log_pixels(ctx, staging_tex);
 
   while (!g_state.should_exit) {
     MSG msg;
@@ -986,6 +1048,10 @@ void mainCRTStartup(void) {
       ctx->lpVtbl->PSSetShader(ctx, ps, NULL, 0);
       ctx->lpVtbl->Draw(ctx, vert_count, 0);
       ctx->lpVtbl->CopyResource(ctx, staging_tex, backbuffer);
+      ctx->lpVtbl->Flush(ctx);
+      if (g_state.input_changed) {
+        readback_and_log_pixels(ctx, staging_tex);
+      }
 
       hr = swapchain->lpVtbl->Present(swapchain, 0, 0);
       if (hr < 0) {
@@ -995,7 +1061,6 @@ void mainCRTStartup(void) {
       if (g_state.input_changed) {
         print_frame_state();
         print_input_delta_and_pixel_change();
-        readback_and_log_pixels(ctx, staging_tex);
         if (!g_state.emitted_input_ok) {
           g_state.emitted_input_ok = 1;
           print_str("MINIGAME_INPUT_CHANGED_FRAME_OK\n");

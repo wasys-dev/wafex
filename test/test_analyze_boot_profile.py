@@ -2781,6 +2781,33 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("Segmentation fault", md)
         self.assertIn("X connection to :0 broken", md)
 
+    def test_canvas_live_samples_and_readback_all_zero_flag(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    '[+ 12.000s] [APP] MINIGAME_READY_OK',
+                    '[+ 12.050s] [APP] MINIGAME_PIXEL_READBACK=bg:0x00000000,player:0x00000000,changed:0',
+                    '[+ 12.100s] DXVK_CANVAS_LIVE phase=ready round=1: {"w":640,"h":480,"nonZero":0,"uniq":1,"presents":3,"gs":"present"}',
+                    '[+ 12.500s] DXVK_CANVAS_LIVE phase=input_changed round=1: {"w":640,"h":480,"nonZero":1200,"uniq":4,"presents":4,"gs":"present"}',
+                ]
+            )
+        )
+        self.assertTrue(rep["minigame"]["readback_all_zero"])
+        cls = rep["canvas_live_samples"]
+        self.assertEqual(len(cls), 2)
+        self.assertEqual(cls[0]["phase"], "ready")
+        self.assertEqual(cls[0]["round"], 1)
+        self.assertEqual(cls[0]["w"], 640)
+        self.assertEqual(cls[0]["nonZero"], 0)
+        self.assertEqual(cls[1]["phase"], "input_changed")
+        self.assertEqual(cls[1]["nonZero"], 1200)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("WARNING: `MINIGAME_PIXEL_READBACK all-zero (bg=0x00000000, player=0x00000000)`", md)
+        self.assertIn("### Live Canvas Samples", md)
+        self.assertIn("| 1 | `ready` | 640x480 | 0 | 1 | 3 | `present` |", md)
+        self.assertIn("| 1 | `input_changed` | 640x480 | 1200 | 4 | 4 | `present` |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

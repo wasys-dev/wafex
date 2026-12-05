@@ -218,6 +218,48 @@ class BuildD3d11MinigameTests(unittest.TestCase):
                 self.assertEqual(manifest["sizeBytes"], len(exe_bytes))
                 self.assertIsNotNone(manifest["sha256"])
 
+    def test_com_vtable_slot_indices_match_d3d11_abi(self) -> None:
+        import re
+
+        src_text = FIXTURE.read_text(encoding="utf-8")
+
+        def parse_vtbl_slots(vtbl_name: str) -> list[str]:
+            m = re.search(rf"typedef struct {vtbl_name}\s*\{{(.*?)\}}\s*{vtbl_name};", src_text, re.S)
+            self.assertIsNotNone(m, msg=f"missing {vtbl_name}")
+            assert m is not None
+            return [ln.strip() for ln in m.group(1).splitlines() if ln.strip() and not ln.strip().startswith("/*")]
+
+        sc_slots = parse_vtbl_slots("IDXGISwapChainVtbl")
+        self.assertEqual(len(sc_slots), 10)
+        self.assertIn("(*Present)", sc_slots[8])
+        self.assertIn("(*GetBuffer)", sc_slots[9])
+
+        dev_slots = parse_vtbl_slots("ID3D11DeviceVtbl")
+        self.assertEqual(len(dev_slots), 16)
+        self.assertIn("(*CreateBuffer)", dev_slots[3])
+        self.assertIn("(*CreateTexture2D)", dev_slots[5])
+        self.assertIn("(*CreateRenderTargetView)", dev_slots[9])
+        self.assertIn("(*CreateInputLayout)", dev_slots[11])
+        self.assertIn("(*CreateVertexShader)", dev_slots[12])
+        self.assertIn("(*CreatePixelShader)", dev_slots[15])
+
+        ctx_slots = parse_vtbl_slots("ID3D11DeviceContextVtbl")
+        self.assertEqual(len(ctx_slots), 112)
+        self.assertIn("(*PSSetShader)", ctx_slots[9])
+        self.assertIn("(*VSSetShader)", ctx_slots[11])
+        self.assertIn("(*Draw)", ctx_slots[13])
+        self.assertIn("(*Map)", ctx_slots[14])
+        self.assertIn("(*Unmap)", ctx_slots[15])
+        self.assertIn("(*IASetInputLayout)", ctx_slots[17])
+        self.assertIn("(*IASetVertexBuffers)", ctx_slots[18])
+        self.assertIn("(*IASetPrimitiveTopology)", ctx_slots[24])
+        self.assertIn("(*OMSetRenderTargets)", ctx_slots[33])
+        self.assertIn("(*RSSetViewports)", ctx_slots[44])
+        self.assertIn("(*CopyResource)", ctx_slots[47])
+        self.assertIn("(*UpdateSubresource)", ctx_slots[48])
+        self.assertIn("(*ClearRenderTargetView)", ctx_slots[50])
+        self.assertIn("(*Flush)", ctx_slots[111])
+
 
 if __name__ == "__main__":
     unittest.main()

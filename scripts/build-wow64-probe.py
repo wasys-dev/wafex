@@ -171,6 +171,20 @@ struct IDirect3DDevice9 {
   const IDirect3DDevice9Vtbl* lpVtbl;
 };
 
+_Static_assert(offsetof(IDirect3D9Vtbl, CreateDevice) == 16u * 4u, "IDirect3D9::CreateDevice slot");
+_Static_assert(offsetof(IDirect3DSurface9Vtbl, LockRect) == 13u * 4u, "IDirect3DSurface9::LockRect slot");
+_Static_assert(offsetof(IDirect3DSurface9Vtbl, UnlockRect) == 14u * 4u, "IDirect3DSurface9::UnlockRect slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, Present) == 17u * 4u, "IDirect3DDevice9::Present slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, GetBackBuffer) == 18u * 4u, "IDirect3DDevice9::GetBackBuffer slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, GetRenderTargetData) == 32u * 4u, "IDirect3DDevice9::GetRenderTargetData slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, CreateOffscreenPlainSurface) == 36u * 4u, "IDirect3DDevice9::CreateOffscreenPlainSurface slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, BeginScene) == 41u * 4u, "IDirect3DDevice9::BeginScene slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, EndScene) == 42u * 4u, "IDirect3DDevice9::EndScene slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, Clear) == 43u * 4u, "IDirect3DDevice9::Clear slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, SetRenderState) == 57u * 4u, "IDirect3DDevice9::SetRenderState slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, DrawPrimitiveUP) == 83u * 4u, "IDirect3DDevice9::DrawPrimitiveUP slot");
+_Static_assert(offsetof(IDirect3DDevice9Vtbl, SetFVF) == 89u * 4u, "IDirect3DDevice9::SetFVF slot");
+
 typedef IDirect3D9* (__stdcall *PFN_Direct3DCreate9)(UINT SDKVersion);
 #endif
 
@@ -306,6 +320,27 @@ typedef struct ID3D11DeviceContextVtbl {
   void (__stdcall *ClearRenderTargetView)(ID3D11DeviceContext*, ID3D11RenderTargetView*, const float ColorRGBA[4]);
 } ID3D11DeviceContextVtbl;
 struct ID3D11DeviceContext { const ID3D11DeviceContextVtbl* lpVtbl; };
+
+_Static_assert(offsetof(IDXGISwapChainVtbl, Present) == 8u * 4u, "IDXGISwapChain::Present slot");
+_Static_assert(offsetof(IDXGISwapChainVtbl, GetBuffer) == 9u * 4u, "IDXGISwapChain::GetBuffer slot");
+_Static_assert(offsetof(ID3D11DeviceVtbl, CreateBuffer) == 3u * 4u, "ID3D11Device::CreateBuffer slot");
+_Static_assert(offsetof(ID3D11DeviceVtbl, CreateTexture2D) == 5u * 4u, "ID3D11Device::CreateTexture2D slot");
+_Static_assert(offsetof(ID3D11DeviceVtbl, CreateRenderTargetView) == 9u * 4u, "ID3D11Device::CreateRenderTargetView slot");
+_Static_assert(offsetof(ID3D11DeviceVtbl, CreateInputLayout) == 11u * 4u, "ID3D11Device::CreateInputLayout slot");
+_Static_assert(offsetof(ID3D11DeviceVtbl, CreateVertexShader) == 12u * 4u, "ID3D11Device::CreateVertexShader slot");
+_Static_assert(offsetof(ID3D11DeviceVtbl, CreatePixelShader) == 15u * 4u, "ID3D11Device::CreatePixelShader slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, PSSetShader) == 9u * 4u, "ID3D11DeviceContext::PSSetShader slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, VSSetShader) == 11u * 4u, "ID3D11DeviceContext::VSSetShader slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, Draw) == 13u * 4u, "ID3D11DeviceContext::Draw slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, Map) == 14u * 4u, "ID3D11DeviceContext::Map slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, Unmap) == 15u * 4u, "ID3D11DeviceContext::Unmap slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, IASetInputLayout) == 17u * 4u, "ID3D11DeviceContext::IASetInputLayout slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, IASetVertexBuffers) == 18u * 4u, "ID3D11DeviceContext::IASetVertexBuffers slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, IASetPrimitiveTopology) == 24u * 4u, "ID3D11DeviceContext::IASetPrimitiveTopology slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, OMSetRenderTargets) == 33u * 4u, "ID3D11DeviceContext::OMSetRenderTargets slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, RSSetViewports) == 44u * 4u, "ID3D11DeviceContext::RSSetViewports slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, CopyResource) == 47u * 4u, "ID3D11DeviceContext::CopyResource slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, ClearRenderTargetView) == 50u * 4u, "ID3D11DeviceContext::ClearRenderTargetView slot");
 
 typedef HRESULT (__stdcall *PFN_D3D11CreateDevice)(
     void* pAdapter,
