@@ -5422,6 +5422,55 @@ test("run-chrome-dxvk-acceptance.py evaluate_acceptance fails when minigame_fram
     assert.equal(summary.ok, false);
     assert.equal(summary.minigame_frame_diff.ok, false);
     assert.ok(summary.failures.some((f) => f.includes("minigame_frame_diff failed")));
+
+    // Pass when canvas_non_zero > 0 and minigame_frame_diff.ok == true even if MINIGAME_PIXEL_READBACK is all-zero
+    const passWithDiffJson = path.join(dir, "minigame-allzero-rb-with-diff.json");
+    fs.writeFileSync(
+      passWithDiffJson,
+      JSON.stringify({
+        result: "PASS",
+        page_errors: [],
+        canvas_non_zero: 512,
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+            gpu_presents_delta: 2,
+            machine_closed: true,
+            page_errors: [],
+            pixel_check: { ok: true, nonBgCount: 512 },
+            minigame_frame_diff: {
+              ok: true,
+              differingPixels: 180,
+              readyNonZero: 512,
+              inputChangedNonZero: 512,
+              width: 64,
+              height: 64,
+            },
+            console_text: [
+              "MINIGAME_READY_OK",
+              "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0",
+              "MINIGAME_PIXEL_READBACK=bg:0x00000000,player:0x00000000,changed:0",
+              "MINIGAME_FRAME_STATE=px:0.10,py:0.00,score:1",
+              "MINIGAME_INPUT_CHANGED_FRAME_OK",
+              "MINIGAME_EXIT_OK",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const passWithDiffRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passWithDiffJson, "--profile", "d3d11-minigame"],
+      { encoding: "utf8" },
+    );
+    assert.equal(passWithDiffRes.status, 0, passWithDiffRes.stderr);
+    const passWithDiffSummary = JSON.parse(passWithDiffRes.stdout);
+    assert.equal(passWithDiffSummary.ok, true);
+    assert.equal(passWithDiffSummary.readback_nonzero, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

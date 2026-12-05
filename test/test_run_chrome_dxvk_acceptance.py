@@ -1163,7 +1163,7 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                 ],
             )
 
-            # 2. All-zero MINIGAME_PIXEL_READBACK must FAIL even if canvas_non_zero > 0
+            # 2. All-zero MINIGAME_PIXEL_READBACK must FAIL when minigame_frame_diff is missing
             rb_zero_round = dict(base_round)
             rb_zero_round["console_text"] = (
                 "MINIGAME_READY_OK\n"
@@ -1183,6 +1183,27 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             self.assertFalse(rb_zero_ok)
             self.assertFalse(rb_zero_sum["ok"])
             self.assertTrue(any("MINIGAME_PIXEL_READBACK all-zero" in f for f in rb_zero_fails), rb_zero_fails)
+
+            # 3. All-zero MINIGAME_PIXEL_READBACK is diagnostic (readback_nonzero=False) and PASSES when canvas_non_zero>0 AND minigame_frame_diff.ok==True
+            rb_zero_with_diff_round = dict(rb_zero_round)
+            rb_zero_with_diff_round["minigame_frame_diff"] = {
+                "ok": True,
+                "differingPixels": 256,
+                "readyNonZero": 512,
+                "inputChangedNonZero": 520,
+                "width": 64,
+                "height": 64,
+            }
+            diff_pass_ok, diff_pass_fails, diff_pass_sum = MOD.evaluate_acceptance(
+                {"result": "PASS", "page_errors": [], "canvas_non_zero": 512, "rounds": [rb_zero_with_diff_round]},
+                required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+                require_gpu_presents=None,
+                mode="accept",
+                profile="d3d11-minigame",
+            )
+            self.assertTrue(diff_pass_ok, diff_pass_fails)
+            self.assertTrue(diff_pass_sum["ok"])
+            self.assertIs(diff_pass_sum["readback_nonzero"], False)
 
     def test_compare_minigame_phase_pngs_and_evaluate_acceptance_gate(self) -> None:
         import struct
