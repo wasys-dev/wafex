@@ -223,6 +223,19 @@ void TestWow64Compat32ModeAndIRCompile() {
     const std::string MoveSrc((std::istreambuf_iterator<char>(MoveIn)), std::istreambuf_iterator<char>());
     CHECK(MoveSrc.find("if (IROp->Size == IR::OpSize::i64Bit && SrcLocal == DestLocal)") != std::string::npos);
     CHECK(MoveSrc.find("if (IROp->Size == IR::OpSize::i64Bit && IsSameGPRLocal(IR, Store->Value, DestLocal))") != std::string::npos);
+
+    // Verify MemoryOps / AtomicOps Compat32 32-bit wraparound & masking invariants.
+    std::ifstream MemIn(RepoRoot + "Source/Interface/Core/JIT/MemoryOps.cpp");
+    CHECK(MemIn.is_open());
+    const std::string MemSrc((std::istreambuf_iterator<char>(MemIn)), std::istreambuf_iterator<char>());
+    CHECK(MemSrc.find("Is32BitBase = AddressHeader->Size == IR::OpSize::i32Bit;") != std::string::npos);
+    CHECK(MemSrc.find("EmitGuestMemoryLoad(*this, Pop->Size);") != std::string::npos);
+
+    std::ifstream AtomIn(RepoRoot + "Source/Interface/Core/JIT/AtomicOps.cpp");
+    CHECK(AtomIn.is_open());
+    const std::string AtomSrc((std::istreambuf_iterator<char>(AtomIn)), std::istreambuf_iterator<char>());
+    CHECK(AtomSrc.find("const uint64_t Mask = LowBitsMask(Width);") != std::string::npos);
+    CHECK(AtomSrc.find("if (IROp->Size == IR::OpSize::i32Bit)") != std::string::npos);
   }
 
   // 5. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
