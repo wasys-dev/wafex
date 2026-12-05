@@ -210,6 +210,12 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertLess(src.index("ctx->lpVtbl->Unmap(ctx, staging, 0u);"), src.index("sc->lpVtbl->Present(sc, 0u, 0u);"))
         self.assertIn("offsetof(ID3D11DeviceContextVtbl, Draw) == 13u * 4u", src)
         self.assertIn("offsetof(IDirect3DDevice9Vtbl, DrawPrimitiveUP) == 83u * 4u", src)
+        self.assertIn("offsetof(IDXGIDeviceVtbl, GetAdapter) == 7u * 4u", src)
+        self.assertIn("offsetof(IDXGIAdapterVtbl, GetParent) == 6u * 4u", src)
+        self.assertIn("offsetof(IDXGIFactoryVtbl, CreateSwapChain) == 10u * 4u", src)
+        self.assertIn("WOW64_D3D11_STAGE=create_device dt_ms=", src)
+        self.assertIn("WOW64_D3D11_STAGE=create_swapchain", src)
+        self.assertIn("WOW64_D3D11_DRAW_FAIL=create_device hr=", src)
 
 
 if __name__ == "__main__":

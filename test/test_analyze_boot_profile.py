@@ -2690,7 +2690,7 @@ class AnalyzeBootProfileTests(unittest.TestCase):
 
         md = mod.format_markdown_report(rep)
         self.assertIn("| `pe_win_user32_load` | 1 / 1400ms | 1 / 950ms |", md)
-        self.assertIn("| `pe_win_post_user32` | 1 / 450ms | 1 / 320ms |", md)
+        self.assertIn("| `pe_win_window_create` | 1 / 450ms | 1 / 320ms |", md)
 
     def test_startup_split_post_round_explorer_dump_tid_fallback(self):
         rep = mod.parse_boot_log_text(
@@ -2974,6 +2974,40 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- GPU Backend: `webgpu:swiftshader+WebKit WebGL`", md)
         self.assertIn("### GPU Trace Summary", md)
         self.assertIn("frame_diff: ok=`True`, differingPixels=`480`", md)
+
+    def test_explorer_app_separation_warning_wow64_child_and_gpu_present_px(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=10000",
+                    "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+                    "[+ 11.200s] [EXPLORER] [fex-sample] tid=42 hits=1 dt_ms=500 mod=explorer.exe",
+                    "[+ 11.300s] [EXPLORER] [fex-slow-sys] tid=42 sys=14 ms=200 mod=libwine.so.1",
+                    "[+ 12.000s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                    "[+ 12.500s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                    "[WOW64-CHILD t=30s] pid=105 tid=105 st=R comm=wow64_probe.exe stime=120 d_stime=45",
+                    '[+ 13.000s] [fex-gpu-present-px] {"present": 1, "w": 640, "h": 480, "nonZero": 1200, "centerRgba": [32, 208, 96, 255]}',
+                ]
+            )
+        )
+        sp = rep["startup_split"]
+        self.assertEqual(sp["phase_breakdown"]["pe_win_user32_load"]["sample"]["dt_ms"], 0)
+        self.assertEqual(sp["phase_breakdown"]["explorer"]["sample"]["dt_ms"], 500)
+        self.assertEqual(sp["phase_breakdown"]["explorer"]["slow_sys"]["total_ms"], 200)
+        self.assertEqual(sp["app_sample_warning"], "WARNING: 0 [APP] samples collected (explorer had 1 samples)")
+
+        self.assertEqual(
+            rep["wow64_child_liveness"],
+            [{"t_s": 30, "pid": 105, "tid": 105, "st": "R", "comm": "wow64_probe.exe", "stime": 120, "d_stime": 45}],
+        )
+        self.assertEqual(rep["gpu_present_pixel_samples"][0]["nonZero"], 1200)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("WARNING: 0 [APP] samples collected (explorer had 1 samples)", md)
+        self.assertIn("### `[WOW64-CHILD]` Liveness (1)", md)
+        self.assertIn("| 30 | 105 | 105 | `R` | `wow64_probe.exe` | 120 | 45 |", md)
+        self.assertIn("### GPU Present Pixel Samples (1)", md)
+        self.assertIn("| 1 | 640x480 | 1200 | `[32, 208, 96, 255]` |", md)
 
 
 if __name__ == "__main__":

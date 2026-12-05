@@ -6368,12 +6368,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const slot = (cmd.imageIndex >>> 0) % imgCount;
           const scImageId = sc?.imageIds?.[slot] || 0;
           const explicitSrcId = cmd.srcImageId || cmd.imageId || 0;
-          const dirtyFallbackId =
-            !explicitSrcId && !(scImageId && state.imageMeta.get(scImageId)?.dirty) && sc?.imageIds
-              ? (sc.imageIds.find((id) => state.imageMeta.get(id)?.dirty) || 0)
-              : 0;
           const srcImageId =
-            explicitSrcId || (scImageId && state.imageMeta.get(scImageId)?.dirty ? scImageId : dirtyFallbackId);
+            explicitSrcId || (scImageId && state.imageMeta.get(scImageId)?.dirty ? scImageId : 0);
           if (srcImageId) {
             const srcTex = getImageFast(srcImageId);
             const dstTex = getFrameSwapchainTex();
@@ -6941,12 +6937,52 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     };
   }
 
+  async function readBuffer(bufferId, offset = 0, size = 0) {
+    if (!device || typeof device.createBuffer !== "function") return null;
+    const srcBuf = state.buffers.get(bufferId);
+    if (!srcBuf) return null;
+    const readOffset = Math.max(0, Number(offset) || 0);
+    const bufSize = Number(srcBuf.size) || 0;
+    const reqSize =
+      size > 0
+        ? Math.min(Number(size) || 0, Math.max(0, bufSize - readOffset))
+        : Math.max(0, bufSize - readOffset);
+    if (reqSize <= 0) return new Uint8Array(0);
+    const alignedOffset = readOffset & ~3;
+    const delta = readOffset - alignedOffset;
+    const copySize = Math.min(bufSize - alignedOffset, (reqSize + delta + 3) & ~3);
+    if (copySize <= 0) return new Uint8Array(0);
+    const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
+    const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;
+    const staging = device.createBuffer({
+      size: copySize,
+      usage: MAP_READ | COPY_DST,
+    });
+    const enc = device.createCommandEncoder();
+    enc.copyBufferToBuffer(srcBuf, alignedOffset, staging, 0, copySize);
+    device.queue.submit([enc.finish()]);
+    const READ_MODE = typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1;
+    await staging.mapAsync(READ_MODE);
+    try {
+      const mapped = staging.getMappedRange(delta, reqSize);
+      return new Uint8Array(mapped).slice();
+    } finally {
+      try {
+        staging.unmap();
+      } catch {}
+      try {
+        staging.destroy();
+      } catch {}
+    }
+  }
+
   return {
     state,
     wgslCache,
     ready,
     shaderCompiler: typeof nagaCompile === "function" ? "naga" : "builtin",
     executeBatch,
+    readBuffer,
     getStats,
     destroy,
   };

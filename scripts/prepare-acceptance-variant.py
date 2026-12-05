@@ -1667,7 +1667,7 @@ def main() -> None:
                 if args.app_trace_spin:
                     x11_script = x11_script.replace(
                         'export WINEDEBUG="${WINEDEBUG:--all}"\n',
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\nexport FEX_WASM_TRACE_SPIN="${FEX_WASM_TRACE_SPIN:-1}"\n',
+                        'export WINEDEBUG="${WINEDEBUG:--all}"\ncase "${1:-}" in *explorer.exe*) export FEX_WASM_TRACE_SPIN=0 ;; *) export FEX_WASM_TRACE_SPIN=1 ;; esac\n',
                         1,
                     )
                 x11_file.write_text(x11_script, encoding="utf-8")

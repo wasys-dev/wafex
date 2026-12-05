@@ -213,6 +213,9 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_DRAW_FAIL=pixel\n")), "expected pixel verification diagnostic");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_STAGE=create_window")), "expected d3d11 create_window stage marker");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_STAGE=create_device")), "expected d3d11 create_device stage marker");
+    assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_STAGE=create_swapchain")), "expected d3d11 create_swapchain stage marker");
+    assert.ok(d3d11DrawBytes.includes(Buffer.from("D3D11CreateDevice")), "expected D3D11CreateDevice import/lookup");
+    assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_DRAW_FAIL=create_device hr=")), "expected create_device failure diagnostic");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_STAGE=present")), "expected d3d11 present stage marker");
     assert.ok(buildSrc.includes("sd.BufferDesc.Format = 87u;"), "expected DXGI_FORMAT_B8G8R8A8_UNORM (87u) swapchain format");
     assert.ok(buildSrc.includes("st_desc.Format = 87u;"), "expected DXGI_FORMAT_B8G8R8A8_UNORM (87u) staging format");

@@ -1124,3 +1124,42 @@ test("GpuServiceWorker init gpuTrace=true sets __fexGpuTrace and rate-limits gpu
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker handles buffer_readback RPC and notifies ctrl with -38 when unimplemented", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.OffscreenCanvas = undefined;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  globalThis.self = {
+    postMessage() {},
+    close() {},
+    onmessage: null,
+  };
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w256readback=${Date.now()}`);
+    const port = { onmessage: null, start() {}, close() {} };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port } });
+    assert.equal(typeof port.onmessage, "function");
+
+    const ctrl = new SharedArrayBuffer(16);
+    const ctrlView = new Int32Array(ctrl);
+    port.onmessage({
+      data: { op: "buffer_readback", ctxHandle: 1, bufferId: 10, offset: 0, size: 16, ctrl },
+    });
+    assert.equal(Atomics.load(ctrlView, 0), 1);
+    assert.equal(Atomics.load(ctrlView, 1), -38);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});

@@ -1435,3 +1435,11 @@ print(json.dumps({
   assert.equal(res.hasAttempts, true);
   assert.equal(res.hasHits, true);
 });
+
+test("build-private-code-arena-runtime.py routes gpuTrace, gpu_error, and gpu_trace to __fexDisplaySink", () => {
+  const script = fs.readFileSync(BUILD_SCRIPT, "utf8");
+  assert.match(script, /gpuWorkerUrl\.searchParams\.set\("gpuTrace", "1"\)/);
+  assert.match(script, /gpuServiceWorker\.postMessage\(\{ type: "init", gpuTrace: gpuTraceEnabled \}\)/);
+  assert.match(script, /message\.type === "gpu_error" \|\|\s*message\.type === "gpu_trace"/);
+  assert.match(script, /case "gpu_error":\s*case "gpu_trace":/);
+});

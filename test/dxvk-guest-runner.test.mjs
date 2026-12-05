@@ -307,3 +307,10 @@ test("dxvk-guest-runner.c registers d3d11-minigame profile and MINIGAME_FAIL mar
   );
   assert.ok(src.includes('"MINIGAME_FAIL"'));
 });
+
+test("dxvk-guest-runner.c preserves FEX_WASM_TRACE_SPIN when not debug_mode and logs WOW64-CHILD tids", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /setenv\("FEX_WASM_TRACE_SPIN",\s*"0",\s*0\)/);
+  assert.match(src, /dump_wow64_child_tids\(elapsed, app_pid\)/);
+  assert.match(src, /\[WOW64-CHILD t=%ds\] pid=%d tid=%d st=%c comm=%s stime=%llu d_stime=%llu/);
+});

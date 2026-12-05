@@ -501,6 +501,45 @@ function handleRpc(bridge, req, port) {
       case "submit":
         rc = fns.submit(req.ctxHandle, req.writeOffset, req.flags);
         break;
+      case "buffer_readback": {
+        const readbackFn =
+          typeof fns?.buffer_readback === "function"
+            ? () => fns.buffer_readback(req.ctxHandle, req.bufferId, req.offset ?? 0, req.size ?? 0, req.dstPtr ?? 0, req.memory)
+            : typeof bridge?.readBuffer === "function"
+              ? () => bridge.readBuffer(req.bufferId, req.offset ?? 0, req.size ?? 0, req.dstPtr ?? 0, req.memory)
+              : null;
+        if (!readbackFn) {
+          rc = -38;
+          break;
+        }
+        Promise.resolve()
+          .then(readbackFn)
+          .then((result) => {
+            if (typeof result === "number") {
+              notifyCtrl(ctrl, result);
+              return;
+            }
+            if (result instanceof Uint8Array && req.memory?.buffer && (req.dstPtr >>> 0) > 0) {
+              const dst = new Uint8Array(req.memory.buffer, req.dstPtr >>> 0, result.byteLength);
+              dst.set(result);
+              notifyCtrl(ctrl, result.byteLength);
+              return;
+            }
+            if (result instanceof Uint8Array && port) {
+              const copy = result.slice();
+              port.postMessage({ type: "buffer_readback_done", id: req.id, data: copy }, [copy.buffer]);
+              notifyCtrl(ctrl, copy.byteLength);
+              return;
+            }
+            notifyCtrl(ctrl, result ? 0 : -2);
+          })
+          .catch((err) => {
+            console.warn("[fex-gpu-service] buffer_readback error:", err);
+            postGpuError(`buffer_readback error: ${err?.message || String(err)}`, uncapturedErrorCount);
+            notifyCtrl(ctrl, -22);
+          });
+        return;
+      }
       case "context_create":
         rc = fns.context_create(
           req.dispHandle,

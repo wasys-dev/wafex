@@ -1374,6 +1374,55 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("gpu_errors=1", table)
         self.assertIn("gpu_trace=3", table)
 
+    def test_gpu_present_pixel_samples_extraction_and_summary(self) -> None:
+        samples = MOD.extract_gpu_present_pixel_samples(
+            'other\n[fex-gpu-present-px] {"present":1,"w":640,"h":480,"nonZero":1024,"centerRgba":[16,32,64,255]}\n'
+            '[fex-gpu-present-px] raw-fallback\n'
+        )
+        self.assertEqual(len(samples), 2)
+        self.assertEqual(samples[0]["present"], 1)
+        self.assertEqual(samples[0]["nonZero"], 1024)
+        self.assertEqual(samples[1], "[fex-gpu-present-px] raw-fallback")
+
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "canvas_non_zero": 4096,
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                        "gpu_presents_delta": 2,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "pixel_check": {"ok": True, "nonBgCount": 512},
+                        "minigame_frame_diff": {"ok": True, "differingPixels": 200, "readyNonZero": 500, "inputChangedNonZero": 520, "width": 64, "height": 64},
+                        "console_text": (
+                            "MINIGAME_READY_OK\n"
+                            '[fex-gpu-present-px] {"present":1,"w":640,"h":480,"nonZero":2048,"centerRgba":[0,255,0,255]}\n'
+                            "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                            "MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff00ff00,changed:1\n"
+                            "MINIGAME_FRAME_STATE=px:0.20,py:0.00,score:1\n"
+                            "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
+                            "MINIGAME_EXIT_OK\n"
+                        ),
+                    }
+                ],
+            },
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+            require_gpu_presents=None,
+            mode="accept",
+            profile="d3d11-minigame",
+        )
+        self.assertTrue(ok, fails)
+        self.assertEqual(
+            summary.get("gpu_present_pixel_samples"),
+            [{"present": 1, "w": 640, "h": 480, "nonZero": 2048, "centerRgba": [0, 255, 0, 255]}],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -933,6 +933,26 @@ function setupDisplayBridge(
       try {
         c2d?.clearRect(0, 0, canvas.width, canvas.height);
         c2d?.drawImage(msg.bitmap, 0, 0);
+        if (c2d && gpuRoundPresents < 5 && canvas.width > 0 && canvas.height > 0) {
+          try {
+            const imgData = c2d.getImageData(0, 0, canvas.width, canvas.height);
+            const px = imgData.data;
+            let nonZero = 0;
+            for (let i = 0; i < px.length; i += 4) {
+              if (px[i] !== 0 || px[i + 1] !== 0 || px[i + 2] !== 0 || px[i + 3] !== 0) {
+                nonZero++;
+              }
+            }
+            const cx = Math.floor(canvas.width / 2);
+            const cy = Math.floor(canvas.height / 2);
+            const ci = (cy * canvas.width + cx) * 4;
+            const centerRgba = [px[ci] ?? 0, px[ci + 1] ?? 0, px[ci + 2] ?? 0, px[ci + 3] ?? 0];
+            console.log(
+              "[fex-gpu-present-px]",
+              JSON.stringify({ present: gpuRoundPresents + 1, w: canvas.width, h: canvas.height, nonZero, centerRgba }),
+            );
+          } catch {}
+        }
       } finally {
         msg.bitmap?.close?.();
       }

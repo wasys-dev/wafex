@@ -137,6 +137,8 @@ RE_FEX_SIGMASK = re.compile(
 RE_WATCHDOG_PROC = re.compile(
     r"\[WATCHDOG-PROC\s+t=(\d+)s\]\s+pid=(\d+)\s+ppid=(\d+)\s+comm=(.+?)\s+state=([^\s]+)\s+stime=(\d+)"
 )
+RE_WOW64_CHILD = re.compile(r"\[WOW64-CHILD\s+t=(\d+)s\]\s*(.*)")
+RE_GPU_PRESENT_PX = re.compile(r"\[fex-gpu-present-px\]\s*(\{.*\})")
 RE_TID_LAUNCHER = re.compile(r"\[TID\b[^\]]*\]\s*(.*)")
 RE_WINE_LOADDLL = re.compile(r"\b[0-9a-fA-F]{4}:trace:loaddll:[^\s:]+\s+(.*)")
 RE_WINE_LOADDLL_PATH = re.compile(r'(?:L)?"([^"]+)"')
@@ -572,6 +574,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     gpu_errors_counts: dict[str, int] = defaultdict(int)
     gpu_error_total = 0
     gpu_trace_lines: list[str] = []
+    wow64_child_liveness: list[dict[str, Any]] = []
+    gpu_present_pixel_samples: list[dict[str, Any]] = []
     seen_minigame_telemetry = False
     sigmask_processes = 0
     sigmask_lazy_skipped = 0
@@ -612,9 +616,13 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "pe_noop",
         "pe_win_pre_createwin",
         "pe_win_user32_load",
-        "pe_win_post_user32",
+        "pe_win_window_create",
         "pe_win_post_createwin",
     )
+    app_sample_hits = 0
+    explorer_sample_hits = 0
+    app_slow_sys_hits = 0
+    explorer_slow_sys_hits = 0
     current_split_phase = "explorer"
     split_phase_stats: dict[str, dict[str, Any]] = {
         phase: {
@@ -1114,7 +1122,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if split_win_user32_loaded_ts_s is None and ts_s is not None:
                 split_win_user32_loaded_ts_s = ts_s
             if current_split_phase in ("explorer", "pe_noop", "pe_win_pre_createwin", "pe_win_user32_load"):
-                current_split_phase = "pe_win_post_user32"
+                current_split_phase = "pe_win_window_create"
             seen_startup_split = True
         if RE_SPLIT_WIN_CREATEWIN_OK.search(line):
             split_win_createwin_ok = True
@@ -1241,12 +1249,23 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             nr_entry["count"] += 1
             if ms > nr_entry["max_ms"]:
                 nr_entry["max_ms"] = ms
-            if current_split_phase in split_phase_stats:
-                ps = split_phase_stats[current_split_phase]
-                ps["slow_sys_count"] += 1
-                ps["slow_sys_ms"] += ms
-                ps["slow_sys_by_nr"][sys_num] += ms
-                ps["slow_sys_by_mod"][mod] += ms
+            if "[EXPLORER]" in line:
+                explorer_slow_sys_hits += 1
+                if current_split_phase != "post_split":
+                    ps = split_phase_stats["explorer"]
+                    ps["slow_sys_count"] += 1
+                    ps["slow_sys_ms"] += ms
+                    ps["slow_sys_by_nr"][sys_num] += ms
+                    ps["slow_sys_by_mod"][mod] += ms
+            else:
+                if "[APP]" in line:
+                    app_slow_sys_hits += 1
+                if current_split_phase in split_phase_stats:
+                    ps = split_phase_stats[current_split_phase]
+                    ps["slow_sys_count"] += 1
+                    ps["slow_sys_ms"] += ms
+                    ps["slow_sys_by_nr"][sys_num] += ms
+                    ps["slow_sys_by_mod"][mod] += ms
             continue
 
         if m := RE_SPIN_SYS.search(line):
@@ -1296,12 +1315,23 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                                 }
                             )
                     last_sample_by_tid[tid] = (cur_steps, cur_sys_cnt)
-            if current_split_phase in split_phase_stats:
-                ps = split_phase_stats[current_split_phase]
-                ps["sample_hits"] += 1
-                ps["sample_dt_ms"] += dt_ms
-                ps["sample_by_mod"][mod]["hits"] += 1
-                ps["sample_by_mod"][mod]["dt_ms"] += dt_ms
+            if "[EXPLORER]" in line:
+                explorer_sample_hits += 1
+                if current_split_phase != "post_split":
+                    ps = split_phase_stats["explorer"]
+                    ps["sample_hits"] += 1
+                    ps["sample_dt_ms"] += dt_ms
+                    ps["sample_by_mod"][mod]["hits"] += 1
+                    ps["sample_by_mod"][mod]["dt_ms"] += dt_ms
+            else:
+                if "[APP]" in line:
+                    app_sample_hits += 1
+                if current_split_phase in split_phase_stats:
+                    ps = split_phase_stats[current_split_phase]
+                    ps["sample_hits"] += 1
+                    ps["sample_dt_ms"] += dt_ms
+                    ps["sample_by_mod"][mod]["hits"] += 1
+                    ps["sample_by_mod"][mod]["dt_ms"] += dt_ms
             continue
 
         if m := RE_THR.search(line):
@@ -1322,6 +1352,26 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             gpu_error_total += 1
         if m := RE_GPU_TRACE_LINE.search(line):
             gpu_trace_lines.append(m.group(1).strip())
+        if m := RE_WOW64_CHILD.search(line):
+            wkv = parse_kv_fields(m.group(2))
+            wow64_child_liveness.append(
+                {
+                    "t_s": int(m.group(1)),
+                    "pid": _safe_int(wkv.get("pid"), 0),
+                    "tid": _safe_int(wkv.get("tid"), 0),
+                    "st": wkv.get("st", "?"),
+                    "comm": wkv.get("comm", "?"),
+                    "stime": _safe_int(wkv.get("stime"), 0),
+                    "d_stime": _safe_int(wkv.get("d_stime"), 0),
+                }
+            )
+        if m := RE_GPU_PRESENT_PX.search(line):
+            try:
+                gpx = json.loads(m.group(1))
+                if isinstance(gpx, dict):
+                    gpu_present_pixel_samples.append(gpx)
+            except json.JSONDecodeError:
+                pass
         if m := RE_WGSL_GPU_WARN.search(line):
             wgsl_gpu_warnings += 1
         if RE_WASM_TRAP_HEADER.search(line):
@@ -1859,6 +1909,13 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     "unique_tids": sorted_tids,
                 },
             }
+        if "pe_win_window_create" in phase_breakdown:
+            phase_breakdown["pe_win_post_user32"] = phase_breakdown["pe_win_window_create"]
+        app_sample_warning = (
+            f"WARNING: 0 [APP] samples collected (explorer had {explorer_sample_hits} samples)"
+            if (app_sample_hits == 0 and explorer_sample_hits > 0)
+            else None
+        )
         code_cache_xref: dict[str, Any] = {}
         if isinstance(code_cache_by_round, dict):
             for r_key, r_val in code_cache_by_round.items():
@@ -1906,6 +1963,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "fail_markers": split_fail_markers,
             "phase_breakdown": phase_breakdown,
             "tid_breakdown": split_tid_breakdown,
+            "app_sample_hits": app_sample_hits,
+            "explorer_sample_hits": explorer_sample_hits,
+            "app_sample_warning": app_sample_warning,
             "code_cache_by_round": code_cache_xref or None,
         }
 
@@ -2081,6 +2141,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "canvas_live_samples": canvas_live_samples or None,
         "gpu_backend": gpu_backend,
         "gpu_trace_summary": summarize_gpu_trace_lines(gpu_trace_lines),
+        "wow64_child_liveness": wow64_child_liveness or None,
+        "gpu_present_pixel_samples": gpu_present_pixel_samples or None,
         "gpu_errors": (
             {
                 "total_count": gpu_error_total,
@@ -3183,6 +3245,31 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
         if gts.get("warning"):
             lines.append(f"- {gts['warning']}")
+    if report.get("wow64_child_liveness"):
+        wcl = report["wow64_child_liveness"]
+        lines += [
+            "",
+            f"### `[WOW64-CHILD]` Liveness ({len(wcl)})",
+            "| t_s | pid | tid | st | comm | stime | d_stime |",
+            "| ---: | ---: | ---: | --- | --- | ---: | ---: |",
+        ]
+        for row in wcl:
+            lines.append(
+                f"| {row['t_s']} | {row['pid']} | {row['tid']} | `{row['st']}` | `{row['comm']}` | {row['stime']} | {row['d_stime']} |"
+            )
+    if report.get("gpu_present_pixel_samples"):
+        gpx = report["gpu_present_pixel_samples"]
+        lines += [
+            "",
+            f"### GPU Present Pixel Samples ({len(gpx)})",
+            "| present | size | nonZero | centerRgba |",
+            "| ---: | --- | ---: | --- |",
+        ]
+        for row in gpx:
+            sz = f"{row.get('w')}x{row.get('h')}" if (row.get("w") is not None and row.get("h") is not None) else "-"
+            lines.append(
+                f"| {row.get('present', '-')} | {sz} | {row.get('nonZero', '-')} | `{row.get('centerRgba', '-')}` |"
+            )
     if report.get("canvas_live_samples"):
         cls_list = report["canvas_live_samples"]
         lines += [
@@ -3270,7 +3357,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 "pe_noop",
                 "pe_win_pre_createwin",
                 "pe_win_user32_load",
-                "pe_win_post_user32",
+                "pe_win_window_create",
                 "pe_win_post_createwin",
             ):
                 if phase not in pb:
@@ -3295,6 +3382,8 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 f"explorer=`{ex_tb.get('sample_hits', 0)} hits/{ex_tb.get('sample_dt_ms', 0)}ms sample, {ex_tb.get('slow_sys_count', 0)} cnt/{ex_tb.get('slow_sys_ms', 0)}ms slow_sys`, "
                 f"child=`{ch_tb.get('sample_hits', 0)} hits/{ch_tb.get('sample_dt_ms', 0)}ms sample, {ch_tb.get('slow_sys_count', 0)} cnt/{ch_tb.get('slow_sys_ms', 0)}ms slow_sys`"
             )
+        if sp.get("app_sample_warning"):
+            lines.append(f"- {sp['app_sample_warning']}")
         cc_xref = sp.get("code_cache_by_round")
         if isinstance(cc_xref, dict) and cc_xref:
             parts = [
