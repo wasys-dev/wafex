@@ -10436,3 +10436,38 @@ test("VulkanWebGPUExecutor 4x4 bgra8unorm VK_CMD_CLEAR_COLOR_IMAGE -> VK_CMD_COP
   }
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor handles high-bit uint32 handles (0x80000001+) without signed-32 truncation", () => {
+  const copyCalls = [];
+  const mockDev = {
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyTextureToTexture: (src, dst, size) => { copyCalls.push({ src, dst, size }); },
+      finish: () => ({}),
+    }),
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas: { width: 64, height: 64 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+    format: "bgra8unorm",
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 0x80000001, dispHandle: 1, width: 64, height: 64, format: 44, minImageCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 0x80000002, width: 64, height: 64, format: 44, mipLevels: 1, arrayLayers: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 0x80000002, r: 1, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 0x80000001, imageIndex: 0, srcImageId: 0x80000002, dispHandle: 1 },
+  ]);
+  assert.equal(copyCalls.length, 1);
+  assert.ok(ex.state.swapchains.has(0x80000001));
+  assert.ok(ex.state.images.has(0x80000002));
+  ex.destroy();
+});

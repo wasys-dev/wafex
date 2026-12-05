@@ -1313,9 +1313,9 @@ test("GpuServiceWorker swiftshader-readback handles non-256-aligned w=300,h=4, r
 
     assert.equal(createdTextures.length, 1);
     assert.deepEqual(createdTextures[0].size, [300, 4, 1]);
+    await new Promise((r) => setTimeout(r, 0));
     assert.equal(createdBuffers.length, 1);
     assert.equal(createdBuffers[0].size, 1280 * 4);
-    await new Promise((r) => setTimeout(r, 0));
     assert.equal(pendingMapResolvers.length, 1);
     pendingMapResolvers.shift()();
     await new Promise((r) => setTimeout(r, 20));
@@ -1363,9 +1363,9 @@ test("GpuServiceWorker swiftshader-readback handles non-256-aligned w=300,h=4, r
     port2.onmessage({ data: { op: "submit", ctxHandle: ctxHandle2, writeOffset: 16, flags: 0, ctrl } });
     assert.equal(createdTextures.length, 2);
     assert.deepEqual(createdTextures[1].size, [640, 480, 1]);
+    await new Promise((r) => setTimeout(r, 0));
     assert.equal(createdBuffers.length, 2);
     assert.equal(createdBuffers[1].size, 2560 * 480);
-    await new Promise((r) => setTimeout(r, 0));
     pendingMapResolvers.shift()();
     await new Promise((r) => setTimeout(r, 20));
     const bmps2 = posted.filter((m) => m.type === "gpu_frame_bitmap");
@@ -1493,5 +1493,131 @@ test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.read
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
     globalThis.OffscreenCanvas = origOffscreen;
     globalThis.fetch = origFetch;
+  }
+});
+
+test("GpuServiceWorker swiftshader-readback coalesces overlapping presents while preserving latest frame", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+  const origCreateImageBitmap = globalThis.createImageBitmap;
+  const origImageData = globalThis.ImageData;
+
+  const posted = [];
+  const createdBuffers = [];
+  const pendingMapResolvers = [];
+  let copyCount = 0;
+
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.ImageData = class MockImageData {
+    constructor(data, width, height) { this.data = data; this.width = width; this.height = height; }
+  };
+  globalThis.createImageBitmap = async (imgData) => ({
+    width: imgData.width, height: imgData.height, data: imgData.data, close() {},
+  });
+  globalThis.OffscreenCanvas = class MockOffscreenCanvas {
+    constructor() { this.width = 64; this.height = 64; }
+    getContext(kind) {
+      if (kind !== "webgpu") return null;
+      return { configure() {}, unconfigure() {}, getCurrentTexture() { return null; } };
+    }
+  };
+  const mockDevice = {
+    features: new Set(),
+    addEventListener() {},
+    removeEventListener() {},
+    destroy() {},
+    lost: new Promise(() => {}),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy() {} }),
+    createBuffer: (desc) => {
+      const buf = {
+        ...desc,
+        mapAsync: () => new Promise((resolve) => pendingMapResolvers.push(resolve)),
+        getMappedRange: (off, len) => new Uint8Array(len).fill(copyCount).buffer,
+        unmap() {},
+        destroy() {},
+      };
+      createdBuffers.push(buf);
+      return buf;
+    },
+    createCommandEncoder: () => ({
+      copyTextureToBuffer() { copyCount++; },
+      finish() { return {}; },
+    }),
+    queue: { submit() {} },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "rgba8unorm",
+        requestAdapter: async () => ({
+          features: new Set(),
+          info: { vendor: "google", architecture: "swiftshader", description: "swiftshader" },
+          requestDevice: async () => mockDevice,
+        }),
+      },
+    },
+  });
+  globalThis.self = {
+    postMessage(msg) { posted.push({ ...msg }); },
+    close() {},
+    onmessage: null,
+  };
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w264coalesce=${Date.now()}`);
+    const port = { onmessage: null, start() {}, close() {} };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port } });
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const hdr = new DataView(mem.buffer, 1024, 32);
+    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(8, 32, true);
+    hdr.setUint32(12, 4096 - 32, true);
+    const ctrl = new SharedArrayBuffer(16);
+    port.onmessage({
+      data: { op: "context_create", dispHandle: 1, cmdRingPtr: 1024n, cmdRingBytes: 4096, stagingPtr: 8192n, stagingBytes: 4096, memory: mem, ctrl },
+    });
+    const ctxHandle = Atomics.load(new Int32Array(ctrl), 1);
+
+    // Queue 3 back-to-back SWAP_BUFFERS while #1's mapAsync is pending.
+    const cmdView = new DataView(mem.buffer, 1024 + 32, 64);
+    for (let i = 0; i < 3; i++) {
+      cmdView.setUint16(i * 16 + 0, 15, true);
+      cmdView.setUint16(i * 16 + 2, 0, true);
+      cmdView.setUint32(i * 16 + 4, 16, true);
+      cmdView.setInt32(i * 16 + 8, 1, true);
+      cmdView.setUint32(i * 16 + 12, 0, true);
+    }
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 16, flags: 0, ctrl } });
+    await new Promise((r) => setTimeout(r, 0));
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 32, flags: 0, ctrl } });
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 48, flags: 0, ctrl } });
+
+    assert.equal(createdBuffers.length, 1, "coalescing must reuse 1 staging buffer without ephemeral allocs");
+    assert.equal(copyCount, 1, "overlapping presents must coalesce while mapAsync is in flight");
+    assert.equal(pendingMapResolvers.length, 1);
+
+    pendingMapResolvers.shift()();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(copyCount, 2, "latest pending frame must be read back after first completes");
+    assert.equal(pendingMapResolvers.length, 1);
+    pendingMapResolvers.shift()();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const bmps = posted.filter((m) => m.type === "gpu_frame_bitmap");
+    assert.equal(bmps.length, 2, "3 overlapping presents coalesce to first + latest (2 bitmaps)");
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+    globalThis.createImageBitmap = origCreateImageBitmap;
+    globalThis.ImageData = origImageData;
   }
 });
