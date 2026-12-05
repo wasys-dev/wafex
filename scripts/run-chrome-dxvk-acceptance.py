@@ -124,6 +124,8 @@ WOW64_MODE_MARKERS: dict[str, str] = {
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
 _DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64|SPLIT_WIN|MINIGAME)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
 _MINIGAME_FRAME_STATE_RE = re.compile(r"\bMINIGAME_FRAME_STATE=([^\s]+)")
+_MINIGAME_INPUT_DELTA_RE = re.compile(r"\bMINIGAME_INPUT_DELTA=([^\s]+)")
+_MINIGAME_PIXEL_CHANGE_RE = re.compile(r"\bMINIGAME_PIXEL_CHANGE=([01]|true|false)\b", re.IGNORECASE)
 
 
 def merge_console_texts(primary: str, extra: str) -> str:
@@ -172,6 +174,32 @@ def extract_minigame_frame_states(text: str) -> list[str]:
             if st:
                 states.append(st)
     return states
+
+
+def extract_minigame_input_deltas(text: str) -> list[str]:
+    """Extract ordered MINIGAME_INPUT_DELTA=<delta> tokens from console/log text."""
+    deltas: list[str] = []
+    for ln in text.splitlines():
+        if "DXVK_RUNNER_START" in ln:
+            continue
+        for m in _MINIGAME_INPUT_DELTA_RE.finditer(ln):
+            dt = m.group(1).strip()
+            if dt:
+                deltas.append(dt)
+    return deltas
+
+
+def extract_minigame_pixel_change(text: str) -> bool | None:
+    """Extract MINIGAME_PIXEL_CHANGE={0,1} boolean from console/log text."""
+    seen: list[bool] = []
+    for ln in text.splitlines():
+        if "DXVK_RUNNER_START" in ln:
+            continue
+        for m in _MINIGAME_PIXEL_CHANGE_RE.finditer(ln):
+            seen.append(m.group(1).lower() in ("1", "true"))
+    if not seen:
+        return None
+    return any(seen)
 _WINESERVER_EXITED_RE = re.compile(
     r"\bDXVK_WINESERVER_EXITED(?:\s+status=(-?\d+)(?:\s+phase=([A-Za-z0-9_-]+))?|=([^\s,;]+))?"
 )
@@ -1015,6 +1043,38 @@ def evaluate_acceptance(
                 top_text = f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}"
                 all_states.extend(extract_minigame_frame_states(top_text))
         summary["minigame_frame_states"] = list(dict.fromkeys(all_states))
+
+        all_deltas: list[str] = []
+        px_changes: list[bool] = []
+        if isinstance(rounds, list) and rounds:
+            for r in rounds:
+                if isinstance(r, dict):
+                    if isinstance(r.get("minigame_input_deltas"), list):
+                        all_deltas.extend(str(d).strip() for d in r["minigame_input_deltas"] if str(d).strip())
+                    else:
+                        all_deltas.extend(extract_minigame_input_deltas(str(r.get("console_text") or "")))
+                    if isinstance(r.get("minigame_pixel_change"), bool):
+                        px_changes.append(r["minigame_pixel_change"])
+                    else:
+                        r_pxc = extract_minigame_pixel_change(str(r.get("console_text") or ""))
+                        if r_pxc is not None:
+                            px_changes.append(r_pxc)
+        if not all_deltas:
+            if isinstance(payload.get("minigame_input_deltas"), list):
+                all_deltas.extend(str(d).strip() for d in payload["minigame_input_deltas"] if str(d).strip())
+            else:
+                top_text = f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}"
+                all_deltas.extend(extract_minigame_input_deltas(top_text))
+        if not px_changes:
+            if isinstance(payload.get("minigame_pixel_change"), bool):
+                px_changes.append(payload["minigame_pixel_change"])
+            else:
+                top_text = f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}"
+                t_pxc = extract_minigame_pixel_change(top_text)
+                if t_pxc is not None:
+                    px_changes.append(t_pxc)
+        summary["minigame_input_deltas"] = list(dict.fromkeys(all_deltas))
+        summary["minigame_pixel_change"] = any(px_changes) if px_changes else None
     eff_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
     if eff_ws_mode:
         summary["wineserver_mode"] = eff_ws_mode

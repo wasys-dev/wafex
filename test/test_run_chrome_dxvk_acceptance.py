@@ -611,6 +611,8 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                             "MINIGAME_READY_OK\n"
                             "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
                             "MINIGAME_FRAME_STATE=px:0.08,py:0.00,score:1\n"
+                            "MINIGAME_INPUT_DELTA=dx:0.08,dy:0.00,dscore:1\n"
+                            "MINIGAME_PIXEL_CHANGE=1\n"
                             "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
                             "MINIGAME_EXIT_OK\n"
                         ),
@@ -627,6 +629,8 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             pass_sum["minigame_frame_states"],
             ["px:0.00,py:0.00,score:0", "px:0.08,py:0.00,score:1"],
         )
+        self.assertEqual(pass_sum["minigame_input_deltas"], ["dx:0.08,dy:0.00,dscore:1"])
+        self.assertTrue(pass_sum["minigame_pixel_change"])
 
         fail_ok, fail_reasons, _ = MOD.evaluate_acceptance(
             {

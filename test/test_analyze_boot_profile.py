@@ -2627,6 +2627,40 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `/usr/share/fonts/truetype/dejavu` | 3 |", md)
         self.assertIn("| `/usr/share/fonts/truetype/liberation` | 1 |", md)
 
+    def test_minigame_frame_state_input_delta_pixel_change_and_minigame_ok(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 15.900s] [APP] DXVK_RUNNER_START profile=d3d11-minigame marker=MINIGAME_FRAME_STATE=ignored",
+                    "[+ 16.000s] [APP] MINIGAME_READY_OK",
+                    "[+ 16.010s] [APP] MINIGAME_FRAME_STATE=px:-0.35,py:-0.55,score:0",
+                    "[+ 16.400s] [APP] MINIGAME_FRAME_STATE=px:-0.23,py:-0.55,score:0",
+                    "[+ 16.401s] [APP] MINIGAME_INPUT_DELTA=dx:0.12,dy:0.00,dscore:0",
+                    "[+ 16.402s] [APP] MINIGAME_PIXEL_CHANGE=1",
+                    "[+ 16.403s] [APP] MINIGAME_INPUT_CHANGED_FRAME_OK",
+                    "[+ 16.900s] [APP] MINIGAME_OK",
+                    "[+ 16.901s] [APP] MINIGAME_EXIT_OK",
+                ]
+            )
+        )
+        mg = rep["minigame"]
+        self.assertIsNotNone(mg)
+        self.assertEqual(mg, rep["d3d11_minigame"])
+        self.assertTrue(mg["ok"])
+        self.assertTrue(mg["minigame_ok"])
+        self.assertEqual(mg["frame_states"], ["px:-0.35,py:-0.55,score:0", "px:-0.23,py:-0.55,score:0"])
+        self.assertEqual(mg["distinct_frame_states"], 2)
+        self.assertEqual(mg["input_deltas"], ["dx:0.12,dy:0.00,dscore:0"])
+        self.assertEqual(mg["pixel_changes"], [1])
+        self.assertTrue(mg["pixel_change"])
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### D3D11 Minigame Telemetry", md)
+        self.assertIn("minigame_ok: `True`", md)
+        self.assertIn("frame_states (2 distinct): `px:-0.35,py:-0.55,score:0, px:-0.23,py:-0.55,score:0`", md)
+        self.assertIn("input_deltas: `dx:0.12,dy:0.00,dscore:0`", md)
+        self.assertIn("pixel_change: `True` (samples: `1`)", md)
+
 
 if __name__ == "__main__":
     unittest.main()
