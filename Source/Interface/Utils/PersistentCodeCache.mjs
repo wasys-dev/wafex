@@ -498,7 +498,7 @@ export function createPersistentCodeCache({
       abiPrefix && !String(hash).startsWith(abiPrefix)
         ? toCacheKey(hash)
         : hash;
-    if (earlyKeys && mem.has(key)) {
+    if (mem.has(key)) {
       return false;
     }
     const entry = {
@@ -552,7 +552,7 @@ export function createPersistentCodeCache({
     }
     const beforeHydrated = hydratedEntries;
     hydrateDebug.deltaCount += rows.length;
-    const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
+    const earlyKeys = hydratedEntries === 0 && mem.size > 0 ? Array.from(mem.keys()) : null;
     const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
     const excessEnd = Math.max(0, rows.length - cap);
     let queuedDeletes = false;
@@ -630,7 +630,7 @@ export function createPersistentCodeCache({
       }
       return s;
     };
-    const earlyKeys = mem.size > 0 ? Array.from(mem.keys()) : null;
+    const earlyKeys = hydratedEntries === 0 && mem.size > 0 ? Array.from(mem.keys()) : null;
     const abiPrefix = expectedAbiKey ? `${expectedAbiKey}:` : "";
     let expectedAbiBytes = null;
     if (expectedAbiKey.length > 0) {
@@ -716,7 +716,7 @@ export function createPersistentCodeCache({
         abiPrefix && !hash.startsWith(abiPrefix)
           ? toCacheKey(hash)
           : hash;
-      if (earlyKeys && mem.has(key)) {
+      if (mem.has(key)) {
         skippedEarly++;
         continue;
       }
@@ -740,7 +740,8 @@ export function createPersistentCodeCache({
       addedFromPacked++;
     }
     if (addedFromPacked === 0 && !hydrateDebug.skipReason) {
-      hydrateDebug.skipReason = skippedEarly === rowCount ? "all_early_keys" : "no_entries_added";
+      const keptRows = rowCount - excessEnd;
+      hydrateDebug.skipReason = skippedEarly >= keptRows ? "all_early_keys" : "no_entries_added";
     }
     finalizeHydration(earlyKeys, queuedDeletes);
   }
@@ -884,6 +885,7 @@ export function createPersistentCodeCache({
     Number.isFinite(rehydrateStaleMs) && rehydrateStaleMs > 0 ? rehydrateStaleMs : 15_000;
   let readySettled = false;
   let rehydrateInFlight = false;
+  let rehydratePending = false;
   let rehydrateGen = 0;
   let rehydrateStartedAt = 0;
   let rehydrateAttempts = 0;
@@ -920,7 +922,8 @@ export function createPersistentCodeCache({
     ) {
       return;
     }
-    if (misses !== 32 && misses !== 128 && (misses < 256 || (misses & 255) !== 0)) return;
+    const atCheckpoint = misses === 32 || misses === 128 || (misses >= 256 && (misses & 255) === 0);
+    if (!atCheckpoint && !rehydratePending) return;
     const needsMoreHydration =
       hydrateDebug.skipReason === "all_early_keys" ||
       hydratedEntries < 4096 ||
@@ -930,12 +933,17 @@ export function createPersistentCodeCache({
       hydrateDebug.sharedBufferBytes > 0 &&
       (hydrateDebug.rowCount || 0) >= 4096
     ) {
+      rehydratePending = false;
       return;
     }
     const nowTime = nowMs();
     if (rehydrateInFlight && nowTime - rehydrateStartedAt < staleRehydrateMs) {
+      if (atCheckpoint) {
+        rehydratePending = true;
+      }
       return;
     }
+    rehydratePending = false;
     rehydrateGen += 1;
     const gen = rehydrateGen;
     rehydrateInFlight = true;
@@ -1709,6 +1717,7 @@ export function createPersistentCodeCache({
     rehydrateAttempts = 0;
     rehydrateHits = 0;
     rehydrateInFlight = false;
+    rehydratePending = false;
     rehydrateGen += 1;
     rehydrateStartedAt = 0;
     sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
