@@ -24,9 +24,16 @@ uint64_t NegErrno(int Err) noexcept {
   return static_cast<uint64_t>(-static_cast<int64_t>(Err));
 }
 
+bool GuestRangeFits(uint64_t GuestAddr, size_t Bytes) noexcept {
+  return GuestAddr != 0 && GuestAddr <= UINTPTR_MAX && Bytes <= UINTPTR_MAX - GuestAddr;
+}
+
 bool CopyFromGuest(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddr, void* Dst, size_t Bytes) noexcept {
   if (Bytes == 0) {
     return true;
+  }
+  if (!GuestRangeFits(GuestAddr, Bytes)) {
+    return false;
   }
 #if defined(ARCHITECTURE_wasm64)
   auto* AddressSpace = Frame ? Frame->WasmAddressSpace : nullptr;
@@ -57,6 +64,9 @@ bool CopyFromGuest(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddr, void
 bool CopyToGuest(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddr, const void* Src, size_t Bytes) noexcept {
   if (Bytes == 0) {
     return true;
+  }
+  if (!GuestRangeFits(GuestAddr, Bytes)) {
+    return false;
   }
 #if defined(ARCHITECTURE_wasm64)
   auto* AddressSpace = Frame ? Frame->WasmAddressSpace : nullptr;
@@ -100,6 +110,9 @@ bool BindGuestRegion(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddr, si
   if (Bytes == 0) {
     Out.HostPtr = GuestAddr;
     return true;
+  }
+  if (!GuestRangeFits(GuestAddr, Bytes)) {
+    return false;
   }
 #if defined(ARCHITECTURE_wasm64)
   auto* AddressSpace = Frame ? Frame->WasmAddressSpace : nullptr;
@@ -250,6 +263,10 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
 
   int64_t Result = -ENOSYS;
   if (Nr == FEX_SYS_DISP_SURFACE_CREATE) {
+    if (Arg0 > UINT32_MAX || Arg1 > UINT32_MAX || Arg4 > UINT32_MAX) {
+      Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EINVAL);
+      return true;
+    }
     const uint32_t Width = static_cast<uint32_t>(Arg0);
     const uint32_t Height = static_cast<uint32_t>(Arg1);
     const uint32_t StrideBytes = static_cast<uint32_t>(Arg4);
@@ -269,9 +286,13 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
       return true;
     }
   } else if (Nr == FEX_SYS_GPU_CONTEXT_CREATE) {
+    if (Arg2 > UINT32_MAX || Arg4 > UINT32_MAX) {
+      Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EINVAL);
+      return true;
+    }
     const uint32_t CmdRingBytes = static_cast<uint32_t>(Arg2);
     const uint32_t StagingBytes = static_cast<uint32_t>(Arg4);
-    if (CmdRingBytes == 0) {
+    if (CmdRingBytes < sizeof(FexGpuCmdRingHeader)) {
       Frame->State.gregs[FEXCore::X86State::REG_RAX] = NegErrno(EINVAL);
       return true;
     }
@@ -369,11 +390,19 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
       break;
     }
     case FEX_SYS_GPU_SUBMIT: {
+      if (Arg1 > UINT32_MAX) {
+        Result = -EINVAL;
+        break;
+      }
       const int32_t Ctx = static_cast<int32_t>(Arg0);
       const uint32_t WriteOffset = static_cast<uint32_t>(Arg1);
       const uint32_t Flags = static_cast<uint32_t>(Arg2);
       auto It = g_gpu_contexts.find(Ctx);
       if (It != g_gpu_contexts.end()) {
+        if (WriteOffset > It->second.CmdRing.Bytes) {
+          Result = -EINVAL;
+          break;
+        }
         if (It->second.CmdRing.UsesShadow &&
             !CopyFromGuest(Frame, It->second.CmdRing.GuestAddr, It->second.CmdRing.Shadow.data(),
                            It->second.CmdRing.Bytes)) {
@@ -389,8 +418,10 @@ bool TryHandleGuiBridgeSyscall(FEXCore::Core::CpuStateFrame* Frame) noexcept {
       }
       Result = CallGpuSubmit(Ctx, WriteOffset, Flags);
       if (Result >= 0 && It != g_gpu_contexts.end() && It->second.CmdRing.UsesShadow) {
-        CopyToGuest(Frame, It->second.CmdRing.GuestAddr, It->second.CmdRing.Shadow.data(),
-                    sizeof(FexGpuCmdRingHeader));
+        if (!CopyToGuest(Frame, It->second.CmdRing.GuestAddr, It->second.CmdRing.Shadow.data(),
+                         sizeof(FexGpuCmdRingHeader))) {
+          Result = -EFAULT;
+        }
       }
       break;
     }
