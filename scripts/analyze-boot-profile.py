@@ -45,6 +45,8 @@ RE_MINIGAME_STAGE = re.compile(r"\bMINIGAME_STAGE=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_MINIGAME_FRAME_DIFF = re.compile(r"\b(?:MINIGAME_FRAME_DIFF|minigame_frame_diff):\s*(\{.*\})")
 RE_ACCEPTANCE_TABLE_MINIGAME_DIFF = re.compile(r"\bACCEPTANCE_TABLE\b.*\bminigame_diff=(\d+)\b")
 RE_GPU_BACKEND = re.compile(r"\bGPU_STATUS:.*\bgpu=(webgpu:.+?)(?=\s+(?:shader=|presents=|\(\d+x\d+\))|$)")
+RE_GPU_BACKEND_LIVE = re.compile(r"\bGPU_BACKEND_LIVE:\s*(.+?)\s*$")
+RE_GPU_PRESENT_BACKEND = re.compile(r"\bpresent#\d+\b.*\bbackend=(\S+)")
 RE_DXVK_CANVAS_LIVE = re.compile(r"\bDXVK_CANVAS_LIVE\s+phase=([^\s]+)\s+round=(\d+):\s*(\{.*\})")
 RE_WOW64_STAGE_TIMING = re.compile(r"\b(WOW64_(D3D9|D3D11)_STAGE)=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
@@ -78,8 +80,25 @@ RE_XWAYLAND_FATAL = re.compile(r"(?:Segmentation fault|Fatal server error|X conn
 RE_FEX_JIT_TRAP = re.compile(r"\[fex-jit-trap\]\s+(.*)")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
-RE_GPU_ERROR_LINE = re.compile(r"(?:\[fex-gpu-error\]|\[fex-gpu-service\]\s+uncapturederror:|GPU_ERROR_LIVE:)\s*(.+)")
-RE_GPU_TRACE_LINE = re.compile(r"(?:\[fex-gpu-trace\]|GPU_TRACE_LIVE:)\s*(.+)")
+RE_GPU_ERROR_LINE = re.compile(r"(\[fex-gpu-error\]|\[fex-gpu-service\]\s+uncapturederror:|GPU_ERROR_LIVE:)\s*(.+)")
+RE_GPU_TRACE_LINE = re.compile(r"(\[fex-gpu-trace\]|GPU_TRACE_LIVE:)\s*(.+)")
+
+
+def _dedup_paired_raw_and_live(raw_items: list[str], live_items: list[str]) -> list[str]:
+    if not raw_items:
+        return list(live_items)
+    if not live_items:
+        return list(raw_items)
+    remaining: dict[str, int] = defaultdict(int)
+    for item in raw_items:
+        remaining[item] += 1
+    merged = list(raw_items)
+    for item in live_items:
+        if remaining[item] > 0:
+            remaining[item] -= 1
+        else:
+            merged.append(item)
+    return merged
 
 
 def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
@@ -92,6 +111,11 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
     draws = 0
     copy_image_to_buffer = 0
     clear_color = 0
+    present_paths: dict[str, int] = defaultdict(int)
+    src_formats: dict[str, int] = defaultdict(int)
+    canvas_formats: dict[str, int] = defaultdict(int)
+    bitmap_valid_presents = 0
+    bitmap_invalid_presents = 0
     for entry in trace_lines:
         if "present" in entry or "VK_QUEUE_PRESENT" in entry:
             presents += 1
@@ -100,6 +124,17 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
                 src_zero_presents += 1
             if kv.get("dirty", "").lower() in ("false", "0"):
                 dirty_false_presents += 1
+            if kv.get("presentPath"):
+                present_paths[kv["presentPath"]] += 1
+            if kv.get("srcFmt"):
+                src_formats[kv["srcFmt"]] += 1
+            if kv.get("canvasFmt"):
+                canvas_formats[kv["canvasFmt"]] += 1
+            if "bitmapValid" in kv:
+                if kv["bitmapValid"].lower() in ("true", "1"):
+                    bitmap_valid_presents += 1
+                elif kv["bitmapValid"].lower() in ("false", "0"):
+                    bitmap_invalid_presents += 1
         if "beginRenderPass" in entry or "VK_CMD_BEGIN_RENDER_PASS" in entry:
             begin_render_pass += 1
         if re.search(r"\bdraw\b", entry) or "VK_CMD_DRAW" in entry:
@@ -117,6 +152,11 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
         "draws": draws,
         "copy_image_to_buffer": copy_image_to_buffer,
         "clear_color": clear_color,
+        "present_paths": dict(present_paths),
+        "src_formats": dict(src_formats),
+        "canvas_formats": dict(canvas_formats),
+        "bitmap_valid_presents": bitmap_valid_presents,
+        "bitmap_invalid_presents": bitmap_invalid_presents,
         "warning": (
             f"WARNING: VK_QUEUE_PRESENT with src=0 (count={src_zero_presents})"
             if src_zero_presents > 0
@@ -160,6 +200,8 @@ def build_black_frame_diagnosis(
             causes.append("presents_without_draws_or_clear")
         if (gpu_trace_summary.get("presents") or 0) == 0:
             causes.append("zero_vk_queue_presents")
+        if (gpu_trace_summary.get("bitmap_invalid_presents") or 0) > 0:
+            causes.append(f"bitmap_invalid_presents={gpu_trace_summary['bitmap_invalid_presents']}")
     if is_black_frame and not causes:
         causes.append("canvas_non_zero_is_0_no_gpu_errors")
     status = "BLACK_FRAME" if is_black_frame else ("NON_ZERO" if eff_non_zero is not None else "UNKNOWN")
@@ -175,6 +217,11 @@ def build_black_frame_diagnosis(
         "presents": gpu_trace_summary.get("presents", 0) if isinstance(gpu_trace_summary, dict) else None,
         "src_zero_presents": gpu_trace_summary.get("src_zero_presents", 0) if isinstance(gpu_trace_summary, dict) else None,
         "draws": gpu_trace_summary.get("draws", 0) if isinstance(gpu_trace_summary, dict) else None,
+        "present_paths": gpu_trace_summary.get("present_paths", {}) if isinstance(gpu_trace_summary, dict) else {},
+        "src_formats": gpu_trace_summary.get("src_formats", {}) if isinstance(gpu_trace_summary, dict) else {},
+        "canvas_formats": gpu_trace_summary.get("canvas_formats", {}) if isinstance(gpu_trace_summary, dict) else {},
+        "bitmap_valid_presents": gpu_trace_summary.get("bitmap_valid_presents", 0) if isinstance(gpu_trace_summary, dict) else 0,
+        "bitmap_invalid_presents": gpu_trace_summary.get("bitmap_invalid_presents", 0) if isinstance(gpu_trace_summary, dict) else 0,
         "present_pixel_samples_count": len(gpu_present_pixel_samples or []),
         "causes": causes,
         "summary": summary,
@@ -194,7 +241,8 @@ RE_WATCHDOG_PROC = re.compile(
     r"\[WATCHDOG-PROC\s+t=(\d+)s\]\s+pid=(\d+)\s+ppid=(\d+)\s+comm=(.+?)\s+state=([^\s]+)\s+stime=(\d+)"
 )
 RE_WOW64_CHILD = re.compile(r"\[WOW64-CHILD\s+t=(\d+)s\]\s*(.*)")
-RE_GPU_PRESENT_PX = re.compile(r"\[fex-gpu-present-px\]\s*(\{.*\})")
+RE_SPLIT_PROC = re.compile(r"\[SPLIT-PROC(?:\s+t=(\d+)s)?\]\s*(.*)")
+RE_GPU_PRESENT_PX = re.compile(r"(\[fex-gpu-present-px\]|GPU_PRESENT_PX_LIVE:)\s*(\{.*\})")
 RE_TID_LAUNCHER = re.compile(r"\[TID\b[^\]]*\]\s*(.*)")
 RE_WINE_LOADDLL = re.compile(r"\b[0-9a-fA-F]{4}:trace:loaddll:[^\s:]+\s+(.*)")
 RE_WINE_LOADDLL_PATH = re.compile(r'(?:L)?"([^"]+)"')
@@ -630,11 +678,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     minigame_stages: list[dict[str, Any]] = []
     minigame_frame_diff: dict[str, Any] | None = None
     canvas_live_samples: list[dict[str, Any]] = []
-    gpu_errors_counts: dict[str, int] = defaultdict(int)
-    gpu_error_total = 0
-    gpu_trace_lines: list[str] = []
+    gpu_errors_raw_lines: list[str] = []
+    gpu_errors_live_lines: list[str] = []
+    gpu_trace_raw_lines: list[str] = []
+    gpu_trace_live_lines: list[str] = []
     wow64_child_liveness: list[dict[str, Any]] = []
-    gpu_present_pixel_samples: list[dict[str, Any]] = []
+    split_proc_samples: list[dict[str, Any]] = []
+    gpu_present_px_raw_lines: list[str] = []
+    gpu_present_px_live_lines: list[str] = []
     seen_minigame_telemetry = False
     sigmask_processes = 0
     sigmask_lazy_skipped = 0
@@ -836,8 +887,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     if isinstance(parsed_acc.get("minigame_frame_diff"), dict):
                         minigame_frame_diff = dict(parsed_acc["minigame_frame_diff"])
                         seen_minigame_telemetry = True
-                    if isinstance(parsed_acc.get("gpu_trace"), list) and not gpu_trace_lines:
-                        gpu_trace_lines.extend(str(x) for x in parsed_acc["gpu_trace"])
+                    if isinstance(parsed_acc.get("gpu_trace"), list) and not gpu_trace_raw_lines and not gpu_trace_live_lines:
+                        gpu_trace_raw_lines.extend(str(x) for x in parsed_acc["gpu_trace"])
                     if isinstance(parsed_acc.get("canvas_non_zero"), int) and not isinstance(parsed_acc.get("canvas_non_zero"), bool):
                         acc_canvas_non_zero = parsed_acc["canvas_non_zero"]
             except json.JSONDecodeError:
@@ -1440,11 +1491,23 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if RE_UNCAPTURED_ERROR.search(line):
             uncaptured_errors += 1
         if m := RE_GPU_ERROR_LINE.search(line):
-            ge_msg = m.group(1).strip() or line.strip()
-            gpu_errors_counts[ge_msg] += 1
-            gpu_error_total += 1
+            ge_tag = m.group(1)
+            ge_msg = m.group(2).strip() or line.strip()
+            if ge_tag == "GPU_ERROR_LIVE:":
+                gpu_errors_live_lines.append(ge_msg)
+            else:
+                gpu_errors_raw_lines.append(ge_msg)
         if m := RE_GPU_TRACE_LINE.search(line):
-            gpu_trace_lines.append(m.group(1).strip())
+            gt_tag = m.group(1)
+            gt_msg = m.group(2).strip()
+            if gt_msg.startswith("[fex-gpu-trace]"):
+                gt_msg = gt_msg[len("[fex-gpu-trace]"):].strip()
+            if gt_tag == "GPU_TRACE_LIVE:":
+                gpu_trace_live_lines.append(gt_msg)
+            else:
+                gpu_trace_raw_lines.append(gt_msg)
+            if gpu_backend is None and (pbm := RE_GPU_PRESENT_BACKEND.search(gt_msg)):
+                gpu_backend = pbm.group(1).strip()
         if m := RE_WOW64_CHILD.search(line):
             wkv = parse_kv_fields(m.group(2))
             wow64_child_liveness.append(
@@ -1458,13 +1521,25 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     "d_stime": _safe_int(wkv.get("d_stime"), 0),
                 }
             )
+        if m := RE_SPLIT_PROC.search(line):
+            spkv = parse_kv_fields(m.group(2))
+            split_proc_samples.append(
+                {
+                    "ts_s": int(m.group(1)) if m.group(1) is not None else ts_s,
+                    "pid": _safe_int(spkv.get("pid"), 0) if "pid" in spkv else None,
+                    "comm": spkv.get("comm"),
+                    "wchan": spkv.get("wchan"),
+                    "fd0": spkv.get("fd0"),
+                    "raw": m.group(2).strip(),
+                }
+            )
         if m := RE_GPU_PRESENT_PX.search(line):
-            try:
-                gpx = json.loads(m.group(1))
-                if isinstance(gpx, dict):
-                    gpu_present_pixel_samples.append(gpx)
-            except json.JSONDecodeError:
-                pass
+            px_tag = m.group(1)
+            px_json = m.group(2).strip()
+            if px_tag == "GPU_PRESENT_PX_LIVE:":
+                gpu_present_px_live_lines.append(px_json)
+            else:
+                gpu_present_px_raw_lines.append(px_json)
         if m := RE_WGSL_GPU_WARN.search(line):
             wgsl_gpu_warnings += 1
         if RE_WASM_TRAP_HEADER.search(line):
@@ -1488,6 +1563,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             gpu_presents = int(pm.group(1))
         if bm := RE_GPU_BACKEND.search(line):
             gpu_backend = bm.group(1).strip()
+        elif blm := RE_GPU_BACKEND_LIVE.search(line):
+            if gpu_backend is None:
+                gpu_backend = blm.group(1).strip()
         if minigame_frame_diff is None and (tdm := RE_ACCEPTANCE_TABLE_MINIGAME_DIFF.search(line)):
             diff_px = int(tdm.group(1))
             minigame_frame_diff = {"differingPixels": diff_px, "ok": diff_px > 10}
@@ -2184,6 +2262,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             **lo_procs,
         }
 
+    gpu_errors_counts: dict[str, int] = defaultdict(int)
+    for ge_msg in _dedup_paired_raw_and_live(gpu_errors_raw_lines, gpu_errors_live_lines):
+        gpu_errors_counts[ge_msg] += 1
+    gpu_error_total = sum(gpu_errors_counts.values())
     gpu_errors_summary = (
         {
             "total_count": gpu_error_total,
@@ -2196,7 +2278,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if gpu_error_total > 0
         else None
     )
+    gpu_trace_lines = _dedup_paired_raw_and_live(gpu_trace_raw_lines, gpu_trace_live_lines)
     gpu_trace_summary_obj = summarize_gpu_trace_lines(gpu_trace_lines)
+    gpu_present_pixel_samples: list[dict[str, Any]] = []
+    for px_raw in _dedup_paired_raw_and_live(gpu_present_px_raw_lines, gpu_present_px_live_lines):
+        try:
+            gpx = json.loads(px_raw)
+            if isinstance(gpx, dict):
+                gpu_present_pixel_samples.append(gpx)
+        except json.JSONDecodeError:
+            pass
     eff_canvas_non_zero = acc_canvas_non_zero
     if eff_canvas_non_zero is None and canvas_live_samples:
         nz_vals = [int(c["nonZero"]) for c in canvas_live_samples if isinstance(c, dict) and c.get("nonZero") is not None]
@@ -2295,6 +2386,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "gpu_backend": gpu_backend,
         "gpu_trace_summary": gpu_trace_summary_obj,
         "wow64_child_liveness": wow64_child_liveness or None,
+        "split_proc_samples": split_proc_samples or None,
         "gpu_present_pixel_samples": gpu_present_pixel_samples or None,
         "black_frame_diagnosis": black_frame_diag,
         "gpu_errors": gpu_errors_summary,
@@ -3401,6 +3493,18 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
         if gts.get("warning"):
             lines.append(f"- {gts['warning']}")
+    if report.get("split_proc_samples"):
+        sps = report["split_proc_samples"]
+        lines += [
+            "",
+            f"### `[SPLIT-PROC]` Samples ({len(sps)})",
+            "| ts_s | pid | comm | wchan | fd0 |",
+            "| ---: | ---: | --- | --- | --- |",
+        ]
+        for row in sps:
+            lines.append(
+                f"| {row.get('ts_s', '-')} | {row.get('pid', '-')} | `{row.get('comm') or '-'}` | `{row.get('wchan') or '-'}` | `{row.get('fd0') or '-'}` |"
+            )
     if report.get("wow64_child_liveness"):
         wcl = report["wow64_child_liveness"]
         lines += [

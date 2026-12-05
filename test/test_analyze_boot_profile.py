@@ -3085,6 +3085,38 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### Black Frame Diagnosis", md)
         self.assertIn("status=BLACK_FRAME", md)
 
+    def test_paired_gpu_dedup_enriched_present_fields_backend_and_split_proc(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 5.000s] GPU_BACKEND_LIVE: webgpu:swiftshader",
+                    "[+ 5.100s] [fex-gpu-error] validation fail",
+                    "[+ 5.101s] GPU_ERROR_LIVE: validation fail",
+                    "[+ 5.200s] [fex-gpu-trace] present#1 backend=webgpu:swiftshader presentPath=copyTextureToTexture srcFmt=bgra8unorm canvasFmt=bgra8unorm bitmapValid=false",
+                    "[+ 5.201s] GPU_TRACE_LIVE: present#1 backend=webgpu:swiftshader presentPath=copyTextureToTexture srcFmt=bgra8unorm canvasFmt=bgra8unorm bitmapValid=false",
+                    '[+ 5.300s] [fex-gpu-present-px] {"present": 1, "w": 640, "h": 480, "nonZero": 0, "centerRgba": [0,0,0,255]}',
+                    '[+ 5.301s] GPU_PRESENT_PX_LIVE: {"present": 1, "w": 640, "h": 480, "nonZero": 0, "centerRgba": [0,0,0,255]}',
+                    "[+ 6.000s] [SPLIT-PROC] pid=85 comm=pe_win.exe wchan=pipe_read fd0=pipe:[12345]",
+                ]
+            )
+        )
+        self.assertEqual(rep["gpu_backend"], "webgpu:swiftshader")
+        self.assertEqual(rep["gpu_errors"]["total_count"], 1)
+        self.assertEqual(rep["gpu_trace_summary"]["total_entries"], 1)
+        self.assertEqual(rep["gpu_trace_summary"]["presents"], 1)
+        self.assertEqual(rep["gpu_trace_summary"]["present_paths"], {"copyTextureToTexture": 1})
+        self.assertEqual(rep["gpu_trace_summary"]["src_formats"], {"bgra8unorm": 1})
+        self.assertEqual(rep["gpu_trace_summary"]["canvas_formats"], {"bgra8unorm": 1})
+        self.assertEqual(rep["gpu_trace_summary"]["bitmap_invalid_presents"], 1)
+        self.assertEqual(len(rep["gpu_present_pixel_samples"]), 1)
+        self.assertIn("bitmap_invalid_presents=1", rep["black_frame_diagnosis"]["causes"])
+        self.assertEqual(rep["split_proc_samples"][0]["comm"], "pe_win.exe")
+        self.assertEqual(rep["split_proc_samples"][0]["wchan"], "pipe_read")
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### `[SPLIT-PROC]` Samples (1)", md)
+        self.assertIn("| 6.0 | 85 | `pe_win.exe` | `pipe_read` | `pipe:[12345]` |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
