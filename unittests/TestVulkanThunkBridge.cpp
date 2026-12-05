@@ -20,6 +20,30 @@
     }                                                                        \
   } while (0)
 
+struct ReadbackMockState {
+  uint32_t calls = 0;
+  uint32_t last_buffer_id = 0;
+  uint64_t last_offset = 0;
+  uint32_t last_size = 0;
+  uint8_t fill_byte = 0xAB;
+  int32_t rc = 0;
+};
+static ReadbackMockState g_readback_mock;
+
+extern "C" int32_t fex_gpu_buffer_readback(int32_t ctx_handle, uint32_t buffer_id, uint64_t offset,
+                                           uint64_t dst_ptr, uint32_t size_bytes) {
+  (void)ctx_handle;
+  ++g_readback_mock.calls;
+  g_readback_mock.last_buffer_id = buffer_id;
+  g_readback_mock.last_offset = offset;
+  g_readback_mock.last_size = size_bytes;
+  if (g_readback_mock.rc == 0 && dst_ptr != 0 && size_bytes > 0) {
+    std::memset(reinterpret_cast<void*>(static_cast<uintptr_t>(dst_ptr)),
+                g_readback_mock.fill_byte, size_bytes);
+  }
+  return g_readback_mock.rc;
+}
+
 namespace {
 
 struct DecodedVkCmd {
@@ -3362,6 +3386,108 @@ int main() {
     fex_vkGetImageMemoryRequirements2(dev, &imri, &imr2);
     CHECK(img_ded.prefersDedicatedAllocation == 0u);
     CHECK(img_ded.requiresDedicatedAllocation == 0u);
+  }
+
+  // Wave 260: gpu_written readback gating (CPU-only skips readback; GPU-written triggers readback)
+  {
+    VkDevice dev9 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev9) == VK_SUCCESS && dev9 != nullptr);
+    VkQueue queue9 = nullptr;
+    fex_vkGetDeviceQueue(dev9, 0u, 0u, &queue9);
+    CHECK(queue9 != nullptr);
+
+    VkImageCreateInfo ici9{};
+    ici9.imageType = 1u;  // VK_IMAGE_TYPE_2D
+    ici9.format = 44u;    // VK_FORMAT_B8G8R8A8_UNORM
+    ici9.extent = {4u, 4u, 1u};
+    ici9.mipLevels = 1u;
+    ici9.arrayLayers = 1u;
+    ici9.samples = 1u;
+    ici9.usage = 0x1u;    // TRANSFER_SRC
+    VkImage tex_img9 = nullptr;
+    CHECK(fex_vkCreateImage(dev9, &ici9, nullptr, &tex_img9) == VK_SUCCESS && tex_img9 != nullptr);
+
+    g_readback_mock = ReadbackMockState{};
+    VkBufferCreateInfo cpu_bci{};
+    cpu_bci.size = 64u;
+    cpu_bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    VkBuffer cpu_buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev9, &cpu_bci, nullptr, &cpu_buf) == VK_SUCCESS);
+
+    VkMemoryAllocateInfo cpu_mai{};
+    cpu_mai.allocationSize = 64u;
+    VkDeviceMemory cpu_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev9, &cpu_mai, nullptr, &cpu_mem) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev9, cpu_buf, cpu_mem, 0u) == VK_SUCCESS);
+    void* cpu_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev9, cpu_mem, 0u, 64u, 0u, &cpu_ptr) == VK_SUCCESS);
+    std::memset(cpu_ptr, 0x11, 64u);
+
+    VkFenceCreateInfo fci{};
+    fci.flags = 1u;  // signaled
+    VkFence fence = nullptr;
+    CHECK(fex_vkCreateFence(dev9, &fci, nullptr, &fence) == VK_SUCCESS);
+
+    // (a) CPU-only mapped buffer skips readback on vkWaitForFences / vkQueueWaitIdle
+    CHECK(fex_vkWaitForFences(dev9, 1u, &fence, VK_TRUE, 0ull) == VK_SUCCESS);
+    CHECK(fex_vkQueueWaitIdle(queue9) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 0u);
+
+    // Explicit invalidate (0x80000000u) forces readback even when gpu_written is false
+    void* inv_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev9, cpu_mem, 0u, 64u, 0x80000000u, &inv_ptr) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 1u);
+    CHECK(static_cast<const uint8_t*>(cpu_ptr)[0] == 0xAB);
+
+    // (b) GPU-written mapped buffer (vkCmdCopyImageToBuffer) triggers readback on vkWaitForFences & vkQueueWaitIdle
+    g_readback_mock = ReadbackMockState{};
+    g_readback_mock.fill_byte = 0xCD;
+    VkBufferCreateInfo gpu_bci{};
+    gpu_bci.size = 64u;
+    gpu_bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkBuffer gpu_buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev9, &gpu_bci, nullptr, &gpu_buf) == VK_SUCCESS);
+    VkDeviceMemory gpu_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev9, &cpu_mai, nullptr, &gpu_mem) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev9, gpu_buf, gpu_mem, 0u) == VK_SUCCESS);
+    void* gpu_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev9, gpu_mem, 0u, 64u, 0u, &gpu_ptr) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 0u);  // not yet gpu_written
+
+    VkCommandPool pool2 = nullptr;
+    VkCommandPoolCreateInfo cpci2{};
+    CHECK(fex_vkCreateCommandPool(dev9, &cpci2, nullptr, &pool2) == VK_SUCCESS);
+    VkCommandBuffer cmd2 = nullptr;
+    VkCommandBufferAllocateInfo cbai2{};
+    cbai2.commandPool = pool2;
+    cbai2.commandBufferCount = 1u;
+    CHECK(fex_vkAllocateCommandBuffers(dev9, &cbai2, &cmd2) == VK_SUCCESS);
+    VkCommandBufferBeginInfo cbbi2{};
+    CHECK(fex_vkBeginCommandBuffer(cmd2, &cbbi2) == VK_SUCCESS);
+    VkBufferImageCopy bic{};
+    bic.imageExtent = {4u, 4u, 1u};
+    fex_vkCmdCopyImageToBuffer(cmd2, tex_img9, 6u, gpu_buf, 1u, &bic);
+    CHECK(fex_vkEndCommandBuffer(cmd2) == VK_SUCCESS);
+
+    CHECK(fex_vkWaitForFences(dev9, 1u, &fence, VK_TRUE, 0ull) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 1u);
+    CHECK(g_readback_mock.last_size == 64u);
+    CHECK(static_cast<const uint8_t*>(gpu_ptr)[0] == 0xCD);
+    CHECK(static_cast<const uint8_t*>(gpu_ptr)[63] == 0xCD);
+
+    CHECK(fex_vkQueueWaitIdle(queue9) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 2u);
+
+    fex_vkDestroyCommandPool(dev9, pool2, nullptr);
+    fex_vkDestroyFence(dev9, fence, nullptr);
+    fex_vkUnmapMemory(dev9, gpu_mem);
+    fex_vkDestroyBuffer(dev9, gpu_buf, nullptr);
+    fex_vkFreeMemory(dev9, gpu_mem, nullptr);
+    fex_vkUnmapMemory(dev9, cpu_mem);
+    fex_vkDestroyBuffer(dev9, cpu_buf, nullptr);
+    fex_vkFreeMemory(dev9, cpu_mem, nullptr);
+    fex_vkDestroyImage(dev9, tex_img9, nullptr);
+    fex_vkDestroyDevice(dev9, nullptr);
   }
 
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
