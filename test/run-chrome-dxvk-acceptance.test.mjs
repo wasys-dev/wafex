@@ -2244,6 +2244,7 @@ test("run-chrome-dxvk-acceptance.py supports all wow64-probe modes (console/gui/
       ["d3d9-draw", "WOW64_D3D9_DRAW_OK"],
       ["d3d11-draw", "WOW64_D3D11_DRAW_OK"],
     ]) {
+      const isDraw = mode === "d3d9-draw" || mode === "d3d11-draw";
       const passJson = path.join(dir, `wow64-${mode}.json`);
       fs.writeFileSync(
         passJson,
@@ -2251,7 +2252,7 @@ test("run-chrome-dxvk-acceptance.py supports all wow64-probe modes (console/gui/
           result: "PASS",
           timed_out: false,
           stalled: false,
-          canvas_non_zero: 0,
+          canvas_non_zero: isDraw ? 256 : 0,
           page_errors: [],
           rounds: [
             {
@@ -2259,11 +2260,12 @@ test("run-chrome-dxvk-acceptance.py supports all wow64-probe modes (console/gui/
               result: "PASS",
               app_exit: 0,
               markers: [marker],
-              gpu_presents_delta: 0,
+              gpu_presents_delta: isDraw ? 1 : 0,
               machine_closed: true,
               timed_out: false,
               stalled: false,
               page_errors: [],
+              ...(isDraw ? { pixel_check: { ok: true, nonBgCount: 256 } } : {}),
               console_text: `${marker}\nDXVK_APP_EXIT=0\n::vm-test::pass\n`,
             },
           ],
@@ -2391,11 +2393,12 @@ test("run-chrome-dxvk-acceptance.py preserves multi-round codeCacheStats IDB/hit
             result: "PASS",
             app_exit: 0,
             markers: ["WOW64_D3D9_DRAW_OK"],
-            gpu_presents_delta: 0,
+            gpu_presents_delta: 1,
             machine_closed: true,
             timed_out: false,
             stalled: false,
             page_errors: [],
+            pixel_check: { ok: true, nonBgCount: 256 },
             console_text: "WOW64_D3D9_DRAW_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
             codeCacheStats: {
               hits: 20,
@@ -2412,11 +2415,12 @@ test("run-chrome-dxvk-acceptance.py preserves multi-round codeCacheStats IDB/hit
             result: "PASS",
             app_exit: 0,
             markers: ["WOW64_D3D9_DRAW_OK"],
-            gpu_presents_delta: 0,
+            gpu_presents_delta: 1,
             machine_closed: true,
             timed_out: false,
             stalled: false,
             page_errors: [],
+            pixel_check: { ok: true, nonBgCount: 256 },
             console_text: "WOW64_D3D9_DRAW_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
             codeCacheStats: {
               hits: 90,
@@ -2525,11 +2529,12 @@ test("run-chrome-dxvk-acceptance.py passes through --bcn and --dynamic-vb metada
             result: "PASS",
             app_exit: 0,
             markers: ["WOW64_D3D9_DRAW_OK"],
-            gpu_presents_delta: 0,
+            gpu_presents_delta: 1,
             machine_closed: true,
             timed_out: false,
             stalled: false,
             page_errors: [],
+            pixel_check: { ok: true, nonBgCount: 256 },
             console_text: "WOW64_D3D9_DRAW_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
             codeCacheStats: { hits: 10, misses: 90, stores: 90, entries: 90 },
           },
@@ -2538,11 +2543,12 @@ test("run-chrome-dxvk-acceptance.py passes through --bcn and --dynamic-vb metada
             result: "PASS",
             app_exit: 0,
             markers: ["WOW64_D3D9_DRAW_OK"],
-            gpu_presents_delta: 0,
+            gpu_presents_delta: 1,
             machine_closed: true,
             timed_out: false,
             stalled: false,
             page_errors: [],
+            pixel_check: { ok: true, nonBgCount: 256 },
             console_text: "WOW64_D3D9_DRAW_OK\nDXVK_APP_EXIT=0\n::vm-test::pass\n",
             codeCacheStats: { hits: 85, misses: 15, stores: 15, entries: 105 },
           },
@@ -4865,4 +4871,73 @@ print("WOW64_6_MODES_OK")
 `;
   const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
   assert.match(out, /WOW64_6_MODES_OK/);
+});
+
+test("run-chrome-dxvk-acceptance.py wow64-probe d3d9-draw/d3d11-draw fail on gpu_presents=0 or missing pixel evidence", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-wow64-strict-"));
+  try {
+    for (const [modeName, marker] of [
+      ["d3d9-draw", "WOW64_D3D9_DRAW_OK"],
+      ["d3d11-draw", "WOW64_D3D11_DRAW_OK"],
+    ]) {
+      const zeroPresentsJson = path.join(dir, `${modeName}-zero-presents.json`);
+      fs.writeFileSync(
+        zeroPresentsJson,
+        JSON.stringify({
+          result: "PASS",
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: [marker],
+              gpu_presents_delta: 0,
+              machine_closed: true,
+              page_errors: [],
+              pixel_check: { ok: true, nonBgCount: 256 },
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const resZero = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", zeroPresentsJson, "--profile", "wow64-probe", "--wow64-mode", modeName],
+        { encoding: "utf8" },
+      );
+      assert.equal(resZero.status, 1);
+      assert.match(resZero.stderr, /gpu_presents_delta=0 < required 1/);
+
+      const noPixelJson = path.join(dir, `${modeName}-no-pixel.json`);
+      fs.writeFileSync(
+        noPixelJson,
+        JSON.stringify({
+          result: "PASS",
+          page_errors: [],
+          rounds: [
+            {
+              round: 1,
+              result: "PASS",
+              app_exit: 0,
+              markers: [marker],
+              gpu_presents_delta: 1,
+              machine_closed: true,
+              page_errors: [],
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const resNoPx = spawnSync(
+        "python3",
+        [ACCEPTANCE_PY, "--self-test-eval", noPixelJson, "--profile", "wow64-probe", "--wow64-mode", modeName],
+        { encoding: "utf8" },
+      );
+      assert.equal(resNoPx.status, 1);
+      assert.match(resNoPx.stderr, /missing pixel evidence/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
