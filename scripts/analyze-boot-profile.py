@@ -36,6 +36,9 @@ RE_DXVK_TIMING = re.compile(
 RE_MILESTONE = re.compile(
     r"(?<!marker=)\b((?:DX11|DX9|AUDIO_PROBE|INPUT_PROBE|INPUT_KEY|INPUT_MOUSE|WOW64|MINIGAME)_(?:[A-Z0-9_]+_)?(?:OK|FAIL|STAGE))(?:=([^\s]+))?"
 )
+RE_MINIGAME_FRAME_STATE = re.compile(r"\bMINIGAME_FRAME_STATE=([^\s]+)")
+RE_MINIGAME_INPUT_DELTA = re.compile(r"\bMINIGAME_INPUT_DELTA=([^\s]+)")
+RE_MINIGAME_PIXEL_CHANGE = re.compile(r"\bMINIGAME_PIXEL_CHANGE=([01])\b")
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
 RE_INPUT_PROBE_READY = re.compile(r"\bINPUT_PROBE_READY\b")
@@ -430,6 +433,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wow64_fail_markers: list[str] = []
     wow64_stages: list[str] = []
     seen_wow64_telemetry = False
+    minigame_ok = False
     minigame_ready_ok = False
     minigame_ready_ts_s: float | None = None
     minigame_input_changed_frame_ok = False
@@ -437,6 +441,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     minigame_exit_ok = False
     minigame_exit_ts_s: float | None = None
     minigame_fail_markers: list[str] = []
+    minigame_frame_states: list[str] = []
+    minigame_input_deltas: list[str] = []
+    minigame_pixel_changes: list[int] = []
     seen_minigame_telemetry = False
     sigmask_processes = 0
     sigmask_lazy_skipped = 0
@@ -720,6 +727,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 if tok not in wow64_stages:
                     wow64_stages.append(tok)
                 seen_wow64_telemetry = True
+            elif name == "MINIGAME_OK":
+                minigame_ok = True
+                seen_minigame_telemetry = True
             elif name == "MINIGAME_READY_OK":
                 minigame_ready_ok = True
                 if minigame_ready_ts_s is None and ts_s is not None:
@@ -739,6 +749,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 tok = f"{name}={val}" if val is not None else name
                 if tok not in minigame_fail_markers:
                     minigame_fail_markers.append(tok)
+                seen_minigame_telemetry = True
+        if "DXVK_RUNNER_START" not in line:
+            for m in RE_MINIGAME_FRAME_STATE.finditer(line):
+                minigame_frame_states.append(m.group(1))
+                seen_minigame_telemetry = True
+            for m in RE_MINIGAME_INPUT_DELTA.finditer(line):
+                minigame_input_deltas.append(m.group(1))
+                seen_minigame_telemetry = True
+            for m in RE_MINIGAME_PIXEL_CHANGE.finditer(line):
+                minigame_pixel_changes.append(int(m.group(1)))
                 seen_minigame_telemetry = True
         if m := RE_FEX_SIGMASK.search(line):
             sigmask_processes += 1
@@ -1304,14 +1324,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
     d3d11_minigame_summary: dict[str, Any] | None = None
     if seen_minigame_telemetry:
+        distinct_frame_states = list(dict.fromkeys(minigame_frame_states))
         d3d11_minigame_summary = {
+            "minigame_ok": minigame_ok,
             "ready_ok": minigame_ready_ok,
             "input_changed_frame_ok": minigame_input_changed_frame_ok,
             "exit_ok": minigame_exit_ok,
             "ok": bool(
-                minigame_ready_ok
-                and minigame_input_changed_frame_ok
-                and minigame_exit_ok
+                (minigame_ok or (minigame_ready_ok and minigame_input_changed_frame_ok and minigame_exit_ok))
                 and not minigame_fail_markers
             ),
             "ready_ts_s": minigame_ready_ts_s,
@@ -1327,6 +1347,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 if (minigame_ready_ts_s is not None and minigame_exit_ts_s is not None)
                 else None
             ),
+            "frame_states": minigame_frame_states,
+            "distinct_frame_states": len(distinct_frame_states),
+            "input_deltas": minigame_input_deltas,
+            "pixel_changes": minigame_pixel_changes,
+            "pixel_change": any(v == 1 for v in minigame_pixel_changes),
             "fail_markers": minigame_fail_markers,
         }
 
@@ -1674,6 +1699,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "input_probe": input_probe_summary,
         "wow64_probe": wow64_probe_summary,
         "d3d11_minigame": d3d11_minigame_summary,
+        "minigame": d3d11_minigame_summary,
         "sigmask": (
             {
                 "processes": sigmask_processes,
@@ -2663,18 +2689,28 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- stages: `{', '.join(wp['stages'])}`")
         if wp.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(wp['fail_markers'])}`")
-    if report.get("d3d11_minigame"):
-        mg = report["d3d11_minigame"]
+    if report.get("minigame") or report.get("d3d11_minigame"):
+        mg = report.get("minigame") or report["d3d11_minigame"]
         lines += [
             "",
             "### D3D11 Minigame Telemetry",
-            f"- ok: `{mg.get('ok')}`, ready_ok: `{mg.get('ready_ok')}`, "
+            f"- ok: `{mg.get('ok')}`, minigame_ok: `{mg.get('minigame_ok')}`, ready_ok: `{mg.get('ready_ok')}`, "
             f"input_changed_frame_ok: `{mg.get('input_changed_frame_ok')}`, exit_ok: `{mg.get('exit_ok')}`",
         ]
         if mg.get("ready_to_input_changed_s") is not None or mg.get("ready_to_exit_s") is not None:
             lines.append(
                 f"- latencies_s: ready->input_changed=`{mg.get('ready_to_input_changed_s')}`, "
                 f"ready->exit=`{mg.get('ready_to_exit_s')}`"
+            )
+        if mg.get("frame_states"):
+            lines.append(
+                f"- frame_states ({mg.get('distinct_frame_states')} distinct): `{', '.join(mg['frame_states'])}`"
+            )
+        if mg.get("input_deltas"):
+            lines.append(f"- input_deltas: `{', '.join(mg['input_deltas'])}`")
+        if mg.get("pixel_changes"):
+            lines.append(
+                f"- pixel_change: `{mg.get('pixel_change')}` (samples: `{', '.join(str(x) for x in mg['pixel_changes'])}`)"
             )
         if mg.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(mg['fail_markers'])}`")
