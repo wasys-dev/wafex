@@ -37,7 +37,7 @@ AUDIO_NAMESPACE = "fex_audio_v1"
 AUDIO_IMPORTS = ("stream_open", "stream_write_notify", "stream_pause", "stream_close")
 AUDIO_SOURCES = ("AudioImports", "WebAudioPlayer")
 GPU_NAMESPACE = "fex_gpu_v1"
-GPU_IMPORTS = ("context_create", "context_destroy", "submit")
+GPU_IMPORTS = ("context_create", "context_destroy", "submit", "buffer_readback")
 GPU_SOURCES = ("GpuImports", "GpuServiceWorker", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
 
 
@@ -867,6 +867,7 @@ def patch_gpu_kernel(source):
       ["{GPU_NAMESPACE}", "context_create", [i, w, i, w, i], i],
       ["{GPU_NAMESPACE}", "context_destroy", [i], i],
       ["{GPU_NAMESPACE}", "submit", [i, i, i], i],
+      ["{GPU_NAMESPACE}", "buffer_readback", [i, i, w, w, i], i],
     );
   }}
 {anchor}''',
@@ -987,6 +988,22 @@ const retire_active_gpus = () => {
             context_destroy: (ctxHandle: number) => callGpuRpc({{ op: "context_destroy", ctxHandle }}),
             submit: (ctxHandle: number, writeOffset: number, flags: number) =>
               callGpuRpc({{ op: "submit", ctxHandle, writeOffset, flags }}),
+            buffer_readback: (
+              ctxHandle: number,
+              bufferId: number,
+              offset: bigint,
+              dstPtr: bigint,
+              sizeBytes: number,
+            ) =>
+              callGpuRpc({{
+                op: "buffer_readback",
+                ctxHandle,
+                bufferId,
+                offset,
+                dstPtr,
+                size: sizeBytes,
+                memory: context.memory,
+              }}),
           }};
         }} else {{
           const gpuBridge = createGpuImports({{
@@ -1027,6 +1044,16 @@ const retire_active_gpus = () => {
           (ctxHandle: number, writeOffset: number, flags: number) =>
             gpuImports().submit(ctxHandle, writeOffset, flags),
         ],
+        [
+          "buffer_readback",
+          (
+            ctxHandle: number,
+            bufferId: number,
+            offset: bigint,
+            dstPtr: bigint,
+            sizeBytes: number,
+          ) => gpuImports().buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes),
+        ],
       ]),
     );
 {anchor}''',
@@ -1052,6 +1079,13 @@ const retire_active_gpus = () => {
           context_destroy: (ctxHandle: number) => gpuImports().context_destroy(ctxHandle),
           submit: (ctxHandle: number, writeOffset: number, flags: number) =>
             gpuImports().submit(ctxHandle, writeOffset, flags),
+          buffer_readback: (
+            ctxHandle: number,
+            bufferId: number,
+            offset: bigint,
+            dstPtr: bigint,
+            sizeBytes: number,
+          ) => gpuImports().buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes),
         }},
       }} : {{}}),
 ''',
@@ -1209,6 +1243,7 @@ def patch_compiled_worker_js(worker_text):
         and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
         and ("createAudioImports({" not in worker_text or "sharedRegistrySab" in worker_text)
         and ("listen_endpoint(endpoint" not in worker_text or "fex_audio_registry_sab" in worker_text)
+        and ("gpuRpcImports" not in worker_text or "buffer_readback" in worker_text)
         and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
     ):
         return worker_text, False
@@ -2016,6 +2051,25 @@ const await_shared_code_cache_ready = async (mod) => {
         patched = re.sub(
             r"(audioBridge = createAudioImports\(\{\s*\n\s*memory: context\.memory,)",
             r"\1\n                    sharedRegistrySab: shared_audio_registry_sab,",
+            patched,
+            count=1,
+        )
+    if "gpuRpcImports" in patched and "buffer_readback" not in patched:
+        patched = re.sub(
+            r'(submit:\s*\([^)]*\)\s*=>\s*callGpuRpc\(\{\s*op:\s*"submit"[^}]*\}\),)',
+            r'\1\n                        buffer_readback: (ctxHandle, bufferId, offset, dstPtr, sizeBytes) => callGpuRpc({ op: "buffer_readback", ctxHandle, bufferId, offset, dstPtr, size: sizeBytes, memory: context.memory }),',
+            patched,
+            count=1,
+        )
+        patched = re.sub(
+            r'(\[\s*"submit",\s*\([^)]*\)\s*=>\s*gpuImports\(\)\.submit\([^)]*\),?\s*\],)',
+            r'\1\n            [\n                "buffer_readback",\n                (ctxHandle, bufferId, offset, dstPtr, sizeBytes) => gpuImports().buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes),\n            ],',
+            patched,
+            count=1,
+        )
+        patched = re.sub(
+            r'(submit:\s*\([^)]*\)\s*=>\s*gpuImports\(\)\.submit\([^)]*\),)',
+            r'\1\n                buffer_readback: (ctxHandle, bufferId, offset, dstPtr, sizeBytes) => gpuImports().buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes),',
             patched,
             count=1,
         )
