@@ -4941,3 +4941,86 @@ test("run-chrome-dxvk-acceptance.py wow64-probe d3d9-draw/d3d11-draw fail on gpu
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py d3d11-minigame requires >= 2 distinct MINIGAME_FRAME_STATE= states", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-acc-minigame-state-"));
+  try {
+    const passJson = path.join(dir, "minigame-pass.json");
+    fs.writeFileSync(
+      passJson,
+      JSON.stringify({
+        result: "PASS",
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+            gpu_presents_delta: 2,
+            machine_closed: true,
+            page_errors: [],
+            pixel_check: { ok: true, nonBgCount: 512 },
+            console_text: [
+              "MINIGAME_READY_OK",
+              "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0",
+              "MINIGAME_FRAME_STATE=px:0.10,py:0.00,score:1",
+              "MINIGAME_INPUT_CHANGED_FRAME_OK",
+              "MINIGAME_EXIT_OK",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const passRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", passJson, "--profile", "d3d11-minigame"],
+      { encoding: "utf8" },
+    );
+    assert.equal(passRes.status, 0, passRes.stderr);
+    const passSummary = JSON.parse(passRes.stdout);
+    assert.deepEqual(passSummary.minigame_frame_states, [
+      "px:0.00,py:0.00,score:0",
+      "px:0.10,py:0.00,score:1",
+    ]);
+
+    const sameStateJson = path.join(dir, "minigame-same-state.json");
+    fs.writeFileSync(
+      sameStateJson,
+      JSON.stringify({
+        result: "PASS",
+        page_errors: [],
+        rounds: [
+          {
+            round: 1,
+            result: "PASS",
+            app_exit: 0,
+            markers: ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+            gpu_presents_delta: 2,
+            machine_closed: true,
+            page_errors: [],
+            pixel_check: { ok: true, nonBgCount: 512 },
+            console_text: [
+              "MINIGAME_READY_OK",
+              "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0",
+              "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0",
+              "MINIGAME_INPUT_CHANGED_FRAME_OK",
+              "MINIGAME_EXIT_OK",
+            ].join("\n"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const sameRes = spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", sameStateJson, "--profile", "d3d11-minigame"],
+      { encoding: "utf8" },
+    );
+    assert.equal(sameRes.status, 1);
+    assert.match(sameRes.stderr, /requires >= 2 distinct MINIGAME_FRAME_STATE= states/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

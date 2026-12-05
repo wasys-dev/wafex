@@ -592,7 +592,7 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertFalse(MOD.has_input_probe_finished(["MINIGAME_READY_OK"], profile="d3d11-minigame"))
         self.assertTrue(MOD.has_input_probe_finished(["MINIGAME_EXIT_OK"], profile="d3d11-minigame"))
 
-        pass_ok, pass_fails, _ = MOD.evaluate_acceptance(
+        pass_ok, pass_fails, pass_sum = MOD.evaluate_acceptance(
             {
                 "result": "PASS",
                 "page_errors": [],
@@ -607,6 +607,13 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                         "page_errors": [],
                         "pixel_check": {"ok": True, "nonBgCount": 512},
                         "canvas_non_zero": 512,
+                        "console_text": (
+                            "MINIGAME_READY_OK\n"
+                            "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                            "MINIGAME_FRAME_STATE=px:0.08,py:0.00,score:1\n"
+                            "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
+                            "MINIGAME_EXIT_OK\n"
+                        ),
                     }
                 ],
             },
@@ -616,6 +623,10 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             profile="d3d11-minigame",
         )
         self.assertTrue(pass_ok, pass_fails)
+        self.assertEqual(
+            pass_sum["minigame_frame_states"],
+            ["px:0.00,py:0.00,score:0", "px:0.08,py:0.00,score:1"],
+        )
 
         fail_ok, fail_reasons, _ = MOD.evaluate_acceptance(
             {
@@ -630,6 +641,10 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                         "gpu_presents_delta": 1,
                         "machine_closed": True,
                         "page_errors": [],
+                        "console_text": (
+                            "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                            "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                        ),
                     }
                 ],
             },
@@ -643,6 +658,7 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("missing required marker: MINIGAME_INPUT_CHANGED_FRAME_OK", joined)
         self.assertIn("gpu_presents_delta=1 < required 2", joined)
         self.assertIn("missing pixel evidence", joined)
+        self.assertIn("requires >= 2 distinct MINIGAME_FRAME_STATE= states", joined)
 
 
 if __name__ == "__main__":
