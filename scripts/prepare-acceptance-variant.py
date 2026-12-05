@@ -74,6 +74,8 @@ WINESERVER_TARGET = "/usr/lib/wine/wineserver64"
 WINESERVER_BACKUP = "/usr/lib/wine/wineserver64.x86_64.bak"
 WINESERVER_WASM64_TARGET = "/usr/local/bin/wineserver-wasm64"
 WAYLAND_GUEST_THUNK_TARGET = "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0"
+LIBVULKAN_GUEST_TARGET = "/usr/lib/x86_64-linux-gnu/libvulkan.so.1"
+LIBVULKAN_HOST_TARGET = "/usr/local/lib/fex-emu/HostThunks/libvulkan-host.so"
 WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 WINE_USER_REG_TARGET = "/tmp/wineprefix/user.reg"
 WINE_SYSTEM_REG_TARGET = "/tmp/wineprefix/system.reg"
@@ -467,6 +469,30 @@ def validate_elf_shared_object(so_path: Path, flag: str) -> None:
     if magic != b"\x7fELF":
         raise ValueError(
             f"{flag} must be a valid ELF shared object (\\x7fELF): {so_path}"
+        )
+
+
+def validate_elf64_shared_object(so_path: Path, flag: str) -> None:
+    size = so_path.stat().st_size
+    if size == 0:
+        raise ValueError(f"{flag} is empty (0 bytes): {so_path}")
+    with so_path.open("rb") as f:
+        ident = f.read(6)
+    if len(ident) < 5 or ident[:4] != b"\x7fELF" or ident[4] != 2:
+        raise ValueError(
+            f"{flag} must be a valid ELF64 shared object (\\x7fELF class=2): {so_path}"
+        )
+
+
+def validate_wasm_or_elf_binary(bin_path: Path, flag: str) -> None:
+    size = bin_path.stat().st_size
+    if size == 0:
+        raise ValueError(f"{flag} is empty (0 bytes): {bin_path}")
+    with bin_path.open("rb") as f:
+        magic = f.read(4)
+    if magic not in (b"\x00asm", b"\x7fELF"):
+        raise ValueError(
+            f"{flag} must be a valid Wasm (\\0asm) or ELF binary: {bin_path}"
         )
 
 
@@ -1205,6 +1231,18 @@ def main() -> None:
         help="Optional guest Wayland thunk .so (or 'auto' for newest ../.swarm-tmp/libwayland-client.so.w*) to replace /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 (mode 0755).",
     )
     parser.add_argument(
+        "--libvulkan-guest",
+        type=Path,
+        default=None,
+        help=f"Optional guest libvulkan.so.1 (ELF64) to inject at {LIBVULKAN_GUEST_TARGET} (mode 0755).",
+    )
+    parser.add_argument(
+        "--libvulkan-host",
+        type=Path,
+        default=None,
+        help=f"Optional host libvulkan-host.so (Wasm \\0asm or ELF) to inject at {LIBVULKAN_HOST_TARGET} (mode 0755).",
+    )
+    parser.add_argument(
         "--wow64-deb",
         type=str,
         action="append",
@@ -1340,6 +1378,26 @@ def main() -> None:
                 raise ValueError(f"--wayland-guest-thunk must be a regular file: {wayland_thunk_src}")
             validate_elf_shared_object(wayland_thunk_src, "--wayland-guest-thunk")
         injections.append((wayland_thunk_src, WAYLAND_GUEST_THUNK_TARGET, "0100755"))
+
+    libvulkan_guest_src = None
+    if args.libvulkan_guest is not None:
+        if not args.libvulkan_guest.exists():
+            raise FileNotFoundError(f"--libvulkan-guest not found: {args.libvulkan_guest}")
+        libvulkan_guest_src = args.libvulkan_guest.resolve(strict=True)
+        if not libvulkan_guest_src.is_file():
+            raise ValueError(f"--libvulkan-guest must be a regular file: {libvulkan_guest_src}")
+        validate_elf64_shared_object(libvulkan_guest_src, "--libvulkan-guest")
+        injections.append((libvulkan_guest_src, LIBVULKAN_GUEST_TARGET, "0100755"))
+
+    libvulkan_host_src = None
+    if args.libvulkan_host is not None:
+        if not args.libvulkan_host.exists():
+            raise FileNotFoundError(f"--libvulkan-host not found: {args.libvulkan_host}")
+        libvulkan_host_src = args.libvulkan_host.resolve(strict=True)
+        if not libvulkan_host_src.is_file():
+            raise ValueError(f"--libvulkan-host must be a regular file: {libvulkan_host_src}")
+        validate_wasm_or_elf_binary(libvulkan_host_src, "--libvulkan-host")
+        injections.append((libvulkan_host_src, LIBVULKAN_HOST_TARGET, "0100755"))
 
     if args.input_probe_external:
         if args.profile is None:
@@ -1896,6 +1954,8 @@ def main() -> None:
         "runnerTimeoutSec": args.runner_timeout,
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,
         "waylandGuestThunk": str(wayland_thunk_src) if wayland_thunk_src is not None else None,
+        "libvulkanGuest": str(libvulkan_guest_src) if libvulkan_guest_src is not None else None,
+        "libvulkanHost": str(libvulkan_host_src) if libvulkan_host_src is not None else None,
         "includeWow64": include_wow64,
         "wow64StagedCount": wow64_staged_count,
         "dxvkX32Staged": dxvk_x32_staged,
