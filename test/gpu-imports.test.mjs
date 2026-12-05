@@ -2234,4 +2234,59 @@ test("GpuImports guards negative/4GiB-wraparound stagingBytes, cmdRingBytes, NaN
   assert.equal(api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256), -22);
   assert.equal(api.submit(ctx, 0, 0), -9);
   assert.equal(api.context_destroy(ctx), -9);
+  assert.equal(api.buffer_readback(ctx, 1, 0n, 4096n, 4), -9);
+});
+
+test("GpuImports fex_gpu_v1.buffer_readback copies backend bytes into guest memory and returns -38 when unsupported", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const dv = new DataView(memory.buffer);
+  const ringPtr = 1024;
+  const dataBytes = 128;
+  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
+  dv.setUint32(ringPtr + 0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(ringPtr + 4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(ringPtr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(ringPtr + 12, dataBytes, true);
+
+  const readCalls = [];
+  const gpu = createGpuImports({
+    memory,
+    backend: {
+      kind: "mock",
+      createContext() {},
+      destroyContext() {},
+      executeBatch() {},
+      readBuffer(bufferId, offset, size) {
+        readCalls.push({ bufferId, offset, size });
+        return new Uint8Array([0x33, 0x66, 0x99, 0xff]);
+      },
+    },
+  });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
+  assert.ok(ctx > 0);
+
+  const dstPtr = 4096n;
+  assert.equal(api.buffer_readback(ctx, 7, 16n, dstPtr, 4), 0);
+  assert.deepEqual(readCalls, [{ bufferId: 7, offset: 16, size: 4 }]);
+  assert.deepEqual(Array.from(new Uint8Array(memory.buffer, Number(dstPtr), 4)), [0x33, 0x66, 0x99, 0xff]);
+  assert.equal(api.buffer_readback(ctx, 7, 0n, dstPtr, 0), 0);
+  assert.equal(api.buffer_readback(ctx, 7, 0n, BigInt(memory.buffer.byteLength - 2), 4), -22);
+  assert.equal(api.buffer_readback(999, 7, 0n, dstPtr, 4), -9);
+  gpu.retire();
+
+  // Graceful -38 (-ENOSYS) when backend lacks readBuffer
+  const gpuNoReadback = createGpuImports({
+    memory,
+    backend: {
+      kind: "mock",
+      createContext() {},
+      destroyContext() {},
+      executeBatch() {},
+    },
+  });
+  const api2 = gpuNoReadback.imports.fex_gpu_v1;
+  const ctx2 = api2.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
+  assert.equal(api2.buffer_readback(ctx2, 7, 0n, dstPtr, 4), -38);
+  gpuNoReadback.retire();
 });

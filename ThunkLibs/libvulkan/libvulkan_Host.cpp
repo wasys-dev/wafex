@@ -345,20 +345,88 @@ static VkResult fexfn_impl_libvulkan_fex_vkAllocateMemory(VkDevice a, const VkMe
   return rc;
 }
 
+namespace {
+struct HostGuestMapEntry {
+  VkDevice device = nullptr;
+  VkDeviceMemory memory = nullptr;
+  uint64_t guest_ptr = 0;
+  VkDeviceSize offset = 0;
+  VkDeviceSize size = 0;
+  void* host_ptr = nullptr;
+};
+std::mutex g_host_guest_map_mutex;
+std::vector<HostGuestMapEntry> g_host_guest_maps;
+
+void SyncHostGuestMapsForDevice(VkDevice dev) {
+  std::vector<HostGuestMapEntry> snapshot;
+  {
+    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+    for (const auto& e : g_host_guest_maps) {
+      if ((!dev || e.device == dev) && e.guest_ptr != 0 && e.host_ptr != nullptr && e.size > 0) {
+        snapshot.push_back(e);
+      }
+    }
+  }
+  for (const auto& e : snapshot) {
+    (void)FEXWasmWriteThunkResult(e.guest_ptr, e.host_ptr, static_cast<size_t>(e.size));
+  }
+}
+} // namespace
+
 static VkResult fexfn_impl_libvulkan_fex_vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize d, VkFlags e, void** f) {
   if (!f) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  uint64_t guest_ptr = 0;
+  (void)FEXWasmReadThunkArguments(&guest_ptr, reinterpret_cast<uint64_t>(f), sizeof(guest_ptr));
   void* local_ptr = nullptr;
   const VkResult rc = ::fex_vkMapMemory(a, b, c, d, e, &local_ptr);
-  if (rc == VK_SUCCESS &&
-      !FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(f), &local_ptr, sizeof(local_ptr))) {
+  if (rc != VK_SUCCESS) {
+    return rc;
+  }
+  if ((e & 0x80000000u) != 0u) {
+    if (guest_ptr != 0 && local_ptr != nullptr && d > 0 && d != VK_WHOLE_SIZE) {
+      if (!FEXWasmWriteThunkResult(guest_ptr, local_ptr, static_cast<size_t>(d))) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+    }
+    return VK_SUCCESS;
+  }
+  if (guest_ptr != 0 && local_ptr != nullptr && d > 0 && d != VK_WHOLE_SIZE) {
+    {
+      std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+      bool updated = false;
+      for (auto& entry : g_host_guest_maps) {
+        if (entry.memory == b) {
+          entry.device = a;
+          entry.guest_ptr = guest_ptr;
+          entry.offset = c;
+          entry.size = d;
+          entry.host_ptr = local_ptr;
+          updated = true;
+          break;
+        }
+      }
+      if (!updated) {
+        g_host_guest_maps.push_back(HostGuestMapEntry{a, b, guest_ptr, c, d, local_ptr});
+      }
+    }
+    (void)FEXWasmWriteThunkResult(guest_ptr, local_ptr, static_cast<size_t>(d));
+  }
+  if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(f), &local_ptr, sizeof(local_ptr))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   return rc;
 }
 
 static void fexfn_impl_libvulkan_fex_vkUnmapMemory(VkDevice a, VkDeviceMemory b) {
+  {
+    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+    g_host_guest_maps.erase(
+        std::remove_if(g_host_guest_maps.begin(), g_host_guest_maps.end(),
+                       [b](const HostGuestMapEntry& entry) { return entry.memory == b; }),
+        g_host_guest_maps.end());
+  }
   ::fex_vkUnmapMemory(a, b);
 }
 
@@ -1090,11 +1158,19 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkQueueWaitIdle(VkQueue a) {
-  return ::fex_vkQueueWaitIdle(a);
+  const VkResult rc = ::fex_vkQueueWaitIdle(a);
+  if (rc == VK_SUCCESS) {
+    SyncHostGuestMapsForDevice(nullptr);
+  }
+  return rc;
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkDeviceWaitIdle(VkDevice a) {
-  return ::fex_vkDeviceWaitIdle(a);
+  const VkResult rc = ::fex_vkDeviceWaitIdle(a);
+  if (rc == VK_SUCCESS) {
+    SyncHostGuestMapsForDevice(a);
+  }
+  return rc;
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkEnumerateInstanceExtensionProperties(const char* a, uint32_t* b, VkExtensionProperties* c) {
@@ -1517,17 +1593,23 @@ static void fexfn_impl_libvulkan_fex_vkCmdCopyBufferToImage(VkCommandBuffer a, V
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkWaitForFences(VkDevice a, uint32_t b, const VkFence* c, VkBool32 d, uint64_t e) {
+  VkResult rc = VK_SUCCESS;
   if (b == 0) {
-    return ::fex_vkWaitForFences(a, 0, nullptr, d, e);
+    rc = ::fex_vkWaitForFences(a, 0, nullptr, d, e);
+  } else {
+    if (!c) return VK_ERROR_INITIALIZATION_FAILED;
+    VkFence stack_fences[16];
+    HostBuf<VkFence> heap_fences;
+    const VkFence* fences_ptr = ReadGuestArray(c, b, stack_fences, heap_fences);
+    if (!fences_ptr) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    rc = ::fex_vkWaitForFences(a, b, fences_ptr, d, e);
   }
-  if (!c) return VK_ERROR_INITIALIZATION_FAILED;
-  VkFence stack_fences[16];
-  HostBuf<VkFence> heap_fences;
-  const VkFence* fences_ptr = ReadGuestArray(c, b, stack_fences, heap_fences);
-  if (!fences_ptr) {
-    return VK_ERROR_INITIALIZATION_FAILED;
+  if (rc == VK_SUCCESS) {
+    SyncHostGuestMapsForDevice(a);
   }
-  return ::fex_vkWaitForFences(a, b, fences_ptr, d, e);
+  return rc;
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkResetFences(VkDevice a, uint32_t b, const VkFence* c) {
@@ -1726,6 +1808,13 @@ static void fexfn_impl_libvulkan_fex_vkDestroyCommandPool(VkDevice a, VkCommandP
 
 static void fexfn_impl_libvulkan_fex_vkFreeMemory(VkDevice a, VkDeviceMemory b, const void* c) {
   (void)c;
+  {
+    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+    g_host_guest_maps.erase(
+        std::remove_if(g_host_guest_maps.begin(), g_host_guest_maps.end(),
+                       [b](const HostGuestMapEntry& entry) { return entry.memory == b; }),
+        g_host_guest_maps.end());
+  }
   ::fex_vkFreeMemory(a, b, nullptr);
 }
 

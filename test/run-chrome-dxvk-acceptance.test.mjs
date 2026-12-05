@@ -5503,6 +5503,8 @@ assert "minigame_diff=240" in tbl, tbl
 assert "gpu_errors=2" in tbl, tbl
 px_samples = mod.extract_gpu_present_pixel_samples('[fex-gpu-present-px] {"present":1,"w":640,"h":480,"nonZero":512,"centerRgba":[16,32,64,255]}\\n')
 assert len(px_samples) == 1 and px_samples[0]["nonZero"] == 512, px_samples
+app_c, exp_c = mod.count_startup_split_samples("[EXPLORER] [fex-sample] a\\n[APP] [fex-sample] b\\n[APP] [fex-sample] c\\n")
+assert app_c == 2 and exp_c == 1, (app_c, exp_c)
 print("W254_TABLE_FIELDS_OK")
 `;
   const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });

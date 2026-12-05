@@ -3009,6 +3009,40 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### GPU Present Pixel Samples (1)", md)
         self.assertIn("| 1 | 640x480 | 1200 | `[32, 208, 96, 255]` |", md)
 
+    def test_user32_load_vs_window_create_comparison_table(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=10000",
+                    "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+                    "[+ 11.200s] [APP] [fex-sample] tid=10 hits=1 dt_ms=1200 mod=fontconfig.so",
+                    "[+ 11.300s] [APP] [fex-slow-sys] tid=10 sys=257 ms=700 mod=libc.so.6",
+                    "[+ 11.400s] [APP] [fex-slow-sys] tid=10 sys=35 ms=300 mod=win32u.dll",
+                    "[+ 12.200s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                    "[+ 12.400s] [APP] [fex-sample] tid=10 hits=1 dt_ms=650 mod=winex11.drv",
+                    "[+ 12.500s] [APP] [fex-slow-sys] tid=10 sys=232 ms=410 mod=winex11.drv",
+                    "[+ 12.800s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                ]
+            )
+        )
+        uvc = rep["startup_split"]["user32_vs_window_create"]
+        self.assertIsNotNone(uvc)
+        u_d = uvc["pe_win_user32_load"]
+        w_d = uvc["pe_win_window_create"]
+        self.assertEqual(u_d["total_sample_dt_ms"], 1200)
+        self.assertEqual(u_d["top_modules"][0]["module"], "fontconfig.so")
+        self.assertEqual(u_d["top_slow_syscalls"][0], {"sys": "257", "name": "openat", "ms": 700})
+        self.assertEqual(u_d["top_slow_syscalls"][1], {"sys": "35", "name": "nanosleep", "ms": 300})
+        self.assertEqual(w_d["total_sample_dt_ms"], 650)
+        self.assertEqual(w_d["top_modules"][0]["module"], "winex11.drv")
+        self.assertEqual(w_d["top_slow_syscalls"][0], {"sys": "232", "name": "epoll_wait", "ms": 410})
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("#### `pe_win_user32_load` vs `pe_win_window_create`", md)
+        self.assertIn("| total_sample_dt_ms | 1200ms (1 hits) | 650ms (1 hits) |", md)
+        self.assertIn("sys=257(openat):700ms, sys=35(nanosleep):300ms", md)
+        self.assertIn("sys=232(epoll_wait):410ms", md)
+
 
 if __name__ == "__main__":
     unittest.main()

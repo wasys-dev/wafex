@@ -194,6 +194,7 @@ X64_SYSCALL_NAMES: dict[str, str] = {
     "23": "select",
     "24": "sched_yield",
     "30": "shmat",
+    "35": "nanosleep",
     "39": "getpid",
     "44": "sendto",
     "45": "recvfrom",
@@ -1911,6 +1912,34 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             }
         if "pe_win_window_create" in phase_breakdown:
             phase_breakdown["pe_win_post_user32"] = phase_breakdown["pe_win_window_create"]
+        def _build_split_interval_summary(p_data: dict[str, Any] | None) -> dict[str, Any]:
+            p_data = p_data or {}
+            sm = p_data.get("sample") or {}
+            ss = p_data.get("slow_sys") or {}
+            by_sys = ss.get("by_sys") or {}
+            return {
+                "sample_hits": int(sm.get("hits") or 0),
+                "total_sample_dt_ms": int(sm.get("dt_ms") or 0),
+                "top_modules": list(sm.get("top_modules") or []),
+                "slow_sys_count": int(ss.get("count") or 0),
+                "total_slow_sys_ms": int(ss.get("total_ms") or 0),
+                "top_slow_syscalls": [
+                    {
+                        "sys": str(sys_nr),
+                        "name": syscall_name(str(sys_nr)),
+                        "ms": int(ms),
+                    }
+                    for sys_nr, ms in list(by_sys.items())[:5]
+                ],
+            }
+        user32_vs_window_create = (
+            {
+                "pe_win_user32_load": _build_split_interval_summary(phase_breakdown.get("pe_win_user32_load")),
+                "pe_win_window_create": _build_split_interval_summary(phase_breakdown.get("pe_win_window_create")),
+            }
+            if ("pe_win_user32_load" in phase_breakdown or "pe_win_window_create" in phase_breakdown)
+            else None
+        )
         app_sample_warning = (
             f"WARNING: 0 [APP] samples collected (explorer had {explorer_sample_hits} samples)"
             if (app_sample_hits == 0 and explorer_sample_hits > 0)
@@ -1962,6 +1991,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "pre_window_s": pre_window_s,
             "fail_markers": split_fail_markers,
             "phase_breakdown": phase_breakdown,
+            "user32_vs_window_create": user32_vs_window_create,
             "tid_breakdown": split_tid_breakdown,
             "app_sample_hits": app_sample_hits,
             "explorer_sample_hits": explorer_sample_hits,
@@ -3384,6 +3414,28 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             )
         if sp.get("app_sample_warning"):
             lines.append(f"- {sp['app_sample_warning']}")
+        uvc = sp.get("user32_vs_window_create")
+        if isinstance(uvc, dict) and uvc:
+            u_d = uvc.get("pe_win_user32_load") or {}
+            w_d = uvc.get("pe_win_window_create") or {}
+            def _fmt_uvc_mods(d: dict[str, Any]) -> str:
+                return ", ".join(f"{m['module']}({m['dt_ms']}ms)" for m in (d.get("top_modules") or [])[:3]) or "-"
+            def _fmt_uvc_syscalls(d: dict[str, Any]) -> str:
+                parts = []
+                for s in (d.get("top_slow_syscalls") or [])[:3]:
+                    nm = f"({s['name']})" if s.get("name") else ""
+                    parts.append(f"sys={s['sys']}{nm}:{s['ms']}ms")
+                return ", ".join(parts) or "-"
+            lines += [
+                "",
+                "#### `pe_win_user32_load` vs `pe_win_window_create`",
+                "| metric | `pe_win_user32_load` | `pe_win_window_create` |",
+                "| --- | --- | --- |",
+                f"| total_sample_dt_ms | {u_d.get('total_sample_dt_ms', 0)}ms ({u_d.get('sample_hits', 0)} hits) | {w_d.get('total_sample_dt_ms', 0)}ms ({w_d.get('sample_hits', 0)} hits) |",
+                f"| total_slow_sys_ms | {u_d.get('total_slow_sys_ms', 0)}ms ({u_d.get('slow_sys_count', 0)} cnt) | {w_d.get('total_slow_sys_ms', 0)}ms ({w_d.get('slow_sys_count', 0)} cnt) |",
+                f"| top_modules | {_fmt_uvc_mods(u_d)} | {_fmt_uvc_mods(w_d)} |",
+                f"| top_slow_syscalls | {_fmt_uvc_syscalls(u_d)} | {_fmt_uvc_syscalls(w_d)} |",
+            ]
         cc_xref = sp.get("code_cache_by_round")
         if isinstance(cc_xref, dict) and cc_xref:
             parts = [

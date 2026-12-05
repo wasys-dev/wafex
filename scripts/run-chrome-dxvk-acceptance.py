@@ -384,6 +384,54 @@ def extract_gpu_present_pixel_samples(text: str) -> list[object]:
                 pass
         samples.append(line)
     return samples
+
+
+def count_startup_split_samples(text: str) -> tuple[int, int]:
+    """Count [APP] and [EXPLORER] [fex-sample] lines in console/log text."""
+    app_count = 0
+    explorer_count = 0
+    for ln in text.splitlines():
+        if "[fex-sample]" not in ln:
+            continue
+        if "[APP]" in ln:
+            app_count += 1
+        elif "[EXPLORER]" in ln:
+            explorer_count += 1
+    return app_count, explorer_count
+
+
+def emit_live_gpu_console_lines(
+    line: str,
+    *,
+    gpu_trace: bool,
+    gpu_trace_lines: list[str],
+    log_f: object | None = None,
+) -> None:
+    """Print live GPU error/present-px/trace lines and mirror them to --log-path."""
+    emitted_to_log: list[str] = []
+    if any(tok in line for tok in _GPU_ERROR_TOKENS):
+        err_line = f"GPU_ERROR_LIVE: {line}"
+        print(err_line, file=sys.stderr, flush=True)
+        emitted_to_log.append(err_line)
+    if "[fex-gpu-present-px]" in line:
+        px_line = f"GPU_PRESENT_PX_LIVE: {line.strip()}"
+        print(px_line, flush=True)
+        emitted_to_log.append(px_line)
+    if "[fex-gpu-trace]" in line:
+        gpu_trace_lines.append(line.strip())
+        if gpu_trace:
+            if len(gpu_trace_lines) <= 80:
+                tr_line = f"GPU_TRACE_LIVE: {line.strip()}"
+                print(tr_line, flush=True)
+                emitted_to_log.append(tr_line)
+            elif len(gpu_trace_lines) == 81:
+                trunc_line = "GPU_TRACE_LIVE: ... truncated after 80 lines ..."
+                print(trunc_line, flush=True)
+                emitted_to_log.append(trunc_line)
+    if log_f is not None and emitted_to_log:
+        for out_ln in emitted_to_log:
+            log_f.write(out_ln + "\n")
+        log_f.flush()
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "DXVK_EXPLORER_READY",
@@ -1386,6 +1434,19 @@ def evaluate_acceptance(
     )
     if startup_split_summary is not None:
         summary["startup_split"] = startup_split_summary
+    if profile == "startup-split":
+        top_sample_text = f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}"
+        if top_sample_text.strip():
+            app_samples, explorer_samples = count_startup_split_samples(top_sample_text)
+        else:
+            round_sample_text = "\n".join(
+                f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
+                for r in (rounds if isinstance(rounds, list) else [])
+                if isinstance(r, dict)
+            )
+            app_samples, explorer_samples = count_startup_split_samples(round_sample_text)
+        summary["app_sample_count"] = app_samples
+        summary["explorer_sample_count"] = explorer_samples
     if profile == "wow64-probe":
         wow64_probe_summary = extract_wow64_probe_summary(
             "\n".join(
@@ -3336,17 +3397,12 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 if log_f is not None:
                     log_f.write(line + "\n")
                     log_f.flush()
-                if any(tok in line for tok in _GPU_ERROR_TOKENS):
-                    print(f"GPU_ERROR_LIVE: {line}", file=sys.stderr, flush=True)
-                if "[fex-gpu-present-px]" in line:
-                    print(f"GPU_PRESENT_PX_LIVE: {line.strip()}", flush=True)
-                if "[fex-gpu-trace]" in line:
-                    gpu_trace_lines.append(line.strip())
-                    if args.gpu_trace:
-                        if len(gpu_trace_lines) <= 80:
-                            print(f"GPU_TRACE_LIVE: {line.strip()}", flush=True)
-                        elif len(gpu_trace_lines) == 81:
-                            print("GPU_TRACE_LIVE: ... truncated after 80 lines ...", flush=True)
+                emit_live_gpu_console_lines(
+                    line,
+                    gpu_trace=bool(args.gpu_trace),
+                    gpu_trace_lines=gpu_trace_lines,
+                    log_f=log_f,
+                )
                 for milestone in extract_milestone_lines(line, time.monotonic() - live_start):
                     print(milestone, flush=True)
                 if profile_mismatch_error is None:
@@ -3615,6 +3671,11 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 xvfb_proc.kill()
                 xvfb_proc.wait()
         if log_f is not None:
+            if args.gpu_trace and len(gpu_trace_lines) > 80:
+                log_f.write(
+                    f"GPU_TRACE_LIVE_SUMMARY: total={len(gpu_trace_lines)} printed=80 truncated={len(gpu_trace_lines) - 80}\n"
+                )
+                log_f.flush()
             log_f.close()
         server.shutdown()
 

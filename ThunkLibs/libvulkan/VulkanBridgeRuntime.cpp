@@ -44,6 +44,26 @@ void WriteHostVkDebug(const char* buf, int n, size_t cap) {
 
 } // namespace
 
+#if defined(__wasm__)
+extern "C" {
+
+__attribute__((import_module("fex_gpu_v1"), import_name("buffer_readback")))
+int32_t fex_gpu_buffer_readback(int32_t ctx_handle, uint32_t buffer_id, uint64_t offset,
+                                uint64_t dst_ptr, uint32_t size_bytes);
+
+} // extern "C"
+#else
+static int32_t fex_gpu_buffer_readback(int32_t ctx_handle, uint32_t buffer_id, uint64_t offset,
+                                       uint64_t dst_ptr, uint32_t size_bytes) {
+  (void)ctx_handle;
+  (void)buffer_id;
+  (void)offset;
+  (void)dst_ptr;
+  (void)size_bytes;
+  return -38;
+}
+#endif
+
 #if !defined(__wasm__)
 extern "C" {
 
@@ -139,6 +159,7 @@ struct VkDevice_T {
   bool submitted_once = false;
   bool replaying = false;
   std::vector<ReplayRecord> replay_records;
+  std::vector<VkDeviceMemory_T*> mapped_memories;
 
   FexGpuCmdRingHeader* Header() noexcept {
     return reinterpret_cast<FexGpuCmdRingHeader*>(ring_storage.data());
@@ -1172,22 +1193,88 @@ VkResult fex_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* pAllo
   return VK_SUCCESS;
 }
 
+namespace {
+
+void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
+                             VkDeviceSize mem_offset, VkDeviceSize mem_size) {
+  if (!device || device->ctx_handle <= 0 || !memory || !memory->mapped || memory->data.empty() ||
+      mem_offset >= memory->data.size()) {
+    return;
+  }
+  const VkDeviceSize mem_end =
+      (mem_size == VK_WHOLE_SIZE)
+          ? static_cast<VkDeviceSize>(memory->data.size())
+          : std::min<VkDeviceSize>(memory->data.size(), mem_offset + mem_size);
+  if (mem_end <= mem_offset) {
+    return;
+  }
+  for (const auto& binding : memory->bound_buffers) {
+    VkBuffer buf = binding.buffer;
+    if (!buf || buf->id == 0 || buf->size == 0) {
+      continue;
+    }
+    const VkDeviceSize buf_end =
+        std::min<VkDeviceSize>(memory->data.size(), binding.offset + buf->size);
+    const VkDeviceSize start = std::max(mem_offset, binding.offset);
+    const VkDeviceSize end = std::min(mem_end, buf_end);
+    if (end <= start) {
+      continue;
+    }
+    const uint64_t buf_off = static_cast<uint64_t>(start - binding.offset);
+    const uint32_t sz = static_cast<uint32_t>(end - start);
+    const uint64_t dst_ptr =
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(memory->data.data() + start));
+    (void)fex_gpu_buffer_readback(device->ctx_handle, buf->id, buf_off, dst_ptr, sz);
+  }
+}
+
+void SyncDeviceCoherentReadbacks(VkDevice device) {
+  if (!device || device->ctx_handle <= 0) {
+    return;
+  }
+  std::lock_guard<std::recursive_mutex> lk(device->mu);
+  for (VkDeviceMemory memory : device->mapped_memories) {
+    if (memory && memory->mapped && !memory->data.empty()) {
+      SyncMemoryReadbackRange(device, memory, 0, static_cast<VkDeviceSize>(memory->data.size()));
+    }
+  }
+}
+
+} // namespace
+
 VkResult fex_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
                          VkDeviceSize size, VkFlags flags, void** ppData) {
-  (void)device;
-  (void)size;
-  (void)flags;
   if (!memory || !ppData || offset > memory->data.size()) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  if ((flags & 0x80000000u) != 0u) {
+    if (device) {
+      std::lock_guard<std::recursive_mutex> lk(device->mu);
+      SyncMemoryReadbackRange(device, memory, offset, size);
+    }
+    *ppData = memory->data.data() + offset;
+    return VK_SUCCESS;
+  }
   memory->mapped = true;
   memory->has_written_data = true;
+  if (device) {
+    std::lock_guard<std::recursive_mutex> lk(device->mu);
+    if (std::find(device->mapped_memories.begin(), device->mapped_memories.end(), memory) ==
+        device->mapped_memories.end()) {
+      device->mapped_memories.push_back(memory);
+    }
+    SyncMemoryReadbackRange(device, memory, offset, size);
+  }
   *ppData = memory->data.data() + offset;
   return VK_SUCCESS;
 }
 
 void fex_vkUnmapMemory(VkDevice device, VkDeviceMemory memory) {
-  (void)device;
+  if (device && memory) {
+    std::lock_guard<std::recursive_mutex> lk(device->mu);
+    auto& mm = device->mapped_memories;
+    mm.erase(std::remove(mm.begin(), mm.end(), memory), mm.end());
+  }
   if (memory) {
     memory->mapped = false;
   }
@@ -2220,18 +2307,22 @@ VkResult fex_vkQueueWaitIdle(VkQueue queue) {
   if (!queue || !queue->device) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  return (queue->device->SubmitLocked(FEX_GPU_SUBMIT_SYNC) < 0)
-             ? VK_ERROR_INITIALIZATION_FAILED
-             : VK_SUCCESS;
+  if (queue->device->SubmitLocked(FEX_GPU_SUBMIT_SYNC) < 0) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  SyncDeviceCoherentReadbacks(queue->device);
+  return VK_SUCCESS;
 }
 
 VkResult fex_vkDeviceWaitIdle(VkDevice device) {
   if (!device) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  return (device->SubmitLocked(FEX_GPU_SUBMIT_SYNC) < 0)
-             ? VK_ERROR_INITIALIZATION_FAILED
-             : VK_SUCCESS;
+  if (device->SubmitLocked(FEX_GPU_SUBMIT_SYNC) < 0) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  SyncDeviceCoherentReadbacks(device);
+  return VK_SUCCESS;
 }
 
 VkResult fex_vkEnumerateInstanceExtensionProperties(const char* pLayerName,
@@ -3269,6 +3360,7 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
     }
   }
   if (!has_valid_fence || (!waitAll && any_signaled) || (waitAll && all_signaled)) {
+    SyncDeviceCoherentReadbacks(wait_dev);
     return log_wait(VK_SUCCESS);
   }
   if (timeout == 0ull) {
@@ -3318,6 +3410,9 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
   }
   if (aborted_for_destroy) {
     return log_wait(-4 /* VK_ERROR_DEVICE_LOST */);
+  }
+  if (ok) {
+    SyncDeviceCoherentReadbacks(wait_dev);
   }
   return log_wait(ok ? VK_SUCCESS : VK_TIMEOUT);
 }
@@ -3691,8 +3786,12 @@ void fex_vkDestroyCommandPool(VkDevice device, VkCommandPool commandPool, const 
 }
 
 void fex_vkFreeMemory(VkDevice device, VkDeviceMemory memory, const void* pAllocator) {
-  (void)device;
   (void)pAllocator;
+  if (device && memory) {
+    std::lock_guard<std::recursive_mutex> lk(device->mu);
+    auto& mm = device->mapped_memories;
+    mm.erase(std::remove(mm.begin(), mm.end(), memory), mm.end());
+  }
   if (memory) {
     for (const auto& binding : memory->bound_buffers) {
       if (binding.buffer && binding.buffer->bound_memory == memory) {

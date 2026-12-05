@@ -218,11 +218,6 @@ VkResult vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize 
   if (!f) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  void* host_dummy = nullptr;
-  const VkResult rc = fex_vkMapMemory(a, b, c, d, e, &host_dummy);
-  if (rc != VK_SUCCESS) {
-    return rc;
-  }
   VkDeviceSize map_size = d;
   if (map_size == VK_WHOLE_SIZE) {
     pthread_mutex_lock(&g_guest_map_mutex);
@@ -238,9 +233,17 @@ VkResult vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize 
     free(guest_buf);
     free(shadow);
     free(node);
-    fex_vkUnmapMemory(a, b);
     return VK_ERROR_OUT_OF_HOST_MEMORY;
   }
+  void* host_inout = guest_buf;
+  const VkResult rc = fex_vkMapMemory(a, b, c, map_size, e, &host_inout);
+  if (rc != VK_SUCCESS) {
+    free(guest_buf);
+    free(shadow);
+    free(node);
+    return rc;
+  }
+  memcpy(shadow, guest_buf, alloc_bytes);
   node->device = a;
   node->memory = b;
   node->offset = c;
@@ -385,8 +388,30 @@ VkResult vkQueueSubmit(VkQueue a, uint32_t b, const VkSubmitInfo* c, VkFence d) 
   FlushAllGuestMaps();
   return fex_vkQueueSubmit(a, b, c, d);
 }
-VkResult vkQueueWaitIdle(VkQueue a) { return fex_vkQueueWaitIdle(a); }
-VkResult vkDeviceWaitIdle(VkDevice a) { return fex_vkDeviceWaitIdle(a); }
+void SyncGuestShadowsForDevice(VkDevice dev) {
+  pthread_mutex_lock(&g_guest_map_mutex);
+  for (GuestMapEntry* it = g_guest_maps; it != nullptr; it = it->next) {
+    if ((!dev || it->device == dev) && it->ptr && it->shadow && it->size > 0) {
+      memcpy(it->shadow, it->ptr, static_cast<size_t>(it->size));
+    }
+  }
+  pthread_mutex_unlock(&g_guest_map_mutex);
+}
+
+VkResult vkQueueWaitIdle(VkQueue a) {
+  const VkResult rc = fex_vkQueueWaitIdle(a);
+  if (rc == VK_SUCCESS) {
+    SyncGuestShadowsForDevice(nullptr);
+  }
+  return rc;
+}
+VkResult vkDeviceWaitIdle(VkDevice a) {
+  const VkResult rc = fex_vkDeviceWaitIdle(a);
+  if (rc == VK_SUCCESS) {
+    SyncGuestShadowsForDevice(a);
+  }
+  return rc;
+}
 VkResult vkEnumerateInstanceExtensionProperties(const char* a, uint32_t* b, VkExtensionProperties* c) { return fex_vkEnumerateInstanceExtensionProperties(a, b, c); }
 VkResult vkEnumerateInstanceLayerProperties(uint32_t* a, VkLayerProperties* b) { return fex_vkEnumerateInstanceLayerProperties(a, b); }
 VkResult vkEnumerateDeviceExtensionProperties(VkPhysicalDevice a, const char* b, uint32_t* c, VkExtensionProperties* d) { return fex_vkEnumerateDeviceExtensionProperties(a, b, c, d); }
@@ -495,7 +520,13 @@ void vkCmdSetViewport(VkCommandBuffer a, uint32_t b, uint32_t c, const VkViewpor
 void vkCmdSetScissor(VkCommandBuffer a, uint32_t b, uint32_t c, const VkRect2D* d) { fex_vkCmdSetScissor(a, b, c, d); }
 void vkCmdPipelineBarrier(VkCommandBuffer a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, const void* f, uint32_t g, const void* h, uint32_t i, const VkImageMemoryBarrier* j) { fex_vkCmdPipelineBarrier(a, b, c, d, e, f, g, h, i, j); }
 void vkCmdCopyBufferToImage(VkCommandBuffer a, VkBuffer b, VkImage c, uint32_t d, uint32_t e, const VkBufferImageCopy* f) { fex_vkCmdCopyBufferToImage(a, b, c, d, e, f); }
-VkResult vkWaitForFences(VkDevice a, uint32_t b, const VkFence* c, VkBool32 d, uint64_t e) { return fex_vkWaitForFences(a, b, c, d, e); }
+VkResult vkWaitForFences(VkDevice a, uint32_t b, const VkFence* c, VkBool32 d, uint64_t e) {
+  const VkResult rc = fex_vkWaitForFences(a, b, c, d, e);
+  if (rc == VK_SUCCESS) {
+    SyncGuestShadowsForDevice(a);
+  }
+  return rc;
+}
 VkResult vkResetFences(VkDevice a, uint32_t b, const VkFence* c) { return fex_vkResetFences(a, b, c); }
 VkResult vkCreateFence(VkDevice a, const VkFenceCreateInfo* b, const void* c, VkFence* d) { return fex_vkCreateFence(a, b, c, d); }
 void vkDestroyFence(VkDevice a, VkFence b, const void* c) { fex_vkDestroyFence(a, b, c); }
@@ -1484,7 +1515,50 @@ void vkCmdWaitEvents(VkCommandBuffer, uint32_t, const void* const*, uint32_t, ui
 void vkCmdWaitEvents2(VkCommandBuffer, uint32_t, const void* const*, const void*) {}
 void vkCmdWaitEvents2KHR(VkCommandBuffer, uint32_t, const void* const*, const void*) {}
 
-VkResult vkInvalidateMappedMemoryRanges(VkDevice, uint32_t, const void*) {
+VkResult vkInvalidateMappedMemoryRanges(VkDevice a, uint32_t b, const void* c) {
+  if (b > 0 && !c) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  const VkMappedMemoryRange* ranges = static_cast<const VkMappedMemoryRange*>(c);
+  for (uint32_t i = 0; i < b; ++i) {
+    const VkMappedMemoryRange r = ranges[i];
+    void* mapped_ptr = nullptr;
+    void* mapped_shadow = nullptr;
+    VkDeviceSize mapped_off = 0;
+    VkDeviceSize mapped_sz = 0;
+    bool found = false;
+    pthread_mutex_lock(&g_guest_map_mutex);
+    for (GuestMapEntry* it = g_guest_maps; it != nullptr; it = it->next) {
+      if (it->memory == r.memory) {
+        mapped_ptr = it->ptr;
+        mapped_shadow = it->shadow;
+        mapped_off = it->offset;
+        mapped_sz = it->size;
+        found = true;
+        break;
+      }
+    }
+    pthread_mutex_unlock(&g_guest_map_mutex);
+    if (!found || !mapped_ptr || r.offset < mapped_off) {
+      continue;
+    }
+    const VkDeviceSize rel_off = r.offset - mapped_off;
+    if (rel_off >= mapped_sz) {
+      continue;
+    }
+    const VkDeviceSize avail = mapped_sz - rel_off;
+    const VkDeviceSize sync_sz = (r.size == VK_WHOLE_SIZE) ? avail : (r.size < avail ? r.size : avail);
+    if (sync_sz > 0) {
+      void* guest_dst = static_cast<uint8_t*>(mapped_ptr) + rel_off;
+      const VkResult rc = fex_vkMapMemory(a, r.memory, r.offset, sync_sz, 0x80000000u, &guest_dst);
+      if (rc != VK_SUCCESS) {
+        return rc;
+      }
+      if (mapped_shadow) {
+        memcpy(static_cast<uint8_t*>(mapped_shadow) + rel_off, guest_dst, static_cast<size_t>(sync_sz));
+      }
+    }
+  }
   return VK_SUCCESS;
 }
 void vkGetDeviceMemoryCommitment(VkDevice, VkDeviceMemory, VkDeviceSize* pCommittedMemoryInBytes) {
