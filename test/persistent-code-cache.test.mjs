@@ -656,3 +656,38 @@ test("PersistentCodeCache materializes SharedArrayBuffer-backed packed entries a
   assert.equal(st.retainedBytes, 0);
   await cache.close();
 });
+
+test("build-private-code-arena-runtime triggers cross-worker rebuild when mirrorEntry.rows.size >= 1024 and packed.count < 1024", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const pyOut = execFileSync(
+    "python3",
+    [
+      "-c",
+      `import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", "scripts/build-private-code-arena-runtime.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+stub = '''switch (message.type) {
+                        case "worker_exit": {
+                            break;
+                        }
+}'''
+i1, ch1 = m.patch_compiled_index_js(stub)
+i2, ch2 = m.patch_compiled_index_js(i1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": i1 == i2,
+    "hasRespondMirror1024": "((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)" in i1,
+    "hasFastPackedMirror1024": "((mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 1024)" in i1,
+}))`,
+    ],
+    { encoding: "utf8" },
+  );
+  const res = JSON.parse(pyOut);
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.hasRespondMirror1024, true);
+  assert.equal(res.hasFastPackedMirror1024, true);
+});
