@@ -201,7 +201,7 @@ test("fex-browser-runner.html #audio-status handles audio_open, audio_error, and
   });
 });
 
-test("patch_compiled_worker_js hydrateFromHost forwards compiledModules and calls hydrateCompiledModules", async () => {
+test("patch_compiled_worker_js hydrateFromHost forwards compiledModules and rehydrate opts", async () => {
   const patchedWorker = runPython(`
 import importlib.util
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
@@ -260,9 +260,11 @@ print(w1)
   assert.equal(cache, mockCache);
   assert.equal(typeof capturedOpts.hydrateFromHost, "function");
 
-  // 1. sharedBuffer + compiledModules
-  const p1 = capturedOpts.hydrateFromHost();
+  // 1. sharedBuffer + compiledModules (applied downstream by PersistentCodeCache.applyHostResult)
+  const p1 = capturedOpts.hydrateFromHost({ rehydrate: true, hydratedEntries: 399 });
   assert.equal(postedReqs[0].supportsCompiledModules, true);
+  assert.equal(postedReqs[0].rehydrate, true);
+  assert.equal(postedReqs[0].knownCount, 399);
   nextPort1.onmessage({
     data: { sharedBuffer: "sab", count: 2, deltaRows: ["d"], compiledModules: [["h1", "m1"]] },
   });
@@ -273,7 +275,7 @@ print(w1)
     deltaRows: ["d"],
     compiledModules: [["h1", "m1"]],
   });
-  assert.deepEqual(hydratedCalls[0], [["h1", "m1"]]);
+  assert.equal(hydratedCalls.length, 0);
 
   // 2. rows + compiledModules (no sharedBuffer)
   const p2 = capturedOpts.hydrateFromHost();
@@ -282,7 +284,7 @@ print(w1)
   });
   const r2 = await p2;
   assert.deepEqual(r2, { rows: [{ hash: "h2" }], compiledModules: [["h2", "m2"]] });
-  assert.deepEqual(hydratedCalls[1], [["h2", "m2"]]);
+  assert.equal(hydratedCalls.length, 0);
 
   // 3. rows only (no compiledModules)
   const p3 = capturedOpts.hydrateFromHost();
