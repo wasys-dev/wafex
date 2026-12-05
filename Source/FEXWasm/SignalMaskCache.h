@@ -9,11 +9,13 @@ namespace FEX::HLE {
 /**
  * Per-thread host signal mask cache supporting safe lazy user-space masking.
  *
- * When every signal bit differing between the desired host mask and the
- * currently applied kernel mask has an installed host signal handler,
- * `ApplyLazy` skips `SYS_rt_sigprocmask` and records a deferred mask that can
- * be flushed lazily before leaving user-space/HLE boundaries via
- * `FlushDeferred`.
+ * When every newly blocked signal bit in `HostMask` (relative to the currently
+ * applied kernel mask) has an installed host signal handler, and no currently
+ * kernel-blocked signal is being unblocked, `ShouldApplyLazy` skips
+ * `SYS_rt_sigprocmask` and records a deferred mask that can be flushed lazily
+ * before leaving user-space/HLE boundaries via `TakeDeferredMaskToFlush`.
+ * Unblocking kernel-blocked signals always applies immediately so incoming
+ * signals are never left blocked in the kernel.
  */
 struct SignalMaskCacheStats final {
   uint64_t LazySkippedCount {};
@@ -51,9 +53,10 @@ struct SignalMaskCache final {
         }
         return false;
       }
-      const uint64_t DiffMask = HostMask ^ *AppliedHostMask;
-      const uint64_t Uncovered = DiffMask & ~InstalledHostHandlerMask;
-      if (Uncovered == 0) {
+      const uint64_t UnblockBits = *AppliedHostMask & ~HostMask;
+      const uint64_t BlockBits = HostMask & ~*AppliedHostMask;
+      const uint64_t Uncovered = BlockBits & ~InstalledHostHandlerMask;
+      if (UnblockBits == 0 && Uncovered == 0) {
         DesiredHostMask = HostMask;
         HasDeferredHostMask = true;
         if (Stats != nullptr) {
@@ -61,7 +64,7 @@ struct SignalMaskCache final {
         }
         return false;
       }
-      if (Stats != nullptr) {
+      if (Stats != nullptr && Uncovered != 0) {
         Stats->UncoveredMaskBits |= Uncovered;
       }
     }

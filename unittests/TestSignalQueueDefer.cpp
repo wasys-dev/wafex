@@ -270,6 +270,23 @@ int main() {
     Ok &= Expect(Cache.ShouldApplyLazy(kUsr1 | kUsr2 | kTerm, kUsr1 | kUsr2, &Stats) &&
                    Stats.LazyAppliedCount == 1 && Stats.UncoveredMaskBits == kTerm,
                  "ShouldApplyLazy increments LazyAppliedCount and records UncoveredMaskBits");
+
+    // 9. Unblocking a kernel-blocked covered signal must apply immediately, while
+    // blocking then unblocking back to AppliedHostMask takes 0 syscalls.
+    Cache.NoteApplied(kUsr1 | kUsr2);
+    Ok &= Expect(Cache.ShouldApplyLazy(kUsr2, kUsr1 | kUsr2, &Stats),
+                 "unblocking kernel-blocked covered signal forces immediate kernel apply");
+    Ok &= Expect(!Cache.HasDeferredHostMask,
+                 "immediate unblock does not set HasDeferredHostMask");
+    Cache.NoteApplied(kUsr2);
+    Ok &= Expect(!Cache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2, &Stats),
+                 "blocking covered signal from unblocked kernel state is deferred (0 syscalls)");
+    Ok &= Expect(Cache.HasDeferredHostMask,
+                 "blocking covered signal marks HasDeferredHostMask=true");
+    Ok &= Expect(!Cache.ShouldApplyLazy(kUsr2, kUsr1 | kUsr2, &Stats),
+                 "unblocking back to AppliedHostMask stays 0 syscalls");
+    Ok &= Expect(!Cache.HasDeferredHostMask,
+                 "unblocking back to AppliedHostMask clears HasDeferredHostMask");
   }
 
   if (!Ok) {
