@@ -46,6 +46,7 @@ static const struct runner_profile k_profiles[] = {
   {"input-probe", "C:\\windows\\system32\\input_probe.exe", "C:\\windows\\system32\\input-probe.exe", "INPUT_PROBE_OK", "INPUT_PROBE_OK"},
   {"audio-probe", "C:\\windows\\system32\\audio_probe.exe", "C:\\windows\\system32\\audio-probe.exe", "AUDIO_PROBE_OK", "AUDIO_PROBE_OK"},
   {"startup-split", "C:\\windows\\system32\\pe_noop.exe", NULL, "STARTUP_SPLIT_OK", "STARTUP_SPLIT_OK"},
+  {"vulkan-readback", "/usr/local/bin/vulkan-readback-guest", NULL, "VK_READBACK_COHERENT_OK", "VK_READBACK_COHERENT_OK"},
 };
 
 static const struct runner_profile* resolve_runner_profile(void) {
@@ -94,6 +95,7 @@ static int win_pe_exists(const char* prefix, const char* win_pe_path) {
 }
 
 static const char* select_existing_pe(const struct runner_profile* prof) {
+  if (prof->pe_path && prof->pe_path[0] == '/') return prof->pe_path;
   const char* prefix = getenv("WINEPREFIX");
   if (!prefix || !*prefix) prefix = "/tmp/wineprefix";
   if (win_pe_exists(prefix, prof->pe_path)) {
@@ -717,6 +719,43 @@ static void dump_wow64_child_tids(int elapsed, pid_t app_pid) {
   closedir(pd);
 }
 
+static void sample_split_proc(pid_t pid) {
+  char comm[64] = "-";
+  char wchan[64] = "-";
+  char fd0[128] = "-";
+  char path[128];
+
+  snprintf(path, sizeof(path), "/proc/%d/comm", (int)pid);
+  int fd = open(path, O_RDONLY);
+  if (fd >= 0) {
+    ssize_t n = read(fd, comm, sizeof(comm) - 1);
+    close(fd);
+    if (n > 0) {
+      comm[n] = '\0';
+      while (n > 0 && (comm[n - 1] == '\n' || comm[n - 1] == '\r')) comm[--n] = '\0';
+    }
+  }
+
+  snprintf(path, sizeof(path), "/proc/%d/wchan", (int)pid);
+  fd = open(path, O_RDONLY);
+  if (fd >= 0) {
+    ssize_t n = read(fd, wchan, sizeof(wchan) - 1);
+    close(fd);
+    if (n > 0) {
+      wchan[n] = '\0';
+      while (n > 0 && (wchan[n - 1] == '\n' || wchan[n - 1] == '\r')) wchan[--n] = '\0';
+    }
+  }
+
+  snprintf(path, sizeof(path), "/proc/%d/fd/0", (int)pid);
+  ssize_t ln = readlink(path, fd0, sizeof(fd0) - 1);
+  if (ln > 0) {
+    fd0[ln] = '\0';
+  }
+
+  log_line("[SPLIT-PROC] pid=%d comm=%s wchan=%s fd0=%s", (int)pid, comm, wchan, fd0);
+}
+
 static void dump_procs(int elapsed, pid_t app_pid) {
   DIR* d = opendir("/proc");
   if (!d) return;
@@ -833,6 +872,7 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "WOW64_D3D9_DRAW_FAIL",
           "WOW64_D3D11_DRAW_FAIL",
           "MINIGAME_FAIL",
+          "VK_READBACK_MISMATCH",
       };
       for (size_t i = 0; i < sizeof(k_fail_markers) / sizeof(k_fail_markers[0]); ++i) {
         if (strstr(line, k_fail_markers[i])) {
@@ -928,6 +968,77 @@ int main(void) {
   const char* target_pe = select_existing_pe(profile);
   log_line("DXVK_RUNNER_START mode=dxvk profile=%s pe=%s marker=%s",
            profile->name, target_pe, g_done_marker);
+
+  if (strcmp(profile->name, "vulkan-readback") == 0) {
+    if (access(target_pe, X_OK) != 0) {
+      log_line("DXVK_RUNNER_FAIL reason=missing-pe pe=%s", target_pe);
+      return 2;
+    }
+    const int rb_timeout_sec = getenv("DXVK_GUEST_RUNNER_TIMEOUT_MS")
+        ? parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 120)
+        : parse_timeout_sec_from_file("/etc/dxvk-runner-timeout", 120);
+    int rb_pipe[2];
+    if (pipe2(rb_pipe, O_NONBLOCK) != 0) {
+      perror("pipe2 vulkan-readback");
+      log_line("DXVK_RUNNER_FAIL reason=pipe-app");
+      return 125;
+    }
+    pid_t rb_pid = fork();
+    if (rb_pid == 0) {
+      dup2(rb_pipe[1], STDOUT_FILENO);
+      dup2(rb_pipe[1], STDERR_FILENO);
+      close(rb_pipe[0]);
+      close(rb_pipe[1]);
+      execl(target_pe, target_pe, (char*)NULL);
+      _exit(127);
+    }
+    close(rb_pipe[1]);
+    struct pipe_reader rb_reader = {rb_pipe[0], {0}, 0};
+    struct timespec rb_t0, rb_now;
+    clock_gettime(CLOCK_MONOTONIC, &rb_t0);
+    int rb_exited = 0;
+    int rb_status = -1;
+    int rb_elapsed = 0;
+    for (;;) {
+      stream_pipe(&rb_reader, "APP", NULL, NULL, 1);
+      int st = 0;
+      if (waitpid(rb_pid, &st, WNOHANG) == rb_pid) {
+        rb_exited = 1;
+        rb_status = decode_wait_status(st);
+        usleep(50000);
+        flush_pipe_reader(&rb_reader, "APP", NULL, NULL, 1);
+        break;
+      }
+      clock_gettime(CLOCK_MONOTONIC, &rb_now);
+      rb_elapsed = (int)(rb_now.tv_sec - rb_t0.tv_sec);
+      if (rb_elapsed >= rb_timeout_sec) {
+        kill(rb_pid, SIGTERM);
+        usleep(200000);
+        if (waitpid(rb_pid, &st, WNOHANG) == 0) {
+          kill(rb_pid, SIGKILL);
+          usleep(50000);
+          (void)waitpid(rb_pid, &st, WNOHANG);
+        }
+        flush_pipe_reader(&rb_reader, "APP", NULL, NULL, 1);
+        log_line("DXVK_RUNNER_TIMEOUT elapsed=%ds timeout_s=%d", rb_elapsed, rb_timeout_sec);
+        close(rb_pipe[0]);
+        return 124;
+      }
+      usleep(20000);
+    }
+    close(rb_pipe[0]);
+    clock_gettime(CLOCK_MONOTONIC, &rb_now);
+    rb_elapsed = (int)(rb_now.tv_sec - rb_t0.tv_sec);
+    log_line("DXVK_APP_EXIT=%d elapsed=%ds", rb_status, rb_elapsed);
+    if (rb_exited && rb_status == 0 && g_saw_present_frames_ok) {
+      log_line("DXVK_RUNNER_PASS profile=%s", profile->name);
+      return 0;
+    }
+    log_line("DXVK_RUNNER_FAIL reason=app-exit status=%d saw_done=%d fail_marker=%s",
+             rb_status, g_saw_present_frames_ok, g_app_fail_marker[0] ? g_app_fail_marker : "none");
+    if (rb_status < 0) return 128 + (-rb_status);
+    return (rb_status > 0) ? rb_status : 1;
+  }
 
   (void)!chown("/tmp", 0, 0);
   chmod("/tmp", 01777);
@@ -1343,6 +1454,8 @@ int main(void) {
       struct pipe_reader sp_reader = {sp_pipe[0], {0}, 0};
       int sp_exited = 0;
       int sp_status = -1;
+      int next_split_sample = 30;
+      const int trace_split_proc = (step == 1) && (debug_mode || env_flag_enabled("FEX_WASM_TRACE_SPIN"));
 
       for (;;) {
         stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -1369,6 +1482,10 @@ int main(void) {
           break;
         }
         clock_gettime(CLOCK_MONOTONIC, &st1);
+        if (trace_split_proc && (int)(st1.tv_sec - st0.tv_sec) >= next_split_sample) {
+          next_split_sample += 30;
+          sample_split_proc(sp_pid);
+        }
         if ((int)(st1.tv_sec - st0.tv_sec) >= app_timeout_sec) {
           kill(sp_pid, SIGTERM);
           usleep(200000);

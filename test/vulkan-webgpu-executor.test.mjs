@@ -10185,6 +10185,11 @@ test("VulkanWebGPUExecutor readBuffer copies GPU buffer via staging buffer and r
   assert.deepEqual(Array.from(bytes), [11, 22, 33, 44]);
   assert.equal(stagingUnmapped, true);
   assert.equal(stagingDestroyed, true);
+  const unaligned = await ex.readBuffer(10, 5n, 2);
+  assert.equal(copyBufCalls.length, 2);
+  assert.equal(copyBufCalls[1].srcOff, 4);
+  assert.equal(copyBufCalls[1].size, 4);
+  assert.deepEqual(Array.from(unaligned), [22, 33]);
   assert.equal(await ex.readBuffer(999, 0, 4), null);
   ex.destroy();
 });
@@ -10256,6 +10261,9 @@ test("VulkanWebGPUExecutor invokes onTrace on BEGIN_RENDERING, CLEAR_COLOR_IMAGE
   assert.ok(traces.some((l) => l.startsWith("clear img=")));
   assert.ok(traces.some((l) => l.startsWith("beginRendering rp=")));
   assert.ok(traces.some((l) => l.startsWith("draw pipe=")));
-  assert.ok(traces.some((l) => l.startsWith("present sc=")));
+  const presentTrace = traces.find((l) => l.startsWith("present sc="));
+  assert.ok(presentTrace);
+  assert.match(presentTrace, /presentPath=(copyTextureToTexture|blitTextureToTarget)/);
+  assert.match(presentTrace, /srcFmt=.*srcSize=.*srcUsage=.*canvasFmt=/);
   ex.destroy();
 });

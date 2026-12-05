@@ -688,6 +688,37 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertEqual(cat_res.stdout.strip(), "1800")
 
+    def test_vulkan_readback_profile_dry_run_and_target_mapping(self) -> None:
+        self.assertEqual(
+            MOD.PROFILE_DEFAULT_TARGETS["vulkan-readback"],
+            "/usr/local/bin/vulkan-readback-guest",
+        )
+        self.assertEqual(
+            MOD.PROFILE_BUILD_SCRIPTS["vulkan-readback"],
+            ("BUILD_VULKAN_READBACK_SCRIPT", "build-vulkan-readback-guest.py"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            base_img = _create_base_ext4(tmp_dir)
+            out_img = tmp_dir / "out.ext4"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--profile", "vulkan-readback",
+                    "--dry-run",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertEqual(summary["profile"], "vulkan-readback")
+            self.assertIn("/usr/local/bin/vulkan-readback-guest", summary["plannedWrites"])
+            self.assertIn("/etc/dxvk-runner-profile", summary["plannedWrites"])
+
 
 if __name__ == "__main__":
     unittest.main()

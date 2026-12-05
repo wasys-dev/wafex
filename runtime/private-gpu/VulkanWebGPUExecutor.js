@@ -1996,7 +1996,7 @@ export function createVulkanWebGPUExecutor({
     };
     const logGpuTrace = (msg) => {
       if (!(debugTrace || globalThis.__fexGpuTrace)) return;
-      if (state.stats.swapchainPresents < 2 && state.traceLines < 200) {
+      if (state.stats.swapchainPresents < 5 && state.traceLines < 200) {
         state.traceLines++;
         console.warn(`[fex-gpu-trace] ${msg}`);
         try {
@@ -6370,18 +6370,22 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const explicitSrcId = cmd.srcImageId || cmd.imageId || 0;
           const srcImageId =
             explicitSrcId || (scImageId && state.imageMeta.get(scImageId)?.dirty ? scImageId : 0);
+          let presentPath = "no-src";
+          let srcTex = null;
+          let dstTex = null;
+          let srcMeta = null;
+          const scFmt = sc?.wgpuFormat ?? format;
           if (srcImageId) {
-            const srcTex = getImageFast(srcImageId);
-            const dstTex = getFrameSwapchainTex();
+            srcTex = getImageFast(srcImageId);
+            dstTex = getFrameSwapchainTex();
             if (srcTex && dstTex) {
               endCompute();
               endRender();
-              const srcMeta = state.imageMeta.get(srcImageId);
+              srcMeta = state.imageMeta.get(srcImageId);
               let w = Math.max(1, Math.min(sc?.width || canvas?.width || 256, srcMeta?.width || sc?.width || 256));
               let h = Math.max(1, Math.min(sc?.height || canvas?.height || 256, srcMeta?.height || sc?.height || 256));
               if (dstTex.width > 0) w = Math.max(1, Math.min(w, dstTex.width));
               if (dstTex.height > 0) h = Math.max(1, Math.min(h, dstTex.height));
-              const scFmt = sc?.wgpuFormat ?? format;
               if (sc?.supportsCopyDst !== false && (!srcMeta?.format || srcMeta.format === scFmt)) {
                 let copied = false;
                 try {
@@ -6392,19 +6396,24 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   );
                   didRecordEncoderWork = true;
                   copied = true;
+                  presentPath = "copyTextureToTexture";
                 } catch {}
                 if (!copied) {
                   blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), scFmt, 0, 0, w, h, true);
+                  presentPath = "blitTextureToTarget";
                 }
               } else {
                 blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), scFmt, 0, 0, w, h, true);
+                presentPath = "blitTextureToTarget";
               }
               if (srcMeta?.isSwapchainImage) srcMeta.dirty = false;
+            } else {
+              presentPath = !srcTex ? "no-src-tex" : "no-dst-tex";
             }
           }
           if (debugTrace || globalThis.__fexGpuTrace) {
             logGpuTrace(
-              `present sc=${scId} slot=${slot} scImg=${scImageId} dirty=${Boolean(state.imageMeta.get(scImageId)?.dirty)} src=${srcImageId} fmt=${sc?.wgpuFormat} copyDst=${sc?.supportsCopyDst}`,
+              `present sc=${scId} presentNum=${state.stats.swapchainPresents + 1} slot=${slot} scImg=${scImageId} dirty=${Boolean(state.imageMeta.get(scImageId)?.dirty)} src=${srcImageId} presentPath=${presentPath} srcFmt=${srcMeta?.format || "unknown"} srcSize=${srcTex ? `${srcTex.width}x${srcTex.height}` : "none"} srcUsage=${srcTex?.usage ?? 0} canvasFmt=${scFmt} dstSize=${dstTex ? `${dstTex.width}x${dstTex.height}` : "none"} copyDst=${sc?.supportsCopyDst}`,
             );
           }
           flushEncoder();
@@ -6941,16 +6950,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     if (!device || typeof device.createBuffer !== "function") return null;
     const srcBuf = state.buffers.get(bufferId);
     if (!srcBuf) return null;
-    const readOffset = Math.max(0, Number(offset) || 0);
+    const rawOffset = typeof offset === "bigint" ? Number(offset) : Number(offset || 0);
+    const rawSize = typeof size === "bigint" ? Number(size) : Number(size || 0);
+    const readOffset = Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0);
     const bufSize = Number(srcBuf.size) || 0;
     const reqSize =
-      size > 0
-        ? Math.min(Number(size) || 0, Math.max(0, bufSize - readOffset))
+      rawSize > 0
+        ? Math.min(rawSize, Math.max(0, bufSize - readOffset))
         : Math.max(0, bufSize - readOffset);
     if (reqSize <= 0) return new Uint8Array(0);
-    const alignedOffset = readOffset & ~3;
+    const alignedOffset = Math.floor(readOffset / 4) * 4;
     const delta = readOffset - alignedOffset;
-    const copySize = Math.min(bufSize - alignedOffset, (reqSize + delta + 3) & ~3);
+    const copySize = Math.min(bufSize - alignedOffset, Math.ceil((reqSize + delta) / 4) * 4);
     if (copySize <= 0) return new Uint8Array(0);
     const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
     const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;

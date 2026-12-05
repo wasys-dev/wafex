@@ -1482,6 +1482,61 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertEqual(summary.get("app_sample_count"), 1)
         self.assertEqual(summary.get("explorer_sample_count"), 2)
 
+    def test_vulkan_readback_profile_defaults_and_acceptance(self) -> None:
+        parser = MOD.build_parser()
+        parsed = parser.parse_args(["--profile", "vulkan-readback"])
+        self.assertEqual(parsed.runtime_seconds, 300)
+
+        pass_ok, pass_fails, pass_sum = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["VK_READBACK_COHERENT_OK"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": "VK_READBACK_COHERENT_OK\nDXVK_APP_EXIT=0\n",
+                    }
+                ],
+            },
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["vulkan-readback"]),
+            require_gpu_presents=0,
+            mode="accept",
+            profile="vulkan-readback",
+        )
+        self.assertTrue(pass_ok, pass_fails)
+        self.assertTrue(pass_sum["ok"])
+
+        mismatch_ok, mismatch_fails, _ = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["VK_READBACK_COHERENT_OK"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": "VK_READBACK_COHERENT_OK\nVK_READBACK_MISMATCH offset=0\n",
+                    }
+                ],
+            },
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["vulkan-readback"]),
+            require_gpu_presents=0,
+            mode="accept",
+            profile="vulkan-readback",
+        )
+        self.assertFalse(mismatch_ok)
+        self.assertTrue(any("VK_READBACK_MISMATCH" in f for f in mismatch_fails), mismatch_fails)
+
 
 if __name__ == "__main__":
     unittest.main()

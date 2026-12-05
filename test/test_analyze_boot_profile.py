@@ -3043,6 +3043,48 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("sys=257(openat):700ms, sys=35(nanosleep):300ms", md)
         self.assertIn("sys=232(epoll_wait):410ms", md)
 
+    def test_slow_sys_by_tid_sys_mod_and_black_frame_diagnosis(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=10000",
+                    "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+                    "[+ 11.200s] [APP] [fex-slow-sys] tid=10 sys=202 ms=400 rip=0x1000 mod=win32u.dll",
+                    "[+ 11.300s] [APP] [fex-slow-sys] tid=10 sys=202 ms=900 rip=0x1004 mod=win32u.dll",
+                    "[+ 12.000s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                    "[+ 12.200s] [APP] [fex-slow-sys] tid=10 sys=47 ms=350 rip=0x2000 mod=user32.dll",
+                    "[+ 12.500s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                    "[+ 12.600s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                    "[+ 12.700s] [APP] [fex-slow-sys] tid=10 sys=7 ms=150 rip=0x3000 mod=winex11.drv",
+                    "[+ 13.000s] GPU_STATUS: gpu=webgpu:swiftshader+WebKit WebGL shader=naga presents=3 (640x480)",
+                    "[+ 13.100s] [fex-gpu-trace] present sc=1 slot=0 scImg=7 dirty=false src=0",
+                    '[+ 13.200s] [fex-gpu-present-px] {"present": 1, "w": 640, "h": 480, "nonZero": 0, "centerRgba": [0, 0, 0, 255]}',
+                    '[+ 13.300s] ACCEPTANCE_SUMMARY: {"canvas_non_zero": 0}',
+                ]
+            )
+        )
+        by_tsm = rep["slow_sys"]["by_tid_sys_mod"]
+        self.assertEqual(len(by_tsm), 3)
+        self.assertEqual(by_tsm[0], {
+            "tid": "10", "sys": "202", "sys_name": "futex", "module": "win32u.dll",
+            "stage": "pe_win_user32_load", "count": 2, "total_ms": 1300, "max_ms": 900,
+        })
+        self.assertEqual(by_tsm[1]["stage"], "pe_win_window_create")
+        self.assertEqual(by_tsm[2]["stage"], "post_msg")
+
+        bfd = rep["black_frame_diagnosis"]
+        self.assertIsNotNone(bfd)
+        self.assertTrue(bfd["is_black_frame"])
+        self.assertEqual(bfd["canvas_non_zero"], 0)
+        self.assertEqual(bfd["src_zero_presents"], 1)
+        self.assertIn("vk_queue_present_src_zero=1", bfd["causes"])
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### `[fex-slow-sys]` By `(tid, sys_name, mod)`", md)
+        self.assertIn("| 10 | `futex` | `win32u.dll` | `pe_win_user32_load` | 2 | 1300 | 900 |", md)
+        self.assertIn("### Black Frame Diagnosis", md)
+        self.assertIn("status=BLACK_FRAME", md)
+
 
 if __name__ == "__main__":
     unittest.main()

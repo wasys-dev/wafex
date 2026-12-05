@@ -1501,3 +1501,66 @@ print(json.dumps({
   assert.equal(res.hasSwitchError, true);
   assert.equal(res.hasSwitchTrace, true);
 });
+
+test("build-private-code-arena-runtime.py wires fex_gpu_v1.buffer_readback in source and patch_compiled_worker_js", () => {
+  const script = fs.readFileSync(BUILD_SCRIPT, "utf8");
+  assert.match(script, /GPU_IMPORTS = \("context_create", "context_destroy", "submit", "buffer_readback"\)/);
+  assert.match(script, /\["\{GPU_NAMESPACE\}", "buffer_readback", \[i, i, w, w, i\], i\]/);
+  assert.match(script, /op: "buffer_readback"/);
+
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+const retire_active_generated_code = () => {
+    active_generated_code_retires.clear();
+};
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+                    publish: (id, generation, bytes, size, count) => generatedImports().publish(id, generation, bytes, size, count),
+let gpuRpcImports;
+gpuRpcImports = {
+    context_create: (d, r, rb, s, sb) => callGpuRpc({ op: "context_create", d, r, rb, s, sb }),
+    context_destroy: (ctxHandle) => callGpuRpc({ op: "context_destroy", ctxHandle }),
+    submit: (ctxHandle, writeOffset, flags) => callGpuRpc({ op: "submit", ctxHandle, writeOffset, flags }),
+};
+extraHostFunctions.set("fex_gpu_v1", new Map([
+    ["context_create", (d, r, rb, s, sb) => gpuImports().context_create(d, r, rb, s, sb)],
+    ["context_destroy", (ctxHandle) => gpuImports().context_destroy(ctxHandle)],
+    ["submit", (ctxHandle, writeOffset, flags) => gpuImports().submit(ctxHandle, writeOffset, flags)],
+]));
+created = new WebAssembly.Instance(context.module, {
+    fex_gpu_v1: {
+        context_create: (d, r, rb, s, sb) => gpuImports().context_create(d, r, rb, s, sb),
+        context_destroy: (ctxHandle) => gpuImports().context_destroy(ctxHandle),
+        submit: (ctxHandle, writeOffset, flags) => gpuImports().submit(ctxHandle, writeOffset, flags),
+    },
+});
+'''
+w1, ch1 = m.patch_compiled_worker_js(w_stub)
+w2, ch2 = m.patch_compiled_worker_js(w1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": w1 == w2,
+    "rpcCount": w1.count('op: "buffer_readback"'),
+    "hostFnCount": w1.count('"buffer_readback"'),
+    "instanceCount": w1.count('gpuImports().buffer_readback('),
+}))
+`),
+  );
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.rpcCount, 1);
+  assert.equal(res.hostFnCount, 2);
+  assert.equal(res.instanceCount, 2);
+});

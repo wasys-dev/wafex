@@ -1168,5 +1168,7 @@ test("GpuServiceWorker handles buffer_readback RPC and notifies ctrl with -38 wh
 test("GpuServiceWorker onSwapBuffers emits [fex-gpu-trace] for first 5 presents with canvas/bitmap/error info", async () => {
   const src = fs.readFileSync(new URL("../runtime/private-gpu/GpuServiceWorker.js", import.meta.url), "utf8");
   assert.match(src, /swapPresentTraceCount\s*<\s*5/);
-  assert.match(src, /\[fex-gpu-trace\] present#\$\{swapPresentTraceCount\} backend=\$\{backendLabel\} canvasSize=\$\{canvasSize\} bitmapSize=\$\{bitmapSize\} uncapturedErrorCount=\$\{uncapturedErrorCount\} lastUncapturedError=/);
+  assert.match(src, /\[fex-gpu-trace\] present#\$\{swapPresentTraceCount\} backend=\$\{backendLabel\} canvasSize=\$\{canvasSize\} bitmapSize=\$\{bitmapSize\} bitmapValid=\$\{bitmapValid\} uncapturedErrorCount=\$\{uncapturedErrorCount\} lastUncapturedError=/);
+  assert.match(src, /typeof bridge\?\.backend\?\.readBuffer === "function"/);
+  assert.match(src, /Number\.isSafeInteger\(dstAddr\) &&/);
 });
