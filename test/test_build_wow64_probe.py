@@ -151,6 +151,22 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertIn("ctx->lpVtbl->Draw(ctx, 3u, 0u);", src)
         self.assertIn("WOW64_D3D11_DRAW_FAIL=shaders\\n", src)
 
+    def test_stage_progress_markers_and_hex_error_formatting(self) -> None:
+        src = SCRIPT.read_text(encoding="utf-8")
+        for marker in (
+            "WOW64_D3D9_STAGE=loadlib\\n",
+            "WOW64_D3D9_STAGE=create9\\n",
+            "WOW64_D3D11_STAGE=loadlib\\n",
+            "WOW64_D3D11_STAGE=createdev\\n",
+            "WOW64_D3D9_PROBE_ERR=",
+            "WOW64_D3D9_DRAW_ERR=",
+            "WOW64_D3D11_PROBE_ERR=",
+            "WOW64_D3D11_DRAW_ERR=",
+        ):
+            self.assertIn(marker, src)
+        self.assertIn("static void print_hex_err(const char* prefix, size_t prefix_len, uint32_t code)", src)
+        self.assertIn("char buf[64];", src)
+
 
 if __name__ == "__main__":
     unittest.main()
