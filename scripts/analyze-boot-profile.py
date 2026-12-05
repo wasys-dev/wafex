@@ -69,6 +69,7 @@ RE_FEX_WL = re.compile(r"\[fex-wl(?:-guest)?\]\s+(.*)")
 RE_X_ERROR = re.compile(r"\bX Error of failed request:\s*(.+?)\s*$")
 RE_X_ERROR_OPCODE = re.compile(r"\bMajor opcode of failed request:\s*(.+?)\s*$")
 RE_X_ERROR_RESOURCE = re.compile(r"\bResource id in failed request:\s*(.+?)\s*$")
+RE_XWAYLAND_FATAL = re.compile(r"(?:Segmentation fault|Fatal server error|X connection to :\d+ broken)")
 RE_FEX_JIT_TRAP = re.compile(r"\[fex-jit-trap\]\s+(.*)")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
@@ -548,6 +549,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     seen_wine_errors: set[str] = set()
     wasm_errors: list[str] = []
     seen_wasm_errors: set[str] = set()
+    xwayland_errors: list[str] = []
+    seen_xwayland_errors: set[str] = set()
     jit_traps: list[dict[str, Any]] = []
     jit_trap_count = 0
 
@@ -1195,6 +1198,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 if stripped_line not in seen_wasm_errors:
                     seen_wasm_errors.add(stripped_line)
                     wasm_errors.append(stripped_line)
+            if len(xwayland_errors) < 20 and RE_XWAYLAND_FATAL.search(stripped_line):
+                if stripped_line not in seen_xwayland_errors:
+                    seen_xwayland_errors.add(stripped_line)
+                    xwayland_errors.append(stripped_line)
         if m := RE_FEX_JIT_TRAP.search(line):
             jit_trap_count += 1
             raw_jt = m.group(1).strip()
@@ -1840,6 +1847,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "x_errors": x_errors,
         "wine_errors": wine_errors,
         "wasm_errors": wasm_errors,
+        "xwayland_errors": xwayland_errors,
         "x_error_warning": (
             {
                 "x_error": True,
@@ -2123,6 +2131,7 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
         report["host_hydrate_stats"] = dict(hh_stats)
 
     report["wine_errors"] = _collect_unique_round_errors(data, "wine_errors")
+    report["xwayland_errors"] = _collect_unique_round_errors(data, "xwayland_errors")
     report["wasm_errors"] = _collect_unique_round_errors(data, "wasm_errors")
     _merge_summary_probes(report, data)
     return report
@@ -3014,6 +3023,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         ]
         for we in wasms:
             lines.append(f"- `{we}`")
+    if report.get("xwayland_errors"):
+        xwes = report["xwayland_errors"]
+        lines += [
+            "",
+            f"### Xwayland Fatal Errors ({len(xwes)})",
+            f"- summary: count=`{len(xwes)}`, first=`{xwes[0]}`",
+        ]
+        for xwe in xwes:
+            lines.append(f"- `{xwe}`")
     if report.get("code_cache_stats") is not None:
         cc = report["code_cache_stats"]
         lines += [
