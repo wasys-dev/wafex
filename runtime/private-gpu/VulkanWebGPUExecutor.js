@@ -3502,12 +3502,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           if (typeof canvasContext?.configure === "function") {
             const attempts = [
-              { fmt: scFormat, usage: 0x10 | 0x02, copyDst: true },
+              { fmt: scFormat, usage: 0x10 | 0x01 | 0x02, copyDst: true },
               { fmt: scFormat, usage: null, copyDst: false },
             ];
             if (scFormat !== format) {
               attempts.push(
-                { fmt: format, usage: 0x10 | 0x02, copyDst: true },
+                { fmt: format, usage: 0x10 | 0x01 | 0x02, copyDst: true },
                 { fmt: format, usage: null, copyDst: false },
               );
             }

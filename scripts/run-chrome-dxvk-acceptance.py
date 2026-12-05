@@ -323,6 +323,11 @@ _WASM_ERROR_TOKENS = (
     "RuntimeError:",
 )
 
+_GPU_ERROR_TOKENS = (
+    "[fex-gpu-error]",
+    "[fex-gpu-service] uncapturederror",
+)
+
 
 def _extract_unique_matching_lines(text: str, tokens: tuple[str, ...], limit: int = 20) -> list[str]:
     """Extract up to `limit` unique lines containing any token in `tokens`."""
@@ -349,6 +354,11 @@ def extract_wine_error_lines(text: str, limit: int = 20) -> list[str]:
 def extract_wasm_error_lines(text: str, limit: int = 20) -> list[str]:
     """Extract up to `limit` unique Wasm/JIT compilation or RuntimeError lines from round logs."""
     return _extract_unique_matching_lines(text, _WASM_ERROR_TOKENS, limit=limit)
+
+
+def extract_gpu_error_lines(text: str, limit: int = 20) -> list[str]:
+    """Extract up to `limit` unique WebGPU error / uncapturederror lines from logs."""
+    return _extract_unique_matching_lines(text, _GPU_ERROR_TOKENS, limit=limit)
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "DXVK_EXPLORER_READY",
@@ -471,12 +481,17 @@ def verify_wow64_draw_png_file(png_path: Path) -> dict[str, object]:
         br_off = (total_px - 1) * 3
         bg = (rgb[br_off], rgb[br_off + 1], rgb[br_off + 2])
         non_bg = 0
+        non_zero = 0
         for i in range(0, total_px * 3, 3):
-            if abs(rgb[i] - bg[0]) + abs(rgb[i + 1] - bg[1]) + abs(rgb[i + 2] - bg[2]) > 12:
+            r_px, g_px, b_px = rgb[i], rgb[i + 1], rgb[i + 2]
+            if r_px > 0 or g_px > 0 or b_px > 0:
+                non_zero += 1
+            if abs(r_px - bg[0]) + abs(g_px - bg[1]) + abs(b_px - bg[2]) > 12:
                 non_bg += 1
         return {
-            "ok": non_bg > 1,
+            "ok": non_bg > 1 and non_zero > 1,
             "nonBgCount": non_bg,
+            "nonZeroCount": non_zero,
             "width": width,
             "height": height,
             "bgRgb": list(bg),
@@ -900,6 +915,9 @@ def evaluate_acceptance(
             r_wasm_errors = extract_wasm_error_lines(
                 f"{r_console_str}\n{r_log_str}\n{r_page_err_str}\n{top_console_str}\n{top_log_str}\n{top_page_err_str}"
             )
+            r_gpu_errors = extract_gpu_error_lines(
+                f"{r_console_str}\n{r_log_str}\n{r_page_err_str}"
+            )
             r_timing = parse_dxvk_timing(r_console_str)
             r_gpu_trace = r.get("gpu_trace")
             r_trace_count = (
@@ -931,6 +949,8 @@ def evaluate_acceptance(
                 r_entry_summary["wine_errors"] = r_wine_errors
             if r_wasm_errors:
                 r_entry_summary["wasm_errors"] = r_wasm_errors
+            if r_gpu_errors:
+                r_entry_summary["gpu_errors"] = r_gpu_errors
             if r_timing is not None:
                 r_entry_summary["timing"] = r_timing
             r_cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
@@ -1157,6 +1177,28 @@ def evaluate_acceptance(
                 if nz is not None:
                     rb_nonzero_vals.append(nz)
         summary["readback_nonzero"] = any(rb_nonzero_vals) if rb_nonzero_vals else None
+        if mode == "accept":
+            if isinstance(rounds, list) and rounds:
+                if canvas_non_zero is not None:
+                    if not isinstance(canvas_non_zero, int) or isinstance(canvas_non_zero, bool) or canvas_non_zero <= 0:
+                        failures.append(f"canvas_non_zero={canvas_non_zero!r}, expected > 0")
+                else:
+                    round_cnz_ok = all(
+                        isinstance(r, dict)
+                        and isinstance(r.get("canvas_non_zero"), int)
+                        and not isinstance(r.get("canvas_non_zero"), bool)
+                        and r["canvas_non_zero"] > 0
+                        for r in rounds
+                    )
+                    if not round_cnz_ok:
+                        failures.append("canvas_non_zero is required (> 0) for d3d11-minigame")
+            if all_readbacks and all(
+                str(rb.get("bg") or "").strip().lower() == "0x00000000"
+                and str(rb.get("player") or "").strip().lower() == "0x00000000"
+                for rb in all_readbacks
+            ):
+                failures.append("MINIGAME_PIXEL_READBACK all-zero (bg=0x00000000, player=0x00000000)")
+            summary["ok"] = len(failures) == 0
     eff_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
     if eff_ws_mode:
         summary["wineserver_mode"] = eff_ws_mode
@@ -1223,6 +1265,32 @@ def evaluate_acceptance(
             all_diag_fails.append(df)
     if all_diag_fails:
         summary["diag_failures"] = all_diag_fails
+    all_gpu_errors: list[str] = []
+    seen_gpu_errs: set[str] = set()
+    for rs in round_summaries:
+        for ge in rs.get("gpu_errors") or []:
+            if ge not in seen_gpu_errs:
+                seen_gpu_errs.add(ge)
+                all_gpu_errors.append(ge)
+    top_gpu_text = "\n".join(
+        [
+            str(payload.get("console_text") or ""),
+            str(payload.get("log_text") or ""),
+            "\n".join(str(pe) for pe in page_errors) if isinstance(page_errors, list) else "",
+        ]
+    )
+    for ge in extract_gpu_error_lines(top_gpu_text):
+        if ge not in seen_gpu_errs:
+            seen_gpu_errs.add(ge)
+            all_gpu_errors.append(ge)
+    if isinstance(payload.get("gpu_errors"), list):
+        for ge in payload["gpu_errors"]:
+            s_ge = str(ge).strip()
+            if s_ge and s_ge not in seen_gpu_errs:
+                seen_gpu_errs.add(s_ge)
+                all_gpu_errors.append(s_ge)
+    if all_gpu_errors:
+        summary["gpu_errors"] = all_gpu_errors
     return len(failures) == 0, failures, summary
 
 
@@ -3079,11 +3147,16 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
 
             def on_console(msg):
                 nonlocal profile_mismatch_error
-                line = msg.text
+                try:
+                    line = msg.text
+                except Exception:
+                    return
                 console_lines.append(line)
                 if log_f is not None:
                     log_f.write(line + "\n")
                     log_f.flush()
+                if any(tok in line for tok in _GPU_ERROR_TOKENS):
+                    print(f"GPU_ERROR_LIVE: {line}", file=sys.stderr, flush=True)
                 for milestone in extract_milestone_lines(line, time.monotonic() - live_start):
                     print(milestone, flush=True)
                 if profile_mismatch_error is None:
@@ -3091,6 +3164,17 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     if mismatch:
                         profile_mismatch_error = mismatch
                         print(f"PROFILE_MISMATCH_FAIL: {mismatch}", file=sys.stderr, flush=True)
+
+            def on_worker(worker):
+                try:
+                    def on_worker_console(msg):
+                        try:
+                            on_console(msg)
+                        except Exception:
+                            pass
+                    worker.on("console", on_worker_console)
+                except Exception:
+                    pass
 
             def capture_canvas_png(dest_path: Path) -> bool:
                 return capture_canvas_png_from_page(page, dest_path)
@@ -3112,6 +3196,10 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             round_console_start = 0
             round_console_ranges: dict[int, tuple[int, int]] = {}
             page.on("console", on_console)
+            try:
+                page.on("worker", on_worker)
+            except Exception:
+                pass
             page.goto(url, wait_until="domcontentloaded")
             start = time.time()
             max_wait = args.runtime_seconds * args.rounds + 60

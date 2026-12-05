@@ -730,6 +730,15 @@ static void readback_and_log_pixels(ID3D11DeviceContext* ctx, ID3D11Texture2D* s
   memset(&mapped, 0, sizeof(mapped));
   HRESULT hr = ctx->lpVtbl->Map(ctx, staging_tex, 0, 1 /* D3D11_MAP_READ */, 0, &mapped);
   if (hr < 0 || !mapped.pData || mapped.RowPitch < (UINT)(WINDOW_WIDTH * 4)) {
+    char buf[96];
+    size_t pos = 0;
+    pos = append_str(buf, pos, sizeof(buf), "MINIGAME_READBACK_MAP_FAIL=0x");
+    pos = append_hex32(buf, pos, sizeof(buf), (uint32_t)hr);
+    pos = append_str(buf, pos, sizeof(buf), ",rowPitch:");
+    pos = append_u32(buf, pos, sizeof(buf), (uint32_t)mapped.RowPitch);
+    if (pos + 1 < sizeof(buf)) buf[pos++] = '\n';
+    buf[pos] = '\0';
+    print_str(buf);
     return;
   }
 
@@ -869,6 +878,7 @@ void mainCRTStartup(void) {
   UpdateWindow(hwnd);
   SetForegroundWindow(hwnd);
   SetFocus(hwnd);
+  print_str("MINIGAME_STAGE=createwin\n");
 
   HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
   if (!d3d11_mod) {
@@ -912,6 +922,7 @@ void mainCRTStartup(void) {
   if (hr < 0 || !dev || !ctx || !swapchain) {
     fail_hr("DEVICE", hr, 2);
   }
+  print_str("MINIGAME_STAGE=device\n");
 
   const GUID iid_tex2d = {0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}};
   ID3D11Texture2D* backbuffer = NULL;
@@ -943,6 +954,7 @@ void mainCRTStartup(void) {
   if (hr < 0 || !staging_tex) {
     fail_hr("SWAPCHAIN", hr, 3);
   }
+  print_str("MINIGAME_STAGE=swapchain\n");
 
   ID3D11VertexShader* vs = NULL;
   hr = dev->lpVtbl->CreateVertexShader(dev, k_vs_dxbc, sizeof(k_vs_dxbc), NULL, &vs);
@@ -986,6 +998,7 @@ void mainCRTStartup(void) {
   if (hr < 0 || !vb) {
     fail_hr("SHADERS", hr, 4);
   }
+  print_str("MINIGAME_STAGE=shaders\n");
 
   const D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)WINDOW_WIDTH, (float)WINDOW_HEIGHT, 0.0f, 1.0f};
   const UINT stride = sizeof(GameVertex);
@@ -1021,6 +1034,7 @@ void mainCRTStartup(void) {
     }
   }
   g_state.dirty = 0;
+  print_str("MINIGAME_STAGE=warmup_present\n");
   print_str("MINIGAME_READY_OK\n");
   print_frame_state();
 

@@ -282,6 +282,7 @@ export function createPersistentCodeCache({
   compileModule = DEFAULT_COMPILE_MODULE,
   gcNudger = null,
   idleModuleEvictMs = 60_000,
+  rehydrateStaleMs = 5_000,
   now = null,
 } = {}) {
   const canUseCompileScratch = compileModule === DEFAULT_COMPILE_MODULE;
@@ -878,8 +879,13 @@ export function createPersistentCodeCache({
     return compiled;
   }
 
+  const MAX_REHYDRATE_ATTEMPTS = 32;
+  const staleRehydrateMs =
+    Number.isFinite(rehydrateStaleMs) && rehydrateStaleMs > 0 ? rehydrateStaleMs : 5_000;
   let readySettled = false;
   let rehydrateInFlight = false;
+  let rehydrateGen = 0;
+  let rehydrateStartedAt = 0;
   let rehydrateAttempts = 0;
   let rehydrateHits = 0;
 
@@ -909,26 +915,35 @@ export function createPersistentCodeCache({
     if (
       closed ||
       !readySettled ||
-      rehydrateInFlight ||
-      rehydrateAttempts >= 4 ||
+      rehydrateAttempts >= MAX_REHYDRATE_ATTEMPTS ||
       typeof hydrateFromHost !== "function"
     ) {
       return;
     }
     if (misses !== 32 && misses !== 128 && (misses < 256 || (misses & 255) !== 0)) return;
+    const needsMoreHydration =
+      hydrateDebug.skipReason === "all_early_keys" ||
+      hydratedEntries < 4096;
     if (
+      !needsMoreHydration &&
       hydrateDebug.sharedBufferBytes > 0 &&
-      hydrateDebug.skipReason !== "all_early_keys" &&
       (hydrateDebug.rowCount || 0) >= 4096
     ) {
       return;
     }
+    const nowTime = nowMs();
+    if (rehydrateInFlight && nowTime - rehydrateStartedAt < staleRehydrateMs) {
+      return;
+    }
+    rehydrateGen += 1;
+    const gen = rehydrateGen;
     rehydrateInFlight = true;
+    rehydrateStartedAt = nowTime;
     rehydrateAttempts += 1;
     void Promise.resolve()
       .then(() => hydrateFromHost())
       .then((res) => {
-        if (!closed) {
+        if (!closed && rehydrateGen === gen) {
           if (applyHostResult(res) > 0) {
             rehydrateHits += 1;
           }
@@ -936,7 +951,9 @@ export function createPersistentCodeCache({
       })
       .catch(() => {})
       .finally(() => {
-        rehydrateInFlight = false;
+        if (rehydrateGen === gen) {
+          rehydrateInFlight = false;
+        }
       });
   }
 
@@ -1685,6 +1702,8 @@ export function createPersistentCodeCache({
     rehydrateAttempts = 0;
     rehydrateHits = 0;
     rehydrateInFlight = false;
+    rehydrateGen += 1;
+    rehydrateStartedAt = 0;
     sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
     lastIdleSweepMs = sampledNowMs;
     txEpoch += 1;

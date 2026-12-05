@@ -2751,14 +2751,15 @@ class AnalyzeBootProfileTests(unittest.TestCase):
 
         ws = rep["wow64_stages"]
         self.assertEqual(len(ws), 3)
-        self.assertEqual(ws[0], {"api": "d3d9", "marker": "WOW64_D3D9_STAGE", "stage": "loadlib", "dt_ms": 120, "ts_s": 10.0})
+        self.assertEqual(ws[0], {"api": "d3d9", "marker": "WOW64_D3D9_STAGE", "stage": "loadlib", "dt_ms": 120, "delta_ms": 120, "ts_s": 10.0})
         self.assertEqual(ws[1]["dt_ms"], 620)
-        self.assertEqual(ws[2], {"api": "d3d11", "marker": "WOW64_D3D11_STAGE", "stage": "createdev", "dt_ms": 980, "ts_s": 11.0})
+        self.assertEqual(ws[1]["delta_ms"], 500)
+        self.assertEqual(ws[2], {"api": "d3d11", "marker": "WOW64_D3D11_STAGE", "stage": "createdev", "dt_ms": 980, "delta_ms": 980, "ts_s": 11.0})
 
         md = mod.format_markdown_report(rep)
         self.assertIn("### WoW64 D3D Stage Timings", md)
-        self.assertIn("| `d3d9` | `loadlib` | 120 | 10.0 |", md)
-        self.assertIn("| `d3d11` | `createdev` | 980 | 11.0 |", md)
+        self.assertIn("| `d3d9` | `loadlib` | 120 | 120 | 10.0 |", md)
+        self.assertIn("| `d3d11` | `createdev` | 980 | 980 | 11.0 |", md)
         self.assertIn("pixel_readbacks: `bg:0xff102040,player:0xff20d060,changed:0, bg:0xff102040,player:0xff20d060,changed:1`", md)
 
     def test_xwayland_fatal_errors_and_markdown(self):
@@ -2834,6 +2835,39 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### Launcher Overhead (start.exe / conhost.exe)", md)
         self.assertIn("| `start.exe` | `75` | 2 | 330 | 30.0 | 10.0 | 40.0 |", md)
         self.assertIn("| `conhost.exe` | `82` | 2 | 185 | 8.5 | 42.0 | 50.5 |", md)
+
+    def test_gpu_errors_and_minigame_stages_markdown(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] [fex-gpu-error] Texture usage missing COPY_SRC",
+                    "[+ 10.100s] [fex-gpu-service] uncapturederror: copyTextureToBuffer validation error",
+                    "[+ 10.200s] [fex-gpu-error] Texture usage missing COPY_SRC",
+                    "[+ 11.000s] [APP] MINIGAME_STAGE=createwin",
+                    "[+ 11.250s] [APP] MINIGAME_STAGE=device",
+                    "[+ 11.750s] [APP] MINIGAME_STAGE=warmup_present",
+                ]
+            )
+        )
+        ge = rep["gpu_errors"]
+        self.assertIsNotNone(ge)
+        self.assertEqual(ge["total_count"], 3)
+        self.assertEqual(ge["unique_count"], 2)
+        self.assertEqual(ge["errors"][0], {"message": "Texture usage missing COPY_SRC", "count": 2})
+
+        stages = rep["minigame"]["stages"]
+        self.assertEqual(len(stages), 3)
+        self.assertEqual(stages[0]["stage"], "createwin")
+        self.assertIsNone(stages[0]["delta_ms"])
+        self.assertEqual(stages[1]["delta_ms"], 250)
+        self.assertEqual(stages[2]["delta_ms"], 500)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### GPU Errors (total=3, unique=2)", md)
+        self.assertIn("| 2 | `Texture usage missing COPY_SRC` |", md)
+        self.assertIn("#### D3D11 Minigame Stage Timings", md)
+        self.assertIn("| `device` | - | 250 | 11.25 |", md)
+        self.assertIn("| `warmup_present` | - | 500 | 11.75 |", md)
 
 
 if __name__ == "__main__":

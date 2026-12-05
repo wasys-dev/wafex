@@ -80,6 +80,12 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             "0x90000000u, /* WS_POPUP | WS_VISIBLE */",
             "scd.BufferDesc.Format = 87; /* DXGI_FORMAT_B8G8R8A8_UNORM */",
             "MINIGAME_PIXEL_READBACK=",
+            "MINIGAME_READBACK_MAP_FAIL=0x",
+            "MINIGAME_STAGE=createwin",
+            "MINIGAME_STAGE=device",
+            "MINIGAME_STAGE=swapchain",
+            "MINIGAME_STAGE=shaders",
+            "MINIGAME_STAGE=warmup_present",
             "CreateTexture2D",
             "CopyResource",
             "warmup < 3",
@@ -155,6 +161,62 @@ class BuildD3d11MinigameTests(unittest.TestCase):
                 off = int.from_bytes(raw[32 + idx * 4 : 36 + idx * 4], "little")
                 tags.append(raw[off : off + 4])
             self.assertEqual(tags, [b"ISGN", b"OSGN", b"SHDR"])
+
+    def test_dxbc_modified_md5_checksums_are_valid(self) -> None:
+        import math
+        import re
+        import struct
+
+        s_shifts = [7, 12, 17, 22] * 4 + [5, 9, 14, 20] * 4 + [4, 11, 16, 23] * 4 + [6, 10, 15, 21] * 4
+        k_table = [int(abs(math.sin(i + 1)) * (2**32)) & 0xFFFFFFFF for i in range(64)]
+
+        def md5_compress(state: tuple[int, int, int, int], block: bytes) -> tuple[int, int, int, int]:
+            a, b, c, d = state
+            words = struct.unpack("<16I", block)
+            for i in range(64):
+                if i < 16:
+                    f, g = (b & c) | ((~b) & d), i
+                elif i < 32:
+                    f, g = (d & b) | ((~d) & c), (5 * i + 1) % 16
+                elif i < 48:
+                    f, g = b ^ c ^ d, (3 * i + 5) % 16
+                else:
+                    f, g = c ^ (b | (~d)), (7 * i) % 16
+                f = (f + a + k_table[i] + words[g]) & 0xFFFFFFFF
+                a, d, c = d, c, b
+                b = (b + ((f << s_shifts[i]) | (f >> (32 - s_shifts[i])))) & 0xFFFFFFFF
+            return (
+                (state[0] + a) & 0xFFFFFFFF,
+                (state[1] + b) & 0xFFFFFFFF,
+                (state[2] + c) & 0xFFFFFFFF,
+                (state[3] + d) & 0xFFFFFFFF,
+            )
+
+        def dxbc_checksum(payload: bytes) -> bytes:
+            state = (0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476)
+            n = len(payload)
+            full = (n // 64) * 64
+            for off in range(0, full, 64):
+                state = md5_compress(state, payload[off : off + 64])
+            rem = payload[full:]
+            last = bytearray(64)
+            last[: len(rem)] = rem
+            last[len(rem)] = 0x80
+            if len(rem) >= 56:
+                state = md5_compress(state, bytes(last))
+                last = bytearray(64)
+            nbits = n * 8
+            struct.pack_into("<II", last, 56, nbits & 0xFFFFFFFF, ((nbits >> 2) | 1) & 0xFFFFFFFF)
+            state = md5_compress(state, bytes(last))
+            return struct.pack("<4I", *state)
+
+        src_text = FIXTURE.read_text(encoding="utf-8")
+        for sym in ("k_vs_dxbc", "k_ps_dxbc"):
+            m = re.search(rf"{sym}\[(\d+)\]\s*=\s*\{{(.*?)\}};", src_text, re.S)
+            self.assertIsNotNone(m, msg=f"missing {sym}")
+            assert m is not None
+            raw = bytes(int(tok, 16) for tok in re.findall(r"0x[0-9a-fA-F]{2}", m.group(2)))
+            self.assertEqual(raw[4:20], dxbc_checksum(raw[20:]), msg=f"DXBC checksum mismatch for {sym}")
 
     def test_missing_tool_override_reports_clear_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

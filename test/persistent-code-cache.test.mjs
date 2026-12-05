@@ -947,3 +947,160 @@ test("PersistentCodeCache re-hydrates at 256 misses when ready settled late or i
 
   await cache.close();
 });
+
+test("PersistentCodeCache keeps rehydrating past 4 attempts when skipReason=all_early_keys and hydratedEntries<4096", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const packRows = (rows) => {
+    const enc = new TextEncoder();
+    const encoded = rows.map((r) => ({
+      hashBytes: enc.encode(r.hash),
+      bytes: r.bytes,
+    }));
+    let totalBytes = 16;
+    for (const r of encoded) {
+      totalBytes = (totalBytes + 12 + r.hashBytes.byteLength + r.bytes.byteLength + 3) & ~3;
+    }
+    const sab = new SharedArrayBuffer(totalBytes);
+    const dv = new DataView(sab);
+    const u8 = new Uint8Array(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, encoded.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of encoded) {
+      dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, r.bytes.byteLength, true);
+      off += 12;
+      u8.set(r.hashBytes, off);
+      off += r.hashBytes.byteLength;
+      u8.set(r.bytes, off);
+      off = (off + r.bytes.byteLength + 3) & ~3;
+    }
+    return sab;
+  };
+
+  const earlyMods = Array.from({ length: 128 }, (_, i) => makeMod(10000 + i));
+  const earlyPacked = packRows(earlyMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+  const siblingMods = Array.from({ length: 16 }, (_, i) => makeMod(20000 + i));
+  const siblingDelta = siblingMods.map((b) => ({ hash: hashWasmBytes(b), abiKey: "", bytes: b }));
+
+  let hostCalls = 0;
+  let siblingPublished = false;
+  const cache = createPersistentCodeCache({
+    maxEntries: 8192,
+    hydrateFromHost: async () => {
+      hostCalls += 1;
+      if (siblingPublished) {
+        return { deltaRows: siblingDelta };
+      }
+      return {
+        sharedBuffer: earlyPacked,
+        count: 128,
+      };
+    },
+  });
+
+  // Populate all 128 early keys before ready settles so initial packed hydration hits skipReason="all_early_keys"
+  for (const b of earlyMods) {
+    cache.getOrCompile(b);
+  }
+  await cache.ready;
+  assert.equal(cache.getStats().hydrateDebug.skipReason, "all_early_keys");
+  assert.equal(cache.getStats().hydrateDebug.rowCount, 128);
+
+  // Misses 256, 512, 768, 1024, 1280 all occur before sibling publishes (5 rehydrate attempts > old cap of 4)
+  let nextMissTag = 1;
+  const runMisses = async (targetMisses) => {
+    while (cache.getStats().misses < targetMisses) {
+      cache.getOrCompile(makeMod(nextMissTag++));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+
+  await runMisses(256);
+  await runMisses(512);
+  await runMisses(768);
+  await runMisses(1024);
+  await runMisses(1280);
+
+  assert.equal(cache.getStats().rehydrateAttempts, 5);
+  assert.equal(cache.getStats().rehydrateHits, 0);
+  assert.equal(cache.getStats().hydrateDebug.skipReason, "all_early_keys");
+
+  // Sibling publishes; at next 256-miss interval (1536), worker rehydrates and clears skipReason
+  siblingPublished = true;
+  await runMisses(1536);
+
+  const st = cache.getStats();
+  assert.equal(st.rehydrateAttempts, 6);
+  assert.equal(st.rehydrateHits, 1);
+  assert.equal(st.hydrateDebug.skipReason, null);
+  const hitsBefore = st.hits;
+  for (const b of siblingMods) {
+    assert.ok(cache.getOrCompile(b) instanceof WebAssembly.Module);
+  }
+  assert.equal(cache.getStats().hits, hitsBefore + siblingMods.length);
+  assert.equal(hostCalls, 7);
+
+  await cache.close();
+});
+
+test("PersistentCodeCache supersedes wedged rehydrateInFlight after rehydrateStaleMs", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const sharedMod = makeMod(30001);
+
+  let fakeNow = 1000;
+  let hostCalls = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 1024,
+    rehydrateStaleMs: 5000,
+    now: () => fakeNow,
+    hydrateFromHost: () => {
+      hostCalls += 1;
+      if (hostCalls === 1) {
+        return Promise.resolve({ rows: [] });
+      }
+      if (hostCalls === 2) {
+        // Hung RPC that never settles
+        return new Promise(() => {});
+      }
+      return Promise.resolve({
+        deltaRows: [{ hash: hashWasmBytes(sharedMod), abiKey: "", bytes: sharedMod }],
+      });
+    },
+  });
+
+  await cache.ready;
+  for (let i = 0; i < 32; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cache.getStats().rehydrateAttempts, 1);
+
+  // At 128 misses (only 100ms later), wedged in-flight call still blocks retry
+  fakeNow += 100;
+  for (let i = 32; i < 128; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cache.getStats().rehydrateAttempts, 1);
+
+  // Advance past rehydrateStaleMs and hit 256 misses -> supersedes hung call
+  fakeNow += 5000;
+  for (let i = 128; i < 256; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const st = cache.getStats();
+  assert.equal(st.rehydrateAttempts, 2);
+  assert.equal(st.rehydrateHits, 1);
+  assert.ok(cache.getOrCompile(sharedMod) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().hits, 1);
+
+  await cache.close();
+});
