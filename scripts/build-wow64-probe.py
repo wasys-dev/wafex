@@ -13,6 +13,7 @@ EXPORTS
   ExitProcess@4
   FlushFileBuffers@4
   GetCurrentProcess@0
+  GetLastError@0
   GetModuleHandleA@4
   GetProcAddress@8
   GetStdHandle@4
@@ -78,6 +79,7 @@ typedef const char* LPCSTR;
 __declspec(dllimport) void __stdcall ExitProcess(UINT uExitCode);
 __declspec(dllimport) BOOL __stdcall FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) HANDLE __stdcall GetCurrentProcess(void);
+__declspec(dllimport) DWORD __stdcall GetLastError(void);
 __declspec(dllimport) HINSTANCE __stdcall GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) void* __stdcall GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
@@ -394,6 +396,22 @@ static void print_lit(const char* msg, DWORD len) {
   FlushFileBuffers(h);
 }
 
+static void print_hex_err(const char* prefix, size_t prefix_len, uint32_t code) {
+  static const char hex[] = "0123456789ABCDEF";
+  char buf[64];
+  size_t idx = 0;
+  for (size_t i = 0; i < prefix_len && idx + 11 < sizeof(buf); ++i) {
+    buf[idx++] = prefix[i];
+  }
+  buf[idx++] = '0';
+  buf[idx++] = 'x';
+  for (int s = 28; s >= 0; s -= 4) {
+    buf[idx++] = hex[(code >> s) & 0xFu];
+  }
+  buf[idx++] = '\n';
+  print_lit(buf, (DWORD)idx);
+}
+
 void mainCRTStartup(void) {
 #if WOW64_GUI
   HINSTANCE hinst = GetModuleHandleA(NULL);
@@ -423,13 +441,19 @@ void mainCRTStartup(void) {
 #elif WOW64_D3D9
   HMODULE d3d9_mod = LoadLibraryA("d3d9.dll");
   if (!d3d9_mod) {
+    print_hex_err("WOW64_D3D9_PROBE_ERR=", 21u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL=loadlibrary\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 1);
     ExitProcess(1);
   }
+  {
+    static const char stage_msg[] = "WOW64_D3D9_STAGE=loadlib\n";
+    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+  }
   PFN_Direct3DCreate9 pDirect3DCreate9 = (PFN_Direct3DCreate9)GetProcAddress(d3d9_mod, "Direct3DCreate9");
   if (!pDirect3DCreate9) {
+    print_hex_err("WOW64_D3D9_PROBE_ERR=", 21u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL=getproc\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 2);
@@ -437,10 +461,15 @@ void mainCRTStartup(void) {
   }
   IDirect3D9* d3d9 = pDirect3DCreate9(32u);
   if (!d3d9) {
+    print_hex_err("WOW64_D3D9_PROBE_ERR=", 21u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D9_PROBE_FAIL=create9\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 3);
     ExitProcess(3);
+  }
+  {
+    static const char stage_msg[] = "WOW64_D3D9_STAGE=create9\n";
+    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
   }
   d3d9->lpVtbl->Release(d3d9);
   static const char ok_msg[] = "WOW64_D3D9_PROBE_OK\n";
@@ -455,6 +484,7 @@ void mainCRTStartup(void) {
   wc.hInstance = hinst;
   wc.lpszClassName = cls_name;
   if (!RegisterClassExA(&wc)) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=register\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 1);
@@ -462,6 +492,7 @@ void mainCRTStartup(void) {
   }
   HWND hwnd = CreateWindowExA(0, cls_name, "FEX WoW64 D3D9 Draw", 0x90000000u, 0, 0, 256, 256, NULL, NULL, hinst, NULL);
   if (!hwnd) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=createwin\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 2);
@@ -469,13 +500,19 @@ void mainCRTStartup(void) {
   }
   HMODULE d3d9_mod = LoadLibraryA("d3d9.dll");
   if (!d3d9_mod) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=loadlibrary\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 3);
     ExitProcess(3);
   }
+  {
+    static const char stage_msg[] = "WOW64_D3D9_STAGE=loadlib\n";
+    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+  }
   PFN_Direct3DCreate9 pDirect3DCreate9 = (PFN_Direct3DCreate9)GetProcAddress(d3d9_mod, "Direct3DCreate9");
   if (!pDirect3DCreate9) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=getproc\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 4);
@@ -483,10 +520,15 @@ void mainCRTStartup(void) {
   }
   IDirect3D9* d3d9 = pDirect3DCreate9(32u);
   if (!d3d9) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=create9\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 5);
     ExitProcess(5);
+  }
+  {
+    static const char stage_msg[] = "WOW64_D3D9_STAGE=create9\n";
+    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
   }
   D3DPRESENT_PARAMETERS d3dpp;
   memset(&d3dpp, 0, sizeof(d3dpp));
@@ -501,6 +543,7 @@ void mainCRTStartup(void) {
   IDirect3DDevice9* dev = NULL;
   HRESULT hr = d3d9->lpVtbl->CreateDevice(d3d9, 0u, 1u, hwnd, 0x20u, &d3dpp, &dev);
   if (hr < 0 || !dev) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)hr);
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=createdevice\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 6);
@@ -508,13 +551,17 @@ void mainCRTStartup(void) {
   }
   dev->lpVtbl->SetRenderState(dev, 137u /* D3DRS_LIGHTING */, 0u);
   dev->lpVtbl->SetRenderState(dev, 22u /* D3DRS_CULLMODE */, 1u /* D3DCULL_NONE */);
-  if (dev->lpVtbl->Clear(dev, 0u, NULL, 1u /* D3DCLEAR_TARGET */, 0xFF102040u, 1.0f, 0u) < 0) {
+  HRESULT op_hr = dev->lpVtbl->Clear(dev, 0u, NULL, 1u /* D3DCLEAR_TARGET */, 0xFF102040u, 1.0f, 0u);
+  if (op_hr < 0) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)op_hr);
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=clear\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 7);
     ExitProcess(7);
   }
-  if (dev->lpVtbl->BeginScene(dev) < 0) {
+  op_hr = dev->lpVtbl->BeginScene(dev);
+  if (op_hr < 0) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)op_hr);
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=beginscene\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 8);
@@ -527,7 +574,9 @@ void mainCRTStartup(void) {
     {  32.0f, 224.0f, 0.5f, 1.0f, 0xFF2020FFu },
   };
   dev->lpVtbl->SetFVF(dev, 0x44u /* D3DFVF_XYZRHW | D3DFVF_DIFFUSE */);
-  if (dev->lpVtbl->DrawPrimitiveUP(dev, 4u /* D3DPT_TRIANGLELIST */, 1u, tri, (UINT)sizeof(D3D9DrawVertex)) < 0) {
+  op_hr = dev->lpVtbl->DrawPrimitiveUP(dev, 4u /* D3DPT_TRIANGLELIST */, 1u, tri, (UINT)sizeof(D3D9DrawVertex));
+  if (op_hr < 0) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)op_hr);
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=draw\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 9);
@@ -538,19 +587,25 @@ void mainCRTStartup(void) {
 
   IDirect3DSurface9* backbuf = NULL;
   IDirect3DSurface9* sysmem = NULL;
-  if (dev->lpVtbl->GetBackBuffer(dev, 0u, 0u, 0u, &backbuf) < 0 || !backbuf) {
+  op_hr = dev->lpVtbl->GetBackBuffer(dev, 0u, 0u, 0u, &backbuf);
+  if (op_hr < 0 || !backbuf) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)op_hr);
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=getbackbuffer\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 10);
     ExitProcess(10);
   }
-  if (dev->lpVtbl->CreateOffscreenPlainSurface(dev, 256u, 256u, 21u, 2u /* D3DPOOL_SYSTEMMEM */, &sysmem, NULL) < 0 || !sysmem) {
+  op_hr = dev->lpVtbl->CreateOffscreenPlainSurface(dev, 256u, 256u, 21u, 2u /* D3DPOOL_SYSTEMMEM */, &sysmem, NULL);
+  if (op_hr < 0 || !sysmem) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)op_hr);
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=createsurface\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 11);
     ExitProcess(11);
   }
-  if (dev->lpVtbl->GetRenderTargetData(dev, backbuf, sysmem) < 0) {
+  op_hr = dev->lpVtbl->GetRenderTargetData(dev, backbuf, sysmem);
+  if (op_hr < 0) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)op_hr);
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=readback\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 12);
@@ -558,7 +613,9 @@ void mainCRTStartup(void) {
   }
   D3DLOCKED_RECT locked;
   memset(&locked, 0, sizeof(locked));
-  if (sysmem->lpVtbl->LockRect(sysmem, &locked, NULL, 0x10u) < 0 || !locked.pBits) {
+  op_hr = sysmem->lpVtbl->LockRect(sysmem, &locked, NULL, 0x10u);
+  if (op_hr < 0 || !locked.pBits) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)op_hr);
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=lockrect\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 13);
@@ -593,7 +650,9 @@ void mainCRTStartup(void) {
     px_msg[idx++] = '\n';
     print_lit(px_msg, (DWORD)idx);
   }
-  if (dev->lpVtbl->Present(dev, NULL, NULL, NULL, NULL) < 0) {
+  op_hr = dev->lpVtbl->Present(dev, NULL, NULL, NULL, NULL);
+  if (op_hr < 0) {
+    print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)op_hr);
     static const char fail_msg[] = "WOW64_D3D9_DRAW_FAIL=present\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 15);
@@ -610,13 +669,19 @@ void mainCRTStartup(void) {
 #elif WOW64_D3D11
   HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
   if (!d3d11_mod) {
+    print_hex_err("WOW64_D3D11_PROBE_ERR=", 22u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL=loadlibrary\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 1);
     ExitProcess(1);
   }
+  {
+    static const char stage_msg[] = "WOW64_D3D11_STAGE=loadlib\n";
+    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+  }
   PFN_D3D11CreateDevice pD3D11CreateDevice = (PFN_D3D11CreateDevice)GetProcAddress(d3d11_mod, "D3D11CreateDevice");
   if (!pD3D11CreateDevice) {
+    print_hex_err("WOW64_D3D11_PROBE_ERR=", 22u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL=getproc\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 2);
@@ -631,10 +696,15 @@ void mainCRTStartup(void) {
     hr = pD3D11CreateDevice(NULL, 5u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
   }
   if (hr < 0 || !dev || !ctx) {
+    print_hex_err("WOW64_D3D11_PROBE_ERR=", 22u, (uint32_t)hr);
     static const char fail_msg[] = "WOW64_D3D11_PROBE_FAIL=createdevice\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 3);
     ExitProcess(3);
+  }
+  {
+    static const char stage_msg[] = "WOW64_D3D11_STAGE=createdev\n";
+    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
   }
   ctx->lpVtbl->Release(ctx);
   dev->lpVtbl->Release(dev);
@@ -650,6 +720,7 @@ void mainCRTStartup(void) {
   wc.hInstance = hinst;
   wc.lpszClassName = cls_name;
   if (!RegisterClassExA(&wc)) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=register\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 1);
@@ -657,6 +728,7 @@ void mainCRTStartup(void) {
   }
   HWND hwnd = CreateWindowExA(0, cls_name, "FEX WoW64 D3D11 Draw", 0x90000000u, 0, 0, 256, 256, NULL, NULL, hinst, NULL);
   if (!hwnd) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=createwin\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 2);
@@ -664,14 +736,20 @@ void mainCRTStartup(void) {
   }
   HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
   if (!d3d11_mod) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=loadlibrary\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 3);
     ExitProcess(3);
   }
+  {
+    static const char stage_msg[] = "WOW64_D3D11_STAGE=loadlib\n";
+    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+  }
   PFN_D3D11CreateDeviceAndSwapChain pCreateDevSC =
       (PFN_D3D11CreateDeviceAndSwapChain)GetProcAddress(d3d11_mod, "D3D11CreateDeviceAndSwapChain");
   if (!pCreateDevSC) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)GetLastError());
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=getproc\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 4);
@@ -697,21 +775,30 @@ void mainCRTStartup(void) {
   UINT fl = 0;
   HRESULT hr = pCreateDevSC(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &sd, &sc, &dev, &fl, &ctx);
   if (hr < 0 || !sc || !dev || !ctx) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)hr);
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=createdevice\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 5);
     ExitProcess(5);
   }
+  {
+    static const char stage_msg[] = "WOW64_D3D11_STAGE=createdev\n";
+    print_lit(stage_msg, (DWORD)(sizeof(stage_msg) - 1));
+  }
   static const GUID32 iid_tex2d = {0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}};
   ID3D11Texture2D* backbuf = NULL;
-  if (sc->lpVtbl->GetBuffer(sc, 0u, &iid_tex2d, (void**)&backbuf) < 0 || !backbuf) {
+  hr = sc->lpVtbl->GetBuffer(sc, 0u, &iid_tex2d, (void**)&backbuf);
+  if (hr < 0 || !backbuf) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)hr);
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=getbuffer\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 6);
     ExitProcess(6);
   }
   ID3D11RenderTargetView* rtv = NULL;
-  if (dev->lpVtbl->CreateRenderTargetView(dev, backbuf, NULL, &rtv) < 0 || !rtv) {
+  hr = dev->lpVtbl->CreateRenderTargetView(dev, backbuf, NULL, &rtv);
+  if (hr < 0 || !rtv) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)hr);
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=creatertv\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 7);
@@ -732,6 +819,7 @@ void mainCRTStartup(void) {
     HMODULE comp_mod = LoadLibraryA("d3dcompiler_47.dll");
     PFN_D3DCompile pD3DCompile = comp_mod ? (PFN_D3DCompile)GetProcAddress(comp_mod, "D3DCompile") : NULL;
     if (!pD3DCompile) {
+      print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)GetLastError());
       static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=shaders\n";
       print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
       TerminateProcess(GetCurrentProcess(), 12);
@@ -757,6 +845,7 @@ void mainCRTStartup(void) {
     HRESULT shr = pD3DCompile(vs_src, (uint32_t)(sizeof(vs_src) - 1), "vs.hlsl", NULL, NULL, "main", "vs_4_0", 0u, 0u, &vs_blob, &err_blob);
     if (err_blob) { err_blob->lpVtbl->Release(err_blob); err_blob = NULL; }
     if (shr < 0 || !vs_blob) {
+      print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)shr);
       static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=shaders\n";
       print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
       TerminateProcess(GetCurrentProcess(), 12);
@@ -835,7 +924,9 @@ void mainCRTStartup(void) {
   st_desc.Usage = 3u; /* D3D11_USAGE_STAGING */
   st_desc.CPUAccessFlags = 0x20000u; /* D3D11_CPU_ACCESS_READ */
   ID3D11Texture2D* staging = NULL;
-  if (dev->lpVtbl->CreateTexture2D(dev, &st_desc, NULL, &staging) < 0 || !staging) {
+  hr = dev->lpVtbl->CreateTexture2D(dev, &st_desc, NULL, &staging);
+  if (hr < 0 || !staging) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)hr);
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=createstaging\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 8);
@@ -844,7 +935,9 @@ void mainCRTStartup(void) {
   ctx->lpVtbl->CopyResource(ctx, staging, backbuf);
   D3D11_MAPPED_SUBRESOURCE mapped;
   memset(&mapped, 0, sizeof(mapped));
-  if (ctx->lpVtbl->Map(ctx, staging, 0u, 1u /* D3D11_MAP_READ */, 0u, &mapped) < 0 || !mapped.pData) {
+  hr = ctx->lpVtbl->Map(ctx, staging, 0u, 1u /* D3D11_MAP_READ */, 0u, &mapped);
+  if (hr < 0 || !mapped.pData) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)hr);
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=map\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 9);
@@ -878,7 +971,9 @@ void mainCRTStartup(void) {
     px_msg[idx++] = '\n';
     print_lit(px_msg, (DWORD)idx);
   }
-  if (sc->lpVtbl->Present(sc, 0u, 0u) < 0) {
+  hr = sc->lpVtbl->Present(sc, 0u, 0u);
+  if (hr < 0) {
+    print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)hr);
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=present\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
     TerminateProcess(GetCurrentProcess(), 11);

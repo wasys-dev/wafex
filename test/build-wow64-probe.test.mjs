@@ -117,6 +117,9 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.ok(d3d9Bytes.includes(Buffer.from("LoadLibraryA")), "expected LoadLibraryA import");
     assert.ok(d3d9Bytes.includes(Buffer.from("GetProcAddress")), "expected GetProcAddress import");
     assert.ok(d3d9Bytes.includes(Buffer.from("WOW64_D3D9_PROBE_FAIL=create9\n")), "expected d3d9 stage diagnostic");
+    assert.ok(d3d9Bytes.includes(Buffer.from("WOW64_D3D9_STAGE=loadlib\n")), "expected d3d9 loadlib stage marker");
+    assert.ok(d3d9Bytes.includes(Buffer.from("WOW64_D3D9_STAGE=create9\n")), "expected d3d9 create9 stage marker");
+    assert.ok(d3d9Bytes.includes(Buffer.from("GetLastError")), "expected GetLastError import for hex error reporting");
     const parsedD3d9Mf = JSON.parse(fs.readFileSync(d3d9Mf, "utf8"));
     assert.equal(parsedD3d9Mf.gui, false);
     assert.equal(parsedD3d9Mf.d3d9, true);
@@ -137,6 +140,9 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.ok(d3d11Bytes.includes(Buffer.from("d3d11.dll")), "expected d3d11.dll string");
     assert.ok(d3d11Bytes.includes(Buffer.from("D3D11CreateDevice")), "expected D3D11CreateDevice string");
     assert.ok(d3d11Bytes.includes(Buffer.from("WOW64_D3D11_PROBE_FAIL=createdevice\n")), "expected d3d11 stage diagnostic");
+    assert.ok(d3d11Bytes.includes(Buffer.from("WOW64_D3D11_STAGE=loadlib\n")), "expected d3d11 loadlib stage marker");
+    assert.ok(d3d11Bytes.includes(Buffer.from("WOW64_D3D11_STAGE=createdev\n")), "expected d3d11 createdev stage marker");
+    assert.ok(d3d11Bytes.includes(Buffer.from("GetLastError")), "expected GetLastError import for hex error reporting");
     const parsedD3d11Mf = JSON.parse(fs.readFileSync(d3d11Mf, "utf8"));
     assert.equal(parsedD3d11Mf.gui, false);
     assert.equal(parsedD3d11Mf.d3d9, false);
