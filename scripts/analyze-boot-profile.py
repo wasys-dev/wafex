@@ -41,6 +41,7 @@ RE_MINIGAME_FRAME_STATE = re.compile(r"\bMINIGAME_FRAME_STATE=([^\s]+)")
 RE_MINIGAME_INPUT_DELTA = re.compile(r"\bMINIGAME_INPUT_DELTA=([^\s]+)")
 RE_MINIGAME_PIXEL_CHANGE = re.compile(r"\bMINIGAME_PIXEL_CHANGE=([01])\b")
 RE_MINIGAME_PIXEL_READBACK = re.compile(r"\bMINIGAME_PIXEL_READBACK=([^\s]+)")
+RE_DXVK_CANVAS_LIVE = re.compile(r"\bDXVK_CANVAS_LIVE\s+phase=([^\s]+)\s+round=(\d+):\s*(\{.*\})")
 RE_WOW64_STAGE_TIMING = re.compile(r"\b(WOW64_(D3D9|D3D11)_STAGE)=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
@@ -453,6 +454,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     minigame_input_deltas: list[str] = []
     minigame_pixel_changes: list[int] = []
     minigame_pixel_readbacks: list[dict[str, Any]] = []
+    canvas_live_samples: list[dict[str, Any]] = []
     seen_minigame_telemetry = False
     sigmask_processes = 0
     sigmask_lazy_skipped = 0
@@ -798,6 +800,20 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     }
                 )
                 seen_wow64_telemetry = True
+        if m := RE_DXVK_CANVAS_LIVE.search(line):
+            try:
+                cl_stats = json.loads(m.group(3))
+            except json.JSONDecodeError:
+                cl_stats = None
+            if isinstance(cl_stats, dict):
+                canvas_live_samples.append(
+                    {
+                        "phase": m.group(1),
+                        "round": int(m.group(2)),
+                        "ts_s": ts_s,
+                        **cl_stats,
+                    }
+                )
         if m := RE_FEX_SIGMASK.search(line):
             sigmask_processes += 1
             sigmask_lazy_skipped += int(m.group(1))
@@ -1373,6 +1389,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     d3d11_minigame_summary: dict[str, Any] | None = None
     if seen_minigame_telemetry:
         distinct_frame_states = list(dict.fromkeys(minigame_frame_states))
+        def _is_zero_hex(v: Any) -> bool:
+            return isinstance(v, str) and bool(re.fullmatch(r"0x0+", v.strip().lower()))
+        readback_all_zero = bool(
+            minigame_pixel_readbacks
+            and all(_is_zero_hex(rb.get("bg")) and _is_zero_hex(rb.get("player")) for rb in minigame_pixel_readbacks)
+        )
         d3d11_minigame_summary = {
             "minigame_ok": minigame_ok,
             "ready_ok": minigame_ready_ok,
@@ -1401,6 +1423,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "pixel_changes": minigame_pixel_changes,
             "pixel_change": any(v == 1 for v in minigame_pixel_changes),
             "pixel_readbacks": minigame_pixel_readbacks,
+            "readback_all_zero": readback_all_zero,
             "fail_markers": minigame_fail_markers,
         }
 
@@ -1817,6 +1840,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "wow64_stages": wow64_stage_timings or None,
         "d3d11_minigame": d3d11_minigame_summary,
         "minigame": d3d11_minigame_summary,
+        "canvas_live_samples": canvas_live_samples or None,
         "sigmask": (
             {
                 "processes": sigmask_processes,
@@ -2847,8 +2871,26 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(
                 f"- pixel_readbacks: `{', '.join(r['raw'] for r in mg['pixel_readbacks'])}`"
             )
+        if mg.get("readback_all_zero"):
+            lines.append("- WARNING: `MINIGAME_PIXEL_READBACK all-zero (bg=0x00000000, player=0x00000000)`")
         if mg.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(mg['fail_markers'])}`")
+    if report.get("canvas_live_samples"):
+        cls_list = report["canvas_live_samples"]
+        lines += [
+            "",
+            "### Live Canvas Samples",
+            "| round | phase | size | nonZero | uniq | presents | gs |",
+            "| ---: | --- | --- | ---: | ---: | ---: | --- |",
+        ]
+        for cs in cls_list:
+            w = cs.get("w")
+            h = cs.get("h")
+            sz = f"{w}x{h}" if (w is not None and h is not None) else "-"
+            lines.append(
+                f"| {cs.get('round')} | `{cs.get('phase')}` | {sz} | {cs.get('nonZero', '-')} | "
+                f"{cs.get('uniq', '-')} | {cs.get('presents', '-')} | `{cs.get('gs', '-')}` |"
+            )
     if report.get("sigmask"):
         sm = report["sigmask"]
         lines += [
