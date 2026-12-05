@@ -4009,3 +4009,68 @@ test("prepare-acceptance-variant.py expands syswow64 dir for >200 DLLs and repla
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py DXVK x32 syswow64 DLLs are not clobbered by wow64_hardlinks", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-wow64-dxvk-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const debRoot = path.join(tmpDir, "deb-root");
+    const i386Dir = path.join(debRoot, "usr/lib/i386-linux-gnu/wine/i386-windows");
+    fs.mkdirSync(path.join(debRoot, "DEBIAN"), { recursive: true });
+    fs.mkdirSync(i386Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(debRoot, "DEBIAN/control"),
+      "Package: libwine-dxvk-test\nVersion: 1.0\nArchitecture: i386\nMaintainer: test <test@example.com>\nDescription: test\n",
+      "utf8",
+    );
+    fs.writeFileSync(path.join(i386Dir, "kernel32.dll"), "WINE_K32_PE", "utf8");
+    fs.writeFileSync(path.join(i386Dir, "d3d11.dll"), "WINE_D3D11_PE", "utf8");
+    fs.writeFileSync(path.join(i386Dir, "dxgi.dll"), "WINE_DXGI_PE", "utf8");
+    const debPath = path.join(tmpDir, "libwine-dxvk.deb");
+    execFileSync("dpkg-deb", ["--build", debRoot, debPath], { stdio: "pipe" });
+
+    const dxvkRoot = path.join(tmpDir, "dxvk-src");
+    const dxvkX32 = path.join(dxvkRoot, "dxvk-2.4.1/x32");
+    fs.mkdirSync(dxvkX32, { recursive: true });
+    fs.writeFileSync(path.join(dxvkX32, "d3d11.dll"), "DXVK_X32_D3D11_PE", "utf8");
+    fs.writeFileSync(path.join(dxvkX32, "dxgi.dll"), "DXVK_X32_DXGI_PE", "utf8");
+    const dxvkTar = path.join(tmpDir, "dxvk-2.4.1.tar.gz");
+    execFileSync("tar", ["-czf", dxvkTar, "-C", dxvkRoot, "dxvk-2.4.1"], { stdio: "pipe" });
+
+    const outImg = path.join(tmpDir, "out.ext4");
+    const summary = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          PREPARE_SCRIPT,
+          "--base",
+          baseImg,
+          "--output",
+          outImg,
+          "--include-wow64",
+          "--wow64-deb",
+          debPath,
+          "--dxvk-tarball",
+          dxvkTar,
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+
+    assert.deepEqual(summary.dxvkX32Staged.sort(), ["d3d11.dll", "dxgi.dll"]);
+    assert.equal(debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/d3d11.dll").toString("utf8"), "DXVK_X32_D3D11_PE");
+    assert.equal(debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/dxgi.dll").toString("utf8"), "DXVK_X32_DXGI_PE");
+    assert.equal(debugfsCat(outImg, "/tmp/wineprefix/drive_c/windows/syswow64/kernel32.dll").toString("utf8"), "WINE_K32_PE");
+    assert.equal(debugfsCat(outImg, "/usr/lib/x86_64-linux-gnu/wine/i386-windows/d3d11.dll").toString("utf8"), "WINE_D3D11_PE");
+    assert.match(
+      execFileSync("debugfs", ["-R", 'stat "/tmp/wineprefix/drive_c/windows/syswow64/d3d11.dll"', outImg], { encoding: "utf8" }),
+      /Links:\s+1\b/,
+    );
+    assert.match(
+      execFileSync("debugfs", ["-R", 'stat "/tmp/wineprefix/drive_c/windows/syswow64/kernel32.dll"', outImg], { encoding: "utf8" }),
+      /Links:\s+2\b/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
