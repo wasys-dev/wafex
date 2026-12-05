@@ -798,6 +798,64 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertIn("export FEX_USE_WASM64_WINESERVER=1", cat_res.stdout)
 
+    def test_wineserver_wasm64_stages_usr_local_bin_with_startup_split_and_fast_boot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            base_img = _create_base_ext4(tmp_dir)
+            out_img = tmp_dir / "out.ext4"
+            ws_wasm = tmp_dir / "wineserver-wasm64"
+            ws_payload = b"\x00asm\x01\x00\x00\x00" + b"\xab" * 24
+            ws_wasm.write_bytes(ws_payload)
+
+            res = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--wineserver-wasm64", str(ws_wasm),
+                    "--profile", "startup-split",
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertEqual(summary["profile"], "startup-split")
+            self.assertTrue(summary["fastBoot"])
+            self.assertIn("/usr/local/bin/wineserver-wasm64", summary["plannedWrites"])
+            self.assertIn("/usr/lib/wine/wineserver64", summary["plannedWrites"])
+
+            stat_ws = subprocess.run(
+                ["debugfs", "-R", "stat /usr/local/bin/wineserver-wasm64", str(out_img)],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertIn("Mode:  0755", stat_ws.stdout)
+            dumped_ws = tmp_dir / "dumped_ws"
+            subprocess.run(
+                ["debugfs", "-R", f"dump /usr/local/bin/wineserver-wasm64 {dumped_ws}", str(out_img)],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertEqual(dumped_ws.read_bytes(), ws_payload)
+
+            stat_w64 = subprocess.run(
+                ["debugfs", "-R", "stat /usr/lib/wine/wineserver64", str(out_img)],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertIn("Mode:  0755", stat_w64.stdout)
+
+            cat_prof = subprocess.run(
+                ["debugfs", "-R", "cat /etc/dxvk-runner-profile", str(out_img)],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertEqual(cat_prof.stdout.strip(), "startup-split")
+
+            cat_x11 = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertIn("export FEX_USE_WASM64_WINESERVER=1", cat_x11.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
