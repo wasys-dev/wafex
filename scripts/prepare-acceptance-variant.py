@@ -468,6 +468,40 @@ def validate_elf_shared_object(so_path: Path, flag: str) -> None:
         )
 
 
+def resolve_wayland_guest_thunk_auto(repo_root: Path) -> Path:
+    """Resolve the newest valid libwayland-client.so.w* ELF shared object under .swarm-tmp."""
+    search_dirs: list[Path] = []
+    for candidate_dir in (
+        repo_root / ".swarm-tmp",
+        repo_root.parent / ".swarm-tmp",
+        repo_root.parent.parent / ".swarm-tmp",
+    ):
+        resolved = candidate_dir.resolve()
+        if resolved not in search_dirs:
+            search_dirs.append(resolved)
+
+    candidates: list[tuple[float, str, Path]] = []
+    for base_dir in search_dirs:
+        if not base_dir.is_dir():
+            continue
+        for entry in base_dir.glob("libwayland-client.so.w*"):
+            if not entry.is_file():
+                continue
+            try:
+                resolved_entry = entry.resolve(strict=True)
+                validate_elf_shared_object(resolved_entry, "--wayland-guest-thunk")
+                candidates.append((resolved_entry.stat().st_mtime, str(resolved_entry), resolved_entry))
+            except (OSError, ValueError):
+                continue
+
+    if not candidates:
+        raise FileNotFoundError(
+            "Could not auto-locate a valid libwayland-client.so.w* ELF shared object under .swarm-tmp"
+        )
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return candidates[0][2]
+
+
 def extract_wow64_pe_from_debs(deb_paths: list[Path], stage_dir: Path) -> list[tuple[Path, str, str]]:
     """Extract i386-windows Wine PE DLLs/binaries from .deb packages for WoW64 injection."""
     out: list[tuple[Path, str, str]] = []
@@ -1116,8 +1150,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--wayland-guest-thunk",
-        type=Path,
-        help="Optional guest Wayland thunk .so to replace /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 (mode 0755).",
+        type=str,
+        default=None,
+        help="Optional guest Wayland thunk .so (or 'auto' for newest ../.swarm-tmp/libwayland-client.so.w*) to replace /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 (mode 0755).",
     )
     parser.add_argument(
         "--wow64-deb",
@@ -1242,13 +1277,16 @@ def main() -> None:
 
     wayland_thunk_src = None
     if args.wayland_guest_thunk is not None:
-        raw_thunk = args.wayland_guest_thunk
-        if not raw_thunk.exists():
-            raise FileNotFoundError(f"--wayland-guest-thunk not found: {raw_thunk}")
-        wayland_thunk_src = raw_thunk.resolve(strict=True)
-        if not wayland_thunk_src.is_file():
-            raise ValueError(f"--wayland-guest-thunk must be a regular file: {wayland_thunk_src}")
-        validate_elf_shared_object(wayland_thunk_src, "--wayland-guest-thunk")
+        if args.wayland_guest_thunk == "auto":
+            wayland_thunk_src = resolve_wayland_guest_thunk_auto(repo_root)
+        else:
+            raw_thunk = Path(args.wayland_guest_thunk)
+            if not raw_thunk.exists():
+                raise FileNotFoundError(f"--wayland-guest-thunk not found: {raw_thunk}")
+            wayland_thunk_src = raw_thunk.resolve(strict=True)
+            if not wayland_thunk_src.is_file():
+                raise ValueError(f"--wayland-guest-thunk must be a regular file: {wayland_thunk_src}")
+            validate_elf_shared_object(wayland_thunk_src, "--wayland-guest-thunk")
         injections.append((wayland_thunk_src, WAYLAND_GUEST_THUNK_TARGET, "0100755"))
 
     if args.input_probe_external:

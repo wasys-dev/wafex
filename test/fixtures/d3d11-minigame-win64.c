@@ -158,6 +158,25 @@ typedef struct {
   float r, g, b, a;
 } GameVertex;
 
+typedef struct {
+  UINT Width;
+  UINT Height;
+  UINT MipLevels;
+  UINT ArraySize;
+  UINT Format;
+  DXGI_SAMPLE_DESC SampleDesc;
+  UINT Usage;
+  UINT BindFlags;
+  UINT CPUAccessFlags;
+  UINT MiscFlags;
+} D3D11_TEXTURE2D_DESC;
+
+typedef struct {
+  void* pData;
+  UINT RowPitch;
+  UINT DepthPitch;
+} D3D11_MAPPED_SUBRESOURCE;
+
 typedef struct IDXGISwapChain IDXGISwapChain;
 typedef struct ID3D11Device ID3D11Device;
 typedef struct ID3D11DeviceContext ID3D11DeviceContext;
@@ -207,7 +226,7 @@ typedef struct ID3D11DeviceVtbl {
   uint32_t (*Release)(ID3D11Device*);                                                                               /* 2 */
   HRESULT (*CreateBuffer)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);  /* 3 */
   void* CreateTexture1D;                                                                                            /* 4 */
-  void* CreateTexture2D;                                                                                            /* 5 */
+  HRESULT (*CreateTexture2D)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**); /* 5 */
   void* CreateTexture3D;                                                                                            /* 6 */
   void* CreateShaderResourceView;                                                                                   /* 7 */
   void* CreateUnorderedAccessView;                                                                                  /* 8 */
@@ -238,8 +257,8 @@ typedef struct ID3D11DeviceContextVtbl {
   void (*VSSetShader)(ID3D11DeviceContext*, ID3D11VertexShader*, void* const*, UINT);                               /* 11 */
   void* DrawIndexed;                                                                                                /* 12 */
   void (*Draw)(ID3D11DeviceContext*, UINT VertexCount, UINT StartVertexLocation);                                   /* 13 */
-  void* Map;                                                                                                        /* 14 */
-  void* Unmap;                                                                                                      /* 15 */
+  HRESULT (*Map)(ID3D11DeviceContext*, void* pResource, UINT Subresource, UINT MapType, UINT MapFlags, D3D11_MAPPED_SUBRESOURCE* pMappedResource); /* 14 */
+  void (*Unmap)(ID3D11DeviceContext*, void* pResource, UINT Subresource);                                           /* 15 */
   void* PSSetConstantBuffers;                                                                                       /* 16 */
   void (*IASetInputLayout)(ID3D11DeviceContext*, ID3D11InputLayout*);                                               /* 17 */
   void (*IASetVertexBuffers)(ID3D11DeviceContext*, UINT, UINT, ID3D11Buffer* const*, const UINT*, const UINT*);     /* 18 */
@@ -271,7 +290,7 @@ typedef struct ID3D11DeviceContextVtbl {
   void (*RSSetViewports)(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);                                        /* 44 */
   void* RSSetScissorRects;                                                                                          /* 45 */
   void* CopySubresourceRegion;                                                                                      /* 46 */
-  void* CopyResource;                                                                                               /* 47 */
+  void (*CopyResource)(ID3D11DeviceContext*, void* pDstResource, void* pSrcResource);                               /* 47 */
   void (*UpdateSubresource)(ID3D11DeviceContext*, void* pDstResource, UINT DstSubresource, const void* pDstBox, const void* pSrcData, UINT SrcRowPitch, UINT SrcDepthPitch); /* 48 */
   void* CopyStructureCount;                                                                                         /* 49 */
   void (*ClearRenderTargetView)(ID3D11DeviceContext*, ID3D11RenderTargetView*, const float ColorRGBA[4]);           /* 50 */
@@ -397,6 +416,16 @@ static size_t append_u32(char* buf, size_t pos, size_t cap, uint32_t v) {
   } while (v != 0u && n < sizeof(tmp));
   while (n > 0 && pos + 1 < cap) {
     buf[pos++] = tmp[--n];
+  }
+  return pos;
+}
+
+static size_t append_hex32(char* buf, size_t pos, size_t cap, uint32_t v) {
+  const char* hex = "0123456789abcdef";
+  for (int shift = 28; shift >= 0; shift -= 4) {
+    if (pos + 1 < cap) {
+      buf[pos++] = hex[(v >> shift) & 0xfu];
+    }
   }
   return pos;
 }
@@ -623,6 +652,66 @@ static void print_input_delta_and_pixel_change(void) {
   g_state.prev_score = g_state.score;
 }
 
+static int clamp_coord(int v, int lo, int hi) {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+static void readback_and_log_pixels(ID3D11DeviceContext* ctx, ID3D11Texture2D* staging_tex) {
+  static int g_has_prev_readback = 0;
+  static uint32_t g_prev_bg_px = 0;
+  static uint32_t g_prev_player_px = 0;
+  static int g_prev_px_x = 0;
+  static int g_prev_px_y = 0;
+
+  D3D11_MAPPED_SUBRESOURCE mapped;
+  memset(&mapped, 0, sizeof(mapped));
+  HRESULT hr = ctx->lpVtbl->Map(ctx, staging_tex, 0, 1 /* D3D11_MAP_READ */, 0, &mapped);
+  if (hr < 0 || !mapped.pData || mapped.RowPitch < (UINT)(WINDOW_WIDTH * 4)) {
+    return;
+  }
+
+  const uint8_t* base = (const uint8_t*)mapped.pData;
+  const int bg_x = 4;
+  const int bg_y = 120;
+  const int px_x = clamp_coord((int)(((g_state.player_x + 1.0f) * 0.5f) * (float)WINDOW_WIDTH), 0, WINDOW_WIDTH - 1);
+  const int px_y = clamp_coord((int)(((1.0f - g_state.player_y) * 0.5f) * (float)WINDOW_HEIGHT), 0, WINDOW_HEIGHT - 1);
+
+  const uint32_t bg_px = *(const uint32_t*)(base + (size_t)bg_y * mapped.RowPitch + (size_t)bg_x * 4u);
+  const uint32_t player_px = *(const uint32_t*)(base + (size_t)px_y * mapped.RowPitch + (size_t)px_x * 4u);
+  uint32_t old_pos_px = player_px;
+  if (g_has_prev_readback) {
+    old_pos_px = *(const uint32_t*)(base + (size_t)g_prev_px_y * mapped.RowPitch + (size_t)g_prev_px_x * 4u);
+  }
+  ctx->lpVtbl->Unmap(ctx, staging_tex, 0);
+
+  const int changed = (g_has_prev_readback &&
+                       (bg_px != g_prev_bg_px ||
+                        player_px != g_prev_player_px ||
+                        old_pos_px != g_prev_player_px))
+                          ? 1
+                          : 0;
+
+  g_has_prev_readback = 1;
+  g_prev_bg_px = bg_px;
+  g_prev_player_px = player_px;
+  g_prev_px_x = px_x;
+  g_prev_px_y = px_y;
+
+  char buf[128];
+  size_t pos = 0;
+  pos = append_str(buf, pos, sizeof(buf), "MINIGAME_PIXEL_READBACK=bg:0x");
+  pos = append_hex32(buf, pos, sizeof(buf), bg_px);
+  pos = append_str(buf, pos, sizeof(buf), ",player:0x");
+  pos = append_hex32(buf, pos, sizeof(buf), player_px);
+  pos = append_str(buf, pos, sizeof(buf), ",changed:");
+  pos = append_u32(buf, pos, sizeof(buf), (uint32_t)changed);
+  if (pos + 1 < sizeof(buf)) buf[pos++] = '\n';
+  buf[pos] = '\0';
+  print_str(buf);
+}
+
 static size_t emit_quad(
     GameVertex* out,
     size_t offset,
@@ -736,7 +825,7 @@ void mainCRTStartup(void) {
   scd.BufferDesc.Height = WINDOW_HEIGHT;
   scd.BufferDesc.RefreshRate.Numerator = 60;
   scd.BufferDesc.RefreshRate.Denominator = 1;
-  scd.BufferDesc.Format = 28; /* DXGI_FORMAT_R8G8B8A8_UNORM */
+  scd.BufferDesc.Format = 87; /* DXGI_FORMAT_B8G8R8A8_UNORM */
   scd.SampleDesc.Count = 1;
   scd.SampleDesc.Quality = 0;
   scd.BufferUsage = 0x20u; /* DXGI_USAGE_RENDER_TARGET_OUTPUT */
@@ -771,8 +860,26 @@ void mainCRTStartup(void) {
   }
   ID3D11RenderTargetView* rtv = NULL;
   hr = dev->lpVtbl->CreateRenderTargetView(dev, backbuffer, NULL, &rtv);
-  backbuffer->lpVtbl->Release(backbuffer);
   if (hr < 0 || !rtv) {
+    fail_hr("SWAPCHAIN", hr, 3);
+  }
+
+  D3D11_TEXTURE2D_DESC st_desc;
+  memset(&st_desc, 0, sizeof(st_desc));
+  st_desc.Width = WINDOW_WIDTH;
+  st_desc.Height = WINDOW_HEIGHT;
+  st_desc.MipLevels = 1;
+  st_desc.ArraySize = 1;
+  st_desc.Format = 87; /* DXGI_FORMAT_B8G8R8A8_UNORM */
+  st_desc.SampleDesc.Count = 1;
+  st_desc.SampleDesc.Quality = 0;
+  st_desc.Usage = 3; /* D3D11_USAGE_STAGING */
+  st_desc.BindFlags = 0;
+  st_desc.CPUAccessFlags = 0x20000u; /* D3D11_CPU_ACCESS_READ */
+  st_desc.MiscFlags = 0;
+  ID3D11Texture2D* staging_tex = NULL;
+  hr = dev->lpVtbl->CreateTexture2D(dev, &st_desc, NULL, &staging_tex);
+  if (hr < 0 || !staging_tex) {
     fail_hr("SWAPCHAIN", hr, 3);
   }
 
@@ -841,6 +948,9 @@ void mainCRTStartup(void) {
     ctx->lpVtbl->VSSetShader(ctx, vs, NULL, 0);
     ctx->lpVtbl->PSSetShader(ctx, ps, NULL, 0);
     ctx->lpVtbl->Draw(ctx, vert_count, 0);
+    if (warmup == 2) {
+      ctx->lpVtbl->CopyResource(ctx, staging_tex, backbuffer);
+    }
 
     hr = swapchain->lpVtbl->Present(swapchain, 0, 0);
     if (hr < 0) {
@@ -850,6 +960,7 @@ void mainCRTStartup(void) {
   g_state.dirty = 0;
   print_str("MINIGAME_READY_OK\n");
   print_frame_state();
+  readback_and_log_pixels(ctx, staging_tex);
 
   while (!g_state.should_exit) {
     MSG msg;
@@ -874,6 +985,7 @@ void mainCRTStartup(void) {
       ctx->lpVtbl->VSSetShader(ctx, vs, NULL, 0);
       ctx->lpVtbl->PSSetShader(ctx, ps, NULL, 0);
       ctx->lpVtbl->Draw(ctx, vert_count, 0);
+      ctx->lpVtbl->CopyResource(ctx, staging_tex, backbuffer);
 
       hr = swapchain->lpVtbl->Present(swapchain, 0, 0);
       if (hr < 0) {
@@ -883,6 +995,7 @@ void mainCRTStartup(void) {
       if (g_state.input_changed) {
         print_frame_state();
         print_input_delta_and_pixel_change();
+        readback_and_log_pixels(ctx, staging_tex);
         if (!g_state.emitted_input_ok) {
           g_state.emitted_input_ok = 1;
           print_str("MINIGAME_INPUT_CHANGED_FRAME_OK\n");

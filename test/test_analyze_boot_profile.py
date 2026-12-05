@@ -2730,6 +2730,37 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("explorer=`1 hits/600ms sample, 1 cnt/250ms slow_sys`", md)
         self.assertIn("child=`1 hits/1500ms sample, 1 cnt/800ms slow_sys`", md)
 
+    def test_minigame_pixel_readback_and_wow64_stage_timings_table(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] [APP] WOW64_D3D9_STAGE=loadlib dt_ms=120",
+                    "[+ 10.500s] [APP] WOW64_D3D9_STAGE=create9 dt_ms=620",
+                    "[+ 11.000s] [APP] WOW64_D3D11_STAGE=createdev dt_ms=980",
+                    "[+ 12.000s] [APP] MINIGAME_READY_OK",
+                    "[+ 12.100s] [APP] MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff20d060,changed:0",
+                    "[+ 12.400s] [APP] MINIGAME_INPUT_CHANGED_FRAME_OK",
+                    "[+ 12.401s] [APP] MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff20d060,changed:1",
+                ]
+            )
+        )
+        rbs = rep["minigame"]["pixel_readbacks"]
+        self.assertEqual(len(rbs), 2)
+        self.assertEqual(rbs[0], {"raw": "bg:0xff102040,player:0xff20d060,changed:0", "bg": "0xff102040", "player": "0xff20d060", "changed": 0})
+        self.assertEqual(rbs[1]["changed"], 1)
+
+        ws = rep["wow64_stages"]
+        self.assertEqual(len(ws), 3)
+        self.assertEqual(ws[0], {"api": "d3d9", "marker": "WOW64_D3D9_STAGE", "stage": "loadlib", "dt_ms": 120, "ts_s": 10.0})
+        self.assertEqual(ws[1]["dt_ms"], 620)
+        self.assertEqual(ws[2], {"api": "d3d11", "marker": "WOW64_D3D11_STAGE", "stage": "createdev", "dt_ms": 980, "ts_s": 11.0})
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### WoW64 D3D Stage Timings", md)
+        self.assertIn("| `d3d9` | `loadlib` | 120 | 10.0 |", md)
+        self.assertIn("| `d3d11` | `createdev` | 980 | 11.0 |", md)
+        self.assertIn("pixel_readbacks: `bg:0xff102040,player:0xff20d060,changed:0, bg:0xff102040,player:0xff20d060,changed:1`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

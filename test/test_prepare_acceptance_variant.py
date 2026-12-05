@@ -539,6 +539,40 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn("[Software\\\\Wow6432Node\\\\Khronos\\\\Vulkan\\\\Drivers]", cat_sysreg.stdout)
             self.assertIn('"C:\\\\windows\\\\syswow64\\\\winevulkan.json"=dword:00000000', cat_sysreg.stdout)
 
+    def test_wayland_guest_thunk_auto_selects_newest_valid_elf_so(self) -> None:
+        import importlib.util
+        import os
+
+        spec = importlib.util.spec_from_file_location("prep_var_thunk", SCRIPT_PATH)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            swarm_tmp = td_p / ".swarm-tmp"
+            swarm_tmp.mkdir()
+            repo_root = td_p / "repo"
+            repo_root.mkdir()
+
+            older_so = swarm_tmp / "libwayland-client.so.w240"
+            newer_so = swarm_tmp / "libwayland-client.so.w248"
+            invalid_so = swarm_tmp / "libwayland-client.so.w249"
+            older_so.write_bytes(b"\x7fELF" + b"\x00" * 60)
+            newer_so.write_bytes(b"\x7fELF" + b"\x01" * 60)
+            invalid_so.write_bytes(b"NOT_ELF")
+            os.utime(older_so, (1000, 1000))
+            os.utime(newer_so, (2000, 2000))
+            os.utime(invalid_so, (3000, 3000))
+
+            resolved = mod.resolve_wayland_guest_thunk_auto(repo_root)
+            self.assertEqual(resolved, newer_so.resolve())
+
+            newer_so.unlink()
+            older_so.unlink()
+            with self.assertRaises(FileNotFoundError):
+                mod.resolve_wayland_guest_thunk_auto(repo_root)
+
 
 if __name__ == "__main__":
     unittest.main()

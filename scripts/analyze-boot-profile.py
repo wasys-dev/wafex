@@ -40,6 +40,8 @@ RE_MILESTONE = re.compile(
 RE_MINIGAME_FRAME_STATE = re.compile(r"\bMINIGAME_FRAME_STATE=([^\s]+)")
 RE_MINIGAME_INPUT_DELTA = re.compile(r"\bMINIGAME_INPUT_DELTA=([^\s]+)")
 RE_MINIGAME_PIXEL_CHANGE = re.compile(r"\bMINIGAME_PIXEL_CHANGE=([01])\b")
+RE_MINIGAME_PIXEL_READBACK = re.compile(r"\bMINIGAME_PIXEL_READBACK=([^\s]+)")
+RE_WOW64_STAGE_TIMING = re.compile(r"\b(WOW64_(D3D9|D3D11)_STAGE)=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
 RE_INPUT_PROBE_READY = re.compile(r"\bINPUT_PROBE_READY\b")
@@ -436,6 +438,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wow64_markers: list[str] = []
     wow64_fail_markers: list[str] = []
     wow64_stages: list[str] = []
+    wow64_stage_timings: list[dict[str, Any]] = []
     seen_wow64_telemetry = False
     minigame_ok = False
     minigame_ready_ok = False
@@ -448,6 +451,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     minigame_frame_states: list[str] = []
     minigame_input_deltas: list[str] = []
     minigame_pixel_changes: list[int] = []
+    minigame_pixel_readbacks: list[dict[str, Any]] = []
     seen_minigame_telemetry = False
     sigmask_processes = 0
     sigmask_lazy_skipped = 0
@@ -771,6 +775,26 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             for m in RE_MINIGAME_PIXEL_CHANGE.finditer(line):
                 minigame_pixel_changes.append(int(m.group(1)))
                 seen_minigame_telemetry = True
+            for m in RE_MINIGAME_PIXEL_READBACK.finditer(line):
+                raw_rb = m.group(1)
+                rb_entry: dict[str, Any] = {"raw": raw_rb}
+                for part in raw_rb.split(","):
+                    if ":" in part:
+                        k, v = part.split(":", 1)
+                        rb_entry[k] = _safe_int(v, 0) if k == "changed" else v
+                minigame_pixel_readbacks.append(rb_entry)
+                seen_minigame_telemetry = True
+            for m in RE_WOW64_STAGE_TIMING.finditer(line):
+                wow64_stage_timings.append(
+                    {
+                        "api": m.group(2).lower(),
+                        "marker": m.group(1),
+                        "stage": m.group(3),
+                        "dt_ms": int(m.group(4)) if m.group(4) is not None else None,
+                        "ts_s": ts_s,
+                    }
+                )
+                seen_wow64_telemetry = True
         if m := RE_FEX_SIGMASK.search(line):
             sigmask_processes += 1
             sigmask_lazy_skipped += int(m.group(1))
@@ -1369,6 +1393,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "input_deltas": minigame_input_deltas,
             "pixel_changes": minigame_pixel_changes,
             "pixel_change": any(v == 1 for v in minigame_pixel_changes),
+            "pixel_readbacks": minigame_pixel_readbacks,
             "fail_markers": minigame_fail_markers,
         }
 
@@ -1782,6 +1807,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "audio_probe": audio_probe_summary,
         "input_probe": input_probe_summary,
         "wow64_probe": wow64_probe_summary,
+        "wow64_stages": wow64_stage_timings or None,
         "d3d11_minigame": d3d11_minigame_summary,
         "minigame": d3d11_minigame_summary,
         "sigmask": (
@@ -2773,6 +2799,18 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- stages: `{', '.join(wp['stages'])}`")
         if wp.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(wp['fail_markers'])}`")
+    if report.get("wow64_stages"):
+        wstages = report["wow64_stages"]
+        lines += [
+            "",
+            "### WoW64 D3D Stage Timings",
+            "| api | stage | dt_ms | ts_s |",
+            "| --- | --- | ---: | ---: |",
+        ]
+        for ws in wstages:
+            dt_str = str(ws["dt_ms"]) if ws.get("dt_ms") is not None else "-"
+            ts_str = str(ws["ts_s"]) if ws.get("ts_s") is not None else "-"
+            lines.append(f"| `{ws['api']}` | `{ws['stage']}` | {dt_str} | {ts_str} |")
     if report.get("minigame") or report.get("d3d11_minigame"):
         mg = report.get("minigame") or report["d3d11_minigame"]
         lines += [
@@ -2795,6 +2833,10 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         if mg.get("pixel_changes"):
             lines.append(
                 f"- pixel_change: `{mg.get('pixel_change')}` (samples: `{', '.join(str(x) for x in mg['pixel_changes'])}`)"
+            )
+        if mg.get("pixel_readbacks"):
+            lines.append(
+                f"- pixel_readbacks: `{', '.join(r['raw'] for r in mg['pixel_readbacks'])}`"
             )
         if mg.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(mg['fail_markers'])}`")
