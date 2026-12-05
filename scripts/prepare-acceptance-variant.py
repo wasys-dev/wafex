@@ -1278,7 +1278,7 @@ def main() -> None:
     wayland_thunk_src = None
     if args.wayland_guest_thunk is not None:
         if args.wayland_guest_thunk == "auto":
-            wayland_thunk_src = resolve_wayland_guest_thunk_auto(repo_root)
+            wayland_thunk_src = resolve_wayland_guest_thunk_auto(Path(__file__).resolve().parent.parent)
         else:
             raw_thunk = Path(args.wayland_guest_thunk)
             if not raw_thunk.exists():
