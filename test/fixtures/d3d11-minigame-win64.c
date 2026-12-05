@@ -351,9 +351,47 @@ static size_t cstr_len(const char* s) {
 
 static void print_str(const char* s) {
   HANDLE h = GetStdHandle((DWORD)-11);
+  if (!h || h == (HANDLE)(intptr_t)-1) {
+    return;
+  }
   DWORD written = 0;
   WriteFile(h, s, (DWORD)cstr_len(s), &written, NULL);
   FlushFileBuffers(h);
+}
+
+static size_t append_str(char* buf, size_t pos, size_t cap, const char* s) {
+  for (size_t i = 0; s[i] && pos + 1 < cap; ++i) {
+    buf[pos++] = s[i];
+  }
+  return pos;
+}
+
+static size_t append_u32(char* buf, size_t pos, size_t cap, uint32_t v) {
+  char tmp[16];
+  size_t n = 0;
+  do {
+    tmp[n++] = (char)('0' + (v % 10u));
+    v /= 10u;
+  } while (v != 0u && n < sizeof(tmp));
+  while (n > 0 && pos + 1 < cap) {
+    buf[pos++] = tmp[--n];
+  }
+  return pos;
+}
+
+static size_t append_fixed2(char* buf, size_t pos, size_t cap, float v) {
+  int32_t scaled = (int32_t)(v >= 0.0f ? (v * 100.0f + 0.5f) : (v * 100.0f - 0.5f));
+  if (scaled < 0) {
+    if (pos + 1 < cap) buf[pos++] = '-';
+    scaled = -scaled;
+  }
+  const uint32_t whole = (uint32_t)(scaled / 100);
+  const uint32_t frac = (uint32_t)(scaled % 100);
+  pos = append_u32(buf, pos, cap, whole);
+  if (pos + 1 < cap) buf[pos++] = '.';
+  if (pos + 1 < cap) buf[pos++] = (char)('0' + (frac / 10u));
+  if (pos + 1 < cap) buf[pos++] = (char)('0' + (frac % 10u));
+  return pos;
 }
 
 static void fail_hr(const char* stage, HRESULT hr, UINT exit_code) {
@@ -485,6 +523,20 @@ static LRESULT wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void print_frame_state(void) {
+  char buf[96];
+  size_t pos = 0;
+  pos = append_str(buf, pos, sizeof(buf), "MINIGAME_FRAME_STATE=px:");
+  pos = append_fixed2(buf, pos, sizeof(buf), g_state.player_x);
+  pos = append_str(buf, pos, sizeof(buf), ",py:");
+  pos = append_fixed2(buf, pos, sizeof(buf), g_state.player_y);
+  pos = append_str(buf, pos, sizeof(buf), ",score:");
+  pos = append_u32(buf, pos, sizeof(buf), g_state.score);
+  if (pos + 1 < sizeof(buf)) buf[pos++] = '\n';
+  buf[pos] = '\0';
+  print_str(buf);
 }
 
 static size_t emit_quad(
@@ -772,10 +824,15 @@ void mainCRTStartup(void) {
       if (!ready_emitted) {
         ready_emitted = 1;
         print_str("MINIGAME_READY_OK\n");
+        print_frame_state();
       }
-      if (g_state.input_changed && !g_state.emitted_input_ok) {
-        g_state.emitted_input_ok = 1;
-        print_str("MINIGAME_INPUT_CHANGED_FRAME_OK\n");
+      if (g_state.input_changed) {
+        print_frame_state();
+        if (!g_state.emitted_input_ok) {
+          g_state.emitted_input_ok = 1;
+          print_str("MINIGAME_INPUT_CHANGED_FRAME_OK\n");
+        }
+        g_state.input_changed = 0;
       }
       g_state.dirty = 0;
     }

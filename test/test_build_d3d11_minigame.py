@@ -69,6 +69,7 @@ class BuildD3d11MinigameTests(unittest.TestCase):
         for token in (
             "SPDX-License-Identifier: MIT",
             "MINIGAME_READY_OK",
+            "MINIGAME_FRAME_STATE=",
             "MINIGAME_INPUT_CHANGED_FRAME_OK",
             "MINIGAME_EXIT_OK",
             "0x0100u /* WM_KEYDOWN */",
@@ -104,7 +105,7 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             self.assertEqual(manifest["holdMs"], 50)
             self.assertEqual(
                 manifest["markers"],
-                ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                ["MINIGAME_READY_OK", "MINIGAME_FRAME_STATE=", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
             )
             self.assertTrue(manifest["dryRun"])
             self.assertEqual(manifest["sizeBytes"], 0)
@@ -155,20 +156,22 @@ class BuildD3d11MinigameTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
-            out_exe = tmp_path / "minigame.exe"
-            manifest_path = tmp_path / "minigame.json"
-            res = run_builder(
-                "--output", str(out_exe),
-                "--manifest-out", str(manifest_path),
-            )
-            self.assertEqual(res.returncode, 0, msg=res.stderr)
-            self.assertTrue(out_exe.is_file())
-            exe_bytes = out_exe.read_bytes()
-            MOD.verify_pe64_header(exe_bytes, expected_subsystem=3)
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            self.assertFalse(manifest["dryRun"])
-            self.assertEqual(manifest["sizeBytes"], len(exe_bytes))
-            self.assertIsNotNone(manifest["sha256"])
+            for subsystem, expected_code in (("console", 3), ("windows", 2)):
+                out_exe = tmp_path / f"minigame_{subsystem}.exe"
+                manifest_path = tmp_path / f"minigame_{subsystem}.json"
+                res = run_builder(
+                    "--output", str(out_exe),
+                    "--subsystem", subsystem,
+                    "--manifest-out", str(manifest_path),
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertTrue(out_exe.is_file())
+                exe_bytes = out_exe.read_bytes()
+                MOD.verify_pe64_header(exe_bytes, expected_subsystem=expected_code)
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertFalse(manifest["dryRun"])
+                self.assertEqual(manifest["sizeBytes"], len(exe_bytes))
+                self.assertIsNotNone(manifest["sha256"])
 
 
 if __name__ == "__main__":
