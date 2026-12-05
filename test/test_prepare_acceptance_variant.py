@@ -573,6 +573,58 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 mod.resolve_wayland_guest_thunk_auto(repo_root)
 
+    def test_wow64_deb_auto_resolves_cached_i386_deb(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            deb_cache = td_p / "deb-cache"
+            deb_cache.mkdir(parents=True, exist_ok=True)
+
+            deb_root = td_p / "deb-root"
+            (deb_root / "DEBIAN").mkdir(parents=True, exist_ok=True)
+            (deb_root / "DEBIAN/control").write_text(
+                "Package: wine-i386-test\nVersion: 1.0\nArchitecture: i386\nMaintainer: test <t@example.com>\nDescription: test\n",
+                encoding="utf-8",
+            )
+            i386_win = deb_root / "usr/lib/i386-linux-gnu/wine/i386-windows"
+            i386_win.mkdir(parents=True, exist_ok=True)
+            for dll in ("ntdll.dll", "kernel32.dll"):
+                (i386_win / dll).write_bytes(b"MZ" + b"\x00" * 64)
+            deb_path = deb_cache / "wine_9.0_i386.deb"
+            subprocess.run(["dpkg-deb", "-b", str(deb_root), str(deb_path)], check=True, capture_output=True)
+
+            out_img = td_p / "wow64-auto-deb.ext4"
+            env = dict(os.environ)
+            env["PREPARE_VARIANT_WOW64_DEB_DIR"] = str(deb_cache)
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--profile", "wow64-probe",
+                    "--wow64-mode", "console",
+                    "--wow64-deb", "auto",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            summary = json.loads(res.stdout)
+            self.assertTrue(summary["includeWow64"])
+            self.assertEqual(summary["wow64StagedCount"], 4)
+            ls_syswow = subprocess.run(
+                ["debugfs", "-R", "ls -l /tmp/wineprefix/drive_c/windows/syswow64", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("ntdll.dll", ls_syswow.stdout)
+            self.assertIn("kernel32.dll", ls_syswow.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

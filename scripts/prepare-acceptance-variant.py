@@ -502,6 +502,42 @@ def resolve_wayland_guest_thunk_auto(repo_root: Path) -> Path:
     return candidates[0][2]
 
 
+def resolve_wow64_debs_auto(repo_root: Path) -> list[Path]:
+    """Resolve cached i386 Wine .deb packages (libwine_*_i386.deb / wine*_i386.deb) if present."""
+    wow64_deb_override = os.environ.get("PREPARE_VARIANT_WOW64_DEB_DIR", "").strip()
+    cand_dirs = (
+        (Path(wow64_deb_override),)
+        if wow64_deb_override
+        else (
+            repo_root / ".swarm-tmp/wow64-debs",
+            repo_root.parent / ".swarm-tmp/wow64-debs",
+            repo_root.parent.parent / ".swarm-tmp/wow64-debs",
+            repo_root / ".swarm-tmp/w78-deb-cache/debs",
+            repo_root.parent / "w78-deb-cache/debs",
+            repo_root.parent / ".swarm-tmp/w78-deb-cache/debs",
+            repo_root.parent.parent / ".swarm-tmp/w78-deb-cache/debs",
+            repo_root.parent.parent / "w78-deb-cache/debs",
+            repo_root.parent / ".swarm-tmp",
+            repo_root / ".swarm-tmp",
+            Path("/tmp/w132c-wow64-debs"),
+            Path("/tmp"),
+        )
+    )
+    for cand_dir in cand_dirs:
+        if cand_dir.is_dir():
+            found = sorted(
+                {
+                    p
+                    for pattern in ("libwine_*_i386.deb", "wine*_i386.deb")
+                    for p in cand_dir.glob(pattern)
+                    if p.is_file()
+                }
+            )
+            if found:
+                return found
+    return []
+
+
 def extract_wow64_pe_from_debs(deb_paths: list[Path], stage_dir: Path) -> list[tuple[Path, str, str]]:
     """Extract i386-windows Wine PE DLLs/binaries from .deb packages for WoW64 injection."""
     out: list[tuple[Path, str, str]] = []
@@ -1156,10 +1192,10 @@ def main() -> None:
     )
     parser.add_argument(
         "--wow64-deb",
-        type=Path,
+        type=str,
         action="append",
         default=[],
-        help="Extract i386-windows Wine PE DLLs from .deb and inject into i386-windows and syswow64 (repeatable).",
+        help="Extract i386-windows Wine PE DLLs from .deb (or 'auto' for cached libwine_*_i386.deb / wine*_i386.deb) and inject into i386-windows and syswow64 (repeatable).",
     )
     parser.add_argument(
         "--include-wow64",
@@ -1328,38 +1364,25 @@ def main() -> None:
     fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug or args.app_trace_spin)
     audio_alsa = args.profile == "audio-probe"
 
+    repo_root = Path(__file__).resolve().parent.parent
     wow64_debs: list[Path] = []
+    wow64_deb_auto = False
     for raw_deb in args.wow64_deb:
-        deb_p = raw_deb.resolve(strict=True)
+        if raw_deb == "auto":
+            wow64_deb_auto = True
+            for deb_p in resolve_wow64_debs_auto(repo_root):
+                if deb_p not in wow64_debs:
+                    wow64_debs.append(deb_p)
+            continue
+        deb_p = Path(raw_deb).resolve(strict=True)
         if not deb_p.is_file():
             raise ValueError(f"--wow64-deb must be a regular file: {deb_p}")
-        wow64_debs.append(deb_p)
+        if deb_p not in wow64_debs:
+            wow64_debs.append(deb_p)
 
-    include_wow64 = bool(args.include_wow64 or wow64_debs)
-    repo_root = Path(__file__).resolve().parent.parent
+    include_wow64 = bool(args.include_wow64 or wow64_debs or wow64_deb_auto)
     if include_wow64 and not wow64_debs:
-        wow64_deb_override = os.environ.get("PREPARE_VARIANT_WOW64_DEB_DIR", "").strip()
-        cand_dirs = (
-            (Path(wow64_deb_override),)
-            if wow64_deb_override
-            else (
-                repo_root / ".swarm-tmp/wow64-debs",
-                repo_root.parent / ".swarm-tmp/wow64-debs",
-                repo_root.parent.parent / ".swarm-tmp/wow64-debs",
-                repo_root / ".swarm-tmp/w78-deb-cache/debs",
-                repo_root.parent / "w78-deb-cache/debs",
-                repo_root.parent / ".swarm-tmp/w78-deb-cache/debs",
-                repo_root.parent.parent / ".swarm-tmp/w78-deb-cache/debs",
-                repo_root.parent.parent / "w78-deb-cache/debs",
-                Path("/tmp/w132c-wow64-debs"),
-            )
-        )
-        for cand_dir in cand_dirs:
-            if cand_dir.is_dir():
-                found_debs = sorted(p for p in cand_dir.glob("libwine_*_i386.deb") if p.is_file())
-                if found_debs:
-                    wow64_debs.extend(found_debs)
-                    break
+        wow64_debs.extend(resolve_wow64_debs_auto(repo_root))
     dxvk_tarball_path: Path | None = None
     if args.dxvk_tarball is not None:
         dxvk_tarball_path = args.dxvk_tarball.resolve(strict=True)
