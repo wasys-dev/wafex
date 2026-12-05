@@ -5189,9 +5189,8 @@ assert "minigame_states=2" in tbl, tbl
 assert "minigame_pixel_change=true" in tbl, tbl
 
 p = mod.build_parser()
-for wm in ("d3d9-draw", "d3d11-draw"):
-    a = p.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
-    assert a.runtime_seconds == 2100, (wm, a.runtime_seconds)
+assert p.parse_args(["--profile", "wow64-probe", "--wow64-mode", "d3d9-draw"]).runtime_seconds == 2100
+assert p.parse_args(["--profile", "wow64-probe", "--wow64-mode", "d3d11-draw"]).runtime_seconds == 2400
 for wm in ("d3d9", "d3d11"):
     a = p.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
     assert a.runtime_seconds == 1800, (wm, a.runtime_seconds)

@@ -113,7 +113,7 @@ test("dxvk-guest-runner.c handles DXVK_GUEST_RUNNER_TIMEOUT_MS, DXVK_GUEST_RUNNE
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(src, /env_flag_enabled\("DXVK_GUEST_RUNNER_DEBUG"\)/);
   assert.match(src, /parse_timeout_sec_from_ms_env\("DXVK_GUEST_RUNNER_TIMEOUT_MS",\s*960\)/);
-  assert.match(src, /strcmp\(profile->name,\s*"wow64-probe"\)\s*==\s*0\)\s*\{\s*app_timeout_sec\s*=\s*1560;/);
+  assert.match(src, /strcmp\(profile->name,\s*"wow64-probe"\)\s*==\s*0\)\s*\{\s*app_timeout_sec\s*=\s*2100;/);
   assert.match(src, /parse_timeout_sec_from_file\("\/etc\/dxvk-runner-timeout",\s*app_timeout_sec\)/);
   assert.match(src, /elapsed >= app_timeout_sec/);
   assert.match(src, /WIFSIGNALED\(st\)/);
