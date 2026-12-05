@@ -41,6 +41,7 @@ RE_MINIGAME_FRAME_STATE = re.compile(r"\bMINIGAME_FRAME_STATE=([^\s]+)")
 RE_MINIGAME_INPUT_DELTA = re.compile(r"\bMINIGAME_INPUT_DELTA=([^\s]+)")
 RE_MINIGAME_PIXEL_CHANGE = re.compile(r"\bMINIGAME_PIXEL_CHANGE=([01])\b")
 RE_MINIGAME_PIXEL_READBACK = re.compile(r"\bMINIGAME_PIXEL_READBACK=([^\s]+)")
+RE_MINIGAME_STAGE = re.compile(r"\bMINIGAME_STAGE=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_DXVK_CANVAS_LIVE = re.compile(r"\bDXVK_CANVAS_LIVE\s+phase=([^\s]+)\s+round=(\d+):\s*(\{.*\})")
 RE_WOW64_STAGE_TIMING = re.compile(r"\b(WOW64_(D3D9|D3D11)_STAGE)=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
@@ -74,6 +75,7 @@ RE_XWAYLAND_FATAL = re.compile(r"(?:Segmentation fault|Fatal server error|X conn
 RE_FEX_JIT_TRAP = re.compile(r"\[fex-jit-trap\]\s+(.*)")
 RE_GPU_PRESENTS = re.compile(r"\bpresents=(\d+)\b")
 RE_UNCAPTURED_ERROR = re.compile(r"uncapturederror", re.IGNORECASE)
+RE_GPU_ERROR_LINE = re.compile(r"(?:\[fex-gpu-error\]|\[fex-gpu-service\]\s+uncapturederror:)\s*(.+)")
 RE_WGSL_GPU_WARN = re.compile(
     r"(?:\[(?:vulkan-webgpu|fex-webgpu|fex-gpu-worker)\].*\b(?:warn|warning|error|fail)\b|\bWGSL\b.*\b(?:warn|warning|error|fail)\b|validation error)",
     re.IGNORECASE,
@@ -455,7 +457,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     minigame_input_deltas: list[str] = []
     minigame_pixel_changes: list[int] = []
     minigame_pixel_readbacks: list[dict[str, Any]] = []
+    minigame_stages: list[dict[str, Any]] = []
     canvas_live_samples: list[dict[str, Any]] = []
+    gpu_errors_counts: dict[str, int] = defaultdict(int)
+    gpu_error_total = 0
     seen_minigame_telemetry = False
     sigmask_processes = 0
     sigmask_lazy_skipped = 0
@@ -792,16 +797,44 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 minigame_pixel_readbacks.append(rb_entry)
                 seen_minigame_telemetry = True
             for m in RE_WOW64_STAGE_TIMING.finditer(line):
+                ws_api = m.group(2).lower()
+                ws_dt = int(m.group(4)) if m.group(4) is not None else None
+                prev_ws = next((x for x in reversed(wow64_stage_timings) if x["api"] == ws_api), None)
+                if ws_dt is not None:
+                    ws_delta = ws_dt - prev_ws["dt_ms"] if (prev_ws is not None and prev_ws.get("dt_ms") is not None) else ws_dt
+                elif ts_s is not None and prev_ws is not None and prev_ws.get("ts_s") is not None:
+                    ws_delta = round((ts_s - prev_ws["ts_s"]) * 1000)
+                else:
+                    ws_delta = None
                 wow64_stage_timings.append(
                     {
-                        "api": m.group(2).lower(),
+                        "api": ws_api,
                         "marker": m.group(1),
                         "stage": m.group(3),
-                        "dt_ms": int(m.group(4)) if m.group(4) is not None else None,
+                        "dt_ms": ws_dt,
+                        "delta_ms": ws_delta,
                         "ts_s": ts_s,
                     }
                 )
                 seen_wow64_telemetry = True
+            for m in RE_MINIGAME_STAGE.finditer(line):
+                mg_dt = int(m.group(2)) if m.group(2) is not None else None
+                prev_mg = minigame_stages[-1] if minigame_stages else None
+                if mg_dt is not None:
+                    mg_delta = mg_dt - prev_mg["dt_ms"] if (prev_mg is not None and prev_mg.get("dt_ms") is not None) else mg_dt
+                elif ts_s is not None and prev_mg is not None and prev_mg.get("ts_s") is not None:
+                    mg_delta = round((ts_s - prev_mg["ts_s"]) * 1000)
+                else:
+                    mg_delta = None
+                minigame_stages.append(
+                    {
+                        "stage": m.group(1),
+                        "dt_ms": mg_dt,
+                        "delta_ms": mg_delta,
+                        "ts_s": ts_s,
+                    }
+                )
+                seen_minigame_telemetry = True
         if m := RE_DXVK_CANVAS_LIVE.search(line):
             try:
                 cl_stats = json.loads(m.group(3))
@@ -1159,6 +1192,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
         if RE_UNCAPTURED_ERROR.search(line):
             uncaptured_errors += 1
+        if m := RE_GPU_ERROR_LINE.search(line):
+            ge_msg = m.group(1).strip() or line.strip()
+            gpu_errors_counts[ge_msg] += 1
+            gpu_error_total += 1
         if m := RE_WGSL_GPU_WARN.search(line):
             wgsl_gpu_warnings += 1
         if RE_WASM_TRAP_HEADER.search(line):
@@ -1464,6 +1501,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "pixel_change": any(v == 1 for v in minigame_pixel_changes),
             "pixel_readbacks": minigame_pixel_readbacks,
             "readback_all_zero": readback_all_zero,
+            "stages": minigame_stages,
             "fail_markers": minigame_fail_markers,
         }
 
@@ -1906,6 +1944,18 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "d3d11_minigame": d3d11_minigame_summary,
         "minigame": d3d11_minigame_summary,
         "canvas_live_samples": canvas_live_samples or None,
+        "gpu_errors": (
+            {
+                "total_count": gpu_error_total,
+                "unique_count": len(gpu_errors_counts),
+                "errors": [
+                    {"message": msg, "count": cnt}
+                    for msg, cnt in sorted(gpu_errors_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:50]
+                ],
+            }
+            if gpu_error_total > 0
+            else None
+        ),
         "sigmask": (
             {
                 "processes": sigmask_processes,
@@ -2903,13 +2953,14 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines += [
             "",
             "### WoW64 D3D Stage Timings",
-            "| api | stage | dt_ms | ts_s |",
-            "| --- | --- | ---: | ---: |",
+            "| api | stage | dt_ms | delta_ms | ts_s |",
+            "| --- | --- | ---: | ---: | ---: |",
         ]
         for ws in wstages:
             dt_str = str(ws["dt_ms"]) if ws.get("dt_ms") is not None else "-"
+            dlt_str = str(ws["delta_ms"]) if ws.get("delta_ms") is not None else "-"
             ts_str = str(ws["ts_s"]) if ws.get("ts_s") is not None else "-"
-            lines.append(f"| `{ws['api']}` | `{ws['stage']}` | {dt_str} | {ts_str} |")
+            lines.append(f"| `{ws['api']}` | `{ws['stage']}` | {dt_str} | {dlt_str} | {ts_str} |")
     if report.get("minigame") or report.get("d3d11_minigame"):
         mg = report.get("minigame") or report["d3d11_minigame"]
         lines += [
@@ -2939,8 +2990,30 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             )
         if mg.get("readback_all_zero"):
             lines.append("- WARNING: `MINIGAME_PIXEL_READBACK all-zero (bg=0x00000000, player=0x00000000)`")
+        if mg.get("stages"):
+            lines += [
+                "",
+                "#### D3D11 Minigame Stage Timings",
+                "| stage | dt_ms | delta_ms | ts_s |",
+                "| --- | ---: | ---: | ---: |",
+            ]
+            for ms_item in mg["stages"]:
+                dt_str = str(ms_item["dt_ms"]) if ms_item.get("dt_ms") is not None else "-"
+                dlt_str = str(ms_item["delta_ms"]) if ms_item.get("delta_ms") is not None else "-"
+                ts_str = str(ms_item["ts_s"]) if ms_item.get("ts_s") is not None else "-"
+                lines.append(f"| `{ms_item['stage']}` | {dt_str} | {dlt_str} | {ts_str} |")
         if mg.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(mg['fail_markers'])}`")
+    if report.get("gpu_errors"):
+        ge = report["gpu_errors"]
+        lines += [
+            "",
+            f"### GPU Errors (total={ge.get('total_count', 0)}, unique={ge.get('unique_count', 0)})",
+            "| count | message |",
+            "| ---: | --- |",
+        ]
+        for item in ge.get("errors") or []:
+            lines.append(f"| {item['count']} | `{item['message']}` |")
     if report.get("canvas_live_samples"):
         cls_list = report["canvas_live_samples"]
         lines += [
