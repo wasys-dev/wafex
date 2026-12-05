@@ -1244,6 +1244,37 @@ void TestFloatCompareAndFmaWasmSequences() {
   }
 }
 
+void TestVectorFloatCompareShuffleSequences() {
+  using namespace CodeEmitter;
+
+  // 1. VectorCompareOps MMX (64-bit) i32x4.gt_s + ClearComparisonUpper64 (i64x2.replace_lane 1, 0).
+  {
+    FunctionEmitter FE{{ValType::V128, ValType::V128}};
+    FE.LocalGet(0);
+    FE.LocalGet(1);
+    FE.I32x4GtS();
+    FE.I64Const(0);
+    assert(FE.I64x2ReplaceLane(1));
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. VectorShuffleOps MMX (64-bit) i8x16.shuffle zip-lower + ClearUpper64.
+  {
+    FunctionEmitter FE{{ValType::V128, ValType::V128}};
+    FE.LocalGet(0);
+    FE.LocalGet(1);
+    const std::array<uint8_t, 16> ZipLow32 {0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23};
+    assert(FE.I8x16Shuffle(ZipLow32));
+    FE.I64Const(0);
+    assert(FE.I64x2ReplaceLane(1));
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1273,6 +1304,7 @@ int main() {
   TestCompat32AtomicCasAndCasPairSequences();
   TestCompat32CmovSetccSextZextI32ToF32Sequences();
   TestFloatCompareAndFmaWasmSequences();
+  TestVectorFloatCompareShuffleSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
