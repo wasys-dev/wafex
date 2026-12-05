@@ -225,6 +225,18 @@ def extract_minigame_pixel_readbacks(text: str) -> list[dict[str, object]]:
                         entry[k] = v
             out.append(entry)
     return out
+
+
+def _is_nonzero_hex_pixel(val: object) -> bool | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not s:
+        return None
+    try:
+        return int(s, 16) != 0
+    except ValueError:
+        return None
 _WINESERVER_EXITED_RE = re.compile(
     r"\bDXVK_WINESERVER_EXITED(?:\s+status=(-?\d+)(?:\s+phase=([A-Za-z0-9_-]+))?|=([^\s,;]+))?"
 )
@@ -1138,6 +1150,13 @@ def evaluate_acceptance(
         summary["minigame_pixel_readbacks"] = all_readbacks
         rb_changed_vals = [bool(rb.get("changed")) for rb in all_readbacks if "changed" in rb]
         summary["readback_changed"] = any(rb_changed_vals) if rb_changed_vals else None
+        rb_nonzero_vals: list[bool] = []
+        for rb in all_readbacks:
+            for key in ("bg", "player"):
+                nz = _is_nonzero_hex_pixel(rb.get(key))
+                if nz is not None:
+                    rb_nonzero_vals.append(nz)
+        summary["readback_nonzero"] = any(rb_nonzero_vals) if rb_nonzero_vals else None
     eff_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
     if eff_ws_mode:
         summary["wineserver_mode"] = eff_ws_mode
@@ -1394,15 +1413,34 @@ def write_json_summary(path: Path | None, summary: dict[str, object]) -> None:
     path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
 
+WOW64_LONG_RUNTIME_MODES = frozenset({"d3d9", "d3d9-draw", "d3d11", "d3d11-draw"})
+
+
+class _AcceptanceArgParser(argparse.ArgumentParser):
+    def parse_args(self, args=None, namespace=None):
+        ns = super().parse_args(args=args, namespace=namespace)
+        if getattr(ns, "runtime_seconds", None) is None:
+            if getattr(ns, "profile", None) == "wow64-probe" and getattr(ns, "wow64_mode", None) in WOW64_LONG_RUNTIME_MODES:
+                ns.runtime_seconds = 1800
+            else:
+                ns.runtime_seconds = 1500
+        return ns
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _AcceptanceArgParser(description=__doc__)
     parser.add_argument("--initramfs", type=Path, help="Path to initramfs.cpio")
     parser.add_argument("--disk-img", type=Path, help="Path to rootfs/disk image")
     parser.add_argument("--log-path", type=Path, help="Optional path to write acceptance JSON/log summary")
     parser.add_argument("--json-out", type=Path, help="Optional path to write structured acceptance JSON summary")
     parser.add_argument("--capture-png", type=Path, help="Optional path to save #fex-display screenshot PNG")
     parser.add_argument("--rounds", type=int, choices=[1, 2], default=1, help="Runner rounds (default: 1)")
-    parser.add_argument("--runtime-seconds", type=int, default=1500, help="Guest runtimeSeconds budget (default: 1500)")
+    parser.add_argument(
+        "--runtime-seconds",
+        type=int,
+        default=None,
+        help="Guest runtimeSeconds budget (default: 1800 for wow64-probe d3d9/d3d9-draw/d3d11/d3d11-draw, 1500 otherwise)",
+    )
     parser.add_argument(
         "--require-marker",
         action="append",

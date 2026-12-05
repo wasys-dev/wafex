@@ -4994,6 +4994,7 @@ test("run-chrome-dxvk-acceptance.py d3d11-minigame requires >= 2 distinct MINIGA
     assert.equal(passSummary.minigame_pixel_readbacks[0].bg, "0xff102040");
     assert.equal(passSummary.minigame_pixel_readbacks[1].changed, true);
     assert.equal(passSummary.readback_changed, true);
+    assert.equal(passSummary.readback_nonzero, true);
 
     const sameStateJson = path.join(dir, "minigame-same-state.json");
     fs.writeFileSync(
@@ -5147,7 +5148,9 @@ assert "minigame_pixel_change=true" in tbl, tbl
 p = mod.build_parser()
 for wm in ("d3d9", "d3d9-draw", "d3d11", "d3d11-draw"):
     a = p.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
-    assert a.runtime_seconds >= 1500, (wm, a.runtime_seconds)
+    assert a.runtime_seconds == 1800, (wm, a.runtime_seconds)
+assert p.parse_args(["--profile", "wow64-probe", "--wow64-mode", "console"]).runtime_seconds == 1500
+assert p.parse_args(["--profile", "wow64-probe", "--wow64-mode", "d3d11-draw", "--runtime-seconds", "1200"]).runtime_seconds == 1200
 print("MINIGAME_TABLE_AND_WOW64_RUNTIME_OK")
 `;
   const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });

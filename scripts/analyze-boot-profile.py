@@ -88,6 +88,7 @@ RE_FEX_SIGMASK = re.compile(
 RE_WATCHDOG_PROC = re.compile(
     r"\[WATCHDOG-PROC\s+t=(\d+)s\]\s+pid=(\d+)\s+ppid=(\d+)\s+comm=(.+?)\s+state=([^\s]+)\s+stime=(\d+)"
 )
+RE_TID_LAUNCHER = re.compile(r"\[TID\b[^\]]*\]\s*(.*)")
 RE_WINE_LOADDLL = re.compile(r"\b[0-9a-fA-F]{4}:trace:loaddll:[^\s:]+\s+(.*)")
 RE_WINE_LOADDLL_PATH = re.compile(r'(?:L)?"([^"]+)"')
 RE_WINE_ERR = re.compile(r"\b[0-9a-fA-F]{4}:err:([^\s:]+):([^\s]+)\s*(.*)")
@@ -463,6 +464,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     sigmask_flushes = 0
     sigmask_uncovered_mask = 0
     watchdog_procs: list[dict[str, Any]] = []
+    launcher_raw: dict[str, dict[str, Any]] = {}
     split_noop_launch_ts_ms: int | None = None
     split_noop_launch_ts_s: float | None = None
     split_noop_entry = False
@@ -823,16 +825,54 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             raw_bits = m.group(5)
             sigmask_uncovered_mask |= int(raw_bits, 16) if raw_bits.startswith("0x") else int(raw_bits)
         if m := RE_WATCHDOG_PROC.search(line):
+            wd_comm = m.group(4).strip()
+            wd_pid = int(m.group(2))
+            wd_t_s = int(m.group(1))
+            wd_stime = int(m.group(6))
             watchdog_procs.append(
                 {
-                    "t_s": int(m.group(1)),
-                    "pid": int(m.group(2)),
+                    "t_s": wd_t_s,
+                    "pid": wd_pid,
                     "ppid": int(m.group(3)),
-                    "comm": m.group(4).strip(),
+                    "comm": wd_comm,
                     "state": m.group(5),
-                    "stime": int(m.group(6)),
+                    "stime": wd_stime,
                 }
             )
+            if wd_comm in ("start.exe", "conhost.exe"):
+                lr = launcher_raw.setdefault(
+                    wd_comm,
+                    {"pids": set(), "samples": 0, "stimes": [], "timestamps": [], "explicit_elapsed": []},
+                )
+                lr["pids"].add(wd_pid)
+                lr["samples"] += 1
+                lr["stimes"].append(wd_stime)
+                lr["timestamps"].append(float(wd_t_s))
+        if m := RE_TID_LAUNCHER.search(line):
+            tkv = parse_kv_fields(m.group(1))
+            t_comm = (tkv.get("comm") or "").strip()
+            if t_comm in ("start.exe", "conhost.exe"):
+                lr = launcher_raw.setdefault(
+                    t_comm,
+                    {"pids": set(), "samples": 0, "stimes": [], "timestamps": [], "explicit_elapsed": []},
+                )
+                lr["samples"] += 1
+                if "pid" in tkv:
+                    lr["pids"].add(_safe_int(tkv["pid"], 0))
+                if "stime" in tkv:
+                    lr["stimes"].append(_safe_int(tkv["stime"], 0))
+                t_val = _safe_num(tkv.get("t_s"))
+                if t_val is not None:
+                    lr["timestamps"].append(float(t_val))
+                elif ts_s is not None:
+                    lr["timestamps"].append(float(ts_s))
+                el_val = _safe_num(tkv.get("elapsed_s"))
+                if el_val is not None:
+                    lr["explicit_elapsed"].append(float(el_val))
+                elif "dt_ms" in tkv:
+                    dt_val = _safe_num(tkv.get("dt_ms"))
+                    if dt_val is not None:
+                        lr["explicit_elapsed"].append(round(float(dt_val) / 1000.0, 3))
         if m := RE_INPUT_PROBE_READY.search(line):
             input_ready_seen = True
             if input_ready_ts_s is None and ts_s is not None:
@@ -1761,6 +1801,31 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "top10": top10_intervals,
         }
 
+    launcher_overhead_summary: dict[str, Any] | None = None
+    if launcher_raw:
+        lo_procs: dict[str, dict[str, Any]] = {}
+        for comm_k, lr in launcher_raw.items():
+            ts_list = lr["timestamps"]
+            first_t = min(ts_list) if ts_list else None
+            last_t = max(ts_list) if ts_list else None
+            span_s = round(last_t - first_t, 3) if (first_t is not None and last_t is not None and len(ts_list) >= 2) else None
+            exp_el = max(lr["explicit_elapsed"]) if lr["explicit_elapsed"] else None
+            eff_el = max(v for v in (span_s, exp_el) if v is not None) if (span_s is not None or exp_el is not None) else None
+            lo_procs[comm_k] = {
+                "pids": sorted(lr["pids"]),
+                "samples": lr["samples"],
+                "max_stime": max(lr["stimes"]) if lr["stimes"] else None,
+                "first_t_s": first_t,
+                "last_t_s": last_t,
+                "elapsed_s": eff_el,
+            }
+        launcher_overhead_summary = {
+            "processes": lo_procs,
+            "total_max_stime": sum(v["max_stime"] or 0 for v in lo_procs.values()),
+            "max_elapsed_s": max((v["elapsed_s"] for v in lo_procs.values() if v.get("elapsed_s") is not None), default=None),
+            **lo_procs,
+        }
+
     return {
         "stages": stages,
         "milestones": milestones,
@@ -1861,6 +1926,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         ),
         "startup_split": startup_split_summary,
         "watchdog_procs": watchdog_procs,
+        "launcher_overhead": launcher_overhead_summary,
         "wine_diag": wine_diag_summary,
         "app_phase_intervals": app_phase_intervals_summary,
         "wasm_trap_count": wasm_trap_count,
@@ -2912,6 +2978,27 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         for wp_proc in wprocs:
             lines.append(
                 f"| {wp_proc['t_s']} | {wp_proc['pid']} | {wp_proc['ppid']} | `{wp_proc['comm']}` | `{wp_proc['state']}` | {wp_proc['stime']} |"
+            )
+    if report.get("launcher_overhead"):
+        lo = report["launcher_overhead"]
+        lo_procs = lo.get("processes") or {}
+        lines += [
+            "",
+            "### Launcher Overhead (start.exe / conhost.exe)",
+            "| comm | pids | samples | max_stime | elapsed_s | first_t_s | last_t_s |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for comm_name in ("start.exe", "conhost.exe"):
+            if comm_name not in lo_procs:
+                continue
+            p = lo_procs[comm_name]
+            pids_str = ", ".join(str(pid) for pid in (p.get("pids") or [])) or "-"
+            max_st = str(p["max_stime"]) if p.get("max_stime") is not None else "-"
+            el_s = str(p["elapsed_s"]) if p.get("elapsed_s") is not None else "-"
+            ft_s = str(p["first_t_s"]) if p.get("first_t_s") is not None else "-"
+            lt_s = str(p["last_t_s"]) if p.get("last_t_s") is not None else "-"
+            lines.append(
+                f"| `{comm_name}` | `{pids_str}` | {p.get('samples', 0)} | {max_st} | {el_s} | {ft_s} | {lt_s} |"
             )
     if report.get("startup_split"):
         sp = report["startup_split"]

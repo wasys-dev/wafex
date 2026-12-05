@@ -202,6 +202,12 @@ class BuildWow64ProbeTests(unittest.TestCase):
         src = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("offsetof(ID3D11DeviceContextVtbl, ClearRenderTargetView) == 50u * 4u", src)
         self.assertIn("offsetof(ID3D11DeviceContextVtbl, CopyResource) == 47u * 4u", src)
+        self.assertIn("offsetof(ID3D11DeviceContextVtbl, Flush) == 111u * 4u", src)
+        self.assertIn("sizeof(ID3D11DeviceContextVtbl) == 112u * 4u", src)
+        self.assertIn("ctx->lpVtbl->Flush(ctx);", src)
+        self.assertLess(src.index("ctx->lpVtbl->CopyResource(ctx, staging, backbuf);"), src.index("ctx->lpVtbl->Flush(ctx);"))
+        self.assertLess(src.index("ctx->lpVtbl->Flush(ctx);"), src.index("ctx->lpVtbl->Map(ctx, staging,"))
+        self.assertLess(src.index("ctx->lpVtbl->Unmap(ctx, staging, 0u);"), src.index("sc->lpVtbl->Present(sc, 0u, 0u);"))
         self.assertIn("offsetof(ID3D11DeviceContextVtbl, Draw) == 13u * 4u", src)
         self.assertIn("offsetof(IDirect3DDevice9Vtbl, DrawPrimitiveUP) == 83u * 4u", src)
 

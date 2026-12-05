@@ -2281,6 +2281,9 @@ test("dxvk-guest-runner.c uses low-overhead default logging, wineserver -p prest
   assert.match(runnerSrc, /"-all,trace\+explorer"/);
   assert.match(runnerSrc, /execl\("\/usr\/lib\/wine\/wineserver64", "wineserver64", "-f", "-p"/);
   assert.match(runnerSrc, /reason=sleep[23]/);
+  assert.match(runnerSrc, /strcmp\(profile->name, "wow64-probe"\) == 0/);
+  assert.match(runnerSrc, /app_timeout_sec = 1320;/);
+  assert.match(runnerSrc, /parse_timeout_sec_from_file\("\/etc\/dxvk-runner-timeout", app_timeout_sec\)/);
 });
 
 test("assemble-wine-rootfs stages --d3d11-triangle into system32/d3d11_triangle.exe and records d3d11Triangle in manifest", () => {
