@@ -123,6 +123,62 @@ def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
             else None
         ),
     }
+
+
+def build_black_frame_diagnosis(
+    gpu_backend: str | None,
+    gpu_errors: dict[str, Any] | None,
+    gpu_trace_summary: dict[str, Any] | None,
+    gpu_present_pixel_samples: list[dict[str, Any]] | None,
+    canvas_non_zero: int | None,
+) -> dict[str, Any] | None:
+    if (
+        gpu_backend is None
+        and gpu_errors is None
+        and gpu_trace_summary is None
+        and not gpu_present_pixel_samples
+        and canvas_non_zero is None
+    ):
+        return None
+    px_vals = [
+        int(s["nonZero"])
+        for s in (gpu_present_pixel_samples or [])
+        if isinstance(s, dict) and s.get("nonZero") is not None
+    ]
+    px_non_zero_max = max(px_vals) if px_vals else None
+    eff_non_zero = canvas_non_zero if canvas_non_zero is not None else px_non_zero_max
+    is_black_frame = bool(eff_non_zero == 0) if eff_non_zero is not None else False
+    err_cnt = int(gpu_errors.get("total_count") or 0) if isinstance(gpu_errors, dict) else 0
+    causes: list[str] = []
+    if err_cnt > 0:
+        first_err = ((gpu_errors.get("errors") or [{}])[0]).get("message", "")
+        causes.append(f"gpu_errors={err_cnt} ({first_err})" if first_err else f"gpu_errors={err_cnt}")
+    if isinstance(gpu_trace_summary, dict):
+        if (gpu_trace_summary.get("src_zero_presents") or 0) > 0:
+            causes.append(f"vk_queue_present_src_zero={gpu_trace_summary['src_zero_presents']}")
+        if (gpu_trace_summary.get("presents") or 0) > 0 and (gpu_trace_summary.get("draws") or 0) == 0 and (gpu_trace_summary.get("clear_color") or 0) == 0:
+            causes.append("presents_without_draws_or_clear")
+        if (gpu_trace_summary.get("presents") or 0) == 0:
+            causes.append("zero_vk_queue_presents")
+    if is_black_frame and not causes:
+        causes.append("canvas_non_zero_is_0_no_gpu_errors")
+    status = "BLACK_FRAME" if is_black_frame else ("NON_ZERO" if eff_non_zero is not None else "UNKNOWN")
+    summary = (
+        f"status={status}, backend={gpu_backend or 'unknown'}, canvas_non_zero={eff_non_zero}, "
+        f"gpu_errors={err_cnt}, causes={'; '.join(causes) if causes else 'none'}"
+    )
+    return {
+        "is_black_frame": is_black_frame,
+        "canvas_non_zero": eff_non_zero,
+        "gpu_backend": gpu_backend,
+        "gpu_error_count": err_cnt,
+        "presents": gpu_trace_summary.get("presents", 0) if isinstance(gpu_trace_summary, dict) else None,
+        "src_zero_presents": gpu_trace_summary.get("src_zero_presents", 0) if isinstance(gpu_trace_summary, dict) else None,
+        "draws": gpu_trace_summary.get("draws", 0) if isinstance(gpu_trace_summary, dict) else None,
+        "present_pixel_samples_count": len(gpu_present_pixel_samples or []),
+        "causes": causes,
+        "summary": summary,
+    }
 RE_WGSL_GPU_WARN = re.compile(
     r"(?:\[(?:vulkan-webgpu|fex-webgpu|fex-gpu-worker)\].*\b(?:warn|warning|error|fail)\b|\bWGSL\b.*\b(?:warn|warning|error|fail)\b|validation error)",
     re.IGNORECASE,
@@ -483,6 +539,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     seen_milestones: set[str] = set()
 
     slow_by_sys_mod: dict[tuple[str, str], dict[str, Any]] = {}
+    slow_by_tid_sys_mod_stage: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     slow_by_nr: dict[str, dict[str, Any]] = {}
     slow_by_sys: dict[str, int] = defaultdict(int)
     slow_by_mod: dict[str, int] = defaultdict(int)
@@ -514,6 +571,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wgsl_gpu_warnings = 0
     gpu_presents: int | None = None
     gpu_backend: str | None = None
+    acc_canvas_non_zero: int | None = None
     wineserver_info: dict[str, Any] = {
         "ready": None,
         "elapsed_s": None,
@@ -780,6 +838,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                         seen_minigame_telemetry = True
                     if isinstance(parsed_acc.get("gpu_trace"), list) and not gpu_trace_lines:
                         gpu_trace_lines.extend(str(x) for x in parsed_acc["gpu_trace"])
+                    if isinstance(parsed_acc.get("canvas_non_zero"), int) and not isinstance(parsed_acc.get("canvas_non_zero"), bool):
+                        acc_canvas_non_zero = parsed_acc["canvas_non_zero"]
             except json.JSONDecodeError:
                 pass
         if m := RE_WINESERVER_MODE.search(line):
@@ -1250,6 +1310,38 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             nr_entry["count"] += 1
             if ms > nr_entry["max_ms"]:
                 nr_entry["max_ms"] = ms
+            if "[EXPLORER]" in line and current_split_phase != "post_split":
+                slow_stage = "explorer"
+            elif seen_startup_split:
+                if current_split_phase == "pe_win_post_createwin" and split_win_first_msg_ok:
+                    slow_stage = "post_msg"
+                else:
+                    slow_stage = current_split_phase
+            elif "[EXPLORER]" in line:
+                slow_stage = "explorer"
+            elif "[APP]" in line:
+                slow_stage = "app"
+            else:
+                slow_stage = "boot"
+            slow_sys_name = syscall_name(sys_num) or f"sys_{sys_num}"
+            tsm_key = (tid, slow_sys_name, mod, slow_stage)
+            tsm_entry = slow_by_tid_sys_mod_stage.setdefault(
+                tsm_key,
+                {
+                    "tid": tid,
+                    "sys": sys_num,
+                    "sys_name": slow_sys_name,
+                    "module": mod,
+                    "stage": slow_stage,
+                    "count": 0,
+                    "total_ms": 0,
+                    "max_ms": 0,
+                },
+            )
+            tsm_entry["count"] += 1
+            tsm_entry["total_ms"] += ms
+            if ms > tsm_entry["max_ms"]:
+                tsm_entry["max_ms"] = ms
             if "[EXPLORER]" in line:
                 explorer_slow_sys_hits += 1
                 if current_split_phase != "post_split":
@@ -1497,6 +1589,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 )
 
     slow_sys_list = sorted(slow_by_sys_mod.values(), key=lambda x: (-x["ms"], x["sys"], x["module"]))
+    slow_sys_by_tid_sys_mod = sorted(
+        slow_by_tid_sys_mod_stage.values(),
+        key=lambda x: (-x["total_ms"], -x["max_ms"], -x["count"], x["tid"], x["sys_name"], x["module"]),
+    )
     slow_sys_by_nr_list = sorted(slow_by_nr.values(), key=lambda x: (-x["ms"], -x["count"], x["sys"]))
     spin_list = [
         {"module": mod, "hits": v["hits"], "syscalls": v["syscalls"]}
@@ -2088,12 +2184,39 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             **lo_procs,
         }
 
+    gpu_errors_summary = (
+        {
+            "total_count": gpu_error_total,
+            "unique_count": len(gpu_errors_counts),
+            "errors": [
+                {"message": msg, "count": cnt}
+                for msg, cnt in sorted(gpu_errors_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:50]
+            ],
+        }
+        if gpu_error_total > 0
+        else None
+    )
+    gpu_trace_summary_obj = summarize_gpu_trace_lines(gpu_trace_lines)
+    eff_canvas_non_zero = acc_canvas_non_zero
+    if eff_canvas_non_zero is None and canvas_live_samples:
+        nz_vals = [int(c["nonZero"]) for c in canvas_live_samples if isinstance(c, dict) and c.get("nonZero") is not None]
+        if nz_vals:
+            eff_canvas_non_zero = max(nz_vals)
+    black_frame_diag = build_black_frame_diagnosis(
+        gpu_backend,
+        gpu_errors_summary,
+        gpu_trace_summary_obj,
+        gpu_present_pixel_samples or None,
+        eff_canvas_non_zero,
+    )
+
     return {
         "stages": stages,
         "milestones": milestones,
         "slow_sys": {
             "total_ms": total_slow_sys_ms,
             "by_sys_module": slow_sys_list,
+            "by_tid_sys_mod": slow_sys_by_tid_sys_mod,
             "by_nr": slow_sys_by_nr_list,
             "by_sys": dict(sorted(slow_by_sys.items(), key=lambda kv: (-kv[1], kv[0]))),
             "by_module": dict(sorted(slow_by_mod.items(), key=lambda kv: (-kv[1], kv[0]))),
@@ -2170,21 +2293,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "minigame": d3d11_minigame_summary,
         "canvas_live_samples": canvas_live_samples or None,
         "gpu_backend": gpu_backend,
-        "gpu_trace_summary": summarize_gpu_trace_lines(gpu_trace_lines),
+        "gpu_trace_summary": gpu_trace_summary_obj,
         "wow64_child_liveness": wow64_child_liveness or None,
         "gpu_present_pixel_samples": gpu_present_pixel_samples or None,
-        "gpu_errors": (
-            {
-                "total_count": gpu_error_total,
-                "unique_count": len(gpu_errors_counts),
-                "errors": [
-                    {"message": msg, "count": cnt}
-                    for msg, cnt in sorted(gpu_errors_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:50]
-                ],
-            }
-            if gpu_error_total > 0
-            else None
-        ),
+        "black_frame_diagnosis": black_frame_diag,
+        "gpu_errors": gpu_errors_summary,
         "sigmask": (
             {
                 "processes": sigmask_processes,
@@ -3003,6 +3116,19 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"| {row['sys']} | `{row['module']}` | {row['ms']} | {row['count']} |")
     if not report["slow_sys"]["by_sys_module"]:
         lines.append("| - | (none) | 0 | 0 |")
+    by_tsm = report["slow_sys"].get("by_tid_sys_mod") or []
+    if by_tsm:
+        lines += [
+            "",
+            "### `[fex-slow-sys]` By `(tid, sys_name, mod)`",
+            "| tid | sys_name | module | stage | count | total_ms | max_ms |",
+            "| ---: | --- | --- | --- | ---: | ---: | ---: |",
+        ]
+        for row in by_tsm[:15]:
+            lines.append(
+                f"| {row['tid']} | `{row['sys_name']}` | `{row['module']}` | `{row['stage']}` | "
+                f"{row['count']} | {row['total_ms']} | {row['max_ms']} |"
+            )
 
     lines += [
         "",
@@ -3300,6 +3426,13 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(
                 f"| {row.get('present', '-')} | {sz} | {row.get('nonZero', '-')} | `{row.get('centerRgba', '-')}` |"
             )
+    if report.get("black_frame_diagnosis"):
+        bfd = report["black_frame_diagnosis"]
+        lines += [
+            "",
+            "### Black Frame Diagnosis",
+            f"- {bfd.get('summary')}",
+        ]
     if report.get("canvas_live_samples"):
         cls_list = report["canvas_live_samples"]
         lines += [
