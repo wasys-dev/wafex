@@ -1609,6 +1609,8 @@ test("GpuServiceWorker swiftshader-readback coalesces overlapping presents while
 
     const bmps = posted.filter((m) => m.type === "gpu_frame_bitmap");
     assert.equal(bmps.length, 2, "3 overlapping presents coalesce to first + latest (2 bitmaps)");
+    assert.equal(bmps[0].bitmap.data[0], 1, "first bitmap reflects copyCount=1");
+    assert.equal(bmps[1].bitmap.data[0], 2, "second bitmap reflects updated copyCount=2");
 
     await globalThis.self.onmessage({ data: { type: "shutdown" } });
   } finally {

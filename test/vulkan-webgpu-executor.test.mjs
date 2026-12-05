@@ -10471,3 +10471,47 @@ test("VulkanWebGPUExecutor handles high-bit uint32 handles (0x80000001+) without
   assert.ok(ex.state.images.has(0x80000002));
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor VK_QUEUE_PRESENT on same slot=0 scImg re-blits updated frame via blitTextureToTarget", () => {
+  const blitDraws = [];
+  const mockDev = {
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setBindGroup: () => {},
+        draw: () => { blitDraws.push(desc); },
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas: { width: 64, height: 64 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, format: "rgba8unorm", createView: () => ({}) }) },
+    format: "rgba8unorm",
+  });
+  // Force blit path (bgra8unorm swapchain -> rgba8unorm canvas) across two presents of slot 0 (imageId 2).
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44, minImageCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 2, r: 1, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
+  ]);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 2, r: 0, g: 1, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
+  ]);
+  assert.equal(blitDraws.length, 2, "both presents on slot 0 must record blitTextureToTarget draw");
+  ex.destroy();
+});

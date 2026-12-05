@@ -3222,7 +3222,8 @@ def maybe_capture_live_minigame_snapshot(
     captured_rounds: dict[int, Path] | None = None,
     capture_canvas_png_fn: object = None,
     ready_presents_by_round: dict[int, int] | None = None,
-    max_present_wait_s: float = 2.0,
+    ready_hashes_by_round: dict[int, str] | None = None,
+    max_present_wait_s: float = 2.5,
     poll_interval_s: float = 0.1,
     now_fn: object = None,
     sleep_fn: object = None,
@@ -3248,12 +3249,17 @@ def maybe_capture_live_minigame_snapshot(
             snap = page.evaluate(_CANVAS_STATS_JS)
         except Exception:
             snap = None
-        if phase == "ready" and isinstance(snap, dict) and isinstance(ready_presents_by_round, dict):
-            rp = parse_gpu_presents(
-                snap.get("gs") if isinstance(snap.get("gs"), str) else None,
-                snap.get("presents") if isinstance(snap.get("presents"), int) else 0,
-            )
-            ready_presents_by_round[cur_round] = rp
+        if phase == "ready" and isinstance(snap, dict):
+            if isinstance(ready_presents_by_round, dict):
+                rp = parse_gpu_presents(
+                    snap.get("gs") if isinstance(snap.get("gs"), str) else None,
+                    snap.get("presents") if isinstance(snap.get("presents"), int) else 0,
+                )
+                ready_presents_by_round[cur_round] = rp
+            if isinstance(ready_hashes_by_round, dict):
+                rh = str(snap.get("hash") or "")
+                if rh:
+                    ready_hashes_by_round[cur_round] = rh
         if phase == "input_changed":
             ready_p = (
                 ready_presents_by_round.get(cur_round)
@@ -3264,27 +3270,42 @@ def maybe_capture_live_minigame_snapshot(
                     else None
                 )
             )
-            if ready_p is not None and max_present_wait_s > 0:
+            ready_hash = (
+                ready_hashes_by_round.get(cur_round, "")
+                if isinstance(ready_hashes_by_round, dict) and cur_round in ready_hashes_by_round
+                else (str(best.get("hash") or "") if isinstance(best, dict) else "")
+            )
+
+            def _has_updated_frame(cur_snap: object, cur_presents: int) -> bool:
+                cur_h = str(cur_snap.get("hash") or "") if isinstance(cur_snap, dict) else ""
+                if ready_hash and cur_h and cur_h != ready_hash:
+                    return True
+                if ready_p is not None and cur_presents > ready_p + 1:
+                    return True
+                return False
+
+            if (ready_p is not None or ready_hash) and max_present_wait_s > 0:
                 cur_p = parse_gpu_presents(
                     snap.get("gs") if isinstance(snap, dict) and isinstance(snap.get("gs"), str) else None,
                     snap.get("presents") if isinstance(snap, dict) and isinstance(snap.get("presents"), int) else 0,
                 )
+                last_checked_p = cur_p
                 deadline = get_now() + max_present_wait_s
-                while cur_p <= ready_p and get_now() < deadline:
+                while not _has_updated_frame(snap, cur_p) and get_now() < deadline:
                     do_sleep(poll_interval_s)
                     try:
                         gs_text = page.evaluate("() => document.querySelector('#gpu-status')?.textContent || ''")
                     except Exception:
                         break
                     cur_p = parse_gpu_presents(gs_text if isinstance(gs_text, str) else None, fallback=cur_p)
-                    if cur_p > ready_p:
+                    if cur_p > last_checked_p:
+                        last_checked_p = cur_p
                         try:
                             updated_snap = page.evaluate(_CANVAS_STATS_JS)
                             if isinstance(updated_snap, dict):
                                 snap = updated_snap
                         except Exception:
                             pass
-                        break
         if isinstance(snap, dict):
             snap_nz = snap.get("nonZero") if isinstance(snap.get("nonZero"), int) and not isinstance(snap.get("nonZero"), bool) else 0
             best_nz = best.get("nonZero") if isinstance(best, dict) and isinstance(best.get("nonZero"), int) and not isinstance(best.get("nonZero"), bool) else 0
@@ -3590,6 +3611,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             minigame_phase_by_round: dict[int, str] = {}
             minigame_captured_phases: set[tuple[int, str]] = set()
             minigame_ready_presents_by_round: dict[int, int] = {}
+            minigame_ready_hashes_by_round: dict[int, str] = {}
             best_live_canvas_stats: dict[str, object] | None = None
             not_ready_logged_rounds: set[int] = set()
             prev_done_count = 0
@@ -3676,6 +3698,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         captured_rounds=captured_rounds,
                         capture_canvas_png_fn=capture_canvas_png,
                         ready_presents_by_round=minigame_ready_presents_by_round,
+                        ready_hashes_by_round=minigame_ready_hashes_by_round,
                     )
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
                     maybe_dispatch_input_probe(
@@ -3704,6 +3727,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         captured_rounds=captured_rounds,
                         capture_canvas_png_fn=capture_canvas_png,
                         ready_presents_by_round=minigame_ready_presents_by_round,
+                        ready_hashes_by_round=minigame_ready_hashes_by_round,
                     )
                     if profile_mismatch_error is not None:
                         break

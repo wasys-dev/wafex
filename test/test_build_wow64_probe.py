@@ -220,6 +220,8 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertIn("offsetof(ID3D11DeviceContextVtbl, RSSetState) == 43u * 4u", src)
         self.assertIn("D3D11_CULL_NONE", src)
         self.assertIn("ctx->lpVtbl->RSSetState(ctx, rs_state);", src)
+        self.assertIn("SetUnhandledExceptionFilter(wow64_d3d11_draw_seh_filter);", src)
+        self.assertIn("WOW64_D3D11_DRAW_FAIL=seh code=0x", src)
 
 
 if __name__ == "__main__":

@@ -329,3 +329,9 @@ test("dxvk-guest-runner.c samples SPLIT-PROC during startup-split step 1 even wh
   assert.match(src, /const int trace_split_proc = \(step == 1\);/);
   assert.match(src, /sample_split_proc\(sp_pid\);/);
 });
+
+test("dxvk-guest-runner.c routes vulkan-readback pass through runner_pass so stdout is DXVK_RUNNER_PASS\\n", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.doesNotMatch(src, /DXVK_RUNNER_PASS profile=%s/);
+  assert.match(src, /if \(rb_exited && rb_status == 0 && g_saw_present_frames_ok\)\s*\{\s*goto runner_pass;\s*\}/);
+});

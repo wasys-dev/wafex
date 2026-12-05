@@ -10,9 +10,10 @@ import re
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 RE_PREFIX_TS = re.compile(r"\[\+\s*([0-9]+(?:\.[0-9]+)?)s\]")
+RE_ROUND_PREFIX = re.compile(r"^(?:\[\+\s*[0-9.]+s\]\s*)?Round\s+\d+:\s*")
 RE_XWAYLAND = re.compile(r"\bDXVK_XWAYLAND_READY=\d+\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_EXPLORER = re.compile(r"\bDXVK_EXPLORER_READY=\d+\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_DXVK_EXPLORER_PID = re.compile(r"\bDXVK_EXPLORER_PID=(\d+)\b")
@@ -84,21 +85,53 @@ RE_GPU_ERROR_LINE = re.compile(r"(\[fex-gpu-error\]|\[fex-gpu-service\]\s+uncapt
 RE_GPU_TRACE_LINE = re.compile(r"(\[fex-gpu-trace\]|GPU_TRACE_LIVE:)\s*(.+)")
 
 
-def _dedup_paired_raw_and_live(raw_items: list[str], live_items: list[str]) -> list[str]:
-    if not raw_items:
-        return list(live_items)
-    if not live_items:
-        return list(raw_items)
-    remaining: dict[str, int] = defaultdict(int)
-    for item in raw_items:
-        remaining[item] += 1
-    merged = list(raw_items)
-    for item in live_items:
-        if remaining[item] > 0:
-            remaining[item] -= 1
+_T = TypeVar("_T")
+
+
+def _dedup_paired_items(
+    primary_items: list[_T],
+    secondary_items: list[_T],
+    key_fn: Callable[[_T], Any],
+) -> list[_T]:
+    """Merge primary and secondary streams while deduplicating 1-for-1 paired items."""
+    if not primary_items:
+        return list(secondary_items)
+    if not secondary_items:
+        return list(primary_items)
+    remaining: dict[Any, int] = defaultdict(int)
+    for item in primary_items:
+        remaining[key_fn(item)] += 1
+    merged = list(primary_items)
+    for item in secondary_items:
+        k = key_fn(item)
+        if remaining[k] > 0:
+            remaining[k] -= 1
         else:
             merged.append(item)
     return merged
+
+
+def _dedup_paired_raw_and_live(raw_items: list[str], live_items: list[str]) -> list[str]:
+    return _dedup_paired_items(raw_items, live_items, lambda x: x)
+
+
+def _compute_stage_deltas(stages: list[dict[str, Any]], group_by_api: bool = False) -> list[dict[str, Any]]:
+    """Populate delta_ms on deduplicated stage timing entries."""
+    prev_by_key: dict[str, dict[str, Any]] = {}
+    for entry in stages:
+        gkey = entry.get("api", "") if group_by_api else ""
+        prev = prev_by_key.get(gkey)
+        dt = entry.get("dt_ms")
+        ts_s = entry.get("ts_s")
+        if dt is not None:
+            delta = dt - prev["dt_ms"] if (prev is not None and prev.get("dt_ms") is not None) else dt
+        elif ts_s is not None and prev is not None and prev.get("ts_s") is not None:
+            delta = round((ts_s - prev["ts_s"]) * 1000)
+        else:
+            delta = None
+        entry["delta_ms"] = delta
+        prev_by_key[gkey] = entry
+    return stages
 
 
 def summarize_gpu_trace_lines(trace_lines: list[str]) -> dict[str, Any] | None:
@@ -681,6 +714,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wow64_fail_markers: list[str] = []
     wow64_stages: list[str] = []
     wow64_stage_timings: list[dict[str, Any]] = []
+    wow64_stage_timings_round: list[dict[str, Any]] = []
     seen_wow64_telemetry = False
     minigame_ok = False
     minigame_ready_ok = False
@@ -691,10 +725,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     minigame_exit_ts_s: float | None = None
     minigame_fail_markers: list[str] = []
     minigame_frame_states: list[str] = []
+    minigame_frame_states_round: list[str] = []
     minigame_input_deltas: list[str] = []
+    minigame_input_deltas_round: list[str] = []
     minigame_pixel_changes: list[int] = []
+    minigame_pixel_changes_round: list[int] = []
     minigame_pixel_readbacks: list[dict[str, Any]] = []
+    minigame_pixel_readbacks_round: list[dict[str, Any]] = []
     minigame_stages: list[dict[str, Any]] = []
+    minigame_stages_round: list[dict[str, Any]] = []
     minigame_frame_diff: dict[str, Any] | None = None
     canvas_live_samples: list[dict[str, Any]] = []
     gpu_errors_raw_lines: list[str] = []
@@ -1037,14 +1076,18 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     minigame_fail_markers.append(tok)
                 seen_minigame_telemetry = True
         if "DXVK_RUNNER_START" not in line:
+            is_round_prefixed = bool(RE_ROUND_PREFIX.match(line.lstrip()))
             for m in RE_MINIGAME_FRAME_STATE.finditer(line):
-                minigame_frame_states.append(m.group(1))
+                target_fs = minigame_frame_states_round if is_round_prefixed else minigame_frame_states
+                target_fs.append(m.group(1))
                 seen_minigame_telemetry = True
             for m in RE_MINIGAME_INPUT_DELTA.finditer(line):
-                minigame_input_deltas.append(m.group(1))
+                target_id = minigame_input_deltas_round if is_round_prefixed else minigame_input_deltas
+                target_id.append(m.group(1))
                 seen_minigame_telemetry = True
             for m in RE_MINIGAME_PIXEL_CHANGE.finditer(line):
-                minigame_pixel_changes.append(int(m.group(1)))
+                target_pc = minigame_pixel_changes_round if is_round_prefixed else minigame_pixel_changes
+                target_pc.append(int(m.group(1)))
                 seen_minigame_telemetry = True
             for m in RE_MINIGAME_PIXEL_READBACK.finditer(line):
                 raw_rb = m.group(1)
@@ -1053,43 +1096,32 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     if ":" in part:
                         k, v = part.split(":", 1)
                         rb_entry[k] = _safe_int(v, 0) if k == "changed" else v
-                minigame_pixel_readbacks.append(rb_entry)
+                target_rb = minigame_pixel_readbacks_round if is_round_prefixed else minigame_pixel_readbacks
+                target_rb.append(rb_entry)
                 seen_minigame_telemetry = True
             for m in RE_WOW64_STAGE_TIMING.finditer(line):
                 ws_api = m.group(2).lower()
                 ws_dt = int(m.group(4)) if m.group(4) is not None else None
-                prev_ws = next((x for x in reversed(wow64_stage_timings) if x["api"] == ws_api), None)
-                if ws_dt is not None:
-                    ws_delta = ws_dt - prev_ws["dt_ms"] if (prev_ws is not None and prev_ws.get("dt_ms") is not None) else ws_dt
-                elif ts_s is not None and prev_ws is not None and prev_ws.get("ts_s") is not None:
-                    ws_delta = round((ts_s - prev_ws["ts_s"]) * 1000)
-                else:
-                    ws_delta = None
-                wow64_stage_timings.append(
+                target_ws = wow64_stage_timings_round if is_round_prefixed else wow64_stage_timings
+                target_ws.append(
                     {
                         "api": ws_api,
                         "marker": m.group(1),
                         "stage": m.group(3),
                         "dt_ms": ws_dt,
-                        "delta_ms": ws_delta,
+                        "delta_ms": None,
                         "ts_s": ts_s,
                     }
                 )
                 seen_wow64_telemetry = True
             for m in RE_MINIGAME_STAGE.finditer(line):
                 mg_dt = int(m.group(2)) if m.group(2) is not None else None
-                prev_mg = minigame_stages[-1] if minigame_stages else None
-                if mg_dt is not None:
-                    mg_delta = mg_dt - prev_mg["dt_ms"] if (prev_mg is not None and prev_mg.get("dt_ms") is not None) else mg_dt
-                elif ts_s is not None and prev_mg is not None and prev_mg.get("ts_s") is not None:
-                    mg_delta = round((ts_s - prev_mg["ts_s"]) * 1000)
-                else:
-                    mg_delta = None
-                minigame_stages.append(
+                target_mg = minigame_stages_round if is_round_prefixed else minigame_stages
+                target_mg.append(
                     {
                         "stage": m.group(1),
                         "dt_ms": mg_dt,
-                        "delta_ms": mg_delta,
+                        "delta_ms": None,
                         "ts_s": ts_s,
                     }
                 )
@@ -1849,6 +1881,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if ip_latencies:
             input_probe_summary["latencies"] = ip_latencies
 
+    wow64_stage_timings = _compute_stage_deltas(
+        _dedup_paired_items(
+            wow64_stage_timings_round,
+            wow64_stage_timings,
+            lambda x: (x["marker"], x["stage"], x.get("dt_ms")),
+        ),
+        group_by_api=True,
+    )
+
     wow64_probe_summary: dict[str, Any] | None = None
     if seen_wow64_telemetry:
         wow64_probe_summary = {
@@ -1860,6 +1901,22 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
     d3d11_minigame_summary: dict[str, Any] | None = None
     if seen_minigame_telemetry:
+        minigame_frame_states = _dedup_paired_raw_and_live(minigame_frame_states_round, minigame_frame_states)
+        minigame_input_deltas = _dedup_paired_raw_and_live(minigame_input_deltas_round, minigame_input_deltas)
+        minigame_pixel_changes = _dedup_paired_items(
+            minigame_pixel_changes_round, minigame_pixel_changes, lambda x: x
+        )
+        minigame_pixel_readbacks = _dedup_paired_items(
+            minigame_pixel_readbacks_round, minigame_pixel_readbacks, lambda x: x["raw"]
+        )
+        minigame_stages = _compute_stage_deltas(
+            _dedup_paired_items(
+                minigame_stages_round,
+                minigame_stages,
+                lambda x: (x["stage"], x.get("dt_ms")),
+            ),
+            group_by_api=False,
+        )
         distinct_frame_states = list(dict.fromkeys(minigame_frame_states))
         def _is_zero_hex(v: Any) -> bool:
             return isinstance(v, str) and bool(re.fullmatch(r"0x0+", v.strip().lower()))
