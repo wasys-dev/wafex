@@ -3250,6 +3250,59 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("ALL_EARLY_KEYS_ANOMALY", md)
         self.assertIn("WARNING: `code_cache_rehydration anomaly: 1 worker(s) stuck on skipReason=all_early_keys with hitRate < 0.1`", md)
 
+    def test_round_prefixed_and_replayed_wow64_and_minigame_dedup(self):
+        wow_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] WOW64_D3D11_STAGE=create_window dt_ms=100",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=loadlib dt_ms=250",
+                    "[WOW64-CHILD t=30s] pid=84 tid=84 st=R comm=wow64_probe.exe stime=1000 d_stime=500",
+                    "[APP] WOW64_D3D11_STAGE=create_window dt_ms=100",
+                    "[APP] WOW64_D3D11_STAGE=loadlib dt_ms=250",
+                ]
+            )
+        )
+        self.assertEqual(len(wow_rep["wow64_stages"]), 2)
+        self.assertEqual([s["delta_ms"] for s in wow_rep["wow64_stages"]], [100, 150])
+        self.assertEqual(wow_rep["wow64_child_summary"]["classification"], "CPU_BOUND")
+
+        mg_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] MINIGAME_STAGE=createwin",
+                    "Round 1: [APP] MINIGAME_STAGE=warmup_present",
+                    "Round 1: [APP] MINIGAME_PIXEL_READBACK=bg:0xff0f1c38,player:0xff26ebf2,changed:0",
+                    "Round 1: [APP] MINIGAME_READY_OK",
+                    "Round 1: [APP] MINIGAME_FRAME_STATE=px:-0.35,py:-0.55,score:0",
+                    "Round 1: [APP] MINIGAME_PIXEL_READBACK=bg:0xff0f1c38,player:0xff26ebf2,changed:1",
+                    "Round 1: [APP] MINIGAME_FRAME_STATE=px:0.61,py:-0.55,score:8",
+                    "Round 1: [APP] MINIGAME_INPUT_DELTA=dx:0.96,dy:0.00,dscore:8",
+                    "Round 1: [APP] MINIGAME_PIXEL_CHANGE=1",
+                    "Round 1: [APP] MINIGAME_INPUT_CHANGED_FRAME_OK",
+                    "Round 1: [APP] MINIGAME_EXIT_OK",
+                    "[APP] MINIGAME_STAGE=createwin",
+                    "[APP] MINIGAME_STAGE=warmup_present",
+                    "[APP] MINIGAME_PIXEL_READBACK=bg:0xff0f1c38,player:0xff26ebf2,changed:0",
+                    "[APP] MINIGAME_READY_OK",
+                    "[APP] MINIGAME_FRAME_STATE=px:-0.35,py:-0.55,score:0",
+                    "[APP] MINIGAME_PIXEL_READBACK=bg:0xff0f1c38,player:0xff26ebf2,changed:1",
+                    "[APP] MINIGAME_FRAME_STATE=px:0.61,py:-0.55,score:8",
+                    "[APP] MINIGAME_INPUT_DELTA=dx:0.96,dy:0.00,dscore:8",
+                    "[APP] MINIGAME_PIXEL_CHANGE=1",
+                    "[APP] MINIGAME_INPUT_CHANGED_FRAME_OK",
+                    "[APP] MINIGAME_EXIT_OK",
+                ]
+            )
+        )
+        mg = mg_rep["minigame"]
+        self.assertTrue(mg["ok"])
+        self.assertEqual(len(mg["stages"]), 2)
+        self.assertEqual(len(mg["frame_states"]), 2)
+        self.assertEqual(len(mg["input_deltas"]), 1)
+        self.assertEqual(mg["pixel_changes"], [1])
+        self.assertEqual(len(mg["pixel_readbacks"]), 2)
+        self.assertFalse(mg["readback_all_zero"])
+
 
 if __name__ == "__main__":
     unittest.main()
