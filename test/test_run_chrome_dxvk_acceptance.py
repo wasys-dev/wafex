@@ -637,6 +637,40 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertEqual(pass_sum["minigame_pixel_readbacks"][0]["bg"], "0xff102040")
         self.assertEqual(pass_sum["minigame_pixel_readbacks"][1]["changed"], True)
         self.assertTrue(pass_sum["readback_changed"])
+        self.assertTrue(pass_sum["readback_nonzero"])
+
+        _, _, zero_sum = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                        "gpu_presents_delta": 2,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "pixel_check": {"ok": True, "nonBgCount": 512},
+                        "console_text": (
+                            "MINIGAME_READY_OK\n"
+                            "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                            "MINIGAME_PIXEL_READBACK=bg:0x00000000,player:0x00000000,changed:0\n"
+                            "MINIGAME_FRAME_STATE=px:0.08,py:0.00,score:1\n"
+                            "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
+                            "MINIGAME_EXIT_OK\n"
+                        ),
+                    }
+                ],
+            },
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+            require_gpu_presents=None,
+            mode="accept",
+            profile="d3d11-minigame",
+        )
+        self.assertIs(zero_sum["readback_nonzero"], False)
+        self.assertIs(zero_sum["readback_changed"], False)
 
         fail_ok, fail_reasons, _ = MOD.evaluate_acceptance(
             {
@@ -832,7 +866,12 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         parser = MOD.build_parser()
         for wm in ("d3d9", "d3d9-draw", "d3d11", "d3d11-draw"):
             parsed = parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
-            self.assertGreaterEqual(parsed.runtime_seconds, 1500)
+            self.assertEqual(parsed.runtime_seconds, 1800)
+        self.assertEqual(parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", "console"]).runtime_seconds, 1500)
+        self.assertEqual(
+            parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", "d3d9", "--runtime-seconds", "900"]).runtime_seconds,
+            900,
+        )
 
     def test_maybe_capture_live_minigame_snapshot_keeps_best_nonzero_sample(self) -> None:
         class FakePage:
