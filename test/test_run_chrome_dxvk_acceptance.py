@@ -804,6 +804,30 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertFalse(dispatched3)
         self.assertEqual(cdp.events, [])
 
+    def test_format_acceptance_table_minigame_and_wow64_default_runtime_seconds(self) -> None:
+        table = MOD.format_acceptance_table(
+            {
+                "ok": True,
+                "mode": "accept",
+                "profile": "d3d11-minigame",
+                "expect_negative": None,
+                "negative_matched": False,
+                "rounds_count": 1,
+                "gpu_presents": 4,
+                "failures": [],
+                "minigame_frame_states": ["px:0.00,py:0.00,score:0", "px:0.08,py:0.00,score:1"],
+                "minigame_pixel_change": True,
+                "rounds": [],
+            }
+        )
+        self.assertIn("minigame_states=2", table)
+        self.assertIn("minigame_pixel_change=true", table)
+
+        parser = MOD.build_parser()
+        for wm in ("d3d9", "d3d9-draw", "d3d11", "d3d11-draw"):
+            parsed = parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
+            self.assertGreaterEqual(parsed.runtime_seconds, 1500)
+
 
 if __name__ == "__main__":
     unittest.main()

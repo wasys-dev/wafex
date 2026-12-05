@@ -15,6 +15,7 @@ from typing import Any
 RE_PREFIX_TS = re.compile(r"\[\+\s*([0-9]+(?:\.[0-9]+)?)s\]")
 RE_XWAYLAND = re.compile(r"\bDXVK_XWAYLAND_READY=\d+\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
 RE_EXPLORER = re.compile(r"\bDXVK_EXPLORER_READY=\d+\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
+RE_DXVK_EXPLORER_PID = re.compile(r"\bDXVK_EXPLORER_PID=(\d+)\b")
 RE_WINE_READY = re.compile(r"\bWINE_READY_OK=\d+")
 RE_WINESERVER_READY = re.compile(r"\bDXVK_WINESERVER_READY=(\d+)\b(.*)")
 RE_WINESERVER_SOCK = re.compile(r"\bDXVK_WINESERVER_SOCK=(\S+)")
@@ -379,11 +380,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "sample_hits": 0,
             "sample_dt_ms": 0,
             "sample_by_mod": defaultdict(int),
+            "sample_hits_by_mod": defaultdict(int),
             "slow_sys_hits": 0,
             "slow_sys_ms": 0,
+            "slow_sys_by_nr": defaultdict(int),
             "slow_sys_by_mod": defaultdict(int),
         }
     )
+    explorer_pid: str | None = None
     mmap_eexist_by_tid: dict[str, int] = defaultdict(int)
     mmap_eexist_by_mod: dict[str, int] = defaultdict(int)
     total_mmap_events = 0
@@ -972,6 +976,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if in_user32_load_scope and RE_SPLIT_WIN_USER32_LOADED_OK.search(app_payload):
                 in_user32_load_scope = False
 
+        if m := RE_DXVK_EXPLORER_PID.search(line):
+            explorer_pid = m.group(1)
         if m := RE_SLOW_SYS.search(line):
             kv = parse_kv_fields(m.group(1))
             ms = _safe_int(kv.get("ms"), 0)
@@ -984,6 +990,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             tid_entry = per_tid_stats[tid]
             tid_entry["slow_sys_hits"] += 1
             tid_entry["slow_sys_ms"] += ms
+            tid_entry["slow_sys_by_nr"][sys_num] += ms
             tid_entry["slow_sys_by_mod"][mod] += ms
             key = (sys_num, mod)
             entry = slow_by_sys_mod.setdefault(key, {"sys": sys_num, "module": mod, "ms": 0, "count": 0})
@@ -1021,6 +1028,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             tid_entry["sample_hits"] += 1
             tid_entry["sample_dt_ms"] += dt_ms
             tid_entry["sample_by_mod"][mod] += dt_ms
+            tid_entry["sample_hits_by_mod"][mod] += 1
             if kv.get("reason") == "1" and kv.get("sys"):
                 sample_sys_hits[kv["sys"]] += 1
             if kv.get("steps") is not None and kv.get("sys_cnt") is not None:
@@ -1509,6 +1517,51 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if split_win_user32_loaded
             else ("explorer", "pe_noop", "pe_win_pre_createwin", "pe_win_post_createwin")
         )
+        interleaved_has_data = any(
+            split_phase_stats[p]["sample_hits"] > 0 or split_phase_stats[p]["slow_sys_count"] > 0
+            for p in active_split_phases
+        )
+        phase_attribution_source = "interleaved" if interleaved_has_data else "none"
+        if not interleaved_has_data and per_tid_stats:
+            phase_attribution_source = "tid_fallback"
+            for tid_k, st in per_tid_stats.items():
+                target_phase = "explorer" if (explorer_pid is not None and tid_k == explorer_pid) else "pe_win_pre_createwin"
+                ps = split_phase_stats[target_phase]
+                ps["sample_hits"] += st["sample_hits"]
+                ps["sample_dt_ms"] += st["sample_dt_ms"]
+                for mod_k, mod_dt in st["sample_by_mod"].items():
+                    ps["sample_by_mod"][mod_k]["dt_ms"] += mod_dt
+                    ps["sample_by_mod"][mod_k]["hits"] += st["sample_hits_by_mod"].get(mod_k, 0)
+                ps["slow_sys_count"] += st["slow_sys_hits"]
+                ps["slow_sys_ms"] += st["slow_sys_ms"]
+                for nr_k, nr_ms in st["slow_sys_by_nr"].items():
+                    ps["slow_sys_by_nr"][nr_k] += nr_ms
+                for smod_k, smod_ms in st["slow_sys_by_mod"].items():
+                    ps["slow_sys_by_mod"][smod_k] += smod_ms
+
+        explorer_tids: list[str] = []
+        child_tids: list[str] = []
+        explorer_tid_totals = {"sample_hits": 0, "sample_dt_ms": 0, "slow_sys_count": 0, "slow_sys_ms": 0}
+        child_tid_totals = {"sample_hits": 0, "sample_dt_ms": 0, "slow_sys_count": 0, "slow_sys_ms": 0}
+        for row in per_tid_breakdown:
+            tid_s = str(row["tid"])
+            is_exp = explorer_pid is not None and tid_s == explorer_pid
+            bucket = explorer_tid_totals if is_exp else child_tid_totals
+            (explorer_tids if is_exp else child_tids).append(tid_s)
+            bucket["sample_hits"] += row["sample_hits"]
+            bucket["sample_dt_ms"] += row["sample_dt_ms"]
+            bucket["slow_sys_count"] += row["slow_sys_hits"]
+            bucket["slow_sys_ms"] += row["slow_sys_ms"]
+        split_tid_breakdown = {
+            "explorer_pid": explorer_pid,
+            "attribution_source": phase_attribution_source,
+            "explorer": {"tids": explorer_tids, **explorer_tid_totals},
+            "child": {"tids": child_tids, **child_tid_totals},
+            "by_tid": [
+                {**row, "role": "explorer" if (explorer_pid is not None and str(row["tid"]) == explorer_pid) else "child"}
+                for row in per_tid_breakdown
+            ],
+        }
         phase_breakdown: dict[str, dict[str, Any]] = {}
         for phase in active_split_phases:
             ps = split_phase_stats[phase]
@@ -1585,6 +1638,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "pre_window_s": pre_window_s,
             "fail_markers": split_fail_markers,
             "phase_breakdown": phase_breakdown,
+            "tid_breakdown": split_tid_breakdown,
             "code_cache_by_round": code_cache_xref or None,
         }
 
@@ -2810,6 +2864,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                     f"{ss.get('count', 0)} / {ss.get('total_ms', 0)}ms | "
                     f"{th.get('events', 0)} / {th.get('tid_count', 0)} | {top_mods} | {top_sys} |"
                 )
+        tb = sp.get("tid_breakdown")
+        if isinstance(tb, dict) and (tb.get("attribution_source") == "tid_fallback" or tb.get("explorer_pid") is not None):
+            ex_tb = tb.get("explorer") or {}
+            ch_tb = tb.get("child") or {}
+            lines.append(
+                f"- tid_breakdown (source=`{tb.get('attribution_source')}`, explorer_pid=`{tb.get('explorer_pid')}`): "
+                f"explorer=`{ex_tb.get('sample_hits', 0)} hits/{ex_tb.get('sample_dt_ms', 0)}ms sample, {ex_tb.get('slow_sys_count', 0)} cnt/{ex_tb.get('slow_sys_ms', 0)}ms slow_sys`, "
+                f"child=`{ch_tb.get('sample_hits', 0)} hits/{ch_tb.get('sample_dt_ms', 0)}ms sample, {ch_tb.get('slow_sys_count', 0)} cnt/{ch_tb.get('slow_sys_ms', 0)}ms slow_sys`"
+            )
         cc_xref = sp.get("code_cache_by_round")
         if isinstance(cc_xref, dict) and cc_xref:
             parts = [
