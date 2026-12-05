@@ -368,8 +368,9 @@ async function ensureInitialized() {
             const backendLabel = isWebgl2 ? "webgl2" : `webgpu:${ev.detail || prewarmedAdapterDetail || "webgpu"}`;
             const canvasSize = `${srcCanvas.width}x${srcCanvas.height}`;
             const bitmapSize = bitmap ? `${bitmap.width}x${bitmap.height}` : "none";
+            const bitmapValid = Boolean(bitmap && bitmap.width > 0 && bitmap.height > 0);
             postGpuTrace(
-              `[fex-gpu-trace] present#${swapPresentTraceCount} backend=${backendLabel} canvasSize=${canvasSize} bitmapSize=${bitmapSize} uncapturedErrorCount=${uncapturedErrorCount} lastUncapturedError=${JSON.stringify(lastUncapturedError || "")}`,
+              `[fex-gpu-trace] present#${swapPresentTraceCount} backend=${backendLabel} canvasSize=${canvasSize} bitmapSize=${bitmapSize} bitmapValid=${bitmapValid} uncapturedErrorCount=${uncapturedErrorCount} lastUncapturedError=${JSON.stringify(lastUncapturedError || "")}`,
             );
           }
           if (!bitmap) return;
@@ -512,12 +513,17 @@ function handleRpc(bridge, req, port) {
         rc = fns.submit(req.ctxHandle, req.writeOffset, req.flags);
         break;
       case "buffer_readback": {
+        const readOffset = typeof req.offset === "bigint" ? Number(req.offset) : Number(req.offset ?? 0);
+        const dstAddr = typeof req.dstPtr === "bigint" ? Number(req.dstPtr) : Number(req.dstPtr ?? 0);
+        const readSize = typeof req.size === "bigint" ? Number(req.size) : Number(req.size ?? 0);
         const readbackFn =
-          typeof bridge?.readBuffer === "function"
-            ? () => bridge.readBuffer(req.bufferId, req.offset ?? 0, req.size ?? 0, req.dstPtr ?? 0, req.memory)
-            : typeof fns?.buffer_readback === "function" && req.dstPtr !== undefined
-              ? () => fns.buffer_readback(req.ctxHandle, req.bufferId, BigInt(req.offset ?? 0), BigInt(req.dstPtr ?? 0), req.size ?? 0)
-              : null;
+          typeof bridge?.backend?.readBuffer === "function"
+            ? () => bridge.backend.readBuffer(req.bufferId, readOffset, readSize, dstAddr, req.memory)
+            : typeof bridge?.readBuffer === "function"
+              ? () => bridge.readBuffer(req.bufferId, readOffset, readSize, dstAddr, req.memory)
+              : typeof fns?.buffer_readback === "function" && req.dstPtr !== undefined
+                ? () => fns.buffer_readback(req.ctxHandle, req.bufferId, BigInt(req.offset ?? 0), BigInt(req.dstPtr ?? 0), readSize)
+                : null;
         if (!readbackFn) {
           rc = -38;
           break;
@@ -529,10 +535,18 @@ function handleRpc(bridge, req, port) {
               notifyCtrl(ctrl, result);
               return;
             }
-            if (result instanceof Uint8Array && req.memory?.buffer && (req.dstPtr >>> 0) > 0) {
-              const dst = new Uint8Array(req.memory.buffer, req.dstPtr >>> 0, result.byteLength);
-              dst.set(result);
-              notifyCtrl(ctrl, result.byteLength);
+            if (result instanceof Uint8Array && req.memory?.buffer && req.dstPtr !== undefined) {
+              if (
+                Number.isSafeInteger(dstAddr) &&
+                dstAddr > 0 &&
+                dstAddr + result.byteLength <= req.memory.buffer.byteLength
+              ) {
+                const dst = new Uint8Array(req.memory.buffer, dstAddr, result.byteLength);
+                dst.set(result);
+                notifyCtrl(ctrl, result.byteLength);
+              } else {
+                notifyCtrl(ctrl, -22);
+              }
               return;
             }
             if (result instanceof Uint8Array && port) {
