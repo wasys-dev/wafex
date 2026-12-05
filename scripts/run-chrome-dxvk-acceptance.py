@@ -77,6 +77,11 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
         "DX11_SCENE_FRAME0_OK",
         "DX11_SCENE_FRAMES_OK",
     ],
+    "d3d11-minigame": [
+        "MINIGAME_READY_OK",
+        "MINIGAME_INPUT_CHANGED_FRAME_OK",
+        "MINIGAME_EXIT_OK",
+    ],
     "wow64-probe": [
         "WOW64_PROBE_OK",
     ],
@@ -104,7 +109,7 @@ DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 CUBE_PROFILES = {"d3d9-cube", "d3d11-cube", "d3d11-scene"}
 D3D11_SCENE_INTERACTIVE_CLEAR_RGB = (25, 191, 89)
-PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES
+PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES | {"d3d11-minigame"}
 PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe", "startup-split"}
 
 WOW64_MODE_MARKERS: dict[str, str] = {
@@ -117,7 +122,7 @@ WOW64_MODE_MARKERS: dict[str, str] = {
 }
 
 _GPU_PRESENTS_RE = re.compile(r"\bpresents=(\d+)\b")
-_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64|SPLIT_WIN)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
+_DIAG_FAIL_MARKER_RE = re.compile(r"\b(?:DX11|DX9|DXVK|AUDIO_PROBE|WOW64|SPLIT_WIN|MINIGAME)_[A-Z0-9_]*FAIL(?:=[^\s,;]+)?")
 _WINESERVER_EXITED_RE = re.compile(
     r"\bDXVK_WINESERVER_EXITED(?:\s+status=(-?\d+)(?:\s+phase=([A-Za-z0-9_-]+))?|=([^\s,;]+))?"
 )
@@ -247,6 +252,7 @@ MILESTONE_SUBSTRINGS = (
     "[fex-wl]",
     "DX9_",
     "DX11_",
+    "MINIGAME_",
     "DXVK_APP_EXIT",
     "DXVK_TIMING",
     "DXVK_RUNNER_",
@@ -367,7 +373,7 @@ def verify_wow64_draw_png_file(png_path: Path) -> dict[str, object]:
 
 
 def verify_profile_png_file(png_path: Path, profile: str, interactive: bool = False) -> dict[str, object]:
-    if profile == "wow64-probe":
+    if profile in ("wow64-probe", "d3d11-minigame"):
         return verify_wow64_draw_png_file(png_path)
     if profile in CUBE_PROFILES:
         if profile == "d3d11-scene" and interactive:
@@ -588,10 +594,13 @@ def _evaluate_single_round(
 
     gf = geom_failures if geom_failures is not None else failures
     is_wow64_draw = profile == "wow64-probe" and wow64_mode in ("d3d9-draw", "d3d11-draw")
+    is_non_bg_pixel_profile = is_wow64_draw or profile == "d3d11-minigame"
     if (profile in PIXEL_PROFILES or is_wow64_draw) and mode == "accept":
-        if profile in PIXEL_PROFILES:
+        if profile in PIXEL_PROFILES and profile != "d3d11-minigame":
             _evaluate_geometry_check(r.get("geometry_check"), prefix, gf)
-        if is_wow64_draw and "canvas_non_zero" in r:
+        elif profile == "d3d11-minigame" and "geometry_check" in r:
+            _evaluate_geometry_check(r.get("geometry_check"), prefix, gf)
+        if is_non_bg_pixel_profile and "canvas_non_zero" in r:
             r_cnz = r.get("canvas_non_zero")
             if not isinstance(r_cnz, int) or isinstance(r_cnz, bool) or r_cnz <= 0:
                 gf.append(f"{prefix}canvas_non_zero={r_cnz!r}, expected > 0")
@@ -600,8 +609,9 @@ def _evaluate_single_round(
             pixel_check = verify_profile_png_file(Path(r["png_path"]), profile, interactive=interactive)
             r["pixel_check"] = pixel_check
         if pixel_check is None:
-            if is_wow64_draw:
-                gf.append(f"{prefix}missing pixel evidence (pixel_check or png_path) for wow64-probe {wow64_mode}")
+            if is_non_bg_pixel_profile:
+                label = f"wow64-probe {wow64_mode}" if is_wow64_draw else profile
+                gf.append(f"{prefix}missing pixel evidence (pixel_check or png_path) for {label}")
         else:
             if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
                 err_detail = (
@@ -612,7 +622,7 @@ def _evaluate_single_round(
                 gf.append(f"{prefix}pixel_check failed ({profile}): {err_detail}")
             else:
                 nb_count = pixel_check.get("nonBgCount")
-                if (is_wow64_draw and (not isinstance(nb_count, int) or isinstance(nb_count, bool) or nb_count <= 1)) or (
+                if (is_non_bg_pixel_profile and (not isinstance(nb_count, int) or isinstance(nb_count, bool) or nb_count <= 1)) or (
                     isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1
                 ):
                     gf.append(f"{prefix}pixel_check.nonBgCount={nb_count!r}, expected > 1")
@@ -639,7 +649,10 @@ def evaluate_acceptance(
     eff_wow64_mode = wow64_mode or (payload.get("wow64_mode") if isinstance(payload.get("wow64_mode"), str) else None)
     is_wow64_draw = profile == "wow64-probe" and eff_wow64_mode in ("d3d9-draw", "d3d11-draw")
     if require_gpu_presents is None:
-        require_gpu_presents = 1 if (profile not in PROBE_PROFILES or is_wow64_draw) else 0
+        if profile == "d3d11-minigame":
+            require_gpu_presents = 2
+        else:
+            require_gpu_presents = 1 if (profile not in PROBE_PROFILES or is_wow64_draw) else 0
     eff_interactive = bool(interactive or payload.get("interactive") is True)
     effective_markers = list(required_markers)
     if (
@@ -829,6 +842,7 @@ def evaluate_acceptance(
         ):
             failures.append(f"canvas_non_zero={canvas_non_zero!r}, expected > 0")
 
+        is_non_bg_pixel_profile = is_wow64_draw or profile == "d3d11-minigame"
         if profile in PIXEL_PROFILES and mode == "accept" and "geometry_check" in payload:
             _evaluate_geometry_check(payload.get("geometry_check"), "", geom_failures)
         if (profile in PIXEL_PROFILES or is_wow64_draw) and mode == "accept":
@@ -837,8 +851,9 @@ def evaluate_acceptance(
                 pixel_check = verify_profile_png_file(Path(payload["png_path"]), profile, interactive=eff_interactive)
                 payload["pixel_check"] = pixel_check
             if pixel_check is None:
-                if is_wow64_draw:
-                    geom_failures.append(f"missing pixel evidence (pixel_check or png_path) for wow64-probe {eff_wow64_mode}")
+                if is_non_bg_pixel_profile:
+                    label = f"wow64-probe {eff_wow64_mode}" if is_wow64_draw else profile
+                    geom_failures.append(f"missing pixel evidence (pixel_check or png_path) for {label}")
             else:
                 if not isinstance(pixel_check, dict) or pixel_check.get("ok") is not True:
                     err_detail = (
@@ -849,7 +864,7 @@ def evaluate_acceptance(
                     geom_failures.append(f"pixel_check failed ({profile}): {err_detail}")
                 else:
                     nb_count = pixel_check.get("nonBgCount")
-                    if (is_wow64_draw and (not isinstance(nb_count, int) or isinstance(nb_count, bool) or nb_count <= 1)) or (
+                    if (is_non_bg_pixel_profile and (not isinstance(nb_count, int) or isinstance(nb_count, bool) or nb_count <= 1)) or (
                         isinstance(nb_count, int) and not isinstance(nb_count, bool) and nb_count <= 1
                     ):
                         geom_failures.append(f"pixel_check.nonBgCount={nb_count!r}, expected > 1")
@@ -1186,7 +1201,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe", "startup-split"],
+        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-minigame", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe", "startup-split"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )
@@ -1472,6 +1487,86 @@ def build_input_probe_cdp_sequence(canvas_box: dict[str, float] | None = None) -
             },
         ),
     ]
+
+
+def build_minigame_cdp_sequence(
+    canvas_box: dict[str, float] | None = None,
+) -> tuple[list[tuple[str, dict[str, object]]], list[tuple[str, dict[str, object]]]]:
+    """Return (gameplay_events, exit_events) CDP sequences for d3d11-minigame."""
+    if isinstance(canvas_box, dict) and canvas_box.get("width", 0) > 0 and canvas_box.get("height", 0) > 0:
+        cx = float(canvas_box["x"]) + min(float(canvas_box["width"]) * 0.5, 320.0)
+        cy = float(canvas_box["y"]) + min(float(canvas_box["height"]) * 0.5, 240.0)
+    else:
+        cx, cy = 320.0, 240.0
+    gameplay = [
+        ("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy}),
+        ("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "buttons": 1, "clickCount": 1}),
+        ("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "buttons": 0, "clickCount": 1}),
+        (
+            "Input.dispatchKeyEvent",
+            {
+                "type": "keyDown",
+                "key": "ArrowRight",
+                "code": "ArrowRight",
+                "windowsVirtualKeyCode": 39,
+                "nativeVirtualKeyCode": 39,
+            },
+        ),
+        (
+            "Input.dispatchKeyEvent",
+            {
+                "type": "keyUp",
+                "key": "ArrowRight",
+                "code": "ArrowRight",
+                "windowsVirtualKeyCode": 39,
+                "nativeVirtualKeyCode": 39,
+            },
+        ),
+        (
+            "Input.dispatchKeyEvent",
+            {
+                "type": "keyDown",
+                "key": "d",
+                "code": "KeyD",
+                "text": "d",
+                "windowsVirtualKeyCode": 68,
+                "nativeVirtualKeyCode": 68,
+            },
+        ),
+        (
+            "Input.dispatchKeyEvent",
+            {
+                "type": "keyUp",
+                "key": "d",
+                "code": "KeyD",
+                "windowsVirtualKeyCode": 68,
+                "nativeVirtualKeyCode": 68,
+            },
+        ),
+    ]
+    exit_seq = [
+        (
+            "Input.dispatchKeyEvent",
+            {
+                "type": "keyDown",
+                "key": "Escape",
+                "code": "Escape",
+                "windowsVirtualKeyCode": 27,
+                "nativeVirtualKeyCode": 27,
+            },
+        ),
+        (
+            "Input.dispatchKeyEvent",
+            {
+                "type": "keyUp",
+                "key": "Escape",
+                "code": "Escape",
+                "windowsVirtualKeyCode": 27,
+                "nativeVirtualKeyCode": 27,
+            },
+        ),
+    ]
+    return gameplay, exit_seq
 
 
 def read_code_cache_stats_from_page(page: object) -> object:
@@ -2084,9 +2179,12 @@ def should_dispatch_input_probe(
     console_lines: list[str],
     round_console_start: int = 0,
     interactive: bool = False,
+    profile: str = "",
 ) -> bool:
     """Only dispatch CDP input-probe events after the guest window itself is ready."""
     lines = [ln for ln in console_lines[round_console_start:] if "DXVK_RUNNER_START" not in ln]
+    if profile == "d3d11-minigame":
+        return any("MINIGAME_READY_OK" in ln for ln in lines)
     if interactive:
         return any("DX11_SCENE_INTERACTIVE_READY" in ln for ln in lines)
     return any(
@@ -2099,9 +2197,15 @@ def has_input_probe_finished(
     console_lines: list[str],
     round_console_start: int = 0,
     interactive: bool = False,
+    profile: str = "",
 ) -> bool:
     """Return True once the input probe has emitted a terminal result for this round."""
     lines = [ln for ln in console_lines[round_console_start:] if "DXVK_RUNNER_START" not in ln]
+    if profile == "d3d11-minigame":
+        return any(
+            re.search(r"(?:^|[\s\]])MINIGAME_(?:EXIT_OK|FAIL)\b", ln)
+            for ln in lines
+        )
     if interactive:
         return any(
             re.search(
@@ -2122,13 +2226,14 @@ def should_retry_input_probe(
     attempts: int = 0,
     max_attempts: int = 3,
     interactive: bool = False,
+    profile: str = "",
 ) -> bool:
     """Retry external CDP injection while the probe is ready and not yet finished."""
     if attempts >= max_attempts:
         return False
-    if has_input_probe_finished(console_lines, round_console_start, interactive=interactive):
+    if has_input_probe_finished(console_lines, round_console_start, interactive=interactive, profile=profile):
         return False
-    return should_dispatch_input_probe(console_lines, round_console_start, interactive=interactive)
+    return should_dispatch_input_probe(console_lines, round_console_start, interactive=interactive, profile=profile)
 
 
 def inspect_input_probe_canvas(page: object) -> dict[str, object]:
@@ -2170,12 +2275,20 @@ def inspect_input_probe_canvas(page: object) -> dict[str, object]:
     return raw if isinstance(raw, dict) else {"ready": False, "selector": "#fex-display", "width": 0, "height": 0, "hidden": True, "multiCanvasCount": 0}
 
 
-def dispatch_input_probe_cdp(cdp_session: object, page: object) -> bool:
+def dispatch_input_probe_cdp(cdp_session: object, page: object, profile: str = "") -> bool:
     info = inspect_input_probe_canvas(page)
     if not info.get("ready"):
         return False
     selector = str(info.get("selector") or "#fex-display")
     box = page.locator(selector).bounding_box()
+    if profile == "d3d11-minigame":
+        gameplay_seq, exit_seq = build_minigame_cdp_sequence(box)
+        for method, params in gameplay_seq:
+            cdp_session.send(method, params)
+        time.sleep(0.25)
+        for method, params in exit_seq:
+            cdp_session.send(method, params)
+        return True
     for method, params in build_input_probe_cdp_sequence(box):
         cdp_session.send(method, params)
     return True
@@ -2218,7 +2331,7 @@ def maybe_dispatch_input_probe(
     now_fn: object = None,
 ) -> bool:
     """Dispatch external CDP input if readiness marker is present for the current round."""
-    if not (profile == "input-probe" or (profile == "d3d11-scene" and interactive)):
+    if not (profile == "input-probe" or profile == "d3d11-minigame" or (profile == "d3d11-scene" and interactive)):
         return False
     cur_round = (done_count + 1) if isinstance(done_count, int) else 1
     cur_attempts = injected_attempts.get(cur_round, 0)
@@ -2228,6 +2341,7 @@ def maybe_dispatch_input_probe(
         cur_attempts,
         max_attempts,
         interactive=interactive,
+        profile=profile,
     ):
         return False
     get_now = now_fn if callable(now_fn) else time.monotonic
@@ -2236,7 +2350,7 @@ def maybe_dispatch_input_probe(
         if cur_round in last_dispatch_ts_by_round and (now - last_dispatch_ts_by_round[cur_round]) < min_retry_interval_s:
             return False
     try:
-        if dispatch_input_probe_cdp(cdp_session, page):
+        if dispatch_input_probe_cdp(cdp_session, page, profile=profile):
             inp_diag = read_input_probe_diagnostics(page)
             push_count = inp_diag.get("pushCount")
             ring_count = inp_diag.get("ringCount")
@@ -2627,7 +2741,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     if time.time() - start >= max_wait:
                         timed_out = True
                         break
-                    if args.profile == "input-probe" or args.interactive:
+                    if args.profile == "input-probe" or args.interactive or args.profile == "d3d11-minigame":
                         page.wait_for_timeout(500)
                     else:
                         time.sleep(2.0)
@@ -2806,8 +2920,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.wow64_mode and args.profile != "wow64-probe":
         parser.error("--wow64-mode requires --profile wow64-probe")
     if args.require_gpu_presents is None:
-        is_wow64_draw_cli = args.profile == "wow64-probe" and args.wow64_mode in ("d3d9-draw", "d3d11-draw")
-        args.require_gpu_presents = 1 if (args.profile not in PROBE_PROFILES or is_wow64_draw_cli) else 0
+        if args.profile == "d3d11-minigame":
+            args.require_gpu_presents = 2
+        else:
+            is_wow64_draw_cli = args.profile == "wow64-probe" and args.wow64_mode in ("d3d9-draw", "d3d11-draw")
+            args.require_gpu_presents = 1 if (args.profile not in PROBE_PROFILES or is_wow64_draw_cli) else 0
     if args.require_markers:
         required_markers = args.require_markers
     elif args.profile == "wow64-probe" and args.wow64_mode:

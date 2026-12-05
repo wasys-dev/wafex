@@ -41,6 +41,7 @@ static const struct runner_profile k_profiles[] = {
   {"d3d11-triangle", "C:\\windows\\system32\\d3d11-triangle.exe", "C:\\windows\\system32\\d3d11_triangle.exe", "DX11_SWAPCHAIN_OK", "DX11_FRAMES_OK"},
   {"d3d11-cube", "C:\\windows\\system32\\d3d11_cube.exe", "C:\\windows\\system32\\d3d11-cube.exe", "DX11_CUBE_SWAPCHAIN_OK", "DX11_CUBE_FRAMES_OK"},
   {"d3d11-scene", "C:\\windows\\system32\\d3d11_scene.exe", "C:\\windows\\system32\\d3d11-scene.exe", "DX11_SCENE_SWAPCHAIN_OK", "DX11_SCENE_FRAMES_OK"},
+  {"d3d11-minigame", "C:\\windows\\system32\\d3d11_minigame.exe", "C:\\windows\\system32\\d3d11-minigame.exe", "MINIGAME_READY_OK", "MINIGAME_EXIT_OK"},
   {"wow64-probe", "C:\\windows\\system32\\wow64_probe.exe", "C:\\windows\\system32\\wow64-probe.exe", "WOW64_PROBE_OK", "WOW64_PROBE_OK"},
   {"input-probe", "C:\\windows\\system32\\input_probe.exe", "C:\\windows\\system32\\input-probe.exe", "INPUT_PROBE_OK", "INPUT_PROBE_OK"},
   {"audio-probe", "C:\\windows\\system32\\audio_probe.exe", "C:\\windows\\system32\\audio-probe.exe", "AUDIO_PROBE_OK", "AUDIO_PROBE_OK"},
@@ -735,6 +736,7 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
           "WOW64_D3D11_PROBE_FAIL",
           "WOW64_D3D9_DRAW_FAIL",
           "WOW64_D3D11_DRAW_FAIL",
+          "MINIGAME_FAIL",
       };
       for (size_t i = 0; i < sizeof(k_fail_markers) / sizeof(k_fail_markers[0]); ++i) {
         if (strstr(line, k_fail_markers[i])) {

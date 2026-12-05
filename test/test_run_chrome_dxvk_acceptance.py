@@ -582,6 +582,68 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                 self.assertFalse(missing_px_ok)
                 self.assertIn("missing pixel evidence", "\n".join(missing_px_reasons))
 
+    def test_d3d11_minigame_cdp_sequence_and_strict_acceptance(self) -> None:
+        gameplay, exit_seq = MOD.build_minigame_cdp_sequence({"x": 10, "y": 20, "width": 640, "height": 480})
+        keys = [p.get("key") for m, p in gameplay + exit_seq if m == "Input.dispatchKeyEvent" and p.get("type") == "keyDown"]
+        self.assertEqual(keys, ["ArrowRight", "d", "Escape"])
+        self.assertTrue(any(m == "Input.dispatchMouseEvent" and p.get("type") == "mousePressed" for m, p in gameplay))
+
+        self.assertTrue(MOD.should_dispatch_input_probe(["MINIGAME_READY_OK"], profile="d3d11-minigame"))
+        self.assertFalse(MOD.has_input_probe_finished(["MINIGAME_READY_OK"], profile="d3d11-minigame"))
+        self.assertTrue(MOD.has_input_probe_finished(["MINIGAME_EXIT_OK"], profile="d3d11-minigame"))
+
+        pass_ok, pass_fails, _ = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                        "gpu_presents_delta": 2,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "pixel_check": {"ok": True, "nonBgCount": 512},
+                        "canvas_non_zero": 512,
+                    }
+                ],
+            },
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+            require_gpu_presents=None,
+            mode="accept",
+            profile="d3d11-minigame",
+        )
+        self.assertTrue(pass_ok, pass_fails)
+
+        fail_ok, fail_reasons, _ = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["MINIGAME_READY_OK", "MINIGAME_EXIT_OK"],
+                        "gpu_presents_delta": 1,
+                        "machine_closed": True,
+                        "page_errors": [],
+                    }
+                ],
+            },
+            required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+            require_gpu_presents=None,
+            mode="accept",
+            profile="d3d11-minigame",
+        )
+        self.assertFalse(fail_ok)
+        joined = "\n".join(fail_reasons)
+        self.assertIn("missing required marker: MINIGAME_INPUT_CHANGED_FRAME_OK", joined)
+        self.assertIn("gpu_presents_delta=1 < required 2", joined)
+        self.assertIn("missing pixel evidence", joined)
+
 
 if __name__ == "__main__":
     unittest.main()
