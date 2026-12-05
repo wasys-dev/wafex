@@ -599,3 +599,60 @@ print(json.dumps({
   assert.equal(res.hasModHits, true);
   assert.equal(res.hasHitProbe, true);
 });
+
+test("PersistentCodeCache materializes SharedArrayBuffer-backed packed entries and SAB caller views via scratch buffer", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const modBytes1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const modBytes2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
+  const h1 = hashWasmBytes(modBytes1);
+  const h2 = hashWasmBytes(modBytes2);
+
+  const enc = new TextEncoder();
+  const recs = [
+    { hb: enc.encode(h1), ab: new Uint8Array(0), rb: modBytes1 },
+    { hb: enc.encode(h2), ab: new Uint8Array(0), rb: modBytes2 },
+  ];
+  let total = 16;
+  for (const r of recs) total += (12 + r.hb.byteLength + r.rb.byteLength + 3) & ~3;
+  const sab = new SharedArrayBuffer(total);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, recs.length, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of recs) {
+    dv.setUint32(off, r.hb.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.rb.byteLength, true);
+    off += 12;
+    u8.set(r.hb, off); off += r.hb.byteLength;
+    u8.set(r.rb, off); off += r.rb.byteLength;
+    off = (off + 3) & ~3;
+  }
+
+  const cache = createPersistentCodeCache({
+    maxEntries: 16,
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: 2 }),
+  });
+  await cache.ready;
+  assert.equal(cache.getStats().retainedBytes, modBytes1.length + modBytes2.length);
+
+  const guestSab = new SharedArrayBuffer(64);
+  const sabView1 = new Uint8Array(guestSab, 0, modBytes1.length);
+  sabView1.set(modBytes1);
+  const sabView2 = new Uint8Array(guestSab, 16, modBytes2.length);
+  sabView2.set(modBytes2);
+
+  const m1 = cache.getOrCompile(sabView1);
+  const m2 = cache.getOrCompile(sabView2);
+  assert.ok(m1 instanceof WebAssembly.Module);
+  assert.ok(m2 instanceof WebAssembly.Module);
+  const st = cache.getStats();
+  assert.equal(st.lazyMaterializations, 2);
+  assert.equal(st.hits, 2);
+  assert.equal(st.misses, 0);
+  assert.equal(st.retainedBytes, 0);
+  await cache.close();
+});

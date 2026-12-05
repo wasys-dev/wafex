@@ -261,6 +261,8 @@ export function createWasmModuleGcNudger({
   };
 }
 
+const DEFAULT_COMPILE_MODULE = (bytes) => new WebAssembly.Module(bytes);
+
 /**
  * Persistent LRU cache for compiled `WebAssembly.Module` instances keyed by
  * emitted Wasm byte hash, backed by IndexedDB in browser contexts with a clean
@@ -277,11 +279,21 @@ export function createPersistentCodeCache({
   onPersist = null,
   onModuleCompiled = null,
   hydrateFromHost = null,
-  compileModule = (bytes) => new WebAssembly.Module(bytes),
+  compileModule = DEFAULT_COMPILE_MODULE,
   gcNudger = null,
   idleModuleEvictMs = 60_000,
   now = null,
 } = {}) {
+  const canUseCompileScratch = compileModule === DEFAULT_COMPILE_MODULE;
+  let compileScratchBuf = null;
+  function copyToCompileScratch(src, off, len) {
+    if (!compileScratchBuf || compileScratchBuf.byteLength < len) {
+      compileScratchBuf = new ArrayBuffer(Math.max(65536, len));
+    }
+    const dst = new Uint8Array(compileScratchBuf, 0, len);
+    dst.set(off === 0 && len === src.byteLength ? src : src.subarray(off, off + len));
+    return dst;
+  }
   const cap = Math.max(1, maxEntries | 0);
   const byteCap =
     Number.isFinite(maxTotalBytes) && maxTotalBytes > 0
@@ -1319,11 +1331,17 @@ export function createPersistentCodeCache({
         callerBytes instanceof Uint8Array &&
         !(HAS_SHARED_ARRAY_BUFFER && callerBytes.buffer instanceof SharedArrayBuffer)
           ? callerBytes
-          : entry.packedU8
-            ? entry.packedU8.slice(entry.packedOff, entry.packedOff + entry.byteLength)
-            : HAS_SHARED_ARRAY_BUFFER && entry.bytes.buffer instanceof SharedArrayBuffer
-              ? new Uint8Array(entry.bytes)
-              : entry.bytes;
+          : canUseCompileScratch
+            ? callerBytes instanceof Uint8Array
+              ? copyToCompileScratch(callerBytes, 0, callerBytes.byteLength)
+              : entry.packedU8
+                ? copyToCompileScratch(entry.packedU8, entry.packedOff, entry.byteLength)
+                : copyToCompileScratch(entry.bytes, 0, entry.bytes.byteLength)
+            : entry.packedU8
+              ? entry.packedU8.slice(entry.packedOff, entry.packedOff + entry.byteLength)
+              : HAS_SHARED_ARRAY_BUFFER && entry.bytes.buffer instanceof SharedArrayBuffer
+                ? new Uint8Array(entry.bytes)
+                : entry.bytes;
       mod = compileModule(compileBytes);
     } catch {
       evictEntry(key, true);
@@ -1552,6 +1570,7 @@ export function createPersistentCodeCache({
     emittedCompiledHashes?.clear();
     cachedU32Buf = null;
     cachedU32View = null;
+    compileScratchBuf = null;
     lastKey = null;
     lastEntry = null;
     lastLen = -1;
@@ -1657,6 +1676,7 @@ export function createPersistentCodeCache({
         persistedHashes.clear();
         cachedU32Buf = null;
         cachedU32View = null;
+        compileScratchBuf = null;
         totalBytes = 0;
         retainedBytes = 0;
         lastKey = null;
