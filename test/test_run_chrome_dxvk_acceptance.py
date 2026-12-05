@@ -864,7 +864,10 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("minigame_pixel_change=true", table)
 
         parser = MOD.build_parser()
-        for wm in ("d3d9", "d3d9-draw", "d3d11", "d3d11-draw"):
+        for wm in ("d3d9-draw", "d3d11-draw"):
+            parsed = parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
+            self.assertEqual(parsed.runtime_seconds, 2100)
+        for wm in ("d3d9", "d3d11"):
             parsed = parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
             self.assertEqual(parsed.runtime_seconds, 1800)
         self.assertEqual(parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", "console"]).runtime_seconds, 1500)
@@ -1180,6 +1183,124 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             self.assertFalse(rb_zero_ok)
             self.assertFalse(rb_zero_sum["ok"])
             self.assertTrue(any("MINIGAME_PIXEL_READBACK all-zero" in f for f in rb_zero_fails), rb_zero_fails)
+
+    def test_compare_minigame_phase_pngs_and_evaluate_acceptance_gate(self) -> None:
+        import struct
+        import zlib
+
+        def write_rect_png(path: Path, width: int, height: int, rect_x: int) -> None:
+            rows = bytearray()
+            for y in range(height):
+                rows.append(0)
+                for x in range(width):
+                    if rect_x <= x < rect_x + 16 and 16 <= y < 32:
+                        rows.extend((0, 255, 0))
+                    else:
+                        rows.extend((16, 32, 64))
+
+            def chunk(tag: bytes, data: bytes) -> bytes:
+                return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+            idat = zlib.compress(bytes(rows))
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_png = Path(tmp) / "shot.round1.png"
+            ready_png = Path(tmp) / "shot.round1.ready.png"
+            ic_moved_png = Path(tmp) / "shot.round1.input_changed.png"
+            other_size_png = Path(tmp) / "other.png"
+            write_rect_png(base_png, 64, 64, 8)
+            write_rect_png(ready_png, 64, 64, 8)
+            write_rect_png(ic_moved_png, 64, 64, 24)
+            write_rect_png(other_size_png, 80, 64, 8)
+
+            moved_diff = MOD.compare_minigame_phase_pngs(ready_png, ic_moved_png)
+            self.assertTrue(moved_diff["ok"], moved_diff)
+            self.assertGreater(moved_diff["differingPixels"], 10)
+            self.assertGreater(moved_diff["readyNonZero"], 1)
+            self.assertGreater(moved_diff["inputChangedNonZero"], 1)
+            self.assertEqual(moved_diff["width"], 64)
+            self.assertEqual(moved_diff["height"], 64)
+
+            mismatch_diff = MOD.compare_minigame_phase_pngs(ready_png, other_size_png)
+            self.assertFalse(mismatch_diff["ok"])
+            self.assertIn("dimension mismatch", str(mismatch_diff.get("error", "")))
+
+            # Positive evaluate_acceptance with round1.ready.png & round1.input_changed.png
+            pass_ok, pass_fails, pass_sum = MOD.evaluate_acceptance(
+                {
+                    "result": "PASS",
+                    "page_errors": [],
+                    "canvas_non_zero": 4096,
+                    "rounds": [
+                        {
+                            "round": 1,
+                            "result": "PASS",
+                            "app_exit": 0,
+                            "markers": ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                            "gpu_presents_delta": 2,
+                            "machine_closed": True,
+                            "page_errors": [],
+                            "png_path": str(base_png),
+                            "console_text": (
+                                "MINIGAME_READY_OK\n"
+                                "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                                "MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff00ff00,changed:1\n"
+                                "MINIGAME_FRAME_STATE=px:0.20,py:0.00,score:1\n"
+                                "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
+                                "MINIGAME_EXIT_OK\n"
+                            ),
+                        }
+                    ],
+                },
+                required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+                require_gpu_presents=None,
+                mode="accept",
+                profile="d3d11-minigame",
+            )
+            self.assertTrue(pass_ok, pass_fails)
+            self.assertTrue(pass_sum["minigame_frame_diff"]["ok"])
+
+            # Negative: identical ready & input_changed frames must fail
+            write_rect_png(ic_moved_png, 64, 64, 8)
+            same_diff = MOD.compare_minigame_phase_pngs(ready_png, ic_moved_png)
+            self.assertFalse(same_diff["ok"])
+            self.assertEqual(same_diff["differingPixels"], 0)
+            fail_ok, fail_reasons, fail_sum = MOD.evaluate_acceptance(
+                {
+                    "result": "PASS",
+                    "page_errors": [],
+                    "canvas_non_zero": 4096,
+                    "rounds": [
+                        {
+                            "round": 1,
+                            "result": "PASS",
+                            "app_exit": 0,
+                            "markers": ["MINIGAME_READY_OK", "MINIGAME_INPUT_CHANGED_FRAME_OK", "MINIGAME_EXIT_OK"],
+                            "gpu_presents_delta": 2,
+                            "machine_closed": True,
+                            "page_errors": [],
+                            "png_path": str(base_png),
+                            "console_text": (
+                                "MINIGAME_READY_OK\n"
+                                "MINIGAME_FRAME_STATE=px:0.00,py:0.00,score:0\n"
+                                "MINIGAME_PIXEL_READBACK=bg:0xff102040,player:0xff00ff00,changed:1\n"
+                                "MINIGAME_FRAME_STATE=px:0.20,py:0.00,score:1\n"
+                                "MINIGAME_INPUT_CHANGED_FRAME_OK\n"
+                                "MINIGAME_EXIT_OK\n"
+                            ),
+                        }
+                    ],
+                },
+                required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["d3d11-minigame"]),
+                require_gpu_presents=None,
+                mode="accept",
+                profile="d3d11-minigame",
+            )
+            self.assertFalse(fail_ok)
+            self.assertFalse(fail_sum["ok"])
+            self.assertTrue(any("minigame_frame_diff failed" in f for f in fail_reasons), fail_reasons)
 
 
 if __name__ == "__main__":

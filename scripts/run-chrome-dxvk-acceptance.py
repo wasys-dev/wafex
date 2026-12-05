@@ -501,6 +501,65 @@ def verify_wow64_draw_png_file(png_path: Path) -> dict[str, object]:
         return {"ok": False, "error": str(exc), "path": str(png_path)}
 
 
+def compare_minigame_phase_pngs(ready_png: Path, input_changed_png: Path) -> dict[str, object]:
+    """Compare ready vs input_changed PNGs for d3d11-minigame visual change."""
+    try:
+        mod = _get_verify_pixels_module()
+        w1, h1, rgb1 = mod.load_image_rgb(ready_png)
+        w2, h2, rgb2 = mod.load_image_rgb(input_changed_png)
+        if w1 != w2 or h1 != h2:
+            return {
+                "ok": False,
+                "error": f"dimension mismatch: {w1}x{h1} vs {w2}x{h2}",
+                "differingPixels": 0,
+                "readyNonZero": 0,
+                "inputChangedNonZero": 0,
+                "width": w1,
+                "height": h1,
+            }
+        total_px = w1 * h1
+        if total_px <= 0 or len(rgb1) < total_px * 3 or len(rgb2) < total_px * 3:
+            return {
+                "ok": False,
+                "error": "empty or truncated PNG pixel buffer",
+                "differingPixels": 0,
+                "readyNonZero": 0,
+                "inputChangedNonZero": 0,
+                "width": w1,
+                "height": h1,
+            }
+        ready_nz = 0
+        ic_nz = 0
+        diff_px = 0
+        for i in range(0, total_px * 3, 3):
+            r1, g1, b1 = rgb1[i], rgb1[i + 1], rgb1[i + 2]
+            r2, g2, b2 = rgb2[i], rgb2[i + 1], rgb2[i + 2]
+            if r1 > 0 or g1 > 0 or b1 > 0:
+                ready_nz += 1
+            if r2 > 0 or g2 > 0 or b2 > 0:
+                ic_nz += 1
+            if abs(r1 - r2) + abs(g1 - g2) + abs(b1 - b2) > 12:
+                diff_px += 1
+        return {
+            "ok": ready_nz > 1 and ic_nz > 1 and diff_px > 10,
+            "differingPixels": diff_px,
+            "readyNonZero": ready_nz,
+            "inputChangedNonZero": ic_nz,
+            "width": w1,
+            "height": h1,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+            "differingPixels": 0,
+            "readyNonZero": 0,
+            "inputChangedNonZero": 0,
+            "width": 0,
+            "height": 0,
+        }
+
+
 def verify_profile_png_file(png_path: Path, profile: str, interactive: bool = False) -> dict[str, object]:
     if profile in ("wow64-probe", "d3d11-minigame"):
         res = verify_wow64_draw_png_file(png_path)
@@ -951,6 +1010,16 @@ def evaluate_acceptance(
                 r_entry_summary["wasm_errors"] = r_wasm_errors
             if r_gpu_errors:
                 r_entry_summary["gpu_errors"] = r_gpu_errors
+            if profile == "d3d11-minigame":
+                r_diff = r.get("minigame_frame_diff")
+                if not isinstance(r_diff, dict) and isinstance(r.get("png_path"), str) and r["png_path"]:
+                    rp = Path(r["png_path"])
+                    rp_ready = rp.with_name(f"{rp.stem}.ready{rp.suffix or '.png'}")
+                    rp_ic = rp.with_name(f"{rp.stem}.input_changed{rp.suffix or '.png'}")
+                    if rp_ready.is_file() and rp_ic.is_file():
+                        r_diff = compare_minigame_phase_pngs(rp_ready, rp_ic)
+                if isinstance(r_diff, dict):
+                    r_entry_summary["minigame_frame_diff"] = r_diff
             if r_timing is not None:
                 r_entry_summary["timing"] = r_timing
             r_cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
@@ -1198,6 +1267,31 @@ def evaluate_acceptance(
                 for rb in all_readbacks
             ):
                 failures.append("MINIGAME_PIXEL_READBACK all-zero (bg=0x00000000, player=0x00000000)")
+            round_diffs = [
+                rs["minigame_frame_diff"]
+                for rs in round_summaries
+                if isinstance(rs, dict) and isinstance(rs.get("minigame_frame_diff"), dict)
+            ]
+            top_diff = payload.get("minigame_frame_diff") if isinstance(payload.get("minigame_frame_diff"), dict) else None
+            if top_diff is None and not round_diffs and isinstance(payload.get("png_path"), str) and payload["png_path"]:
+                pp = Path(payload["png_path"])
+                pp_ready = pp.with_name(f"{pp.stem}.ready{pp.suffix or '.png'}")
+                pp_ic = pp.with_name(f"{pp.stem}.input_changed{pp.suffix or '.png'}")
+                if pp_ready.is_file() and pp_ic.is_file():
+                    top_diff = compare_minigame_phase_pngs(pp_ready, pp_ic)
+            eff_diff = top_diff if top_diff is not None else (round_diffs[-1] if round_diffs else None)
+            if eff_diff is not None:
+                summary["minigame_frame_diff"] = eff_diff
+            if mode == "accept":
+                for d in [*round_diffs, *([top_diff] if top_diff is not None else [])]:
+                    if not d.get("ok"):
+                        err_msg = d.get("error") or (
+                            f"differingPixels={d.get('differingPixels')!r}, "
+                            f"readyNonZero={d.get('readyNonZero')!r}, "
+                            f"inputChangedNonZero={d.get('inputChangedNonZero')!r}"
+                        )
+                        failures.append(f"minigame_frame_diff failed: {err_msg}")
+                        break
             summary["ok"] = len(failures) == 0
     eff_ws_mode = wineserver_mode or (payload.get("wineserver_mode") if isinstance(payload.get("wineserver_mode"), str) else None)
     if eff_ws_mode:
@@ -1481,15 +1575,22 @@ def write_json_summary(path: Path | None, summary: dict[str, object]) -> None:
     path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
 
-WOW64_LONG_RUNTIME_MODES = frozenset({"d3d9", "d3d9-draw", "d3d11", "d3d11-draw"})
+WOW64_DRAW_RUNTIME_MODES = frozenset({"d3d9-draw", "d3d11-draw"})
+WOW64_LONG_RUNTIME_MODES = frozenset({"d3d9", "d3d11"})
 
 
 class _AcceptanceArgParser(argparse.ArgumentParser):
     def parse_args(self, args=None, namespace=None):
         ns = super().parse_args(args=args, namespace=namespace)
         if getattr(ns, "runtime_seconds", None) is None:
-            if getattr(ns, "profile", None) == "wow64-probe" and getattr(ns, "wow64_mode", None) in WOW64_LONG_RUNTIME_MODES:
-                ns.runtime_seconds = 1800
+            if getattr(ns, "profile", None) == "wow64-probe":
+                wm = getattr(ns, "wow64_mode", None)
+                if wm in WOW64_DRAW_RUNTIME_MODES:
+                    ns.runtime_seconds = 2100
+                elif wm in WOW64_LONG_RUNTIME_MODES:
+                    ns.runtime_seconds = 1800
+                else:
+                    ns.runtime_seconds = 1500
             else:
                 ns.runtime_seconds = 1500
         return ns
@@ -1507,7 +1608,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--runtime-seconds",
         type=int,
         default=None,
-        help="Guest runtimeSeconds budget (default: 1800 for wow64-probe d3d9/d3d9-draw/d3d11/d3d11-draw, 1500 otherwise)",
+        help="Guest runtimeSeconds budget (default: 2100 for wow64-probe d3d9-draw/d3d11-draw, 1800 for d3d9/d3d11, 1500 otherwise)",
     )
     parser.add_argument(
         "--require-marker",
@@ -3377,6 +3478,15 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                 args.profile == "wow64-probe" and args.wow64_mode in ("d3d9-draw", "d3d11-draw")
                             ):
                                 r_entry["pixel_check"] = verify_profile_png_file(r_path, args.profile, interactive=bool(args.interactive))
+                            if args.profile == "d3d11-minigame" and args.capture_png is not None:
+                                ready_p = args.capture_png.with_name(
+                                    f"{args.capture_png.stem}.round{r_num}.ready{args.capture_png.suffix or '.png'}"
+                                )
+                                ic_p = args.capture_png.with_name(
+                                    f"{args.capture_png.stem}.round{r_num}.input_changed{args.capture_png.suffix or '.png'}"
+                                )
+                                if ready_p.is_file() and ic_p.is_file():
+                                    r_entry["minigame_frame_diff"] = compare_minigame_phase_pngs(ready_p, ic_p)
                 capture_canvas_png(args.capture_png)
             try:
                 cdp_session.detach()
