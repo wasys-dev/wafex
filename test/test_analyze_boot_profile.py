@@ -2808,6 +2808,33 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| 1 | `ready` | 640x480 | 0 | 1 | 3 | `present` |", md)
         self.assertIn("| 1 | `input_changed` | 640x480 | 1200 | 4 | 4 | `present` |", md)
 
+    def test_launcher_overhead_start_and_conhost_markdown(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] [TID] pid=75 comm=start.exe stime=5",
+                    "[WATCHDOG-PROC t=40s] pid=75 ppid=1 comm=start.exe state=S stime=330",
+                    "[WATCHDOG-PROC t=42s] pid=82 ppid=75 comm=conhost.exe state=S stime=140",
+                    "[+ 50.500s] [TID] pid=82 comm=conhost.exe stime=185",
+                ]
+            )
+        )
+        lo = rep["launcher_overhead"]
+        self.assertIsNotNone(lo)
+        self.assertEqual(lo["total_max_stime"], 515)
+        self.assertAlmostEqual(lo["max_elapsed_s"], 30.0)
+        self.assertEqual(lo["start.exe"]["pids"], [75])
+        self.assertEqual(lo["start.exe"]["max_stime"], 330)
+        self.assertAlmostEqual(lo["start.exe"]["elapsed_s"], 30.0)
+        self.assertEqual(lo["conhost.exe"]["pids"], [82])
+        self.assertEqual(lo["conhost.exe"]["max_stime"], 185)
+        self.assertAlmostEqual(lo["conhost.exe"]["elapsed_s"], 8.5)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Launcher Overhead (start.exe / conhost.exe)", md)
+        self.assertIn("| `start.exe` | `75` | 2 | 330 | 30.0 | 10.0 | 40.0 |", md)
+        self.assertIn("| `conhost.exe` | `82` | 2 | 185 | 8.5 | 42.0 | 50.5 |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
