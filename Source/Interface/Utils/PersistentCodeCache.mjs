@@ -1320,7 +1320,8 @@ export function createPersistentCodeCache({
 
   function materializeEntry(key, entry, callerBytes = null) {
     if (entry.module !== null) return entry.module;
-    if (!entry.lazy || (!entry.bytes && !entry.packedU8)) {
+    const hasCallerBytes = callerBytes instanceof Uint8Array;
+    if (!entry.lazy || (!entry.bytes && !entry.packedU8 && !hasCallerBytes)) {
       evictEntry(key, true);
       return null;
     }
@@ -1369,7 +1370,6 @@ export function createPersistentCodeCache({
     for (const entry of mem.values()) {
       if (
         entry.module !== null &&
-        (entry.bytes !== null || entry.packedU8 !== null) &&
         typeof entry.lastUsedAt === "number" &&
         nowTime - entry.lastUsedAt >= idleMs
       ) {
@@ -1385,6 +1385,9 @@ export function createPersistentCodeCache({
         dropped += 1;
         nudger.onRelease();
       }
+    }
+    if (dropped > 0) {
+      compileScratchBuf = null;
     }
     return dropped;
   }
@@ -1504,6 +1507,9 @@ export function createPersistentCodeCache({
         evictEntry(key, lastEntry.module == null);
         return undefined;
       }
+      if (lastEntry.module === null && !lastEntry.bytes && !lastEntry.packedU8) {
+        return undefined;
+      }
       const wasHit = lastEntry.module !== null;
       const mod = lastEntry.module ?? materializeEntry(key, lastEntry);
       if (mod !== null) {
@@ -1517,6 +1523,9 @@ export function createPersistentCodeCache({
     if (!entry) return undefined;
     if ((entry.abiKey ?? "") !== expectedAbiKey || (entry.module == null && !entry.lazy)) {
       evictEntry(key, entry.module == null);
+      return undefined;
+    }
+    if (entry.module === null && !entry.bytes && !entry.packedU8) {
       return undefined;
     }
     const wasHit = entry.module !== null;

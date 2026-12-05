@@ -691,3 +691,50 @@ print(json.dumps({
   assert.equal(res.hasRespondMirror1024, true);
   assert.equal(res.hasFastPackedMirror1024, true);
 });
+
+test("PersistentCodeCache evictIdleModules drops byte-released and shared modules after idleMs and re-materializes from callerBytes", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const modBytes1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const modBytes2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]);
+  const h1 = hashWasmBytes(modBytes1);
+  const h2 = hashWasmBytes(modBytes2);
+  const sharedMod2 = new WebAssembly.Module(modBytes2);
+
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    maxEntries: 16,
+    idleModuleEvictMs: 500,
+    now: () => fakeNow,
+    onPersist: () => {},
+  });
+  await cache.ready;
+
+  // 1. Compile modBytes1 and flush via onPersist (which releases entry.bytes = null)
+  const m1 = cache.getOrCompile(modBytes1);
+  assert.ok(m1 instanceof WebAssembly.Module);
+  await cache.flush();
+  assert.equal(cache.getStats().retainedBytes, 0);
+
+  // 2. Hydrate sharedMod2 (which also has bytes = null, packedU8 = null)
+  assert.equal(cache.hydrateCompiledModules([[h2, sharedMod2]]), 1);
+
+  // Within idle grace window -> 0 drops
+  assert.equal(cache.evictIdleModules(fakeNow + 100, 500), 0);
+
+  // Past idle window -> both byte-released and shared modules are dropped
+  fakeNow = 2000;
+  assert.equal(cache.evictIdleModules(fakeNow, 500), 2);
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 2);
+  assert.equal(cache.get(h1), undefined);
+  assert.equal(cache.get(h2), undefined);
+
+  // Re-materializes seamlessly from callerBytes on subsequent getOrCompile
+  const m1Again = cache.getOrCompile(modBytes1);
+  const m2Again = cache.getOrCompile(modBytes2);
+  assert.ok(m1Again instanceof WebAssembly.Module);
+  assert.ok(m2Again instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().lazyMaterializations, 2);
+  assert.equal(cache.getStats().misses, 1);
+
+  await cache.close();
+});
