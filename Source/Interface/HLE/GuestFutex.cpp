@@ -387,8 +387,30 @@ bool SameFutexKey(const FutexKey& Left, const FutexKey& Right) noexcept {
   return false;
 }
 
+#if defined(ARCHITECTURE_wasm64)
+} // namespace
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+namespace {
+#endif
+
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
+
 long CallHostFutexRaw(uint32_t* HostWord, uint32_t Operation, uint32_t Value, long Argument4, uint32_t* HostWord2,
                       uint32_t Value3) noexcept {
+  const uint32_t Cmd = Operation & FUTEX_CMD_MASK;
+  if (Cmd == FUTEX_WAIT || Cmd == FUTEX_WAIT_BITSET || Cmd == FUTEX_LOCK_PI || Cmd == FUTEX_WAIT_REQUEUE_PI
+#ifdef FUTEX_LOCK_PI2
+      || Cmd == FUTEX_LOCK_PI2
+#endif
+  ) {
+    FlushDeferredHostSignalMask();
+  }
   const long HostAddress = static_cast<long>(reinterpret_cast<uintptr_t>(HostWord));
   const long HostAddress2 = static_cast<long>(reinterpret_cast<uintptr_t>(HostWord2));
   errno = 0;

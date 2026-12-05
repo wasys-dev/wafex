@@ -151,6 +151,9 @@ int main() {
         "Source/Interface/HLE/GuestPselect.cpp",
         "Source/Interface/HLE/GuestSelect.cpp",
         "Source/Interface/HLE/GuestEpollWait.cpp",
+        "Source/Interface/HLE/GuestWait.cpp",
+        "Source/Interface/HLE/GuestWaitID.cpp",
+        "Source/Interface/HLE/GuestFutex.cpp",
       };
       for (const char* RelPath : FlushBoundaryFiles) {
         const std::string FilePath = TestFile.substr(0, Pos) + RelPath;

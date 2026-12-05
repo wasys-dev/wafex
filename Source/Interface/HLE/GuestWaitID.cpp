@@ -14,11 +14,24 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+#if defined(ARCHITECTURE_wasm64)
+namespace FEX::HLE {
+void FEXWasmFlushDeferredHostSignalMask();
+}
+#endif
 
 namespace {
 using FEX::HLE::Wasm::GuestRusage64;
 using FEX::HLE::Wasm::GuestTimeval64;
+
+void FlushDeferredHostSignalMask() {
+#if defined(ARCHITECTURE_wasm64)
+  FEX::HLE::FEXWasmFlushDeferredHostSignalMask();
+#endif
+}
 
 // The Linux x86-64 waitid siginfo ABI is 128 bytes. waitid writes only these
 // six fields; the rest of the union is caller-owned and must be left intact.
@@ -80,6 +93,9 @@ bool CopyWaitInfoToGuest(uint64_t GuestInfo, const X86WaitInfo& Info, bool IsCom
 uint64_t RunGuestWaitID(int32_t Which, int32_t PID, uint64_t GuestInfo, int32_t Options, uint64_t GuestRusage, bool IsCompat32) {
   X86WaitInfo Info {};
   GuestRusage64 Usage {};
+  if ((Options & WNOHANG) == 0) {
+    FlushDeferredHostSignalMask();
+  }
   const long Result = FEXWasm::HostSyscall(SYS_waitid, static_cast<long>(Which), static_cast<long>(PID),
                                           static_cast<long>(reinterpret_cast<uintptr_t>(&Info)), static_cast<long>(Options),
                                           static_cast<long>(GuestRusage == 0 ? 0 : reinterpret_cast<uintptr_t>(&Usage)));
