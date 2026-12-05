@@ -373,6 +373,7 @@ export function createPersistentCodeCache({
       ? idleModuleEvictMs
       : 0;
   let sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
+  let lastIdleSweepMs = sampledNowMs;
 
   const idb = typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined;
   const hasIdb = Boolean(idb && typeof idb.open === "function");
@@ -1364,15 +1365,18 @@ export function createPersistentCodeCache({
     return mod;
   }
 
-  function evictIdleModules(nowTime = nowMs(), idleMs = idleEvictThresholdMs) {
+  function evictIdleModules(nowTime = nowMs(), idleMs = idleEvictThresholdMs, protectHot = false) {
     if (closed || !(idleMs > 0)) return 0;
     let dropped = 0;
     for (const entry of mem.values()) {
-      if (
-        entry.module !== null &&
-        typeof entry.lastUsedAt === "number" &&
-        nowTime - entry.lastUsedAt >= idleMs
-      ) {
+      if (entry.module === null || typeof entry.lastUsedAt !== "number") {
+        continue;
+      }
+      if (protectHot && entry === lastEntry) {
+        continue;
+      }
+      const effectiveIdleMs = protectHot && (entry.hits ?? 0) >= 2 ? idleMs * 4 : idleMs;
+      if (nowTime - entry.lastUsedAt >= effectiveIdleMs) {
         entry.module = null;
         entry.lazy = true;
         entry.fromSharedModule = false;
@@ -1395,7 +1399,10 @@ export function createPersistentCodeCache({
   function maybeCheckIdleModules() {
     if (idleEvictThresholdMs > 0 && (++accessCount & 63) === 0) {
       sampledNowMs = nowMs();
-      evictIdleModules(sampledNowMs, idleEvictThresholdMs);
+      if (sampledNowMs - lastIdleSweepMs >= Math.min(idleEvictThresholdMs, 5000)) {
+        lastIdleSweepMs = sampledNowMs;
+        evictIdleModules(sampledNowMs, idleEvictThresholdMs, true);
+      }
     }
   }
 
@@ -1605,6 +1612,8 @@ export function createPersistentCodeCache({
     lazyMaterializeMs = 0;
     totalCompileMs = 0;
     lastCompileMs = 0;
+    sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
+    lastIdleSweepMs = sampledNowMs;
     txEpoch += 1;
     idbTransactions = 0;
     idbCommittedTransactions = 0;

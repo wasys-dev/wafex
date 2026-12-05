@@ -739,6 +739,49 @@ test("PersistentCodeCache evictIdleModules drops byte-released and shared module
   await cache.close();
 });
 
+test("PersistentCodeCache maybeCheckIdleModules protects hot reused modules during compilation bursts while dropping cold ones", async () => {
+  const { createPersistentCodeCache } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, tag & 0xff]);
+  const hotBytes = makeMod(1);
+  const coldBytes = makeMod(2);
+
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    maxEntries: 256,
+    idleModuleEvictMs: 1000,
+    now: () => fakeNow,
+  });
+  await cache.ready;
+
+  // Populate hotBytes (hits >= 2) and coldBytes (0 hits)
+  cache.getOrCompile(hotBytes);
+  cache.getOrCompile(hotBytes);
+  cache.getOrCompile(hotBytes);
+  cache.getOrCompile(coldBytes);
+
+  // Advance clock past idleModuleEvictMs (1000ms) but < 4x hot grace (4000ms)
+  // and trigger 64+ cold compiles to invoke maybeCheckIdleModules().
+  fakeNow = 2500;
+  for (let i = 10; i < 80; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+
+  // Cold entry was dropped (idleModuleDrops >= 1), while hot entry stayed compiled (0 lazyMaterializations).
+  assert.ok(cache.getStats().gcStats.idleModuleDrops >= 1);
+  assert.ok(cache.getOrCompile(hotBytes) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().lazyMaterializations, 0);
+
+  // Past 4x hot grace window, automatic sweep drops hotBytes too to bound RSS.
+  fakeNow = 7000;
+  for (let i = 80; i < 150; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  assert.ok(cache.getOrCompile(hotBytes) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().lazyMaterializations, 1);
+
+  await cache.close();
+});
+
 test("build-private-code-arena-runtime triggers modCount < 1024 one-shot rehydrate and weights precompiled modules >= 2", async () => {
   const { execFileSync } = await import("node:child_process");
   const pyOut = execFileSync(
