@@ -435,6 +435,42 @@ def emit_live_gpu_console_lines(
         for out_ln in emitted_to_log:
             log_f.write(out_ln + "\n")
         log_f.flush()
+
+
+def extract_gpu_backend_from_status(gs_text: str) -> str | None:
+    """Extract GPU backend identifier from #gpu-status or gpu_backend_info text."""
+    s = gs_text.strip()
+    if not s:
+        return None
+    m = re.search(r"\bgpu=([^\s;]+)", s)
+    if m:
+        return m.group(1)
+    m_wb = re.search(r"(webgpu:[^\s;]+)", s)
+    if m_wb:
+        return m_wb.group(1)
+    m_be = re.search(r"\bbackend=([^\s;]+)", s)
+    if m_be:
+        return m_be.group(1)
+    return s
+
+
+def emit_live_gpu_backend_to_log(
+    gs_text: str,
+    *,
+    seen_backends: set[str],
+    log_f: object | None = None,
+) -> str | None:
+    """Emit GPU_BACKEND_LIVE: <backend> once per unique backend and mirror to --log-path."""
+    backend = extract_gpu_backend_from_status(gs_text)
+    if not backend or backend in seen_backends:
+        return None
+    seen_backends.add(backend)
+    out_line = f"GPU_BACKEND_LIVE: {backend}"
+    print(out_line, flush=True)
+    if log_f is not None:
+        log_f.write(out_line + "\n")
+        log_f.flush()
+    return out_line
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "DXVK_EXPLORER_READY",
@@ -3396,6 +3432,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
 
             live_start = time.monotonic()
             gpu_trace_lines: list[str] = []
+            seen_gpu_backends: set[str] = set()
 
             def on_console(msg):
                 nonlocal profile_mismatch_error
@@ -3413,6 +3450,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     gpu_trace_lines=gpu_trace_lines,
                     log_f=log_f,
                 )
+                if "gpu_backend_info" in line or "gpu=webgpu:" in line:
+                    emit_live_gpu_backend_to_log(line, seen_backends=seen_gpu_backends, log_f=log_f)
                 for milestone in extract_milestone_lines(line, time.monotonic() - live_start):
                     print(milestone, flush=True)
                 if profile_mismatch_error is None:
@@ -3576,6 +3615,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 return 1
 
             st = page.evaluate(_CANVAS_STATS_JS)
+            if isinstance(st, dict) and st.get("gs"):
+                emit_live_gpu_backend_to_log(str(st.get("gs") or ""), seen_backends=seen_gpu_backends, log_f=log_f)
             if (
                 isinstance(best_live_canvas_stats, dict)
                 and (best_live_canvas_stats.get("nonZero") or 0) > 0

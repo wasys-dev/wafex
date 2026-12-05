@@ -719,6 +719,57 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn("/usr/local/bin/vulkan-readback-guest", summary["plannedWrites"])
             self.assertIn("/etc/dxvk-runner-profile", summary["plannedWrites"])
 
+    def test_libvulkan_guest_and_host_flags_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            base_img = _create_base_ext4(tmp_dir)
+            out_img = tmp_dir / "out.ext4"
+
+            bad_elf32 = tmp_dir / "bad32.so"
+            bad_elf32.write_bytes(b"\x7fELF\x01\x01\x01\x00" + b"\x00" * 56)
+            good_elf64 = tmp_dir / "libvulkan.so.1"
+            good_elf64.write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 56)
+            bad_host = tmp_dir / "bad_host.so"
+            bad_host.write_bytes(b"NOPE" * 8)
+            good_wasm_host = tmp_dir / "libvulkan-host.so"
+            good_wasm_host.write_bytes(b"\x00asm\x01\x00\x00\x00" + b"\x00" * 16)
+
+            bad_g = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT_PATH),
+                    "--base", str(base_img), "--output", str(out_img),
+                    "--libvulkan-guest", str(bad_elf32), "--dry-run",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_g.returncode, 0)
+
+            bad_h = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT_PATH),
+                    "--base", str(base_img), "--output", str(out_img),
+                    "--libvulkan-host", str(bad_host), "--dry-run",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_h.returncode, 0)
+
+            ok_res = subprocess.run(
+                [
+                    sys.executable, str(SCRIPT_PATH),
+                    "--base", str(base_img), "--output", str(out_img),
+                    "--libvulkan-guest", str(good_elf64),
+                    "--libvulkan-host", str(good_wasm_host),
+                    "--dry-run",
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            summary = json.loads(ok_res.stdout)
+            self.assertEqual(summary["libvulkanGuest"], str(good_elf64.resolve()))
+            self.assertEqual(summary["libvulkanHost"], str(good_wasm_host.resolve()))
+            self.assertIn("/usr/lib/x86_64-linux-gnu/libvulkan.so.1", summary["plannedWrites"])
+            self.assertIn("/usr/local/lib/fex-emu/HostThunks/libvulkan-host.so", summary["plannedWrites"])
+
 
 if __name__ == "__main__":
     unittest.main()

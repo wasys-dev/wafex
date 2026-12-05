@@ -1537,6 +1537,34 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertFalse(mismatch_ok)
         self.assertTrue(any("VK_READBACK_MISMATCH" in f for f in mismatch_fails), mismatch_fails)
 
+    def test_gpu_backend_live_mirroring_to_log_path(self) -> None:
+        self.assertEqual(
+            MOD.extract_gpu_backend_from_status("gpu=webgpu:swiftshader+WebKit presents=4 (640x480)"),
+            "webgpu:swiftshader+WebKit",
+        )
+        self.assertEqual(
+            MOD.extract_gpu_backend_from_status("gpu_backend_info: backend=webgpu:swiftshader"),
+            "webgpu:swiftshader",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "run.log"
+            seen: set[str] = set()
+            with log_path.open("w", encoding="utf-8") as lf:
+                first = MOD.emit_live_gpu_backend_to_log(
+                    "gpu=webgpu:swiftshader+WebKit presents=4 (640x480)",
+                    seen_backends=seen,
+                    log_f=lf,
+                )
+                dup = MOD.emit_live_gpu_backend_to_log(
+                    "gpu=webgpu:swiftshader+WebKit presents=5 (640x480)",
+                    seen_backends=seen,
+                    log_f=lf,
+                )
+            self.assertEqual(first, "GPU_BACKEND_LIVE: webgpu:swiftshader+WebKit")
+            self.assertIsNone(dup)
+            logged = log_path.read_text(encoding="utf-8")
+            self.assertEqual(logged.count("GPU_BACKEND_LIVE: webgpu:swiftshader+WebKit"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6368,13 +6368,15 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const slot = (cmd.imageIndex >>> 0) % imgCount;
           const scImageId = sc?.imageIds?.[slot] || 0;
           const explicitSrcId = cmd.srcImageId || cmd.imageId || 0;
+          const dirtyBeforePresent = Boolean(state.imageMeta.get(scImageId)?.dirty);
           const srcImageId =
-            explicitSrcId || (scImageId && state.imageMeta.get(scImageId)?.dirty ? scImageId : 0);
+            explicitSrcId || (scImageId && dirtyBeforePresent ? scImageId : 0);
           let presentPath = "no-src";
           let srcTex = null;
           let dstTex = null;
           let srcMeta = null;
           const scFmt = sc?.wgpuFormat ?? format;
+          let dstFmt = scFmt;
           if (srcImageId) {
             srcTex = getImageFast(srcImageId);
             dstTex = getFrameSwapchainTex();
@@ -6382,11 +6384,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               endCompute();
               endRender();
               srcMeta = state.imageMeta.get(srcImageId);
+              dstFmt = dstTex.format || scFmt;
               let w = Math.max(1, Math.min(sc?.width || canvas?.width || 256, srcMeta?.width || sc?.width || 256));
               let h = Math.max(1, Math.min(sc?.height || canvas?.height || 256, srcMeta?.height || sc?.height || 256));
               if (dstTex.width > 0) w = Math.max(1, Math.min(w, dstTex.width));
               if (dstTex.height > 0) h = Math.max(1, Math.min(h, dstTex.height));
-              if (sc?.supportsCopyDst !== false && (!srcMeta?.format || srcMeta.format === scFmt)) {
+              if (sc?.supportsCopyDst !== false && (!srcMeta?.format || srcMeta.format === dstFmt)) {
                 let copied = false;
                 try {
                   ensureEncoder().copyTextureToTexture?.(
@@ -6399,11 +6402,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   presentPath = "copyTextureToTexture";
                 } catch {}
                 if (!copied) {
-                  blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), scFmt, 0, 0, w, h, true);
+                  blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), dstFmt, 0, 0, w, h, true);
                   presentPath = "blitTextureToTarget";
                 }
               } else {
-                blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), scFmt, 0, 0, w, h, true);
+                blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), dstFmt, 0, 0, w, h, true);
                 presentPath = "blitTextureToTarget";
               }
               if (srcMeta?.isSwapchainImage) srcMeta.dirty = false;
@@ -6413,7 +6416,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           if (debugTrace || globalThis.__fexGpuTrace) {
             logGpuTrace(
-              `present sc=${scId} presentNum=${state.stats.swapchainPresents + 1} slot=${slot} scImg=${scImageId} dirty=${Boolean(state.imageMeta.get(scImageId)?.dirty)} src=${srcImageId} presentPath=${presentPath} srcFmt=${srcMeta?.format || "unknown"} srcSize=${srcTex ? `${srcTex.width}x${srcTex.height}` : "none"} srcUsage=${srcTex?.usage ?? 0} canvasFmt=${scFmt} dstSize=${dstTex ? `${dstTex.width}x${dstTex.height}` : "none"} copyDst=${sc?.supportsCopyDst}`,
+              `present sc=${scId} presentNum=${state.stats.swapchainPresents + 1} slot=${slot} scImg=${scImageId} dirtyBeforePresent=${dirtyBeforePresent} dirty=${dirtyBeforePresent} src=${srcImageId} presentPath=${presentPath} srcFmt=${srcMeta?.format || "unknown"} srcSize=${srcTex ? `${srcTex.width}x${srcTex.height}` : "none"} srcUsage=${srcTex?.usage ?? 0} canvasFmt=${dstFmt} dstSize=${dstTex ? `${dstTex.width}x${dstTex.height}` : "none"} copyDst=${sc?.supportsCopyDst}`,
             );
           }
           flushEncoder();

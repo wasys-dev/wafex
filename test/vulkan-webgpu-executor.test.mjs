@@ -10263,7 +10263,18 @@ test("VulkanWebGPUExecutor invokes onTrace on BEGIN_RENDERING, CLEAR_COLOR_IMAGE
   assert.ok(traces.some((l) => l.startsWith("draw pipe=")));
   const presentTrace = traces.find((l) => l.startsWith("present sc="));
   assert.ok(presentTrace);
+  assert.match(presentTrace, /dirtyBeforePresent=false/);
   assert.match(presentTrace, /presentPath=(copyTextureToTexture|blitTextureToTarget)/);
   assert.match(presentTrace, /srcFmt=.*srcSize=.*srcUsage=.*canvasFmt=/);
+
+  traces.length = 0;
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44, minImageCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 2, r: 1, g: 0, b: 0, a: 1 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
+  ]);
+  const scPresentTrace = traces.find((l) => l.startsWith("present sc="));
+  assert.ok(scPresentTrace);
+  assert.match(scPresentTrace, /dirtyBeforePresent=true/);
   ex.destroy();
 });

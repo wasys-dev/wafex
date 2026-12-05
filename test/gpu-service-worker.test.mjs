@@ -1171,4 +1171,6 @@ test("GpuServiceWorker onSwapBuffers emits [fex-gpu-trace] for first 5 presents 
   assert.match(src, /\[fex-gpu-trace\] present#\$\{swapPresentTraceCount\} backend=\$\{backendLabel\} canvasSize=\$\{canvasSize\} bitmapSize=\$\{bitmapSize\} bitmapValid=\$\{bitmapValid\} uncapturedErrorCount=\$\{uncapturedErrorCount\} lastUncapturedError=/);
   assert.match(src, /typeof bridge\?\.backend\?\.readBuffer === "function"/);
   assert.match(src, /Number\.isSafeInteger\(dstAddr\) &&/);
+  assert.match(src, /isSwiftShader = Boolean\(webgpuCtx && \/swiftshader\/i\.test\(prewarmedAdapterDetail \|\| ""\)\)/);
+  assert.match(src, /presentMode=swiftshader-readback/);
 });

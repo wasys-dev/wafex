@@ -353,23 +353,61 @@ struct HostGuestMapEntry {
   VkDeviceSize offset = 0;
   VkDeviceSize size = 0;
   void* host_ptr = nullptr;
+  HostGuestMapEntry* next = nullptr;
 };
 std::mutex g_host_guest_map_mutex;
-std::vector<HostGuestMapEntry> g_host_guest_maps;
+HostGuestMapEntry* g_host_guest_maps = nullptr;
+
+void RemoveHostGuestMap(VkDeviceMemory mem) {
+  std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+  HostGuestMapEntry** prev = &g_host_guest_maps;
+  while (*prev) {
+    if ((*prev)->memory == mem) {
+      HostGuestMapEntry* dead = *prev;
+      *prev = dead->next;
+      std::free(dead);
+      continue;
+    }
+    prev = &(*prev)->next;
+  }
+}
 
 void SyncHostGuestMapsForDevice(VkDevice dev) {
-  std::vector<HostGuestMapEntry> snapshot;
+  static constexpr size_t kStackCap = 64;
+  HostGuestMapEntry stack_snap[kStackCap];
+  size_t count = 0;
+  HostGuestMapEntry* heap_snap = nullptr;
   {
     std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
-    for (const auto& e : g_host_guest_maps) {
-      if ((!dev || e.device == dev) && e.guest_ptr != 0 && e.host_ptr != nullptr && e.size > 0) {
-        snapshot.push_back(e);
+    size_t total = 0;
+    for (HostGuestMapEntry* it = g_host_guest_maps; it != nullptr; it = it->next) {
+      if ((!dev || it->device == dev) && it->guest_ptr != 0 && it->host_ptr != nullptr && it->size > 0) {
+        ++total;
+      }
+    }
+    if (total == 0) {
+      return;
+    }
+    HostGuestMapEntry* dst = stack_snap;
+    if (total > kStackCap) {
+      heap_snap = static_cast<HostGuestMapEntry*>(std::malloc(total * sizeof(HostGuestMapEntry)));
+      if (!heap_snap) {
+        total = kStackCap;
+      } else {
+        dst = heap_snap;
+      }
+    }
+    for (HostGuestMapEntry* it = g_host_guest_maps; it != nullptr && count < total; it = it->next) {
+      if ((!dev || it->device == dev) && it->guest_ptr != 0 && it->host_ptr != nullptr && it->size > 0) {
+        dst[count++] = *it;
       }
     }
   }
-  for (const auto& e : snapshot) {
-    (void)FEXWasmWriteThunkResult(e.guest_ptr, e.host_ptr, static_cast<size_t>(e.size));
+  const HostGuestMapEntry* snap = heap_snap ? heap_snap : stack_snap;
+  for (size_t i = 0; i < count; ++i) {
+    (void)FEXWasmWriteThunkResult(snap[i].guest_ptr, snap[i].host_ptr, static_cast<size_t>(snap[i].size));
   }
+  std::free(heap_snap);
 }
 } // namespace
 
@@ -396,19 +434,29 @@ static VkResult fexfn_impl_libvulkan_fex_vkMapMemory(VkDevice a, VkDeviceMemory 
     {
       std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
       bool updated = false;
-      for (auto& entry : g_host_guest_maps) {
-        if (entry.memory == b) {
-          entry.device = a;
-          entry.guest_ptr = guest_ptr;
-          entry.offset = c;
-          entry.size = d;
-          entry.host_ptr = local_ptr;
+      for (HostGuestMapEntry* entry = g_host_guest_maps; entry != nullptr; entry = entry->next) {
+        if (entry->memory == b) {
+          entry->device = a;
+          entry->guest_ptr = guest_ptr;
+          entry->offset = c;
+          entry->size = d;
+          entry->host_ptr = local_ptr;
           updated = true;
           break;
         }
       }
       if (!updated) {
-        g_host_guest_maps.push_back(HostGuestMapEntry{a, b, guest_ptr, c, d, local_ptr});
+        auto* node = static_cast<HostGuestMapEntry*>(std::calloc(1, sizeof(HostGuestMapEntry)));
+        if (node) {
+          node->device = a;
+          node->memory = b;
+          node->guest_ptr = guest_ptr;
+          node->offset = c;
+          node->size = d;
+          node->host_ptr = local_ptr;
+          node->next = g_host_guest_maps;
+          g_host_guest_maps = node;
+        }
       }
     }
     (void)FEXWasmWriteThunkResult(guest_ptr, local_ptr, static_cast<size_t>(d));
@@ -420,13 +468,7 @@ static VkResult fexfn_impl_libvulkan_fex_vkMapMemory(VkDevice a, VkDeviceMemory 
 }
 
 static void fexfn_impl_libvulkan_fex_vkUnmapMemory(VkDevice a, VkDeviceMemory b) {
-  {
-    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
-    g_host_guest_maps.erase(
-        std::remove_if(g_host_guest_maps.begin(), g_host_guest_maps.end(),
-                       [b](const HostGuestMapEntry& entry) { return entry.memory == b; }),
-        g_host_guest_maps.end());
-  }
+  RemoveHostGuestMap(b);
   ::fex_vkUnmapMemory(a, b);
 }
 
@@ -1808,13 +1850,7 @@ static void fexfn_impl_libvulkan_fex_vkDestroyCommandPool(VkDevice a, VkCommandP
 
 static void fexfn_impl_libvulkan_fex_vkFreeMemory(VkDevice a, VkDeviceMemory b, const void* c) {
   (void)c;
-  {
-    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
-    g_host_guest_maps.erase(
-        std::remove_if(g_host_guest_maps.begin(), g_host_guest_maps.end(),
-                       [b](const HostGuestMapEntry& entry) { return entry.memory == b; }),
-        g_host_guest_maps.end());
-  }
+  RemoveHostGuestMap(b);
   ::fex_vkFreeMemory(a, b, nullptr);
 }
 
