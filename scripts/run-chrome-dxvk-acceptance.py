@@ -104,13 +104,16 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
         "SPLIT_WIN_EXIT",
         "STARTUP_SPLIT_OK",
     ],
+    "vulkan-readback": [
+        "VK_READBACK_COHERENT_OK",
+    ],
 }
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
 CUBE_PROFILES = {"d3d9-cube", "d3d11-cube", "d3d11-scene"}
 D3D11_SCENE_INTERACTIVE_CLEAR_RGB = (25, 191, 89)
 PIXEL_PROFILES = TRIANGLE_PROFILES | CUBE_PROFILES | {"d3d11-minigame"}
-PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe", "startup-split"}
+PROBE_PROFILES = {"wow64-probe", "input-probe", "audio-probe", "startup-split", "vulkan-readback"}
 
 WOW64_MODE_MARKERS: dict[str, str] = {
     "console": "WOW64_PROBE_OK",
@@ -1093,6 +1096,8 @@ def evaluate_acceptance(
                         r_diff = compare_minigame_phase_pngs(rp_ready, rp_ic)
                 if isinstance(r_diff, dict):
                     r_entry_summary["minigame_frame_diff"] = r_diff
+            if profile == "vulkan-readback" and mode == "accept" and "VK_READBACK_MISMATCH" in r_console_str:
+                failures.append(f"round {r.get('round', idx + 1)}: VK_READBACK_MISMATCH detected")
             if r_timing is not None:
                 r_entry_summary["timing"] = r_timing
             r_cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
@@ -1187,6 +1192,8 @@ def evaluate_acceptance(
                         pw, ph = pixel_check.get("width"), pixel_check.get("height")
                         if not isinstance(pw, int) or isinstance(pw, bool) or not isinstance(ph, int) or isinstance(ph, bool) or pw < 64 or ph < 64:
                             geom_failures.append(f"pixel_check dimensions {pw}x{ph} < 64x64 (cursor canvas rejected)")
+        if mode == "accept" and profile == "vulkan-readback" and "VK_READBACK_MISMATCH" in combined_text:
+            failures.append("VK_READBACK_MISMATCH detected")
         p_gpu_trace = payload.get("gpu_trace")
         total_gpu_trace_count = (
             len(p_gpu_trace) if isinstance(p_gpu_trace, list) else combined_text.count("[fex-gpu-trace]")
@@ -1723,7 +1730,10 @@ class _AcceptanceArgParser(argparse.ArgumentParser):
     def parse_args(self, args=None, namespace=None):
         ns = super().parse_args(args=args, namespace=namespace)
         if getattr(ns, "runtime_seconds", None) is None:
-            if getattr(ns, "profile", None) == "wow64-probe":
+            prof = getattr(ns, "profile", None)
+            if prof == "vulkan-readback":
+                ns.runtime_seconds = 300
+            elif prof == "wow64-probe":
                 wm = getattr(ns, "wow64_mode", None)
                 if wm in WOW64_DRAW_RUNTIME_MODES:
                     ns.runtime_seconds = 2100
@@ -1766,7 +1776,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-minigame", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe", "startup-split"],
+        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-minigame", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe", "startup-split", "vulkan-readback"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
     )

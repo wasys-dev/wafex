@@ -36,6 +36,7 @@ PROFILE_DEFAULT_TARGETS = {
     "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input_probe.exe",
     "audio-probe": "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe",
     "startup-split": "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe",
+    "vulkan-readback": "/usr/local/bin/vulkan-readback-guest",
 }
 
 PROFILE_STALE_HYPHEN_PES = {
@@ -57,6 +58,7 @@ PROFILE_BUILD_SCRIPTS = {
     "d3d11-cube": ("BUILD_D3D11_CUBE_SCRIPT", "build-d3d11-cube.py"),
     "d3d11-scene": ("BUILD_D3D11_SCENE_SCRIPT", "build-d3d11-scene.py"),
     "d3d11-minigame": ("BUILD_D3D11_MINIGAME_SCRIPT", "build-d3d11-minigame.py"),
+    "vulkan-readback": ("BUILD_VULKAN_READBACK_SCRIPT", "build-vulkan-readback-guest.py"),
 }
 
 FAST_FONTCONFIG_XML = """<?xml version="1.0"?>
@@ -939,7 +941,8 @@ def build_profile_pe(
         raise FileNotFoundError(f"Builder script for {profile} not found: {builder}")
 
     suffix = "-nodraw" if no_draw else ""
-    exe_path = work_tmp / f"{profile}{suffix}.exe"
+    ext = "" if profile == "vulkan-readback" else ".exe"
+    exe_path = work_tmp / f"{profile}{suffix}{ext}"
     manifest_path = work_tmp / f"{profile}{suffix}.json"
     cmd = [
         "python3",
@@ -957,7 +960,12 @@ def build_profile_pe(
         cmd.extend(extra_args)
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     if not dry_run:
-        validate_pe_file(exe_path, f"built {profile}{suffix} PE")
+        if profile == "vulkan-readback":
+            raw_elf = exe_path.read_bytes()
+            if len(raw_elf) < 20 or raw_elf[:4] != b"\x7fELF":
+                raise RuntimeError(f"Built vulkan-readback binary is not an ELF: {exe_path}")
+        else:
+            validate_pe_file(exe_path, f"built {profile}{suffix} PE")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if no_draw and not manifest.get("noDraw"):
         raise RuntimeError(f"Builder manifest for {profile} did not confirm noDraw=true: {manifest_path}")
@@ -1505,7 +1513,7 @@ def main() -> None:
         if args.app_subsystem != "console" and args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame"):
             profile_extra_args.extend(["--subsystem", args.app_subsystem])
         if (
-            args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame")
+            args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame", "vulkan-readback")
             and (
                 args.dry_run
                 or args.dynamic_vb
