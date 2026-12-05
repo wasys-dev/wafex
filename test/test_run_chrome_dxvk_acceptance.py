@@ -864,9 +864,8 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("minigame_pixel_change=true", table)
 
         parser = MOD.build_parser()
-        for wm in ("d3d9-draw", "d3d11-draw"):
-            parsed = parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
-            self.assertEqual(parsed.runtime_seconds, 2100)
+        self.assertEqual(parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", "d3d11-draw"]).runtime_seconds, 2400)
+        self.assertEqual(parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", "d3d9-draw"]).runtime_seconds, 2100)
         for wm in ("d3d9", "d3d11"):
             parsed = parser.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
             self.assertEqual(parsed.runtime_seconds, 1800)
@@ -1327,7 +1326,7 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         trace_lines = [
             "[fex-gpu-trace] beginRenderPass target=sc0",
             "[fex-gpu-trace] draw count=6",
-            "[fex-gpu-trace] present sc=1 slot=0 scImg=2 dirty=true src=2",
+            "[fex-gpu-trace] present sc=1 slot=0 scImg=2 dirty=true src=2 presentMode=swiftshader-readback",
         ]
         ok, fails, summary = MOD.evaluate_acceptance(
             {
@@ -1369,10 +1368,13 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertEqual(summary["gpu_status"], "gpu=webgpu:swiftshader presents=4 (640x480)")
         self.assertEqual(summary["gpu_trace_lines"], trace_lines)
         self.assertEqual(summary["gpu_trace_count"], 3)
+        self.assertEqual(summary["presentMode"], "swiftshader-readback")
+        self.assertEqual(summary["present_modes"], ["swiftshader-readback"])
         table = MOD.format_acceptance_table(summary)
         self.assertIn("minigame_diff=320", table)
         self.assertIn("gpu_errors=1", table)
         self.assertIn("gpu_trace=3", table)
+        self.assertIn("presentMode=swiftshader-readback", table)
 
     def test_gpu_present_pixel_samples_extraction_and_summary(self) -> None:
         samples = MOD.extract_gpu_present_pixel_samples(
