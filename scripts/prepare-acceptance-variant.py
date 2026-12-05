@@ -31,6 +31,7 @@ PROFILE_DEFAULT_TARGETS = {
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11_triangle.exe",
     "d3d11-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d11_cube.exe",
     "d3d11-scene": "/tmp/wineprefix/drive_c/windows/system32/d3d11_scene.exe",
+    "d3d11-minigame": "/tmp/wineprefix/drive_c/windows/system32/d3d11_minigame.exe",
     "wow64-probe": "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe",
     "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input_probe.exe",
     "audio-probe": "/tmp/wineprefix/drive_c/windows/system32/audio_probe.exe",
@@ -43,6 +44,7 @@ PROFILE_STALE_HYPHEN_PES = {
     "d3d11-triangle": "/tmp/wineprefix/drive_c/windows/system32/d3d11-triangle.exe",
     "d3d11-cube": "/tmp/wineprefix/drive_c/windows/system32/d3d11-cube.exe",
     "d3d11-scene": "/tmp/wineprefix/drive_c/windows/system32/d3d11-scene.exe",
+    "d3d11-minigame": "/tmp/wineprefix/drive_c/windows/system32/d3d11-minigame.exe",
     "wow64-probe": "/tmp/wineprefix/drive_c/windows/system32/wow64-probe.exe",
     "input-probe": "/tmp/wineprefix/drive_c/windows/system32/input-probe.exe",
     "audio-probe": "/tmp/wineprefix/drive_c/windows/system32/audio-probe.exe",
@@ -54,6 +56,7 @@ PROFILE_BUILD_SCRIPTS = {
     "d3d11-triangle": ("BUILD_D3D11_SCRIPT", "build-d3d11-triangle.py"),
     "d3d11-cube": ("BUILD_D3D11_CUBE_SCRIPT", "build-d3d11-cube.py"),
     "d3d11-scene": ("BUILD_D3D11_SCENE_SCRIPT", "build-d3d11-scene.py"),
+    "d3d11-minigame": ("BUILD_D3D11_MINIGAME_SCRIPT", "build-d3d11-minigame.py"),
 }
 
 FAST_FONTCONFIG_XML = """<?xml version="1.0"?>
@@ -1218,7 +1221,7 @@ def main() -> None:
             raise ValueError("--interactive requires --profile d3d11-scene")
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
-    if (negative_mode or args.input_probe_external or args.bcn or args.bc3 or args.profile in ("audio-probe", "wow64-probe", "d3d11-scene", "d3d9-cube")) and args.profile in PROFILE_STALE_HYPHEN_PES:
+    if (negative_mode or args.input_probe_external or args.bcn or args.bc3 or args.profile in ("audio-probe", "wow64-probe", "d3d11-scene", "d3d9-cube", "d3d11-minigame")) and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
@@ -1373,10 +1376,10 @@ def main() -> None:
             profile_extra_args.append("--dynamic-vb")
         if args.interactive:
             profile_extra_args.append("--interactive")
-        if args.app_subsystem != "console" and args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube"):
+        if args.app_subsystem != "console" and args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame"):
             profile_extra_args.extend(["--subsystem", args.app_subsystem])
         if (
-            args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube")
+            args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame")
             and (
                 args.dry_run
                 or args.dynamic_vb
@@ -1740,7 +1743,7 @@ def main() -> None:
         "startupSplitUser32Mode": args.startup_split_user32_mode if args.profile == "startup-split" else None,
         "appSubsystem": (
             args.app_subsystem
-            if args.profile in ("d3d9-cube", "d3d11-cube", "d3d11-scene", "audio-probe", "wow64-probe")
+            if args.profile in ("d3d9-cube", "d3d11-cube", "d3d11-scene", "d3d11-minigame", "audio-probe", "wow64-probe")
             else None
         ),
         "builtInputProbeManifest": built_input_probe_manifest,

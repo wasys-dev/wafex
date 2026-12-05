@@ -296,3 +296,12 @@ test("dxvk-guest-runner.c stall watchdog scans /proc and logs live child process
   assert.match(src, /\[WATCHDOG-PROC t=%ds\] pid=%d ppid=%d comm=%s state=%c stime=%llu/);
   assert.match(src, /pid == \(int\)app_pid \|\| pid == \(int\)exp_pid \|\| pid == \(int\)ws_pid/);
 });
+
+test("dxvk-guest-runner.c registers d3d11-minigame profile and MINIGAME_FAIL marker", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /\{"d3d11-minigame",\s*"C:\\\\windows\\\\system32\\\\d3d11_minigame\.exe",\s*"C:\\\\windows\\\\system32\\\\d3d11-minigame\.exe",\s*"MINIGAME_READY_OK",\s*"MINIGAME_EXIT_OK"\}/,
+  );
+  assert.ok(src.includes('"MINIGAME_FAIL"'));
+});
