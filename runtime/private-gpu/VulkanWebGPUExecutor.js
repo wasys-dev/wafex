@@ -6358,7 +6358,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const slot = (cmd.imageIndex >>> 0) % imgCount;
           const scImageId = sc?.imageIds?.[slot] || 0;
           const explicitSrcId = cmd.srcImageId || cmd.imageId || 0;
-          const srcImageId = explicitSrcId || (scImageId && state.imageMeta.get(scImageId)?.dirty ? scImageId : 0);
+          const dirtyFallbackId =
+            !explicitSrcId && !(scImageId && state.imageMeta.get(scImageId)?.dirty) && sc?.imageIds
+              ? (sc.imageIds.find((id) => state.imageMeta.get(id)?.dirty) || 0)
+              : 0;
+          const srcImageId =
+            explicitSrcId || (scImageId && state.imageMeta.get(scImageId)?.dirty ? scImageId : dirtyFallbackId);
           if (srcImageId) {
             const srcTex = getImageFast(srcImageId);
             const dstTex = getFrameSwapchainTex();
@@ -6372,6 +6377,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               if (dstTex.height > 0) h = Math.max(1, Math.min(h, dstTex.height));
               const scFmt = sc?.wgpuFormat ?? format;
               if (sc?.supportsCopyDst !== false && (!srcMeta?.format || srcMeta.format === scFmt)) {
+                let copied = false;
                 try {
                   ensureEncoder().copyTextureToTexture?.(
                     { texture: srcTex, origin: { x: 0, y: 0, z: 0 } },
@@ -6379,7 +6385,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     { width: w, height: h, depthOrArrayLayers: 1 },
                   );
                   didRecordEncoderWork = true;
+                  copied = true;
                 } catch {}
+                if (!copied) {
+                  blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), scFmt, 0, 0, w, h, true);
+                }
               } else {
                 blitTextureToTarget(srcImageId, srcTex, getFrameSwapchainView(), scFmt, 0, 0, w, h, true);
               }

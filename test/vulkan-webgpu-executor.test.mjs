@@ -10046,3 +10046,61 @@ test("VulkanWebGPUExecutor handles d3d11-minigame color-only BGRA8 clear, non-in
   assert.ok(submits >= 1);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor VK_QUEUE_PRESENT falls back to dirty swapchain image and blits if copyTextureToTexture throws", () => {
+  const copyCalls = [];
+  const blitPasses = [];
+  const mockDev = {
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      beginRenderPass: (desc) => {
+        blitPasses.push(desc);
+        return {
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          draw: () => {},
+          end: () => {},
+        };
+      },
+      copyTextureToTexture: (src, dst, size) => {
+        copyCalls.push({ src, dst, size });
+        throw new Error("copyTextureToTexture rejected");
+      },
+      finish: () => ({}),
+    }),
+  };
+  const mockCanvas = { width: 0, height: 0 };
+  const mockCanvasCtx = {
+    configure: () => {},
+    getCurrentTexture: () => ({ width: 640, height: 480, createView: () => ({}) }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas: mockCanvas,
+    canvasContext: mockCanvasCtx,
+    format: "bgra8unorm",
+  });
+
+  // Swapchain 1 has images 2 (slot 0) and 3 (slot 1). Clear image 3 (slot 1), then present slot 0 without explicit srcImageId.
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 640, height: 480, format: 44, minImageCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 3, r: 0.2, g: 0.4, b: 0.6, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
+  ]);
+
+  assert.equal(copyCalls.length, 1);
+  assert.ok(blitPasses.length >= 1, "expected blit fallback when copyTextureToTexture throws");
+  assert.equal(ex.state.imageMeta.get(3).dirty, false);
+  ex.destroy();
+});
