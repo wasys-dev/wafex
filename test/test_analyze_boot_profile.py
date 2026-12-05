@@ -3210,6 +3210,20 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_markdown_report(rep)
         self.assertIn("buffer_readback=`1`", md)
 
+    def test_double_prefix_fex_gpu_trace_dedup_with_gpu_trace_live(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[fex-gpu-trace] [fex-gpu-trace] buffer_readback#1 buf=2 off=0 size=64 bytes=64 dstAddr=11096512",
+                    "GPU_TRACE_LIVE: [fex-gpu-trace] [fex-gpu-trace] buffer_readback#1 buf=2 off=0 size=64 bytes=64 dstAddr=11096512",
+                    "[APP] VK_READBACK_COHERENT_OK",
+                ]
+            )
+        )
+        self.assertEqual(rep["gpu_trace_summary"]["total_entries"], 1)
+        self.assertEqual(rep["gpu_trace_summary"]["buffer_readback"], 1)
+        self.assertTrue(rep["vulkan_readback"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

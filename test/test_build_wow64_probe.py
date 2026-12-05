@@ -216,6 +216,10 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertIn("WOW64_D3D11_STAGE=create_device dt_ms=", src)
         self.assertIn("WOW64_D3D11_STAGE=create_swapchain", src)
         self.assertIn("WOW64_D3D11_DRAW_FAIL=create_device hr=", src)
+        self.assertIn("offsetof(ID3D11DeviceVtbl, CreateRasterizerState) == 22u * 4u", src)
+        self.assertIn("offsetof(ID3D11DeviceContextVtbl, RSSetState) == 43u * 4u", src)
+        self.assertIn("D3D11_CULL_NONE", src)
+        self.assertIn("ctx->lpVtbl->RSSetState(ctx, rs_state);", src)
 
 
 if __name__ == "__main__":

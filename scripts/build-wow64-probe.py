@@ -304,6 +304,21 @@ typedef struct IDXGISwapChainVtbl {
 } IDXGISwapChainVtbl;
 struct IDXGISwapChain { const IDXGISwapChainVtbl* lpVtbl; };
 
+typedef struct ID3D11RasterizerState ID3D11RasterizerState;
+
+typedef struct D3D11_RASTERIZER_DESC {
+  UINT FillMode;
+  UINT CullMode;
+  UINT FrontCounterClockwise;
+  int32_t DepthBias;
+  float DepthBiasClamp;
+  float SlopeScaledDepthBias;
+  UINT DepthClipEnable;
+  UINT ScissorEnable;
+  UINT MultisampleEnable;
+  UINT AntialiasedLineEnable;
+} D3D11_RASTERIZER_DESC;
+
 typedef struct ID3D11DeviceVtbl {
   HRESULT (__stdcall *QueryInterface)(ID3D11Device*, const GUID32*, void**);
   uint32_t (__stdcall *AddRef)(ID3D11Device*);
@@ -321,6 +336,8 @@ typedef struct ID3D11DeviceVtbl {
   void* CreateGeometryShader;
   void* CreateGeometryShaderWithStreamOutput;
   HRESULT (__stdcall *CreatePixelShader)(ID3D11Device*, const void*, uint32_t, void*, ID3D11PixelShader**);
+  void* s16_21[6];
+  HRESULT (__stdcall *CreateRasterizerState)(ID3D11Device*, const D3D11_RASTERIZER_DESC*, ID3D11RasterizerState**);
 } ID3D11DeviceVtbl;
 struct ID3D11Device { const ID3D11DeviceVtbl* lpVtbl; };
 
@@ -343,7 +360,8 @@ typedef struct ID3D11DeviceContextVtbl {
   void (__stdcall *IASetPrimitiveTopology)(ID3D11DeviceContext*, UINT Topology);
   void* s25_32[8];
   void (__stdcall *OMSetRenderTargets)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, void*);
-  void* s34_43[10];
+  void* s34_42[9];
+  void (__stdcall *RSSetState)(ID3D11DeviceContext*, ID3D11RasterizerState*);
   void (__stdcall *RSSetViewports)(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);
   void* s45_46[2];
   void (__stdcall *CopyResource)(ID3D11DeviceContext*, void* pDstResource, void* pSrcResource);
@@ -365,6 +383,7 @@ _Static_assert(offsetof(ID3D11DeviceVtbl, CreateRenderTargetView) == 9u * 4u, "I
 _Static_assert(offsetof(ID3D11DeviceVtbl, CreateInputLayout) == 11u * 4u, "ID3D11Device::CreateInputLayout slot");
 _Static_assert(offsetof(ID3D11DeviceVtbl, CreateVertexShader) == 12u * 4u, "ID3D11Device::CreateVertexShader slot");
 _Static_assert(offsetof(ID3D11DeviceVtbl, CreatePixelShader) == 15u * 4u, "ID3D11Device::CreatePixelShader slot");
+_Static_assert(offsetof(ID3D11DeviceVtbl, CreateRasterizerState) == 22u * 4u, "ID3D11Device::CreateRasterizerState slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, PSSetShader) == 9u * 4u, "ID3D11DeviceContext::PSSetShader slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, VSSetShader) == 11u * 4u, "ID3D11DeviceContext::VSSetShader slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, Draw) == 13u * 4u, "ID3D11DeviceContext::Draw slot");
@@ -374,6 +393,7 @@ _Static_assert(offsetof(ID3D11DeviceContextVtbl, IASetInputLayout) == 17u * 4u, 
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, IASetVertexBuffers) == 18u * 4u, "ID3D11DeviceContext::IASetVertexBuffers slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, IASetPrimitiveTopology) == 24u * 4u, "ID3D11DeviceContext::IASetPrimitiveTopology slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, OMSetRenderTargets) == 33u * 4u, "ID3D11DeviceContext::OMSetRenderTargets slot");
+_Static_assert(offsetof(ID3D11DeviceContextVtbl, RSSetState) == 43u * 4u, "ID3D11DeviceContext::RSSetState slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, RSSetViewports) == 44u * 4u, "ID3D11DeviceContext::RSSetViewports slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, CopyResource) == 47u * 4u, "ID3D11DeviceContext::CopyResource slot");
 _Static_assert(offsetof(ID3D11DeviceContextVtbl, ClearRenderTargetView) == 50u * 4u, "ID3D11DeviceContext::ClearRenderTargetView slot");
@@ -1064,6 +1084,15 @@ void mainCRTStartup(void) {
       print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
       TerminateProcess(GetCurrentProcess(), 12);
       ExitProcess(12);
+    }
+    D3D11_RASTERIZER_DESC rs_desc;
+    memset(&rs_desc, 0, sizeof(rs_desc));
+    rs_desc.FillMode = 3u; /* D3D11_FILL_SOLID */
+    rs_desc.CullMode = 1u; /* D3D11_CULL_NONE */
+    rs_desc.DepthClipEnable = 1u;
+    ID3D11RasterizerState* rs_state = NULL;
+    if (dev->lpVtbl->CreateRasterizerState(dev, &rs_desc, &rs_state) >= 0 && rs_state) {
+      ctx->lpVtbl->RSSetState(ctx, rs_state);
     }
     const UINT stride = sizeof(TriangleVertex);
     const UINT offset = 0u;

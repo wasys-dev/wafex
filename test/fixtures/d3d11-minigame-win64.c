@@ -1216,6 +1216,9 @@ void mainCRTStartup(void) {
     }
 
     if (g_state.should_exit) {
+      if (g_state.emitted_input_ok) {
+        Sleep(500);
+      }
       break;
     }
 
