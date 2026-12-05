@@ -1275,6 +1275,42 @@ void TestVectorFloatCompareShuffleSequences() {
   }
 }
 
+void TestCompat32CpuidXgetbvZeroExtendSequences() {
+  using namespace CodeEmitter;
+
+  // 1. CPUID extracts all 4 i32 lanes and zero-extends each to i64 (i32x4.extract_lane; i64.extend_i32_u).
+  {
+    FunctionEmitter FE{{ValType::V128}};
+    FE.I64Const(0);
+    for (uint8_t Lane = 0; Lane < 4; ++Lane) {
+      FE.LocalGet(0);
+      assert(FE.I32x4ExtractLane(Lane));
+      FE.I64ExtendI32U();
+      FE.I64Xor();
+    }
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. XGETBV / RDTSC-split splits 64-bit value into zero-extended EAX and EDX.
+  {
+    FunctionEmitter FE{{ValType::I64}};
+    FE.LocalGet(0);
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.LocalGet(0);
+    FE.I64Const(32);
+    FE.I64ShrU();
+    FE.I32WrapI64();
+    FE.I64ExtendI32U();
+    FE.I64Xor();
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1305,6 +1341,7 @@ int main() {
   TestCompat32CmovSetccSextZextI32ToF32Sequences();
   TestFloatCompareAndFmaWasmSequences();
   TestVectorFloatCompareShuffleSequences();
+  TestCompat32CpuidXgetbvZeroExtendSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
