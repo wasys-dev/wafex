@@ -3148,6 +3148,45 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("classification=`CPU_BOUND`, total_d_stime=`115`, CPU_BOUND=`2`, BLOCKED=`1`", md)
         self.assertIn("| 90 | 105 | 105 | `S` | `wow64_probe.exe` | 190 | 0 | `BLOCKED` |", md)
 
+    def test_gpu_present_px_live_wrapped_dedup_and_startup_split_wineserver_mode_row(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    '[fex-gpu-present-px] {"present":1,"w":640,"h":480,"nonZero":307200,"centerRgba":[15,28,56,255]}',
+                    'GPU_PRESENT_PX_LIVE: [fex-gpu-present-px] {"present":1,"w":640,"h":480,"nonZero":307200,"centerRgba":[15,28,56,255]}',
+                    '[fex-gpu-present-px] {"present":2,"w":640,"h":480,"nonZero":307200,"centerRgba":[15,28,56,255]}',
+                    'GPU_PRESENT_PX_LIVE: [fex-gpu-present-px] {"present":2,"w":640,"h":480,"nonZero":307200,"centerRgba":[15,28,56,255]}',
+                ]
+            )
+        )
+        self.assertEqual(len(rep["gpu_present_pixel_samples"]), 2)
+
+        b_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_WINESERVER_READY=1 elapsed=2.0s wineserver_mode=x86_64",
+                    "[+ 10.000s] [APP] SPLIT_NOOP_LAUNCH ts_ms=10000",
+                    "[+ 11.000s] [APP] SPLIT_NOOP_EXIT status=0 ts_ms=11000 dt_ms=1000",
+                    "[+ 12.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=12000",
+                    "[+ 15.000s] [APP] SPLIT_WIN_EXIT status=0 ts_ms=15000 dt_ms=3000",
+                ]
+            )
+        )
+        o_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_WINESERVER_READY=1 elapsed=0.5s wineserver_mode=wasm64",
+                    "[+ 10.000s] [APP] SPLIT_NOOP_LAUNCH ts_ms=10000",
+                    "[+ 10.500s] [APP] SPLIT_NOOP_EXIT status=0 ts_ms=10500 dt_ms=500",
+                    "[+ 11.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=11000",
+                    "[+ 12.500s] [APP] SPLIT_WIN_EXIT status=0 ts_ms=12500 dt_ms=1500",
+                ]
+            )
+        )
+        comp = mod.compare_reports(b_rep, o_rep)
+        cmp_md = mod.format_compare_markdown(comp)
+        self.assertIn("| `wineserver_mode` | `x86_64` | `wasm64` | - | - |", cmp_md)
+
 
 if __name__ == "__main__":
     unittest.main()

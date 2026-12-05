@@ -249,7 +249,7 @@ RE_WOW64_CHILD = re.compile(r"\[WOW64-CHILD\s+t=(\d+)s\]\s*(.*)")
 RE_VK_READBACK_OK = re.compile(r"\bVK_READBACK_COHERENT_OK\b")
 RE_VK_READBACK_MISMATCH = re.compile(r"\bVK_READBACK_MISMATCH\b")
 RE_SPLIT_PROC = re.compile(r"\[SPLIT-PROC(?:\s+t=(\d+)s)?\]\s*(.*)")
-RE_GPU_PRESENT_PX = re.compile(r"(\[fex-gpu-present-px\]|GPU_PRESENT_PX_LIVE:)\s*(\{.*\})")
+RE_GPU_PRESENT_PX = re.compile(r"(GPU_PRESENT_PX_LIVE:|\[fex-gpu-present-px\])\s*(?:\[fex-gpu-present-px\]\s*)?(\{.*\})")
 RE_TID_LAUNCHER = re.compile(r"\[TID\b[^\]]*\]\s*(.*)")
 RE_WINE_LOADDLL = re.compile(r"\b[0-9a-fA-F]{4}:trace:loaddll:[^\s:]+\s+(.*)")
 RE_WINE_LOADDLL_PATH = re.compile(r'(?:L)?"([^"]+)"')
@@ -3013,6 +3013,10 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         }
     b_ws_mode = baseline.get("wineserver_mode") or (baseline.get("wineserver") or {}).get("mode")
     o_ws_mode = optimized.get("wineserver_mode") or (optimized.get("wineserver") or {}).get("mode")
+    if b_ws_mode is None and (baseline.get("wineserver") or {}).get("wasm64") is not None:
+        b_ws_mode = "wasm64" if (baseline.get("wineserver") or {}).get("wasm64") else "x86_64"
+    if o_ws_mode is None and (optimized.get("wineserver") or {}).get("wasm64") is not None:
+        o_ws_mode = "wasm64" if (optimized.get("wineserver") or {}).get("wasm64") else "x86_64"
     if b_ws_mode is not None or o_ws_mode is not None:
         comp["wineserver_mode"] = {"baseline": b_ws_mode, "optimized": o_ws_mode}
     b_lm = baseline.get("chrome_low_mem") if baseline.get("chrome_low_mem") is not None else b_cc.get("chrome_low_mem")
@@ -4007,6 +4011,10 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         s = "-" if r["speedup"] is None else f"{r['speedup']:.2f}x"
         lines.append(f"| `{r['metric']}` | {b} | {o} | {d} | {s} |")
     ws_mode = comp.get("wineserver_mode")
+    if isinstance(comp.get("startup_split"), dict) and isinstance(ws_mode, dict):
+        lines.append(
+            f"| `wineserver_mode` | `{ws_mode.get('baseline') or '-'}` | `{ws_mode.get('optimized') or '-'}` | - | - |"
+        )
     if isinstance(ws_mode, dict):
         lines.append(f"\n- wineserver_mode: `{ws_mode.get('baseline')}` -> `{ws_mode.get('optimized')}`")
     lm = comp.get("chrome_low_mem")
