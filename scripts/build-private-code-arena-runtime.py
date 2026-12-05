@@ -2069,8 +2069,50 @@ def _upgrade_index_audio_registry(text):
     return patched
 
 
+def _upgrade_index_gpu_routing(index_text):
+    patched = index_text
+    if 'gpuServiceWorker = new Worker(' in patched and 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' not in patched:
+        patched = re.sub(
+            r'^([ \t]*)gpuServiceWorker = new Worker\(new URL\("./private-gpu/GpuServiceWorker\.js", import\.meta\.url\), \{\s*\n'
+            r'[ \t]*type: "module",\s*\n'
+            r'[ \t]*name: "fex-gpu-service",\s*\n'
+            r'[ \t]*\}\);',
+            r'\1const gpuTraceEnabled = Boolean(globalThis.__fexGpuTrace);\n'
+            r'\1const gpuWorkerUrl = new URL("./private-gpu/GpuServiceWorker.js", import.meta.url);\n'
+            r'\1if (gpuTraceEnabled) {\n'
+            r'\1    gpuWorkerUrl.searchParams.set("gpuTrace", "1");\n'
+            r'\1}\n'
+            r'\1gpuServiceWorker = new Worker(gpuWorkerUrl, {\n'
+            r'\1    type: "module",\n'
+            r'\1    name: "fex-gpu-service",\n'
+            r'\1});\n'
+            r'\1try {\n'
+            r'\1    gpuServiceWorker.postMessage({ type: "init", gpuTrace: gpuTraceEnabled });\n'
+            r'\1}\n'
+            r'\1catch { }',
+            patched,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    if 'message.type === "gpu_frame_bitmap"' in patched and 'message.type === "gpu_trace"' not in patched:
+        patched = patched.replace(
+            'message.type === "gpu_backend_info" || message.type === "gpu_frame_bitmap"',
+            'message.type === "gpu_backend_info" || message.type === "gpu_frame_bitmap" || message.type === "gpu_error" || message.type === "gpu_trace"',
+            1,
+        )
+    if 'case "gpu_frame_bitmap": {' in patched and 'case "gpu_trace":' not in patched:
+        patched = re.sub(
+            r'^([ \t]*)case "gpu_backend_info":\s*\n[ \t]*case "gpu_frame_bitmap": \{',
+            r'\1case "gpu_backend_info":\n\1case "gpu_frame_bitmap":\n\1case "gpu_error":\n\1case "gpu_trace": {',
+            patched,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    return patched
+
+
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "message.rehydrate === true" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "message.rehydrate === true" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2961,10 +3003,10 @@ def patch_compiled_index_js(index_text):
     if 'case "code_cache_put":' in index_text:
         old_start = index_text.index('                        case "code_cache_put": {')
         stats_idx = index_text.index('                        case "code_cache_stats": {', old_start)
-        return _upgrade_index_audio_registry(index_text[:old_start] + code_cache_put_case + index_text[stats_idx:]), True
+        return _upgrade_index_gpu_routing(_upgrade_index_audio_registry(index_text[:old_start] + code_cache_put_case + index_text[stats_idx:])), True
     if 'case "code_cache_stats":' in index_text:
         stats_anchor = '                        case "code_cache_stats": {'
-        return _upgrade_index_audio_registry(index_text.replace(stats_anchor, code_cache_put_case + stats_anchor, 1)), True
+        return _upgrade_index_gpu_routing(_upgrade_index_audio_registry(index_text.replace(stats_anchor, code_cache_put_case + stats_anchor, 1))), True
     worker_exit_anchor = '                        case "worker_exit": {'
     if worker_exit_anchor not in index_text:
         raise ValueError("index.js missing worker_exit switch case anchor")
@@ -2978,7 +3020,7 @@ def patch_compiled_index_js(index_text):
                         case "worker_exit": {""",
         1,
     )
-    return _upgrade_index_audio_registry(patched), True
+    return _upgrade_index_gpu_routing(_upgrade_index_audio_registry(patched)), True
 
 
 def sync_runtime_dir(args):

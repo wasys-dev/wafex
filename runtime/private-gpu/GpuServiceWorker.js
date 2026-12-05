@@ -15,6 +15,7 @@ let lastUncapturedError = "";
 let gpuErrorPostCount = 0;
 const MAX_GPU_ERROR_POSTS = 20;
 let gpuTracePostCount = 0;
+let swapPresentTraceCount = 0;
 const MAX_GPU_TRACE_POSTS = 200;
 if (typeof self?.location?.search === "string" && self.location.search.includes("gpuTrace=1")) {
   globalThis.__fexGpuTrace = true;
@@ -362,6 +363,15 @@ async function ensureInitialized() {
             webgl2Ctx.flush?.();
           }
           const bitmap = srcCanvas.transferToImageBitmap?.();
+          if (swapPresentTraceCount < 5) {
+            swapPresentTraceCount++;
+            const backendLabel = isWebgl2 ? "webgl2" : `webgpu:${ev.detail || prewarmedAdapterDetail || "webgpu"}`;
+            const canvasSize = `${srcCanvas.width}x${srcCanvas.height}`;
+            const bitmapSize = bitmap ? `${bitmap.width}x${bitmap.height}` : "none";
+            postGpuTrace(
+              `[fex-gpu-trace] present#${swapPresentTraceCount} backend=${backendLabel} canvasSize=${canvasSize} bitmapSize=${bitmapSize} uncapturedErrorCount=${uncapturedErrorCount} lastUncapturedError=${JSON.stringify(lastUncapturedError || "")}`,
+            );
+          }
           if (!bitmap) return;
           frameBitmapMsg.bitmap = bitmap;
           frameBitmapMsg.backend = isWebgl2 ? "webgl2" : "webgpu";
@@ -761,6 +771,7 @@ self.onmessage = async (event) => {
     lastUncapturedError = "";
     gpuErrorPostCount = 0;
     gpuTracePostCount = 0;
+    swapPresentTraceCount = 0;
     try {
       self.postMessage({ type: "gpu_reset_done" });
     } catch {}

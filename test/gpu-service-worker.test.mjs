@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 import { FEX_GPU_ABI_VERSION, FEX_GPU_RING_MAGIC } from "../runtime/private-gpu/GpuImports.js";
 
@@ -1162,4 +1163,10 @@ test("GpuServiceWorker handles buffer_readback RPC and notifies ctrl with -38 wh
     globalThis.OffscreenCanvas = origOffscreen;
     globalThis.fetch = origFetch;
   }
+});
+
+test("GpuServiceWorker onSwapBuffers emits [fex-gpu-trace] for first 5 presents with canvas/bitmap/error info", async () => {
+  const src = fs.readFileSync(new URL("../runtime/private-gpu/GpuServiceWorker.js", import.meta.url), "utf8");
+  assert.match(src, /swapPresentTraceCount\s*<\s*5/);
+  assert.match(src, /\[fex-gpu-trace\] present#\$\{swapPresentTraceCount\} backend=\$\{backendLabel\} canvasSize=\$\{canvasSize\} bitmapSize=\$\{bitmapSize\} uncapturedErrorCount=\$\{uncapturedErrorCount\} lastUncapturedError=/);
 });

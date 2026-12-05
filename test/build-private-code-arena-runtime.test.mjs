@@ -1443,3 +1443,61 @@ test("build-private-code-arena-runtime.py routes gpuTrace, gpu_error, and gpu_tr
   assert.match(script, /message\.type === "gpu_error" \|\|\s*message\.type === "gpu_trace"/);
   assert.match(script, /case "gpu_error":\s*case "gpu_trace":/);
 });
+
+test("patch_compiled_index_js idempotently upgrades gpuServiceWorker gpuTrace and gpu_error/gpu_trace routing", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = '''    let gpuServiceWorker = null;
+    if (typeof Worker === "function") {
+        gpuServiceWorker = new Worker(new URL("./private-gpu/GpuServiceWorker.js", import.meta.url), {
+            type: "module",
+            name: "fex-gpu-service",
+        });
+        gpuServiceWorker.onmessage = ({ data: message }) => {
+            if (!message || typeof message !== "object")
+                return;
+            if (message.type === "wgsl_cache_put") {
+                void mainWgslCache.set(message.hash, message.wgsl);
+            }
+            else if (message.type === "gpu_backend_info" || message.type === "gpu_frame_bitmap") {
+                const sink = globalThis.__fexDisplaySink;
+                sink?.(message);
+            }
+        };
+    }
+                        case "gpu_backend_info":
+                        case "gpu_frame_bitmap": {
+                            const sink = globalThis.__fexDisplaySink;
+                            sink?.(message);
+                            break;
+                        }
+                        case "worker_exit": {
+                            break;
+                        }
+'''
+i1, ch1 = m.patch_compiled_index_js(stub)
+i2, ch2 = m.patch_compiled_index_js(i1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": i1 == i2,
+    "hasGpuTraceParam": 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in i1,
+    "hasInitMsg": 'gpuServiceWorker.postMessage({ type: "init", gpuTrace: gpuTraceEnabled })' in i1,
+    "hasOnmessageTrace": 'message.type === "gpu_error" || message.type === "gpu_trace"' in i1,
+    "hasSwitchError": 'case "gpu_error":' in i1,
+    "hasSwitchTrace": 'case "gpu_trace": {' in i1,
+}))
+`),
+  );
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.hasGpuTraceParam, true);
+  assert.equal(res.hasInitMsg, true);
+  assert.equal(res.hasOnmessageTrace, true);
+  assert.equal(res.hasSwitchError, true);
+  assert.equal(res.hasSwitchTrace, true);
+});
