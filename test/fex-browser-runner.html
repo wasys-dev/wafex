@@ -845,6 +845,10 @@ function setupDisplayBridge(
       } catch {}
     } else if (msg.type === "disp_surface_create") {
       seenWindowHandles.add(msg.handle);
+      if (msg.sharedInputRing) {
+        registerInputRing(msg.sharedInputRing);
+        updateInputStatus();
+      }
       if (compositor) {
         compositor.onSurfaceCreate(msg);
         maxConcurrentWindows = Math.max(maxConcurrentWindows, compositor.getWindowCount());
@@ -861,10 +865,6 @@ function setupDisplayBridge(
           canvas.width = msg.width;
           canvas.height = msg.height;
         }
-      }
-      if (msg.sharedInputRing) {
-        registerInputRing(msg.sharedInputRing);
-        updateInputStatus();
       }
       dispRoundPresents = 0;
       dispFirstPresentMs = 0;
