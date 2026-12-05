@@ -894,3 +894,50 @@ test("PersistentCodeCache re-hydrates from host at 32 and 128 misses when initia
 
   await cache.close();
 });
+
+test("PersistentCodeCache re-hydrates at 256 misses when ready settled late or initial retries returned empty", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const sharedModBytes = makeMod(5001);
+  const sharedHash = hashWasmBytes(sharedModBytes);
+
+  let releaseReady;
+  const readyGate = new Promise((resolve) => {
+    releaseReady = resolve;
+  });
+  let hostCalls = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 1024,
+    hydrateFromHost: async () => {
+      hostCalls += 1;
+      if (hostCalls === 1) {
+        await readyGate;
+        return { rows: [] };
+      }
+      return {
+        deltaRows: [{ hash: sharedHash, abiKey: "", bytes: sharedModBytes }],
+      };
+    },
+  });
+
+  // First 150 misses occur while ready is still pending (!readySettled)
+  for (let i = 0; i < 150; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  assert.equal(hostCalls, 1);
+
+  releaseReady();
+  await cache.ready;
+
+  // By miss 256, maybeRehydrateFromHost() triggers and absorbs sharedModBytes
+  for (let i = 150; i < 256; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(hostCalls, 2);
+  assert.ok(cache.getOrCompile(sharedModBytes) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().hits, 1);
+  assert.equal(cache.getStats().misses, 256);
+
+  await cache.close();
+});

@@ -909,12 +909,12 @@ export function createPersistentCodeCache({
       closed ||
       !readySettled ||
       rehydrateInFlight ||
-      rehydrateAttempts >= 2 ||
+      rehydrateAttempts >= 4 ||
       typeof hydrateFromHost !== "function"
     ) {
       return;
     }
-    if (misses !== 32 && misses !== 128) return;
+    if (misses !== 32 && misses !== 128 && (misses < 256 || (misses & 255) !== 0)) return;
     if (
       hydrateDebug.sharedBufferBytes > 0 &&
       hydrateDebug.skipReason !== "all_early_keys" &&
