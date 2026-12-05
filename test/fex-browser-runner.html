@@ -949,6 +949,8 @@ function setupDisplayBridge(
       gpuErrorCount = Math.max(gpuErrorCount + 1, Number(msg.count || 0) || 0);
       console.warn("[fex-gpu-error]", msg.message);
       updateGpuStatus(` presents=${gpuPresentCount}`);
+    } else if (msg.type === "gpu_trace") {
+      console.log("[fex-gpu-trace]", msg.line);
     }
   };
 }

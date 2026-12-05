@@ -1078,3 +1078,49 @@ test("GpuServiceWorker posts rate-limited gpu_error messages on uncapturederror 
     globalThis.fetch = origFetch;
   }
 });
+
+test("GpuServiceWorker init gpuTrace=true sets __fexGpuTrace and rate-limits gpu_trace posts at 200", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+  const origTrace = globalThis.__fexGpuTrace;
+  const origCb = globalThis.__fexGpuTraceCallback;
+
+  const posted = [];
+  globalThis.fetch = async () => ({ ok: false });
+  globalThis.OffscreenCanvas = undefined;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  globalThis.self = {
+    postMessage(msg) {
+      posted.push(msg);
+    },
+    close() {},
+    onmessage: null,
+  };
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w255trace=${Date.now()}`);
+    await globalThis.self.onmessage({ data: { type: "init", gpuTrace: true } });
+    assert.equal(globalThis.__fexGpuTrace, true);
+    assert.equal(typeof globalThis.__fexGpuTraceCallback, "function");
+
+    for (let i = 0; i < 210; i++) {
+      globalThis.__fexGpuTraceCallback(`line-${i}`);
+    }
+    const traces = posted.filter((m) => m.type === "gpu_trace");
+    assert.equal(traces.length, 200);
+    assert.equal(traces[0].line, "line-0");
+    assert.equal(traces[199].line, "line-199");
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    globalThis.__fexGpuTrace = origTrace;
+    globalThis.__fexGpuTraceCallback = origCb;
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+  }
+});
