@@ -76,6 +76,9 @@ RE_KV = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
 RE_FEX_SIGMASK = re.compile(
     r"\[fex-sigmask\]\s+lazy_skipped=(\d+)\s+strict_applied=(\d+)\s+lazy_applied=(\d+)\s+flushes=(\d+)\s+uncovered_bits=(0x[0-9a-fA-F]+|\d+)"
 )
+RE_WATCHDOG_PROC = re.compile(
+    r"\[WATCHDOG-PROC\s+t=(\d+)s\]\s+pid=(\d+)\s+ppid=(\d+)\s+comm=(.+?)\s+state=([^\s]+)\s+stime=(\d+)"
+)
 
 X64_SYSCALL_NAMES: dict[str, str] = {
     "0": "read",
@@ -404,6 +407,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     sigmask_lazy_applied = 0
     sigmask_flushes = 0
     sigmask_uncovered_mask = 0
+    watchdog_procs: list[dict[str, Any]] = []
     split_noop_launch_ts_ms: int | None = None
     split_noop_launch_ts_s: float | None = None
     split_noop_entry = False
@@ -663,6 +667,17 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             sigmask_flushes += int(m.group(4))
             raw_bits = m.group(5)
             sigmask_uncovered_mask |= int(raw_bits, 16) if raw_bits.startswith("0x") else int(raw_bits)
+        if m := RE_WATCHDOG_PROC.search(line):
+            watchdog_procs.append(
+                {
+                    "t_s": int(m.group(1)),
+                    "pid": int(m.group(2)),
+                    "ppid": int(m.group(3)),
+                    "comm": m.group(4).strip(),
+                    "state": m.group(5),
+                    "stime": int(m.group(6)),
+                }
+            )
         if m := RE_INPUT_PROBE_READY.search(line):
             input_ready_seen = True
             if input_ready_ts_s is None and ts_s is not None:
@@ -1416,6 +1431,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             else None
         ),
         "startup_split": startup_split_summary,
+        "watchdog_procs": watchdog_procs,
         "wasm_trap_count": wasm_trap_count,
         "wasm_traps": wasm_trap_frames,
         "jit_trap_count": jit_trap_count,
@@ -1585,6 +1601,8 @@ def _merge_summary_probes(report: dict[str, Any], data: dict[str, Any]) -> None:
             wp["mode"] = raw_wm.strip()
     if isinstance(data.get("sigmask"), dict) and report.get("sigmask") is None:
         report["sigmask"] = dict(data["sigmask"])
+    if isinstance(data.get("watchdog_procs"), list) and not report.get("watchdog_procs"):
+        report["watchdog_procs"] = list(data["watchdog_procs"])
 
 
 def _merge_companion_summary_json(report: dict[str, Any], log_path: Path) -> None:
@@ -2389,6 +2407,18 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"flushes=`{sm.get('flushes')}`, uncovered_bits=`{sm.get('uncovered_bits')}`, "
             f"skip_rate_pct=`{sm.get('skip_rate_pct')}%`",
         ]
+    if report.get("watchdog_procs"):
+        wprocs = report["watchdog_procs"]
+        lines += [
+            "",
+            f"### `[WATCHDOG-PROC]` Stall Live Processes ({len(wprocs)})",
+            "| t_s | pid | ppid | comm | state | stime |",
+            "| ---: | ---: | ---: | --- | --- | ---: |",
+        ]
+        for wp_proc in wprocs:
+            lines.append(
+                f"| {wp_proc['t_s']} | {wp_proc['pid']} | {wp_proc['ppid']} | `{wp_proc['comm']}` | `{wp_proc['state']}` | {wp_proc['stime']} |"
+            )
     if report.get("startup_split"):
         sp = report["startup_split"]
         lines += [
