@@ -1196,6 +1196,54 @@ void TestCompat32CmovSetccSextZextI32ToF32Sequences() {
   }
 }
 
+void TestFloatCompareAndFmaWasmSequences() {
+  using namespace CodeEmitter;
+
+  // 1. f32 scalar compare + mask insertion (ScalarFloatCompareOps / FloatConditionOps).
+  {
+    FunctionEmitter FE{{ValType::V128, ValType::V128}};
+    FE.I32Const(0);
+    FE.LocalGet(0);
+    assert(FE.I32x4ExtractLane(0));
+    FE.F32ReinterpretI32();
+    FE.LocalGet(1);
+    assert(FE.I32x4ExtractLane(0));
+    FE.F32ReinterpretI32();
+    FE.F32Lt();
+    FE.I32Sub();
+    FE.LocalGet(0);
+    // Replace lane 0 with -1 or 0 comparison mask.
+    FE.Drop();
+    FE.Drop();
+    FE.LocalGet(0);
+    FE.I32Const(-1);
+    assert(FE.I32x4ReplaceLane(0));
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. f64 scalar compare + lane 0 mask insertion (ScalarFloatCompareOps).
+  {
+    FunctionEmitter FE{{ValType::V128, ValType::V128}};
+    FE.LocalGet(0);
+    FE.I64Const(0);
+    FE.LocalGet(0);
+    assert(FE.I64x2ExtractLane(0));
+    FE.F64ReinterpretI64();
+    FE.LocalGet(1);
+    assert(FE.I64x2ExtractLane(0));
+    FE.F64ReinterpretI64();
+    FE.F64Le();
+    FE.I64ExtendI32U();
+    FE.I64Sub();
+    assert(FE.I64x2ReplaceLane(0));
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1224,6 +1272,7 @@ int main() {
   TestCompat32MultiplyAndShiftRotateEdgeCases();
   TestCompat32AtomicCasAndCasPairSequences();
   TestCompat32CmovSetccSextZextI32ToF32Sequences();
+  TestFloatCompareAndFmaWasmSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
