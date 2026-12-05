@@ -1078,15 +1078,28 @@ const mainWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");''',
     typeof SharedArrayBuffer === "function" &&
     typeof (globalThis as { process?: { getBuiltinModule?: unknown } }).process?.getBuiltinModule !== "function"
   ) {
-    gpuServiceWorker = new Worker(new URL("./private-gpu/GpuServiceWorker.js", import.meta.url), {
+    const gpuTraceEnabled = Boolean((globalThis as { __fexGpuTrace?: unknown }).__fexGpuTrace);
+    const gpuWorkerUrl = new URL("./private-gpu/GpuServiceWorker.js", import.meta.url);
+    if (gpuTraceEnabled) {
+      gpuWorkerUrl.searchParams.set("gpuTrace", "1");
+    }
+    gpuServiceWorker = new Worker(gpuWorkerUrl, {
       type: "module",
       name: "fex-gpu-service",
     });
+    try {
+      gpuServiceWorker.postMessage({ type: "init", gpuTrace: gpuTraceEnabled });
+    } catch {}
     gpuServiceWorker.onmessage = ({ data: message }) => {
       if (!message || typeof message !== "object") return;
       if (message.type === "wgsl_cache_put") {
         void mainWgslCache.set(message.hash, message.wgsl);
-      } else if (message.type === "gpu_backend_info" || message.type === "gpu_frame_bitmap") {
+      } else if (
+        message.type === "gpu_backend_info" ||
+        message.type === "gpu_frame_bitmap" ||
+        message.type === "gpu_error" ||
+        message.type === "gpu_trace"
+      ) {
         const sink = (globalThis as { __fexDisplaySink?: (msg: unknown) => void }).__fexDisplaySink;
         sink?.(message);
       }
@@ -1128,7 +1141,9 @@ const mainWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");''',
               break;
             }
             case "gpu_backend_info":
-            case "gpu_frame_bitmap": {
+            case "gpu_frame_bitmap":
+            case "gpu_error":
+            case "gpu_trace": {
               const sink = (globalThis as { __fexDisplaySink?: (msg: unknown) => void }).__fexDisplaySink;
               sink?.(message);
               break;

@@ -10047,11 +10047,13 @@ test("VulkanWebGPUExecutor handles d3d11-minigame color-only BGRA8 clear, non-in
   ex.destroy();
 });
 
-test("VulkanWebGPUExecutor VK_QUEUE_PRESENT falls back to dirty swapchain image and blits if copyTextureToTexture throws", () => {
+test("VulkanWebGPUExecutor VK_QUEUE_PRESENT enforces strict swapchain image identity and blits if copyTextureToTexture throws", () => {
   const copyCalls = [];
   const blitPasses = [];
+  let shouldThrowCopy = false;
+  let nextTexId = 1;
   const mockDev = {
-    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createTexture: (desc) => ({ id: nextTexId++, ...desc, createView: () => ({}), destroy: () => {} }),
     createBuffer: (desc) => ({ ...desc, destroy: () => {} }),
     createShaderModule: () => ({}),
     createPipelineLayout: () => ({}),
@@ -10073,8 +10075,10 @@ test("VulkanWebGPUExecutor VK_QUEUE_PRESENT falls back to dirty swapchain image 
         };
       },
       copyTextureToTexture: (src, dst, size) => {
-        copyCalls.push({ src, dst, size });
-        throw new Error("copyTextureToTexture rejected");
+        copyCalls.push({ srcTex: src.texture, dst, size });
+        if (shouldThrowCopy) {
+          throw new Error("copyTextureToTexture rejected");
+        }
       },
       finish: () => ({}),
     }),
@@ -10092,16 +10096,96 @@ test("VulkanWebGPUExecutor VK_QUEUE_PRESENT falls back to dirty swapchain image 
     format: "bgra8unorm",
   });
 
-  // Swapchain 1 has images 2 (slot 0) and 3 (slot 1). Clear image 3 (slot 1), then present slot 0 without explicit srcImageId.
+  // Swapchain 1 has images 2 (slot 0) and 3 (slot 1).
   ex.executeBatch([
     { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 640, height: 480, format: 44, minImageCount: 2 },
-    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 3, r: 0.2, g: 0.4, b: 0.6, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 2, r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 3, r: 0.0, g: 0.0, b: 1.0, a: 1.0 },
     { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
   ]);
-
   assert.equal(copyCalls.length, 1);
-  assert.ok(blitPasses.length >= 1, "expected blit fallback when copyTextureToTexture throws");
+  assert.equal(copyCalls[0].srcTex, ex.state.images.get(2));
+  assert.equal(ex.state.imageMeta.get(2).dirty, false);
+  assert.equal(ex.state.imageMeta.get(3).dirty, true);
+
+  // Present slot 1 -> presents image 3 (Blue).
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 1, dispHandle: 1 },
+  ]);
+  assert.equal(copyCalls.length, 2);
+  assert.equal(copyCalls[1].srcTex, ex.state.images.get(3));
   assert.equal(ex.state.imageMeta.get(3).dirty, false);
+
+  // Dirty slot 1 (image 3), then present unwritten slot 0 -> must NOT steal slot 1.
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 3, r: 0.0, g: 1.0, b: 0.0, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
+  ]);
+  assert.equal(copyCalls.length, 2);
+  assert.equal(ex.state.imageMeta.get(3).dirty, true);
+
+  // When copyTextureToTexture throws on a dirty slot, fallback to blitTextureToTarget.
+  shouldThrowCopy = true;
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 2, r: 0.2, g: 0.4, b: 0.6, a: 1.0 },
+    { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
+  ]);
+  assert.equal(copyCalls.length, 3);
+  assert.ok(blitPasses.length >= 1, "expected blit fallback when copyTextureToTexture throws");
+  assert.equal(ex.state.imageMeta.get(2).dirty, false);
+  ex.destroy();
+});
+
+test("VulkanWebGPUExecutor readBuffer copies GPU buffer via staging buffer and returns Uint8Array", async () => {
+  const copyBufCalls = [];
+  const stagingBytes = new Uint8Array([11, 22, 33, 44]);
+  let stagingUnmapped = false;
+  let stagingDestroyed = false;
+  const mockDev = {
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createBuffer: (desc) => {
+      if ((desc.usage & 0x0001) !== 0) {
+        return {
+          ...desc,
+          mapAsync: async () => {},
+          getMappedRange: (off, len) => stagingBytes.buffer.slice(off, off + len),
+          unmap: () => { stagingUnmapped = true; },
+          destroy: () => { stagingDestroyed = true; },
+        };
+      }
+      return { ...desc, destroy: () => {} };
+    },
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: (desc) => ({ ...desc }),
+    queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+    createCommandEncoder: () => ({
+      copyBufferToBuffer: (src, srcOff, dst, dstOff, size) => {
+        copyBufCalls.push({ src, srcOff, dst, dstOff, size });
+      },
+      finish: () => ({}),
+    }),
+  };
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas: { width: 0, height: 0 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+    format: "bgra8unorm",
+  });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 16, usage: 0x80 },
+  ]);
+  const bytes = await ex.readBuffer(10, 4, 4);
+  assert.equal(copyBufCalls.length, 1);
+  assert.equal(copyBufCalls[0].srcOff, 4);
+  assert.equal(copyBufCalls[0].size, 4);
+  assert.deepEqual(Array.from(bytes), [11, 22, 33, 44]);
+  assert.equal(stagingUnmapped, true);
+  assert.equal(stagingDestroyed, true);
+  assert.equal(await ex.readBuffer(999, 0, 4), null);
   ex.destroy();
 });
 
