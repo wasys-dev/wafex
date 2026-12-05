@@ -82,7 +82,14 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
+bool GuestPointerFits(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
+}
+
 std::uint64_t CopyTimeStructToGuest(std::uint64_t Address, const void* Value, std::size_t Size) noexcept {
+  if (!GuestPointerFits(Address, Size)) {
+    return ErrorResult(EFAULT);
+  }
   const int Error = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, Size);
   return Error == 0 ? 0 : ErrorResult(Error);
 }
@@ -301,8 +308,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTimes32(FEXCore::Cor
   if (GuestTms != 0) {
     const LinuxX86Tms32 GuestValue {NarrowGuestClock(HostTms.tms_utime), NarrowGuestClock(HostTms.tms_stime),
                                     NarrowGuestClock(HostTms.tms_cutime), NarrowGuestClock(HostTms.tms_cstime)};
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTms)), &GuestValue, sizeof(GuestValue)) != 0) {
-      return ErrorResult(EFAULT);
+    const std::uint64_t CopyResult = CopyTimeStructToGuest(GuestTms, &GuestValue, sizeof(GuestValue));
+    if (CopyResult != 0) {
+      return CopyResult;
     }
   }
 

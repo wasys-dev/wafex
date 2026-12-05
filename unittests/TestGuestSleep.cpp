@@ -135,5 +135,17 @@ int main() {
                                       UINTPTR_MAX - 3) == 0);
   assert(RefreshCalls == 8);
 
+  // Relative 0-duration sleep with valid GuestRemaining succeeds without clobbering.
+  timespec Rem64 {.tv_sec = 7, .tv_nsec = 9};
+  struct {
+    std::int32_t Seconds;
+    std::int32_t Nanoseconds;
+  } Rem32 {.Seconds = 7, .Nanoseconds = 9};
+  assert(FEXWasmGuestNanosleep(&Frame, reinterpret_cast<std::uintptr_t>(&ZeroReq), reinterpret_cast<std::uintptr_t>(&Rem64)) == 0);
+  assert(FEXWasmGuestNanosleep32(&Frame, reinterpret_cast<std::uintptr_t>(&ZeroReq32), reinterpret_cast<std::uintptr_t>(&Rem32)) == 0);
+  assert(Rem64.tv_sec == 7 && Rem64.tv_nsec == 9);
+  assert(Rem32.Seconds == 7 && Rem32.Nanoseconds == 9);
+  assert(RefreshCalls == 10);
+
   return 0;
 }
