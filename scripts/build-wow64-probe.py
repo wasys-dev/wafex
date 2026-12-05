@@ -188,20 +188,71 @@ typedef struct {
   DXGI_SAMPLE_DESC SampleDesc; UINT Usage; UINT BindFlags; UINT CPUAccessFlags; UINT MiscFlags;
 } D3D11_TEXTURE2D_DESC;
 typedef struct { void* pData; UINT RowPitch; UINT DepthPitch; } D3D11_MAPPED_SUBRESOURCE;
+typedef struct {
+  LPCSTR SemanticName;
+  UINT SemanticIndex;
+  UINT Format;
+  UINT InputSlot;
+  UINT AlignedByteOffset;
+  UINT InputSlotClass;
+  UINT InstanceDataStepRate;
+} D3D11_INPUT_ELEMENT_DESC;
+typedef struct {
+  UINT ByteWidth;
+  UINT Usage;
+  UINT BindFlags;
+  UINT CPUAccessFlags;
+  UINT MiscFlags;
+  UINT StructureByteStride;
+} D3D11_BUFFER_DESC;
+typedef struct {
+  const void* pSysMem;
+  UINT SysMemPitch;
+  UINT SysMemSlicePitch;
+} D3D11_SUBRESOURCE_DATA;
+typedef struct {
+  float TopLeftX;
+  float TopLeftY;
+  float Width;
+  float Height;
+  float MinDepth;
+  float MaxDepth;
+} D3D11_VIEWPORT;
+typedef struct {
+  float x, y;
+  float r, g, b, a;
+} TriangleVertex;
 
 typedef struct IDXGISwapChain IDXGISwapChain;
 typedef struct ID3D11Device ID3D11Device;
 typedef struct ID3D11DeviceContext ID3D11DeviceContext;
 typedef struct ID3D11Texture2D ID3D11Texture2D;
 typedef struct ID3D11RenderTargetView ID3D11RenderTargetView;
+typedef struct ID3D11VertexShader ID3D11VertexShader;
+typedef struct ID3D11PixelShader ID3D11PixelShader;
+typedef struct ID3D11InputLayout ID3D11InputLayout;
+typedef struct ID3D11Buffer ID3D11Buffer;
+typedef struct ID3DBlob ID3DBlob;
 
 typedef struct IUnknown32Vtbl {
   HRESULT (__stdcall *QueryInterface)(void*, const void*, void**);
   uint32_t (__stdcall *AddRef)(void*);
   uint32_t (__stdcall *Release)(void*);
 } IUnknown32Vtbl;
+typedef struct ID3DBlobVtbl {
+  HRESULT (__stdcall *QueryInterface)(ID3DBlob*, const void*, void**);
+  uint32_t (__stdcall *AddRef)(ID3DBlob*);
+  uint32_t (__stdcall *Release)(ID3DBlob*);
+  void* (__stdcall *GetBufferPointer)(ID3DBlob*);
+  uint32_t (__stdcall *GetBufferSize)(ID3DBlob*);
+} ID3DBlobVtbl;
+struct ID3DBlob { const ID3DBlobVtbl* lpVtbl; };
 struct ID3D11Texture2D { const IUnknown32Vtbl* lpVtbl; };
 struct ID3D11RenderTargetView { const IUnknown32Vtbl* lpVtbl; };
+struct ID3D11VertexShader { const IUnknown32Vtbl* lpVtbl; };
+struct ID3D11PixelShader { const IUnknown32Vtbl* lpVtbl; };
+struct ID3D11InputLayout { const IUnknown32Vtbl* lpVtbl; };
+struct ID3D11Buffer { const IUnknown32Vtbl* lpVtbl; };
 
 typedef struct IDXGISwapChainVtbl {
   HRESULT (__stdcall *QueryInterface)(IDXGISwapChain*, const GUID32*, void**);
@@ -217,13 +268,19 @@ typedef struct ID3D11DeviceVtbl {
   HRESULT (__stdcall *QueryInterface)(ID3D11Device*, const GUID32*, void**);
   uint32_t (__stdcall *AddRef)(ID3D11Device*);
   uint32_t (__stdcall *Release)(ID3D11Device*);
-  void* CreateBuffer;
+  HRESULT (__stdcall *CreateBuffer)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);
   void* CreateTexture1D;
   HRESULT (__stdcall *CreateTexture2D)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const void*, ID3D11Texture2D**);
   void* CreateTexture3D;
   void* CreateShaderResourceView;
   void* CreateUnorderedAccessView;
   HRESULT (__stdcall *CreateRenderTargetView)(ID3D11Device*, void* pResource, const void* pDesc, ID3D11RenderTargetView** ppRTView);
+  void* CreateDepthStencilView;
+  HRESULT (__stdcall *CreateInputLayout)(ID3D11Device*, const D3D11_INPUT_ELEMENT_DESC*, UINT, const void*, uint32_t, ID3D11InputLayout**);
+  HRESULT (__stdcall *CreateVertexShader)(ID3D11Device*, const void*, uint32_t, void*, ID3D11VertexShader**);
+  void* CreateGeometryShader;
+  void* CreateGeometryShaderWithStreamOutput;
+  HRESULT (__stdcall *CreatePixelShader)(ID3D11Device*, const void*, uint32_t, void*, ID3D11PixelShader**);
 } ID3D11DeviceVtbl;
 struct ID3D11Device { const ID3D11DeviceVtbl* lpVtbl; };
 
@@ -231,15 +288,42 @@ typedef struct ID3D11DeviceContextVtbl {
   HRESULT (__stdcall *QueryInterface)(ID3D11DeviceContext*, const GUID32*, void**);
   uint32_t (__stdcall *AddRef)(ID3D11DeviceContext*);
   uint32_t (__stdcall *Release)(ID3D11DeviceContext*);
-  void* s3_13[11];
+  void* s3_8[6];
+  void (__stdcall *PSSetShader)(ID3D11DeviceContext*, ID3D11PixelShader*, void* const*, UINT);
+  void* s10;
+  void (__stdcall *VSSetShader)(ID3D11DeviceContext*, ID3D11VertexShader*, void* const*, UINT);
+  void* s12;
+  void (__stdcall *Draw)(ID3D11DeviceContext*, UINT VertexCount, UINT StartVertexLocation);
   HRESULT (__stdcall *Map)(ID3D11DeviceContext*, void* pResource, UINT Subresource, UINT MapType, UINT MapFlags, D3D11_MAPPED_SUBRESOURCE* pMappedResource);
   void (__stdcall *Unmap)(ID3D11DeviceContext*, void* pResource, UINT Subresource);
-  void* s16_46[31];
+  void* s16;
+  void (__stdcall *IASetInputLayout)(ID3D11DeviceContext*, ID3D11InputLayout*);
+  void (__stdcall *IASetVertexBuffers)(ID3D11DeviceContext*, UINT, UINT, ID3D11Buffer* const*, const UINT*, const UINT*);
+  void* s19_23[5];
+  void (__stdcall *IASetPrimitiveTopology)(ID3D11DeviceContext*, UINT Topology);
+  void* s25_32[8];
+  void (__stdcall *OMSetRenderTargets)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, void*);
+  void* s34_43[10];
+  void (__stdcall *RSSetViewports)(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);
+  void* s45_46[2];
   void (__stdcall *CopyResource)(ID3D11DeviceContext*, void* pDstResource, void* pSrcResource);
   void* s48_49[2];
   void (__stdcall *ClearRenderTargetView)(ID3D11DeviceContext*, ID3D11RenderTargetView*, const float ColorRGBA[4]);
 } ID3D11DeviceContextVtbl;
 struct ID3D11DeviceContext { const ID3D11DeviceContextVtbl* lpVtbl; };
+
+typedef HRESULT (__stdcall *PFN_D3DCompile)(
+    const void* pSrcData,
+    uint32_t SrcDataSize,
+    const char* pSourceName,
+    const void* pDefines,
+    void* pInclude,
+    const char* pEntrypoint,
+    const char* pTarget,
+    UINT Flags1,
+    UINT Flags2,
+    ID3DBlob** ppCode,
+    ID3DBlob** ppErrorMsgs);
 
 typedef HRESULT (__stdcall *PFN_D3D11CreateDevice)(
     void* pAdapter,
@@ -498,13 +582,13 @@ void mainCRTStartup(void) {
   }
   {
     static const char hex[] = "0123456789ABCDEF";
-    char px_msg[45];
+    char px_msg[64];
     static const char pfx[] = "WOW64_D3D9_DRAW_PIXEL=0x";
     static const char mid[] = " CORNER=0x";
     int idx = 0;
-    for (int i = 0; i < 24; ++i) px_msg[idx++] = pfx[i];
+    for (int i = 0; i < (int)(sizeof(pfx) - 1); ++i) px_msg[idx++] = pfx[i];
     for (int s = 28; s >= 0; s -= 4) px_msg[idx++] = hex[(center >> s) & 0xFu];
-    for (int i = 0; i < 10; ++i) px_msg[idx++] = mid[i];
+    for (int i = 0; i < (int)(sizeof(mid) - 1); ++i) px_msg[idx++] = mid[i];
     for (int s = 28; s >= 0; s -= 4) px_msg[idx++] = hex[(corner >> s) & 0xFu];
     px_msg[idx++] = '\n';
     print_lit(px_msg, (DWORD)idx);
@@ -633,12 +717,112 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 7);
     ExitProcess(7);
   }
-#if WOW64_NO_DRAW
   static const float clear_color[4] = {16.0f / 255.0f, 32.0f / 255.0f, 64.0f / 255.0f, 1.0f};
-#else
-  static const float clear_color[4] = {0.125f, 0.875f, 0.25f, 1.0f};
-#endif
+  static const D3D11_VIEWPORT vp = {0.0f, 0.0f, 256.0f, 256.0f, 0.0f, 1.0f};
+  ctx->lpVtbl->OMSetRenderTargets(ctx, 1u, &rtv, NULL);
+  ctx->lpVtbl->RSSetViewports(ctx, 1u, &vp);
   ctx->lpVtbl->ClearRenderTargetView(ctx, rtv, clear_color);
+
+#if !WOW64_NO_DRAW
+  ID3D11VertexShader* vs = NULL;
+  ID3D11PixelShader* ps = NULL;
+  ID3D11InputLayout* input_layout = NULL;
+  ID3D11Buffer* vb = NULL;
+  {
+    HMODULE comp_mod = LoadLibraryA("d3dcompiler_47.dll");
+    PFN_D3DCompile pD3DCompile = comp_mod ? (PFN_D3DCompile)GetProcAddress(comp_mod, "D3DCompile") : NULL;
+    if (!pD3DCompile) {
+      static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=shaders\n";
+      print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+      TerminateProcess(GetCurrentProcess(), 12);
+      ExitProcess(12);
+    }
+    static const char vs_src[] =
+        "struct VSIn { float2 pos : POSITION; float4 col : COLOR; };\n"
+        "struct VSOut { float4 pos : SV_Position; float4 col : COLOR; };\n"
+        "VSOut main(VSIn i) {\n"
+        "  VSOut o;\n"
+        "  o.pos = float4(i.pos, 0.0, 1.0);\n"
+        "  o.col = i.col;\n"
+        "  return o;\n"
+        "}\n";
+    static const char ps_src[] =
+        "struct PSIn { float4 pos : SV_Position; float4 col : COLOR; };\n"
+        "float4 main(PSIn i) : SV_Target {\n"
+        "  return i.col;\n"
+        "}\n";
+    ID3DBlob* vs_blob = NULL;
+    ID3DBlob* ps_blob = NULL;
+    ID3DBlob* err_blob = NULL;
+    HRESULT shr = pD3DCompile(vs_src, (uint32_t)(sizeof(vs_src) - 1), "vs.hlsl", NULL, NULL, "main", "vs_4_0", 0u, 0u, &vs_blob, &err_blob);
+    if (err_blob) { err_blob->lpVtbl->Release(err_blob); err_blob = NULL; }
+    if (shr < 0 || !vs_blob) {
+      static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=shaders\n";
+      print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+      TerminateProcess(GetCurrentProcess(), 12);
+      ExitProcess(12);
+    }
+    shr = pD3DCompile(ps_src, (uint32_t)(sizeof(ps_src) - 1), "ps.hlsl", NULL, NULL, "main", "ps_4_0", 0u, 0u, &ps_blob, &err_blob);
+    if (err_blob) { err_blob->lpVtbl->Release(err_blob); err_blob = NULL; }
+    if (shr < 0 || !ps_blob) {
+      vs_blob->lpVtbl->Release(vs_blob);
+      static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=shaders\n";
+      print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+      TerminateProcess(GetCurrentProcess(), 12);
+      ExitProcess(12);
+    }
+    if (dev->lpVtbl->CreateVertexShader(dev, vs_blob->lpVtbl->GetBufferPointer(vs_blob), vs_blob->lpVtbl->GetBufferSize(vs_blob), NULL, &vs) < 0 || !vs ||
+        dev->lpVtbl->CreatePixelShader(dev, ps_blob->lpVtbl->GetBufferPointer(ps_blob), ps_blob->lpVtbl->GetBufferSize(ps_blob), NULL, &ps) < 0 || !ps) {
+      vs_blob->lpVtbl->Release(vs_blob);
+      ps_blob->lpVtbl->Release(ps_blob);
+      static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=shaders\n";
+      print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+      TerminateProcess(GetCurrentProcess(), 12);
+      ExitProcess(12);
+    }
+    static const D3D11_INPUT_ELEMENT_DESC layout_desc[2] = {
+        {"POSITION", 0u, 16u /* R32G32_FLOAT */, 0u, 0u, 0u, 0u},
+        {"COLOR", 0u, 2u /* R32G32B32A32_FLOAT */, 0u, 8u, 0u, 0u},
+    };
+    shr = dev->lpVtbl->CreateInputLayout(
+        dev, layout_desc, 2u, vs_blob->lpVtbl->GetBufferPointer(vs_blob), vs_blob->lpVtbl->GetBufferSize(vs_blob), &input_layout);
+    vs_blob->lpVtbl->Release(vs_blob);
+    ps_blob->lpVtbl->Release(ps_blob);
+    if (shr < 0 || !input_layout) {
+      static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=shaders\n";
+      print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+      TerminateProcess(GetCurrentProcess(), 12);
+      ExitProcess(12);
+    }
+    static const TriangleVertex verts[3] = {
+        {0.0f, 0.6875f, 1.0f, 0.0f, 0.0f, 1.0f},
+        {0.6875f, -0.6875f, 0.0f, 1.0f, 0.0f, 1.0f},
+        {-0.6875f, -0.6875f, 0.0f, 0.0f, 1.0f, 1.0f},
+    };
+    D3D11_BUFFER_DESC bd;
+    memset(&bd, 0, sizeof(bd));
+    bd.ByteWidth = sizeof(verts);
+    bd.Usage = 0u;
+    bd.BindFlags = 1u; /* D3D11_BIND_VERTEX_BUFFER */
+    D3D11_SUBRESOURCE_DATA init_data;
+    memset(&init_data, 0, sizeof(init_data));
+    init_data.pSysMem = verts;
+    if (dev->lpVtbl->CreateBuffer(dev, &bd, &init_data, &vb) < 0 || !vb) {
+      static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=shaders\n";
+      print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
+      TerminateProcess(GetCurrentProcess(), 12);
+      ExitProcess(12);
+    }
+    const UINT stride = sizeof(TriangleVertex);
+    const UINT offset = 0u;
+    ctx->lpVtbl->IASetInputLayout(ctx, input_layout);
+    ctx->lpVtbl->IASetVertexBuffers(ctx, 0u, 1u, &vb, &stride, &offset);
+    ctx->lpVtbl->IASetPrimitiveTopology(ctx, 4u /* D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST */);
+    ctx->lpVtbl->VSSetShader(ctx, vs, NULL, 0u);
+    ctx->lpVtbl->PSSetShader(ctx, ps, NULL, 0u);
+    ctx->lpVtbl->Draw(ctx, 3u, 0u);
+  }
+#endif
 
   D3D11_TEXTURE2D_DESC st_desc;
   memset(&st_desc, 0, sizeof(st_desc));
@@ -667,13 +851,14 @@ void mainCRTStartup(void) {
     ExitProcess(9);
   }
   const uint8_t* rows = (const uint8_t*)mapped.pData;
+  uint32_t corner = *(const uint32_t*)(rows + 4u * mapped.RowPitch + 4u * 4u);
   uint32_t center = *(const uint32_t*)(rows + 128u * mapped.RowPitch + 128u * 4u);
   ctx->lpVtbl->Unmap(ctx, staging, 0u);
   staging->lpVtbl->Release(staging);
 #if WOW64_NO_DRAW
-  if ((center & 0x00FFFFFFu) == 0u || ((center >> 8) & 0xFFu) >= 0x40u) {
+  if ((center & 0x00FFFFFFu) != (corner & 0x00FFFFFFu)) {
 #else
-  if ((center & 0x00FFFFFFu) == 0u || ((center >> 8) & 0xFFu) < 0xC0u) {
+  if ((center & 0x00FFFFFFu) == 0u || (center & 0x00FFFFFFu) == (corner & 0x00FFFFFFu)) {
 #endif
     static const char fail_msg[] = "WOW64_D3D11_DRAW_FAIL=pixel\n";
     print_lit(fail_msg, (DWORD)(sizeof(fail_msg) - 1));
@@ -682,11 +867,14 @@ void mainCRTStartup(void) {
   }
   {
     static const char hex[] = "0123456789ABCDEF";
-    char px_msg[33];
+    char px_msg[64];
     static const char pfx[] = "WOW64_D3D11_DRAW_PIXEL=0x";
+    static const char mid[] = " CORNER=0x";
     int idx = 0;
-    for (int i = 0; i < 25; ++i) px_msg[idx++] = pfx[i];
+    for (int i = 0; i < (int)(sizeof(pfx) - 1); ++i) px_msg[idx++] = pfx[i];
     for (int s = 28; s >= 0; s -= 4) px_msg[idx++] = hex[(center >> s) & 0xFu];
+    for (int i = 0; i < (int)(sizeof(mid) - 1); ++i) px_msg[idx++] = mid[i];
+    for (int s = 28; s >= 0; s -= 4) px_msg[idx++] = hex[(corner >> s) & 0xFu];
     px_msg[idx++] = '\n';
     print_lit(px_msg, (DWORD)idx);
   }
@@ -700,6 +888,12 @@ void mainCRTStartup(void) {
   print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
 #if WOW64_HOLD_MS > 0
   Sleep((DWORD)WOW64_HOLD_MS);
+#endif
+#if !WOW64_NO_DRAW
+  vb->lpVtbl->Release(vb);
+  input_layout->lpVtbl->Release(input_layout);
+  ps->lpVtbl->Release(ps);
+  vs->lpVtbl->Release(vs);
 #endif
   rtv->lpVtbl->Release(rtv);
   backbuf->lpVtbl->Release(backbuf);

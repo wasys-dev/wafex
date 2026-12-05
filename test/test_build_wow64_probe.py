@@ -142,6 +142,15 @@ class BuildWow64ProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Expected PE32 optional magic 0x010b"):
             MOD.verify_pe32_header(bytes(make_pe(0x014C, 0x020B)))
 
+    def test_draw_probes_fix_stack_overflow_and_d3d11_uses_real_triangle_draw(self) -> None:
+        src = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("char px_msg[45]", src)
+        self.assertNotIn("char px_msg[33]", src)
+        self.assertEqual(src.count("char px_msg[64];"), 2)
+        self.assertIn('static const char mid[] = " CORNER=0x";', src)
+        self.assertIn("ctx->lpVtbl->Draw(ctx, 3u, 0u);", src)
+        self.assertIn("WOW64_D3D11_DRAW_FAIL=shaders\\n", src)
+
 
 if __name__ == "__main__":
     unittest.main()
