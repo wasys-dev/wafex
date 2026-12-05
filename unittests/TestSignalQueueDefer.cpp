@@ -169,6 +169,25 @@ int main() {
                        RelPath);
         }
       }
+
+      // SignalDelivery.cpp HostSignalMaskScope invalidates on entry and notes EntryMask on exit.
+      {
+        const std::string DeliveryPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/SignalDelivery.cpp";
+        FILE* DeliveryFP = std::fopen(DeliveryPath.c_str(), "rb");
+        Ok &= Expect(DeliveryFP != nullptr, "open SignalDelivery.cpp");
+        if (DeliveryFP != nullptr) {
+          std::string DeliverySrc;
+          char Buf[4096];
+          while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), DeliveryFP)) {
+            DeliverySrc.append(Buf, N);
+          }
+          std::fclose(DeliveryFP);
+          Ok &= Expect(DeliverySrc.find("FEXWasmInvalidateHostSignalMaskCache();") != std::string::npos,
+                       "SignalDelivery.cpp HostSignalMaskScope invalidates cache on entry");
+          Ok &= Expect(DeliverySrc.find("FEXWasmNoteAppliedHostSignalMask(EntryMask);") != std::string::npos,
+                       "SignalDelivery.cpp HostSignalMaskScope notes EntryMask on exit");
+        }
+      }
     }
   }
 
