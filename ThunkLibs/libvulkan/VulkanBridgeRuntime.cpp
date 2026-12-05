@@ -417,6 +417,8 @@ struct VkImage_T {
   uint32_t format = 0;
   VkDeviceMemory bound_memory = nullptr;
   VkDeviceSize bound_offset = 0;
+  bool gpu_written = false;
+  uint32_t readback_buffer_id = 0;
 };
 
 struct VkImageView_T {
@@ -1232,6 +1234,45 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
     const uint64_t dst_ptr =
         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(memory->data.data() + start));
     (void)fex_gpu_buffer_readback(device->ctx_handle, buf->id, buf_off, dst_ptr, sz);
+  }
+  VkImage img = memory->bound_image;
+  if (img && img->id != 0 && (force_readback || img->gpu_written) &&
+      memory->bound_image_offset < memory->data.size()) {
+    const VkDeviceSize img_bytes =
+        static_cast<VkDeviceSize>(std::max<uint32_t>(1u, img->width)) *
+        static_cast<VkDeviceSize>(std::max<uint32_t>(1u, img->height)) * 4ull;
+    const VkDeviceSize img_end =
+        std::min<VkDeviceSize>(memory->data.size(), memory->bound_image_offset + img_bytes);
+    const VkDeviceSize start = std::max(mem_offset, memory->bound_image_offset);
+    const VkDeviceSize end = std::min(mem_end, img_end);
+    if (end > start) {
+      if (img->readback_buffer_id == 0u) {
+        img->readback_buffer_id = device->next_resource_id++;
+        FexGpuVkCmdCreateBuffer cb{};
+        cb.buffer_id = img->readback_buffer_id;
+        cb.device_id = device->id;
+        cb.size_bytes = img_bytes;
+        cb.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        device->Enqueue(FEX_GPU_VK_CMD_CREATE_BUFFER, cb);
+      }
+      FexGpuVkCmdCopyImageToBuffer cp{};
+      cp.src_image_id = img->id;
+      cp.dst_buffer_id = img->readback_buffer_id;
+      cp.dst_offset = 0u;
+      cp.bytes_per_row = std::max<uint32_t>(1u, img->width) * 4u;
+      cp.width = std::max<uint32_t>(1u, img->width);
+      cp.height = std::max<uint32_t>(1u, img->height);
+      cp.mip_level = 0u;
+      cp.array_layer = 0u;
+      device->Enqueue(FEX_GPU_VK_CMD_COPY_IMAGE_TO_BUFFER, cp);
+      if (device->SubmitLocked(FEX_GPU_SUBMIT_SYNC) >= 0) {
+        const uint64_t img_off = static_cast<uint64_t>(start - memory->bound_image_offset);
+        const uint32_t sz = static_cast<uint32_t>(end - start);
+        const uint64_t dst_ptr =
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(memory->data.data() + start));
+        (void)fex_gpu_buffer_readback(device->ctx_handle, img->readback_buffer_id, img_off, dst_ptr, sz);
+      }
+    }
   }
 }
 
@@ -4060,6 +4101,9 @@ void fex_vkCmdCopyImage(VkCommandBuffer commandBuffer, VkImage srcImage, uint32_
   if (!commandBuffer || !commandBuffer->recording || !pRegions) {
     return;
   }
+  if (dstImage) {
+    dstImage->gpu_written = true;
+  }
   for (uint32_t i = 0; i < regionCount; ++i) {
     FexGpuVkCmdCopyImage pkt{};
     pkt.src_image_id = srcImage ? srcImage->id : 0u;
@@ -4083,6 +4127,7 @@ void fex_vkCmdBlitImage(VkCommandBuffer commandBuffer, VkImage srcImage, uint32_
       regionCount == 0u || !pRegions) {
     return;
   }
+  dstImage->gpu_written = true;
   uint16_t flags = 0u;
   if (filter == 0u) {
     flags = 0u;
@@ -4608,6 +4653,7 @@ void fex_vkCmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image, uint
       rangeCount == 0u || !pRanges) {
     return;
   }
+  image->gpu_written = true;
   for (uint32_t i = 0; i < rangeCount; ++i) {
     const auto& r = pRanges[i];
     if (r.aspectMask != 0u && (r.aspectMask & 0x1u /* VK_IMAGE_ASPECT_COLOR_BIT */) == 0u) {
@@ -5244,6 +5290,9 @@ VkResult fex_vkGetFenceStatus(VkDevice device, VkFence fence) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   const VkResult rc = fence->signaled.load(std::memory_order_acquire) ? VK_SUCCESS : 1 /* VK_NOT_READY */;
+  if (rc == VK_SUCCESS) {
+    SyncDeviceCoherentReadbacks(device);
+  }
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> gfs_count{0};
     const uint32_t idx = gfs_count.fetch_add(1u, std::memory_order_relaxed);

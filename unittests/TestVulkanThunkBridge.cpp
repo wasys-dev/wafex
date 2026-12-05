@@ -3478,6 +3478,37 @@ int main() {
     CHECK(fex_vkQueueWaitIdle(queue9) == VK_SUCCESS);
     CHECK(g_readback_mock.calls == 2u);
 
+    // (c) fex_vkGetFenceStatus returning VK_SUCCESS triggers readback, and bound_image (vkCmdCopyImage) triggers readback
+    CHECK(fex_vkGetFenceStatus(dev9, fence) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 3u);
+
+    VkImage linear_img = nullptr;
+    CHECK(fex_vkCreateImage(dev9, &ici9, nullptr, &linear_img) == VK_SUCCESS && linear_img != nullptr);
+    VkDeviceMemory img_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev9, &cpu_mai, nullptr, &img_mem) == VK_SUCCESS);
+    CHECK(fex_vkBindImageMemory(dev9, linear_img, img_mem, 0u) == VK_SUCCESS);
+    void* img_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev9, img_mem, 0u, 64u, 0u, &img_ptr) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 3u);  // not yet gpu_written
+
+    VkCommandBuffer cmd3 = nullptr;
+    CHECK(fex_vkAllocateCommandBuffers(dev9, &cbai2, &cmd3) == VK_SUCCESS);
+    CHECK(fex_vkBeginCommandBuffer(cmd3, &cbbi2) == VK_SUCCESS);
+    VkImageCopy ic{};
+    ic.extent = {4u, 4u, 1u};
+    fex_vkCmdCopyImage(cmd3, tex_img9, 6u, linear_img, 7u, 1u, &ic);
+    CHECK(fex_vkEndCommandBuffer(cmd3) == VK_SUCCESS);
+
+    g_readback_mock.fill_byte = 0xEF;
+    CHECK(fex_vkGetFenceStatus(dev9, fence) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 5u);  // gpu_buf + linear_img
+    CHECK(static_cast<const uint8_t*>(img_ptr)[0] == 0xEF);
+    CHECK(static_cast<const uint8_t*>(img_ptr)[63] == 0xEF);
+
+    fex_vkUnmapMemory(dev9, img_mem);
+    fex_vkDestroyImage(dev9, linear_img, nullptr);
+    fex_vkFreeMemory(dev9, img_mem, nullptr);
+
     fex_vkDestroyCommandPool(dev9, pool2, nullptr);
     fex_vkDestroyFence(dev9, fence, nullptr);
     fex_vkUnmapMemory(dev9, gpu_mem);
