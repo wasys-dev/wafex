@@ -1310,3 +1310,80 @@ print(json.dumps({
   assert.equal(res.same, true);
   assert.equal(res.hasRehydrateRebuild, true);
 });
+
+test("PersistentCodeCache stuck on skipReason=all_early_keys (rowCount=128) ingests newly published packed rows once host count grows", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const packRows = (rows) => {
+    const enc = new TextEncoder();
+    const encoded = rows.map((r) => ({
+      hashBytes: enc.encode(r.hash),
+      bytes: r.bytes,
+    }));
+    let totalBytes = 16;
+    for (const r of encoded) {
+      totalBytes = (totalBytes + 12 + r.hashBytes.byteLength + r.bytes.byteLength + 3) & ~3;
+    }
+    const sab = new SharedArrayBuffer(totalBytes);
+    const dv = new DataView(sab);
+    const u8 = new Uint8Array(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, encoded.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of encoded) {
+      dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, r.bytes.byteLength, true);
+      off += 12;
+      u8.set(r.hashBytes, off);
+      off += r.hashBytes.byteLength;
+      u8.set(r.bytes, off);
+      off = (off + r.bytes.byteLength + 3) & ~3;
+    }
+    return sab;
+  };
+
+  const earlyMods = Array.from({ length: 128 }, (_, i) => makeMod(60000 + i));
+  const smallSab = packRows(earlyMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+  const grownMods = Array.from({ length: 640 }, (_, i) => makeMod(60000 + i));
+  const grownSab = packRows(grownMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+
+  let hostGrown = false;
+  const cache = createPersistentCodeCache({
+    maxEntries: 8192,
+    hydrateFromHost: async () => {
+      if (!hostGrown) {
+        return { sharedBuffer: smallSab, count: 128 };
+      }
+      return { sharedBuffer: grownSab, count: 640 };
+    },
+  });
+
+  // Pre-compile all 128 early keys before ready settles -> skipReason: "all_early_keys"
+  for (const b of earlyMods) {
+    cache.getOrCompile(b);
+  }
+  await cache.ready;
+  assert.equal(cache.getStats().hydrateDebug.skipReason, "all_early_keys");
+  assert.equal(cache.getStats().hydrateDebug.rowCount, 128);
+  assert.equal(cache.getStats().hydratedEntries, 0);
+
+  // Host grows to 640 packed rows; at 256 misses rehydration pulls 512+ new entries
+  hostGrown = true;
+  for (let i = 0; i < 128; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const st = cache.getStats();
+  assert.equal(st.rehydrateHits > 0, true);
+  assert.equal(st.hydratedEntries >= 512, true);
+  assert.equal(st.hydrateDebug.skipReason, null);
+  assert.equal(st.hydrateDebug.rowCount, 640);
+  assert.ok(cache.getOrCompile(grownMods[500]) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().hits, 1);
+
+  await cache.close();
+});
