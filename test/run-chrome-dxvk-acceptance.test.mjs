@@ -5114,3 +5114,36 @@ print("MINIGAME_TWO_PHASE_OK")
   const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
   assert.match(out, /MINIGAME_TWO_PHASE_OK/);
 });
+
+test("run-chrome-dxvk-acceptance.py format_acceptance_table surfaces minigame_states/minigame_pixel_change and wow64 runtime_seconds>=1500", () => {
+  const py = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+tbl = mod.format_acceptance_table({
+    "ok": True,
+    "mode": "accept",
+    "profile": "d3d11-minigame",
+    "expect_negative": None,
+    "negative_matched": False,
+    "rounds_count": 1,
+    "gpu_presents": 3,
+    "failures": [],
+    "minigame_frame_states": ["s1", "s2"],
+    "minigame_pixel_change": True,
+    "rounds": [],
+})
+assert "minigame_states=2" in tbl, tbl
+assert "minigame_pixel_change=true" in tbl, tbl
+
+p = mod.build_parser()
+for wm in ("d3d9", "d3d9-draw", "d3d11", "d3d11-draw"):
+    a = p.parse_args(["--profile", "wow64-probe", "--wow64-mode", wm])
+    assert a.runtime_seconds >= 1500, (wm, a.runtime_seconds)
+print("MINIGAME_TABLE_AND_WOW64_RUNTIME_OK")
+`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert.match(out, /MINIGAME_TABLE_AND_WOW64_RUNTIME_OK/);
+});

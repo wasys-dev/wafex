@@ -1193,6 +1193,13 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             header += f" input_events={input_sum['events']}"
         if "state" in input_sum:
             header += f" input_state={input_sum['state']}"
+    if summary.get("profile") == "d3d11-minigame":
+        mg_states = summary.get("minigame_frame_states")
+        if isinstance(mg_states, list):
+            header += f" minigame_states={len(mg_states)}"
+        mg_px_chg = summary.get("minigame_pixel_change")
+        if isinstance(mg_px_chg, bool):
+            header += f" minigame_pixel_change={'true' if mg_px_chg else 'false'}"
     td = summary.get("timing_delta")
     if isinstance(td, dict) and td.get("app_s_delta") is not None:
         header += f" app_delta={td['app_s_delta']}s"
