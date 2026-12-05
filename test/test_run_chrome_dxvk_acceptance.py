@@ -1016,6 +1016,84 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             self.assertEqual(best["nonZero"], 650)
             self.assertTrue((Path(td) / "cap.round1.input_changed.png").is_file())
 
+    def test_minigame_input_changed_waits_for_hash_change_past_stale_present(self) -> None:
+        class StalePresentThenNewHashPage:
+            def __init__(self):
+                self.status_polls = 0
+                self.canvas_evals = 0
+
+            def evaluate(self, js):
+                if "#gpu-status" in js and "getImageData" not in js:
+                    self.status_polls += 1
+                    # Poll 1: presents=4 (pre-input queued frame, still hash r1); Poll 2: presents=5 (moved frame, hash ic2)
+                    presents = 4 if self.status_polls == 1 else 5
+                    return f"gpu=webgpu:swiftshader presents={presents} (640x480)"
+                self.canvas_evals += 1
+                if self.canvas_evals <= 3:
+                    return {"nonZero": 400, "sum": 8000, "uniq": 4, "hash": "r1", "presents": 3 if self.canvas_evals < 3 else 4, "gs": "presents=3"}
+                return {"nonZero": 700, "sum": 14000, "uniq": 5, "hash": "ic2", "presents": 5, "gs": "presents=5"}
+
+        with tempfile.TemporaryDirectory() as td:
+            cap_path = Path(td) / "cap.png"
+            captured_phases: set[tuple[int, str]] = set()
+            ready_presents_by_round: dict[int, int] = {}
+            ready_hashes_by_round: dict[int, str] = {}
+            clock = [0.0]
+            sleeps: list[float] = []
+
+            def fake_now() -> float:
+                return clock[0]
+
+            def fake_sleep(dt: float) -> None:
+                sleeps.append(dt)
+                clock[0] += dt
+
+            def fake_cap(p: Path) -> bool:
+                p.write_bytes(b"PNG")
+                return True
+
+            page = StalePresentThenNewHashPage()
+            lines = ["MINIGAME_READY_OK"]
+            best = MOD.maybe_capture_live_minigame_snapshot(
+                profile="d3d11-minigame",
+                done_count=0,
+                console_lines=lines,
+                round_console_start=0,
+                captured_phases=captured_phases,
+                best_canvas_stats=None,
+                page=page,
+                capture_png=cap_path,
+                captured_rounds={},
+                capture_canvas_png_fn=fake_cap,
+                ready_presents_by_round=ready_presents_by_round,
+                ready_hashes_by_round=ready_hashes_by_round,
+                now_fn=fake_now,
+                sleep_fn=fake_sleep,
+            )
+            self.assertEqual(ready_hashes_by_round[1], "r1")
+
+            lines.append("MINIGAME_INPUT_CHANGED_FRAME_OK")
+            best = MOD.maybe_capture_live_minigame_snapshot(
+                profile="d3d11-minigame",
+                done_count=0,
+                console_lines=lines,
+                round_console_start=0,
+                captured_phases=captured_phases,
+                best_canvas_stats=best,
+                page=page,
+                capture_png=cap_path,
+                captured_rounds={},
+                capture_canvas_png_fn=fake_cap,
+                ready_presents_by_round=ready_presents_by_round,
+                ready_hashes_by_round=ready_hashes_by_round,
+                now_fn=fake_now,
+                sleep_fn=fake_sleep,
+            )
+            self.assertEqual(page.status_polls, 2)
+            self.assertEqual(len(sleeps), 2)
+            self.assertEqual(best["hash"], "ic2")
+            self.assertEqual(best["presents"], 5)
+
     def test_minigame_exit_phase_resets_attempt_budget(self) -> None:
         from unittest import mock
 
