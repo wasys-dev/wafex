@@ -100,6 +100,7 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             "CreateRasterizerState",
             "RSSetState",
             "D3D11_CULL_NONE",
+            "Sleep(500);",
         ):
             self.assertIn(token, src_text)
         self.assertIn("#if MINIGAME_USE_D3DCOMPILE", src_text)
