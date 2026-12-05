@@ -838,3 +838,45 @@ print(json.dumps({
   assert.equal(res.hasModCount1024, true);
   assert.equal(res.hasPrecompileWeight2, true);
 });
+
+test("PersistentCodeCache re-hydrates from host at 64 misses when initial hydration was sparse or all_early_keys", async () => {
+  const { createPersistentCodeCache, hashWasmBytes } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+
+  const sharedBytesList = Array.from({ length: 10 }, (_, i) => makeMod(1000 + i));
+  const sharedCompiled = sharedBytesList.map((b) => [hashWasmBytes(b), new WebAssembly.Module(b)]);
+
+  let hostCalls = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 512,
+    hydrateFromHost: async () => {
+      hostCalls += 1;
+      if (hostCalls === 1) {
+        return { rows: [] };
+      }
+      return {
+        deltaRows: sharedBytesList.slice(0, 5).map((b) => ({ hash: hashWasmBytes(b), abiKey: "", bytes: b })),
+        compiledModules: sharedCompiled.slice(5),
+      };
+    },
+  });
+  await cache.ready;
+  assert.equal(hostCalls, 1);
+
+  for (let i = 0; i < 64; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(hostCalls, 2);
+
+  for (const b of sharedBytesList) {
+    assert.ok(cache.getOrCompile(b) instanceof WebAssembly.Module);
+  }
+  const st = cache.getStats();
+  assert.equal(st.hits, 10);
+  assert.equal(st.misses, 64);
+  assert.equal(st.sharedModuleHits, 5);
+  assert.equal(st.hydrateDebug.skipReason, null);
+
+  await cache.close();
+});

@@ -878,6 +878,65 @@ export function createPersistentCodeCache({
     return compiled;
   }
 
+  let readySettled = false;
+  let rehydrateInFlight = false;
+  let rehydrateAttempts = 0;
+
+  function applyHostResult(hostResult) {
+    if (!hostResult || closed) return 0;
+    if (Array.isArray(hostResult)) {
+      return hostResult.length > 0 ? hydrateIncremental({ deltaRows: hostResult }) : 0;
+    }
+    if (typeof hostResult === "object") {
+      const rowList =
+        Array.isArray(hostResult.deltaRows) && hostResult.deltaRows.length > 0
+          ? hostResult.deltaRows
+          : Array.isArray(hostResult.rows) && hostResult.rows.length > 0
+            ? hostResult.rows
+            : null;
+      return hydrateIncremental({
+        sharedBuffer: hostResult.sharedBuffer ?? null,
+        count: hostResult.count,
+        deltaRows: rowList,
+        compiledModules: hostResult.compiledModules ?? null,
+      });
+    }
+    return 0;
+  }
+
+  function maybeRehydrateFromHost() {
+    if (
+      closed ||
+      !readySettled ||
+      rehydrateInFlight ||
+      rehydrateAttempts >= 2 ||
+      typeof hydrateFromHost !== "function"
+    ) {
+      return;
+    }
+    if (misses !== 64 && misses !== 256) return;
+    if (
+      hydrateDebug.sharedBufferBytes > 0 &&
+      hydrateDebug.skipReason !== "all_early_keys" &&
+      (hydrateDebug.rowCount || 0) >= 512
+    ) {
+      return;
+    }
+    rehydrateInFlight = true;
+    rehydrateAttempts += 1;
+    void Promise.resolve()
+      .then(() => hydrateFromHost())
+      .then((res) => {
+        if (!closed) {
+          applyHostResult(res);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        rehydrateInFlight = false;
+      });
+  }
+
   const ready = (async () => {
     const hydrateStart = nowMs();
     if (typeof hydrateFromHost === "function") {
@@ -970,7 +1029,9 @@ export function createPersistentCodeCache({
       }
     });
     hydratedMs = Math.max(0, nowMs() - hydrateStart);
-  })();
+  })().finally(() => {
+    readySettled = true;
+  });
 
   function subRetainedBytes(entry) {
     if (entry && (entry.bytes || entry.packedU8)) {
@@ -1461,6 +1522,7 @@ export function createPersistentCodeCache({
       }
     }
     misses++;
+    maybeRehydrateFromHost();
     const isSab = typeof SharedArrayBuffer === "function" && bytes.buffer instanceof SharedArrayBuffer;
     const owned = takeOwnership && !isSab ? bytes : new Uint8Array(bytes);
     if (beforeCompile) {
@@ -1617,6 +1679,8 @@ export function createPersistentCodeCache({
     totalCompileMs = 0;
     lastCompileMs = 0;
     totalHashMs = 0;
+    rehydrateAttempts = 0;
+    rehydrateInFlight = false;
     sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
     lastIdleSweepMs = sampledNowMs;
     txEpoch += 1;
