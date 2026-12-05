@@ -359,6 +359,57 @@ def disable_heavy_autostart_services_text(sys_reg_text: str) -> tuple[str, int]:
         return sys_reg_text, 0
     return "\n".join(out_lines) + "\n", rewritten
 
+
+WINE_FONT_REGISTRY_SECTIONS = (
+    "[Software\\\\Wine\\\\Fonts\\\\External Fonts]",
+    "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Fonts]",
+    "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Fonts]",
+)
+
+
+def prune_wine_registry_fonts_text(
+    reg_text: str, *, minimal_fonts: bool = False
+) -> tuple[str, int]:
+    """Prune non-DejaVu Z:\\usr\\share\\{fonts,texmf} entries from Wine font registry sections."""
+    lines = reg_text.splitlines()
+    out_lines: list[str] = []
+    in_font_sec = False
+    removed = 0
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_font_sec = any(stripped.startswith(sec) for sec in WINE_FONT_REGISTRY_SECTIONS)
+            out_lines.append(line)
+            continue
+        if in_font_sec and stripped and not stripped.startswith("#"):
+            low = stripped.lower()
+            is_external_unix_font = (
+                "z:\\\\usr\\\\share\\\\fonts\\\\" in low
+                or "z:\\\\usr\\\\share\\\\texmf\\\\" in low
+                or "z:\\usr\\share\\fonts\\" in low
+                or "z:\\usr\\share\\texmf\\" in low
+            )
+            if is_external_unix_font:
+                if minimal_fonts:
+                    keep = (
+                        low.endswith('dejavu\\\\dejavusans.ttf"')
+                        or low.endswith('dejavu\\dejavusans.ttf"')
+                    )
+                else:
+                    keep = (
+                        "\\\\truetype\\\\dejavu\\\\" in low
+                        or "\\truetype\\dejavu\\" in low
+                    )
+                if not keep:
+                    removed += 1
+                    continue
+        out_lines.append(line)
+    if removed == 0:
+        return reg_text, 0
+    trailing_nl = "\n" if reg_text.endswith("\n") else ""
+    return "\n".join(out_lines) + trailing_nl, removed
+
+
 SIZE_RE = re.compile(r"\bSize:\s*(\d+)\b")
 MODE_RE = re.compile(r"\bMode:\s*([0-7]+)\b")
 
@@ -1324,6 +1375,7 @@ def main() -> None:
     removed_entries = []
     verified_entries = []
     fontconfig_cache_files: list[str] = []
+    pruned_registry_font_entries = 0
     pre_check_report = None
     wow64_staged_count = 0
     dxvk_x32_staged: list[str] = []
@@ -1544,13 +1596,14 @@ def main() -> None:
                 )
             has_user_reg = (
                 ext4_path_exists(out_path, WINE_USER_REG_TARGET)
-                if (fast_wine_x11 or audio_alsa)
+                if (fast_wine_x11 or fast_fontconfig or audio_alsa)
                 else False
             )
             if has_user_reg:
                 reg_host = tmp_dir / "user.reg"
                 dump_ext4_file(out_path, WINE_USER_REG_TARGET, reg_host)
                 updated_reg = reg_host.read_text(encoding="utf-8", errors="replace")
+                reg_changed = False
                 if fast_wine_x11:
                     updated_reg = set_user_reg_graphics_driver(updated_reg, "x11")
                     updated_reg, _ = strip_autorun_winemenubuilder_text(updated_reg)
@@ -1561,13 +1614,23 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "Wallpaper", "")
+                    reg_changed = True
+                if fast_fontconfig:
+                    updated_reg, user_font_removed = prune_wine_registry_fonts_text(
+                        updated_reg, minimal_fonts=minimal_fonts
+                    )
+                    pruned_registry_font_entries += user_font_removed
+                    if user_font_removed > 0:
+                        reg_changed = True
                 if audio_alsa:
                     updated_reg = set_user_reg_driver(updated_reg, "Audio", "alsa")
-                reg_host.write_text(updated_reg, encoding="utf-8")
-                verified_entries.append(
-                    write_and_verify_file(out_path, reg_host, WINE_USER_REG_TARGET, "0100644")
-                )
-            if (fast_wine_x11 or include_wow64) and ext4_path_exists(out_path, WINE_SYSTEM_REG_TARGET):
+                    reg_changed = True
+                if reg_changed:
+                    reg_host.write_text(updated_reg, encoding="utf-8")
+                    verified_entries.append(
+                        write_and_verify_file(out_path, reg_host, WINE_USER_REG_TARGET, "0100644")
+                    )
+            if (fast_wine_x11 or fast_fontconfig or include_wow64) and ext4_path_exists(out_path, WINE_SYSTEM_REG_TARGET):
                 sys_host = tmp_dir / "system.reg"
                 dump_ext4_file(out_path, WINE_SYSTEM_REG_TARGET, sys_host)
                 updated_sys = sys_host.read_text(encoding="utf-8", errors="replace")
@@ -1575,6 +1638,12 @@ def main() -> None:
                 if fast_wine_x11:
                     updated_sys, svc_changed = disable_heavy_autostart_services_text(updated_sys)
                     sys_changed += svc_changed
+                if fast_fontconfig:
+                    updated_sys, sys_font_removed = prune_wine_registry_fonts_text(
+                        updated_sys, minimal_fonts=minimal_fonts
+                    )
+                    pruned_registry_font_entries += sys_font_removed
+                    sys_changed += sys_font_removed
                 if include_wow64:
                     updated_sys, vk_changed = ensure_wow64_vulkan_drivers_text(updated_sys)
                     sys_changed += vk_changed
@@ -1723,6 +1792,7 @@ def main() -> None:
         "negativeMode": negative_mode,
         "fastFontconfig": fast_fontconfig,
         "minimalFonts": minimal_fonts,
+        "prunedRegistryFontEntries": pruned_registry_font_entries,
         "fontconfigCacheFiles": fontconfig_cache_files,
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),

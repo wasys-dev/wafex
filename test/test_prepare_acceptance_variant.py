@@ -354,6 +354,51 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn("--json-out points to a directory", res_json_dir.stderr)
             self.assertFalse(colliding_out.exists())
 
+    def test_prune_wine_registry_fonts_text(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("prep_var", SCRIPT_PATH)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        sample_reg = "\n".join([
+            "[Software\\\\Wine\\\\Fonts\\\\External Fonts] 1796350525",
+            "#time=1dd839553263770",
+            '"Arimo Bold (TrueType)"="Z:\\\\usr\\\\share\\\\fonts\\\\truetype\\\\croscore\\\\Arimo-Bold.ttf"',
+            '"Noto Sans (TrueType)"="Z:\\\\usr\\\\share\\\\fonts\\\\truetype\\\\noto\\\\NotoSans-Regular.ttf"',
+            '"TeX Gyre (OpenType)"="Z:\\\\usr\\\\share\\\\texmf\\\\fonts\\\\opentype\\\\public\\\\tex-gyre\\\\texgyrepagella-regular.otf"',
+            '"DejaVu Sans (TrueType)"="Z:\\\\usr\\\\share\\\\fonts\\\\truetype\\\\dejavu\\\\DejaVuSans.ttf"',
+            '"DejaVu Serif (TrueType)"="Z:\\\\usr\\\\share\\\\fonts\\\\truetype\\\\dejavu\\\\DejaVuSerif.ttf"',
+            "",
+            "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Fonts] 1796350525",
+            '"Courier"="coure.fon"',
+            '"MS Sans Serif"="sserife.fon"',
+            '"Arimo Bold (TrueType)"="Z:\\\\usr\\\\share\\\\fonts\\\\truetype\\\\croscore\\\\Arimo-Bold.ttf"',
+            '"DejaVu Sans (TrueType)"="Z:\\\\usr\\\\share\\\\fonts\\\\truetype\\\\dejavu\\\\DejaVuSans.ttf"',
+            '"DejaVu Sans Bold (TrueType)"="Z:\\\\usr\\\\share\\\\fonts\\\\truetype\\\\dejavu\\\\DejaVuSans-Bold.ttf"',
+            "",
+        ])
+
+        pruned_default, count_default = mod.prune_wine_registry_fonts_text(sample_reg, minimal_fonts=False)
+        self.assertEqual(count_default, 4)
+        self.assertNotIn("Arimo-Bold.ttf", pruned_default)
+        self.assertNotIn("NotoSans-Regular.ttf", pruned_default)
+        self.assertNotIn("texgyrepagella", pruned_default)
+        self.assertIn("coure.fon", pruned_default)
+        self.assertIn("sserife.fon", pruned_default)
+        self.assertIn("DejaVuSans.ttf", pruned_default)
+        self.assertIn("DejaVuSerif.ttf", pruned_default)
+        self.assertIn("DejaVuSans-Bold.ttf", pruned_default)
+
+        pruned_min, count_min = mod.prune_wine_registry_fonts_text(sample_reg, minimal_fonts=True)
+        self.assertEqual(count_min, 6)
+        self.assertNotIn("DejaVuSerif.ttf", pruned_min)
+        self.assertNotIn("DejaVuSans-Bold.ttf", pruned_min)
+        self.assertIn("coure.fon", pruned_min)
+        self.assertIn("sserife.fon", pruned_min)
+        self.assertIn("DejaVuSans.ttf", pruned_min)
+
 
 if __name__ == "__main__":
     unittest.main()
