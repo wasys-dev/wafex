@@ -427,7 +427,7 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            self.assertIn('export FEX_WASM_TRACE_SPIN="${FEX_WASM_TRACE_SPIN:-1}"', cat_res.stdout)
+            self.assertIn('case "${1:-}" in *explorer.exe*) export FEX_WASM_TRACE_SPIN=0 ;; *) export FEX_WASM_TRACE_SPIN=1 ;; esac', cat_res.stdout)
 
     def test_wow64_probe_d3d11_draw_include_wow64_fast_boot_stages_dxvk_x32_and_vulkan(self) -> None:
         import io

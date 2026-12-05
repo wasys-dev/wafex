@@ -640,6 +640,83 @@ static void dump_watchdog_stall_state(int elapsed, pid_t app_pid, pid_t exp_pid,
   closedir(pd);
 }
 
+static void dump_wow64_child_tids(int elapsed, pid_t app_pid) {
+  static struct {
+    int pid;
+    int tid;
+    unsigned long long stime;
+  } prev_wow64[64];
+  static int prev_wow64_count = 0;
+
+  DIR* pd = opendir("/proc");
+  if (!pd) return;
+  struct dirent* pe;
+  while ((pe = readdir(pd)) != NULL) {
+    if (pe->d_name[0] < '0' || pe->d_name[0] > '9') continue;
+    int pid = atoi(pe->d_name);
+    if (pid <= 0 || pid == (int)app_pid) continue;
+
+    char comm[64];
+    char st = '?';
+    int ppid = 0;
+    unsigned long long stime_v = 0;
+    char sp[300];
+    snprintf(sp, sizeof(sp), "/proc/%s/stat", pe->d_name);
+    if (!read_proc_stat_fields_ex(sp, &st, &ppid, comm, sizeof(comm), NULL, &stime_v, NULL, 0)) continue;
+
+    char cmd[512];
+    memset(cmd, 0, sizeof(cmd));
+    char cp[300];
+    snprintf(cp, sizeof(cp), "/proc/%s/cmdline", pe->d_name);
+    int cfd = open(cp, O_RDONLY);
+    if (cfd >= 0) {
+      ssize_t cn = read(cfd, cmd, sizeof(cmd) - 1);
+      close(cfd);
+      for (ssize_t i = 0; i < cn; ++i) {
+        if (cmd[i] == '\0') cmd[i] = ' ';
+      }
+    }
+    if (!strstr(comm, "wow64_probe") && !strstr(cmd, "wow64_probe.exe")) continue;
+
+    char tp[320];
+    snprintf(tp, sizeof(tp), "/proc/%d/task", pid);
+    DIR* td = opendir(tp);
+    if (!td) continue;
+    struct dirent* te;
+    while ((te = readdir(td)) != NULL) {
+      if (te->d_name[0] < '0' || te->d_name[0] > '9') continue;
+      int tid = atoi(te->d_name);
+      char tsp[360], tcomm[64];
+      char tst = '?';
+      int tppid = 0;
+      unsigned long long tstime = 0;
+      snprintf(tsp, sizeof(tsp), "/proc/%d/task/%s/stat", pid, te->d_name);
+      if (!read_proc_stat_fields_ex(tsp, &tst, &tppid, tcomm, sizeof(tcomm), NULL, &tstime, NULL, 0)) continue;
+
+      unsigned long long d_stime = 0;
+      int found = 0;
+      for (int i = 0; i < prev_wow64_count; ++i) {
+        if (prev_wow64[i].pid == pid && prev_wow64[i].tid == tid) {
+          d_stime = (tstime >= prev_wow64[i].stime) ? (tstime - prev_wow64[i].stime) : 0;
+          prev_wow64[i].stime = tstime;
+          found = 1;
+          break;
+        }
+      }
+      if (!found && prev_wow64_count < 64) {
+        prev_wow64[prev_wow64_count].pid = pid;
+        prev_wow64[prev_wow64_count].tid = tid;
+        prev_wow64[prev_wow64_count].stime = tstime;
+        prev_wow64_count++;
+      }
+      log_line("[WOW64-CHILD t=%ds] pid=%d tid=%d st=%c comm=%s stime=%llu d_stime=%llu",
+               elapsed, pid, tid, tst, tcomm[0] ? tcomm : "-", tstime, d_stime);
+    }
+    closedir(td);
+  }
+  closedir(pd);
+}
+
 static void dump_procs(int elapsed, pid_t app_pid) {
   DIR* d = opendir("/proc");
   if (!d) return;
@@ -1251,7 +1328,11 @@ int main(void) {
         close(sp_pipe[1]);
         setenv("DISPLAY", ":0", 1);
         unsetenv("WAYLAND_DISPLAY");
-        setenv("FEX_WASM_TRACE_SPIN", debug_mode ? "1" : "0", 1);
+        if (debug_mode) {
+          setenv("FEX_WASM_TRACE_SPIN", "1", 1);
+        } else {
+          setenv("FEX_WASM_TRACE_SPIN", "0", 0);
+        }
         setenv("FEX_VK_DEBUG", debug_mode ? "1" : "0", 1);
         setenv("DXVK_LOG_LEVEL", debug_mode ? "info" : "error", 0);
         setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
@@ -1366,7 +1447,11 @@ int main(void) {
     close(app_pipe[1]);
     setenv("DISPLAY", ":0", 1);
     unsetenv("WAYLAND_DISPLAY");
-    setenv("FEX_WASM_TRACE_SPIN", debug_mode ? "1" : "0", 1);
+    if (debug_mode) {
+      setenv("FEX_WASM_TRACE_SPIN", "1", 1);
+    } else {
+      setenv("FEX_WASM_TRACE_SPIN", "0", 0);
+    }
     setenv("FEX_VK_DEBUG", debug_mode ? "1" : "0", 1);
     if (strcmp(profile->name, "audio-probe") == 0) {
       setenv("FEX_ALSA_DEBUG", "1", 1);
@@ -1416,6 +1501,9 @@ int main(void) {
       unsigned long long mdstime = 0;
       int main_found = 0;
       dump_tids(elapsed, app_pid, &mst, &mstime, &mdstime, &main_found);
+      if (strcmp(profile->name, "wow64-probe") == 0) {
+        dump_wow64_child_tids(elapsed, app_pid);
+      }
       if (main_found && mdstime == 0) {
         app_zero_d_stime_streak++;
         if (app_zero_d_stime_streak >= 2 && !app_stall_watchdog_dumped) {

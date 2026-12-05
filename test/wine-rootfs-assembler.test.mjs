@@ -2276,7 +2276,7 @@ test("dxvk-guest-runner.c uses low-overhead default logging, wineserver -p prest
   const runnerSrc = fs.readFileSync(path.join(REPO_ROOT, "scripts/dxvk-guest-runner.c"), "utf8");
   assert.match(runnerSrc, /DXVK_RUNNER_DEBUG/);
   assert.match(runnerSrc, /setenv\("FEX_WL_DEBUG", debug_mode \? "1" : "0", 1\)/);
-  assert.match(runnerSrc, /setenv\("FEX_WASM_TRACE_SPIN", debug_mode \? "1" : "0", 1\)/);
+  assert.match(runnerSrc, /setenv\("FEX_WASM_TRACE_SPIN", "0", 0\)/);
   assert.match(runnerSrc, /setenv\("FEX_VK_DEBUG", debug_mode \? "1" : "0", 1\)/);
   assert.match(runnerSrc, /"-all,trace\+explorer"/);
   assert.match(runnerSrc, /execl\("\/usr\/lib\/wine\/wineserver64", "wineserver64", "-f", "-p"/);
