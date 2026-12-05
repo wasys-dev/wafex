@@ -192,6 +192,24 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(FmaIn.is_open());
     const std::string FmaSrc((std::istreambuf_iterator<char>(FmaIn)), std::istreambuf_iterator<char>());
     CHECK(FmaSrc.find("EmitFilterFusedFlagsByInstructionPriority(Function);") != std::string::npos);
+
+    // Verify ConditionalFlagOps / IntegerFloatOps / FloatIntegerOps Compat32 invariants.
+    std::ifstream CondFlagIn(RepoRoot + "Source/Interface/Core/JIT/ConditionalFlagOps.cpp");
+    CHECK(CondFlagIn.is_open());
+    const std::string CondFlagSrc((std::istreambuf_iterator<char>(CondFlagIn)), std::istreambuf_iterator<char>());
+    CHECK(CondFlagSrc.find("LowBitsMask(Width)") != std::string::npos);
+    CHECK(CondFlagSrc.find("FalseNZCV & 0xF") != std::string::npos);
+
+    std::ifstream IntFloatIn(RepoRoot + "Source/Interface/Core/JIT/IntegerFloatOps.cpp");
+    CHECK(IntFloatIn.is_open());
+    const std::string IntFloatSrc((std::istreambuf_iterator<char>(IntFloatIn)), std::istreambuf_iterator<char>());
+    CHECK(IntFloatSrc.find("Context.Function.I32WrapI64();") != std::string::npos);
+    CHECK(IntFloatSrc.find("Context.Function.I64ExtendI32S();") != std::string::npos);
+
+    std::ifstream FloatIntIn(RepoRoot + "Source/Interface/Core/JIT/FloatIntegerOps.cpp");
+    CHECK(FloatIntIn.is_open());
+    const std::string FloatIntSrc((std::istreambuf_iterator<char>(FloatIntIn)), std::istreambuf_iterator<char>());
+    CHECK(FloatIntSrc.find("Function.I64Const(INT64_C(0x80000000));") != std::string::npos);
   }
 
   // 5. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
