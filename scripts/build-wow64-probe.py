@@ -19,6 +19,7 @@ EXPORTS
   GetStdHandle@4
   GetTickCount@0
   LoadLibraryA@4
+  SetUnhandledExceptionFilter@4
   Sleep@4
   TerminateProcess@8
   WriteFile@20
@@ -85,7 +86,24 @@ __declspec(dllimport) HINSTANCE __stdcall GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) void* __stdcall GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
 __declspec(dllimport) DWORD __stdcall GetTickCount(void);
+typedef struct EXCEPTION_RECORD {
+  DWORD ExceptionCode;
+  DWORD ExceptionFlags;
+  struct EXCEPTION_RECORD* ExceptionRecord;
+  void* ExceptionAddress;
+  DWORD NumberParameters;
+  uintptr_t ExceptionInformation[15];
+} EXCEPTION_RECORD;
+
+typedef struct EXCEPTION_POINTERS {
+  EXCEPTION_RECORD* ExceptionRecord;
+  void* ContextRecord;
+} EXCEPTION_POINTERS;
+
+typedef int32_t (__stdcall *PFN_UnhandledExceptionFilter)(EXCEPTION_POINTERS*);
+
 __declspec(dllimport) HMODULE __stdcall LoadLibraryA(LPCSTR lpLibFileName);
+__declspec(dllimport) void* __stdcall SetUnhandledExceptionFilter(PFN_UnhandledExceptionFilter lpTopLevelExceptionFilter);
 __declspec(dllimport) void __stdcall Sleep(DWORD dwMilliseconds);
 __declspec(dllimport) BOOL __stdcall TerminateProcess(HANDLE hProcess, UINT uExitCode);
 __declspec(dllimport) BOOL __stdcall WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
@@ -512,6 +530,25 @@ static void print_stage(const char* prefix, size_t prefix_len, uint32_t dt_ms) {
   print_lit(buf, (DWORD)idx);
 }
 
+static int32_t __stdcall wow64_d3d11_draw_seh_filter(EXCEPTION_POINTERS* ep) {
+  static const char hex[] = "0123456789ABCDEF";
+  const uint32_t code = (ep && ep->ExceptionRecord) ? (uint32_t)ep->ExceptionRecord->ExceptionCode : 0u;
+  const uint32_t addr = (ep && ep->ExceptionRecord) ? (uint32_t)(uintptr_t)ep->ExceptionRecord->ExceptionAddress : 0u;
+  char buf[96];
+  size_t idx = 0;
+  static const char p1[] = "WOW64_D3D11_DRAW_FAIL=seh code=0x";
+  for (size_t i = 0; i < sizeof(p1) - 1; ++i) buf[idx++] = p1[i];
+  for (int s = 28; s >= 0; s -= 4) buf[idx++] = hex[(code >> s) & 0xFu];
+  static const char p2[] = " addr=0x";
+  for (size_t i = 0; i < sizeof(p2) - 1; ++i) buf[idx++] = p2[i];
+  for (int s = 28; s >= 0; s -= 4) buf[idx++] = hex[(addr >> s) & 0xFu];
+  buf[idx++] = '\n';
+  print_lit(buf, (DWORD)idx);
+  TerminateProcess(GetCurrentProcess(), 5);
+  ExitProcess(5);
+  return 1;
+}
+
 static void print_d3d11_create_device_stage(uint32_t dt_ms, int is_warp, uint32_t fl) {
   char buf[96];
   size_t idx = 0;
@@ -836,6 +873,7 @@ void mainCRTStartup(void) {
   static const char ok_msg[] = "WOW64_D3D11_PROBE_OK\n";
   print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
 #elif WOW64_D3D11_DRAW
+  SetUnhandledExceptionFilter(wow64_d3d11_draw_seh_filter);
   HINSTANCE hinst = GetModuleHandleA(NULL);
   const char* cls_name = "FexWow64D3D11DrawProbe";
   WNDCLASSEXA wc;
