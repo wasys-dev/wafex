@@ -67,6 +67,7 @@ export const FexGpuOpcode = Object.freeze({
 const EINVAL = 22;
 const ENOMEM = 12;
 const EBADF = 9;
+const ENOSYS = 38;
 const MAX_CTX_HANDLE = 0x7fffffff;
 
 function refreshSharedMemory(memory, endBytes) {
@@ -2053,6 +2054,76 @@ export function createGpuImports({
     return 0;
   }
 
+  function buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes) {
+    if (retired) return -EBADF;
+    const id = ctxHandle | 0;
+    const ctx = getContextFast(id);
+    if (!ctx) return -EBADF;
+
+    if (typeof activeBackend.readBuffer !== "function") {
+      return -ENOSYS;
+    }
+
+    if (
+      !Number.isSafeInteger(bufferId) ||
+      bufferId <= 0 ||
+      bufferId > 0xffffffff ||
+      typeof offset !== "bigint" ||
+      offset < 0n ||
+      typeof dstPtr !== "bigint" ||
+      dstPtr < 0n ||
+      !Number.isSafeInteger(sizeBytes) ||
+      sizeBytes < 0 ||
+      sizeBytes > 0xffffffff
+    ) {
+      return -EINVAL;
+    }
+
+    const offNum = Number(offset);
+    const dstAddr = Number(dstPtr);
+    const size = sizeBytes >>> 0;
+    if (!Number.isSafeInteger(offNum) || !Number.isSafeInteger(dstAddr)) {
+      return -EINVAL;
+    }
+    if (size === 0) {
+      return 0;
+    }
+
+    const ctxMemory = ctx.memory ?? memory;
+    if (!ctxMemory) return -EINVAL;
+    const buffer = refreshSharedMemory(ctxMemory, dstAddr + size);
+    if (!buffer || dstAddr > buffer.byteLength || size > buffer.byteLength - dstAddr) {
+      return -EINVAL;
+    }
+
+    let readBytes;
+    try {
+      readBytes = activeBackend.readBuffer(bufferId >>> 0, offNum, size, ctx);
+    } catch (err) {
+      console.warn("[fex-gpu-imports] readBuffer failed:", err?.message || String(err));
+      return -EINVAL;
+    }
+    if (!readBytes || typeof readBytes.then === "function") {
+      return -ENOSYS;
+    }
+    const view =
+      readBytes instanceof Uint8Array
+        ? readBytes
+        : ArrayBuffer.isView(readBytes)
+          ? new Uint8Array(readBytes.buffer, readBytes.byteOffset, readBytes.byteLength)
+          : readBytes instanceof ArrayBuffer
+            ? new Uint8Array(readBytes)
+            : null;
+    if (!view) {
+      return -ENOSYS;
+    }
+    const copyLen = Math.min(view.byteLength, size);
+    if (copyLen > 0) {
+      new Uint8Array(buffer, dstAddr, copyLen).set(copyLen === view.byteLength ? view : view.subarray(0, copyLen));
+    }
+    return 0;
+  }
+
   function retire() {
     if (retired) return;
     retired = true;
@@ -2093,6 +2164,7 @@ export function createGpuImports({
         context_create,
         context_destroy,
         submit,
+        buffer_readback,
       },
     },
     backend: activeBackend,
