@@ -1513,8 +1513,10 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         )
         self.assertTrue(pass_ok, pass_fails)
         self.assertTrue(pass_sum["ok"])
+        self.assertEqual(pass_sum.get("vk_readback"), "ok")
+        self.assertIn("vk_readback=ok", MOD.format_acceptance_table(pass_sum))
 
-        mismatch_ok, mismatch_fails, _ = MOD.evaluate_acceptance(
+        mismatch_ok, mismatch_fails, mismatch_sum = MOD.evaluate_acceptance(
             {
                 "result": "PASS",
                 "page_errors": [],
@@ -1538,6 +1540,40 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         )
         self.assertFalse(mismatch_ok)
         self.assertTrue(any("VK_READBACK_MISMATCH" in f for f in mismatch_fails), mismatch_fails)
+        self.assertEqual(mismatch_sum.get("vk_readback"), "mismatch")
+        self.assertIn("vk_readback=mismatch", MOD.format_acceptance_table(mismatch_sum))
+
+    def test_wineserver_mode_inferred_from_dxvk_wineserver_wasm64_and_table(self) -> None:
+        for val, expected in (("1", "wasm64"), ("0", "x86_64")):
+            ok, fails, summary = MOD.evaluate_acceptance(
+                {
+                    "result": "PASS",
+                    "page_errors": [],
+                    "rounds": [
+                        {
+                            "round": 1,
+                            "result": "PASS",
+                            "app_exit": 0,
+                            "markers": list(MOD.PROFILE_REQUIRED_MARKERS["startup-split"]),
+                            "gpu_presents_delta": 0,
+                            "machine_closed": True,
+                            "page_errors": [],
+                            "console_text": f"DXVK_WINESERVER_WASM64={val}\nSTARTUP_SPLIT_OK noop_ms=100 win_ms=200\n",
+                        }
+                    ],
+                },
+                required_markers=list(MOD.PROFILE_REQUIRED_MARKERS["startup-split"]),
+                require_gpu_presents=0,
+                mode="accept",
+                profile="startup-split",
+                wineserver_mode="auto",
+            )
+            self.assertTrue(ok, fails)
+            self.assertEqual(summary.get("wineserver_mode"), expected)
+            self.assertEqual(summary.get("wineserver"), {"mode": expected})
+            table = MOD.format_acceptance_table(summary)
+            self.assertIn(f"wineserver={expected}", table)
+            self.assertIn(f"wineserver_mode={expected}", table)
 
     def test_gpu_backend_live_mirroring_to_log_path(self) -> None:
         self.assertEqual(
