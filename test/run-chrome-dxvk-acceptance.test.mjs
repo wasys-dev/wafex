@@ -5077,3 +5077,40 @@ test("run-chrome-dxvk-acceptance.py preserves rolled-over early markers from str
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py d3d11-minigame CDP dispatch is two-phase (gameplay before Escape)", () => {
+  const py = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class FakeLocator:
+    def bounding_box(self):
+        return {"x": 0.0, "y": 0.0, "width": 640.0, "height": 480.0}
+class FakePage:
+    def evaluate(self, _s):
+        return {"ready": True, "selector": "#fex-display", "width": 640, "height": 480}
+    def locator(self, _s):
+        return FakeLocator()
+class FakeCDP:
+    def __init__(self):
+        self.events = []
+    def send(self, m, p):
+        self.events.append((m, p))
+
+cdp = FakeCDP()
+page = FakePage()
+assert mod.dispatch_input_probe_cdp(cdp, page, profile="d3d11-minigame", minigame_phase="gameplay") is True
+k1 = [p["key"] for m, p in cdp.events if m == "Input.dispatchKeyEvent" and p["type"] == "keyDown"]
+assert k1 == ["ArrowRight", "d"], k1
+
+cdp.events.clear()
+assert mod.dispatch_input_probe_cdp(cdp, page, profile="d3d11-minigame", minigame_phase="exit") is True
+k2 = [p["key"] for m, p in cdp.events if m == "Input.dispatchKeyEvent" and p["type"] == "keyDown"]
+assert k2 == ["Escape"], k2
+print("MINIGAME_TWO_PHASE_OK")
+`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert.match(out, /MINIGAME_TWO_PHASE_OK/);
+});

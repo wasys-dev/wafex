@@ -505,6 +505,7 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 2);
     ExitProcess(2);
   }
+  print_stage("WOW64_D3D9_STAGE=create_window", 30u, (uint32_t)(GetTickCount() - start_tick));
   HMODULE d3d9_mod = LoadLibraryA("d3d9.dll");
   if (!d3d9_mod) {
     print_hex_err("WOW64_D3D9_DRAW_ERR=", 20u, (uint32_t)GetLastError());
@@ -554,6 +555,7 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 6);
     ExitProcess(6);
   }
+  print_stage("WOW64_D3D9_STAGE=create_device", 30u, (uint32_t)(GetTickCount() - start_tick));
   dev->lpVtbl->SetRenderState(dev, 137u /* D3DRS_LIGHTING */, 0u);
   dev->lpVtbl->SetRenderState(dev, 22u /* D3DRS_CULLMODE */, 1u /* D3DCULL_NONE */);
   HRESULT op_hr = dev->lpVtbl->Clear(dev, 0u, NULL, 1u /* D3DCLEAR_TARGET */, 0xFF102040u, 1.0f, 0u);
@@ -663,6 +665,7 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 15);
     ExitProcess(15);
   }
+  print_stage("WOW64_D3D9_STAGE=present", 24u, (uint32_t)(GetTickCount() - start_tick));
   static const char ok_msg[] = "WOW64_D3D9_DRAW_OK\n";
   print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
 #if WOW64_HOLD_MS > 0
@@ -737,6 +740,7 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 2);
     ExitProcess(2);
   }
+  print_stage("WOW64_D3D11_STAGE=create_window", 31u, (uint32_t)(GetTickCount() - start_tick));
   HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
   if (!d3d11_mod) {
     print_hex_err("WOW64_D3D11_DRAW_ERR=", 21u, (uint32_t)GetLastError());
@@ -785,6 +789,7 @@ void mainCRTStartup(void) {
   }
   {
     print_stage("WOW64_D3D11_STAGE=createdev", 27u, (uint32_t)(GetTickCount() - start_tick));
+    print_stage("WOW64_D3D11_STAGE=create_device", 31u, (uint32_t)(GetTickCount() - start_tick));
   }
   static const GUID32 iid_tex2d = {0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}};
   ID3D11Texture2D* backbuf = NULL;
@@ -985,6 +990,7 @@ void mainCRTStartup(void) {
     TerminateProcess(GetCurrentProcess(), 11);
     ExitProcess(11);
   }
+  print_stage("WOW64_D3D11_STAGE=present", 25u, (uint32_t)(GetTickCount() - start_tick));
   static const char ok_msg[] = "WOW64_D3D11_DRAW_OK\n";
   print_lit(ok_msg, (DWORD)(sizeof(ok_msg) - 1));
 #if WOW64_HOLD_MS > 0

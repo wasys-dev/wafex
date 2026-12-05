@@ -2661,6 +2661,37 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("input_deltas: `dx:0.12,dy:0.00,dscore:0`", md)
         self.assertIn("pixel_change: `True` (samples: `1`)", md)
 
+    def test_startup_split_phase_breakdown_includes_pe_win_user32_load(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=10000",
+                    "[+ 10.500s] [fex-sample] tid=10 hits=3 dt_ms=300 mod=ntdll.dll",
+                    "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+                    "[+ 11.500s] [fex-sample] tid=10 hits=12 dt_ms=1400 mod=user32.dll",
+                    "[+ 11.700s] [fex-slow-sys] tid=10 sys=202 ms=950 mod=win32u.dll",
+                    "[+ 12.200s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                    "[+ 12.400s] [fex-sample] tid=10 hits=4 dt_ms=450 mod=gdi32.dll",
+                    "[+ 12.500s] [fex-slow-sys] tid=10 sys=47 ms=320 mod=user32.dll",
+                    "[+ 12.800s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                    "[+ 13.000s] [fex-sample] tid=10 hits=2 dt_ms=200 mod=win32u.dll",
+                    "[+ 13.200s] [APP] SPLIT_WIN_EXIT status=0 ts_ms=13200 dt_ms=3200",
+                ]
+            )
+        )
+        pb = rep["startup_split"]["phase_breakdown"]
+        self.assertEqual(pb["pe_win_pre_createwin"]["sample"]["dt_ms"], 300)
+        self.assertEqual(pb["pe_win_user32_load"]["sample"]["dt_ms"], 1400)
+        self.assertEqual(pb["pe_win_user32_load"]["slow_sys"]["total_ms"], 950)
+        self.assertEqual(pb["pe_win_user32_load"]["slow_sys"]["by_sys"]["202"], 950)
+        self.assertEqual(pb["pe_win_post_user32"]["sample"]["dt_ms"], 450)
+        self.assertEqual(pb["pe_win_post_user32"]["slow_sys"]["total_ms"], 320)
+        self.assertEqual(pb["pe_win_post_createwin"]["sample"]["dt_ms"], 200)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("| `pe_win_user32_load` | 1 / 1400ms | 1 / 950ms |", md)
+        self.assertIn("| `pe_win_post_user32` | 1 / 450ms | 1 / 320ms |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

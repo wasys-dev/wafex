@@ -2341,6 +2341,15 @@ def should_dispatch_input_probe(
     )
 
 
+def has_minigame_input_changed(
+    console_lines: list[str],
+    round_console_start: int = 0,
+) -> bool:
+    """Return True once MINIGAME_INPUT_CHANGED_FRAME_OK has appeared in the current round's console lines."""
+    lines = [ln for ln in console_lines[round_console_start:] if "DXVK_RUNNER_START" not in ln]
+    return any(re.search(r"(?:^|[\s\]])MINIGAME_INPUT_CHANGED_FRAME_OK\b", ln) for ln in lines)
+
+
 def has_input_probe_finished(
     console_lines: list[str],
     round_console_start: int = 0,
@@ -2423,7 +2432,12 @@ def inspect_input_probe_canvas(page: object) -> dict[str, object]:
     return raw if isinstance(raw, dict) else {"ready": False, "selector": "#fex-display", "width": 0, "height": 0, "hidden": True, "multiCanvasCount": 0}
 
 
-def dispatch_input_probe_cdp(cdp_session: object, page: object, profile: str = "") -> bool:
+def dispatch_input_probe_cdp(
+    cdp_session: object,
+    page: object,
+    profile: str = "",
+    minigame_phase: str = "gameplay",
+) -> bool:
     info = inspect_input_probe_canvas(page)
     if not info.get("ready"):
         return False
@@ -2431,10 +2445,8 @@ def dispatch_input_probe_cdp(cdp_session: object, page: object, profile: str = "
     box = page.locator(selector).bounding_box()
     if profile == "d3d11-minigame":
         gameplay_seq, exit_seq = build_minigame_cdp_sequence(box)
-        for method, params in gameplay_seq:
-            cdp_session.send(method, params)
-        time.sleep(0.25)
-        for method, params in exit_seq:
+        seq = exit_seq if minigame_phase == "exit" else gameplay_seq
+        for method, params in seq:
             cdp_session.send(method, params)
         return True
     for method, params in build_input_probe_cdp_sequence(box):
@@ -2474,6 +2486,7 @@ def maybe_dispatch_input_probe(
     cdp_session: object,
     page: object,
     last_dispatch_ts_by_round: dict[int, float] | None = None,
+    minigame_phase_by_round: dict[int, str] | None = None,
     min_retry_interval_s: float = 2.0,
     max_attempts: int = 8,
     now_fn: object = None,
@@ -2492,13 +2505,24 @@ def maybe_dispatch_input_probe(
         profile=profile,
     ):
         return False
+    minigame_phase = (
+        ("exit" if has_minigame_input_changed(console_lines, round_console_start) else "gameplay")
+        if profile == "d3d11-minigame"
+        else ""
+    )
+    phase_transitioned = (
+        profile == "d3d11-minigame"
+        and minigame_phase == "exit"
+        and minigame_phase_by_round is not None
+        and minigame_phase_by_round.get(cur_round) != "exit"
+    )
     get_now = now_fn if callable(now_fn) else time.monotonic
     now = float(get_now())
-    if cur_attempts > 0 and last_dispatch_ts_by_round is not None:
+    if cur_attempts > 0 and not phase_transitioned and last_dispatch_ts_by_round is not None:
         if cur_round in last_dispatch_ts_by_round and (now - last_dispatch_ts_by_round[cur_round]) < min_retry_interval_s:
             return False
     try:
-        if dispatch_input_probe_cdp(cdp_session, page, profile=profile):
+        if dispatch_input_probe_cdp(cdp_session, page, profile=profile, minigame_phase=minigame_phase or "gameplay"):
             inp_diag = read_input_probe_diagnostics(page)
             push_count = inp_diag.get("pushCount")
             ring_count = inp_diag.get("ringCount")
@@ -2509,6 +2533,8 @@ def maybe_dispatch_input_probe(
             injected_attempts[cur_round] = next_attempts
             if last_dispatch_ts_by_round is not None:
                 last_dispatch_ts_by_round[cur_round] = now
+            if minigame_phase_by_round is not None and minigame_phase:
+                minigame_phase_by_round[cur_round] = minigame_phase
             print(
                 f"INPUT_PROBE_CDP_DISPATCHED round={cur_round} "
                 f"attempt={next_attempts} "
@@ -2806,6 +2832,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             injected_attempts: dict[int, int] = {}
             last_push_count_by_round: dict[int, int] = {}
             last_dispatch_ts_by_round: dict[int, float] = {}
+            minigame_phase_by_round: dict[int, str] = {}
             not_ready_logged_rounds: set[int] = set()
             prev_done_count = 0
             prev_cc_len = 0
@@ -2873,6 +2900,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         cdp_session=cdp_session,
                         page=page,
                         last_dispatch_ts_by_round=last_dispatch_ts_by_round,
+                        minigame_phase_by_round=minigame_phase_by_round,
                     )
                     res = page.evaluate("() => document.querySelector('#result')?.textContent || ''")
                     maybe_dispatch_input_probe(
@@ -2887,6 +2915,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         cdp_session=cdp_session,
                         page=page,
                         last_dispatch_ts_by_round=last_dispatch_ts_by_round,
+                        minigame_phase_by_round=minigame_phase_by_round,
                     )
                     if profile_mismatch_error is not None:
                         break

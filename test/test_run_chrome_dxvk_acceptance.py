@@ -708,6 +708,102 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("SPLIT_NOOP_LAUNCH", rounds_data[0]["console_text"])
         self.assertIn("DXVK_RUNNER_START", rounds_data[0]["console_text"])
 
+    def test_d3d11_minigame_two_phase_cdp_dispatch_waits_for_input_changed(self) -> None:
+        class FakeLocator:
+            def bounding_box(self):
+                return {"x": 0.0, "y": 0.0, "width": 640.0, "height": 480.0}
+
+        class FakePage:
+            def evaluate(self, _script):
+                return {"ready": True, "selector": "#fex-display", "width": 640, "height": 480}
+
+            def locator(self, _sel):
+                return FakeLocator()
+
+        class FakeCDP:
+            def __init__(self):
+                self.events = []
+
+            def send(self, method, params):
+                self.events.append((method, params))
+
+        cdp = FakeCDP()
+        page = FakePage()
+        lines = ["MINIGAME_READY_OK"]
+        attempts = {}
+        pushes = {}
+        not_ready = set()
+        ts_map = {}
+        phase_map = {}
+        t = [10.0]
+
+        # Phase 1: before MINIGAME_INPUT_CHANGED_FRAME_OK, sends ONLY gameplay_seq (no Escape)
+        dispatched1 = MOD.maybe_dispatch_input_probe(
+            profile="d3d11-minigame",
+            interactive=False,
+            done_count=0,
+            console_lines=lines,
+            round_console_start=0,
+            injected_attempts=attempts,
+            last_push_count_by_round=pushes,
+            not_ready_logged_rounds=not_ready,
+            cdp_session=cdp,
+            page=page,
+            last_dispatch_ts_by_round=ts_map,
+            minigame_phase_by_round=phase_map,
+            now_fn=lambda: t[0],
+        )
+        self.assertTrue(dispatched1)
+        keys1 = [p.get("key") for m, p in cdp.events if m == "Input.dispatchKeyEvent" and p.get("type") == "keyDown"]
+        self.assertEqual(keys1, ["ArrowRight", "d"])
+        self.assertEqual(phase_map[1], "gameplay")
+
+        # Phase 2: once MINIGAME_INPUT_CHANGED_FRAME_OK arrives, sends ONLY exit_seq (Escape) immediately
+        cdp.events.clear()
+        t[0] = 10.5
+        lines.append("MINIGAME_INPUT_CHANGED_FRAME_OK")
+        dispatched2 = MOD.maybe_dispatch_input_probe(
+            profile="d3d11-minigame",
+            interactive=False,
+            done_count=0,
+            console_lines=lines,
+            round_console_start=0,
+            injected_attempts=attempts,
+            last_push_count_by_round=pushes,
+            not_ready_logged_rounds=not_ready,
+            cdp_session=cdp,
+            page=page,
+            last_dispatch_ts_by_round=ts_map,
+            minigame_phase_by_round=phase_map,
+            now_fn=lambda: t[0],
+        )
+        self.assertTrue(dispatched2)
+        keys2 = [p.get("key") for m, p in cdp.events if m == "Input.dispatchKeyEvent" and p.get("type") == "keyDown"]
+        self.assertEqual(keys2, ["Escape"])
+        self.assertEqual(phase_map[1], "exit")
+
+        # Once MINIGAME_EXIT_OK arrives, no further dispatches occur
+        cdp.events.clear()
+        t[0] = 15.0
+        lines.append("MINIGAME_EXIT_OK")
+        dispatched3 = MOD.maybe_dispatch_input_probe(
+            profile="d3d11-minigame",
+            interactive=False,
+            done_count=0,
+            console_lines=lines,
+            round_console_start=0,
+            injected_attempts=attempts,
+            last_push_count_by_round=pushes,
+            not_ready_logged_rounds=not_ready,
+            cdp_session=cdp,
+            page=page,
+            last_dispatch_ts_by_round=ts_map,
+            minigame_phase_by_round=phase_map,
+            now_fn=lambda: t[0],
+        )
+        self.assertFalse(dispatched3)
+        self.assertEqual(cdp.events, [])
+
 
 if __name__ == "__main__":
     unittest.main()
