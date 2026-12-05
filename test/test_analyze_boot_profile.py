@@ -2692,6 +2692,44 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `pe_win_user32_load` | 1 / 1400ms | 1 / 950ms |", md)
         self.assertIn("| `pe_win_post_user32` | 1 / 450ms | 1 / 320ms |", md)
 
+    def test_startup_split_post_round_explorer_dump_tid_fallback(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 5.000s] DXVK_EXPLORER_PID=42",
+                    "[+ 10.000s] [APP] SPLIT_WIN_LAUNCH ts_ms=10000",
+                    "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+                    "[+ 12.000s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                    "[+ 12.500s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                    "[+ 12.800s] [APP] SPLIT_WIN_EXIT status=0 ts_ms=12800 dt_ms=2800",
+                    "[+ 13.000s] [EXPLORER] [fex-sample] tid=42 hits=1 dt_ms=600 mod=explorer.exe",
+                    "[+ 13.001s] [EXPLORER] [fex-slow-sys] tid=42 sys=14 ms=250 mod=libwine.so.1",
+                    "[+ 13.002s] [EXPLORER] [fex-sample] tid=105 hits=1 dt_ms=1500 mod=user32.dll",
+                    "[+ 13.003s] [EXPLORER] [fex-slow-sys] tid=105 sys=202 ms=800 mod=win32u.dll",
+                ]
+            )
+        )
+        sp = rep["startup_split"]
+        pb = sp["phase_breakdown"]
+        self.assertEqual(pb["explorer"]["sample"]["dt_ms"], 600)
+        self.assertEqual(pb["explorer"]["slow_sys"]["total_ms"], 250)
+        self.assertEqual(pb["pe_win_pre_createwin"]["sample"]["dt_ms"], 1500)
+        self.assertEqual(pb["pe_win_pre_createwin"]["slow_sys"]["total_ms"], 800)
+
+        tb = sp["tid_breakdown"]
+        self.assertEqual(tb["explorer_pid"], "42")
+        self.assertEqual(tb["attribution_source"], "tid_fallback")
+        self.assertEqual(tb["explorer"]["tids"], ["42"])
+        self.assertEqual(tb["explorer"]["sample_dt_ms"], 600)
+        self.assertEqual(tb["child"]["tids"], ["105"])
+        self.assertEqual(tb["child"]["sample_dt_ms"], 1500)
+        self.assertEqual(tb["child"]["slow_sys_ms"], 800)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("tid_breakdown (source=`tid_fallback`, explorer_pid=`42`)", md)
+        self.assertIn("explorer=`1 hits/600ms sample, 1 cnt/250ms slow_sys`", md)
+        self.assertIn("child=`1 hits/1500ms sample, 1 cnt/800ms slow_sys`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
