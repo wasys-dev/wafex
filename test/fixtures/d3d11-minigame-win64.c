@@ -181,6 +181,19 @@ typedef struct {
   UINT DepthPitch;
 } D3D11_MAPPED_SUBRESOURCE;
 
+typedef struct {
+  UINT FillMode;
+  UINT CullMode;
+  BOOL FrontCounterClockwise;
+  int32_t DepthBias;
+  float DepthBiasClamp;
+  float SlopeScaledDepthBias;
+  BOOL DepthClipEnable;
+  BOOL ScissorEnable;
+  BOOL MultisampleEnable;
+  BOOL AntialiasedLineEnable;
+} D3D11_RASTERIZER_DESC;
+
 typedef struct IDXGISwapChain IDXGISwapChain;
 typedef struct ID3D11Device ID3D11Device;
 typedef struct ID3D11DeviceContext ID3D11DeviceContext;
@@ -201,6 +214,7 @@ struct ID3DBlob { const ID3DBlobVtbl* lpVtbl; };
 typedef struct ID3D11PixelShader ID3D11PixelShader;
 typedef struct ID3D11InputLayout ID3D11InputLayout;
 typedef struct ID3D11Buffer ID3D11Buffer;
+typedef struct ID3D11RasterizerState ID3D11RasterizerState;
 
 typedef struct ID3D11DeviceChildVtbl {
   HRESULT (*QueryInterface)(void*, const GUID*, void**);
@@ -218,6 +232,7 @@ struct ID3D11VertexShader { const ID3D11DeviceChildVtbl* lpVtbl; };
 struct ID3D11PixelShader { const ID3D11DeviceChildVtbl* lpVtbl; };
 struct ID3D11InputLayout { const ID3D11DeviceChildVtbl* lpVtbl; };
 struct ID3D11Buffer { const ID3D11DeviceChildVtbl* lpVtbl; };
+struct ID3D11RasterizerState { const ID3D11DeviceChildVtbl* lpVtbl; };
 
 typedef struct IDXGISwapChainVtbl {
   HRESULT (*QueryInterface)(IDXGISwapChain*, const GUID*, void**);
@@ -252,6 +267,13 @@ typedef struct ID3D11DeviceVtbl {
   void* CreateGeometryShader;                                                                                       /* 13 */
   void* CreateGeometryShaderWithStreamOutput;                                                                       /* 14 */
   HRESULT (*CreatePixelShader)(ID3D11Device*, const void*, size_t, void*, ID3D11PixelShader**);                     /* 15 */
+  void* CreateHullShader;                                                                                           /* 16 */
+  void* CreateDomainShader;                                                                                         /* 17 */
+  void* CreateComputeShader;                                                                                        /* 18 */
+  void* CreateClassLinkage;                                                                                         /* 19 */
+  void* CreateBlendState;                                                                                           /* 20 */
+  void* CreateDepthStencilState;                                                                                    /* 21 */
+  HRESULT (*CreateRasterizerState)(ID3D11Device*, const D3D11_RASTERIZER_DESC*, ID3D11RasterizerState**);           /* 22 */
 } ID3D11DeviceVtbl;
 struct ID3D11Device {
   const ID3D11DeviceVtbl* lpVtbl;
@@ -301,7 +323,7 @@ typedef struct ID3D11DeviceContextVtbl {
   void* DrawInstancedIndirect;                                                                                      /* 40 */
   void* Dispatch;                                                                                                   /* 41 */
   void* DispatchIndirect;                                                                                           /* 42 */
-  void* RSSetState;                                                                                                 /* 43 */
+  void (*RSSetState)(ID3D11DeviceContext*, ID3D11RasterizerState*);                                                 /* 43 */
   void (*RSSetViewports)(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);                                        /* 44 */
   void* RSSetScissorRects;                                                                                          /* 45 */
   void* CopySubresourceRegion;                                                                                      /* 46 */
@@ -1095,6 +1117,16 @@ void mainCRTStartup(void) {
   if (hr < 0 || !vb) {
     fail_hr("SHADERS", hr, 4);
   }
+  D3D11_RASTERIZER_DESC rs_desc;
+  memset(&rs_desc, 0, sizeof(rs_desc));
+  rs_desc.FillMode = 3; /* D3D11_FILL_SOLID */
+  rs_desc.CullMode = 1; /* D3D11_CULL_NONE */
+  rs_desc.DepthClipEnable = 1;
+  ID3D11RasterizerState* rs_state = NULL;
+  hr = dev->lpVtbl->CreateRasterizerState(dev, &rs_desc, &rs_state);
+  if (hr < 0 || !rs_state) {
+    fail_hr("RASTERIZER", hr, 4);
+  }
   print_str("MINIGAME_STAGE=shaders\n");
 
   const D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)WINDOW_WIDTH, (float)WINDOW_HEIGHT, 0.0f, 1.0f};
@@ -1111,6 +1143,7 @@ void mainCRTStartup(void) {
     const float clear_color[4] = {0.06f + clear_tint, 0.11f, 0.22f + clear_tint * 0.5f, 1.0f};
 
     ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &rtv, NULL);
+    ctx->lpVtbl->RSSetState(ctx, rs_state);
     ctx->lpVtbl->RSSetViewports(ctx, 1, &vp);
     ctx->lpVtbl->ClearRenderTargetView(ctx, rtv, clear_color);
     ctx->lpVtbl->IASetInputLayout(ctx, input_layout);
@@ -1150,6 +1183,7 @@ void mainCRTStartup(void) {
       const float clear_color[4] = {0.06f + clear_tint, 0.11f, 0.22f + clear_tint * 0.5f, 1.0f};
 
       ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &rtv, NULL);
+      ctx->lpVtbl->RSSetState(ctx, rs_state);
       ctx->lpVtbl->RSSetViewports(ctx, 1, &vp);
       ctx->lpVtbl->ClearRenderTargetView(ctx, rtv, clear_color);
       ctx->lpVtbl->IASetInputLayout(ctx, input_layout);

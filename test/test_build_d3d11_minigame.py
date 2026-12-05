@@ -97,6 +97,9 @@ class BuildD3d11MinigameTests(unittest.TestCase):
             "WINDOW_HEIGHT 480",
             "k_vs_dxbc",
             "k_ps_dxbc",
+            "CreateRasterizerState",
+            "RSSetState",
+            "D3D11_CULL_NONE",
         ):
             self.assertIn(token, src_text)
         self.assertIn("#if MINIGAME_USE_D3DCOMPILE", src_text)
@@ -318,13 +321,14 @@ class BuildD3d11MinigameTests(unittest.TestCase):
         self.assertIn("(*GetBuffer)", sc_slots[9])
 
         dev_slots = parse_vtbl_slots("ID3D11DeviceVtbl")
-        self.assertEqual(len(dev_slots), 16)
+        self.assertEqual(len(dev_slots), 23)
         self.assertIn("(*CreateBuffer)", dev_slots[3])
         self.assertIn("(*CreateTexture2D)", dev_slots[5])
         self.assertIn("(*CreateRenderTargetView)", dev_slots[9])
         self.assertIn("(*CreateInputLayout)", dev_slots[11])
         self.assertIn("(*CreateVertexShader)", dev_slots[12])
         self.assertIn("(*CreatePixelShader)", dev_slots[15])
+        self.assertIn("(*CreateRasterizerState)", dev_slots[22])
 
         ctx_slots = parse_vtbl_slots("ID3D11DeviceContextVtbl")
         self.assertEqual(len(ctx_slots), 112)
@@ -337,6 +341,7 @@ class BuildD3d11MinigameTests(unittest.TestCase):
         self.assertIn("(*IASetVertexBuffers)", ctx_slots[18])
         self.assertIn("(*IASetPrimitiveTopology)", ctx_slots[24])
         self.assertIn("(*OMSetRenderTargets)", ctx_slots[33])
+        self.assertIn("(*RSSetState)", ctx_slots[43])
         self.assertIn("(*RSSetViewports)", ctx_slots[44])
         self.assertIn("(*CopyResource)", ctx_slots[47])
         self.assertIn("(*UpdateSubresource)", ctx_slots[48])
