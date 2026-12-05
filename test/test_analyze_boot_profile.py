@@ -2432,6 +2432,26 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- sigmask: `lazy_skipped=150, strict_applied=50", comp_md)
         self.assertIn("`lazy_skipped=450, strict_applied=30", comp_md)
 
+    def test_watchdog_proc_extraction_and_markdown(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[WATCHDOG-PROC t=42s] pid=105 ppid=83 comm=wow64_probe.exe state=S stime=17",
+                    "[WATCHDOG-PROC t=42s] pid=91 ppid=1 comm=rpcss.exe state=S stime=3",
+                ]
+            )
+        )
+        self.assertEqual(len(rep["watchdog_procs"]), 2)
+        self.assertEqual(
+            rep["watchdog_procs"][0],
+            {"t_s": 42, "pid": 105, "ppid": 83, "comm": "wow64_probe.exe", "state": "S", "stime": 17},
+        )
+        self.assertEqual(rep["watchdog_procs"][1]["comm"], "rpcss.exe")
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### `[WATCHDOG-PROC]` Stall Live Processes (2)", md)
+        self.assertIn("| 42 | 105 | 83 | `wow64_probe.exe` | `S` | 17 |", md)
+        self.assertIn("| 42 | 91 | 1 | `rpcss.exe` | `S` | 3 |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
