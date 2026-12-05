@@ -513,10 +513,10 @@ function handleRpc(bridge, req, port) {
         break;
       case "buffer_readback": {
         const readbackFn =
-          typeof fns?.buffer_readback === "function"
-            ? () => fns.buffer_readback(req.ctxHandle, req.bufferId, req.offset ?? 0, req.size ?? 0, req.dstPtr ?? 0, req.memory)
-            : typeof bridge?.readBuffer === "function"
-              ? () => bridge.readBuffer(req.bufferId, req.offset ?? 0, req.size ?? 0, req.dstPtr ?? 0, req.memory)
+          typeof bridge?.readBuffer === "function"
+            ? () => bridge.readBuffer(req.bufferId, req.offset ?? 0, req.size ?? 0, req.dstPtr ?? 0, req.memory)
+            : typeof fns?.buffer_readback === "function" && req.dstPtr !== undefined
+              ? () => fns.buffer_readback(req.ctxHandle, req.bufferId, BigInt(req.offset ?? 0), BigInt(req.dstPtr ?? 0), req.size ?? 0)
               : null;
         if (!readbackFn) {
           rc = -38;
