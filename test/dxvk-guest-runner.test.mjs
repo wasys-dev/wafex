@@ -314,3 +314,11 @@ test("dxvk-guest-runner.c preserves FEX_WASM_TRACE_SPIN when not debug_mode and 
   assert.match(src, /dump_wow64_child_tids\(elapsed, app_pid\)/);
   assert.match(src, /\[WOW64-CHILD t=%ds\] pid=%d tid=%d st=%c comm=%s stime=%llu d_stime=%llu/);
 });
+
+test("dxvk-guest-runner.c detects Wasm magic in /usr/lib/wine/wineserver64 and emits DXVK_WINESERVER_WASM64", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /is_wasm_binary\(const char\* path\)/);
+  assert.match(src, /magic\[0\] == 0x00 && magic\[1\] == 'a' && magic\[2\] == 's' && magic\[3\] == 'm'/);
+  assert.match(src, /is_wasm_binary\("\/usr\/lib\/wine\/wineserver64"\)/);
+  assert.match(src, /DXVK_WINESERVER_WASM64=%d/);
+});
