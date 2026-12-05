@@ -906,38 +906,6 @@ def build_audio_probe(
     return exe_path, manifest
 
 
-def build_startup_split_probe(
-    work_tmp: Path, win_subsystem: str = "console", dry_run: bool = False
-) -> tuple[Path, Path, dict]:
-    override = os.environ.get("BUILD_STARTUP_SPLIT_SCRIPT", "").strip()
-    builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-startup-split-probe.py")
-    if not builder.is_file():
-        raise FileNotFoundError(f"Builder script for startup-split not found: {builder}")
-
-    out_dir = work_tmp / "startup-split"
-    noop_path = out_dir / "pe_noop.exe"
-    win_path = out_dir / "pe_win.exe"
-    manifest_path = work_tmp / "startup-split.json"
-    cmd = [
-        "python3",
-        str(builder),
-        "--output-dir",
-        str(out_dir),
-        "--manifest-out",
-        str(manifest_path),
-        "--win-subsystem",
-        win_subsystem,
-    ]
-    if dry_run:
-        cmd.append("--dry-run")
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
-    if not dry_run:
-        validate_pe_file(noop_path, "built startup-split pe_noop.exe")
-        validate_pe_file(win_path, "built startup-split pe_win.exe")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    return noop_path, win_path, manifest
-
-
 def build_wow64_probe(
     work_tmp: Path, mode: str = "d3d11", subsystem: str = "console", dry_run: bool = False
 ) -> tuple[Path, dict]:
@@ -970,7 +938,10 @@ def build_wow64_probe(
 
 
 def build_startup_split_probe(
-    work_tmp: Path, win_subsystem: str = "console", dry_run: bool = False
+    work_tmp: Path,
+    win_subsystem: str = "console",
+    user32_mode: str = "static",
+    dry_run: bool = False,
 ) -> tuple[Path, Path, dict]:
     override = os.environ.get("BUILD_STARTUP_SPLIT_SCRIPT", "").strip()
     builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-startup-split-probe.py")
@@ -991,6 +962,8 @@ def build_startup_split_probe(
         "--win-subsystem",
         win_subsystem,
     ]
+    if user32_mode != "static":
+        cmd.extend(["--user32-mode", user32_mode])
     if dry_run:
         cmd.append("--dry-run")
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
@@ -1110,6 +1083,12 @@ def main() -> None:
         choices=("console", "windows"),
         default="console",
         help="PE subsystem for pe_win.exe when --profile startup-split is used without --inject (default: console).",
+    )
+    parser.add_argument(
+        "--startup-split-user32-mode",
+        choices=("static", "loadlibrary"),
+        default="static",
+        help="How pe_win.exe links user32.dll when --profile startup-split is used without --inject (default: static).",
     )
     parser.add_argument(
         "--app-subsystem",
@@ -1378,7 +1357,10 @@ def main() -> None:
             for _, dst_p, _ in injections
         ):
             built_noop_pe, built_win_pe, built_startup_split_manifest = build_startup_split_probe(
-                tmp_dir, win_subsystem=args.win_subsystem, dry_run=args.dry_run
+                tmp_dir,
+                win_subsystem=args.win_subsystem,
+                user32_mode=args.startup_split_user32_mode,
+                dry_run=args.dry_run,
             )
             injections.append((built_noop_pe, "/tmp/wineprefix/drive_c/windows/system32/pe_noop.exe", "0100755"))
             injections.append((built_win_pe, "/tmp/wineprefix/drive_c/windows/system32/pe_win.exe", "0100755"))
@@ -1755,6 +1737,7 @@ def main() -> None:
         "interactive": bool(args.interactive),
         "wow64Mode": args.wow64_mode if args.profile == "wow64-probe" else None,
         "winSubsystem": args.win_subsystem if args.profile == "startup-split" else None,
+        "startupSplitUser32Mode": args.startup_split_user32_mode if args.profile == "startup-split" else None,
         "appSubsystem": (
             args.app_subsystem
             if args.profile in ("d3d9-cube", "d3d11-cube", "d3d11-scene", "audio-probe", "wow64-probe")

@@ -128,6 +128,78 @@ class BuildStartupSplitTests(unittest.TestCase):
             self.assertNotEqual(res_bad.returncode, 0)
             self.assertIn("invalid choice", res_bad.stderr)
 
+    def test_user32_mode_cli_flag_and_pe_imports(self) -> None:
+        import shutil
+        import struct
+
+        def read_pe_imports(pe_bytes: bytes) -> list[str]:
+            pe_off = struct.unpack_from("<I", pe_bytes, 0x3C)[0]
+            self.assertEqual(pe_bytes[pe_off : pe_off + 4], b"PE\x00\x00")
+            num_sections = struct.unpack_from("<H", pe_bytes, pe_off + 6)[0]
+            opt_size = struct.unpack_from("<H", pe_bytes, pe_off + 20)[0]
+            opt_off = pe_off + 24
+            magic = struct.unpack_from("<H", pe_bytes, opt_off)[0]
+            self.assertEqual(magic, 0x20B)
+            imp_rva, imp_size = struct.unpack_from("<II", pe_bytes, opt_off + 120)
+            if imp_rva == 0 or imp_size == 0:
+                return []
+            sec_off = opt_off + opt_size
+            sections = []
+            for i in range(num_sections):
+                s = sec_off + i * 40
+                vsize, vrva, rsize, rptr = struct.unpack_from("<IIII", pe_bytes, s + 8)
+                sections.append((vrva, max(vsize, rsize), rptr))
+
+            def rva_to_off(rva: int) -> int:
+                for vrva, span, rptr in sections:
+                    if vrva <= rva < vrva + span:
+                        return rptr + (rva - vrva)
+                raise AssertionError(f"RVA 0x{rva:x} not mapped")
+
+            dlls: list[str] = []
+            desc_off = rva_to_off(imp_rva)
+            while True:
+                oft, _ts, _fc, name_rva, _ft = struct.unpack_from("<IIIII", pe_bytes, desc_off)
+                if oft == 0 and name_rva == 0:
+                    break
+                name_off = rva_to_off(name_rva)
+                end = pe_bytes.index(b"\x00", name_off)
+                dlls.append(pe_bytes[name_off:end].decode("ascii").lower())
+                desc_off += 20
+            return dlls
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res_dry = run_builder("--output-dir", tmp, "--user32-mode", "loadlibrary", "--dry-run")
+            self.assertEqual(res_dry.returncode, 0, msg=res_dry.stderr)
+            manifest = json.loads(res_dry.stdout)
+            self.assertEqual(manifest["user32Mode"], "loadlibrary")
+            self.assertEqual(manifest["executables"]["pe_win"]["user32Mode"], "loadlibrary")
+            self.assertEqual(
+                manifest["executables"]["pe_win"]["markers"],
+                ["SPLIT_WIN_ENTRY", "SPLIT_WIN_USER32_LOADED_OK", "SPLIT_WIN_CREATEWIN_OK", "SPLIT_WIN_FIRST_MSG_OK"],
+            )
+
+            res_bad = run_builder("--output-dir", tmp, "--user32-mode", "badmode", "--dry-run")
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("invalid choice", res_bad.stderr)
+
+            clang = shutil.which("clang") or ("/usr/bin/clang" if pathlib.Path("/usr/bin/clang").is_file() else None)
+            lld_link = shutil.which("lld-link") or ("/usr/bin/lld-link" if pathlib.Path("/usr/bin/lld-link").is_file() else None)
+            dlltool = shutil.which("llvm-dlltool") or shutil.which("llvm-dlltool-18") or shutil.which("llvm-dlltool-22")
+            if clang and lld_link and dlltool:
+                static_dir = pathlib.Path(tmp) / "static"
+                load_dir = pathlib.Path(tmp) / "load"
+                res_s = run_builder("--output-dir", str(static_dir), "--user32-mode", "static")
+                self.assertEqual(res_s.returncode, 0, msg=res_s.stderr)
+                static_dlls = read_pe_imports((static_dir / "pe_win.exe").read_bytes())
+                self.assertIn("kernel32.dll", static_dlls)
+                self.assertIn("user32.dll", static_dlls)
+
+                res_l = run_builder("--output-dir", str(load_dir), "--user32-mode", "loadlibrary")
+                self.assertEqual(res_l.returncode, 0, msg=res_l.stderr)
+                load_dlls = read_pe_imports((load_dir / "pe_win.exe").read_bytes())
+                self.assertEqual(load_dlls, ["kernel32.dll"])
+
 
 if __name__ == "__main__":
     unittest.main()

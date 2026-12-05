@@ -14,7 +14,9 @@ EXPORTS
   ExitProcess
   FlushFileBuffers
   GetModuleHandleA
+  GetProcAddress
   GetStdHandle
+  LoadLibraryA
   WriteFile
 """
 
@@ -58,6 +60,7 @@ def compile_pe(
     obj_path: pathlib.Path,
     libs: list[pathlib.Path],
     subsystem: str = "console",
+    extra_cflags: list[str] | None = None,
 ) -> None:
     compile_cmd = [
         clang,
@@ -67,6 +70,7 @@ def compile_pe(
         "-funwind-tables",
         "-fno-stack-protector",
         "-mno-stack-arg-probe",
+        *(extra_cflags or []),
         "-c",
         str(src_path),
         "-o",
@@ -101,6 +105,12 @@ def main() -> None:
         choices=("console", "windows"),
         default="console",
         help="PE subsystem for pe_win.exe (default: console)",
+    )
+    parser.add_argument(
+        "--user32-mode",
+        choices=("static", "loadlibrary"),
+        default="static",
+        help="How pe_win.exe imports user32.dll (default: static)",
     )
     parser.add_argument("--manifest-out", default="", help="Optional JSON manifest output path")
     args = parser.parse_args()
@@ -157,22 +167,39 @@ def main() -> None:
             u32_lib = tmp_dir / "user32.lib"
 
             k32_def.write_text(KERNEL32_DEF, encoding="utf-8")
-            u32_def.write_text(USER32_DEF, encoding="utf-8")
-
             subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(k32_def), "-l", str(k32_lib)], check=True)
-            subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(u32_def), "-l", str(u32_lib)], check=True)
 
             compile_pe(clang, lld_link, noop_src, noop_out, tmp_dir / "pe_noop.obj", [k32_lib], subsystem="console")
-            compile_pe(clang, lld_link, win_src, win_out, tmp_dir / "pe_win.obj", [k32_lib, u32_lib], subsystem=args.win_subsystem)
+            if args.user32_mode == "loadlibrary":
+                compile_pe(
+                    clang,
+                    lld_link,
+                    win_src,
+                    win_out,
+                    tmp_dir / "pe_win.obj",
+                    [k32_lib],
+                    subsystem=args.win_subsystem,
+                    extra_cflags=["-DSTARTUP_SPLIT_LOADLIBRARY_USER32=1"],
+                )
+            else:
+                u32_def.write_text(USER32_DEF, encoding="utf-8")
+                subprocess.run([dlltool, "-m", "i386:x86-64", "-d", str(u32_def), "-l", str(u32_lib)], check=True)
+                compile_pe(clang, lld_link, win_src, win_out, tmp_dir / "pe_win.obj", [k32_lib, u32_lib], subsystem=args.win_subsystem)
 
     noop_bytes = None if args.dry_run else noop_out.read_bytes()
     win_bytes = None if args.dry_run else win_out.read_bytes()
     win_subsystem_name = "WINDOWS_GUI" if args.win_subsystem == "windows" else "WINDOWS_CUI"
+    win_markers = (
+        ["SPLIT_WIN_ENTRY", "SPLIT_WIN_USER32_LOADED_OK", "SPLIT_WIN_CREATEWIN_OK", "SPLIT_WIN_FIRST_MSG_OK"]
+        if args.user32_mode == "loadlibrary"
+        else ["SPLIT_WIN_ENTRY", "SPLIT_WIN_CREATEWIN_OK", "SPLIT_WIN_FIRST_MSG_OK"]
+    )
     manifest = {
         "format": "PE32+",
         "machine": "AMD64",
         "subsystem": win_subsystem_name,
         "winSubsystem": args.win_subsystem,
+        "user32Mode": args.user32_mode,
         "entryPoint": "mainCRTStartup",
         "dryRun": bool(args.dry_run),
         "executables": {
@@ -188,7 +215,8 @@ def main() -> None:
                 "path": str(win_out),
                 "source": str(win_src),
                 "subsystem": win_subsystem_name,
-                "markers": ["SPLIT_WIN_ENTRY", "SPLIT_WIN_CREATEWIN_OK", "SPLIT_WIN_FIRST_MSG_OK"],
+                "user32Mode": args.user32_mode,
+                "markers": win_markers,
                 "failureMarkers": ["SPLIT_WIN_FAIL"],
                 "sizeBytes": None if win_bytes is None else len(win_bytes),
                 "sha256": None if win_bytes is None else hashlib.sha256(win_bytes).hexdigest(),
