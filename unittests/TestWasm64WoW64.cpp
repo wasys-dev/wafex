@@ -210,6 +210,19 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(FloatIntIn.is_open());
     const std::string FloatIntSrc((std::istreambuf_iterator<char>(FloatIntIn)), std::istreambuf_iterator<char>());
     CHECK(FloatIntSrc.find("Function.I64Const(INT64_C(0x80000000));") != std::string::npos);
+
+    // Verify BranchOps / MoveOps Compat32 exit-RIP & register zero-extension invariants.
+    std::ifstream BranchIn(RepoRoot + "Source/Interface/Core/JIT/BranchOps.cpp");
+    CHECK(BranchIn.is_open());
+    const std::string BranchSrc((std::istreambuf_iterator<char>(BranchIn)), std::istreambuf_iterator<char>());
+    CHECK(BranchSrc.find("IR.GetOp<IR::IROp_Header>(Exit->NewRIP)->Size == IR::OpSize::i32Bit") != std::string::npos);
+    CHECK(BranchSrc.find("NormalizeIntegerTop(Function, IR::OpSize::i32Bit);") != std::string::npos);
+
+    std::ifstream MoveIn(RepoRoot + "Source/Interface/Core/JIT/MoveOps.cpp");
+    CHECK(MoveIn.is_open());
+    const std::string MoveSrc((std::istreambuf_iterator<char>(MoveIn)), std::istreambuf_iterator<char>());
+    CHECK(MoveSrc.find("if (IROp->Size == IR::OpSize::i64Bit && SrcLocal == DestLocal)") != std::string::npos);
+    CHECK(MoveSrc.find("if (IROp->Size == IR::OpSize::i64Bit && IsSameGPRLocal(IR, Store->Value, DestLocal))") != std::string::npos);
   }
 
   // 5. Verify Frontend.cpp invariant: Frontend.cpp:1889 still asserts BlockInfo.Is64BitMode == CTX->Config.Is64BitMode!
