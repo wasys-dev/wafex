@@ -167,6 +167,9 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.ok(d3d9DrawBytes.includes(Buffer.from("d3d9.dll")), "expected d3d9.dll string");
     assert.ok(d3d9DrawBytes.includes(Buffer.from("Direct3DCreate9")), "expected Direct3DCreate9 string");
     assert.ok(d3d9DrawBytes.includes(Buffer.from("WOW64_D3D9_DRAW_FAIL=pixel\n")), "expected pixel verification diagnostic");
+    assert.ok(d3d9DrawBytes.includes(Buffer.from("WOW64_D3D9_STAGE=create_window")), "expected d3d9 create_window stage marker");
+    assert.ok(d3d9DrawBytes.includes(Buffer.from("WOW64_D3D9_STAGE=create_device")), "expected d3d9 create_device stage marker");
+    assert.ok(d3d9DrawBytes.includes(Buffer.from("WOW64_D3D9_STAGE=present")), "expected d3d9 present stage marker");
     const parsedD3d9DrawMf = JSON.parse(fs.readFileSync(d3d9DrawMf, "utf8"));
     assert.equal(parsedD3d9DrawMf.gui, false);
     assert.equal(parsedD3d9DrawMf.d3d9, false);
@@ -207,6 +210,9 @@ test("build-wow64-probe.py compiles valid PE32 (0x014c / 0x10b) wow64_probe.exe"
     assert.ok(d3d11DrawBytes.includes(Buffer.from("DXBC")), "expected embedded precompiled DXBC shaders");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_DRAW_FAIL=shaders\n")), "expected shader diagnostic");
     assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_DRAW_FAIL=pixel\n")), "expected pixel verification diagnostic");
+    assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_STAGE=create_window")), "expected d3d11 create_window stage marker");
+    assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_STAGE=create_device")), "expected d3d11 create_device stage marker");
+    assert.ok(d3d11DrawBytes.includes(Buffer.from("WOW64_D3D11_STAGE=present")), "expected d3d11 present stage marker");
     assert.ok(buildSrc.includes('static const char mid[] = " CORNER=0x";'), "expected CORNER=0x in D3D11 draw pixel output");
     assert.equal(buildSrc.includes("char px_msg[45]"), false, "D3D9 px_msg[45] stack overflow must be fixed");
     assert.equal(buildSrc.includes("char px_msg[33]"), false, "D3D11 px_msg[33] stack overflow must be fixed");
