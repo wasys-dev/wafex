@@ -2122,6 +2122,47 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("wow64_draw_ms=1600", table)
         self.assertIn("wow64_present_ms=1750", table)
 
+    def test_format_acceptance_table_surfaces_minigame_frame_states_and_input_delta(self) -> None:
+        pass_table = MOD.format_acceptance_table(
+            {
+                "ok": True,
+                "mode": "accept",
+                "profile": "d3d11-minigame",
+                "expect_negative": "none",
+                "negative_matched": False,
+                "rounds_count": 1,
+                "gpu_presents": 6,
+                "failures": [],
+                "minigame_frame_states": ["ready", "input_changed"],
+                "minigame_input_deltas": ["+120px", "+240px"],
+                "minigame_pixel_change": True,
+            }
+        )
+        self.assertIn("minigame_states=2", pass_table)
+        self.assertIn("minigame_frame_states=ready,input_changed", pass_table)
+        self.assertIn("minigame_input_delta=+120px,+240px", pass_table)
+        self.assertIn("minigame_pixel_change=true", pass_table)
+
+        fail_table = MOD.format_acceptance_table(
+            {
+                "ok": False,
+                "mode": "accept",
+                "profile": "d3d11-minigame",
+                "expect_negative": "none",
+                "negative_matched": False,
+                "rounds_count": 1,
+                "gpu_presents": 2,
+                "failures": ["minigame pixel change missing"],
+                "minigame_frame_states": ["ready"],
+                "minigame_input_delta": "0px",
+                "minigame_pixel_change": False,
+            }
+        )
+        self.assertIn("minigame_states=1", fail_table)
+        self.assertIn("minigame_frame_states=ready", fail_table)
+        self.assertIn("minigame_input_delta=0px", fail_table)
+        self.assertIn("minigame_pixel_change=false", fail_table)
+
 
 if __name__ == "__main__":
     unittest.main()
