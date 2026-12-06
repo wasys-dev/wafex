@@ -541,6 +541,26 @@ int main() {
 
     const std::string ExecSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestExec.cpp");
     assert(ExecSrc.find("static const long CachedArgMax =") != std::string::npos);
+
+    // 22. GuestProcessQuery, GuestProcessName, and GuestThreadTID enforce null/wraparound user-pointer guards without sysconf/std::vector.
+    const std::string ProcQuerySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessQuery.cpp");
+    assert(ProcQuerySrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(ProcQuerySrc.find("!ValidateGuestBuffer(GuestOutputAddress, sizeof(HostOutput))") != std::string::npos);
+    assert(ProcQuerySrc.find("!ValidateGuestBuffer(GuestOutputAddress, sizeof(GuestTidAddress))") != std::string::npos);
+    assert(ProcQuerySrc.find("sysconf") == std::string::npos);
+    assert(ProcQuerySrc.find("std::vector") == std::string::npos);
+
+    const std::string ProcNameSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessName.cpp");
+    assert(ProcNameSrc.find("GuestNameAddress == 0 || GuestNameAddress > MaxAddress || HostName.size() > MaxAddress - GuestNameAddress") !=
+           std::string::npos);
+    assert(ProcNameSrc.find("sysconf") == std::string::npos);
+    assert(ProcNameSrc.find("std::vector") == std::string::npos);
+
+    const std::string ThreadTidSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestThreadTID.cpp");
+    assert(ThreadTidSrc.find("Frame == nullptr || GuestAddress == 0 || GuestAddress > MaxAddress || sizeof(TID) > MaxAddress - GuestAddress") !=
+           std::string::npos);
+    assert(ThreadTidSrc.find("sysconf") == std::string::npos);
+    assert(ThreadTidSrc.find("std::vector") == std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

@@ -10,11 +10,13 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <limits>
 #include <linux/futex.h>
 
 namespace FEX::HLE {
 int CopyGuestTID(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddress, std::int32_t TID) noexcept {
-  if (Frame == nullptr) {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  if (Frame == nullptr || GuestAddress == 0 || GuestAddress > MaxAddress || sizeof(TID) > MaxAddress - GuestAddress) {
     return EFAULT;
   }
 
