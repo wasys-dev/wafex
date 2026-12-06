@@ -1841,6 +1841,7 @@ def main() -> None:
                     if not audio_alsa:
                         updated_reg = set_user_reg_driver(updated_reg, "Audio", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXIM", "N")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXVidMode", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")
@@ -1889,8 +1890,15 @@ def main() -> None:
                 verified_entries.append(
                     write_and_verify_file(out_path, ready_file, WINE_X11_READY_TARGET, "0100644")
                 )
+                ts_value = "disable\n"
+                if ext4_path_exists(out_path, "/usr/share/wine/wine.inf"):
+                    inf_stat = run_debugfs_read(out_path, 'stat "/usr/share/wine/wine.inf"')
+                    if inf_stat.returncode == 0:
+                        m_mtime = re.search(r"\bmtime:\s*0x([0-9a-fA-F]+)\b", inf_stat.stdout)
+                        if m_mtime:
+                            ts_value = f"{int(m_mtime.group(1), 16)}\n"
                 ts_file = tmp_dir / ".update-timestamp"
-                ts_file.write_text("disable\n", encoding="utf-8")
+                ts_file.write_text(ts_value, encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, ts_file, WINE_UPDATE_TIMESTAMP_TARGET, "0100644")
                 )

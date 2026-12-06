@@ -1929,6 +1929,44 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertNotIn("skipReason", cc_sum)
         self.assertEqual(cc_sum.get("anySkipReason"), "all_early_keys")
 
+    def test_handle_syscall_fault_lines_surfaced_in_summary_table_and_wow64_probe(self) -> None:
+        fault_ln = "005c:trace:seh:handle_syscall_fault code=c0000005 addr=0xffffffe8b68c ip=ffffffe8b68c info[1]=0x318"
+        raw_log = (
+            f"Round 1: [APP] {fault_ln}\n"
+            f"[APP] {fault_ln}\n"
+            "WOW64_D3D11_OK\n"
+        )
+        extracted = MOD.extract_handle_syscall_fault_lines(raw_log)
+        self.assertEqual(extracted, [fault_ln])
+        wow_sum = MOD.extract_wow64_probe_summary(raw_log, wow64_mode="d3d11-draw")
+        self.assertEqual(wow_sum["syscall_faults"], [fault_ln])
+
+        _ok, _fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "FAIL",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "FAIL",
+                        "app_exit": -9,
+                        "markers": ["WOW64_D3D11_OK"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": raw_log,
+                    }
+                ],
+            },
+            required_markers=["WOW64_D3D11_DRAW_OK"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="wow64-probe",
+            wow64_mode="d3d11-draw",
+        )
+        self.assertEqual(summary.get("handle_syscall_faults"), [fault_ln])
+        self.assertIn("syscall_faults=1", MOD.format_acceptance_table(summary))
+
 
 if __name__ == "__main__":
     unittest.main()
