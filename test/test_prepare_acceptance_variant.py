@@ -2360,6 +2360,35 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 self.assertIn(f'[System\\\\CurrentControlSet\\\\Services\\\\{svc}] 1796350525\n"Start"=dword:00000004', cat_sys.stdout)
             self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003', cat_sys.stdout)
 
+    def test_ensure_ext4_capacity_checks_host_headroom_and_main_cleans_up_on_base_exception(self) -> None:
+        import importlib.util
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("prep_var_w318", SCRIPT_PATH)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            fake_usage = mock.Mock(free=1024)
+            with (
+                mock.patch.object(mod, "inspect_ext4_free_space", return_value={"freeBytesInsideImage": 0}),
+                mock.patch.object(mod.shutil, "disk_usage", return_value=fake_usage),
+                mock.patch.object(mod.subprocess, "run") as run_mock,
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    mod.ensure_ext4_capacity(base_img, 16 * 1024 * 1024)
+                self.assertIn("Insufficient host disk space", str(ctx.exception))
+                run_mock.assert_not_called()
+
+        src = SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn("except BaseException:\n        if wrote_out_image:\n            out_path.unlink(missing_ok=True)", src)
+        idx_wrote = src.index("wrote_out_image = True")
+        idx_cp = src.index('subprocess.run(["cp", "--reflink=auto"')
+        self.assertLess(idx_wrote, idx_cp)
+
 
 if __name__ == "__main__":
     unittest.main()

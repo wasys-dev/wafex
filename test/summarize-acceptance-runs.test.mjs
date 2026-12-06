@@ -3054,3 +3054,59 @@ test("summarize-acceptance-runs.py preserves wow64_probe mode fallback and compi
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py surfaces packed_rebuilds, wineserver_ready_ms, and explorer_stages intervals", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-w318-"));
+  try {
+    const pJson = path.join(dir, "w318.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      pJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "startup-split",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 1,
+        gpu_presents: 1,
+        wineserver_mode: "wasm64",
+        wineserver_ready_ms: 420,
+        codeCacheSummary: { packedRebuilds: 2, hits: 10, misses: 1 },
+        explorer_stages: {
+          round1: {
+            launch: 5,
+            first_trace: 45005,
+            desktop_create: 45015,
+            display_settings: 94015,
+            ready: 110000,
+          },
+        },
+        rounds: [{ round: 1, app_exit: 0, gpu_presents: 1 }],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, pJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.packed_rebuilds, 2);
+    assert.equal(row.wineserver_ready_ms, 420);
+    assert.deepEqual(row.explorer_stage_intervals, {
+      launch_to_first_trace_ms: 45000,
+      desktop_to_display_ms: 49000,
+      desktop_to_ready_ms: 64985,
+    });
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /wasm64\/420ms/);
+    assert.match(md, /\| packed_rebuilds \|/);
+    assert.match(md, /explorer_stages \(l->ft\/dc->ds\)/);
+    assert.match(md, /45000ms\/49000ms/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

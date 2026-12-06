@@ -37,6 +37,9 @@ enum class NameCopyResult {
 };
 
 NameCopyResult CopyName(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestName, char (&HostName)[MemfdNameCopyLength]) noexcept {
+  if (GuestName == 0) {
+    return NameCopyResult::Fault;
+  }
   for (std::size_t Offset = 0; Offset < MemfdNameCopyLength; ++Offset) {
     if (Offset > std::numeric_limits<std::uint64_t>::max() - GuestName) {
       return NameCopyResult::Fault;

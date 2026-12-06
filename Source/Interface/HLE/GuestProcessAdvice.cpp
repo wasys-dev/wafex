@@ -153,7 +153,7 @@ std::uint64_t AdviseGuestProcess(FEXCore::Core::CpuStateFrame* Frame, std::int32
   if (Count != 0) {
     const std::uint64_t DescriptorBytes = static_cast<std::uint64_t>(Count) *
                                          (IsCompat32 ? sizeof(GuestIOVectorEntry32) : sizeof(GuestIOVectorEntry));
-    if (!IsNumericallyValidGuestRange(GuestIOV, DescriptorBytes, GuestAddressLimit) || GuestIOV > UINTPTR_MAX) {
+    if (GuestIOV == 0 || !IsNumericallyValidGuestRange(GuestIOV, DescriptorBytes, GuestAddressLimit) || GuestIOV > UINTPTR_MAX) {
       // import_iovec reports descriptor-array faults before pidfd lookup.
       return ErrorResult(EFAULT);
     }

@@ -570,6 +570,7 @@ def _extract_wineserver_info(summary: dict[str, object]) -> dict[str, object] | 
         ("wineserver_mode", "mode"),
         ("wineserverMode", "mode"),
         ("wineserver_ready", "ready"),
+        ("wineserver_ready_ms", "ready_ms"),
         ("wineserver_elapsed_s", "elapsed_s"),
         ("wineserver_pid", "pid"),
         ("wineserver_reason", "reason"),
@@ -579,6 +580,10 @@ def _extract_wineserver_info(summary: dict[str, object]) -> dict[str, object] | 
     ):
         if dst_key not in info and summary.get(src_key) is not None:
             info[dst_key] = summary[src_key]
+    if "ready_ms" not in info and isinstance(summary.get("timing"), dict):
+        t_ready_ms = summary["timing"].get("wineserver_ready_ms")
+        if isinstance(t_ready_ms, (int, float)) and not isinstance(t_ready_ms, bool):
+            info["ready_ms"] = int(t_ready_ms)
     if "exited" not in info:
         diag = summary.get("diag_failures")
         if isinstance(diag, list):
@@ -588,7 +593,7 @@ def _extract_wineserver_info(summary: dict[str, object]) -> dict[str, object] | 
                     break
     return (
         info
-        if any(info.get(k) is not None for k in ("mode", "ready", "elapsed_s", "sock", "reason", "pid", "wasm64", "exited"))
+        if any(info.get(k) is not None for k in ("mode", "ready", "ready_ms", "elapsed_s", "sock", "reason", "pid", "wasm64", "exited"))
         else None
     )
 
@@ -833,6 +838,32 @@ def extract_run_row(
     ws_info = _extract_wineserver_info(summary)
     if ws_info is not None:
         row["wineserver"] = ws_info
+        if isinstance(ws_info.get("ready_ms"), (int, float)) and not isinstance(ws_info.get("ready_ms"), bool):
+            row["wineserver_ready_ms"] = int(ws_info["ready_ms"])
+    es_raw = summary.get("explorer_stages")
+    if isinstance(es_raw, dict) and es_raw:
+        row["explorer_stages"] = dict(es_raw)
+        es_r1 = es_raw.get("round1") if isinstance(es_raw.get("round1"), dict) else (
+            es_raw.get("1") if isinstance(es_raw.get("1"), dict) else es_raw
+        )
+        if isinstance(es_r1, dict):
+            es_iv: dict[str, int] = {}
+            for a, b, dst_k in (
+                ("launch", "first_trace", "launch_to_first_trace_ms"),
+                ("desktop_create", "display_settings", "desktop_to_display_ms"),
+                ("desktop_create", "ready", "desktop_to_ready_ms"),
+            ):
+                va, vb = es_r1.get(a), es_r1.get(b)
+                if (
+                    isinstance(va, (int, float))
+                    and not isinstance(va, bool)
+                    and isinstance(vb, (int, float))
+                    and not isinstance(vb, bool)
+                    and int(vb) >= int(va)
+                ):
+                    es_iv[dst_k] = int(vb) - int(va)
+            if es_iv:
+                row["explorer_stage_intervals"] = es_iv
     audio_info = _extract_audio_probe_info(summary)
     if audio_info is not None:
         row["audio_probe"] = audio_info
@@ -1198,14 +1229,19 @@ def _format_wineserver_cell(ws: object) -> str:
         )
     )
     if prefix is not None and elapsed_str is not None:
-        return f"{prefix}/{elapsed_str}"
-    if prefix is not None and ws.get("exited") is not None:
-        return f"{prefix}/exited"
-    if prefix is not None:
-        return prefix
-    if elapsed_str is not None:
-        return elapsed_str
-    return "-"
+        base = f"{prefix}/{elapsed_str}"
+    elif prefix is not None and ws.get("exited") is not None:
+        base = f"{prefix}/exited"
+    elif prefix is not None:
+        base = prefix
+    elif elapsed_str is not None:
+        base = elapsed_str
+    else:
+        base = "-"
+    ready_ms = ws.get("ready_ms")
+    if isinstance(ready_ms, (int, float)) and not isinstance(ready_ms, bool):
+        return f"{int(ready_ms)}ms" if base == "-" else f"{base}/{int(ready_ms)}ms"
+    return base
 
 
 def _format_timing_delta_cell(td: object) -> str:
@@ -1485,6 +1521,11 @@ def format_markdown_report(
     has_wineserver = any(isinstance(row.get("wineserver"), dict) for row in rows)
     has_host_mem = any(isinstance(row.get("host_mem"), dict) for row in rows)
     has_host_hydrate = any(isinstance(row.get("hostHydrateStats"), dict) for row in rows)
+    has_packed_rebuilds = any(row.get("packed_rebuilds") is not None for row in rows) and not has_host_hydrate
+    has_explorer_stages = any(
+        isinstance(row.get("explorer_stage_intervals"), dict) and row["explorer_stage_intervals"]
+        for row in rows
+    )
     has_audio_probe = any(isinstance(row.get("audio_probe"), dict) for row in rows)
     has_input_probe = any(
         isinstance(row.get("input_summary"), dict) or (isinstance(row.get("input_status"), str) and row["input_status"])
@@ -1526,6 +1567,12 @@ def format_markdown_report(
         aligns.append("---")
     if has_host_hydrate:
         headers.append("host_hydrate (req/idb/sh/rows/ms)")
+        aligns.append("---")
+    if has_packed_rebuilds:
+        headers.append("packed_rebuilds")
+        aligns.append("---:")
+    if has_explorer_stages:
+        headers.append("explorer_stages (l->ft/dc->ds)")
         aligns.append("---")
     if has_audio_probe:
         headers.append("audio_probe")
@@ -1586,6 +1633,22 @@ def format_markdown_report(
             cells.append(_format_host_mem_cell(row.get("host_mem")))
         if has_host_hydrate:
             cells.append(_format_host_hydrate_cell(row.get("hostHydrateStats")))
+        if has_packed_rebuilds:
+            reb_v = row.get("packed_rebuilds")
+            cells.append(str(int(reb_v)) if isinstance(reb_v, (int, float)) and not isinstance(reb_v, bool) else "-")
+        if has_explorer_stages:
+            es_iv = row.get("explorer_stage_intervals")
+            if isinstance(es_iv, dict) and es_iv:
+                l2ft = f"{es_iv['launch_to_first_trace_ms']}ms" if "launch_to_first_trace_ms" in es_iv else "-"
+                if "desktop_to_display_ms" in es_iv:
+                    dc2ds = f"{es_iv['desktop_to_display_ms']}ms"
+                elif "desktop_to_ready_ms" in es_iv:
+                    dc2ds = f"rdy={es_iv['desktop_to_ready_ms']}ms"
+                else:
+                    dc2ds = "-"
+                cells.append(f"{l2ft}/{dc2ds}")
+            else:
+                cells.append("-")
         if has_audio_probe:
             cells.append(_format_audio_probe_cell(row.get("audio_probe")))
         if has_input_probe:

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cerrno>
 #include <cstddef>
@@ -53,6 +54,11 @@ uint64_t ErrorResult(int Error) noexcept {
   return static_cast<uint64_t>(-Error);
 }
 
+bool ValidateGuestBuffer(uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr uint64_t MaxAddress = static_cast<uint64_t>(std::numeric_limits<uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
+
 uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint64_t Size, uint64_t GuestMask) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -92,6 +98,7 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
       return ErrorResult(ENOMEM);
     }
 
+    errno = 0;
     const long Result =
       FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(Capacity),
                            static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
@@ -109,7 +116,8 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
     }
 
     if (Result != 0 &&
-        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, static_cast<std::size_t>(Result)) != 0) {
+        (!ValidateGuestBuffer(GuestMask, static_cast<std::size_t>(Result)) ||
+         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, static_cast<std::size_t>(Result)) != 0)) {
       return ErrorResult(EFAULT);
     }
     return static_cast<uint64_t>(Result);
@@ -117,6 +125,13 @@ uint64_t SchedGetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
 }
 
 int QueryHostCPUMaskSize(uint32_t* MaskSize) noexcept {
+  static std::atomic<uint32_t> CachedHostCPUMaskSize {0};
+  const uint32_t Cached = CachedHostCPUMaskSize.load(std::memory_order_relaxed);
+  if (Cached != 0) {
+    *MaskSize = Cached;
+    return 0;
+  }
+
   uint32_t Capacity = sizeof(unsigned long);
   alignas(unsigned long) std::byte StackMask[kStackCPUMaskBytes];
   MallocBuffer HeapMask {nullptr};
@@ -126,6 +141,7 @@ int QueryHostCPUMaskSize(uint32_t* MaskSize) noexcept {
       return ENOMEM;
     }
 
+    errno = 0;
     const long Result =
       FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(::getpid()), static_cast<long>(Capacity),
                            static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
@@ -133,7 +149,9 @@ int QueryHostCPUMaskSize(uint32_t* MaskSize) noexcept {
       if (Result == 0 || static_cast<uint64_t>(Result) > Capacity) {
         return EIO;
       }
-      *MaskSize = static_cast<uint32_t>(Result);
+      const uint32_t Resolved = static_cast<uint32_t>(Result);
+      CachedHostCPUMaskSize.store(Resolved, std::memory_order_relaxed);
+      *MaskSize = Resolved;
       return 0;
     }
 
@@ -149,6 +167,13 @@ int QueryHostCPUMaskSize(uint32_t* MaskSize) noexcept {
 // CPU-list sysfs file describes that same mask, so it gives an exact boundary
 // where the native 8-byte syscall length cannot represent i386's 4-byte ABI.
 int QueryPossibleCPUNRIDs(uint32_t* NRCPUs) noexcept {
+  static std::atomic<uint32_t> CachedPossibleCPUNRIDs {0};
+  const uint32_t Cached = CachedPossibleCPUNRIDs.load(std::memory_order_relaxed);
+  if (Cached != 0) {
+    *NRCPUs = Cached;
+    return 0;
+  }
+
   constexpr char Path[] = "/sys/devices/system/cpu/possible";
   const int FD = ::open(Path, O_RDONLY | O_CLOEXEC);
   if (FD < 0) {
@@ -240,7 +265,9 @@ int QueryPossibleCPUNRIDs(uint32_t* NRCPUs) noexcept {
   if (!SawCPU || HighestCPU == std::numeric_limits<uint32_t>::max()) {
     return EOPNOTSUPP;
   }
-  *NRCPUs = HighestCPU + 1;
+  const uint32_t Resolved = HighestCPU + 1;
+  CachedPossibleCPUNRIDs.store(Resolved, std::memory_order_relaxed);
+  *NRCPUs = Resolved;
   return 0;
 }
 
@@ -289,6 +316,7 @@ uint64_t SchedGetAffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, ui
   if (HostMask == nullptr) {
     return ErrorResult(ENOMEM);
   }
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(SYS_sched_getaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
                          static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));
@@ -303,7 +331,9 @@ uint64_t SchedGetAffinity32(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, ui
   // compat_put_bitmap expands 32-bit words into host words, preserving the
   // same little-endian byte sequence; only retlen is copied to the guest.
   const std::size_t CopySize = std::min<std::size_t>(Size, HostMaskSize);
-  if (CopySize != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, CopySize) != 0) {
+  if (CopySize != 0 &&
+      (!ValidateGuestBuffer(GuestMask, CopySize) ||
+       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestMask)), HostMask, CopySize) != 0)) {
     return ErrorResult(EFAULT);
   }
   return CopySize;
@@ -334,12 +364,14 @@ uint64_t SchedSetAffinity(FEXCore::Core::CpuStateFrame* Frame, int32_t PID, uint
     CopySize = std::min<std::size_t>((static_cast<std::size_t>(Size) + 3) & ~std::size_t {3}, HostMaskSize);
   }
   if (CopySize != 0 &&
-      FEXWasmCopyFromUser(HostMask, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestMask)), CopySize) != 0) {
+      (!ValidateGuestBuffer(GuestMask, CopySize) ||
+       FEXWasmCopyFromUser(HostMask, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestMask)), CopySize) != 0)) {
     return ErrorResult(EFAULT);
   }
 
   // Pass a full owned mask so the kernel performs ordinary pid, permission,
   // and CPU-availability checks after guest copyin has succeeded.
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(SYS_sched_setaffinity, static_cast<long>(PID), static_cast<long>(HostMaskSize),
                          static_cast<long>(reinterpret_cast<uintptr_t>(HostMask)));

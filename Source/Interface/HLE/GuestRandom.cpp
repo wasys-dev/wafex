@@ -42,8 +42,13 @@ bool IsNumericallyValidGuestRange(std::uint64_t Address, std::uint64_t Length) n
 
 std::uint64_t GetrandomZeroLength(std::uint32_t Flags) noexcept {
   std::byte ValidationBuffer {};
+  errno = 0;
   const ssize_t Result = ::getrandom(&ValidationBuffer, 0, Flags);
-  return Result < 0 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
+  if (Result < 0) {
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
+  }
+  return static_cast<std::uint64_t>(Result);
 }
 } // namespace
 
@@ -84,9 +89,11 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetrandom(FEXCore::Core::
   // numeric access_ok check. It also returns a bounded result without ever
   // receiving a guest pointer. This can consume random bytes before a later
   // numeric guest-range failure, which cannot be rolled back by this adapter.
+  errno = 0;
   const ssize_t Result = ::getrandom(BounceBuffer.data(), Amount, Flags);
   if (Result < 0) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   if (Result == 0) {
     // A nonzero getrandom request with no copied data is an EFAULT in the
@@ -97,7 +104,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestGetrandom(FEXCore::Core::
     return ErrorResult(EIO);
   }
 
-  if (Address > std::numeric_limits<std::uintptr_t>::max() ||
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() ||
       !IsNumericallyValidGuestRange(Address, std::min<std::uint64_t>(Length, GuestMaxRWCount))) {
     return ErrorResult(EFAULT);
   }

@@ -561,6 +561,22 @@ int main() {
            std::string::npos);
     assert(ThreadTidSrc.find("sysconf") == std::string::npos);
     assert(ThreadTidSrc.find("std::vector") == std::string::npos);
+
+    // 23. GuestAffinity caches host cpumask/possible-CPU sizes and enforces ValidateGuestBuffer;
+    // GuestProcessAdvice guards GuestIOV == 0; GuestAdvice avoids sysconf.
+    const std::string AffinitySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAffinity.cpp");
+    assert(AffinitySrc.find("CachedHostCPUMaskSize") != std::string::npos);
+    assert(AffinitySrc.find("CachedPossibleCPUNRIDs") != std::string::npos);
+    assert(AffinitySrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(AffinitySrc.find("sysconf") == std::string::npos);
+
+    const std::string ProcAdviceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessAdvice.cpp");
+    assert(ProcAdviceSrc.find("GuestIOV == 0 || !IsNumericallyValidGuestRange(GuestIOV, DescriptorBytes, GuestAddressLimit)") !=
+           std::string::npos);
+    assert(ProcAdviceSrc.find("sysconf") == std::string::npos);
+
+    const std::string AdviceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAdvice.cpp");
+    assert(AdviceSrc.find("sysconf") == std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

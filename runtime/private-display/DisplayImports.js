@@ -539,7 +539,7 @@ export function createDisplayImports({
   const sharedInputIsSab = sharedInputViews?.isSab ?? false;
   let lastClipboardText = "";
   let lastEncodedClipboardText = "";
-  let lastEncodedClipboardBytes = new Uint8Array(0);
+  let lastEncodedClipboardBytes = EMPTY_U8;
   const surfaces = new Map();
   const eventQueue = [];
   let pollEventsCalls = 0;
@@ -993,7 +993,7 @@ export function createDisplayImports({
   function retire() {
     if (retired) return;
     retired = true;
-    for (const [handle, surface] of surfaces.entries()) {
+    for (const [handle, surface] of surfaces) {
       surfaces.delete(handle);
       surface.cachedBuffer = null;
       surface.shmBuffer = null;
@@ -1085,7 +1085,11 @@ export function createDisplayImports({
         : rgbaPixels;
     if (surface.format === FexDispPixelFormat.ABGR8888) {
       if (rx === 0 && rw === surface.width && surface.strideBytes === srcRowBytes) {
-        dst.set(srcBytes.subarray(0, srcRowBytes * rh), ry * surface.strideBytes);
+        const copyBytes = srcRowBytes * rh;
+        dst.set(
+          srcBytes.byteLength === copyBytes ? srcBytes : srcBytes.subarray(0, copyBytes),
+          ry * surface.strideBytes,
+        );
         return 0;
       }
       for (let row = 0; row < rh; row++) {

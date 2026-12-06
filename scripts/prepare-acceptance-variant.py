@@ -758,6 +758,13 @@ def ensure_ext4_capacity(image_path: Path, required_bytes: int) -> None:
         )
     cur_bytes = image_path.stat().st_size
     target_mb = _compute_auto_grow_target_mb(cur_bytes, free_inside, required_bytes)
+    grow_bytes = max(0, target_mb * 1024 * 1024 - cur_bytes)
+    host_free = shutil.disk_usage(image_path.parent).free
+    if host_free < grow_bytes:
+        raise RuntimeError(
+            f"Insufficient host disk space in {image_path.parent} to grow {image_path}: "
+            f"need {grow_bytes} extra bytes, only {host_free} bytes available"
+        )
     fsck_res = subprocess.run([e2fsck, "-f", "-p", str(image_path)], capture_output=True, text=True, check=False)
     if fsck_res.returncode not in (0, 1):
         raise RuntimeError(f"e2fsck failed (rc={fsck_res.returncode}): {fsck_res.stderr.strip() or fsck_res.stdout.strip()}")
@@ -1764,8 +1771,8 @@ def main() -> None:
             pre_check_report["baseSizeBytes"] = base_path.stat().st_size
 
         if not args.dry_run:
-            subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
             wrote_out_image = True
+            subprocess.run(["cp", "--reflink=auto", "-f", str(base_path), str(out_path)], check=True)
             os.chmod(out_path, 0o644)
             total_inj_bytes = (
                 cached_inj_bytes
@@ -2145,7 +2152,7 @@ def main() -> None:
                             "verified": True,
                         }
                     )
-    except Exception:
+    except BaseException:
         if wrote_out_image:
             out_path.unlink(missing_ok=True)
         raise
