@@ -627,3 +627,15 @@ test("dxvk-guest-runner.c emits EXPLORER_STAGE unconditionally under fast-boot (
   assert.doesNotMatch(stageFn[0], /debug_mode/);
   assert.match(stageFn[0], /log_line\("EXPLORER_STAGE=%s dt_ms=%lld", stage, now_ms - g_explorer_t0_ms\);/);
 });
+
+test("dxvk-guest-runner.c guards log_meminfo_line, breaks early on MemTotal+MemAvailable, and formats DXVK_APP_EXIT/DXVK_TIMING", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  const memFn = src.match(/static void log_meminfo_line\([\s\S]*?\n\}/);
+  assert.ok(memFn, "expected log_meminfo_line definition");
+  assert.match(memFn[0], /if \(!tag\) return;/);
+  assert.match(memFn[0], /char mem_total\[256\] = "unknown";\s*char mem_avail\[256\] = "unknown";/);
+  assert.match(memFn[0], /if \(saw_total && saw_avail\) break;/);
+  assert.match(memFn[0], /log_line\("%s MemTotal=%s MemAvailable=%s", tag, mem_total, mem_avail\);/);
+  assert.match(src, /log_line\("DXVK_APP_EXIT=0 elapsed=%ds", \(int\)split_app_s\);/);
+  assert.match(src, /log_line\("DXVK_APP_EXIT=%d elapsed=%ds raw_st=0x%x", app_status, elapsed, \(unsigned int\)st\);/);
+});

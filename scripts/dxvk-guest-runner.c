@@ -271,23 +271,29 @@ static int file_contains_str(const char* path, const char* needle) {
 }
 
 static void log_meminfo_line(const char* tag) {
+  if (!tag) return;
   FILE* mf = fopen("/proc/meminfo", "r");
   if (!mf) return;
   char line[256];
   char mem_total[256] = "unknown";
   char mem_avail[256] = "unknown";
+  int saw_total = 0;
+  int saw_avail = 0;
   while (fgets(line, sizeof(line), mf)) {
     if (strncmp(line, "MemTotal:", 9) == 0) {
       const char* p = line + 9;
       while (*p == ' ' || *p == '\t') ++p;
       snprintf(mem_total, sizeof(mem_total), "%s", p);
       mem_total[strcspn(mem_total, "\r\n")] = '\0';
+      saw_total = 1;
     } else if (strncmp(line, "MemAvailable:", 13) == 0) {
       const char* p = line + 13;
       while (*p == ' ' || *p == '\t') ++p;
       snprintf(mem_avail, sizeof(mem_avail), "%s", p);
       mem_avail[strcspn(mem_avail, "\r\n")] = '\0';
+      saw_avail = 1;
     }
+    if (saw_total && saw_avail) break;
   }
   fclose(mf);
   log_line("%s MemTotal=%s MemAvailable=%s", tag, mem_total, mem_avail);
