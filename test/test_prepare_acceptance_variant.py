@@ -1296,8 +1296,9 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             '[System\\\\CurrentControlSet\\\\Services\\\\CustomSvc] 1796350525\n"Start"=dword:00000002\n'
         )
         updated, count = MOD.disable_heavy_autostart_services_text(sample_sys)
-        self.assertEqual(count, 6)
-        self.assertEqual(updated.count('"Start"=dword:00000004'), 6)
+        self.assertEqual(count, 5)
+        self.assertEqual(updated.count('"Start"=dword:00000004'), 5)
+        self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003', updated)
         self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\CustomSvc] 1796350525\n"Start"=dword:00000002', updated)
 
 

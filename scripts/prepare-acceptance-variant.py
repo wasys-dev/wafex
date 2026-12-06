@@ -105,7 +105,6 @@ HEAVY_AUTOSTART_SERVICES = {
     "fontcache",
     "msiserver",
     "stisvc",
-    "winebus",
     "wineusb",
     "mountmgr",
     "eventlog",
