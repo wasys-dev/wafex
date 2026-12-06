@@ -584,6 +584,19 @@ def extract_diag_lines(all_text: str) -> list[str]:
 
 
 STAGE_LOG_SUBSTRINGS = ("EXPLORER_STAGE=", "DXVK_WINESERVER_STAGE=")
+_ROUND_TAG_PREFIX_RE = re.compile(r"^(?:\[\+\s*[0-9]+(?:\.[0-9]+)?s\]\s*)?Round\s+(\d+):\s*(.*)$")
+
+
+def _normalize_stage_log_line(
+    ln: str, default_round: int | None = None
+) -> tuple[int | None, str]:
+    """Return (round_num_or_none, stripped_stage_payload) for deduplicating stage log lines."""
+    s = ln.strip()
+    if m := _ROUND_TAG_PREFIX_RE.match(s):
+        return int(m.group(1)), m.group(2).strip()
+    if s.startswith("[+") and "] " in s:
+        s = s.split("] ", 1)[1].strip()
+    return default_round, s
 
 
 def flush_stage_lines_to_log(
@@ -592,25 +605,66 @@ def flush_stage_lines_to_log(
     tail_text: str,
     rounds_data: object = None,
 ) -> int:
-    """Persist any EXPLORER_STAGE= / DXVK_WINESERVER_STAGE= lines from tail_text or rounds_data to log_f."""
+    """Persist any EXPLORER_STAGE= / DXVK_WINESERVER_STAGE= lines from rounds_data or tail_text to log_f once per round."""
     if log_f is None:
         return 0
-    seen = set(console_lines)
-    candidates: list[str] = list((tail_text or "").splitlines())
+    seen_keys: set[tuple[int | None, str]] = set()
+    payload_counts: dict[str, int] = {}
+    for cl in console_lines:
+        if any(tok in cl for tok in STAGE_LOG_SUBSTRINGS):
+            r_tag, payload = _normalize_stage_log_line(cl)
+            key = (r_tag, payload)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                payload_counts[payload] = payload_counts.get(payload, 0) + 1
+
+    written = 0
     if isinstance(rounds_data, list):
-        for r in rounds_data:
+        for idx, r in enumerate(rounds_data):
             if not isinstance(r, dict):
                 continue
+            raw_r = r.get("round", idx + 1)
+            r_num = int(raw_r) if isinstance(raw_r, int) and not isinstance(raw_r, bool) else (idx + 1)
             for field in ("console_text", "log_text"):
                 val = r.get(field)
-                if isinstance(val, str) and val:
-                    candidates.extend(val.splitlines())
-    written = 0
-    for ln in candidates:
-        if any(tok in ln for tok in STAGE_LOG_SUBSTRINGS) and ln not in seen:
+                if not (isinstance(val, str) and val):
+                    continue
+                for ln in val.splitlines():
+                    if not any(tok in ln for tok in STAGE_LOG_SUBSTRINGS):
+                        continue
+                    r_tag, payload = _normalize_stage_log_line(ln, default_round=r_num)
+                    key = (r_tag, payload)
+                    if key in seen_keys or (None, payload) in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    payload_counts[payload] = payload_counts.get(payload, 0) + 1
+                    out_ln = ln if _ROUND_TAG_PREFIX_RE.match(ln.strip()) else f"Round {r_num}: {payload}"
+                    log_f.write(out_ln + "\n")
+                    written += 1
+
+    untagged_tail_seen: dict[str, int] = {}
+    for ln in (tail_text or "").splitlines():
+        if not any(tok in ln for tok in STAGE_LOG_SUBSTRINGS):
+            continue
+        r_tag, payload = _normalize_stage_log_line(ln)
+        if r_tag is not None:
+            key = (r_tag, payload)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            payload_counts[payload] = payload_counts.get(payload, 0) + 1
             log_f.write(ln + "\n")
-            seen.add(ln)
             written += 1
+        else:
+            occ = untagged_tail_seen.get(payload, 0) + 1
+            untagged_tail_seen[payload] = occ
+            if occ <= payload_counts.get(payload, 0):
+                continue
+            payload_counts[payload] = payload_counts.get(payload, 0) + 1
+            seen_keys.add((None, payload))
+            log_f.write(ln + "\n")
+            written += 1
+
     if written > 0 and hasattr(log_f, "flush"):
         log_f.flush()
     return written

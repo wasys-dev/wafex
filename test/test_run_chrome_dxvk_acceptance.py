@@ -2774,7 +2774,7 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         written = MOD.flush_stage_lines_to_log(buf, console_lines, tail_text, rounds_data)
         self.assertEqual(written, 4)
         out = buf.getvalue().splitlines()
-        self.assertEqual(
+        self.assertCountEqual(
             out,
             [
                 "Round 1: DXVK_WINESERVER_STAGE=ready dt_ms=420",
@@ -2817,6 +2817,51 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertNotIn("explorer_x11drv_init_ms=", table_without)
         self.assertIn("explorer_desktop_create_ms=115000->45000", table_without)
         self.assertIn("explorer_ready_ms=119000->47000", table_without)
+
+    def test_flush_stage_lines_to_log_dedups_unprefixed_tail_against_round_prefixed_entries(self) -> None:
+        import io
+
+        buf = io.StringIO()
+        console_lines = ["Round 1: EXPLORER_STAGE=launch dt_ms=3"]
+        # tail_text has unprefixed duplicates of Round 1 and Round 2 lines (matching w301a)
+        tail_text = (
+            "EXPLORER_STAGE=launch dt_ms=3\n"
+            "DXVK_WINESERVER_STAGE=ready dt_ms=420\n"
+            "EXPLORER_STAGE=ready dt_ms=154646\n"
+            "EXPLORER_STAGE=launch dt_ms=3\n"
+            "DXVK_WINESERVER_STAGE=ready dt_ms=180\n"
+            "EXPLORER_STAGE=ready dt_ms=173541\n"
+        )
+        rounds_data = [
+            {
+                "round": 1,
+                "console_text": (
+                    "Round 1: EXPLORER_STAGE=launch dt_ms=3\n"
+                    "Round 1: DXVK_WINESERVER_STAGE=ready dt_ms=420\n"
+                    "Round 1: EXPLORER_STAGE=ready dt_ms=154646\n"
+                ),
+            },
+            {
+                "round": 2,
+                "console_text": (
+                    "Round 2: EXPLORER_STAGE=launch dt_ms=3\n"
+                    "Round 2: DXVK_WINESERVER_STAGE=ready dt_ms=180\n"
+                    "Round 2: EXPLORER_STAGE=ready dt_ms=173541\n"
+                ),
+            },
+        ]
+        written = MOD.flush_stage_lines_to_log(buf, console_lines, tail_text, rounds_data)
+        self.assertEqual(written, 5)
+        self.assertEqual(
+            buf.getvalue().splitlines(),
+            [
+                "Round 1: DXVK_WINESERVER_STAGE=ready dt_ms=420",
+                "Round 1: EXPLORER_STAGE=ready dt_ms=154646",
+                "Round 2: EXPLORER_STAGE=launch dt_ms=3",
+                "Round 2: DXVK_WINESERVER_STAGE=ready dt_ms=180",
+                "Round 2: EXPLORER_STAGE=ready dt_ms=173541",
+            ],
+        )
 
 
 if __name__ == "__main__":
