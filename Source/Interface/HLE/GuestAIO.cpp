@@ -175,14 +175,15 @@ bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addre
   if (Size == 0) {
     return true;
   }
-  return Address <= UINTPTR_MAX && FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
+  return Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address &&
+         FEXWasmValidateGuestRange(Frame, Address, Size, Protection) == 0;
 }
 
 bool CopyFromGuest(void* HostDestination, std::uint64_t GuestAddress, std::size_t Size) noexcept {
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > UINTPTR_MAX) {
+  if (GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
   return FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
@@ -192,13 +193,16 @@ bool CopyToGuest(std::uint64_t GuestAddress, const void* HostSource, std::size_t
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > UINTPTR_MAX) {
+  if (GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, Size) == 0;
 }
 
 bool IsDirectIOFile(int FD) noexcept {
+  if (FD < 0) {
+    return false;
+  }
   const int SavedErrno = errno;
   bool Direct = false;
   int Flags {};
@@ -492,8 +496,9 @@ std::uint64_t RunGetEvents(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gu
   const std::size_t MaxReap = static_cast<std::size_t>(std::min<std::uint64_t>(
     static_cast<std::uint64_t>(Nr), std::max<std::uint64_t>(static_cast<std::uint64_t>(Ctx->NrEvents) * 2ULL, 64ULL)));
   if (MinNr > 0 &&
-      !ValidateGuestRange(Frame, GuestEvents, static_cast<std::size_t>(MinNr) * sizeof(GuestAioEvent),
-                          FEXCore::CPU::WasmGuestAddressSpace::Write)) {
+      (static_cast<std::uint64_t>(MinNr) > std::numeric_limits<std::size_t>::max() / sizeof(GuestAioEvent) ||
+       !ValidateGuestRange(Frame, GuestEvents, static_cast<std::size_t>(MinNr) * sizeof(GuestAioEvent),
+                           FEXCore::CPU::WasmGuestAddressSpace::Write))) {
     return ErrorResult(EFAULT);
   }
   std::vector<GuestAioEvent> HostEvents(MaxReap);
@@ -752,7 +757,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestIoCancel(
   }
 
   std::uint32_t Key = 0;
-  if (!CopyFromGuest(&Key, GuestIocb + offsetof(GuestAioIocb, Key), sizeof(Key))) {
+  if (GuestIocb > std::numeric_limits<std::uint64_t>::max() - offsetof(GuestAioIocb, Key) ||
+      !CopyFromGuest(&Key, GuestIocb + offsetof(GuestAioIocb, Key), sizeof(Key))) {
     return ErrorResult(EFAULT);
   }
   if (Key != 0) {
