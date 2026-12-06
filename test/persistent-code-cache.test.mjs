@@ -2577,3 +2577,95 @@ test("PersistentCodeCache handles truncated/corrupt packed rows, precompile fail
 
   await cache.close();
 });
+
+test("PersistentCodeCache recovers cleanly from IndexedDB QuotaExceededError, tx.onabort, and close() at 40960 / 320 MiB", async () => {
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff,
+    ]);
+  const origIdb = globalThis.indexedDB;
+  let txCount = 0;
+  let dbClosed = false;
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close() {
+            dbClosed = true;
+          },
+          transaction(_store, mode) {
+            txCount += 1;
+            const currentTx = txCount;
+            if (mode === "readwrite" && currentTx === 3) {
+              throw new DOMException("Quota exceeded", "QuotaExceededError");
+            }
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  getAll() {
+                    const r = { result: [], onsuccess: null, onerror: null };
+                    queueMicrotask(() => r.onsuccess?.());
+                    return r;
+                  },
+                  put() {},
+                  delete() {},
+                  clear() {},
+                };
+              },
+              commit() {
+                queueMicrotask(() => {
+                  if (mode === "readwrite" && currentTx === 2) {
+                    tx.onabort?.({ target: { error: new DOMException("Quota exceeded", "QuotaExceededError") } });
+                  } else {
+                    tx.oncomplete?.();
+                  }
+                });
+              },
+            };
+            return tx;
+          },
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    const cache = createPersistentCodeCache({
+      compileModule: (bytes) => ({ len: bytes.byteLength }),
+    });
+    await cache.ready;
+    assert.equal(cache.getStats().maxEntries, 40960);
+
+    // Tx 2: async tx.onabort (QuotaExceededError)
+    cache.getOrCompile(makeMod(1));
+    await cache.flush();
+    assert.equal(cache.getStats().idbErrors, 1);
+    assert.equal(cache.getStats().idbCommittedTransactions, 0);
+
+    // Tx 3: synchronous QuotaExceededError throw in db.transaction()
+    cache.getOrCompile(makeMod(2));
+    await cache.flush();
+    assert.equal(cache.getStats().idbErrors, 2);
+    assert.equal(cache.getStats().idbCommittedTransactions, 0);
+
+    // Tx 4: subsequent write succeeds and close() cleans up all state
+    cache.getOrCompile(makeMod(3));
+    await cache.close();
+    const st = cache.getStats();
+    assert.equal(st.idbCommittedTransactions, 1);
+    assert.equal(st.entries, 0);
+    assert.equal(st.retainedBytes, 0);
+    assert.equal(dbClosed, true);
+  } finally {
+    if (origIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = origIdb;
+  }
+});

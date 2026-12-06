@@ -2697,6 +2697,60 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("explorer_desktop_create_ms=115000->45000", table)
         self.assertIn("explorer_ready_ms=119000->47000", table)
 
+    def test_wineserver_stage_ready_dt_ms_capture_summary_and_table(self) -> None:
+        raw = "DXVK_WINESERVER_STAGE=ready dt_ms=1234\n"
+        self.assertIn("DXVK_WINESERVER_STAGE=ready dt_ms=1234", MOD.extract_diag_lines(raw))
+        self.assertEqual(MOD.extract_milestone_lines(raw, elapsed_s=2.0), ["[+   2.00s] DXVK_WINESERVER_STAGE=ready dt_ms=1234"])
+        self.assertEqual(MOD.extract_wineserver_ready_ms(raw), 1234)
+
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": (
+                            "DXVK_WINESERVER_WASM64=1\n"
+                            "DXVK_WINESERVER_STAGE=ready dt_ms=420\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                    {
+                        "round": 2,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": (
+                            "DXVK_WINESERVER_WASM64=1\n"
+                            "DXVK_WINESERVER_STAGE=ready dt_ms=180\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                ],
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok, fails)
+        self.assertEqual(summary["rounds"][0].get("wineserver_ready_ms"), 420)
+        self.assertEqual(summary["rounds"][1].get("wineserver_ready_ms"), 180)
+        self.assertEqual(summary.get("wineserver_ready_ms"), 420)
+        self.assertEqual(summary.get("wineserver_ready_ms_by_round"), {"round1": 420, "round2": 180})
+        table = MOD.format_acceptance_table(summary)
+        self.assertIn("wineserver_ready_ms=420->180", table)
+
 
 if __name__ == "__main__":
     unittest.main()

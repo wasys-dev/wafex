@@ -5035,6 +5035,46 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `launch->first_trace` | 2000ms (20.0%) | 1000ms (20.0%) | -1000ms | 2.0x |", comp_md)
         self.assertIn("| `first_trace->desktop_create` | 3000ms (30.0%) | 1000ms (20.0%) | -2000ms | 3.0x |", comp_md)
 
+    def test_wineserver_stage_ready_ms_parse_json_markdown_and_compare(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_WINESERVER_STAGE=ready dt_ms=1450",
+                    "DXVK_WINESERVER_READY=1 elapsed=1.45s",
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_WINESERVER_STAGE=ready dt_ms=450",
+                    "DXVK_WINESERVER_READY=1 elapsed=0.45s",
+                ]
+            )
+        )
+        self.assertEqual(base_rep["wineserver_ready_ms"], 1450)
+        self.assertEqual(base_rep["wineserver"]["ready_ms"], 1450)
+        self.assertEqual(opt_rep["wineserver_ready_ms"], 450)
+
+        single_md = mod.format_markdown_report(base_rep)
+        self.assertIn("| Wineserver Ready | 1450ms |", single_md)
+
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["wineserver_ready_ms"]["baseline"], 1450)
+        self.assertEqual(rows["wineserver_ready_ms"]["optimized"], 450)
+        self.assertEqual(rows["wineserver_ready_ms"]["delta"], -1000)
+
+        comp_md = mod.format_compare_markdown(comp)
+        self.assertIn("| `wineserver_ready_ms` | 1450ms | 450ms | -1000 | 3.22x |", comp_md)
+        self.assertIn("- wineserver_ready_ms: `1450ms` -> `450ms` (delta `-1000ms`)", comp_md)
+
+        jb = mod.parse_summary_json_data({"wineserver_ready_ms": 1200})
+        jo = mod.parse_summary_json_data({"timing": {"wineserver_ready_ms": 300}})
+        j_comp = mod.compare_reports(jb, jo)
+        j_rows = {r["metric"]: r for r in j_comp["rows"]}
+        self.assertEqual(j_rows["wineserver_ready_ms"]["delta"], -900)
+
 
 if __name__ == "__main__":
     unittest.main()

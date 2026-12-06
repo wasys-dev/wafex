@@ -51,10 +51,10 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMembarrier64(
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
-  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   if (Flags != 0) {
     return ErrorResult(EINVAL);
   }
+  FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 #if defined(SYS_membarrier)
   errno = 0;
   const long Result = FEXWasm::HostSyscall(SYS_membarrier, static_cast<long>(Cmd), static_cast<long>(Flags), 0L);

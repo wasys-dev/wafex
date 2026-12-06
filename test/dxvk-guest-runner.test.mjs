@@ -681,3 +681,20 @@ test("dxvk-guest-runner.c guards xw_pid < 0 and logs DXVK_WINESERVER_STAGE=ready
   assert.match(src, /if \(ws_pid > 0\) \{\s*g_ws_pid = ws_pid;\s*clock_gettime\(CLOCK_MONOTONIC, &ws_launch_t0\);/);
   assert.match(src, /log_line\("DXVK_WINESERVER_STAGE=ready dt_ms=%lld", ws_total_ms\);/);
 });
+
+test("dxvk-guest-runner.c guards rb_pid < 0, closes startup-split pipe readers, and covers x86_64/wasm64 wineserver stage", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /if \(rb_pid < 0\) \{\s*close\(rb_pipe\[0\]\);/);
+  assert.match(
+    src,
+    /STARTUP_SPLIT_OK=1[\s\S]*?cleanup_children_and_sockets\(exp_pid, xw_pid\);\s*close_pipe_reader\(&exp_reader\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);\s*goto runner_pass;/,
+  );
+  assert.match(
+    src,
+    /STARTUP_SPLIT_OK=0[\s\S]*?cleanup_children_and_sockets\(exp_pid, xw_pid\);\s*close_pipe_reader\(&exp_reader\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);\s*return split_rc != 0 \? split_rc : 2;/,
+  );
+  assert.match(
+    src,
+    /if \(has_local_wasm64\) \{\s*execl\("\/usr\/local\/bin\/wineserver-wasm64",[\s\S]*?execl\("\/usr\/lib\/wine\/wineserver64",[\s\S]*?DXVK_WINESERVER_STAGE=ready dt_ms=%lld/,
+  );
+});
