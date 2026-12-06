@@ -21,7 +21,7 @@ namespace FEXCore::CPU {
 Wasm64JITCore::Wasm64JITCore(FEXCore::Context::ContextImpl* Context, FEXCore::Core::InternalThreadState* Thread, CodeManager& CodeManager)
   : CPUBackend(*Context, Thread)
   , Manager(CodeManager) {
-  LOGMAN_THROW_A_FMT(Context != nullptr && Thread != nullptr && Thread->PassManager != nullptr,
+  LOGMAN_THROW_A_FMT(Context != nullptr && Thread != nullptr && static_cast<bool>(Thread->PassManager),
                      "Wasm64 JIT requires a valid context, thread, and pass manager");
   Wasm64::ConfigureWasmPasses(*Thread->PassManager);
 }
