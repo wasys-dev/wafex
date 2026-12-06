@@ -513,6 +513,24 @@ int main() {
       Ok &= Expect(StackSrc.find("GuestContextAddress == 0 || GuestContextAddress > std::numeric_limits<uint64_t>::max() - Offset") != std::string::npos &&
                      StackSrc.find("if (Thread == nullptr)") != std::string::npos,
                    "SignalStack guards GuestContextAddress and Thread pointers");
+
+      // 19. SignalFrame64, SignalFrame32, and SignalXStateReturn enforce null/bounds/overflow guards.
+      const std::string Frame64Src = ReadFileStr(Root + "Source/Interface/HLE/SignalFrame64.cpp");
+      Ok &= Expect(Frame64Src.find("Layout->FrameStart == 0") != std::string::npos &&
+                     Frame64Src.find("Layout->HostStackLocation > UINT64_MAX - sizeof(uint64_t)") != std::string::npos,
+                   "SignalFrame64 guards FrameStart == 0 and HostStackLocation overflow");
+
+      const std::string Frame32Src = ReadFileStr(Root + "Source/Interface/HLE/SignalFrame32.cpp");
+      Ok &= Expect(Frame32Src.find("Layout->FrameStart == 0") != std::string::npos &&
+                     Frame32Src.find("FPStateSize > GuestAddressLimit - Layout->FPStateLocation") != std::string::npos,
+                   "SignalFrame32 guards FrameStart == 0 and FPStateSize bounds");
+
+      const std::string XStateSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalXStateReturn.cpp");
+      Ok &= Expect(XStateSrc.find("GuestFPStateAddress == 0 || GuestFPStateAddress > UINTPTR_MAX - LegacyFXStateSize") != std::string::npos &&
+                     XStateSrc.find("MagicAddress > UINTPTR_MAX - sizeof(uint32_t)") != std::string::npos &&
+                     XStateSrc.find("HeaderAddress > UINTPTR_MAX - sizeof(FEXCore::x86_64::xstate_header)") != std::string::npos &&
+                     XStateSrc.find("GuestFPStateAddress == 0 || GuestFPStateAddress >= GuestAddressLimit32") != std::string::npos,
+                   "SignalXStateReturn guards 64-bit and 32-bit FPState/Magic/Header address bounds");
     }
   }
 
