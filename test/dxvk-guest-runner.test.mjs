@@ -390,3 +390,11 @@ test("dxvk-guest-runner.c exports DXVK_CONFIG_FILE=/etc/dxvk.conf in main when r
   assert.match(src, /if \(access\("\/etc\/dxvk\.conf", R_OK\) == 0\) \{\s*setenv\("DXVK_CONFIG_FILE", "\/etc\/dxvk\.conf", 0\);/);
   assert.match(src, /log_meminfo_line\("DXVK_MEMINFO_BASELINE"\)/);
 });
+
+test("dxvk-guest-runner.c applies /etc/dxvk-log-level with DXVK_LOG_PATH=none and logs raw_st=0x%x + WOW64-CHILD on exit", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /apply_dxvk_log_level_from_file\("\/etc\/dxvk-log-level"\)/);
+  assert.match(src, /setenv\("DXVK_LOG_LEVEL", s, 1\);/);
+  assert.match(src, /setenv\("DXVK_LOG_PATH", "none", 1\);/);
+  assert.match(src, /DXVK_APP_EXIT=%d elapsed=%ds raw_st=0x%x/);
+});

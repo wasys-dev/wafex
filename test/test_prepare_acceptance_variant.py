@@ -1117,6 +1117,71 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertIn(";conhost.exe=", cat_cui_x11.stdout)
 
+    def test_dxvk_log_level_stages_file_and_wine_x11_run_and_validates_choices(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+
+            res_bad = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(td_p / "bad.ext4"),
+                    "--dxvk-log-level",
+                    "trace",
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("invalid choice", res_bad.stderr)
+
+            out_img = td_p / "dxvk-log.ext4"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--profile",
+                    "wow64-probe",
+                    "--wow64-mode",
+                    "d3d11-draw",
+                    "--dxvk-log-level",
+                    "info",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertEqual(summary["dxvkLogLevel"], "info")
+            self.assertTrue(summary["fastWineX11"])
+            self.assertIn("/etc/dxvk-log-level", summary["plannedWrites"])
+
+            cat_ll = subprocess.run(
+                ["debugfs", "-R", "cat /etc/dxvk-log-level", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cat_ll.stdout, "info\n")
+
+            cat_x11 = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"', cat_x11.stdout)
+            self.assertIn('export DXVK_LOG_PATH="${DXVK_LOG_PATH:-none}"', cat_x11.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

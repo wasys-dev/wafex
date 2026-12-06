@@ -53,7 +53,7 @@ bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) n
     ClearGuestTID(Frame, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(ThreadObject->ThreadInfo.clear_child_tid)));
   }
   ThreadObject->StatusCode = Status;
-  if (FEX::HLE::_SyscallHandler != nullptr) {
+  if (FEX::HLE::_SyscallHandler != nullptr && ThreadObject->SignalInfo.AltStackPtr != nullptr) {
     FEX::HLE::_SyscallHandler->UninstallTLSState(ThreadObject);
   }
   FEXCore::CPU::FEXWasmUntrackActiveThread();

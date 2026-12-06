@@ -3746,6 +3746,43 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md_c = mod.format_compare_markdown(comp)
         self.assertIn("- guest_oom: `cls=OOM_SIGKILL, base_avail=1800000kB, exit_avail=12000kB, delta=-1788000kB, kmsg_oom=1` -> `cls=MEMINFO_ONLY, base_avail=1800000kB, exit_avail=1200000kB, delta=-600000kB, kmsg_oom=0`", md_c)
 
+    def test_dxvk_and_wine_seh_process_vulkan_trace_extraction(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] info:  Game: wow64_probe.exe",
+                    "Round 1: [APP] info:  D3D11CreateDevice: Creating D3D11 device",
+                    "Round 1: [APP] err:   DxvkInstance: Failed to create instance",
+                    "Round 1: [APP] 0086:trace:vulkan:wine_vkCreateDevice Calling vkCreateDevice(0x1234)",
+                    "Round 1: [APP] 0086:trace:seh:dispatch_exception code=c0000005 addr=0x00401234",
+                    "Round 1: [APP] 0086:trace:process:NtTerminateProcess (0xffffffff, c0000005)",
+                    "[APP] 0086:trace:seh:dispatch_exception code=c0000005 addr=0x00401234",
+                ]
+            )
+        )
+        wd = rep["wine_diag"]
+        self.assertEqual(wd["dxvk_info_count"], 2)
+        self.assertEqual(wd["dxvk_err_count"], 1)
+        self.assertEqual(wd["dxvk_d3d11_lines"], ["info:  D3D11CreateDevice: Creating D3D11 device"])
+        self.assertEqual(wd["dxvk_err_lines"], ["err:   DxvkInstance: Failed to create instance"])
+        self.assertEqual(wd["vulkan_count"], 1)
+        self.assertEqual(wd["seh_count"], 2)
+        self.assertEqual(wd["process_count"], 1)
+        self.assertEqual(len(wd["seh_lines"]), 1)
+        self.assertEqual(len(wd["vulkan_lines"]), 1)
+        self.assertEqual(len(wd["process_lines"]), 1)
+        self.assertEqual(len(wd["vk_create_device_lines"]), 1)
+        self.assertEqual(len(wd["nt_terminate_process_lines"]), 1)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("process=`1`, dxvk_info=`2`, dxvk_err=`1`", md)
+        self.assertIn("- dxvk_d3d11 (1): `info:  D3D11CreateDevice: Creating D3D11 device`", md)
+        self.assertIn("- dxvk_errors (1): `err:   DxvkInstance: Failed to create instance`", md)
+        self.assertIn("- vkCreateDevice (1):", md)
+        self.assertIn("- NtTerminateProcess (1):", md)
+        self.assertIn("- wine_seh_traces (1):", md)
+        self.assertIn("- wine_vulkan_traces (1):", md)
+
 
 if __name__ == "__main__":
     unittest.main()

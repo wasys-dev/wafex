@@ -162,6 +162,25 @@ static int parse_timeout_sec_from_file(const char* path, int default_sec) {
   return (int)val;
 }
 
+static void apply_dxvk_log_level_from_file(const char* path) {
+  FILE* fp = fopen(path, "r");
+  if (!fp) return;
+  char buf[32];
+  size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+  fclose(fp);
+  if (n == 0) return;
+  buf[n] = '\0';
+  char* s = buf;
+  while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
+  size_t len = strlen(s);
+  while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n')) {
+    s[--len] = '\0';
+  }
+  if (len == 0) return;
+  setenv("DXVK_LOG_LEVEL", s, 1);
+  setenv("DXVK_LOG_PATH", "none", 1);
+}
+
 static int decode_wait_status(int st) {
   if (WIFEXITED(st)) return WEXITSTATUS(st);
   if (WIFSIGNALED(st)) return -WTERMSIG(st);
@@ -1166,6 +1185,7 @@ int main(void) {
   if (access("/etc/dxvk.conf", R_OK) == 0) {
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 0);
   }
+  apply_dxvk_log_level_from_file("/etc/dxvk-log-level");
   setenv("LD_LIBRARY_PATH",
          "/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix",
          0);
@@ -1794,7 +1814,10 @@ int main(void) {
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);
-      log_line("DXVK_APP_EXIT=%d elapsed=%ds", app_status, elapsed);
+      if (strcmp(profile->name, "wow64-probe") == 0) {
+        dump_wow64_child_tids(elapsed, app_pid);
+      }
+      log_line("DXVK_APP_EXIT=%d elapsed=%ds raw_st=0x%x", app_status, elapsed, (unsigned int)st);
       if (app_status < 0) {
         dump_oom_diagnostics();
       }
