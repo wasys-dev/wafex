@@ -328,5 +328,33 @@ int main() {
     assert(WriteBody.find("HavePreStatus ? &St : nullptr") != std::string::npos);
   }
 
+  // 19. AllocateBounceBuffer uses alignas(4096) StackBuffer + Offset before IsDirectIOFile(FD) and memmove on overlap.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIO.cpp");
+    assert(In.is_open());
+    const std::string GuestIOSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    assert(GuestIOSrc.find("alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];") != std::string::npos);
+    assert(GuestIOSrc.find("static const int CachedHostPageSize =") != std::string::npos);
+    const auto AllocPos = GuestIOSrc.find("AllocateBounceBuffer(");
+    const auto AllocEnd = GuestIOSrc.find("return FEX::HLE::SelectGuestIOBounceBuffer(", AllocPos);
+    assert(AllocPos != std::string::npos && AllocEnd != std::string::npos && AllocEnd > AllocPos);
+    const auto AllocBody = GuestIOSrc.substr(AllocPos, AllocEnd - AllocPos);
+    const auto FastPos = AllocBody.find("return StackBuffer + Offset;");
+    const auto DirectPos = AllocBody.find("IsDirectIOFile(FD)");
+    assert(FastPos != std::string::npos && DirectPos != std::string::npos && FastPos < DirectPos);
+    assert(GuestIOSrc.find("std::memmove(Buffer, StackBuffer, Amount);") != std::string::npos);
+
+    alignas(4096) std::byte TestStack[FEX::HLE::kGuestIOStackBounceSize] {};
+    const std::size_t Alignment = 4096;
+    const uint64_t AlignedGuestAddr = 0x100000ULL;
+    const uint64_t UnalignedGuestAddr = 0x100123ULL;
+    const std::size_t AlignedOffset = static_cast<std::size_t>(AlignedGuestAddr & (Alignment - 1));
+    const std::size_t UnalignedOffset = static_cast<std::size_t>(UnalignedGuestAddr & (Alignment - 1));
+    assert(AlignedOffset == 0 && UnalignedOffset == 0x123);
+    assert((reinterpret_cast<std::uintptr_t>(TestStack + AlignedOffset) & (Alignment - 1)) == 0);
+    assert((reinterpret_cast<std::uintptr_t>(TestStack + UnalignedOffset) & (Alignment - 1)) == 0x123);
+  }
+
   return 0;
 }
