@@ -2467,7 +2467,7 @@ def patch_compiled_index_js(index_text):
                                                     || ((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)
                                                     || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
                                                     || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
-                                                    || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 32768)
+                                                    || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && (packed.count < 4096 || packed.dirtyOps >= 4096))
                                                     || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
                                                 let didRebuild = false;
                                                 if (needRebuild && (hasRows || (packed?.sharedBuffer && mirrorEntry && mirrorEntry.rows.size > 0))) {
@@ -2739,7 +2739,7 @@ def patch_compiled_index_js(index_text):
                                             || ((mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 1024)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
-                                            || (message.rehydrate === true && fastPacked.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 32768)
+                                            || (message.rehydrate === true && fastPacked.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && (fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096))
                                             || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
                                         if (!needRebuild) {
                                             hStats.sharedHits += 1;

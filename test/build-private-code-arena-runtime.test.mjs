@@ -1829,4 +1829,29 @@ print(patched)
   assert.equal(posted2[0].deltaRows.length, 500);
   assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
   assert.equal(g.__fexCodeCacheHostHydrateStats.sharedHits, 2);
+
+  // Add 1500 more dirty delta ops (total 2000: >= 1024 but < 4096 steady-state rebuild threshold)
+  for (let i = 500; i < 2000; i++) {
+    const h = `delta-${i}`;
+    mirror.rows.set(h, { hash: h, abiKey: "abi", bytes: sampleBytes });
+    mirror.totalBytes += sampleBytes.byteLength;
+    packed.deltaHashes.add(h);
+    packed.dirtyOps += 1;
+  }
+
+  const posted3 = [];
+  await dispatch({
+    type: "code_cache_hydrate_req",
+    dbName: "db26k",
+    supportsPacked: true,
+    rehydrate: true,
+    port: { postMessage: (msg) => posted3.push(msg) },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(posted3.length, 1);
+  assert.equal(posted3[0].count, 26000);
+  assert.equal(posted3[0].deltaRows.length, 2000);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.sharedHits, 3);
 });
