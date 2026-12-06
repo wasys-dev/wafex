@@ -774,6 +774,48 @@ def summarize_code_cache_rehydration(code_cache_stats: Any) -> dict[str, Any] | 
     }
 
 
+def _build_profile_bottlenecks(
+    sample_by_module: list[dict[str, Any]],
+    sample_total_hits: int,
+    slow_total_ms: int | float,
+    slow_sys_by_nr: list[dict[str, Any]],
+    explorer_stages: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build compact top-3 sample/slow-sys bottlenecks and explorer_stages deltas."""
+    top_sample = [
+        {
+            "module": row["module"],
+            "hits": row["hits"],
+            "dt_ms": row["dt_ms"],
+            "pct": round(100.0 * row["hits"] / sample_total_hits, 1) if sample_total_hits > 0 else 0.0,
+        }
+        for row in sample_by_module[:3]
+    ]
+    top_slow = [
+        {
+            "sys": row["sys"],
+            "name": syscall_name(str(row["sys"])),
+            "ms": row["ms"],
+            "count": row["count"],
+            "max_ms": row["max_ms"],
+            "pct": round(100.0 * row["ms"] / slow_total_ms, 1) if slow_total_ms > 0 else 0.0,
+        }
+        for row in slow_sys_by_nr[:3]
+    ]
+    es_deltas: dict[str, Any] = {}
+    if isinstance(explorer_stages, dict) and isinstance(explorer_stages.get("deltas_s"), dict):
+        es_deltas = {
+            k: v
+            for k, v in explorer_stages["deltas_s"].items()
+            if v is not None
+        }
+    return {
+        "top_sample_hotspots": top_sample,
+        "top_slow_syscalls": top_slow,
+        "explorer_stages_deltas_s": es_deltas or None,
+    }
+
+
 def parse_boot_log_text(text: str) -> dict[str, Any]:
     stages: dict[str, Any] = {
         "xwayland_s": None,
@@ -3176,6 +3218,13 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "stages": stages,
         "round1_to_round2_speedup": round1_to_round2_speedup,
         "explorer_stages": explorer_stages_summary,
+        "profile_bottlenecks": _build_profile_bottlenecks(
+            sample_list,
+            sum(v["hits"] for v in sample_list),
+            total_slow_sys_ms,
+            slow_sys_by_nr_list,
+            explorer_stages_summary,
+        ),
         "milestones": milestones,
         "slow_sys": {
             "total_ms": total_slow_sys_ms,
@@ -4392,6 +4441,43 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             d_str = "-" if d_v is None else (f"{d_v:+.4f}" if isinstance(d_v, float) else f"{d_v:+d}")
             sp_str = f"{item['speedup']}x" if item.get("speedup") is not None else "-"
             lines.append(f"| `{m_key}` | {r1_v} | {r2_v} | {d_str} | {sp_str} |")
+    pb = report.get("profile_bottlenecks")
+    if not isinstance(pb, dict):
+        samp = report.get("sample") or {}
+        pb = _build_profile_bottlenecks(
+            samp.get("by_module") or [],
+            samp.get("total_hits") or 0,
+            (report.get("slow_sys") or {}).get("total_ms") or 0,
+            report.get("slow_sys_by_nr") or [],
+            report.get("explorer_stages"),
+        )
+    pb_sample = pb.get("top_sample_hotspots") or []
+    pb_slow = pb.get("top_slow_syscalls") or []
+    pb_deltas = pb.get("explorer_stages_deltas_s") or {}
+    if pb_sample or pb_slow or pb_deltas:
+        lines += [
+            "",
+            "### Profile Bottlenecks",
+        ]
+        if pb_sample:
+            samp_items = [
+                f"`{h['module']}` ({h['hits']} hits, {h['dt_ms']}ms, {h['pct']}%)"
+                for h in pb_sample
+            ]
+            lines.append(f"- top_sample_hotspots: {', '.join(samp_items)}")
+        if pb_slow:
+            slow_items = [
+                f"`{s['sys']}({s['name']})`" if s.get("name") else f"`{s['sys']}`"
+                for s in pb_slow
+            ]
+            slow_fmt = [
+                f"{lbl} ({s['ms']}ms, {s['count']}x, {s['pct']}%)"
+                for lbl, s in zip(slow_items, pb_slow)
+            ]
+            lines.append(f"- top_slow_syscalls: {', '.join(slow_fmt)}")
+        if pb_deltas:
+            delta_items = [f"{k}=`{v}s`" for k, v in pb_deltas.items()]
+            lines.append(f"- explorer_stages_deltas_s: {', '.join(delta_items)}")
     lines += [
         "",
         "### Explorer Startup Stage Breakdown",
