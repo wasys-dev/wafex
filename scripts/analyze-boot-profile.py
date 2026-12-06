@@ -4456,30 +4456,34 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 f"{row['count']} | {row['total_ms']} | {row['max_ms']} |"
             )
 
+    slow_total_ms = report["slow_sys"]["total_ms"] or 0
     lines += [
         "",
         "### `[fex-slow-sys]` Top-5 Syscalls",
-        "| sys | ms | count | max_ms |",
-        "| ---: | ---: | ---: | ---: |",
+        "| sys | ms | count | max_ms | pct% |",
+        "| ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in report.get("slow_sys_by_nr", [])[:5]:
-        lines.append(f"| {row['sys']} | {row['ms']} | {row['count']} | {row['max_ms']} |")
+        pct_s = f"{round(100.0 * row['ms'] / slow_total_ms, 1)}%" if slow_total_ms > 0 else "0.0%"
+        lines.append(f"| {row['sys']} | {row['ms']} | {row['count']} | {row['max_ms']} | {pct_s} |")
     if not report.get("slow_sys_by_nr"):
-        lines.append("| - | 0 | 0 | 0 |")
+        lines.append("| - | 0 | 0 | 0 | 0.0% |")
     slow_names = [f"{r['sys']}={syscall_name(r['sys'])}" for r in report.get("slow_sys_by_nr", [])[:5] if syscall_name(r["sys"])]
     if slow_names:
         lines.append(f"- syscall_names: `{', '.join(slow_names)}`")
 
+    sample_total_hits = report["sample"]["total_hits"] or 0
     lines += [
         "",
         f"### `[fex-sample]` Hotspots (total {report['sample']['total_hits']} hits)",
-        "| module | hits | dt_ms |",
-        "| --- | ---: | ---: |",
+        "| module | hits | dt_ms | pct% |",
+        "| --- | ---: | ---: | ---: |",
     ]
     for row in report["sample"]["by_module"][:15]:
-        lines.append(f"| `{row['module']}` | {row['hits']} | {row['dt_ms']} |")
+        pct_s = f"{round(100.0 * row['hits'] / sample_total_hits, 1)}%" if sample_total_hits > 0 else "0.0%"
+        lines.append(f"| `{row['module']}` | {row['hits']} | {row['dt_ms']} | {pct_s} |")
     if not report["sample"]["by_module"]:
-        lines.append("| (none) | 0 | 0 |")
+        lines.append("| (none) | 0 | 0 | 0.0% |")
     per_tid = report.get("per_tid_breakdown") or []
     if per_tid:
         lines += [
