@@ -68,6 +68,9 @@ namespace {
   }
 
   std::optional<uint64_t> WritableFileSize(int FD) noexcept {
+    if (FD < 0) {
+      return {};
+    }
     const int Flags = ::fcntl(FD, F_GETFL);
     if (Flags < 0 || (Flags & O_ACCMODE) != O_RDWR || (Flags & (O_APPEND | O_DIRECT))) {
       return {};
@@ -81,6 +84,11 @@ namespace {
 
   bool ReadFilePage(int FD, uint64_t FileOffset, uint32_t ValidBytes,
                     std::array<std::byte, 4096>& Page) noexcept {
+    if (FileOffset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) ||
+        ValidBytes > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) - FileOffset) {
+      errno = EOVERFLOW;
+      return false;
+    }
     Page.fill(std::byte {});
     uint32_t ReadBytes {};
     while (ReadBytes < ValidBytes) {
@@ -388,11 +396,16 @@ int WasmSharedFileLeases::FlushPage(const PageKey& Key, const PageRecord& Page) 
       Page.ValidBytes > *ManagedSize - Key.FileOffset) {
     return -ESTALE;
   }
+  if (Key.FileOffset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) ||
+      Page.ValidBytes > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) - Key.FileOffset) {
+    return -EOVERFLOW;
+  }
   std::array<std::byte, GuestPageSize> Bytes {};
   if (const int Result = Memory.Read(Page.Slot * GuestPageSize, std::span {Bytes}.first(Page.ValidBytes)); Result != 0) {
     return Result;
   }
   for (std::size_t Written = 0; Written < Page.ValidBytes;) {
+    errno = 0;
     const auto Result = ::pwrite(FD, Bytes.data() + Written, Page.ValidBytes - Written, static_cast<off_t>(Key.FileOffset + Written));
     if (Result < 0 && errno == EINTR) {
       continue;
@@ -404,6 +417,7 @@ int WasmSharedFileLeases::FlushPage(const PageKey& Key, const PageRecord& Page) 
   }
   int Result;
   do {
+    errno = 0;
     Result = ::fdatasync(FD);
   } while (Result < 0 && errno == EINTR);
   return Result < 0 ? ErrorFromErrno() : 0;
@@ -442,6 +456,9 @@ int WasmSharedFileLeases::FlushFile(int FD) noexcept {
   }
   if (!ManagedSize) {
     return -EACCES;
+  }
+  if (FD < 0) {
+    return -EBADF;
   }
 
   errno = 0;

@@ -3164,3 +3164,45 @@ test("summarize-acceptance-runs.py surfaces r2_chrome_rss_mib alongside peak_chr
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py aggregates r2_chrome_rss_mib from rounds[].host_mem without altering Host Mem cell", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-sum-r2rounds-"));
+  try {
+    const pJson = path.join(dir, "summary.json");
+    const mdOut = path.join(dir, "report.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      pJson,
+      JSON.stringify({
+        profile: "d3d11-minigame",
+        status: "passed",
+        rounds: [
+          {
+            round: 1,
+            app_exit: 0,
+            host_mem: { peak_chrome_rss_mib: 2200.0, peak_swap_used_mib: 0.0 },
+          },
+          {
+            round: 2,
+            app_exit: 0,
+            host_mem: { chrome_rss_mib: 2050.0, peak_chrome_rss_mib: 2100.0, peak_swap_used_mib: 0.0 },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, pJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    assert.equal(agg.rows[0].peak_chrome_rss_mib, 2200.0);
+    assert.equal(agg.rows[0].r2_chrome_rss_mib, 2050.0);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /\| 2200\(-100\)\/0\(\+0\) MiB \|/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

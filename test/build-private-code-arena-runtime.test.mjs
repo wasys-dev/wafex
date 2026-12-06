@@ -2258,3 +2258,9 @@ const active_generated_code_retires = new Set();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("build-private-code-arena-runtime.py clears gpuServiceWorker.onmessage and closes mainWgslCache on teardown", () => {
+  const buildSrc = fs.readFileSync(BUILD_SCRIPT, "utf8");
+  assert.match(buildSrc, /gpuServiceWorker\.onmessage = null;/);
+  assert.match(buildSrc, /void mainWgslCache\.close\(\)\.catch\(\(\) => \{\}\);/);
+});

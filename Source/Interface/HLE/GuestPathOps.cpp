@@ -17,6 +17,14 @@ uint64_t ErrorResult(int Error) noexcept {
   return static_cast<uint64_t>(-Error);
 }
 
+uint64_t ResultFromHostCall(int Result) noexcept {
+  if (Result == -1) {
+    const int HostError = errno;
+    return ErrorResult(HostError != 0 ? HostError : EIO);
+  }
+  return static_cast<uint64_t>(Result);
+}
+
 template<typename Operation>
 uint64_t WithOnePath(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, Operation&& HostOperation) {
   if (Frame == nullptr) {
@@ -29,9 +37,12 @@ uint64_t WithOnePath(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPath, Op
   if (PathError != 0) {
     return ErrorResult(PathError);
   }
+  if (HostPath[0] == '\0') {
+    return ErrorResult(ENOENT);
+  }
 
-  const int Result = HostOperation(HostPath);
-  return Result == -1 ? ErrorResult(errno) : static_cast<uint64_t>(Result);
+  errno = 0;
+  return ResultFromHostCall(HostOperation(HostPath));
 }
 
 template<typename Operation>
@@ -53,9 +64,12 @@ uint64_t WithTwoPaths(FEXCore::Core::CpuStateFrame* Frame, uint64_t FirstGuestPa
   if (SecondPathError != 0) {
     return ErrorResult(SecondPathError);
   }
+  if (FirstHostPath[0] == '\0' || SecondHostPath[0] == '\0') {
+    return ErrorResult(ENOENT);
+  }
 
-  const int Result = HostOperation(FirstHostPath, SecondHostPath);
-  return Result == -1 ? ErrorResult(errno) : static_cast<uint64_t>(Result);
+  errno = 0;
+  return ResultFromHostCall(HostOperation(FirstHostPath, SecondHostPath));
 }
 } // namespace
 

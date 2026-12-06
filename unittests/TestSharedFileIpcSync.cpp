@@ -440,6 +440,12 @@ int main() {
     const std::string MutSrc = ReadFile("Source/Interface/HLE/GuestFileMutation.cpp");
     CHECK(MutSrc.find("if (S_ISREG(InitialFileStatus.st_mode) && !IsPathDescriptor)") != std::string::npos);
     CHECK(MutSrc.find("if (Write.OffsetIsKnown && !Write.HasRWFAppend && !Write.HasRWFNoAppend)") != std::string::npos);
+
+    const std::string LeasesSrc = ReadFile("Source/Interface/HLE/SharedFileLeases.cpp");
+    CHECK(LeasesSrc.find("if (FD < 0) {\n      return {};\n    }\n    const int Flags = ::fcntl(FD, F_GETFL);") != std::string::npos);
+    CHECK(LeasesSrc.find("if (FD < 0) {\n    return -EBADF;\n  }") != std::string::npos);
+    CHECK(LeasesSrc.find("ValidBytes > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) - FileOffset") != std::string::npos);
+    CHECK(SharedSrc.find("errno = 0;\n    auto Backing = WasmGuestBacking::Allocate(CurrentHostPageSize);") != std::string::npos);
   }
 
   ::close(TempFD);

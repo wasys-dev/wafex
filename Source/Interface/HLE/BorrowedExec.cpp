@@ -77,17 +77,21 @@ long BorrowedExec::Execute() const noexcept {
     return -EINVAL;
   }
   const int SavedErrno = errno;
+  errno = 0;
   const long Result = FEXWasm::HostSyscall(SYS_execveat, AT_FDCWD, reinterpret_cast<long>(Pending->Path.c_str()),
                                         reinterpret_cast<long>(Pending->NullArguments ? nullptr : Pending->ArgumentPointers.data()),
                                         reinterpret_cast<long>(Pending->NullEnvironment ? nullptr : Pending->EnvironmentPointers.data()), 0);
-  const long RawResult = Result == -1 ? -static_cast<long>(errno) : Result;
+  const int HostError = errno;
+  const long RawResult = Result == -1 ? -static_cast<long>(HostError != 0 ? HostError : EIO) : Result;
   errno = SavedErrno;
   return RawResult;
 }
 
 void BorrowedExec::ResetAfterFailedExec() noexcept {
   if (Pending && Pending->InheritedChildFD >= 0) {
-    ::close(Pending->InheritedChildFD);
+    const int SavedErrno = errno;
+    (void)::close(Pending->InheritedChildFD);
+    errno = SavedErrno;
   }
   Pending.reset();
 }

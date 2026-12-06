@@ -22,15 +22,19 @@ int BorrowedExecSignals::ApplyForExec(const BorrowedSignalActions& Actions) noex
       continue;
     }
     struct sigaction Old {};
+    errno = 0;
     if (sigaction(Signal, nullptr, &Old) != 0) {
-      return errno;
+      const int Error = errno;
+      return Error != 0 ? Error : EIO;
     }
     Desired.sa_handler = Actions.IsIgnored(Signal) ? SIG_IGN : SIG_DFL;
     if (Old.sa_handler == Desired.sa_handler) {
       continue;
     }
+    errno = 0;
     if (sigaction(Signal, &Desired, nullptr) != 0) {
-      return errno;
+      const int Error = errno;
+      return Error != 0 ? Error : EIO;
     }
     Saved[Signal] = Old;
     Changed[Signal] = true;
@@ -44,10 +48,12 @@ int BorrowedExecSignals::Restore() noexcept {
     if (!Changed[Signal]) {
       continue;
     }
+    errno = 0;
     if (sigaction(Signal, &Saved[Signal], nullptr) == 0) {
       Changed[Signal] = false;
     } else if (Error == 0) {
-      Error = errno;
+      const int HostError = errno;
+      Error = HostError != 0 ? HostError : EIO;
     }
   }
   return Error;

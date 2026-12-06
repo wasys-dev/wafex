@@ -1146,6 +1146,7 @@ const mainWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");''',
         '''      try {
         await terminate_workers(workers);
         if (gpuServiceWorker) {
+          gpuServiceWorker.onmessage = null;
           try {
             gpuServiceWorker.postMessage({ type: "shutdown" });
           } catch {}
@@ -1154,6 +1155,7 @@ const mainWgslCache = createIndexedDbWgslCache("fex-wgsl-cache-v1");''',
           } catch {}
           gpuServiceWorker = null;
         }
+        void mainWgslCache.close().catch(() => {});
         remote_memory?.close();''',
     )
     anchor = '            case "worker_exit": {'

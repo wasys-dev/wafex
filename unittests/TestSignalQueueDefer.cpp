@@ -496,6 +496,23 @@ int main() {
                      Action32Src.find("_SyscallHandler->GetSignalDelegator() == nullptr") != std::string::npos &&
                      Action32Src.find("sysconf") == std::string::npos,
                    "GuestSignalAction32 validates action buffers, SignalDelegator, and avoids sysconf");
+
+      // 18. SignalDelivery, SignalQueue, and SignalStack enforce null/bounds guards.
+      const std::string DeliverySrc = ReadFileStr(Root + "Source/Interface/HLE/SignalDelivery.cpp");
+      Ok &= Expect(DeliverySrc.find("GuestUContextAddress == 0 || GuestUContextAddress > std::numeric_limits<uintptr_t>::max() - sizeof(FEXCore::x86_64::ucontext_t)") != std::string::npos &&
+                     DeliverySrc.find("GuestFrameAddress == 0 || GuestFrameAddress > UINT32_MAX") != std::string::npos &&
+                     DeliverySrc.find("if (ThreadObject == nullptr)") != std::string::npos,
+                   "SignalDelivery validates ucontext/frame bounds and ThreadObject");
+
+      const std::string QueueSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalQueue.cpp");
+      Ok &= Expect(QueueSrc.find("if (Info == nullptr || Info->si_code <= SI_USER)") != std::string::npos &&
+                     QueueSrc.find("if (FEX::HLE::_SyscallHandler != nullptr)") != std::string::npos,
+                   "SignalQueue guards Info and _SyscallHandler pointers");
+
+      const std::string StackSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalStack.cpp");
+      Ok &= Expect(StackSrc.find("GuestContextAddress == 0 || GuestContextAddress > std::numeric_limits<uint64_t>::max() - Offset") != std::string::npos &&
+                     StackSrc.find("if (Thread == nullptr)") != std::string::npos,
+                   "SignalStack guards GuestContextAddress and Thread pointers");
     }
   }
 
