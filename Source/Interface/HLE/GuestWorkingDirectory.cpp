@@ -11,6 +11,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdint>
+#include <limits>
 #include <limits.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -37,9 +38,10 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestChdir(FEXCore::Core:
     return ErrorResult(PathError);
   }
 
+  errno = 0;
   if (::chdir(HostPath.data()) == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
   return 0;
 }
@@ -56,17 +58,23 @@ FEXWasmGuestGetcwd(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestBuffe
   // raw ABI's ERANGE ordering and any "(unreachable)" prefix; libc getcwd
   // would instead return a pointer and may rewrite that path.
   std::array<char, PATH_MAX> HostPath {};
+  errno = 0;
   const long Result = FEXWasm::HostSyscall(SYS_getcwd, reinterpret_cast<long>(HostPath.data()), static_cast<unsigned long>(Size));
   if (Result == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
   if (Result <= 0 || static_cast<unsigned long>(Result) > HostPath.size()) {
     return ErrorResult(EIO);
   }
 
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  const std::size_t CopySize = static_cast<std::size_t>(Result);
+  if (GuestBuffer == 0 || GuestBuffer > MaxAddress || CopySize > MaxAddress - GuestBuffer) {
+    return ErrorResult(EFAULT);
+  }
   const int CopyError =
-    FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), HostPath.data(), static_cast<std::size_t>(Result));
+    FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), HostPath.data(), CopySize);
   if (CopyError != 0) {
     return ErrorResult(CopyError);
   }

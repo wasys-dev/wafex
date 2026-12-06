@@ -80,7 +80,8 @@ uint64_t CopyReadlinkResult(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestB
   if (Result.empty()) {
     return 0;
   }
-  if (GuestBuffer > std::numeric_limits<uintptr_t>::max()) {
+  constexpr uint64_t MaxAddress = static_cast<uint64_t>(std::numeric_limits<uintptr_t>::max());
+  if (GuestBuffer == 0 || GuestBuffer > MaxAddress || Result.size() > MaxAddress - GuestBuffer) {
     return ErrorResult(EFAULT);
   }
   FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};

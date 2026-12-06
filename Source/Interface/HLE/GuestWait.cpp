@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <sys/resource.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -33,6 +34,11 @@ void FlushDeferredHostSignalMask() {
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
+}
+
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
 }
 
 } // namespace
@@ -66,10 +72,11 @@ std::uint64_t RunGuestWait4(std::int32_t Pid, std::uint64_t GuestStatus, std::in
   if ((Options & WNOHANG) == 0) {
     FlushDeferredHostSignalMask();
   }
+  errno = 0;
   const pid_t Result = ::wait4(static_cast<pid_t>(Pid), Status, Options, Usage);
   if (Result == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
 
   // WNOHANG can return zero without writing either host output. Leave guest
@@ -82,6 +89,9 @@ std::uint64_t RunGuestWait4(std::int32_t Pid, std::uint64_t GuestStatus, std::in
   // a bad guest output pointer reports EFAULT but cannot undo that reap.
   if (GuestStatus != 0) {
     const std::int32_t GuestExitStatus = static_cast<std::int32_t>(HostStatus);
+    if (!ValidateGuestBuffer(GuestStatus, sizeof(GuestExitStatus))) {
+      return ErrorResult(EFAULT);
+    }
     const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestStatus)), &GuestExitStatus,
                                             sizeof(GuestExitStatus));
     if (CopyError != 0) {
@@ -93,10 +103,16 @@ std::uint64_t RunGuestWait4(std::int32_t Pid, std::uint64_t GuestStatus, std::in
     int CopyError {};
     if (IsCompat32) {
       const FEX::HLE::Wasm::GuestRusage32 GuestUsage = FEX::HLE::Wasm::ToGuestRusage32(HostUsage);
+      if (!ValidateGuestBuffer(GuestRusage, sizeof(GuestUsage))) {
+        return ErrorResult(EFAULT);
+      }
       CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRusage)), &GuestUsage,
                                     sizeof(GuestUsage));
     } else {
       const GuestRusage64 GuestUsage = FEX::HLE::Wasm::ToGuestRusage64(HostUsage);
+      if (!ValidateGuestBuffer(GuestRusage, sizeof(GuestUsage))) {
+        return ErrorResult(EFAULT);
+      }
       CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestRusage)), &GuestUsage,
                                     sizeof(GuestUsage));
     }
