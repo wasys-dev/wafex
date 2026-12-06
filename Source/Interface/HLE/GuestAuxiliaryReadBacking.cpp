@@ -177,6 +177,10 @@ std::shared_ptr<const WasmGuestAuxiliaryReadBacking> WasmGuestAuxiliaryReadBacki
     errno = EINVAL;
     return {};
   }
+  if (FD < 0) {
+    errno = EBADF;
+    return {};
+  }
 
   WasmSharedFileLeaseClient::Lease Lease {};
   const int AcquireResult = Writable ? Client->AcquireWritable(FD, FileOffset, Lease) : Client->Acquire(FD, FileOffset, Lease);

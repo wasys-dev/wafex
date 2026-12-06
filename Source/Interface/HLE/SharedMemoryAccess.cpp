@@ -120,6 +120,9 @@ std::unique_ptr<WasmSharedMemoryAccess> WasmSharedMemoryAccess::Open(const char*
 }
 
 int WasmSharedMemoryAccess::Read(uint64_t SharedOffset, std::span<std::byte> Out) const noexcept {
+  if (!Out.empty() && Out.data() == nullptr) {
+    return -EFAULT;
+  }
   uint64_t Length = static_cast<uint64_t>(Out.size());
   const int RangeError = CheckRange(SharedOffset, Length, Capacity());
   if (RangeError != 0) {
@@ -134,6 +137,9 @@ int WasmSharedMemoryAccess::Read(uint64_t SharedOffset, std::span<std::byte> Out
 }
 
 int WasmSharedMemoryAccess::Write(uint64_t SharedOffset, std::span<const std::byte> In) const noexcept {
+  if (!In.empty() && In.data() == nullptr) {
+    return -EFAULT;
+  }
   uint64_t Length = static_cast<uint64_t>(In.size());
   const int RangeError = CheckRange(SharedOffset, Length, Capacity());
   if (RangeError != 0) {
