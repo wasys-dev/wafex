@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -113,6 +114,31 @@ uint64_t ErrorResult(int Error) noexcept {
   return static_cast<uint64_t>(-Error);
 }
 
+bool ValidateGuestBuffer(uint64_t GuestAddress, size_t Size) {
+  constexpr uint64_t MaxAddress = static_cast<uint64_t>(std::numeric_limits<uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
+
+template<typename T>
+bool CopyFromGuest(uint64_t GuestAddress, T& Value) {
+  if (!ValidateGuestBuffer(GuestAddress, sizeof(T))) {
+    return false;
+  }
+  return FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), sizeof(T)) == 0;
+}
+
+bool CopyToGuest(uint64_t GuestAddress, const void* Source, size_t Size) {
+  if (!ValidateGuestBuffer(GuestAddress, Size)) {
+    return false;
+  }
+  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Source, Size) == 0;
+}
+
+bool IsValidTimeout(const X86Timespec64& Timeout) {
+  constexpr int64_t NanosecondsPerSecond = 1'000'000'000LL;
+  return Timeout.Seconds >= 0 && Timeout.Nanoseconds >= 0 && Timeout.Nanoseconds < NanosecondsPerSecond;
+}
+
 uint64_t RunSignalTimedWait(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestSet, uint64_t GuestInfo, uint64_t GuestTimeout,
                             uint64_t SigSetSize, TimeoutLayout TimeoutFormat, SigInfoLayout InfoFormat) {
   if (SigSetSize != sizeof(uint64_t)) {
@@ -124,7 +150,7 @@ uint64_t RunSignalTimedWait(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestS
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   uint64_t SignalSet {};
-  if (FEXWasmCopyFromUser(&SignalSet, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestSet)), sizeof(SignalSet)) != 0) {
+  if (!CopyFromGuest(GuestSet, SignalSet)) {
     return ErrorResult(EFAULT);
   }
 
@@ -133,15 +159,18 @@ uint64_t RunSignalTimedWait(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestS
   if (GuestTimeout != 0) {
     if (TimeoutFormat == TimeoutLayout::Time32) {
       X86Timespec32 Timeout32 {};
-      if (FEXWasmCopyFromUser(&Timeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout32)) != 0) {
+      if (!CopyFromGuest(GuestTimeout, Timeout32)) {
         return ErrorResult(EFAULT);
       }
       Timeout.Seconds = Timeout32.Seconds;
       Timeout.Nanoseconds = Timeout32.Nanoseconds;
     } else {
-      if (FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
+      if (!CopyFromGuest(GuestTimeout, Timeout)) {
         return ErrorResult(EFAULT);
       }
+    }
+    if (!IsValidTimeout(Timeout)) {
+      return ErrorResult(EINVAL);
     }
     TimeoutPointer = &Timeout;
   }
@@ -161,10 +190,10 @@ uint64_t RunSignalTimedWait(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestS
     if (InfoFormat == SigInfoLayout::X86_32) {
       std::array<std::byte, sizeof(siginfo_t)> GuestInfo32 {};
       FEX::HLE::Wasm::ConvertHostSigInfoToCompat32(HostInfo, GuestInfo32.data());
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestInfo)), GuestInfo32.data(), GuestInfo32.size()) != 0) {
+      if (!CopyToGuest(GuestInfo, GuestInfo32.data(), GuestInfo32.size())) {
         return ErrorResult(EFAULT);
       }
-    } else if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestInfo)), &HostInfo, sizeof(HostInfo)) != 0) {
+    } else if (!CopyToGuest(GuestInfo, &HostInfo, sizeof(HostInfo))) {
       return ErrorResult(EFAULT);
     }
   }

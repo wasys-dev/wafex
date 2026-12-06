@@ -440,6 +440,21 @@ int main() {
     Ok &= Expect(!ForkCache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2, &ForkStats) &&
                    ForkStats.LazyAppliedCount == 0 && ForkStats.LazySkippedCount == 1,
                  "post-GuestFork lazy sigprocmask for covered signal skips syscall");
+
+    // 16. GuestSignalWait FlushDeferredHostSignalMask drains deferred block masks
+    // before rt_sigtimedwait while keeping subsequent covered sigprocmask calls cached.
+    FEX::HLE::SignalMaskCache WaitCache {};
+    FEX::HLE::SignalMaskCacheStats WaitStats {};
+    WaitCache.NoteApplied(0);
+    Ok &= Expect(!WaitCache.ShouldApplyLazy(kUsr1, kUsr1 | kUsr2, &WaitStats),
+                 "pre-sigtimedwait covered SIG_BLOCK is deferred");
+    const auto WaitFlushed = WaitCache.TakeDeferredMaskToFlush(&WaitStats);
+    Ok &= Expect(WaitFlushed.has_value() && *WaitFlushed == kUsr1 && WaitStats.FlushCount == 1,
+                 "sigtimedwait boundary flushes deferred mask");
+    WaitCache.NoteApplied(*WaitFlushed);
+    Ok &= Expect(!WaitCache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2, &WaitStats) &&
+                   WaitStats.LazyAppliedCount == 0 && WaitStats.LazySkippedCount == 2,
+                 "post-sigtimedwait covered sigprocmask skips syscall");
   }
 
   if (!Ok) {

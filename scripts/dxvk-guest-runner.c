@@ -1362,6 +1362,8 @@ int main(void) {
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
       cleanup_children_and_sockets(-1, xw_pid);
+      close_pipe_reader(&xw_reader);
+      close_pipe_reader(&ws_reader);
       log_line("DXVK_RUNNER_FAIL reason=xwayland-exited status=%d", decode_wait_status(xw_st));
       return 125;
     }
@@ -1381,6 +1383,8 @@ int main(void) {
     flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
     cleanup_children_and_sockets(-1, xw_pid);
+    close_pipe_reader(&xw_reader);
+    close_pipe_reader(&ws_reader);
     log_line("DXVK_RUNNER_FAIL reason=xwayland-socket-timeout");
     return 125;
   }
@@ -1455,6 +1459,8 @@ int main(void) {
   if (pipe2(exp_pipe, O_NONBLOCK) != 0) {
     perror("pipe2 exp");
     cleanup_children_and_sockets(-1, xw_pid);
+    close_pipe_reader(&xw_reader);
+    close_pipe_reader(&ws_reader);
     log_line("DXVK_RUNNER_FAIL reason=pipe-explorer");
     return 125;
   }
@@ -1649,7 +1655,11 @@ int main(void) {
           log_line("WINE_READY_PROBE_DONE exit=timeout saw_ok=%d elapsed=%ds", saw_probe_ok, pelapsed);
           kill(probe_pid, SIGTERM);
           usleep(100000);
-          waitpid(probe_pid, &pst, WNOHANG);
+          if (waitpid(probe_pid, &pst, WNOHANG) == 0) {
+            kill(probe_pid, SIGKILL);
+            usleep(20000);
+            (void)waitpid(probe_pid, &pst, WNOHANG);
+          }
           break;
         }
         usleep(20000);
@@ -1683,7 +1693,11 @@ int main(void) {
     if (!allow_unready || strcmp(allow_unready, "1") != 0) {
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+      if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
       cleanup_children_and_sockets(exp_pid, xw_pid);
+      close_pipe_reader(&exp_reader);
+      close_pipe_reader(&xw_reader);
+      close_pipe_reader(&ws_reader);
       log_line("DXVK_RUNNER_FAIL reason=wine-not-ready");
       return 125;
     }

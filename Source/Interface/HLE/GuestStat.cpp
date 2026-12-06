@@ -147,6 +147,9 @@ std::uint64_t ErrorResult(int Error) noexcept {
 }
 
 std::uint64_t CopyStatToGuest(std::uint64_t GuestOutput, const struct stat& HostStat) noexcept {
+  if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(FEX::HLE::x64::guest_stat)) {
+    return ErrorResult(EFAULT);
+  }
   FEX::HLE::x64::guest_stat GuestStat {HostStat};
   // The guest_stat constructor sets ABI padding; zero the explicitly reserved
   // words too so the complete copyout never exposes uninitialized host bytes.
@@ -295,8 +298,13 @@ std::uint64_t RunLegacyStat(FEXCore::Core::CpuStateFrame* Frame, LegacyStatOpera
     }
   }
 
+  if (Operation != LegacyStatOperation::Fstat && FEX::HLE::_SyscallHandler == nullptr) {
+    return ErrorResult(EIO);
+  }
+
   struct stat HostStat {};
   std::uint64_t Result {};
+  errno = 0;
   switch (Operation) {
   case LegacyStatOperation::Stat: Result = FEX::HLE::_SyscallHandler->FM.Stat(HostPath, &HostStat); break;
   case LegacyStatOperation::Lstat: Result = FEX::HLE::_SyscallHandler->FM.Lstat(HostPath, &HostStat); break;
@@ -312,11 +320,17 @@ std::uint64_t RunLegacyStat(FEXCore::Core::CpuStateFrame* Frame, LegacyStatOpera
   if (ConversionError != 0) {
     return ErrorResult(ConversionError);
   }
+  if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(GuestStat)) {
+    return ErrorResult(EFAULT);
+  }
   const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &GuestStat, sizeof(GuestStat));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
 }
 
 std::uint64_t CopyStat64ToGuest(std::uint64_t GuestOutput, const struct stat& HostStat) noexcept {
+  if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(GuestStat64X86)) {
+    return ErrorResult(EFAULT);
+  }
   const GuestStat64X86 GuestStat = ConvertStat64(HostStat);
   const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &GuestStat, sizeof(GuestStat));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
@@ -366,8 +380,13 @@ std::uint64_t RunStat64(FEXCore::Core::CpuStateFrame* Frame, Stat64Operation Ope
     }
   }
 
+  if (Operation != Stat64Operation::Fstat && FEX::HLE::_SyscallHandler == nullptr) {
+    return ErrorResult(EIO);
+  }
+
   struct stat HostStat {};
   std::uint64_t Result {};
+  errno = 0;
   switch (Operation) {
   case Stat64Operation::Stat: Result = FEX::HLE::_SyscallHandler->FM.Stat(HostPath, &HostStat); break;
   case Stat64Operation::Lstat: Result = FEX::HLE::_SyscallHandler->FM.Lstat(HostPath, &HostStat); break;
@@ -396,11 +415,15 @@ FEXWasmGuestStat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, s
     return ErrorResult(PathError);
   }
 
+  if (FEX::HLE::_SyscallHandler == nullptr) {
+    return ErrorResult(EIO);
+  }
   struct stat HostStat {};
+  errno = 0;
   const std::uint64_t Result = FEX::HLE::_SyscallHandler->FM.Stat(HostPath, &HostStat);
   if (Result == static_cast<std::uint64_t>(-1)) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatToGuest(GuestOutput, HostStat);
 }
@@ -441,9 +464,10 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestFstat(FEXCore::Core:
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct stat HostStat {};
+  errno = 0;
   if (::fstat(FD, &HostStat) == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatToGuest(GuestOutput, HostStat);
 }
@@ -461,11 +485,15 @@ FEXWasmGuestLstat(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, 
     return ErrorResult(PathError);
   }
 
+  if (FEX::HLE::_SyscallHandler == nullptr) {
+    return ErrorResult(EIO);
+  }
   struct stat HostStat {};
+  errno = 0;
   const std::uint64_t Result = FEX::HLE::_SyscallHandler->FM.Lstat(HostPath, &HostStat);
   if (Result == static_cast<std::uint64_t>(-1)) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatToGuest(GuestOutput, HostStat);
 }
@@ -502,11 +530,15 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestNewFstatat(
     return ErrorResult(PathError);
   }
 
+  if (FEX::HLE::_SyscallHandler == nullptr) {
+    return ErrorResult(EIO);
+  }
   struct stat HostStat {};
+  errno = 0;
   const std::uint64_t Result = FEX::HLE::_SyscallHandler->FM.NewFSStatAt(DirFD, HostPath, &HostStat, Flags);
   if (Result == static_cast<std::uint64_t>(-1)) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatToGuest(GuestOutput, HostStat);
 }

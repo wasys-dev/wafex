@@ -2332,6 +2332,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Enable memory-bounded Chrome/V8 flags (2 GiB JS heap, renderer-process-limit=1, round-end pressure GC)",
     )
     parser.add_argument(
+        "--chrome-tmp-dir",
+        type=Path,
+        default=None,
+        help="Directory for temporary Chrome user-data-dir (defaults to TMPDIR / tempfile.gettempdir())",
+    )
+    parser.add_argument(
         "--input-probe-external",
         action="store_true",
         help="Metadata flag indicating input-probe expects external CDP keyboard/mouse injection",
@@ -2421,8 +2427,22 @@ def preflight_disk_img_profile(
     return None
 
 
+def resolve_chrome_tmp_dir(chrome_tmp_dir: Path | None = None) -> Path:
+    """Resolve directory for Chrome user-data-dir, honoring --chrome-tmp-dir or TMPDIR."""
+    if chrome_tmp_dir is not None:
+        resolved = chrome_tmp_dir.expanduser().resolve()
+        resolved.mkdir(parents=True, exist_ok=True)
+        return resolved
+    env_tmp = (os.environ.get("TMPDIR") or "").strip()
+    if env_tmp:
+        resolved = Path(env_tmp).expanduser().resolve()
+        resolved.mkdir(parents=True, exist_ok=True)
+        return resolved
+    return Path(tempfile.gettempdir())
+
+
 def check_temp_disk_headroom(min_mib: int = 128, path: Path | None = None) -> None:
-    target = path or Path(tempfile.gettempdir())
+    target = path or resolve_chrome_tmp_dir()
     free_bytes = shutil.disk_usage(target).free
     min_bytes = min_mib * 1024 * 1024
     if free_bytes < min_bytes:
@@ -3234,7 +3254,11 @@ def extract_explorer_stages(text: str, payload: dict[str, object] | None = None)
         if per_round:
             return dict(per_round)
     flat = _parse_explorer_stages(text)
-    return dict(flat) if flat else None
+    if flat:
+        return dict(flat)
+    if isinstance(payload, dict) and isinstance(payload.get("explorer_stages"), dict) and payload["explorer_stages"]:
+        return dict(payload["explorer_stages"])
+    return None
 
 
 def _extract_noop_win_ms(text: str) -> tuple[int | None, int | None]:
@@ -4199,7 +4223,10 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     timed_out = False
     profile_mismatch_error: str | None = None
     cdp_port = _pick_free_port()
-    user_data_dir = Path(tempfile.mkdtemp(prefix="fex-chrome-accept-"))
+    chrome_tmp_dir = resolve_chrome_tmp_dir(getattr(args, "chrome_tmp_dir", None))
+    if getattr(args, "chrome_tmp_dir", None) is not None:
+        launch_env["TMPDIR"] = str(chrome_tmp_dir)
+    user_data_dir = Path(tempfile.mkdtemp(prefix="fex-chrome-accept-", dir=str(chrome_tmp_dir)))
     chrome_cmd = build_chrome_launch_command(cdp_port, user_data_dir, use_xvfb, low_mem=args.chrome_low_mem)
     chrome_proc = subprocess.Popen(
         chrome_cmd,
@@ -4692,7 +4719,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args.initramfs, args.disk_img = resolve_live_paths(args.initramfs, args.disk_img)
         validate_output_paths(args)
-        check_temp_disk_headroom()
+        check_temp_disk_headroom(path=resolve_chrome_tmp_dir(args.chrome_tmp_dir))
         disk_profile_err = preflight_disk_img_profile(args.disk_img, args.profile)
         if disk_profile_err:
             raise ValueError(disk_profile_err)

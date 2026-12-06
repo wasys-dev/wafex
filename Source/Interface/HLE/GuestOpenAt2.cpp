@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <fcntl.h>
 #include <limits>
 #include <linux/limits.h>
@@ -119,7 +120,8 @@ std::uint64_t FEXWasmGuestOpenAt2(FEXCore::Core::CpuStateFrame* Frame, FileManag
     }
   }
 
-  if (FEXWasmCopyFromUser(&HostHow, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestHow)), sizeof(HostHow)) != 0) {
+  if (GuestHow == 0 || GuestHow > std::numeric_limits<std::uint64_t>::max() - sizeof(HostHow) ||
+      FEXWasmCopyFromUser(&HostHow, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestHow)), sizeof(HostHow)) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -131,25 +133,27 @@ std::uint64_t FEXWasmGuestOpenAt2(FEXCore::Core::CpuStateFrame* Frame, FileManag
   HostHow.flags = (GuestFlags & ~OpenFlagsLowWord) |
                   static_cast<std::uint32_t>(FEX::HLE::RemapFromX86Flags(static_cast<int>(GuestFlags & OpenFlagsLowWord)));
 
-  // Linux validates open_how before copying the pathname. FileManager needs
-  // an owned path for RootFS mapping, so ask the kernel to validate this owned
-  // struct with an intentionally invalid pathname. No file is opened unless
-  // the supposedly invalid pointer is unexpectedly accepted.
-  errno = 0;
-  const long ValidationResult = ::syscall(SYSCALL_DEF(openat2), static_cast<long>(AT_FDCWD), -1L,
-                                          static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostHow)),
-                                          static_cast<long>(sizeof(HostHow)), 0L, 0L);
-  if (ValidationResult >= 0) {
-    ::close(static_cast<int>(ValidationResult));
-    return ErrorResult(EIO);
-  }
-  if (errno != EFAULT) {
-    return ErrorResult(errno != 0 ? errno : EIO);
-  }
+  const auto ValidateOpenHow = [&]() noexcept -> int {
+    errno = 0;
+    const long ValidationResult = ::syscall(SYSCALL_DEF(openat2), static_cast<long>(AT_FDCWD), -1L,
+                                            static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostHow)),
+                                            static_cast<long>(sizeof(HostHow)), 0L, 0L);
+    if (ValidationResult >= 0) {
+      ::close(static_cast<int>(ValidationResult));
+      return EIO;
+    }
+    return errno != EFAULT ? (errno != 0 ? errno : EIO) : 0;
+  };
 
   char HostPath[PATH_MAX];
   const int PathError = FEXWasmCopyGuestPath(Frame, GuestPath, HostPath, sizeof(HostPath));
   if (PathError != 0) {
+    // Linux validates open_how before copying the pathname. Defer the extra
+    // validation syscall to the path-copy failure path to preserve
+    // EINVAL-before-EFAULT ordering without doubling normal openat2 syscalls.
+    if (const int HowError = ValidateOpenHow(); HowError != 0) {
+      return ErrorResult(HowError);
+    }
     return ErrorResult(PathError);
   }
 
@@ -157,6 +161,11 @@ std::uint64_t FEXWasmGuestOpenAt2(FEXCore::Core::CpuStateFrame* Frame, FileManag
   // only eligible for ordinary path resolution after open_how validation and
   // guest pathname capture have completed.
   if (HostHow.resolve == 0) {
+    if (std::strstr(HostPath, "maps") != nullptr) {
+      if (const int HowError = ValidateOpenHow(); HowError != 0) {
+        return ErrorResult(HowError);
+      }
+    }
     std::uint64_t MapsResult {};
     if (FEXWasmTryOpenGuestProcMapsAt(Frame, DirFD, HostPath, HostHow.flags, MapsResult)) {
       return MapsResult;

@@ -84,6 +84,9 @@ uint64_t ErrorResult(int Error) noexcept {
 }
 
 uint64_t CopyStatxToGuest(uint64_t GuestOutput, const struct statx& Host) noexcept {
+  if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(GuestStatx)) {
+    return ErrorResult(EFAULT);
+  }
   GuestStatx Guest;
   std::memcpy(&Guest, &Host, sizeof(Guest));
   const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOutput)), &Guest, sizeof(Guest));
@@ -109,6 +112,7 @@ uint64_t FEXWasmStatx(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
     }
     if (EmptyPath) {
       struct statx HostStatx {};
+      errno = 0;
       if (::statx(DirFD, "", Flags, Mask, &HostStatx) == -1) {
         const int Error = errno;
         return ErrorResult(Error != 0 ? Error : EIO);
@@ -124,6 +128,7 @@ uint64_t FEXWasmStatx(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
   }
 
   struct statx HostStatx {};
+  errno = 0;
   const uint64_t Result = Manager->Statx(DirFD, HostPath, Flags, Mask, &HostStatx);
   if (Result == static_cast<uint64_t>(-1)) {
     const int Error = errno;
