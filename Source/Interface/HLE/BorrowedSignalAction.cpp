@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <signal.h>
 
 namespace FEX::HLE {
@@ -50,7 +51,9 @@ std::uint64_t BorrowedSignalActions::Syscall(FEXCore::Core::CpuStateFrame* Frame
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   Action Next;
   // Linux copies the proposed action before validating the signal number.
-  if (GuestNew && FEXWasmCopyFromUser(&Next, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestNew)), sizeof(Next)) != 0) {
+  if (GuestNew != 0 &&
+      (GuestNew > std::numeric_limits<std::uintptr_t>::max() - sizeof(Next) ||
+       FEXWasmCopyFromUser(&Next, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestNew)), sizeof(Next)) != 0)) {
     return static_cast<std::uint64_t>(-EFAULT);
   }
   if (!ValidSignal(Signal) || (GuestNew && (Signal == KillSignal || Signal == StopSignal))) {
@@ -67,7 +70,9 @@ std::uint64_t BorrowedSignalActions::Syscall(FEXCore::Core::CpuStateFrame* Frame
     Actions[Signal - 1] = Next;
   }
   // As with rt_sigaction, a failing old-action copy leaves the update applied.
-  if (GuestOld && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOld)), &Old, sizeof(Old)) != 0) {
+  if (GuestOld != 0 &&
+      (GuestOld > std::numeric_limits<std::uintptr_t>::max() - sizeof(Old) ||
+       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOld)), &Old, sizeof(Old)) != 0)) {
     return static_cast<std::uint64_t>(-EFAULT);
   }
   return 0;

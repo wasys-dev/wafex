@@ -76,8 +76,9 @@ bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread
     // Validate every translated host span before modifying the caller's buffer.
     while (Remaining != 0) {
       const auto Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Execute, Guard);
-      if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0) {
-        *FaultAddress = Translation.Address;
+      if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
+          Translation.Length > Remaining) {
+        *FaultAddress = Translation.Kind == WasmGuestAddressSpace::CheckKind::None ? CurrentGuestAddress : Translation.Address;
         return false;
       }
 
@@ -106,6 +107,10 @@ bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread
     return true;
   }
 
+  if (GuestAddress == 0) {
+    *FaultAddress = 0;
+    return false;
+  }
   const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
   uint64_t InvalidOffset {};
   if (!IsInLinearMemory(GuestAddress, RequestedLength, PageCount, InvalidOffset)) {

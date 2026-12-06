@@ -488,6 +488,26 @@ int main() {
 
     const std::string AnonMapSrc = ReadFileStr(Root + "Source/Interface/HLE/AnonymousMapping.cpp");
     CHECK(AnonMapSrc.find("sysconf") == std::string::npos);
+
+    // Wave 331 checks: ProcessorInfo, InstructionFetch, ClassicBPF, Random, HostFeatures.
+    const std::string ProcInfoSrc = ReadFileStr(Root + "Source/Interface/HLE/ProcessorInfo.cpp");
+    CHECK(ProcInfoSrc.find("errno = 0;") != std::string::npos);
+    CHECK(ProcInfoSrc.find("const int Error = errno != 0 ? errno : EIO;") != std::string::npos);
+
+    const std::string InstrFetchSrc = ReadFileStr(Root + "Source/Interface/HLE/InstructionFetch.cpp");
+    CHECK(InstrFetchSrc.find("Translation.Length > Remaining") != std::string::npos);
+    CHECK(InstrFetchSrc.find("if (GuestAddress == 0) {\n    *FaultAddress = 0;\n    return false;\n  }") != std::string::npos);
+    CHECK(InstrFetchSrc.find("Length - 1 > std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
+
+    const std::string BpfSrc = ReadFileStr(Root + "Source/Interface/HLE/ClassicBPF.cpp");
+    CHECK(BpfSrc.find("Filter.empty() || Filter.size() > MaxInstructions") != std::string::npos);
+    CHECK(BpfSrc.find("Inst.k <= sizeof(seccomp_data) - sizeof(std::uint32_t)") != std::string::npos);
+
+    const std::string RandomSrc = ReadFileStr(Root + "Source/Interface/HLE/Random.cpp");
+    CHECK(RandomSrc.find("Result == static_cast<long>(sizeof(Value))") != std::string::npos);
+
+    const std::string HostFeatSrc = ReadFileStr(Root + "Source/Common/HostFeatures.cpp");
+    CHECK(HostFeatSrc.find("ApplyWasmHostFeatures") != std::string::npos);
   }
 
   return 0;

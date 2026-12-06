@@ -531,6 +531,27 @@ int main() {
                      XStateSrc.find("HeaderAddress > UINTPTR_MAX - sizeof(FEXCore::x86_64::xstate_header)") != std::string::npos &&
                      XStateSrc.find("GuestFPStateAddress == 0 || GuestFPStateAddress >= GuestAddressLimit32") != std::string::npos,
                    "SignalXStateReturn guards 64-bit and 32-bit FPState/Magic/Header address bounds");
+
+      // 20. SignalHost, BorrowedSignalAction, BorrowedSignalMask, and BorrowedTaskIdentity guards.
+      const std::string SignalHostSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalHost.cpp");
+      Ok &= Expect(SignalHostSrc.find("errno = 0;") != std::string::npos,
+                   "SignalHost clears errno before SYS_rt_sigaction");
+
+      const std::string BorrowedActionSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedSignalAction.cpp");
+      Ok &= Expect(BorrowedActionSrc.find("GuestNew > std::numeric_limits<std::uintptr_t>::max() - sizeof(Next)") != std::string::npos &&
+                     BorrowedActionSrc.find("GuestOld > std::numeric_limits<std::uintptr_t>::max() - sizeof(Old)") != std::string::npos,
+                   "BorrowedSignalAction guards GuestNew and GuestOld against uintptr_t wraparound");
+
+      const std::string BorrowedMaskSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedSignalMask.cpp");
+      Ok &= Expect(BorrowedMaskSrc.find("GuestSet > std::numeric_limits<std::uintptr_t>::max() - sizeof(Set)") != std::string::npos &&
+                     BorrowedMaskSrc.find("GuestOldSet > std::numeric_limits<std::uintptr_t>::max() - sizeof(OldMask)") != std::string::npos,
+                   "BorrowedSignalMask guards GuestSet and GuestOldSet against uintptr_t wraparound");
+
+      const std::string BorrowedTaskSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedTaskIdentity.cpp");
+      Ok &= Expect(BorrowedTaskSrc.find("errno = 0;") != std::string::npos &&
+                     BorrowedTaskSrc.find("static_cast<std::int32_t>(Arg0) < 0") != std::string::npos &&
+                     BorrowedTaskSrc.find("Error != 0 ? Error : EIO") != std::string::npos,
+                   "BorrowedTaskIdentity fast-fails negative FDs and enforces errno hygiene");
     }
   }
 

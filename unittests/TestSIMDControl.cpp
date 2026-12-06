@@ -5,6 +5,8 @@
 #include <bit>
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 
 namespace {
 using FEXCore::CPU::Wasm64::FPControlDAZ;
@@ -85,11 +87,46 @@ void TestUnsignedCompareBias() {
     }
   }
 }
+
+void TestSSEFloatGuards() {
+  const std::string TestFile(__FILE__);
+  const std::size_t Pos = TestFile.rfind("unittests/");
+  assert(Pos != std::string::npos);
+  const std::string Root = TestFile.substr(0, Pos);
+  const auto ReadFileStr = [](const std::string& Path) {
+    FILE* FP = std::fopen(Path.c_str(), "rb");
+    assert(FP != nullptr);
+    std::string Out;
+    char Buf[4096];
+    while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+      Out.append(Buf, N);
+    }
+    std::fclose(FP);
+    return Out;
+  };
+
+  const std::string F32Src = ReadFileStr(Root + "Source/Interface/HLE/SSEFloat32.cpp");
+  assert(F32Src.find("MakeResult(") != std::string::npos);
+  assert(F32Src.find("ApplyUnmaskedExceptionPriority(MXCSR, NewFlags)") != std::string::npos);
+
+  const std::string F64Src = ReadFileStr(Root + "Source/Interface/HLE/SSEFloat64.cpp");
+  assert(F64Src.find("TinyBeforeRounding") != std::string::npos);
+  assert(F64Src.find("ApplyUnmaskedExceptionPriority(MXCSR, NewFlags)") != std::string::npos);
+
+  const std::string FmaSrc = ReadFileStr(Root + "Source/Interface/HLE/SSEFMA.cpp");
+  assert(FmaSrc.find("struct FloatTraits") != std::string::npos);
+  assert(FmaSrc.find("IsInvalidFMA(") != std::string::npos);
+
+  const std::string HalfSrc = ReadFileStr(Root + "Source/Interface/HLE/SSEHalf.cpp");
+  assert(HalfSrc.find("ShouldRoundIncrement(") != std::string::npos);
+  assert(HalfSrc.find("ApplyUnmaskedExceptionPriority(Frame->State.mxcsr, NewFlags)") != std::string::npos);
+}
 } // namespace
 
 int main() {
   TestFPControlAndMXCSR();
   TestBitCountAndCRC32();
   TestUnsignedCompareBias();
+  TestSSEFloatGuards();
   return 0;
 }

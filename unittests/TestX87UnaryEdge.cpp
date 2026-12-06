@@ -3,6 +3,9 @@
 
 #include <cassert>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
 namespace {
 using FEXCore::CPU::X87UnaryEdge::CheckUnaryOperandPreconditions;
@@ -108,6 +111,22 @@ int main() {
   }
   assert(!SignalUnmaskedX87Flags(&Frame, 0x037F));
   assert(Frame.State.flags[X87FLAG_ES_LOC] == 0 && Frame.State.flags[X87FLAG_B_LOC] == 0);
+
+  // 7. Verify SoftFloat.cpp and SoftFloatUnary.cpp invariants.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+
+    const std::string SfSrc = ReadText("Source/Interface/HLE/SoftFloat.cpp");
+    assert(SfSrc.find("X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_PE_LOC, 0x0020)") != std::string::npos);
+
+    const std::string SfUnarySrc = ReadText("Source/Interface/HLE/SoftFloatUnary.cpp");
+    assert(SfUnarySrc.find("(Input.Significand >> 63) != 0 && Exp >= (0x3fff + 63) && Exp < 0x7fff") != std::string::npos);
+  }
 
   return 0;
 }

@@ -240,8 +240,11 @@ std::shared_ptr<WasmGuestBacking> WasmGuestBacking::Allocate(std::uint64_t Lengt
   // downgrade anonymous sharing because they do not support fork; this
   // backing only promises the host kernel's behavior and same-AS aliases.
   const int MappingFlags = MAP_ANONYMOUS | (Shared ? MAP_SHARED : MAP_PRIVATE);
+  errno = 0;
   void* Mapping = ::mmap(nullptr, MappingLength, PROT_READ | PROT_WRITE, MappingFlags, -1, 0);
   if (Mapping == MAP_FAILED) {
+    const int Error = errno;
+    errno = Error != 0 ? Error : ENOMEM;
     return {};
   }
 
@@ -280,14 +283,21 @@ std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::int32_t FD, s
 }
 
 std::optional<WasmGuestFileSourceInfo> WasmGuestBacking::OpenFileSource(std::int32_t FD, bool Shared, bool GuestRequestsWrite) noexcept {
+  if (FD < 0) {
+    errno = EBADF;
+    return std::nullopt;
+  }
   errno = 0;
   const int DuplicatedFD = ::fcntl(FD, F_DUPFD_CLOEXEC, 0);
   if (DuplicatedFD < 0) {
+    const int Error = errno;
+    errno = Error != 0 ? Error : EIO;
     return std::nullopt;
   }
   ScopedFileDescriptor StableFD {DuplicatedFD};
 
   struct stat FileStatus {};
+  errno = 0;
   if (::fstat(StableFD.Get(), &FileStatus) != 0) {
     const int Error = errno;
     errno = Error != 0 ? Error : EIO;
@@ -372,6 +382,7 @@ std::optional<WasmGuestFileSourceInfo> WasmGuestBacking::InspectBrokeredWritable
   }
 
   struct stat FileStatus {};
+  errno = 0;
   if (::fstat(FD, &FileStatus) != 0) {
     const int Error = errno;
     errno = Error != 0 ? Error : EIO;
@@ -439,6 +450,7 @@ std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<co
   }
 
   struct stat FileStatus {};
+  errno = 0;
   if (::fstat(FileSource->GetFileDescriptor(), &FileStatus) != 0) {
     const int Error = errno;
     return FileMappingFailure(Error != 0 ? Error : EIO);
@@ -539,6 +551,7 @@ std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<co
     // write on this backing. Never downgrade a guest request that includes W.
     HostWritable = false;
     HostProtection = PROT_READ;
+    errno = 0;
     Mapping = ::mmap(nullptr, static_cast<std::size_t>(RoundedMappingLength), HostProtection, MappingFlags, FileSource->GetFileDescriptor(),
                      static_cast<off_t>(AlignedFileOffset));
   }
@@ -557,6 +570,8 @@ std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<co
     errno = 0;
     Mapping = ::mmap(nullptr, static_cast<std::size_t>(RoundedMappingLength), HostProtection, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (Mapping == MAP_FAILED) {
+      const int Error = errno;
+      errno = Error != 0 ? Error : ENOMEM;
       return std::nullopt;
     }
 
@@ -569,6 +584,7 @@ std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<co
     while (BytesRead < BytesToRead) {
       const std::uint64_t ChunkLength = std::min(BytesToRead - BytesRead, MaxReadSize);
       const auto ReadOffset = static_cast<off_t>(AlignedFileOffset + BytesRead);
+      errno = 0;
       const ssize_t ReadResult = ::pread(FileSource->GetFileDescriptor(), static_cast<char*>(Mapping) + BytesRead,
                                          static_cast<std::size_t>(ChunkLength), ReadOffset);
       if (ReadResult < 0) {

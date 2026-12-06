@@ -32,7 +32,7 @@ bool WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(int FD) noexcept {
   const int SavedErrno = errno;
   const auto* Scope = Current();
   struct stat Status {};
-  const bool Matches = Scope != nullptr && Scope->Writable && Scope->Memory && Scope->Client && Scope->ManagedFileIdentity &&
+  const bool Matches = FD >= 0 && Scope != nullptr && Scope->Writable && Scope->Memory && Scope->Client && Scope->ManagedFileIdentity &&
                        ::fstat(FD, &Status) == 0 && S_ISREG(Status.st_mode) &&
                        Scope->ManagedFileIdentity->first == static_cast<std::uint64_t>(Status.st_dev) &&
                        Scope->ManagedFileIdentity->second == static_cast<std::uint64_t>(Status.st_ino);

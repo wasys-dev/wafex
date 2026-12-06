@@ -464,6 +464,22 @@ int main() {
     const std::string ConnSrc = ReadFile("Source/Interface/HLE/SharedFileLeaseConnection.cpp");
     CHECK(ConnSrc.find("if (!Registry || SocketFD < 0)") != std::string::npos);
     CHECK(ConnSrc.find("if (Received.Get() < 0)") != std::string::npos);
+
+    const std::string AuxScopeSrc = ReadFile("Source/Interface/HLE/AuxiliaryFileMappingScope.cpp");
+    CHECK(AuxScopeSrc.find("FD >= 0 && Scope != nullptr") != std::string::npos);
+
+    const std::string AuxBackingSrc = ReadFile("Source/Interface/HLE/GuestAuxiliaryReadBacking.cpp");
+    CHECK(AuxBackingSrc.find("if (FD < 0) {\n    errno = EBADF;") != std::string::npos);
+
+    const std::string PrivMapSrc = ReadFile("Source/Interface/HLE/PrivateFileMapping.cpp");
+    CHECK(PrivMapSrc.find("FileOffset > MaximumOffset || GuestLength > MaximumOffset - FileOffset") != std::string::npos);
+
+    const std::string ShmAccessSrc = ReadFile("Source/Interface/HLE/SharedMemoryAccess.cpp");
+    CHECK(ShmAccessSrc.find("if (!Out.empty() && Out.data() == nullptr)") != std::string::npos);
+    CHECK(ShmAccessSrc.find("if (!In.empty() && In.data() == nullptr)") != std::string::npos);
+
+    CHECK(BackingSrc.find("if (FD < 0) {\n    errno = EBADF;\n    return std::nullopt;\n  }") != std::string::npos);
+    CHECK(BackingSrc.find("errno = Error != 0 ? Error : ENOMEM;") != std::string::npos);
   }
 
   ::close(TempFD);

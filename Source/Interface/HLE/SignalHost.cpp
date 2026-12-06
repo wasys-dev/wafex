@@ -21,6 +21,7 @@ void SignalDelegator::ImportWasmIgnoredHostSignalActions() {
     }
 
     kernel_sigaction InheritedAction {};
+    errno = 0;
     const long Result = ::syscall(static_cast<long>(SYS_rt_sigaction), static_cast<long>(Signal), 0L,
                                   static_cast<long>(reinterpret_cast<std::uintptr_t>(&InheritedAction)),
                                   static_cast<long>(sizeof(std::uint64_t)), 0L, 0L);
