@@ -1168,6 +1168,11 @@ int main(void) {
       _exit(127);
     }
     close(rb_pipe[1]);
+    if (rb_pid < 0) {
+      close(rb_pipe[0]);
+      log_line("DXVK_RUNNER_FAIL reason=fork-app");
+      return 125;
+    }
     struct pipe_reader rb_reader = {rb_pipe[0], {0}, 0};
     struct timespec rb_t0, rb_now;
     clock_gettime(CLOCK_MONOTONIC, &rb_t0);
@@ -1824,6 +1829,9 @@ int main(void) {
       log_line("DXVK_TIMING xwayland_s=%.3f explorer_s=%.3f app_s=%.3f", xwayland_s, explorer_s, split_app_s);
       log_line("DXVK_RUNNER_DONE app_exited=1 app_status=0 saw_present=1 fail_marker=none");
       cleanup_children_and_sockets(exp_pid, xw_pid);
+      close_pipe_reader(&exp_reader);
+      close_pipe_reader(&xw_reader);
+      close_pipe_reader(&ws_reader);
       goto runner_pass;
     }
     struct timespec ts_fail;
@@ -1834,6 +1842,9 @@ int main(void) {
              g_saw_split_noop_entry, g_saw_split_win_entry, g_saw_split_win_createwin, g_saw_split_win_first_msg,
              g_app_fail_marker[0] ? g_app_fail_marker : "none");
     cleanup_children_and_sockets(exp_pid, xw_pid);
+    close_pipe_reader(&exp_reader);
+    close_pipe_reader(&xw_reader);
+    close_pipe_reader(&ws_reader);
     return split_rc != 0 ? split_rc : 2;
   }
 
