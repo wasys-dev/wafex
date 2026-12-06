@@ -983,7 +983,7 @@ export function createPersistentCodeCache({
     void Promise.resolve()
       .then(() => hydrateFromHost(rehydrateInfo))
       .then((res) => {
-        if (!closed && rehydrateGen === gen) {
+        if (!closed) {
           if (applyHostResult(res) > 0) {
             rehydrateHits += 1;
           }

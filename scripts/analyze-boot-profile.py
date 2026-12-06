@@ -37,6 +37,8 @@ RE_GUEST_OOM = re.compile(r"\bOut of memory(?::.*)?$", re.IGNORECASE)
 RE_GUEST_KILLED_PROC = re.compile(r"\bKilled process\s+(\d+)\s*\(([^)]+)\)(.*)$", re.IGNORECASE)
 RE_GUEST_MEMINFO_AVAIL = re.compile(r"\bMemAvailable(?::\s*|\s*=\s*)(\d+)\s*(kB|MB|MiB|B)?\b", re.IGNORECASE)
 RE_GUEST_MEMINFO_TOTAL = re.compile(r"\bMemTotal(?::\s*|\s*=\s*)(\d+)\s*(kB|MB|MiB|B)?\b", re.IGNORECASE)
+RE_DXVK_MEMINFO_BASELINE = re.compile(r"\bDXVK_MEMINFO_BASELINE\b(.*)$")
+RE_DXVK_KMSG_OOM = re.compile(r"\bDXVK_KMSG_OOM\s+(.+)$")
 RE_DXVK_TIMING = re.compile(
     r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
 )
@@ -799,9 +801,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     split_win_stages: list[dict[str, Any]] = []
     split_win_stages_round: list[dict[str, Any]] = []
     guest_oom_lines: list[str] = []
+    guest_kmsg_oom_lines: list[str] = []
     guest_killed_procs: list[dict[str, Any]] = []
     guest_mem_available_kb: list[int] = []
     guest_mem_total_kb: int | None = None
+    baseline_mem_available_kb: int | None = None
+    baseline_mem_total_kb: int | None = None
     seen_runner_timeout = False
     startup_split_ok: bool | None = None
     startup_split_ts_ms: int | None = None
@@ -1017,22 +1022,45 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             }
             if not any(x["pid"] == kp_entry["pid"] and x["comm"] == kp_entry["comm"] for x in guest_killed_procs):
                 guest_killed_procs.append(kp_entry)
-        if m := RE_GUEST_MEMINFO_TOTAL.search(line):
-            val = int(m.group(1))
-            unit = (m.group(2) or "kB").lower()
-            if unit in ("mb", "mib"):
-                val *= 1024
-            elif unit == "b":
-                val //= 1024
-            guest_mem_total_kb = val
-        if m := RE_GUEST_MEMINFO_AVAIL.search(line):
-            val = int(m.group(1))
-            unit = (m.group(2) or "kB").lower()
-            if unit in ("mb", "mib"):
-                val *= 1024
-            elif unit == "b":
-                val //= 1024
-            guest_mem_available_kb.append(val)
+        if m := RE_DXVK_KMSG_OOM.search(line):
+            kmsg_s = m.group(1).strip()
+            if kmsg_s and kmsg_s not in guest_kmsg_oom_lines:
+                guest_kmsg_oom_lines.append(kmsg_s)
+        if m := RE_DXVK_MEMINFO_BASELINE.search(line):
+            bm_rest = m.group(1)
+            if mt := RE_GUEST_MEMINFO_TOTAL.search(bm_rest):
+                bval = int(mt.group(1))
+                bunit = (mt.group(2) or "kB").lower()
+                if bunit in ("mb", "mib"):
+                    bval *= 1024
+                elif bunit == "b":
+                    bval //= 1024
+                baseline_mem_total_kb = bval
+            if ma := RE_GUEST_MEMINFO_AVAIL.search(bm_rest):
+                bval = int(ma.group(1))
+                bunit = (ma.group(2) or "kB").lower()
+                if bunit in ("mb", "mib"):
+                    bval *= 1024
+                elif bunit == "b":
+                    bval //= 1024
+                baseline_mem_available_kb = bval
+        else:
+            if m := RE_GUEST_MEMINFO_TOTAL.search(line):
+                val = int(m.group(1))
+                unit = (m.group(2) or "kB").lower()
+                if unit in ("mb", "mib"):
+                    val *= 1024
+                elif unit == "b":
+                    val //= 1024
+                guest_mem_total_kb = val
+            if m := RE_GUEST_MEMINFO_AVAIL.search(line):
+                val = int(m.group(1))
+                unit = (m.group(2) or "kB").lower()
+                if unit in ("mb", "mib"):
+                    val *= 1024
+                elif unit == "b":
+                    val //= 1024
+                guest_mem_available_kb.append(val)
         if m := RE_DXVK_TIMING.search(line):
             xw_t = float(m.group(1))
             exp_t = float(m.group(2))
@@ -2623,11 +2651,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     if (
         guest_sig is not None
         or guest_oom_lines
+        or guest_kmsg_oom_lines
         or guest_killed_procs
         or guest_mem_available_kb
         or guest_mem_total_kb is not None
+        or baseline_mem_available_kb is not None
+        or baseline_mem_total_kb is not None
     ):
-        oom_detected = bool(guest_oom_lines or guest_killed_procs)
+        oom_detected = bool(guest_oom_lines or guest_kmsg_oom_lines or guest_killed_procs)
         if guest_sig == 9:
             if oom_detected:
                 oom_cls = "OOM_SIGKILL"
@@ -2641,6 +2672,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             oom_cls = "OOM_DETECTED"
         else:
             oom_cls = "MEMINFO_ONLY"
+        exit_avail_kb = guest_mem_available_kb[-1] if guest_mem_available_kb else None
+        avail_delta_kb = (
+            exit_avail_kb - baseline_mem_available_kb
+            if (exit_avail_kb is not None and baseline_mem_available_kb is not None)
+            else None
+        )
         guest_oom_summary = {
             "app_exit_code": app_rc,
             "signal": guest_sig,
@@ -2648,10 +2685,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "runner_timeout": seen_runner_timeout,
             "oom_detected": oom_detected,
             "oom_lines": guest_oom_lines,
+            "kmsg_oom_lines": guest_kmsg_oom_lines,
             "killed_processes": guest_killed_procs,
-            "mem_total_kb": guest_mem_total_kb,
+            "mem_total_kb": guest_mem_total_kb if guest_mem_total_kb is not None else baseline_mem_total_kb,
+            "baseline_mem_total_kb": baseline_mem_total_kb,
+            "baseline_mem_available_kb": baseline_mem_available_kb,
+            "exit_mem_available_kb": exit_avail_kb,
+            "mem_available_delta_kb": avail_delta_kb,
             "min_mem_available_kb": min(guest_mem_available_kb) if guest_mem_available_kb else None,
-            "last_mem_available_kb": guest_mem_available_kb[-1] if guest_mem_available_kb else None,
+            "last_mem_available_kb": exit_avail_kb,
         }
 
     gpu_errors_counts: dict[str, int] = defaultdict(int)
@@ -3656,6 +3698,17 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             "optimized_count": len(o_we),
             "delta": len(o_we) - len(b_we),
         }
+    b_goom = baseline.get("guest_oom") or {}
+    o_goom = optimized.get("guest_oom") or {}
+    if b_goom or o_goom:
+        for gk, unit in (
+            ("baseline_mem_available_kb", "kB"),
+            ("exit_mem_available_kb", "kB"),
+            ("mem_available_delta_kb", "kB"),
+        ):
+            if b_goom.get(gk) is not None or o_goom.get(gk) is not None:
+                rows.append(metric_row(f"guest_{gk}", b_goom.get(gk), o_goom.get(gk), unit))
+        comp["guest_oom"] = {"baseline": b_goom or None, "optimized": o_goom or None}
     b_xe = int(baseline.get("x_error_count") or len(baseline.get("x_errors") or []))
     o_xe = int(optimized.get("x_error_count") or len(optimized.get("x_errors") or []))
     if b_xe > 0 or o_xe > 0:
@@ -4260,14 +4313,23 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- classification: `{goom.get('classification')}`, app_exit_code: `{goom.get('app_exit_code')}`, "
             f"signal: `{goom.get('signal')}`, oom_detected: `{goom.get('oom_detected')}`, runner_timeout: `{goom.get('runner_timeout')}`",
         ]
-        if goom.get("min_mem_available_kb") is not None or goom.get("mem_total_kb") is not None:
+        if (
+            goom.get("min_mem_available_kb") is not None
+            or goom.get("mem_total_kb") is not None
+            or goom.get("baseline_mem_available_kb") is not None
+        ):
             lines.append(
                 f"- guest_meminfo_kb: MemTotal=`{goom.get('mem_total_kb')}`, "
+                f"baseline_MemAvailable=`{goom.get('baseline_mem_available_kb')}`, "
+                f"exit_MemAvailable=`{goom.get('exit_mem_available_kb')}`, "
+                f"delta=`{goom.get('mem_available_delta_kb')}`, "
                 f"min_MemAvailable=`{goom.get('min_mem_available_kb')}`, last_MemAvailable=`{goom.get('last_mem_available_kb')}`"
             )
         if goom.get("killed_processes"):
             kp_str = ", ".join(f"pid={k['pid']}({k['comm']})" for k in goom["killed_processes"])
             lines.append(f"- killed_processes: `{kp_str}`")
+        if goom.get("kmsg_oom_lines"):
+            lines.append(f"- kmsg_oom_lines: `{' | '.join(goom['kmsg_oom_lines'][:5])}`")
         if goom.get("oom_lines"):
             lines.append(f"- oom_lines: `{' | '.join(goom['oom_lines'][:5])}`")
     if report.get("startup_split"):
@@ -4711,6 +4773,18 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         lines.append(
             f"- wasm_errors: `{we_comp.get('baseline_count', 0)}` -> `{we_comp.get('optimized_count', 0)}` "
             f"(delta `{we_comp.get('delta', 0):+d}`)"
+        )
+    goom_comp = comp.get("guest_oom")
+    if isinstance(goom_comp, dict):
+        b_g = goom_comp.get("baseline") or {}
+        o_g = goom_comp.get("optimized") or {}
+        lines.append(
+            f"- guest_oom: `cls={b_g.get('classification')}, base_avail={b_g.get('baseline_mem_available_kb')}kB, "
+            f"exit_avail={b_g.get('exit_mem_available_kb')}kB, delta={b_g.get('mem_available_delta_kb')}kB, "
+            f"kmsg_oom={len(b_g.get('kmsg_oom_lines') or [])}` -> "
+            f"`cls={o_g.get('classification')}, base_avail={o_g.get('baseline_mem_available_kb')}kB, "
+            f"exit_avail={o_g.get('exit_mem_available_kb')}kB, delta={o_g.get('mem_available_delta_kb')}kB, "
+            f"kmsg_oom={len(o_g.get('kmsg_oom_lines') or [])}`"
         )
     sm_comp = comp.get("sigmask")
     if isinstance(sm_comp, dict):

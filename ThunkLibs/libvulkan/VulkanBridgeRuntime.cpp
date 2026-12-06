@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 #include <string_view>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
@@ -445,13 +446,57 @@ struct VkBuffer_T {
   bool gpu_written = false;
 };
 
+// Demand-paged zero-initialized buffer for large VkDeviceMemory allocations
+// so multi-megabyte DXVK heaps do not eagerly fault untouched guest pages.
+struct LazyZeroBuffer {
+  static constexpr size_t kMmapThreshold = 64u * 1024u;
+  uint8_t* mmap_ptr = nullptr;
+  size_t mmap_size = 0;
+  std::vector<uint8_t> vec;
+
+  LazyZeroBuffer() = default;
+  ~LazyZeroBuffer() { reset(); }
+  LazyZeroBuffer(const LazyZeroBuffer&) = delete;
+  LazyZeroBuffer& operator=(const LazyZeroBuffer&) = delete;
+
+  void reset() {
+    if (mmap_ptr) {
+      ::munmap(mmap_ptr, mmap_size);
+      mmap_ptr = nullptr;
+      mmap_size = 0;
+    }
+    vec.clear();
+  }
+
+  void assign(size_t count, uint8_t value) {
+    reset();
+    if (count == 0) {
+      return;
+    }
+    if (value == 0u && count >= kMmapThreshold) {
+      void* p = ::mmap(nullptr, count, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (p != MAP_FAILED) {
+        mmap_ptr = static_cast<uint8_t*>(p);
+        mmap_size = count;
+        return;
+      }
+    }
+    vec.assign(count, value);
+  }
+
+  bool empty() const noexcept { return size() == 0; }
+  size_t size() const noexcept { return mmap_ptr ? mmap_size : vec.size(); }
+  uint8_t* data() noexcept { return mmap_ptr ? mmap_ptr : vec.data(); }
+  const uint8_t* data() const noexcept { return mmap_ptr ? mmap_ptr : vec.data(); }
+};
+
 struct VkDeviceMemory_T {
   struct BoundBuffer {
     VkBuffer buffer = nullptr;
     VkDeviceSize offset = 0;
     bool uploaded_nonzero = false;
   };
-  std::vector<uint8_t> data;
+  LazyZeroBuffer data;
   bool mapped = false;
   bool has_written_data = false;
   std::vector<BoundBuffer> bound_buffers;

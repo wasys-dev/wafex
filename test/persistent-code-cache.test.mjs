@@ -1612,3 +1612,89 @@ test("PersistentCodeCache sets rehydratePending when ready settles with hydrated
 
   await cache.close();
 });
+
+test("PersistentCodeCache applies superseded rehydrate response if event loop delivers it after rehydrateStaleMs", async () => {
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const packRows = (rows) => {
+    const enc = new TextEncoder();
+    const encoded = rows.map((r) => ({ hashBytes: enc.encode(r.hash), bytes: r.bytes }));
+    let totalBytes = 16;
+    for (const r of encoded) {
+      totalBytes = (totalBytes + 12 + r.hashBytes.byteLength + r.bytes.byteLength + 3) & ~3;
+    }
+    const sab = new SharedArrayBuffer(totalBytes);
+    const dv = new DataView(sab);
+    const u8 = new Uint8Array(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, encoded.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of encoded) {
+      dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, r.bytes.byteLength, true);
+      off += 12;
+      u8.set(r.hashBytes, off);
+      off += r.hashBytes.byteLength;
+      u8.set(r.bytes, off);
+      off = (off + r.bytes.byteLength + 3) & ~3;
+    }
+    return sab;
+  };
+
+  const earlyMods = Array.from({ length: 128 }, (_, i) => makeMod(60000 + i));
+  const earlySab = packRows(earlyMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+  const fullMods = Array.from({ length: 256 }, (_, i) => makeMod(61000 + i));
+  const fullSab = packRows([...earlyMods, ...fullMods].map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+
+  let fakeNow = 1000;
+  let hostCall = 0;
+  let resolveDelayedGen1;
+  const cache = createPersistentCodeCache({
+    maxEntries: 4096,
+    rehydrateStaleMs: 5000,
+    now: () => fakeNow,
+    hydrateFromHost: () => {
+      hostCall += 1;
+      if (hostCall === 1) {
+        return Promise.resolve({ sharedBuffer: earlySab, count: 128 });
+      }
+      if (hostCall === 2) {
+        // Gen 1 rehydrate: host replies with fullSab, but worker's event loop delivers it late.
+        return new Promise((resolve) => {
+          resolveDelayedGen1 = () => resolve({ sharedBuffer: fullSab, count: 384 });
+        });
+      }
+      // Gen 2 rehydrate returns null (e.g. superseded/timed out)
+      return Promise.resolve(null);
+    },
+  });
+
+  for (const b of earlyMods) cache.getOrCompile(b);
+  await cache.ready;
+  assert.equal(cache.getStats().hydrateDebug.skipReason, "all_early_keys");
+
+  // Trigger Gen 1 at miss 256
+  for (let i = 0; i < 128; i++) cache.getOrCompile(makeMod(i));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cache.getStats().rehydrateAttempts, 1);
+
+  // Advance past rehydrateStaleMs and trigger Gen 2 at miss 512 (superseding Gen 1)
+  fakeNow += 6000;
+  for (let i = 128; i < 384; i++) cache.getOrCompile(makeMod(i));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cache.getStats().rehydrateAttempts, 2);
+
+  // Now Gen 1's delayed fullSab response arrives on the event loop -> must still be applied!
+  resolveDelayedGen1();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  const st = cache.getStats();
+  assert.equal(st.rehydrateHits, 1);
+  assert.equal(st.hydrateDebug.skipReason, null);
+  assert.equal(st.hydrateDebug.rowCount, 384);
+  assert.ok(cache.getOrCompile(fullMods[fullMods.length - 1]) instanceof WebAssembly.Module);
+
+  await cache.close();
+});

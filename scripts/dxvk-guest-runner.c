@@ -251,28 +251,31 @@ static int file_contains_str(const char* path, const char* needle) {
   return strstr(buf, needle) != NULL;
 }
 
-static void dump_oom_diagnostics(void) {
+static void log_meminfo_line(const char* tag) {
   FILE* mf = fopen("/proc/meminfo", "r");
-  if (mf) {
-    char line[256];
-    char mem_total[256] = "unknown";
-    char mem_avail[256] = "unknown";
-    while (fgets(line, sizeof(line), mf)) {
-      if (strncmp(line, "MemTotal:", 9) == 0) {
-        const char* p = line + 9;
-        while (*p == ' ' || *p == '\t') ++p;
-        snprintf(mem_total, sizeof(mem_total), "%s", p);
-        mem_total[strcspn(mem_total, "\r\n")] = '\0';
-      } else if (strncmp(line, "MemAvailable:", 13) == 0) {
-        const char* p = line + 13;
-        while (*p == ' ' || *p == '\t') ++p;
-        snprintf(mem_avail, sizeof(mem_avail), "%s", p);
-        mem_avail[strcspn(mem_avail, "\r\n")] = '\0';
-      }
+  if (!mf) return;
+  char line[256];
+  char mem_total[256] = "unknown";
+  char mem_avail[256] = "unknown";
+  while (fgets(line, sizeof(line), mf)) {
+    if (strncmp(line, "MemTotal:", 9) == 0) {
+      const char* p = line + 9;
+      while (*p == ' ' || *p == '\t') ++p;
+      snprintf(mem_total, sizeof(mem_total), "%s", p);
+      mem_total[strcspn(mem_total, "\r\n")] = '\0';
+    } else if (strncmp(line, "MemAvailable:", 13) == 0) {
+      const char* p = line + 13;
+      while (*p == ' ' || *p == '\t') ++p;
+      snprintf(mem_avail, sizeof(mem_avail), "%s", p);
+      mem_avail[strcspn(mem_avail, "\r\n")] = '\0';
     }
-    fclose(mf);
-    log_line("DXVK_MEMINFO MemTotal=%s MemAvailable=%s", mem_total, mem_avail);
   }
+  fclose(mf);
+  log_line("%s MemTotal=%s MemAvailable=%s", tag, mem_total, mem_avail);
+}
+
+static void dump_oom_diagnostics(void) {
+  log_meminfo_line("DXVK_MEMINFO");
 
   int kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
   if (kfd >= 0) {
@@ -1160,6 +1163,9 @@ int main(void) {
   if (access("/etc/fonts/fonts.conf", R_OK) == 0) {
     setenv("FONTCONFIG_FILE", "/etc/fonts/fonts.conf", 0);
   }
+  if (access("/etc/dxvk.conf", R_OK) == 0) {
+    setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 0);
+  }
   setenv("LD_LIBRARY_PATH",
          "/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix",
          0);
@@ -1506,6 +1512,7 @@ int main(void) {
     log_line("WINE_READY_OK=1 reason=%s",
              (custom_probe_exe && *custom_probe_exe) ? "custom-probe" : "explorer-desktop");
   }
+  log_meminfo_line("DXVK_MEMINFO_BASELINE");
 
   if (strcmp(profile->name, "startup-split") == 0) {
     const char* split_prefix = getenv("WINEPREFIX");

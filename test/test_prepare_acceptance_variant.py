@@ -1030,6 +1030,93 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertEqual(cat_ov.stdout, "dxvk.numCompilerThreads = 2\n")
 
+    def test_fast_boot_enables_minimal_fonts_and_gui_conhost_disable_with_opt_outs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+
+            gui_img = td_p / "gui-fast.ext4"
+            res_gui = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(gui_img),
+                    "--profile",
+                    "d3d11-minigame",
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            gui_summary = json.loads(res_gui.stdout)
+            self.assertTrue(gui_summary["minimalFonts"])
+            self.assertTrue(gui_summary["disableConhost"])
+            cat_gui_x11 = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(gui_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(";conhost.exe=", cat_gui_x11.stdout)
+
+            cui_dry = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(td_p / "cui.ext4"),
+                    "--profile",
+                    "wow64-probe",
+                    "--wow64-mode",
+                    "d3d11-draw",
+                    "--fast-boot",
+                    "--no-minimal-fonts",
+                    "--dry-run",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cui_summary = json.loads(cui_dry.stdout)
+            self.assertFalse(cui_summary["minimalFonts"])
+            self.assertFalse(cui_summary["disableConhost"])
+
+            cui_conhost_img = td_p / "cui-conhost.ext4"
+            res_conhost = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(cui_conhost_img),
+                    "--profile",
+                    "wow64-probe",
+                    "--wow64-mode",
+                    "d3d11-draw",
+                    "--fast-boot",
+                    "--disable-conhost",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            conhost_summary = json.loads(res_conhost.stdout)
+            self.assertTrue(conhost_summary["disableConhost"])
+            cat_cui_x11 = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(cui_conhost_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(";conhost.exe=", cat_cui_x11.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
