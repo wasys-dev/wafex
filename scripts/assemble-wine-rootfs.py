@@ -433,6 +433,7 @@ def stage_dxvk(
 ):
     dxvk_extract = rootfs / "usr/local/share/dxvk"
     dxvk_extract.mkdir(parents=True, exist_ok=True)
+    dxvk_extract_resolved = dxvk_extract.resolve()
     subprocess.run(["tar", "-xf", str(tarball), "-C", str(dxvk_extract)], check=True)
 
     dxvk_x64_dst = rootfs / "usr/share/dxvk/x64"
@@ -441,9 +442,16 @@ def stage_dxvk(
     staged_dlls = []
     missing_dlls = []
     for dll_name in DXVK_DLLS:
-        matches = sorted(p for p in dxvk_extract.rglob(dll_name) if p.is_file() and p.parent.name == "x64")
+        def _valid_extracted_dll(p: Path) -> bool:
+            return (
+                not p.is_symlink()
+                and p.is_file()
+                and p.resolve().is_relative_to(dxvk_extract_resolved)
+            )
+
+        matches = sorted(p for p in dxvk_extract.rglob(dll_name) if _valid_extracted_dll(p) and p.parent.name == "x64")
         if not matches:
-            matches = sorted(p for p in dxvk_extract.rglob(dll_name) if p.is_file())
+            matches = sorted(p for p in dxvk_extract.rglob(dll_name) if _valid_extracted_dll(p))
         if not matches:
             missing_dlls.append(dll_name)
             continue
@@ -1270,7 +1278,17 @@ def main():
             cache_dir.mkdir(parents=True, exist_ok=True)
             dxvk_tarball_path = cache_dir / f"dxvk-{DXVK_VERSION}.tar.gz"
             if not dxvk_tarball_path.is_file():
-                urllib.request.urlretrieve(DXVK_URL, dxvk_tarball_path)
+                tmp_fd, tmp_name = tempfile.mkstemp(prefix=f"dxvk-{DXVK_VERSION}-", suffix=".tar.gz.tmp", dir=cache_dir)
+                os.close(tmp_fd)
+                tmp_dl = Path(tmp_name)
+                try:
+                    urllib.request.urlretrieve(DXVK_URL, tmp_dl)
+                    if not tmp_dl.is_file() or tmp_dl.stat().st_size == 0:
+                        raise RuntimeError(f"Downloaded DXVK tarball is empty: {DXVK_URL}")
+                    os.replace(tmp_dl, dxvk_tarball_path)
+                except BaseException:
+                    tmp_dl.unlink(missing_ok=True)
+                    raise
 
         staged_dxvk_dlls = []
         if dxvk_tarball_path is not None:
