@@ -3469,18 +3469,27 @@ int main() {
     fex_vkCmdCopyImageToBuffer(cmd2, tex_img9, 6u, gpu_buf, 1u, &bic);
     CHECK(fex_vkEndCommandBuffer(cmd2) == VK_SUCCESS);
 
+    // Record alone must not trigger readback before vkQueueSubmit.
+    CHECK(fex_vkWaitForFences(dev9, 1u, &fence, VK_TRUE, 0ull) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 0u);
+
+    VkSubmitInfo si2{};
+    si2.commandBufferCount = 1u;
+    si2.pCommandBuffers = &cmd2;
+    CHECK(fex_vkQueueSubmit(queue9, 1u, &si2, fence) == VK_SUCCESS);
+
     CHECK(fex_vkWaitForFences(dev9, 1u, &fence, VK_TRUE, 0ull) == VK_SUCCESS);
     CHECK(g_readback_mock.calls == 1u);
     CHECK(g_readback_mock.last_size == 64u);
     CHECK(static_cast<const uint8_t*>(gpu_ptr)[0] == 0xCD);
     CHECK(static_cast<const uint8_t*>(gpu_ptr)[63] == 0xCD);
 
+    // Already-synced gpu_buf does not re-readback redundantly on subsequent waits/polls.
     CHECK(fex_vkQueueWaitIdle(queue9) == VK_SUCCESS);
-    CHECK(g_readback_mock.calls == 2u);
+    CHECK(g_readback_mock.calls == 1u);
 
-    // (c) fex_vkGetFenceStatus returning VK_SUCCESS triggers readback, and bound_image (vkCmdCopyImage) triggers readback
     CHECK(fex_vkGetFenceStatus(dev9, fence) == VK_SUCCESS);
-    CHECK(g_readback_mock.calls == 3u);
+    CHECK(g_readback_mock.calls == 1u);
 
     VkImage linear_img = nullptr;
     CHECK(fex_vkCreateImage(dev9, &ici9, nullptr, &linear_img) == VK_SUCCESS && linear_img != nullptr);
@@ -3489,7 +3498,7 @@ int main() {
     CHECK(fex_vkBindImageMemory(dev9, linear_img, img_mem, 0u) == VK_SUCCESS);
     void* img_ptr = nullptr;
     CHECK(fex_vkMapMemory(dev9, img_mem, 0u, 64u, 0u, &img_ptr) == VK_SUCCESS);
-    CHECK(g_readback_mock.calls == 3u);  // not yet gpu_written
+    CHECK(g_readback_mock.calls == 1u);  // not yet gpu_written
 
     VkCommandBuffer cmd3 = nullptr;
     CHECK(fex_vkAllocateCommandBuffers(dev9, &cbai2, &cmd3) == VK_SUCCESS);
@@ -3499,9 +3508,14 @@ int main() {
     fex_vkCmdCopyImage(cmd3, tex_img9, 6u, linear_img, 7u, 1u, &ic);
     CHECK(fex_vkEndCommandBuffer(cmd3) == VK_SUCCESS);
 
+    VkSubmitInfo si3{};
+    si3.commandBufferCount = 1u;
+    si3.pCommandBuffers = &cmd3;
+    CHECK(fex_vkQueueSubmit(queue9, 1u, &si3, fence) == VK_SUCCESS);
+
     g_readback_mock.fill_byte = 0xEF;
     CHECK(fex_vkGetFenceStatus(dev9, fence) == VK_SUCCESS);
-    CHECK(g_readback_mock.calls == 5u);  // gpu_buf + linear_img
+    CHECK(g_readback_mock.calls == 2u);  // linear_img only
     CHECK(static_cast<const uint8_t*>(img_ptr)[0] == 0xEF);
     CHECK(static_cast<const uint8_t*>(img_ptr)[63] == 0xEF);
 
@@ -4323,6 +4337,51 @@ int main() {
     VkQueue q2_16 = reinterpret_cast<VkQueue>(0x1);
     fex_vkGetDeviceQueue2(dev16, nullptr, &q2_16);
     CHECK(q2_16 == nullptr);
+
+    // Wave 330: coherent readback range tracking & non-clobbering fence poll.
+    CHECK(fex_vkGetQueueDevice(nullptr) == nullptr);
+    VkQueue q_sync16 = nullptr;
+    fex_vkGetDeviceQueue(dev16, 0u, 0u, &q_sync16);
+    CHECK(fex_vkGetQueueDevice(q_sync16) == dev16);
+
+    FexVkReadbackSyncRange drained16[4]{};
+    CHECK(fex_vkDrainReadbackSyncRanges(nullptr, drained16, 4u) == 0u);
+    CHECK(fex_vkDrainReadbackSyncRanges(dev16, nullptr, 4u) == 0u);
+    CHECK(fex_vkDrainReadbackSyncRanges(dev16, drained16, 0u) == 0u);
+
+    VkMemoryAllocateInfo mai_sync16{0, nullptr, 4096u, 0u};
+    VkDeviceMemory mem_sync16 = nullptr;
+    CHECK(fex_vkAllocateMemory(dev16, &mai_sync16, nullptr, &mem_sync16) == VK_SUCCESS);
+    VkBufferCreateInfo bci_sync16{0, nullptr, 0u, 256u, 0x3u, 0u, 0u, nullptr};
+    VkBuffer buf_sync16 = nullptr;
+    CHECK(fex_vkCreateBuffer(dev16, &bci_sync16, nullptr, &buf_sync16) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev16, buf_sync16, mem_sync16, 0u) == VK_SUCCESS);
+    void* mapped_sync16 = nullptr;
+    CHECK(fex_vkMapMemory(dev16, mem_sync16, 0u, 256u, 0u, &mapped_sync16) == VK_SUCCESS);
+    std::memset(mapped_sync16, 0x5A, 64u);
+
+    VkCommandBufferBeginInfo cbbi_sync16{0, nullptr, 0u, nullptr};
+    CHECK(fex_vkBeginCommandBuffer(cb16, &cbbi_sync16) == VK_SUCCESS);
+    const uint32_t upd_sync16 = 0xCAFEBABEu;
+    fex_vkCmdUpdateBuffer(cb16, buf_sync16, 64u, sizeof(upd_sync16), &upd_sync16);
+    CHECK(fex_vkEndCommandBuffer(cb16) == VK_SUCCESS);
+    // Recording alone must not enqueue any readback sync ranges or clobber mapped CPU bytes.
+    CHECK(fex_vkDrainReadbackSyncRanges(dev16, drained16, 4u) == 0u);
+    CHECK(static_cast<const uint8_t*>(mapped_sync16)[0] == 0x5Au);
+
+    // Resetting command buffer drops pending recorded writes before submit.
+    CHECK(fex_vkResetCommandBuffer(cb16, 0u) == VK_SUCCESS);
+    VkFenceCreateInfo fci_sync16{0, nullptr, 1u /* SIGNALED */};
+    VkFence fence_sync16 = nullptr;
+    CHECK(fex_vkCreateFence(dev16, &fci_sync16, nullptr, &fence_sync16) == VK_SUCCESS);
+    CHECK(fex_vkGetFenceStatus(dev16, fence_sync16) == VK_SUCCESS);
+    CHECK(fex_vkDrainReadbackSyncRanges(dev16, drained16, 4u) == 0u);
+    CHECK(static_cast<const uint8_t*>(mapped_sync16)[0] == 0x5Au);
+
+    fex_vkDestroyFence(dev16, fence_sync16, nullptr);
+    fex_vkUnmapMemory(dev16, mem_sync16);
+    fex_vkDestroyBuffer(dev16, buf_sync16, nullptr);
+    fex_vkFreeMemory(dev16, mem_sync16, nullptr);
 
     fex_vkDestroyBuffer(dev16, buf16, nullptr);
     fex_vkFreeCommandBuffers(dev16, cp16, 1u, &cb16);

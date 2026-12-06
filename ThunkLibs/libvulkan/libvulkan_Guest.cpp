@@ -428,29 +428,11 @@ VkResult vkQueueSubmit(VkQueue a, uint32_t b, const VkSubmitInfo* c, VkFence d) 
   FlushAllGuestMaps();
   return fex_vkQueueSubmit(a, b, c, d);
 }
-void SyncGuestShadowsForDevice(VkDevice dev) {
-  pthread_mutex_lock(&g_guest_map_mutex);
-  for (GuestMapEntry* it = g_guest_maps; it != nullptr; it = it->next) {
-    if ((!dev || it->device == dev) && it->ptr && it->shadow && it->size > 0) {
-      memcpy(it->shadow, it->ptr, static_cast<size_t>(it->size));
-    }
-  }
-  pthread_mutex_unlock(&g_guest_map_mutex);
-}
-
 VkResult vkQueueWaitIdle(VkQueue a) {
-  const VkResult rc = fex_vkQueueWaitIdle(a);
-  if (rc == VK_SUCCESS) {
-    SyncGuestShadowsForDevice(nullptr);
-  }
-  return rc;
+  return fex_vkQueueWaitIdle(a);
 }
 VkResult vkDeviceWaitIdle(VkDevice a) {
-  const VkResult rc = fex_vkDeviceWaitIdle(a);
-  if (rc == VK_SUCCESS) {
-    SyncGuestShadowsForDevice(a);
-  }
-  return rc;
+  return fex_vkDeviceWaitIdle(a);
 }
 VkResult vkEnumerateInstanceExtensionProperties(const char* a, uint32_t* b, VkExtensionProperties* c) { return fex_vkEnumerateInstanceExtensionProperties(a, b, c); }
 VkResult vkEnumerateInstanceLayerProperties(uint32_t* a, VkLayerProperties* b) { return fex_vkEnumerateInstanceLayerProperties(a, b); }
@@ -561,11 +543,7 @@ void vkCmdSetScissor(VkCommandBuffer a, uint32_t b, uint32_t c, const VkRect2D* 
 void vkCmdPipelineBarrier(VkCommandBuffer a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, const void* f, uint32_t g, const void* h, uint32_t i, const VkImageMemoryBarrier* j) { fex_vkCmdPipelineBarrier(a, b, c, d, e, f, g, h, i, j); }
 void vkCmdCopyBufferToImage(VkCommandBuffer a, VkBuffer b, VkImage c, uint32_t d, uint32_t e, const VkBufferImageCopy* f) { fex_vkCmdCopyBufferToImage(a, b, c, d, e, f); }
 VkResult vkWaitForFences(VkDevice a, uint32_t b, const VkFence* c, VkBool32 d, uint64_t e) {
-  const VkResult rc = fex_vkWaitForFences(a, b, c, d, e);
-  if (rc == VK_SUCCESS) {
-    SyncGuestShadowsForDevice(a);
-  }
-  return rc;
+  return fex_vkWaitForFences(a, b, c, d, e);
 }
 VkResult vkResetFences(VkDevice a, uint32_t b, const VkFence* c) { return fex_vkResetFences(a, b, c); }
 VkResult vkCreateFence(VkDevice a, const VkFenceCreateInfo* b, const void* c, VkFence* d) { return fex_vkCreateFence(a, b, c, d); }

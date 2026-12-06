@@ -1931,6 +1931,16 @@ void fex_vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layo
 void fex_vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, uint64_t dstOffset, uint64_t dataSize, const void* pData);
 void fex_vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* pQueueInfo, VkQueue* pQueue);
 
+typedef struct FexVkReadbackSyncRange {
+  VkDeviceMemory memory;
+  VkDeviceSize offset;
+  VkDeviceSize size;
+} FexVkReadbackSyncRange;
+
+uint32_t fex_vkDrainReadbackSyncRanges(VkDevice device, FexVkReadbackSyncRange* pRanges,
+                                       uint32_t maxRanges);
+VkDevice fex_vkGetQueueDevice(VkQueue queue);
+
 PFN_vkVoidFunction fex_vkGetInstanceProcAddr(VkInstance instance, const char* pName);
 PFN_vkVoidFunction fex_vkGetDeviceProcAddr(VkDevice device, const char* pName);
 

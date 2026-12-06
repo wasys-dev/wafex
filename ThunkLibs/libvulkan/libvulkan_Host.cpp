@@ -373,41 +373,57 @@ void RemoveHostGuestMap(VkDeviceMemory mem) {
 }
 
 void SyncHostGuestMapsForDevice(VkDevice dev) {
-  static constexpr size_t kStackCap = 64;
-  HostGuestMapEntry stack_snap[kStackCap];
-  size_t count = 0;
-  HostGuestMapEntry* heap_snap = nullptr;
-  {
-    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
-    size_t total = 0;
-    for (HostGuestMapEntry* it = g_host_guest_maps; it != nullptr; it = it->next) {
-      if ((!dev || it->device == dev) && it->guest_ptr != 0 && it->host_ptr != nullptr && it->size > 0) {
-        ++total;
-      }
+  if (!dev) {
+    return;
+  }
+  static constexpr uint32_t kBatchCap = 64u;
+  FexVkReadbackSyncRange ranges[kBatchCap];
+  while (true) {
+    const uint32_t count = ::fex_vkDrainReadbackSyncRanges(dev, ranges, kBatchCap);
+    if (count == 0u) {
+      break;
     }
-    if (total == 0) {
-      return;
-    }
-    HostGuestMapEntry* dst = stack_snap;
-    if (total > kStackCap) {
-      heap_snap = static_cast<HostGuestMapEntry*>(std::malloc(total * sizeof(HostGuestMapEntry)));
-      if (!heap_snap) {
-        total = kStackCap;
-      } else {
-        dst = heap_snap;
+    for (uint32_t i = 0u; i < count; ++i) {
+      const FexVkReadbackSyncRange& r = ranges[i];
+      if (!r.memory || r.size == 0u) {
+        continue;
       }
-    }
-    for (HostGuestMapEntry* it = g_host_guest_maps; it != nullptr && count < total; it = it->next) {
-      if ((!dev || it->device == dev) && it->guest_ptr != 0 && it->host_ptr != nullptr && it->size > 0) {
-        dst[count++] = *it;
+      HostGuestMapEntry match{};
+      bool found = false;
+      {
+        std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+        for (HostGuestMapEntry* it = g_host_guest_maps; it != nullptr; it = it->next) {
+          if (it->memory == r.memory && it->device == dev &&
+              it->guest_ptr != 0 && it->host_ptr != nullptr && it->size > 0) {
+            match = *it;
+            found = true;
+            break;
+          }
+        }
       }
+      if (!found) {
+        continue;
+      }
+      const VkDeviceSize entry_end = match.offset + match.size;
+      const VkDeviceSize range_end =
+          (r.size > std::numeric_limits<VkDeviceSize>::max() - r.offset)
+              ? std::numeric_limits<VkDeviceSize>::max()
+              : (r.offset + r.size);
+      const VkDeviceSize clip_start = std::max(match.offset, r.offset);
+      const VkDeviceSize clip_end = std::min(entry_end, range_end);
+      if (clip_end <= clip_start) {
+        continue;
+      }
+      const size_t rel = static_cast<size_t>(clip_start - match.offset);
+      const size_t len = static_cast<size_t>(clip_end - clip_start);
+      (void)FEXWasmWriteThunkResult(match.guest_ptr + rel,
+                                    static_cast<const uint8_t*>(match.host_ptr) + rel,
+                                    len);
+    }
+    if (count < kBatchCap) {
+      break;
     }
   }
-  const HostGuestMapEntry* snap = heap_snap ? heap_snap : stack_snap;
-  for (size_t i = 0; i < count; ++i) {
-    (void)FEXWasmWriteThunkResult(snap[i].guest_ptr, snap[i].host_ptr, static_cast<size_t>(snap[i].size));
-  }
-  std::free(heap_snap);
 }
 } // namespace
 
@@ -1202,7 +1218,7 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
 static VkResult fexfn_impl_libvulkan_fex_vkQueueWaitIdle(VkQueue a) {
   const VkResult rc = ::fex_vkQueueWaitIdle(a);
   if (rc == VK_SUCCESS) {
-    SyncHostGuestMapsForDevice(nullptr);
+    SyncHostGuestMapsForDevice(::fex_vkGetQueueDevice(a));
   }
   return rc;
 }
