@@ -1796,6 +1796,48 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn('"ShowSystray"="N"', cat_user.stdout)
             self.assertIn('"ScreenSaveActive"="0"', cat_user.stdout)
 
+    def test_disable_conhost_and_fast_boot_pre_check_across_minigame_wow64_and_startup_split(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d9-triangle\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix/drive_c/windows/system32").mkdir(parents=True, exist_ok=True)
+            base_img = td_p / "base_w294.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            cases = [
+                (["--profile", "d3d11-minigame", "--fast-boot", "--pre-check", "--dry-run"], True, None),
+                (["--profile", "wow64-probe", "--wow64-mode", "d3d11-draw", "--fast-boot", "--pre-check", "--dry-run"], False, None),
+                (["--profile", "startup-split", "--win-subsystem", "console", "--fast-boot", "--pre-check", "--dry-run"], False, "console"),
+                (["--profile", "startup-split", "--win-subsystem", "windows", "--fast-boot", "--pre-check", "--dry-run"], False, "windows"),
+                (["--profile", "startup-split", "--win-subsystem", "windows", "--fast-boot", "--disable-conhost", "--pre-check", "--dry-run"], True, "windows"),
+            ]
+            for idx, (extra_args, exp_conhost, exp_win_subsys) in enumerate(cases):
+                res = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT_PATH),
+                        "--base",
+                        str(base_img),
+                        "--output",
+                        str(td_p / f"out_{idx}.ext4"),
+                        *extra_args,
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                summary = json.loads(res.stdout)
+                self.assertEqual(summary.get("disableConhost"), exp_conhost, extra_args)
+                self.assertEqual(summary.get("winSubsystem"), exp_win_subsys, extra_args)
+                self.assertTrue((summary.get("preCheck") or {}).get("ok"), extra_args)
+
 
 if __name__ == "__main__":
     unittest.main()
