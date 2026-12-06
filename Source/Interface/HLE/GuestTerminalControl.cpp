@@ -7,7 +7,9 @@
 
 #include <cerrno>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <asm/ioctls.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -53,6 +55,11 @@ long HostIoctl(std::int32_t FD, std::uint32_t Command, unsigned long Argument) n
   return FEXWasm::HostSyscall(SYS_ioctl, static_cast<long>(FD), static_cast<long>(Command), static_cast<long>(Argument));
 }
 
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
+
 std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command,
                                    std::uint64_t GuestArgument) {
   if (Frame == nullptr) {
@@ -75,7 +82,8 @@ std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int
     if (Result == -1) {
       return SyscallResult(Result);
     }
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
+    if (!ValidateGuestBuffer(GuestArgument, sizeof(Value)) ||
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);
@@ -86,7 +94,8 @@ std::uint64_t GuestTerminalControl(FEXCore::Core::CpuStateFrame* Frame, std::int
   case TIOCSSOFTCAR: {
     std::uint32_t Value {};
     unsigned long HostArgument = static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Value));
-    if (FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) != 0) {
+    if (!ValidateGuestBuffer(GuestArgument, sizeof(Value)) ||
+        FEXWasmCopyFromUser(&Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) != 0) {
       // The kernel performs tty state checks before reading these words. Keep
       // that error precedence by letting its original get_user report EFAULT.
       HostArgument = static_cast<unsigned long>(UINTPTR_MAX);

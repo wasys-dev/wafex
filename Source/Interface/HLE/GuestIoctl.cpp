@@ -202,14 +202,16 @@ bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address,
 
 std::uint64_t IoctlResult(int Result) noexcept {
   if (Result == -1) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
   return static_cast<std::uint64_t>(Result);
 }
 
 std::uint64_t IoctlSyscallResult(long Result) noexcept {
   if (Result == -1) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
   return static_cast<std::uint64_t>(Result);
 }
@@ -405,9 +407,11 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
   }
   case TIOCGWINSZ: {
     struct winsize WindowSize {};
+    errno = 0;
     const int Result = ::ioctl(FD, Command, &WindowSize);
     if (Result == -1) {
-      return ErrorResult(errno);
+      const int Error = errno;
+      return ErrorResult(Error != 0 ? Error : EIO);
     }
     if (!CopyToGuest(Frame, GuestArgument, &WindowSize, sizeof(WindowSize))) {
       return ErrorResult(EFAULT);
@@ -455,7 +459,8 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     if (Result == -1) {
       return ErrorResult(errno);
     }
-    if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Termio,
+    if (GuestArgument == 0 || GuestArgument > UINTPTR_MAX || sizeof(Termio) > UINTPTR_MAX - GuestArgument ||
+        FEXWasmCopyToUserPartial(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Termio,
                                  sizeof(Termio)) != 0) {
       return ErrorResult(EFAULT);
     }
@@ -554,7 +559,9 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     return static_cast<std::uint64_t>(Result);
   }
   case FIOCLEX:
-  case FIONCLEX: return IoctlResult(::ioctl(FD, Command, 0L));
+  case FIONCLEX:
+    errno = 0;
+    return IoctlResult(::ioctl(FD, Command, 0L));
   default: return ErrorResult(ENOTTY);
   }
 }

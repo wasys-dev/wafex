@@ -876,7 +876,8 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
 
   add_executable(TestGuestMessage
     unittests/TestGuestMessage.cpp
-    Source/Interface/HLE/GuestMessage.cpp)
+    Source/Interface/HLE/GuestMessage.cpp
+    Source/Interface/HLE/GuestRecvMMsg.cpp)
   target_include_directories(TestGuestMessage PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)

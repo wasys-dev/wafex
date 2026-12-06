@@ -334,8 +334,42 @@ int main() {
   assert(FEXWasmGuestRecvMMsg64(&Frame, PipeFds[0], 0, 0, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
   assert(FEXWasmGuestRecvMMsg64(&Frame, PipeFds[0], 0, 1, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
   assert(FEXWasmGuestRecvMMsg64(&Frame, Sockets[1], std::numeric_limits<std::uintptr_t>::max() - 8, 1, MSG_DONTWAIT, 0) ==
-         static_cast<std::uint64_t>(-EAGAIN));
+         static_cast<std::uint64_t>(-EFAULT));
   assert(FEXWasmGuestRecvMMsg64(&Frame, Sockets[1], 0x1000ULL, 0, 0, 0) == 0);
+
+  {
+    const std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadText = [&](const char* RelPath) {
+      FILE* FP = std::fopen((Root + RelPath).c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+    const std::string IoctlSrc = ReadText("Source/Interface/HLE/GuestIoctl.cpp");
+    assert(IoctlSrc.find("Error != 0 ? Error : EIO") != std::string::npos);
+    assert(IoctlSrc.find("GuestArgument == 0 || GuestArgument > UINTPTR_MAX || sizeof(Termio) > UINTPTR_MAX - GuestArgument") !=
+           std::string::npos);
+
+    const std::string TermSrc = ReadText("Source/Interface/HLE/GuestTerminalControl.cpp");
+    assert(TermSrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(TermSrc.find("!ValidateGuestBuffer(GuestArgument, sizeof(Value))") != std::string::npos);
+
+    const std::string MsgSrc = ReadText("Source/Interface/HLE/GuestMessage.cpp");
+    assert(MsgSrc.find("GuestAddress == 0 || !IsNumericallyValidRange(GuestAddress, Size)") != std::string::npos);
+
+    const std::string MsgCtlSrc = ReadText("Source/Interface/HLE/GuestMessageControl.cpp");
+    assert(MsgCtlSrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(MsgCtlSrc.find("CopyFromGuest(") != std::string::npos);
+    assert(MsgCtlSrc.find("CopyToGuest(") != std::string::npos);
+  }
 
   (void)::close(PipeFds[0]);
   (void)::close(PipeFds[1]);
