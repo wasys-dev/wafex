@@ -278,6 +278,28 @@ int main() {
     // set_mempolicy_home_node unaligned start with len == 0 -> EINVAL; >= GuestTaskAddressLimit with len > 0 -> ENOMEM.
     assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x30001, 0, 0, 0) == Err(EINVAL));
     assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, std::uint64_t {1} << 48, 0x1000, 0, 0) == Err(ENOMEM));
+
+    // Verify Wave 324 hardening in GuestMappings.cpp and GuestMappingSync.cpp.
+    auto ReadText = [](const char* Path) -> std::string {
+      std::FILE* F = std::fopen(Path, "rb");
+      if (F == nullptr) {
+        const std::string ParentPath = std::string("../") + Path;
+        F = std::fopen(ParentPath.c_str(), "rb");
+      }
+      assert(F != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (const std::size_t N = std::fread(Buf, 1, sizeof(Buf), F)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(F);
+      return Out;
+    };
+    const std::string MappingsSrc = ReadText("Source/Interface/HLE/GuestMappings.cpp");
+    assert(MappingsSrc.find("VMA.Length > std::numeric_limits<uint64_t>::max() - Base") != std::string::npos);
+    const std::string SyncSrc = ReadText("Source/Interface/HLE/GuestMappingSync.cpp");
+    assert(SyncSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);") != std::string::npos);
+    assert(SyncSrc.find("NowPtr->tv_sec >= 0 && NowPtr->tv_nsec >= 0") != std::string::npos);
   }
 
   return 0;

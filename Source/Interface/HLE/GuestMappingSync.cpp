@@ -148,6 +148,7 @@ std::uint64_t WriteBackSharedMappingRange(const FEXCore::CPU::WasmGuestAddressSp
     }
 
     struct stat FileStatus {};
+    errno = 0;
     if (::fstat(WriteSource->GetFileDescriptor(), &FileStatus) != 0) {
       return HostErrorResult();
     }
@@ -287,6 +288,9 @@ std::uint64_t FEX::HLE::FEXWasmWriteBackSharedFileRange(
 
 namespace {
 std::uint64_t SyncMappedFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, const FileSyncRequest& Request) {
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   auto* Handler = FEX::HLE::_SyscallHandler;
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->WasmAddressSpace == nullptr || Handler == nullptr) {
     return Request.Call(FD);
@@ -683,6 +687,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
         if (Cursor + TotalRead > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) {
           break;
         }
+        errno = 0;
         const ssize_t ReadResult = ::pread(
           SourceFD, ReadBuffer.data() + TotalRead, ChunkBytes - TotalRead, static_cast<off_t>(Cursor + TotalRead));
         if (ReadResult > 0) {
@@ -739,7 +744,9 @@ void FEXWasmRefreshSmallSharedMappingsIfDueAt(FEXCore::Core::CpuStateFrame* Fram
         NowPtr = &Now;
       }
     }
-    if (NowPtr != nullptr) {
+    if (NowPtr != nullptr && NowPtr->tv_sec >= 0 && NowPtr->tv_nsec >= 0 &&
+        static_cast<std::uint64_t>(NowPtr->tv_sec) <=
+          (std::numeric_limits<std::uint64_t>::max() - static_cast<std::uint64_t>(NowPtr->tv_nsec)) / 1'000'000'000ULL) {
       const std::uint64_t NowNs =
         static_cast<std::uint64_t>(NowPtr->tv_sec) * 1'000'000'000ULL + static_cast<std::uint64_t>(NowPtr->tv_nsec);
       std::uint64_t PreviousNs = LastRefreshNs.load(std::memory_order_relaxed);
