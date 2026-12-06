@@ -3303,6 +3303,75 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(len(mg["pixel_readbacks"]), 2)
         self.assertFalse(mg["readback_all_zero"])
 
+    def test_wow64_d3d11_draw_seh_fail_extraction(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: DXVK_RUNNER_START mode=dxvk profile=wow64-probe pe=C:\\windows\\system32\\wow64_probe.exe marker=WOW64_PROBE_OK",
+                    "Round 1: [+ 12.500s] [APP] WOW64_D3D11_STAGE=calling_create_device dt_ms=10000",
+                    "Round 1: [+ 12.600s] [APP] WOW64_D3D11_DRAW_FAIL=seh code=0xc0000005 addr=0x00401234",
+                    "[+ 12.600s] [APP] WOW64_D3D11_DRAW_FAIL=seh code=0xc0000005 addr=0x00401234",
+                ]
+            )
+        )
+        wp = rep["wow64_probe"]
+        self.assertFalse(wp["probe_ok"])
+        self.assertIn("WOW64_D3D11_DRAW_FAIL=seh", wp["fail_markers"])
+        self.assertEqual(len(wp["seh_failures"]), 1)
+        self.assertEqual(wp["seh_fail"]["marker"], "WOW64_D3D11_DRAW_FAIL")
+        self.assertEqual(wp["seh_fail"]["code"], "0xc0000005")
+        self.assertEqual(wp["seh_fail"]["addr"], "0x00401234")
+        self.assertEqual(wp["seh_fail"]["ts_s"], 12.6)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("seh_failures: `WOW64_D3D11_DRAW_FAIL code=0xc0000005 addr=0x00401234`", md)
+
+    def test_split_proc_per_process_latency_attribution(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] SPLIT_WIN_LAUNCH ts_ms=10000 pe=C:\\windows\\system32\\pe_win.exe",
+                    "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+                    "[+ 12.000s] [SPLIT-PROC] pid=85 comm=pe_win.exe wchan=0 fd0=/dev/null",
+                    "[+ 15.000s] [SPLIT-PROC] pid=85 comm=pe_win.exe wchan=pipe_read fd0=pipe:[101]",
+                    "[+ 18.000s] [SPLIT-PROC] pid=64 comm=wineserver wchan=ep_poll fd0=socket:[202]",
+                    "[+ 21.000s] [SPLIT-PROC] pid=85 comm=pe_win.exe wchan=0 fd0=/dev/null",
+                    "[+ 21.000s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                    "[+ 22.000s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                    "[+ 23.000s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                    "[+ 24.000s] [SPLIT-PROC] pid=65 comm=explorer.exe wchan=ep_poll fd0=pipe:[303]",
+                    "[+ 27.000s] [SPLIT-PROC] pid=65 comm=explorer.exe wchan=ep_poll fd0=pipe:[303]",
+                    "[+ 30.000s] [SPLIT-PROC] pid=64 comm=wineserver wchan=futex_wait_queue fd0=socket:[202]",
+                    "[+ 33.000s] SPLIT_WIN_EXIT status=0 ts_ms=33000 dt_ms=23000",
+                ]
+            )
+        )
+        spa = rep["split_proc_attribution"]
+        self.assertIsNotNone(spa)
+        self.assertEqual(spa["total_samples"], 7)
+        self.assertEqual(spa["dominant_process"], "pe_win.exe")
+        self.assertEqual(spa["user32_load_dominant"], "pe_win.exe")
+        self.assertEqual(spa["teardown_dominant"], "explorer.exe")
+
+        u32 = spa["by_phase"]["user32_load"]
+        self.assertEqual(u32["duration_ms"], 10000)
+        self.assertEqual(u32["by_process"]["pe_win.exe"]["sample_count"], 3)
+        self.assertEqual(u32["by_process"]["pe_win.exe"]["share_pct"], 75.0)
+        self.assertEqual(u32["by_process"]["pe_win.exe"]["estimated_ms"], 7500)
+        self.assertEqual(u32["by_process"]["wineserver"]["estimated_ms"], 2500)
+
+        td = spa["by_phase"]["teardown"]
+        self.assertEqual(td["duration_ms"], 10000)
+        self.assertEqual(td["by_process"]["explorer.exe"]["sample_count"], 2)
+        self.assertEqual(td["by_process"]["explorer.exe"]["estimated_ms"], 6667)
+        self.assertEqual(td["by_process"]["wineserver"]["estimated_ms"], 3333)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("#### `[SPLIT-PROC]` Per-Process Latency Attribution", md)
+        self.assertIn("user32_load=`pe_win.exe`, teardown=`explorer.exe`", md)
+        self.assertIn("| `user32_load` | `pe_win.exe` | 3 | 75.0% | 7500 |", md)
+        self.assertIn("| `teardown` | `explorer.exe` | 2 | 66.7% | 6667 |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
