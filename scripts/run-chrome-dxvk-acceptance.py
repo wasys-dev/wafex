@@ -583,6 +583,39 @@ def extract_diag_lines(all_text: str) -> list[str]:
     return out
 
 
+STAGE_LOG_SUBSTRINGS = ("EXPLORER_STAGE=", "DXVK_WINESERVER_STAGE=")
+
+
+def flush_stage_lines_to_log(
+    log_f: object,
+    console_lines: list[str],
+    tail_text: str,
+    rounds_data: object = None,
+) -> int:
+    """Persist any EXPLORER_STAGE= / DXVK_WINESERVER_STAGE= lines from tail_text or rounds_data to log_f."""
+    if log_f is None:
+        return 0
+    seen = set(console_lines)
+    candidates: list[str] = list((tail_text or "").splitlines())
+    if isinstance(rounds_data, list):
+        for r in rounds_data:
+            if not isinstance(r, dict):
+                continue
+            for field in ("console_text", "log_text"):
+                val = r.get(field)
+                if isinstance(val, str) and val:
+                    candidates.extend(val.splitlines())
+    written = 0
+    for ln in candidates:
+        if any(tok in ln for tok in STAGE_LOG_SUBSTRINGS) and ln not in seen:
+            log_f.write(ln + "\n")
+            seen.add(ln)
+            written += 1
+    if written > 0 and hasattr(log_f, "flush"):
+        log_f.flush()
+    return written
+
+
 def round_png_path(capture_png: Path, round_num: int) -> Path:
     suffix = capture_png.suffix or ".png"
     return capture_png.with_name(f"{capture_png.stem}.round{round_num}{suffix}")
@@ -4352,11 +4385,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 xvfb_proc.kill()
                 xvfb_proc.wait()
         if log_f is not None:
-            console_set = set(console_lines)
-            for tail_ln in (tail_text or "").splitlines():
-                if "EXPLORER_STAGE=" in tail_ln and tail_ln not in console_set:
-                    log_f.write(tail_ln + "\n")
-                    console_set.add(tail_ln)
+            flush_stage_lines_to_log(log_f, console_lines, tail_text, rounds_data)
             if args.gpu_trace and len(gpu_trace_lines) > 80:
                 log_f.write(
                     f"GPU_TRACE_LIVE_SUMMARY: total={len(gpu_trace_lines)} printed=80 truncated={len(gpu_trace_lines) - 80}\n"

@@ -939,6 +939,7 @@ static unsigned g_explorer_stage_mask = 0;
 
 static void log_explorer_stage_once(unsigned bit, const char* stage) {
   if ((g_explorer_stage_mask & bit) != 0 || g_explorer_t0_ms < 0) return;
+  if ((g_explorer_stage_mask & (1u << 4)) != 0) return;
   g_explorer_stage_mask |= bit;
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -953,6 +954,7 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
     if (strstr(line, "manage_desktop") || strstr(line, "desktop_wnd_proc")) {
       log_explorer_stage_once(1u << 7, "desktop_create");
     }
+    if (strstr(line, "trace:x11drv:")) log_explorer_stage_once(1u << 8, "x11drv_init");
     if (strstr(line, "start_rpcss")) log_explorer_stage_once(1u << 0, "rpcss");
     if (strstr(line, "initialize_display_settings")) log_explorer_stage_once(1u << 1, "display_settings");
     if (strstr(line, "get_work_area")) log_explorer_stage_once(1u << 2, "work_area");
@@ -1462,7 +1464,15 @@ int main(void) {
     } else {
       setenv("FEX_WASM_TRACE_SPIN", "0", 0);
     }
-    setenv("WINEDEBUG", debug_mode ? "err+all,warn+x11drv,trace+explorer" : "-all,trace+explorer", 1);
+    const int explorer_x11_trace =
+        env_flag_enabled("DXVK_EXPLORER_X11_TRACE") || access("/etc/fex-explorer-x11-trace", F_OK) == 0;
+    if (explorer_x11_trace) {
+      setenv("WINEDEBUG",
+             debug_mode ? "err+all,warn+x11drv,trace+explorer,trace+x11drv" : "-all,trace+explorer,trace+x11drv",
+             1);
+    } else {
+      setenv("WINEDEBUG", debug_mode ? "err+all,warn+x11drv,trace+explorer" : "-all,trace+explorer", 1);
+    }
     exec_wine_pe("C:\\windows\\system32\\explorer.exe", "/desktop", 1);
   }
   close(exp_pipe[1]);

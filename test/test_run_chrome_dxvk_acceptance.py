@@ -2751,6 +2751,39 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         table = MOD.format_acceptance_table(summary)
         self.assertIn("wineserver_ready_ms=420->180", table)
 
+    def test_flush_stage_lines_to_log_persists_explorer_and_wineserver_stages(self) -> None:
+        import io
+
+        buf = io.StringIO()
+        console_lines = ["Round 1: EXPLORER_STAGE=launch dt_ms=3"]
+        tail_text = (
+            "Round 1: EXPLORER_STAGE=launch dt_ms=3\n"
+            "Round 1: DXVK_WINESERVER_STAGE=ready dt_ms=420\n"
+            "Round 1: EXPLORER_STAGE=ready dt_ms=154646\n"
+            "unrelated noise\n"
+        )
+        rounds_data = [
+            {
+                "round": 2,
+                "console_text": (
+                    "Round 2: DXVK_WINESERVER_STAGE=ready dt_ms=180\n"
+                    "Round 2: EXPLORER_STAGE=ready dt_ms=173541\n"
+                ),
+            }
+        ]
+        written = MOD.flush_stage_lines_to_log(buf, console_lines, tail_text, rounds_data)
+        self.assertEqual(written, 4)
+        out = buf.getvalue().splitlines()
+        self.assertEqual(
+            out,
+            [
+                "Round 1: DXVK_WINESERVER_STAGE=ready dt_ms=420",
+                "Round 1: EXPLORER_STAGE=ready dt_ms=154646",
+                "Round 2: DXVK_WINESERVER_STAGE=ready dt_ms=180",
+                "Round 2: EXPLORER_STAGE=ready dt_ms=173541",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

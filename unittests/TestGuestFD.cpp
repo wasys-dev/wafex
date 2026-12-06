@@ -200,6 +200,14 @@ int main() {
     assert(SockOptSrc.find("static_assert(sizeof(CompatSocketTimeval) == 8);") != std::string::npos);
     assert(SockOptSrc.find("const bool CompatLengthOverflow = !Guest64Bit && Optlen > INT32_MAX - 4;") != std::string::npos);
     assert(SockOptSrc.find("GuestOutputSize = std::min(GuestCapacity, sizeof(CompatOutput));") != std::string::npos);
+
+    // 10. GuestFD.cpp skips getrlimit(RLIMIT_NOFILE) on stack-buffered poll (Nfds <= kGuestPollStackFDCount)
+    // and clears revents on timeout (Result == 0).
+    const std::string GuestFDSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFD.cpp");
+    assert(GuestFDSrc.find("if (Nfds > FEX::HLE::kGuestPollStackFDCount)") != std::string::npos);
+    struct pollfd TimeoutFd {.fd = -1, .events = POLLIN, .revents = 0x7fff};
+    assert(FEXWasmGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(&TimeoutFd), 1, 0) == 0);
+    assert(TimeoutFd.revents == 0);
   }
 
   (void)::close(PipeFds[0]);

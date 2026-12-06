@@ -3772,7 +3772,21 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(data.get("gpu_trace"), list) and not report.get("gpu_trace_summary"):
         report["gpu_trace_summary"] = summarize_gpu_trace_lines([str(x) for x in data["gpu_trace"]])
     if isinstance(data.get("startup_split"), dict) and not report.get("startup_split"):
-        report["startup_split"] = dict(data["startup_split"])
+        sp_copy = dict(data["startup_split"])
+        if isinstance(sp_copy.get("win_stages"), dict) and not sp_copy.get("win_stages_r1_vs_r2"):
+            ws_dict = sp_copy["win_stages"]
+            ws_by_round: dict[str, dict[str, Any]] = {}
+            for rk, rv in ws_dict.items():
+                if isinstance(rv, dict):
+                    norm_rk = rk[5:] if (isinstance(rk, str) and rk.startswith("round") and rk[5:].isdigit()) else str(rk)
+                    ws_by_round[norm_rk] = rv
+            if len(ws_by_round) >= 2:
+                sp_copy["win_stages_by_round"] = ws_by_round
+                sp_copy["win_stages_r1_vs_r2"] = _build_stage_r1_vs_r2(
+                    ws_by_round,
+                    ("load_user32", "register_class", "create_window", "first_msg", "before_exit"),
+                ) or None
+        report["startup_split"] = sp_copy
     ws_ready_raw = data.get("wineserver_ready_ms")
     if ws_ready_raw is None and isinstance(data.get("timing"), dict):
         ws_ready_raw = data["timing"].get("wineserver_ready_ms")
@@ -3784,13 +3798,37 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
             report["wineserver"]["ready_ms"] = int(ws_ready_raw)
     if isinstance(data.get("explorer_stages"), dict) and not report.get("explorer_stages"):
         raw_es = data["explorer_stages"]
+        es_canonical = ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready")
         if "stage_dt_ms" in raw_es or "deltas_s" in raw_es:
             report["explorer_stages"] = dict(raw_es)
+        elif any(isinstance(v, dict) for v in raw_es.values()):
+            by_round: dict[str, dict[str, int]] = {}
+            for rk, rv in raw_es.items():
+                if not isinstance(rv, dict):
+                    continue
+                norm_rk = rk[5:] if (isinstance(rk, str) and rk.startswith("round") and rk[5:].isdigit()) else str(rk)
+                st_map = {
+                    sk: int(sv)
+                    for sk, sv in rv.items()
+                    if sk in es_canonical and isinstance(sv, (int, float)) and not isinstance(sv, bool)
+                }
+                if st_map:
+                    by_round[norm_rk] = st_map
+            if by_round:
+                r_keys = sorted(by_round.keys(), key=lambda k: (0, int(k)) if k.isdigit() else (1, k))
+                first_dt = by_round["1"] if "1" in by_round else by_round[r_keys[0]]
+                report["explorer_stages"] = {
+                    "stage_dt_ms": first_dt,
+                    "stage_dt_ms_by_round": by_round,
+                    "intervals_ms": _build_explorer_stage_intervals(first_dt),
+                    "r1_vs_r2": _build_stage_r1_vs_r2(by_round, es_canonical) or None,
+                    "deltas_s": None,
+                }
         else:
             stage_dt = {
                 k: int(v)
                 for k, v in raw_es.items()
-                if k in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready") and isinstance(v, (int, float)) and not isinstance(v, bool)
+                if k in es_canonical and isinstance(v, (int, float)) and not isinstance(v, bool)
             }
             if stage_dt:
                 report["explorer_stages"] = {
@@ -4481,6 +4519,20 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             for s in sp["win_stages"]:
                 if isinstance(s, dict) and s.get("stage") and s.get("dt_ms") is not None:
                     out[str(s["stage"])] = int(s["dt_ms"])
+        elif isinstance(sp.get("win_stages"), dict):
+            ws_d = sp["win_stages"]
+            if "round1" in ws_d and isinstance(ws_d["round1"], dict):
+                src = ws_d["round1"]
+            elif any(isinstance(v, dict) and "dt_ms" not in v for v in ws_d.values()):
+                first_k = next((k for k, v in ws_d.items() if isinstance(v, dict)), None)
+                src = ws_d[first_k] if first_k is not None else {}
+            else:
+                src = ws_d
+            for k, v in src.items():
+                if isinstance(v, dict) and v.get("dt_ms") is not None:
+                    out[str(k)] = int(v["dt_ms"])
+                elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                    out[str(k)] = int(v)
         elif isinstance(sp.get("win_stages_dt_ms"), dict):
             for k, v in sp["win_stages_dt_ms"].items():
                 if v is not None:
@@ -5629,11 +5681,28 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- win: launch_ts_ms=`{sp.get('win_launch_ts_ms')}`, entry=`{sp.get('win_entry')}`, createwin_ok=`{sp.get('win_createwin_ok')}`, first_msg_ok=`{sp.get('win_first_msg_ok')}`, exit_status=`{sp.get('win_exit_status')}`, exit_ts_ms=`{sp.get('win_exit_ts_ms')}`, dt_ms=`{sp.get('win_dt_ms')}`, teardown_ms=`{sp.get('split_win_teardown_ms')}`",
         ]
         if sp.get("win_stages"):
-            ws_parts = [
-                f"{s['stage']}={s.get('dt_ms')}ms(total={s.get('total_ms')}ms)"
-                for s in sp["win_stages"]
-            ]
-            lines.append(f"- win_stages_ms: `{', '.join(ws_parts)}`")
+            ws_raw = sp["win_stages"]
+            if isinstance(ws_raw, list):
+                ws_parts = [
+                    f"{s['stage']}={s.get('dt_ms')}ms(total={s.get('total_ms')}ms)"
+                    for s in ws_raw
+                    if isinstance(s, dict) and "stage" in s
+                ]
+                if ws_parts:
+                    lines.append(f"- win_stages_ms: `{', '.join(ws_parts)}`")
+            elif isinstance(ws_raw, dict):
+                r_ws_parts = []
+                for rk, rv in ws_raw.items():
+                    if isinstance(rv, dict) and "dt_ms" not in rv:
+                        st_s = ", ".join(
+                            f"{sk}={sv.get('dt_ms')}ms(total={sv.get('total_ms')}ms)" if isinstance(sv, dict) else f"{sk}={sv}ms"
+                            for sk, sv in rv.items()
+                        )
+                        r_ws_parts.append(f"{rk}({st_s})")
+                    elif isinstance(rv, dict):
+                        r_ws_parts.append(f"{rk}={rv.get('dt_ms')}ms(total={rv.get('total_ms')}ms)")
+                if r_ws_parts:
+                    lines.append(f"- win_stages_ms: `{'; '.join(r_ws_parts)}`")
         if sp.get("win_stages_r1_vs_r2"):
             lines += [
                 "",

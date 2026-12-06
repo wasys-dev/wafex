@@ -620,7 +620,7 @@ test("dxvk-guest-runner.c emits EXPLORER_STAGE unconditionally under fast-boot (
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(
     src,
-    /setenv\("WINEDEBUG", debug_mode \? "err\+all,warn\+x11drv,trace\+explorer" : "-all,trace\+explorer", 1\);\s*exec_wine_pe\("C:\\\\windows\\\\system32\\\\explorer\.exe", "\/desktop", 1\);/,
+    /setenv\("WINEDEBUG", debug_mode \? "err\+all,warn\+x11drv,trace\+explorer" : "-all,trace\+explorer", 1\);[\s\S]*?exec_wine_pe\("C:\\\\windows\\\\system32\\\\explorer\.exe", "\/desktop", 1\);/,
   );
   const stageFn = src.match(/static void log_explorer_stage_once\([\s\S]*?\n\}/);
   assert.ok(stageFn, "expected log_explorer_stage_once definition");
@@ -664,14 +664,14 @@ test("dxvk-guest-runner.c logs EXPLORER_STAGE launch, first_trace, and desktop_c
   );
 });
 
-test("dxvk-guest-runner.c assigns unique bitmasks to all 8 EXPLORER_STAGE stages and guards exp_pid < 0", () => {
+test("dxvk-guest-runner.c assigns unique bitmasks to all 9 EXPLORER_STAGE stages and guards exp_pid < 0", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   const matches = [...src.matchAll(/log_explorer_stage_once\((1u << \d+),\s*"([^"]+)"\)/g)];
-  assert.equal(matches.length, 8);
+  assert.equal(matches.length, 9);
   const bits = new Set(matches.map((m) => m[1]));
   const stages = new Set(matches.map((m) => m[2]));
-  assert.equal(bits.size, 8, "every EXPLORER_STAGE must use a distinct bit");
-  assert.equal(stages.size, 8, "every EXPLORER_STAGE name must be unique");
+  assert.equal(bits.size, 9, "every EXPLORER_STAGE must use a distinct bit");
+  assert.equal(stages.size, 9, "every EXPLORER_STAGE name must be unique");
   assert.match(src, /if \(exp_pid < 0\) \{\s*close\(exp_pipe\[0\]\);/);
 });
 
@@ -697,4 +697,17 @@ test("dxvk-guest-runner.c guards rb_pid < 0, closes startup-split pipe readers, 
     src,
     /if \(has_local_wasm64\) \{\s*execl\("\/usr\/local\/bin\/wineserver-wasm64",[\s\S]*?execl\("\/usr\/lib\/wine\/wineserver64",[\s\S]*?DXVK_WINESERVER_STAGE=ready dt_ms=%lld/,
   );
+});
+
+test("dxvk-guest-runner.c suppresses EXPLORER_STAGE after ready and supports opt-in x11drv_init tracing", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  const stageFn = src.match(/static void log_explorer_stage_once\([\s\S]*?\n\}/);
+  assert.ok(stageFn, "expected log_explorer_stage_once definition");
+  assert.match(stageFn[0], /if \(\(g_explorer_stage_mask & \(1u << 4\)\) != 0\) return;/);
+  assert.match(
+    src,
+    /env_flag_enabled\("DXVK_EXPLORER_X11_TRACE"\) \|\| access\("\/etc\/fex-explorer-x11-trace", F_OK\) == 0/,
+  );
+  assert.match(src, /"-all,trace\+explorer,trace\+x11drv"/);
+  assert.match(src, /if \(strstr\(line, "trace:x11drv:"\)\) log_explorer_stage_once\(1u << 8, "x11drv_init"\);/);
 });
