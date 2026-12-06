@@ -236,6 +236,24 @@ int main() {
     assert(FlagsSrc.find("if (Duplicate == -1) {\n    return HostIoctlError();") != std::string::npos);
     assert(FlagsSrc.find("std::malloc") == std::string::npos);
     assert(FlagsSrc.find("std::vector") == std::string::npos);
+
+    // 14. GuestDirectory, GuestAccess, and GuestEpoll enforce null/wraparound user-pointer guards,
+    // clear errno before host operations, and avoid std::vector/sysconf/getrlimit.
+    assert(DirSrc.find("GuestOutput == 0 || GuestOutput > MaxAddress || Result > MaxAddress - GuestOutput") != std::string::npos);
+    assert(DirSrc.find("sysconf") == std::string::npos);
+
+    const std::string AccessSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAccess.cpp");
+    assert(AccessSrc.find("if (Frame == nullptr || Manager == nullptr)") != std::string::npos);
+    assert(AccessSrc.find("errno = 0;") != std::string::npos);
+    assert(AccessSrc.find("std::vector") == std::string::npos);
+
+    const std::string GuestEpollSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestEpoll.cpp");
+    assert(GuestEpollSrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(GuestEpollSrc.find("!ValidateGuestBuffer(GuestEvent, sizeof(Guest))") != std::string::npos);
+    assert(GuestEpollSrc.find("!ValidateGuestBuffer(GuestEvents, GuestBufferSize)") != std::string::npos);
+    assert(GuestEpollSrc.find("std::vector") == std::string::npos);
+    assert(GuestEpollSrc.find("sysconf") == std::string::npos);
+    assert(GuestEpollSrc.find("getrlimit") == std::string::npos);
   }
 
   (void)::close(PipeFds[0]);
