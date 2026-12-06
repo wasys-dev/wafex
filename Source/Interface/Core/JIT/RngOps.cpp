@@ -15,11 +15,13 @@ namespace {
 } // namespace
 
 void EmitRandom(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 random lowering received null IR op");
   Require(IROp->Op == IR::IROps::OP_RDRAND, "Wasm64 random lowering received non-RDRAND opcode {}", IR::GetName(IROp->Op));
   Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 RDRAND result must be i64");
   Require(Context.SystemImports != nullptr, "Wasm64 RDRAND lowering has no system imports");
   Require(Context.SystemImports->Random.has_value(), "Wasm64 RDRAND lowering has no random import");
   const auto* RDRAND = Context.IR.GetOp<IR::IROp_RDRAND>(CodeNode);
+  Require(RDRAND != nullptr, "Wasm64 RDRAND lowering missing RDRAND payload");
 
   // The host call may clobber anything not materialized in CpuStateFrame.
   EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);

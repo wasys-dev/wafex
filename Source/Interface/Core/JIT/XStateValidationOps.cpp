@@ -30,6 +30,7 @@ namespace {
 
 void EmitXStateValidation(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header*) {
   const auto* Op = Context.IR.GetOp<IR::IROp_WasmCheckXState>(CodeNode);
+  Require(Op != nullptr, "Wasm64 XRSTOR validation missing WasmCheckXState payload");
   Require(Op->EnabledMask == 3 || Op->EnabledMask == 7, "Wasm64 XRSTOR enabled feature mask must be x87/SSE or x87/SSE/AVX");
   ValidateI64GPRValue(Context.IR, Op->HeaderBits, "XSTATE_BV");
   ValidateI64GPRValue(Context.IR, Op->CompBits, "XCOMP_BV");

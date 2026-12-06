@@ -165,9 +165,11 @@ namespace {
 } // namespace
 
 void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 string memory lowering received null IR op");
   switch (IROp->Op) {
   case IR::IROps::OP_MEMSET: {
     const auto* Set = IR.GetOp<IR::IROp_MemSet>(CodeNode);
+    Require(Set != nullptr, "Wasm64 MemSet lowering missing payload");
     const uint32_t ElementSize = ScalarSize(Set->Size);
     const uint32_t ResultLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
 
@@ -215,6 +217,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
   }
   case IR::IROps::OP_MEMCPY: {
     const auto* Copy = IR.GetOp<IR::IROp_MemCpy>(CodeNode);
+    Require(Copy != nullptr, "Wasm64 MemCpy lowering missing payload");
     (void)ScalarSize(Copy->Size);
     const uint32_t DstOutputLocal = StringOutputLocal(IR, Copy->OutDstAddress, "memcpy destination address");
     const uint32_t SrcOutputLocal = StringOutputLocal(IR, Copy->OutSrcAddress, "memcpy source address");
@@ -255,6 +258,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
   }
   case IR::IROps::OP_WASMREPMEMSET32: {
     const auto* Set = IR.GetOp<IR::IROp_WasmRepMemSet32>(CodeNode);
+    Require(Set != nullptr, "Wasm64 WasmRepMemSet32 lowering missing payload");
     const uint32_t ResultLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
     EmitValue(Function, IR, Set->Addr, GuestEntry);
     NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
@@ -279,6 +283,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
   }
   case IR::IROps::OP_WASMREPMEMCPY32: {
     const auto* Copy = IR.GetOp<IR::IROp_WasmRepMemCpy32>(CodeNode);
+    Require(Copy != nullptr, "Wasm64 WasmRepMemCpy32 lowering missing payload");
     const uint32_t DstOutputLocal = StringOutputLocal(IR, Copy->OutDstAddress, "addr32 REP MOVS destination offset");
     const uint32_t SrcOutputLocal = StringOutputLocal(IR, Copy->OutSrcAddress, "addr32 REP MOVS source offset");
     Require(DstOutputLocal != SrcOutputLocal, "Wasm64 addr32 REP MOVS destination and source outputs alias");

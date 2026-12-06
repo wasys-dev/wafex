@@ -32,11 +32,13 @@ namespace {
 } // namespace
 
 void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 system-info lowering received null IR op");
   switch (IROp->Op) {
   case IR::IROps::OP_CPUID: {
     RequireSystemImport(SystemImports, "CPUID");
     Require(SystemImports->CPUID.has_value(), "Wasm64 CPUID lowering has no CPUID import");
     const auto* CPUID = IR.GetOp<IR::IROp_CPUID>(CodeNode);
+    Require(CPUID != nullptr, "Wasm64 CPUID lowering missing CPUID payload");
 
     EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);
@@ -62,6 +64,7 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     RequireSystemImport(SystemImports, "XGetBV");
     Require(SystemImports->XGetBV.has_value(), "Wasm64 XGetBV lowering has no XGetBV import");
     const auto* XGetBV = IR.GetOp<IR::IROp_XGetBV>(CodeNode);
+    Require(XGetBV != nullptr, "Wasm64 XGetBV lowering missing XGetBV payload");
 
     EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);
@@ -90,6 +93,7 @@ void LoweringContext::Op_SystemInfo(IR::Ref CodeNode, const IR::IROp_Header* IRO
     Require(SystemImports->CycleCounter.has_value(), "Wasm64 cycle-counter lowering has no cycle-counter import");
     Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 cycle-counter IR result must be i64");
     const auto* CycleCounter = IR.GetOp<IR::IROp_CycleCounter>(CodeNode);
+    Require(CycleCounter != nullptr, "Wasm64 cycle-counter lowering missing CycleCounter payload");
 
     EmitMaterializeGuestRegisters(Function, UsedRegisters);
     EmitPublishGuestRIP(Function);

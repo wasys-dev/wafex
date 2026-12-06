@@ -44,17 +44,21 @@ namespace {
 } // namespace
 
 void LoweringContext::Op_Spill(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 spill lowering received null IR op");
   uint32_t Slot;
   IR::RegClass Class;
   IR::OrderedNodeWrapper Value;
   const bool IsSpill = IROp->Op == IR::IROps::OP_SPILLREGISTER;
   if (IsSpill) {
     const auto* Spill = IR.GetOp<IR::IROp_SpillRegister>(CodeNode);
+    Require(Spill != nullptr, "Wasm64 spill lowering missing SpillRegister payload");
+    Require(!Spill->Value.IsInvalid(), "Wasm64 spill lowering received invalid value operand");
     Slot = Spill->Slot;
     Class = Spill->Class;
     Value = Spill->Value;
   } else if (IROp->Op == IR::IROps::OP_FILLREGISTER) {
     const auto* Fill = IR.GetOp<IR::IROp_FillRegister>(CodeNode);
+    Require(Fill != nullptr, "Wasm64 spill lowering missing FillRegister payload");
     Slot = Fill->Slot;
     Class = Fill->Class;
   } else {

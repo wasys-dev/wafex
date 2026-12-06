@@ -7,6 +7,8 @@ void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR:
   Require(Context.SystemImports->TelemetrySetValue.has_value(), "Wasm64 telemetry lowering has no runtime import");
 
   const auto* Op = Context.IR.GetOp<IR::IROp_TelemetrySetValue>(CodeNode);
+  Require(Op != nullptr, "Wasm64 telemetry lowering missing TelemetrySetValue payload");
+  Require(!Op->Value.IsInvalid(), "Wasm64 telemetry lowering received invalid value operand");
   auto& Function = Context.Function;
 
   EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);

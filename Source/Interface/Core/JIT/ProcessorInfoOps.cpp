@@ -3,6 +3,7 @@
 
 namespace FEXCore::CPU::Wasm64 {
 void EmitProcessorInfo(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 ProcessorID lowering received null IR op");
   Require(Context.SystemImports != nullptr, "Wasm64 ProcessorID lowering has no system imports");
   Require(Context.SystemImports->ProcessorID.has_value(), "Wasm64 ProcessorID lowering has no ProcessorID import");
   Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 ProcessorID IR result must be i64");
