@@ -1785,6 +1785,83 @@ const active_generated_code_retires = new Set();
   }
 });
 
+test("--patch-runtime-dir upgrades stale 32768 / 256 MiB worker.js, runner, and manifest to 40960 / 320 MiB idempotently", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "patch-runtime-32k-"));
+  try {
+    const runtimeDir = path.join(tmpDir, "rt");
+    const kernelDist = path.join(runtimeDir, "kernel", "dist");
+    const arenaDir = path.join(kernelDist, "private-code-arena");
+    const gpuDir = path.join(kernelDist, "private-gpu");
+    const runtimeSub = path.join(runtimeDir, "runtime");
+    fs.mkdirSync(arenaDir, { recursive: true });
+    fs.mkdirSync(gpuDir, { recursive: true });
+    fs.mkdirSync(runtimeSub, { recursive: true });
+
+    const { workerStale, indexStale } = JSON.parse(
+      runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+w_cur, _ = m.patch_compiled_worker_js(
+    'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";\\n'
+    'const active_generated_code_retires = new Set();\\n'
+    '                generatedCode = createGeneratedCodeImports({\\n'
+    '                    memory: context.memory,\\n'
+    '                    helpers,\\n'
+    '                    maxSlots: 16384,\\n'
+    '                    maxBytes: 128 * 1024 * 1024,\\n'
+    '                    maxArenas: 4,\\n'
+    '                });\\n'
+)
+i_cur, _ = m.patch_compiled_index_js(
+    'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }\\n'
+)
+print(json.dumps({
+    "workerStale": w_cur.replace("maxEntries: 40960,", "maxEntries: 32768,").replace("maxTotalBytes: 320 * 1024 * 1024,", "maxTotalBytes: 256 * 1024 * 1024,"),
+    "indexStale": i_cur.replace("(packed.count < 4096 || packed.dirtyOps >= 4096)", "packed.count < 32768").replace("(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)", "fastPacked.count < 32768"),
+}))
+`),
+    );
+
+    fs.writeFileSync(path.join(kernelDist, "worker.js"), workerStale, "utf8");
+    fs.writeFileSync(path.join(kernelDist, "index.js"), indexStale, "utf8");
+    fs.writeFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "<html>maxEntries: 32768, maxTotalBytes: 256 * 1024 * 1024</html>", "utf8");
+    fs.writeFileSync(
+      path.join(runtimeDir, "private-code-arena-build.json"),
+      JSON.stringify({ codeCacheSynced: true, codeCacheDbName: "fex-wasm-code-cache", codeCacheMaxEntries: 32768, codeCacheMaxTotalBytes: 256 * 1024 * 1024 }, null, 2) + "\n",
+      "utf8",
+    );
+
+    const first = JSON.parse(
+      execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
+    );
+    assert.equal(first.ok, true);
+    assert.equal(first.indexPatched, true);
+    assert.equal(first.workerPatched, true);
+    assert.equal(first.runnerSynced, true);
+    assert.equal(first.manifestUpdated, true);
+
+    const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
+    assert.match(workerAfter, /maxEntries:\s*40960/);
+    assert.match(workerAfter, /maxTotalBytes:\s*320 \* 1024 \* 1024/);
+    const manifestAfter = JSON.parse(fs.readFileSync(path.join(runtimeDir, "private-code-arena-build.json"), "utf8"));
+    assert.equal(manifestAfter.codeCacheMaxEntries, 40960);
+    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 320 * 1024 * 1024);
+
+    const second = JSON.parse(
+      execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
+    );
+    assert.equal(second.ok, true);
+    assert.equal(second.indexPatched, false);
+    assert.equal(second.workerPatched, false);
+    assert.equal(second.runnerSynced, false);
+    assert.equal(second.manifestUpdated, false);
+    assert.deepEqual(second.copiedFiles, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("patch_compiled_index_js handles >= 25000 entries cleanly with 1 packedRebuild and fast-path sharedHits", async () => {
   const fnBody = runPython(`
 import importlib.util
