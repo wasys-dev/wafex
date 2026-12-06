@@ -2113,3 +2113,86 @@ print(patched)
   assert.equal(g.__fexCodeCacheHostMirror.size, 0);
   assert.equal(g.__fexCodeCacheHostCompiledModules.size, 0);
 });
+
+test("patch_compiled_index_js avoids cold-boot packedRebuilds when mirrorEntry.rows.size < 256", async () => {
+  const indexPatched = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+p1, _ = m.patch_compiled_index_js(stub)
+print(p1)
+`);
+  const sampleBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const g = {
+    indexedDB: {
+      open: () => {
+        const req = { result: null, onsuccess: null };
+        queueMicrotask(() => {
+          const store = {
+            getAll: () => {
+              const gr = {
+                result: [{ hash: "seed-0", abiKey: "", bytes: sampleBytes }],
+                onsuccess: null,
+              };
+              queueMicrotask(() => gr.onsuccess?.());
+              return gr;
+            },
+          };
+          req.result = {
+            objectStoreNames: { contains: () => true },
+            transaction: () => ({ objectStore: () => store }),
+            close: () => {},
+          };
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    },
+  };
+  const switchBody = indexPatched.slice(
+    indexPatched.indexOf('case "code_cache_put":'),
+    indexPatched.lastIndexOf("}"),
+  );
+  const dispatch = new Function(
+    "globalThis",
+    "indexedDB",
+    `return async (message) => { switch (message.type) { ${switchBody} } };`,
+  )(g, g.indexedDB);
+
+  // Initial empty IDB hydration -> packed.count === 0, packedRebuilds === 1
+  const posted1 = [];
+  await dispatch({
+    type: "code_cache_hydrate_req",
+    dbName: "cold-boot-db",
+    supportsPacked: true,
+    port: { postMessage: (msg) => posted1.push(msg) },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+
+  // Add 100 delta rows (< 256 floor, even though 100 > packed.count * 2 = 2) -> stays on fast-path sharedHit!
+  const mirror = g.__fexCodeCacheHostMirror.get("cold-boot-db") ?? { rows: new Map(), totalBytes: 0 };
+  g.__fexCodeCacheHostMirror.set("cold-boot-db", mirror);
+  const packed = g.__fexCodeCacheHostPacked.get("cold-boot-db");
+  for (let i = 0; i < 100; i++) {
+    const h = `cold-${i}`;
+    mirror.rows.set(h, { hash: h, abiKey: "", bytes: sampleBytes });
+    mirror.totalBytes += sampleBytes.byteLength;
+    packed.deltaHashes.add(h);
+    packed.dirtyOps += 1;
+  }
+
+  const posted2 = [];
+  await dispatch({
+    type: "code_cache_hydrate_req",
+    dbName: "cold-boot-db",
+    supportsPacked: true,
+    port: { postMessage: (msg) => posted2.push(msg) },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(posted2.length, 1);
+  assert.equal(posted2[0].deltaRows.length, 100);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.sharedHits, 1);
+});

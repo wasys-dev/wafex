@@ -436,6 +436,10 @@ int main() {
     CHECK(Gettime32Pos != std::string::npos);
     const auto Gettime32Body = TimeSrc.substr(Gettime32Pos, 512);
     CHECK(Gettime32Body.find("RefreshSharedMappingsForClock(Frame, Clock, HostTime)") != std::string::npos);
+
+    const std::string MutSrc = ReadFile("Source/Interface/HLE/GuestFileMutation.cpp");
+    CHECK(MutSrc.find("if (S_ISREG(InitialFileStatus.st_mode) && !IsPathDescriptor)") != std::string::npos);
+    CHECK(MutSrc.find("if (Write.OffsetIsKnown && !Write.HasRWFAppend && !Write.HasRWFNoAppend)") != std::string::npos);
   }
 
   ::close(TempFD);

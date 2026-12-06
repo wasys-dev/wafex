@@ -616,7 +616,7 @@ namespace {
     }
 
     bool HasWriteMode = true;
-    if (!IsPathDescriptor) {
+    if (S_ISREG(InitialFileStatus.st_mode) && !IsPathDescriptor) {
       errno = 0;
       const int FileFlags = ::fcntl(StableFD.Get(), F_GETFL);
       if (FileFlags < 0) {
@@ -1052,12 +1052,15 @@ std::uint64_t FEXWasmPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Fra
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
     PreparedGrowthCacheRollback GrowthCacheRollback;
 
-    errno = 0;
-    const int FileFlags = ::fcntl(StableFD, F_GETFL);
-    if (FileFlags < 0) {
-      return HostErrorResult();
+    bool IsAppend = false;
+    if (Write.OffsetIsKnown && !Write.HasRWFAppend && !Write.HasRWFNoAppend) {
+      errno = 0;
+      const int FileFlags = ::fcntl(StableFD, F_GETFL);
+      if (FileFlags < 0) {
+        return HostErrorResult();
+      }
+      IsAppend = (FileFlags & O_APPEND) != 0;
     }
-    const bool IsAppend = (FileFlags & O_APPEND) != 0 && !Write.HasRWFNoAppend;
     if (!Write.OffsetIsKnown || Write.HasRWFAppend || IsAppend) {
       // Preserve the host operation's append behavior. Its actual offset is
       // not available to this adapter, so it cannot safely update mapped-file
@@ -1416,17 +1419,8 @@ static std::uint64_t UnpositionedWriteStableFile(
         Handler->VMATracking.Mutex, Frame->Thread);
 
     // Preserve descriptor/type error ordering: if this isn't an ordinary
-    // writable regular file, let the actual syscall report its own result.
-    errno = 0;
-    const int FileFlags = ::fcntl(StableFD, F_GETFL);
-    if (FileFlags < 0 || (FileFlags & O_ACCMODE) == O_RDONLY
-#ifdef O_PATH
-        || (FileFlags & O_PATH) != 0
-#endif
-    ) {
-      return CallOperationOnce();
-    }
-
+    // writable regular file (or has no mapped inode when Prepare == nullptr),
+    // let the actual syscall report its own result without extra fcntl calls.
     struct stat FileStatus {};
     errno = 0;
     if (::fstat(StableFD, &FileStatus) != 0 || !S_ISREG(FileStatus.st_mode) ||
@@ -1445,6 +1439,16 @@ static std::uint64_t UnpositionedWriteStableFile(
       if (!HasMatchingInode) {
         return CallOperationOnce();
       }
+    }
+
+    errno = 0;
+    const int FileFlags = ::fcntl(StableFD, F_GETFL);
+    if (FileFlags < 0 || (FileFlags & O_ACCMODE) == O_RDONLY
+#ifdef O_PATH
+        || (FileFlags & O_PATH) != 0
+#endif
+    ) {
+      return CallOperationOnce();
     }
 
     const int CaptureResult = AddressSpace->CaptureMappings(CurrentMappings);
@@ -1786,9 +1790,11 @@ static long RawSendfile64(int SourceFD, int DestinationFD, std::int64_t* InputOf
 
 static bool IsRegularSendfileEndpoint(int FD, bool IsOutput) noexcept {
   struct stat Status {};
+  errno = 0;
   if (::fstat(FD, &Status) != 0 || !S_ISREG(Status.st_mode) || Status.st_size < 0) {
     return false;
   }
+  errno = 0;
   const int Flags = ::fcntl(FD, F_GETFL);
   return Flags >= 0 && (Flags & O_ACCMODE) != (IsOutput ? O_RDONLY : O_WRONLY) &&
          (!IsOutput || (Flags & O_APPEND) == 0)
@@ -1813,6 +1819,7 @@ static bool IsManagedCopyFileRangeDestination(int FD, const struct stat& Status)
   if (!MatchesManagedWritableFileSnapshot(FD, Status)) {
     return false;
   }
+  errno = 0;
   const int Flags = ::fcntl(FD, F_GETFL);
   return Flags >= 0 && (Flags & O_ACCMODE) != O_RDONLY && (Flags & O_APPEND) == 0
 #ifdef O_PATH
@@ -1826,10 +1833,12 @@ static bool IsManagedCopyFileRangeDestination(int FD, const struct stat& Status)
 
 static bool IsSameFilesystemRegularCopySource(int FD, const struct stat& DestinationStatus) noexcept {
   struct stat SourceStatus {};
+  errno = 0;
   if (::fstat(FD, &SourceStatus) != 0 || !S_ISREG(SourceStatus.st_mode) || SourceStatus.st_size < 0 ||
       SourceStatus.st_dev != DestinationStatus.st_dev) {
     return false;
   }
+  errno = 0;
   const int Flags = ::fcntl(FD, F_GETFL);
   return Flags >= 0 && (Flags & O_ACCMODE) != O_WRONLY
 #ifdef O_PATH
