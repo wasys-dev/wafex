@@ -3,11 +3,13 @@
 
 namespace FEXCore::CPU::Wasm64 {
 void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 segment-descriptor lowering received null IR op");
   Require(Context.SystemImports != nullptr, "Wasm64 segment-descriptor lowering has no system imports");
   Require(Context.SystemImports->SegmentDescriptor.has_value(), "Wasm64 segment-descriptor lowering has no runtime import");
   Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 segment-descriptor result must be i64");
 
   const auto* SegmentOp = Context.IR.GetOp<IR::IROp_WasmLoadSegmentDescriptor>(CodeNode);
+  Require(SegmentOp != nullptr, "Wasm64 segment-descriptor lowering missing WasmLoadSegmentDescriptor payload");
   const IR::PhysicalRegister Destination = IR::PhysicalRegister(CodeNode);
   Require(Destination.AsRegClass() == IR::RegClass::GPR || Destination.AsRegClass() == IR::RegClass::GPRFixed,
           "Wasm64 segment-descriptor result must be allocated to a GPR");

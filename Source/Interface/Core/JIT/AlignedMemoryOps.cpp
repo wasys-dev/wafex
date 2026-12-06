@@ -8,6 +8,7 @@ namespace FEXCore::CPU::Wasm64 {
 
 void EmitWasmAlignmentCheck(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header*) {
   const auto* Op = Context.IR.GetOp<IR::IROp_WasmCheckAlignment>(CodeNode);
+  Require(!Op->Addr.IsInvalid(), "WasmCheckAlignment received an invalid address operand");
   Require(Op->Alignment != 0 && (Op->Alignment & (Op->Alignment - 1)) == 0,
           "WasmCheckAlignment requires a nonzero power-of-two alignment");
 

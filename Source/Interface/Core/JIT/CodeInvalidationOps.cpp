@@ -6,9 +6,11 @@
 
 namespace FEXCore::CPU::Wasm64 {
 void EmitThreadRemoveCodeEntry(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, uint32_t Import) {
+  Require(IROp != nullptr, "Wasm64 code-invalidation lowering received null IR op");
   Require(IROp->Op == IR::IROps::OP_THREADREMOVECODEENTRY, "Wasm64 code-invalidation lowering received non-ThreadRemoveCodeEntry opcode {}",
           IR::GetName(IROp->Op));
   const auto* Op = Context.IR.GetOp<IR::IROp_ThreadRemoveCodeEntry>(CodeNode);
+  Require(Op != nullptr, "Wasm64 code-invalidation lowering missing ThreadRemoveCodeEntry payload");
 
   if (Context.SharedInvalidateExitDepth != 0) {
     EmitValue(Context.Function, Context.IR, Op->NewRIP, Context.GuestEntry);

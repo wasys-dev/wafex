@@ -240,11 +240,11 @@ namespace {
           static_cast<unsigned long long>(PrevRIP),
           static_cast<unsigned>(Frame->State.cs_idx),
           FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode) ? 1u : 0u);
-        if (FailLen > 0) {
+        if (FailLen > 0 && static_cast<size_t>(FailLen) < sizeof(FailBuf)) {
           if (!ReadOk) {
             const int N = std::snprintf(FailBuf + FailLen, sizeof(FailBuf) - static_cast<size_t>(FailLen),
                                         "<fault@0x%llx>\n", static_cast<unsigned long long>(FaultAddr));
-            if (N > 0) FailLen += N;
+            if (N > 0) FailLen = static_cast<int>(std::min<size_t>(static_cast<size_t>(FailLen) + static_cast<size_t>(N), sizeof(FailBuf) - 1));
           } else {
             for (size_t i = 0; i < sizeof(GuestBytes) && static_cast<size_t>(FailLen) + 4 < sizeof(FailBuf); ++i) {
               const int N = std::snprintf(FailBuf + FailLen, sizeof(FailBuf) - static_cast<size_t>(FailLen),
@@ -588,7 +588,12 @@ namespace {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuStateFrame* Frame) {
-  if (!Frame || Frame != ActiveTailDispatch.Frame || Frame != GetCurrentWasmGuestFrame() ||
+  if (!Frame || !Frame->Thread || !Frame->Thread->CTX || !Frame->Thread->LookupCache ||
+      !ActiveTailDispatch.Manager ||
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+      !ActiveTailDispatch.Transport ||
+#endif
+      Frame != ActiveTailDispatch.Frame || Frame != GetCurrentWasmGuestFrame() ||
       Frame->CooperativeDispatchBudget == 0 || Frame->WasmSyscallDepth || Frame->WasmSignalHandlerDepth ||
       Frame->State.flags[X86State::RFLAG_TF_RAW_LOC]) {
     return 0;

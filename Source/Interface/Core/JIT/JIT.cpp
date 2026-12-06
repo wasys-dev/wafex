@@ -21,6 +21,8 @@ namespace FEXCore::CPU {
 Wasm64JITCore::Wasm64JITCore(FEXCore::Context::ContextImpl* Context, FEXCore::Core::InternalThreadState* Thread, CodeManager& CodeManager)
   : CPUBackend(*Context, Thread)
   , Manager(CodeManager) {
+  LOGMAN_THROW_A_FMT(Context != nullptr && Thread != nullptr && Thread->PassManager != nullptr,
+                     "Wasm64 JIT requires a valid context, thread, and pass manager");
   Wasm64::ConfigureWasmPasses(*Thread->PassManager);
 }
 
@@ -34,8 +36,8 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   (void)SingleInst;
   (void)DebugData;
 
-  if (IR == nullptr) {
-    ERROR_AND_DIE_FMT("Wasm64 JIT requires an IR list");
+  if (IR == nullptr || ThreadState == nullptr || ThreadState->CTX == nullptr) {
+    ERROR_AND_DIE_FMT("Wasm64 JIT requires a valid IR list and thread context");
   }
   if (!ImportsCached) {
     CachedSystemImports = WasmSystemImports {

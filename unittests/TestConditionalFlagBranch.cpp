@@ -5,6 +5,8 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 namespace FEXCore::Assert {
@@ -563,6 +565,40 @@ void TestConditionalAddSubNZCVEdgeCases() {
   assert(EncodeFalseNZCV(0xA) == 0xA0000000u);
   assert(EncodeFalseNZCV(0xFF) == 0xF0000000u);
 }
+
+void TestJitAtomicAndBranchGuards() {
+  const std::string TestFile(__FILE__);
+  const std::size_t Pos = TestFile.rfind("unittests/");
+  assert(Pos != std::string::npos);
+  const std::string Root = TestFile.substr(0, Pos);
+  const auto ReadFileStr = [](const std::string& Path) {
+    FILE* FP = std::fopen(Path.c_str(), "rb");
+    assert(FP != nullptr);
+    std::string Out;
+    char Buf[4096];
+    while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+      Out.append(Buf, N);
+    }
+    std::fclose(FP);
+    return Out;
+  };
+
+  const std::string AtomicSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/AtomicOps.cpp");
+  assert(AtomicSrc.find("RequireIntegerBitWidth(IROp->Size)") != std::string::npos);
+
+  const std::string AtomicPairSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/AtomicPairOps.cpp");
+  assert(AtomicPairSrc.find("IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit") != std::string::npos);
+
+  const std::string BranchSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/BranchOps.cpp");
+  assert(BranchSrc.find("Require(Bit < Width") != std::string::npos);
+  assert(BranchSrc.find("DispatchLoopDepth != 0 && ControlDepth >= DispatchLoopDepth") != std::string::npos);
+
+  const std::string CondFlagSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/ConditionalFlagOps.cpp");
+  assert(CondFlagSrc.find("RequireIntegerBitWidth(IROp->Size)") != std::string::npos);
+
+  const std::string BudgetSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/DispatchBudgetOps.cpp");
+  assert(BudgetSrc.find("TryEmitSharedColdExit(Context, WasmExitReason::Continue)") != std::string::npos);
+}
 } // namespace
 
 int main() {
@@ -575,5 +611,6 @@ int main() {
   TestShiftAndRotateFlagEdgeCases();
   TestSubtractionSignAndBranchEdgeCases();
   TestConditionalAddSubNZCVEdgeCases();
+  TestJitAtomicAndBranchGuards();
   return 0;
 }

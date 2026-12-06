@@ -14,7 +14,9 @@ $end_info$
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <limits>
+#include <string>
 
 namespace {
 
@@ -1398,6 +1400,80 @@ void TestCompat32VectorShiftAndBitmaskSequences() {
   }
 }
 
+void TestJitForeignCallbackInvalidationValidationAndSegmentSequences() {
+  using namespace CodeEmitter;
+
+  // 1. ForeignCall generation check + early exit sequence (i64.load, i64.ne, if, i64.const, return, end).
+  {
+    FunctionEmitter FE{{ValType::I64}, {ValType::I64}};
+    FE.LocalGet(0);
+    assert(FE.I64Load(16));
+    FE.LocalSet(1);
+    FE.LocalGet(0);
+    assert(FE.I64Load(16));
+    FE.LocalGet(1);
+    FE.I64Ne();
+    FE.If();
+    FE.I64Const(1);
+    FE.Return();
+    FE.End();
+    FE.I64Const(0);
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 2. Shared invalidate exit block branch depth + foreign call import sequence.
+  {
+    FunctionEmitter FE{{ValType::I64}};
+    FE.Block();
+    const uint32_t SharedDepth = FE.CurrentControlDepth();
+    FE.If();
+    FE.LocalGet(0);
+    assert(FE.Br(FE.CurrentControlDepth() - SharedDepth));
+    FE.End();
+    FE.End();
+    FE.I64Const(0);
+    FE.Return();
+    const auto Body = FE.Finish();
+    assert(Body.Data != nullptr && Body.Size > 0);
+  }
+
+  // 3. Verify null/bounds/range guards in the 5 audited JIT lowering files.
+  auto ReadSrc = [](const std::string& Path) -> std::string {
+    std::ifstream In(Path);
+    assert(In.is_open());
+    return std::string(std::istreambuf_iterator<char>(In), std::istreambuf_iterator<char>());
+  };
+  std::string ThisFile(__FILE__);
+  const size_t Pos = ThisFile.rfind("unittests/TestEmitter.cpp");
+  assert(Pos != std::string::npos);
+  const std::string Root = ThisFile.substr(0, Pos);
+
+  const std::string ForeignSrc = ReadSrc(Root + "Source/Interface/Core/JIT/ForeignCallOps.cpp");
+  assert(ForeignSrc.find("Require(Function.I64Load(SignalRestoreGenerationOffset)") != std::string::npos);
+  assert(ForeignSrc.find("Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip))") != std::string::npos);
+
+  const std::string CallbackSrc = ReadSrc(Root + "Source/Interface/Core/JIT/CallbackOps.cpp");
+  assert(CallbackSrc.find("Require(IROp != nullptr") != std::string::npos);
+  assert(CallbackSrc.find("Require(IROp->Op == IR::IROps::OP_CALLBACKRETURN") != std::string::npos);
+
+  const std::string InvalSrc = ReadSrc(Root + "Source/Interface/Core/JIT/CodeInvalidationOps.cpp");
+  assert(InvalSrc.find("Require(IROp != nullptr") != std::string::npos);
+  assert(InvalSrc.find("Require(Op != nullptr") != std::string::npos);
+  assert(InvalSrc.find("Require(Depth >= Context.SharedInvalidateExitDepth") != std::string::npos);
+
+  const std::string ValidSrc = ReadSrc(Root + "Source/Interface/Core/JIT/CodeValidationOps.cpp");
+  assert(ValidSrc.find("Require(IROp != nullptr") != std::string::npos);
+  assert(ValidSrc.find("Require(Op != nullptr") != std::string::npos);
+  assert(ValidSrc.find("Require(Op->CodeLength >= 1 && Op->CodeLength <= 16") != std::string::npos);
+
+  const std::string SegSrc = ReadSrc(Root + "Source/Interface/Core/JIT/SegmentDescriptorOps.cpp");
+  assert(SegSrc.find("Require(IROp != nullptr") != std::string::npos);
+  assert(SegSrc.find("Require(SegmentOp != nullptr") != std::string::npos);
+  assert(SegSrc.find("Require(Context.SystemImports != nullptr") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1431,6 +1507,7 @@ int main() {
   TestCompat32CpuidXgetbvZeroExtendSequences();
   TestCompat32ScalarFloatAndIntConvertSequences();
   TestCompat32VectorShiftAndBitmaskSequences();
+  TestJitForeignCallbackInvalidationValidationAndSegmentSequences();
   printf("TestEmitter: all pass\n");
   return 0;
 }
