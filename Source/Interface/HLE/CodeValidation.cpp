@@ -10,6 +10,7 @@
 #include <array>
 #include <csignal>
 #include <cstdint>
+#include <limits>
 
 namespace {
 constexpr std::uint32_t MaximumCodeValidationLength = 16;
@@ -47,6 +48,10 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmValidateCodeBytes(
   }
 
   ClearFault(Frame);
+  if (static_cast<std::uint64_t>(Length - 1) > std::numeric_limits<std::uint64_t>::max() - Address) {
+    RecordInstructionFetchFault(Frame, Address);
+    return 0;
+  }
   std::array<std::uint8_t, MaximumCodeValidationLength> CurrentBytes {};
   std::uint64_t FaultAddress = Address;
   if (!FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Frame->Thread, Address, CurrentBytes.data(), Length, &FaultAddress)) {
