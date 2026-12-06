@@ -4339,6 +4339,54 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertNotIn("- top_syscall_dense:", zero_md)
         self.assertNotIn("- eexist_retries_total:", zero_md)
 
+    def test_startup_split_multi_round_win_stages_delta_and_speedup(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: STARTUP_SPLIT_OK=1 ts_ms=10000 noop_ms=1000 win_ms=4000",
+                    "Round 1: SPLIT_WIN_STAGE=load_user32 dt_ms=1200 total_ms=1200",
+                    "Round 1: SPLIT_WIN_STAGE=register_class dt_ms=100 total_ms=1300",
+                    "Round 1: SPLIT_WIN_STAGE=create_window dt_ms=800 total_ms=2100",
+                    "Round 1: SPLIT_WIN_STAGE=first_msg dt_ms=400 total_ms=2500",
+                    "Round 1: SPLIT_WIN_STAGE=before_exit dt_ms=50 total_ms=2550",
+                    "Round 2: STARTUP_SPLIT_OK=1 ts_ms=20000 noop_ms=500 win_ms=1500",
+                    "Round 2: SPLIT_WIN_STAGE=load_user32 dt_ms=300 total_ms=300",
+                    "Round 2: SPLIT_WIN_STAGE=register_class dt_ms=50 total_ms=350",
+                    "Round 2: SPLIT_WIN_STAGE=create_window dt_ms=400 total_ms=750",
+                    "Round 2: SPLIT_WIN_STAGE=first_msg dt_ms=100 total_ms=850",
+                    "Round 2: SPLIT_WIN_STAGE=before_exit dt_ms=25 total_ms=875",
+                ]
+            )
+        )
+        sp = rep["startup_split"]
+        self.assertEqual(sp["win_stages_by_round"]["1"]["load_user32"]["dt_ms"], 1200)
+        self.assertEqual(sp["win_stages_by_round"]["2"]["load_user32"]["dt_ms"], 300)
+        r12 = {r["stage"]: r for r in sp["win_stages_r1_vs_r2"]}
+        self.assertEqual(r12["load_user32"]["delta_ms"], -900)
+        self.assertEqual(r12["load_user32"]["speedup"], 4.0)
+        self.assertEqual(r12["create_window"]["delta_ms"], -400)
+        self.assertEqual(r12["create_window"]["speedup"], 2.0)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Startup Split", md)
+        self.assertIn("#### Startup Split `win_stages` (Round 1 -> Round 2)", md)
+        self.assertIn("| `load_user32` | 1200ms | 300ms | -900ms | 4.0x |", md)
+        self.assertIn("| `register_class` | 100ms | 50ms | -50ms | 2.0x |", md)
+        self.assertIn("| `create_window` | 800ms | 400ms | -400ms | 2.0x |", md)
+        self.assertIn("| `first_msg` | 400ms | 100ms | -300ms | 4.0x |", md)
+        self.assertIn("| `before_exit` | 50ms | 25ms | -25ms | 2.0x |", md)
+
+        single_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "STARTUP_SPLIT_OK=1 ts_ms=10000 noop_ms=1000 win_ms=4000",
+                    "SPLIT_WIN_STAGE=load_user32 dt_ms=1200 total_ms=1200",
+                ]
+            )
+        )
+        self.assertIsNone(single_rep["startup_split"]["win_stages_r1_vs_r2"])
+        self.assertNotIn("#### Startup Split `win_stages` (Round 1 -> Round 2)", mod.format_markdown_report(single_rep))
+
 
 if __name__ == "__main__":
     unittest.main()
