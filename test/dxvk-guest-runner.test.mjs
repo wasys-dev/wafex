@@ -663,3 +663,14 @@ test("dxvk-guest-runner.c logs EXPLORER_STAGE launch, first_trace, and desktop_c
     /if \(is_explorer\) \{\s*log_explorer_stage_once\(1u << 6, "first_trace"\);\s*if \(strstr\(line, "manage_desktop"\) \|\| strstr\(line, "desktop_wnd_proc"\)\) \{\s*log_explorer_stage_once\(1u << 7, "desktop_create"\);\s*\}/,
   );
 });
+
+test("dxvk-guest-runner.c assigns unique bitmasks to all 8 EXPLORER_STAGE stages and guards exp_pid < 0", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  const matches = [...src.matchAll(/log_explorer_stage_once\((1u << \d+),\s*"([^"]+)"\)/g)];
+  assert.equal(matches.length, 8);
+  const bits = new Set(matches.map((m) => m[1]));
+  const stages = new Set(matches.map((m) => m[2]));
+  assert.equal(bits.size, 8, "every EXPLORER_STAGE must use a distinct bit");
+  assert.equal(stages.size, 8, "every EXPLORER_STAGE name must be unique");
+  assert.match(src, /if \(exp_pid < 0\) \{\s*close\(exp_pipe\[0\]\);/);
+});

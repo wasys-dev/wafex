@@ -1449,6 +1449,14 @@ int main(void) {
     exec_wine_pe("C:\\windows\\system32\\explorer.exe", "/desktop", 1);
   }
   close(exp_pipe[1]);
+  if (exp_pid < 0) {
+    close(exp_pipe[0]);
+    cleanup_children_and_sockets(-1, xw_pid);
+    close_pipe_reader(&xw_reader);
+    close_pipe_reader(&ws_reader);
+    log_line("DXVK_RUNNER_FAIL reason=fork-explorer");
+    return 125;
+  }
   struct pipe_reader exp_reader = {exp_pipe[0], {0}, 0};
   log_line("DXVK_EXPLORER_PID=%d", exp_pid);
 
