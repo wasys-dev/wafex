@@ -143,6 +143,11 @@ HEAVY_AUTOSTART_SERVICES = {
     "w32time",
     "sens",
     "sppsvc",
+    "scardsvr",
+    "upnphost",
+    "ssdpsrv",
+    "webclient",
+    "shellhwdetection",
 }
 _SERVICE_SECTION_RE = re.compile(
     r"^\[System\\\\(?:CurrentControlSet|ControlSet001)\\\\Services\\\\([^\\\]]+)\]",
@@ -1948,6 +1953,36 @@ def main() -> None:
                         updated_reg,
                         "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Advanced]",
                         "EnableBalloonTips",
+                        "0",
+                    )
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Advanced]",
+                        "Start_TrackDocs",
+                        "0",
+                    )
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Advanced]",
+                        "Start_TrackProgs",
+                        "0",
+                    )
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Wine\\\\AppDefaults\\\\explorer.exe\\\\Drivers]",
+                        "Audio",
+                        "",
+                    )
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\AeDebug]",
+                        "Debugger",
+                        "",
+                    )
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\AeDebug]",
+                        "Auto",
                         "0",
                     )
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Sound]", "Beep", "no")
