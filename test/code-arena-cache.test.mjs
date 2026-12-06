@@ -6393,6 +6393,7 @@ test("createWasmModuleGcNudger tracks uncollected modules, doubles backoff after
     initialNudgeBytes: 64 * 1024 * 1024,
     maxNudgeBytes: 512 * 1024 * 1024,
     patienceMs: 5000,
+    maxPatienceMs: 5000,
     now: () => clock,
     nudgeFn: (bytes) => {
       nudgeCalls.push(bytes);
