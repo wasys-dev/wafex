@@ -99,6 +99,7 @@ void EmitPairStore(LoweringContext& Context, IR::RegClass Class, IR::OpSize Size
 } // namespace
 
 void EmitMemoryPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 pair memory emitter received null IR op");
   const bool IsLoad = IROp->Op == IR::IROps::OP_LOADMEMPAIR;
   Require(IsLoad || IROp->Op == IR::IROps::OP_STOREMEMPAIR, "Wasm64 pair memory emitter received unsupported IR opcode");
 
@@ -110,17 +111,20 @@ void EmitMemoryPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_H
   IR::OrderedNodeWrapper Value2 {};
   if (IsLoad) {
     const auto* Pair = Context.IR.GetOp<IR::IROp_LoadMemPair>(CodeNode);
+    Require(Pair != nullptr, "Wasm64 LoadMemPair missing payload");
     Addr = Pair->Addr;
     Class = Pair->Class;
     Offset = Pair->Offset;
   } else {
     const auto* Pair = Context.IR.GetOp<IR::IROp_StoreMemPair>(CodeNode);
+    Require(Pair != nullptr, "Wasm64 StoreMemPair missing payload");
     Addr = Pair->Addr;
     Class = Pair->Class;
     Offset = Pair->Offset;
     Value1 = Pair->Value1;
     Value2 = Pair->Value2;
   }
+  Require(!Addr.IsInvalid(), "Wasm64 pair memory emitter received invalid address");
 
   const uint32_t ElementBytes = PairElementBytes(Class, IROp->Size);
   const int64_t SignedOffset = PairOffset(Offset);
