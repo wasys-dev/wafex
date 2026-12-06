@@ -774,6 +774,52 @@ def summarize_code_cache_rehydration(code_cache_stats: Any) -> dict[str, Any] | 
     }
 
 
+def _build_stage_r1_vs_r2(
+    by_round: dict[Any, dict[str, Any]] | None,
+    canonical: tuple[str, ...],
+    extra_order: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Build Round 1 -> Round 2 per-stage delta/speedup list from a by-round stage map."""
+    if not isinstance(by_round, dict) or len(by_round) < 2:
+        return []
+    str_by_round = {str(k): v for k, v in by_round.items() if isinstance(v, dict)}
+    if len(str_by_round) < 2:
+        return []
+    r_keys = sorted(
+        str_by_round.keys(),
+        key=lambda k: (0, int(k)) if k.isdigit() else (1, k),
+    )
+    r1_k, r2_k = ("1", "2") if ("1" in str_by_round and "2" in str_by_round) else (r_keys[0], r_keys[1])
+    r1_map = str_by_round[r1_k]
+    r2_map = str_by_round[r2_k]
+    candidates = list(extra_order or []) + list(r1_map.keys()) + list(r2_map.keys())
+    ordered = [st for st in canonical if st in r1_map or st in r2_map] + [
+        st for st in candidates if st not in canonical and (st in r1_map or st in r2_map)
+    ]
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for st in ordered:
+        if st in seen:
+            continue
+        seen.add(st)
+        v1 = r1_map.get(st)
+        v2 = r2_map.get(st)
+        r1_ms = v1.get("dt_ms") if isinstance(v1, dict) else v1
+        r2_ms = v2.get("dt_ms") if isinstance(v2, dict) else v2
+        delta_ms = (r2_ms - r1_ms) if (r1_ms is not None and r2_ms is not None) else None
+        speedup = round(r1_ms / r2_ms, 2) if (r1_ms is not None and r2_ms is not None and r2_ms > 0) else None
+        out.append(
+            {
+                "stage": st,
+                "r1_ms": r1_ms,
+                "r2_ms": r2_ms,
+                "delta_ms": delta_ms,
+                "speedup": speedup,
+            }
+        )
+    return out
+
+
 def _build_profile_bottlenecks(
     sample_by_module: list[dict[str, Any]],
     sample_total_hits: int,
@@ -2784,30 +2830,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "dt_ms": s.get("dt_ms"),
                 "total_ms": s.get("total_ms"),
             }
-        win_stages_r1_vs_r2: list[dict[str, Any]] = []
-        if len(win_stages_by_round) >= 2:
-            r_keys = sorted(win_stages_by_round.keys())
-            r1_k, r2_k = (1, 2) if (1 in win_stages_by_round and 2 in win_stages_by_round) else (r_keys[0], r_keys[1])
-            r1_map = win_stages_by_round[r1_k]
-            r2_map = win_stages_by_round[r2_k]
-            canonical = ("load_user32", "register_class", "create_window", "first_msg", "before_exit")
-            ordered_stages = [st for st in canonical if st in r1_map or st in r2_map] + [
-                st for st in stage_order if st not in canonical and (st in r1_map or st in r2_map)
-            ]
-            for st in ordered_stages:
-                r1_ms = (r1_map.get(st) or {}).get("dt_ms")
-                r2_ms = (r2_map.get(st) or {}).get("dt_ms")
-                delta_ms = (r2_ms - r1_ms) if (r1_ms is not None and r2_ms is not None) else None
-                speedup = round(r1_ms / r2_ms, 2) if (r1_ms is not None and r2_ms is not None and r2_ms > 0) else None
-                win_stages_r1_vs_r2.append(
-                    {
-                        "stage": st,
-                        "r1_ms": r1_ms,
-                        "r2_ms": r2_ms,
-                        "delta_ms": delta_ms,
-                        "speedup": speedup,
-                    }
-                )
+        win_stages_r1_vs_r2 = _build_stage_r1_vs_r2(
+            win_stages_by_round,
+            ("load_user32", "register_class", "create_window", "first_msg", "before_exit"),
+            stage_order,
+        )
         startup_split_summary = {
             "ok": startup_split_ok,
             "ts_ms": startup_split_ts_ms,
@@ -3235,38 +3262,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if dl_to_ready is None and "desktop_loop" in explorer_stage_dt_ms and eff_exp_s is not None:
             dl_to_ready = round(eff_exp_s - explorer_stage_dt_ms["desktop_loop"] / 1000.0, 3)
 
-        explorer_stages_r1_vs_r2: list[dict[str, Any]] = []
-        if len(explorer_stage_dt_ms_by_round) >= 2:
-            es_r_keys = sorted(
-                explorer_stage_dt_ms_by_round.keys(),
-                key=lambda k: (0, int(k)) if k.isdigit() else (1, k),
-            )
-            r1_k, r2_k = ("1", "2") if ("1" in explorer_stage_dt_ms_by_round and "2" in explorer_stage_dt_ms_by_round) else (es_r_keys[0], es_r_keys[1])
-            es_r1_map = explorer_stage_dt_ms_by_round[r1_k]
-            es_r2_map = explorer_stage_dt_ms_by_round[r2_k]
-            es_canonical = ("rpcss", "display_settings", "work_area", "desktop_loop", "ready")
-            es_ordered = [st for st in es_canonical if st in es_r1_map or st in es_r2_map] + [
-                st for st in list(es_r1_map.keys()) + list(es_r2_map.keys())
-                if st not in es_canonical
-            ]
-            seen_es_ord: set[str] = set()
-            for st in es_ordered:
-                if st in seen_es_ord:
-                    continue
-                seen_es_ord.add(st)
-                r1_ms = es_r1_map.get(st)
-                r2_ms = es_r2_map.get(st)
-                delta_ms = (r2_ms - r1_ms) if (r1_ms is not None and r2_ms is not None) else None
-                speedup = round(r1_ms / r2_ms, 2) if (r1_ms is not None and r2_ms is not None and r2_ms > 0) else None
-                explorer_stages_r1_vs_r2.append(
-                    {
-                        "stage": st,
-                        "r1_ms": r1_ms,
-                        "r2_ms": r2_ms,
-                        "delta_ms": delta_ms,
-                        "speedup": speedup,
-                    }
-                )
+        explorer_stages_r1_vs_r2 = _build_stage_r1_vs_r2(
+            explorer_stage_dt_ms_by_round,
+            ("rpcss", "display_settings", "work_area", "desktop_loop", "ready"),
+        )
 
         explorer_stages_summary = {
             "xwayland_s": stages["xwayland_s"],

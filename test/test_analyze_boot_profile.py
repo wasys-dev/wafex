@@ -4589,6 +4589,60 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `rpcss` | 4500ms -> 1500ms (3.0x) | 3000ms -> 1000ms (3.0x) | -500ms |", comp_md)
         self.assertIn("| `ready` | 8000ms -> 3200ms (2.5x) | 5000ms -> 1600ms (3.12x) | -1600ms |", comp_md)
 
+    def test_incomplete_multi_round_partial_explorer_and_win_stages(self):
+        r1_only = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: EXPLORER_STAGE=rpcss dt_ms=4000",
+                    "Round 1: STARTUP_SPLIT_OK=1 ts_ms=9000 noop_ms=1000 win_ms=3000",
+                    "Round 1: SPLIT_WIN_STAGE=create_window dt_ms=700 total_ms=1500",
+                ]
+            )
+        )
+        self.assertIsNone(r1_only["explorer_stages"]["r1_vs_r2"])
+        self.assertIsNone(r1_only["startup_split"]["win_stages_r1_vs_r2"])
+
+        partial_r2 = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: EXPLORER_STAGE=rpcss dt_ms=4000",
+                    "Round 1: EXPLORER_STAGE=display_settings dt_ms=5500",
+                    "Round 1: EXPLORER_STAGE=ready dt_ms=7000",
+                    "Round 1: SPLIT_WIN_STAGE=load_user32 dt_ms=1200 total_ms=1200",
+                    "Round 1: SPLIT_WIN_STAGE=create_window dt_ms=800 total_ms=2000",
+                    "Round 2: EXPLORER_STAGE=rpcss dt_ms=1000",
+                    "Round 2: EXPLORER_STAGE=ready dt_ms=0",
+                    "Round 2: SPLIT_WIN_STAGE=create_window dt_ms=0 total_ms=500",
+                ]
+            )
+        )
+        es_r12 = {r["stage"]: r for r in partial_r2["explorer_stages"]["r1_vs_r2"]}
+        self.assertEqual(es_r12["rpcss"]["speedup"], 4.0)
+        self.assertIsNone(es_r12["display_settings"]["r2_ms"])
+        self.assertIsNone(es_r12["display_settings"]["delta_ms"])
+        self.assertIsNone(es_r12["display_settings"]["speedup"])
+        self.assertEqual(es_r12["ready"]["r2_ms"], 0)
+        self.assertEqual(es_r12["ready"]["delta_ms"], -7000)
+        self.assertIsNone(es_r12["ready"]["speedup"])
+
+        ws_r12 = {r["stage"]: r for r in partial_r2["startup_split"]["win_stages_r1_vs_r2"]}
+        self.assertIsNone(ws_r12["load_user32"]["r2_ms"])
+        self.assertIsNone(ws_r12["load_user32"]["speedup"])
+        self.assertEqual(ws_r12["create_window"]["r2_ms"], 0)
+        self.assertEqual(ws_r12["create_window"]["delta_ms"], -800)
+        self.assertIsNone(ws_r12["create_window"]["speedup"])
+
+        partial_md = mod.format_markdown_report(partial_r2)
+        self.assertIn("| `display_settings` | 5500ms | - | - | - |", partial_md)
+        self.assertIn("| `ready` | 7000ms | 0ms | -7000ms | - |", partial_md)
+        self.assertIn("| `load_user32` | 1200ms | - | - | - |", partial_md)
+        self.assertIn("| `create_window` | 800ms | 0ms | -800ms | - |", partial_md)
+
+        comp = mod.compare_reports(partial_r2, r1_only)
+        comp_md = mod.format_compare_markdown(comp)
+        self.assertIn("| `display_settings` | 5500ms -> - | - | - |", comp_md)
+        self.assertIn("| `create_window` | 800ms -> 0ms | - | - |", comp_md)
+
 
 if __name__ == "__main__":
     unittest.main()
