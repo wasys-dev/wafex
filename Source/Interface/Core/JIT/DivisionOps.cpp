@@ -23,6 +23,7 @@ namespace {
     if (Value.IsInvalid()) {
       return std::nullopt;
     }
+    Require(Value.IsImmediate(), "Wasm64 integer division {} output must be a physical register", OutputName);
     const IR::PhysicalRegister Register(Value);
     Require(Register.AsRegClass() == IR::RegClass::GPR || Register.AsRegClass() == IR::RegClass::GPRFixed,
             "Wasm64 integer division {} output must use an allocated or fixed GPR", OutputName);

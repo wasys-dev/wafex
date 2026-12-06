@@ -221,7 +221,9 @@ void LoweringContext::Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* I
   Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store packed NZCV for AndWithFlags");
 
   Function.LocalGet(WasmArithmeticResultLocal);
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  const IR::PhysicalRegister Destination(CodeNode);
+  Require(!Destination.IsInvalid(), "Wasm64 AndWithFlags has an invalid destination register");
+  Function.LocalSet(LocalForRegister(Destination));
 }
 
 void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -373,7 +375,9 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
   if (HasResult) {
     Function.LocalGet(WasmArithmeticResultLocal);
     NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    const IR::PhysicalRegister Destination(CodeNode);
+    Require(!Destination.IsInvalid(), "Wasm64 carry arithmetic has an invalid destination register");
+    Function.LocalSet(LocalForRegister(Destination));
   }
   return;
 }
