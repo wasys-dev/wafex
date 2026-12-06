@@ -123,6 +123,17 @@ HEAVY_AUTOSTART_SERVICES = {
     "dhcp",
     "lmhosts",
     "netprofm",
+    "iphlpsvc",
+    "winrm",
+    "wecsvc",
+    "netlogon",
+    "browser",
+    "seclogon",
+    "trkwks",
+    "policyagent",
+    "netman",
+    "rasman",
+    "tapisrv",
 }
 _SERVICE_SECTION_RE = re.compile(
     r"^\[System\\\\(?:CurrentControlSet|ControlSet001)\\\\Services\\\\([^\\\]]+)\]",
@@ -1873,13 +1884,17 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXVidMode", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXRandR", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UsePrimarySelection", "N")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseTakeFocus", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\Explorer]", "ShowSystray", "N")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\FileOpenAssociations]", "Enable", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "Wallpaper", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "CursorBlinkRate", "-1")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "ScreenSaveActive", "0")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "LowPowerActive", "0")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "PowerOffActive", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "HungAppTimeout", "1000")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "WaitToKillAppTimeout", "1000")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "AutoEndTasks", "1")

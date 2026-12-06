@@ -2007,6 +2007,68 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             ):
                 self.assertIn(kv, cat_user.stdout)
 
+    def test_fast_boot_disables_file_open_associations_take_focus_and_extra_net_services(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d11-minigame\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                '[Software\\\\Wine\\\\Drivers] 1796350525\n"Graphics"="x11"\n',
+                encoding="utf-8",
+            )
+            (seed_dir / "tmp/wineprefix/system.reg").write_text(
+                '[System\\\\CurrentControlSet\\\\Services\\\\iphlpsvc] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\WinRM] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\RasMan] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003\n',
+                encoding="utf-8",
+            )
+            base_img = td_p / "base_w300.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out_img = td_p / "out_w300.ext4"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_sys = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/system.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            for svc in ("iphlpsvc", "WinRM", "RasMan"):
+                self.assertIn(f'[System\\\\CurrentControlSet\\\\Services\\\\{svc}] 1796350525\n"Start"=dword:00000004', cat_sys.stdout)
+            self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003', cat_sys.stdout)
+
+            cat_user = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"UseTakeFocus"="N"', cat_user.stdout)
+            self.assertIn('[Software\\\\Wine\\\\FileOpenAssociations]', cat_user.stdout)
+            self.assertIn('"Enable"="N"', cat_user.stdout)
+            self.assertIn('"LowPowerActive"="0"', cat_user.stdout)
+            self.assertIn('"PowerOffActive"="0"', cat_user.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
