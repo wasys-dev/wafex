@@ -310,6 +310,7 @@ int main() {
     std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIoctl.cpp");
     assert(In.is_open());
     const std::string IoctlSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    assert(IoctlSrc.find("ValidateGuestRange(") == std::string::npos);
     assert(IoctlSrc.find("Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address") != std::string::npos);
     const auto FionbioPos = IoctlSrc.find("case FIONBIO:");
     assert(FionbioPos != std::string::npos);
