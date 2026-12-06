@@ -4222,6 +4222,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
 
     timed_out = False
     tail_text = ""
+    rounds_data: list[dict[str, Any]] = []
+    gpu_trace_lines: list[str] = []
     profile_mismatch_error: str | None = None
     cdp_port = _pick_free_port()
     chrome_tmp_dir = resolve_chrome_tmp_dir(getattr(args, "chrome_tmp_dir", None))
