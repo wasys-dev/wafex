@@ -502,6 +502,7 @@ MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
     "EXPLORER_STAGE=",
     "DXVK_EXPLORER_READY",
+    "DXVK_WINESERVER_STAGE=",
     "DXVK_WINESERVER_EXITED",
     "c000007b",
     "WINE_READY_OK",
@@ -545,6 +546,7 @@ def extract_milestone_lines(text: str, elapsed_s: float) -> list[str]:
 
 DIAG_LINE_SUBSTRINGS = (
     "DXVK_",
+    "DXVK_WINESERVER_STAGE=",
     "EXPLORER_STAGE=",
     "WINE_READY_OK",
     "SPLIT_",
@@ -1271,6 +1273,9 @@ def evaluate_acceptance(
                 failures.append(f"round {r.get('round', idx + 1)}: VK_READBACK_MISMATCH detected")
             if r_timing is not None:
                 r_entry_summary["timing"] = r_timing
+            r_ws_ready_ms = extract_wineserver_ready_ms(f"{r_console_str}\n{r_log_str}")
+            if r_ws_ready_ms is not None:
+                r_entry_summary["wineserver_ready_ms"] = r_ws_ready_ms
             r_cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
             if r_cc_stats is not None:
                 r_entry_summary["codeCacheStats"] = r_cc_stats
@@ -1640,6 +1645,19 @@ def evaluate_acceptance(
     explorer_stages_summary = extract_explorer_stages(startup_combined_text, payload=payload)
     if explorer_stages_summary is not None:
         summary["explorer_stages"] = explorer_stages_summary
+    ws_ready_by_round = {
+        f"round{rs.get('round')}": rs["wineserver_ready_ms"]
+        for rs in round_summaries
+        if isinstance(rs, dict) and isinstance(rs.get("wineserver_ready_ms"), int) and not isinstance(rs.get("wineserver_ready_ms"), bool)
+    }
+    if ws_ready_by_round:
+        summary["wineserver_ready_ms"] = next(iter(ws_ready_by_round.values()))
+        if len(ws_ready_by_round) >= 2:
+            summary["wineserver_ready_ms_by_round"] = ws_ready_by_round
+    else:
+        top_ws_ready_ms = extract_wineserver_ready_ms(startup_combined_text)
+        if top_ws_ready_ms is not None:
+            summary["wineserver_ready_ms"] = top_ws_ready_ms
     r1_to_r2 = compute_r1_to_r2_speedup(rounds, timing_delta)
     if r1_to_r2 is not None:
         summary["r1_to_r2"] = r1_to_r2
@@ -1807,6 +1825,17 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
     ws_mode = summary.get("wineserver_mode")
     if isinstance(ws_mode, str) and ws_mode:
         header += f" wineserver_mode={ws_mode} wineserver={ws_mode}"
+    ws_by_round = summary.get("wineserver_ready_ms_by_round")
+    if (
+        isinstance(ws_by_round, dict)
+        and isinstance(ws_by_round.get("round1"), int)
+        and not isinstance(ws_by_round.get("round1"), bool)
+        and isinstance(ws_by_round.get("round2"), int)
+        and not isinstance(ws_by_round.get("round2"), bool)
+    ):
+        header += f" wineserver_ready_ms={ws_by_round['round1']}->{ws_by_round['round2']}"
+    elif isinstance(summary.get("wineserver_ready_ms"), int) and not isinstance(summary.get("wineserver_ready_ms"), bool):
+        header += f" wineserver_ready_ms={summary['wineserver_ready_ms']}"
     vk_rb = summary.get("vk_readback")
     if isinstance(vk_rb, str) and vk_rb:
         header += f" vk_readback={vk_rb}"
@@ -2993,6 +3022,17 @@ def _parse_split_win_stages(text: str) -> dict[str, dict[str, int]]:
 
 
 _EXPLORER_STAGE_RE = re.compile(r"\bEXPLORER_STAGE=([A-Za-z0-9_.-]+)([^\r\n]*)")
+_DXVK_WINESERVER_STAGE_READY_RE = re.compile(r"\bDXVK_WINESERVER_STAGE=ready\b[^\r\n]*\bdt_ms=(\d+)\b")
+
+
+def extract_wineserver_ready_ms(text: str) -> int | None:
+    """Extract DXVK_WINESERVER_STAGE=ready dt_ms=<N> from guest console/log text."""
+    for ln in text.splitlines():
+        if "DXVK_RUNNER_START" in ln:
+            continue
+        if m := _DXVK_WINESERVER_STAGE_READY_RE.search(ln):
+            return int(m.group(1))
+    return None
 EXPLORER_STAGE_ORDER = (
     "launch",
     "first_trace",
