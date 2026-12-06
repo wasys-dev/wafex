@@ -14,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <string>
 #include <vector>
 
 #define CHECK(cond)                                                                  \
@@ -335,6 +336,34 @@ int main() {
     errno = 0;
     CHECK(!WasmGuestBacking::InspectBrokeredWritableFile(-1).has_value());
     CHECK(errno == EBADF);
+
+    const std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    CHECK(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      CHECK(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+
+    const std::string BorrowedExecSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedExec.cpp");
+    CHECK(BorrowedExecSrc.find("HostError != 0 ? HostError : EIO") != std::string::npos);
+    CHECK(BorrowedExecSrc.find("const int SavedErrno = errno;\n    (void)::close(Pending->InheritedChildFD);\n    errno = SavedErrno;") !=
+          std::string::npos);
+
+    const std::string BorrowedExecSigSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedExecSignals.cpp");
+    CHECK(BorrowedExecSigSrc.find("Error != 0 ? Error : EIO") != std::string::npos);
+    CHECK(BorrowedExecSigSrc.find("HostError != 0 ? HostError : EIO") != std::string::npos);
+
+    const std::string BorrowedFaultExitSrc = ReadFileStr(Root + "Source/Interface/HLE/BorrowedFaultExit.cpp");
+    CHECK(BorrowedFaultExitSrc.find("std::_Exit(125);") != std::string::npos);
   }
 
   return 0;
