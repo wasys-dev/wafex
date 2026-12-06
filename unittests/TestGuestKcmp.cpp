@@ -9,7 +9,10 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <string>
 #include <linux/kcmp.h>
 #include <sys/epoll.h>
 #include <unistd.h>
@@ -104,5 +107,16 @@ int main() {
   ::close(DupFD);
   ::close(PipeFD[0]);
   ::close(PipeFD[1]);
+
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestFutex.cpp");
+    assert(In.is_open());
+    const std::string FutexSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    assert(FutexSrc.find("if (Timeout.Seconds == 0 && Timeout.Nanoseconds == 0) {\n    return 0;\n  }") != std::string::npos);
+    assert(FutexSrc.find("GuestTimeout == 0 || GuestTimeout > UINTPTR_MAX || Size > UINTPTR_MAX - GuestTimeout") !=
+           std::string::npos);
+  }
+
   return 0;
 }

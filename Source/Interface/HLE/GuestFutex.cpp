@@ -1120,7 +1120,17 @@ bool IsValidTimespec(const KernelTimespec64& Value) noexcept {
   return FEX::HLE::IsValidGuestFutexTimespec(Value.Seconds, Value.Nanoseconds);
 }
 
+bool CopyTimeoutFromGuest(uint64_t GuestTimeout, void* HostTimeout, size_t Size) noexcept {
+  if (GuestTimeout == 0 || GuestTimeout > UINTPTR_MAX || Size > UINTPTR_MAX - GuestTimeout) {
+    return false;
+  }
+  return FEXWasmCopyFromUser(HostTimeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), Size) == 0;
+}
+
 int AddRelativeTimeoutToMonotonic(KernelTimespec64& Timeout) noexcept {
+  if (Timeout.Seconds == 0 && Timeout.Nanoseconds == 0) {
+    return 0;
+  }
   struct timespec Now {};
   if (::clock_gettime(CLOCK_MONOTONIC, &Now) != 0) {
     return errno != 0 ? errno : EIO;
@@ -1262,13 +1272,13 @@ uint64_t RunWait(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSpaceIdent
   if (GuestTimeout != 0) {
     if (TimeoutFormat == FutexTimeoutLayout::Time32) {
       KernelTimespec32 GuestTimeout32 {};
-      if (FEXWasmCopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(GuestTimeout32)) != 0) {
+      if (!CopyTimeoutFromGuest(GuestTimeout, &GuestTimeout32, sizeof(GuestTimeout32))) {
         return ErrorResult(EFAULT);
       }
       Timeout.Seconds = GuestTimeout32.Seconds;
       Timeout.Nanoseconds = GuestTimeout32.Nanoseconds;
     } else {
-      if (FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
+      if (!CopyTimeoutFromGuest(GuestTimeout, &Timeout, sizeof(Timeout))) {
         return ErrorResult(EFAULT);
       }
     }
@@ -1707,7 +1717,7 @@ int PrepareWaitvTimeout(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestTimeo
   if (ClockID != CLOCK_MONOTONIC && ClockID != CLOCK_REALTIME) {
     return EINVAL;
   }
-  if (FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
+  if (!CopyTimeoutFromGuest(GuestTimeout, &Timeout, sizeof(Timeout))) {
     return EFAULT;
   }
   if (!IsValidTimespec(Timeout)) {
