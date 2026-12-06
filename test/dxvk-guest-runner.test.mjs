@@ -561,3 +561,17 @@ test("dxvk-guest-runner.c emits distinct EXPLORER_STAGE bitmasks and sub-second 
   );
   assert.match(src, /if \(e >= 720\) \{\s*log_line\("DXVK_EXPLORER_READY=0 timeout=%ds saw_work_area=%d", e, saw_work_area\);\s*break;\s*\}\s*usleep\(20000\);/);
 });
+
+test("dxvk-guest-runner.c flushes log_line/pipes before DXVK_TIMING and DXVK_RUNNER_PASS across all profiles", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /if \(g_console_fd >= 0\) \{\s*\(void\)!write\(g_console_fd, buf, \(size_t\)n\);\s*\} else \{\s*fwrite\(buf, 1, \(size_t\)n, stderr\);\s*fflush\(stderr\);\s*\}/,
+  );
+  const timingCalls = src.match(/log_line\("DXVK_TIMING xwayland_s=%\.3f explorer_s=%\.3f app_s=%\.3f"/g) || [];
+  assert.equal(timingCalls.length, 4, "expected DXVK_TIMING on startup-split, stall, timeout, and main app exit");
+  assert.match(
+    src,
+    /runner_pass:\s*log_line\("DXVK_RUNNER_PASS"\);\s*fputs\("DXVK_RUNNER_PASS\\n", stdout\);\s*fflush\(stdout\);\s*return 0;/,
+  );
+});

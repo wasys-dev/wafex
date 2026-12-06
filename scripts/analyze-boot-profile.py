@@ -4106,8 +4106,69 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                     o_v = (o_api.get(st_name) or {}).get("dt_ms")
                     if b_v is not None or o_v is not None:
                         rows.append(metric_row(f"wow64_{api_name}_{st_name}_ms", b_v, o_v, "ms"))
+                b_c2d = (b_api.get("draw") or {}).get("create_swapchain_to_draw_ms")
+                o_c2d = (o_api.get("draw") or {}).get("create_swapchain_to_draw_ms")
+                if b_c2d is not None or o_c2d is not None:
+                    rows.append(metric_row(f"wow64_{api_name}_create_swapchain_to_draw_ms", b_c2d, o_c2d, "ms"))
+                b_d2p = (b_api.get("present") or {}).get("draw_to_present_ms")
+                o_d2p = (o_api.get("present") or {}).get("draw_to_present_ms")
+                if b_d2p is not None or o_d2p is not None:
+                    rows.append(metric_row(f"wow64_{api_name}_draw_to_present_ms", b_d2p, o_d2p, "ms"))
             if b_wds or o_wds:
                 comp["wow64_d3d_stage"] = {"baseline": b_wds or None, "optimized": o_wds or None}
+                wds_deltas: dict[str, dict[str, Any]] = {}
+                for api_name in ("d3d9", "d3d11"):
+                    b_api = b_wds.get(api_name) if isinstance(b_wds.get(api_name), dict) else {}
+                    o_api = o_wds.get(api_name) if isinstance(o_wds.get(api_name), dict) else {}
+                    b_c2d = (b_api.get("draw") or {}).get("create_swapchain_to_draw_ms")
+                    o_c2d = (o_api.get("draw") or {}).get("create_swapchain_to_draw_ms")
+                    b_d2p = (b_api.get("present") or {}).get("draw_to_present_ms")
+                    o_d2p = (o_api.get("present") or {}).get("draw_to_present_ms")
+                    if any(v is not None for v in (b_c2d, o_c2d, b_d2p, o_d2p)):
+                        wds_deltas[api_name] = {
+                            "create_swapchain_to_draw_ms": {
+                                "baseline": b_c2d,
+                                "optimized": o_c2d,
+                                "delta": (o_c2d - b_c2d) if (b_c2d is not None and o_c2d is not None) else None,
+                            },
+                            "draw_to_present_ms": {
+                                "baseline": b_d2p,
+                                "optimized": o_d2p,
+                                "delta": (o_d2p - b_d2p) if (b_d2p is not None and o_d2p is not None) else None,
+                            },
+                        }
+                if wds_deltas:
+                    comp["wow64_d3d_stage_deltas"] = wds_deltas
+
+    b_pc = ((baseline.get("wow64_probe") or {}).get("d3d11_pre_call_stages")) or {}
+    o_pc = ((optimized.get("wow64_probe") or {}).get("d3d11_pre_call_stages")) or {}
+    if isinstance(b_pc, dict) and isinstance(o_pc, dict) and (b_pc or o_pc):
+        pc_order: list[str] = []
+        for st_name in ("load_dxgi", "load_winevulkan", "dxgi_factory"):
+            if st_name in b_pc or st_name in o_pc:
+                pc_order.append(st_name)
+        for st_name in list(b_pc.keys()) + list(o_pc.keys()):
+            if st_name not in pc_order:
+                pc_order.append(st_name)
+        pc_stages: dict[str, dict[str, Any]] = {}
+        for st_name in pc_order:
+            b_st_i = b_pc.get(st_name) if isinstance(b_pc.get(st_name), dict) else {}
+            o_st_i = o_pc.get(st_name) if isinstance(o_pc.get(st_name), dict) else {}
+            pc_stages[st_name] = {
+                "baseline_ok": b_st_i.get("ok"),
+                "optimized_ok": o_st_i.get("ok"),
+                "baseline_err": b_st_i.get("err"),
+                "optimized_err": o_st_i.get("err"),
+                "baseline_hr": b_st_i.get("hr"),
+                "optimized_hr": o_st_i.get("hr"),
+                "baseline_adapters": b_st_i.get("adapters"),
+                "optimized_adapters": o_st_i.get("adapters"),
+            }
+        comp["wow64_d3d11_pre_call"] = {
+            "baseline": b_pc or None,
+            "optimized": o_pc or None,
+            "stages": pc_stages,
+        }
 
     b_mg = baseline.get("minigame") or baseline.get("d3d11_minigame") or {}
     o_mg = optimized.get("minigame") or optimized.get("d3d11_minigame") or {}
@@ -5786,6 +5847,48 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             return "; ".join(parts) or "none"
 
         lines.append(f"- wow64_d3d_stage: `{_fmt_wds(wds_comp.get('baseline'))}` -> `{_fmt_wds(wds_comp.get('optimized'))}`")
+    wds_deltas_comp = comp.get("wow64_d3d_stage_deltas")
+    if isinstance(wds_deltas_comp, dict) and wds_deltas_comp:
+        def _fmt_wds_delta_side(side: str) -> str:
+            parts = []
+            for api_n in ("d3d9", "d3d11"):
+                amap = wds_deltas_comp.get(api_n)
+                if isinstance(amap, dict):
+                    c2d = (amap.get("create_swapchain_to_draw_ms") or {}).get(side)
+                    d2p = (amap.get("draw_to_present_ms") or {}).get(side)
+                    sub = []
+                    if c2d is not None:
+                        sub.append(f"create_swapchain->draw={c2d}ms")
+                    if d2p is not None:
+                        sub.append(f"draw->present={d2p}ms")
+                    if sub:
+                        parts.append(f"{api_n}({', '.join(sub)})")
+            return "; ".join(parts) or "none"
+
+        lines.append(f"- wow64_d3d_stage_deltas: `{_fmt_wds_delta_side('baseline')}` -> `{_fmt_wds_delta_side('optimized')}`")
+    pc_comp = comp.get("wow64_d3d11_pre_call")
+    if isinstance(pc_comp, dict) and isinstance(pc_comp.get("stages"), dict):
+        def _fmt_pc_side(pmap: Any) -> str:
+            if not isinstance(pmap, dict) or not pmap:
+                return "none"
+            parts = []
+            for st_n in pc_comp["stages"]:
+                info = pmap.get(st_n)
+                if not isinstance(info, dict):
+                    continue
+                status = "ok" if info.get("ok") else ("FAIL" if info.get("ok") is False else "?")
+                extras = []
+                if info.get("err") is not None:
+                    extras.append(f"err={info['err']}")
+                if info.get("hr") is not None:
+                    extras.append(f"hr={info['hr']}")
+                if info.get("adapters") is not None:
+                    extras.append(f"adapters={info['adapters']}")
+                ext_s = f"({','.join(extras)})" if extras else ""
+                parts.append(f"{st_n}={status}{ext_s}")
+            return ", ".join(parts) or "none"
+
+        lines.append(f"- wow64_d3d11_pre_call: `{_fmt_pc_side(pc_comp.get('baseline'))}` -> `{_fmt_pc_side(pc_comp.get('optimized'))}`")
     mg_comp = comp.get("minigame")
     if isinstance(mg_comp, dict):
         b_mg = mg_comp.get("baseline") or {}

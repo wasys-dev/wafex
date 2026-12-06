@@ -1908,6 +1908,8 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             and not isinstance(cc_sum.get("misses"), bool)
         ):
             header += f" misses={cc_sum['misses']}"
+        if isinstance(cc_sum.get("evictions"), int) and not isinstance(cc_sum.get("evictions"), bool) and cc_sum["evictions"] >= 0:
+            header += f" evictions={cc_sum['evictions']}"
         skip_reason = cc_sum.get("skipReason")
         if not isinstance(skip_reason, str) or not skip_reason:
             hd = cc_sum.get("hydrateDebug")
@@ -2515,7 +2517,11 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
     precompile_ms: list[float] = []
     packed_rebuilds: list[int] = []
     shared_mod_hits: list[int] = []
+    evictions_vals: list[int] = []
     for e in entries:
+        ev = e.get("evictions")
+        if isinstance(ev, (int, float)) and not isinstance(ev, bool):
+            evictions_vals.append(int(ev))
         lm = e.get("lazyMaterializations")
         if isinstance(lm, (int, float)) and not isinstance(lm, bool):
             lazy_mats.append(int(lm))
@@ -2568,6 +2574,8 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
         res["packedRebuilds"] = max(packed_rebuilds)
     if shared_mod_hits:
         res["sharedModuleHits"] = max(shared_mod_hits)
+    if evictions_vals:
+        res["evictions"] = max(evictions_vals)
     return res
 
 
@@ -2634,6 +2642,7 @@ def summarize_code_cache_stats(
         "bytesSaved",
         "hitRate",
         "sharedModuleHits",
+        "evictions",
     ):
         if k in code_cache_stats:
             out[k] = code_cache_stats[k]

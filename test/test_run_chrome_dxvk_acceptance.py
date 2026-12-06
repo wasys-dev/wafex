@@ -2326,6 +2326,88 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             ],
         )
 
+    def test_format_acceptance_table_surfaces_evictions_for_startup_split_and_wow64_probe(self) -> None:
+        ok_ss, fails_ss, sum_ss = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "timing": {"xwayland_s": 5.0, "explorer_s": 100.0, "app_s": 150.0},
+                        "codeCacheStats": {"hits": 100, "misses": 900, "evictions": 0},
+                        "console_text": (
+                            "DXVK_TIMING xwayland_s=5.0 explorer_s=100.0 app_s=150.0\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=1000\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=3000\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                    {
+                        "round": 2,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "timing": {"xwayland_s": 3.0, "explorer_s": 40.0, "app_s": 60.0},
+                        "codeCacheStats": {"hits": 900, "misses": 100, "evictions": 339},
+                        "console_text": (
+                            "DXVK_TIMING xwayland_s=3.0 explorer_s=40.0 app_s=60.0\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=500\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=1500\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                ],
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok_ss, fails_ss)
+        self.assertEqual((sum_ss.get("codeCacheSummary") or {}).get("evictions"), 339)
+        table_ss = MOD.format_acceptance_table(sum_ss)
+        self.assertIn("evictions=339", table_ss)
+        self.assertIn("explorer_s=140.0", table_ss)
+        self.assertIn("noop_ms=1000", table_ss)
+        self.assertIn("win_ms=3000", table_ss)
+        self.assertIn("pe_win_ms=2000", table_ss)
+
+        table_wow = MOD.format_acceptance_table(
+            {
+                "ok": True,
+                "mode": "accept",
+                "profile": "wow64-probe",
+                "expect_negative": "none",
+                "negative_matched": False,
+                "rounds_count": 1,
+                "gpu_presents": 1,
+                "failures": [],
+                "wow64_probe": {
+                    "wow64_d3d_stage": {
+                        "create_device_ms": 1200,
+                        "create_swapchain_ms": 400,
+                        "draw_ms": 300,
+                        "present_ms": 100,
+                    }
+                },
+                "codeCacheSummary": {"hitRate": 0.95, "evictions": 0},
+            }
+        )
+        self.assertIn("wow64_create_device_ms=1200", table_wow)
+        self.assertIn("wow64_present_ms=100", table_wow)
+        self.assertIn("hit_rate=0.9500", table_wow)
+        self.assertIn("evictions=0", table_wow)
+
 
 if __name__ == "__main__":
     unittest.main()

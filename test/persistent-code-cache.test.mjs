@@ -2226,3 +2226,86 @@ test("PersistentCodeCache batches 300-miss persistEntry/flushSync into <=64-op c
 
   await cache.close();
 });
+
+test("PersistentCodeCache handles 32768 exact cap and 32770 overflow cleanly across Round 1 -> Round 2", async () => {
+  const N = 32768;
+  const OVER = 32770;
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const enc = new TextEncoder();
+  const buildSab = (count) => {
+    const rows = [];
+    let totalBytes = 16;
+    for (let i = 0; i < count; i++) {
+      const bytes = makeMod(i);
+      const hashBytes = enc.encode(hashWasmBytes(bytes));
+      rows.push({ hashBytes, bytes });
+      totalBytes = (totalBytes + 12 + hashBytes.byteLength + bytes.byteLength + 3) & ~3;
+    }
+    const sab = new SharedArrayBuffer(totalBytes);
+    const dv = new DataView(sab);
+    const u8 = new Uint8Array(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, count, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of rows) {
+      dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, r.bytes.byteLength, true);
+      off += 12;
+      u8.set(r.hashBytes, off);
+      off += r.hashBytes.byteLength;
+      u8.set(r.bytes, off);
+      off = (off + r.bytes.byteLength + 3) & ~3;
+    }
+    return { sab, rows };
+  };
+
+  // Round 1 -> 2 exact 32768 cap: 0 evictions, 0 redundant puts
+  const { sab: sabExact, rows: rowsExact } = buildSab(N);
+  let r2Puts = 0;
+  const r2 = createPersistentCodeCache({
+    maxTotalBytes: 256 * 1024 * 1024,
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    onPersist: () => {
+      r2Puts += 1;
+    },
+    hydrateFromHost: async () => ({ sharedBuffer: sabExact, count: N }),
+  });
+  await r2.ready;
+  assert.equal(r2.getStats().entries, N);
+  assert.equal(r2.getStats().hydratedEntries, N);
+  assert.equal(r2.getStats().evictions, 0);
+  r2.getOrCompile(rowsExact[0].bytes);
+  r2.getOrCompile(rowsExact[N - 1].bytes);
+  r2.flushSync();
+  assert.equal(r2.getStats().misses, 0);
+  assert.equal(r2Puts, 0);
+  await r2.close();
+
+  // Overflow 32770 -> trims 2 oldest, keeps 32768
+  const { sab: sabOver } = buildSab(OVER);
+  let deleted = 0;
+  const rOver = createPersistentCodeCache({
+    maxTotalBytes: 256 * 1024 * 1024,
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    onPersist: (batch) => {
+      for (const op of batch.ops) {
+        if (op.op === "delete") deleted += 1;
+      }
+    },
+    hydrateFromHost: async () => ({ sharedBuffer: sabOver, count: OVER }),
+  });
+  await rOver.ready;
+  rOver.flushSync();
+  assert.equal(rOver.getStats().entries, N);
+  assert.equal(rOver.getStats().hydratedEntries, N);
+  assert.equal(rOver.getStats().evictions, OVER - N);
+  assert.equal(deleted, OVER - N);
+  await rOver.close();
+});

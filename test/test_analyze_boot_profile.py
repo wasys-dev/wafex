@@ -4483,6 +4483,57 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("desktop_loop->ready=`1.5`", md)
         self.assertIn("- stage_dt_ms_by_round: `Round 1(rpcss=4500ms, display_settings=6000ms, work_area=6500ms, desktop_loop=7000ms); Round 2(rpcss=1500ms, display_settings=2000ms, work_area=2200ms, desktop_loop=2500ms)`", md)
 
+    def test_compare_wow64_d3d11_pre_call_and_d3d_stage_deltas(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] WOW64_D3D11_STAGE=load_dxgi ok=1",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=load_winevulkan ok=0 err=126",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=dxgi_factory ok=0 hr=0x887a0004 adapters=0",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=create_swapchain dt_ms=10000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=draw dt_ms=17000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=present dt_ms=21000",
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] WOW64_D3D11_STAGE=load_dxgi ok=1",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=load_winevulkan ok=1",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=dxgi_factory ok=1 hr=0x0 adapters=1",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=create_swapchain dt_ms=4000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=draw dt_ms=6500",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=present dt_ms=8000",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["wow64_d3d11_create_swapchain_to_draw_ms"]["baseline"], 7000)
+        self.assertEqual(rows["wow64_d3d11_create_swapchain_to_draw_ms"]["optimized"], 2500)
+        self.assertEqual(rows["wow64_d3d11_create_swapchain_to_draw_ms"]["delta"], -4500)
+        self.assertEqual(rows["wow64_d3d11_draw_to_present_ms"]["baseline"], 4000)
+        self.assertEqual(rows["wow64_d3d11_draw_to_present_ms"]["optimized"], 1500)
+        self.assertEqual(rows["wow64_d3d11_draw_to_present_ms"]["delta"], -2500)
+
+        pc_c = comp["wow64_d3d11_pre_call"]["stages"]
+        self.assertTrue(pc_c["load_dxgi"]["baseline_ok"])
+        self.assertFalse(pc_c["load_winevulkan"]["baseline_ok"])
+        self.assertTrue(pc_c["load_winevulkan"]["optimized_ok"])
+        self.assertEqual(pc_c["dxgi_factory"]["baseline_adapters"], 0)
+        self.assertEqual(pc_c["dxgi_factory"]["optimized_adapters"], 1)
+
+        md = mod.format_compare_markdown(comp)
+        self.assertIn(
+            "- wow64_d3d_stage_deltas: `d3d11(create_swapchain->draw=7000ms, draw->present=4000ms)` -> `d3d11(create_swapchain->draw=2500ms, draw->present=1500ms)`",
+            md,
+        )
+        self.assertIn(
+            "- wow64_d3d11_pre_call: `load_dxgi=ok, load_winevulkan=FAIL(err=126), dxgi_factory=FAIL(hr=0x887a0004,adapters=0)` -> `load_dxgi=ok, load_winevulkan=ok, dxgi_factory=ok(hr=0x0,adapters=1)`",
+            md,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
