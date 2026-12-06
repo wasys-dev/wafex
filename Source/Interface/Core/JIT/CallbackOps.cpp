@@ -6,6 +6,7 @@
 namespace FEXCore::CPU::Wasm64 {
 void EmitCallbackReturn(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)CodeNode;
+  Require(IROp != nullptr, "Wasm64 callback-return lowering received null IR op");
   Require(IROp->Op == IR::IROps::OP_CALLBACKRETURN,
           "Wasm64 callback-return lowering received non-CallbackReturn opcode {}", IR::GetName(IROp->Op));
 

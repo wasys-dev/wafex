@@ -24,9 +24,11 @@ namespace {
 } // namespace
 
 void EmitValidateCodeBytes(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 ValidateCodeBytes lowering received null IR op");
   Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 ValidateCodeBytes result must be i64");
 
   const auto* Op = Context.IR.GetOp<IR::IROp_ValidateCodeBytes>(CodeNode);
+  Require(Op != nullptr, "Wasm64 ValidateCodeBytes lowering missing ValidateCodeBytes payload");
   Require(Op->CodeLength >= 1 && Op->CodeLength <= 16,
           "Wasm64 ValidateCodeBytes payload length {} is outside the supported chunk range 1..16", Op->CodeLength);
   const uint32_t Import = RequireCodeValidationImport(Context.SystemImports);
