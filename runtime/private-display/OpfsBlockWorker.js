@@ -31,16 +31,12 @@ let skippedZeroWrites = 0;
 
 function isAllZero(bytes) {
   const len = bytes.byteLength;
+  const limit = len - 3;
   let i = 0;
-  if ((bytes.byteOffset & 3) === 0 && len >= 4) {
-    const wordCount = len >>> 2;
-    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, wordCount);
-    for (let w = 0; w < wordCount; w += 1) {
-      if (words[w] !== 0) {
-        return false;
-      }
+  for (; i < limit; i += 4) {
+    if ((bytes[i] | bytes[i + 1] | bytes[i + 2] | bytes[i + 3]) !== 0) {
+      return false;
     }
-    i = wordCount << 2;
   }
   for (; i < len; i += 1) {
     if (bytes[i] !== 0) {

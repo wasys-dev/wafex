@@ -1369,3 +1369,129 @@ test("OpfsBlockWorker resets snapshot and scratch state cleanly across close and
     else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
   }
 });
+
+test("OpfsBlockWorker write checks zero pages without Uint32Array allocations on aligned/unaligned/tail chunks", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origUint32Array = globalThis.Uint32Array;
+  const replies = [];
+  const backing = new Uint8Array(16384);
+  let currentSize = 0;
+  let syncWriteCalls = 0;
+
+  globalThis.self = {
+    postMessage(msg) {
+      replies.push(msg);
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      storage: {
+        async getDirectory() {
+          return {
+            async getFileHandle() {
+              return {
+                async createSyncAccessHandle() {
+                  return {
+                    getSize: () => currentSize,
+                    truncate(sz) {
+                      currentSize = sz;
+                    },
+                    read(dst, { at = 0 } = {}) {
+                      const len = Math.min(dst.byteLength, Math.max(0, currentSize - at));
+                      dst.set(backing.subarray(at, at + len));
+                      return len;
+                    },
+                    write(src, { at = 0 } = {}) {
+                      syncWriteCalls += 1;
+                      backing.set(src, at);
+                      currentSize = Math.max(currentSize, at + src.byteLength);
+                      return src.byteLength;
+                    },
+                    flush() {},
+                    close() {},
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  });
+
+  let uint32AllocCount = 0;
+  globalThis.Uint32Array = new Proxy(origUint32Array, {
+    construct(target, args, newTarget) {
+      uint32AllocCount += 1;
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+
+  try {
+    const { handleOpfsWorkerMessage } = await import(
+      `../runtime/private-display/OpfsBlockWorker.js?zeroalloc=${Date.now()}`
+    );
+
+    await handleOpfsWorkerMessage({
+      id: 1,
+      op: "open",
+      name: "zero-alloc.img",
+      totalBytes: 16384,
+      reset: true,
+    });
+    assert.equal(replies.at(-1).ok, true);
+
+    const alignedZero = new Uint8Array(4096);
+    const unalignedPool = new Uint8Array(4101);
+    const unalignedZero = unalignedPool.subarray(1, 4098); // unaligned byteOffset=1, len=4097
+    const nonZeroTailPool = new Uint8Array(4099);
+    nonZeroTailPool[4098] = 0x5a; // tail byte after 4-byte loop
+    const nonZeroTail = nonZeroTailPool.subarray(1, 4099); // unaligned byteOffset=1, len=4098
+
+    uint32AllocCount = 0;
+    syncWriteCalls = 0;
+
+    // 1. Aligned all-zero write to known-zero page -> skipped, 0 Uint32Array allocs
+    await handleOpfsWorkerMessage({
+      id: 2,
+      op: "write",
+      offset: 0,
+      buffer: alignedZero,
+    });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(replies.at(-1).bytesWritten, 4096);
+    assert.equal(syncWriteCalls, 0);
+
+    // 2. Unaligned all-zero write across known-zero pages -> skipped, 0 Uint32Array allocs
+    await handleOpfsWorkerMessage({
+      id: 3,
+      op: "write",
+      offset: 4096,
+      buffer: unalignedZero,
+    });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(replies.at(-1).bytesWritten, 4097);
+    assert.equal(syncWriteCalls, 0);
+
+    // 3. Non-zero tail byte must NOT be treated as all-zero -> written to syncHandle
+    await handleOpfsWorkerMessage({
+      id: 4,
+      op: "write",
+      offset: 8192,
+      buffer: nonZeroTail,
+    });
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(replies.at(-1).bytesWritten, 4098);
+    assert.equal(syncWriteCalls, 1);
+    assert.equal(backing[8192 + 4097], 0x5a);
+    assert.equal(uint32AllocCount, 0);
+  } finally {
+    globalThis.Uint32Array = origUint32Array;
+    if (origSelf === undefined) delete globalThis.self;
+    else globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+  }
+});
