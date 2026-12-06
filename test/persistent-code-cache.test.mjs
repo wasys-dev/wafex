@@ -2736,3 +2736,80 @@ test("PersistentCodeCache precompileTopCandidates, hydrateCompiledModules, 8192 
   assert.equal(stClosed.totalBytes, 0);
   assert.equal(stClosed.retainedBytes, 0);
 });
+
+test("PersistentCodeCache precompileTopCandidates strictly prioritizes highest hits, favors smaller blocks on ties, and caps at 8192 across 24500+ entries", async () => {
+  const makeSizedMod = (tag, extraBytes) => {
+    const out = new Uint8Array(16 + extraBytes);
+    out.set([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00], 0);
+    out[11] = tag & 0xff;
+    out[12] = (tag >> 8) & 0xff;
+    out[13] = (tag >> 16) & 0xff;
+    return out;
+  };
+
+  // Build 24,500+ hydrated rows:
+  // - 100 high-hit large rows (hits=50, extraBytes=256)
+  // - 12,000 zero-hit large rows (hits=0, extraBytes=128)
+  // - 12,400 zero-hit small rows (hits=0, extraBytes=0)
+  const deltaRows = [];
+  const highHitHashes = new Set();
+  const smallZeroHitHashes = new Set();
+  for (let i = 0; i < 100; i++) {
+    const bytes = makeSizedMod(i, 256);
+    const hash = hashWasmBytes(bytes);
+    highHitHashes.add(hash);
+    deltaRows.push({ hash, abiKey: "", bytes, hits: 50 });
+  }
+  for (let i = 0; i < 12000; i++) {
+    const bytes = makeSizedMod(1000 + i, 128);
+    deltaRows.push({ hash: hashWasmBytes(bytes), abiKey: "", bytes, hits: 0 });
+  }
+  for (let i = 0; i < 12400; i++) {
+    const bytes = makeSizedMod(20000 + i, 0);
+    const hash = hashWasmBytes(bytes);
+    smallZeroHitHashes.add(hash);
+    deltaRows.push({ hash, abiKey: "", bytes, hits: 0 });
+  }
+
+  const compiledOrder = [];
+  const cache = createPersistentCodeCache({
+    maxTotalBytes: 320 * 1024 * 1024,
+    compileModule: (bytes) => ({ compiled: true, len: bytes.byteLength }),
+    hydrateFromHost: async () => ({ deltaRows }),
+  });
+  await cache.ready;
+  assert.equal(cache.getStats().entries, 24500);
+
+  const precompiled = await cache.precompileTopCandidates(
+    (bytes, candidate) => {
+      compiledOrder.push(candidate);
+      return { compiled: true, len: bytes.byteLength };
+    },
+    8192,
+    { concurrency: 1 },
+  );
+  assert.equal(precompiled, 8192);
+  assert.equal(compiledOrder.length, 8192);
+
+  // First 100 must be all high-hit rows (even though they are larger than zero-hit rows)
+  const first100Hashes = new Set(compiledOrder.slice(0, 100).map((c) => c.hash));
+  assert.equal(first100Hashes.size, 100);
+  for (const h of highHitHashes) {
+    assert.ok(first100Hashes.has(h), `expected high-hit hash ${h} in top 100`);
+  }
+
+  // Remaining 8092 must all be small zero-hit rows (16 bytes), never the 144-byte zero-hit rows
+  const rest = compiledOrder.slice(100);
+  assert.equal(rest.length, 8092);
+  for (const c of rest) {
+    assert.equal(c.byteLength, 16);
+    assert.ok(smallZeroHitHashes.has(c.hash));
+  }
+
+  // Deterministic hash tie-breaking among equal-hits, equal-size candidates
+  const hashes = rest.map((c) => c.hash);
+  const sortedHashes = [...hashes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  assert.deepEqual(hashes, sortedHashes);
+
+  await cache.close();
+});

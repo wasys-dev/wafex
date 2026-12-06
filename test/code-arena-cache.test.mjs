@@ -6881,20 +6881,20 @@ test("PersistentCodeCache.precompileTopCandidates prioritizes by hits/size with 
     { concurrency: 2 },
   );
 
-  // Top 4 by hits/size: bHot (3 hits), bFail (2 hits, throws), bWarm (1 hit), bColdLarge (0 hits, larger than bColdSmall).
+  // Top 4 by hits/size: bHot (3 hits), bFail (2 hits, throws), bWarm (1 hit), bColdSmall (0 hits, smaller/faster than bColdLarge).
   assert.equal(compiledCount, 3);
   assert.equal(maxInFlight, 2);
-  assert.deepEqual(order, [bHot.byteLength, bFail.byteLength, bWarm.byteLength, bColdLarge.byteLength]);
+  assert.deepEqual(order, [bHot.byteLength, bFail.byteLength, bWarm.byteLength, bColdSmall.byteLength]);
   assert.equal(cache.getStats().compileErrors, 1);
 
   // Precompiled modules must now resolve via getOrCompile without triggering sync compileModule.
   const beforeSync = syncCompiles;
   const modHot = cache.getOrCompile(bHot);
   const modWarm = cache.getOrCompile(bWarm);
-  const modColdLarge = cache.getOrCompile(bColdLarge);
+  const modColdSmall = cache.getOrCompile(bColdSmall);
   assert.ok(modHot instanceof WebAssembly.Module);
   assert.ok(modWarm instanceof WebAssembly.Module);
-  assert.ok(modColdLarge instanceof WebAssembly.Module);
+  assert.ok(modColdSmall instanceof WebAssembly.Module);
   assert.equal(syncCompiles, beforeSync);
 
   await cache.close();
