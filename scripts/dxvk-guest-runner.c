@@ -1297,7 +1297,8 @@ int main(void) {
   struct timespec xw_t0, xw_t1;
   clock_gettime(CLOCK_MONOTONIC, &xw_t0);
   int xw_ready = 0;
-  for (int i = 0; i < 1500; ++i) {
+  double xwayland_s = 0.0;
+  for (;;) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
     int xw_st = 0;
@@ -1308,15 +1309,18 @@ int main(void) {
       log_line("DXVK_RUNNER_FAIL reason=xwayland-exited status=%d", decode_wait_status(xw_st));
       return 125;
     }
+    clock_gettime(CLOCK_MONOTONIC, &xw_t1);
+    xwayland_s = (double)(xw_t1.tv_sec - xw_t0.tv_sec) + (double)(xw_t1.tv_nsec - xw_t0.tv_nsec) / 1e9;
     if (has_x0()) {
       xw_ready = 1;
-      log_line("DXVK_XWAYLAND_READY=1 elapsed=%.2fs", i * 0.02);
+      log_line("DXVK_XWAYLAND_READY=1 elapsed=%.2fs", xwayland_s);
+      break;
+    }
+    if (xwayland_s >= 30.0) {
       break;
     }
     usleep(20000);
   }
-  clock_gettime(CLOCK_MONOTONIC, &xw_t1);
-  double xwayland_s = (double)(xw_t1.tv_sec - xw_t0.tv_sec) + (double)(xw_t1.tv_nsec - xw_t0.tv_nsec) / 1e9;
   if (!xw_ready) {
     flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
@@ -1326,12 +1330,14 @@ int main(void) {
   }
 
   if (ws_pid > 0) {
+    struct timespec ws_t0, ws_t1;
+    clock_gettime(CLOCK_MONOTONIC, &ws_t0);
     char ws_sock_path[1024] = {0};
     char ws_server_dir[256] = {0};
     int ws_ready = has_wineserver_socket(ws_sock_path, sizeof(ws_sock_path), ws_server_dir, sizeof(ws_server_dir));
     int ws_exited = 0;
-    int ws_i = 0;
-    for (; ws_i < 300 && !ws_ready; ++ws_i) {
+    double ws_elapsed_s = 0.0;
+    while (!ws_ready) {
       stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
       int ws_st = 0;
@@ -1341,8 +1347,13 @@ int main(void) {
         ws_exited = 1;
         break;
       }
+      clock_gettime(CLOCK_MONOTONIC, &ws_t1);
+      ws_elapsed_s = (double)(ws_t1.tv_sec - ws_t0.tv_sec) + (double)(ws_t1.tv_nsec - ws_t0.tv_nsec) / 1e9;
       if (has_wineserver_socket(ws_sock_path, sizeof(ws_sock_path), ws_server_dir, sizeof(ws_server_dir))) {
         ws_ready = 1;
+        break;
+      }
+      if (ws_elapsed_s >= 6.0) {
         break;
       }
       usleep(20000);
@@ -1359,7 +1370,7 @@ int main(void) {
       log_line("DXVK_WINEPREFIX_STAT errno=%d uid=%u", errno, (unsigned)getuid());
     }
     if (ws_ready) {
-      log_line("DXVK_WINESERVER_READY=1 elapsed=%.2fs", ws_i * 0.02);
+      log_line("DXVK_WINESERVER_READY=1 elapsed=%.2fs", ws_elapsed_s);
       log_line("DXVK_WINESERVER_SOCK=%s", ws_sock_path);
       if (expected_server_dir[0] != '\0' && ws_server_dir[0] != '\0' &&
           strcmp(ws_server_dir, expected_server_dir) != 0) {
