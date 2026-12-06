@@ -1138,3 +1138,36 @@ test("WaylandCompositor commitSurface 1-callback fast path allows re-queuing and
   assert.throws(() => compositor.commit(sPlain), /unknown wl_surface/);
   compositor.destroy();
 });
+
+test("WaylandCompositor destroy() cleans up multiple active surfaces and clears state", () => {
+  const destroyedHandles = [];
+  let nextHandle = 1;
+  const mockDisplay = {
+    surface_create: () => nextHandle++,
+    surface_present: () => {},
+    surface_destroy: (h) => destroyedHandles.push(h),
+  };
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const compositor = createWaylandCompositor({ memory, display: mockDisplay });
+
+  const pool = compositor.createShmPool(0, 4096);
+  const buf = compositor.createShmBuffer(pool, 0, 16, 16, 64);
+
+  const s1 = compositor.createSurface();
+  const s2 = compositor.createSurface();
+  compositor.attach(s1, buf);
+  compositor.commit(s1);
+  compositor.attach(s2, buf);
+  compositor.commit(s2);
+
+  const x1 = compositor.getXdgSurface(s1);
+  compositor.getToplevel(x1);
+  assert.equal(compositor.surfaces.size, 2);
+  assert.equal(compositor.toplevels.size, 1);
+
+  compositor.destroy();
+  assert.deepEqual(destroyedHandles.sort((a, b) => a - b), [1, 2]);
+  assert.equal(compositor.surfaces.size, 0);
+  assert.equal(compositor.toplevels.size, 0);
+  assert.equal(compositor.xdgSurfaces.size, 0);
+});

@@ -1018,7 +1018,7 @@ export function createWaylandCompositor({
   }
 
   function destroy() {
-    for (const surfaceId of [...surfaces.keys()]) {
+    for (const surfaceId of surfaces.keys()) {
       destroySurface(surfaceId);
     }
     shmPools.clear();

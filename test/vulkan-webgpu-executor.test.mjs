@@ -9214,7 +9214,7 @@ test("VulkanWebGPUExecutor reuses batch scratch Maps and transferBuffer across U
 
   assert.equal(mapCount, 0);
   assert.equal(u8Count, 0);
-  assert.equal(u32Count, 1); // only the zero-copy Uint32Array view over transferBuffer
+  assert.equal(u32Count, 0); // reuses transferBufferU32 without allocating a Uint32Array view
 
   // Verify the second batch's FILL_BUFFER and unaligned UPDATE_BUFFER produced the expected bytes
   assert.equal(writes.length, 4);
@@ -10513,5 +10513,89 @@ test("VulkanWebGPUExecutor VK_QUEUE_PRESENT on same slot=0 scImg re-blits update
     { type: FexGpuVulkanOpcode.VK_QUEUE_PRESENT, swapchainId: 1, imageIndex: 0, dispHandle: 1 },
   ]);
   assert.equal(blitDraws.length, 2, "both presents on slot 0 must record blitTextureToTarget draw");
+  ex.destroy();
+});
+
+test("VulkanWebGPUExecutor VK_CMD_FILL_BUFFER reuses transferBufferU32 and draw error path still catches throws", () => {
+  const origUint32Array = globalThis.Uint32Array;
+  const writes = [];
+  const draws = [];
+  const mockDev = {
+    createBuffer: (desc) => ({ size: desc.size, usage: desc.usage, destroy: () => {} }),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
+    createShaderModule: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: () => ({}),
+    queue: {
+      submit: () => {},
+      writeBuffer: (_buf, offset, data) => {
+        writes.push({ offset, len: data.byteLength, firstU32: new origUint32Array(data.buffer, data.byteOffset, 1)[0] });
+      },
+    },
+    createCommandEncoder: () => ({
+      clearBuffer: undefined,
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setVertexBuffer: () => {},
+        setIndexBuffer: () => {},
+        draw: (v, i, fv, fi) => {
+          draws.push({ v, i, fv, fi });
+          throw new Error("synthetic draw failure");
+        },
+        end: () => {},
+      }),
+      finish: () => ({}),
+    }),
+  };
+
+  const ex = createVulkanWebGPUExecutor({
+    device: mockDev,
+    canvas: { width: 64, height: 64 },
+    canvasContext: { configure: () => {}, getCurrentTexture: () => ({ width: 64, height: 64, format: "rgba8unorm", createView: () => ({}) }) },
+    format: "rgba8unorm",
+  });
+
+  // Pre-grow transferBuffer to 8192 via VK_CMD_FILL_BUFFER
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 8192, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER, bufferId: 1, dstOffset: 0, sizeBytes: 8192, data: 0x12345678 },
+  ]);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].len, 8192);
+  assert.equal(writes[0].firstU32, 0x12345678);
+
+  // Second VK_CMD_FILL_BUFFER <= 8192 must perform zero Uint32Array allocations
+  let uint32Allocs = 0;
+  globalThis.Uint32Array = new Proxy(origUint32Array, {
+    construct(target, args, newTarget) {
+      uint32Allocs += 1;
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  try {
+    ex.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER, bufferId: 1, dstOffset: 0, sizeBytes: 4096, data: 0xdeadbeef },
+    ]);
+  } finally {
+    globalThis.Uint32Array = origUint32Array;
+  }
+  assert.equal(uint32Allocs, 0, "VK_CMD_FILL_BUFFER must reuse transferBufferU32 without Uint32Array allocations");
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].firstU32, 0xdeadbeef);
+
+  // Direct draw path must still catch draw throws via prepareDraw/recordDrawError
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 37, minImageCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, imageIndex: 0, width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+  assert.equal(draws.length, 1);
+  assert.equal(ex.getStats().drawErrorCount, 1);
+  assert.match(ex.getStats().lastDrawError, /synthetic draw failure/);
   ex.destroy();
 });
