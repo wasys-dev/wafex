@@ -1978,6 +1978,10 @@ int main(void) {
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       cleanup_children_and_sockets(exp_pid, xw_pid);
+      close_pipe_reader(&app_reader);
+      close_pipe_reader(&exp_reader);
+      close_pipe_reader(&xw_reader);
+      close_pipe_reader(&ws_reader);
       clock_gettime(CLOCK_MONOTONIC, &now);
       double app_s = (double)(now.tv_sec - t0.tv_sec) + (double)(now.tv_nsec - t0.tv_nsec) / 1e9;
       log_line("DXVK_TIMING xwayland_s=%.3f explorer_s=%.3f app_s=%.3f", xwayland_s, explorer_s, app_s);
