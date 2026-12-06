@@ -1705,6 +1705,7 @@ test("prepare-acceptance-variant.py auto-builds --profile wow64-probe --wow64-mo
     assert.deepEqual(drySummary.plannedRemovals, ["/tmp/wineprefix/drive_c/windows/system32/wow64-probe.exe"]);
     assert.deepEqual(drySummary.plannedWrites, [
       "/etc/dxvk-runner-profile",
+      "/etc/dxvk.conf",
       "/tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe",
     ]);
     assert.equal(fs.existsSync(dryOut), false);
