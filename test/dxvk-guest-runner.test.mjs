@@ -428,3 +428,15 @@ test("dxvk-guest-runner.c logs one-shot EXPLORER_STAGE timestamps for rpcss, dis
     assert.match(src, new RegExp(`log_explorer_stage_once\\([^,]+,\\s*"${stage}"\\)`));
   }
 });
+
+test("dxvk-guest-runner.c logs saw_rpcss, saw_work_area, and saw_desktop_loop on all DXVK_EXPLORER_READY=1 lines", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  for (const reason of ["desktop-loop", "rpcss", "sleep2"]) {
+    assert.match(
+      src,
+      new RegExp(
+        `DXVK_EXPLORER_READY=1 reason=${reason} elapsed=%ds saw_rpcss=%d saw_work_area=%d saw_desktop_loop=%d`,
+      ),
+    );
+  }
+});
