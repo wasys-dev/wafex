@@ -543,6 +543,44 @@ def extract_milestone_lines(text: str, elapsed_s: float) -> list[str]:
     return out
 
 
+DIAG_LINE_SUBSTRINGS = (
+    "DXVK_",
+    "EXPLORER_STAGE=",
+    "WINE_READY_OK",
+    "SPLIT_",
+    "STARTUP_SPLIT_",
+    "DX9_",
+    "DX11_",
+    "[fex-vk",
+    "[fex-thr]",
+    "[fex-sample]",
+    "[fex-slow-sys]",
+    "[fex-mmap",
+    "[vulkan-webgpu]",
+    "[fex-webgpu]",
+    "[fex-gpu-worker]",
+    "[TID",
+    "loaddll",
+    "DXVK_RUNNER_",
+    "err:",
+    "warn:",
+    "info:",
+    "debug:",
+    "::vm-test::",
+)
+
+
+def extract_diag_lines(all_text: str) -> list[str]:
+    """Return deduplicated diagnostic lines from console/tail text for stdout emission."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in all_text.splitlines():
+        if any(k in line for k in DIAG_LINE_SUBSTRINGS) and line not in seen:
+            seen.add(line)
+            out.append(line)
+    return out
+
+
 def round_png_path(capture_png: Path, round_num: int) -> Path:
     suffix = capture_png.suffix or ".png"
     return capture_png.with_name(f"{capture_png.stem}.round{round_num}{suffix}")
@@ -4251,6 +4289,11 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 xvfb_proc.kill()
                 xvfb_proc.wait()
         if log_f is not None:
+            console_set = set(console_lines)
+            for tail_ln in (tail_text or "").splitlines():
+                if "EXPLORER_STAGE=" in tail_ln and tail_ln not in console_set:
+                    log_f.write(tail_ln + "\n")
+                    console_set.add(tail_ln)
             if args.gpu_trace and len(gpu_trace_lines) > 80:
                 log_f.write(
                     f"GPU_TRACE_LIVE_SUMMARY: total={len(gpu_trace_lines)} printed=80 truncated={len(gpu_trace_lines) - 80}\n"
@@ -4260,15 +4303,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         server.shutdown()
 
     all_text = "\n".join(console_lines) + "\n" + tail_text
-    seen: set[str] = set()
-    diag_keys = (
-        "DXVK_", "DX9_", "DX11_", "[fex-vk", "[fex-thr]", "[fex-sample]", "[fex-slow-sys]", "[fex-mmap",
-        "[vulkan-webgpu]", "[fex-webgpu]", "[fex-gpu-worker]", "[TID", "loaddll", "DXVK_RUNNER_", "err:", "warn:", "info:", "debug:", "::vm-test::",
-    )
-    for line in all_text.splitlines():
-        if any(k in line for k in diag_keys) and line not in seen:
-            seen.add(line)
-            print(line, flush=True)
+    for line in extract_diag_lines(all_text):
+        print(line, flush=True)
 
     app_exit = None
     m_exit = re.findall(r"DXVK_APP_EXIT=(-?\d+)", all_text)
