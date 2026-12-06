@@ -4,6 +4,7 @@
 namespace FEXCore::CPU {
 void AddWasmRuntimeImports(BatchModuleCodeManager::Config& Config) {
   using CodeEmitter::ValType;
+  Config.FunctionImports.reserve(Config.FunctionImports.size() + 28);
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmResolveTailTarget"},
                                     {{ValType::I64}, {ValType::I64}}});
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmValidateCodeBytes"},
