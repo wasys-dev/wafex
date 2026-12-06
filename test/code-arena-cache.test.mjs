@@ -946,7 +946,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     const syncedRunner = fs.readFileSync(path.join(runtimeDir, "fex-browser-runner.html"), "utf8");
     assert.match(syncedRunner, /probeCodeCache\(2,\s*"prewarm"\)/);
     assert.match(syncedRunner, /probeCodeCache\(2,\s*"post-round"\)/);
-    assert.match(syncedRunner, /maxEntries:\s*32768/);
+    assert.match(syncedRunner, /maxEntries:\s*40960/);
     const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
     assert.match(workerAfter, /createPersistentCodeCache/);
     assert.match(workerAfter, /void get_shared_code_cache\(\);/);
@@ -1324,7 +1324,7 @@ test("PersistentCodeCache close() synchronously submits remaining < 64 queuedWri
 test("PersistentCodeCache Round 1 -> Round 2 hydration skips already-compiled keys and runner probeCodeCache matches worker budget", async () => {
   const fs = await import("node:fs");
   const runnerHtml = fs.readFileSync(new URL("./fex-browser-runner.html", import.meta.url), "utf8");
-  assert.match(runnerHtml, /dbName:\s*"fex-wasm-code-cache"[\s\S]*maxEntries:\s*32768[\s\S]*maxTotalBytes:\s*256 \* 1024 \* 1024/);
+  assert.match(runnerHtml, /dbName:\s*"fex-wasm-code-cache"[\s\S]*maxEntries:\s*40960[\s\S]*maxTotalBytes:\s*320 \* 1024 \* 1024/);
   assert.match(runnerHtml, /probeCodeCache\(1,\s*"prewarm"\)[\s\S]*probeCodeCache\(1,\s*"post-round"\)[\s\S]*probeCodeCache\(2,\s*"prewarm"\)[\s\S]*probeCodeCache\(2,\s*"post-round"\)/);
 
   const m1 = makeWasm64Module(91n);
@@ -2020,13 +2020,13 @@ test("PersistentCodeCache defaults maxEntries to 16384 and avoids eviction thras
   };
 
   try {
-    // Default maxEntries must be 32768; 2500 distinct blocks fit with 0 evictions under 256 MiB
+    // Default maxEntries must be 40960; 2500 distinct blocks fit with 0 evictions under 320 MiB
     const c1 = createPersistentCodeCache({
       dbName: "w143-16k-entries",
-      maxTotalBytes: 256 * 1024 * 1024,
+      maxTotalBytes: 320 * 1024 * 1024,
       compileModule: (bytes) => ({ len: bytes.byteLength }),
     });
-    assert.equal(c1.getStats().maxEntries, 32768);
+    assert.equal(c1.getStats().maxEntries, 40960);
     await c1.ready;
 
     const blocks = Array.from({ length: 2500 }, (_, i) =>
@@ -3194,8 +3194,8 @@ test("PersistentCodeCache releases retainedBytes when dropping pending puts unde
   }
 });
 
-test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero duplicate puts at 32768 / 256 MiB defaults", async () => {
-  const totalRows = 32800;
+test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero duplicate puts at 40960 / 320 MiB defaults", async () => {
+  const totalRows = 41000;
   const blocks = Array.from({ length: totalRows }, (_, i) =>
     new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]),
   );
@@ -3246,33 +3246,33 @@ test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero dup
   };
 
   try {
-    // 1. Prewarm probe (like fex-browser-runner.html) cleans excess > 32768 rows cleanly
+    // 1. Prewarm probe (like fex-browser-runner.html) cleans excess > 40960 rows cleanly
     const prewarm = createPersistentCodeCache({
       dbName: "w156-24k-scale",
-      maxTotalBytes: 256 * 1024 * 1024,
+      maxTotalBytes: 320 * 1024 * 1024,
       onPersist,
       compileModule: (bytes) => ({ len: bytes.byteLength }),
     });
     await prewarm.ready;
     await prewarm.close();
-    assert.equal(prewarm.getStats().maxEntries, 32768);
-    assert.equal(prewarm.getStats().hydratedEntries, 32768);
-    assert.equal(prewarm.getStats().evictions, totalRows - 32768);
-    assert.equal(deleteCount, totalRows - 32768);
-    assert.equal(store.size, 32768);
+    assert.equal(prewarm.getStats().maxEntries, 40960);
+    assert.equal(prewarm.getStats().hydratedEntries, 40960);
+    assert.equal(prewarm.getStats().evictions, totalRows - 40960);
+    assert.equal(deleteCount, totalRows - 40960);
+    assert.equal(store.size, 40960);
 
-    // 2. Live worker hydrates 32768 entries lazily with 0 duplicate puts and 0 upfront compiles
+    // 2. Live worker hydrates 40960 entries lazily with 0 duplicate puts and 0 upfront compiles
     const live = createPersistentCodeCache({
       dbName: "w156-24k-scale",
-      maxTotalBytes: 256 * 1024 * 1024,
+      maxTotalBytes: 320 * 1024 * 1024,
       onPersist,
       compileModule: (bytes) => ({ len: bytes.byteLength }),
     });
     await live.ready;
     const sBefore = live.getStats();
-    assert.equal(sBefore.hydratedEntries, 32768);
+    assert.equal(sBefore.hydratedEntries, 40960);
     assert.equal(sBefore.lazyMaterializations, 0);
-    assert.equal(sBefore.retainedBytes, 32768 * 10);
+    assert.equal(sBefore.retainedBytes, 40960 * 10);
 
     // Hit newest block -> lazyMaterializations === 1, zero duplicate put
     assert.deepEqual(live.getOrCompile(blocks[totalRows - 1]), { len: 10 });
@@ -3281,7 +3281,7 @@ test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero dup
     assert.equal(sAfter.hits, 1);
     assert.equal(sAfter.misses, 0);
     assert.equal(sAfter.lazyMaterializations, 1);
-    assert.equal(sAfter.retainedBytes, 32767 * 10);
+    assert.equal(sAfter.retainedBytes, 40959 * 10);
     assert.equal(putCount, 0);
     await live.close();
   } finally {
