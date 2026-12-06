@@ -1282,6 +1282,23 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 text=True,
             )
             self.assertIn('"UseXVidMode"="N"', cat_reg.stdout)
+            self.assertIn('"UsePrimarySelection"="N"', cat_reg.stdout)
+            self.assertIn('"MinAnimate"="0"', cat_reg.stdout)
+
+    def test_disable_heavy_autostart_services_covers_schedule_bus_and_network_services(self) -> None:
+        sample_sys = (
+            '[System\\\\CurrentControlSet\\\\Services\\\\Schedule] 1796350525\n"Start"=dword:00000002\n'
+            '[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003\n'
+            '[System\\\\CurrentControlSet\\\\Services\\\\wineusb] 1796350525\n"Start"=dword:00000003\n'
+            '[System\\\\CurrentControlSet\\\\Services\\\\mountmgr] 1796350525\n"Start"=dword:00000002\n'
+            '[System\\\\CurrentControlSet\\\\Services\\\\eventlog] 1796350525\n"Start"=dword:00000002\n'
+            '[System\\\\CurrentControlSet\\\\Services\\\\nsiproxy] 1796350525\n"Start"=dword:00000002\n'
+            '[System\\\\CurrentControlSet\\\\Services\\\\CustomSvc] 1796350525\n"Start"=dword:00000002\n'
+        )
+        updated, count = MOD.disable_heavy_autostart_services_text(sample_sys)
+        self.assertEqual(count, 6)
+        self.assertEqual(updated.count('"Start"=dword:00000004'), 6)
+        self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\CustomSvc] 1796350525\n"Start"=dword:00000002', updated)
 
 
 if __name__ == "__main__":
