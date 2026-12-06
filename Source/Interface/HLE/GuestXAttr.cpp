@@ -145,6 +145,9 @@ uint64_t FDGetXAttr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestN
   if (NameError != 0) {
     return ErrorResult(NameError);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
 
   return ReadXAttr(Frame, GuestValue, Size, XATTR_SIZE_MAX,
                    [&Operation, FD, &HostName](void* Buffer, std::size_t Amount) {

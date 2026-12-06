@@ -76,6 +76,16 @@ const void* GuestPointer(std::uint64_t Address) noexcept {
   return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address));
 }
 
+bool GuestRangeFits(std::uint64_t Address, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max()) {
+    return false;
+  }
+  return Size - 1 <= std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(Address);
+}
+
 std::uint64_t HostPointer(const void* Pointer) noexcept {
   return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Pointer));
 }
@@ -90,7 +100,8 @@ template<std::size_t GuestSize, std::size_t HostSize = GuestSize>
 std::uint64_t InputCommand(std::uint32_t FD, std::uint32_t Command, std::uint32_t ID, std::uint64_t GuestArgument) noexcept {
   static_assert(GuestSize <= HostSize);
   alignas(8) std::array<std::byte, HostSize> Buffer {};
-  const bool CopyFailed = FEXWasmCopyFromUser(Buffer.data(), GuestPointer(GuestArgument), GuestSize) != 0;
+  const bool CopyFailed =
+    !GuestRangeFits(GuestArgument, GuestSize) || FEXWasmCopyFromUser(Buffer.data(), GuestPointer(GuestArgument), GuestSize) != 0;
   const void* HostArgument = CopyFailed ? reinterpret_cast<const void*>(std::numeric_limits<std::uintptr_t>::max()) : Buffer.data();
 
   // Preserve quotactl_fd's fd/type/mount/permission checks. For a bad guest
@@ -108,7 +119,8 @@ std::uint64_t OutputCommand(std::uint32_t FD, std::uint32_t Command, std::uint32
     return Result;
   }
 
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), Buffer.data(), GuestSize) != 0) {
+  if (!GuestRangeFits(GuestArgument, GuestSize) ||
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), Buffer.data(), GuestSize) != 0) {
     return ErrorResult(EFAULT);
   }
   return Result;

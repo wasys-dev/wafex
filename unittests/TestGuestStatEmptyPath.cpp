@@ -183,6 +183,29 @@ int main() {
            std::string::npos);
     assert(UtimensSrc.find("Address == 0 || Address > UINTPTR_MAX || sizeof(GuestTimes) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(Address)") !=
            std::string::npos);
+
+    // 10. Verify FDGetXAttr FD < 0 guard and GuestBpf/GuestLSM/GuestQuota/GuestSyslog hardening.
+    const auto FDGetPos = XAttrSrc.find("FDGetXAttr(");
+    assert(FDGetPos != std::string::npos);
+    assert(XAttrSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }", FDGetPos) != std::string::npos);
+
+    const std::string BpfSrc = ReadText("Source/Interface/HLE/GuestBpf.cpp");
+    assert(BpfSrc.find("long DuplicateGuestFD(std::int32_t GuestFD)") != std::string::npos);
+    assert(BpfSrc.find("if (GuestFD < 0) {\n    return -EBADF;\n  }") != std::string::npos);
+    assert(BpfSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string LSMSrc = ReadText("Source/Interface/HLE/GuestLSM.cpp");
+    assert(LSMSrc.find("ValidGuestRange(std::uint64_t Address, std::size_t Size)") != std::string::npos);
+    assert(LSMSrc.find("if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max())") != std::string::npos);
+    assert(LSMSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string QuotaSrc = ReadText("Source/Interface/HLE/GuestQuota.cpp");
+    assert(QuotaSrc.find("GuestRangeFits(std::uint64_t Address, std::size_t Size)") != std::string::npos);
+    assert(QuotaSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string SyslogSrc = ReadText("Source/Interface/HLE/GuestSyslog.cpp");
+    assert(SyslogSrc.find("IsGuestTaskRange(std::uint64_t Address, std::size_t Size, std::uint64_t Limit)") != std::string::npos);
+    assert(SyslogSrc.find("errno = 0;") != std::string::npos);
   }
 
   ::close(FD);

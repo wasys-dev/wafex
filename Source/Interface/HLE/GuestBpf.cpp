@@ -171,6 +171,18 @@ long RawBpf(std::int32_t Command, const void* Attribute, std::uint32_t AttrSize)
   return FinishSyscall(Result);
 }
 
+long DuplicateGuestFD(std::int32_t GuestFD) noexcept {
+  if (GuestFD < 0) {
+    return -EBADF;
+  }
+  errno = 0;
+  const int DuplicatedFD = ::fcntl(GuestFD, F_DUPFD_CLOEXEC, 0);
+  if (DuplicatedFD < 0) {
+    return -(errno != 0 ? errno : EIO);
+  }
+  return DuplicatedFD;
+}
+
 bool IsNumericallyValidGuestRange(std::uint64_t Base, std::uint64_t Length, std::uint32_t GuestWordBits) noexcept {
   if (GuestWordBits == GuestWordBits32) {
     return Base < GuestAddressLimit32 && Length <= GuestAddressLimit32 - Base;
@@ -937,10 +949,11 @@ long HandleProgramTestRun(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
   }
 
   const std::int32_t GuestProgramFD = std::bit_cast<std::int32_t>(OriginalTest.prog_fd);
-  const int DuplicatedFD = ::fcntl(GuestProgramFD, F_DUPFD_CLOEXEC, 0);
-  if (DuplicatedFD < 0) {
-    return -(errno != 0 ? errno : EIO);
+  const long DuplicatedResult = DuplicateGuestFD(GuestProgramFD);
+  if (DuplicatedResult < 0) {
+    return DuplicatedResult;
   }
+  const int DuplicatedFD = static_cast<int>(DuplicatedResult);
   ScopedFD ProgramFD {DuplicatedFD};
 
   struct bpf_prog_info ProgramInfo {};
@@ -1661,9 +1674,9 @@ long HandleObjectGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   std::memcpy(&OriginalAttribute, Captured.Attribute, sizeof(OriginalAttribute));
 
   const std::int32_t GuestFD = std::bit_cast<std::int32_t>(OriginalAttribute.info.bpf_fd);
-  const int DuplicatedFD = ::fcntl(GuestFD, F_DUPFD_CLOEXEC, 0);
+  const int DuplicatedFD = static_cast<int>(DuplicateGuestFD(GuestFD));
   if (DuplicatedFD < 0) {
-    return -(errno != 0 ? errno : EIO);
+    return DuplicatedFD;
   }
   ScopedFD ObjectFD {DuplicatedFD};
 
@@ -1813,9 +1826,9 @@ long HandleMapFreeze(CapturedAttribute& Captured) noexcept {
   // Keep the same map object stable from descriptor capture through the one
   // real freeze operation. The kernel remains authoritative for permissions,
   // map type, and the map's current state.
-  const int DuplicatedFD = ::fcntl(GuestFD, F_DUPFD_CLOEXEC, 0);
+  const int DuplicatedFD = static_cast<int>(DuplicateGuestFD(GuestFD));
   if (DuplicatedFD < 0) {
-    return -(errno != 0 ? errno : EIO);
+    return DuplicatedFD;
   }
   ScopedFD MapFD {DuplicatedFD};
 
@@ -1906,9 +1919,9 @@ long HandleElementCommand(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Comm
   const std::int32_t GuestFD = std::bit_cast<std::int32_t>(OriginalAttribute.map_fd);
   // Retain a duplicate for the metadata query and final operation so
   // close/reuse of the guest descriptor cannot change the object midway.
-  const int DuplicatedFD = ::fcntl(GuestFD, F_DUPFD_CLOEXEC, 0);
+  const int DuplicatedFD = static_cast<int>(DuplicateGuestFD(GuestFD));
   if (DuplicatedFD < 0) {
-    return -(errno != 0 ? errno : EIO);
+    return DuplicatedFD;
   }
   ScopedFD MapFD {DuplicatedFD};
 
@@ -2058,9 +2071,9 @@ long HandleLookupBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   std::memcpy(&OriginalAttribute, Captured.Attribute, sizeof(OriginalAttribute));
 
   const std::int32_t GuestFD = std::bit_cast<std::int32_t>(OriginalAttribute.batch.map_fd);
-  const int DuplicatedFD = ::fcntl(GuestFD, F_DUPFD_CLOEXEC, 0);
+  const int DuplicatedFD = static_cast<int>(DuplicateGuestFD(GuestFD));
   if (DuplicatedFD < 0) {
-    return -(errno != 0 ? errno : EIO);
+    return DuplicatedFD;
   }
   ScopedFD MapFD {DuplicatedFD};
 
@@ -2239,9 +2252,9 @@ long HandleUpdateBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   std::memcpy(&OriginalAttribute, Captured.Attribute, sizeof(OriginalAttribute));
 
   const std::int32_t GuestFD = std::bit_cast<std::int32_t>(OriginalAttribute.batch.map_fd);
-  const int DuplicatedFD = ::fcntl(GuestFD, F_DUPFD_CLOEXEC, 0);
+  const int DuplicatedFD = static_cast<int>(DuplicateGuestFD(GuestFD));
   if (DuplicatedFD < 0) {
-    return -(errno != 0 ? errno : EIO);
+    return DuplicatedFD;
   }
   ScopedFD MapFD {DuplicatedFD};
 
@@ -2393,9 +2406,9 @@ long HandleDeleteBatchCommand(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   std::memcpy(&OriginalAttribute, Captured.Attribute, sizeof(OriginalAttribute));
 
   const std::int32_t GuestFD = std::bit_cast<std::int32_t>(OriginalAttribute.batch.map_fd);
-  const int DuplicatedFD = ::fcntl(GuestFD, F_DUPFD_CLOEXEC, 0);
+  const int DuplicatedFD = static_cast<int>(DuplicateGuestFD(GuestFD));
   if (DuplicatedFD < 0) {
-    return -(errno != 0 ? errno : EIO);
+    return DuplicatedFD;
   }
   ScopedFD MapFD {DuplicatedFD};
 
