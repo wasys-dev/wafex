@@ -57,6 +57,9 @@ bool ValidateMappedGuestRangeLocked(FEXCore::CPU::WasmGuestAddressSpace* Address
                                     uint32_t RequiredProtection, const FEXCore::CPU::WasmGuestMemoryGuard& Guard,
                                     bool AllowAuxiliaryRead, bool AllowAuxiliaryWrite) noexcept {
   const uint64_t TotalSize = static_cast<uint64_t>(Size);
+  if (TotalSize > UINT64_MAX - Address) {
+    return false;
+  }
   const auto Check = AddressSpace->CheckLocked(Address, TotalSize, RequiredProtection, Guard);
   if (Check.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None) {
     return false;
@@ -137,6 +140,9 @@ int ValidateGuestRangeLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Addre
 int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDirection Direction) {
   if (Size == 0) {
     return 0;
+  }
+  if (Dest == nullptr || Src == nullptr) {
+    return EFAULT;
   }
 
   FEXCore::Core::CpuStateFrame* Frame = nullptr;

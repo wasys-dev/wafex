@@ -118,6 +118,9 @@ std::uint64_t WasmInitializeGuestProtection(FEXCore::Context::Context* Context, 
 void WasmTrackGuestVirtualPage(FEXCore::Context::Context* Context, SyscallHandler* Handler,
                                FEXCore::Core::InternalThreadState* Thread, std::uint64_t Address,
                                std::uint64_t Length, int Protection) {
+  if (Context == nullptr || Handler == nullptr) {
+    return;
+  }
   static_assert(FEXCore::CPU::WasmGuestAddressSpace::Read == PROT_READ);
   static_assert(FEXCore::CPU::WasmGuestAddressSpace::Write == PROT_WRITE);
   static_assert(FEXCore::CPU::WasmGuestAddressSpace::Execute == PROT_EXEC);
