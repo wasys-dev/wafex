@@ -1882,3 +1882,78 @@ test("PersistentCodeCache backs off and stops redundant zero-hit rehydrate attem
 
   await cache.close();
 });
+
+test("PersistentCodeCache Round 2 warm start at 26000 entries hydrates with 0 evictions and enforces 8192 idle resident floor", async () => {
+  const N = 26000;
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const enc = new TextEncoder();
+  const rows = [];
+  let totalBytes = 16;
+  for (let i = 0; i < N; i++) {
+    const bytes = makeMod(i);
+    const hashBytes = enc.encode(hashWasmBytes(bytes));
+    rows.push({ hashBytes, bytes });
+    totalBytes = (totalBytes + 12 + hashBytes.byteLength + bytes.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, N, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of rows) {
+    dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.bytes.byteLength, true);
+    off += 12;
+    u8.set(r.hashBytes, off);
+    off += r.hashBytes.byteLength;
+    u8.set(r.bytes, off);
+    off = (off + r.bytes.byteLength + 3) & ~3;
+  }
+
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: N }),
+    now: () => fakeNow,
+  });
+  await cache.ready;
+
+  const stReady = cache.getStats();
+  assert.equal(stReady.maxEntries, 32768);
+  assert.equal(stReady.entries, N);
+  assert.equal(stReady.hydratedEntries, N);
+  assert.equal(stReady.evictions, 0);
+  assert.equal(stReady.lazyMaterializations, 0);
+
+  // Materialize 8250 modules (> 8192 resident floor); hit module 0 twice so it stays hot.
+  cache.getOrCompile(rows[0].bytes);
+  cache.getOrCompile(rows[0].bytes);
+  for (let i = 1; i < 8250; i++) {
+    cache.getOrCompile(rows[i].bytes);
+  }
+  assert.equal(cache.getStats().lazyMaterializations, 8250);
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
+
+  // Advance past default 300s idleModuleEvictMs and trigger maybeCheckIdleModules (every 64 accesses).
+  fakeNow += 310_000;
+  for (let i = 0; i < 64; i++) {
+    cache.getOrCompile(rows[1].bytes);
+  }
+  const stSwept = cache.getStats();
+  assert.equal(stSwept.gcStats.idleModuleDrops, 8250 - 8192);
+
+  // Hot module 0 remained resident (no extra lazyMaterializations).
+  const matsBefore = stSwept.lazyMaterializations;
+  cache.getOrCompile(rows[0].bytes);
+  assert.equal(cache.getStats().lazyMaterializations, matsBefore);
+
+  await cache.close();
+});
