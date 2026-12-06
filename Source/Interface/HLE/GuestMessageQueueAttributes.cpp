@@ -64,7 +64,7 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
+  if (GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
@@ -75,7 +75,7 @@ bool CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
+  if (GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
@@ -88,6 +88,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqGetsetattr64(FEXCo
                                                                             std::uint64_t GuestOldAttr) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
+  }
+  if (FD < 0 && GuestNewAttr == 0) {
+    return ErrorResult(EBADF);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
@@ -121,6 +124,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqGetsetattr32(FEXCo
                                                                             std::uint64_t GuestOldAttr) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
+  }
+  if (FD < 0 && GuestNewAttr == 0) {
+    return ErrorResult(EBADF);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 

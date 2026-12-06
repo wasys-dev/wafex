@@ -87,7 +87,7 @@ bool IsValidGuestRange(std::uint64_t Address, std::size_t Size, GuestMessageABI 
   if (Size == 0) {
     return true;
   }
-  if (Size - 1 > std::numeric_limits<std::uint64_t>::max() - Address) {
+  if (Address == 0 || Size - 1 > std::numeric_limits<std::uint64_t>::max() - Address) {
     return false;
   }
   if (ABI == GuestMessageABI::X86_32) {

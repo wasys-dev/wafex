@@ -635,6 +635,24 @@ int main() {
     assert(CwdSrc.find("GuestBuffer == 0 || GuestBuffer > MaxAddress || CopySize > MaxAddress - GuestBuffer") !=
            std::string::npos);
     assert(CwdSrc.find("errno = 0;") != std::string::npos);
+
+    // 28. GuestMessageQueue, GuestMessageQueueAttributes, GuestMessageQueueNotify, and GuestSysVMessage guards.
+    const std::string MqSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageQueue.cpp");
+    assert(MqSrc.find("if (GuestAddress == 0) {\n    return NameCopyResult::Fault;") != std::string::npos);
+    assert(MqSrc.find("if (Result < 0 || static_cast<std::uint64_t>(Result) > MessageCapacity)") != std::string::npos);
+    assert(MqSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
+
+    const std::string MqAttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageQueueAttributes.cpp");
+    assert(MqAttrSrc.find("if (FD < 0 && GuestNewAttr == 0) {\n    return ErrorResult(EBADF);") != std::string::npos);
+    assert(MqAttrSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
+
+    const std::string MqNotifySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageQueueNotify.cpp");
+    assert(MqNotifySrc.find("if (FD < 0 && GuestEvent == 0) {\n    return ErrorResult(EBADF);") != std::string::npos);
+    assert(MqNotifySrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
+
+    const std::string SysVMsgSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSysVMessage.cpp");
+    assert(SysVMsgSrc.find("if (Address == 0 || Size - 1 > std::numeric_limits<std::uint64_t>::max() - Address)") !=
+           std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.
