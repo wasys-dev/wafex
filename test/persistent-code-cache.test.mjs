@@ -2370,3 +2370,53 @@ test("PersistentCodeCache keeps exact counts across interleaved 7500 sharedModul
   assert.equal(st.entries, 0);
   assert.equal(st.retainedBytes, 0);
 });
+
+test("PersistentCodeCache gcIdleModules drops only cold modules above 8192 floor while retaining sharedModuleHits across 350s", async () => {
+  const SHARED_N = 8400;
+  const COLD_N = 200;
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const sharedBytes = [];
+  const compiledModules = [];
+  for (let i = 0; i < SHARED_N; i++) {
+    const bytes = makeMod(i);
+    sharedBytes.push(bytes);
+    compiledModules.push([hashWasmBytes(bytes), { shared: true, idx: i }]);
+  }
+
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    compileModule: (bytes) => ({ compiled: true, len: bytes.byteLength }),
+    hydrateFromHost: async () => ({ compiledModules }),
+    now: () => fakeNow,
+  });
+  await cache.ready;
+
+  // Compile 200 cold modules (hits = 1, !fromSharedModule) -> total 8600 resident (> 8192 floor)
+  for (let i = 0; i < COLD_N; i++) {
+    cache.getOrCompile(makeMod(50000 + i));
+  }
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
+
+  // Advance 350s (> 300s cold threshold, < 1200s 4x shared grace) and trigger sweep (64 accesses)
+  fakeNow += 350_000;
+  for (let i = 0; i < 64; i++) {
+    cache.getOrCompile(sharedBytes[0]);
+  }
+
+  // Only the 200 cold modules are dropped; all 8400 shared modules stay resident
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, COLD_N);
+
+  for (let i = 0; i < SHARED_N; i++) {
+    assert.ok(cache.getOrCompile(sharedBytes[i]));
+  }
+  const st = cache.getStats();
+  assert.equal(st.sharedModuleHits, 64 + SHARED_N);
+  assert.equal(st.lazyMaterializations, 0);
+  assert.equal(st.misses, COLD_N);
+
+  await cache.close();
+});
