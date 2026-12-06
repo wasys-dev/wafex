@@ -1111,6 +1111,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     explorer_ready_ts_s: float | None = None
     explorer_ready_reason: str | None = None
     explorer_stage_dt_ms: dict[str, int] = {}
+    explorer_stage_dt_ms_by_round: dict[str, dict[str, int]] = {}
+    first_explorer_s: float | None = None
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -1122,6 +1124,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 xwayland_ready_ts_s = ts_s
         if m := RE_EXPLORER.search(line):
             stages["explorer_s"] = float(m.group(2))
+            if first_explorer_s is None:
+                first_explorer_s = float(m.group(2))
             if explorer_ready_ts_s is None and ts_s is not None:
                 explorer_ready_ts_s = ts_s
             exp_kv = parse_kv_fields(m.group(1))
@@ -1137,6 +1141,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             es_name = m.group(1)
             es_dt_ms = int(m.group(2))
             explorer_stage_dt_ms.setdefault(es_name, es_dt_ms)
+            if rm_es := re.match(r"^(?:\[\+\s*[0-9.]+s\]\s*)?Round\s+(\d+):\s*", line.lstrip()):
+                explorer_stage_dt_ms_by_round.setdefault(rm_es.group(1), {}).setdefault(es_name, es_dt_ms)
             if ts_s is not None:
                 if es_name == "rpcss" and explorer_rpcss_ts_s is None:
                     explorer_rpcss_ts_s = ts_s
@@ -3225,8 +3231,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         dl_to_ready = _diff_s(explorer_desktop_loop_ts_s, explorer_ready_ts_s)
         if dl_to_ready is None and "desktop_loop" in explorer_stage_dt_ms and "ready" in explorer_stage_dt_ms:
             dl_to_ready = round((explorer_stage_dt_ms["ready"] - explorer_stage_dt_ms["desktop_loop"]) / 1000.0, 3)
-        if dl_to_ready is None and "desktop_loop" in explorer_stage_dt_ms and stages["explorer_s"] is not None:
-            dl_to_ready = round(stages["explorer_s"] - explorer_stage_dt_ms["desktop_loop"] / 1000.0, 3)
+        eff_exp_s = first_explorer_s if first_explorer_s is not None else stages["explorer_s"]
+        if dl_to_ready is None and "desktop_loop" in explorer_stage_dt_ms and eff_exp_s is not None:
+            dl_to_ready = round(eff_exp_s - explorer_stage_dt_ms["desktop_loop"] / 1000.0, 3)
 
         explorer_stages_summary = {
             "xwayland_s": stages["xwayland_s"],
@@ -3234,6 +3241,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "explorer_s": stages["explorer_s"],
             "explorer_reason": explorer_ready_reason,
             "stage_dt_ms": explorer_stage_dt_ms or None,
+            "stage_dt_ms_by_round": explorer_stage_dt_ms_by_round or None,
             "timestamps_s": {
                 "xwayland": xwayland_ready_ts_s,
                 "wineserver": wineserver_ready_ts_s,
@@ -4714,6 +4722,12 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         if isinstance(es.get("stage_dt_ms"), dict):
             sd_parts = [f"{k}={v}ms" for k, v in es["stage_dt_ms"].items()]
             lines.append(f"- stage_dt_ms: `{', '.join(sd_parts)}`")
+        if isinstance(es.get("stage_dt_ms_by_round"), dict) and len(es["stage_dt_ms_by_round"]) >= 2:
+            r_parts = [
+                f"Round {rk}({', '.join(f'{sk}={sv}ms' for sk, sv in rv.items())})"
+                for rk, rv in sorted(es["stage_dt_ms_by_round"].items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)
+            ]
+            lines.append(f"- stage_dt_ms_by_round: `{'; '.join(r_parts)}`")
         if any(ts_m.get(k) is not None for k in ("explorer_rpcss", "display_settings", "work_area", "desktop_loop")):
             lines.append(
                 f"- timestamps_s: xwayland=`{ts_m.get('xwayland')}`, wineserver=`{ts_m.get('wineserver')}`, "

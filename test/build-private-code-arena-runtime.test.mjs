@@ -1713,15 +1713,33 @@ const active_generated_code_retires = new Set();
       'switch (message.type) {\n                        case "code_cache_stats": {\n                            break;\n                        }\n                    }\n',
     );
 
+    const runtimeSub = path.join(runtimeDir, "runtime");
+    fs.mkdirSync(runtimeSub, { recursive: true });
+    fs.writeFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "<html>stale 24576</html>", "utf8");
+    fs.writeFileSync(
+      path.join(runtimeDir, "private-code-arena-build.json"),
+      JSON.stringify({ codeCacheMaxEntries: 24576, codeCacheMaxTotalBytes: 192 * 1024 * 1024 }, null, 2) + "\n",
+      "utf8",
+    );
+
     const first = JSON.parse(
       execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
     );
     assert.equal(first.ok, true);
     assert.equal(first.indexPatched, true);
     assert.equal(first.workerPatched, true);
+    assert.equal(first.runnerSynced, true);
+    assert.equal(first.manifestUpdated, true);
     assert.ok(first.copiedFiles.includes(path.join(arenaDir, "PersistentCodeCache.js")));
     assert.ok(first.copiedFiles.includes(path.join(gpuDir, "GpuImports.js")));
+    assert.ok(first.copiedFiles.includes(path.join(runtimeSub, "fex-browser-runner.html")));
     assert.ok(first.checkedFiles >= 9);
+    const runnerAfter = fs.readFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "utf8");
+    assert.match(runnerAfter, /maxEntries:\s*32768/);
+    assert.match(runnerAfter, /maxTotalBytes:\s*256 \* 1024 \* 1024/);
+    const manifestAfter = JSON.parse(fs.readFileSync(path.join(runtimeDir, "private-code-arena-build.json"), "utf8"));
+    assert.equal(manifestAfter.codeCacheMaxEntries, 32768);
+    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 256 * 1024 * 1024);
 
     const second = JSON.parse(
       execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
@@ -1729,6 +1747,8 @@ const active_generated_code_retires = new Set();
     assert.equal(second.ok, true);
     assert.equal(second.indexPatched, false);
     assert.equal(second.workerPatched, false);
+    assert.equal(second.runnerSynced, false);
+    assert.equal(second.manifestUpdated, false);
     assert.deepEqual(second.copiedFiles, []);
     assert.equal(second.checkedFiles, first.checkedFiles);
   } finally {

@@ -2309,6 +2309,23 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             },
         )
 
+    def test_extract_milestone_lines_preserves_explorer_stage_lines(self) -> None:
+        raw = (
+            "unrelated noise\n"
+            "EXPLORER_STAGE=work_area dt_s=1.23 total_s=4.56\n"
+            "EXPLORER_STAGE=ready reason=sleep2 dt_s=2.01 total_s=6.57\n"
+            "DXVK_EXPLORER_READY=1 reason=sleep2\n"
+        )
+        milestones = MOD.extract_milestone_lines(raw, elapsed_s=12.5)
+        self.assertEqual(
+            milestones,
+            [
+                "[+  12.50s] EXPLORER_STAGE=work_area dt_s=1.23 total_s=4.56",
+                "[+  12.50s] EXPLORER_STAGE=ready reason=sleep2 dt_s=2.01 total_s=6.57",
+                "[+  12.50s] DXVK_EXPLORER_READY=1 reason=sleep2",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

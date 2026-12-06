@@ -3426,6 +3426,33 @@ def patch_runtime_dir(args):
                 copied_files.append(str(dst_file))
             check_targets.append(dst_file)
 
+    runner_src = PROJECT / "test" / "fex-browser-runner.html"
+    runtime_sub = resolved / "runtime"
+    runner_synced = False
+    if runner_src.is_file() and runtime_sub.is_dir():
+        runner_dst = runtime_sub / "fex-browser-runner.html"
+        runner_bytes = runner_src.read_bytes()
+        if not runner_dst.is_file() or runner_dst.read_bytes() != runner_bytes:
+            runner_dst.write_bytes(runner_bytes)
+            copied_files.append(str(runner_dst))
+            runner_synced = True
+
+    manifest_path = resolved / "private-code-arena-build.json"
+    manifest_updated = False
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(manifest, dict):
+            desired_manifest = {
+                "codeCacheSynced": True,
+                "codeCacheDbName": "fex-wasm-code-cache",
+                "codeCacheMaxEntries": 32768,
+                "codeCacheMaxTotalBytes": 256 * 1024 * 1024,
+            }
+            if any(manifest.get(k) != v for k, v in desired_manifest.items()):
+                manifest.update(desired_manifest)
+                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+                manifest_updated = True
+
     node_exe = shutil.which("node")
     if not node_exe:
         raise ValueError("node executable not found for --patch-runtime-dir syntax verification")
@@ -3439,6 +3466,8 @@ def patch_runtime_dir(args):
                 "runtimeDir": str(resolved),
                 "indexPatched": index_patched,
                 "workerPatched": worker_patched,
+                "runnerSynced": runner_synced,
+                "manifestUpdated": manifest_updated,
                 "copiedFiles": copied_files,
                 "checkedFiles": len(check_targets),
             },

@@ -500,6 +500,7 @@ def emit_live_gpu_backend_to_log(
     return out_line
 MILESTONE_SUBSTRINGS = (
     "DXVK_XWAYLAND_READY",
+    "EXPLORER_STAGE=",
     "DXVK_EXPLORER_READY",
     "DXVK_WINESERVER_EXITED",
     "c000007b",

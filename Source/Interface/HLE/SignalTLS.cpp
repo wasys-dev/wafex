@@ -16,6 +16,9 @@
 #include <unistd.h>
 
 namespace FEX::HLE {
+void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
+void FEXWasmInvalidateHostSignalMaskCache() noexcept;
+
 namespace {
   static_assert(sizeof(long) == sizeof(void*), "Wasm signal TLS requires word-sized syscall pointer arguments");
   static_assert(sizeof(ThreadStateObject*) == sizeof(uint64_t), "Wasm signal TLS prefix requires a 64-bit thread pointer");
@@ -31,6 +34,7 @@ namespace {
         const int Error = errno;
         ERROR_AND_DIE_FMT("Failed to block signals during Wasm signal TLS transition: errno={} ({})", Error, std::strerror(Error));
       }
+      FEXWasmInvalidateHostSignalMaskCache();
     }
 
     ScopedHostSignalMask(const ScopedHostSignalMask&) = delete;
@@ -44,6 +48,7 @@ namespace {
         ERROR_AND_DIE_FMT("Failed to restore signal mask after Wasm signal TLS transition: errno={} ({})", Error,
                           std::strerror(Error));
       }
+      FEXWasmNoteAppliedHostSignalMask(OriginalMask);
     }
 
     uint64_t OriginalMaskValue() const { return OriginalMask; }

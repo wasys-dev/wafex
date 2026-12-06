@@ -4445,6 +4445,44 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### Round 1 -> Round 2 Speedup Comparison", md)
         self.assertIn("| `win_ms` | 4000ms -> 2000ms (2.0x) | 3000ms -> 1000ms (3.0x) |", md)
 
+    def test_explorer_stage_round_prefixed_deltas_and_markdown(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: DXVK_XWAYLAND_READY=1 elapsed=2.00s",
+                    "Round 1: DXVK_WINESERVER_READY=1 elapsed=0.50s",
+                    "Round 1: EXPLORER_STAGE=rpcss dt_ms=4500",
+                    "Round 1: EXPLORER_STAGE=display_settings dt_ms=6000",
+                    "Round 1: EXPLORER_STAGE=work_area dt_ms=6500",
+                    "Round 1: EXPLORER_STAGE=desktop_loop dt_ms=7000",
+                    "Round 1: DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=8.50s",
+                    "Round 2: DXVK_XWAYLAND_READY=1 elapsed=1.00s",
+                    "Round 2: DXVK_WINESERVER_READY=1 elapsed=0.20s",
+                    "Round 2: EXPLORER_STAGE=rpcss dt_ms=1500",
+                    "Round 2: EXPLORER_STAGE=display_settings dt_ms=2000",
+                    "Round 2: EXPLORER_STAGE=work_area dt_ms=2200",
+                    "Round 2: EXPLORER_STAGE=desktop_loop dt_ms=2500",
+                    "Round 2: DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=3.00s",
+                ]
+            )
+        )
+        es = rep["explorer_stages"]
+        self.assertEqual(es["deltas_s"]["wineserver_to_rpcss"], 4.5)
+        self.assertEqual(es["deltas_s"]["rpcss_to_display_settings"], 1.5)
+        self.assertEqual(es["deltas_s"]["display_settings_to_work_area"], 0.5)
+        self.assertEqual(es["deltas_s"]["work_area_to_desktop_loop"], 0.5)
+        self.assertEqual(es["deltas_s"]["desktop_loop_to_explorer_ready"], 1.5)
+        self.assertEqual(es["stage_dt_ms_by_round"]["1"]["rpcss"], 4500)
+        self.assertEqual(es["stage_dt_ms_by_round"]["2"]["rpcss"], 1500)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Profile Bottlenecks", md)
+        self.assertIn("- explorer_stages_deltas_s:", md)
+        self.assertIn("desktop_loop_to_explorer_ready=`1.5s`", md)
+        self.assertIn("### Explorer Startup Stage Breakdown", md)
+        self.assertIn("desktop_loop->ready=`1.5`", md)
+        self.assertIn("- stage_dt_ms_by_round: `Round 1(rpcss=4500ms, display_settings=6000ms, work_area=6500ms, desktop_loop=7000ms); Round 2(rpcss=1500ms, display_settings=2000ms, work_area=2200ms, desktop_loop=2500ms)`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
