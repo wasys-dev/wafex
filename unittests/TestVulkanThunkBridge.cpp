@@ -4164,6 +4164,54 @@ int main() {
     CHECK(fex_vkResetFences(dev16, 0u, nullptr) == VK_SUCCESS);
     fex_vkDestroyFence(dev16, f16, nullptr);
 
+    // Wave 295: CreateSwapchainKHR, GetSwapchainImagesKHR, AcquireNextImageKHR, QueuePresentKHR, and Destroy* null guards.
+    VkSwapchainCreateInfoKHR scci16{};
+    scci16.minImageCount = 2u;
+    scci16.imageExtent = {64u, 64u};
+    VkSwapchainKHR swapchain16 = reinterpret_cast<VkSwapchainKHR>(0x1);
+    CHECK(fex_vkCreateSwapchainKHR(nullptr, &scci16, nullptr, &swapchain16) == VK_ERROR_INITIALIZATION_FAILED &&
+          swapchain16 == nullptr);
+    swapchain16 = reinterpret_cast<VkSwapchainKHR>(0x1);
+    CHECK(fex_vkCreateSwapchainKHR(dev16, nullptr, nullptr, &swapchain16) == VK_ERROR_INITIALIZATION_FAILED &&
+          swapchain16 == nullptr);
+    CHECK(fex_vkCreateSwapchainKHR(dev16, &scci16, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateSwapchainKHR(dev16, &scci16, nullptr, &swapchain16) == VK_SUCCESS && swapchain16 != nullptr);
+
+    uint32_t sc_cnt16 = 0u;
+    CHECK(fex_vkGetSwapchainImagesKHR(nullptr, swapchain16, &sc_cnt16, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkGetSwapchainImagesKHR(dev16, nullptr, &sc_cnt16, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkGetSwapchainImagesKHR(dev16, swapchain16, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    VkImage sc_img16 = nullptr;
+    sc_cnt16 = 1u;
+    CHECK(fex_vkGetSwapchainImagesKHR(dev16, swapchain16, &sc_cnt16, &sc_img16) == VK_INCOMPLETE && sc_cnt16 == 1u);
+
+    uint32_t acq_idx16 = 99u;
+    CHECK(fex_vkAcquireNextImageKHR(nullptr, swapchain16, 0ull, nullptr, nullptr, &acq_idx16) ==
+              VK_ERROR_INITIALIZATION_FAILED &&
+          acq_idx16 == 0u);
+    acq_idx16 = 99u;
+    CHECK(fex_vkAcquireNextImageKHR(dev16, nullptr, 0ull, nullptr, nullptr, &acq_idx16) ==
+              VK_ERROR_INITIALIZATION_FAILED &&
+          acq_idx16 == 0u);
+    CHECK(fex_vkAcquireNextImageKHR(dev16, swapchain16, 0ull, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+
+    VkSwapchainKHR null_sc16 = nullptr;
+    VkResult pres_res16 = VK_SUCCESS;
+    VkPresentInfoKHR pi16_null{};
+    pi16_null.swapchainCount = 1u;
+    pi16_null.pSwapchains = &null_sc16;
+    pi16_null.pResults = &pres_res16;
+    CHECK(fex_vkQueuePresentKHR(q16, &pi16_null) == VK_ERROR_INITIALIZATION_FAILED &&
+          pres_res16 == VK_ERROR_INITIALIZATION_FAILED);
+
+    fex_vkDestroySwapchainKHR(dev16, swapchain16, nullptr);
+    fex_vkDestroySwapchainKHR(dev16, nullptr, nullptr);
+    fex_vkDestroyBuffer(dev16, nullptr, nullptr);
+    fex_vkDestroyImage(dev16, nullptr, nullptr);
+    fex_vkDestroyFence(dev16, nullptr, nullptr);
+    fex_vkDestroySemaphore(dev16, nullptr, nullptr);
+    fex_vkDestroyDevice(nullptr, nullptr);
+
     fex_vkDestroyBuffer(dev16, buf16, nullptr);
     fex_vkFreeCommandBuffers(dev16, cp16, 1u, &cb16);
     fex_vkDestroyCommandPool(dev16, cp16, nullptr);
