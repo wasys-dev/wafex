@@ -142,7 +142,7 @@ bool IsNumericallyValidGuestRange(uint64_t Address, uint64_t Length, GuestMessag
   if (ABI == GuestMessageABI::X86_32) {
     return Address < Guest32AddressSpaceSize && Length <= Guest32AddressSpaceSize - Address;
   }
-  return Address <= UINTPTR_MAX;
+  return Address <= UINTPTR_MAX && Length <= UINTPTR_MAX - Address;
 }
 
 bool CopyFromGuestABI(void* HostBuffer, uint64_t GuestAddress, std::size_t Size, GuestMessageABI ABI) noexcept {
@@ -325,7 +325,7 @@ bool CopyFromGuest(void* HostBuffer, uint64_t GuestAddress, std::size_t Size) no
   if (Size == 0) {
     return true;
   }
-  if (!IsNumericallyValidRange(GuestAddress, Size) || GuestAddress > UINTPTR_MAX) {
+  if (!IsNumericallyValidRange(GuestAddress, Size) || GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
   return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
@@ -335,17 +335,22 @@ bool CopyToGuest(uint64_t GuestAddress, const void* HostBuffer, std::size_t Size
   if (Size == 0) {
     return true;
   }
-  if (!IsNumericallyValidRange(GuestAddress, Size) || GuestAddress > UINTPTR_MAX) {
+  if (!IsNumericallyValidRange(GuestAddress, Size) || GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
 int ValidateSocketFD(int32_t FD) noexcept {
+  if (FD < 0) {
+    return EBADF;
+  }
   int Type {};
   socklen_t Length = sizeof(Type);
+  errno = 0;
   if (::getsockopt(FD, SOL_SOCKET, SO_TYPE, &Type, &Length) < 0) {
-    return errno;
+    const int HostError = errno;
+    return HostError == 0 ? EIO : HostError;
   }
   return 0;
 }
@@ -509,9 +514,8 @@ uint64_t SendMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t G
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  const int SocketError = ValidateSocketFD(FD);
-  if (SocketError != 0) {
-    return ErrorResult(SocketError);
+  if (FD < 0) {
+    return ErrorResult(EBADF);
   }
 
   PreparedSendMessage Prepared;
@@ -521,7 +525,8 @@ uint64_t SendMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t G
   const int PrepareError =
     PrepareSendMessage(GuestMsghdrAddress, ABI, HostMessage, Prepared, SelectedTotal, StackPayload, sizeof(StackPayload));
   if (PrepareError != 0) {
-    return ErrorResult(PrepareError);
+    const int SocketError = ValidateSocketFD(FD);
+    return ErrorResult(SocketError != 0 ? SocketError : PrepareError);
   }
 
   // The SDK libc msghdr stores iovlen/controllen in 32-bit C fields even
@@ -1060,15 +1065,15 @@ uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  const int SocketError = ValidateSocketFD(FD);
-  if (SocketError != 0) {
-    return ErrorResult(SocketError);
+  if (FD < 0) {
+    return ErrorResult(EBADF);
   }
 
   PreparedReceiveMessage Prepared;
   const int PrepareError = PrepareReceiveMessage(Frame, GuestMsghdrAddress, Prepared, ABI);
   if (PrepareError != 0) {
-    return ErrorResult(PrepareError);
+    const int SocketError = ValidateSocketFD(FD);
+    return ErrorResult(SocketError != 0 ? SocketError : PrepareError);
   }
 
   // Keep the kernel ABI's full-width input capacities and returned lengths;
@@ -1124,12 +1129,12 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
   // Linux clamps sendmmsg's vector length to UIO_MAXIOV, then validates the
   // descriptor even when the resulting length is zero.
   const uint32_t MessageCount = std::min(VLen, GuestIovMax);
-  const int SocketError = ValidateSocketFD(FD);
-  if (SocketError != 0) {
-    return ErrorResult(SocketError);
+  if (FD < 0) {
+    return ErrorResult(EBADF);
   }
   if (MessageCount == 0) {
-    return 0;
+    const int SocketError = ValidateSocketFD(FD);
+    return SocketError != 0 ? ErrorResult(SocketError) : 0;
   }
 
   constexpr std::uint32_t kStackSendMessageCount = 8;
@@ -1183,7 +1188,8 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
   }
 
   if (PreparedCount == 0) {
-    return ErrorResult(PreparationError == 0 ? EFAULT : PreparationError);
+    const int SocketError = ValidateSocketFD(FD);
+    return ErrorResult(SocketError != 0 ? SocketError : (PreparationError == 0 ? EFAULT : PreparationError));
   }
 
   // The host kernel applies MSG_BATCH to all entries except its last one. If

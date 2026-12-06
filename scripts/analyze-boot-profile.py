@@ -28,6 +28,7 @@ EXPLORER_STAGE_ORDER = (
     "x11drv_init",
     "display_settings",
     "work_area",
+    "systray_init",
     "desktop_loop",
     "ready",
 )

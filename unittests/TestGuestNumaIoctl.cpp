@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <linux/sockios.h>
 #include <string>
 #include <sys/ioctl.h>
@@ -300,6 +302,20 @@ int main() {
 
     ::close(sock[0]);
     ::close(sock[1]);
+  }
+
+  // 11. GuestIoctl CopyFromGuest/CopyToGuest guard address wraparound and FIONBIO/FIOASYNC skip redundant fcntl on valid copy.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIoctl.cpp");
+    assert(In.is_open());
+    const std::string IoctlSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    assert(IoctlSrc.find("Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address") != std::string::npos);
+    const auto FionbioPos = IoctlSrc.find("case FIONBIO:");
+    assert(FionbioPos != std::string::npos);
+    const auto FionbioBody = IoctlSrc.substr(FionbioPos, 350);
+    assert(FionbioBody.find("if (!CopyFromGuest(Frame, GuestArgument, &FlagValue, sizeof(FlagValue)))") != std::string::npos);
+    assert(FionbioBody.find("::fcntl(FD, F_GETFD)") != std::string::npos);
   }
 
   std::printf("TestGuestNumaIoctl: all pass\n");

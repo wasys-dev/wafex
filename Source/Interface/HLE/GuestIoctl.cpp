@@ -192,13 +192,19 @@ bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Addre
 
 bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination,
                    std::size_t Size) noexcept {
-  return (Size == 0 || Address <= UINTPTR_MAX) &&
+  if (Size == 0) {
+    return true;
+  }
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address &&
          FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), Size) == 0;
 }
 
 bool CopyToGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, const void* HostSource,
                  std::size_t Size) noexcept {
-  return (Size == 0 || Address <= UINTPTR_MAX) &&
+  if (Size == 0) {
+    return true;
+  }
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address &&
          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), HostSource, Size) == 0;
 }
 
@@ -369,6 +375,7 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
   case IOC_FS_MEASURE_VERITY: return MeasureVerity(Frame, FD, GuestArgument);
   case FIONREAD: {
     int AvailableBytes {};
+    errno = 0;
     const int Result = ::ioctl(FD, Command, &AvailableBytes);
     if (Result == -1) {
       return ErrorResult(errno);
@@ -378,27 +385,18 @@ std::uint64_t GuestIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
     }
     return static_cast<std::uint64_t>(Result);
   }
-  case FIONBIO: {
-    errno = 0;
-    if (::fcntl(FD, F_GETFD) == -1) {
-      return ErrorResult(errno);
-    }
-    int NonBlocking {};
-    if (!CopyFromGuest(Frame, GuestArgument, &NonBlocking, sizeof(NonBlocking))) {
-      return ErrorResult(EFAULT);
-    }
-    return IoctlResult(::ioctl(FD, Command, &NonBlocking));
-  }
+  case FIONBIO:
   case FIOASYNC: {
-    errno = 0;
-    if (::fcntl(FD, F_GETFD) == -1) {
-      return ErrorResult(errno);
-    }
-    int Async {};
-    if (!CopyFromGuest(Frame, GuestArgument, &Async, sizeof(Async))) {
+    int FlagValue {};
+    if (!CopyFromGuest(Frame, GuestArgument, &FlagValue, sizeof(FlagValue))) {
+      errno = 0;
+      if (::fcntl(FD, F_GETFD) == -1) {
+        return ErrorResult(errno);
+      }
       return ErrorResult(EFAULT);
     }
-    return IoctlResult(::ioctl(FD, Command, &Async));
+    errno = 0;
+    return IoctlResult(::ioctl(FD, Command, &FlagValue));
   }
   case FIOQSIZE: {
     static_assert(sizeof(std::int64_t) == 8);
