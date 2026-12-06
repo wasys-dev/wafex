@@ -876,7 +876,7 @@ test("build-private-code-arena-runtime.py wires shared PersistentCodeCache into 
     "utf8",
   );
   assert.match(builderPy, /import\s*\{\s*createPersistentCodeCache\s*\}\s*from\s*"\.\/private-code-arena\/PersistentCodeCache\.js"/);
-  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*32768,\s*maxTotalBytes:\s*192 \* 1024 \* 1024/);
+  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*32768,\s*maxTotalBytes:\s*256 \* 1024 \* 1024/);
   assert.match(builderPy, /codeCache:\s*get_shared_code_cache\(\)/);
   assert.match(builderPy, /PersistentCodeCache\.d\.ts/);
   assert.match(builderPy, /shared_code_cache[\s\S]*cache\.close\(\)/);
@@ -956,13 +956,13 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(workerAfter, /cache\.flushSync\?\.\(\);\s*emit_code_cache_stats\(cache\)/);
     assert.match(workerAfter, /code_cache_publish_count/);
     assert.match(workerAfter, /maxEntries:\s*32768/);
-    assert.match(workerAfter, /maxTotalBytes:\s*192 \* 1024 \* 1024/);
+    assert.match(workerAfter, /maxTotalBytes:\s*256 \* 1024 \* 1024/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializations/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializeMs/);
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, "private-code-arena-build.json"), "utf8"));
     assert.equal(manifestAfter.codeCacheMaxEntries, 32768);
-    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 192 * 1024 * 1024);
+    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 256 * 1024 * 1024);
 
     // 2. Re-running is idempotent (workerPatched: false)
     const out2 = JSON.parse(
@@ -974,7 +974,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     // 2b. Older patched worker.js missing maxTotalBytes upgrades idempotently
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      workerAfter.replace(/\n\s*maxTotalBytes:\s*192 \* 1024 \* 1024,/, ""),
+      workerAfter.replace(/\n\s*maxTotalBytes:\s*256 \* 1024 \* 1024,/, ""),
       "utf8",
     );
     const outUpgrade = JSON.parse(
@@ -982,7 +982,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     );
     assert.equal(outUpgrade.ok, true);
     assert.equal(outUpgrade.workerPatched, true);
-    assert.match(fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8"), /maxTotalBytes:\s*192 \* 1024 \* 1024/);
+    assert.match(fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8"), /maxTotalBytes:\s*256 \* 1024 \* 1024/);
 
     // 2c. Older patched worker.js missing flushSync upgrades idempotently
     fs.writeFileSync(
@@ -1324,7 +1324,7 @@ test("PersistentCodeCache close() synchronously submits remaining < 64 queuedWri
 test("PersistentCodeCache Round 1 -> Round 2 hydration skips already-compiled keys and runner probeCodeCache matches worker budget", async () => {
   const fs = await import("node:fs");
   const runnerHtml = fs.readFileSync(new URL("./fex-browser-runner.html", import.meta.url), "utf8");
-  assert.match(runnerHtml, /dbName:\s*"fex-wasm-code-cache"[\s\S]*maxEntries:\s*32768[\s\S]*maxTotalBytes:\s*192 \* 1024 \* 1024/);
+  assert.match(runnerHtml, /dbName:\s*"fex-wasm-code-cache"[\s\S]*maxEntries:\s*32768[\s\S]*maxTotalBytes:\s*256 \* 1024 \* 1024/);
   assert.match(runnerHtml, /probeCodeCache\(1,\s*"prewarm"\)[\s\S]*probeCodeCache\(1,\s*"post-round"\)[\s\S]*probeCodeCache\(2,\s*"prewarm"\)[\s\S]*probeCodeCache\(2,\s*"post-round"\)/);
 
   const m1 = makeWasm64Module(91n);
@@ -2020,10 +2020,10 @@ test("PersistentCodeCache defaults maxEntries to 16384 and avoids eviction thras
   };
 
   try {
-    // Default maxEntries must be 32768; 2500 distinct blocks fit with 0 evictions under 192 MiB
+    // Default maxEntries must be 32768; 2500 distinct blocks fit with 0 evictions under 256 MiB
     const c1 = createPersistentCodeCache({
       dbName: "w143-16k-entries",
-      maxTotalBytes: 192 * 1024 * 1024,
+      maxTotalBytes: 256 * 1024 * 1024,
       compileModule: (bytes) => ({ len: bytes.byteLength }),
     });
     assert.equal(c1.getStats().maxEntries, 32768);
@@ -3194,7 +3194,7 @@ test("PersistentCodeCache releases retainedBytes when dropping pending puts unde
   }
 });
 
-test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero duplicate puts at 32768 / 192 MiB defaults", async () => {
+test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero duplicate puts at 32768 / 256 MiB defaults", async () => {
   const totalRows = 32800;
   const blocks = Array.from({ length: totalRows }, (_, i) =>
     new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]),
@@ -3249,7 +3249,7 @@ test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero dup
     // 1. Prewarm probe (like fex-browser-runner.html) cleans excess > 32768 rows cleanly
     const prewarm = createPersistentCodeCache({
       dbName: "w156-24k-scale",
-      maxTotalBytes: 192 * 1024 * 1024,
+      maxTotalBytes: 256 * 1024 * 1024,
       onPersist,
       compileModule: (bytes) => ({ len: bytes.byteLength }),
     });
@@ -3264,7 +3264,7 @@ test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero dup
     // 2. Live worker hydrates 32768 entries lazily with 0 duplicate puts and 0 upfront compiles
     const live = createPersistentCodeCache({
       dbName: "w156-24k-scale",
-      maxTotalBytes: 192 * 1024 * 1024,
+      maxTotalBytes: 256 * 1024 * 1024,
       onPersist,
       compileModule: (bytes) => ({ len: bytes.byteLength }),
     });

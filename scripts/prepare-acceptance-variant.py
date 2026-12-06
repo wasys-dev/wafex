@@ -113,6 +113,7 @@ HEAVY_AUTOSTART_SERVICES = {
     "wersvc",
     "lanmanserver",
     "lanmanworkstation",
+    "themes",
 }
 _SERVICE_SECTION_RE = re.compile(
     r"^\[System\\\\(?:CurrentControlSet|ControlSet001)\\\\Services\\\\([^\\\]]+)\]",
@@ -1866,7 +1867,14 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "Wallpaper", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "CursorBlinkRate", "-1")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop\\\\WindowMetrics]", "MinAnimate", "0")
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\ThemeManager]",
+                        "ThemeActive",
+                        "0",
+                    )
                     reg_changed = True
                 if fast_fontconfig:
                     updated_reg, user_font_removed = prune_wine_registry_fonts_text(

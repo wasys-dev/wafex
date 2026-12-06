@@ -290,10 +290,11 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
     const uint64_t ActionMask = GuestAction.sa_mask.Val | ((GuestAction.sa_flags & SA_NODEFER) ? 0 : Bit);
     const uint64_t ResumeGuestMask =
       MustDefer ? (Thread->SignalInfo.CurrentSignalMask.Val | ActionMask) : Thread->SignalInfo.CurrentSignalMask.Val;
-    SetContextSignalMask(Context, GetWasmHostSignalMask(ResumeGuestMask));
+    const uint64_t ResumeHostMask = GetWasmHostSignalMask(ResumeGuestMask);
+    SetContextSignalMask(Context, ResumeHostMask);
     if (HasKernelFrame) {
       // Kernel rt_sigreturn will install Context->uc_sigmask upon return.
-      FEXWasmInvalidateHostSignalMaskCache();
+      FEXWasmNoteAppliedHostSignalMask(ResumeHostMask);
     }
     return;
   }

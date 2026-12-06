@@ -4302,6 +4302,43 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- top_sample_hotspot: `ntdll.so` (3 hits, 1500ms, 75.0%) -> `win32u.so` (2 hits, 600ms, 66.7%)", md)
         self.assertIn("- slow_sys_total_ms: `1000ms` -> `250ms` (delta `-750ms`)", md)
 
+    def test_profile_bottlenecks_syscall_dense_and_eexist_retries(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[fex-sample] tid=81 dt_ms=100 mod=libc.so.6 reason=0 steps=1000 sys_cnt=100",
+                    "[fex-sample] tid=81 dt_ms=500 mod=libc.so.6 reason=1 sys=14 steps=1400 sys_cnt=465",
+                    "[fex-sample] tid=85 dt_ms=200 mod=ntdll.so reason=0 steps=2000 sys_cnt=200",
+                    "[fex-sample] tid=85 dt_ms=250 mod=ntdll.so reason=1 sys=202 steps=2200 sys_cnt=350",
+                    "[fex-mmap] tid=81 err=-17 mod=libc.so.6",
+                    "[fex-mmap] tid=85 err=-17 mod=ntdll.so",
+                ]
+            )
+        )
+        pb = rep["profile_bottlenecks"]
+        self.assertEqual(pb["eexist_retries_total"], 2)
+        self.assertEqual(pb["top_syscall_dense"]["tid"], "81")
+        self.assertEqual(pb["top_syscall_dense"]["sys"], "14")
+        self.assertEqual(pb["top_syscall_dense"]["name"], "rt_sigprocmask")
+        self.assertEqual(pb["top_syscall_dense"]["dt_ms"], 500)
+        self.assertEqual(pb["top_syscall_dense"]["sys_delta"], 365)
+        self.assertEqual(pb["top_syscall_dense"]["ms_per_sys"], round(500 / 365, 2))
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Profile Bottlenecks", md)
+        self.assertIn(
+            f"- top_syscall_dense: tid=81 `14(rt_sigprocmask)` mod=`libc.so.6` (dt_ms=500ms, sys_delta=365, ms_per_sys={round(500 / 365, 2)})",
+            md,
+        )
+        self.assertIn("- eexist_retries_total: `2`", md)
+
+        zero_rep = mod.parse_boot_log_text("[fex-sample] tid=10 dt_ms=50 mod=ntdll.so\n")
+        self.assertIsNone(zero_rep["profile_bottlenecks"]["top_syscall_dense"])
+        self.assertEqual(zero_rep["profile_bottlenecks"]["eexist_retries_total"], 0)
+        zero_md = mod.format_markdown_report(zero_rep)
+        self.assertNotIn("- top_syscall_dense:", zero_md)
+        self.assertNotIn("- eexist_retries_total:", zero_md)
+
 
 if __name__ == "__main__":
     unittest.main()

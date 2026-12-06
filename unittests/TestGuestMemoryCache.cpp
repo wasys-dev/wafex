@@ -194,6 +194,11 @@ int main() {
     const std::string TrampolineSrc = ReadFileStr(Root + "Source/Interface/Thunk/CallbackTrampoline.cpp");
     assert(TrampolineSrc.find("MaxCallbackParameters = 256") != std::string::npos);
     assert(TrampolineSrc.find("MaxMemory64Pages = uint64_t{1} << 48") != std::string::npos);
+
+    const std::string MapAnonSrc = ReadFileStr(Root + "Source/Interface/HLE/SoftwareMapAnonymous.cpp");
+    assert(MapAnonSrc.find("const bool NeedsGuestPlacement = !Fixed && !NoReplace;") != std::string::npos);
+    assert(MapAnonSrc.find("DefaultAnonymousPlacementLimit = (1ULL << 47) - GuestPageSize;") != std::string::npos);
+    assert(MapAnonSrc.find("ErrorResult(errno != 0 ? errno : ENOMEM)") != std::string::npos);
   }
 
   return 0;

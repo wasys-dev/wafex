@@ -1507,6 +1507,66 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertEqual(cat_ts.stdout.strip(), str(fixed_mtime))
 
+    def test_fast_boot_disables_themes_service_and_gui_theme_animation_tweaks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d9-triangle\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                '[Software\\\\Wine\\\\Drivers] 1796350525\n"Graphics"="x11"\n',
+                encoding="utf-8",
+            )
+            (seed_dir / "tmp/wineprefix/system.reg").write_text(
+                '[System\\\\CurrentControlSet\\\\Services\\\\Themes] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003\n',
+                encoding="utf-8",
+            )
+            base_img = td_p / "base_themes.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out_img = td_p / "out_themes.ext4"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_sys = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/system.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\Themes] 1796350525\n"Start"=dword:00000004', cat_sys.stdout)
+            self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003', cat_sys.stdout)
+
+            cat_user = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"DragFullWindows"="0"', cat_user.stdout)
+            self.assertIn('"MenuShowDelay"="0"', cat_user.stdout)
+            self.assertIn('"CursorBlinkRate"="-1"', cat_user.stdout)
+            self.assertIn('"MinAnimate"="0"', cat_user.stdout)
+            self.assertIn('[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\ThemeManager]', cat_user.stdout)
+            self.assertIn('"ThemeActive"="0"', cat_user.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

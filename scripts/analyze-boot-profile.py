@@ -780,8 +780,10 @@ def _build_profile_bottlenecks(
     slow_total_ms: int | float,
     slow_sys_by_nr: list[dict[str, Any]],
     explorer_stages: dict[str, Any] | None,
+    syscall_dense_windows: list[dict[str, Any]] | None = None,
+    eexist_retries_total: int = 0,
 ) -> dict[str, Any]:
-    """Build compact top-3 sample/slow-sys bottlenecks and explorer_stages deltas."""
+    """Build compact top-3 sample/slow-sys bottlenecks, syscall-dense window, eexist retries, and explorer_stages deltas."""
     top_sample = [
         {
             "module": row["module"],
@@ -809,10 +811,30 @@ def _build_profile_bottlenecks(
             for k, v in explorer_stages["deltas_s"].items()
             if v is not None
         }
+    top_dense: dict[str, Any] | None = None
+    if syscall_dense_windows:
+        sorted_dense = sorted(
+            syscall_dense_windows,
+            key=lambda w: (-w["dt_ms"], -w["sys_delta"], w["tid"]),
+        )
+        w0 = sorted_dense[0]
+        top_dense = {
+            "tid": w0["tid"],
+            "sys": w0.get("sys"),
+            "name": w0.get("name"),
+            "module": w0.get("module"),
+            "dt_ms": w0["dt_ms"],
+            "sys_delta": w0["sys_delta"],
+            "steps_delta": w0["steps_delta"],
+            "ms_per_sys": w0["ms_per_sys"],
+        }
+    eexist_val = int(eexist_retries_total) if eexist_retries_total and int(eexist_retries_total) > 0 else 0
     return {
         "top_sample_hotspots": top_sample,
         "top_slow_syscalls": top_slow,
         "explorer_stages_deltas_s": es_deltas or None,
+        "top_syscall_dense": top_dense,
+        "eexist_retries_total": eexist_val,
     }
 
 
@@ -3224,6 +3246,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             total_slow_sys_ms,
             slow_sys_by_nr_list,
             explorer_stages_summary,
+            sample_syscall_dense_windows,
+            total_mmap_eexist,
         ),
         "milestones": milestones,
         "slow_sys": {
@@ -4370,6 +4394,8 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             (rep.get("slow_sys") or {}).get("total_ms") or 0,
             rep.get("slow_sys_by_nr") or [],
             rep.get("explorer_stages"),
+            samp.get("syscall_dense_windows"),
+            (rep.get("mmap") or {}).get("total_eexist_retries") or 0,
         )
 
     b_pb = _get_pb(baseline)
@@ -4512,11 +4538,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             (report.get("slow_sys") or {}).get("total_ms") or 0,
             report.get("slow_sys_by_nr") or [],
             report.get("explorer_stages"),
+            samp.get("syscall_dense_windows"),
+            (report.get("mmap") or {}).get("total_eexist_retries") or 0,
         )
     pb_sample = pb.get("top_sample_hotspots") or []
     pb_slow = pb.get("top_slow_syscalls") or []
     pb_deltas = pb.get("explorer_stages_deltas_s") or {}
-    if pb_sample or pb_slow or pb_deltas:
+    pb_dense = pb.get("top_syscall_dense")
+    pb_eexist = int(pb.get("eexist_retries_total") or 0)
+    if pb_sample or pb_slow or pb_deltas or pb_dense or pb_eexist > 0:
         lines += [
             "",
             "### Profile Bottlenecks",
@@ -4537,6 +4567,18 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 for lbl, s in zip(slow_items, pb_slow)
             ]
             lines.append(f"- top_slow_syscalls: {', '.join(slow_fmt)}")
+        if isinstance(pb_dense, dict):
+            sys_lbl = (
+                f"{pb_dense['sys']}({pb_dense['name']})"
+                if pb_dense.get("name")
+                else (str(pb_dense["sys"]) if pb_dense.get("sys") is not None else "-")
+            )
+            lines.append(
+                f"- top_syscall_dense: tid={pb_dense['tid']} `{sys_lbl}` mod=`{pb_dense.get('module')}` "
+                f"(dt_ms={pb_dense['dt_ms']}ms, sys_delta={pb_dense['sys_delta']}, ms_per_sys={pb_dense['ms_per_sys']})"
+            )
+        if pb_eexist > 0:
+            lines.append(f"- eexist_retries_total: `{pb_eexist}`")
         if pb_deltas:
             delta_items = [f"{k}=`{v}s`" for k, v in pb_deltas.items()]
             lines.append(f"- explorer_stages_deltas_s: {', '.join(delta_items)}")
