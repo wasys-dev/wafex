@@ -774,6 +774,34 @@ def summarize_code_cache_rehydration(code_cache_stats: Any) -> dict[str, Any] | 
     }
 
 
+def _build_explorer_stage_intervals(stage_dt_ms: dict[str, int] | None) -> list[dict[str, Any]] | None:
+    """Build consecutive EXPLORER_STAGE interval deltas in ms and % of ready."""
+    if not isinstance(stage_dt_ms, dict):
+        return None
+    canonical = ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready")
+    present = [st for st in canonical if stage_dt_ms.get(st) is not None]
+    if len(present) < 2:
+        return None
+    ready_ms = stage_dt_ms.get("ready")
+    ready_denom = int(ready_ms) if (ready_ms is not None and int(ready_ms) > 0) else None
+    out: list[dict[str, Any]] = []
+    for i in range(len(present) - 1):
+        prev_st = present[i]
+        next_st = present[i + 1]
+        delta_ms = int(stage_dt_ms[next_st]) - int(stage_dt_ms[prev_st])
+        pct = round(100.0 * delta_ms / ready_denom, 1) if ready_denom is not None else None
+        out.append(
+            {
+                "interval": f"{prev_st}->{next_st}",
+                "from_stage": prev_st,
+                "to_stage": next_st,
+                "delta_ms": delta_ms,
+                "pct_of_ready": pct,
+            }
+        )
+    return out or None
+
+
 def _build_stage_r1_vs_r2(
     by_round: dict[Any, dict[str, Any]] | None,
     canonical: tuple[str, ...],
@@ -3283,6 +3311,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "explorer_reason": explorer_ready_reason,
             "stage_dt_ms": explorer_stage_dt_ms or None,
             "stage_dt_ms_by_round": explorer_stage_dt_ms_by_round or None,
+            "intervals_ms": _build_explorer_stage_intervals(explorer_stage_dt_ms),
             "r1_vs_r2": explorer_stages_r1_vs_r2 or None,
             "timestamps_s": {
                 "xwayland": xwayland_ready_ts_s,
@@ -3747,7 +3776,11 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
                 if k in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready") and isinstance(v, (int, float)) and not isinstance(v, bool)
             }
             if stage_dt:
-                report["explorer_stages"] = {"stage_dt_ms": stage_dt, "deltas_s": None}
+                report["explorer_stages"] = {
+                    "stage_dt_ms": stage_dt,
+                    "intervals_ms": _build_explorer_stage_intervals(stage_dt),
+                    "deltas_s": None,
+                }
     json_split_rounds = [
         r["startup_split"]
         for r in rounds
@@ -3946,6 +3979,32 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                     "r2_delta_ms": (o_r2_ms - b_r2_ms) if (b_r2_ms is not None and o_r2_ms is not None) else None,
                 }
             )
+    b_es_ivs = ((baseline.get("explorer_stages") or {}).get("intervals_ms") or _build_explorer_stage_intervals(b_es_ms)) or []
+    o_es_ivs = ((optimized.get("explorer_stages") or {}).get("intervals_ms") or _build_explorer_stage_intervals(o_es_ms)) or []
+    es_iv_comp: list[dict[str, Any]] = []
+    if b_es_ivs or o_es_ivs:
+        b_iv_map = {iv["interval"]: iv for iv in b_es_ivs if isinstance(iv, dict) and iv.get("interval")}
+        o_iv_map = {iv["interval"]: iv for iv in o_es_ivs if isinstance(iv, dict) and iv.get("interval")}
+        iv_order = list(b_iv_map.keys()) + [k for k in o_iv_map.keys() if k not in b_iv_map]
+        for iv_name in iv_order:
+            b_iv = b_iv_map.get(iv_name) or {}
+            o_iv = o_iv_map.get(iv_name) or {}
+            b_ms = b_iv.get("delta_ms")
+            o_ms = o_iv.get("delta_ms")
+            iv_metric = f"explorer_interval_{iv_name.replace('->', '_to_')}_ms"
+            if b_ms is not None or o_ms is not None:
+                rows.append(metric_row(iv_metric, b_ms, o_ms, "ms"))
+            es_iv_comp.append(
+                {
+                    "interval": iv_name,
+                    "baseline_ms": b_ms,
+                    "baseline_pct": b_iv.get("pct_of_ready"),
+                    "optimized_ms": o_ms,
+                    "optimized_pct": o_iv.get("pct_of_ready"),
+                    "delta_ms": (o_ms - b_ms) if (b_ms is not None and o_ms is not None) else None,
+                    "speedup": round(b_ms / o_ms, 2) if (b_ms is not None and o_ms is not None and o_ms > 0) else None,
+                }
+            )
     b_ws = baseline.get("wineserver") or {}
     o_ws = optimized.get("wineserver") or {}
     if b_ws.get("elapsed_s") is not None or o_ws.get("elapsed_s") is not None:
@@ -4096,6 +4155,8 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         comp["explorer_stages"] = {"baseline": baseline.get("explorer_stages"), "optimized": optimized.get("explorer_stages")}
     if es_r12_comp:
         comp["explorer_stages_r1_vs_r2"] = es_r12_comp
+    if es_iv_comp:
+        comp["explorer_stage_intervals"] = es_iv_comp
     if any(k in b_hm or k in o_hm for k in ("peak_chrome_rss_mib", "swap_used_mib_delta", "min_mem_available_mib", "peak_swap_used_mib")):
         b_rss = b_hm.get("peak_chrome_rss_mib")
         o_rss = o_hm.get("peak_chrome_rss_mib")
@@ -4933,6 +4994,14 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         if isinstance(es.get("stage_dt_ms"), dict):
             sd_parts = [f"{k}={v}ms" for k, v in es["stage_dt_ms"].items()]
             lines.append(f"- stage_dt_ms: `{', '.join(sd_parts)}`")
+        if es.get("intervals_ms"):
+            iv_parts = [
+                f"{iv['interval']}={iv['delta_ms']}ms ({iv['pct_of_ready']}%)"
+                if iv.get("pct_of_ready") is not None
+                else f"{iv['interval']}={iv['delta_ms']}ms"
+                for iv in es["intervals_ms"]
+            ]
+            lines.append(f"- intervals_ms: `{', '.join(iv_parts)}`")
         if isinstance(es.get("stage_dt_ms_by_round"), dict) and len(es["stage_dt_ms_by_round"]) >= 2:
             r_parts = [
                 f"Round {rk}({', '.join(f'{sk}={sv}ms' for sk, sv in rv.items())})"
@@ -6274,6 +6343,25 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             o_cell = _fmt_es_pair(row.get("optimized_r1_ms"), row.get("optimized_r2_ms"), row.get("optimized_speedup"))
             d_cell = f"{row['r2_delta_ms']:+d}ms" if row.get("r2_delta_ms") is not None else "-"
             lines.append(f"| `{row['stage']}` | {b_cell} | {o_cell} | {d_cell} |")
+    es_iv_comp = comp.get("explorer_stage_intervals")
+    if isinstance(es_iv_comp, list) and es_iv_comp:
+        def _fmt_iv_cell(ms_v: Any, pct_v: Any) -> str:
+            if ms_v is None:
+                return "-"
+            return f"{ms_v}ms ({pct_v}%)" if pct_v is not None else f"{ms_v}ms"
+
+        lines += [
+            "",
+            "### Explorer Stage Intervals Comparison",
+            "| Interval | Baseline (ms / %ready) | Optimized (ms / %ready) | Delta | Speedup |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for iv_row in es_iv_comp:
+            b_cell = _fmt_iv_cell(iv_row.get("baseline_ms"), iv_row.get("baseline_pct"))
+            o_cell = _fmt_iv_cell(iv_row.get("optimized_ms"), iv_row.get("optimized_pct"))
+            d_cell = f"{iv_row['delta_ms']:+d}ms" if iv_row.get("delta_ms") is not None else "-"
+            sp_cell = f"{iv_row['speedup']}x" if iv_row.get("speedup") is not None else "-"
+            lines.append(f"| `{iv_row['interval']}` | {b_cell} | {o_cell} | {d_cell} | {sp_cell} |")
     hh_comp = comp.get("host_hydrate_stats")
     if isinstance(hh_comp, dict):
         b_hh = hh_comp.get("baseline") or {}
