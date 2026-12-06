@@ -1900,12 +1900,15 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXVidMode", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXRandR", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UsePrimarySelection", "N")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXFixes", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\Explorer]", "ShowSystray", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\FileOpenAssociations]", "Enable", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "Wallpaper", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "Pattern", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "TileWallpaper", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "CursorBlinkRate", "-1")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "ScreenSaveActive", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "LowPowerActive", "0")
@@ -1919,6 +1922,18 @@ def main() -> None:
                         updated_reg,
                         "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Advanced]",
                         "ShowInfoTip",
+                        "0",
+                    )
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Advanced]",
+                        "TaskbarAnimations",
+                        "0",
+                    )
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Advanced]",
+                        "ListviewAlphaSelect",
                         "0",
                     )
                     updated_reg = set_user_reg_value(

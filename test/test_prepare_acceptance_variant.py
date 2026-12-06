@@ -2153,6 +2153,58 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             summary = json.loads(res.stdout)
             self.assertIsNone(summary.get("waylandGuestThunk"))
 
+    def test_fast_wine_x11_sets_usexfixes_pattern_tilewallpaper_and_explorer_ui_without_takefocus(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/drive_c/windows/system32").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d9-triangle\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                "WINE REGISTRY Version 2\n\n"
+                "[Control Panel\\\\Desktop] 1796350525\n"
+                '"Pattern"="1 2 3"\n'
+                '"TileWallpaper"="1"\n',
+                encoding="utf-8",
+            )
+            base_img = td_p / "base_w309.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out_img = td_p / "out_fast_x11_w309.ext4"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--fast-wine-x11",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_user = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotIn('"UseTakeFocus"="N"', cat_user.stdout)
+            self.assertIn('"UseXFixes"="N"', cat_user.stdout)
+            self.assertIn('"Wallpaper"=""', cat_user.stdout)
+            self.assertIn('"Pattern"=""', cat_user.stdout)
+            self.assertIn('"TileWallpaper"="0"', cat_user.stdout)
+            self.assertIn('"FontSmoothing"="0"', cat_user.stdout)
+            self.assertIn('"UseXVidMode"="N"', cat_user.stdout)
+            self.assertIn('"TaskbarAnimations"="0"', cat_user.stdout)
+            self.assertIn('"ListviewAlphaSelect"="0"', cat_user.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
