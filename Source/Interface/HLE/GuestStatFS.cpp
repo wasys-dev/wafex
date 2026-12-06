@@ -120,6 +120,9 @@ LinuxX64StatFS ConvertStatFS(const struct statfs& Host) noexcept {
 
 std::uint64_t CopyStatFSToGuest(std::uint64_t GuestOutput, const struct statfs& Host) noexcept {
   const LinuxX64StatFS Guest = ConvertStatFS(Host);
+  if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(Guest)) {
+    return ErrorResult(EFAULT);
+  }
   const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &Guest, sizeof(Guest));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
 }
@@ -187,6 +190,9 @@ std::uint64_t CopyStatFS32ToGuest(std::uint64_t GuestOutput, const struct statfs
   if (ConvertError != 0) {
     return ConvertError;
   }
+  if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(Guest)) {
+    return ErrorResult(EFAULT);
+  }
   const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &Guest, sizeof(Guest));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
 }
@@ -196,6 +202,9 @@ std::uint64_t CopyStatFS64_32ToGuest(std::uint64_t GuestOutput, const struct sta
   const std::uint64_t ConvertError = ConvertStatFS64_32(Host, Guest);
   if (ConvertError != 0) {
     return ConvertError;
+  }
+  if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(Guest)) {
+    return ErrorResult(EFAULT);
   }
   const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &Guest, sizeof(Guest));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
@@ -219,11 +228,15 @@ FEXWasmGuestStatFS(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath,
     return ErrorResult(PathError);
   }
 
+  if (FEX::HLE::_SyscallHandler == nullptr) {
+    return ErrorResult(EIO);
+  }
   struct statfs HostStat {};
+  errno = 0;
   const std::uint64_t Result = FEX::HLE::_SyscallHandler->FM.Statfs(HostPath, &HostStat);
   if (Result == static_cast<std::uint64_t>(-1)) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatFSToGuest(GuestOutput, HostStat);
 }
@@ -233,12 +246,16 @@ FEXWasmGuestFstatFS(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::u
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct statfs HostStat {};
+  errno = 0;
   if (::fstatfs(FD, &HostStat) == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatFSToGuest(GuestOutput, HostStat);
 }
@@ -256,11 +273,15 @@ FEXWasmGuestStatFS32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPat
     return ErrorResult(PathError);
   }
 
+  if (FEX::HLE::_SyscallHandler == nullptr) {
+    return ErrorResult(EIO);
+  }
   struct statfs HostStat {};
+  errno = 0;
   const std::uint64_t Result = FEX::HLE::_SyscallHandler->FM.Statfs(HostPath, &HostStat);
   if (Result == static_cast<std::uint64_t>(-1)) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatFS32ToGuest(GuestOutput, HostStat);
 }
@@ -270,12 +291,16 @@ FEXWasmGuestFstatFS32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std:
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct statfs HostStat {};
+  errno = 0;
   if (::fstatfs(FD, &HostStat) == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatFS32ToGuest(GuestOutput, HostStat);
 }
@@ -297,11 +322,15 @@ FEXWasmGuestStatFS64_32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
     return ErrorResult(PathError);
   }
 
+  if (FEX::HLE::_SyscallHandler == nullptr) {
+    return ErrorResult(EIO);
+  }
   struct statfs HostStat {};
+  errno = 0;
   const std::uint64_t Result = FEX::HLE::_SyscallHandler->FM.Statfs(HostPath, &HostStat);
   if (Result == static_cast<std::uint64_t>(-1)) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatFS64_32ToGuest(GuestOutput, HostStat);
 }
@@ -315,12 +344,16 @@ FEXWasmGuestFstatFS64_32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct statfs HostStat {};
+  errno = 0;
   if (::fstatfs(FD, &HostStat) == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
   return CopyStatFS64_32ToGuest(GuestOutput, HostStat);
 }

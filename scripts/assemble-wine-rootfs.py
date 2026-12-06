@@ -1371,28 +1371,39 @@ def main():
                 if entry.name.startswith(".wine-") or entry.name.startswith("wine-"):
                     remove_path_if_exists(entry)
             tmp_dir.chmod(0o1777)
-            subprocess.run(
-                [
-                    "mke2fs",
-                    "-t",
-                    "ext4",
-                    "-O",
-                    "^metadata_csum",
-                    "-E",
-                    "root_owner=0:0",
-                    "-d",
-                    str(rootfs),
-                    "-m",
-                    "0",
-                    "-F",
-                    str(out_ext4),
-                    f"{args.size_mib}M",
-                ],
-                check=True,
-            )
+            try:
+                subprocess.run(
+                    [
+                        "mke2fs",
+                        "-t",
+                        "ext4",
+                        "-O",
+                        "^metadata_csum",
+                        "-E",
+                        "root_owner=0:0",
+                        "-d",
+                        str(rootfs),
+                        "-m",
+                        "0",
+                        "-F",
+                        str(out_ext4),
+                        f"{args.size_mib}M",
+                    ],
+                    check=True,
+                )
+            except BaseException:
+                out_ext4.unlink(missing_ok=True)
+                raise
             if args.prune_work_after_ext4:
-                shutil.rmtree(debs_dir, ignore_errors=True)
-                shutil.rmtree(rootfs, ignore_errors=True)
+                def _chmod_retry(func, p, _exc_info):
+                    try:
+                        os.chmod(p, 0o700)
+                        func(p)
+                    except OSError:
+                        pass
+
+                shutil.rmtree(debs_dir, onerror=_chmod_retry)
+                shutil.rmtree(rootfs, onerror=_chmod_retry)
     else:
         staged_host = [f"usr/local/lib/fex-emu/HostThunks/{p.name}" for p in host_thunks]
         staged_guest = [f"usr/lib/x86_64-linux-gnu/{guest_thunk_target_name(p.name)}" for p in guest_thunks]

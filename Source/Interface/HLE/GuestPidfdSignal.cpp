@@ -53,6 +53,11 @@ std::uint64_t ErrorResult(int Error) noexcept {
 long SyscallAddress(const void* Pointer) noexcept {
   return static_cast<long>(reinterpret_cast<std::uintptr_t>(Pointer));
 }
+
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
 } // namespace
 
 #if !defined(SYS_pidfd_send_signal)
@@ -69,7 +74,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal64(
   X86SigInfoWire Info {};
   const void* HostInfoPointer = nullptr;
   if (GuestInfo != 0) {
-    if (FEXWasmCopyFromUser(&Info, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInfo)), sizeof(Info)) == 0) {
+    if (ValidateGuestBuffer(GuestInfo, sizeof(Info)) &&
+        FEXWasmCopyFromUser(&Info, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInfo)), sizeof(Info)) == 0) {
       HostInfoPointer = &Info;
     } else {
       // Let the kernel validate flags and pidfd before reporting a bad info
@@ -100,7 +106,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPidfdSendSignal32(
   siginfo_t HostInfo {};
   const void* HostInfoPointer {};
   if (GuestInfo != 0) {
-    if (FEXWasmCopyFromUser(GuestInfo32.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInfo)),
+    if (ValidateGuestBuffer(GuestInfo, GuestInfo32.size()) &&
+        FEXWasmCopyFromUser(GuestInfo32.data(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestInfo)),
                             GuestInfo32.size()) == 0) {
       // pidfd_send_signal preserves the embedded signal number so the kernel
       // can reject a mismatch with its separate signal argument.

@@ -82,3 +82,81 @@ print(json.dumps({
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("assemble-wine-rootfs.py --slim-rootfs --prune-work-after-ext4 removes work dirs and enforces disk headroom before mke2fs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-assemble-hygiene-"));
+  try {
+    const workDir = path.join(tmpDir, "work");
+    const rootfsDir = path.join(workDir, "rootfs");
+    const debsDir = path.join(workDir, "debs");
+    const thunkDir = path.join(tmpDir, "thunks");
+    const outExt4 = path.join(tmpDir, "out.ext4");
+    const manifestOut = path.join(tmpDir, "manifest.json");
+
+    fs.mkdirSync(path.join(rootfsDir, "usr/share/doc/foo"), { recursive: true });
+    fs.mkdirSync(path.join(rootfsDir, "usr/share/man/man1"), { recursive: true });
+    fs.mkdirSync(path.join(rootfsDir, "usr/share/info"), { recursive: true });
+    fs.mkdirSync(path.join(rootfsDir, "usr/share/lintian"), { recursive: true });
+    fs.mkdirSync(debsDir, { recursive: true });
+    fs.mkdirSync(thunkDir, { recursive: true });
+    fs.writeFileSync(path.join(rootfsDir, "usr/share/doc/foo/README"), "doc");
+    fs.writeFileSync(path.join(rootfsDir, "usr/share/man/man1/foo.1"), "man");
+    fs.writeFileSync(path.join(debsDir, "dummy.deb"), "deb");
+    fs.chmodSync(path.join(debsDir, "dummy.deb"), 0o444);
+
+    // 1) Insufficient disk space fails fast before mke2fs without creating outExt4
+    assert.throws(
+      () =>
+        execFileSync(
+          "python3",
+          [
+            ASSEMBLE_SCRIPT,
+            "--work-dir",
+            workDir,
+            "--thunk-dir",
+            thunkDir,
+            "--output-ext4",
+            outExt4,
+            "--size-mib",
+            "8",
+          ],
+          {
+            env: { ...process.env, ASSEMBLE_ROOTFS_MIN_FREE_BYTES: String(10 ** 15) },
+            encoding: "utf8",
+            stdio: "pipe",
+          },
+        ),
+      /Insufficient disk space/,
+    );
+    assert.equal(fs.existsSync(outExt4), false);
+
+    // 2) --slim-rootfs --prune-work-after-ext4 builds ext4 and removes debs/ and rootfs/
+    execFileSync(
+      "python3",
+      [
+        ASSEMBLE_SCRIPT,
+        "--work-dir",
+        workDir,
+        "--thunk-dir",
+        thunkDir,
+        "--output-ext4",
+        outExt4,
+        "--manifest-out",
+        manifestOut,
+        "--size-mib",
+        "8",
+        "--slim-rootfs",
+        "--prune-work-after-ext4",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(fs.existsSync(outExt4), true);
+    assert.equal(fs.existsSync(debsDir), false);
+    assert.equal(fs.existsSync(rootfsDir), false);
+    const manifest = JSON.parse(fs.readFileSync(manifestOut, "utf8"));
+    assert.equal(manifest.prunedWorkAfterExt4, true);
+    assert.equal(manifest.slimRootfs, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

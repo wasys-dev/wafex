@@ -5655,6 +5655,81 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| 8 | 9812.2MiB |", md)
         self.assertIn("| 2 | 2410.5MiB |", md)
 
+    def test_trend_json_out_and_summarize_consistency(self) -> None:
+        import contextlib
+        import importlib.util
+        import io
+        import json
+        import tempfile
+
+        sum_path = Path(__file__).resolve().parent.parent / "scripts" / "summarize-acceptance-runs.py"
+        spec = importlib.util.spec_from_file_location("summarize_runs", sum_path)
+        sum_mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(sum_mod)
+
+        summary_obj = {
+            "mode": "accept",
+            "profile": "startup-split",
+            "ok": True,
+            "app_exit": 0,
+            "rounds_count": 2,
+            "gpu_presents": 2,
+            "wineserver_mode": "wasm64",
+            "wineserver_ready_ms": 512,
+            "timing": {"explorer_s": 210.0},
+            "hostHydrateStats": {"packedRebuilds": 3, "precompileMs": 1240, "lastHydrateMs": 1600},
+            "host_mem": {"peak_chrome_rss_mib": 2550.0, "after": {"chrome_rss_mib": 2410.0}},
+            "explorer_stages": {
+                "round1": {
+                    "launch": 10,
+                    "first_trace": 45010,
+                    "desktop_create": 45020,
+                    "display_settings": 93020,
+                    "ready": 108020,
+                }
+            },
+            "rounds": [
+                {"round": 1, "app_exit": 0, "gpu_presents": 1, "timing": {"explorer_s": 120.0}},
+                {"round": 2, "app_exit": 0, "gpu_presents": 1, "timing": {"explorer_s": 90.0}},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = Path(tmpdir) / "run1.summary.json"
+            p2 = Path(tmpdir) / "run2.summary.json"
+            j_out = Path(tmpdir) / "trend.json"
+            p1.write_text(json.dumps(summary_obj), encoding="utf-8")
+            p2.write_text(json.dumps({"timing": {"explorer_s": 250.0}}), encoding="utf-8")
+
+            out_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf):
+                rc = mod.main(["--trend", str(p1), str(p2), "--json-out", str(j_out)])
+            self.assertEqual(rc, 0)
+            self.assertIn("## Boot Profile Trend", out_buf.getvalue())
+            self.assertTrue(j_out.is_file())
+            trend_data = json.loads(j_out.read_text(encoding="utf-8"))
+            self.assertEqual(len(trend_data["runs"]), 2)
+            t_row = trend_data["runs"][0]
+
+            agg = sum_mod.summarize_runs([(p1.stem, summary_obj)])
+            s_row = agg["rows"][0]
+            self.assertEqual(t_row["packed_rebuilds"], s_row["packed_rebuilds"])
+            self.assertEqual(t_row["wineserver_ready_ms"], s_row["wineserver_ready_ms"])
+            self.assertEqual(
+                t_row["launch_to_first_trace_ms"],
+                s_row["explorer_stage_intervals"]["launch_to_first_trace_ms"],
+            )
+            self.assertEqual(
+                t_row["desktop_to_display_ms"],
+                s_row["explorer_stage_intervals"]["desktop_to_display_ms"],
+            )
+
+            # Collision guard: --json-out cannot overwrite an input file
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc_coll = mod.main(["--trend", str(p1), "--json-out", str(p1)])
+            self.assertEqual(rc_coll, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

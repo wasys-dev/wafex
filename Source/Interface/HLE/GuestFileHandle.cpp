@@ -65,6 +65,9 @@ bool IsGuestRangeValid(std::uint64_t GuestAddress, std::size_t Size, std::uint32
   if (Size == 0) {
     return true;
   }
+  if (GuestAddress == 0) {
+    return false;
+  }
   if (GuestWordBits == GuestWordBits32) {
     return GuestAddress < GuestAddressLimit32 && Size <= GuestAddressLimit32 - GuestAddress;
   }
@@ -178,7 +181,7 @@ std::uint64_t NameToHandleAt(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
 
   const char* MappedPathPointer = HostPathPointer;
   fextl::string MappedPath;
-  if (PathState == PathCopyState::Ready && HostPath[0] == '/') {
+  if (PathState == PathCopyState::Ready && HostPath[0] == '/' && FEX::HLE::_SyscallHandler != nullptr) {
     MappedPath = FEX::HLE::_SyscallHandler->FM.GetEmulatedPath(HostPath, (Flags & AT_SYMLINK_FOLLOW) != 0);
     if (!MappedPath.empty()) {
       MappedPathPointer = MappedPath.c_str();

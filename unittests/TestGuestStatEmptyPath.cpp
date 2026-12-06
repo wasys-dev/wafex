@@ -134,6 +134,20 @@ int main() {
     assert(OpenAt2Src.find("GuestHow == 0 || GuestHow > std::numeric_limits<std::uint64_t>::max() - sizeof(HostHow)") !=
            std::string::npos);
     assert(OpenAt2Src.find("ValidateOpenHow") != std::string::npos);
+
+    // 7. Verify GuestStatFS.cpp, GuestCacheStat.cpp, and GuestFileHandle.cpp guards & deferred F_GETFD.
+    const std::string StatFSSrc = ReadText("Source/Interface/HLE/GuestStatFS.cpp");
+    assert(StatFSSrc.find("GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(Guest)") != std::string::npos);
+    assert(StatFSSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    assert(StatFSSrc.find("if (FEX::HLE::_SyscallHandler == nullptr)") != std::string::npos);
+
+    const std::string CacheStatSrc = ReadText("Source/Interface/HLE/GuestCacheStat.cpp");
+    assert(CacheStatSrc.find("CheckDescriptorOnFault") != std::string::npos);
+    assert(CacheStatSrc.find("Size <= UINTPTR_MAX - Address") != std::string::npos);
+
+    const std::string HandleSrc = ReadText("Source/Interface/HLE/GuestFileHandle.cpp");
+    assert(HandleSrc.find("if (GuestAddress == 0) {\n    return false;\n  }") != std::string::npos);
+    assert(HandleSrc.find("FEX::HLE::_SyscallHandler != nullptr") != std::string::npos);
   }
 
   ::close(FD);
