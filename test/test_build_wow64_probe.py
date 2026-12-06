@@ -228,6 +228,13 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertIn('wow64_d3d11_log_loadlib("load_dxgi", "dxgi.dll")', src)
         self.assertIn('wow64_d3d11_log_loadlib("load_winevulkan", "winevulkan.dll")', src)
         self.assertIn("WOW64_D3D11_STAGE=dxgi_factory ok=", src)
+        self.assertIn("WOW64_D3D11_STAGE=dxgi_adapter0 hr=", src)
+        self.assertIn('wow64_d3d11_log_module_path("load_d3d11", d3d11_mod, 0u)', src)
+        self.assertIn("WOW64_D3D11_STAGE=calling_create_device_hw", src)
+        self.assertIn("WOW64_D3D11_STAGE=calling_create_device_adapter0", src)
+        self.assertIn("WOW64_D3D11_STAGE=calling_create_device_warp", src)
+        self.assertIn("offsetof(IDXGIAdapter1Vtbl, GetDesc1) == 10u * 4u", src)
+        self.assertIn("sizeof(DXGI_ADAPTER_DESC1) == 296u", src)
 
 
 if __name__ == "__main__":

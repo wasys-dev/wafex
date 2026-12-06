@@ -3,7 +3,10 @@
 
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestFutex.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/UserMemory.h"
+#include "LinuxSyscalls/Syscalls.h"
+#include "LinuxSyscalls/ThreadManager.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -31,5 +34,29 @@ void ClearGuestTID(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddre
   // futex backend can reject shared-key wakeups; do not substitute PRIVATE,
   // which would falsely claim the Linux join notification semantics.
   (void)FEXWasmGuestFutex(Frame, GuestAddress, FUTEX_WAKE, 1, 0, 0, 0);
+}
+
+bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) noexcept {
+  if (Frame == nullptr || Frame->Thread == nullptr) {
+    return false;
+  }
+
+  auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Frame->Thread);
+  if (ThreadObject == nullptr || !ThreadObject->ExecutionThread) {
+    return false;
+  }
+
+  // Wasm64 libc does not implement _longjmp; prepare pthread-backed guest
+  // threads to unwind normally out of RunDispatchLoop -> InitializeThread.
+  ThreadObject->WasmExiting.store(true, std::memory_order_release);
+  if (ThreadObject->ThreadInfo.clear_child_tid != nullptr) {
+    ClearGuestTID(Frame, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(ThreadObject->ThreadInfo.clear_child_tid)));
+  }
+  ThreadObject->StatusCode = Status;
+  if (FEX::HLE::_SyscallHandler != nullptr) {
+    FEX::HLE::_SyscallHandler->UninstallTLSState(ThreadObject);
+  }
+  FEXCore::CPU::FEXWasmUntrackActiveThread();
+  return true;
 }
 } // namespace FEX::HLE

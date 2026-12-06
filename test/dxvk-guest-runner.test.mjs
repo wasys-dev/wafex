@@ -355,3 +355,10 @@ test("dxvk-guest-runner.c gates explorer work_area on desktop message loop / ini
   assert.match(src, /strcmp\(profile->name, "startup-split"\) == 0 && app_timeout_sec < 1200/);
   assert.match(src, /: \(strcmp\(profile->name, "startup-split"\) == 0\);/);
 });
+
+test("dxvk-guest-runner.c avoids desktop_wnd_proc false positive on saw_rpcss and skips rpcss wait when saw_work_area is set", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.doesNotMatch(src, /desktop_wnd_proc got msg/);
+  assert.match(src, /if \(!saw_rpcss && !saw_work_area\)/);
+  assert.match(src, /app_status = decode_wait_status\(st\);\s*usleep\(10000\);/);
+});

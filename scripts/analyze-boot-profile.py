@@ -121,20 +121,22 @@ def _dedup_paired_raw_and_live(raw_items: list[str], live_items: list[str]) -> l
 
 def _compute_stage_deltas(stages: list[dict[str, Any]], group_by_api: bool = False) -> list[dict[str, Any]]:
     """Populate delta_ms on deduplicated stage timing entries."""
-    prev_by_key: dict[str, dict[str, Any]] = {}
+    prev_dt_by_key: dict[str, int] = {}
+    prev_ts_by_key: dict[str, float] = {}
     for entry in stages:
         gkey = entry.get("api", "") if group_by_api else ""
-        prev = prev_by_key.get(gkey)
         dt = entry.get("dt_ms")
         ts_s = entry.get("ts_s")
         if dt is not None:
-            delta = dt - prev["dt_ms"] if (prev is not None and prev.get("dt_ms") is not None) else dt
-        elif ts_s is not None and prev is not None and prev.get("ts_s") is not None:
-            delta = round((ts_s - prev["ts_s"]) * 1000)
+            delta = dt - prev_dt_by_key[gkey] if gkey in prev_dt_by_key else dt
+            prev_dt_by_key[gkey] = dt
+        elif ts_s is not None and gkey in prev_ts_by_key:
+            delta = round((ts_s - prev_ts_by_key[gkey]) * 1000)
         else:
             delta = None
+        if ts_s is not None:
+            prev_ts_by_key[gkey] = ts_s
         entry["delta_ms"] = delta
-        prev_by_key[gkey] = entry
     return stages
 
 
@@ -3303,6 +3305,56 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             )
         )
         comp["wow64_probe"] = {"baseline": baseline.get("wow64_probe"), "optimized": optimized.get("wow64_probe")}
+
+    b_ws_list = baseline.get("wow64_stages") or []
+    o_ws_list = optimized.get("wow64_stages") or []
+    if b_ws_list or o_ws_list:
+        b_ws_dt = {str(s["stage"]): s["dt_ms"] for s in b_ws_list if isinstance(s, dict) and s.get("stage") and s.get("dt_ms") is not None}
+        o_ws_dt = {str(s["stage"]): s["dt_ms"] for s in o_ws_list if isinstance(s, dict) and s.get("stage") and s.get("dt_ms") is not None}
+        ordered_stages: list[str] = []
+        for st_name in ("create_window", "loadlib", "calling_create_device"):
+            if st_name in b_ws_dt or st_name in o_ws_dt:
+                ordered_stages.append(st_name)
+        for st_name in list(b_ws_dt.keys()) + list(o_ws_dt.keys()):
+            if st_name not in ordered_stages:
+                ordered_stages.append(st_name)
+        for st_name in ordered_stages:
+            rows.append(metric_row(f"wow64_{st_name}_ms", b_ws_dt.get(st_name), o_ws_dt.get(st_name), "ms"))
+        if ordered_stages:
+            comp["wow64_stages"] = {"baseline": b_ws_dt, "optimized": o_ws_dt}
+
+    b_mg = baseline.get("minigame") or baseline.get("d3d11_minigame") or {}
+    o_mg = optimized.get("minigame") or optimized.get("d3d11_minigame") or {}
+    if b_mg or o_mg:
+        if "ok" in b_mg or "ok" in o_mg:
+            rows.append(
+                metric_row(
+                    "minigame_ok",
+                    (1 if b_mg.get("ok") else 0) if b_mg else None,
+                    (1 if o_mg.get("ok") else 0) if o_mg else None,
+                    "",
+                )
+            )
+        if b_mg.get("ready_to_input_changed_s") is not None or o_mg.get("ready_to_input_changed_s") is not None:
+            rows.append(metric_row("minigame_ready_to_input_changed_s", b_mg.get("ready_to_input_changed_s"), o_mg.get("ready_to_input_changed_s"), "s"))
+        if b_mg.get("ready_to_exit_s") is not None or o_mg.get("ready_to_exit_s") is not None:
+            rows.append(metric_row("minigame_ready_to_exit_s", b_mg.get("ready_to_exit_s"), o_mg.get("ready_to_exit_s"), "s"))
+        b_fd = b_mg.get("frame_diff") if isinstance(b_mg.get("frame_diff"), dict) else {}
+        o_fd = o_mg.get("frame_diff") if isinstance(o_mg.get("frame_diff"), dict) else {}
+        if b_fd.get("differingPixels") is not None or o_fd.get("differingPixels") is not None:
+            rows.append(metric_row("minigame_differing_pixels", b_fd.get("differingPixels"), o_fd.get("differingPixels"), "px"))
+        if b_mg.get("distinct_frame_states") is not None or o_mg.get("distinct_frame_states") is not None:
+            rows.append(metric_row("minigame_distinct_frame_states", b_mg.get("distinct_frame_states"), o_mg.get("distinct_frame_states"), ""))
+        if "readback_all_zero" in b_mg or "readback_all_zero" in o_mg:
+            rows.append(
+                metric_row(
+                    "minigame_readback_all_zero",
+                    (1 if b_mg.get("readback_all_zero") else 0) if b_mg else None,
+                    (1 if o_mg.get("readback_all_zero") else 0) if o_mg else None,
+                    "",
+                )
+            )
+        comp["minigame"] = {"baseline": b_mg or None, "optimized": o_mg or None}
     if baseline.get("sigmask") is not None or optimized.get("sigmask") is not None:
         b_sm = baseline.get("sigmask") or {}
         o_sm = optimized.get("sigmask") or {}
@@ -3455,6 +3507,17 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     o_traps = _trap_count(optimized)
     if b_traps > 0 or o_traps > 0:
         comp["wasm_traps"] = {"baseline": b_traps, "optimized": o_traps, "delta": o_traps - b_traps}
+    b_we = [str(x) for x in (baseline.get("wasm_errors") or [])]
+    o_we = [str(x) for x in (optimized.get("wasm_errors") or [])]
+    if b_we or o_we:
+        rows.append(metric_row("wasm_errors", len(b_we), len(o_we), ""))
+        comp["wasm_errors"] = {
+            "baseline": b_we,
+            "optimized": o_we,
+            "baseline_count": len(b_we),
+            "optimized_count": len(o_we),
+            "delta": len(o_we) - len(b_we),
+        }
     b_xe = int(baseline.get("x_error_count") or len(baseline.get("x_errors") or []))
     o_xe = int(optimized.get("x_error_count") or len(optimized.get("x_errors") or []))
     if b_xe > 0 or o_xe > 0:
@@ -4463,6 +4526,29 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         lines.append(
             f"- wow64_probe: `{b_mode}probe_ok={b_wp.get('probe_ok')}, markers={','.join(b_wp.get('markers') or []) or 'none'}{b_fail}` -> "
             f"`{o_mode}probe_ok={o_wp.get('probe_ok')}, markers={','.join(o_wp.get('markers') or []) or 'none'}{o_fail}`"
+        )
+    ws_comp = comp.get("wow64_stages")
+    if isinstance(ws_comp, dict):
+        b_ws_m = ws_comp.get("baseline") or {}
+        o_ws_m = ws_comp.get("optimized") or {}
+        b_ws_s = ", ".join(f"{k}={v}ms" for k, v in b_ws_m.items()) or "none"
+        o_ws_s = ", ".join(f"{k}={v}ms" for k, v in o_ws_m.items()) or "none"
+        lines.append(f"- wow64_stages: `{b_ws_s}` -> `{o_ws_s}`")
+    mg_comp = comp.get("minigame")
+    if isinstance(mg_comp, dict):
+        b_mg = mg_comp.get("baseline") or {}
+        o_mg = mg_comp.get("optimized") or {}
+        b_diff = (b_mg.get("frame_diff") or {}).get("differingPixels") if isinstance(b_mg.get("frame_diff"), dict) else None
+        o_diff = (o_mg.get("frame_diff") or {}).get("differingPixels") if isinstance(o_mg.get("frame_diff"), dict) else None
+        lines.append(
+            f"- minigame: `ok={b_mg.get('ok')}, ready_to_input_s={b_mg.get('ready_to_input_changed_s')}, diff_px={b_diff}, readback_all_zero={b_mg.get('readback_all_zero')}` -> "
+            f"`ok={o_mg.get('ok')}, ready_to_input_s={o_mg.get('ready_to_input_changed_s')}, diff_px={o_diff}, readback_all_zero={o_mg.get('readback_all_zero')}`"
+        )
+    we_comp = comp.get("wasm_errors")
+    if isinstance(we_comp, dict):
+        lines.append(
+            f"- wasm_errors: `{we_comp.get('baseline_count', 0)}` -> `{we_comp.get('optimized_count', 0)}` "
+            f"(delta `{we_comp.get('delta', 0):+d}`)"
         )
     sm_comp = comp.get("sigmask")
     if isinstance(sm_comp, dict):

@@ -813,7 +813,7 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
   if (saw_work_area &&
       (strstr(line, "get_work_area") || strstr(line, "initialize_display_settings") ||
        strstr(line, "desktop message loop starting"))) *saw_work_area = 1;
-  if (saw_rpcss && (strstr(line, "start_rpcss") || strstr(line, "desktop_wnd_proc got msg"))) *saw_rpcss = 1;
+  if (saw_rpcss && strstr(line, "start_rpcss")) *saw_rpcss = 1;
   if (is_app) {
     g_last_app_output = time(NULL);
     if (g_swapchain_marker && strstr(line, g_swapchain_marker)) g_saw_swapchain = 1;
@@ -1386,7 +1386,7 @@ int main(void) {
       close(probe_pipe[0]);
     }
   } else if (explorer_ready && has_x0()) {
-    if (!saw_rpcss) {
+    if (!saw_rpcss && !saw_work_area) {
       struct timespec dt0, dnow;
       clock_gettime(CLOCK_MONOTONIC, &dt0);
       while (!saw_rpcss) {
@@ -1694,7 +1694,7 @@ int main(void) {
     if (r == app_pid) {
       app_exited = 1;
       app_status = decode_wait_status(st);
-      usleep(50000);
+      usleep(10000);
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);

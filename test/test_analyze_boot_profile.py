@@ -3503,6 +3503,110 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("veh_events: `WOW64_D3D11_DRAW_VEH code=0xc0000005 addr=0x00401234`", md_w)
         self.assertIn("d3d11_pre_call: `load_dxgi(ok=True, err=0x00000000), load_winevulkan(ok=False, err=0x0000007e), dxgi_factory(ok=True, hr=0x00000000, adapters=1)`", md_w)
 
+    def test_compare_wow64_probe_and_d3d11_minigame_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w_base = Path(tmp) / "w266a.log"
+            w_opt = Path(tmp) / "w267a.log"
+            w_base.write_text(
+                "\n".join(
+                    [
+                        "Round 1: DXVK_RUNNER_START mode=dxvk profile=wow64-probe pe=C:\\windows\\system32\\wow64_probe.exe marker=WOW64_PROBE_OK",
+                        "Round 1: DXVK_TIMING xwayland_s=4.305 explorer_s=112.880 app_s=1510.445",
+                        "Round 1: [APP] WOW64_D3D11_STAGE=create_window dt_ms=595534",
+                        "Round 1: [APP] WOW64_D3D11_STAGE=loadlib dt_ms=670547",
+                        "Round 1: [APP] WOW64_D3D11_STAGE=calling_create_device dt_ms=670547",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            w_opt.write_text(
+                "\n".join(
+                    [
+                        "Round 1: DXVK_RUNNER_START mode=dxvk profile=wow64-probe pe=C:\\windows\\system32\\wow64_probe.exe marker=WOW64_PROBE_OK",
+                        "Round 1: DXVK_TIMING xwayland_s=5.977 explorer_s=151.672 app_s=509.982",
+                        "Round 1: [APP] WOW64_D3D11_STAGE=create_window dt_ms=99974",
+                        "Round 1: [APP] WOW64_D3D11_STAGE=loadlib dt_ms=105835",
+                        "Round 1: [APP] WOW64_D3D11_STAGE=load_dxgi ok=1 err=0x00000000",
+                        "Round 1: [APP] WOW64_D3D11_STAGE=dxgi_factory ok=1 hr=0x00000000 adapters=1",
+                        "Round 1: [APP] WOW64_D3D11_STAGE=calling_create_device dt_ms=118605",
+                        "error running user module: RuntimeError: unreachable",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            opt_parsed = mod.parse_boot_log_file(w_opt)
+            ccd_entry = [s for s in opt_parsed["wow64_stages"] if s["stage"] == "calling_create_device"][0]
+            self.assertEqual(ccd_entry["delta_ms"], 12770)
+
+            res_w = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(w_base), str(w_opt), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp_w = json.loads(res_w.stdout)
+            rows_w = {r["metric"]: r for r in comp_w["rows"]}
+            self.assertEqual(rows_w["wow64_create_window_ms"]["baseline"], 595534)
+            self.assertEqual(rows_w["wow64_create_window_ms"]["optimized"], 99974)
+            self.assertEqual(rows_w["wow64_loadlib_ms"]["baseline"], 670547)
+            self.assertEqual(rows_w["wow64_loadlib_ms"]["optimized"], 105835)
+            self.assertEqual(rows_w["wow64_calling_create_device_ms"]["baseline"], 670547)
+            self.assertEqual(rows_w["wow64_calling_create_device_ms"]["optimized"], 118605)
+            self.assertEqual(rows_w["wasm_errors"]["baseline"], 0)
+            self.assertEqual(rows_w["wasm_errors"]["optimized"], 1)
+            self.assertEqual(comp_w["wasm_errors"]["delta"], 1)
+
+            md_w = mod.format_compare_markdown(comp_w)
+            self.assertIn("- wow64_stages: `create_window=595534ms, loadlib=670547ms, calling_create_device=670547ms` -> `create_window=99974ms, loadlib=105835ms, calling_create_device=118605ms`", md_w)
+            self.assertIn("- wasm_errors: `0` -> `1` (delta `+1`)", md_w)
+
+            m_base = Path(tmp) / "m_base.log"
+            m_opt = Path(tmp) / "m_opt.log"
+            m_base.write_text(
+                "\n".join(
+                    [
+                        "[+ 100.000s] DXVK_TIMING xwayland_s=6.0 explorer_s=90.0 app_s=450.0",
+                        "[+ 120.000s] [APP] MINIGAME_READY_OK",
+                        "[+ 120.100s] [APP] MINIGAME_FRAME_STATE=px:-0.35,py:-0.55,score:0",
+                        "[+ 130.000s] [APP] MINIGAME_FRAME_STATE=px:0.61,py:-0.55,score:8",
+                        "[+ 130.100s] [APP] MINIGAME_INPUT_CHANGED_FRAME_OK",
+                        "[+ 131.000s] [APP] MINIGAME_EXIT_OK",
+                        'MINIGAME_FRAME_DIFF: {"ok": false, "differingPixels": 0}',
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            m_opt.write_text(
+                "\n".join(
+                    [
+                        "[+ 80.000s] DXVK_TIMING xwayland_s=5.0 explorer_s=70.0 app_s=250.0",
+                        "[+ 90.000s] [APP] MINIGAME_READY_OK",
+                        "[+ 90.100s] [APP] MINIGAME_FRAME_STATE=px:-0.35,py:-0.55,score:0",
+                        "[+ 93.000s] [APP] MINIGAME_FRAME_STATE=px:0.61,py:-0.55,score:8",
+                        "[+ 93.000s] [APP] MINIGAME_INPUT_CHANGED_FRAME_OK",
+                        "[+ 93.500s] [APP] MINIGAME_EXIT_OK",
+                        'MINIGAME_FRAME_DIFF: {"ok": true, "differingPixels": 5120}',
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            res_m = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(m_base), str(m_opt), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp_m = json.loads(res_m.stdout)
+            rows_m = {r["metric"]: r for r in comp_m["rows"]}
+            self.assertEqual(rows_m["minigame_ok"]["baseline"], 1)
+            self.assertEqual(rows_m["minigame_ok"]["optimized"], 1)
+            self.assertEqual(rows_m["minigame_ready_to_input_changed_s"]["baseline"], 10.1)
+            self.assertEqual(rows_m["minigame_ready_to_input_changed_s"]["optimized"], 3.0)
+            self.assertEqual(rows_m["minigame_differing_pixels"]["baseline"], 0)
+            self.assertEqual(rows_m["minigame_differing_pixels"]["optimized"], 5120)
+            md_m = mod.format_compare_markdown(comp_m)
+            self.assertIn("- minigame: `ok=True, ready_to_input_s=10.1, diff_px=0, readback_all_zero=False` -> `ok=True, ready_to_input_s=3.0, diff_px=5120, readback_all_zero=False`", md_m)
+
 
 if __name__ == "__main__":
     unittest.main()
