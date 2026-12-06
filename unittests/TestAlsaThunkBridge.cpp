@@ -453,6 +453,12 @@ void TestRingBoundsAndNullGuards() {
   assert(snd_pcm_readi(pcm, buf, 0) == 0);
   assert(snd_pcm_delay(pcm, nullptr) == -EINVAL);
   assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 0);
+  snd_pcm_hw_params_t* hw = nullptr;
+  assert(snd_pcm_hw_params_malloc(&hw) == 0);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+  assert(snd_pcm_hw_params_set_channels(pcm, hw, 0) == -EINVAL);
+  assert(snd_pcm_hw_params_set_channels(pcm, hw, 2048) == -EINVAL);
+  snd_pcm_hw_params_free(hw);
   assert(snd_pcm_close(pcm) == 0);
 }
 

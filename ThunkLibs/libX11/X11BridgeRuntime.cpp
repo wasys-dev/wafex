@@ -347,11 +347,20 @@ int fex_XPutImage(Display* display, Drawable d, GC gc, XImage* image,
   if (it == display->windows.end()) return 0;
   auto* win = it->second;
 
-  const int copy_w = std::min<int>(static_cast<int>(width),
-                                   std::min(image->width - src_x, win->width - dest_x));
-  const int copy_h = std::min<int>(static_cast<int>(height),
-                                   std::min(image->height - src_y, win->height - dest_y));
-  if (copy_w <= 0 || copy_h <= 0 || src_x < 0 || src_y < 0 || dest_x < 0 || dest_y < 0) {
+  if (src_x < 0 || src_y < 0 || dest_x < 0 || dest_y < 0 || width == 0 || height == 0 ||
+      image->width <= 0 || image->height <= 0 || src_x >= image->width || src_y >= image->height ||
+      dest_x >= win->width || dest_y >= win->height) {
+    return 0;
+  }
+  if (image->bytes_per_line <= 0 && image->width > std::numeric_limits<int>::max() / 4) {
+    return 0;
+  }
+
+  const int max_w = std::min(image->width - src_x, win->width - dest_x);
+  const int max_h = std::min(image->height - src_y, win->height - dest_y);
+  const int copy_w = static_cast<int>(std::min<unsigned int>(width, static_cast<unsigned int>(max_w)));
+  const int copy_h = static_cast<int>(std::min<unsigned int>(height, static_cast<unsigned int>(max_h)));
+  if (copy_w <= 0 || copy_h <= 0) {
     return 0;
   }
 
@@ -456,8 +465,8 @@ int fex_XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
   auto* win = it->second;
   const int x0 = std::max(0, x);
   const int y0 = std::max(0, y);
-  const int x1 = std::min(win->width, x + static_cast<int>(width));
-  const int y1 = std::min(win->height, y + static_cast<int>(height));
+  const int x1 = static_cast<int>(std::min<int64_t>(win->width, static_cast<int64_t>(x) + static_cast<int64_t>(width)));
+  const int y1 = static_cast<int>(std::min<int64_t>(win->height, static_cast<int64_t>(y) + static_cast<int64_t>(height)));
   if (x0 >= x1 || y0 >= y1) {
     return 0;
   }

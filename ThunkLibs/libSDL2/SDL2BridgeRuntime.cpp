@@ -726,15 +726,17 @@ int SDL_RenderCopy(SDL_Renderer* renderer, SDL_Texture* texture,
   if (src.w <= 0 || src.h <= 0 || dst.w <= 0 || dst.h <= 0) {
     return 0;
   }
-  if (src.x < 0 || src.y < 0 || src.x + src.w > texture->w || src.y + src.h > texture->h) {
+  if (src.x < 0 || src.y < 0 ||
+      static_cast<int64_t>(src.x) + static_cast<int64_t>(src.w) > texture->w ||
+      static_cast<int64_t>(src.y) + static_cast<int64_t>(src.h) > texture->h) {
     SetErrorMessage("SDL_RenderCopy: srcrect out of bounds");
     return -1;
   }
 
   const int clip_x0 = std::max(0, dst.x);
   const int clip_y0 = std::max(0, dst.y);
-  const int clip_x1 = std::min(renderer->window->w, dst.x + dst.w);
-  const int clip_y1 = std::min(renderer->window->h, dst.y + dst.h);
+  const int clip_x1 = static_cast<int>(std::min<int64_t>(renderer->window->w, static_cast<int64_t>(dst.x) + static_cast<int64_t>(dst.w)));
+  const int clip_y1 = static_cast<int>(std::min<int64_t>(renderer->window->h, static_cast<int64_t>(dst.y) + static_cast<int64_t>(dst.h)));
   if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) {
     return 0;
   }
@@ -754,13 +756,13 @@ int SDL_RenderCopy(SDL_Renderer* renderer, SDL_Texture* texture,
     }
   } else {
     for (int dy = clip_y0; dy < clip_y1; ++dy) {
-      const int sy = src.y + ((dy - dst.y) * src.h) / dst.h;
+      const int sy = src.y + static_cast<int>((static_cast<int64_t>(dy - dst.y) * src.h) / dst.h);
       const uint32_t* srow = texture->pixels.data() +
                              static_cast<size_t>(sy) * static_cast<size_t>(texture->w);
       uint32_t* drow = renderer->window->pixels.data() +
                        static_cast<size_t>(dy) * static_cast<size_t>(renderer->window->w);
       for (int dx = clip_x0; dx < clip_x1; ++dx) {
-        const int sx = src.x + ((dx - dst.x) * src.w) / dst.w;
+        const int sx = src.x + static_cast<int>((static_cast<int64_t>(dx - dst.x) * src.w) / dst.w);
         drow[dx] = srow[sx];
       }
     }

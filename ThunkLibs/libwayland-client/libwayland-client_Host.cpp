@@ -11,6 +11,7 @@ $end_info$
 
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 
 #include "thunkgen_host_libwayland-client.inl"
@@ -205,7 +206,9 @@ static int fexfn_impl_libwayland_client_fex_wl_pointer_add_listener(
 static int fexfn_impl_libwayland_client_FEXWasmWaylandUploadSurfacePixels(
     wl_surface* surface, uint64_t src_pixels_guest_addr, int32_t width, int32_t height,
     int32_t stride, uint32_t format) {
-  if (!surface || !src_pixels_guest_addr || width <= 0 || height <= 0 || stride < width * 4) {
+  if (!surface || !src_pixels_guest_addr || width <= 0 || height <= 0 || stride <= 0 ||
+      static_cast<uint64_t>(stride) < static_cast<uint64_t>(width) * 4u ||
+      static_cast<size_t>(height) > std::numeric_limits<size_t>::max() / static_cast<size_t>(stride)) {
     return -1;
   }
   const size_t total_bytes = static_cast<size_t>(height) * static_cast<size_t>(stride);

@@ -39,9 +39,11 @@ WasmSharedFileLeaseClient::~WasmSharedFileLeaseClient() {
 
   std::lock_guard Lock {Mutex};
   if (SocketFD >= 0) {
+    const int SavedErrno = errno;
     const int Socket = SocketFD;
     SocketFD = -1;
     (void)::close(Socket);
+    errno = SavedErrno;
   }
 }
 

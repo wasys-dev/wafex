@@ -44,7 +44,7 @@ bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) n
   }
 
   auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(Frame->Thread);
-  if (ThreadObject == nullptr || !ThreadObject->ExecutionThread) {
+  if (ThreadObject == nullptr || ThreadObject->Thread != Frame->Thread || !ThreadObject->ExecutionThread) {
     return false;
   }
 

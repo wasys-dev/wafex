@@ -117,8 +117,8 @@ namespace {
 
   bool IsEligibleForWritableAuxiliaryMapping(std::int32_t FD, bool Shared, int Protection,
                                              const WasmAuxiliaryFileMappingSession* Auxiliary) noexcept {
-    if (!Shared || Auxiliary == nullptr || !Auxiliary->Writable || !Auxiliary->ManagedFileIdentity || !Auxiliary->Memory ||
-        !Auxiliary->Client || (Protection & PROT_EXEC) != 0) {
+    if (FD < 0 || !Shared || Auxiliary == nullptr || !Auxiliary->Writable || !Auxiliary->ManagedFileIdentity ||
+        !Auxiliary->Memory || !Auxiliary->Client || (Protection & PROT_EXEC) != 0) {
       return false;
     }
 
@@ -193,6 +193,9 @@ std::uint64_t WasmMapGuestPrivateFile(FEXCore::Context::Context* Context, Syscal
   }
   if (Offset < 0 || (static_cast<std::uint64_t>(Offset) & (GuestPageSize - 1)) != 0) {
     return ErrorResult(EINVAL);
+  }
+  if (static_cast<std::uint64_t>(Offset) > std::numeric_limits<std::uint64_t>::max() - RoundedLength) {
+    return ErrorResult(EOVERFLOW);
   }
   if ((Fixed || NoReplace) && (Address & (GuestPageSize - 1)) != 0) {
     return ErrorResult(EINVAL);

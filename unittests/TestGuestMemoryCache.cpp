@@ -215,6 +215,18 @@ int main() {
     assert(CodeValSrc.find("Length == 0 || Length > MaximumCodeValidationLength") != std::string::npos);
     assert(CodeValSrc.find("std::numeric_limits<std::uint64_t>::max() - Address") != std::string::npos);
     assert(CodeValSrc.find("RecordInstructionFetchFault(Frame, FaultAddress)") != std::string::npos);
+
+    const std::string MapFileSrc = ReadFileStr(Root + "Source/Interface/HLE/SoftwareMapFile.cpp");
+    assert(MapFileSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    assert(MapFileSrc.find("static_cast<std::uint64_t>(Offset) > std::numeric_limits<std::uint64_t>::max() - RoundedLength") !=
+           std::string::npos);
+
+    const std::string MapRemapSrc = ReadFileStr(Root + "Source/Interface/HLE/SoftwareMapRemap.cpp");
+    assert(MapRemapSrc.find("RoundGuestLength") != std::string::npos);
+    assert(MapRemapSrc.find("RangeEnd") != std::string::npos);
+
+    const std::string SharedAnonSrc = ReadFileStr(Root + "Source/Interface/HLE/SharedAnonymousBacking.cpp");
+    assert(SharedAnonSrc.find("ObjectSize > std::numeric_limits<std::uint64_t>::max() - ObjectHostBase") != std::string::npos);
   }
 
   return 0;

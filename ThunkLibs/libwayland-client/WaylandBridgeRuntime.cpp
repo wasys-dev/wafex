@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -481,7 +482,9 @@ int32_t GetSurfaceId(const wl_surface* surface) noexcept {
 
 int SetSurfaceAttachedPixels(wl_surface* surface, const void* pixels, int32_t width,
                              int32_t height, int32_t stride, uint32_t format) noexcept {
-  if (!surface || !pixels || width <= 0 || height <= 0 || stride < width * 4) {
+  if (!surface || !pixels || width <= 0 || height <= 0 || stride <= 0 ||
+      static_cast<uint64_t>(stride) < static_cast<uint64_t>(width) * 4u ||
+      static_cast<size_t>(height) > std::numeric_limits<size_t>::max() / static_cast<size_t>(stride)) {
     return -1;
   }
   const size_t total_bytes = static_cast<size_t>(height) * static_cast<size_t>(stride);
@@ -914,11 +917,17 @@ static void ReleaseHostShmPool(wl_shm_pool* pool) {
 wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int32_t width,
                                          int32_t height, int32_t stride, uint32_t format) {
   if (!pool || offset < 0 || width <= 0 || height <= 0 || stride <= 0 ||
-      static_cast<size_t>(stride) < static_cast<size_t>(width) * 4u) {
+      static_cast<uint64_t>(stride) < static_cast<uint64_t>(width) * 4u) {
     return nullptr;
   }
-  if (static_cast<size_t>(offset) + static_cast<size_t>(height) * static_cast<size_t>(stride) >
-      pool->size) {
+  const size_t h = static_cast<size_t>(height);
+  const size_t s = static_cast<size_t>(stride);
+  const size_t off = static_cast<size_t>(offset);
+  if (h > std::numeric_limits<size_t>::max() / s) {
+    return nullptr;
+  }
+  const size_t byte_size = h * s;
+  if (off > pool->size || byte_size > pool->size - off) {
     return nullptr;
   }
   {
@@ -1234,6 +1243,7 @@ void fex_wl_data_offer_receive(wl_data_offer* offer, const char* mime_type, int3
   }
   size_t off = 0;
   while (off < text.size()) {
+    errno = 0;
     const ssize_t n = ::write(fd, text.data() + off, text.size() - off);
     if (n > 0) {
       off += static_cast<size_t>(n);

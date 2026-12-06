@@ -644,6 +644,8 @@ void TestBoundsOverflowAndNullGuards() {
   assert(SDL_UpdateTexture(tex, nullptr, px, 0) == -1);
   SDL_Rect bad_rect{0x7FFFFFFE, 0, 4, 4};
   assert(SDL_UpdateTexture(tex, &bad_rect, px, 32) == -1);
+  SDL_Rect oob_src{0x7FFFFFF0, 0, 32, 4};
+  assert(SDL_RenderCopy(ren, tex, &oob_src, nullptr) == -1);
   SDL_DestroyTexture(tex);
 
   assert(SDL_CreateRGBSurface(0, 0, 8, 32, 0, 0, 0, 0) == nullptr);
