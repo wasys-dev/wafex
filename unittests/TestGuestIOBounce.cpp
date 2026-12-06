@@ -305,5 +305,14 @@ int main() {
     assert(HeapOnly != nullptr && HeapOnly != &Dummy && NullStackAlloc.get() == HeapOnly);
   }
 
+  // 17. GuestIOVector.cpp caches sysconf(_SC_PAGESIZE) in a static const long.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIOVector.cpp");
+    assert(In.is_open());
+    const std::string IoVecSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    assert(IoVecSrc.find("static const long PageSize = ::sysconf(_SC_PAGESIZE);") != std::string::npos);
+  }
+
   return 0;
 }

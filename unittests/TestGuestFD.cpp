@@ -208,6 +208,10 @@ int main() {
     struct pollfd TimeoutFd {.fd = -1, .events = POLLIN, .revents = 0x7fff};
     assert(FEXWasmGuestPoll(&Frame, reinterpret_cast<std::uintptr_t>(&TimeoutFd), 1, 0) == 0);
     assert(TimeoutFd.revents == 0);
+
+    // 11. GuestPoll.cpp also skips getrlimit(RLIMIT_NOFILE) on stack-buffered poll (Nfds <= PollStackFDCount).
+    const std::string GuestPollSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestPoll.cpp");
+    assert(GuestPollSrc.find("if (Nfds > PollStackFDCount)") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

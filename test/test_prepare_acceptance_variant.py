@@ -2063,11 +2063,52 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            self.assertIn('"UseTakeFocus"="N"', cat_user.stdout)
+            self.assertNotIn('"UseTakeFocus"="N"', cat_user.stdout)
             self.assertIn('[Software\\\\Wine\\\\FileOpenAssociations]', cat_user.stdout)
             self.assertIn('"Enable"="N"', cat_user.stdout)
             self.assertIn('"LowPowerActive"="0"', cat_user.stdout)
             self.assertIn('"PowerOffActive"="0"', cat_user.stdout)
+
+    def test_explorer_x11_trace_stages_flag_file_and_pre_check_inode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("startup-split\n", encoding="utf-8")
+            base_img = td_p / "base_w303_trace.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out_img = td_p / "out_w303_trace.ext4"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--explorer-x11-trace",
+                    "--pre-check",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertTrue(summary.get("explorerX11Trace"))
+            self.assertIn("/etc/fex-explorer-x11-trace", summary.get("plannedWrites") or [])
+            self.assertEqual((summary.get("preCheck") or {}).get("requiredInodes"), 1)
+            cat_trace = subprocess.run(
+                ["debugfs", "-R", "cat /etc/fex-explorer-x11-trace", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cat_trace.stdout, "1\n")
 
 
 if __name__ == "__main__":

@@ -2669,3 +2669,70 @@ test("PersistentCodeCache recovers cleanly from IndexedDB QuotaExceededError, tx
     else globalThis.indexedDB = origIdb;
   }
 });
+
+test("PersistentCodeCache precompileTopCandidates, hydrateCompiledModules, 12288 floor, and clear/close release all refs", async () => {
+  const MOD_N = 12288;
+  const EXTRA_COLD = 400;
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const lazyRows = [];
+  const lazyBytes = [];
+  for (let i = 0; i < 600; i++) {
+    const bytes = makeMod(i);
+    lazyBytes.push(bytes);
+    lazyRows.push({ hash: hashWasmBytes(bytes), abiKey: "", bytes });
+  }
+  const compiledModules = [];
+  const sharedBytes = [];
+  for (let i = 0; i < MOD_N; i++) {
+    const bytes = makeMod(20000 + i);
+    sharedBytes.push(bytes);
+    compiledModules.push([hashWasmBytes(bytes), { shared: true, idx: i }]);
+  }
+
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    maxTotalBytes: 320 * 1024 * 1024,
+    compileModule: (bytes) => ({ compiled: true, len: bytes.byteLength }),
+    hydrateFromHost: async () => ({ deltaRows: lazyRows, compiledModules }),
+    now: () => fakeNow,
+  });
+  await cache.ready;
+
+  // Precompile all 600 lazy rows alongside 12288 shared modules -> 12888 resident (> 12288 floor)
+  const precompiled = await cache.precompileTopCandidates(undefined, 12288, { concurrency: 8 });
+  assert.equal(precompiled, 600);
+  assert.equal(cache.getStats().hydrateDebug.modCount, MOD_N);
+
+  // Add 400 cold modules -> 13288 resident; advance 350s and sweep -> drops 1000 cold/precompiled down to 12288 floor
+  for (let i = 0; i < EXTRA_COLD; i++) {
+    cache.getOrCompile(makeMod(50000 + i));
+  }
+  fakeNow += 350_000;
+  for (let i = 0; i < 64; i++) {
+    cache.getOrCompile(sharedBytes[0]);
+  }
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 600 + EXTRA_COLD);
+
+  // clear() resets all counters and releases all entries/bytes
+  cache.clear();
+  const stCleared = cache.getStats();
+  assert.equal(stCleared.entries, 0);
+  assert.equal(stCleared.totalBytes, 0);
+  assert.equal(stCleared.retainedBytes, 0);
+  assert.equal(stCleared.hydratedEntries, 0);
+  assert.equal(stCleared.sharedModuleHits, 0);
+  assert.equal(stCleared.lazyMaterializations, 0);
+  assert.equal(stCleared.hydrateDebug.modCount, 0);
+
+  // Repopulate in Round 2 and close() cleanly
+  cache.getOrCompile(makeMod(99999));
+  await cache.close();
+  const stClosed = cache.getStats();
+  assert.equal(stClosed.entries, 0);
+  assert.equal(stClosed.totalBytes, 0);
+  assert.equal(stClosed.retainedBytes, 0);
+});

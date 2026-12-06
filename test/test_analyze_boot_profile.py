@@ -5121,6 +5121,67 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### Explorer Stage Intervals Comparison", comp_md)
         self.assertIn("### `win_stages` Round 1 -> Round 2 Comparison", comp_md)
 
+    def test_explorer_stages_x11drv_init_and_backward_compat(self):
+        b_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=launch dt_ms=0",
+                    "EXPLORER_STAGE=first_trace dt_ms=2000",
+                    "EXPLORER_STAGE=desktop_create dt_ms=4000",
+                    "EXPLORER_STAGE=x11drv_init dt_ms=7000",
+                    "EXPLORER_STAGE=display_settings dt_ms=9000",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=9500",
+                    "EXPLORER_STAGE=ready dt_ms=10000",
+                ]
+            )
+        )
+        o_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=launch dt_ms=0",
+                    "EXPLORER_STAGE=first_trace dt_ms=1000",
+                    "EXPLORER_STAGE=desktop_create dt_ms=2000",
+                    "EXPLORER_STAGE=x11drv_init dt_ms=3500",
+                    "EXPLORER_STAGE=display_settings dt_ms=4500",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=4800",
+                    "EXPLORER_STAGE=ready dt_ms=5000",
+                ]
+            )
+        )
+        b_ivs = {iv["interval"]: iv for iv in b_rep["explorer_stages"]["intervals_ms"]}
+        self.assertEqual(b_ivs["desktop_create->x11drv_init"]["delta_ms"], 3000)
+        self.assertEqual(b_ivs["desktop_create->x11drv_init"]["pct_of_ready"], 30.0)
+        self.assertEqual(b_ivs["x11drv_init->display_settings"]["delta_ms"], 2000)
+        self.assertEqual(b_ivs["x11drv_init->display_settings"]["pct_of_ready"], 20.0)
+
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_stage_x11drv_init_ms"]["delta"], -3500)
+        self.assertEqual(rows["explorer_interval_desktop_create_to_x11drv_init_ms"]["delta"], -1500)
+        self.assertEqual(rows["explorer_interval_x11drv_init_to_display_settings_ms"]["delta"], -1000)
+
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("### Explorer Stages Comparison", md)
+        self.assertIn("| `x11drv_init` | 7000ms | 3500ms | -3500ms | 2.0x |", md)
+        self.assertIn("### Explorer Stage Intervals Comparison", md)
+        self.assertIn("| `desktop_create->x11drv_init` | 3000ms (30.0%) | 1500ms (30.0%) | -1500ms | 2.0x |", md)
+        self.assertIn("| `x11drv_init->display_settings` | 2000ms (20.0%) | 1000ms (20.0%) | -1000ms | 2.0x |", md)
+
+        # Backward compatibility when x11drv_init is absent
+        compat_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=launch dt_ms=0",
+                    "EXPLORER_STAGE=desktop_create dt_ms=3000",
+                    "EXPLORER_STAGE=display_settings dt_ms=6000",
+                    "EXPLORER_STAGE=ready dt_ms=8000",
+                ]
+            )
+        )
+        c_ivs = [iv["interval"] for iv in compat_rep["explorer_stages"]["intervals_ms"]]
+        self.assertIn("desktop_create->display_settings", c_ivs)
+        self.assertNotIn("x11drv_init", str(c_ivs))
+
 
 if __name__ == "__main__":
     unittest.main()

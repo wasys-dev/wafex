@@ -229,10 +229,9 @@ int PrepareDirectIOLayout(int FD, const GuestIOVectorEntry* Entries, const iovec
   // Keep DensePayload packed for mapped-file synchronization. Only the
   // actual O_DIRECT syscall uses this page-aligned slab with each vector's
   // original guest-address low bits.
-  errno = 0;
-  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  static const long PageSize = ::sysconf(_SC_PAGESIZE);
   if (PageSize <= 0) {
-    return -(errno != 0 ? errno : EIO);
+    return -EIO;
   }
   const auto Alignment = static_cast<std::size_t>(PageSize);
   if (!std::has_single_bit(Alignment) || Alignment < sizeof(void*) || Alignment % sizeof(void*) != 0) {

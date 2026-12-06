@@ -81,6 +81,7 @@ GUI_SUBSYSTEM_PROFILES = {"d3d9-triangle", "d3d9-cube", "d3d11-cube", "d3d11-sce
 DXVK_CONF_TARGET = "/etc/dxvk.conf"
 DXVK_LOG_LEVEL_TARGET = "/etc/dxvk-log-level"
 FEX_TRACE_SPIN_TARGET = "/etc/fex-trace-spin"
+FEX_EXPLORER_X11_TRACE_TARGET = "/etc/fex-explorer-x11-trace"
 DXVK_LOG_LEVEL_CHOICES = ("none", "error", "warn", "info", "debug")
 WOW64_DXVK_CONF = (
     "dxvk.enableStateCache = False\n"
@@ -1273,6 +1274,11 @@ def main() -> None:
         help="Inject export FEX_WASM_TRACE_SPIN=\"${FEX_WASM_TRACE_SPIN:-1}\" into /usr/local/bin/wine-x11-run.",
     )
     parser.add_argument(
+        "--explorer-x11-trace",
+        action="store_true",
+        help="Stage /etc/fex-explorer-x11-trace (1) so dxvk-guest-runner enables opt-in explorer x11drv_init tracing.",
+    )
+    parser.add_argument(
         "--runner-timeout",
         type=int,
         default=None,
@@ -1545,7 +1551,7 @@ def main() -> None:
                 dxvk_tarball_path = cand_dxvk
                 break
 
-    if not args.profile and not injections and not removals and not fast_fontconfig and not minimal_fonts and not fast_wine_x11 and ws_src is None and not args.pre_check and not include_wow64:
+    if not args.profile and not injections and not removals and not fast_fontconfig and not minimal_fonts and not fast_wine_x11 and ws_src is None and not args.pre_check and not include_wow64 and not args.explorer_x11_trace:
         raise ValueError(
             "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --minimal-fonts, --fast-wine-x11, --fast-boot, --wineserver-wasm64, --wow64-deb, --include-wow64, or --pre-check"
         )
@@ -1729,6 +1735,7 @@ def main() -> None:
                 + (1 if args.runner_timeout is not None else 0)
                 + (1 if args.dxvk_log_level else 0)
                 + (1 if args.app_trace_spin else 0)
+                + (1 if args.explorer_x11_trace else 0)
                 + (1 if args.profile else 0)
             )
             pre_check_report = inspect_ext4_free_space(
@@ -1782,6 +1789,12 @@ def main() -> None:
                 ts_spin_file.write_text("1\n", encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, ts_spin_file, FEX_TRACE_SPIN_TARGET, "0100644")
+                )
+            if args.explorer_x11_trace:
+                exp_x11_file = tmp_dir / "fex-explorer-x11-trace"
+                exp_x11_file.write_text("1\n", encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, exp_x11_file, FEX_EXPLORER_X11_TRACE_TARGET, "0100644")
                 )
             if fast_fontconfig:
                 fc_file = tmp_dir / "fonts.conf"
@@ -1884,7 +1897,6 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXVidMode", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXRandR", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UsePrimarySelection", "N")
-                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseTakeFocus", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\Explorer]", "ShowSystray", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\FileOpenAssociations]", "Enable", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
@@ -2087,6 +2099,7 @@ def main() -> None:
         + ([DXVK_CONF_TARGET] if stage_wow64_dxvk_conf else [])
         + ([DXVK_LOG_LEVEL_TARGET] if args.dxvk_log_level else [])
         + ([FEX_TRACE_SPIN_TARGET] if args.app_trace_spin else [])
+        + ([FEX_EXPLORER_X11_TRACE_TARGET] if args.explorer_x11_trace else [])
         + ([WINESERVER_WASM64_TARGET, WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
         + [dst_ext4 for _, dst_ext4 in wow64_hardlinks]
@@ -2110,6 +2123,7 @@ def main() -> None:
         "dxvkLogLevel": args.dxvk_log_level,
         "appWinedebug": args.app_winedebug,
         "appTraceSpin": bool(args.app_trace_spin),
+        "explorerX11Trace": bool(args.explorer_x11_trace),
         "runnerTimeoutSec": args.runner_timeout,
         "wineserverWasm64": str(ws_src) if ws_src is not None else None,
         "waylandGuestThunk": str(wayland_thunk_src) if wayland_thunk_src is not None else None,

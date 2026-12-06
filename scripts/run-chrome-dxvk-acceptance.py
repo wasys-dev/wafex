@@ -1956,6 +1956,7 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         for st_key, hdr_key in (
             ("first_trace", "explorer_first_trace_ms"),
             ("desktop_create", "explorer_desktop_create_ms"),
+            ("x11drv_init", "explorer_x11drv_init_ms"),
             ("ready", "explorer_ready_ms"),
         ):
             flat_v = exp_stages.get(st_key)
@@ -3070,6 +3071,7 @@ EXPLORER_STAGE_ORDER = (
     "launch",
     "first_trace",
     "desktop_create",
+    "x11drv_init",
     "rpcss",
     "display_settings",
     "work_area",

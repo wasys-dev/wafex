@@ -2784,6 +2784,40 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             ],
         )
 
+    def test_x11drv_init_explorer_stage_order_and_table_formatting(self) -> None:
+        stages = MOD.extract_explorer_stages(
+            "EXPLORER_STAGE=display_settings dt_ms=118000\n"
+            "EXPLORER_STAGE=x11drv_init dt_ms=116000\n"
+            "EXPLORER_STAGE=desktop_create dt_ms=115000\n"
+            "EXPLORER_STAGE=first_trace dt_ms=110000\n"
+            "EXPLORER_STAGE=launch dt_ms=0\n"
+        )
+        self.assertEqual(
+            list((stages or {}).keys()),
+            ["launch", "first_trace", "desktop_create", "x11drv_init", "display_settings"],
+        )
+        summary_with = {
+            "profile": "startup-split",
+            "explorer_stages": {
+                "round1": {"first_trace": 110000, "desktop_create": 115000, "x11drv_init": 116000, "ready": 119000},
+                "round2": {"first_trace": 42000, "desktop_create": 45000, "x11drv_init": 46000, "ready": 47000},
+            },
+        }
+        table_with = MOD.format_acceptance_table(summary_with)
+        self.assertIn("explorer_x11drv_init_ms=116000->46000", table_with)
+
+        summary_without = {
+            "profile": "startup-split",
+            "explorer_stages": {
+                "round1": {"first_trace": 110000, "desktop_create": 115000, "ready": 119000},
+                "round2": {"first_trace": 42000, "desktop_create": 45000, "ready": 47000},
+            },
+        }
+        table_without = MOD.format_acceptance_table(summary_without)
+        self.assertNotIn("explorer_x11drv_init_ms=", table_without)
+        self.assertIn("explorer_desktop_create_ms=115000->45000", table_without)
+        self.assertIn("explorer_ready_ms=119000->47000", table_without)
+
 
 if __name__ == "__main__":
     unittest.main()
