@@ -575,10 +575,15 @@ bool IsSocketFilterOption(int32_t Level, int32_t Option) noexcept {
 }
 
 int ValidateSocketFD(int32_t FD, int* SocketTypeOut = nullptr) noexcept {
+  if (FD < 0) {
+    return EBADF;
+  }
   int Type {};
   socklen_t Length = sizeof(Type);
+  errno = 0;
   if (::getsockopt(FD, SOL_SOCKET, SO_TYPE, &Type, &Length) < 0) {
-    return errno;
+    const int Error = errno;
+    return Error == 0 ? EIO : Error;
   }
   if (SocketTypeOut != nullptr) {
     *SocketTypeOut = Type;
@@ -1029,11 +1034,23 @@ std::size_t MaxHostValueSize(ValueKind Kind) noexcept {
 }
 
 bool CopyFromGuest(void* HostBuffer, uint64_t GuestAddress, std::size_t Size) noexcept {
-  return Size == 0 || FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
+  if (Size == 0) {
+    return true;
+  }
+  if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX - Size) {
+    return false;
+  }
+  return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
-  return Size == 0 || FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
+  if (Size == 0) {
+    return true;
+  }
+  if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX - Size) {
+    return false;
+  }
+  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
 constexpr std::size_t kStackSocketOptionBytes = 256;
@@ -1676,48 +1693,59 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  int SocketType {};
-  const int SocketError = ValidateSocketFD(FD, &SocketType);
-  if (SocketError != 0) {
-    return ErrorResult(SocketError);
-  }
+  const auto ErrorWithSocketCheck = [&](int FallbackError) noexcept -> uint64_t {
+    const int SocketError = ValidateSocketFD(FD);
+    return ErrorResult(SocketError != 0 ? SocketError : FallbackError);
+  };
 
   const bool IsGroupFilter = Option == GuestMcastMSFilter &&
                              (Level == IPPROTO_IP || Level == IPPROTO_IPV6);
   const ValueKind Kind = GetSetValueKind(Level, Option);
   const bool IsFilterOptionKind = IsSocketFilterOption(Level, Option);
   if (Kind == ValueKind::Unsupported && !IsFilterOptionKind && !IsGroupFilter) {
-    return ErrorResult(EOPNOTSUPP);
+    return ErrorWithSocketCheck(EOPNOTSUPP);
   }
 
   const int32_t Optlen = std::bit_cast<int32_t>(RawOptlen);
   if (Optlen < 0) {
-    return ErrorResult(EINVAL);
+    return ErrorWithSocketCheck(EINVAL);
   }
 
   // SO_INQ accepts exactly one int. Check the length before reading guest memory.
   if (Level == SOL_SOCKET && Option == GuestSOInq && Optlen != static_cast<int32_t>(sizeof(int32_t))) {
-    return ErrorResult(EINVAL);
+    return ErrorWithSocketCheck(EINVAL);
   }
 
   if (IsFilterOptionKind && (Frame->Thread == nullptr || !Frame->Thread->OpDispatcher)) {
-    return ErrorResult(EFAULT);
+    return ErrorWithSocketCheck(EFAULT);
   }
   const bool Guest64Bit = IsGuest64Bit(Frame);
   if (IsFilterOptionKind) {
+    if (const int SocketError = ValidateSocketFD(FD); SocketError != 0) {
+      return ErrorResult(SocketError);
+    }
     return SetSocketFilter(FD, Level, Option, GuestOptval, Optlen, Guest64Bit);
   }
   if (Kind == ValueKind::IPv4MSFilter) {
+    if (const int SocketError = ValidateSocketFD(FD); SocketError != 0) {
+      return ErrorResult(SocketError);
+    }
     return SetIPv4MSFilter(FD, GuestOptval, Optlen);
   }
   if (IsGroupFilter) {
+    if (const int SocketError = ValidateSocketFD(FD); SocketError != 0) {
+      return ErrorResult(SocketError);
+    }
     return SetGroupFilter(FD, Level, GuestOptval, Optlen, Guest64Bit);
   }
   if (Kind == ValueKind::OldTimeout || Kind == ValueKind::NewTimeout) {
     if (Frame->Thread == nullptr || !Frame->Thread->OpDispatcher) {
-      return ErrorResult(EFAULT);
+      return ErrorWithSocketCheck(EFAULT);
     }
   }
 
@@ -1873,7 +1901,11 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
     HostOptlen = static_cast<int>(CopySize);
     break;
   }
-  case ValueKind::IPv4MulticastIF:
+  case ValueKind::IPv4MulticastIF: {
+    int SocketType {};
+    if (const int SocketError = ValidateSocketFD(FD, &SocketType); SocketError != 0) {
+      return ErrorResult(SocketError);
+    }
     if (SocketType == SOCK_STREAM) {
       // The IPv4 handler rejects stream sockets before validating the length
       // or copying the interface request.
@@ -1897,7 +1929,12 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
       HostOptlen = sizeof(IPv4MulticastAddress);
     }
     break;
-  case ValueKind::IPv4Membership:
+  }
+  case ValueKind::IPv4Membership: {
+    int SocketType {};
+    if (const int SocketError = ValidateSocketFD(FD, &SocketType); SocketError != 0) {
+      return ErrorResult(SocketError);
+    }
     if (SocketType == SOCK_STREAM) {
       // do_ip_setsockopt returns EPROTO for an Internet connection socket
       // before checking the length or reading the membership request.
@@ -1918,6 +1955,7 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
       HostOptlen = sizeof(IPv4Membership);
     }
     break;
+  }
   case ValueKind::IPv4SourceMembership:
     // Source-specific IPv4 options require exactly ip_mreq_source before the
     // kernel attempts the user copy. Defer malformed lengths to the host
@@ -1929,8 +1967,12 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
     MembershipCopyFault = !CopyFromGuest(&IPv4SourceMembership, GuestOptval, sizeof(IPv4SourceMembership));
     HostOptlen = sizeof(IPv4SourceMembership);
     break;
-  case ValueKind::IPv4MSFilter: return ErrorResult(EOPNOTSUPP);
-  case ValueKind::IPv6Membership:
+  case ValueKind::IPv4MSFilter: return ErrorWithSocketCheck(EOPNOTSUPP);
+  case ValueKind::IPv6Membership: {
+    int SocketType {};
+    if (const int SocketError = ValidateSocketFD(FD, &SocketType); SocketError != 0) {
+      return ErrorResult(SocketError);
+    }
     if (SocketType == SOCK_STREAM) {
       // IPv6 checks the minimum length first, then rejects connection sockets
       // before copying the request.
@@ -1941,6 +1983,7 @@ uint64_t SetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
     }
     HostOptlen = sizeof(IPv6Membership);
     break;
+  }
   case ValueKind::GroupRequest:
     if (Optlen < static_cast<int32_t>(ValueSize(Kind, Guest64Bit))) {
       // The family-specific kernel handler checks length before copying. Keep
@@ -2122,21 +2165,24 @@ uint64_t GetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  const int SocketError = ValidateSocketFD(FD);
-  if (SocketError != 0) {
-    return ErrorResult(SocketError);
-  }
+  const auto ErrorWithSocketCheck = [&](int FallbackError) noexcept -> uint64_t {
+    const int SocketError = ValidateSocketFD(FD);
+    return ErrorResult(SocketError != 0 ? SocketError : FallbackError);
+  };
 
   if (Level == SOL_SOCKET && Option == GuestSOPeerName) {
     uint32_t RawGuestLength {};
     if (!CopyFromGuest(&RawGuestLength, GuestOptlenPointer, sizeof(RawGuestLength))) {
-      return ErrorResult(EFAULT);
+      return ErrorWithSocketCheck(EFAULT);
     }
     const int32_t GuestLengthSigned = std::bit_cast<int32_t>(RawGuestLength);
     if (GuestLengthSigned < 0) {
-      return ErrorResult(EINVAL);
+      return ErrorWithSocketCheck(EINVAL);
     }
 
     struct sockaddr_storage Address {};
@@ -2163,16 +2209,16 @@ uint64_t GetSocketOption(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, int32_
                              (Level == IPPROTO_IP || Level == IPPROTO_IPV6);
   const ValueKind Kind = GetGetValueKind(Level, Option);
   if (Kind == ValueKind::Unsupported && !IsGroupFilter) {
-    return ErrorResult(EOPNOTSUPP);
+    return ErrorWithSocketCheck(EOPNOTSUPP);
   }
 
   uint32_t RawGuestCapacity {};
   if (!CopyFromGuest(&RawGuestCapacity, GuestOptlenPointer, sizeof(RawGuestCapacity))) {
-    return ErrorResult(EFAULT);
+    return ErrorWithSocketCheck(EFAULT);
   }
   const int32_t GuestCapacitySigned = std::bit_cast<int32_t>(RawGuestCapacity);
   if (GuestCapacitySigned < 0) {
-    return ErrorResult(EINVAL);
+    return ErrorWithSocketCheck(EINVAL);
   }
   const std::size_t GuestCapacity = static_cast<std::size_t>(RawGuestCapacity);
 

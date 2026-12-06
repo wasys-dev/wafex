@@ -150,6 +150,19 @@ int main() {
     const std::string RecvMMsgSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestRecvMMsg.cpp");
     assert(RecvMMsgSrc.find("constexpr std::uint32_t kStackReceiveMessageCount = 8;") != std::string::npos);
     assert(RecvMMsgSrc.find("GuestMMsgHdr64 StackHostMessages[kStackReceiveMessageCount];") != std::string::npos);
+
+    const std::string SockSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocket.cpp");
+    assert(SockSrc.find("Size <= UINTPTR_MAX - Address") != std::string::npos);
+    assert(SockSrc.find("Size > UINTPTR_MAX - GuestAddress") != std::string::npos);
+
+    const std::string SockOptSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocketOptions.cpp");
+    assert(SockOptSrc.find("GuestAddress == 0 || GuestAddress > UINTPTR_MAX - Size") != std::string::npos);
+    assert(SockOptSrc.find("ErrorWithSocketCheck") != std::string::npos);
+    const auto GetOptPos = SockOptSrc.find("GetSocketOption(");
+    assert(GetOptPos != std::string::npos);
+    const auto GetOptHead = SockOptSrc.substr(GetOptPos, 350);
+    assert(GetOptHead.find("if (FD < 0)") != std::string::npos);
+    assert(GetOptHead.find("ValidateSocketFD(FD);") == std::string::npos);
   }
 
   // Additional cmsg/iovec/bounds/overflow safety checks on GuestMessage.cpp.
