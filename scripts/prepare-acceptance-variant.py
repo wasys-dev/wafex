@@ -1695,14 +1695,17 @@ def main() -> None:
             inj_bytes = cached_inj_bytes
             if ws_src is not None and ws_src.is_file():
                 inj_bytes += ws_src.stat().st_size
+            if fast_fontconfig:
+                inj_bytes += 128 * 1024
             inj_inodes = (
                 len(injections)
                 + (2 if ws_src is not None else 0)
                 + (2 if include_wow64 else 0)
                 + (2 if fast_fontconfig else 0)
-                + (1 if fast_wine_x11 else 0)
+                + (2 if fast_wine_x11 else 0)
                 + (1 if audio_alsa else 0)
                 + (1 if stage_wow64_dxvk_conf else 0)
+                + (1 if args.runner_timeout is not None else 0)
                 + (1 if args.dxvk_log_level else 0)
                 + (1 if args.app_trace_spin else 0)
                 + (1 if args.profile else 0)
