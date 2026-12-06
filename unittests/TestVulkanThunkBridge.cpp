@@ -4255,6 +4255,61 @@ int main() {
     fex_vkFreeMemory(dev16, mem16, nullptr);
     fex_vkFreeMemory(dev16, nullptr, nullptr);
 
+    // Wave 297: CreateDevice, GetDeviceQueue, CreateImageView, CreateSampler, CreateSemaphore,
+    // GetSemaphoreCounterValue, SignalSemaphore, WaitSemaphores null & error-return guards.
+    VkDevice bad_dev16 = reinterpret_cast<VkDevice>(0x1);
+    CHECK(fex_vkCreateDevice(nullptr, nullptr, nullptr, &bad_dev16) == VK_ERROR_INITIALIZATION_FAILED &&
+          bad_dev16 == nullptr);
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    VkQueue bad_q16 = reinterpret_cast<VkQueue>(0x1);
+    fex_vkGetDeviceQueue(nullptr, 0u, 0u, &bad_q16);
+    CHECK(bad_q16 == nullptr);
+
+    VkImageView bad_iv16 = reinterpret_cast<VkImageView>(0x1);
+    CHECK(fex_vkCreateImageView(nullptr, &ivci, nullptr, &bad_iv16) == VK_ERROR_INITIALIZATION_FAILED &&
+          bad_iv16 == nullptr);
+    bad_iv16 = reinterpret_cast<VkImageView>(0x1);
+    CHECK(fex_vkCreateImageView(dev16, nullptr, nullptr, &bad_iv16) == VK_ERROR_INITIALIZATION_FAILED &&
+          bad_iv16 == nullptr);
+
+    VkSamplerCreateInfo smp_ci16{};
+    VkSampler smp16 = reinterpret_cast<VkSampler>(0x1);
+    CHECK(fex_vkCreateSampler(nullptr, &smp_ci16, nullptr, &smp16) == VK_ERROR_INITIALIZATION_FAILED &&
+          smp16 == nullptr);
+    smp16 = reinterpret_cast<VkSampler>(0x1);
+    CHECK(fex_vkCreateSampler(dev16, nullptr, nullptr, &smp16) == VK_ERROR_INITIALIZATION_FAILED &&
+          smp16 == nullptr);
+    CHECK(fex_vkCreateSampler(dev16, &smp_ci16, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateSampler(dev16, &smp_ci16, nullptr, &smp16) == VK_SUCCESS && smp16 != nullptr);
+    fex_vkDestroySampler(dev16, smp16, nullptr);
+
+    VkSemaphore sem16 = reinterpret_cast<VkSemaphore>(0x1);
+    CHECK(fex_vkCreateSemaphore(nullptr, nullptr, nullptr, &sem16) == VK_ERROR_INITIALIZATION_FAILED &&
+          sem16 == nullptr);
+    CHECK(fex_vkCreateSemaphore(dev16, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateSemaphore(dev16, nullptr, nullptr, &sem16) == VK_SUCCESS && sem16 != nullptr);
+
+    uint64_t sem_val16 = 99ull;
+    CHECK(fex_vkGetSemaphoreCounterValue(nullptr, sem16, &sem_val16) == VK_ERROR_INITIALIZATION_FAILED &&
+          sem_val16 == 0ull);
+    sem_val16 = 99ull;
+    CHECK(fex_vkGetSemaphoreCounterValue(dev16, nullptr, &sem_val16) == VK_ERROR_INITIALIZATION_FAILED &&
+          sem_val16 == 0ull);
+    CHECK(fex_vkGetSemaphoreCounterValue(dev16, sem16, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+
+    VkSemaphoreSignalInfo ssi16{0, nullptr, sem16, 1ull};
+    CHECK(fex_vkSignalSemaphore(nullptr, &ssi16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkSignalSemaphore(dev16, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    VkSemaphoreSignalInfo ssi16_null_sem{0, nullptr, nullptr, 1ull};
+    CHECK(fex_vkSignalSemaphore(dev16, &ssi16_null_sem) == VK_ERROR_INITIALIZATION_FAILED);
+
+    CHECK(fex_vkWaitSemaphores(dev16, nullptr, 0ull) == VK_ERROR_INITIALIZATION_FAILED);
+    VkSemaphoreWaitInfo swi16_zero{0, nullptr, 0u, 0u, nullptr, nullptr};
+    CHECK(fex_vkWaitSemaphores(dev16, &swi16_zero, 0ull) == VK_SUCCESS);
+    VkSemaphoreWaitInfo swi16_bad{0, nullptr, 0u, 1u, nullptr, nullptr};
+    CHECK(fex_vkWaitSemaphores(dev16, &swi16_bad, 0ull) == VK_ERROR_INITIALIZATION_FAILED);
+    fex_vkDestroySemaphore(dev16, sem16, nullptr);
+
     fex_vkDestroyBuffer(dev16, buf16, nullptr);
     fex_vkFreeCommandBuffers(dev16, cp16, 1u, &cb16);
     fex_vkDestroyCommandPool(dev16, cp16, nullptr);

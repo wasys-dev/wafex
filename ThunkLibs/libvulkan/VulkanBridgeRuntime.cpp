@@ -882,6 +882,9 @@ VkResult fex_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreat
   (void)pCreateInfo;
   (void)pAllocator;
   if (!physicalDevice || !pDevice) {
+    if (pDevice) {
+      *pDevice = nullptr;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* dev = new VkDevice_T();
@@ -918,6 +921,7 @@ VkResult fex_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreat
                                   static_cast<long long>(dev->ctx_handle));
       WriteHostVkDebug(buf, n, sizeof(buf));
     }
+    *pDevice = nullptr;
     delete dev;
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -964,8 +968,8 @@ void fex_vkGetDeviceQueue(VkDevice device, uint32_t queueFamilyIndex, uint32_t q
                           VkQueue* pQueue) {
   (void)queueFamilyIndex;
   (void)queueIndex;
-  if (device && pQueue) {
-    *pQueue = &device->default_queue;
+  if (pQueue) {
+    *pQueue = device ? &device->default_queue : nullptr;
   }
 }
 
@@ -3254,6 +3258,9 @@ VkResult fex_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo* pCr
                                const void* pAllocator, VkImageView* pView) {
   (void)pAllocator;
   if (!device || !pCreateInfo || !pView) {
+    if (pView) {
+      *pView = nullptr;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* view = new VkImageView_T();
@@ -3299,6 +3306,9 @@ VkResult fex_vkCreateSampler(VkDevice device, const VkSamplerCreateInfo* pCreate
                              const void* pAllocator, VkSampler* pSampler) {
   (void)pAllocator;
   if (!device || !pCreateInfo || !pSampler) {
+    if (pSampler) {
+      *pSampler = nullptr;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* smp = new VkSampler_T();
@@ -3637,6 +3647,9 @@ VkResult fex_vkCreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo* pCr
                                const void* pAllocator, VkSemaphore* pSemaphore) {
   (void)pAllocator;
   if (!device || !pSemaphore) {
+    if (pSemaphore) {
+      *pSemaphore = nullptr;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* s = new VkSemaphore_T();
@@ -3669,8 +3682,10 @@ void fex_vkDestroySemaphore(VkDevice device, VkSemaphore semaphore, const void* 
 }
 
 VkResult fex_vkGetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, uint64_t* pValue) {
-  (void)device;
-  if (!semaphore || !pValue) {
+  if (!device || !semaphore || !pValue) {
+    if (pValue) {
+      *pValue = 0ull;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   *pValue = semaphore->value.load(std::memory_order_acquire);
@@ -3690,8 +3705,7 @@ VkResult fex_vkGetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, 
 }
 
 VkResult fex_vkSignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* pSignalInfo) {
-  (void)device;
-  if (!pSignalInfo || !pSignalInfo->semaphore) {
+  if (!device || !pSignalInfo || !pSignalInfo->semaphore) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   VkSemaphore sem = pSignalInfo->semaphore;
