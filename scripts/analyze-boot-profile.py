@@ -850,6 +850,20 @@ def _build_explorer_stage_intervals_by_round(
     return out or None
 
 
+def _extract_r2_chrome_rss_mib(hm: Any) -> float | None:
+    if not isinstance(hm, dict):
+        return None
+    hm_after = hm.get("after") if isinstance(hm.get("after"), dict) else {}
+    r2_rss = hm_after.get("chrome_rss_mib")
+    if r2_rss is None:
+        hm_samples = hm.get("samples") if isinstance(hm.get("samples"), list) else []
+        if hm_samples and isinstance(hm_samples[-1], dict):
+            r2_rss = hm_samples[-1].get("chrome_rss_mib")
+    if isinstance(r2_rss, (int, float)) and not isinstance(r2_rss, bool):
+        return float(r2_rss)
+    return None
+
+
 def _compute_memory_efficiency(report: dict[str, Any]) -> dict[str, Any] | None:
     """Compute rss_mib_per_1k_entries and precompiled_modules vs peak_chrome_rss_mib."""
     hm = report.get("host_mem") if isinstance(report.get("host_mem"), dict) else {}
@@ -4340,11 +4354,15 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         rows.append(metric_row("gc_idle_module_drops", b_gc.get("idleModuleDrops"), o_gc.get("idleModuleDrops"), "drops"))
     b_hm = baseline.get("host_mem") or {}
     o_hm = optimized.get("host_mem") or {}
-    if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib", "swap_used_mib_delta")):
+    b_r2_rss = _extract_r2_chrome_rss_mib(b_hm)
+    o_r2_rss = _extract_r2_chrome_rss_mib(o_hm)
+    if any(k in b_hm or k in o_hm for k in ("min_mem_available_mib", "peak_swap_used_mib", "peak_chrome_rss_mib", "swap_used_mib_delta")) or b_r2_rss is not None or o_r2_rss is not None:
         rows.append(metric_row("mem_available_min_mib", b_hm.get("min_mem_available_mib"), o_hm.get("min_mem_available_mib"), "MiB"))
         rows.append(metric_row("swap_used_peak_mib", b_hm.get("peak_swap_used_mib"), o_hm.get("peak_swap_used_mib"), "MiB"))
         rows.append(metric_row("swap_used_delta_mib", b_hm.get("swap_used_mib_delta"), o_hm.get("swap_used_mib_delta"), "MiB"))
         rows.append(metric_row("chrome_rss_peak_mib", b_hm.get("peak_chrome_rss_mib"), o_hm.get("peak_chrome_rss_mib"), "MiB"))
+        if b_r2_rss is not None or o_r2_rss is not None:
+            rows.append(metric_row("r2_chrome_rss_mib", b_r2_rss, o_r2_rss, "MiB"))
     b_hh = baseline.get("host_hydrate_stats") or {}
     o_hh = optimized.get("host_hydrate_stats") or {}
     if b_hh or o_hh:
@@ -4386,6 +4404,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             "baseline": dict(b_hm),
             "optimized": dict(o_hm),
             "peak_chrome_rss_mib_delta": round(float(o_rss) - float(b_rss), 1) if rss_ok else None,
+            "r2_chrome_rss_mib_delta": round(float(o_r2_rss) - float(b_r2_rss), 1) if (b_r2_rss is not None and o_r2_rss is not None) else None,
             "swap_used_mib_delta_change": round(float(o_swd) - float(b_swd), 1) if swd_ok else None,
         }
     b_me = _compute_memory_efficiency(baseline)
@@ -6760,6 +6779,8 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         hm_deltas: list[str] = []
         if hm_comp.get("peak_chrome_rss_mib_delta") is not None:
             hm_deltas.append(f"rss_delta={hm_comp['peak_chrome_rss_mib_delta']:+.1f} MiB")
+        if hm_comp.get("r2_chrome_rss_mib_delta") is not None:
+            hm_deltas.append(f"r2_rss_delta={hm_comp['r2_chrome_rss_mib_delta']:+.1f} MiB")
         if hm_comp.get("swap_used_mib_delta_change") is not None:
             hm_deltas.append(f"swap_delta_change={hm_comp['swap_used_mib_delta_change']:+.1f} MiB")
         hm_delta_str = f" ({', '.join(hm_deltas)})" if hm_deltas else ""
@@ -6931,11 +6952,7 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
     precomp_ms = hh.get("precompileMs") if hh.get("precompileMs") is not None else cc.get("precompileMs")
     last_hydrate_ms = hh.get("lastHydrateMs") if hh.get("lastHydrateMs") is not None else cc.get("lastHydrateMs")
     packed_rebuilds = hh.get("packedRebuilds") if hh.get("packedRebuilds") is not None else cc.get("packedRebuilds")
-    hm_after = hm.get("after") if isinstance(hm.get("after"), dict) else {}
-    hm_samples = hm.get("samples") if isinstance(hm.get("samples"), list) else []
-    r2_chrome_rss_mib = hm_after.get("chrome_rss_mib")
-    if r2_chrome_rss_mib is None and hm_samples and isinstance(hm_samples[-1], dict):
-        r2_chrome_rss_mib = hm_samples[-1].get("chrome_rss_mib")
+    r2_chrome_rss_mib = _extract_r2_chrome_rss_mib(hm)
     return {
         "label": label,
         "explorer_s": stages.get("explorer_s"),
