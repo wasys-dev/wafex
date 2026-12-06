@@ -2982,3 +2982,70 @@ test("PersistentCodeCache hydrateCompiledModules releases packedU8/bytes and kee
 
   await cache.close();
 });
+
+test("PersistentCodeCache never drops below 8192 idleResidentFloor and releases all state across multi-round close/reopen", async () => {
+  const N = 8400;
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const enc = new TextEncoder();
+  const rows = [];
+  let totalBytes = 16;
+  for (let i = 0; i < N; i++) {
+    const bytes = makeMod(i);
+    const hb = enc.encode(hashWasmBytes(bytes));
+    rows.push({ hb, bytes });
+    totalBytes = (totalBytes + 12 + hb.byteLength + bytes.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, N, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of rows) {
+    dv.setUint32(off, r.hb.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.bytes.byteLength, true);
+    off += 12;
+    u8.set(r.hb, off);
+    off += r.hb.byteLength;
+    u8.set(r.bytes, off);
+    off = (off + r.bytes.byteLength + 3) & ~3;
+  }
+
+  for (let round = 1; round <= 2; round++) {
+    let fakeNow = 1000;
+    const cache = createPersistentCodeCache({
+      maxTotalBytes: 320 * 1024 * 1024,
+      compileModule: (bytes) => ({ round, len: bytes.byteLength }),
+      hydrateFromHost: async () => ({ sharedBuffer: sab, count: N }),
+      now: () => fakeNow,
+    });
+    await cache.ready;
+
+    // Materialize all 8400 entries (populating compileScratchBuf for SAB-backed packed entries)
+    for (let i = 0; i < N; i++) {
+      assert.equal(cache.getOrCompile(rows[i].bytes).round, round);
+    }
+    assert.equal(cache.getStats().lazyMaterializations, N);
+
+    // Advance 350s and trigger sweep: must drop at most N - 8192 = 208 modules, never below 8192 floor
+    fakeNow += 350_000;
+    for (let i = 0; i < 64; i++) {
+      cache.getOrCompile(rows[0].bytes);
+    }
+    assert.equal(cache.getStats().gcStats.idleModuleDrops, N - 8192);
+
+    // Close releases all entries, totalBytes, retainedBytes, and scratch buffers cleanly
+    await cache.close();
+    const st = cache.getStats();
+    assert.equal(st.entries, 0);
+    assert.equal(st.totalBytes, 0);
+    assert.equal(st.retainedBytes, 0);
+  }
+});

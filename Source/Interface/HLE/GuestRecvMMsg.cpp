@@ -158,11 +158,11 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
     HostTimeout = &Timeout;
   }
 
-  // Match do_recvmmsg's descriptor lookup order, after timeout import and
-  // validation but before touching the message vector.
-  const int SocketError = ValidateSocketFD(FD);
-  if (SocketError != 0) {
-    return ErrorResult(SocketError);
+  // Fast-fail negative descriptors without a host getsockopt syscall; valid and
+  // non-socket non-negative descriptors are validated by SYS_recvmmsg (or by
+  // ValidateSocketFD on early returns before SYS_recvmmsg).
+  if (FD < 0) {
+    return ErrorResult(EBADF);
   }
 
   const auto CopyTimeoutBack = [&]() noexcept {
@@ -184,7 +184,8 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   if (VLen != 0) {
     if (static_cast<std::size_t>(VLen) > std::numeric_limits<std::size_t>::max() / sizeof(GuestMMsgHdr64) ||
         static_cast<std::size_t>(VLen) > std::numeric_limits<std::size_t>::max() / sizeof(PreparedReceiveMessage)) {
-      return ErrorResult(ENOMEM);
+      const int SocketError = ValidateSocketFD(FD);
+      return ErrorResult(SocketError != 0 ? SocketError : ENOMEM);
     }
     if (VLen <= kStackReceiveMessageCount) {
       HostMessagesPtr = StackHostMessages;
@@ -194,7 +195,8 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
       HostMessagesPtr = HostMessages.get();
     }
     if (HostMessagesPtr == nullptr || !PreparedMessages.Allocate(VLen)) {
-      return ErrorResult(ENOMEM);
+      const int SocketError = ValidateSocketFD(FD);
+      return ErrorResult(SocketError != 0 ? SocketError : ENOMEM);
     }
   }
 
@@ -240,14 +242,16 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   if (PreparationError == ENOMEM) {
     // The adapter needs one stable host buffer set for the single raw syscall.
     // Under allocation pressure it cannot safely fall back to per-message calls.
-    return ErrorResult(ENOMEM);
+    const int SocketError = ValidateSocketFD(FD);
+    return ErrorResult(SocketError != 0 ? SocketError : ENOMEM);
   }
   if (PreparationError != 0) {
     if (ErrorIndex >= VLen) {
       // The address calculation itself overflowed; append an EFAULT sentinel
       // at the first representable slot if there is one.
       if (PreparedCount >= VLen) {
-        return ErrorResult(EFAULT);
+        const int SocketError = ValidateSocketFD(FD);
+        return ErrorResult(SocketError != 0 ? SocketError : EFAULT);
       }
       SetReceiveErrorSentinel(HostMessagesPtr[PreparedCount], EFAULT);
     } else {

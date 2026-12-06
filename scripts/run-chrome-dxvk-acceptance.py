@@ -2066,6 +2066,7 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             ("first_trace", "explorer_first_trace_ms"),
             ("desktop_create", "explorer_desktop_create_ms"),
             ("x11drv_init", "explorer_x11drv_init_ms"),
+            ("systray_init", "explorer_systray_init_ms"),
             ("ready", "explorer_ready_ms"),
         ):
             flat_v = exp_stages.get(st_key)

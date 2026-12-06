@@ -263,9 +263,24 @@ std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int F
   }
 
 #ifdef O_DIRECT
+  static const int CachedHostPageSize = []() noexcept -> int {
+    const int Value = ::getpagesize();
+    return Value > 0 ? Value : 0;
+  }();
+  const int HostPageSize = CachedHostPageSize > 0 ? CachedHostPageSize : ::getpagesize();
+  if (HostPageSize > 0) {
+    const std::size_t Alignment = static_cast<std::size_t>(HostPageSize);
+    if (StackBuffer != nullptr && std::has_single_bit(Alignment) && Alignment >= sizeof(void*) &&
+        (reinterpret_cast<uintptr_t>(StackBuffer) & (Alignment - 1)) == 0) {
+      const std::size_t Offset = static_cast<std::size_t>(GuestAddress & (Alignment - 1));
+      if (Offset <= StackCapacity && Amount <= StackCapacity - Offset) {
+        return StackBuffer + Offset;
+      }
+    }
+  }
+
   const bool DirectIO = KnownDirectIO != nullptr ? *KnownDirectIO : IsDirectIOFile(FD);
   if (DirectIO) {
-    const int HostPageSize = ::getpagesize();
     if (HostPageSize <= 0) {
       return nullptr;
     }
@@ -362,7 +377,7 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   // Use the selected stable descriptor for O_DIRECT, after the read sync has
   // established which descriptor will service the operation.
   std::byte DummyBuffer {};
-  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
+  alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
   std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer,
                                            Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
@@ -432,7 +447,7 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   // Use the selected stable descriptor for O_DIRECT, after the read sync has
   // established which descriptor will service the operation.
   std::byte DummyBuffer {};
-  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
+  alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
   std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer,
                                            Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
@@ -494,7 +509,7 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   if (!GetGuestIOAmount(Count, Amount)) {
     return ErrorResult(EINVAL);
   }
-  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
+  alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   bool CopiedToStack = false;
   if (Amount != 0) {
     if (Amount <= sizeof(StackBuffer) && Address <= UINTPTR_MAX &&
@@ -543,7 +558,7 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   if (Amount != 0) {
     if (CopiedToStack) {
       if (Buffer != StackBuffer) {
-        std::memcpy(Buffer, StackBuffer, Amount);
+        std::memmove(Buffer, StackBuffer, Amount);
       }
     } else if (FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
       return ErrorResult(EFAULT);
@@ -651,7 +666,7 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
     return GuestWrite(Frame, static_cast<uint64_t>(StableDescriptor), Address, Count, HostWriteOperation);
   }
 
-  std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
+  alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   bool CopiedToStack = false;
   if (Amount <= sizeof(StackBuffer)) {
     if (Address > UINTPTR_MAX ||
@@ -671,7 +686,7 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
   }
   if (CopiedToStack) {
     if (Buffer != StackBuffer) {
-      std::memcpy(Buffer, StackBuffer, Amount);
+      std::memmove(Buffer, StackBuffer, Amount);
     }
   } else if (FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
     return ErrorResult(EFAULT);
