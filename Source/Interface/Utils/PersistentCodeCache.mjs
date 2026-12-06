@@ -1140,7 +1140,7 @@ export function createPersistentCodeCache({
     }
   }
 
-  function touchLru(hash, entry, isExisting = false) {
+  function touchLru(hash, entry, isExisting = false, knownAbsent = false) {
     if (hash === lastKey && entry === lastEntry) return;
     if (isExisting) {
       if (mem.size === 1) return;
@@ -1148,7 +1148,7 @@ export function createPersistentCodeCache({
       mem.set(hash, entry);
       return;
     }
-    const prev = mem.get(hash);
+    const prev = knownAbsent ? undefined : mem.get(hash);
     if (prev) {
       totalBytes -= prev.byteLength;
       releaseEntryBytes(prev);
@@ -1483,12 +1483,20 @@ export function createPersistentCodeCache({
     const t0 = nowMs();
     let mod;
     try {
-      const compileBytes =
-        callerBytes instanceof Uint8Array &&
-        !(HAS_SHARED_ARRAY_BUFFER && callerBytes.buffer instanceof SharedArrayBuffer)
-          ? callerBytes
+      const callerIsNonSab =
+        hasCallerBytes &&
+        !(HAS_SHARED_ARRAY_BUFFER && callerBytes.buffer instanceof SharedArrayBuffer);
+      const entryBytesIsNonSab =
+        !hasCallerBytes &&
+        !entry.packedU8 &&
+        entry.bytes &&
+        !(HAS_SHARED_ARRAY_BUFFER && entry.bytes.buffer instanceof SharedArrayBuffer);
+      const compileBytes = callerIsNonSab
+        ? callerBytes
+        : entryBytesIsNonSab
+          ? entry.bytes
           : canUseCompileScratch
-            ? callerBytes instanceof Uint8Array
+            ? hasCallerBytes
               ? copyToCompileScratch(callerBytes, 0, callerBytes.byteLength)
               : entry.packedU8
                 ? copyToCompileScratch(entry.packedU8, entry.packedOff, entry.byteLength)
@@ -1572,10 +1580,12 @@ export function createPersistentCodeCache({
     }
   }
 
-  function getOrCompile(bytes, { takeOwnership = false, beforeCompile = null } = {}) {
+  function getOrCompile(bytes, options) {
     if (!(bytes instanceof Uint8Array)) {
       throw new TypeError("getOrCompile requires a Uint8Array");
     }
+    const takeOwnership = options ? Boolean(options.takeOwnership) : false;
+    const beforeCompile = options ? options.beforeCompile ?? null : null;
     maybeCheckIdleModules();
     const hashStart = wallNowMs();
     const len = computeHashPair(bytes);
@@ -1602,9 +1612,11 @@ export function createPersistentCodeCache({
     }
     const hash = toCacheKey(formatHashKey(h1, h2, len));
     const existing = mem.get(hash);
+    let knownAbsent = !existing;
     if (existing) {
       if ((existing.abiKey ?? "") !== expectedAbiKey || (existing.module == null && !existing.lazy)) {
         evictEntry(hash, existing.module == null);
+        knownAbsent = true;
       } else if (entryBytesMatch(existing, bytes)) {
         const wasHit = existing.module !== null;
         const mod = existing.module ?? materializeEntry(hash, existing, bytes);
@@ -1659,7 +1671,7 @@ export function createPersistentCodeCache({
       byteLength: owned.byteLength,
       lastUsedAt: idleEvictThresholdMs > 0 ? (sampledNowMs = nowMs()) : 0,
     };
-    touchLru(hash, entry);
+    touchLru(hash, entry, false, knownAbsent);
     lastKey = hash;
     lastEntry = entry;
     lastH1 = h1;
