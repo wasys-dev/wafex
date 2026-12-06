@@ -4070,14 +4070,17 @@ def _start_isolated_xvfb() -> tuple[subprocess.Popen[bytes] | None, str | None]:
                     raise RuntimeError(f"Unexpected Xvfb displayfd output: {disp_num!r}")
             time.sleep(0.05)
         raise RuntimeError("Timed out waiting for Xvfb -displayfd")
-    except Exception:
+    except BaseException:
         if proc is not None:
-            proc.terminate()
             try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            except OSError:
+                pass
         raise
     finally:
         if w_fd >= 0:
@@ -4239,19 +4242,21 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     gpu_trace_lines: list[str] = []
     profile_mismatch_error: str | None = None
     cdp_port = _pick_free_port()
-    chrome_tmp_dir = resolve_chrome_tmp_dir(getattr(args, "chrome_tmp_dir", None))
-    if getattr(args, "chrome_tmp_dir", None) is not None:
-        launch_env["TMPDIR"] = str(chrome_tmp_dir)
-    user_data_dir = Path(tempfile.mkdtemp(prefix="fex-chrome-accept-", dir=str(chrome_tmp_dir)))
-    chrome_cmd = build_chrome_launch_command(cdp_port, user_data_dir, use_xvfb, low_mem=args.chrome_low_mem)
-    chrome_proc = subprocess.Popen(
-        chrome_cmd,
-        env=launch_env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=(os.name == "posix"),
-    )
+    user_data_dir: Path | None = None
+    chrome_proc: subprocess.Popen[bytes] | None = None
     try:
+        chrome_tmp_dir = resolve_chrome_tmp_dir(getattr(args, "chrome_tmp_dir", None))
+        if getattr(args, "chrome_tmp_dir", None) is not None:
+            launch_env["TMPDIR"] = str(chrome_tmp_dir)
+        user_data_dir = Path(tempfile.mkdtemp(prefix="fex-chrome-accept-", dir=str(chrome_tmp_dir)))
+        chrome_cmd = build_chrome_launch_command(cdp_port, user_data_dir, use_xvfb, low_mem=args.chrome_low_mem)
+        chrome_proc = subprocess.Popen(
+            chrome_cmd,
+            env=launch_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=(os.name == "posix"),
+        )
         with sync_playwright() as p:
             browser = None
             for _ in range(60):
@@ -4555,18 +4560,22 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             except Exception:
                 pass
     finally:
-        if chrome_proc.poll() is None:
-            chrome_proc.terminate()
-            try:
-                chrome_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                chrome_proc.kill()
-                chrome_proc.wait()
-        if os.name == "posix":
-            try:
-                os.killpg(chrome_proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
+        if chrome_proc is not None:
+            if chrome_proc.poll() is None:
+                try:
+                    chrome_proc.terminate()
+                    try:
+                        chrome_proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        chrome_proc.kill()
+                        chrome_proc.wait()
+                except OSError:
+                    pass
+            if os.name == "posix":
+                try:
+                    os.killpg(chrome_proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
         def _chmod_retry(func, p, _exc_info):
             try:
                 os.chmod(p, 0o700)
@@ -4574,15 +4583,21 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             except OSError:
                 pass
 
-        if user_data_dir.exists():
-            shutil.rmtree(user_data_dir, onerror=_chmod_retry)
-        if xvfb_proc is not None:
-            xvfb_proc.terminate()
+        if user_data_dir is not None and user_data_dir.exists():
             try:
-                xvfb_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                xvfb_proc.kill()
-                xvfb_proc.wait()
+                shutil.rmtree(user_data_dir, onerror=_chmod_retry)
+            except OSError:
+                pass
+        if xvfb_proc is not None:
+            try:
+                xvfb_proc.terminate()
+                try:
+                    xvfb_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    xvfb_proc.kill()
+                    xvfb_proc.wait()
+            except OSError:
+                pass
         if log_f is not None:
             try:
                 flush_stage_lines_to_log(log_f, console_lines, tail_text, rounds_data)

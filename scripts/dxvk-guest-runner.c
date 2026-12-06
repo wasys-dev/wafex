@@ -1156,7 +1156,7 @@ int main(void) {
     return 125;
   }
 
-  g_console_fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+  g_console_fd = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
   const struct runner_profile* profile = resolve_runner_profile();
   if (!profile) {
     log_line("DXVK_RUNNER_FAIL reason=unknown-profile");

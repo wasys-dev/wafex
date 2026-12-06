@@ -136,7 +136,7 @@ def load_xwd_rgb(data: bytes):
     ncolors = fields[19]
     offset = header_size + ncolors * 12
     step = bpp // 8
-    if step not in (3, 4):
+    if bpp not in (24, 32):
         raise ValueError(f"unsupported XWD bpp={bpp}")
     if width <= 0 or height <= 0:
         raise ValueError(f"invalid XWD dimensions {width}x{height}")

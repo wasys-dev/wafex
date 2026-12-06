@@ -770,7 +770,11 @@ def ensure_ext4_capacity(image_path: Path, required_bytes: int) -> None:
     fsck_res = subprocess.run([e2fsck, "-f", "-p", str(image_path)], capture_output=True, text=True, check=False)
     if fsck_res.returncode not in (0, 1):
         raise RuntimeError(f"e2fsck failed (rc={fsck_res.returncode}): {fsck_res.stderr.strip() or fsck_res.stdout.strip()}")
-    subprocess.run([resize2fs, str(image_path), f"{target_mb}M"], check=True, capture_output=True, text=True)
+    resize_res = subprocess.run([resize2fs, str(image_path), f"{target_mb}M"], capture_output=True, text=True, check=False)
+    if resize_res.returncode != 0:
+        raise RuntimeError(
+            f"resize2fs failed (rc={resize_res.returncode}): {resize_res.stderr.strip() or resize_res.stdout.strip()}"
+        )
 
 
 def ext4_path_exists(image_path: Path, ext4_path: str) -> bool:
