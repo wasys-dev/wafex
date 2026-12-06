@@ -5509,3 +5509,49 @@ print("W254_TABLE_FIELDS_OK")
   const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
   assert.match(out, /W254_TABLE_FIELDS_OK/);
 });
+
+test("run-chrome-dxvk-acceptance.py --chrome-tmp-dir / TMPDIR resolution and explorer_stages payload fallback", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-w314-chrome-tmp-"));
+  try {
+    const customTmp = path.join(dir, "custom-chrome-tmp");
+    const envTmp = path.join(dir, "env-tmpdir");
+    const py = `
+import importlib.util, os, tempfile
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("acc", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+parser = mod.build_parser()
+args_default = parser.parse_args([])
+assert args_default.chrome_tmp_dir is None
+args_custom = parser.parse_args(["--chrome-tmp-dir", ${JSON.stringify(customTmp)}])
+assert args_custom.chrome_tmp_dir == Path(${JSON.stringify(customTmp)})
+
+resolved_custom = mod.resolve_chrome_tmp_dir(args_custom.chrome_tmp_dir)
+assert resolved_custom == Path(${JSON.stringify(customTmp)}).resolve() and resolved_custom.is_dir()
+
+old_tmpdir = os.environ.get("TMPDIR")
+try:
+    os.environ["TMPDIR"] = ${JSON.stringify(envTmp)}
+    resolved_env = mod.resolve_chrome_tmp_dir(None)
+    assert resolved_env == Path(${JSON.stringify(envTmp)}).resolve() and resolved_env.is_dir()
+    mod.check_temp_disk_headroom(min_mib=1, path=resolved_env)
+    os.environ.pop("TMPDIR", None)
+    assert mod.resolve_chrome_tmp_dir(None) == Path(tempfile.gettempdir())
+finally:
+    if old_tmpdir is not None:
+        os.environ["TMPDIR"] = old_tmpdir
+    else:
+        os.environ.pop("TMPDIR", None)
+
+es = mod.extract_explorer_stages("", payload={"explorer_stages": {"launch": 5, "ready": 1200}})
+assert es == {"launch": 5, "ready": 1200}, es
+print("W314_CHROME_TMP_DIR_OK")
+`;
+    const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+    assert.match(out, /W314_CHROME_TMP_DIR_OK/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
