@@ -81,6 +81,7 @@ namespace {
         ERROR_AND_DIE_FMT("Failed to set host signal mask for guest signal delivery: {}", Error);
       }
       CurrentMask = Mask;
+      FEXWasmNoteAppliedHostSignalMask(Mask);
     }
 
     void BlockAll() {

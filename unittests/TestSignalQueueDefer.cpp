@@ -191,6 +191,8 @@ int main() {
                        "SignalDelivery.cpp HostSignalMaskScope invalidates cache on entry");
           Ok &= Expect(DeliverySrc.find("FEXWasmNoteAppliedHostSignalMask(EntryMask);") != std::string::npos,
                        "SignalDelivery.cpp HostSignalMaskScope notes EntryMask on exit");
+          Ok &= Expect(DeliverySrc.find("FEXWasmNoteAppliedHostSignalMask(Mask);") != std::string::npos,
+                       "SignalDelivery.cpp HostSignalMaskScope::Set notes Mask for guest handler execution");
         }
       }
     }
@@ -332,6 +334,19 @@ int main() {
     Ok &= Expect(!KernelReturnCache.ShouldApplyLazy(kUsr1, kUsr1 | kUsr2, &KernelReturnStats) &&
                    KernelReturnStats.LazyAppliedCount == 0 && KernelReturnStats.LazySkippedCount == 1,
                  "post-kernel-return lazy check for ResumeHostMask skips syscall");
+
+    // 12. HostSignalMaskScope::Set notes HostMaskForHandler so guest signal handlers
+    // that call sigprocmask with covered/identical masks incur 0 syscalls.
+    FEX::HLE::SignalMaskCache HandlerScopeCache {};
+    FEX::HLE::SignalMaskCacheStats HandlerScopeStats {};
+    HandlerScopeCache.Invalidate();
+    HandlerScopeCache.NoteApplied(kUsr1);
+    Ok &= Expect(!HandlerScopeCache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2, &HandlerScopeStats) &&
+                   HandlerScopeStats.LazyAppliedCount == 0 && HandlerScopeStats.LazySkippedCount == 1,
+                 "in-handler lazy sigprocmask after HostSignalMaskScope::Set skips syscall");
+    Ok &= Expect(!HandlerScopeCache.ShouldApplyStrict(kUsr1, &HandlerScopeStats) &&
+                   HandlerScopeStats.StrictAppliedCount == 0,
+                 "in-handler strict sigprocmask back to HostMaskForHandler skips syscall");
   }
 
   if (!Ok) {
