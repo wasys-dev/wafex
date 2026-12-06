@@ -504,6 +504,58 @@ def detect_warm_cache_hydration_timeout(code_cache_stats: Any) -> dict[str, Any]
     return None
 
 
+def _compute_code_cache_saturation(cc_stats: Any, cc_summary: Any = None) -> dict[str, Any] | None:
+    """Compute code cache saturation (entries, maxEntries, evictions, utilization_pct)."""
+    entries: int | None = None
+    max_entries: int | None = None
+    evictions: int | None = None
+
+    for src in (cc_summary, cc_stats):
+        if isinstance(src, dict):
+            if entries is None and src.get("entries") is not None:
+                entries = _safe_int(src.get("entries"), 0)
+            if max_entries is None and src.get("maxEntries") is not None:
+                max_entries = _safe_int(src.get("maxEntries"), 0)
+            if evictions is None and src.get("evictions") is not None:
+                evictions = _safe_int(src.get("evictions"), 0)
+
+    if isinstance(cc_stats, list):
+        latest_by_worker: dict[str, dict[str, Any]] = {}
+        unnamed_items: list[dict[str, Any]] = []
+        for item in cc_stats:
+            if not isinstance(item, dict):
+                continue
+            wid = item.get("workerId") or item.get("worker")
+            if isinstance(wid, str) and wid:
+                latest_by_worker[wid] = item
+            else:
+                unnamed_items.append(item)
+        scoped = list(latest_by_worker.values()) if latest_by_worker else unnamed_items
+        ent_vals = [_safe_int(it.get("entries"), 0) for it in scoped if it.get("entries") is not None]
+        max_vals = [_safe_int(it.get("maxEntries"), 0) for it in scoped if it.get("maxEntries") is not None]
+        ev_vals = [_safe_int(it.get("evictions"), 0) for it in scoped if it.get("evictions") is not None]
+        if entries is None and ent_vals:
+            entries = max(ent_vals)
+        if max_entries is None and max_vals:
+            max_entries = max(max_vals)
+        if evictions is None and ev_vals:
+            evictions = sum(ev_vals) if latest_by_worker else max(ev_vals)
+
+    if entries is None and max_entries is None and evictions is None:
+        return None
+    util_pct = (
+        round(100.0 * entries / max_entries, 1)
+        if (entries is not None and max_entries is not None and max_entries > 0)
+        else None
+    )
+    return {
+        "entries": entries,
+        "maxEntries": max_entries,
+        "evictions": evictions,
+        "utilization_pct": util_pct,
+    }
+
+
 def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | None:
     """Aggregate per-round and per-worker code cache metrics without cross-round double-counting."""
     if not isinstance(code_cache_stats, list) or not code_cache_stats:
@@ -2071,6 +2123,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "misses",
                 "stores",
                 "entries",
+                "maxEntries",
+                "evictions",
                 "hitRate",
                 "idbTransactions",
                 "idbCommittedTransactions",
@@ -2092,6 +2146,10 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             )
             if k in code_cache_stats
         }
+    code_cache_saturation = _compute_code_cache_saturation(code_cache_stats, code_cache_summary)
+    if isinstance(code_cache_summary, dict) and isinstance(code_cache_saturation, dict):
+        if "utilization_pct" not in code_cache_summary and code_cache_saturation.get("utilization_pct") is not None:
+            code_cache_summary["utilization_pct"] = code_cache_saturation["utilization_pct"]
     if not wineserver_info.get("mode") and wineserver_info.get("reason") in ("wasm64", "x86_64", "auto"):
         wineserver_info["mode"] = wineserver_info["reason"]
     if wineserver_info.get("mode") == "wasm64":
@@ -3025,6 +3083,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "chrome_low_mem": chrome_low_mem,
         "code_cache_stats": code_cache_stats,
         "code_cache_summary": code_cache_summary,
+        "code_cache_saturation": code_cache_saturation,
         "code_cache_by_round": code_cache_by_round,
         "code_cache_rehydration": code_cache_rehydration,
         "code_cache_diagnostics": code_cache_diag,
@@ -3353,6 +3412,13 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
         report["code_cache_summary"] = dict(cc_sum)
         if isinstance(cc_sum.get("hydrateDebug"), dict):
             report["hydrate_debug"] = dict(cc_sum["hydrateDebug"])
+    cc_sat = _compute_code_cache_saturation(cc_stats, report.get("code_cache_summary"))
+    if cc_sat is not None:
+        report["code_cache_saturation"] = cc_sat
+        if isinstance(report.get("code_cache_summary"), dict):
+            for sk in ("entries", "maxEntries", "evictions", "utilization_pct"):
+                if report["code_cache_summary"].get(sk) is None and cc_sat.get(sk) is not None:
+                    report["code_cache_summary"][sk] = cc_sat[sk]
     if "hydrate_debug" not in report:
         if isinstance(cc_stats, dict) and isinstance(cc_stats.get("hydrateDebug"), dict):
             report["hydrate_debug"] = dict(cc_stats["hydrateDebug"])
@@ -3911,6 +3977,26 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         if "code_cache_misses" not in existing_metrics and (b_cc_d.get("misses") is not None or o_cc_d.get("misses") is not None):
             rows.append(metric_row("code_cache_misses", b_cc_d.get("misses"), o_cc_d.get("misses"), ""))
         comp["codeCacheSummary"] = {"baseline": b_cc_sum, "optimized": o_cc_sum}
+
+    b_sat = baseline.get("code_cache_saturation") or _compute_code_cache_saturation(
+        baseline.get("code_cache_stats"), baseline.get("code_cache_summary") or baseline.get("codeCacheSummary")
+    )
+    o_sat = optimized.get("code_cache_saturation") or _compute_code_cache_saturation(
+        optimized.get("code_cache_stats"), optimized.get("code_cache_summary") or optimized.get("codeCacheSummary")
+    )
+    if b_sat is not None or o_sat is not None:
+        b_sd = b_sat or {}
+        o_sd = o_sat or {}
+        existing_sat_metrics = {r["metric"] for r in rows}
+        for sk, m_name, unit in (
+            ("entries", "code_cache_entries", ""),
+            ("maxEntries", "code_cache_max_entries", ""),
+            ("evictions", "code_cache_evictions", ""),
+            ("utilization_pct", "code_cache_utilization_pct", "%"),
+        ):
+            if m_name not in existing_sat_metrics and (b_sd.get(sk) is not None or o_sd.get(sk) is not None):
+                rows.append(metric_row(m_name, b_sd.get(sk), o_sd.get(sk), unit))
+        comp["code_cache_saturation"] = {"baseline": b_sat, "optimized": o_sat}
     def _trap_count(rep: dict[str, Any]) -> int:
         cnt = rep.get("wasm_trap_count")
         if isinstance(cnt, int):
@@ -4889,6 +4975,14 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 f"modCount=`{hd.get('modCount')}`, skipReason=`{hd.get('skipReason')}`"
             ),
         ]
+    cc_sat = report.get("code_cache_saturation")
+    if isinstance(cc_sat, dict):
+        if "### Code Cache Stats" not in lines:
+            lines += ["", "### Code Cache Stats"]
+        lines.append(
+            f"- saturation: entries=`{cc_sat.get('entries')}`, maxEntries=`{cc_sat.get('maxEntries')}`, "
+            f"evictions=`{cc_sat.get('evictions')}`, utilization_pct=`{cc_sat.get('utilization_pct')}`"
+        )
     cc_reh = report.get("code_cache_rehydration")
     if isinstance(cc_reh, dict) and cc_reh.get("processes"):
         lines += [
@@ -5184,6 +5278,16 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             f"misses={b_cc.get('misses')}, skipReason={b_cc.get('skipReason')}` -> "
             f"`hitRate={o_cc.get('hitRate')}, hydratedEntries={o_cc.get('hydratedEntries')}, "
             f"misses={o_cc.get('misses')}, skipReason={o_cc.get('skipReason')}`"
+        )
+    sat_comp = comp.get("code_cache_saturation")
+    if isinstance(sat_comp, dict):
+        b_s = sat_comp.get("baseline") or {}
+        o_s = sat_comp.get("optimized") or {}
+        lines.append(
+            f"- code_cache_saturation: `entries={b_s.get('entries')}/{b_s.get('maxEntries')}, "
+            f"evictions={b_s.get('evictions')}, util={b_s.get('utilization_pct')}%` -> "
+            f"`entries={o_s.get('entries')}/{o_s.get('maxEntries')}, "
+            f"evictions={o_s.get('evictions')}, util={o_s.get('utilization_pct')}%`"
         )
     wt_comp = comp.get("wasm_traps")
     if isinstance(wt_comp, dict):
