@@ -5486,6 +5486,61 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `w306` | 180.0s | - | - | - | - | - | - | - | - | 420ms | 2462ms |", md)
         self.assertIn("| `w311` | 120.0s | - | - | - | - | - | - | - | - | 180ms | 1246ms |", md)
 
+    def test_trend_optional_systray_init_mixed_old_and_new_json_summaries(self) -> None:
+        import contextlib
+        import io
+        import json
+        import tempfile
+
+        r_old = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 240.0},
+                "explorer_stages": {"launch": 5, "first_trace": 65000, "desktop_create": 65010, "ready": 120000},
+            }
+        )
+        r_new = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 180.0},
+                "explorer_stages": {
+                    "round1": {
+                        "launch": 4,
+                        "first_trace": 55000,
+                        "desktop_create": 55008,
+                        "x11drv_init": 60000,
+                        "work_area": 61000,
+                        "systray_init": 72500,
+                        "desktop_loop": 90000,
+                        "ready": 90020,
+                    }
+                },
+            }
+        )
+        self.assertIsNone(mod.extract_trend_row("old", r_old)["systray_init"])
+        self.assertEqual(mod.extract_trend_row("new", r_new)["systray_init"], 72500)
+
+        md_old_only = mod.format_trend_markdown([("old", r_old)])
+        self.assertNotIn("systray_init", md_old_only)
+
+        md_mixed = mod.format_trend_markdown([("old", r_old), ("new", r_new)])
+        self.assertIn("x11drv_init | systray_init | desktop_create->display_settings | desktop_create->ready", md_mixed)
+        self.assertIn("| `old` | 240.0s | - | - | - | - | - | - | - | - | - | - | 64995ms | - | - | - | 54990ms |", md_mixed)
+        self.assertIn("| `new` | 180.0s | - | - | - | - | - | - | - | - | - | - | 54996ms | 60000ms | 72500ms | - | 35012ms |", md_mixed)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p_old = Path(tmpdir) / "old.json"
+            p_new = Path(tmpdir) / "new.json"
+            p_old.write_text(json.dumps({"timing": {"explorer_s": 240.0}}), encoding="utf-8")
+            p_new.write_text(
+                json.dumps({"timing": {"explorer_s": 180.0}, "explorer_stages": {"systray_init": 72500}}),
+                encoding="utf-8",
+            )
+            out_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf):
+                rc = mod.main(["--trend", str(p_old), str(p_new)])
+            self.assertEqual(rc, 0)
+            self.assertIn("systray_init", out_buf.getvalue())
+            self.assertIn("72500ms", out_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
