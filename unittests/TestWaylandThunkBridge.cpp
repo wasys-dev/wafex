@@ -16,6 +16,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -2056,6 +2058,25 @@ int main() {
     CHECK(fex_wl_shm_pool_create_buffer(pool, 0, 2, 2, 0, WL_SHM_FORMAT_ARGB8888) == nullptr);
     CHECK(fex_wl_shm_pool_create_buffer(pool, 0, 4, 2, 8, WL_SHM_FORMAT_ARGB8888) == nullptr);
     CHECK(fex_wl_shm_pool_create_buffer(pool, 52, 2, 2, 8, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    // Overflow checks for width * 4, height * stride, and offset + byte_size.
+    CHECK(fex_wl_shm_pool_create_buffer(pool, 0, 0x40000001, 1, 4, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    CHECK(fex_wl_shm_pool_create_buffer(pool, 0, 1, 0x40000000, 0x40000000, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    CHECK(fex_wl_shm_pool_create_buffer(pool, 0x7ffffff0, 1, 1, 32, WL_SHM_FORMAT_ARGB8888) == nullptr);
+    CHECK(fex::wl::SetSurfaceAttachedPixels(nullptr, nullptr, 1, 1, 4, WL_SHM_FORMAT_ARGB8888) == -1);
+    uint32_t dummy_px = 0;
+    CHECK(fex::wl::SetSurfaceAttachedPixels(reinterpret_cast<wl_surface*>(1), &dummy_px, 0x40000001, 1, 4, WL_SHM_FORMAT_ARGB8888) == -1);
+
+    const auto ReadText = [](const char* path) {
+      std::ifstream in(path);
+      if (!in.good()) {
+        in.open(std::string("../") + path);
+      }
+      CHECK(in.good());
+      return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const std::string host_src = ReadText("ThunkLibs/libwayland-client/libwayland-client_Host.cpp");
+    CHECK(host_src.find("static_cast<uint64_t>(stride) < static_cast<uint64_t>(width) * 4u") != std::string::npos);
+    CHECK(host_src.find("std::numeric_limits<size_t>::max() / static_cast<size_t>(stride)") != std::string::npos);
 
     wl_buffer* ok_buf = fex_wl_shm_pool_create_buffer(pool, 0, 2, 2, 8, WL_SHM_FORMAT_ARGB8888);
     CHECK(ok_buf != nullptr);
