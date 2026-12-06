@@ -3783,6 +3783,36 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- wine_seh_traces (1):", md)
         self.assertIn("- wine_vulkan_traces (1):", md)
 
+    def test_handle_syscall_fault_structured_extraction(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] 005c:trace:seh:handle_syscall_fault code=c0000005 flags=0 addr=0xffffffe8b68c ip=ffffffe8b68c tid=005c",
+                    "Round 1: [APP] 005c:trace:seh:handle_syscall_fault  info[0]=0000000000000000",
+                    "Round 1: [APP] 005c:trace:seh:handle_syscall_fault  info[1]=0000000000000318",
+                    "Round 1: [APP] 005c:trace:seh:handle_syscall_fault returning to user mode ip=0000000000000000 ret=c0000005",
+                    "[APP] 005c:trace:seh:handle_syscall_fault code=c0000005 flags=0 addr=0xffffffe8b68c ip=ffffffe8b68c tid=005c",
+                    "[APP] 005c:trace:seh:handle_syscall_fault  info[0]=0000000000000000",
+                    "[APP] 005c:trace:seh:handle_syscall_fault  info[1]=0000000000000318",
+                    "[APP] 005c:trace:seh:handle_syscall_fault returning to user mode ip=0000000000000000 ret=c0000005",
+                ]
+            )
+        )
+        wd = rep["wine_diag"]
+        self.assertEqual(len(wd["handle_syscall_faults"]), 1)
+        hsf = wd["handle_syscall_fault"]
+        self.assertEqual(hsf["tid"], "005c")
+        self.assertEqual(hsf["code"], "c0000005")
+        self.assertEqual(hsf["ip"], "ffffffe8b68c")
+        self.assertEqual(hsf["addr"], "0xffffffe8b68c")
+        self.assertEqual(hsf["info0"], "0000000000000000")
+        self.assertEqual(hsf["info1"], "0000000000000318")
+        self.assertEqual(hsf["ret_ip"], "0000000000000000")
+        self.assertEqual(hsf["ret"], "c0000005")
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("- handle_syscall_faults (1): `tid=005c code=c0000005 ip=ffffffe8b68c addr=0xffffffe8b68c info1=0000000000000318 ret=c0000005`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

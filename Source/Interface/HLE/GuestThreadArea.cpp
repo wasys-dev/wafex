@@ -2,6 +2,7 @@
 #include "FEXWasm/GuestThreadArea.h"
 
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestThreadSegments.h"
 #include "FEXWasm/UserMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
@@ -101,6 +102,12 @@ std::uint32_t FindFreeEntry(FEXCore::Core::CpuStateFrame* Frame) noexcept {
 
 void UpdateCachedSegmentBases(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Entry,
                               const FEXCore::Core::CPUState::gdt_segment& Descriptor) noexcept {
+  // In 64-bit mode (CS=0x33, e.g. Wine ntdll.so alloc_fs_sel via int 0x80),
+  // set_thread_area only writes the GDT TLS slot; it must not clobber the
+  // active 64-bit FS/GS TLS bases even if fs_idx/gs_idx was inherited as 0x63.
+  if (!FEX::HLE::FEXWasmIsCompat32CodeSelector(Frame->State.cs_idx)) {
+    return;
+  }
   const auto UsesGDTEntry = [Entry](auto Selector) {
     return (Selector & 4) == 0 && (Selector >> 3) == Entry;
   };

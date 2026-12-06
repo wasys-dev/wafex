@@ -1182,6 +1182,52 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn('export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"', cat_x11.stdout)
             self.assertIn('export DXVK_LOG_PATH="${DXVK_LOG_PATH:-none}"', cat_x11.stdout)
 
+    def test_wow64_combined_app_winedebug_dxvk_log_level_and_thread_diag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            out_img = td_p / "wow64-combo.ext4"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--profile",
+                    "wow64-probe",
+                    "--wow64-mode",
+                    "d3d11-draw",
+                    "--fast-boot",
+                    "--app-winedebug",
+                    "+seh,+process,+vulkan",
+                    "--dxvk-log-level",
+                    "info",
+                    "--wow64-d3d11-thread-diag",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertEqual(summary["appWinedebug"], "+seh,+process,+vulkan")
+            self.assertEqual(summary["dxvkLogLevel"], "info")
+            cat_x11 = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("export WINEDEBUG='+seh,+process,+vulkan'", cat_x11.stdout)
+            self.assertIn('export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"', cat_x11.stdout)
+            cat_pe = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe", str(out_img)],
+                check=True,
+                capture_output=True,
+            )
+            self.assertIn(b"WOW64_D3D11_STAGE=thread_diag ok=", cat_pe.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

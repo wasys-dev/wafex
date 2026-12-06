@@ -236,6 +236,30 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertIn("offsetof(IDXGIAdapter1Vtbl, GetDesc1) == 10u * 4u", src)
         self.assertIn("sizeof(DXGI_ADAPTER_DESC1) == 296u", src)
 
+    def test_thread_diag_compiles_pe32_with_create_thread_and_stage_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_exe = pathlib.Path(td) / "wow64_thread_diag.exe"
+            manifest_out = pathlib.Path(td) / "wow64_thread_diag.json"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--d3d11-draw",
+                    "--thread-diag",
+                    "--output",
+                    str(out_exe),
+                    "--manifest-out",
+                    str(manifest_out),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            pe_bytes = out_exe.read_bytes()
+            MOD.verify_pe32_header(pe_bytes)
+            self.assertIn(b"WOW64_D3D11_STAGE=thread_diag ok=", pe_bytes)
+            self.assertIn(b"CreateThread", pe_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

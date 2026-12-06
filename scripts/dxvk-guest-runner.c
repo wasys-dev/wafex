@@ -909,10 +909,13 @@ struct pipe_reader {
   size_t partial_len;
 };
 
+static int g_saw_desktop_msg_loop = 0;
+
 static void process_pipe_line(const char* line, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
   if (saw_work_area &&
       (strstr(line, "get_work_area") || strstr(line, "initialize_display_settings") ||
        strstr(line, "desktop message loop starting"))) *saw_work_area = 1;
+  if (strstr(line, "desktop message loop starting")) g_saw_desktop_msg_loop = 1;
   if (saw_rpcss && strstr(line, "start_rpcss")) *saw_rpcss = 1;
   if (is_app) {
     g_last_app_output = time(NULL);
@@ -1174,9 +1177,13 @@ int main(void) {
   setenv("WINE_DISABLE_BOOT", "1", 1);
   setenv("WINEESYNC", "0", 0);
   setenv("WINEDLLOVERRIDES",
-         "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
-         "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,"
-         "wineboot.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe=",
+         file_contains_str("/usr/local/bin/wine-x11-run", "conhost.exe=")
+             ? "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
+               "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,"
+               "wineboot.exe,conhost.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe="
+             : "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
+               "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,"
+               "wineboot.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe=",
          0);
   setenv("WINEDLLPATH", "/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine", 0);
   if (access("/etc/fonts/fonts.conf", R_OK) == 0) {
@@ -1397,6 +1404,11 @@ int main(void) {
       dump_procs(e, 0);
     }
     if (saw_work_area || (saw_rpcss && !wait_work_area)) {
+      if (g_saw_desktop_msg_loop) {
+        log_line("DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=%ds", e);
+        explorer_ready = 1;
+        break;
+      }
       if (saw_rpcss && !wait_work_area) {
         usleep(20000);
         stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -1721,8 +1733,7 @@ int main(void) {
     setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 0);
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 0);
     setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
-    const int wow64_direct = (strcmp(profile->name, "wow64-probe") == 0) &&
-                             !debug_mode &&
+    const int wow64_direct = !debug_mode &&
                              !has_caller_winedebug &&
                              !file_contains_str("/usr/local/bin/wine-x11-run", "if [ \"$WINEDEBUG\" = \"-all\" ]");
     exec_wine_pe(target_pe, NULL, env_flag_enabled("DXVK_DIRECT_WINE_LAUNCH") || wow64_direct);

@@ -221,6 +221,31 @@ void TestThreadAreaAndSignalEntrySegments() {
   CHECK(Frame.State.fs_idx == static_cast<std::uint16_t>((12U << 3) | 3U));
   CHECK(Frame.State.fs_cached == 0x12345000ULL);
   CHECK(Frame.State.gs_cached == TebGsBase);
+
+  // Wave 274: 64-bit mode (CS=0x33) set_thread_area (int 0x80 alloc_fs_sel) with inherited
+  // fs_idx=0x63 must update GDT[12] without clobbering 64-bit fs_cached (glibc TLS).
+  Frame.State.cs_idx = 0x33;
+  Frame.State.fs_idx = static_cast<std::uint16_t>((12U << 3) | 3U);
+  Frame.State.fs_cached = TebFsBase;
+  Frame.State.gs_cached = TebGsBase;
+  UserDesc32 Wow64ChildDesc {
+    .EntryNumber = 12,
+    .BaseAddress = 0x7FFB2000U,
+    .Limit = 0xFFFFFU,
+    .Flags = (1U << 0) | (1U << 4) | (1U << 6),
+  };
+  CHECK(FEXWasmGuestSetThreadArea32(&Frame, reinterpret_cast<std::uint64_t>(&Wow64ChildDesc)) == 0);
+  CHECK(Frame.State.fs_cached == TebFsBase);
+  CHECK(Frame.State.gs_cached == TebGsBase);
+  UserDesc32 Wow64ReadBack {.EntryNumber = 12};
+  CHECK(FEXWasmGuestGetThreadArea32(&Frame, reinterpret_cast<std::uint64_t>(&Wow64ReadBack)) == 0);
+  CHECK(Wow64ReadBack.BaseAddress == 0x7FFB2000U);
+
+  // In 32-bit compat mode (CS=0x23), updating active GDT[12] updates fs_cached.
+  Frame.State.cs_idx = 0x23;
+  Wow64ChildDesc.BaseAddress = 0x7FFB4000U;
+  CHECK(FEXWasmGuestSetThreadArea32(&Frame, reinterpret_cast<std::uint64_t>(&Wow64ChildDesc)) == 0);
+  CHECK(Frame.State.fs_cached == 0x7FFB4000ULL);
 }
 
 void TestCompat32WoW64SegmentTracking() {

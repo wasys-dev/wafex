@@ -398,3 +398,11 @@ test("dxvk-guest-runner.c applies /etc/dxvk-log-level with DXVK_LOG_PATH=none an
   assert.match(src, /setenv\("DXVK_LOG_PATH", "none", 1\);/);
   assert.match(src, /DXVK_APP_EXIT=%d elapsed=%ds raw_st=0x%x/);
 });
+
+test("dxvk-guest-runner.c fast-exits explorer on desktop-loop, propagates conhost.exe=, and enables direct wine64 exec for non-debug GUI/CUI apps", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /g_saw_desktop_msg_loop/);
+  assert.match(src, /DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=%ds/);
+  assert.match(src, /file_contains_str\("\/usr\/local\/bin\/wine-x11-run", "conhost\.exe="\)/);
+  assert.match(src, /const int wow64_direct = !debug_mode &&/);
+});

@@ -1078,7 +1078,11 @@ def build_audio_probe(
 
 
 def build_wow64_probe(
-    work_tmp: Path, mode: str = "d3d11", subsystem: str = "console", dry_run: bool = False
+    work_tmp: Path,
+    mode: str = "d3d11",
+    subsystem: str = "console",
+    dry_run: bool = False,
+    thread_diag: bool = False,
 ) -> tuple[Path, dict]:
     override = os.environ.get("BUILD_WOW64_PROBE_SCRIPT", "").strip()
     builder = Path(override).resolve() if override else (Path(__file__).resolve().parent / "build-wow64-probe.py")
@@ -1097,6 +1101,8 @@ def build_wow64_probe(
     ]
     if mode in ("gui", "d3d9", "d3d11", "d3d9-draw", "d3d11-draw"):
         cmd.append(f"--{mode}")
+    if thread_diag:
+        cmd.append("--thread-diag")
     if subsystem != "console":
         cmd.extend(["--subsystem", subsystem])
     if dry_run:
@@ -1288,6 +1294,11 @@ def main() -> None:
         choices=("console", "gui", "d3d9", "d3d11", "d3d9-draw", "d3d11-draw"),
         default="d3d11",
         help="Mode for auto-built wow64_probe.exe when --profile wow64-probe is used without --inject (default: d3d11).",
+    )
+    parser.add_argument(
+        "--wow64-d3d11-thread-diag",
+        action="store_true",
+        help="Pass --thread-diag to build-wow64-probe.py for pre-D3D11CreateDevice CreateThread+TEB/PEB diagnostics.",
     )
     parser.add_argument(
         "--win-subsystem",
@@ -1572,6 +1583,7 @@ def main() -> None:
                 mode=args.wow64_mode,
                 subsystem=args.app_subsystem,
                 dry_run=args.dry_run,
+                thread_diag=bool(args.wow64_d3d11_thread_diag),
             )
             injections.append((built_wow64_pe, PROFILE_DEFAULT_TARGETS["wow64-probe"], "0100755"))
         if args.profile == "startup-split" and not any(
