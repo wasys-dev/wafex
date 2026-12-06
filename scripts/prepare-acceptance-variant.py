@@ -79,6 +79,8 @@ LIBVULKAN_HOST_TARGET = "/usr/local/lib/fex-emu/HostThunks/libvulkan-host.so"
 WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 GUI_SUBSYSTEM_PROFILES = {"d3d9-triangle", "d3d9-cube", "d3d11-cube", "d3d11-scene", "d3d11-minigame"}
 DXVK_CONF_TARGET = "/etc/dxvk.conf"
+DXVK_LOG_LEVEL_TARGET = "/etc/dxvk-log-level"
+DXVK_LOG_LEVEL_CHOICES = ("none", "error", "warn", "info", "debug")
 WOW64_DXVK_CONF = (
     "dxvk.enableStateCache = False\n"
     "dxvk.numCompilerThreads = 1\n"
@@ -1241,6 +1243,12 @@ def main() -> None:
         help="Optional guest runner timeout in seconds (60..7200) written to /etc/dxvk-runner-timeout.",
     )
     parser.add_argument(
+        "--dxvk-log-level",
+        choices=DXVK_LOG_LEVEL_CHOICES,
+        default=None,
+        help="Optional DXVK_LOG_LEVEL (none|error|warn|info|debug) written to /etc/dxvk-log-level and exported in wine-x11-run.",
+    )
+    parser.add_argument(
         "--wineserver-wasm64",
         type=Path,
         help="Inject replacement wineserver64 (Wasm \\0asm or ELF) after backing up existing /usr/lib/wine/wineserver64.",
@@ -1457,7 +1465,7 @@ def main() -> None:
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
     minimal_fonts = bool((args.minimal_fonts or args.fast_boot) and not args.no_minimal_fonts)
     disable_conhost = bool(args.disable_conhost or (args.fast_boot and args.profile in GUI_SUBSYSTEM_PROFILES))
-    fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug or args.app_trace_spin or disable_conhost)
+    fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug or args.app_trace_spin or disable_conhost or args.dxvk_log_level)
     audio_alsa = args.profile == "audio-probe"
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -1674,6 +1682,7 @@ def main() -> None:
                 + (1 if fast_wine_x11 else 0)
                 + (1 if audio_alsa else 0)
                 + (1 if stage_wow64_dxvk_conf else 0)
+                + (1 if args.dxvk_log_level else 0)
                 + (1 if args.profile else 0)
             )
             pre_check_report = inspect_ext4_free_space(
@@ -1715,6 +1724,12 @@ def main() -> None:
                 timeout_file.write_text(f"{args.runner_timeout}\n", encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, timeout_file, "/etc/dxvk-runner-timeout", "0100644")
+                )
+            if args.dxvk_log_level:
+                dxvk_ll_file = tmp_dir / "dxvk-log-level"
+                dxvk_ll_file.write_text(f"{args.dxvk_log_level}\n", encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, dxvk_ll_file, DXVK_LOG_LEVEL_TARGET, "0100644")
                 )
             if fast_fontconfig:
                 fc_file = tmp_dir / "fonts.conf"
@@ -1774,6 +1789,12 @@ def main() -> None:
                     x11_script = x11_script.replace(
                         'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"\n',
                         'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"\ncase ",${WINEDLLOVERRIDES:-}," in *conhost.exe*) ;; *) export WINEDLLOVERRIDES="${WINEDLLOVERRIDES};conhost.exe=" ;; esac\n',
+                        1,
+                    )
+                if args.dxvk_log_level:
+                    x11_script = x11_script.replace(
+                        'export WINEDEBUG="${WINEDEBUG:--all}"\n',
+                        f'export WINEDEBUG="${{WINEDEBUG:--all}}"\nexport DXVK_LOG_LEVEL="${{DXVK_LOG_LEVEL:-{args.dxvk_log_level}}}"\nexport DXVK_LOG_PATH="${{DXVK_LOG_PATH:-none}}"\n',
                         1,
                     )
                 x11_file.write_text(x11_script, encoding="utf-8")
@@ -1978,6 +1999,7 @@ def main() -> None:
         + ([WINE_X11_RUN_TARGET] if fast_wine_x11 else [])
         + ([ASOUND_CONF_TARGET] if audio_alsa else [])
         + ([DXVK_CONF_TARGET] if stage_wow64_dxvk_conf else [])
+        + ([DXVK_LOG_LEVEL_TARGET] if args.dxvk_log_level else [])
         + ([WINESERVER_WASM64_TARGET, WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
         + [dst_ext4 for _, dst_ext4 in wow64_hardlinks]
@@ -1998,6 +2020,7 @@ def main() -> None:
         "fastBoot": bool(args.fast_boot),
         "disableConhost": disable_conhost,
         "dxvkConf": DXVK_CONF_TARGET if stage_wow64_dxvk_conf else None,
+        "dxvkLogLevel": args.dxvk_log_level,
         "appWinedebug": args.app_winedebug,
         "appTraceSpin": bool(args.app_trace_spin),
         "runnerTimeoutSec": args.runner_timeout,
