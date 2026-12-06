@@ -18,12 +18,16 @@ void EmitShiftedScalarSource(CodeEmitter::FunctionEmitter& Function, const IR::I
           "Wasm64 shifted arithmetic does not support shift type {}", static_cast<uint32_t>(Shift));
 
   EmitScalarSource(Function, IR, Source, Size, GuestEntry);
-  if (Size == IR::OpSize::i32Bit && Shift == IR::ShiftType::ASR) {
-    // The i32 IR value is zero-extended in the Wasm i64 local. Sign extend it
-    // before arithmetic right shift so bit 31 controls the fill bits.
-    Function.I64Const(32);
+  if (ShiftAmount == 0) {
+    return;
+  }
+  if (Width < 64 && Shift == IR::ShiftType::ASR) {
+    // Sub-64 IR values are zero-extended in the Wasm i64 local. Sign extend
+    // from bit (Width - 1) before arithmetic right shift so it controls the fill bits.
+    const uint32_t SignExtendShift = 64 - Width;
+    Function.I64Const(SignExtendShift);
     Function.I64Shl();
-    Function.I64Const(32);
+    Function.I64Const(SignExtendShift);
     Function.I64ShrS();
   }
 
