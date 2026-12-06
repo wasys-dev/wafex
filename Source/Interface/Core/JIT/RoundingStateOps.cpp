@@ -34,12 +34,14 @@ namespace {
 
   uint32_t GetRoundingModeDestination(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
+    Require(!Destination.IsInvalid(), "Wasm64 GetRoundingMode has an invalid destination register");
     Require(IsGPR(Destination.AsRegClass()), "Wasm64 GetRoundingMode result must use a GPR local");
     return LocalForRegister(Destination);
   }
 
   uint32_t GetPushRoundingModeDestination(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
+    Require(!Destination.IsInvalid(), "Wasm64 PushRoundingMode has an invalid destination register");
     Require(IsGPR(Destination.AsRegClass()), "Wasm64 PushRoundingMode result must use a GPR local");
     return LocalForRegister(Destination);
   }
@@ -117,6 +119,8 @@ namespace {
     // Save the complete private execution word (including validity and DAZ),
     // rather than the architecturally unrelated AArch64 FPCR encoding.
     EmitGetExecutionFPControl(Context.Function);
+    Context.Function.LocalSet(WasmScratchLocal2);
+    Context.Function.LocalGet(WasmScratchLocal2);
     const uint32_t DestinationLocal = GetPushRoundingModeDestination(CodeNode);
     Context.Function.LocalSet(DestinationLocal);
 
