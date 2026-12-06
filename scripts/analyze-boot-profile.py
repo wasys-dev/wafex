@@ -4234,6 +4234,71 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             rows.append(metric_row(f"split_win_stage_{st_name}_ms", b_sw_stages.get(st_name), o_sw_stages.get(st_name), "ms"))
         comp["split_win_stages"] = {"baseline": b_sw_stages, "optimized": o_sw_stages}
 
+    b_ws_r12 = {
+        r["stage"]: r
+        for r in (b_sp.get("win_stages_r1_vs_r2") or [])
+        if isinstance(r, dict) and r.get("stage")
+    }
+    o_ws_r12 = {
+        r["stage"]: r
+        for r in (o_sp.get("win_stages_r1_vs_r2") or [])
+        if isinstance(r, dict) and r.get("stage")
+    }
+    if b_ws_r12 or o_ws_r12:
+        ws_r12_order: list[str] = []
+        for st_name in ("load_user32", "register_class", "create_window", "first_msg", "before_exit"):
+            if st_name in b_ws_r12 or st_name in o_ws_r12:
+                ws_r12_order.append(st_name)
+        for st_name in list(b_ws_r12.keys()) + list(o_ws_r12.keys()):
+            if st_name not in ws_r12_order:
+                ws_r12_order.append(st_name)
+        ws_r12_comp: list[dict[str, Any]] = []
+        for st_name in ws_r12_order:
+            b_r = b_ws_r12.get(st_name) or {}
+            o_r = o_ws_r12.get(st_name) or {}
+            b_r2_ms = b_r.get("r2_ms")
+            o_r2_ms = o_r.get("r2_ms")
+            if b_r2_ms is not None or o_r2_ms is not None:
+                rows.append(metric_row(f"win_stage_r2_{st_name}_ms", b_r2_ms, o_r2_ms, "ms"))
+            ws_r12_comp.append(
+                {
+                    "stage": st_name,
+                    "baseline_r1_ms": b_r.get("r1_ms"),
+                    "baseline_r2_ms": b_r2_ms,
+                    "baseline_speedup": b_r.get("speedup"),
+                    "optimized_r1_ms": o_r.get("r1_ms"),
+                    "optimized_r2_ms": o_r2_ms,
+                    "optimized_speedup": o_r.get("speedup"),
+                    "r2_delta_ms": (o_r2_ms - b_r2_ms) if (b_r2_ms is not None and o_r2_ms is not None) else None,
+                }
+            )
+        comp["win_stages_r1_vs_r2"] = ws_r12_comp
+
+    b_r12 = baseline.get("round1_to_round2_speedup") or {}
+    o_r12 = optimized.get("round1_to_round2_speedup") or {}
+    if isinstance(b_r12, dict) and isinstance(o_r12, dict) and (b_r12 or o_r12):
+        r12_keys: list[str] = []
+        for k in ("explorer_s", "app_s", "noop_ms", "win_ms", "hit_rate", "hydrated_entries", "misses", "code_cache_evictions", "lazy_materialize_ms"):
+            if k in b_r12 or k in o_r12:
+                r12_keys.append(k)
+        for k in list(b_r12.keys()) + list(o_r12.keys()):
+            if k not in r12_keys:
+                r12_keys.append(k)
+        r12_comp: dict[str, dict[str, Any]] = {}
+        for k in r12_keys:
+            b_item = b_r12.get(k) if isinstance(b_r12.get(k), dict) else {}
+            o_item = o_r12.get(k) if isinstance(o_r12.get(k), dict) else {}
+            r12_comp[k] = {
+                "baseline_r1": b_item.get("r1"),
+                "baseline_r2": b_item.get("r2"),
+                "baseline_speedup": b_item.get("speedup"),
+                "optimized_r1": o_item.get("r1"),
+                "optimized_r2": o_item.get("r2"),
+                "optimized_speedup": o_item.get("speedup"),
+            }
+        if r12_comp:
+            comp["r1_to_r2"] = r12_comp
+
     def _extract_user32_load_ms(rep: dict[str, Any]) -> int | None:
         sp = rep.get("startup_split") or {}
         if sp.get("user32_load_ms") is not None:
@@ -5794,6 +5859,55 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         b_sws_s = ", ".join(f"{k}={v}ms" for k, v in b_sws.items()) or "none"
         o_sws_s = ", ".join(f"{k}={v}ms" for k, v in o_sws.items()) or "none"
         lines.append(f"- split_win_stages: `{b_sws_s}` -> `{o_sws_s}`")
+    ws_r12_comp = comp.get("win_stages_r1_vs_r2")
+    if isinstance(ws_r12_comp, list) and ws_r12_comp:
+        def _fmt_ws_pair(r1_ms: Any, r2_ms: Any, sp_v: Any) -> str:
+            if r1_ms is None and r2_ms is None:
+                return "-"
+            r1_s = f"{r1_ms}ms" if r1_ms is not None else "-"
+            r2_s = f"{r2_ms}ms" if r2_ms is not None else "-"
+            sp_s = f" ({sp_v}x)" if sp_v is not None else ""
+            return f"{r1_s} -> {r2_s}{sp_s}"
+
+        lines += [
+            "",
+            "### `win_stages` Round 1 -> Round 2 Comparison",
+            "| Stage | Baseline (R1 -> R2, speedup) | Optimized (R1 -> R2, speedup) | R2 Delta |",
+            "| --- | --- | --- | ---: |",
+        ]
+        for row in ws_r12_comp:
+            b_cell = _fmt_ws_pair(row.get("baseline_r1_ms"), row.get("baseline_r2_ms"), row.get("baseline_speedup"))
+            o_cell = _fmt_ws_pair(row.get("optimized_r1_ms"), row.get("optimized_r2_ms"), row.get("optimized_speedup"))
+            d_cell = f"{row['r2_delta_ms']:+d}ms" if row.get("r2_delta_ms") is not None else "-"
+            lines.append(f"| `{row['stage']}` | {b_cell} | {o_cell} | {d_cell} |")
+    r12_comp = comp.get("r1_to_r2")
+    if isinstance(r12_comp, dict) and r12_comp:
+        unit_map = {
+            "explorer_s": "s",
+            "app_s": "s",
+            "noop_ms": "ms",
+            "win_ms": "ms",
+            "lazy_materialize_ms": "ms",
+        }
+        def _fmt_r12_cell(r1_v: Any, r2_v: Any, sp_v: Any, unit: str) -> str:
+            if r1_v is None and r2_v is None:
+                return "-"
+            r1_s = f"{r1_v}{unit}" if r1_v is not None else "-"
+            r2_s = f"{r2_v}{unit}" if r2_v is not None else "-"
+            sp_s = f" ({sp_v}x)" if sp_v is not None else ""
+            return f"{r1_s} -> {r2_s}{sp_s}"
+
+        lines += [
+            "",
+            "### Round 1 -> Round 2 Speedup Comparison",
+            "| Metric | Baseline (R1 -> R2, speedup) | Optimized (R1 -> R2, speedup) |",
+            "| --- | --- | --- |",
+        ]
+        for k, entry in r12_comp.items():
+            u = unit_map.get(k, "")
+            b_cell = _fmt_r12_cell(entry.get("baseline_r1"), entry.get("baseline_r2"), entry.get("baseline_speedup"), u)
+            o_cell = _fmt_r12_cell(entry.get("optimized_r1"), entry.get("optimized_r2"), entry.get("optimized_speedup"), u)
+            lines.append(f"| `{k}` | {b_cell} | {o_cell} |")
     hh_comp = comp.get("host_hydrate_stats")
     if isinstance(hh_comp, dict):
         b_hh = hh_comp.get("baseline") or {}
