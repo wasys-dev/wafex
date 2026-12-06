@@ -652,9 +652,19 @@ export function createPersistentCodeCache({
     }
     const isShared = typeof SharedArrayBuffer === "function" && sab instanceof SharedArrayBuffer;
     const decoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
+    const sharedDecodeScratch = isShared && decoder ? new Uint8Array(128) : null;
+    const sharedDecodeViews = sharedDecodeScratch
+      ? Array.from({ length: 129 }, (_, n) => sharedDecodeScratch.subarray(0, n))
+      : null;
     const decodeAscii = (start, len) => {
       if (len === 0) return "";
       if (decoder && !isShared) return decoder.decode(u8.subarray(start, start + len));
+      if (sharedDecodeScratch && len <= 128) {
+        for (let i = 0; i < len; i++) {
+          sharedDecodeScratch[i] = u8[start + i];
+        }
+        return decoder.decode(sharedDecodeViews[len]);
+      }
       let s = "";
       for (let i = 0; i < len; i++) {
         const c = u8[start + i];
@@ -747,7 +757,7 @@ export function createPersistentCodeCache({
       }
       const key =
         abiPrefix && !hash.startsWith(abiPrefix)
-          ? toCacheKey(hash)
+          ? abiPrefix + hash
           : hash;
       if (mem.has(key)) {
         skippedEarly++;
@@ -1309,16 +1319,79 @@ export function createPersistentCodeCache({
     return true;
   }
 
+  function drainQueuedWritesForPersist() {
+    if (typeof onPersist !== "function") return false;
+    const doClear = queuedClear;
+    queuedClear = false;
+    const total = queuedWrites.size;
+    if (!doClear && total === 0) return true;
+    if (total === 0) {
+      queuedBytes = 0;
+      return forwardPersistBatch(true, EMPTY_OPS);
+    }
+    const items = [];
+    const payloadOps = [];
+    let chunkIndex = 0;
+    let ok = true;
+    const flushChunk = (chunkClear) => {
+      idbTransactions += 1;
+      try {
+        onPersist({ dbName, clear: chunkClear, ops: payloadOps });
+        idbCommittedTransactions += 1;
+        if (chunkClear) persistedHashes.clear();
+        for (let i = 0; i < items.length; i++) {
+          const opObj = payloadOps[i];
+          const item = items[i];
+          const hash = opObj.hash;
+          if (item.op === "delete") {
+            persistedHashes.delete(hash);
+          } else if (item.op === "put") {
+            if (persistedHashes.size < MAX_PERSISTED_HASHES) {
+              persistedHashes.add(hash);
+            }
+            if (item.bytes) {
+              const entry = mem.get(hash);
+              if (entry && entry.bytes === item.bytes) {
+                releaseEntryBytes(entry);
+              }
+              item.bytes = null;
+            }
+          }
+        }
+        return true;
+      } catch {
+        idbErrors += 1;
+        return false;
+      }
+    };
+    for (const [hash, item] of queuedWrites) {
+      items.push(item);
+      payloadOps.push(
+        item.op === "delete"
+          ? { hash, op: "delete" }
+          : { hash, op: "put", abiKey: expectedAbiKey, bytes: item.bytes },
+      );
+      if (payloadOps.length >= BATCH_FLUSH_THRESHOLD) {
+        const chunkClear = chunkIndex === 0 && doClear;
+        chunkIndex += 1;
+        ok = flushChunk(chunkClear);
+        items.length = 0;
+        payloadOps.length = 0;
+        if (!ok) break;
+      }
+    }
+    queuedWrites.clear();
+    queuedBytes = 0;
+    if (ok && payloadOps.length > 0) {
+      ok = flushChunk(chunkIndex === 0 && doClear);
+    }
+    return ok;
+  }
+
   async function drainQueuedWrites() {
     if (typeof onPersist === "function") {
       flushScheduled = false;
-      const doClear = queuedClear;
-      queuedClear = false;
-      const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : EMPTY_OPS;
-      queuedWrites.clear();
-      queuedBytes = 0;
-      if (!doClear && ops.length === 0) return;
-      forwardPersistBatch(doClear, ops);
+      drainQueuedWritesForPersist();
       return;
     }
     const db = openedDb ?? (await openDb());
@@ -1822,14 +1895,14 @@ export function createPersistentCodeCache({
     const hasPersistHook = typeof onPersist === "function";
     if (!hasPersistHook && openedDb === null) return;
     cancelScheduledTimer();
-    const doClear = queuedClear;
-    queuedClear = false;
-    const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : EMPTY_OPS;
-    queuedWrites.clear();
-    queuedBytes = 0;
     if (hasPersistHook) {
-      forwardPersistBatch(doClear, ops);
+      drainQueuedWritesForPersist();
     } else {
+      const doClear = queuedClear;
+      queuedClear = false;
+      const ops = queuedWrites.size > 0 ? Array.from(queuedWrites.entries()) : EMPTY_OPS;
+      queuedWrites.clear();
+      queuedBytes = 0;
       void submitIdbBatch(openedDb, doClear, ops);
     }
   }

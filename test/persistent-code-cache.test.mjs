@@ -2867,3 +2867,46 @@ test("PersistentCodeCache getOrCompile fast-path options, knownAbsent touchLru, 
 
   await cache.close();
 });
+
+test("PersistentCodeCache drainQueuedWritesForPersist chunks <= 64 ops, releases bytes, and handles onPersist errors", async () => {
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const batches = [];
+  let shouldThrow = false;
+  const cache = createPersistentCodeCache({
+    dbName: "persist-batch-db",
+    onPersist: (batch) => {
+      if (shouldThrow) throw new Error("disk full");
+      batches.push({
+        dbName: batch.dbName,
+        clear: batch.clear,
+        ops: batch.ops.map((o) => ({ hash: o.hash, op: o.op, len: o.bytes?.byteLength ?? 0 })),
+      });
+    },
+  });
+  await cache.ready;
+
+  for (let i = 0; i < 150; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  await cache.flush();
+
+  // 150 puts -> 2 full 64-op chunks + 1 remainder 22-op chunk
+  assert.equal(batches.length, 3);
+  assert.equal(batches[0].ops.length, 64);
+  assert.equal(batches[1].ops.length, 64);
+  assert.equal(batches[2].ops.length, 22);
+  assert.equal(cache.getStats().retainedBytes, 0);
+  assert.equal(cache.getStats().idbCommittedTransactions, 3);
+
+  // Error path: onPersist throws -> idbErrors increments and cache remains usable
+  shouldThrow = true;
+  cache.getOrCompile(makeMod(999));
+  await cache.flush();
+  assert.equal(cache.getStats().idbErrors, 1);
+
+  await cache.close();
+});
