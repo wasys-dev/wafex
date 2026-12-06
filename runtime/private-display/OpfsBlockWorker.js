@@ -413,8 +413,14 @@ export async function handleOpfsWorkerMessage(msg) {
 
     if (op === "read") {
       const { offset, length } = msg;
-      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
-        throw new RangeError("OpfsBlockWorker read requires non-negative safe integer offset and length");
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        !Number.isSafeInteger(length) ||
+        length < 0 ||
+        length > 0xffffffff
+      ) {
+        throw new RangeError("OpfsBlockWorker read requires non-negative safe integer offset and u32 length");
       }
       if (length === 0) {
         const empty = new ArrayBuffer(0);

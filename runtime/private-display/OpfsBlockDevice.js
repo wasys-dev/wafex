@@ -763,8 +763,15 @@ export async function createOpfsBlockDevice(options = {}) {
     if (syncHandle) {
       const data = new Uint8Array(spanBytes);
       const n = syncHandle.read(data, { at: spanStart });
+      if (n < 0 || n > spanBytes) {
+        const signed = n | 0;
+        const errName = FILE_ERROR_NAMES[signed] ?? "FILE_ERROR_UNKNOWN";
+        throw new Error(
+          `OpfsBlockDevice syncHandle read failed at ${spanStart}: ${errName} (${signed}, raw=${n}, requested=${spanBytes})`,
+        );
+      }
       if (n < spanBytes) {
-        data.fill(0, Math.max(0, n), spanBytes);
+        data.fill(0, n, spanBytes);
       }
       return data;
     }

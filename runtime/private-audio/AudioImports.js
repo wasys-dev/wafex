@@ -194,6 +194,7 @@ export function createAudioImports(options) {
       bps === 0 ||
       cap === 0 ||
       (cap % frameBytes) !== 0 ||
+      !Number.isSafeInteger(ringOffset) ||
       ringOffset <= 0
     ) {
       return undefined;
@@ -556,16 +557,32 @@ export function createAudioImports(options) {
         }
       } else {
         const dataView = stream.dataView || (stream.dataView = new DataView(buffer));
+        const u8 = stream.u8View || (stream.u8View = new Uint8Array(buffer));
+        let wrapBytes = null;
+        let wrapView = null;
         for (let i = 0; i < sampleCount; i += 1) {
           const pos = (readPos + i * bps) >>> 0;
           const byteOff = stream.isPow2Cap ? (pos & stream.capMask) : ((pos % stream.capacityBytes) >>> 0);
-          const absOff = dataBase + byteOff;
+          let viewToRead = dataView;
+          let readOff = dataBase + byteOff;
+          if (byteOff + bps > stream.capacityBytes) {
+            if (!wrapBytes) {
+              wrapBytes = new Uint8Array(4);
+              wrapView = new DataView(wrapBytes.buffer);
+            }
+            for (let b = 0; b < bps; b += 1) {
+              const wrappedOff = (byteOff + b) % stream.capacityBytes;
+              wrapBytes[b] = u8[dataBase + wrappedOff];
+            }
+            viewToRead = wrapView;
+            readOff = 0;
+          }
           if (stream.format === FexAudioFormat.S16LE) {
-            samples[i] = dataView.getInt16(absOff, true) / 32768;
+            samples[i] = viewToRead.getInt16(readOff, true) / 32768;
           } else if (stream.format === FexAudioFormat.F32LE) {
-            samples[i] = dataView.getFloat32(absOff, true);
+            samples[i] = viewToRead.getFloat32(readOff, true);
           } else if (stream.format === FexAudioFormat.S32LE) {
-            samples[i] = dataView.getInt32(absOff, true) / 2147483648;
+            samples[i] = viewToRead.getInt32(readOff, true) / 2147483648;
           }
         }
       }
