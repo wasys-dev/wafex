@@ -144,8 +144,9 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   }
 
   // do_sys_poll rejects nfds against RLIMIT_NOFILE before reading ufds.
+  // Skip the extra getrlimit syscall for stack-buffered small polls; kernel ppoll still enforces RLIMIT_NOFILE.
   bool AboveDescriptorLimit = false;
-  if (Nfds != 0) {
+  if (Nfds > PollStackFDCount) {
     struct rlimit Limit {};
     errno = 0;
     if (::getrlimit(RLIMIT_NOFILE, &Limit) != 0) {
