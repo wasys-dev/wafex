@@ -3705,6 +3705,68 @@ int main() {
     fex_vkDestroyDevice(dev12, nullptr);
   }
 
+  // Wave 282: sampler, blend constants, depth bias, and vkCmdDraw null/recording guards.
+  {
+    VkDevice dev13 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev13) == VK_SUCCESS && dev13 != nullptr);
+    VkQueue q13 = nullptr;
+    fex_vkGetDeviceQueue(dev13, 0u, 0u, &q13);
+    CHECK(q13 != nullptr);
+
+    VkSamplerCreateInfo sci{};
+    sci.magFilter = 1u; /* VK_FILTER_LINEAR */
+    sci.minFilter = 1u; /* VK_FILTER_LINEAR */
+    sci.addressModeU = 2u; /* VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE */
+    sci.addressModeV = 2u; /* VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE */
+    VkSampler smp13 = nullptr;
+    CHECK(fex_vkCreateSampler(nullptr, &sci, nullptr, &smp13) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateSampler(dev13, nullptr, nullptr, &smp13) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateSampler(dev13, &sci, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateSampler(dev13, &sci, nullptr, &smp13) == VK_SUCCESS && smp13 != nullptr);
+
+    VkSamplerCreateInfo sci_unnorm = sci;
+    sci_unnorm.unnormalizedCoordinates = 1u;
+    VkSampler smp13_unnorm = nullptr;
+    CHECK(fex_vkCreateSampler(dev13, &sci_unnorm, nullptr, &smp13_unnorm) == VK_SUCCESS && smp13_unnorm != nullptr);
+
+    VkCommandPoolCreateInfo cp_ci{};
+    VkCommandPool cp13 = nullptr;
+    CHECK(fex_vkCreateCommandPool(dev13, &cp_ci, nullptr, &cp13) == VK_SUCCESS);
+    VkCommandBufferAllocateInfo cb_ai{};
+    cb_ai.commandPool = cp13;
+    cb_ai.commandBufferCount = 1u;
+    VkCommandBuffer cb13 = nullptr;
+    CHECK(fex_vkAllocateCommandBuffers(dev13, &cb_ai, &cb13) == VK_SUCCESS);
+
+    const float blend[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+    // Calls before vkBeginCommandBuffer or with null pointers must be safe no-ops.
+    fex_vkCmdSetBlendConstants(nullptr, blend);
+    fex_vkCmdSetBlendConstants(cb13, blend);
+    fex_vkCmdSetDepthBias(nullptr, -1.5f, 0.0f, 2.0f);
+    fex_vkCmdSetDepthBias(cb13, -1.5f, 0.0f, 2.0f);
+    fex_vkCmdDraw(nullptr, 3u, 1u, 0u, 0u);
+    fex_vkCmdDraw(cb13, 3u, 1u, 0u, 0u);
+
+    VkCommandBufferBeginInfo bi{};
+    CHECK(fex_vkBeginCommandBuffer(cb13, &bi) == VK_SUCCESS);
+    fex_vkCmdSetBlendConstants(cb13, nullptr);
+    fex_vkCmdSetBlendConstants(cb13, blend);
+    fex_vkCmdSetDepthBias(cb13, -1.5f, 0.0f, 2.0f);
+    fex_vkCmdDraw(cb13, 3u, 1u, 0u, 0u);
+    CHECK(fex_vkEndCommandBuffer(cb13) == VK_SUCCESS);
+
+    VkSubmitInfo si{};
+    si.commandBufferCount = 1u;
+    si.pCommandBuffers = &cb13;
+    CHECK(fex_vkQueueSubmit(q13, 1u, &si, nullptr) == VK_SUCCESS);
+
+    fex_vkFreeCommandBuffers(dev13, cp13, 1u, &cb13);
+    fex_vkDestroyCommandPool(dev13, cp13, nullptr);
+    fex_vkDestroySampler(dev13, smp13_unnorm, nullptr);
+    fex_vkDestroySampler(dev13, smp13, nullptr);
+    fex_vkDestroyDevice(dev13, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;
