@@ -64,6 +64,11 @@ void* InvalidHostPointer() noexcept {
   return reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max());
 }
 
+bool GuestRangeFits(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= std::numeric_limits<std::uintptr_t>::max() &&
+         Size <= std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(Address);
+}
+
 std::uint64_t FinishSyscall(long Result) noexcept {
   if (Result == -1) {
     const int Error = errno;
@@ -85,10 +90,14 @@ FEXWasmGuestInterfaceList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   if (Frame == nullptr) {
     return NegativeErrno(EFAULT);
   }
+  if (FD < 0) {
+    return NegativeErrno(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   X64Ifconf Ifconf {};
-  if (FEXWasmCopyFromUser(&Ifconf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), sizeof(Ifconf)) != 0) {
+  if (!GuestRangeFits(GuestIfconfAddress, sizeof(Ifconf)) ||
+      FEXWasmCopyFromUser(&Ifconf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), sizeof(Ifconf)) != 0) {
     return FinishSyscall(RawIfconfIoctl(FD, InvalidHostPointer()));
   }
 
@@ -169,10 +178,14 @@ FEXWasmGuestInterfaceList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   if (Frame == nullptr) {
     return NegativeErrno(EFAULT);
   }
+  if (FD < 0) {
+    return NegativeErrno(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   GuestIfconf32 GuestIfconf {};
-  if (FEXWasmCopyFromUser(&GuestIfconf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), sizeof(GuestIfconf)) != 0) {
+  if (!GuestRangeFits(GuestIfconfAddress, sizeof(GuestIfconf)) ||
+      FEXWasmCopyFromUser(&GuestIfconf, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestIfconfAddress)), sizeof(GuestIfconf)) != 0) {
     // ioctl validates the descriptor before copying the outer ifconf. Leave
     // that decision to the real host syscall when the guest input is bad.
     return FinishSyscall(RawIfconfIoctl(FD, InvalidHostPointer()));

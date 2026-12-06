@@ -53,6 +53,9 @@ FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, 
   case SIOCOUTQNSD:
   case SIOCGPGRP:
   case FIOGETOWN: {
+    if (FD < 0) {
+      return ErrorResult(EBADF);
+    }
     int Value {};
     errno = 0;
     const int Result = ::ioctl(FD, Command, &Value);
@@ -67,6 +70,9 @@ FEXWasmGuestSocketIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, 
   }
   case SIOCSPGRP:
   case FIOSETOWN: {
+    if (FD < 0) {
+      return ErrorResult(EBADF);
+    }
     int Value {};
     const void* Argument = reinterpret_cast<const void*>(UINTPTR_MAX);
     if (GuestArgumentFitsHostInt(GuestArgument) &&
@@ -96,6 +102,9 @@ FEXWasmGuestUnhandledIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   if ((Command >= 0x8900 && Command <= 0x89FF) ||
       (Command >= 0x5400 && Command <= 0x54FF && Command != FIOCLEX && Command != FIONCLEX)) {
     return ErrorResult(ENOTTY);
+  }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
