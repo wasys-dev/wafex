@@ -3069,6 +3069,39 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertEqual(list((without_systray or {}).keys()), ["work_area", "desktop_loop"])
         self.assertNotIn("systray_init", without_systray or {})
 
+    def test_systray_init_table_formatting_present_and_omitted(self) -> None:
+        table_multi = MOD.format_acceptance_table(
+            {
+                "profile": "startup-split",
+                "explorer_stages": {
+                    "round1": {"first_trace": 65000, "desktop_create": 66000, "x11drv_init": 70000, "systray_init": 95000, "ready": 120000},
+                    "round2": {"first_trace": 20000, "desktop_create": 21000, "x11drv_init": 22000, "systray_init": 35000, "ready": 45000},
+                },
+            }
+        )
+        self.assertIn("explorer_systray_init_ms=95000->35000", table_multi)
+        self.assertIn("explorer_x11drv_init_ms=70000->22000", table_multi)
+
+        table_single = MOD.format_acceptance_table(
+            {
+                "profile": "startup-split",
+                "explorer_stages": {"first_trace": 65000, "desktop_create": 66000, "systray_init": 95000, "ready": 120000},
+            }
+        )
+        self.assertIn("explorer_systray_init_ms=95000", table_single)
+
+        table_without = MOD.format_acceptance_table(
+            {
+                "profile": "startup-split",
+                "explorer_stages": {
+                    "round1": {"first_trace": 65000, "desktop_create": 66000, "ready": 120000},
+                    "round2": {"first_trace": 20000, "desktop_create": 21000, "ready": 45000},
+                },
+            }
+        )
+        self.assertNotIn("explorer_systray_init_ms=", table_without)
+        self.assertIn("explorer_desktop_create_ms=66000->21000", table_without)
+
 
 if __name__ == "__main__":
     unittest.main()
