@@ -1775,8 +1775,15 @@ def evaluate_acceptance(
             summary["wineserver_ready_ms_by_round"] = ws_ready_by_round
     else:
         top_ws_ready_ms = extract_wineserver_ready_ms(startup_combined_text)
+        if top_ws_ready_ms is None:
+            raw_ws_r = payload.get("wineserver_ready_ms")
+            if isinstance(raw_ws_r, int) and not isinstance(raw_ws_r, bool):
+                top_ws_ready_ms = raw_ws_r
         if top_ws_ready_ms is not None:
             summary["wineserver_ready_ms"] = top_ws_ready_ms
+        raw_ws_br = payload.get("wineserver_ready_ms_by_round")
+        if isinstance(raw_ws_br, dict) and raw_ws_br and "wineserver_ready_ms_by_round" not in summary:
+            summary["wineserver_ready_ms_by_round"] = dict(raw_ws_br)
     r1_to_r2 = compute_r1_to_r2_speedup(rounds, timing_delta)
     if r1_to_r2 is not None:
         summary["r1_to_r2"] = r1_to_r2
@@ -2066,6 +2073,7 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             ("first_trace", "explorer_first_trace_ms"),
             ("desktop_create", "explorer_desktop_create_ms"),
             ("x11drv_init", "explorer_x11drv_init_ms"),
+            ("display_settings", "explorer_display_settings_ms"),
             ("systray_init", "explorer_systray_init_ms"),
             ("ready", "explorer_ready_ms"),
         ):
@@ -2129,6 +2137,8 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             header += f" precomp_ms={cc_sum['precompileMs']}"
         if cc_sum.get("packedRebuilds") is not None:
             header += f" packed_rebuilds={cc_sum['packedRebuilds']}"
+        elif isinstance(summary.get("hostHydrateStats"), dict) and summary["hostHydrateStats"].get("packedRebuilds") is not None:
+            header += f" packed_rebuilds={summary['hostHydrateStats']['packedRebuilds']}"
         if cc_sum.get("sharedModuleHits") is not None:
             header += f" shared_mod_hits={cc_sum['sharedModuleHits']}"
         if isinstance(cc_sum.get("hitRate"), (int, float)) and not isinstance(cc_sum.get("hitRate"), bool):
@@ -2148,6 +2158,8 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
                 skip_reason = hd.get("skipReason")
         if isinstance(skip_reason, str) and skip_reason:
             header += f" skip_reason={skip_reason}"
+    elif isinstance(summary.get("hostHydrateStats"), dict) and summary["hostHydrateStats"].get("packedRebuilds") is not None:
+        header += f" packed_rebuilds={summary['hostHydrateStats']['packedRebuilds']}"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]

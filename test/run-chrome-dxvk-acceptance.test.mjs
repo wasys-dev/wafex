@@ -5608,3 +5608,40 @@ print("W317_OK")
     assert.match(out, /CHROME_TMP_DIR: \/dev\/shm free_mib=\d+\.\d+/);
   }
 });
+
+test("run-chrome-dxvk-acceptance.py polishes wineserver_ready_ms payload fallback, explorer_display_settings_ms, and packed_rebuilds", () => {
+  const py = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("run_accept_w320", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+ok, failures, summary = mod.evaluate_acceptance(
+    {
+        "result": "PASS",
+        "app_exit": 0,
+        "page_errors": [],
+        "wineserver_ready_ms": 512,
+        "explorer_stages": {
+            "round1": {"launch": 5, "first_trace": 40005, "desktop_create": 40015, "display_settings": 88015, "ready": 100000},
+            "round2": {"launch": 4, "first_trace": 30004, "desktop_create": 30010, "display_settings": 70010, "ready": 80000},
+        },
+        "codeCacheStats": [{"hostHydrateStats": {"packedRebuilds": 2}}],
+        "console_text": "STARTUP_SPLIT_OK noop_ms=40000 win_ms=100000\\n",
+    },
+    required_markers=["STARTUP_SPLIT_OK"],
+    require_gpu_presents=0,
+    mode="accept",
+    profile="startup-split",
+)
+assert ok, failures
+assert summary["wineserver_ready_ms"] == 512, summary
+tbl = mod.format_acceptance_table(summary)
+assert "wineserver_ready_ms=512" in tbl, tbl
+assert "explorer_display_settings_ms=88015->70010" in tbl, tbl
+assert "packed_rebuilds=2" in tbl, tbl
+print("W320_POLISH_OK")
+`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert.match(out, /W320_POLISH_OK/);
+});
