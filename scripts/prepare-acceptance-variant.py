@@ -148,6 +148,8 @@ HEAVY_AUTOSTART_SERVICES = {
     "ssdpsrv",
     "webclient",
     "shellhwdetection",
+    "nlasvc",
+    "wevtsvc",
 }
 _SERVICE_SECTION_RE = re.compile(
     r"^\[System\\\\(?:CurrentControlSet|ControlSet001)\\\\Services\\\\([^\\\]]+)\]",
@@ -1924,6 +1926,7 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\FileOpenAssociations]", "Enable", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "winemenubuilder.exe", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "winedbg.exe", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "winebrowser.exe", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")

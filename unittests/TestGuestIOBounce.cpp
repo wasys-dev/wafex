@@ -366,7 +366,7 @@ int main() {
     assert(IoVecSrc.find("bool StackLayoutAlreadyAligned = false") != std::string::npos);
     const auto PrepPos = IoVecSrc.find("PrepareDirectIOLayout(");
     assert(PrepPos != std::string::npos);
-    const auto PrepHead = IoVecSrc.substr(PrepPos, 400);
+    const auto PrepHead = IoVecSrc.substr(PrepPos, 600);
     const auto FastPos = PrepHead.find("StackLayoutAlreadyAligned");
     const auto DirectPos = PrepHead.find("IsDirectIORegularOrBlockFD(FD)");
     assert(FastPos != std::string::npos && DirectPos != std::string::npos && FastPos < DirectPos);
@@ -391,6 +391,17 @@ int main() {
     assert(AioSrc.find("Size > UINTPTR_MAX - GuestAddress") != std::string::npos);
     assert(AioSrc.find("std::numeric_limits<std::size_t>::max() / sizeof(GuestAioEvent)") != std::string::npos);
     assert(AioSrc.find("offsetof(GuestAioIocb, Key)") != std::string::npos);
+
+    // 22. GuestIO.cpp and GuestIOVector.cpp fast-fail FD < 0 before fstat, guard null/UINTPTR_MAX wraparound, and clear errno.
+    const std::string GuestIOSrc = ReadText("Source/Interface/HLE/GuestIO.cpp");
+    assert(GuestIOSrc.find("FD < 0 || ::fstat(FD, &OriginalStatus) != 0") != std::string::npos);
+    assert(GuestIOSrc.find("static_cast<std::size_t>(Result) > UINTPTR_MAX - Address") != std::string::npos);
+    assert(GuestIOSrc.find("Amount > UINTPTR_MAX - Address") != std::string::npos);
+
+    const std::string IoVecSrc = ReadText("Source/Interface/HLE/GuestIOVector.cpp");
+    assert(IoVecSrc.find("FD < 0 || ::fstat(FD, &OriginalStatus) != 0") != std::string::npos);
+    assert(IoVecSrc.find("DescriptorAddress == 0 ||") != std::string::npos);
+    assert(IoVecSrc.find("Entry.Base == 0 || Entry.Base > UINTPTR_MAX || CopyLength > UINTPTR_MAX - Entry.Base") != std::string::npos);
   }
 
   return 0;

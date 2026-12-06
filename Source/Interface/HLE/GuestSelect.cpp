@@ -198,6 +198,12 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSelect(FEXCore::Core
     return Error == 0 ? ErrorResult(EINVAL) : ErrorResult(Error);
   }
 
+  if (NFDS == 0 && GuestTimeout != 0 && KernelTimeout.tv_sec == 0 && KernelTimeout.tv_nsec == 0) {
+    ConvertTimespecToTimeval(KernelTimeout, HostTimeout);
+    const int TimeoutCopyError = CopyGuestTimevalOut(GuestTimeout, HostTimeout);
+    return TimeoutCopyError != 0 ? ErrorResult(TimeoutCopyError) : 0;
+  }
+
   // x86-64 select copies ceil(nfds / 64) machine words from each non-null
   // fd_set. Do not use sizeof(fd_set) (which caps at FD_SETSIZE), and do not
   // multiply nfds directly by the word size.
@@ -435,6 +441,18 @@ std::uint64_t RunSelect32(std::int32_t NFDS, std::uint64_t GuestReadFDs, std::ui
     if (TimeError != 0) {
       return ErrorResult(TimeError);
     }
+  }
+
+  if (NFDS < 0 && GuestTimeout == 0) {
+    return ErrorResult(EINVAL);
+  }
+  if (NFDS == 0 && GuestTimeout != 0 && KernelTimeout.tv_sec == 0 && KernelTimeout.tv_nsec == 0) {
+    const GuestTimeval32 ZeroGuestTimeval = ConvertTimespecToTimeval32(KernelTimeout);
+    const int TimeoutCopyError = GuestRangeFits(GuestTimeout, sizeof(ZeroGuestTimeval))
+                                   ? FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestTimeout)),
+                                                       &ZeroGuestTimeval, sizeof(ZeroGuestTimeval))
+                                   : EFAULT;
+    return TimeoutCopyError != 0 ? ErrorResult(TimeoutCopyError) : 0;
   }
 
   std::size_t GuestWordCount {};

@@ -178,6 +178,15 @@ int main() {
     TEST_REQUIRE(FEXWasmGuestSelect(&Frame, 0, UINTPTR_MAX - 3, UINTPTR_MAX - 3, UINTPTR_MAX - 3,
                                     reinterpret_cast<std::uintptr_t>(&NegNfdsTv)) == 0);
     TEST_REQUIRE(FEXWasmGuestSelect32(&Frame, -1, UINTPTR_MAX - 3, 0, 0, 0) == static_cast<std::uint64_t>(-EINVAL));
+    struct {
+      std::int32_t Seconds;
+      std::int32_t Microseconds;
+    } ZeroTv32 {0, 0};
+    TEST_REQUIRE(FEXWasmGuestSelect32(&Frame, -1, 0, 0, 0, reinterpret_cast<std::uintptr_t>(&ZeroTv32)) ==
+                 static_cast<std::uint64_t>(-EINVAL));
+    TEST_REQUIRE(FEXWasmGuestSelect32(&Frame, 0, UINTPTR_MAX - 3, UINTPTR_MAX - 3, UINTPTR_MAX - 3,
+                                      reinterpret_cast<std::uintptr_t>(&ZeroTv32)) == 0);
+    TEST_REQUIRE(ZeroTv32.Seconds == 0 && ZeroTv32.Microseconds == 0);
   }
 
   (void)::close(PipeFds[0]);

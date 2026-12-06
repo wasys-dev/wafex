@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cerrno>
+#include <limits>
 #include <new>
 #include <span>
 #include <stdexcept>
@@ -37,7 +38,7 @@ int FEXWasmPrepareGuestMappings(FEXCore::Context::Context* Context, const VMATra
 
     std::size_t Index = 0;
     for (const auto& [Base, VMA] : VMATracking.VMAs) {
-      if (VMA.Base != Base) {
+      if (VMA.Base != Base || VMA.Length > std::numeric_limits<uint64_t>::max() - Base) {
         return -EINVAL;
       }
 
