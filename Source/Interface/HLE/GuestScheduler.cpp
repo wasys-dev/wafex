@@ -11,6 +11,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -32,18 +33,34 @@ std::uint64_t ErrorResult(int Error) noexcept {
 }
 
 int CopyPriorityFromGuest(std::uint64_t Address, std::int32_t* Priority) noexcept {
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Priority)) {
+    return EFAULT;
+  }
   return FEXWasmCopyFromUser(Priority, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Priority));
 }
 
 int CopyPriorityToGuest(std::uint64_t Address, const std::int32_t* Priority) noexcept {
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Priority)) {
+    return EFAULT;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Priority, sizeof(*Priority));
 }
 
+template<typename T>
+int CopyIntervalToGuest(std::uint64_t Address, const T& Value) noexcept {
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(T)) {
+    return EFAULT;
+  }
+  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(T));
+}
+
 int GetHostSchedRRInterval(std::int32_t Pid, struct timespec* HostInterval, std::uint64_t* Result) noexcept {
+  errno = 0;
   const long HostResult =
     FEXWasm::HostSyscall(SYS_sched_rr_get_interval, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(HostInterval)));
   if (HostResult == -1) {
-    return errno;
+    const int Error = errno;
+    return Error != 0 ? Error : EIO;
   }
   *Result = static_cast<std::uint64_t>(HostResult);
   return 0;
@@ -78,11 +95,12 @@ FEXWasmGuestSchedGetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid,
   // Linux's sched_param syscall wire record contains only sched_priority.
   // Avoid passing libc's potentially padded sched_param object to the kernel.
   std::int32_t HostPriority {};
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(SYS_sched_getparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
   if (Result == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
 
   const int CopyError = CopyPriorityToGuest(GuestParam, &HostPriority);
@@ -102,11 +120,12 @@ FEXWasmGuestSchedSetparam(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pid,
     return ErrorResult(CopyError);
   }
 
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(SYS_sched_setparam, static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
   if (Result == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
   return static_cast<std::uint64_t>(Result);
 }
@@ -124,12 +143,13 @@ FEXWasmGuestSchedSetscheduler(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
     return ErrorResult(CopyError);
   }
 
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(SYS_sched_setscheduler, static_cast<long>(Pid), static_cast<long>(Policy),
                          static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostPriority)));
   if (Result == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
   return static_cast<std::uint64_t>(Result);
 }
@@ -149,7 +169,7 @@ FEXWasmGuestSchedRRGetInterval(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
   }
 
   const GuestTimespec64 GuestValue {static_cast<std::int64_t>(HostInterval.tv_sec), static_cast<std::int64_t>(HostInterval.tv_nsec)};
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestInterval)), &GuestValue, sizeof(GuestValue));
+  const int CopyError = CopyIntervalToGuest(GuestInterval, GuestValue);
   return CopyError == 0 ? static_cast<std::uint64_t>(Result) : ErrorResult(CopyError);
 }
 
@@ -169,6 +189,6 @@ FEXWasmGuestSchedRRGetInterval32(FEXCore::Core::CpuStateFrame* Frame, std::int32
 
   const GuestTimespec32 GuestValue {NarrowTime32(static_cast<std::int64_t>(HostInterval.tv_sec)),
                                     NarrowTime32(static_cast<std::int64_t>(HostInterval.tv_nsec))};
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestInterval)), &GuestValue, sizeof(GuestValue));
+  const int CopyError = CopyIntervalToGuest(GuestInterval, GuestValue);
   return CopyError == 0 ? Result : ErrorResult(CopyError);
 }

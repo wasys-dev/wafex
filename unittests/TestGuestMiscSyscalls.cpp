@@ -653,6 +653,25 @@ int main() {
     const std::string SysVMsgSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSysVMessage.cpp");
     assert(SysVMsgSrc.find("if (Address == 0 || Size - 1 > std::numeric_limits<std::uint64_t>::max() - Address)") !=
            std::string::npos);
+
+    // 29. GuestScheduler, GuestSchedulerAttributes, GuestResource, and GuestSystemInfo guards.
+    const std::string SchedSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestScheduler.cpp");
+    assert(SchedSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Priority)") !=
+           std::string::npos);
+    assert(SchedSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string SchedAttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSchedulerAttributes.cpp");
+    assert(SchedAttrSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<uintptr_t>::max()") != std::string::npos);
+    assert(SchedAttrSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string ResourceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestResource.cpp");
+    assert(ResourceSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Value)") !=
+           std::string::npos);
+    assert(ResourceSrc.find("CaptureSyscallError()") != std::string::npos);
+
+    const std::string SysInfoSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSystemInfo.cpp");
+    assert(SysInfoSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
+    assert(SysInfoSrc.find("errno = 0;") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.
