@@ -67,36 +67,44 @@ namespace {
     return std::bit_cast<WasmSSEResult>(std::array<uint64_t, 2> {ResultBits, NewFlags});
   }
 
-  bool IsF32Subnormal(uint32_t Bits) {
-    return (Bits & F32ExponentMask) == 0 && (Bits & F32FractionMask) != 0;
+  template<typename UInt>
+  struct FloatTraits;
+
+  template<>
+  struct FloatTraits<uint32_t> {
+    static constexpr uint32_t SignMask = F32SignMask;
+    static constexpr uint32_t ExponentMask = F32ExponentMask;
+    static constexpr uint32_t FractionMask = F32FractionMask;
+    static constexpr uint32_t QuietNaNMask = F32QuietNaNMask;
+  };
+
+  template<>
+  struct FloatTraits<uint64_t> {
+    static constexpr uint64_t SignMask = F64SignMask;
+    static constexpr uint64_t ExponentMask = F64ExponentMask;
+    static constexpr uint64_t FractionMask = F64FractionMask;
+    static constexpr uint64_t QuietNaNMask = F64QuietNaNMask;
+  };
+
+  template<typename UInt>
+  bool IsSubnormal(UInt Bits) {
+    return (Bits & FloatTraits<UInt>::ExponentMask) == 0 && (Bits & FloatTraits<UInt>::FractionMask) != 0;
   }
 
-  bool IsF32NaN(uint32_t Bits) {
-    return (Bits & F32ExponentMask) == F32ExponentMask && (Bits & F32FractionMask) != 0;
+  template<typename UInt>
+  bool IsNaN(UInt Bits) {
+    return (Bits & FloatTraits<UInt>::ExponentMask) == FloatTraits<UInt>::ExponentMask &&
+           (Bits & FloatTraits<UInt>::FractionMask) != 0;
   }
 
-  bool IsF32SignalingNaN(uint32_t Bits) {
-    return IsF32NaN(Bits) && (Bits & F32QuietNaNMask) == 0;
+  template<typename UInt>
+  bool IsSignalingNaN(UInt Bits) {
+    return IsNaN(Bits) && (Bits & FloatTraits<UInt>::QuietNaNMask) == 0;
   }
 
-  uint32_t ApplyF32DAZ(uint32_t Bits) {
-    return IsF32Subnormal(Bits) ? Bits & F32SignMask : Bits;
-  }
-
-  bool IsF64Subnormal(uint64_t Bits) {
-    return (Bits & F64ExponentMask) == 0 && (Bits & F64FractionMask) != 0;
-  }
-
-  bool IsF64NaN(uint64_t Bits) {
-    return (Bits & F64ExponentMask) == F64ExponentMask && (Bits & F64FractionMask) != 0;
-  }
-
-  bool IsF64SignalingNaN(uint64_t Bits) {
-    return IsF64NaN(Bits) && (Bits & F64QuietNaNMask) == 0;
-  }
-
-  uint64_t ApplyF64DAZ(uint64_t Bits) {
-    return IsF64Subnormal(Bits) ? Bits & F64SignMask : Bits;
+  template<typename UInt>
+  UInt ApplyDAZ(UInt Bits) {
+    return IsSubnormal(Bits) ? Bits & FloatTraits<UInt>::SignMask : Bits;
   }
 
   bool IsF128Zero(float128_t Value) {
@@ -118,65 +126,40 @@ namespace {
     return extF80_to_f128(&State, f64_to_extF80(&State, F64));
   }
 
-  void FixExactZeroSign(float128_t& Value, uint32_t LeftBits, uint32_t RightBits, uint32_t AddendBits, uint32_t RoundingMode) {
+  template<typename UInt>
+  void FixExactZeroSign(float128_t& Value, UInt LeftBits, UInt RightBits, UInt AddendBits, uint32_t RoundingMode) {
     if (!IsF128Zero(Value)) {
       return;
     }
 
-    const bool ProductZero = (LeftBits & ~F32SignMask) == 0 || (RightBits & ~F32SignMask) == 0;
-    const bool AddendZero = (AddendBits & ~F32SignMask) == 0;
-    const bool ProductNegative = ((LeftBits ^ RightBits) & F32SignMask) != 0;
-    const bool AddendNegative = (AddendBits & F32SignMask) != 0;
+    constexpr UInt SignMask = FloatTraits<UInt>::SignMask;
+    const bool ProductZero = (LeftBits & ~SignMask) == 0 || (RightBits & ~SignMask) == 0;
+    const bool AddendZero = (AddendBits & ~SignMask) == 0;
+    const bool ProductNegative = ((LeftBits ^ RightBits) & SignMask) != 0;
+    const bool AddendNegative = (AddendBits & SignMask) != 0;
 
     const bool Negative = ProductZero && AddendZero && ProductNegative == AddendNegative ? ProductNegative
                                                                                            : RoundingMode == softfloat_round_min;
     Value.v[1] = Negative ? F128SignMask : 0;
   }
 
-  void FixExactZeroSign(float128_t& Value, uint64_t LeftBits, uint64_t RightBits, uint64_t AddendBits, uint32_t RoundingMode) {
-    if (!IsF128Zero(Value)) {
-      return;
-    }
-
-    const bool ProductZero = (LeftBits & ~F64SignMask) == 0 || (RightBits & ~F64SignMask) == 0;
-    const bool AddendZero = (AddendBits & ~F64SignMask) == 0;
-    const bool ProductNegative = ((LeftBits ^ RightBits) & F64SignMask) != 0;
-    const bool AddendNegative = (AddendBits & F64SignMask) != 0;
-
-    const bool Negative = ProductZero && AddendZero && ProductNegative == AddendNegative ? ProductNegative
-                                                                                           : RoundingMode == softfloat_round_min;
-    Value.v[1] = Negative ? F128SignMask : 0;
-  }
-
-  bool IsInvalidFMA32(uint32_t Left, uint32_t Right, uint32_t Addend) {
-    const bool LeftInf = (Left & F32ExponentMask) == F32ExponentMask && (Left & F32FractionMask) == 0;
-    const bool RightInf = (Right & F32ExponentMask) == F32ExponentMask && (Right & F32FractionMask) == 0;
-    const bool LeftZero = (Left & ~F32SignMask) == 0;
-    const bool RightZero = (Right & ~F32SignMask) == 0;
+  template<typename UInt>
+  bool IsInvalidFMA(UInt Left, UInt Right, UInt Addend) {
+    constexpr UInt SignMask = FloatTraits<UInt>::SignMask;
+    constexpr UInt ExponentMask = FloatTraits<UInt>::ExponentMask;
+    constexpr UInt FractionMask = FloatTraits<UInt>::FractionMask;
+    const bool LeftInf = (Left & ExponentMask) == ExponentMask && (Left & FractionMask) == 0;
+    const bool RightInf = (Right & ExponentMask) == ExponentMask && (Right & FractionMask) == 0;
+    const bool LeftZero = (Left & ~SignMask) == 0;
+    const bool RightZero = (Right & ~SignMask) == 0;
     if ((LeftInf && RightZero) || (RightInf && LeftZero)) {
       return true;
     }
 
-    const bool AddendInf = (Addend & F32ExponentMask) == F32ExponentMask && (Addend & F32FractionMask) == 0;
+    const bool AddendInf = (Addend & ExponentMask) == ExponentMask && (Addend & FractionMask) == 0;
     const bool ProductInf = LeftInf || RightInf;
-    const bool ProductNegative = ((Left ^ Right) & F32SignMask) != 0;
-    const bool AddendNegative = (Addend & F32SignMask) != 0;
-    return ProductInf && AddendInf && ProductNegative != AddendNegative;
-  }
-
-  bool IsInvalidFMA64(uint64_t Left, uint64_t Right, uint64_t Addend) {
-    const bool LeftInf = (Left & F64ExponentMask) == F64ExponentMask && (Left & F64FractionMask) == 0;
-    const bool RightInf = (Right & F64ExponentMask) == F64ExponentMask && (Right & F64FractionMask) == 0;
-    const bool LeftZero = (Left & ~F64SignMask) == 0;
-    const bool RightZero = (Right & ~F64SignMask) == 0;
-    if ((LeftInf && RightZero) || (RightInf && LeftZero)) {
-      return true;
-    }
-
-    const bool AddendInf = (Addend & F64ExponentMask) == F64ExponentMask && (Addend & F64FractionMask) == 0;
-    const bool ProductInf = LeftInf || RightInf;
-    const bool ProductNegative = ((Left ^ Right) & F64SignMask) != 0;
-    const bool AddendNegative = (Addend & F64SignMask) != 0;
+    const bool ProductNegative = ((Left ^ Right) & SignMask) != 0;
+    const bool AddendNegative = (Addend & SignMask) != 0;
     return ProductInf && AddendInf && ProductNegative != AddendNegative;
   }
 
@@ -199,13 +182,13 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFMA32(FEXCore::Core::C
   const uint32_t OriginalRight = static_cast<uint32_t>(RightBits);
   const uint32_t OriginalAddend = static_cast<uint32_t>(AddendBits);
 
-  const bool LeftNaN = IsF32NaN(OriginalLeft);
-  const bool RightNaN = IsF32NaN(OriginalRight);
-  const bool AddendNaN = IsF32NaN(OriginalAddend);
+  const bool LeftNaN = IsNaN(OriginalLeft);
+  const bool RightNaN = IsNaN(OriginalRight);
+  const bool AddendNaN = IsNaN(OriginalAddend);
   if (LeftNaN || RightNaN || AddendNaN) {
     const uint32_t SelectedNaN = LeftNaN ? OriginalLeft : RightNaN ? OriginalRight : OriginalAddend;
     const uint32_t NewFlags = ApplyUnmaskedExceptionPriority(
-      MXCSR, (IsF32SignalingNaN(OriginalLeft) || IsF32SignalingNaN(OriginalRight) || IsF32SignalingNaN(OriginalAddend))
+      MXCSR, (IsSignalingNaN(OriginalLeft) || IsSignalingNaN(OriginalRight) || IsSignalingNaN(OriginalAddend))
                ? MXCSRInvalid
                : 0);
     Frame->State.mxcsr |= NewFlags;
@@ -213,20 +196,20 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFMA32(FEXCore::Core::C
   }
 
   const bool DAZ = (MXCSR & MXCSRDAZ) != 0;
-  uint32_t Left = DAZ ? ApplyF32DAZ(OriginalLeft) : OriginalLeft;
-  uint32_t Right = DAZ ? ApplyF32DAZ(OriginalRight) : OriginalRight;
-  uint32_t Addend = DAZ ? ApplyF32DAZ(OriginalAddend) : OriginalAddend;
+  uint32_t Left = DAZ ? ApplyDAZ(OriginalLeft) : OriginalLeft;
+  uint32_t Right = DAZ ? ApplyDAZ(OriginalRight) : OriginalRight;
+  uint32_t Addend = DAZ ? ApplyDAZ(OriginalAddend) : OriginalAddend;
   if (Signs.NegateProduct) Left ^= F32SignMask;
   if (Signs.SubtractAddend) Addend ^= F32SignMask;
 
-  if (IsInvalidFMA32(Left, Right, Addend)) {
+  if (IsInvalidFMA(Left, Right, Addend)) {
     const uint32_t NewFlags = ApplyUnmaskedExceptionPriority(MXCSR, MXCSRInvalid);
     Frame->State.mxcsr |= NewFlags;
     return MakeResult(UINT32_C(0xffc00000), NewFlags);
   }
 
   uint32_t ExtraFlags = 0;
-  if (!DAZ && (IsF32Subnormal(OriginalLeft) || IsF32Subnormal(OriginalRight) || IsF32Subnormal(OriginalAddend))) {
+  if (!DAZ && (IsSubnormal(OriginalLeft) || IsSubnormal(OriginalRight) || IsSubnormal(OriginalAddend))) {
     ExtraFlags |= MXCSRDenormal;
   }
 
@@ -245,10 +228,10 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFMA32(FEXCore::Core::C
 
   uint32_t NewFlags = SSEFloatDetail::MXCSRFlags(State.exceptionFlags) | ExtraFlags;
   uint32_t FinalBits = ResultBits;
-  const bool UnderflowDetected = (NewFlags & MXCSRUnderflow) != 0 || IsF32Subnormal(ResultBits);
+  const bool UnderflowDetected = (NewFlags & MXCSRUnderflow) != 0 || IsSubnormal(ResultBits);
   if ((MXCSR & MXCSRUnderflowMask) == 0 && UnderflowDetected) {
     NewFlags |= MXCSRUnderflow;
-  } else if ((MXCSR & MXCSRFTZ) != 0 && IsF32Subnormal(ResultBits)) {
+  } else if ((MXCSR & MXCSRFTZ) != 0 && IsSubnormal(ResultBits)) {
     FinalBits &= F32SignMask;
     NewFlags |= MXCSRUnderflow | MXCSRPrecision;
   }
@@ -267,13 +250,13 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFMA64(FEXCore::Core::C
   const OperationSigns Signs = DecodeOperation(Operation);
   const uint32_t MXCSR = Frame->State.mxcsr;
 
-  const bool LeftNaN = IsF64NaN(LeftBits);
-  const bool RightNaN = IsF64NaN(RightBits);
-  const bool AddendNaN = IsF64NaN(AddendBits);
+  const bool LeftNaN = IsNaN(LeftBits);
+  const bool RightNaN = IsNaN(RightBits);
+  const bool AddendNaN = IsNaN(AddendBits);
   if (LeftNaN || RightNaN || AddendNaN) {
     const uint64_t SelectedNaN = LeftNaN ? LeftBits : RightNaN ? RightBits : AddendBits;
     const uint32_t NewFlags = ApplyUnmaskedExceptionPriority(
-      MXCSR, (IsF64SignalingNaN(LeftBits) || IsF64SignalingNaN(RightBits) || IsF64SignalingNaN(AddendBits))
+      MXCSR, (IsSignalingNaN(LeftBits) || IsSignalingNaN(RightBits) || IsSignalingNaN(AddendBits))
                ? MXCSRInvalid
                : 0);
     Frame->State.mxcsr |= NewFlags;
@@ -281,20 +264,20 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFMA64(FEXCore::Core::C
   }
 
   const bool DAZ = (MXCSR & MXCSRDAZ) != 0;
-  uint64_t Left = DAZ ? ApplyF64DAZ(LeftBits) : LeftBits;
-  uint64_t Right = DAZ ? ApplyF64DAZ(RightBits) : RightBits;
-  uint64_t Addend = DAZ ? ApplyF64DAZ(AddendBits) : AddendBits;
+  uint64_t Left = DAZ ? ApplyDAZ(LeftBits) : LeftBits;
+  uint64_t Right = DAZ ? ApplyDAZ(RightBits) : RightBits;
+  uint64_t Addend = DAZ ? ApplyDAZ(AddendBits) : AddendBits;
   if (Signs.NegateProduct) Left ^= F64SignMask;
   if (Signs.SubtractAddend) Addend ^= F64SignMask;
 
-  if (IsInvalidFMA64(Left, Right, Addend)) {
+  if (IsInvalidFMA(Left, Right, Addend)) {
     const uint32_t NewFlags = ApplyUnmaskedExceptionPriority(MXCSR, MXCSRInvalid);
     Frame->State.mxcsr |= NewFlags;
     return MakeResult(UINT64_C(0xfff8000000000000), NewFlags);
   }
 
   uint32_t ExtraFlags = 0;
-  if (!DAZ && (IsF64Subnormal(LeftBits) || IsF64Subnormal(RightBits) || IsF64Subnormal(AddendBits))) {
+  if (!DAZ && (IsSubnormal(LeftBits) || IsSubnormal(RightBits) || IsSubnormal(AddendBits))) {
     ExtraFlags |= MXCSRDenormal;
   }
 

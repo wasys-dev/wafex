@@ -6,6 +6,8 @@
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Utils/LogManager.h>
 
+#include <array>
+#include <bit>
 #include <cstdint>
 
 namespace FEXCore::CPU {
@@ -75,6 +77,10 @@ namespace {
     Value.v[1] = Negative ? (uint64_t {1} << 63) : 0;
   }
 
+  WasmSSEResult MakeResult(uint64_t ResultBits, uint32_t NewFlags) {
+    return std::bit_cast<WasmSSEResult>(std::array<uint64_t, 2> {ResultBits, NewFlags});
+  }
+
   [[noreturn]] void UnknownOperation(uint32_t Operation) {
     ERROR_AND_DIE_FMT("Invalid Wasm SSE f32 operation {}", Operation);
   }
@@ -108,11 +114,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFloat32(FEXCore::Core:
     if (IsSignalingNaN(Left) || (!Unary && IsSignalingNaN(Right))) {
       NewFlags |= 1;
     }
-    WasmSSEResult Result {};
-    Result[0] = static_cast<uint64_t>(SelectedNaN | F32QuietNaN);
-    Result[1] = NewFlags;
+    NewFlags = ApplyUnmaskedExceptionPriority(MXCSR, NewFlags);
     Frame->State.mxcsr |= NewFlags;
-    return Result;
+    return MakeResult(static_cast<uint64_t>(SelectedNaN | F32QuietNaN), NewFlags);
   }
 
   // Unlike conversions, SSE arithmetic reports a denormal-operand exception
@@ -157,9 +161,6 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEFloat32(FEXCore::Core:
 
   NewFlags = ApplyUnmaskedExceptionPriority(MXCSR, NewFlags);
   Frame->State.mxcsr |= NewFlags;
-  WasmSSEResult Result {};
-  Result[0] = FinalBits;
-  Result[1] = NewFlags;
-  return Result;
+  return MakeResult(FinalBits, NewFlags);
 }
 } // namespace FEXCore::CPU

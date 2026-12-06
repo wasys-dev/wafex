@@ -32,6 +32,29 @@ namespace {
     ERROR_AND_DIE_FMT("Invalid Wasm SSE half-conversion rounding mode {}", RoundingMode);
   }
 
+  uint32_t ApplyUnmaskedExceptionPriority(uint32_t MXCSR, uint32_t Flags) {
+    constexpr uint32_t StatusFlags[] = {1U << 0, 1U << 1, 1U << 2, 1U << 3, 1U << 4, 1U << 5};
+    for (uint32_t Index = 0; Index < 6; ++Index) {
+      if ((Flags & StatusFlags[Index]) != 0 && (MXCSR & (1U << (Index + 7))) == 0) {
+        const uint32_t LowerPriorityFlags = 0x3fU & ~((1U << (Index + 1)) - 1);
+        return Flags & ~LowerPriorityFlags;
+      }
+    }
+    return Flags;
+  }
+
+  bool ShouldRoundIncrement(uint32_t RoundingMode, bool Negative, uint64_t Remainder, uint64_t Halfway, bool OddSignificand,
+                            bool AllowNearestEven) {
+    switch (RoundingMode) {
+    case 0: // nearest, ties to even
+      return AllowNearestEven && (Remainder > Halfway || (Remainder == Halfway && OddSignificand));
+    case 1: return Negative;  // toward -infinity
+    case 2: return !Negative; // toward +infinity
+    case 3: return false;     // toward zero
+    default: InvalidRoundingMode(RoundingMode);
+    }
+  }
+
   bool IsF32Subnormal(uint32_t Bits) {
     return (Bits & F32ExponentMask) == 0 && (Bits & F32FractionMask) != 0;
   }
@@ -144,17 +167,7 @@ namespace {
 
     bool Increment = false;
     if (Inexact) {
-      switch (RoundingMode) {
-      case 0: // nearest, ties to even
-        if (Shift < 64) {
-          Increment = Remainder > Halfway || (Remainder == Halfway && (RoundedSignificand & 1) != 0);
-        }
-        break;
-      case 1: Increment = Sign != 0; break; // toward -infinity
-      case 2: Increment = Sign == 0; break; // toward +infinity
-      case 3: break;                        // toward zero
-      default: InvalidRoundingMode(RoundingMode);
-      }
+      Increment = ShouldRoundIncrement(RoundingMode, Sign != 0, Remainder, Halfway, (RoundedSignificand & 1) != 0, Shift < 64);
     }
     if (Increment) {
       ++RoundedSignificand;
@@ -172,18 +185,9 @@ namespace {
       // below is still rounded once directly from the original binary32 bits.
       uint64_t PrecisionSignificand = Significand >> 13;
       const uint64_t PrecisionRemainder = Significand & 0x1fffU;
-      bool PrecisionIncrement = false;
-      if (PrecisionRemainder != 0) {
-        switch (RoundingMode) {
-        case 0:
-          PrecisionIncrement = PrecisionRemainder > 0x1000U || (PrecisionRemainder == 0x1000U && (PrecisionSignificand & 1) != 0);
-          break;
-        case 1: PrecisionIncrement = Sign != 0; break;
-        case 2: PrecisionIncrement = Sign == 0; break;
-        case 3: break;
-        default: InvalidRoundingMode(RoundingMode);
-        }
-      }
+      const bool PrecisionIncrement =
+        PrecisionRemainder != 0 &&
+        ShouldRoundIncrement(RoundingMode, Sign != 0, PrecisionRemainder, 0x1000U, (PrecisionSignificand & 1) != 0, true);
 
       int PrecisionExponent = Exponent;
       if (PrecisionIncrement && ++PrecisionSignificand == 0x800U) {
@@ -239,6 +243,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSSEResult FEXWasmSSEHalfConvert(FEXCore::C
     ResultBits = ConvertSingleToHalf(static_cast<uint32_t>(InputBits), RoundingMode, Frame->State.mxcsr, NewFlags);
   }
 
+  NewFlags = ApplyUnmaskedExceptionPriority(Frame->State.mxcsr, NewFlags);
   Frame->State.mxcsr |= NewFlags;
   return MakeResult(ResultBits, NewFlags);
 }
