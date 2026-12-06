@@ -575,3 +575,24 @@ test("dxvk-guest-runner.c flushes log_line/pipes before DXVK_TIMING and DXVK_RUN
     /runner_pass:\s*log_line\("DXVK_RUNNER_PASS"\);\s*fputs\("DXVK_RUNNER_PASS\\n", stdout\);\s*fflush\(stdout\);\s*return 0;/,
   );
 });
+
+test("dxvk-guest-runner.c fires EXPLORER_STAGE=ready on desktop-loop/sleep2 and keeps startup-split pe_noop->pe_win transition sleep-free", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  for (const reason of ["desktop-loop", "rpcss", "sleep2"]) {
+    assert.match(
+      src,
+      new RegExp(`reason=${reason}[^;]*;\\s*explorer_ready = 1;\\s*break;`),
+    );
+  }
+  assert.match(
+    src,
+    /if \(explorer_ready\) \{\s*log_explorer_stage_once\(1u << 4, "ready"\);\s*\}/,
+  );
+  assert.match(
+    src,
+    /log_meminfo_line\("DXVK_MEMINFO_BASELINE"\);\s*if \(strcmp\(profile->name, "startup-split"\) == 0\)/,
+  );
+  const passBlock = src.match(/runner_pass:[\s\S]*?return 0;/);
+  assert.ok(passBlock, "expected runner_pass block");
+  assert.doesNotMatch(passBlock[0], /usleep\(/);
+});
