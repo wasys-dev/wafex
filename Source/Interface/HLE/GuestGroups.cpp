@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <fcntl.h>
 #include <sys/syscall.h>
@@ -41,6 +42,11 @@ using LegacyGroups = std::unique_ptr<std::uint16_t, FreeLegacyGroups>;
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
+}
+
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
 }
 
 long RawGetgroups(std::int32_t Count, gid_t* Groups) noexcept {
@@ -149,7 +155,9 @@ FEXWasmGuestGetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
   }
 
   const std::size_t Bytes = static_cast<std::size_t>(Result) * sizeof(gid_t);
-  if (Bytes != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestGroups)), GroupsPtr, Bytes) != 0) {
+  if (Bytes != 0 &&
+      (!ValidateGuestBuffer(GuestGroups, Bytes) ||
+       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestGroups)), GroupsPtr, Bytes) != 0)) {
     return ErrorResult(EFAULT);
   }
   return static_cast<std::uint64_t>(Result);
@@ -214,7 +222,12 @@ FEXWasmGuestGetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
   for (std::size_t Index = 0; Index < GroupCount; ++Index) {
     const gid_t Group = GroupsPtr[Index];
     const std::uint16_t LegacyGroup = Group > UINT16_MAX ? OverflowGID : static_cast<std::uint16_t>(Group);
-    const std::uint32_t EntryAddress = GuestGroups + static_cast<std::uint32_t>(Index * sizeof(LegacyGroup));
+    const std::uint64_t Offset = static_cast<std::uint64_t>(Index) * sizeof(LegacyGroup);
+    if (GuestGroups == 0 || Offset > std::numeric_limits<std::uint32_t>::max() - GuestGroups ||
+        GuestGroups + Offset > std::numeric_limits<std::uint32_t>::max() - (sizeof(LegacyGroup) - 1)) {
+      return ErrorResult(EFAULT);
+    }
+    const std::uint32_t EntryAddress = static_cast<std::uint32_t>(GuestGroups + Offset);
     if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(EntryAddress)), &LegacyGroup, sizeof(LegacyGroup)) != 0) {
       return ErrorResult(EFAULT);
     }

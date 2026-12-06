@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <linux/limits.h>
 #include <sys/syscall.h>
@@ -37,6 +38,11 @@ constexpr std::uint32_t kStackGroupCount = 32;
 
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
+}
+
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
 }
 
 long RawSetgroups(std::uint32_t Count, const gid_t* Groups) noexcept {
@@ -108,7 +114,8 @@ FEXWasmGuestSetgroups64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Count
   }
 
   const std::size_t Bytes = static_cast<std::size_t>(KernelCount) * sizeof(gid_t);
-  if (FEXWasmCopyFromUser(GroupsPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
+  if (!ValidateGuestBuffer(GuestGroups, Bytes) ||
+      FEXWasmCopyFromUser(GroupsPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
     // Keep the kernel's permission-before-user-pointer precedence if setgroups
     // became unavailable between the initial probe and this copy.
     Error = ProbeSetgroupsPermission();
@@ -170,7 +177,8 @@ FEXWasmGuestSetgroups16(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Count,
   }
 
   const std::size_t Bytes = static_cast<std::size_t>(KernelCount) * sizeof(std::uint16_t);
-  if (FEXWasmCopyFromUser(LegacyPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
+  if (GuestGroups == 0 || Bytes > std::numeric_limits<std::uint32_t>::max() - GuestGroups ||
+      FEXWasmCopyFromUser(LegacyPtr, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestGroups)), Bytes) != 0) {
     Error = ProbeSetgroupsPermission();
     return ErrorResult(Error == 0 ? EFAULT : Error);
   }

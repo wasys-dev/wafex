@@ -707,6 +707,25 @@ int main() {
     const std::string SysInfoSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSystemInfo.cpp");
     assert(SysInfoSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
     assert(SysInfoSrc.find("errno = 0;") != std::string::npos);
+
+    // 32. GuestIdentity, GuestGroups, GuestSetgroups, and GuestNodeCreation enforce null/wraparound guards and errno hygiene.
+    const std::string IdentitySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestIdentity.cpp");
+    assert(IdentitySrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(IdentitySrc.find("!ValidateGuestBuffer(GuestIDs[Index], sizeof(HostIDs[Index]))") != std::string::npos);
+    assert(IdentitySrc.find("!ValidateGuestBuffer(GuestIDs[Index], sizeof(GuestID))") != std::string::npos);
+
+    const std::string GroupsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestGroups.cpp");
+    assert(GroupsSrc.find("!ValidateGuestBuffer(GuestGroups, Bytes)") != std::string::npos);
+    assert(GroupsSrc.find("Offset > std::numeric_limits<std::uint32_t>::max() - GuestGroups") != std::string::npos);
+
+    const std::string SetgroupsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSetgroups.cpp");
+    assert(SetgroupsSrc.find("!ValidateGuestBuffer(GuestGroups, Bytes)") != std::string::npos);
+    assert(SetgroupsSrc.find("GuestGroups == 0 || Bytes > std::numeric_limits<std::uint32_t>::max() - GuestGroups") !=
+           std::string::npos);
+
+    const std::string NodeSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestNodeCreation.cpp");
+    assert(NodeSrc.find("errno = 0;") != std::string::npos);
+    assert(NodeSrc.find("Error == 0 ? EIO : Error") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

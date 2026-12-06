@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
+#include <limits>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -21,6 +22,11 @@ static_assert(sizeof(gid_t) == sizeof(std::uint32_t), "Linux x86-64 gid_t must b
 namespace {
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
+}
+
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
 }
 
 std::uint64_t GetresIdentity(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, std::uint64_t RealID, std::uint64_t EffectiveID,
@@ -45,6 +51,9 @@ std::uint64_t GetresIdentity(FEXCore::Core::CpuStateFrame* Frame, long SyscallNu
 
   const std::uint64_t GuestIDs[3] {RealID, EffectiveID, SavedID};
   for (std::size_t Index = 0; Index < 3; ++Index) {
+    if (!ValidateGuestBuffer(GuestIDs[Index], sizeof(HostIDs[Index]))) {
+      return ErrorResult(EFAULT);
+    }
     void* GuestOutput = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestIDs[Index]));
     if (FEXWasmCopyToUser(GuestOutput, &HostIDs[Index], sizeof(HostIDs[Index])) != 0) {
       return ErrorResult(EFAULT);
@@ -138,6 +147,9 @@ std::uint64_t GetresIdentity16(FEXCore::Core::CpuStateFrame* Frame, long Syscall
       GuestID = static_cast<std::uint16_t>(HostID);
     }
 
+    if (!ValidateGuestBuffer(GuestIDs[Index], sizeof(GuestID))) {
+      return ErrorResult(EFAULT);
+    }
     void* const GuestOutput = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestIDs[Index]));
     if (FEXWasmCopyToUser(GuestOutput, &GuestID, sizeof(GuestID)) != 0) {
       return ErrorResult(EFAULT);
