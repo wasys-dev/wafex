@@ -3513,21 +3513,27 @@ def patch_runtime_dir(args):
             copied_files.append(str(dst))
         check_targets.append(dst)
 
-    gpu_src_dir = PROJECT / "runtime" / "private-gpu"
-    gpu_src_files = sorted(gpu_src_dir.glob("*.js"))
-    gpu_target_dirs = [kernel_dist / "private-gpu"]
-    mirrored_gpu = resolved / "runtime" / "private-gpu"
-    if mirrored_gpu.is_dir():
-        gpu_target_dirs.append(mirrored_gpu)
-    for target_dir in gpu_target_dirs:
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for src_file in gpu_src_files:
-            dst_file = target_dir / src_file.name
-            src_bytes = src_file.read_bytes()
-            if not dst_file.is_file() or dst_file.read_bytes() != src_bytes:
-                dst_file.write_bytes(src_bytes)
-                copied_files.append(str(dst_file))
-            check_targets.append(dst_file)
+    for subdir in ("private-display", "private-audio", "private-gpu", "private-wayland"):
+        src_dir = PROJECT / "runtime" / subdir
+        if not src_dir.is_dir():
+            continue
+        src_files = sorted(src_dir.glob("*.js"))
+        dist_sub = kernel_dist / subdir
+        mirrored_sub = resolved / "runtime" / subdir
+        target_dirs = []
+        if subdir in ("private-display", "private-audio", "private-gpu") or dist_sub.is_dir():
+            target_dirs.append(dist_sub)
+        if mirrored_sub.is_dir():
+            target_dirs.append(mirrored_sub)
+        for target_dir in target_dirs:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for src_file in src_files:
+                dst_file = target_dir / src_file.name
+                src_bytes = src_file.read_bytes()
+                if not dst_file.is_file() or dst_file.read_bytes() != src_bytes:
+                    dst_file.write_bytes(src_bytes)
+                    copied_files.append(str(dst_file))
+                check_targets.append(dst_file)
 
     runner_src = PROJECT / "test" / "fex-browser-runner.html"
     runtime_sub = resolved / "runtime"
@@ -3715,7 +3721,7 @@ def main():
     parser.add_argument(
         "--patch-runtime-dir",
         type=Path,
-        help="Idempotently patch kernel/dist/index.js + worker.js, copy PersistentCodeCache.mjs + runtime/private-gpu/*.js, and run node --check.",
+        help="Idempotently patch kernel/dist/index.js + worker.js, copy PersistentCodeCache.mjs + runtime/private-{display,audio,gpu,wayland}/*.js, and run node --check.",
     )
     parser.add_argument(
         "--check-sync",

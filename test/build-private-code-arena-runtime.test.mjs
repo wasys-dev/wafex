@@ -2196,3 +2196,65 @@ print(p1)
   assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
   assert.equal(g.__fexCodeCacheHostHydrateStats.sharedHits, 1);
 });
+
+test("patch_runtime_dir syncs private-display, private-audio, private-gpu, and private-wayland so --check-sync passes", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fex-patch-runtime-sync-"));
+  try {
+    const runtimeDir = path.join(tmpDir, "rt");
+    const kernelDist = path.join(runtimeDir, "kernel", "dist");
+    const mirroredRuntime = path.join(runtimeDir, "runtime");
+    fs.mkdirSync(path.join(kernelDist, "private-code-arena"), { recursive: true });
+    for (const sub of ["private-display", "private-audio", "private-gpu", "private-wayland"]) {
+      fs.mkdirSync(path.join(kernelDist, sub), { recursive: true });
+      fs.mkdirSync(path.join(mirroredRuntime, sub), { recursive: true });
+    }
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'switch (message.type) {\n                        case "code_cache_stats": {\n                            break;\n                        }\n                    }\n',
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      `import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+`,
+      "utf8",
+    );
+    // Seed stale files in private-display, private-audio, private-gpu, and private-wayland
+    fs.writeFileSync(path.join(kernelDist, "private-display", "DisplayImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(mirroredRuntime, "private-display", "DisplayImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "private-audio", "AudioImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(mirroredRuntime, "private-audio", "AudioImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(kernelDist, "private-gpu", "GpuImports.js"), "// stale\n", "utf8");
+    fs.writeFileSync(path.join(mirroredRuntime, "private-wayland", "WaylandCompositor.js"), "// stale\n", "utf8");
+
+    const patchOut = JSON.parse(
+      execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
+    );
+    assert.equal(patchOut.ok, true);
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("private-display/DisplayImports.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("private-audio/AudioImports.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("private-gpu/GpuImports.js")));
+    assert.ok(patchOut.copiedFiles.some((p) => p.endsWith("private-wayland/WaylandCompositor.js")));
+
+    const syncOut = JSON.parse(
+      execFileSync("python3", [BUILD_SCRIPT, "--check-sync", runtimeDir], { encoding: "utf8" }),
+    );
+    assert.equal(syncOut.ok, true);
+    assert.deepEqual(syncOut.mismatches, []);
+    assert.deepEqual(syncOut.syntaxErrors, []);
+
+    const waylandDst = fs.readFileSync(path.join(mirroredRuntime, "private-wayland", "WaylandCompositor.js"));
+    const waylandSrc = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-wayland/WaylandCompositor.js"));
+    assert.equal(waylandDst.equals(waylandSrc), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
