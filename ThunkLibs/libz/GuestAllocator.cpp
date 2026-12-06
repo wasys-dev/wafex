@@ -171,6 +171,9 @@ void GuestZlibAllocator::Free(voidpf Context, voidpf Address) noexcept {
 }
 
 void GuestZlibAllocator::FreeGuest(std::uint64_t Address) noexcept {
+  if (FreeTarget == 0 || FreeUnpacker == 0) {
+    return;
+  }
   GuestFreePacket Arguments {Opaque, Address};
   (void)InvokeAllocatorCallback(*this, FreeUnpacker, FreeTarget, Arguments);
 }
