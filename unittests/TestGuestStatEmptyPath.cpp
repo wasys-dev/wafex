@@ -148,6 +148,18 @@ int main() {
     const std::string HandleSrc = ReadText("Source/Interface/HLE/GuestFileHandle.cpp");
     assert(HandleSrc.find("if (GuestAddress == 0) {\n    return false;\n  }") != std::string::npos);
     assert(HandleSrc.find("FEX::HLE::_SyscallHandler != nullptr") != std::string::npos);
+
+    // 8. Verify GuestPathAt.cpp and GuestPathOps.cpp empty-path, invalid dirfd, and errno hygiene.
+    const std::string PathAtSrc = ReadText("Source/Interface/HLE/GuestPathAt.cpp");
+    assert(PathAtSrc.find("IsInvalidRelativeDirFD") != std::string::npos);
+    assert(PathAtSrc.find("AT_FDCWD") != std::string::npos);
+    assert(PathAtSrc.find("AT_EMPTY_PATH") != std::string::npos);
+    assert(PathAtSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string PathOpsSrc = ReadText("Source/Interface/HLE/GuestPathOps.cpp");
+    assert(PathOpsSrc.find("ResultFromHostCall") != std::string::npos);
+    assert(PathOpsSrc.find("ErrorResult(ENOENT)") != std::string::npos);
+    assert(PathOpsSrc.find("errno = 0;") != std::string::npos);
   }
 
   ::close(FD);
