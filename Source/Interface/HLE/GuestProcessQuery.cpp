@@ -11,6 +11,7 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <limits>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -18,6 +19,11 @@
 namespace {
 std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
+}
+
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
 }
 } // namespace
 
@@ -55,6 +61,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessQuery64(
   }
 
   if (HasOutput) {
+    if (!ValidateGuestBuffer(GuestOutputAddress, sizeof(HostOutput))) {
+      return ErrorResult(EFAULT);
+    }
     const int CopyError =
       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutputAddress)), &HostOutput, sizeof(HostOutput));
     if (CopyError != 0) {
@@ -69,7 +78,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessQuery64(
       return ErrorResult(EFAULT);
     }
     const std::uint64_t GuestTidAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(ThreadObject->ThreadInfo.clear_child_tid));
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutputAddress)), &GuestTidAddress, sizeof(GuestTidAddress)) != 0) {
+    if (!ValidateGuestBuffer(GuestOutputAddress, sizeof(GuestTidAddress)) ||
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutputAddress)), &GuestTidAddress, sizeof(GuestTidAddress)) != 0) {
       return ErrorResult(EFAULT);
     }
   }

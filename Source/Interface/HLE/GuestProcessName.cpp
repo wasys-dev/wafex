@@ -85,7 +85,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestProcessName64(
   }
 
   if (Option == PR_GET_NAME) {
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestNameAddress)), HostName.data(), HostName.size()) != 0) {
+    constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+    if (GuestNameAddress == 0 || GuestNameAddress > MaxAddress || HostName.size() > MaxAddress - GuestNameAddress ||
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestNameAddress)), HostName.data(), HostName.size()) != 0) {
       return ErrorResult(EFAULT);
     }
   }

@@ -254,6 +254,12 @@ int main() {
     assert(GuestEpollSrc.find("std::vector") == std::string::npos);
     assert(GuestEpollSrc.find("sysconf") == std::string::npos);
     assert(GuestEpollSrc.find("getrlimit") == std::string::npos);
+
+    // 15. GuestFcntl.cpp and GuestFileFlags.cpp guard FD < 0, null/wraparound guest pointers, and clear errno.
+    assert(FcntlSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    assert(FcntlSrc.find("if (Address == 0) {\n    return false;\n  }") != std::string::npos);
+    assert(FlagsSrc.find("IsValidGuestRange") != std::string::npos);
+    assert(FlagsSrc.find("Address != 0 && Address <= UINTPTR_MAX - Size") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

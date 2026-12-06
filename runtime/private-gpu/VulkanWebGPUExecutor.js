@@ -1433,6 +1433,7 @@ export function createVulkanWebGPUExecutor({
     persistentCache && typeof persistentCache.loadAll === "function"
       ? Promise.resolve(persistentCache.loadAll(wgslCache)).catch(() => 0)
       : Promise.resolve(0);
+  const EMPTY_U8 = new Uint8Array(0);
   let transferBuffer = new Uint8Array(4096);
   const ensureTransferBuffer = (minBytes) => {
     if (transferBuffer.byteLength < minBytes) {
@@ -6900,8 +6901,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.instances?.clear?.();
     state.devices?.clear?.();
     wgslCache.clear();
-    transferBuffer = new Uint8Array(0);
-    state.shadowPushData = new Uint8Array(0);
+    transferBuffer = EMPTY_U8;
+    state.shadowPushData = EMPTY_U8;
     state.lastDrawError = null;
     state.stats.lastDrawError = null;
     state.stats.lastClearColor = null;
@@ -6961,11 +6962,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       rawSize > 0
         ? Math.min(rawSize, Math.max(0, bufSize - readOffset))
         : Math.max(0, bufSize - readOffset);
-    if (reqSize <= 0) return new Uint8Array(0);
+    if (reqSize <= 0) return EMPTY_U8;
     const alignedOffset = Math.floor(readOffset / 4) * 4;
     const delta = readOffset - alignedOffset;
     const copySize = Math.min(bufSize - alignedOffset, Math.ceil((reqSize + delta) / 4) * 4);
-    if (copySize <= 0) return new Uint8Array(0);
+    if (copySize <= 0) return EMPTY_U8;
     const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
     const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;
     const staging = device.createBuffer({

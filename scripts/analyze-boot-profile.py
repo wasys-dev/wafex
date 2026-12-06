@@ -6930,6 +6930,12 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
     hh = report.get("host_hydrate_stats") if isinstance(report.get("host_hydrate_stats"), dict) else {}
     precomp_ms = hh.get("precompileMs") if hh.get("precompileMs") is not None else cc.get("precompileMs")
     last_hydrate_ms = hh.get("lastHydrateMs") if hh.get("lastHydrateMs") is not None else cc.get("lastHydrateMs")
+    packed_rebuilds = hh.get("packedRebuilds") if hh.get("packedRebuilds") is not None else cc.get("packedRebuilds")
+    hm_after = hm.get("after") if isinstance(hm.get("after"), dict) else {}
+    hm_samples = hm.get("samples") if isinstance(hm.get("samples"), list) else []
+    r2_chrome_rss_mib = hm_after.get("chrome_rss_mib")
+    if r2_chrome_rss_mib is None and hm_samples and isinstance(hm_samples[-1], dict):
+        r2_chrome_rss_mib = hm_samples[-1].get("chrome_rss_mib")
     return {
         "label": label,
         "explorer_s": stages.get("explorer_s"),
@@ -6943,7 +6949,9 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
         "r2_noop_ms": r2_noop_ms,
         "hit_rate": cc.get("hitRate"),
         "evictions": evictions,
+        "packed_rebuilds": packed_rebuilds,
         "peak_chrome_rss_mib": hm.get("peak_chrome_rss_mib"),
+        "r2_chrome_rss_mib": r2_chrome_rss_mib,
         "wineserver_ready_ms": ws_ready_ms,
         "precomp_ms": precomp_ms,
         "last_hydrate_ms": last_hydrate_ms,
@@ -6987,7 +6995,16 @@ def format_trend_markdown(labeled_reports: Any) -> str:
         headers.append("x11drv_init")
     if has_systray_init:
         headers.append("systray_init")
-    headers.extend(["desktop_create->display_settings", "desktop_create->ready", "r1_explorer_s", "r1_noop_ms"])
+    headers.extend(
+        [
+            "desktop_create->display_settings",
+            "desktop_create->ready",
+            "r1_explorer_s",
+            "r1_noop_ms",
+            "packed_rebuilds",
+            "r2_chrome_rss_mib",
+        ]
+    )
     if has_launch_to_first_trace_ms:
         headers.append("launch_to_first_trace_ms")
     if has_desktop_to_display_ms:
@@ -7038,6 +7055,8 @@ def format_trend_markdown(labeled_reports: Any) -> str:
                 _fmt_ms(row["desktop_create->ready"]),
                 _fmt_num(row["r1_explorer_s"], "s"),
                 _fmt_ms(row["r1_noop_ms"]),
+                "-" if row["packed_rebuilds"] is None else f"{int(row['packed_rebuilds'])}",
+                "-" if row["r2_chrome_rss_mib"] is None else f"{float(row['r2_chrome_rss_mib']):.1f}MiB",
             ]
         )
         if has_launch_to_first_trace_ms:

@@ -92,6 +92,9 @@ bool IsValidGuestAddressABI(std::uint64_t Address, std::size_t Size, FEXWasmGues
   if (Size == 0) {
     return true;
   }
+  if (Address == 0) {
+    return false;
+  }
   if (Is32BitABI(ABI) && (Address > UINT32_MAX || Size > (std::uint64_t {1} << 32) - Address)) {
     return false;
   }
@@ -172,6 +175,9 @@ bool IsRWHintCommand(int Command) noexcept {
 }
 
 std::uint64_t FcntlScalar(FEXCore::Core::CpuStateFrame* Frame, int FD, int Command, std::uint64_t Argument) {
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   long HostArgument = Command == F_DUPFD_QUERY_COMMAND ? std::bit_cast<long>(Argument) : static_cast<long>(Argument);
   if (Command == F_SETFL) {
     HostArgument = static_cast<long>(FEX::HLE::RemapFromX86Flags(static_cast<int>(Argument)));
@@ -183,6 +189,7 @@ std::uint64_t FcntlScalar(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comma
   int Result;
   int HostError {};
   auto Invoke = [&] {
+    errno = 0;
     Result = Command == F_CREATED_QUERY_COMMAND ? ::fcntl(FD, Command) : ::fcntl(FD, Command, HostArgument);
     if (Result == -1) {
       HostError = errno;
@@ -275,6 +282,7 @@ std::uint64_t FcntlFlock(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comman
     HostLock = static_cast<struct flock>(GuestLock);
   }
 
+  errno = 0;
   const int Result = ::fcntl(FD, HostCommand, &HostLock);
   if (Result == -1) {
     const int HostError = errno;
@@ -330,6 +338,7 @@ std::uint64_t FcntlOwner(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comman
     HostOwner.pid = static_cast<decltype(HostOwner.pid)>(GuestOwner.PID);
   }
 
+  errno = 0;
   const int Result = ::fcntl(FD, Command, &HostOwner);
   if (Result == -1) {
     const int HostError = errno;
@@ -357,6 +366,7 @@ std::uint64_t FcntlRWHint(FEXCore::Core::CpuStateFrame* Frame, int FD, int Comma
     return ErrorResult(EFAULT);
   }
 
+  errno = 0;
   const int Result = ::fcntl(FD, Command, &Hint);
   if (Result == -1) {
     const int HostError = errno;
@@ -422,6 +432,7 @@ std::uint64_t FcntlEntry(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, s
   default: {
     // An unrecognized command may be a pointer-taking extension. Preserve
     // host EBADF/EINVAL behavior without exposing a guest address to libc.
+    errno = 0;
     const int Result = ::fcntl(FD, Command, 0L);
     if (Result == -1) {
       const int HostError = errno;
