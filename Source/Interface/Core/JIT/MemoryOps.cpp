@@ -214,7 +214,9 @@ void LoweringContext::Op_LoadContext(IR::Ref CodeNode, const IR::IROp_Header* IR
   }
   Function.LocalGet(WasmStateParameter);
   EmitContextLoad(Function, Load->Offset, IROp->Size);
-  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+  const IR::PhysicalRegister Destination(CodeNode);
+  Require(!Destination.IsInvalid(), "Wasm64 LoadContext has an invalid destination register");
+  Function.LocalSet(LocalForRegister(Destination));
   return;
 }
 
@@ -258,6 +260,7 @@ void LoweringContext::Op_FormContextAddress(IR::Ref CodeNode, const IR::IROp_Hea
   }
 
   const IR::PhysicalRegister Destination(CodeNode);
+  Require(!Destination.IsInvalid(), "Wasm64 FormContextAddress has an invalid destination register");
   Require(Destination.AsRegClass() == IR::RegClass::GPR || Destination.AsRegClass() == IR::RegClass::GPRFixed, "Wasm64 FormContextAddress "
                                                                                                                "result must be a GPR");
 
@@ -420,7 +423,9 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     EmitGuestMemoryStore(*this, Push->ValueSize);
 
     Function.LocalGet(WasmScratchLocal2);
-    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    const IR::PhysicalRegister Destination(CodeNode);
+    Require(!Destination.IsInvalid(), "Wasm64 push has an invalid destination register");
+    Function.LocalSet(LocalForRegister(Destination));
     return;
   }
   case IR::IROps::OP_PUSHTWO: {

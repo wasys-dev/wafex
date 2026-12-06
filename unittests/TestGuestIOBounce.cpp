@@ -402,6 +402,32 @@ int main() {
     assert(IoVecSrc.find("FD < 0 || ::fstat(FD, &OriginalStatus) != 0") != std::string::npos);
     assert(IoVecSrc.find("DescriptorAddress == 0 ||") != std::string::npos);
     assert(IoVecSrc.find("Entry.Base == 0 || Entry.Base > UINTPTR_MAX || CopyLength > UINTPTR_MAX - Entry.Base") != std::string::npos);
+
+    // 23. JIT memory/fault emitters enforce import, bounds, alignment, and destination-register invariants.
+    const std::string GuestMemSrc = ReadText("Source/Interface/Core/JIT/GuestMemoryOps.cpp");
+    assert(GuestMemSrc.find("Require(Imports != nullptr") != std::string::npos);
+    assert(GuestMemSrc.find("Require(Import.has_value()") != std::string::npos);
+
+    const std::string GuestFaultSrc = ReadText("Source/Interface/Core/JIT/GuestFaultOps.cpp");
+    assert(GuestFaultSrc.find("WasmExitReason::GuestFault") != std::string::npos);
+
+    const std::string MemOpsSrc = ReadText("Source/Interface/Core/JIT/MemoryOps.cpp");
+    assert(MemOpsSrc.find("Bytes <= sizeof(FEXCore::Core::CPUState) - Offset") != std::string::npos);
+    assert(MemOpsSrc.find("Require(!Destination.IsInvalid(), \"Wasm64 LoadContext has an invalid destination register\")") !=
+           std::string::npos);
+    assert(MemOpsSrc.find("Require(!Destination.IsInvalid(), \"Wasm64 FormContextAddress has an invalid destination register\")") !=
+           std::string::npos);
+    assert(MemOpsSrc.find("Require(!Destination.IsInvalid(), \"Wasm64 push has an invalid destination register\")") !=
+           std::string::npos);
+
+    const std::string AlignedMemSrc = ReadText("Source/Interface/Core/JIT/AlignedMemoryOps.cpp");
+    assert(AlignedMemSrc.find("Require(!Op->Addr.IsInvalid(), \"WasmCheckAlignment received an invalid address operand\")") !=
+           std::string::npos);
+    assert(AlignedMemSrc.find("(Op->Alignment & (Op->Alignment - 1)) == 0") != std::string::npos);
+
+    const std::string MemPairSrc = ReadText("Source/Interface/Core/JIT/MemoryPairOps.cpp");
+    assert(MemPairSrc.find("RequirePairOutputLocal(") != std::string::npos);
+    assert(MemPairSrc.find("PairElementBytes(") != std::string::npos);
   }
 
   return 0;
