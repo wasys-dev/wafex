@@ -51,6 +51,8 @@ RE_GPU_PRESENT_BACKEND = re.compile(r"\bpresent#\d+\b.*\bbackend=(\S+)")
 RE_DXVK_CANVAS_LIVE = re.compile(r"\bDXVK_CANVAS_LIVE\s+phase=([^\s]+)\s+round=(\d+):\s*(\{.*\})")
 RE_WOW64_STAGE_TIMING = re.compile(r"\b(WOW64_(D3D9|D3D11)_STAGE)=([^\s]+)(?:\s+dt_ms=(\d+))?")
 RE_WOW64_SEH_FAIL = re.compile(r"\b(WOW64_[A-Z0-9_]*_FAIL)=seh\b(.*)$")
+RE_WOW64_VEH = re.compile(r"\b(WOW64_[A-Z0-9_]*_VEH)=(.+)$")
+RE_WOW64_PRECALL_STAGE = re.compile(r"\bWOW64_D3D11_STAGE=(load_dxgi|load_winevulkan|dxgi_factory)\b(.*)$")
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
 RE_INPUT_PROBE_READY = re.compile(r"\bINPUT_PROBE_READY\b")
@@ -66,6 +68,7 @@ RE_SPLIT_WIN_USER32_LOADED_OK = re.compile(r"\bSPLIT_WIN_USER32_LOADED_OK\b")
 RE_SPLIT_WIN_CREATEWIN_OK = re.compile(r"\bSPLIT_WIN_CREATEWIN_OK\b")
 RE_SPLIT_WIN_FIRST_MSG_OK = re.compile(r"\bSPLIT_WIN_FIRST_MSG_OK\b")
 RE_SPLIT_WIN_EXIT = re.compile(r"\bSPLIT_WIN_EXIT\b(.*)$")
+RE_SPLIT_WIN_TEARDOWN_MS = re.compile(r"\bSPLIT_WIN_TEARDOWN_MS=(\d+)\b")
 RE_STARTUP_SPLIT_OK = re.compile(r"\bSTARTUP_SPLIT_OK(?:=([01]))?\b(.*)$")
 RE_SPLIT_WIN_FAIL = re.compile(r"\bSPLIT_WIN_FAIL\b(.*)$")
 
@@ -718,6 +721,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wow64_stage_timings_round: list[dict[str, Any]] = []
     wow64_seh_failures: list[dict[str, Any]] = []
     wow64_seh_failures_round: list[dict[str, Any]] = []
+    wow64_veh_events: list[dict[str, Any]] = []
+    wow64_veh_events_round: list[dict[str, Any]] = []
+    wow64_d3d11_pre_call_stages: dict[str, dict[str, Any]] = {}
     seen_wow64_telemetry = False
     minigame_ok = False
     minigame_ready_ok = False
@@ -781,6 +787,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     split_win_exit_ts_ms: int | None = None
     split_win_exit_status: int | None = None
     split_win_dt_ms: int | None = None
+    split_win_teardown_ms: int | None = None
     startup_split_ok: bool | None = None
     startup_split_ts_ms: int | None = None
     startup_split_noop_ms: int | None = None
@@ -1130,6 +1137,33 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     }
                 )
                 seen_wow64_telemetry = True
+            if m := RE_WOW64_VEH.search(line):
+                veh_kv = parse_kv_fields(m.group(2))
+                target_veh = wow64_veh_events_round if is_round_prefixed else wow64_veh_events
+                target_veh.append(
+                    {
+                        "marker": m.group(1),
+                        "code": veh_kv.get("code"),
+                        "addr": veh_kv.get("addr"),
+                        "ts_s": ts_s,
+                    }
+                )
+                seen_wow64_telemetry = True
+            if m := RE_WOW64_PRECALL_STAGE.search(line):
+                pc_stage = m.group(1)
+                pc_kv = parse_kv_fields(m.group(2))
+                pc_entry: dict[str, Any] = {
+                    "ok": (pc_kv["ok"] == "1") if "ok" in pc_kv else None,
+                    "ts_s": ts_s,
+                }
+                if "err" in pc_kv:
+                    pc_entry["err"] = pc_kv["err"]
+                if "hr" in pc_kv:
+                    pc_entry["hr"] = pc_kv["hr"]
+                if "adapters" in pc_kv:
+                    pc_entry["adapters"] = _safe_int(pc_kv["adapters"], 0)
+                wow64_d3d11_pre_call_stages[pc_stage] = pc_entry
+                seen_wow64_telemetry = True
             for m in RE_MINIGAME_STAGE.finditer(line):
                 mg_dt = int(m.group(2)) if m.group(2) is not None else None
                 target_mg = minigame_stages_round if is_round_prefixed else minigame_stages
@@ -1327,6 +1361,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if "dt_ms" in kv:
                 split_win_dt_ms = _safe_int(kv["dt_ms"], 0)
             current_split_phase = "post_split"
+            seen_startup_split = True
+        if m := RE_SPLIT_WIN_TEARDOWN_MS.search(line):
+            split_win_teardown_ms = int(m.group(1))
             seen_startup_split = True
         if m := RE_STARTUP_SPLIT_OK.search(line):
             startup_split_ok = (m.group(1) != "0") if m.group(1) is not None else True
@@ -1919,6 +1956,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         wow64_seh_failures,
         lambda x: (x["marker"], x.get("code"), x.get("addr")),
     )
+    wow64_veh_events = _dedup_paired_items(
+        wow64_veh_events_round,
+        wow64_veh_events,
+        lambda x: (x["marker"], x.get("code"), x.get("addr")),
+    )
 
     wow64_probe_summary: dict[str, Any] | None = None
     if seen_wow64_telemetry:
@@ -1928,6 +1970,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "fail_markers": wow64_fail_markers,
             "seh_failures": wow64_seh_failures,
             "seh_fail": wow64_seh_failures[0] if wow64_seh_failures else None,
+            "veh_events": wow64_veh_events,
+            "veh_event": wow64_veh_events[0] if wow64_veh_events else None,
+            "d3d11_pre_call_stages": wow64_d3d11_pre_call_stages or None,
             "stages": wow64_stages,
         }
 
@@ -2278,6 +2323,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "win_exit_status": split_win_exit_status,
             "win_exit_ts_ms": split_win_exit_ts_ms,
             "win_dt_ms": split_win_dt_ms,
+            "split_win_teardown_ms": split_win_teardown_ms,
+            "teardown_ms": split_win_teardown_ms,
             "noop_entry_from_launch_s": noop_entry_from_launch_s,
             "win_entry_from_launch_s": win_entry_from_launch_s,
             "win_user32_loaded_from_entry_s": win_user32_loaded_from_entry_s,
@@ -3756,6 +3803,24 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 for s in wp["seh_failures"]
             )
             lines.append(f"- seh_failures: `{seh_str}`")
+        if wp.get("veh_events"):
+            veh_str = ", ".join(
+                f"{v['marker']} code={v.get('code') or '?'} addr={v.get('addr') or '?'}"
+                for v in wp["veh_events"]
+            )
+            lines.append(f"- veh_events: `{veh_str}`")
+        if isinstance(wp.get("d3d11_pre_call_stages"), dict):
+            pc_parts = []
+            for st_name, st_info in wp["d3d11_pre_call_stages"].items():
+                details = [f"ok={st_info.get('ok')}"]
+                if "err" in st_info:
+                    details.append(f"err={st_info['err']}")
+                if "hr" in st_info:
+                    details.append(f"hr={st_info['hr']}")
+                if "adapters" in st_info:
+                    details.append(f"adapters={st_info['adapters']}")
+                pc_parts.append(f"{st_name}({', '.join(details)})")
+            lines.append(f"- d3d11_pre_call: `{', '.join(pc_parts)}`")
     if report.get("wow64_stages"):
         wstages = report["wow64_stages"]
         lines += [
@@ -3993,7 +4058,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             "### Startup Split",
             f"- ok: `{sp.get('ok')}`, noop_ms: `{sp.get('noop_ms')}`, win_ms: `{sp.get('win_ms')}`, win_overhead_ms: `{sp.get('win_overhead_ms')}`",
             f"- noop: launch_ts_ms=`{sp.get('noop_launch_ts_ms')}`, entry=`{sp.get('noop_entry')}`, exit_status=`{sp.get('noop_exit_status')}`, exit_ts_ms=`{sp.get('noop_exit_ts_ms')}`, dt_ms=`{sp.get('noop_dt_ms')}`",
-            f"- win: launch_ts_ms=`{sp.get('win_launch_ts_ms')}`, entry=`{sp.get('win_entry')}`, createwin_ok=`{sp.get('win_createwin_ok')}`, first_msg_ok=`{sp.get('win_first_msg_ok')}`, exit_status=`{sp.get('win_exit_status')}`, exit_ts_ms=`{sp.get('win_exit_ts_ms')}`, dt_ms=`{sp.get('win_dt_ms')}`",
+            f"- win: launch_ts_ms=`{sp.get('win_launch_ts_ms')}`, entry=`{sp.get('win_entry')}`, createwin_ok=`{sp.get('win_createwin_ok')}`, first_msg_ok=`{sp.get('win_first_msg_ok')}`, exit_status=`{sp.get('win_exit_status')}`, exit_ts_ms=`{sp.get('win_exit_ts_ms')}`, dt_ms=`{sp.get('win_dt_ms')}`, teardown_ms=`{sp.get('split_win_teardown_ms')}`",
         ]
         if sp.get("win_user32_loaded_from_entry_s") is not None or sp.get("win_createwin_from_entry_s") is not None or sp.get("win_first_msg_from_createwin_s") is not None:
             lines.append(

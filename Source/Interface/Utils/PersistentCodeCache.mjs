@@ -145,6 +145,7 @@ export function createWasmModuleGcNudger({
   initialNudgeBytes = 64 * 1024 * 1024,
   maxNudgeBytes = 512 * 1024 * 1024,
   patienceMs = 5000,
+  maxPatienceMs = 60_000,
   now = () => (typeof performance?.now === "function" ? performance.now() : Date.now()),
   nudgeFn = null,
 } = {}) {
@@ -152,6 +153,7 @@ export function createWasmModuleGcNudger({
   const initBytes = Math.max(1024, Math.floor(initialNudgeBytes));
   const maxBytes = Math.max(initBytes, Math.floor(maxNudgeBytes));
   const patience = Math.max(0, patienceMs);
+  const maxPatience = Math.max(patience, Math.floor(maxPatienceMs));
 
   let released = 0;
   let collected = 0;
@@ -160,6 +162,8 @@ export function createWasmModuleGcNudger({
   let currentNudgeBytes = initBytes;
   let lastNudgeAtMs = 0;
   let lastNudgeCollected = 0;
+  let lastNudgeReleased = 0;
+  let consecutiveStalls = 0;
   let hasNudged = false;
 
   const registry =
@@ -185,18 +189,28 @@ export function createWasmModuleGcNudger({
     if (uncollected < (force ? 1 : threshold)) {
       if (collected > lastNudgeCollected) {
         currentNudgeBytes = initBytes;
+        consecutiveStalls = 0;
         hasNudged = false;
       }
       return false;
     }
     const nowTime = now();
     let targetBytes = currentNudgeBytes;
-    if (!hasNudged || collected > lastNudgeCollected) {
+    const madeProgress = collected > lastNudgeCollected;
+    if (!hasNudged || madeProgress) {
       targetBytes = initBytes;
-    } else if (force || nowTime - lastNudgeAtMs >= patience) {
-      targetBytes = force ? currentNudgeBytes : Math.min(maxBytes, currentNudgeBytes * 2);
+      consecutiveStalls = 0;
+    } else if (force) {
+      targetBytes = currentNudgeBytes;
     } else {
-      return false;
+      if (released <= lastNudgeReleased) {
+        return false;
+      }
+      const effectivePatience = Math.min(maxPatience, patience * (1 << Math.min(6, consecutiveStalls)));
+      if (nowTime - lastNudgeAtMs < effectivePatience) {
+        return false;
+      }
+      targetBytes = Math.min(maxBytes, currentNudgeBytes * 2);
     }
 
     if (typeof nudgeFn === "function") {
@@ -222,11 +236,15 @@ export function createWasmModuleGcNudger({
       return false;
     }
 
+    if (hasNudged && !madeProgress) {
+      consecutiveStalls += 1;
+    }
     nudges += 1;
     lastNudgeBytes = targetBytes;
     currentNudgeBytes = targetBytes;
     lastNudgeAtMs = nowTime;
     lastNudgeCollected = collected;
+    lastNudgeReleased = released;
     hasNudged = true;
     return true;
   }
@@ -281,7 +299,8 @@ export function createPersistentCodeCache({
   hydrateFromHost = null,
   compileModule = DEFAULT_COMPILE_MODULE,
   gcNudger = null,
-  idleModuleEvictMs = 60_000,
+  idleModuleEvictMs = 180_000,
+  idleMinResidentModules = undefined,
   rehydrateStaleMs = 15_000,
   now = null,
 } = {}) {
@@ -375,6 +394,12 @@ export function createPersistentCodeCache({
     typeof idleModuleEvictMs === "number" && Number.isFinite(idleModuleEvictMs) && idleModuleEvictMs > 0
       ? idleModuleEvictMs
       : 0;
+  const idleResidentFloor =
+    typeof idleMinResidentModules === "number" && Number.isFinite(idleMinResidentModules) && idleMinResidentModules >= 0
+      ? Math.floor(idleMinResidentModules)
+      : idleEvictThresholdMs >= 60_000
+        ? 512
+        : 0;
   let sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
   let lastIdleSweepMs = sampledNowMs;
 
@@ -1463,17 +1488,28 @@ export function createPersistentCodeCache({
     return mod;
   }
 
-  function evictIdleModules(nowTime = nowMs(), idleMs = idleEvictThresholdMs, protectHot = false) {
+  function evictIdleModules(nowTime = nowMs(), idleMs = idleEvictThresholdMs, protectHot = false, minResident = 0) {
     if (closed || !(idleMs > 0)) return 0;
+    let residentCount = 0;
+    if (minResident > 0) {
+      for (const entry of mem.values()) {
+        if (entry.module !== null) residentCount += 1;
+      }
+      if (residentCount <= minResident) return 0;
+    }
     let dropped = 0;
     for (const entry of mem.values()) {
+      if (minResident > 0 && residentCount <= minResident) {
+        break;
+      }
       if (entry.module === null || typeof entry.lastUsedAt !== "number") {
         continue;
       }
       if (protectHot && entry === lastEntry) {
         continue;
       }
-      const effectiveIdleMs = protectHot && (entry.hits ?? 0) >= 2 ? idleMs * 4 : idleMs;
+      const isHotOrShared = (entry.hits ?? 0) >= 2 || entry.fromSharedModule === true;
+      const effectiveIdleMs = protectHot && isHotOrShared ? idleMs * 4 : idleMs;
       if (nowTime - entry.lastUsedAt >= effectiveIdleMs) {
         entry.module = null;
         entry.lazy = true;
@@ -1485,6 +1521,7 @@ export function createPersistentCodeCache({
         }
         idleModuleDrops += 1;
         dropped += 1;
+        if (minResident > 0) residentCount -= 1;
         nudger.onRelease();
       }
     }
@@ -1497,9 +1534,9 @@ export function createPersistentCodeCache({
   function maybeCheckIdleModules() {
     if (idleEvictThresholdMs > 0 && (++accessCount & 63) === 0) {
       sampledNowMs = nowMs();
-      if (sampledNowMs - lastIdleSweepMs >= Math.min(idleEvictThresholdMs, 5000)) {
+      if (sampledNowMs - lastIdleSweepMs >= Math.min(idleEvictThresholdMs, 15000)) {
         lastIdleSweepMs = sampledNowMs;
-        evictIdleModules(sampledNowMs, idleEvictThresholdMs, true);
+        evictIdleModules(sampledNowMs, idleEvictThresholdMs, true, idleResidentFloor);
       }
     }
   }

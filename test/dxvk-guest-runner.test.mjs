@@ -347,3 +347,11 @@ test("dxvk-guest-runner.c supports DXVK_EXPLORER_WAIT_WORK_AREA and logs SPLIT_W
   assert.match(src, /env_flag_enabled\("DXVK_EXPLORER_WAIT_WORK_AREA"\)/);
   assert.match(src, /SPLIT_WIN_TEARDOWN_MS=%lld/);
 });
+
+test("dxvk-guest-runner.c gates explorer work_area on desktop message loop / initialize_display_settings and defaults wait_work_area for startup-split", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /strstr\(line, "desktop message loop starting"\)/);
+  assert.match(src, /strstr\(line, "initialize_display_settings"\)/);
+  assert.match(src, /strcmp\(profile->name, "startup-split"\) == 0 && app_timeout_sec < 1200/);
+  assert.match(src, /: \(strcmp\(profile->name, "startup-split"\) == 0\);/);
+});

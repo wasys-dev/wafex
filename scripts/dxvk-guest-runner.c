@@ -811,8 +811,8 @@ struct pipe_reader {
 
 static void process_pipe_line(const char* line, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
   if (saw_work_area &&
-      (strstr(line, "get_work_area") || strstr(line, "manage_desktop") ||
-       strstr(line, "load_graphics_driver"))) *saw_work_area = 1;
+      (strstr(line, "get_work_area") || strstr(line, "initialize_display_settings") ||
+       strstr(line, "desktop message loop starting"))) *saw_work_area = 1;
   if (saw_rpcss && (strstr(line, "start_rpcss") || strstr(line, "desktop_wnd_proc got msg"))) *saw_rpcss = 1;
   if (is_app) {
     g_last_app_output = time(NULL);
@@ -1059,6 +1059,8 @@ int main(void) {
   if (!getenv("DXVK_GUEST_RUNNER_TIMEOUT_MS")) {
     if (strcmp(profile->name, "wow64-probe") == 0) {
       app_timeout_sec = 2100;
+    } else if (strcmp(profile->name, "startup-split") == 0 && app_timeout_sec < 1200) {
+      app_timeout_sec = 1200;
     }
     app_timeout_sec = parse_timeout_sec_from_file("/etc/dxvk-runner-timeout", app_timeout_sec);
   }
@@ -1255,7 +1257,10 @@ int main(void) {
   int sleep_started = 0;
   int exp_next_proc = 30;
   int explorer_ready = 0;
-  const int wait_work_area = env_flag_enabled("DXVK_EXPLORER_WAIT_WORK_AREA");
+  const char* wait_work_area_env = getenv("DXVK_EXPLORER_WAIT_WORK_AREA");
+  const int wait_work_area = wait_work_area_env
+      ? env_flag_enabled("DXVK_EXPLORER_WAIT_WORK_AREA")
+      : (strcmp(profile->name, "startup-split") == 0);
   for (;;) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);

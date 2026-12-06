@@ -1498,3 +1498,76 @@ test("PersistentCodeCache recovers from rowCount=128/deltaCount=256 all_early_ke
 
   await cache.close();
 });
+
+test("createWasmModuleGcNudger backs off patience when collected=0 and skips redundant nudges without new releases", () => {
+  const nudgeTimes = [];
+  let clock = 1000;
+  const nudger = createWasmModuleGcNudger({
+    nudgeThreshold: 2,
+    initialNudgeBytes: 4096,
+    maxNudgeBytes: 16384,
+    patienceMs: 100,
+    maxPatienceMs: 400,
+    now: () => clock,
+    nudgeFn: (bytes) => nudgeTimes.push([clock, bytes]),
+  });
+
+  nudger.onRelease();
+  nudger.onRelease();
+  assert.equal(nudgeTimes.length, 1);
+  assert.deepEqual(nudgeTimes[0], [1000, 4096]);
+
+  // Without new releases, onCompile must not trigger repeated nudges even past patienceMs.
+  clock += 500;
+  nudger.onCompile({});
+  assert.equal(nudgeTimes.length, 1);
+
+  // With a new release at +500ms (>= 100ms initial patience), 2nd nudge fires and doubles bytes.
+  nudger.onRelease();
+  assert.equal(nudgeTimes.length, 2);
+  assert.deepEqual(nudgeTimes[1], [1500, 8192]);
+
+  // Next stall requires 2x patience (200ms): +150ms is too early even with a new release.
+  clock += 150;
+  nudger.onRelease();
+  assert.equal(nudgeTimes.length, 2);
+
+  // At +250ms total (>= 200ms), 3rd nudge fires at maxNudgeBytes (16384).
+  clock += 100;
+  nudger.onRelease();
+  assert.equal(nudgeTimes.length, 3);
+  assert.deepEqual(nudgeTimes[2], [1750, 16384]);
+});
+
+test("PersistentCodeCache default 180s idleModuleEvictMs and 512 resident floor prevent mid-boot re-materialization", async () => {
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    maxEntries: 2048,
+    now: () => fakeNow,
+  });
+  await cache.ready;
+
+  const firstMod = makeMod(1);
+  cache.getOrCompile(firstMod);
+
+  // Advance 90s (past old 60s default, within new 180s default) and compile 100 cold modules.
+  fakeNow += 90_000;
+  for (let i = 10; i < 110; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
+  assert.ok(cache.getOrCompile(firstMod) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().lazyMaterializations, 0);
+
+  // Even past 180s, automatic sweep preserves resident modules up to the 512 resident floor.
+  fakeNow += 200_000;
+  for (let i = 110; i < 180; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
+  assert.ok(cache.getOrCompile(firstMod) instanceof WebAssembly.Module);
+  assert.equal(cache.getStats().lazyMaterializations, 0);
+
+  await cache.close();
+});

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestThreadArea.h"
 #include "FEXWasm/GuestThreadSegments.h"
+#include "FEXWasm/TailCache.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Utils/LogManager.h>
@@ -60,6 +61,29 @@ void TestWow64Compat32ModeAndIRCompile() {
   CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL) == 0x0040'1000ULL);
   CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL) !=
         (0x0040'1000ULL | FEX::HLE::FEXWasmCompat32CacheTag));
+
+  // Verify WasmTailCache keeps Compat32 (CS=0x23) and 64-bit (CS=0x33) slots isolated at the same low-4GB RIP,
+  // and FEXWasmBumpTailCacheEpoch invalidates both.
+  {
+    FEXCore::CPU::WasmTailCache TailCache {};
+    const uint64_t Epoch0 = FEXCore::CPU::GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+    CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x23, 0x0040'1000ULL));
+    const uint64_t Key32 = FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL);
+    CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, 0x0040'1000ULL));
+    const uint64_t Key64 = FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL);
+    CHECK(Key32 != Key64);
+
+    TailCache.Insert(Key32, 101ULL, Epoch0, Epoch0);
+    TailCache.Insert(Key64, 202ULL, Epoch0, Epoch0);
+    CHECK(TailCache.Lookup(Key32, Epoch0) == 101ULL);
+    CHECK(TailCache.Lookup(Key64, Epoch0) == 202ULL);
+
+    FEXCore::CPU::FEXWasmBumpTailCacheEpoch();
+    const uint64_t Epoch1 = FEXCore::CPU::GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+    CHECK(Epoch1 != Epoch0);
+    CHECK(TailCache.Lookup(Key32, Epoch1) == 0ULL);
+    CHECK(TailCache.Lookup(Key64, Epoch1) == 0ULL);
+  }
 
   // 3. Verify FS (TEB32) / GS (TEB64) retention across segment init, signal entry, and inherited LDT binding.
   Frame.State.fs_idx = 0x63;

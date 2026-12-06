@@ -3457,6 +3457,52 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertIn("| `teardown_ms` | 60400ms | 10000ms | -50400 | 6.04x |", proc_md.stdout)
             self.assertIn("skipReason=all_early_keys", proc_md.stdout)
 
+    def test_split_win_teardown_ms_and_wow64_veh_and_precall_stages(self):
+        rep_sp = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] SPLIT_WIN_LAUNCH ts_ms=10000 pe=C:\\windows\\system32\\pe_win.exe",
+                    "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+                    "[+ 20.000s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                    "[+ 25.000s] SPLIT_WIN_EXIT status=0 ts_ms=25000 dt_ms=15000",
+                    "[+ 25.001s] SPLIT_WIN_TEARDOWN_MS=5000",
+                ]
+            )
+        )
+        self.assertEqual(rep_sp["startup_split"]["split_win_teardown_ms"], 5000)
+        self.assertEqual(rep_sp["startup_split"]["teardown_ms"], 5000)
+        md_sp = mod.format_markdown_report(rep_sp)
+        self.assertIn("teardown_ms=`5000`", md_sp)
+
+        rep_w = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: DXVK_RUNNER_START mode=dxvk profile=wow64-probe pe=C:\\windows\\system32\\wow64_probe.exe marker=WOW64_PROBE_OK",
+                    "Round 1: [+ 8.000s] [APP] WOW64_D3D11_STAGE=load_dxgi ok=1 err=0x00000000",
+                    "Round 1: [+ 8.100s] [APP] WOW64_D3D11_STAGE=load_winevulkan ok=0 err=0x0000007e",
+                    "Round 1: [+ 8.200s] [APP] WOW64_D3D11_STAGE=dxgi_factory ok=1 hr=0x00000000 adapters=1",
+                    "Round 1: [+ 8.300s] [APP] WOW64_D3D11_DRAW_VEH=code=0xc0000005 addr=0x00401234",
+                    "[+ 8.300s] [APP] WOW64_D3D11_DRAW_VEH=code=0xc0000005 addr=0x00401234",
+                ]
+            )
+        )
+        wp = rep_w["wow64_probe"]
+        self.assertEqual(len(wp["veh_events"]), 1)
+        self.assertEqual(wp["veh_event"]["code"], "0xc0000005")
+        self.assertEqual(wp["veh_event"]["addr"], "0x00401234")
+        pc = wp["d3d11_pre_call_stages"]
+        self.assertTrue(pc["load_dxgi"]["ok"])
+        self.assertEqual(pc["load_dxgi"]["err"], "0x00000000")
+        self.assertFalse(pc["load_winevulkan"]["ok"])
+        self.assertEqual(pc["load_winevulkan"]["err"], "0x0000007e")
+        self.assertTrue(pc["dxgi_factory"]["ok"])
+        self.assertEqual(pc["dxgi_factory"]["hr"], "0x00000000")
+        self.assertEqual(pc["dxgi_factory"]["adapters"], 1)
+
+        md_w = mod.format_markdown_report(rep_w)
+        self.assertIn("veh_events: `WOW64_D3D11_DRAW_VEH code=0xc0000005 addr=0x00401234`", md_w)
+        self.assertIn("d3d11_pre_call: `load_dxgi(ok=True, err=0x00000000), load_winevulkan(ok=False, err=0x0000007e), dxgi_factory(ok=True, hr=0x00000000, adapters=1)`", md_w)
+
 
 if __name__ == "__main__":
     unittest.main()

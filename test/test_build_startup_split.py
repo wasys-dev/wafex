@@ -200,6 +200,46 @@ class BuildStartupSplitTests(unittest.TestCase):
                 load_dlls = read_pe_imports((load_dir / "pe_win.exe").read_bytes())
                 self.assertEqual(load_dlls, ["kernel32.dll"])
 
+    def test_win_pe_contains_stage_markers_tickcount_and_clean_teardown(self) -> None:
+        import shutil
+
+        fixture_text = (REPO_ROOT / "test" / "fixtures" / "startup-split-win-win64.c").read_text(encoding="utf-8")
+        for token in (
+            "SPLIT_WIN_STAGE=",
+            '"load_user32"',
+            '"register_class"',
+            '"create_window"',
+            '"first_msg"',
+            '"before_exit"',
+            "GetTickCount64",
+            "DestroyWindow",
+            "PostQuitMessage",
+        ):
+            self.assertIn(token, fixture_text)
+
+        clang = shutil.which("clang") or ("/usr/bin/clang" if pathlib.Path("/usr/bin/clang").is_file() else None)
+        lld_link = shutil.which("lld-link") or ("/usr/bin/lld-link" if pathlib.Path("/usr/bin/lld-link").is_file() else None)
+        dlltool = shutil.which("llvm-dlltool") or shutil.which("llvm-dlltool-18") or shutil.which("llvm-dlltool-22")
+        if clang and lld_link and dlltool:
+            with tempfile.TemporaryDirectory() as tmp:
+                for mode in ("static", "loadlibrary"):
+                    out_dir = pathlib.Path(tmp) / mode
+                    res = run_builder("--output-dir", str(out_dir), "--user32-mode", mode)
+                    self.assertEqual(res.returncode, 0, msg=res.stderr)
+                    pe_bytes = (out_dir / "pe_win.exe").read_bytes()
+                    for needle in (
+                        b"SPLIT_WIN_STAGE=",
+                        b"load_user32",
+                        b"register_class",
+                        b"create_window",
+                        b"first_msg",
+                        b"before_exit",
+                        b"GetTickCount64",
+                        b"DestroyWindow",
+                        b"PostQuitMessage",
+                    ):
+                        self.assertIn(needle, pe_bytes, msg=f"missing {needle!r} in {mode} pe_win.exe")
+
 
 if __name__ == "__main__":
     unittest.main()
