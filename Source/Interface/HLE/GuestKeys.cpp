@@ -941,7 +941,7 @@ std::uint64_t PkeyQuery(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t KeyID
   }
 
   constexpr std::size_t QueryPrefixSize = offsetof(struct keyctl_pkey_query, __spare);
-  if (!IsNumericallyValidGuestRange(GuestOutput, QueryPrefixSize, GuestWordBits) ||
+  if (GuestOutput == 0 || !IsNumericallyValidGuestRange(GuestOutput, QueryPrefixSize, GuestWordBits) ||
       GuestOutput > std::numeric_limits<std::uintptr_t>::max()) {
     return ErrorResult(EFAULT);
   }
@@ -1155,7 +1155,7 @@ std::uint64_t PkeyEncrypt(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
     return ErrorResult(EIO);
   }
   if (ResultSize != 0) {
-    if (!IsNumericallyValidGuestRange(GuestOutput, ResultSize, GuestWordBits) ||
+    if (GuestOutput == 0 || !IsNumericallyValidGuestRange(GuestOutput, ResultSize, GuestWordBits) ||
         GuestOutput > std::numeric_limits<std::uintptr_t>::max()) {
       return ErrorResult(EFAULT);
     }
@@ -1224,7 +1224,7 @@ std::uint64_t PkeyDecrypt(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
     return ErrorResult(EIO);
   }
   if (ResultSize != 0) {
-    if (!IsNumericallyValidGuestRange(GuestOutput, ResultSize, GuestWordBits) ||
+    if (GuestOutput == 0 || !IsNumericallyValidGuestRange(GuestOutput, ResultSize, GuestWordBits) ||
         GuestOutput > std::numeric_limits<std::uintptr_t>::max()) {
       return ErrorResult(EFAULT);
     }
@@ -1290,7 +1290,7 @@ std::uint64_t PkeySign(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestP
     return ErrorResult(EIO);
   }
   if (ResultSize != 0) {
-    if (!IsNumericallyValidGuestRange(GuestOutput, ResultSize, GuestWordBits) ||
+    if (GuestOutput == 0 || !IsNumericallyValidGuestRange(GuestOutput, ResultSize, GuestWordBits) ||
         GuestOutput > std::numeric_limits<std::uintptr_t>::max()) {
       return ErrorResult(EFAULT);
     }

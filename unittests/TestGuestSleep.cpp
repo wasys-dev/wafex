@@ -10,6 +10,9 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <time.h>
 
 namespace FEXCore::CPU {
@@ -157,6 +160,31 @@ int main() {
   assert(FEXWasmGuestClockNanosleep32(&Frame, -1, 0, reinterpret_cast<std::uintptr_t>(&ZeroReq32), 0) ==
          static_cast<std::uint64_t>(-EINVAL));
   assert(RefreshCalls == 10);
+
+  // Verify GuestTime.cpp, GuestIntervalTimer.cpp, and GuestPosixTimer.cpp range/errno/id guards.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+
+    const std::string TimeSrc = ReadText("Source/Interface/HLE/GuestTime.cpp");
+    assert(TimeSrc.find("ErrnoResult()") != std::string::npos);
+    assert(TimeSrc.find("GuestPointerFits") != std::string::npos);
+
+    const std::string ItimerSrc = ReadText("Source/Interface/HLE/GuestIntervalTimer.cpp");
+    assert(ItimerSrc.find("GuestRangeFits64") != std::string::npos);
+    assert(ItimerSrc.find("GuestRangeFits32") != std::string::npos);
+    assert(ItimerSrc.find("IsValidItimerWhich") != std::string::npos);
+    assert(ItimerSrc.find("ErrnoResult()") != std::string::npos);
+
+    const std::string PosixTimerSrc = ReadText("Source/Interface/HLE/GuestPosixTimer.cpp");
+    assert(PosixTimerSrc.find("Address != 0") != std::string::npos);
+    assert(PosixTimerSrc.find("if (TimerID < 0)") != std::string::npos);
+    assert(PosixTimerSrc.find("ErrnoResult()") != std::string::npos);
+  }
 
   return 0;
 }

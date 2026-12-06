@@ -262,12 +262,31 @@ int main() {
   // Verify GuestBlockIoctl.cpp FD < 0, IsValidGuestRange, and errno fallback guards.
   {
     const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
-    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestBlockIoctl.cpp");
-    assert(In.is_open());
-    const std::string Src((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    auto ReadSrc = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string Src = ReadSrc("Source/Interface/HLE/GuestBlockIoctl.cpp");
     assert(Src.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
     assert(Src.find("IsValidGuestRange") != std::string::npos);
     assert(Src.find("Error == 0 ? EIO : Error") != std::string::npos);
+
+    const std::string ThunksSrc = ReadSrc("Source/Interface/HLE/WasmThunks.cpp");
+    assert(ThunksSrc.find("if (!std::has_single_bit(Alignment))") != std::string::npos);
+    assert(ThunksSrc.find("OriginalRSP < RedZone || static_cast<uint64_t>(Size) > OriginalRSP - RedZone") != std::string::npos);
+    assert(ThunksSrc.find("GuestPacket > std::numeric_limits<uint64_t>::max() - static_cast<uint64_t>(Size)") != std::string::npos);
+
+    const std::string ThunkArgsSrc = ReadSrc("Source/Interface/HLE/ThunkArguments.cpp");
+    assert(ThunkArgsSrc.find("Size64 > std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
+    assert(ThunkArgsSrc.find("Offset64 > std::numeric_limits<uint64_t>::max() - GuestBase") != std::string::npos);
+
+    const std::string RuntimeImportsSrc = ReadSrc("Source/Interface/HLE/RuntimeImports.cpp");
+    assert(RuntimeImportsSrc.find("Config.FunctionImports.reserve(Config.FunctionImports.size() + 28);") != std::string::npos);
+
+    const std::string TelemetrySrc = ReadSrc("Source/Interface/HLE/GuestTelemetry.cpp");
+    assert(TelemetrySrc.find("if (Frame == nullptr)") != std::string::npos);
+    assert(TelemetrySrc.find("Index >= static_cast<std::uint32_t>(FEXCore::Telemetry::TYPE_LAST)") != std::string::npos);
   }
 
   return 0;

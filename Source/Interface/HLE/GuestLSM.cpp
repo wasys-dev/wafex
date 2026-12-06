@@ -65,15 +65,25 @@ void* GuestPointer(std::uint64_t Address) noexcept {
   return reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address));
 }
 
+bool ValidGuestRange(std::uint64_t Address, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return Address <= std::numeric_limits<std::uintptr_t>::max();
+  }
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max()) {
+    return false;
+  }
+  return Size - 1 <= std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(Address);
+}
+
 int CopyFromGuest(void* Destination, std::uint64_t Address, std::size_t Size) noexcept {
-  if (Address > std::numeric_limits<std::uintptr_t>::max()) {
+  if (!ValidGuestRange(Address, Size)) {
     return EFAULT;
   }
   return FEXWasmCopyFromUser(Destination, GuestPointer(Address), Size);
 }
 
 int CopyToGuest(std::uint64_t Address, const void* Source, std::size_t Size) noexcept {
-  if (Address > std::numeric_limits<std::uintptr_t>::max()) {
+  if (!ValidGuestRange(Address, Size)) {
     return EFAULT;
   }
   return FEXWasmCopyToUser(GuestPointer(Address), Source, Size);

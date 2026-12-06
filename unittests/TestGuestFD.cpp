@@ -315,6 +315,27 @@ int main() {
     const std::string IfListSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestInterfaceList.cpp");
     assert(IfListSrc.find("if (FD < 0)") != std::string::npos);
     assert(IfListSrc.find("GuestRangeFits") != std::string::npos);
+
+    // 20. GuestInotify, GuestFanotify, GuestKeys, and GuestLandlock enforce null/bounds guards and errno hygiene.
+    const std::string InotifySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestInotify.cpp");
+    assert(InotifySrc.find("errno = 0;") != std::string::npos);
+    assert(InotifySrc.find("Error == 0 ? EIO : Error") != std::string::npos);
+
+    const std::string FanotifySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFanotify.cpp");
+    assert(FanotifySrc.find("errno = 0;") != std::string::npos);
+    assert(FanotifySrc.find("Error == 0 ? EIO : Error") != std::string::npos);
+
+    const std::string KeysSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestKeys.cpp");
+    assert(KeysSrc.find("GuestOutput == 0 || !IsNumericallyValidGuestRange(GuestOutput, QueryPrefixSize, GuestWordBits)") !=
+           std::string::npos);
+    assert(KeysSrc.find("GuestOutput == 0 || !IsNumericallyValidGuestRange(GuestOutput, ResultSize, GuestWordBits)") !=
+           std::string::npos);
+    assert(KeysSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string LandlockSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestLandlock.cpp");
+    assert(LandlockSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") !=
+           std::string::npos);
+    assert(LandlockSrc.find("errno = 0;") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

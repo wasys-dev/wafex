@@ -59,6 +59,19 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
+std::uint64_t ErrnoResult() noexcept {
+  const int Error = errno;
+  return ErrorResult(Error != 0 ? Error : EIO);
+}
+
+bool GuestRangeFits64(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
+}
+
+bool GuestRangeFits32(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= UINT32_MAX && Size <= UINT32_MAX - Address;
+}
+
 struct itimerval ToHost(const GuestItimerval64& Guest) noexcept {
   struct itimerval Host {};
   Host.it_interval.tv_sec = static_cast<decltype(Host.it_interval.tv_sec)>(Guest.Interval.Seconds);
@@ -95,21 +108,27 @@ GuestItimerval32 FromHost32(const struct itimerval& Host) noexcept {
 }
 
 bool CopyFromGuest(std::uint64_t Address, GuestItimerval64* Value) noexcept {
-  return FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value)) == 0;
+  return GuestRangeFits64(Address, sizeof(*Value)) &&
+         FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value)) == 0;
 }
 
 bool CopyToGuest(std::uint64_t Address, const GuestItimerval64& Value) noexcept {
-  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(Value)) == 0;
+  return GuestRangeFits64(Address, sizeof(Value)) &&
+         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(Value)) == 0;
 }
 
 bool CopyFromGuest32(std::uint64_t Address, GuestItimerval32* Value) noexcept {
-  return Address <= UINT32_MAX &&
+  return GuestRangeFits32(Address, sizeof(*Value)) &&
          FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value)) == 0;
 }
 
 bool CopyToGuest32(std::uint64_t Address, const GuestItimerval32& Value) noexcept {
-  return Address <= UINT32_MAX &&
+  return GuestRangeFits32(Address, sizeof(Value)) &&
          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), &Value, sizeof(Value)) == 0;
+}
+
+bool IsValidItimerWhich(std::int32_t Which) noexcept {
+  return Which >= ITIMER_REAL && Which <= ITIMER_PROF;
 }
 } // namespace
 
@@ -118,13 +137,15 @@ FEXWasmGuestGetitimer(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, s
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (!IsValidItimerWhich(Which)) {
+    return ErrorResult(EINVAL);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct itimerval HostCurrent {};
   errno = 0;
   if (::getitimer(Which, &HostCurrent) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
 
   const GuestItimerval64 GuestCurrent = FromHost(HostCurrent);
@@ -149,13 +170,15 @@ FEXWasmGuestSetitimer(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which, s
     HostNew = ToHost(GuestNewValueCopy);
     HostNewPointer = &HostNew;
   }
+  if (!IsValidItimerWhich(Which)) {
+    return ErrorResult(EINVAL);
+  }
 
   struct itimerval HostOld {};
   struct itimerval* HostOldPointer = GuestOldValue == 0 ? nullptr : &HostOld;
   errno = 0;
   if (::setitimer(Which, HostNewPointer, HostOldPointer) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
 
   if (GuestOldValue != 0) {
@@ -173,13 +196,15 @@ FEXWasmGuestGetitimer32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which,
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (!IsValidItimerWhich(Which)) {
+    return ErrorResult(EINVAL);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct itimerval HostCurrent {};
   errno = 0;
   if (::getitimer(Which, &HostCurrent) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
 
   const GuestItimerval32 GuestCurrent = FromHost32(HostCurrent);
@@ -204,13 +229,15 @@ FEXWasmGuestSetitimer32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Which,
     HostNew = ToHost(GuestNewValueCopy);
     HostNewPointer = &HostNew;
   }
+  if (!IsValidItimerWhich(Which)) {
+    return ErrorResult(EINVAL);
+  }
 
   struct itimerval HostOld {};
   struct itimerval* HostOldPointer = GuestOldValue == 0 ? nullptr : &HostOld;
   errno = 0;
   if (::setitimer(Which, HostNewPointer, HostOldPointer) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
 
   // Copyout failure occurs after the timer was changed and does not roll it back.
