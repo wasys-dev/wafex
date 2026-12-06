@@ -1880,7 +1880,17 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "Wallpaper", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "CursorBlinkRate", "-1")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "ScreenSaveActive", "0")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "HungAppTimeout", "1000")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "WaitToKillAppTimeout", "1000")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "AutoEndTasks", "1")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "SmoothScroll", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop\\\\WindowMetrics]", "MinAnimate", "0")
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Advanced]",
+                        "ShowInfoTip",
+                        "0",
+                    )
                     updated_reg = set_user_reg_value(
                         updated_reg,
                         "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\ThemeManager]",
