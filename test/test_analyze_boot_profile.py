@@ -3863,6 +3863,44 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["explorer_desktop_loop_s"]["baseline"], 45.0)
         self.assertEqual(rows["explorer_desktop_loop_s"]["optimized"], 20.0)
 
+    def test_vk_map_32bit_overflow_classification_and_compare(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] [fex-vk] vkMapMemory mem=0x100 ptr=0x400001000 size=65536",
+                    "Round 1: [APP] 005c:err:vulkan:wine_vkMapMemory Allocation 0x400001000 does not fit 32-bit pointer",
+                    "Round 1: [APP] err:   DxvkMemoryAllocator: Mapping memory failed with VK_ERROR_OUT_OF_HOST_MEMORY",
+                    "[APP] err:   DxvkMemoryAllocator: Mapping memory failed with VK_ERROR_OUT_OF_HOST_MEMORY",
+                ]
+            )
+        )
+        self.assertTrue(base_rep["vk_map_32bit_overflow"])
+        vmd = base_rep["vk_map_diag"]
+        self.assertEqual(vmd["classification"], "vk_map_32bit_overflow")
+        self.assertTrue(vmd["vk_map_32bit_overflow"])
+        self.assertEqual(vmd["dxvk_map_fail_count"], 1)
+        self.assertEqual(vmd["ptr32_overflow_count"], 1)
+        self.assertEqual(vmd["fex_vk_map_count"], 1)
+        md_b = mod.format_markdown_report(base_rep)
+        self.assertIn("### Vulkan `vkMapMemory` / 32-bit Pointer Diagnostics", md_b)
+        self.assertIn("classification: `vk_map_32bit_overflow`", md_b)
+
+        opt_rep = mod.parse_boot_log_text(
+            "[APP] [fex-vk] vkMapMemory mem=0x100 ptr=0xef000000 size=65536\n"
+        )
+        self.assertFalse(opt_rep["vk_map_32bit_overflow"])
+        self.assertEqual(opt_rep["vk_map_diag"]["classification"], "ok")
+        self.assertEqual(opt_rep["vk_map_diag"]["fex_vk_map_count"], 1)
+
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["vk_map_32bit_overflow"]["baseline"], 1)
+        self.assertEqual(rows["vk_map_32bit_overflow"]["optimized"], 0)
+        self.assertEqual(rows["dxvk_map_fail_count"]["baseline"], 1)
+        self.assertEqual(rows["dxvk_map_fail_count"]["optimized"], 0)
+        md_c = mod.format_compare_markdown(comp)
+        self.assertIn("- vk_map_diag: `overflow=True, map_fail=1, ptr32_overflow=1` -> `overflow=False, map_fail=0, ptr32_overflow=0`", md_c)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -915,7 +915,10 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
   if (saw_work_area &&
       (strstr(line, "get_work_area") || strstr(line, "initialize_display_settings") ||
        strstr(line, "desktop message loop starting"))) *saw_work_area = 1;
-  if (strstr(line, "desktop message loop starting")) g_saw_desktop_msg_loop = 1;
+  if (strstr(line, "desktop message loop starting") ||
+      (saw_work_area && *saw_work_area && strstr(line, "desktop_wnd_proc"))) {
+    g_saw_desktop_msg_loop = 1;
+  }
   if (saw_rpcss && strstr(line, "start_rpcss")) *saw_rpcss = 1;
   if (is_app) {
     g_last_app_output = time(NULL);
@@ -1373,6 +1376,7 @@ int main(void) {
   sleep_t0 = exp_t0;
   int saw_work_area = 0;
   int saw_rpcss = 0;
+  g_saw_desktop_msg_loop = 0;
   int sleep_started = 0;
   int exp_next_proc = 30;
   int explorer_ready = 0;

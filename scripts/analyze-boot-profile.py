@@ -323,6 +323,9 @@ RE_WINE_PROCESS_TRACE = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|warn|err):process
 RE_DXVK_LOG_LINE = re.compile(r"(?:\[APP\]\s*)?((info|warn|err):\s{2,}(.+))$")
 RE_VK_CREATE_DEVICE = re.compile(r"\bvkCreateDevice\b")
 RE_NT_TERMINATE_PROCESS = re.compile(r"\bNtTerminateProcess\b")
+RE_DXVK_MAP_FAIL = re.compile(r"\bDxvkMemoryAllocator:\s*Mapping memory failed.*$", re.IGNORECASE)
+RE_32BIT_PTR_OVERFLOW = re.compile(r"\bdoes not fit 32-bit pointer\b.*$", re.IGNORECASE)
+RE_FEX_VK_MAP_MEMORY = re.compile(r"\[fex-vk\]\s*vkMapMemory\b(.*)$")
 RE_WINE_FONT_TRACE = re.compile(r"\b[0-9a-fA-F]{4}:trace:font:([^\s]+)\s*(.*)")
 RE_WINE_FONT_UNIX_PATH = re.compile(r'((?:/[^\s"\',;)]+)+)')
 RE_WINE_TRACE_LINE = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|err|fixme|warn):[^\s:]+:[^\s]+\s*.*")
@@ -879,6 +882,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     dxvk_d3d11_lines: list[str] = []
     vk_create_device_lines: list[str] = []
     nt_terminate_process_lines: list[str] = []
+    dxvk_map_fail_lines: list[str] = []
+    dxvk_map_fail_lines_round: list[str] = []
+    ptr32_overflow_lines: list[str] = []
+    ptr32_overflow_lines_round: list[str] = []
+    fex_vk_map_lines: list[str] = []
+    fex_vk_map_lines_round: list[str] = []
     wine_last_trace: str | None = None
     trace_font_lines = 0
     unix_face_create_total = 0
@@ -1602,6 +1611,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             clean_ntp = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
             if clean_ntp not in nt_terminate_process_lines and len(nt_terminate_process_lines) < 16:
                 nt_terminate_process_lines.append(clean_ntp)
+        is_rp_vk = bool(RE_ROUND_PREFIX.match(line.lstrip()))
+        if RE_DXVK_MAP_FAIL.search(line):
+            clean_mf = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+            (dxvk_map_fail_lines_round if is_rp_vk else dxvk_map_fail_lines).append(clean_mf)
+        if RE_32BIT_PTR_OVERFLOW.search(line):
+            clean_po = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+            (ptr32_overflow_lines_round if is_rp_vk else ptr32_overflow_lines).append(clean_po)
+        if RE_FEX_VK_MAP_MEMORY.search(line):
+            clean_fvm = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+            (fex_vk_map_lines_round if is_rp_vk else fex_vk_map_lines).append(clean_fvm)
 
         if m := RE_WINE_FONT_TRACE.search(line):
             font_fn = m.group(1)
@@ -2918,6 +2937,23 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             },
         }
 
+    dxvk_map_fail_lines = _dedup_paired_raw_and_live(dxvk_map_fail_lines_round, dxvk_map_fail_lines)
+    ptr32_overflow_lines = _dedup_paired_raw_and_live(ptr32_overflow_lines_round, ptr32_overflow_lines)
+    fex_vk_map_lines = _dedup_paired_raw_and_live(fex_vk_map_lines_round, fex_vk_map_lines)
+    vk_map_32bit_overflow = bool(ptr32_overflow_lines or dxvk_map_fail_lines)
+    vk_map_diag_summary: dict[str, Any] | None = None
+    if dxvk_map_fail_lines or ptr32_overflow_lines or fex_vk_map_lines:
+        vk_map_diag_summary = {
+            "vk_map_32bit_overflow": vk_map_32bit_overflow,
+            "classification": "vk_map_32bit_overflow" if vk_map_32bit_overflow else "ok",
+            "dxvk_map_fail_count": len(dxvk_map_fail_lines),
+            "ptr32_overflow_count": len(ptr32_overflow_lines),
+            "fex_vk_map_count": len(fex_vk_map_lines),
+            "dxvk_map_fail_lines": dxvk_map_fail_lines[:20],
+            "ptr32_overflow_lines": ptr32_overflow_lines[:20],
+            "fex_vk_map_lines": fex_vk_map_lines[:20],
+        }
+
     return {
         "stages": stages,
         "explorer_stages": explorer_stages_summary,
@@ -3009,6 +3045,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "split_proc_samples": split_proc_samples or None,
         "split_proc_attribution": split_proc_attribution,
         "guest_oom": guest_oom_summary,
+        "vk_map_32bit_overflow": vk_map_32bit_overflow,
+        "vk_map_diag": vk_map_diag_summary,
         "gpu_present_pixel_samples": gpu_present_pixel_samples or None,
         "black_frame_diagnosis": black_frame_diag,
         "gpu_errors": gpu_errors_summary,
@@ -3905,6 +3943,19 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             if b_goom.get(gk) is not None or o_goom.get(gk) is not None:
                 rows.append(metric_row(f"guest_{gk}", b_goom.get(gk), o_goom.get(gk), unit))
         comp["guest_oom"] = {"baseline": b_goom or None, "optimized": o_goom or None}
+    b_vmd = baseline.get("vk_map_diag") or {}
+    o_vmd = optimized.get("vk_map_diag") or {}
+    b_vk_ov = bool(baseline.get("vk_map_32bit_overflow") or b_vmd.get("vk_map_32bit_overflow"))
+    o_vk_ov = bool(optimized.get("vk_map_32bit_overflow") or o_vmd.get("vk_map_32bit_overflow"))
+    if b_vmd or o_vmd or b_vk_ov or o_vk_ov:
+        rows.append(metric_row("vk_map_32bit_overflow", 1 if b_vk_ov else 0, 1 if o_vk_ov else 0, ""))
+        rows.append(metric_row("dxvk_map_fail_count", int(b_vmd.get("dxvk_map_fail_count") or 0), int(o_vmd.get("dxvk_map_fail_count") or 0), ""))
+        comp["vk_map_diag"] = {
+            "baseline": b_vmd or None,
+            "optimized": o_vmd or None,
+            "baseline_overflow": b_vk_ov,
+            "optimized_overflow": o_vk_ov,
+        }
     b_xe = int(baseline.get("x_error_count") or len(baseline.get("x_errors") or []))
     o_xe = int(optimized.get("x_error_count") or len(optimized.get("x_errors") or []))
     if b_xe > 0 or o_xe > 0:
@@ -4693,6 +4744,19 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 ]
                 for fd in top_dirs:
                     lines.append(f"| `{fd['dir']}` | {fd['count']} |")
+    if report.get("vk_map_diag"):
+        vmd = report["vk_map_diag"]
+        lines += [
+            "",
+            "### Vulkan `vkMapMemory` / 32-bit Pointer Diagnostics",
+            f"- classification: `{vmd.get('classification')}`, vk_map_32bit_overflow: `{vmd.get('vk_map_32bit_overflow')}`, "
+            f"dxvk_map_fail=`{vmd.get('dxvk_map_fail_count', 0)}`, ptr32_overflow=`{vmd.get('ptr32_overflow_count', 0)}`, "
+            f"fex_vk_map=`{vmd.get('fex_vk_map_count', 0)}`",
+        ]
+        if vmd.get("ptr32_overflow_lines"):
+            lines.append(f"- ptr32_overflow_lines: `{' | '.join(vmd['ptr32_overflow_lines'][:3])}`")
+        if vmd.get("fex_vk_map_lines"):
+            lines.append(f"- fex_vk_map_lines: `{' | '.join(vmd['fex_vk_map_lines'][:3])}`")
     if report.get("app_phase_intervals"):
         api = report["app_phase_intervals"]
         lines += [
@@ -5023,6 +5087,16 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             f"`cls={o_g.get('classification')}, base_avail={o_g.get('baseline_mem_available_kb')}kB, "
             f"exit_avail={o_g.get('exit_mem_available_kb')}kB, delta={o_g.get('mem_available_delta_kb')}kB, "
             f"kmsg_oom={len(o_g.get('kmsg_oom_lines') or [])}`"
+        )
+    vmd_comp = comp.get("vk_map_diag")
+    if isinstance(vmd_comp, dict):
+        b_v = vmd_comp.get("baseline") or {}
+        o_v = vmd_comp.get("optimized") or {}
+        lines.append(
+            f"- vk_map_diag: `overflow={vmd_comp.get('baseline_overflow')}, map_fail={b_v.get('dxvk_map_fail_count', 0)}, "
+            f"ptr32_overflow={b_v.get('ptr32_overflow_count', 0)}` -> "
+            f"`overflow={vmd_comp.get('optimized_overflow')}, map_fail={o_v.get('dxvk_map_fail_count', 0)}, "
+            f"ptr32_overflow={o_v.get('ptr32_overflow_count', 0)}`"
         )
     sm_comp = comp.get("sigmask")
     if isinstance(sm_comp, dict):

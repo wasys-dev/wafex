@@ -411,3 +411,12 @@ test("dxvk-guest-runner.c uses 20ms polling in probe and main app wait loops", (
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.doesNotMatch(src, /usleep\(50000\)/);
 });
+
+test("dxvk-guest-runner.c triggers desktop-loop on desktop_wnd_proc only after saw_work_area", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /if \(strstr\(line, "desktop message loop starting"\) \|\|\s*\(saw_work_area && \*saw_work_area && strstr\(line, "desktop_wnd_proc"\)\)\)\s*\{\s*g_saw_desktop_msg_loop = 1;/,
+  );
+  assert.match(src, /int saw_work_area = 0;\s*int saw_rpcss = 0;\s*g_saw_desktop_msg_loop = 0;/);
+});

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "VulkanBridgeRuntime.h"
 #include "VulkanDirtyPageDiff.h"
+#include "VulkanGuestMapAlloc.h"
 #include "common/Guest.h"
 
 #include <pthread.h>
@@ -28,6 +29,8 @@ struct GuestMapEntry {
   VkDeviceSize size;
   void* ptr;
   void* shadow;
+  size_t mmap_len;
+  bool used_mmap;
   GuestMapEntry* next;
 };
 
@@ -226,20 +229,24 @@ VkResult vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize 
     map_size = (alloc_sz >= c) ? (alloc_sz - c) : 0;
   }
   const size_t alloc_bytes = static_cast<size_t>(map_size > 0 ? map_size : 1);
-  void* guest_buf = calloc(1, alloc_bytes);
-  void* shadow = calloc(1, alloc_bytes);
+  size_t mmap_len = 0;
+  bool used_mmap = false;
+  void* guest_buf = AllocGuestVkMapBuffer(alloc_bytes, &mmap_len, &used_mmap);
+  const size_t shadow_len = AlignGuestVkMapLen(alloc_bytes);
+  void* shadow_raw = mmap(nullptr, shadow_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void* shadow = (shadow_raw == MAP_FAILED) ? nullptr : shadow_raw;
   GuestMapEntry* node = static_cast<GuestMapEntry*>(calloc(1, sizeof(GuestMapEntry)));
   if (!guest_buf || !shadow || !node) {
-    free(guest_buf);
-    free(shadow);
+    FreeGuestVkMapBuffer(guest_buf, mmap_len, used_mmap);
+    FreeGuestVkMapBuffer(shadow, shadow_len, true);
     free(node);
     return VK_ERROR_OUT_OF_HOST_MEMORY;
   }
   void* host_inout = guest_buf;
   const VkResult rc = fex_vkMapMemory(a, b, c, map_size, e, &host_inout);
   if (rc != VK_SUCCESS) {
-    free(guest_buf);
-    free(shadow);
+    FreeGuestVkMapBuffer(guest_buf, mmap_len, used_mmap);
+    FreeGuestVkMapBuffer(shadow, shadow_len, true);
     free(node);
     return rc;
   }
@@ -250,6 +257,8 @@ VkResult vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize 
   node->size = map_size;
   node->ptr = guest_buf;
   node->shadow = shadow;
+  node->mmap_len = mmap_len;
+  node->used_mmap = used_mmap;
   if (VkDebugEnabled()) {
     static uint32_t map_count = 0;
     if (map_count < 4u) {
@@ -299,8 +308,8 @@ void vkUnmapMemory(VkDevice a, VkDeviceMemory b) {
         (void)fex_vkUploadMappedRange(a, b, found->offset, found->size, found->ptr);
       }
     }
-    free(found->shadow);
-    free(found->ptr);
+    FreeGuestVkMapBuffer(found->shadow, found->mmap_len, true);
+    FreeGuestVkMapBuffer(found->ptr, found->mmap_len, found->used_mmap);
     free(found);
   }
   fex_vkUnmapMemory(a, b);
@@ -566,8 +575,8 @@ void vkFreeMemory(VkDevice a, VkDeviceMemory b, const void* c) {
     if ((*map_prev)->memory == b) {
       GuestMapEntry* dead_map = *map_prev;
       *map_prev = dead_map->next;
-      free(dead_map->shadow);
-      free(dead_map->ptr);
+      FreeGuestVkMapBuffer(dead_map->shadow, dead_map->mmap_len, true);
+      FreeGuestVkMapBuffer(dead_map->ptr, dead_map->mmap_len, dead_map->used_mmap);
       free(dead_map);
     } else {
       map_prev = &(*map_prev)->next;

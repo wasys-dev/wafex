@@ -1611,6 +1611,22 @@ def evaluate_acceptance(
     )
     if all_syscall_faults:
         summary["handle_syscall_faults"] = all_syscall_faults
+    all_dxvk_mem_errors = extract_dxvk_memory_errors(
+        "\n".join(
+            [
+                str(payload.get("console_text") or ""),
+                str(payload.get("log_text") or ""),
+                *[
+                    f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
+                    for r in (rounds if isinstance(rounds, list) else [])
+                    if isinstance(r, dict)
+                ],
+                *[str(rs.get("console_text") or "") for rs in round_summaries if isinstance(rs, dict)],
+            ]
+        )
+    )
+    if all_dxvk_mem_errors:
+        summary["dxvk_memory_errors"] = all_dxvk_mem_errors
     all_present_px: list[object] = []
     if isinstance(payload.get("gpu_present_pixel_samples"), list):
         all_present_px.extend(payload["gpu_present_pixel_samples"])
@@ -1705,6 +1721,9 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
     sc_faults = summary.get("handle_syscall_faults")
     if isinstance(sc_faults, list) and len(sc_faults) > 0:
         header += f" syscall_faults={len(sc_faults)}"
+    dxvk_mem_errs = summary.get("dxvk_memory_errors")
+    if isinstance(dxvk_mem_errs, list) and len(dxvk_mem_errs) > 0:
+        header += f" dxvk_mem_errs={len(dxvk_mem_errs)}"
     td = summary.get("timing_delta")
     if isinstance(td, dict) and td.get("app_s_delta") is not None:
         header += f" app_delta={td['app_s_delta']}s"
@@ -2846,6 +2865,26 @@ def extract_handle_syscall_fault_lines(text: str, limit: int = 32) -> list[str]:
     return out
 
 
+def extract_dxvk_memory_errors(text: str, limit: int = 32) -> list[str]:
+    """Extract deduplicated DxvkMemoryAllocator / VK_ERROR_OUT_OF_HOST_MEMORY / 32-bit pointer overflow lines."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw_ln in text.splitlines():
+        if not (
+            "DxvkMemoryAllocator" in raw_ln
+            or "VK_ERROR_OUT_OF_HOST_MEMORY" in raw_ln
+            or "does not fit 32-bit pointer" in raw_ln
+        ):
+            continue
+        cleaned = re.sub(r"^(?:Round\s+\d+:\s*)?(?:\[APP\]\s*)?", "", raw_ln.strip()).strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def extract_wow64_probe_summary(
     text: str,
     payload: dict[str, object] | None = None,
@@ -2964,6 +3003,7 @@ def extract_wow64_probe_summary(
         "fail_markers": fail_markers,
         "seh_failures": seh_failures,
         "syscall_faults": extract_handle_syscall_fault_lines(text),
+        "dxvk_memory_errors": extract_dxvk_memory_errors(text),
         "compile_fail_count": len(compile_fails),
         "compile_fails": compile_fails,
     }

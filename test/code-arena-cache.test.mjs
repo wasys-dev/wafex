@@ -7732,3 +7732,81 @@ test("GeneratedCodeArena single-function publish fast-path works across fresh, f
   arena.close();
   void cache.close();
 });
+
+test("patch_compiled_worker_js upgrades maybe_rehydrate_shared_code_cache and hydrateFromHost rehydrate cleanly", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const path = await import("node:path");
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+  const sampleWorker = `
+import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+`;
+
+  const out = execFileSync(
+    "python3",
+    [
+      "-c",
+      `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("b", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+src = sys.stdin.read()
+p1, ch1 = mod.patch_compiled_worker_js(src)
+p2, ch2 = mod.patch_compiled_worker_js(p1)
+legacy = p1.replace("setTimeout(cleanup, 35000);", "setTimeout(cleanup, 10000);").replace(
+    "rehydrate: true, knownCount: Number.isFinite(st?.hydratedEntries) ? st.hydratedEntries : 0, port: ch.port2",
+    "port: ch.port2",
+)
+u1, uch1 = mod.patch_compiled_worker_js(legacy)
+u2, uch2 = mod.patch_compiled_worker_js(u1)
+print(json.dumps({"ch1": ch1, "ch2": ch2, "uch1": uch1, "uch2": uch2, "p1": p1, "u1": u1}))
+`,
+      path.join(repoRoot, "scripts", "build-private-code-arena-runtime.py"),
+    ],
+    { input: sampleWorker, encoding: "utf8" },
+  );
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.ch1, true);
+  assert.equal(parsed.ch2, false);
+  assert.equal(parsed.uch1, true);
+  assert.equal(parsed.uch2, false);
+  assert.match(parsed.u1, /setTimeout\(cleanup, 35000\)/);
+  assert.match(parsed.u1, /rehydrate: true, knownCount: Number\.isFinite\(st\?\.hydratedEntries\)/);
+  assert.match(parsed.p1, /\(info\) => new Promise\(\(resolve\) =>/);
+  assert.match(parsed.p1, /rehydrate: Boolean\(info\?\.rehydrate\), knownCount: Number\.isFinite\(info\?\.hydratedEntries\)/);
+
+  // Verify PersistentCodeCache early rehydrate (hydratedEntries <= 512 && misses >= 16)
+  // triggers hydrateFromHost({ rehydrate: true }) cleanly.
+  const calls = [];
+  let resolveOpenDb;
+  const openDbGate = new Promise((r) => { resolveOpenDb = r; });
+  const cache = createPersistentCodeCache({
+    dbName: "w276-early-rehydrate",
+    hydrateFromHost: async (info) => {
+      calls.push({ rehydrate: Boolean(info?.rehydrate), hydratedEntries: info?.hydratedEntries ?? 0 });
+      await openDbGate;
+      return { rows: [] };
+    },
+  });
+  for (let i = 0; i < 16; i++) {
+    cache.getOrCompile(makeWasm64Module(BigInt(i + 1)));
+  }
+  resolveOpenDb();
+  await cache.ready;
+  cache.getOrCompile(makeWasm64Module(100n));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].rehydrate, false);
+  assert.equal(calls[1].rehydrate, true);
+  await cache.close();
+});

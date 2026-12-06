@@ -1967,6 +1967,46 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertEqual(summary.get("handle_syscall_faults"), [fault_ln])
         self.assertIn("syscall_faults=1", MOD.format_acceptance_table(summary))
 
+    def test_dxvk_memory_errors_surfaced_in_summary_table_and_wow64_probe(self) -> None:
+        err1 = "err:   DxvkMemoryAllocator: Mapping memory failed with VK_ERROR_OUT_OF_HOST_MEMORY"
+        err2 = "winevulkan: pointer 0x100001000 does not fit 32-bit pointer"
+        raw_log = (
+            f"Round 1: [APP] {err1}\n"
+            f"[APP] {err1}\n"
+            f"Round 1: [APP] {err2}\n"
+            "WOW64_D3D11_OK\n"
+        )
+        extracted = MOD.extract_dxvk_memory_errors(raw_log)
+        self.assertEqual(extracted, [err1, err2])
+        wow_sum = MOD.extract_wow64_probe_summary(raw_log, wow64_mode="d3d11-draw")
+        self.assertEqual(wow_sum["dxvk_memory_errors"], [err1, err2])
+
+        _ok, _fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "FAIL",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "FAIL",
+                        "app_exit": 5,
+                        "markers": ["WOW64_D3D11_OK"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": raw_log,
+                    }
+                ],
+            },
+            required_markers=["WOW64_D3D11_DRAW_OK"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="wow64-probe",
+            wow64_mode="d3d11-draw",
+        )
+        self.assertEqual(summary.get("dxvk_memory_errors"), [err1, err2])
+        self.assertIn("dxvk_mem_errs=2", MOD.format_acceptance_table(summary))
+
 
 if __name__ == "__main__":
     unittest.main()
