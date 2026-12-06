@@ -5313,11 +5313,11 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_trend_markdown([("w305", r1), ("w306", r2)])
         self.assertIn("## Boot Profile Trend", md)
         self.assertIn(
-            "| Run | explorer_s | win_ms | pe_win_ms | hit_rate | evictions | peak_chrome_rss_mib | launch->first_trace | desktop_create->display_settings |",
+            "| Run | explorer_s | r2_explorer_s | win_ms | r2_win_ms | pe_win_ms | r2_pe_win_ms | hit_rate | evictions | peak_chrome_rss_mib | launch->first_trace | x11drv_init | desktop_create->display_settings |",
             md,
         )
-        self.assertIn("| `w305` | 160.5s | 9500ms | 6200ms | 0.42 | 120 | 1450.5MiB | 2200ms | 13000ms |", md)
-        self.assertIn("| `w306` | 98.2s | 4800ms | 2900ms | 0.875 | 0 | 980.0MiB | 900ms | 5400ms |", md)
+        self.assertIn("| `w305` | 160.5s | - | 9500ms | - | 6200ms | - | 0.42 | 120 | 1450.5MiB | 2200ms | - | 13000ms |", md)
+        self.assertIn("| `w306` | 98.2s | - | 4800ms | - | 2900ms | - | 0.875 | 0 | 980.0MiB | 900ms | 3100ms | 5400ms |", md)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             p1 = Path(tmpdir) / "w305.json"
@@ -5350,8 +5350,46 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             with contextlib.redirect_stdout(out_buf):
                 rc = mod.main(["--trend", str(p1), str(p2)])
             self.assertEqual(rc, 0)
-            self.assertIn("| `w305` | 160.5s | 9500ms | 6200ms | 0.42 | 120 | 1450.5MiB | 2200ms | 13000ms |", out_buf.getvalue())
-            self.assertIn("| `w306` | 98.2s | 4800ms | 2900ms | 0.875 | 0 | 980.0MiB | 900ms | 5400ms |", out_buf.getvalue())
+            self.assertIn("| `w305` | 160.5s | - | 9500ms | - | 6200ms | - | 0.42 | 120 | 1450.5MiB | 2200ms | - | 13000ms |", out_buf.getvalue())
+            self.assertIn("| `w306` | 98.2s | - | 4800ms | - | 2900ms | - | 0.875 | 0 | 980.0MiB | 900ms | 3100ms | 5400ms |", out_buf.getvalue())
+
+    def test_trend_r1_and_r2_progression_and_optional_x11drv_init(self) -> None:
+        r_multi = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 140.0},
+                "startup_split": {"win_ms": 8000, "pe_win_ms": 5000},
+                "rounds": [
+                    {
+                        "round": 1,
+                        "timing": {"explorer_s": 140.0},
+                        "startup_split": {"win_ms": 8000, "pe_win_ms": 5000},
+                    },
+                    {
+                        "round": 2,
+                        "timing": {"explorer_s": 62.5},
+                        "startup_split": {"win_ms": 2400, "pe_win_ms": 1500},
+                    },
+                ],
+                "codeCacheSummary": {"hitRate": 0.91, "evictions": 0},
+                "host_mem": {"peak_chrome_rss_mib": 880.0},
+                "explorer_stages": {"launch": 0, "first_trace": 500, "desktop_create": 1200, "display_settings": 4200},
+            }
+        )
+        row = mod.extract_trend_row("w308", r_multi)
+        self.assertEqual(row["explorer_s"], 140.0)
+        self.assertEqual(row["r2_explorer_s"], 62.5)
+        self.assertEqual(row["win_ms"], 8000)
+        self.assertEqual(row["r2_win_ms"], 2400)
+        self.assertEqual(row["pe_win_ms"], 5000)
+        self.assertEqual(row["r2_pe_win_ms"], 1500)
+        self.assertIsNone(row["x11drv_init"])
+
+        md_no_x11 = mod.format_trend_markdown([("w308", r_multi)])
+        self.assertNotIn("x11drv_init", md_no_x11)
+        self.assertIn(
+            "| `w308` | 140.0s | 62.5s | 8000ms | 2400ms | 5000ms | 1500ms | 0.91 | 0 | 880.0MiB | 500ms | 3000ms |",
+            md_no_x11,
+        )
 
 
 if __name__ == "__main__":
