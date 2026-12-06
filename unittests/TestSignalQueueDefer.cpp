@@ -195,6 +195,25 @@ int main() {
                        "SignalDelivery.cpp HostSignalMaskScope::Set notes Mask for guest handler execution");
         }
       }
+
+      // SignalTLS.cpp ScopedHostSignalMask invalidates on entry and notes OriginalMask on exit.
+      {
+        const std::string TLSPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/SignalTLS.cpp";
+        FILE* TLSFP = std::fopen(TLSPath.c_str(), "rb");
+        Ok &= Expect(TLSFP != nullptr, "open SignalTLS.cpp");
+        if (TLSFP != nullptr) {
+          std::string TLSSrc;
+          char Buf[4096];
+          while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), TLSFP)) {
+            TLSSrc.append(Buf, N);
+          }
+          std::fclose(TLSFP);
+          Ok &= Expect(TLSSrc.find("FEXWasmInvalidateHostSignalMaskCache();") != std::string::npos,
+                       "SignalTLS.cpp ScopedHostSignalMask invalidates cache on entry");
+          Ok &= Expect(TLSSrc.find("FEXWasmNoteAppliedHostSignalMask(OriginalMask);") != std::string::npos,
+                       "SignalTLS.cpp ScopedHostSignalMask notes OriginalMask on exit");
+        }
+      }
     }
   }
 
@@ -347,6 +366,18 @@ int main() {
     Ok &= Expect(!HandlerScopeCache.ShouldApplyStrict(kUsr1, &HandlerScopeStats) &&
                    HandlerScopeStats.StrictAppliedCount == 0,
                  "in-handler strict sigprocmask back to HostMaskForHandler skips syscall");
+
+    // 13. SignalTLS ScopedHostSignalMask warms SignalMaskCache with OriginalMask so
+    // a new thread's initial sigprocmask calls incur 0 redundant syscalls.
+    FEX::HLE::SignalMaskCache TLSCache {};
+    FEX::HLE::SignalMaskCacheStats TLSStats {};
+    TLSCache.Invalidate();
+    TLSCache.NoteApplied(0);
+    Ok &= Expect(!TLSCache.ShouldApplyStrict(0, &TLSStats) && TLSStats.StrictAppliedCount == 0,
+                 "post-RegisterTLSState strict sigprocmask(OriginalMask) skips syscall");
+    Ok &= Expect(!TLSCache.ShouldApplyLazy(kUsr1, kUsr1 | kUsr2, &TLSStats) &&
+                   TLSStats.LazyAppliedCount == 0 && TLSStats.LazySkippedCount == 1,
+                 "post-RegisterTLSState lazy sigprocmask for covered signal skips syscall");
   }
 
   if (!Ok) {
