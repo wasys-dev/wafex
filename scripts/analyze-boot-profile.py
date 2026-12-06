@@ -2918,6 +2918,10 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
             report["d3d11_minigame"]["frame_diff"] = dict(data["minigame_frame_diff"])
     if isinstance(data.get("gpu_trace"), list) and not report.get("gpu_trace_summary"):
         report["gpu_trace_summary"] = summarize_gpu_trace_lines([str(x) for x in data["gpu_trace"]])
+    if isinstance(data.get("startup_split"), dict) and not report.get("startup_split"):
+        report["startup_split"] = dict(data["startup_split"])
+    if isinstance(data.get("split_proc_attribution"), dict) and not report.get("split_proc_attribution"):
+        report["split_proc_attribution"] = dict(data["split_proc_attribution"])
 
     cc_sum = data.get("codeCacheSummary")
     if isinstance(cc_sum, dict):
@@ -3005,16 +3009,16 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             "speedup": speedup,
         }
 
-    b_st = baseline["stages"]
-    o_st = optimized["stages"]
+    b_st = baseline.get("stages") or {}
+    o_st = optimized.get("stages") or {}
     rows = [
-        metric_row("xwayland_s", b_st["xwayland_s"], o_st["xwayland_s"], "s"),
-        metric_row("explorer_s", b_st["explorer_s"], o_st["explorer_s"], "s"),
-        metric_row("app_s", b_st["app_s"], o_st["app_s"], "s"),
-        metric_row("slow_sys_ms", baseline["slow_sys"]["total_ms"], optimized["slow_sys"]["total_ms"], "ms"),
-        metric_row("spin_sys_hits", baseline["spin_sys"]["total_hits"], optimized["spin_sys"]["total_hits"], "hits"),
-        metric_row("sample_hits", baseline["sample"]["total_hits"], optimized["sample"]["total_hits"], "hits"),
-        metric_row("mmap_eexist_retries", baseline["mmap"]["total_eexist_retries"], optimized["mmap"]["total_eexist_retries"], "retries"),
+        metric_row("xwayland_s", b_st.get("xwayland_s"), o_st.get("xwayland_s"), "s"),
+        metric_row("explorer_s", b_st.get("explorer_s"), o_st.get("explorer_s"), "s"),
+        metric_row("app_s", b_st.get("app_s"), o_st.get("app_s"), "s"),
+        metric_row("slow_sys_ms", (baseline.get("slow_sys") or {}).get("total_ms", 0), (optimized.get("slow_sys") or {}).get("total_ms", 0), "ms"),
+        metric_row("spin_sys_hits", (baseline.get("spin_sys") or {}).get("total_hits", 0), (optimized.get("spin_sys") or {}).get("total_hits", 0), "hits"),
+        metric_row("sample_hits", (baseline.get("sample") or {}).get("total_hits", 0), (optimized.get("sample") or {}).get("total_hits", 0), "hits"),
+        metric_row("mmap_eexist_retries", (baseline.get("mmap") or {}).get("total_eexist_retries", 0), (optimized.get("mmap") or {}).get("total_eexist_retries", 0), "retries"),
     ]
     b_gpu = baseline.get("gpu") or {}
     o_gpu = optimized.get("gpu") or {}
@@ -3296,6 +3300,104 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     ):
         if b_sp.get(sp_key) is not None or o_sp.get(sp_key) is not None:
             rows.append(metric_row(sp_key, b_sp.get(sp_key), o_sp.get(sp_key), "ms"))
+
+    def _extract_user32_load_ms(rep: dict[str, Any]) -> int | None:
+        sp = rep.get("startup_split") or {}
+        if sp.get("user32_load_ms") is not None:
+            return int(sp["user32_load_ms"])
+        if sp.get("split_win_user32_loaded_ms") is not None:
+            return int(sp["split_win_user32_loaded_ms"])
+        if sp.get("win_user32_loaded_from_entry_s") is not None:
+            return round(float(sp["win_user32_loaded_from_entry_s"]) * 1000)
+        spa_u32 = ((rep.get("split_proc_attribution") or {}).get("by_phase") or {}).get("user32_load") or {}
+        if spa_u32.get("duration_ms") is not None:
+            return int(spa_u32["duration_ms"])
+        pb_u32 = (sp.get("phase_breakdown") or {}).get("pe_win_user32_load") or {}
+        if pb_u32.get("duration_s") is not None:
+            return round(float(pb_u32["duration_s"]) * 1000)
+        return None
+
+    def _extract_teardown_ms(rep: dict[str, Any]) -> int | None:
+        sp = rep.get("startup_split") or {}
+        if sp.get("teardown_ms") is not None:
+            return int(sp["teardown_ms"])
+        if sp.get("split_win_teardown_ms") is not None:
+            return int(sp["split_win_teardown_ms"])
+        spa_td = ((rep.get("split_proc_attribution") or {}).get("by_phase") or {}).get("teardown") or {}
+        if spa_td.get("duration_ms") is not None:
+            return int(spa_td["duration_ms"])
+        return None
+
+    b_u32_ms = _extract_user32_load_ms(baseline)
+    o_u32_ms = _extract_user32_load_ms(optimized)
+    if b_u32_ms is not None or o_u32_ms is not None:
+        rows.append(metric_row("user32_load_ms", b_u32_ms, o_u32_ms, "ms"))
+
+    b_td_ms = _extract_teardown_ms(baseline)
+    o_td_ms = _extract_teardown_ms(optimized)
+    if b_td_ms is not None or o_td_ms is not None:
+        rows.append(metric_row("teardown_ms", b_td_ms, o_td_ms, "ms"))
+
+    def _extract_code_cache_summary(rep: dict[str, Any]) -> dict[str, Any] | None:
+        ccs = rep.get("codeCacheSummary")
+        if not isinstance(ccs, dict):
+            ccs = rep.get("code_cache_summary")
+        if not isinstance(ccs, dict) and isinstance(rep.get("code_cache_stats"), dict):
+            ccs = rep.get("code_cache_stats")
+        reh = rep.get("code_cache_rehydration")
+        hd_top = rep.get("hydrate_debug") if isinstance(rep.get("hydrate_debug"), dict) else {}
+        if not isinstance(ccs, dict) and not isinstance(reh, dict):
+            return None
+        hits: int | None = None
+        misses: int | None = None
+        hydrated_entries: int | None = None
+        hit_rate: float | None = None
+        skip_reason: str | None = hd_top.get("skipReason")
+        if isinstance(ccs, dict):
+            hd = ccs.get("hydrateDebug") if isinstance(ccs.get("hydrateDebug"), dict) else {}
+            if skip_reason is None:
+                skip_reason = ccs.get("skipReason") if ccs.get("skipReason") is not None else hd.get("skipReason")
+            if ccs.get("hits") is not None:
+                hits = int(ccs["hits"])
+            if ccs.get("misses") is not None:
+                misses = int(ccs["misses"])
+            if ccs.get("hydratedEntries") is not None:
+                hydrated_entries = int(ccs["hydratedEntries"])
+            if ccs.get("hitRate") is not None:
+                hit_rate = round(float(ccs["hitRate"]), 4)
+        if isinstance(reh, dict):
+            if hydrated_entries is None and reh.get("hydrated_entries") is not None:
+                hydrated_entries = int(reh["hydrated_entries"])
+            if hit_rate is None and reh.get("hit_rate") is not None:
+                hit_rate = round(float(reh["hit_rate"]), 4)
+            if skip_reason is None:
+                for p in reh.get("processes") or []:
+                    if isinstance(p, dict) and p.get("skipReason"):
+                        skip_reason = str(p["skipReason"])
+                        break
+        if hit_rate is None and hits is not None and misses is not None and (hits + misses) > 0:
+            hit_rate = round(hits / (hits + misses), 4)
+        return {
+            "hitRate": hit_rate,
+            "hydratedEntries": hydrated_entries,
+            "skipReason": skip_reason,
+            "misses": misses,
+            "hits": hits,
+        }
+
+    b_cc_sum = _extract_code_cache_summary(baseline)
+    o_cc_sum = _extract_code_cache_summary(optimized)
+    if b_cc_sum is not None or o_cc_sum is not None:
+        b_cc_d = b_cc_sum or {}
+        o_cc_d = o_cc_sum or {}
+        existing_metrics = {r["metric"] for r in rows}
+        if "code_cache_hit_rate" not in existing_metrics and (b_cc_d.get("hitRate") is not None or o_cc_d.get("hitRate") is not None):
+            rows.append(metric_row("code_cache_hit_rate", b_cc_d.get("hitRate"), o_cc_d.get("hitRate"), ""))
+        if "code_cache_hydrated_entries" not in existing_metrics and (b_cc_d.get("hydratedEntries") is not None or o_cc_d.get("hydratedEntries") is not None):
+            rows.append(metric_row("code_cache_hydrated_entries", b_cc_d.get("hydratedEntries"), o_cc_d.get("hydratedEntries"), ""))
+        if "code_cache_misses" not in existing_metrics and (b_cc_d.get("misses") is not None or o_cc_d.get("misses") is not None):
+            rows.append(metric_row("code_cache_misses", b_cc_d.get("misses"), o_cc_d.get("misses"), ""))
+        comp["codeCacheSummary"] = {"baseline": b_cc_sum, "optimized": o_cc_sum}
     def _trap_count(rep: dict[str, Any]) -> int:
         cnt = rep.get("wasm_trap_count")
         if isinstance(cnt, int):
@@ -4367,6 +4469,16 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             f"- host_hydrate_stats: `req={b_hh.get('requests')}, idbReads={b_hh.get('idbReads')}, sharedHits={b_hh.get('sharedHits')}, rows={b_hh.get('lastRowCount')}, ms={b_hh.get('lastHydrateMs')}{b_extra}{b_reg}` -> "
             f"`req={o_hh.get('requests')}, idbReads={o_hh.get('idbReads')}, sharedHits={o_hh.get('sharedHits')}, rows={o_hh.get('lastRowCount')}, ms={o_hh.get('lastHydrateMs')}{o_extra}{o_reg}`"
         )
+    cc_comp = comp.get("codeCacheSummary")
+    if isinstance(cc_comp, dict):
+        b_cc = cc_comp.get("baseline") or {}
+        o_cc = cc_comp.get("optimized") or {}
+        lines.append(
+            f"- codeCacheSummary: `hitRate={b_cc.get('hitRate')}, hydratedEntries={b_cc.get('hydratedEntries')}, "
+            f"misses={b_cc.get('misses')}, skipReason={b_cc.get('skipReason')}` -> "
+            f"`hitRate={o_cc.get('hitRate')}, hydratedEntries={o_cc.get('hydratedEntries')}, "
+            f"misses={o_cc.get('misses')}, skipReason={o_cc.get('skipReason')}`"
+        )
     wt_comp = comp.get("wasm_traps")
     if isinstance(wt_comp, dict):
         lines.append(f"- wasm_traps: `{wt_comp.get('baseline')}` -> `{wt_comp.get('optimized')}` (delta `{wt_comp.get('delta'):+d}`)")
@@ -4438,13 +4550,27 @@ def _validate_and_write_json_out(json_out: Path | None, input_paths: list[Path],
     json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+def _load_report_or_json(path: str | Path) -> dict[str, Any]:
+    """Load an analyze-boot-profile JSON report, acceptance summary JSON, or raw boot log."""
+    p = Path(path)
+    if p.suffix.lower() == ".json":
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            raw = None
+        if isinstance(raw, dict) and "stages" in raw and "slow_sys" in raw:
+            raw.setdefault("log_file", str(p))
+            return raw
+    return parse_boot_log_file(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze Chrome DXVK / FEX cold-boot logs.")
     parser.add_argument("logfile", nargs="?", help="Path to acceptance log file")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     parser.add_argument("--markdown", action="store_true", help="Emit Markdown output")
     parser.add_argument("--json-out", type=Path, help="Optional path to write JSON report (even when emitting Markdown)")
-    parser.add_argument("--compare", nargs=2, metavar=("BASELINE", "OPTIMIZED"), help="Compare two boot logs")
+    parser.add_argument("--compare", nargs=2, metavar=("BASELINE", "OPTIMIZED"), help="Compare two boot logs or JSON summaries")
     args = parser.parse_args(argv)
 
     if args.compare:
@@ -4453,7 +4579,7 @@ def main(argv: list[str] | None = None) -> int:
             if not Path(p).is_file():
                 print(f"analyze-boot-profile: file not found: {p}", file=sys.stderr)
                 return 2
-        comp = compare_reports(parse_boot_log_file(base_path), parse_boot_log_file(opt_path))
+        comp = compare_reports(_load_report_or_json(base_path), _load_report_or_json(opt_path))
         try:
             _validate_and_write_json_out(args.json_out, [Path(base_path), Path(opt_path)], comp)
         except (OSError, ValueError) as exc:

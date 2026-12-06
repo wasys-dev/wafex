@@ -1255,6 +1255,7 @@ int main(void) {
   int sleep_started = 0;
   int exp_next_proc = 30;
   int explorer_ready = 0;
+  const int wait_work_area = env_flag_enabled("DXVK_EXPLORER_WAIT_WORK_AREA");
   for (;;) {
     stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
     if (ws_reader.fd >= 0) stream_pipe(&ws_reader, "WINESERVER", NULL, NULL, 0);
@@ -1278,8 +1279,8 @@ int main(void) {
       exp_next_proc += 30;
       dump_procs(e, 0);
     }
-    if (saw_work_area || saw_rpcss) {
-      if (saw_rpcss) {
+    if (saw_work_area || (saw_rpcss && !wait_work_area)) {
+      if (saw_rpcss && !wait_work_area) {
         usleep(20000);
         stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
         stream_pipe(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
@@ -1308,7 +1309,7 @@ int main(void) {
       log_line("DXVK_EXPLORER_READY=0 timeout=%ds saw_work_area=%d", e, saw_work_area);
       break;
     }
-    usleep(50000);
+    usleep(20000);
   }
   struct timespec exp_t1;
   clock_gettime(CLOCK_MONOTONIC, &exp_t1);
@@ -1468,6 +1469,7 @@ int main(void) {
       struct pipe_reader sp_reader = {sp_pipe[0], {0}, 0};
       int sp_exited = 0;
       int sp_status = -1;
+      long long t_first_msg_ms = -1;
       const int trace_split_verbose = (debug_mode || env_flag_enabled("FEX_WASM_TRACE_SPIN"));
       const int split_sample_interval = trace_split_verbose ? 30 : 45;
       int next_split_sample = split_sample_interval;
@@ -1486,6 +1488,11 @@ int main(void) {
         }
         stream_pipe(&exp_reader, "EXPLORER", NULL, NULL, 0);
         stream_pipe(&sp_reader, "APP", NULL, NULL, 1);
+        if (step == 1 && g_saw_split_win_first_msg && t_first_msg_ms < 0) {
+          struct timespec fm_ts;
+          clock_gettime(CLOCK_MONOTONIC, &fm_ts);
+          t_first_msg_ms = (long long)fm_ts.tv_sec * 1000LL + (long long)fm_ts.tv_nsec / 1000000LL;
+        }
 
         int st = 0;
         if (waitpid(sp_pid, &st, WNOHANG) == sp_pid) {
@@ -1518,7 +1525,7 @@ int main(void) {
           split_rc = 124;
           break;
         }
-        usleep(50000);
+        usleep(20000);
       }
       close(sp_pipe[0]);
 
@@ -1527,6 +1534,9 @@ int main(void) {
       long long dt_ms = t_exit_ms - t_launch_ms;
       step_ms[step] = dt_ms;
       log_line("%s status=%d ts_ms=%lld dt_ms=%lld", exit_tags[step], sp_status, t_exit_ms, dt_ms);
+      if (step == 1 && t_first_msg_ms >= 0) {
+        log_line("SPLIT_WIN_TEARDOWN_MS=%lld", t_exit_ms - t_first_msg_ms);
+      }
 
       if (!sp_exited || sp_status != 0) {
         split_ok = 0;

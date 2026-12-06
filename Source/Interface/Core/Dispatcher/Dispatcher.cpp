@@ -570,15 +570,13 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
 
   auto* Thread = Frame->Thread;
   const bool ProcessIs64Bit = static_cast<const Context::ContextImpl*>(Thread->CTX)->Config.Is64BitMode;
-  // Bypass the RIP-only tail cache while executing in WoW64 compat32 mode
-  // (CS=0x23) inside a 64-bit process so blocks cannot alias across modes.
-  if (ProcessIs64Bit && !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, ProcessIs64Bit)) {
-    return 0;
-  }
-  const auto RIP = Frame->State.rip;
+  const uint64_t RIP = FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, ProcessIs64Bit, Frame->State.rip);
+  // Tag WoW64 compat32 (CS=0x23) keys with bit 63 so blocks can use the tail
+  // cache without aliasing 64-bit blocks at identical low-4GB RIPs.
+  const uint64_t CacheKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, ProcessIs64Bit, RIP);
   const auto RestoreGeneration = Frame->WasmSignalRestoreGeneration;
   const uint64_t EpochBefore = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
-  if (const uint64_t CachedSlot = ThreadWasmTailCache.Lookup(RIP, EpochBefore); CachedSlot != 0) {
+  if (const uint64_t CachedSlot = ThreadWasmTailCache.Lookup(CacheKey, EpochBefore); CachedSlot != 0) {
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
     ActiveTailDispatch.Transport->MarkUsed(CachedSlot);
 #endif
@@ -590,15 +588,16 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
     auto Lock = GuardSignalDeferringSection<std::shared_lock>(Thread->CTX->GetCodeInvalidationMutex(), Thread);
     // Invalidation removes entries from this lookup. Generation retirement
     // belongs to the thread owning the active code manager.
-    if (auto Cached = Thread->LookupCache->FindWasmBlock(Thread, RIP)) {
+    if (auto Cached = Thread->LookupCache->FindWasmBlock(Thread, CacheKey)) {
       Slot = ActiveTailDispatch.Manager->ResolveFunction(*Cached).value_or(0);
     }
   }
-  if (Frame->WasmSignalRestoreGeneration != RestoreGeneration || Frame->State.rip != RIP) {
+  if (Frame->WasmSignalRestoreGeneration != RestoreGeneration ||
+      FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, ProcessIs64Bit, Frame->State.rip) != RIP) {
     return 0;
   }
   const uint64_t EpochAfter = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
-  ThreadWasmTailCache.Insert(RIP, Slot, EpochBefore, EpochAfter);
+  ThreadWasmTailCache.Insert(CacheKey, Slot, EpochBefore, EpochAfter);
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
   if (Slot != 0) {
     ActiveTailDispatch.Transport->MarkUsed(Slot);

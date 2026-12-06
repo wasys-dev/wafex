@@ -339,5 +339,11 @@ test("dxvk-guest-runner.c routes vulkan-readback pass through runner_pass so std
 test("dxvk-guest-runner.c trims teardown and rpcss-ready sleep overhead to 10ms/20ms", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(src, /if \(exp_pid > 0 \|\| xw_pid > 0\) \{\s*usleep\(10000\);/);
-  assert.match(src, /if \(saw_rpcss\) \{\s*usleep\(20000\);/);
+  assert.match(src, /if \(saw_rpcss && !wait_work_area\) \{\s*usleep\(20000\);/);
+});
+
+test("dxvk-guest-runner.c supports DXVK_EXPLORER_WAIT_WORK_AREA and logs SPLIT_WIN_TEARDOWN_MS", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /env_flag_enabled\("DXVK_EXPLORER_WAIT_WORK_AREA"\)/);
+  assert.match(src, /SPLIT_WIN_TEARDOWN_MS=%lld/);
 });

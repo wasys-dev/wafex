@@ -1590,3 +1590,144 @@ print(json.dumps({
   assert.equal(res.same, true);
   assert.equal(res.hasMergedPack, true);
 });
+
+test("patch_compiled_worker_js injects (info) and rehydrate/knownCount into supportsCompiledModules worker.js idempotently", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+import { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";
+const active_generated_code_retires = new Set();
+let shared_code_cache;
+const shared_compiled_modules = new Set();
+const get_shared_code_cache = () => {
+    if (!shared_code_cache) {
+        try {
+            shared_code_cache = createPersistentCodeCache({
+                dbName: "fex-wasm-code-cache",
+                maxEntries: 24576,
+                maxTotalBytes: 192 * 1024 * 1024,
+                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
+                    ? () => new Promise((resolve) => {
+                        let ch = null;
+                        let timer;
+                        let settled = false;
+                        const finish = (rows) => { resolve(rows); };
+                        try {
+                            ch = new MessageChannel();
+                            timer = setTimeout(() => finish(null), 30000);
+                            ch.port1.onmessage = (ev) => {
+                                const d = ev?.data;
+                                const compiledModules = d?.compiledModules ?? null;
+                                finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer } : null);
+                            };
+                            postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+                        } catch { finish(null); }
+                    })
+                    : null,
+                onPersist: (batch) => { postMessage({ type: "code_cache_put", batch }, []); },
+                onModuleCompiled: (hash, module) => { },
+            });
+        } catch { return null; }
+    }
+    return shared_code_cache;
+};
+// deferred until fex_jit_v1: void get_shared_code_cache();
+const module_requests_code_cache = (mod) => false;
+const await_shared_code_cache_ready = async (mod) => { setTimeout(resolve, 25000); };
+let code_cache_rehydrated_once = false;
+const maybe_rehydrate_shared_code_cache = (cache) => {
+    const hd = cache.getStats?.()?.hydrateDebug;
+    if (!hd || (hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024 && (hd.modCount || 0) >= 1024))
+        return;
+    postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+};
+let code_cache_publish_count = 0;
+let code_cache_total_publish_ms = 0;
+const emit_code_cache_stats = (cache) => {
+    const st = cache.getStats();
+    const stats = { ...st, totalInstantiateMs: st.totalInstantiateMs ?? 0, rehydrateAttempts: st.rehydrateAttempts ?? 0, rehydrateHits: st.rehydrateHits ?? 0 };
+    postMessage({ type: "code_cache_stats", stats });
+};
+const retire_active_generated_code = () => { active_generated_code_retires.clear(); };
+function start_with_shared_ack(init) {
+    try { start(init); retire_active_generated_code(); } finally { }
+}
+generatedCode = createGeneratedCodeImports({
+    memory: context.memory,
+    helpers,
+    codeCache: get_shared_code_cache(),
+});
+'''
+w1, ch1 = m.patch_compiled_worker_js(w_stub)
+w2, ch2 = m.patch_compiled_worker_js(w1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": w1 == w2,
+    "hasInfoSig": "? (info) => new Promise((resolve) => {" in w1,
+    "rehydrateCount": w1.count("rehydrate: Boolean(info?.rehydrate)"),
+    "knownCountCount": w1.count("knownCount: Number.isFinite(info?.hydratedEntries) ? info.hydratedEntries : 0"),
+}))
+`),
+  );
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.hasInfoSig, true);
+  assert.equal(res.rehydrateCount, 1);
+  assert.equal(res.knownCountCount, 1);
+});
+
+test("--patch-runtime-dir patches index.js + worker.js, copies PersistentCodeCache.js + private-gpu/*.js, runs node --check, and is idempotent", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "patch-runtime-dir-"));
+  try {
+    const runtimeDir = path.join(tmpDir, "rt");
+    const kernelDist = path.join(runtimeDir, "kernel", "dist");
+    const arenaDir = path.join(kernelDist, "private-code-arena");
+    const gpuDir = path.join(kernelDist, "private-gpu");
+    fs.mkdirSync(arenaDir, { recursive: true });
+    fs.mkdirSync(gpuDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(kernelDist, "worker.js"),
+      `import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
+const active_generated_code_retires = new Set();
+                generatedCode = createGeneratedCodeImports({
+                    memory: context.memory,
+                    helpers,
+                    maxSlots: 16384,
+                    maxBytes: 128 * 1024 * 1024,
+                    maxArenas: 4,
+                });
+`,
+    );
+    fs.writeFileSync(
+      path.join(kernelDist, "index.js"),
+      'switch (message.type) {\n                        case "code_cache_stats": {\n                            break;\n                        }\n                    }\n',
+    );
+
+    const first = JSON.parse(
+      execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
+    );
+    assert.equal(first.ok, true);
+    assert.equal(first.indexPatched, true);
+    assert.equal(first.workerPatched, true);
+    assert.ok(first.copiedFiles.includes(path.join(arenaDir, "PersistentCodeCache.js")));
+    assert.ok(first.copiedFiles.includes(path.join(gpuDir, "GpuImports.js")));
+    assert.ok(first.checkedFiles >= 9);
+
+    const second = JSON.parse(
+      execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
+    );
+    assert.equal(second.ok, true);
+    assert.equal(second.indexPatched, false);
+    assert.equal(second.workerPatched, false);
+    assert.deepEqual(second.copiedFiles, []);
+    assert.equal(second.checkedFiles, first.checkedFiles);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
