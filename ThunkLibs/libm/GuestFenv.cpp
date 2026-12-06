@@ -166,11 +166,17 @@ __attribute__((visibility("default"))) int feraiseexcept(int excepts) noexcept {
 }
 
 __attribute__((visibility("default"))) int fegetexceptflag(fexcept_t* flag, int excepts) noexcept {
+  if (flag == nullptr) {
+    return -1;
+  }
   *flag = static_cast<fexcept_t>(ReadExceptionFlags() & PublicExceptions & static_cast<uint32_t>(excepts));
   return 0;
 }
 
 __attribute__((visibility("default"))) int fetestexceptflag(const fexcept_t* flag, int excepts) noexcept {
+  if (flag == nullptr) {
+    return 0;
+  }
   return static_cast<int>(static_cast<uint32_t>(*flag) & PublicExceptions & static_cast<uint32_t>(excepts));
 }
 
@@ -186,6 +192,9 @@ __attribute__((visibility("default"))) int fesetexcept(int excepts) noexcept {
 }
 
 __attribute__((visibility("default"))) int fesetexceptflag(const fexcept_t* flag, int excepts) noexcept {
+  if (flag == nullptr) {
+    return -1;
+  }
   const uint32_t mask = PublicExceptions & static_cast<uint32_t>(excepts);
   const uint32_t selected = static_cast<uint32_t>(*flag) & mask;
   X87Environment environment;
@@ -234,6 +243,9 @@ __attribute__((visibility("default"))) int fegetexcept(void) noexcept {
 }
 
 __attribute__((visibility("default"))) int fegetenv(fenv_t* environment) noexcept {
+  if (environment == nullptr) {
+    return -1;
+  }
   // FNSTENV masks x87 exceptions on native hardware. Undo that side effect.
   __asm__ volatile("fnstenv %0\n\tfldenv %0\n\tstmxcsr %1"
                    : "=m"(*environment), "=m"(environment->__mxcsr) : : "memory");
@@ -241,6 +253,9 @@ __attribute__((visibility("default"))) int fegetenv(fenv_t* environment) noexcep
 }
 
 static int GuestFESetEnv(const fenv_t* environment) noexcept {
+  if (environment == nullptr) {
+    return -1;
+  }
   fenv_t current;
   SaveEnvironment(current);
 
@@ -277,6 +292,9 @@ __attribute__((visibility("default"))) int fesetenv(const fenv_t* environment) n
 }
 
 __attribute__((visibility("default"))) int fegetmode(femode_t* mode) noexcept {
+  if (mode == nullptr) {
+    return -1;
+  }
   // Match glibc's x86-64 layout: bytes 2-3 are reserved and left untouched.
   __asm__ volatile("fnstcw %0\n\tstmxcsr %1"
                    : "=m"(mode->__control_word), "=m"(mode->__mxcsr) : : "memory");
@@ -284,6 +302,9 @@ __attribute__((visibility("default"))) int fegetmode(femode_t* mode) noexcept {
 }
 
 __attribute__((visibility("default"))) int fesetmode(const femode_t* mode) noexcept {
+  if (mode == nullptr) {
+    return -1;
+  }
   uint32_t MXCSR;
   __asm__ volatile("stmxcsr %0" : "=m"(MXCSR));
   const uint32_t StickyFlags = MXCSR & MXCSRStickyFlags;
@@ -307,12 +328,17 @@ __attribute__((visibility("default"))) int feupdateenv(const fenv_t* environment
   // Restore the requested environment, then re-raise public exceptions that
   // were already pending in either x87 status or MXCSR.
   const int excepts = static_cast<int>(ReadExceptionFlags() & PublicExceptions);
-  GuestFESetEnv(environment);
+  if (GuestFESetEnv(environment) != 0) {
+    return -1;
+  }
   GuestFERaiseExcept(excepts);
   return 0;
 }
 
 __attribute__((visibility("default"))) int feholdexcept(fenv_t* environment) noexcept {
+  if (environment == nullptr) {
+    return -1;
+  }
   SaveEnvironment(*environment);
   // Explicitly mask exceptions as the guest FNSTENV implementation can save
   // the image without making the native instruction's FCW side effect.

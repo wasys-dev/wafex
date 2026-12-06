@@ -3,6 +3,9 @@
 
 #include <cassert>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
 namespace {
 using namespace FEXCore::CPU::X87CompareSqrt;
@@ -135,5 +138,25 @@ void TestCompare() {
 int main() {
   TestSqrt();
   TestCompare();
+
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+
+    const std::string FenvSrc = ReadText("ThunkLibs/libm/GuestFenv.cpp");
+    assert(FenvSrc.find("if (flag == nullptr)") != std::string::npos);
+    assert(FenvSrc.find("if (environment == nullptr)") != std::string::npos);
+    assert(FenvSrc.find("if (mode == nullptr)") != std::string::npos);
+
+    const std::string GuestLibmSrc = ReadText("ThunkLibs/libm/libm_Guest.cpp");
+    assert(GuestLibmSrc.find("if (Integral != nullptr)") != std::string::npos);
+    assert(GuestLibmSrc.find("if (Exponent != nullptr)") != std::string::npos);
+    assert(GuestLibmSrc.find("if (Quotient != nullptr)") != std::string::npos);
+  }
+
   return 0;
 }

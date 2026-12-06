@@ -12,6 +12,7 @@ $end_info$
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 
 #include "thunkgen_host_libSDL2.inl"
@@ -32,6 +33,9 @@ HostBuf<T> AllocHostBuf(size_t count) noexcept {
 }
 
 bool WriteGuestCString(uint64_t dst_guest_addr, uint32_t capacity, const char* str) {
+  if (!dst_guest_addr || capacity == 0) {
+    return false;
+  }
   const size_t len = str ? std::strlen(str) : 0;
   const size_t copy_len = std::min<size_t>(len, static_cast<size_t>(capacity) - 1);
   char stack_buf[512];
@@ -156,6 +160,9 @@ static int fexfn_impl_libSDL2_SDL_UpdateTexture(SDL_Texture* texture,
   if (!pixels || rows <= 0 || pitch <= 0) {
     return ::SDL_UpdateTexture(texture, host_rect, nullptr, pitch);
   }
+  if (static_cast<size_t>(rows) > std::numeric_limits<size_t>::max() / static_cast<size_t>(pitch)) {
+    return -1;
+  }
   const size_t total_bytes = static_cast<size_t>(rows) * static_cast<size_t>(pitch);
   uint8_t stack_pixels[4096];
   HostBuf<uint8_t> heap_pixels;
@@ -263,7 +270,13 @@ static int fexfn_impl_libSDL2_FEXWasmSDL2UploadWindowPixels(SDL_Window* window,
   }
   const int copy_w = std::min(w, dst_w);
   const int copy_h = std::min(h, dst_h);
+  if (copy_w <= 0 || copy_h <= 0 || dst_pitch <= 0) {
+    return -1;
+  }
   const size_t row_bytes = static_cast<size_t>(copy_w) * sizeof(uint32_t);
+  if (static_cast<size_t>(src_pitch) < row_bytes || static_cast<size_t>(dst_pitch) < row_bytes) {
+    return -1;
+  }
   auto* dst_bytes = reinterpret_cast<uint8_t*>(dst);
   for (int row = 0; row < copy_h; ++row) {
     const uint64_t src_row = src_pixels_guest_addr + static_cast<uint64_t>(row) * static_cast<uint64_t>(src_pitch);
@@ -700,10 +713,15 @@ static int fexfn_impl_libSDL2_SDL_UpdateYUVTexture(SDL_Texture* texture, const S
   if (h <= 0) {
     return -1;
   }
-  const int uv_h = (h + 1) / 2;
+  const size_t uv_h = static_cast<size_t>(h) / 2u + static_cast<size_t>(h & 1);
+  if (static_cast<size_t>(h) > std::numeric_limits<size_t>::max() / static_cast<size_t>(Ypitch) ||
+      uv_h > std::numeric_limits<size_t>::max() / static_cast<size_t>(Upitch) ||
+      uv_h > std::numeric_limits<size_t>::max() / static_cast<size_t>(Vpitch)) {
+    return -1;
+  }
   const size_t y_bytes = static_cast<size_t>(h) * static_cast<size_t>(Ypitch);
-  const size_t u_bytes = static_cast<size_t>(uv_h) * static_cast<size_t>(Upitch);
-  const size_t v_bytes = static_cast<size_t>(uv_h) * static_cast<size_t>(Vpitch);
+  const size_t u_bytes = uv_h * static_cast<size_t>(Upitch);
+  const size_t v_bytes = uv_h * static_cast<size_t>(Vpitch);
   auto y_buf = AllocHostBuf<uint8_t>(y_bytes);
   auto u_buf = AllocHostBuf<uint8_t>(u_bytes);
   auto v_buf = AllocHostBuf<uint8_t>(v_bytes);

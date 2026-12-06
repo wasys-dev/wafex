@@ -6,6 +6,8 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -683,6 +685,78 @@ void TestClientIndexStagingAndGLES3InstancedMipmap() {
   fex::gpu::DestroyGpuContext(ctx);
 }
 
+std::string ReadSourceFile(const std::string& path) {
+  std::ifstream in(path);
+  assert(in.is_open());
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+void TestOverflowAndBoundsGuards() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  auto* ctx = fex::gpu::CreateGpuContext(15);
+  assert(ctx != nullptr);
+  fex::gpu::MakeGpuContextCurrent(ctx);
+
+  const uint32_t dummy_pixel = 0xFFFFFFFFu;
+  const float dummy_mat[16] = {1.f};
+  const uint32_t write_before = mock.ring_hdr->write_offset;
+
+  // 1. 65536 * 65536 * 4 overflows uint32_t; must be rejected without enqueuing.
+  fex_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 65536, 65536, 0, GL_RGBA, GL_UNSIGNED_BYTE, &dummy_pixel);
+  fex_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 65536, 65536, GL_RGBA, GL_UNSIGNED_BYTE, &dummy_pixel);
+  assert(mock.ring_hdr->write_offset == write_before);
+
+  // 2. Negative or >4GB buffer size must be rejected.
+  fex_glBufferData(GL_ARRAY_BUFFER, -1, &dummy_pixel, GL_STATIC_DRAW);
+  if constexpr (sizeof(GLsizeiptr) > 4) {
+    fex_glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(1ULL << 33), &dummy_pixel, GL_STATIC_DRAW);
+  }
+  assert(mock.ring_hdr->write_offset == write_before);
+
+  // 3. UniformMatrix4fv count overflow (count * 16 * 4 > UINT32_MAX) must be rejected.
+  fex_glUniformMatrix4fv(0, 0x10000000, GL_FALSE, dummy_mat);
+  assert(mock.ring_hdr->write_offset == write_before);
+
+  // 4. Display list ID wraparound must return 0.
+  const GLuint base1 = fex_glGenLists(0x7fffffff);
+  assert(base1 != 0);
+  const GLuint base2 = fex_glGenLists(0x7fffffff);
+  assert(base2 != 0);
+  const GLuint base3 = fex_glGenLists(0x7fffffff);
+  assert(base3 == 0);
+
+  // 5. Client-side GL_UNSIGNED_INT index == UINT32_MAX must not overflow max_idx + 1u.
+  const uint32_t bad_indices[1] = {std::numeric_limits<uint32_t>::max()};
+  fex_glDrawElements(GL_TRIANGLES, 1, 0x1405u /* GL_UNSIGNED_INT */, bad_indices);
+  assert(mock.ring_hdr->write_offset == write_before);
+
+  // 6. Verify libGL_Host.cpp and libGL_Guest.cpp invariants.
+  std::string this_file(__FILE__);
+  const size_t pos = this_file.rfind("unittests/TestGpuCommandRing.cpp");
+  assert(pos != std::string::npos);
+  const std::string root = this_file.substr(0, pos);
+  const std::string host_src = ReadSourceFile(root + "ThunkLibs/libGL/libGL_Host.cpp");
+  assert(host_src.find("std::make_unique") == std::string::npos);
+  assert(host_src.find("new (std::nothrow) HostBuf<char>[count]") != std::string::npos);
+  assert(host_src.find("std::numeric_limits<uint32_t>::max() / 4u / static_cast<uint64_t>(h)") != std::string::npos);
+  assert(host_src.find("std::numeric_limits<uint32_t>::max() / bpp / static_cast<uint64_t>(height)") != std::string::npos);
+  assert(host_src.find("std::numeric_limits<uint32_t>::max() / (16u * sizeof(GLfloat))") != std::string::npos);
+
+  const std::string guest_src = ReadSourceFile(root + "ThunkLibs/libGL/libGL_Guest.cpp");
+  assert(guest_src.find("sizeof(FexXVisualInfo64)") != std::string::npos);
+
+  fex::gpu::DestroyGpuContext(ctx);
+}
+
 } // namespace
 
 int main() {
@@ -694,5 +768,6 @@ int main() {
   TestGL1DisplayListAndMatrixPipeline();
   TestClientSideVertexArraysOnDrawArrays();
   TestClientIndexStagingAndGLES3InstancedMipmap();
+  TestOverflowAndBoundsGuards();
   return 0;
 }

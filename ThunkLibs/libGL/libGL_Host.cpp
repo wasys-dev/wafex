@@ -5,7 +5,9 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <new>
 
 #include "thunkgen_host_libGL.inl"
 
@@ -38,6 +40,13 @@ static void fexfn_impl_libGL_fex_glShaderSource(GLuint s, GLsizei c, const GLcha
     return;
   }
   const size_t count = static_cast<size_t>(c);
+  if (count > std::numeric_limits<size_t>::max() / sizeof(uint64_t)) {
+    return;
+  }
+  const uint64_t str_base = reinterpret_cast<uint64_t>(str);
+  if (str_base > std::numeric_limits<uint64_t>::max() - count * sizeof(uint64_t)) {
+    return;
+  }
   HostBuf<GLint> local_len;
   const GLint* len_ptr = nullptr;
   if (len) {
@@ -49,7 +58,7 @@ static void fexfn_impl_libGL_fex_glShaderSource(GLuint s, GLsizei c, const GLcha
     }
     len_ptr = local_len.get();
   }
-  auto str_bufs = std::make_unique<HostBuf<char>[]>(count);
+  std::unique_ptr<HostBuf<char>[]> str_bufs(new (std::nothrow) HostBuf<char>[count]);
   auto local_ptrs = AllocHostBuf<const GLchar*>(count);
   if (!str_bufs || !local_ptrs) {
     return;
@@ -139,6 +148,9 @@ static void fexfn_impl_libGL_fex_glTexImage2D(GLenum t, GLint lvl, GLint ifmt, G
   if (w <= 0 || h <= 0) {
     return;
   }
+  if (static_cast<uint64_t>(w) > std::numeric_limits<uint32_t>::max() / 4u / static_cast<uint64_t>(h)) {
+    return;
+  }
   if (!px) {
     ::fex_glTexImage2D(t, lvl, ifmt, w, h, b, fmt, tp, nullptr);
     return;
@@ -198,6 +210,9 @@ static void fexfn_impl_libGL_fex_glUniformMatrix4fv(GLint loc, GLsizei count, GL
   if (loc < 0 || count <= 0 || !value) {
     return;
   }
+  if (static_cast<uint64_t>(count) > std::numeric_limits<uint32_t>::max() / (16u * sizeof(GLfloat))) {
+    return;
+  }
   const size_t floats = static_cast<size_t>(count) * 16u;
   GLfloat stack_vals[16];
   HostBuf<GLfloat> heap_vals;
@@ -221,6 +236,9 @@ static void fexfn_impl_libGL_fex_glUniform4f(GLint loc, GLfloat v0, GLfloat v1, 
 
 static void fexfn_impl_libGL_fex_glUniform4fv(GLint loc, GLsizei count, const GLfloat* value) {
   if (loc < 0 || count <= 0 || !value) {
+    return;
+  }
+  if (static_cast<uint64_t>(count) > std::numeric_limits<uint32_t>::max() / (4u * sizeof(GLfloat))) {
     return;
   }
   const size_t floats = static_cast<size_t>(count) * 4u;
@@ -398,6 +416,9 @@ static void fexfn_impl_libGL_fex_glTexSubImage2D(GLenum target, GLint level, GLi
   } else if (format == 0x190Au) {
     bpp = 2u;
   }
+  if (static_cast<uint64_t>(width) > std::numeric_limits<uint32_t>::max() / bpp / static_cast<uint64_t>(height)) {
+    return;
+  }
   const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * bpp;
   if (!pixels) {
     ::fex_glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, nullptr);
@@ -452,6 +473,9 @@ static void fexfn_impl_libGL_fex_glUniform3f(GLint location, GLfloat v0, GLfloat
 
 static void fexfn_impl_libGL_fex_glUniform3fv(GLint location, GLsizei count, const GLfloat* value) {
   if (count <= 0 || !value) {
+    return;
+  }
+  if (static_cast<uint64_t>(count) > std::numeric_limits<uint32_t>::max() / (3u * sizeof(GLfloat))) {
     return;
   }
   const size_t floats = static_cast<size_t>(count) * 3u;

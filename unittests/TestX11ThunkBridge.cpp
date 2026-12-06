@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -257,6 +259,41 @@ int main() {
   CHECK(fex_XFillRectangle(dpy2, w2, nullptr, 0x7FFFFFF0, 0, 32u, 4u) == 0);
   fex_XDestroyWindow(dpy2, w2);
   fex_XCloseDisplay(dpy2);
+
+  // Verify X11/SDL2 Host & Guest thunk bounds/overflow guards and exception/RTTI-free Host code.
+  {
+    const auto ReadText = [](const char* path) {
+      std::ifstream in(path);
+      if (!in.good()) {
+        in.open(std::string("../") + path);
+      }
+      CHECK(in.good());
+      return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+
+    const std::string x11_host = ReadText("ThunkLibs/libX11/libX11_Host.cpp");
+    CHECK(x11_host.find("min_stride > static_cast<uint64_t>(std::numeric_limits<int>::max())") != std::string::npos);
+    CHECK(x11_host.find("std::numeric_limits<size_t>::max() / stride") != std::string::npos);
+    CHECK(x11_host.find("throw ") == std::string::npos);
+    CHECK(x11_host.find("dynamic_cast") == std::string::npos);
+
+    const std::string x11_guest = ReadText("ThunkLibs/libX11/libX11_Guest.cpp");
+    CHECK(x11_guest.find("width > static_cast<unsigned int>(std::numeric_limits<int>::max()) / 4u") != std::string::npos);
+
+    const std::string sdl_host = ReadText("ThunkLibs/libSDL2/libSDL2_Host.cpp");
+    CHECK(sdl_host.find("if (!dst_guest_addr || capacity == 0)") != std::string::npos);
+    CHECK(sdl_host.find("static_cast<size_t>(rows) > std::numeric_limits<size_t>::max() / static_cast<size_t>(pitch)") !=
+          std::string::npos);
+    CHECK(sdl_host.find("static_cast<size_t>(src_pitch) < row_bytes || static_cast<size_t>(dst_pitch) < row_bytes") !=
+          std::string::npos);
+    CHECK(sdl_host.find("throw ") == std::string::npos);
+    CHECK(sdl_host.find("dynamic_cast") == std::string::npos);
+
+    const std::string sdl_guest = ReadText("ThunkLibs/libSDL2/libSDL2_Guest.cpp");
+    CHECK(sdl_guest.find("w > std::numeric_limits<int>::max() / 4") != std::string::npos);
+    CHECK(sdl_guest.find("width > std::numeric_limits<int>::max() / effective_bpp") != std::string::npos);
+    CHECK(sdl_guest.find("target.w > std::numeric_limits<int>::max() / 4") != std::string::npos);
+  }
 
   return 0;
 }

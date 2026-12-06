@@ -460,6 +460,15 @@ void TestRingBoundsAndNullGuards() {
   assert(snd_pcm_hw_params_set_channels(pcm, hw, 2048) == -EINVAL);
   snd_pcm_hw_params_free(hw);
   assert(snd_pcm_close(pcm) == 0);
+
+  // Null out-pointer guards on open/malloc and silence helper.
+  assert(snd_pcm_open(nullptr, "default", SND_PCM_STREAM_PLAYBACK, 0) == -EINVAL);
+  assert(snd_ctl_open(nullptr, "hw:0", 0) == -EINVAL);
+  assert(snd_pcm_hw_params_malloc(nullptr) == -EINVAL);
+  assert(snd_pcm_sw_params_malloc(nullptr) == -EINVAL);
+  assert(snd_pcm_info_malloc(nullptr) == -EINVAL);
+  assert(snd_pcm_format_set_silence(SND_PCM_FORMAT_S16_LE, nullptr, 4) == -EINVAL);
+  assert(snd_pcm_format_set_silence(SND_PCM_FORMAT_S16_LE, nullptr, 0) == 0);
 }
 
 } // namespace

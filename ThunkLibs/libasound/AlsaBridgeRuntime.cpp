@@ -32,7 +32,8 @@ void LogAlsaDebug(const char* fmt, ...) noexcept {
   va_end(ap);
   if (n > 0) {
     const size_t len = std::min<size_t>(static_cast<size_t>(n), sizeof(buf) - 1);
-    (void)::write(STDERR_FILENO, buf, len);
+    const ssize_t written = ::write(STDERR_FILENO, buf, len);
+    (void)written;
   }
 }
 

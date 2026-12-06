@@ -12,7 +12,7 @@ $end_info$
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <cstring>
+#include <limits>
 
 #include "thunkgen_guest_libX11.inl"
 
@@ -210,6 +210,13 @@ XImage* XCreateImage(Display* display, void* visual, unsigned int depth, int for
                      int bitmap_pad, int bytes_per_line) {
   (void)display;
   (void)visual;
+  if (width == 0 || height == 0 ||
+      width > static_cast<unsigned int>(std::numeric_limits<int>::max()) ||
+      height > static_cast<unsigned int>(std::numeric_limits<int>::max()) ||
+      (bytes_per_line <= 0 &&
+       width > static_cast<unsigned int>(std::numeric_limits<int>::max()) / 4u)) {
+    return nullptr;
+  }
   auto* img = static_cast<XImage*>(std::calloc(1, sizeof(XImage)));
   if (!img) {
     return nullptr;
