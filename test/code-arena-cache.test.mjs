@@ -876,7 +876,7 @@ test("build-private-code-arena-runtime.py wires shared PersistentCodeCache into 
     "utf8",
   );
   assert.match(builderPy, /import\s*\{\s*createPersistentCodeCache\s*\}\s*from\s*"\.\/private-code-arena\/PersistentCodeCache\.js"/);
-  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*32768,\s*maxTotalBytes:\s*256 \* 1024 \* 1024/);
+  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*40960,\s*maxTotalBytes:\s*320 \* 1024 \* 1024/);
   assert.match(builderPy, /codeCache:\s*get_shared_code_cache\(\)/);
   assert.match(builderPy, /PersistentCodeCache\.d\.ts/);
   assert.match(builderPy, /shared_code_cache[\s\S]*cache\.close\(\)/);
@@ -955,14 +955,14 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(workerAfter, /emit_code_cache_stats/);
     assert.match(workerAfter, /cache\.flushSync\?\.\(\);\s*emit_code_cache_stats\(cache\)/);
     assert.match(workerAfter, /code_cache_publish_count/);
-    assert.match(workerAfter, /maxEntries:\s*32768/);
-    assert.match(workerAfter, /maxTotalBytes:\s*256 \* 1024 \* 1024/);
+    assert.match(workerAfter, /maxEntries:\s*40960/);
+    assert.match(workerAfter, /maxTotalBytes:\s*320 \* 1024 \* 1024/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializations/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializeMs/);
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, "private-code-arena-build.json"), "utf8"));
-    assert.equal(manifestAfter.codeCacheMaxEntries, 32768);
-    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 256 * 1024 * 1024);
+    assert.equal(manifestAfter.codeCacheMaxEntries, 40960);
+    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 320 * 1024 * 1024);
 
     // 2. Re-running is idempotent (workerPatched: false)
     const out2 = JSON.parse(
@@ -974,7 +974,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     // 2b. Older patched worker.js missing maxTotalBytes upgrades idempotently
     fs.writeFileSync(
       path.join(kernelDist, "worker.js"),
-      workerAfter.replace(/\n\s*maxTotalBytes:\s*256 \* 1024 \* 1024,/, ""),
+      workerAfter.replace(/\n\s*maxTotalBytes:\s*320 \* 1024 \* 1024,/, ""),
       "utf8",
     );
     const outUpgrade = JSON.parse(
@@ -982,7 +982,7 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     );
     assert.equal(outUpgrade.ok, true);
     assert.equal(outUpgrade.workerPatched, true);
-    assert.match(fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8"), /maxTotalBytes:\s*256 \* 1024 \* 1024/);
+    assert.match(fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8"), /maxTotalBytes:\s*320 \* 1024 \* 1024/);
 
     // 2c. Older patched worker.js missing flushSync upgrades idempotently
     fs.writeFileSync(

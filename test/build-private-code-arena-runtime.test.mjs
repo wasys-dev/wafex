@@ -966,8 +966,8 @@ print(json.dumps({
     "hasOnModuleCompiled": "onModuleCompiled:" in w1,
     "hasModuleShare": "code_cache_module_share" in w1,
     "hasSharedSet": "const shared_compiled_modules = new Set();" in w1,
-    "hasMaxEntries32768": "maxEntries: 32768," in w1,
-    "hasMaxTotalBytes256": "maxTotalBytes: 256 * 1024 * 1024," in w1,
+    "hasMaxEntries40960": "maxEntries: 40960," in w1,
+    "hasMaxTotalBytes320": "maxTotalBytes: 320 * 1024 * 1024," in w1,
 }))
 `),
   );
@@ -979,8 +979,8 @@ print(json.dumps({
   assert.equal(res.hasOnModuleCompiled, true);
   assert.equal(res.hasModuleShare, true);
   assert.equal(res.hasSharedSet, true);
-  assert.equal(res.hasMaxEntries32768, true);
-  assert.equal(res.hasMaxTotalBytes256, true);
+  assert.equal(res.hasMaxEntries40960, true);
+  assert.equal(res.hasMaxTotalBytes320, true);
 });
 
 test("patch_compiled_index_js avoids packedRebuilds on < 4096 deletes and upgrades already-patched index.js idempotently", async () => {
@@ -1767,8 +1767,8 @@ const active_generated_code_retires = new Set();
     assert.match(runnerAfter, /maxEntries:\s*32768/);
     assert.match(runnerAfter, /maxTotalBytes:\s*256 \* 1024 \* 1024/);
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(runtimeDir, "private-code-arena-build.json"), "utf8"));
-    assert.equal(manifestAfter.codeCacheMaxEntries, 32768);
-    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 256 * 1024 * 1024);
+    assert.equal(manifestAfter.codeCacheMaxEntries, 40960);
+    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 320 * 1024 * 1024);
 
     const second = JSON.parse(
       execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
