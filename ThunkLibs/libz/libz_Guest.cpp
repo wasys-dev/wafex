@@ -728,7 +728,7 @@ extern "C" int ZEXPORTVA gzvprintf(gzFile File, const char* Format, va_list Argu
 
   Buffer[Capacity - 1] = '\0';
   const int Length = ::vsnprintf(Buffer, Capacity, Format, Arguments);
-  if (Length == 0 || static_cast<unsigned>(Length) >= Capacity ||
+  if (Length <= 0 || static_cast<unsigned>(Length) >= Capacity ||
       Buffer[Capacity - 1] != '\0') {
     std::free(Buffer);
     return 0;
@@ -861,9 +861,11 @@ extern "C" const char* ZEXPORT gzerror(gzFile File, int* ErrorNumber) {
 extern "C" int ZEXPORT gzclose(gzFile File) {
   const uint64_t Result = fexfn_pack_FEXWasmGzipCloseBridge(GuestAddress(File));
   if (FEXWasm::LibZInternal::GzipCloseConsumed(Result)) {
+    const int SavedErrno = errno;
     auto* Storage = reinterpret_cast<GuestGzFileStorage*>(File);
     std::free(Storage->ErrorMessage);
     std::free(File);
+    errno = SavedErrno;
   }
   return FEXWasm::LibZInternal::GzipCloseStatus(Result);
 }
@@ -871,9 +873,11 @@ extern "C" int ZEXPORT gzclose(gzFile File) {
 extern "C" int ZEXPORT gzclose_r(gzFile File) {
   const uint64_t Result = fexfn_pack_FEXWasmGzipCloseReadBridge(GuestAddress(File));
   if (FEXWasm::LibZInternal::GzipCloseConsumed(Result)) {
+    const int SavedErrno = errno;
     auto* Storage = reinterpret_cast<GuestGzFileStorage*>(File);
     std::free(Storage->ErrorMessage);
     std::free(File);
+    errno = SavedErrno;
   }
   return FEXWasm::LibZInternal::GzipCloseStatus(Result);
 }
@@ -881,9 +885,11 @@ extern "C" int ZEXPORT gzclose_r(gzFile File) {
 extern "C" int ZEXPORT gzclose_w(gzFile File) {
   const uint64_t Result = fexfn_pack_FEXWasmGzipCloseWriteBridge(GuestAddress(File));
   if (FEXWasm::LibZInternal::GzipCloseConsumed(Result)) {
+    const int SavedErrno = errno;
     auto* Storage = reinterpret_cast<GuestGzFileStorage*>(File);
     std::free(Storage->ErrorMessage);
     std::free(File);
+    errno = SavedErrno;
   }
   return FEXWasm::LibZInternal::GzipCloseStatus(Result);
 }
