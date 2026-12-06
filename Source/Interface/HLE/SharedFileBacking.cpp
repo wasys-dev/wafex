@@ -240,6 +240,7 @@ std::optional<WasmGuestSharedFileBacking::PageView> WasmGuestSharedFileBacking::
     // lets a concurrent winner retain the page view without replacing it.
     std::shared_ptr<WasmGuestSharedFileChunk> Candidate;
     int CreationError {};
+    errno = 0;
     auto Backing = WasmGuestBacking::Allocate(CurrentHostPageSize);
     if (!Backing) {
       CreationError = errno != 0 ? errno : ENOMEM;
