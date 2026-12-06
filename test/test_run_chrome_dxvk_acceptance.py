@@ -2529,6 +2529,110 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("EXPLORER_STAGE=work_area dt_ms=1450", rounds_data[0]["console_text"])
         self.assertIn("EXPLORER_STAGE=ready dt_ms=3420", rounds_data[0]["console_text"])
 
+    def test_evaluate_acceptance_and_table_combined_startup_split_explorer_stages_and_evictions(self) -> None:
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "codeCacheStats": {
+                            "hits": 2500,
+                            "misses": 22500,
+                            "evictions": 0,
+                            "idbCommittedTransactions": 12,
+                        },
+                        "console_text": (
+                            "DXVK_TIMING xwayland_s=6.0 explorer_s=120.0 app_s=180.0\n"
+                            "EXPLORER_STAGE=rpcss dt_ms=200\n"
+                            "EXPLORER_STAGE=display_settings dt_ms=800\n"
+                            "EXPLORER_STAGE=work_area dt_ms=1800\n"
+                            "EXPLORER_STAGE=desktop_loop dt_ms=3600\n"
+                            "EXPLORER_STAGE=ready dt_ms=3620\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=4000\n"
+                            "SPLIT_WIN_STAGE=create_window dt_ms=8000 total_ms=9000\n"
+                            "SPLIT_WIN_STAGE=first_msg dt_ms=200 total_ms=9200\n"
+                            "SPLIT_WIN_STAGE=before_exit dt_ms=50 total_ms=9250\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=10000\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                    {
+                        "round": 2,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "codeCacheStats": {
+                            "hits": 24000,
+                            "misses": 1000,
+                            "evictions": 42,
+                            "hydratedEntries": 25000,
+                        },
+                        "console_text": (
+                            "DXVK_TIMING xwayland_s=3.0 explorer_s=60.0 app_s=60.0\n"
+                            "EXPLORER_STAGE=rpcss dt_ms=100\n"
+                            "EXPLORER_STAGE=display_settings dt_ms=400\n"
+                            "EXPLORER_STAGE=work_area dt_ms=900\n"
+                            "EXPLORER_STAGE=desktop_loop dt_ms=1800\n"
+                            "EXPLORER_STAGE=ready dt_ms=1810\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=1000\n"
+                            "SPLIT_WIN_STAGE=create_window dt_ms=2000 total_ms=2500\n"
+                            "SPLIT_WIN_STAGE=first_msg dt_ms=50 total_ms=2550\n"
+                            "SPLIT_WIN_STAGE=before_exit dt_ms=10 total_ms=2560\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=2500\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                ],
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok, fails)
+        self.assertIn("win_stages", summary.get("startup_split") or {})
+        self.assertIn("round1", summary.get("explorer_stages") or {})
+        self.assertIn("round2", summary.get("explorer_stages") or {})
+        self.assertEqual((summary.get("codeCacheSummary") or {}).get("evictions"), 42)
+
+        table = MOD.format_acceptance_table(summary)
+        header = table.splitlines()[0]
+        for token in (
+            "app_delta=-120.0s",
+            "app_speedup=3.0x",
+            "explorer_s=180.0",
+            "noop_ms=4000",
+            "win_ms=10000",
+            "pe_win_ms=6000",
+            "explorer_ready_ms=3620->1810",
+            "explorer_speedup=2.0x",
+            "noop_speedup=4.0x",
+            "win_speedup=4.0x",
+            "misses_speedup=22.5x",
+            "hit_rate_speedup=9.6x",
+            "r1_to_r2_hit_rate=0.1000->0.9600",
+            "round1_idb_committed=12",
+            "round2_hydrated=25000",
+            "hit_rate=0.9600",
+            "misses=1000",
+            "evictions=42",
+        ):
+            self.assertIn(token, header)
+        # Verify no duplicate key= tokens in header
+        keys = [part.split("=", 1)[0] for part in header.split() if "=" in part]
+        self.assertEqual(len(keys), len(set(keys)), f"duplicate header keys: {keys}")
+
 
 if __name__ == "__main__":
     unittest.main()
