@@ -1767,6 +1767,14 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
     dxvk_mem_errs = summary.get("dxvk_memory_errors")
     if isinstance(dxvk_mem_errs, list) and len(dxvk_mem_errs) > 0:
         header += f" dxvk_mem_errs={len(dxvk_mem_errs)}"
+    wow_probe = summary.get("wow64_probe")
+    if isinstance(wow_probe, dict):
+        d3d_stage = wow_probe.get("wow64_d3d_stage")
+        if isinstance(d3d_stage, dict):
+            for k in ("create_device_ms", "create_swapchain_ms", "draw_ms", "present_ms"):
+                val = d3d_stage.get(k)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    header += f" wow64_{k}={val}"
     td = summary.get("timing_delta")
     if isinstance(td, dict) and td.get("app_s_delta") is not None:
         header += f" app_delta={td['app_s_delta']}s"
