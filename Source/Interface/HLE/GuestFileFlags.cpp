@@ -217,16 +217,17 @@ std::uint64_t OutputBtrfsFsLabel(std::uint32_t FD, std::uint32_t Command, std::u
 }
 
 std::uint64_t GuestFsLabel(std::uint32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) noexcept {
+  errno = 0;
   const int Duplicate = ::fcntl(static_cast<int>(FD), F_DUPFD_CLOEXEC, 0);
   if (Duplicate == -1) {
-    return ErrorResult(errno);
+    return HostIoctlError();
   }
   const ScopedFD StableFD {Duplicate};
 
   struct statfs FilesystemStatus {};
+  errno = 0;
   if (::fstatfs(StableFD.get(), &FilesystemStatus) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return HostIoctlError();
   }
 
   switch (static_cast<unsigned long>(FilesystemStatus.f_type)) {
