@@ -233,6 +233,25 @@ int main() {
                        "SignalFault.cpp ApplyHostSignalMask notes Mask on exit");
         }
       }
+
+      // GuestFork.cpp SetSignalMask invalidates when capturing PreviousMask and notes Mask on restore.
+      {
+        const std::string ForkPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/GuestFork.cpp";
+        FILE* ForkFP = std::fopen(ForkPath.c_str(), "rb");
+        Ok &= Expect(ForkFP != nullptr, "open GuestFork.cpp");
+        if (ForkFP != nullptr) {
+          std::string ForkSrc;
+          char Buf[4096];
+          while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), ForkFP)) {
+            ForkSrc.append(Buf, N);
+          }
+          std::fclose(ForkFP);
+          Ok &= Expect(ForkSrc.find("FEXWasmInvalidateHostSignalMaskCache();") != std::string::npos,
+                       "GuestFork.cpp SetSignalMask invalidates cache when blocking");
+          Ok &= Expect(ForkSrc.find("FEXWasmNoteAppliedHostSignalMask(Mask);") != std::string::npos,
+                       "GuestFork.cpp SetSignalMask notes restored Mask");
+        }
+      }
     }
   }
 
@@ -409,6 +428,18 @@ int main() {
     Ok &= Expect(!FaultCache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2, &FaultStats) &&
                    FaultStats.LazyAppliedCount == 0 && FaultStats.LazySkippedCount == 1,
                  "post-SignalFault lazy sigprocmask for covered signal skips syscall");
+
+    // 15. GuestFork SetSignalMask warms SignalMaskCache with restored Mask on fork exit
+    // so post-fork sigprocmask calls incur 0 redundant syscalls.
+    FEX::HLE::SignalMaskCache ForkCache {};
+    FEX::HLE::SignalMaskCacheStats ForkStats {};
+    ForkCache.Invalidate();
+    ForkCache.NoteApplied(kUsr1);
+    Ok &= Expect(!ForkCache.ShouldApplyStrict(kUsr1, &ForkStats) && ForkStats.StrictAppliedCount == 0,
+                 "post-GuestFork strict sigprocmask(Mask) skips syscall");
+    Ok &= Expect(!ForkCache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2, &ForkStats) &&
+                   ForkStats.LazyAppliedCount == 0 && ForkStats.LazySkippedCount == 1,
+                 "post-GuestFork lazy sigprocmask for covered signal skips syscall");
   }
 
   if (!Ok) {
