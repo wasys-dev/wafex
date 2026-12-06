@@ -3540,6 +3540,101 @@ int main() {
     fex_vkDestroyDevice(dev10, nullptr);
   }
 
+  // Wave 280: D3D9/DXVK graphics pipeline, render pass, negative-Y viewport, and scissor recording.
+  {
+    VkDevice dev11 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev11) == VK_SUCCESS && dev11 != nullptr);
+    VkQueue q11 = nullptr;
+    fex_vkGetDeviceQueue(dev11, 0u, 0u, &q11);
+    CHECK(q11 != nullptr);
+
+    VkAttachmentDescription att{};
+    att.format = VK_FORMAT_B8G8R8A8_UNORM;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    att.storeOp = 0u; /* VK_ATTACHMENT_STORE_OP_STORE */
+    VkRenderPassCreateInfo rp_ci{};
+    rp_ci.attachmentCount = 1u;
+    rp_ci.pAttachments = &att;
+    VkRenderPass rp11 = nullptr;
+    CHECK(fex_vkCreateRenderPass(dev11, &rp_ci, nullptr, &rp11) == VK_SUCCESS && rp11 != nullptr);
+
+    const uint32_t dummy_spirv[4] = {0x07230203u, 0x00010000u, 0u, 1u};
+    VkShaderModuleCreateInfo sm_ci{};
+    sm_ci.codeSize = sizeof(dummy_spirv);
+    sm_ci.pCode = dummy_spirv;
+    VkShaderModule vs11 = nullptr;
+    VkShaderModule fs11 = nullptr;
+    CHECK(fex_vkCreateShaderModule(dev11, &sm_ci, nullptr, &vs11) == VK_SUCCESS);
+    CHECK(fex_vkCreateShaderModule(dev11, &sm_ci, nullptr, &fs11) == VK_SUCCESS);
+
+    VkPipelineLayoutCreateInfo pl_ci{};
+    VkPipelineLayout pl11 = nullptr;
+    CHECK(fex_vkCreatePipelineLayout(dev11, &pl_ci, nullptr, &pl11) == VK_SUCCESS);
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vs11;
+    stages[0].pName = "main";
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fs11;
+    stages[1].pName = "main";
+
+    VkVertexInputBindingDescription vb_desc{0u, 28u, 0u};
+    VkVertexInputAttributeDescription va_desc[2]{
+        {0u, 0u, VK_FORMAT_R32G32B32_SFLOAT, 0u},
+        {1u, 0u, VK_FORMAT_R32G32B32A32_SFLOAT, 12u},
+    };
+    VkPipelineVertexInputStateCreateInfo vi{};
+    vi.vertexBindingDescriptionCount = 1u;
+    vi.pVertexBindingDescriptions = &vb_desc;
+    vi.vertexAttributeDescriptionCount = 2u;
+    vi.pVertexAttributeDescriptions = va_desc;
+    VkPipelineInputAssemblyStateCreateInfo ia{};
+    ia.topology = 3u; /* VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST */
+    VkPipelineRasterizationStateCreateInfo rs{};
+    rs.cullMode = VK_CULL_MODE_BACK_BIT;
+    rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+
+    VkGraphicsPipelineCreateInfo gp_ci{};
+    gp_ci.stageCount = 2u;
+    gp_ci.pStages = stages;
+    gp_ci.pVertexInputState = &vi;
+    gp_ci.pInputAssemblyState = &ia;
+    gp_ci.pRasterizationState = &rs;
+    gp_ci.layout = pl11;
+    gp_ci.renderPass = rp11;
+    VkPipeline pipe11 = nullptr;
+    CHECK(fex_vkCreateGraphicsPipelines(dev11, nullptr, 1u, &gp_ci, nullptr, &pipe11) == VK_SUCCESS && pipe11 != nullptr);
+
+    VkCommandPoolCreateInfo cp_ci{};
+    VkCommandPool cp11 = nullptr;
+    CHECK(fex_vkCreateCommandPool(dev11, &cp_ci, nullptr, &cp11) == VK_SUCCESS);
+    VkCommandBufferAllocateInfo cb_ai{};
+    cb_ai.commandPool = cp11;
+    cb_ai.commandBufferCount = 1u;
+    VkCommandBuffer cb11 = nullptr;
+    CHECK(fex_vkAllocateCommandBuffers(dev11, &cb_ai, &cb11) == VK_SUCCESS);
+
+    VkCommandBufferBeginInfo bi{};
+    CHECK(fex_vkBeginCommandBuffer(cb11, &bi) == VK_SUCCESS);
+    fex_vkCmdBindPipeline(cb11, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe11);
+    VkViewport vp{0.0f, 480.0f, 640.0f, -480.0f, 0.0f, 1.0f};
+    fex_vkCmdSetViewport(cb11, 0u, 1u, &vp);
+    VkRect2D sc{{0, 0}, {640u, 480u}};
+    fex_vkCmdSetScissor(cb11, 0u, 1u, &sc);
+    fex_vkCmdDraw(cb11, 3u, 1u, 0u, 0u);
+    CHECK(fex_vkEndCommandBuffer(cb11) == VK_SUCCESS);
+
+    fex_vkFreeCommandBuffers(dev11, cp11, 1u, &cb11);
+    fex_vkDestroyCommandPool(dev11, cp11, nullptr);
+    fex_vkDestroyPipeline(dev11, pipe11, nullptr);
+    fex_vkDestroyPipelineLayout(dev11, pl11, nullptr);
+    fex_vkDestroyShaderModule(dev11, fs11, nullptr);
+    fex_vkDestroyShaderModule(dev11, vs11, nullptr);
+    fex_vkDestroyRenderPass(dev11, rp11, nullptr);
+    fex_vkDestroyDevice(dev11, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;
