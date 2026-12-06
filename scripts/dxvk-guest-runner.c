@@ -949,6 +949,10 @@ static void log_explorer_stage_once(unsigned bit, const char* stage) {
 static void process_pipe_line(const char* line, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
   const int is_explorer = (prefix && strcmp(prefix, "EXPLORER") == 0);
   if (is_explorer) {
+    log_explorer_stage_once(1u << 6, "first_trace");
+    if (strstr(line, "manage_desktop") || strstr(line, "desktop_wnd_proc")) {
+      log_explorer_stage_once(1u << 7, "desktop_create");
+    }
     if (strstr(line, "start_rpcss")) log_explorer_stage_once(1u << 0, "rpcss");
     if (strstr(line, "initialize_display_settings")) log_explorer_stage_once(1u << 1, "display_settings");
     if (strstr(line, "get_work_area")) log_explorer_stage_once(1u << 2, "work_area");
@@ -1453,6 +1457,7 @@ int main(void) {
   sleep_t0 = exp_t0;
   g_explorer_t0_ms = (long long)exp_t0.tv_sec * 1000LL + (long long)exp_t0.tv_nsec / 1000000LL;
   g_explorer_stage_mask = 0;
+  log_explorer_stage_once(1u << 5, "launch");
   int saw_work_area = 0;
   int saw_rpcss = 0;
   g_saw_desktop_msg_loop = 0;
