@@ -338,7 +338,7 @@ test("dxvk-guest-runner.c routes vulkan-readback pass through runner_pass so std
 
 test("dxvk-guest-runner.c trims teardown and rpcss-ready sleep overhead to 10ms/20ms", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
-  assert.match(src, /if \(exp_pid > 0 \|\| xw_pid > 0\) \{\s*usleep\(10000\);/);
+  assert.match(src, /if \((?:exp_pid > 0 \|\| xw_pid > 0|need_exp \|\| need_xw)\) \{\s*usleep\(10000\);/);
   assert.match(src, /if \(saw_rpcss && !wait_work_area\) \{\s*usleep\(20000\);/);
 });
 
@@ -465,4 +465,13 @@ test("dxvk-guest-runner.c monitors wow64-probe d3d9-draw and d3d11-draw OK/FAIL 
   }
   const calls = src.match(/dump_wow64_child_tids\(elapsed, app_pid\);/g) || [];
   assert.equal(calls.length, 2);
+});
+
+test("cleanup_children_and_sockets skips usleep for already-reaped children and escalates lingering ones to SIGKILL", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /int need_exp = \(exp_pid > 0 && waitpid\(exp_pid, &st, WNOHANG\) == 0\);/);
+  assert.match(src, /int need_xw = \(xw_pid > 0 && waitpid\(xw_pid, &st, WNOHANG\) == 0\);/);
+  assert.match(src, /if \(need_exp && waitpid\(exp_pid, &st, WNOHANG\) == 0\)\s*\{\s*kill\(exp_pid, SIGKILL\);/);
+  assert.match(src, /if \(need_xw && waitpid\(xw_pid, &st, WNOHANG\) == 0\)\s*\{\s*kill\(xw_pid, SIGKILL\);/);
+  assert.doesNotMatch(src, /wineserver\s+-k/);
 });
