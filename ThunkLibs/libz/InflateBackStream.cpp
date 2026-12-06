@@ -79,6 +79,10 @@ struct BackCallbacks {
 };
 
 bool LoadBackInput(BackCallbacks& Run, uint64_t GuestAddress, unsigned Length) noexcept {
+  if (GuestAddress == 0 || static_cast<uint64_t>(Length) > UINT64_MAX - GuestAddress) {
+    Run.BridgeError = Z_BUF_ERROR;
+    return false;
+  }
   // zlib has consumed the previous chunk before it requests another. The
   // sole surviving snapshot is also the origin for returned unused input.
   if (Length > Run.InputCapacity) {
