@@ -1234,6 +1234,8 @@ def patch_compiled_worker_js(worker_text):
         and "await_shared_code_cache_ready(message?.module)" not in worker_text
         and ("user?.module ?? " in worker_text or "await await_shared_code_cache_ready(" not in worker_text)
         and "supportsPacked" in worker_text
+        and "rehydrate: Boolean(info?.rehydrate)" in worker_text
+        and "knownCount: Number.isFinite(info?.hydratedEntries)" in worker_text
         and "const compiledModules = d?.compiledModules ?? null;" in worker_text
         and "onModuleCompiled" in worker_text
         and "maybe_rehydrate_shared_code_cache" in worker_text
@@ -1787,6 +1789,16 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
             'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);',
             1,
         )
+    old_hydrate_sig = """                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
+                    ? () => new Promise((resolve) => {"""
+    new_hydrate_sig = """                hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
+                    ? (info) => new Promise((resolve) => {"""
+    if old_hydrate_sig in patched:
+        patched = patched.replace(old_hydrate_sig, new_hydrate_sig, 1)
+    old_req_with_compiled = 'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);'
+    new_req_with_rehydrate = 'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, rehydrate: Boolean(info?.rehydrate), knownCount: Number.isFinite(info?.hydratedEntries) ? info.hydratedEntries : 0, port: ch.port2 }, [ch.port2]);'
+    if old_req_with_compiled in patched and "rehydrate: Boolean(info?.rehydrate)" not in patched:
+        patched = patched.replace(old_req_with_compiled, new_req_with_rehydrate, 1)
     if "shared_compiled_modules" not in patched and "let shared_code_cache;" in patched:
         patched = patched.replace(
             "let shared_code_cache;",
@@ -2073,7 +2085,7 @@ const await_shared_code_cache_ready = async (mod) => {
             patched,
             count=1,
         )
-    return patched, True
+    return patched, patched != worker_text
 
 
 # Growable SharedArrayBuffer Store & WebAssembly.Module Precompile/Sharing adapted from
@@ -3336,9 +3348,90 @@ def check_sync_runtime_dir(args):
         )
 
 
+def patch_runtime_dir(args):
+    runtime_dir = args.patch_runtime_dir
+    if runtime_dir.is_symlink() or not runtime_dir.is_dir():
+        raise ValueError(f"--patch-runtime-dir must be an existing non-symlink directory: {runtime_dir}")
+    resolved = runtime_dir.resolve(strict=True)
+    if resolved.is_relative_to(PROJECT):
+        raise ValueError("--patch-runtime-dir must point outside the source repository")
+
+    kernel_dist = resolved / "kernel" / "dist"
+    index_js = kernel_dist / "index.js"
+    worker_js = kernel_dist / "worker.js"
+    if not kernel_dist.is_dir():
+        raise ValueError(f"runtime directory missing required folder: {kernel_dist}")
+    for required in (index_js, worker_js):
+        if not required.is_file():
+            raise ValueError(f"runtime directory missing required file: {required}")
+
+    patched_index, index_patched = patch_compiled_index_js(index_js.read_text(encoding="utf-8"))
+    if index_patched:
+        index_js.write_text(patched_index, encoding="utf-8")
+
+    patched_worker, worker_patched = patch_compiled_worker_js(worker_js.read_text(encoding="utf-8"))
+    if worker_patched:
+        worker_js.write_text(patched_worker, encoding="utf-8")
+
+    copied_files = []
+    check_targets = [index_js, worker_js]
+
+    code_cache_content = render_arena_module("PersistentCodeCache")
+    code_cache_targets = [kernel_dist / "private-code-arena" / "PersistentCodeCache.js"]
+    mirrored_arena = resolved / "runtime" / "private-code-arena"
+    if mirrored_arena.is_dir():
+        code_cache_targets.append(mirrored_arena / "PersistentCodeCache.js")
+    for dst in code_cache_targets:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        existing = dst.read_text(encoding="utf-8") if dst.is_file() else None
+        if existing != code_cache_content:
+            dst.write_text(code_cache_content, encoding="utf-8")
+            copied_files.append(str(dst))
+        check_targets.append(dst)
+
+    gpu_src_dir = PROJECT / "runtime" / "private-gpu"
+    gpu_src_files = sorted(gpu_src_dir.glob("*.js"))
+    gpu_target_dirs = [kernel_dist / "private-gpu"]
+    mirrored_gpu = resolved / "runtime" / "private-gpu"
+    if mirrored_gpu.is_dir():
+        gpu_target_dirs.append(mirrored_gpu)
+    for target_dir in gpu_target_dirs:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for src_file in gpu_src_files:
+            dst_file = target_dir / src_file.name
+            src_bytes = src_file.read_bytes()
+            if not dst_file.is_file() or dst_file.read_bytes() != src_bytes:
+                dst_file.write_bytes(src_bytes)
+                copied_files.append(str(dst_file))
+            check_targets.append(dst_file)
+
+    node_exe = shutil.which("node")
+    if not node_exe:
+        raise ValueError("node executable not found for --patch-runtime-dir syntax verification")
+    for target in check_targets:
+        subprocess.run([node_exe, "--check", str(target)], check=True)
+
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "runtimeDir": str(resolved),
+                "indexPatched": index_patched,
+                "workerPatched": worker_patched,
+                "copiedFiles": copied_files,
+                "checkedFiles": len(check_targets),
+            },
+            indent=2,
+        )
+    )
+
+
 def build(args):
     if args.check_sync is not None:
         check_sync_runtime_dir(args)
+        return
+    if args.patch_runtime_dir is not None:
+        patch_runtime_dir(args)
         return
     if args.sync_runtime_dir is not None:
         sync_runtime_dir(args)
@@ -3465,6 +3558,11 @@ def main():
         "--sync-runtime-dir",
         type=Path,
         help="Sync wired PersistentCodeCache + private-code-arena/*.js + worker.js into an existing external runtime directory.",
+    )
+    parser.add_argument(
+        "--patch-runtime-dir",
+        type=Path,
+        help="Idempotently patch kernel/dist/index.js + worker.js, copy PersistentCodeCache.mjs + runtime/private-gpu/*.js, and run node --check.",
     )
     parser.add_argument(
         "--check-sync",
