@@ -774,3 +774,15 @@ test("dxvk-guest-runner.c closes pipe readers on xwayland/pipe-explorer/wine-not
     /WINE_READY_PROBE_DONE exit=timeout[\s\S]*?kill\(probe_pid, SIGKILL\);/,
   );
 });
+
+test("dxvk-guest-runner.c uses O(1) has_wineserver_socket_fast and adaptive 5ms->20ms socket-wait polling", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /static int has_wineserver_socket_fast\(/);
+  assert.match(src, /usleep\(xwayland_s < 1\.0 \? 5000 : 20000\);/);
+  assert.match(src, /usleep\(ws_elapsed_s < 1\.0 \? 5000 : 20000\);/);
+  const preStatIdx = src.indexOf("stat(\"/tmp/wineprefix\", &wp_st)");
+  const wsLoopIdx = src.indexOf("while (!ws_ready)");
+  assert.notEqual(preStatIdx, -1);
+  assert.notEqual(wsLoopIdx, -1);
+  assert.ok(preStatIdx < wsLoopIdx, "expected_server_dir stat must precede while (!ws_ready)");
+});
