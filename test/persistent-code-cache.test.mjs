@@ -1957,3 +1957,53 @@ test("PersistentCodeCache Round 2 warm start at 26000 entries hydrates with 0 ev
 
   await cache.close();
 });
+
+test("PersistentCodeCache preserves exact bytesSaved, lazyMaterializations, and sharedModuleHits invariants at >=10000 hits", async () => {
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff,
+    ]);
+  const lazyMods = Array.from({ length: 200 }, (_, i) => makeMod(i));
+  const sharedMods = Array.from({ length: 100 }, (_, i) => makeMod(1000 + i));
+  const deltaRows = lazyMods.map((b) => ({ hash: hashWasmBytes(b), abiKey: "", bytes: b }));
+  const compiledModules = sharedMods.map((b) => [hashWasmBytes(b), { shared: true, len: b.byteLength }]);
+
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    maxEntries: 4096,
+    compileModule: (bytes) => {
+      fakeNow += 0.25;
+      return { compiled: true, len: bytes.byteLength };
+    },
+    hydrateFromHost: async () => ({ deltaRows, compiledModules }),
+    now: () => fakeNow,
+  });
+  await cache.ready;
+
+  let expectedBytesSaved = 0;
+  // 6,000 hits across 200 lazy modules (each lazy entry materializes once)
+  for (let i = 0; i < 6000; i++) {
+    const b = lazyMods[i % lazyMods.length];
+    cache.getOrCompile(b);
+    expectedBytesSaved += b.byteLength;
+  }
+  // 6,000 hits across 100 shared modules (both mem.get and lastEntry MRU fast-path)
+  for (let i = 0; i < 6000; i++) {
+    const b = sharedMods[i < 1000 ? 0 : i % sharedMods.length];
+    cache.getOrCompile(b);
+    expectedBytesSaved += b.byteLength;
+  }
+  cache.flushSync();
+
+  const st = cache.getStats();
+  assert.equal(st.hits, 12000);
+  assert.equal(st.misses, 0);
+  assert.equal(st.lazyMaterializations, 200);
+  assert.equal(st.sharedModuleHits, 6000);
+  assert.equal(st.bytesSaved, expectedBytesSaved);
+  assert.equal(st.lazyMaterializeMs, 200 * 0.25);
+  assert.ok(st.totalHashMs >= 0 && Number.isFinite(st.totalHashMs));
+
+  await cache.close();
+});
