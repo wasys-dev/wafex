@@ -4141,6 +4141,29 @@ int main() {
     CHECK(fex_vkGetQueryPoolResults(dev16, qp16, std::numeric_limits<uint32_t>::max(), 2u,
                                     sizeof(qdata16), qdata16, sizeof(uint64_t), 0x1u) == VK_SUCCESS);
     fex_vkDestroyQueryPool(dev16, qp16, nullptr);
+
+    // Wave 294: QueueSubmit, QueueWaitIdle, DeviceWaitIdle, WaitForFences, ResetFences, CreateFence, GetFenceStatus guards.
+    VkSubmitInfo si16_bad{};
+    CHECK(fex_vkQueueSubmit(nullptr, 0u, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkQueueSubmit(q16, 1u, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkQueueSubmit(q16, 0u, &si16_bad, nullptr) == VK_SUCCESS);
+    CHECK(fex_vkQueueWaitIdle(nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkDeviceWaitIdle(nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+
+    VkFence f16 = reinterpret_cast<VkFence>(0x1);
+    CHECK(fex_vkCreateFence(nullptr, nullptr, nullptr, &f16) == VK_ERROR_INITIALIZATION_FAILED &&
+          f16 == nullptr);
+    CHECK(fex_vkCreateFence(dev16, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateFence(dev16, nullptr, nullptr, &f16) == VK_SUCCESS && f16 != nullptr);
+    CHECK(fex_vkGetFenceStatus(nullptr, f16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkGetFenceStatus(dev16, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkWaitForFences(dev16, 1u, nullptr, VK_TRUE, 0ull) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkWaitForFences(nullptr, 1u, &f16, VK_TRUE, 0ull) == VK_TIMEOUT);
+    CHECK(fex_vkResetFences(nullptr, 1u, &f16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkResetFences(dev16, 1u, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkResetFences(dev16, 0u, nullptr) == VK_SUCCESS);
+    fex_vkDestroyFence(dev16, f16, nullptr);
+
     fex_vkDestroyBuffer(dev16, buf16, nullptr);
     fex_vkFreeCommandBuffers(dev16, cp16, 1u, &cb16);
     fex_vkDestroyCommandPool(dev16, cp16, nullptr);

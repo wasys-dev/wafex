@@ -1100,6 +1100,12 @@ static void flush_pipe_reader(struct pipe_reader* pr, const char* prefix, int* s
   }
 }
 
+static void close_pipe_reader(struct pipe_reader* pr) {
+  if (!pr || pr->fd < 0) return;
+  close(pr->fd);
+  pr->fd = -1;
+}
+
 int main(void) {
   mkdir("/mnt/data/proc", 0755);
   mkdir("/mnt/data/dev", 0755);
@@ -1540,8 +1546,11 @@ int main(void) {
         _exit(127);
       }
       close(probe_pipe[1]);
-      int saw_probe_ok = 0;
-      int next_probe_proc = 30;
+      if (probe_pid < 0) {
+        close(probe_pipe[0]);
+      } else {
+        int saw_probe_ok = 0;
+        int next_probe_proc = 30;
       struct timespec pt0, pnow;
       clock_gettime(CLOCK_MONOTONIC, &pt0);
       for (;;) {
@@ -1592,6 +1601,7 @@ int main(void) {
         usleep(20000);
       }
       close(probe_pipe[0]);
+      }
     }
   } else if (explorer_ready && has_x0()) {
     if (!saw_rpcss && !saw_work_area) {
@@ -1679,6 +1689,12 @@ int main(void) {
         exec_wine_pe(split_pes[step], NULL, 1);
       }
       close(sp_pipe[1]);
+      if (sp_pid < 0) {
+        close(sp_pipe[0]);
+        split_ok = 0;
+        split_rc = 125;
+        break;
+      }
       struct pipe_reader sp_reader = {sp_pipe[0], {0}, 0};
       int sp_exited = 0;
       int sp_status = -1;
@@ -1824,6 +1840,15 @@ int main(void) {
     exec_wine_pe(target_pe, NULL, env_flag_enabled("DXVK_DIRECT_WINE_LAUNCH") || wow64_direct);
   }
   close(app_pipe[1]);
+  if (app_pid < 0) {
+    close(app_pipe[0]);
+    cleanup_children_and_sockets(exp_pid, xw_pid);
+    close_pipe_reader(&exp_reader);
+    close_pipe_reader(&xw_reader);
+    close_pipe_reader(&ws_reader);
+    log_line("DXVK_RUNNER_FAIL reason=fork-app");
+    return 125;
+  }
   struct pipe_reader app_reader = {app_pipe[0], {0}, 0};
   g_last_app_output = time(NULL);
   log_line("DXVK_APP_PID=%d", app_pid);
@@ -1898,6 +1923,10 @@ int main(void) {
         flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
         flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
         cleanup_children_and_sockets(exp_pid, xw_pid);
+        close_pipe_reader(&app_reader);
+        close_pipe_reader(&exp_reader);
+        close_pipe_reader(&xw_reader);
+        close_pipe_reader(&ws_reader);
         clock_gettime(CLOCK_MONOTONIC, &now);
         double app_s = (double)(now.tv_sec - t0.tv_sec) + (double)(now.tv_nsec - t0.tv_nsec) / 1e9;
         log_line("DXVK_TIMING xwayland_s=%.3f explorer_s=%.3f app_s=%.3f", xwayland_s, explorer_s, app_s);
@@ -1960,6 +1989,10 @@ int main(void) {
            app_exited, app_status, g_saw_present_frames_ok,
            g_app_fail_marker[0] ? g_app_fail_marker : "none");
   cleanup_children_and_sockets(exp_pid, xw_pid);
+  close_pipe_reader(&app_reader);
+  close_pipe_reader(&exp_reader);
+  close_pipe_reader(&xw_reader);
+  close_pipe_reader(&ws_reader);
   if (app_exited && app_status == 0 && g_saw_present_frames_ok) {
   runner_pass:
     log_line("DXVK_RUNNER_PASS");

@@ -2309,3 +2309,64 @@ test("PersistentCodeCache handles 32768 exact cap and 32770 overflow cleanly acr
   assert.equal(deleted, OVER - N);
   await rOver.close();
 });
+
+test("PersistentCodeCache keeps exact counts across interleaved 7500 sharedModuleHits, 9200 lazyMaterializations, and flushSync/close teardown", async () => {
+  const LAZY_N = 9200;
+  const SHARED_N = 7500;
+  const COLD_N = 150;
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const lazyRows = [];
+  const lazyBytes = [];
+  for (let i = 0; i < LAZY_N; i++) {
+    const bytes = makeMod(i);
+    lazyBytes.push(bytes);
+    lazyRows.push({ hash: hashWasmBytes(bytes), abiKey: "", bytes });
+  }
+  const compiledModules = [];
+  const sharedBytes = [];
+  for (let i = 0; i < SHARED_N; i++) {
+    const bytes = makeMod(50000 + i);
+    sharedBytes.push({ hash: hashWasmBytes(bytes), bytes });
+    compiledModules.push([sharedBytes[i].hash, { shared: true, idx: i }]);
+  }
+
+  let persistedCount = 0;
+  const cache = createPersistentCodeCache({
+    compileModule: (bytes) => ({ compiled: true, len: bytes.byteLength }),
+    onPersist: (batch) => {
+      persistedCount += batch.ops.length;
+    },
+    hydrateFromHost: async () => ({ deltaRows: lazyRows, compiledModules }),
+  });
+  await cache.ready;
+
+  // Interleave get() on shared modules, getOrCompile() on lazy rows, and cold misses
+  for (let i = 0; i < LAZY_N; i++) {
+    if (i < SHARED_N) {
+      if ((i & 1) === 0) {
+        assert.ok(cache.get(sharedBytes[i].hash));
+      } else {
+        assert.ok(cache.getOrCompile(sharedBytes[i].bytes));
+      }
+    }
+    assert.ok(cache.getOrCompile(lazyBytes[i]));
+    if (i < COLD_N) {
+      cache.getOrCompile(makeMod(90000 + i));
+    }
+  }
+
+  cache.flushSync();
+  await Promise.all([cache.close(), cache.close()]);
+
+  const st = cache.getStats();
+  assert.equal(st.lazyMaterializations, LAZY_N);
+  assert.equal(st.sharedModuleHits, SHARED_N);
+  assert.equal(st.misses, COLD_N);
+  assert.equal(persistedCount, COLD_N);
+  assert.equal(st.entries, 0);
+  assert.equal(st.retainedBytes, 0);
+});

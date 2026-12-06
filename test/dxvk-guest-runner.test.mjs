@@ -606,3 +606,12 @@ test("dxvk-guest-runner.c retries EINTR in stream_pipe and probe_pipe reads and 
   assert.match(src, /static void flush_pipe_reader\([^)]*\)\s*\{\s*if \(!pr\) return;\s*if \(pr->fd >= 0\) stream_pipe\(/);
   assert.match(src, /pn = read\(probe_pipe\[0\], pbuf, sizeof\(pbuf\) - 1\);\s*if \(pn < 0\) \{\s*if \(errno == EINTR\) continue;\s*break;\s*\}/);
 });
+
+test("dxvk-guest-runner.c closes pipe readers on exit/stall and guards fork() < 0 against waitpid(-1)", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /static void close_pipe_reader\(struct pipe_reader\* pr\)/);
+  assert.match(src, /if \(probe_pid < 0\) \{\s*close\(probe_pipe\[0\]\);/);
+  assert.match(src, /if \(sp_pid < 0\) \{\s*close\(sp_pipe\[0\]\);/);
+  assert.match(src, /if \(app_pid < 0\) \{\s*close\(app_pipe\[0\]\);/);
+  assert.match(src, /close_pipe_reader\(&app_reader\);\s*close_pipe_reader\(&exp_reader\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);/);
+});

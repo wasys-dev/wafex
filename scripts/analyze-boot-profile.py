@@ -4266,6 +4266,19 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             rows.append(metric_row("minigame_differing_pixels", b_fd.get("differingPixels"), o_fd.get("differingPixels"), "px"))
         if b_mg.get("distinct_frame_states") is not None or o_mg.get("distinct_frame_states") is not None:
             rows.append(metric_row("minigame_distinct_frame_states", b_mg.get("distinct_frame_states"), o_mg.get("distinct_frame_states"), ""))
+        b_id_cnt = len(b_mg.get("input_deltas") or []) if ("input_deltas" in b_mg) else None
+        o_id_cnt = len(o_mg.get("input_deltas") or []) if ("input_deltas" in o_mg) else None
+        if (b_id_cnt is not None and b_id_cnt > 0) or (o_id_cnt is not None and o_id_cnt > 0):
+            rows.append(metric_row("minigame_input_deltas", b_id_cnt, o_id_cnt, ""))
+        if b_mg.get("pixel_changes") or o_mg.get("pixel_changes") or ("pixel_change" in b_mg) or ("pixel_change" in o_mg):
+            rows.append(
+                metric_row(
+                    "minigame_pixel_change",
+                    (1 if b_mg.get("pixel_change") else 0) if ("pixel_change" in b_mg or b_mg.get("pixel_changes")) else None,
+                    (1 if o_mg.get("pixel_change") else 0) if ("pixel_change" in o_mg or o_mg.get("pixel_changes")) else None,
+                    "",
+                )
+            )
         if "readback_all_zero" in b_mg or "readback_all_zero" in o_mg:
             rows.append(
                 metric_row(
@@ -5986,6 +5999,24 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             f"- minigame: `ok={b_mg.get('ok')}, ready_to_input_s={b_mg.get('ready_to_input_changed_s')}, diff_px={b_diff}, readback_all_zero={b_mg.get('readback_all_zero')}` -> "
             f"`ok={o_mg.get('ok')}, ready_to_input_s={o_mg.get('ready_to_input_changed_s')}, diff_px={o_diff}, readback_all_zero={o_mg.get('readback_all_zero')}`"
         )
+        if any(
+            d.get(k)
+            for d in (b_mg, o_mg)
+            for k in ("frame_states", "input_deltas", "pixel_changes", "pixel_change")
+        ):
+            def _fmt_mg_tel(d: dict[str, Any]) -> str:
+                fs = d.get("frame_states") or []
+                dfs = d.get("distinct_frame_states", len(dict.fromkeys(fs)))
+                ids = d.get("input_deltas") or []
+                pc = d.get("pixel_change")
+                pcs = d.get("pixel_changes") or []
+                return (
+                    f"frame_states={dfs}({','.join(fs) or 'none'}), "
+                    f"input_deltas={len(ids)}({','.join(ids) or 'none'}), "
+                    f"pixel_change={pc}({','.join(str(x) for x in pcs) or 'none'})"
+                )
+
+            lines.append(f"- minigame_telemetry: `{_fmt_mg_tel(b_mg)}` -> `{_fmt_mg_tel(o_mg)}`")
     we_comp = comp.get("wasm_errors")
     if isinstance(we_comp, dict):
         lines.append(
