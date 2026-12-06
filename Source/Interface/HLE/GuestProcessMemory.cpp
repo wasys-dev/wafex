@@ -87,7 +87,7 @@ int ReadGuestIovecs(uint64_t GuestIov, uint64_t Count, GuestIOVectorEntry* Entri
 
   const uint64_t IovEntrySize = 2 * IovWordSize;
   const uint64_t DescriptorBytes = Count * IovEntrySize;
-  if (!IsNumericallyValidGuestRange(GuestIov, DescriptorBytes, GuestAddressBits) || GuestIov > UINTPTR_MAX) {
+  if (GuestIov == 0 || !IsNumericallyValidGuestRange(GuestIov, DescriptorBytes, GuestAddressBits) || GuestIov > UINTPTR_MAX) {
     return EFAULT;
   }
 
@@ -137,6 +137,9 @@ bool IsSupportedPID(FEXCore::Core::CpuStateFrame* Frame, int32_t PID) {
   }
 
   auto* CurrentThread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+  if (CurrentThread == nullptr) {
+    return false;
+  }
   const uint32_t CurrentPID = CurrentThread->ThreadInfo.PID;
   if (CurrentPID == 0 || Frame->Thread->CTX == nullptr) {
     return false;

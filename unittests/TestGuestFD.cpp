@@ -336,6 +336,24 @@ int main() {
     assert(LandlockSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") !=
            std::string::npos);
     assert(LandlockSrc.find("errno = 0;") != std::string::npos);
+
+    // 21. GuestProcMaps, GuestProcessMemory, GuestVMSplice, and GuestFileAllocation guards.
+    const std::string ProcMapsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcMaps.cpp");
+    assert(ProcMapsSrc.find("if (DirFD < 0 || Frame == nullptr") != std::string::npos);
+    assert(ProcMapsSrc.find("if (FD < 0) {\n    return EBADF;") != std::string::npos);
+
+    const std::string ProcMemSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestProcessMemory.cpp");
+    assert(ProcMemSrc.find("GuestIov == 0 || !IsNumericallyValidGuestRange(GuestIov, DescriptorBytes, GuestAddressBits)") !=
+           std::string::npos);
+    assert(ProcMemSrc.find("if (CurrentThread == nullptr) {\n    return false;") != std::string::npos);
+
+    const std::string VMSpliceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestVMSplice.cpp");
+    assert(VMSpliceSrc.find("GuestIovecAddress == 0 || !IsGuestNumericRange(GuestIovecAddress, GuestDescriptorBytes, IovecFormat)") !=
+           std::string::npos);
+    assert(VMSpliceSrc.find("errno = 0;\n    const int FDFlags = ::fcntl(FD, F_GETFL);") != std::string::npos);
+
+    const std::string FallocateSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileAllocation.cpp");
+    assert(FallocateSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

@@ -154,7 +154,7 @@ bool SameDirectoryIdentity(const struct stat& A, const struct stat& B) noexcept 
 }
 
 bool IsCurrentProcDirectoryFD(FEXCore::Core::CpuStateFrame* Frame, int DirFD, std::uint64_t Flags) noexcept {
-  if (DirFD == AT_FDCWD || Frame == nullptr || Frame->Thread == nullptr || !IsSupportedFlags(Flags)) {
+  if (DirFD < 0 || Frame == nullptr || Frame->Thread == nullptr || !IsSupportedFlags(Flags)) {
     return false;
   }
 
@@ -226,9 +226,13 @@ bool IsCurrentProcDirectoryFD(FEXCore::Core::CpuStateFrame* Frame, int DirFD, st
 
 int ReadMappingPath(const FEXCore::CPU::WasmGuestFileSource& FileSource, std::string& Output) {
   static_assert(PATH_MAX > 0);
+  const int FD = FileSource.GetFileDescriptor();
+  if (FD < 0) {
+    return EBADF;
+  }
 
   char LinkPath[64];
-  const int LinkPathLength = std::snprintf(LinkPath, sizeof(LinkPath), "/proc/self/fd/%d", FileSource.GetFileDescriptor());
+  const int LinkPathLength = std::snprintf(LinkPath, sizeof(LinkPath), "/proc/self/fd/%d", FD);
   if (LinkPathLength < 0 || static_cast<std::size_t>(LinkPathLength) >= sizeof(LinkPath)) {
     return EOVERFLOW;
   }
