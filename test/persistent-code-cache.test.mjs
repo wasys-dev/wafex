@@ -2007,3 +2007,80 @@ test("PersistentCodeCache preserves exact bytesSaved, lazyMaterializations, and 
 
   await cache.close();
 });
+
+test("PersistentCodeCache Round 2 warm start at 26000 packed + 8192 compiledModules incurs zero redundant writes or rehydrates", async () => {
+  const N = 26000;
+  const MOD_N = 8192;
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const enc = new TextEncoder();
+  const rows = [];
+  let totalBytes = 16;
+  for (let i = 0; i < N; i++) {
+    const bytes = makeMod(i);
+    const hash = hashWasmBytes(bytes);
+    const hashBytes = enc.encode(hash);
+    rows.push({ hash, hashBytes, bytes });
+    totalBytes = (totalBytes + 12 + hashBytes.byteLength + bytes.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, N, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of rows) {
+    dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.bytes.byteLength, true);
+    off += 12;
+    u8.set(r.hashBytes, off);
+    off += r.hashBytes.byteLength;
+    u8.set(r.bytes, off);
+    off = (off + r.bytes.byteLength + 3) & ~3;
+  }
+  const compiledModules = rows.slice(0, MOD_N).map((r) => [r.hash, { precompiled: true }]);
+
+  let persistCalls = 0;
+  let hostCalls = 0;
+  const cache = createPersistentCodeCache({
+    compileModule: (bytes) => ({ compiled: true, len: bytes.byteLength }),
+    onPersist: () => {
+      persistCalls += 1;
+    },
+    hydrateFromHost: async () => {
+      hostCalls += 1;
+      return { sharedBuffer: sab, count: N, compiledModules };
+    },
+  });
+  await cache.ready;
+
+  const stReady = cache.getStats();
+  assert.equal(stReady.entries, N);
+  assert.equal(stReady.hydratedEntries, N);
+  assert.equal(stReady.evictions, 0);
+  assert.equal(stReady.hydrateDebug.modCount, MOD_N);
+
+  for (let i = 0; i < MOD_N; i++) {
+    cache.getOrCompile(rows[i].bytes);
+  }
+  for (let i = MOD_N; i < MOD_N + 100; i++) {
+    cache.getOrCompile(rows[i].bytes);
+  }
+  cache.flushSync();
+
+  const stAfter = cache.getStats();
+  assert.equal(stAfter.sharedModuleHits, MOD_N);
+  assert.equal(stAfter.lazyMaterializations, 100);
+  assert.equal(stAfter.misses, 0);
+  assert.equal(stAfter.rehydrateAttempts, 0);
+  assert.equal(persistCalls, 0);
+  assert.equal(hostCalls, 1);
+
+  await cache.close();
+});
