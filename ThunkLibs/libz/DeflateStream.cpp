@@ -500,6 +500,7 @@ uint64_t DeflateStreamParamsResult(uint64_t GuestStream, int Level, int Strategy
 
   std::lock_guard SessionLock {Session->Mutex};
   if (!Session->Active || Session->Ended || Session->Poisoned || Session->EndCalled ||
+      Session->Stream.state == Z_NULL ||
       GuestAllocate != Session->GuestDefaultAllocate || GuestFree != Session->GuestDefaultFree) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
   }
@@ -696,6 +697,7 @@ static int WithDeflateControlSession(uint64_t GuestStream, Operation Run) noexce
 
   std::lock_guard Lock {Session->Mutex};
   if (!Session->Active || Session->Ended || Session->EndCalled || Session->Poisoned ||
+      Session->Stream.state == Z_NULL ||
       GuestAllocate != Session->GuestDefaultAllocate || GuestFree != Session->GuestDefaultFree) {
     return Z_STREAM_ERROR;
   }
@@ -833,6 +835,7 @@ uint64_t DeflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
 
   std::lock_guard SessionLock {Session->Mutex};
   if (!Session->Active || Session->Ended || Session->Poisoned || Session->EndCalled ||
+      Session->Stream.state == Z_NULL ||
       GuestAllocate != Session->GuestDefaultAllocate || GuestFree != Session->GuestDefaultFree) {
     return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
   }
@@ -1216,6 +1219,9 @@ uint64_t DeflateStreamGetDictionaryResult(uint64_t GuestStream, uint64_t GuestDi
                                              GuestDictionaryLength == 0 ? Z_NULL : &DictionaryLength);
   if (Result != Z_OK) {
     return DeflateResult(Result, InflateMessagePreserve);
+  }
+  if (DictionaryLength > Dictionary.size()) {
+    return DeflateResult(Z_STREAM_ERROR, InflateMessagePreserve);
   }
   if (GuestDictionary != 0 && DictionaryLength != 0 &&
       !FEXWasmWriteThunkResult(GuestDictionary, Dictionary.data(), DictionaryLength)) {
