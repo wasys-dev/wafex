@@ -336,8 +336,6 @@ std::uint64_t MessageControl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
   const bool IPC64 = Direct || (GuestCommand & IPC64CommandBit) != 0;
   const std::int32_t Command = GuestCommand & ~IPC64CommandBit;
   const std::int32_t RawCommand = Direct ? GuestCommand : Command;
-  const void* GuestReadPointer = GuestPointer(GuestBuffer);
-  void* GuestWritePointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer));
 
   switch (Command) {
   case IPC_STAT:

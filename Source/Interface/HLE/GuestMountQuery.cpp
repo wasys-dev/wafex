@@ -159,8 +159,12 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestStatmount64(
     BytesToCopy = ReportedSize;
   }
 
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), HostBuffer, BytesToCopy);
-  return CopyError == 0 ? GuestResult : NegativeErrno(EFAULT);
+  if (BytesToCopy != 0 &&
+      (GuestBuffer == 0 ||
+       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), HostBuffer, BytesToCopy) != 0)) {
+    return NegativeErrno(EFAULT);
+  }
+  return GuestResult;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestListmount64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRequest,
@@ -217,6 +221,10 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestListmount64(FEXCore:
     return NegativeErrno(EIO);
   }
   const std::size_t BytesToCopy = static_cast<std::size_t>(Result) * sizeof(std::uint64_t);
-  const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestMountIDs)), Output, BytesToCopy);
-  return CopyError == 0 ? GuestResult : NegativeErrno(EFAULT);
+  if (BytesToCopy != 0 &&
+      (GuestMountIDs == 0 ||
+       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestMountIDs)), Output, BytesToCopy) != 0)) {
+    return NegativeErrno(EFAULT);
+  }
+  return GuestResult;
 }
