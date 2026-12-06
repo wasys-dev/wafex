@@ -184,6 +184,26 @@ int main() {
     assert(PosixTimerSrc.find("Address != 0") != std::string::npos);
     assert(PosixTimerSrc.find("if (TimerID < 0)") != std::string::npos);
     assert(PosixTimerSrc.find("ErrnoResult()") != std::string::npos);
+
+    // Verify ThunkArguments.cpp, UserPoll.cpp, WasmThunks.cpp, GuestTimerFD.cpp, and GuestThreadTID.cpp guards.
+    const std::string ThunkArgsSrc = ReadText("Source/Interface/HLE/ThunkArguments.cpp");
+    assert(ThunkArgsSrc.find("Size64 > std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
+    assert(ThunkArgsSrc.find("Offset > std::numeric_limits<uint64_t>::max() - GuestAddress") != std::string::npos);
+
+    const std::string UserPollSrc = ReadText("Source/Interface/HLE/UserPoll.cpp");
+    assert(UserPollSrc.find("FEXWasmUserPollCheckpoint") != std::string::npos);
+
+    const std::string WasmThunksSrc = ReadText("Source/Interface/HLE/WasmThunks.cpp");
+    assert(WasmThunksSrc.find("GuestPacket > std::numeric_limits<uint64_t>::max() - static_cast<uint64_t>(Size)") !=
+           std::string::npos);
+
+    const std::string TimerFDSrc = ReadText("Source/Interface/HLE/GuestTimerFD.cpp");
+    assert(TimerFDSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    assert(TimerFDSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string ThreadTIDSrc = ReadText("Source/Interface/HLE/GuestThreadTID.cpp");
+    assert(ThreadTIDSrc.find("ThreadObject->Thread != Frame->Thread") != std::string::npos);
+    assert(ThreadTIDSrc.find("sizeof(TID) > MaxAddress - GuestAddress") != std::string::npos);
   }
 
   return 0;
