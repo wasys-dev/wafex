@@ -198,10 +198,25 @@ export function createMultiWindowCompositor(options = {}) {
       return false;
     }
     win.presents += 1;
-    const srcBytes =
-      pixels.BYTES_PER_ELEMENT > 1
-        ? new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)
-        : pixels;
+    let srcBytes;
+    if (pixels.BYTES_PER_ELEMENT > 1) {
+      if (
+        win.srcBuffer === pixels.buffer &&
+        win.srcOffset === pixels.byteOffset &&
+        win.srcLen === pixels.byteLength &&
+        win.srcU8
+      ) {
+        srcBytes = win.srcU8;
+      } else {
+        srcBytes = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+        win.srcBuffer = pixels.buffer;
+        win.srcOffset = pixels.byteOffset;
+        win.srcLen = pixels.byteLength;
+        win.srcU8 = srcBytes;
+      }
+    } else {
+      srcBytes = pixels;
+    }
     const rowStart = y < 0 ? -y : 0;
     const rowEnd = Math.min(height, win.height - y);
     if (rowEnd > rowStart) {
@@ -286,6 +301,10 @@ export function createMultiWindowCompositor(options = {}) {
       win.wrapper.remove();
     }
     win.pixels = null;
+    win.srcBuffer = null;
+    win.srcOffset = -1;
+    win.srcLen = -1;
+    win.srcU8 = null;
     win.presenter = null;
     win.wrapper = null;
     win.titleBar = null;
