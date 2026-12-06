@@ -3813,6 +3813,56 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_markdown_report(rep)
         self.assertIn("- handle_syscall_faults (1): `tid=005c code=c0000005 ip=ffffffe8b68c addr=0xffffffe8b68c info1=0000000000000318 ret=c0000005`", md)
 
+    def test_explorer_startup_stage_breakdown(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 6.000s] DXVK_XWAYLAND_READY=1 elapsed=6.00s",
+                    "[+ 6.500s] DXVK_WINESERVER_READY=1 elapsed=0.50s",
+                    "[+ 40.000s] [EXPLORER] 0024:trace:explorer:start_rpcss",
+                    "[+ 160.000s] [EXPLORER] 0024:trace:explorer:initialize_display_settings",
+                    "[+ 205.000s] [EXPLORER] 0024:trace:explorer:manage_desktop desktop message loop starting",
+                    "[+ 206.500s] DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=200.00s",
+                ]
+            )
+        )
+        es = base_rep["explorer_stages"]
+        self.assertEqual(es["xwayland_s"], 6.0)
+        self.assertEqual(es["wineserver_s"], 0.5)
+        self.assertEqual(es["explorer_s"], 200.0)
+        self.assertEqual(es["explorer_reason"], "desktop-loop")
+        self.assertEqual(es["deltas_s"]["xwayland_to_wineserver"], 0.5)
+        self.assertEqual(es["deltas_s"]["wineserver_to_rpcss"], 33.5)
+        self.assertEqual(es["deltas_s"]["rpcss_to_display_settings"], 120.0)
+        self.assertEqual(es["deltas_s"]["display_settings_to_desktop_loop"], 45.0)
+        self.assertEqual(es["deltas_s"]["desktop_loop_to_explorer_ready"], 1.5)
+        self.assertEqual(es["deltas_s"]["wineserver_to_explorer_ready"], 200.0)
+
+        md = mod.format_markdown_report(base_rep)
+        self.assertIn("### Explorer Startup Stage Breakdown", md)
+        self.assertIn("wineserver->rpcss=`33.5`, rpcss->display_settings=`120.0`, display_settings->desktop_loop=`45.0`", md)
+
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 5.000s] DXVK_XWAYLAND_READY=1 elapsed=5.00s",
+                    "[+ 5.200s] DXVK_WINESERVER_READY=1 elapsed=0.20s",
+                    "[+ 20.200s] [EXPLORER] 0024:trace:explorer:start_rpcss",
+                    "[+ 60.200s] [EXPLORER] 0024:trace:explorer:initialize_display_settings",
+                    "[+ 80.200s] [EXPLORER] 0024:trace:explorer:manage_desktop desktop message loop starting",
+                    "[+ 80.500s] DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=75.30s",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_rpcss_s"]["baseline"], 33.5)
+        self.assertEqual(rows["explorer_rpcss_s"]["optimized"], 15.0)
+        self.assertEqual(rows["explorer_display_settings_s"]["baseline"], 120.0)
+        self.assertEqual(rows["explorer_display_settings_s"]["optimized"], 40.0)
+        self.assertEqual(rows["explorer_desktop_loop_s"]["baseline"], 45.0)
+        self.assertEqual(rows["explorer_desktop_loop_s"]["optimized"], 20.0)
+
 
 if __name__ == "__main__":
     unittest.main()

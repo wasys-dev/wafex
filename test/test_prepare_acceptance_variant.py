@@ -1228,6 +1228,61 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertIn(b"WOW64_D3D11_STAGE=thread_diag ok=", cat_pe.stdout)
 
+    def test_fast_boot_sets_usexvidmode_n_and_preseeds_update_timestamp_from_wine_inf(self) -> None:
+        import os
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d9-triangle\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                '[Software\\\\Wine\\\\Drivers] 1796350525\n"Graphics"="x11"\n',
+                encoding="utf-8",
+            )
+            wine_inf = seed_dir / "usr/share/wine/wine.inf"
+            wine_inf.parent.mkdir(parents=True, exist_ok=True)
+            wine_inf.write_text("[Version]\nSignature=\"$Chicago$\"\n", encoding="utf-8")
+            fixed_mtime = 1700000123
+            os.utime(wine_inf, (fixed_mtime, fixed_mtime))
+
+            base_img = td_p / "base_inf.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out_img = td_p / "fast_inf.ext4"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_ts = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/.update-timestamp", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cat_ts.stdout.strip(), str(fixed_mtime))
+            cat_reg = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"UseXVidMode"="N"', cat_reg.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1595,6 +1595,22 @@ def evaluate_acceptance(
                 all_gpu_errors.append(s_ge)
     if all_gpu_errors:
         summary["gpu_errors"] = all_gpu_errors
+    all_syscall_faults = extract_handle_syscall_fault_lines(
+        "\n".join(
+            [
+                str(payload.get("console_text") or ""),
+                str(payload.get("log_text") or ""),
+                *[
+                    f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
+                    for r in (rounds if isinstance(rounds, list) else [])
+                    if isinstance(r, dict)
+                ],
+                *[str(rs.get("console_text") or "") for rs in round_summaries if isinstance(rs, dict)],
+            ]
+        )
+    )
+    if all_syscall_faults:
+        summary["handle_syscall_faults"] = all_syscall_faults
     all_present_px: list[object] = []
     if isinstance(payload.get("gpu_present_pixel_samples"), list):
         all_present_px.extend(payload["gpu_present_pixel_samples"])
@@ -1686,6 +1702,9 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
     gpu_errs = summary.get("gpu_errors")
     if isinstance(gpu_errs, list) and len(gpu_errs) > 0:
         header += f" gpu_errors={len(gpu_errs)}"
+    sc_faults = summary.get("handle_syscall_faults")
+    if isinstance(sc_faults, list) and len(sc_faults) > 0:
+        header += f" syscall_faults={len(sc_faults)}"
     td = summary.get("timing_delta")
     if isinstance(td, dict) and td.get("app_s_delta") is not None:
         header += f" app_delta={td['app_s_delta']}s"
@@ -2811,6 +2830,22 @@ def extract_startup_split_summary(text: str, payload: dict[str, object] | None =
 _FEX_COMPILE_FAIL_RE = re.compile(r"\[fex-compile-fail\]\s+(.*)")
 
 
+def extract_handle_syscall_fault_lines(text: str, limit: int = 32) -> list[str]:
+    """Extract deduplicated Wine handle_syscall_fault lines from guest output."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw_ln in text.splitlines():
+        if "handle_syscall_fault" not in raw_ln:
+            continue
+        cleaned = re.sub(r"^(?:Round\s+\d+:\s*)?(?:\[APP\]\s*)?", "", raw_ln.strip()).strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def extract_wow64_probe_summary(
     text: str,
     payload: dict[str, object] | None = None,
@@ -2928,6 +2963,7 @@ def extract_wow64_probe_summary(
         "markers": sorted(found),
         "fail_markers": fail_markers,
         "seh_failures": seh_failures,
+        "syscall_faults": extract_handle_syscall_fault_lines(text),
         "compile_fail_count": len(compile_fails),
         "compile_fails": compile_fails,
     }
