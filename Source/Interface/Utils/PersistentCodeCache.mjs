@@ -915,6 +915,8 @@ export function createPersistentCodeCache({
   let rehydrateStartedAt = 0;
   let rehydrateAttempts = 0;
   let rehydrateHits = 0;
+  let consecutiveZeroHitRehydrates = 0;
+  const MAX_CONSECUTIVE_ZERO_HIT_REHYDRATES = 8;
 
   function applyHostResult(hostResult) {
     if (!hostResult || closed) return 0;
@@ -947,7 +949,13 @@ export function createPersistentCodeCache({
     ) {
       return;
     }
-    const atCheckpoint = misses === 32 || misses === 128 || (misses >= 256 && (misses & 255) === 0);
+    if (consecutiveZeroHitRehydrates >= MAX_CONSECUTIVE_ZERO_HIT_REHYDRATES) {
+      rehydratePending = false;
+      return;
+    }
+    const backoffShift = consecutiveZeroHitRehydrates >= 5 ? consecutiveZeroHitRehydrates - 4 : 0;
+    const missStep = 256 << backoffShift;
+    const atCheckpoint = misses === 32 || misses === 128 || (misses >= 256 && (misses & (missStep - 1)) === 0);
     if (!atCheckpoint && !rehydratePending) return;
     const needsMoreHydration =
       hydrateDebug.skipReason === "all_early_keys" ||
@@ -982,14 +990,23 @@ export function createPersistentCodeCache({
     };
     void Promise.resolve()
       .then(() => hydrateFromHost(rehydrateInfo))
-      .then((res) => {
-        if (!closed) {
-          if (applyHostResult(res) > 0) {
-            rehydrateHits += 1;
+      .then(
+        (res) => {
+          if (!closed) {
+            if (applyHostResult(res) > 0) {
+              rehydrateHits += 1;
+              consecutiveZeroHitRehydrates = 0;
+            } else {
+              consecutiveZeroHitRehydrates += 1;
+            }
           }
-        }
-      })
-      .catch(() => {})
+        },
+        () => {
+          if (!closed) {
+            consecutiveZeroHitRehydrates += 1;
+          }
+        },
+      )
       .finally(() => {
         if (rehydrateGen === gen) {
           rehydrateInFlight = false;
@@ -1756,6 +1773,7 @@ export function createPersistentCodeCache({
     totalHashMs = 0;
     rehydrateAttempts = 0;
     rehydrateHits = 0;
+    consecutiveZeroHitRehydrates = 0;
     rehydrateInFlight = false;
     rehydratePending = false;
     rehydrateGen += 1;

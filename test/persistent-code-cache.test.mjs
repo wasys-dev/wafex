@@ -1796,3 +1796,89 @@ test("PersistentCodeCache sets rehydratePending for hydratedEntries<=512 after m
 
   await cache.close();
 });
+
+test("PersistentCodeCache backs off and stops redundant zero-hit rehydrate attempts under persistent all_early_keys", async () => {
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const packRows = (rows) => {
+    const enc = new TextEncoder();
+    const encoded = rows.map((r) => ({ hashBytes: enc.encode(r.hash), bytes: r.bytes }));
+    let totalBytes = 16;
+    for (const r of encoded) {
+      totalBytes = (totalBytes + 12 + r.hashBytes.byteLength + r.bytes.byteLength + 3) & ~3;
+    }
+    const sab = new SharedArrayBuffer(totalBytes);
+    const dv = new DataView(sab);
+    const u8 = new Uint8Array(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, encoded.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of encoded) {
+      dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, r.bytes.byteLength, true);
+      off += 12;
+      u8.set(r.hashBytes, off);
+      off += r.hashBytes.byteLength;
+      u8.set(r.bytes, off);
+      off = (off + r.bytes.byteLength + 3) & ~3;
+    }
+    return sab;
+  };
+  const earlyMods = Array.from({ length: 128 }, (_, i) => makeMod(10000 + i));
+  const earlyPacked = packRows(earlyMods.map((b) => ({ hash: hashWasmBytes(b), bytes: b })));
+
+  let hostCalls = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 8192,
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    hydrateFromHost: async () => {
+      hostCalls += 1;
+      return { sharedBuffer: earlyPacked, count: 128 };
+    },
+  });
+
+  // Populate all 128 early keys before ready settles -> skipReason="all_early_keys"
+  for (const b of earlyMods) {
+    cache.getOrCompile(b);
+  }
+  await cache.ready;
+  assert.equal(cache.getStats().hydrateDebug.skipReason, "all_early_keys");
+
+  let nextMissTag = 1;
+  const runMisses = async (targetMisses) => {
+    while (cache.getStats().misses < targetMisses) {
+      cache.getOrCompile(makeMod(nextMissTag++));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+
+  // Attempts 1..5 at 129, 257, 513, 769, 1025 (with 1280 queuing rehydratePending),
+  // then exponential backoff: 1281 (6, 1536 queues pending at step=512), 1537 (7, 1792 skipped at step=1024),
+  // 2048 (8, step=1024), and stopped at >= 8 consecutive zero-hit attempts.
+  for (const m of [256, 512, 768, 1024, 1280]) {
+    await runMisses(m);
+  }
+  assert.equal(cache.getStats().rehydrateAttempts, 5);
+
+  await runMisses(1536);
+  assert.equal(cache.getStats().rehydrateAttempts, 6);
+  await runMisses(1792);
+  assert.equal(cache.getStats().rehydrateAttempts, 7);
+
+  for (const m of [2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840]) {
+    await runMisses(m);
+  }
+  assert.equal(cache.getStats().rehydrateAttempts, 8);
+
+  // Past 8 consecutive zero-hit attempts, rehydration stops completely.
+  for (const m of [4096, 5120, 6144, 8192]) {
+    await runMisses(m);
+  }
+  assert.equal(cache.getStats().rehydrateAttempts, 8);
+  assert.equal(cache.getStats().rehydrateHits, 0);
+  assert.equal(hostCalls, 9); // 1 initial + 8 rehydrate attempts
+
+  await cache.close();
+});
