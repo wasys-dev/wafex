@@ -476,10 +476,12 @@ test("cleanup_children_and_sockets skips usleep for already-reaped children and 
   assert.doesNotMatch(src, /wineserver\s+-k/);
 });
 
-test("dxvk-guest-runner.c logs DXVK_MEMINFO on clean wow64-probe exit and non-zero exits", () => {
+test("dxvk-guest-runner.c logs DXVK_MEMINFO on clean wow64-probe / d3d11-minigame exit and non-zero exits", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(
     src,
-    /if \(app_status < 0\)\s*\{\s*dump_oom_diagnostics\(\);\s*\}\s*else if \(strcmp\(profile->name, "wow64-probe"\) == 0 \|\| app_status > 0\)\s*\{\s*log_meminfo_line\("DXVK_MEMINFO"\);\s*\}/,
+    /if \(app_status < 0\)\s*\{\s*dump_oom_diagnostics\(\);\s*\}\s*else if \(strcmp\(profile->name, "wow64-probe"\) == 0 \|\|\s*strcmp\(profile->name, "d3d11-minigame"\) == 0 \|\|\s*app_status > 0\)\s*\{\s*log_meminfo_line\("DXVK_MEMINFO"\);\s*\}/,
   );
+  assert.match(src, /if \(g_swapchain_marker && strstr\(line, g_swapchain_marker\)\) g_saw_swapchain = 1;/);
+  assert.match(src, /if \(g_done_marker && strstr\(line, g_done_marker\)\) g_saw_present_frames_ok = 1;/);
 });

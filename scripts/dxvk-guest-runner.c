@@ -1869,7 +1869,9 @@ int main(void) {
       log_line("DXVK_APP_EXIT=%d elapsed=%ds raw_st=0x%x", app_status, elapsed, (unsigned int)st);
       if (app_status < 0) {
         dump_oom_diagnostics();
-      } else if (strcmp(profile->name, "wow64-probe") == 0 || app_status > 0) {
+      } else if (strcmp(profile->name, "wow64-probe") == 0 ||
+                 strcmp(profile->name, "d3d11-minigame") == 0 ||
+                 app_status > 0) {
         log_meminfo_line("DXVK_MEMINFO");
       }
       break;
