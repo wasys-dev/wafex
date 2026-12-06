@@ -31,6 +31,9 @@
 namespace FEXCore::Context {
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
 bool ContextImpl::WasmThreadRuntime::ResetAfterFork(ContextImpl& Context, Core::InternalThreadState* Thread) {
+  if (!Thread || !Thread->LookupCache || !Thread->CPUBackend) {
+    return false;
+  }
   std::shared_ptr<WasmThreadRuntime> Runtime;
   {
     std::scoped_lock Lock {Context.CodeBufferListLock};
@@ -69,7 +72,7 @@ CPU::WasmGuestAddressSpace& ContextImpl::GetWasmAddressSpace() {
 }
 
 CPU::CodeManager& ContextImpl::GetWasmCodeManager(Core::InternalThreadState* Thread) {
-  if (!Thread || Thread->CTX != this) {
+  if (!Thread || !Thread->CurrentFrame || Thread->CTX != this) {
     ERROR_AND_DIE_FMT("Invalid Wasm code manager owner");
   }
 
@@ -98,6 +101,9 @@ CPU::CodeManager& ContextImpl::GetWasmCodeManager(Core::InternalThreadState* Thr
 }
 
 std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
+  if (!Frame || !Frame->Thread || !Frame->Thread->LookupCache || !Frame->Thread->FrontendDecoder || !SyscallHandler) {
+    return std::nullopt;
+  }
   auto* Thread = Frame->Thread;
   GuestRIP = FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, Config.Is64BitMode, GuestRIP);
   SyscallHandler->PreCompile();
@@ -228,17 +234,18 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
 
   fextl::vector<uint64_t> CodePages;
   if (Result.NeedsAddGuestCodeRanges) {
-    const auto* BlockInfo = Thread->FrontendDecoder->GetDecodedBlockInfo();
-    CodePages.assign(BlockInfo->CodePages.begin(), BlockInfo->CodePages.end());
-    fextl::vector<uint64_t> CacheEntryPoints;
-    CacheEntryPoints.reserve(BlockInfo->EntryPoints.size());
-    for (const uint64_t EntryPoint : BlockInfo->EntryPoints) {
-      CacheEntryPoints.push_back(FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, EntryPoint));
-    }
-    for (auto CodePage : BlockInfo->CodePages) {
-      if (Thread->LookupCache->AddBlockExecutableRange(Thread, CacheEntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE)) {
-        if (!HostFeatures.SupportsCodeByteValidation) {
-          SyscallHandler->MarkGuestExecutableRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+    if (const auto* BlockInfo = Thread->FrontendDecoder->GetDecodedBlockInfo()) {
+      CodePages.assign(BlockInfo->CodePages.begin(), BlockInfo->CodePages.end());
+      fextl::vector<uint64_t> CacheEntryPoints;
+      CacheEntryPoints.reserve(BlockInfo->EntryPoints.size());
+      for (const uint64_t EntryPoint : BlockInfo->EntryPoints) {
+        CacheEntryPoints.push_back(FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, EntryPoint));
+      }
+      for (auto CodePage : BlockInfo->CodePages) {
+        if (Thread->LookupCache->AddBlockExecutableRange(Thread, CacheEntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE)) {
+          if (!HostFeatures.SupportsCodeByteValidation) {
+            SyscallHandler->MarkGuestExecutableRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+          }
         }
       }
     }
