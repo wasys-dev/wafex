@@ -96,7 +96,7 @@ int DuplicateWritableRegularFileFD(int FD, bool* OutDirectIO = nullptr) noexcept
     *OutDirectIO = false;
   }
   struct stat OriginalStatus {};
-  if (::fstat(FD, &OriginalStatus) != 0 || !S_ISREG(OriginalStatus.st_mode)) {
+  if (FD < 0 || ::fstat(FD, &OriginalStatus) != 0 || !S_ISREG(OriginalStatus.st_mode)) {
     return -1;
   }
 
@@ -384,14 +384,18 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
+  errno = 0;
   const ssize_t Result = HostReadOperation(ReadFD, Buffer, Amount);
   if (Result < 0) {
-    return ErrorResult(errno);
+    const int HostError = errno;
+    return ErrorResult(HostError != 0 ? HostError : EIO);
   }
   if (static_cast<uint64_t>(Result) > Amount) {
     return ErrorResult(EIO);
   }
-  if (Result != 0 && FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Buffer, static_cast<std::size_t>(Result)) != 0) {
+  if (Result != 0 &&
+      (Address == 0 || Address > UINTPTR_MAX || static_cast<std::size_t>(Result) > UINTPTR_MAX - Address ||
+       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Buffer, static_cast<std::size_t>(Result)) != 0)) {
     return ErrorResult(EFAULT);
   }
   return static_cast<uint64_t>(Result);
@@ -512,10 +516,11 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   bool CopiedToStack = false;
   if (Amount != 0) {
-    if (Amount <= sizeof(StackBuffer) && Address <= UINTPTR_MAX &&
+    if (Amount <= sizeof(StackBuffer) && Address != 0 && Address <= UINTPTR_MAX && Amount <= UINTPTR_MAX - Address &&
         FEXWasmCopyFromUser(StackBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) == 0) {
       CopiedToStack = true;
-    } else if (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
+    } else if (Address == 0 || Address > UINTPTR_MAX || Amount > UINTPTR_MAX - Address ||
+               FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
       if (Address > UINTPTR_MAX ||
           !IsUnmappedGrowDownGuestRange(Frame, Address, Amount, FEXCore::CPU::WasmGuestAddressSpace::Read)) {
         return ErrorResult(EFAULT);
@@ -560,7 +565,8 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
       if (Buffer != StackBuffer) {
         std::memmove(Buffer, StackBuffer, Amount);
       }
-    } else if (FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+    } else if (Address == 0 || Address > UINTPTR_MAX || Amount > UINTPTR_MAX - Address ||
+               FEXWasmCopyFromUser(Buffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
       return ErrorResult(EFAULT);
     }
   }
@@ -668,14 +674,17 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
 
   alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   bool CopiedToStack = false;
-  if (Amount <= sizeof(StackBuffer)) {
-    if (Address > UINTPTR_MAX ||
-        FEXWasmCopyFromUser(StackBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+  if (Amount != 0) {
+    if (Amount <= sizeof(StackBuffer)) {
+      if (Address == 0 || Address > UINTPTR_MAX || Amount > UINTPTR_MAX - Address ||
+          FEXWasmCopyFromUser(StackBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), Amount) != 0) {
+        return ErrorResult(EFAULT);
+      }
+      CopiedToStack = true;
+    } else if (Address == 0 || Address > UINTPTR_MAX || Amount > UINTPTR_MAX - Address ||
+               FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
       return ErrorResult(EFAULT);
     }
-    CopiedToStack = true;
-  } else if (Address > UINTPTR_MAX || FEXCore::CPU::ValidateWasmCopyFromGuestRange(Frame, Address, Amount) != 0) {
-    return ErrorResult(EFAULT);
   }
 
   std::byte DummyBuffer {};

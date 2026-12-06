@@ -113,7 +113,7 @@ int DuplicateHostFD(int FD) noexcept {
 
 int DuplicateWritableRegularFileFD(int FD, std::optional<bool>* OutKnownDirectIO = nullptr) noexcept {
   struct stat OriginalStatus {};
-  if (::fstat(FD, &OriginalStatus) != 0) {
+  if (FD < 0 || ::fstat(FD, &OriginalStatus) != 0) {
     return -1;
   }
   if (!S_ISREG(OriginalStatus.st_mode)) {
@@ -177,6 +177,7 @@ ssize_t HostVectorIO(int FD, iovec* Vectors, int Count, bool IsRead, bool IsPosi
                                           static_cast<unsigned long>(Count), PositionLow, 0UL,
                                           static_cast<unsigned long>(Flags)));
   }
+  errno = 0;
   if (!IsPositioned) {
     return IsRead ? ::readv(FD, Vectors, Count) : ::writev(FD, Vectors, Count);
   }
@@ -596,7 +597,8 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   if (GuestWordBits == 32) {
     DescriptorAddress = static_cast<uint32_t>(DescriptorAddress);
   }
-  if (!IsNumericallyValidGuestRange(DescriptorAddress, DescriptorBytes, GuestWordBits) || DescriptorAddress > UINTPTR_MAX ||
+  if (!IsNumericallyValidGuestRange(DescriptorAddress, DescriptorBytes, GuestWordBits) || DescriptorAddress == 0 ||
+      DescriptorAddress > UINTPTR_MAX || DescriptorBytes > UINTPTR_MAX - DescriptorAddress ||
       FEXWasmCopyFromUser(RawDescriptors, reinterpret_cast<const void*>(static_cast<uintptr_t>(DescriptorAddress)),
                           DescriptorBytes) != 0) {
     return ErrorResult(EFAULT);
@@ -751,7 +753,8 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
       const std::size_t CopyLength = static_cast<std::size_t>(
           BytesRemaining < Entry.SelectedLength ? BytesRemaining : Entry.SelectedLength);
       if (CopyLength != 0) {
-        if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Entry.Base)), PayloadBase + PayloadOffset,
+        if (Entry.Base == 0 || Entry.Base > UINTPTR_MAX || CopyLength > UINTPTR_MAX - Entry.Base ||
+            FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Entry.Base)), PayloadBase + PayloadOffset,
                               CopyLength) != 0) {
           return ErrorResult(EFAULT);
         }
