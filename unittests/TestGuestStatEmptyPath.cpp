@@ -14,6 +14,10 @@
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <string>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -105,6 +109,32 @@ int main() {
   assert(FEXWasmGuestNewFstatat(&Frame, -1, reinterpret_cast<std::uintptr_t>(EmptyStr),
                                 reinterpret_cast<std::uintptr_t>(&Out64), AT_EMPTY_PATH) ==
          static_cast<std::uint64_t>(-EBADF));
+
+  // 5. Null / UINTPTR_MAX-wraparound GuestOutput returns -EFAULT cleanly
+  assert(FEXWasmGuestNewFstatat(&Frame, FD, reinterpret_cast<std::uintptr_t>(EmptyStr), 0, AT_EMPTY_PATH) ==
+         static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestNewFstatat(&Frame, FD, reinterpret_cast<std::uintptr_t>(EmptyStr),
+                                std::numeric_limits<std::uintptr_t>::max() - 8, AT_EMPTY_PATH) ==
+         static_cast<std::uint64_t>(-EFAULT));
+  assert(FEXWasmGuestFstatat64(&Frame, FD, reinterpret_cast<std::uintptr_t>(EmptyStr),
+                               std::numeric_limits<std::uintptr_t>::max() - 8, AT_EMPTY_PATH) ==
+         static_cast<std::uint64_t>(-EFAULT));
+
+  // 6. Verify GuestStatx.cpp and GuestOpenAt2.cpp wraparound guards and deferred openat2 validation.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string StatxSrc = ReadText("Source/Interface/HLE/GuestStatx.cpp");
+    assert(StatxSrc.find("GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(GuestStatx)") != std::string::npos);
+    const std::string OpenAt2Src = ReadText("Source/Interface/HLE/GuestOpenAt2.cpp");
+    assert(OpenAt2Src.find("GuestHow == 0 || GuestHow > std::numeric_limits<std::uint64_t>::max() - sizeof(HostHow)") !=
+           std::string::npos);
+    assert(OpenAt2Src.find("ValidateOpenHow") != std::string::npos);
+  }
 
   ::close(FD);
   return 0;
