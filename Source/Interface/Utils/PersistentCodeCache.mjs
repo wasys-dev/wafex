@@ -289,7 +289,7 @@ const DEFAULT_COMPILE_MODULE = (bytes) => new WebAssembly.Module(bytes);
 export function createPersistentCodeCache({
   dbName = "fex-code-cache-v1",
   abiKey = "",
-  maxEntries = 32768,
+  maxEntries = 40960,
   maxTotalBytes = Infinity,
   maxPendingWrites = undefined,
   maxPendingBytes = undefined,
@@ -328,7 +328,7 @@ export function createPersistentCodeCache({
       ? Math.floor(maxPendingBytes)
       : Number.isFinite(byteCap)
         ? byteCap
-        : 256 * 1024 * 1024;
+        : 320 * 1024 * 1024;
   const expectedAbiKey = abiKey ? String(abiKey) : "";
   const mem = new Map();
   const emittedCompiledHashes = typeof onModuleCompiled === "function" ? new Set() : null;
@@ -421,7 +421,7 @@ export function createPersistentCodeCache({
     typeof batchFlushMs === "number" && Number.isFinite(batchFlushMs) && batchFlushMs >= 0
       ? batchFlushMs
       : 16;
-  const MAX_PERSISTED_HASHES = 32768;
+  const MAX_PERSISTED_HASHES = 40960;
   const pendingWrites = new Set();
   const queuedWrites = new Map();
   const persistedHashes = new Set();
