@@ -1096,6 +1096,21 @@ std::uint64_t FEXWasmPositionedWriteStableFile(FEXCore::Core::CpuStateFrame* Fra
       return ErrorResult(EOVERFLOW);
     }
 
+    bool HasMatchingInode {};
+    {
+      FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+      HasMatchingInode = AddressSpace->HasRegularFileMappingForInodeLocked(
+        static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), MemoryGuard);
+    }
+    if (!HasMatchingInode) {
+      errno = 0;
+      const ssize_t Result = Operation(StableFD, Opaque);
+      if (Result < 0) {
+        return HostErrorResult();
+      }
+      return static_cast<std::uint64_t>(Result) <= Write.Length ? static_cast<std::uint64_t>(Result) : ErrorResult(EIO);
+    }
+
     const int CaptureResult = AddressSpace->CaptureMappings(CurrentMappings);
     if (CaptureResult != 0) {
       return ErrorResult(ErrorFromNegativeResult(CaptureResult));
@@ -1419,6 +1434,18 @@ static std::uint64_t UnpositionedWriteStableFile(
       return CallOperationOnce();
     }
     OldSize = static_cast<std::uint64_t>(FileStatus.st_size);
+
+    if (Prepare == nullptr) {
+      bool HasMatchingInode {};
+      {
+        FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+        HasMatchingInode = AddressSpace->HasRegularFileMappingForInodeLocked(
+          static_cast<std::uint64_t>(FileStatus.st_dev), static_cast<std::uint64_t>(FileStatus.st_ino), MemoryGuard);
+      }
+      if (!HasMatchingInode) {
+        return CallOperationOnce();
+      }
+    }
 
     const int CaptureResult = AddressSpace->CaptureMappings(CurrentMappings);
     if (CaptureResult != 0) {
