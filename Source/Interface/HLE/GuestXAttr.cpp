@@ -105,9 +105,6 @@ uint64_t PathGetXAttr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
   if (NameError != 0) {
     return ErrorResult(NameError);
   }
-  if (FD < 0) {
-    return ErrorResult(EBADF);
-  }
 
   return ReadXAttr(Frame, GuestValue, Size, XATTR_SIZE_MAX,
                    [&Operation, Manager, &HostPath, &HostName](void* Buffer, std::size_t Amount) {
@@ -147,9 +144,6 @@ uint64_t FDGetXAttr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestN
   const int NameError = CopyGuestXAttrName(Frame, GuestName, HostName);
   if (NameError != 0) {
     return ErrorResult(NameError);
-  }
-  if (FD < 0) {
-    return ErrorResult(EBADF);
   }
 
   return ReadXAttr(Frame, GuestValue, Size, XATTR_SIZE_MAX,

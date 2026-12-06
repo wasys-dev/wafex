@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <sys/sysinfo.h>
 #include <sys/times.h>
 
@@ -206,6 +207,13 @@ GuestTms64 FromHost(const struct tms& Host) noexcept {
 }
 
 bool CopyToGuest(std::uint64_t Address, const void* Source, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() ||
+      Size > std::numeric_limits<std::uintptr_t>::max() - Address) {
+    return false;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Source, Size) == 0;
 }
 } // namespace

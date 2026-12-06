@@ -688,6 +688,25 @@ int main() {
 
     const std::string ShmMapSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSharedMemoryMapping.cpp");
     assert(ShmMapSrc.find("(GuestAddress & GuestPageMask) != 0") != std::string::npos);
+
+    // 31. GuestScheduler, GuestSchedulerAttributes, GuestResource, and GuestSystemInfo guards.
+    const std::string SchedSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestScheduler.cpp");
+    assert(SchedSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Priority)") !=
+           std::string::npos);
+    assert(SchedSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string SchedAttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSchedulerAttributes.cpp");
+    assert(SchedAttrSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<uintptr_t>::max()") != std::string::npos);
+    assert(SchedAttrSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string ResourceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestResource.cpp");
+    assert(ResourceSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Value)") !=
+           std::string::npos);
+    assert(ResourceSrc.find("CaptureSyscallError()") != std::string::npos);
+
+    const std::string SysInfoSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSystemInfo.cpp");
+    assert(SysInfoSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
+    assert(SysInfoSrc.find("errno = 0;") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

@@ -65,10 +65,24 @@ uint64_t ErrorResult(int Error) noexcept {
 }
 
 bool CopyFromGuest(uint64_t GuestAddress, void* Destination, size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  if (GuestAddress == 0 || GuestAddress > std::numeric_limits<uintptr_t>::max() ||
+      Size > std::numeric_limits<uintptr_t>::max() - GuestAddress) {
+    return false;
+  }
   return FEXWasmCopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(uint64_t GuestAddress, const void* Source, size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  if (GuestAddress == 0 || GuestAddress > std::numeric_limits<uintptr_t>::max() ||
+      Size > std::numeric_limits<uintptr_t>::max() - GuestAddress) {
+    return false;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Source, Size) == 0;
 }
 
@@ -192,6 +206,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedSetattr64(FEXCore::C
   // The host syscall must see a complete owned structure regardless of the
   // guest's older or newer advertised size.
   Attr.Size = sizeof(Attr);
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(static_cast<long>(SYS_sched_setattr), static_cast<long>(PID),
                          static_cast<long>(reinterpret_cast<uintptr_t>(&Attr)), static_cast<long>(Flags));
@@ -218,6 +233,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSchedGetattr64(FEXCore::C
   Attr.Size = sizeof(Attr);
   // Always ask the kernel for exactly our owned wire size. Passing the guest
   // size here could make copy_struct_to_user clear past this local object.
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(static_cast<long>(SYS_sched_getattr), static_cast<long>(PID),
                          static_cast<long>(reinterpret_cast<uintptr_t>(&Attr)), static_cast<long>(sizeof(Attr)),

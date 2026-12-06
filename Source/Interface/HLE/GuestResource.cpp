@@ -121,11 +121,22 @@ std::uint64_t ErrorResult(int Error) noexcept {
 }
 
 int CopyRlimitFromGuest(std::uint64_t Address, struct rlimit* Value) noexcept {
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Value)) {
+    return EFAULT;
+  }
   return FEXWasmCopyFromUser(Value, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)), sizeof(*Value));
 }
 
 int CopyRlimitToGuest(std::uint64_t Address, const struct rlimit* Value) noexcept {
+  if (Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max() - sizeof(*Value)) {
+    return EFAULT;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value));
+}
+
+std::uint64_t CaptureSyscallError() noexcept {
+  const int Error = errno;
+  return ErrorResult(Error != 0 ? Error : EIO);
 }
 
 std::int32_t NarrowSigned32(std::int64_t Value) noexcept {
@@ -140,10 +151,14 @@ std::uint64_t GetRlimit32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Res
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct rlimit HostRlimit {};
+  errno = 0;
   if (::syscall(static_cast<long>(SYS_prlimit64), 0L, static_cast<long>(Resource), 0L,
                 static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostRlimit)), 0L, 0L) == -1) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return CaptureSyscallError();
+  }
+
+  if (GuestAddress == 0 || static_cast<std::uint64_t>(GuestAddress) > std::numeric_limits<std::uintptr_t>::max() - sizeof(GuestRlimit32)) {
+    return ErrorResult(EFAULT);
   }
 
   const GuestRlimit32 GuestRlimit {
@@ -184,10 +199,10 @@ FEXWasmGuestGetrlimit(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Resourc
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct rlimit HostRlimit {};
+  errno = 0;
   if (FEXWasm::HostSyscall(SYS_prlimit64, 0L, static_cast<long>(Resource), 0L,
                            static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostRlimit))) == -1) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return CaptureSyscallError();
   }
   const int CopyError = CopyRlimitToGuest(GuestRlimit, &HostRlimit);
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
@@ -216,10 +231,10 @@ FEXWasmGuestSetrlimit(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Resourc
     return ErrorResult(CopyError);
   }
 
+  errno = 0;
   if (FEXWasm::HostSyscall(SYS_prlimit64, 0L, static_cast<long>(Resource),
                            static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostRlimit)), 0L) == -1) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return CaptureSyscallError();
   }
   return 0;
 }
@@ -231,6 +246,9 @@ FEXWasmGuestSetRlimit32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Resou
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
+  if (GuestRlimit == 0 || static_cast<std::uint64_t>(GuestRlimit) > std::numeric_limits<std::uintptr_t>::max() - sizeof(GuestRlimit32)) {
+    return ErrorResult(EFAULT);
+  }
   GuestRlimit32 CompatRlimit {};
   const int CopyError = FEXWasmCopyFromUser(&CompatRlimit, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestRlimit)),
                                             sizeof(CompatRlimit));
@@ -241,10 +259,10 @@ FEXWasmGuestSetRlimit32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t Resou
   struct rlimit HostRlimit {};
   HostRlimit.rlim_cur = CompatRlimit.Current == std::numeric_limits<std::uint32_t>::max() ? RLIM_INFINITY : CompatRlimit.Current;
   HostRlimit.rlim_max = CompatRlimit.Maximum == std::numeric_limits<std::uint32_t>::max() ? RLIM_INFINITY : CompatRlimit.Maximum;
+  errno = 0;
   if (::syscall(static_cast<long>(SYS_prlimit64), 0L, static_cast<long>(Resource),
                 static_cast<long>(reinterpret_cast<std::uintptr_t>(&HostRlimit)), 0L, 0L, 0L) == -1) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return CaptureSyscallError();
   }
   return 0;
 }
@@ -267,11 +285,11 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestPrlimit64(
 
   const auto* NewRlimit = GuestNewRlimit == 0 ? static_cast<const struct rlimit*>(nullptr) : &HostNewRlimit;
   auto* OldRlimit = GuestOldRlimit == 0 ? static_cast<struct rlimit*>(nullptr) : &HostOldRlimit;
+  errno = 0;
   if (FEXWasm::HostSyscall(SYS_prlimit64, static_cast<long>(Pid), static_cast<long>(Resource),
                            static_cast<long>(reinterpret_cast<std::uintptr_t>(NewRlimit)),
                            static_cast<long>(reinterpret_cast<std::uintptr_t>(OldRlimit))) == -1) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return CaptureSyscallError();
   }
 
   if (GuestOldRlimit != 0) {
@@ -293,9 +311,12 @@ FEXWasmGuestGetrusage(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Who, std
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct rusage HostUsage {};
+  errno = 0;
   if (::getrusage(static_cast<int>(Who), &HostUsage) == -1) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return CaptureSyscallError();
+  }
+  if (GuestOutput == 0 || GuestOutput > std::numeric_limits<std::uintptr_t>::max() - sizeof(GuestRusage64)) {
+    return ErrorResult(EFAULT);
   }
 
   const GuestRusage64 GuestUsage {
@@ -328,9 +349,12 @@ FEXWasmGuestGetRusage32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Who, s
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct rusage HostUsage {};
+  errno = 0;
   if (::getrusage(static_cast<int>(Who), &HostUsage) == -1) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return CaptureSyscallError();
+  }
+  if (GuestOutput == 0 || static_cast<std::uint64_t>(GuestOutput) > std::numeric_limits<std::uintptr_t>::max() - sizeof(GuestRusage32)) {
+    return ErrorResult(EFAULT);
   }
 
   const GuestRusage32 GuestUsage = FromHost32(HostUsage);
