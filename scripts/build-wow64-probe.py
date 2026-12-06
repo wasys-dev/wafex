@@ -14,6 +14,7 @@ EXPORTS
   FlushFileBuffers@4
   GetCurrentProcess@0
   GetLastError@0
+  GetModuleFileNameA@12
   GetModuleHandleA@4
   GetProcAddress@8
   GetStdHandle@4
@@ -83,6 +84,7 @@ __declspec(dllimport) void __stdcall ExitProcess(UINT uExitCode);
 __declspec(dllimport) BOOL __stdcall FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) HANDLE __stdcall GetCurrentProcess(void);
 __declspec(dllimport) DWORD __stdcall GetLastError(void);
+__declspec(dllimport) DWORD __stdcall GetModuleFileNameA(HMODULE hModule, char* lpFilename, DWORD nSize);
 __declspec(dllimport) HINSTANCE __stdcall GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) void* __stdcall GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
@@ -314,11 +316,27 @@ typedef struct IDXGIFactoryVtbl {
 } IDXGIFactoryVtbl;
 struct IDXGIFactory { const IDXGIFactoryVtbl* lpVtbl; };
 
+typedef struct DXGI_ADAPTER_DESC1 {
+  uint16_t Description[128];
+  UINT VendorId;
+  UINT DeviceId;
+  UINT SubSysId;
+  UINT Revision;
+  uint32_t DedicatedVideoMemory;
+  uint32_t DedicatedSystemMemory;
+  uint32_t SharedSystemMemory;
+  uint32_t AdapterLuidLow;
+  int32_t AdapterLuidHigh;
+  UINT Flags;
+} DXGI_ADAPTER_DESC1;
+
 typedef struct IDXGIAdapter1 IDXGIAdapter1;
 typedef struct IDXGIAdapter1Vtbl {
   HRESULT (__stdcall *QueryInterface)(IDXGIAdapter1*, const GUID32*, void**);
   uint32_t (__stdcall *AddRef)(IDXGIAdapter1*);
   uint32_t (__stdcall *Release)(IDXGIAdapter1*);
+  void* s3_9[7];
+  HRESULT (__stdcall *GetDesc1)(IDXGIAdapter1*, DXGI_ADAPTER_DESC1* pDesc);
 } IDXGIAdapter1Vtbl;
 struct IDXGIAdapter1 { const IDXGIAdapter1Vtbl* lpVtbl; };
 
@@ -415,6 +433,8 @@ struct ID3D11DeviceContext { const ID3D11DeviceContextVtbl* lpVtbl; };
 _Static_assert(offsetof(IDXGIDeviceVtbl, GetAdapter) == 7u * 4u, "IDXGIDevice::GetAdapter slot");
 _Static_assert(offsetof(IDXGIAdapterVtbl, GetParent) == 6u * 4u, "IDXGIAdapter::GetParent slot");
 _Static_assert(offsetof(IDXGIFactoryVtbl, CreateSwapChain) == 10u * 4u, "IDXGIFactory::CreateSwapChain slot");
+_Static_assert(offsetof(IDXGIAdapter1Vtbl, GetDesc1) == 10u * 4u, "IDXGIAdapter1::GetDesc1 slot");
+_Static_assert(sizeof(DXGI_ADAPTER_DESC1) == 296u, "DXGI_ADAPTER_DESC1 32-bit size");
 _Static_assert(offsetof(IDXGIFactory1Vtbl, EnumAdapters1) == 12u * 4u, "IDXGIFactory1::EnumAdapters1 slot");
 _Static_assert(offsetof(IDXGISwapChainVtbl, Present) == 8u * 4u, "IDXGISwapChain::Present slot");
 _Static_assert(offsetof(IDXGISwapChainVtbl, GetBuffer) == 9u * 4u, "IDXGISwapChain::GetBuffer slot");
@@ -611,20 +631,47 @@ static int32_t __stdcall wow64_d3d11_draw_seh_filter(EXCEPTION_POINTERS* ep) {
 }
 
 #if WOW64_D3D11 || WOW64_D3D11_DRAW
-static HMODULE wow64_d3d11_log_loadlib(const char* stage, const char* dll_name) {
-  HMODULE mod = LoadLibraryA(dll_name);
-  uint32_t err = mod ? 0u : (uint32_t)GetLastError();
-  char buf[96];
+static void wow64_d3d11_log_module_path(const char* stage, HMODULE mod, uint32_t err) {
+  char path[260];
+  path[0] = '\0';
+  if (mod) {
+    DWORD n = GetModuleFileNameA(mod, path, (DWORD)(sizeof(path) - 1u));
+    if (n >= (DWORD)sizeof(path)) {
+      n = (DWORD)(sizeof(path) - 1u);
+    }
+    path[n] = '\0';
+  }
+  char buf[352];
   size_t idx = append_cstr(buf, 0, "WOW64_D3D11_STAGE=");
   idx = append_cstr(buf, idx, stage);
   idx = append_cstr(buf, idx, mod ? " ok=1 err=" : " ok=0 err=");
   idx = append_hex_u32(buf, idx, err);
+  if (mod && path[0] != '\0') {
+    idx = append_cstr(buf, idx, " path=");
+    idx = append_cstr(buf, idx, path);
+  }
   buf[idx++] = '\n';
   print_lit(buf, (DWORD)idx);
+}
+
+static HMODULE wow64_d3d11_log_loadlib(const char* stage, const char* dll_name) {
+  HMODULE mod = LoadLibraryA(dll_name);
+  uint32_t err = mod ? 0u : (uint32_t)GetLastError();
+  wow64_d3d11_log_module_path(stage, mod, err);
   return mod;
 }
 
-static void wow64_d3d11_log_dxgi_factory(HMODULE dxgi_mod) {
+static void wow64_d3d11_log_hr(const char* stage, HRESULT hr) {
+  char buf[96];
+  size_t idx = append_cstr(buf, 0, "WOW64_D3D11_STAGE=");
+  idx = append_cstr(buf, idx, stage);
+  idx = append_cstr(buf, idx, " hr=");
+  idx = append_hex_u32(buf, idx, (uint32_t)hr);
+  buf[idx++] = '\n';
+  print_lit(buf, (DWORD)idx);
+}
+
+static IDXGIAdapter1* wow64_d3d11_log_dxgi_factory(HMODULE dxgi_mod, int keep_adapter0) {
   static const GUID32 IID_IDXGIFactory1 = {
       0x770aae78u, 0xf26fu, 0x4dbau,
       {0xa8u, 0x29u, 0x25u, 0x3cu, 0x83u, 0xd1u, 0xb3u, 0x87u}};
@@ -636,11 +683,27 @@ static void wow64_d3d11_log_dxgi_factory(HMODULE dxgi_mod) {
       ? pCreateDXGIFactory1(&IID_IDXGIFactory1, (void**)&factory1)
       : (HRESULT)0x80004005u;
   uint32_t adapters = 0u;
+  IDXGIAdapter1* adapter0 = (IDXGIAdapter1*)0;
+  DXGI_ADAPTER_DESC1 desc0;
+  HRESULT desc0_hr = (HRESULT)0x80004005u;
+  int have_desc0 = 0;
   if (hr == 0 && factory1) {
     for (UINT i = 0u; i < 8u; ++i) {
       IDXGIAdapter1* adapter1 = (IDXGIAdapter1*)0;
       if (factory1->lpVtbl->EnumAdapters1(factory1, i, &adapter1) != 0 || !adapter1) {
         break;
+      }
+      if (i == 0u) {
+        for (size_t z = 0; z < sizeof(desc0); ++z) {
+          ((volatile uint8_t*)&desc0)[z] = 0u;
+        }
+        desc0_hr = adapter1->lpVtbl->GetDesc1(adapter1, &desc0);
+        have_desc0 = 1;
+        if (keep_adapter0) {
+          adapter0 = adapter1;
+          ++adapters;
+          continue;
+        }
       }
       ++adapters;
       adapter1->lpVtbl->Release(adapter1);
@@ -656,6 +719,27 @@ static void wow64_d3d11_log_dxgi_factory(HMODULE dxgi_mod) {
   idx = append_dec_u32(buf, idx, adapters);
   buf[idx++] = '\n';
   print_lit(buf, (DWORD)idx);
+  if (have_desc0) {
+    char dbuf[224];
+    size_t didx = append_cstr(dbuf, 0, "WOW64_D3D11_STAGE=dxgi_adapter0 hr=");
+    didx = append_hex_u32(dbuf, didx, (uint32_t)desc0_hr);
+    if (desc0_hr == 0) {
+      didx = append_cstr(dbuf, didx, " vendor=");
+      didx = append_hex_u32(dbuf, didx, desc0.VendorId);
+      didx = append_cstr(dbuf, didx, " device=");
+      didx = append_hex_u32(dbuf, didx, desc0.DeviceId);
+      didx = append_cstr(dbuf, didx, " flags=");
+      didx = append_hex_u32(dbuf, didx, desc0.Flags);
+      didx = append_cstr(dbuf, didx, " desc=");
+      for (size_t k = 0; k < 64u && desc0.Description[k] != 0u && didx + 2u < sizeof(dbuf); ++k) {
+        uint16_t ch = desc0.Description[k];
+        dbuf[didx++] = (ch >= 0x20u && ch < 0x7fu) ? (char)ch : '?';
+      }
+    }
+    dbuf[didx++] = '\n';
+    print_lit(dbuf, (DWORD)didx);
+  }
+  return adapter0;
 }
 #endif
 
@@ -1020,9 +1104,10 @@ void mainCRTStartup(void) {
   {
     print_stage("WOW64_D3D11_STAGE=loadlib", 25u, (uint32_t)(GetTickCount() - start_tick));
   }
+  wow64_d3d11_log_module_path("load_d3d11", d3d11_mod, 0u);
   HMODULE dxgi_mod = wow64_d3d11_log_loadlib("load_dxgi", "dxgi.dll");
   wow64_d3d11_log_loadlib("load_winevulkan", "winevulkan.dll");
-  wow64_d3d11_log_dxgi_factory(dxgi_mod);
+  IDXGIAdapter1* adapter0 = wow64_d3d11_log_dxgi_factory(dxgi_mod, 1);
   PFN_D3D11CreateDevice pCreateDev =
       (PFN_D3D11CreateDevice)GetProcAddress(d3d11_mod, "D3D11CreateDevice");
   PFN_D3D11CreateDeviceAndSwapChain pCreateDevSC =
@@ -1056,10 +1141,23 @@ void mainCRTStartup(void) {
   HRESULT hr = (HRESULT)0x80004005u;
   print_stage("WOW64_D3D11_STAGE=calling_create_device", 39u, (uint32_t)(GetTickCount() - start_tick));
   if (pCreateDev) {
+    print_stage("WOW64_D3D11_STAGE=calling_create_device_hw", 42u, (uint32_t)(GetTickCount() - start_tick));
     hr = pCreateDev(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
+    wow64_d3d11_log_hr("create_device_hw", hr);
+    if ((hr < 0 || !dev || !ctx) && adapter0) {
+      print_stage("WOW64_D3D11_STAGE=calling_create_device_adapter0", 48u, (uint32_t)(GetTickCount() - start_tick));
+      hr = pCreateDev(adapter0, 0u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
+      wow64_d3d11_log_hr("create_device_adapter0", hr);
+    }
     if (hr < 0 || !dev || !ctx) {
       is_warp = 1;
+      print_stage("WOW64_D3D11_STAGE=calling_create_device_warp", 44u, (uint32_t)(GetTickCount() - start_tick));
       hr = pCreateDev(NULL, 5u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
+      wow64_d3d11_log_hr("create_device_warp", hr);
+    }
+    if (adapter0) {
+      adapter0->lpVtbl->Release(adapter0);
+      adapter0 = NULL;
     }
     if (hr < 0 || !dev || !ctx) {
       print_hex_err("WOW64_D3D11_DRAW_FAIL=create_device hr=", 39u, (uint32_t)hr);
