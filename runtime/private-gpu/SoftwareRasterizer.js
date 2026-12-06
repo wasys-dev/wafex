@@ -255,6 +255,7 @@ export function drawTrianglesToRgbaBuffer(
   const srcG = useColor ? clampByte(color[1]) : 0;
   const srcB = useColor ? clampByte(color[2]) : 0;
   const srcA = useColor ? clampByte(color[3] ?? 1) : 255;
+  const solidRgba32 = (srcR | (srcG << 8) | (srcB << 16) | (srcA << 24)) >>> 0;
   const doBlend = Boolean(blend) && srcA < 255;
 
   const halfW = vw * 0.5;
@@ -340,7 +341,7 @@ export function drawTrianglesToRgbaBuffer(
         for (let x = minX; x <= maxX; x++) {
           if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
             if (useColor) {
-              fb32[px] = (srcR | (srcG << 8) | (srcB << 16) | (srcA << 24)) >>> 0;
+              fb32[px] = solidRgba32;
             } else {
               const b0 = w0 * invArea;
               const b1 = w1 * invArea;

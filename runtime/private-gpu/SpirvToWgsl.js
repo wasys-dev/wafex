@@ -986,7 +986,7 @@ export function translateSpirvToWgsl(bytes, _info) {
   const exprs = new Map();
   const sampledImageExprs = new Map();
   const ptrChains = new Map();
-  for (const [cId, c] of constants.entries()) {
+  for (const [cId, c] of constants) {
     const deco = getDeco(cId);
     if (c.isSpec && deco.specId !== undefined) {
       const sName = sanitizeIdent(names.get(cId), `spec_${deco.specId}_${cId}`);
@@ -1162,9 +1162,14 @@ export function translateSpirvToWgsl(bytes, _info) {
         emitLet(w[1], w[0], resWgsl === "i32" ? `i32(${call})` : call);
         break;
       }
-      case OP.COMPOSITE_CONSTRUCT:
-        emitLet(w[1], w[0], `${formatType(w[0])}(${Array.from(w.slice(2)).map(getVal).join(", ")})`);
+      case OP.COMPOSITE_CONSTRUCT: {
+        let ctorArgs = "";
+        for (let ai = 2; ai < w.length; ai++) {
+          ctorArgs += (ai > 2 ? ", " : "") + getVal(w[ai]);
+        }
+        emitLet(w[1], w[0], `${formatType(w[0])}(${ctorArgs})`);
         break;
+      }
       case OP.COMPOSITE_EXTRACT: {
         let base = getVal(w[2]);
         for (let i = 3; i < w.length; i++) {

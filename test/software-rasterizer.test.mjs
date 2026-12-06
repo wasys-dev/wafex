@@ -302,3 +302,19 @@ test("SoftwareRasterizer guards fractional <1 dims, NaN triangles, and alpha ble
   assert.ok(fb[off] >= 127 && fb[off] <= 129);
   assert.ok(fb[off + 1] >= 126 && fb[off + 1] <= 128);
 });
+
+test("SoftwareRasterizer solid-color fb32 fast path and uint32 indexed draw", () => {
+  const fb = new Uint8Array(8 * 8 * 4);
+  clearRgbaBuffer(fb, 8, 8, null, 0, 0, 0, 1);
+  const verts = new Uint8Array(new Float32Array([-1, -1, 3, -1, -1, 3]).buffer);
+  const indices = new Uint8Array(new Uint32Array([0, 1, 2]).buffer);
+  drawTrianglesToRgbaBuffer(fb, 8, 8, null, {
+    vertexBytes: verts,
+    indexBytes: indices,
+    indexFormat: "uint32",
+    count: 3,
+    color: [0.2, 0.4, 0.8, 1],
+  });
+  const off = (4 * 8 + 4) * 4;
+  assert.deepEqual(Array.from(fb.subarray(off, off + 4)), [51, 102, 204, 255]);
+});
