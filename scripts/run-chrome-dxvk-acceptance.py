@@ -2903,8 +2903,25 @@ def summarize_host_mem(
 
 _SPLIT_NOOP_EXIT_DT_RE = re.compile(r"\bSPLIT_NOOP_EXIT\b[^\r\n]*\bdt_ms=(\d+)")
 _SPLIT_WIN_EXIT_DT_RE = re.compile(r"\bSPLIT_WIN_EXIT\b[^\r\n]*\bdt_ms=(\d+)")
+_SPLIT_WIN_STAGE_RE = re.compile(r"\bSPLIT_WIN_STAGE=([A-Za-z0-9_.-]+)([^\r\n]*)")
 _STARTUP_SPLIT_OK_RE = re.compile(r"\bSTARTUP_SPLIT_OK\b([^\r\n]*)")
 _LOG_PREFIX_TS_RE = re.compile(r"\[\+\s*([0-9]+(?:\.[0-9]+)?)s\]")
+
+
+def _parse_split_win_stages(text: str) -> dict[str, dict[str, int]]:
+    """Parse SPLIT_WIN_STAGE=<stage> dt_ms=<N> total_ms=<N> markers from text."""
+    stages: dict[str, dict[str, int]] = {}
+    for m in _SPLIT_WIN_STAGE_RE.finditer(text):
+        stage = m.group(1)
+        tail = m.group(2)
+        m_dt = re.search(r"\bdt_ms=(\d+)\b", tail)
+        m_tot = re.search(r"\btotal_ms=(\d+)\b", tail)
+        if m_dt and m_tot and stage not in stages:
+            stages[stage] = {
+                "dt_ms": int(m_dt.group(1)),
+                "total_ms": int(m_tot.group(1)),
+            }
+    return stages
 
 
 def extract_startup_split_summary(text: str, payload: dict[str, object] | None = None) -> dict[str, object] | None:
@@ -2960,7 +2977,21 @@ def extract_startup_split_summary(text: str, payload: dict[str, object] | None =
         if end_tag in stage_ts_s and start_tag in stage_ts_s:
             substages[field] = round((stage_ts_s[end_tag] - stage_ts_s[start_tag]) * 1000)
 
-    if existing is None and noop_ms is None and win_ms is None and not ok_flag and not substages:
+    win_stages: dict[str, object] = {}
+    rounds_payload = payload.get("rounds") if isinstance(payload, dict) else None
+    if isinstance(rounds_payload, list) and rounds_payload:
+        for idx, r in enumerate(rounds_payload):
+            if not isinstance(r, dict):
+                continue
+            r_text = f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
+            r_stages = _parse_split_win_stages(r_text)
+            if r_stages:
+                r_num = r.get("round", idx + 1)
+                win_stages[f"round{r_num}"] = r_stages
+    if not win_stages:
+        win_stages = dict(_parse_split_win_stages(text))
+
+    if existing is None and noop_ms is None and win_ms is None and not ok_flag and not substages and not win_stages:
         return None
 
     out: dict[str, object] = existing if existing is not None else {}
@@ -2983,6 +3014,8 @@ def extract_startup_split_summary(text: str, payload: dict[str, object] | None =
     for field, val in substages.items():
         if out.get(field) is None:
             out[field] = val
+    if win_stages and out.get("win_stages") is None:
+        out["win_stages"] = win_stages
     return out
 
 

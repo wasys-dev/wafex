@@ -2228,6 +2228,87 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("r1_to_r2_hit_rate=0.2000->0.8000", table)
         self.assertIn("misses=200", table)
 
+    def test_extract_startup_split_summary_parses_split_win_stage_per_round(self) -> None:
+        single = MOD.extract_startup_split_summary(
+            "SPLIT_WIN_STAGE=create_window dt_ms=1200 total_ms=1500\n"
+            "SPLIT_WIN_STAGE=first_msg dt_ms=50 total_ms=1550\n"
+            "SPLIT_WIN_STAGE=before_exit dt_ms=10 total_ms=1560\n"
+            "STARTUP_SPLIT_OK noop_ms=400 win_ms=1560\n"
+        )
+        self.assertIsInstance(single, dict)
+        self.assertEqual(
+            single.get("win_stages"),
+            {
+                "create_window": {"dt_ms": 1200, "total_ms": 1500},
+                "first_msg": {"dt_ms": 50, "total_ms": 1550},
+                "before_exit": {"dt_ms": 10, "total_ms": 1560},
+            },
+        )
+
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": (
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=500\n"
+                            "SPLIT_WIN_STAGE=create_window dt_ms=1800 total_ms=2100\n"
+                            "SPLIT_WIN_STAGE=first_msg dt_ms=60 total_ms=2160\n"
+                            "SPLIT_WIN_STAGE=before_exit dt_ms=15 total_ms=2175\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=2175\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                    {
+                        "round": 2,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": (
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=200\n"
+                            "SPLIT_WIN_STAGE=create_window dt_ms=600 total_ms=700\n"
+                            "SPLIT_WIN_STAGE=first_msg dt_ms=20 total_ms=720\n"
+                            "SPLIT_WIN_STAGE=before_exit dt_ms=5 total_ms=725\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=725\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                ],
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok, fails)
+        ss = summary.get("startup_split") or {}
+        self.assertEqual(
+            ss.get("win_stages"),
+            {
+                "round1": {
+                    "create_window": {"dt_ms": 1800, "total_ms": 2100},
+                    "first_msg": {"dt_ms": 60, "total_ms": 2160},
+                    "before_exit": {"dt_ms": 15, "total_ms": 2175},
+                },
+                "round2": {
+                    "create_window": {"dt_ms": 600, "total_ms": 700},
+                    "first_msg": {"dt_ms": 20, "total_ms": 720},
+                    "before_exit": {"dt_ms": 5, "total_ms": 725},
+                },
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -997,6 +997,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     split_win_teardown_ms: int | None = None
     split_win_stages: list[dict[str, Any]] = []
     split_win_stages_round: list[dict[str, Any]] = []
+    live_split_win_round = 1
     guest_oom_lines: list[str] = []
     guest_kmsg_oom_lines: list[str] = []
     guest_killed_procs: list[dict[str, Any]] = []
@@ -1698,9 +1699,18 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if m := RE_SPLIT_WIN_STAGE.search(line):
             st_name = m.group(1)
             st_kv = parse_kv_fields(m.group(2))
-            st_target = split_win_stages_round if RE_ROUND_PREFIX.match(line.lstrip()) else split_win_stages
+            rm = re.match(r"^(?:\[\+\s*[0-9.]+s\]\s*)?Round\s+(\d+):\s*", line.lstrip())
+            if rm:
+                st_round = int(rm.group(1))
+                st_target = split_win_stages_round
+            else:
+                if any(x["stage"] == st_name and x.get("round") == live_split_win_round for x in split_win_stages):
+                    live_split_win_round += 1
+                st_round = live_split_win_round
+                st_target = split_win_stages
             st_target.append(
                 {
+                    "round": st_round,
                     "stage": st_name,
                     "dt_ms": _safe_int(st_kv["dt_ms"], 0) if "dt_ms" in st_kv else None,
                     "total_ms": _safe_int(st_kv["total_ms"], 0) if "total_ms" in st_kv else None,
@@ -2750,13 +2760,48 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         split_win_stages = _dedup_paired_items(
             split_win_stages_round,
             split_win_stages,
-            lambda x: (x["stage"], x.get("dt_ms"), x.get("total_ms")),
+            lambda x: (x.get("round"), x["stage"], x.get("dt_ms"), x.get("total_ms")),
         )
         split_win_stages_dt_ms = {
             s["stage"]: s["dt_ms"]
             for s in split_win_stages
             if s.get("dt_ms") is not None
         }
+        win_stages_by_round: dict[int, dict[str, dict[str, Any]]] = {}
+        stage_order: list[str] = []
+        for s in split_win_stages:
+            r_no = int(s.get("round") or 1)
+            st_n = s["stage"]
+            if st_n not in stage_order:
+                stage_order.append(st_n)
+            win_stages_by_round.setdefault(r_no, {})[st_n] = {
+                "dt_ms": s.get("dt_ms"),
+                "total_ms": s.get("total_ms"),
+            }
+        win_stages_r1_vs_r2: list[dict[str, Any]] = []
+        if len(win_stages_by_round) >= 2:
+            r_keys = sorted(win_stages_by_round.keys())
+            r1_k, r2_k = (1, 2) if (1 in win_stages_by_round and 2 in win_stages_by_round) else (r_keys[0], r_keys[1])
+            r1_map = win_stages_by_round[r1_k]
+            r2_map = win_stages_by_round[r2_k]
+            canonical = ("load_user32", "register_class", "create_window", "first_msg", "before_exit")
+            ordered_stages = [st for st in canonical if st in r1_map or st in r2_map] + [
+                st for st in stage_order if st not in canonical and (st in r1_map or st in r2_map)
+            ]
+            for st in ordered_stages:
+                r1_ms = (r1_map.get(st) or {}).get("dt_ms")
+                r2_ms = (r2_map.get(st) or {}).get("dt_ms")
+                delta_ms = (r2_ms - r1_ms) if (r1_ms is not None and r2_ms is not None) else None
+                speedup = round(r1_ms / r2_ms, 2) if (r1_ms is not None and r2_ms is not None and r2_ms > 0) else None
+                win_stages_r1_vs_r2.append(
+                    {
+                        "stage": st,
+                        "r1_ms": r1_ms,
+                        "r2_ms": r2_ms,
+                        "delta_ms": delta_ms,
+                        "speedup": speedup,
+                    }
+                )
         startup_split_summary = {
             "ok": startup_split_ok,
             "ts_ms": startup_split_ts_ms,
@@ -2780,6 +2825,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "teardown_ms": split_win_teardown_ms,
             "win_stages": split_win_stages or None,
             "win_stages_dt_ms": split_win_stages_dt_ms or None,
+            "win_stages_by_round": {str(k): v for k, v in win_stages_by_round.items()} if win_stages_by_round else None,
+            "win_stages_r1_vs_r2": win_stages_r1_vs_r2 or None,
             "noop_entry_from_launch_s": noop_entry_from_launch_s,
             "win_entry_from_launch_s": win_entry_from_launch_s,
             "win_user32_loaded_from_entry_s": win_user32_loaded_from_entry_s,
@@ -5181,6 +5228,19 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 for s in sp["win_stages"]
             ]
             lines.append(f"- win_stages_ms: `{', '.join(ws_parts)}`")
+        if sp.get("win_stages_r1_vs_r2"):
+            lines += [
+                "",
+                "#### Startup Split `win_stages` (Round 1 -> Round 2)",
+                "| Stage | Round 1 | Round 2 | Delta | Speedup |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ]
+            for ws_row in sp["win_stages_r1_vs_r2"]:
+                r1_s = f"{ws_row['r1_ms']}ms" if ws_row.get("r1_ms") is not None else "-"
+                r2_s = f"{ws_row['r2_ms']}ms" if ws_row.get("r2_ms") is not None else "-"
+                d_s = f"{ws_row['delta_ms']:+d}ms" if ws_row.get("delta_ms") is not None else "-"
+                sp_s = f"{ws_row['speedup']}x" if ws_row.get("speedup") is not None else "-"
+                lines.append(f"| `{ws_row['stage']}` | {r1_s} | {r2_s} | {d_s} | {sp_s} |")
         if sp.get("win_user32_loaded_from_entry_s") is not None or sp.get("win_createwin_from_entry_s") is not None or sp.get("win_first_msg_from_createwin_s") is not None:
             lines.append(
                 f"- win_deltas_s: entry->user32=`{sp.get('win_user32_loaded_from_entry_s')}`, entry->createwin=`{sp.get('win_createwin_from_entry_s')}`, createwin->first_msg=`{sp.get('win_first_msg_from_createwin_s')}`"
