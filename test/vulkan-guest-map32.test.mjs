@@ -74,3 +74,19 @@ test("libvulkan_Guest.cpp uses AllocGuestVkMapBuffer for guest_buf and 64-bit mm
   assert.match(src, /FreeGuestVkMapBuffer\(found->shadow, found->mmap_len, true\)/);
   assert.match(src, /FreeGuestVkMapBuffer\(found->ptr, found->mmap_len, found->used_mmap\)/);
 });
+
+test("libvulkan_Guest.cpp cleans up g_guest_maps in vkFreeMemory, handles VK_WHOLE_SIZE in vkFlushMappedMemoryRanges, wires vkMapMemory2KHR/vkUnmapMemory2KHR, and avoids libstdc++ headers", () => {
+  const src = fs.readFileSync(GUEST_CPP_PATH, "utf8");
+  const hdr = fs.readFileSync(HEADER_PATH, "utf8");
+  assert.match(src, /FreeGuestVkMapBuffer\(dead_map->shadow, dead_map->mmap_len, true\)/);
+  assert.match(src, /FreeGuestVkMapBuffer\(dead_map->ptr, dead_map->mmap_len, dead_map->used_mmap\)/);
+  assert.match(src, /upload_sz = \(r\.size == VK_WHOLE_SIZE\) \? avail/);
+  assert.match(src, /vkMapMemory2KHR\(/);
+  assert.match(src, /vkUnmapMemory2KHR\(/);
+  assert.match(src, /"vkMapMemory2KHR"/);
+  assert.match(src, /"vkUnmapMemory2KHR"/);
+  for (const forbidden of ["<vector>", "<string>", "<memory>", "<iostream>", "<map>", "<unordered_map>"]) {
+    assert.ok(!src.includes(forbidden), `libvulkan_Guest.cpp must not include ${forbidden}`);
+    assert.ok(!hdr.includes(forbidden), `VulkanGuestMapAlloc.h must not include ${forbidden}`);
+  }
+});

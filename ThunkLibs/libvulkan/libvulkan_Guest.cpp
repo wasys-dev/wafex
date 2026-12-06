@@ -315,6 +315,37 @@ void vkUnmapMemory(VkDevice a, VkDeviceMemory b) {
   fex_vkUnmapMemory(a, b);
 }
 
+struct FexVkMemoryMapInfoKHR {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  VkDeviceMemory memory;
+  VkDeviceSize offset;
+  VkDeviceSize size;
+};
+
+struct FexVkMemoryUnmapInfoKHR {
+  uint32_t sType;
+  const void* pNext;
+  VkFlags flags;
+  VkDeviceMemory memory;
+};
+
+VkResult vkMapMemory2KHR(VkDevice a, const FexVkMemoryMapInfoKHR* b, void** c) {
+  if (!b || !c) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  return vkMapMemory(a, b->memory, b->offset, b->size, b->flags, c);
+}
+
+VkResult vkUnmapMemory2KHR(VkDevice a, const FexVkMemoryUnmapInfoKHR* b) {
+  if (!b) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  vkUnmapMemory(a, b->memory);
+  return VK_SUCCESS;
+}
+
 VkResult vkFlushMappedMemoryRanges(VkDevice a, uint32_t b, const VkMappedMemoryRange* c) {
   if (b > 0 && !c) {
     return VK_ERROR_INITIALIZATION_FAILED;
@@ -1747,6 +1778,10 @@ static const VkProcEntry kDeviceProcs[] = {
     {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(&vkAllocateMemory)},
     {"vkMapMemory", reinterpret_cast<PFN_vkVoidFunction>(&vkMapMemory)},
     {"vkUnmapMemory", reinterpret_cast<PFN_vkVoidFunction>(&vkUnmapMemory)},
+    {"vkMapMemory2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkMapMemory2KHR)},
+    {"vkUnmapMemory2KHR", reinterpret_cast<PFN_vkVoidFunction>(&vkUnmapMemory2KHR)},
+    {"vkMapMemory2", reinterpret_cast<PFN_vkVoidFunction>(&vkMapMemory2KHR)},
+    {"vkUnmapMemory2", reinterpret_cast<PFN_vkVoidFunction>(&vkUnmapMemory2KHR)},
     {"vkFlushMappedMemoryRanges", reinterpret_cast<PFN_vkVoidFunction>(&vkFlushMappedMemoryRanges)},
     {"vkBindBufferMemory", reinterpret_cast<PFN_vkVoidFunction>(&vkBindBufferMemory)},
     {"vkCreateDescriptorSetLayout", reinterpret_cast<PFN_vkVoidFunction>(&vkCreateDescriptorSetLayout)},
