@@ -421,12 +421,13 @@ test("dxvk-guest-runner.c triggers desktop-loop on desktop_wnd_proc only after s
   assert.match(src, /int saw_work_area = 0;\s*int saw_rpcss = 0;\s*g_saw_desktop_msg_loop = 0;/);
 });
 
-test("dxvk-guest-runner.c logs one-shot EXPLORER_STAGE timestamps for rpcss, display_settings, work_area, and desktop_loop", () => {
+test("dxvk-guest-runner.c logs one-shot EXPLORER_STAGE timestamps for rpcss, display_settings, work_area, desktop_loop, and ready", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(src, /EXPLORER_STAGE=%s dt_ms=%lld/);
-  for (const stage of ["rpcss", "display_settings", "work_area", "desktop_loop"]) {
+  for (const stage of ["rpcss", "display_settings", "work_area", "desktop_loop", "ready"]) {
     assert.match(src, new RegExp(`log_explorer_stage_once\\([^,]+,\\s*"${stage}"\\)`));
   }
+  assert.match(src, /if \(explorer_ready\)\s*\{\s*log_explorer_stage_once\(1u << 4, "ready"\);\s*\}/);
 });
 
 test("dxvk-guest-runner.c logs saw_rpcss, saw_work_area, and saw_desktop_loop on all DXVK_EXPLORER_READY=1 lines", () => {

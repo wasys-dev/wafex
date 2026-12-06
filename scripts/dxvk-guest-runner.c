@@ -1469,6 +1469,9 @@ int main(void) {
   }
   struct timespec exp_t1;
   clock_gettime(CLOCK_MONOTONIC, &exp_t1);
+  if (explorer_ready) {
+    log_explorer_stage_once(1u << 4, "ready");
+  }
   double explorer_s = (double)(exp_t1.tv_sec - exp_t0.tv_sec) + (double)(exp_t1.tv_nsec - exp_t0.tv_nsec) / 1e9;
 
   /* Behavioral Wine+X11 readiness check in the same prefix and DISPLAY=:0 */
