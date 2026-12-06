@@ -4036,6 +4036,51 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `win_ms` | 300000ms | 50000ms | -250000 | 6.0x |", md)
         self.assertIn("| `hydrated_entries` | 400 | 24000 | +23600 | - |", md)
 
+    def test_explorer_stage_ready_and_wow64_d3d_stage_draw(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=rpcss dt_ms=40000",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=150000",
+                    "EXPLORER_STAGE=ready dt_ms=150500",
+                    "DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=150.50s",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=create_window dt_ms=10000",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=draw dt_ms=25000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=calling_create_device dt_ms=50000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=draw dt_ms=80000",
+                ]
+            )
+        )
+        es = base_rep["explorer_stages"]
+        self.assertEqual(es["stage_dt_ms"]["ready"], 150500)
+        self.assertEqual(es["timestamps_s"]["explorer_ready"], 150.5)
+        self.assertEqual(es["deltas_s"]["desktop_loop_to_explorer_ready"], 0.5)
+        self.assertEqual(es["deltas_s"]["wineserver_to_explorer_ready"], 150.5)
+
+        wds = base_rep["wow64_d3d_stage"]
+        self.assertEqual(wds["d3d9"]["draw"]["dt_ms"], 25000)
+        self.assertEqual(wds["d3d9"]["draw"]["delta_ms"], 15000)
+        self.assertEqual(wds["d3d11"]["draw"]["dt_ms"], 80000)
+        self.assertEqual(wds["d3d11"]["draw"]["delta_ms"], 30000)
+
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=rpcss dt_ms=10000",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=40000",
+                    "EXPLORER_STAGE=ready dt_ms=40200",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=calling_create_device dt_ms=20000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=draw dt_ms=30000",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_stage_ready_ms"]["baseline"], 150500)
+        self.assertEqual(rows["explorer_stage_ready_ms"]["optimized"], 40200)
+        self.assertEqual(rows["wow64_draw_ms"]["baseline"], 80000)
+        self.assertEqual(rows["wow64_draw_ms"]["optimized"], 30000)
+
 
 if __name__ == "__main__":
     unittest.main()
