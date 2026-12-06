@@ -2335,6 +2335,46 @@ test("createWebGPUBackend exposes readBuffer forwarding to VulkanWebGPUExecutor.
   assert.equal(copyBufCalls.length, 1);
   assert.deepEqual(Array.from(out), [0x12, 0x34, 0x56, 0x78]);
   assert.equal(await backend.readBuffer(999, 0, 4), null);
+  assert.deepEqual(Array.from(await backend.readBuffer(5, 64, 4)), []);
   backend.destroyContext(ctx);
   backend.destroy();
+});
+
+test("GpuImports.buffer_readback reuses cached memoryU8 after submit and handles memory.grow()", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: false });
+  const dv = new DataView(memory.buffer);
+  const ringPtr = 1024;
+  const dataBytes = 128;
+  const ringBytes = FEX_GPU_RING_HEADER_BYTES + dataBytes;
+  dv.setUint32(ringPtr + 0, FEX_GPU_RING_MAGIC, true);
+  dv.setUint32(ringPtr + 4, FEX_GPU_ABI_VERSION, true);
+  dv.setUint32(ringPtr + 8, FEX_GPU_RING_HEADER_BYTES, true);
+  dv.setUint32(ringPtr + 12, dataBytes, true);
+
+  let payload = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]);
+  const gpu = createGpuImports({
+    memory,
+    backend: {
+      kind: "mock",
+      createContext() {},
+      destroyContext() {},
+      executeBatch() {},
+      readBuffer() {
+        return payload;
+      },
+    },
+  });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, BigInt(ringPtr), ringBytes, 2048n, 256);
+  // submit() caches ctx.memoryU8 on ctx.cachedBuffer
+  assert.equal(api.submit(ctx, 0, 0), 0);
+  assert.equal(api.buffer_readback(ctx, 1, 0n, 4096n, 4), 0);
+  assert.deepEqual(Array.from(new Uint8Array(memory.buffer, 4096, 4)), [0xaa, 0xbb, 0xcc, 0xdd]);
+
+  // Grow memory (detaches old ArrayBuffer) -> buffer_readback must still write to the new grown buffer
+  memory.grow(1);
+  payload = new Uint8Array([0x11, 0x22, 0x33, 0x44]);
+  assert.equal(api.buffer_readback(ctx, 1, 0n, 65536n, 4), 0);
+  assert.deepEqual(Array.from(new Uint8Array(memory.buffer, 65536, 4)), [0x11, 0x22, 0x33, 0x44]);
+  gpu.retire();
 });

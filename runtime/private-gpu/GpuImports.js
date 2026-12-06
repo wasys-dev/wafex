@@ -2006,6 +2006,7 @@ export function createGpuImports({
         return -EINVAL;
       }
       ctx.cachedBuffer = buffer;
+      ctx.memoryU8 = new Uint8Array(buffer);
       ctx.isSharedBuffer = HAS_SAB && buffer instanceof SharedArrayBuffer;
       ctx.ringView = new DataView(buffer, ctx.ringAddr, ctx.ringBytes);
       ctx.ringU32 = (ctx.ringAddr & 3) === 0 ? new Uint32Array(buffer, ctx.ringAddr, ctx.ringBytes >>> 2) : null;
@@ -2129,7 +2130,12 @@ export function createGpuImports({
     }
     const copyLen = Math.min(view.byteLength, size);
     if (copyLen > 0) {
-      new Uint8Array(buffer, dstAddr, copyLen).set(copyLen === view.byteLength ? view : view.subarray(0, copyLen));
+      const src = copyLen === view.byteLength ? view : view.subarray(0, copyLen);
+      if (ctx.cachedBuffer === buffer && ctx.memoryU8) {
+        ctx.memoryU8.set(src, dstAddr);
+      } else {
+        new Uint8Array(buffer, dstAddr, copyLen).set(src);
+      }
     }
     return 0;
   }
