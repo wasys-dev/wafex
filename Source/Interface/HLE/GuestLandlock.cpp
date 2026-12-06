@@ -92,7 +92,11 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
 }
 
 std::uint64_t HostPageSizeForOversize() noexcept {
-  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  static const long CachedPageSize = []() noexcept -> long {
+    const long Value = ::sysconf(_SC_PAGESIZE);
+    return Value > 0 ? Value : 0;
+  }();
+  const long PageSize = CachedPageSize > 0 ? CachedPageSize : ::sysconf(_SC_PAGESIZE);
   constexpr std::uint64_t WasmHostPageSizeFallback = 64 * 1024;
   const std::uint64_t HostPageSize = PageSize > 0 ? static_cast<std::uint64_t>(PageSize) : WasmHostPageSizeFallback;
   return HostPageSize + 1;

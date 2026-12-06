@@ -66,7 +66,11 @@ const char* RewrittenPath(const GuestPathBuffer& GuestPath, const fextl::string&
 
 int HostPageBufferSize(std::size_t& BufferSize) noexcept {
   errno = 0;
-  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  static const long CachedPageSize = []() noexcept -> long {
+    const long Value = ::sysconf(_SC_PAGESIZE);
+    return Value > 0 ? Value : 0;
+  }();
+  const long PageSize = CachedPageSize > 0 ? CachedPageSize : ::sysconf(_SC_PAGESIZE);
   if (PageSize <= 0) {
     return errno != 0 ? errno : EIO;
   }
