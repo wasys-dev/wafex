@@ -1838,6 +1838,123 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 self.assertEqual(summary.get("winSubsystem"), exp_win_subsys, extra_args)
                 self.assertTrue((summary.get("preCheck") or {}).get("ok"), extra_args)
 
+    def test_dxvk_conf_and_dxvk_log_level_with_fast_boot_across_draw_and_minigame(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d9-triangle\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix/drive_c/windows/system32").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                '[Software\\\\Wine\\\\Drivers] 1796350525\n"Graphics"="x11"\n',
+                encoding="utf-8",
+            )
+            (seed_dir / "tmp/wineprefix/system.reg").write_text(
+                '[System\\\\CurrentControlSet\\\\Services\\\\Themes] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003\n',
+                encoding="utf-8",
+            )
+            base_img = td_p / "base_w296.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            for mode in ("d3d9-draw", "d3d11-draw"):
+                out_wow = td_p / f"{mode}.ext4"
+                res_wow = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT_PATH),
+                        "--base",
+                        str(base_img),
+                        "--output",
+                        str(out_wow),
+                        "--profile",
+                        "wow64-probe",
+                        "--wow64-mode",
+                        mode,
+                        "--fast-boot",
+                        "--dxvk-log-level",
+                        "warn",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                sum_wow = json.loads(res_wow.stdout)
+                self.assertEqual(sum_wow["dxvkConf"], "/etc/dxvk.conf")
+                self.assertEqual(sum_wow["dxvkLogLevel"], "warn")
+                self.assertFalse(sum_wow["disableConhost"])
+
+                cat_conf = subprocess.run(
+                    ["debugfs", "-R", "cat /etc/dxvk.conf", str(out_wow)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn("dxvk.numCompilerThreads = 1", cat_conf.stdout)
+                cat_ll = subprocess.run(
+                    ["debugfs", "-R", "cat /etc/dxvk-log-level", str(out_wow)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(cat_ll.stdout, "warn\n")
+                cat_x11 = subprocess.run(
+                    ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_wow)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn('export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-/etc/dxvk.conf}"', cat_x11.stdout)
+                self.assertIn('export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-warn}"', cat_x11.stdout)
+
+            custom_conf = td_p / "custom-dxvk.conf"
+            custom_conf.write_text("dxvk.enableGraphicsPipelineLibrary = False\n", encoding="utf-8")
+            out_mg = td_p / "minigame.ext4"
+            res_mg = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_mg),
+                    "--profile",
+                    "d3d11-minigame",
+                    "--fast-boot",
+                    "--dxvk-log-level",
+                    "info",
+                    "--inject",
+                    f"{custom_conf}:/etc/dxvk.conf",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            sum_mg = json.loads(res_mg.stdout)
+            self.assertEqual(sum_mg["dxvkLogLevel"], "info")
+            self.assertTrue(sum_mg["disableConhost"])
+            self.assertIn("/etc/dxvk.conf", sum_mg["plannedWrites"])
+            cat_mg_conf = subprocess.run(
+                ["debugfs", "-R", "cat /etc/dxvk.conf", str(out_mg)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("dxvk.enableGraphicsPipelineLibrary = False", cat_mg_conf.stdout)
+            cat_mg_x11 = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_mg)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(";conhost.exe=", cat_mg_x11.stdout)
+            self.assertIn('export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"', cat_mg_x11.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

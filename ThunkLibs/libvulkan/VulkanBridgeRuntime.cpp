@@ -1233,7 +1233,6 @@ VkResult fex_vkCreateBuffer(VkDevice device, const VkBufferCreateInfo* pCreateIn
 
 VkResult fex_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* pAllocateInfo,
                               const void* pAllocator, VkDeviceMemory* pMemory) {
-  (void)device;
   (void)pAllocator;
   if (HostVkDebugEnabled()) {
     static std::atomic<uint32_t> am_count{0};
@@ -1248,11 +1247,16 @@ VkResult fex_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* pAllo
       WriteHostVkDebug(buf, n, sizeof(buf));
     }
   }
-  if (!pAllocateInfo || !pMemory) {
+  if (!device || !pAllocateInfo || !pMemory || pAllocateInfo->allocationSize == 0u ||
+      pAllocateInfo->allocationSize > std::numeric_limits<size_t>::max()) {
+    if (pMemory) {
+      *pMemory = nullptr;
+    }
     if (HostVkDebugEnabled()) {
       char buf[128];
       const int n = std::snprintf(buf, sizeof(buf),
-                                  "[fex-vk-host] vkAllocateMemory error info=%p out=%p\n",
+                                  "[fex-vk-host] vkAllocateMemory error dev=%p info=%p out=%p\n",
+                                  static_cast<const void*>(device),
                                   static_cast<const void*>(pAllocateInfo),
                                   static_cast<const void*>(pMemory));
       WriteHostVkDebug(buf, n, sizeof(buf));
@@ -1274,20 +1278,25 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
       mem_offset >= memory->data.size()) {
     return;
   }
+  const VkDeviceSize mem_avail = static_cast<VkDeviceSize>(memory->data.size()) - mem_offset;
   const VkDeviceSize mem_end =
-      (mem_size == VK_WHOLE_SIZE)
+      (mem_size == VK_WHOLE_SIZE || mem_size > mem_avail)
           ? static_cast<VkDeviceSize>(memory->data.size())
-          : std::min<VkDeviceSize>(memory->data.size(), mem_offset + mem_size);
+          : (mem_offset + mem_size);
   if (mem_end <= mem_offset) {
     return;
   }
   for (const auto& binding : memory->bound_buffers) {
     VkBuffer buf = binding.buffer;
-    if (!buf || buf->id == 0 || buf->size == 0 || (!force_readback && !buf->gpu_written)) {
+    if (!buf || buf->id == 0 || buf->size == 0 || (!force_readback && !buf->gpu_written) ||
+        binding.offset >= memory->data.size()) {
       continue;
     }
+    const VkDeviceSize buf_avail = static_cast<VkDeviceSize>(memory->data.size()) - binding.offset;
     const VkDeviceSize buf_end =
-        std::min<VkDeviceSize>(memory->data.size(), binding.offset + buf->size);
+        (buf->size > buf_avail)
+            ? static_cast<VkDeviceSize>(memory->data.size())
+            : (binding.offset + buf->size);
     const VkDeviceSize start = std::max(mem_offset, binding.offset);
     const VkDeviceSize end = std::min(mem_end, buf_end);
     if (end <= start) {
@@ -1305,8 +1314,11 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
     const VkDeviceSize img_bytes =
         static_cast<VkDeviceSize>(std::max<uint32_t>(1u, img->width)) *
         static_cast<VkDeviceSize>(std::max<uint32_t>(1u, img->height)) * 4ull;
+    const VkDeviceSize img_avail = static_cast<VkDeviceSize>(memory->data.size()) - memory->bound_image_offset;
     const VkDeviceSize img_end =
-        std::min<VkDeviceSize>(memory->data.size(), memory->bound_image_offset + img_bytes);
+        (img_bytes > img_avail)
+            ? static_cast<VkDeviceSize>(memory->data.size())
+            : (memory->bound_image_offset + img_bytes);
     const VkDeviceSize start = std::max(mem_offset, memory->bound_image_offset);
     const VkDeviceSize end = std::min(mem_end, img_end);
     if (end > start) {
@@ -1356,7 +1368,11 @@ void SyncDeviceCoherentReadbacks(VkDevice device) {
 
 VkResult fex_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
                          VkDeviceSize size, VkFlags flags, void** ppData) {
-  if (!memory || !ppData || offset > memory->data.size()) {
+  if (!device || !memory || !ppData || size == 0u || offset >= memory->data.size() ||
+      (size != VK_WHOLE_SIZE && size > static_cast<VkDeviceSize>(memory->data.size()) - offset)) {
+    if (ppData) {
+      *ppData = nullptr;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   if ((flags & 0x80000000u) != 0u) {

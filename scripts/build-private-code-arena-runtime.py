@@ -116,8 +116,8 @@ const get_shared_code_cache = () => {
     try {
       shared_code_cache = createPersistentCodeCache({
         dbName: "fex-wasm-code-cache",
-        maxEntries: 32768,
-        maxTotalBytes: 256 * 1024 * 1024,
+        maxEntries: 40960,
+        maxTotalBytes: 320 * 1024 * 1024,
       });
     } catch {
       return null;
@@ -1220,8 +1220,8 @@ def patch_compiled_worker_js(worker_text):
         and ("let code_cache_publish_count = 0;" not in worker_text or "rehydrateAttempts" in worker_text)
         and "maxTotalBytes" in worker_text
         and "flushSync" in worker_text
-        and "maxEntries: 32768" in worker_text
-        and "maxTotalBytes: 256 * 1024 * 1024" in worker_text
+        and "maxEntries: 40960" in worker_text
+        and "maxTotalBytes: 320 * 1024 * 1024" in worker_text
         and "code_cache_put" in worker_text
         and 'postMessage({ type: "code_cache_put", batch }, transfer)' in worker_text
         and "await_shared_code_cache_ready" in worker_text
@@ -1278,8 +1278,8 @@ const get_shared_code_cache = () => {
         try {
             shared_code_cache = createPersistentCodeCache({
                 dbName: "fex-wasm-code-cache",
-                maxEntries: 32768,
-                maxTotalBytes: 256 * 1024 * 1024,
+                maxEntries: 40960,
+                maxTotalBytes: 320 * 1024 * 1024,
                 hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
                     ? (info) => new Promise((resolve) => {
                         let ch = null;
@@ -1573,38 +1573,46 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
             )
 
     if "maxEntries: 2048," in patched:
-        patched = patched.replace("maxEntries: 2048,", "maxEntries: 32768,", 1)
+        patched = patched.replace("maxEntries: 2048,", "maxEntries: 40960,", 1)
     if "maxEntries: 16384," in patched:
-        patched = patched.replace("maxEntries: 16384,", "maxEntries: 32768,", 1)
+        patched = patched.replace("maxEntries: 16384,", "maxEntries: 40960,", 1)
     if "maxEntries: 24576," in patched:
-        patched = patched.replace("maxEntries: 24576,", "maxEntries: 32768,", 1)
+        patched = patched.replace("maxEntries: 24576,", "maxEntries: 40960,", 1)
+    if "maxEntries: 32768," in patched:
+        patched = patched.replace("maxEntries: 32768,", "maxEntries: 40960,", 1)
 
     if "maxTotalBytes" not in patched:
-        budget_anchor = 'dbName: "fex-wasm-code-cache",\n                maxEntries: 32768,'
+        budget_anchor = 'dbName: "fex-wasm-code-cache",\n                maxEntries: 40960,'
         if budget_anchor in patched:
             patched = patched.replace(
                 budget_anchor,
-                'dbName: "fex-wasm-code-cache",\n                maxEntries: 32768,\n                maxTotalBytes: 256 * 1024 * 1024,',
+                'dbName: "fex-wasm-code-cache",\n                maxEntries: 40960,\n                maxTotalBytes: 320 * 1024 * 1024,',
                 1,
             )
 
     if "maxTotalBytes: 64 * 1024 * 1024," in patched:
         patched = patched.replace(
             "maxTotalBytes: 64 * 1024 * 1024,",
-            "maxTotalBytes: 256 * 1024 * 1024,",
+            "maxTotalBytes: 320 * 1024 * 1024,",
             1,
         )
     if "maxTotalBytes: 192 * 1024 * 1024," in patched:
         patched = patched.replace(
             "maxTotalBytes: 192 * 1024 * 1024,",
+            "maxTotalBytes: 320 * 1024 * 1024,",
+            1,
+        )
+    if "maxTotalBytes: 256 * 1024 * 1024," in patched:
+        patched = patched.replace(
             "maxTotalBytes: 256 * 1024 * 1024,",
+            "maxTotalBytes: 320 * 1024 * 1024,",
             1,
         )
 
-    if "onPersist" not in patched and "maxTotalBytes: 256 * 1024 * 1024," in patched:
+    if "onPersist" not in patched and "maxTotalBytes: 320 * 1024 * 1024," in patched:
         patched = patched.replace(
-            "maxTotalBytes: 256 * 1024 * 1024,",
-            """maxTotalBytes: 256 * 1024 * 1024,
+            "maxTotalBytes: 320 * 1024 * 1024,",
+            """maxTotalBytes: 320 * 1024 * 1024,
                 onPersist: (batch) => {
                     try {
                         if (typeof postMessage === "function") {
@@ -2299,7 +2307,7 @@ def patch_compiled_index_js(index_text):
                                             }
                                         }
                                         if (!alreadySeen) {
-                                            if (seen.size < 32768) {
+                                            if (seen.size < 40960) {
                                                 seen.add(op.hash);
                                                 newlySeen.push(op.hash);
                                             }
@@ -2499,7 +2507,7 @@ def patch_compiled_index_js(index_text):
                                                         const rawMaxBytes = globalThis.__fexCodeCacheHostPackedMaxBytes;
                                                         const maxByteLength = typeof rawMaxBytes === "number" && Number.isFinite(rawMaxBytes) && rawMaxBytes >= totalBytes
                                                             ? Math.floor(rawMaxBytes)
-                                                            : Math.max(totalBytes, Math.min(totalBytes * 2, 256 * 1024 * 1024));
+                                                            : Math.max(totalBytes, Math.min(totalBytes * 2, 320 * 1024 * 1024));
                                                         let sab;
                                                         if (maxByteLength > totalBytes) {
                                                             try {
@@ -3064,7 +3072,7 @@ def patch_compiled_index_js(index_text):
                                             merged.push(mr);
                                         }
                                     }
-                                    for (let i = effectiveBase.length - 1; i >= 0 && merged.length < 32768; i--) {
+                                    for (let i = effectiveBase.length - 1; i >= 0 && merged.length < 40960; i--) {
                                         const br = effectiveBase[i];
                                         if (br?.hash && !seenMerge.has(br.hash)) {
                                             seenMerge.add(br.hash);
@@ -3269,8 +3277,8 @@ def sync_runtime_dir(args):
         updated_manifest = dict(manifest)
         updated_manifest["codeCacheSynced"] = True
         updated_manifest["codeCacheDbName"] = "fex-wasm-code-cache"
-        updated_manifest["codeCacheMaxEntries"] = 32768
-        updated_manifest["codeCacheMaxTotalBytes"] = 256 * 1024 * 1024
+        updated_manifest["codeCacheMaxEntries"] = 40960
+        updated_manifest["codeCacheMaxTotalBytes"] = 320 * 1024 * 1024
         manifest_path.write_text(json.dumps(updated_manifest, indent=2) + "\n", encoding="utf-8")
 
     print(
@@ -3445,8 +3453,8 @@ def patch_runtime_dir(args):
             desired_manifest = {
                 "codeCacheSynced": True,
                 "codeCacheDbName": "fex-wasm-code-cache",
-                "codeCacheMaxEntries": 32768,
-                "codeCacheMaxTotalBytes": 256 * 1024 * 1024,
+                "codeCacheMaxEntries": 40960,
+                "codeCacheMaxTotalBytes": 320 * 1024 * 1024,
             }
             if any(manifest.get(k) != v for k, v in desired_manifest.items()):
                 manifest.update(desired_manifest)

@@ -3727,6 +3727,18 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
         report["gpu_trace_summary"] = summarize_gpu_trace_lines([str(x) for x in data["gpu_trace"]])
     if isinstance(data.get("startup_split"), dict) and not report.get("startup_split"):
         report["startup_split"] = dict(data["startup_split"])
+    if isinstance(data.get("explorer_stages"), dict) and not report.get("explorer_stages"):
+        raw_es = data["explorer_stages"]
+        if "stage_dt_ms" in raw_es or "deltas_s" in raw_es:
+            report["explorer_stages"] = dict(raw_es)
+        else:
+            stage_dt = {
+                k: int(v)
+                for k, v in raw_es.items()
+                if k in ("rpcss", "display_settings", "work_area", "desktop_loop", "ready") and isinstance(v, (int, float)) and not isinstance(v, bool)
+            }
+            if stage_dt:
+                report["explorer_stages"] = {"stage_dt_ms": stage_dt, "deltas_s": None}
     json_split_rounds = [
         r["startup_split"]
         for r in rounds
@@ -6186,6 +6198,7 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             o_cell = _fmt_r12_cell(entry.get("optimized_r1"), entry.get("optimized_r2"), entry.get("optimized_speedup"), u)
             lines.append(f"| `{k}` | {b_cell} | {o_cell} |")
     es_comp = comp.get("explorer_stages")
+    es_r12_comp = comp.get("explorer_stages_r1_vs_r2")
     if isinstance(es_comp, dict):
         b_es_dt = (es_comp.get("baseline") or {}).get("stage_dt_ms") or {}
         o_es_dt = (es_comp.get("optimized") or {}).get("stage_dt_ms") or {}
@@ -6193,7 +6206,32 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             b_es_s = ", ".join(f"{k}={v}ms" for k, v in b_es_dt.items()) or "none"
             o_es_s = ", ".join(f"{k}={v}ms" for k, v in o_es_dt.items()) or "none"
             lines.append(f"- explorer_stage_dt_ms: `{b_es_s}` -> `{o_es_s}`")
-    es_r12_comp = comp.get("explorer_stages_r1_vs_r2")
+            if not (isinstance(es_r12_comp, list) and es_r12_comp):
+                es_single_order = [
+                    st for st in ("rpcss", "display_settings", "work_area", "desktop_loop", "ready")
+                    if st in b_es_dt or st in o_es_dt
+                ] + [
+                    st for st in list(b_es_dt.keys()) + list(o_es_dt.keys())
+                    if st not in ("rpcss", "display_settings", "work_area", "desktop_loop", "ready")
+                ]
+                seen_single_es: set[str] = set()
+                lines += [
+                    "",
+                    "### Explorer Stages Comparison",
+                    "| Stage | Baseline | Optimized | Delta | Speedup |",
+                    "| --- | ---: | ---: | ---: | ---: |",
+                ]
+                for st in es_single_order:
+                    if st in seen_single_es:
+                        continue
+                    seen_single_es.add(st)
+                    b_v = b_es_dt.get(st)
+                    o_v = o_es_dt.get(st)
+                    b_s = f"{b_v}ms" if b_v is not None else "-"
+                    o_s = f"{o_v}ms" if o_v is not None else "-"
+                    d_s = f"{o_v - b_v:+d}ms" if (b_v is not None and o_v is not None) else "-"
+                    sp_s = f"{round(b_v / o_v, 2)}x" if (b_v is not None and o_v is not None and o_v > 0) else "-"
+                    lines.append(f"| `{st}` | {b_s} | {o_s} | {d_s} | {sp_s} |")
     if isinstance(es_r12_comp, list) and es_r12_comp:
         def _fmt_es_pair(r1_ms: Any, r2_ms: Any, sp_v: Any) -> str:
             if r1_ms is None and r2_ms is None:
