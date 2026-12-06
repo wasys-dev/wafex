@@ -3521,6 +3521,25 @@ int main() {
     fex_vkDestroyDevice(dev9, nullptr);
   }
 
+  // Wave 272: large VkDeviceMemory allocations use demand-paged zero-initialized mmap.
+  {
+    VkDevice dev10 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev10) == VK_SUCCESS && dev10 != nullptr);
+    VkMemoryAllocateInfo big_mai{};
+    big_mai.allocationSize = 64ull * 1024ull * 1024ull;
+    big_mai.memoryTypeIndex = 1u;
+    VkDeviceMemory big_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev10, &big_mai, nullptr, &big_mem) == VK_SUCCESS && big_mem != nullptr);
+    void* big_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev10, big_mem, 0u, 4096u, 0u, &big_ptr) == VK_SUCCESS && big_ptr != nullptr);
+    CHECK(static_cast<const uint8_t*>(big_ptr)[0] == 0u);
+    static_cast<uint8_t*>(big_ptr)[0] = 0x5Au;
+    CHECK(static_cast<const uint8_t*>(big_ptr)[0] == 0x5Au);
+    fex_vkUnmapMemory(dev10, big_mem);
+    fex_vkFreeMemory(dev10, big_mem, nullptr);
+    fex_vkDestroyDevice(dev10, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;
