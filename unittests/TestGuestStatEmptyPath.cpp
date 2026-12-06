@@ -160,6 +160,29 @@ int main() {
     assert(PathOpsSrc.find("ResultFromHostCall") != std::string::npos);
     assert(PathOpsSrc.find("ErrorResult(ENOENT)") != std::string::npos);
     assert(PathOpsSrc.find("errno = 0;") != std::string::npos);
+
+    // 9. XAttr, XattrAt, and Utimens wrappers guard null/overflow user ranges, fast-fail negative FDs, and clear errno.
+    const std::string XAttrSrc = ReadText("Source/Interface/HLE/GuestXAttr.cpp");
+    assert(XAttrSrc.find("GuestOutput == 0 || GuestOutput > UINTPTR_MAX || Result - 1 > UINTPTR_MAX - static_cast<uintptr_t>(GuestOutput)") !=
+           std::string::npos);
+    assert(XAttrSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    assert(XAttrSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string XAttrWriteSrc = ReadText("Source/Interface/HLE/GuestXAttrWrite.cpp");
+    assert(XAttrWriteSrc.find("GuestValue == 0 || GuestValue > UINTPTR_MAX || Size - 1 > UINTPTR_MAX - static_cast<uintptr_t>(GuestValue)") !=
+           std::string::npos);
+    assert(XAttrWriteSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    assert(XAttrWriteSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string XattrAtSrc = ReadText("Source/Interface/HLE/GuestXattrAt.cpp");
+    assert(XattrAtSrc.find("if (Address == 0 || Address > UINTPTR_MAX)") != std::string::npos);
+    assert(XattrAtSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string UtimensSrc = ReadText("Source/Interface/HLE/GuestUtimens.cpp");
+    assert(UtimensSrc.find("GuestTimes > UINTPTR_MAX || sizeof(GuestTimesValue) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestTimes)") !=
+           std::string::npos);
+    assert(UtimensSrc.find("Address == 0 || Address > UINTPTR_MAX || sizeof(GuestTimes) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(Address)") !=
+           std::string::npos);
   }
 
   ::close(FD);

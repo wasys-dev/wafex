@@ -86,7 +86,7 @@ int HostPageBufferSize(std::size_t& BufferSize) noexcept {
 
 int CopyGuestMountData(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestData, std::byte* HostBuffer,
                        std::size_t HostBufferSize) noexcept {
-  if (Frame == nullptr || HostBuffer == nullptr || HostBufferSize < GuestMountDataCapacity) {
+  if (Frame == nullptr || GuestData == 0 || HostBuffer == nullptr || HostBufferSize < GuestMountDataCapacity) {
     return EFAULT;
   }
 

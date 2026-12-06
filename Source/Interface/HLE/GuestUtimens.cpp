@@ -57,7 +57,8 @@ std::uint64_t RunUtimensat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   const struct timespec* HostTimesPointer = nullptr;
   if (GuestTimes != 0) {
     GuestTimespec32 GuestTimesValue[2] {};
-    if (FEXWasmCopyFromUser(GuestTimesValue, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(GuestTimesValue)) != 0) {
+    if (GuestTimes > UINTPTR_MAX || sizeof(GuestTimesValue) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestTimes) ||
+        FEXWasmCopyFromUser(GuestTimesValue, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(GuestTimesValue)) != 0) {
       return ErrorResult(EFAULT);
     }
 
@@ -100,7 +101,8 @@ std::uint64_t RunUtimensat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
 
 bool CopyTimesFromGuest(std::uint64_t Address, struct timespec (&HostTimes)[2]) noexcept {
   GuestTimespec64 GuestTimes[2] {};
-  if (FEXWasmCopyFromUser(GuestTimes, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)),
+  if (Address == 0 || Address > UINTPTR_MAX || sizeof(GuestTimes) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(Address) ||
+      FEXWasmCopyFromUser(GuestTimes, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address)),
                           sizeof(GuestTimes)) != 0) {
     return false;
   }

@@ -73,7 +73,7 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
+  if (GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }

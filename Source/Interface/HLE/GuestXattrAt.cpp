@@ -55,10 +55,13 @@ namespace {
   }
 
   bool ValidUserRange(uint64_t Address, std::size_t Size) noexcept {
-    if (Address > UINTPTR_MAX) {
+    if (Size == 0) {
+      return true;
+    }
+    if (Address == 0 || Address > UINTPTR_MAX) {
       return false;
     }
-    return Size == 0 || Size - 1 <= UINTPTR_MAX - static_cast<uintptr_t>(Address);
+    return Size - 1 <= UINTPTR_MAX - static_cast<uintptr_t>(Address);
   }
 
   int CopyGuestBytes(uint64_t Address, void* Destination, std::size_t Size) noexcept {
@@ -189,24 +192,28 @@ namespace {
   }
 
   uint64_t RawSetxattrAt(int32_t DFD, unsigned long Path, uint32_t AtFlags, unsigned long Name, XattrArgs* Args) noexcept {
+    errno = 0;
     const long Result = ::syscall(SYS_setxattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), Name,
                                   HostPointer(Args), static_cast<unsigned long>(sizeof(XattrArgs)));
     return RawResult(Result);
   }
 
   uint64_t RawGetxattrAt(int32_t DFD, unsigned long Path, uint32_t AtFlags, unsigned long Name, XattrArgs* Args) noexcept {
+    errno = 0;
     const long Result = ::syscall(SYS_getxattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), Name,
                                   HostPointer(Args), static_cast<unsigned long>(sizeof(XattrArgs)));
     return RawResult(Result);
   }
 
   uint64_t RawListxattrAt(int32_t DFD, unsigned long Path, uint32_t AtFlags, unsigned long List, uint64_t Size) noexcept {
+    errno = 0;
     const long Result = FEXWasm::HostSyscall(SYS_listxattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), List,
                                             static_cast<unsigned long>(Size));
     return RawResult(Result);
   }
 
   uint64_t RawRemovexattrAt(int32_t DFD, unsigned long Path, uint32_t AtFlags, unsigned long Name) noexcept {
+    errno = 0;
     const long Result = FEXWasm::HostSyscall(SYS_removexattrat, static_cast<long>(DFD), Path, static_cast<unsigned long>(AtFlags), Name);
     return RawResult(Result);
   }
@@ -265,6 +272,7 @@ uint64_t FEXWasmSetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
     }
   }
 
+  errno = 0;
   return HostResult(Manager->SetxattrAt(DFD, GuestPath == 0 ? nullptr : HostPath, AtFlags, HostName, &HostArgs, sizeof(HostArgs)));
 }
 
@@ -318,6 +326,7 @@ uint64_t FEXWasmGetxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Man
     }
   }
 
+  errno = 0;
   const uint64_t Result =
     HostResult(Manager->GetxattrAt(DFD, GuestPath == 0 ? nullptr : HostPath, AtFlags, HostName, &HostArgs, sizeof(HostArgs)));
   if (Result > static_cast<uint64_t>(INT64_MAX)) {
@@ -360,6 +369,7 @@ uint64_t FEXWasmListxattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* Ma
     }
   }
 
+  errno = 0;
   const uint64_t Result = HostResult(Manager->ListxattrAt(DFD, GuestPath == 0 ? nullptr : HostPath, AtFlags,
                                                           Amount == 0 ? nullptr : reinterpret_cast<char*>(List), Amount));
   if (Result > static_cast<uint64_t>(INT64_MAX)) {
@@ -396,6 +406,7 @@ uint64_t FEXWasmRemovexattrAt(FEXCore::Core::CpuStateFrame* Frame, FileManager* 
     }
   }
 
+  errno = 0;
   return HostResult(Manager->RemovexattrAt(DFD, GuestPath == 0 ? nullptr : HostPath, AtFlags, HostName));
 }
 } // namespace FEX::HLE

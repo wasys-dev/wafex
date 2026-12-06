@@ -653,6 +653,27 @@ int main() {
     const std::string SysVMsgSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSysVMessage.cpp");
     assert(SysVMsgSrc.find("if (Address == 0 || Size - 1 > std::numeric_limits<std::uint64_t>::max() - Address)") !=
            std::string::npos);
+
+    // 29. GuestMessageControl removes unused GuestReadPointer/GuestWritePointer; GuestMountOperations,
+    //     GuestMountQuery, GuestLegacyMount, and GuestFilesystemContext enforce null/wraparound guards.
+    const std::string MsgCtlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMessageControl.cpp");
+    assert(MsgCtlSrc.find("GuestReadPointer") == std::string::npos);
+    assert(MsgCtlSrc.find("GuestWritePointer") == std::string::npos);
+
+    const std::string MountOpsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMountOperations.cpp");
+    assert(MountOpsSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") !=
+           std::string::npos);
+
+    const std::string MountQuerySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMountQuery.cpp");
+    assert(MountQuerySrc.find("GuestBuffer == 0 ||") != std::string::npos);
+    assert(MountQuerySrc.find("GuestMountIDs == 0 ||") != std::string::npos);
+
+    const std::string LegacyMountSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestLegacyMount.cpp");
+    assert(LegacyMountSrc.find("Frame == nullptr || GuestData == 0 || HostBuffer == nullptr") != std::string::npos);
+
+    const std::string FsCtxMountSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilesystemContext.cpp");
+    assert(FsCtxMountSrc.find("GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max()") !=
+           std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.
