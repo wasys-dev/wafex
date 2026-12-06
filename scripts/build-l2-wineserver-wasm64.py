@@ -318,7 +318,72 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         winnt_dst.parent.mkdir(parents=True, exist_ok=True)
         winnt_dst.write_text(src, encoding="utf-8")
 
+    patch_wineserver_process_sigkill(wine_src, wasm_server_dir)
+
     return compat_header
+
+
+def patch_wineserver_process_sigkill(
+    wine_src: Path,
+    wasm_server_dir: Path,
+    makefile_path: Path | None = None,
+) -> bool:
+    """Copy server/process.c to wasm_server_dir with a 30s SIGKILL grace period and update Makefile."""
+    src_process_c = wine_src / "server" / "process.c"
+    if not src_process_c.is_file():
+        return False
+
+    dst_process_c = wasm_server_dir / "server" / "process.c"
+    dst_process_c.parent.mkdir(parents=True, exist_ok=True)
+    text = src_process_c.read_text(encoding="utf-8", errors="replace")
+
+    old_block = (
+        "    process->sigkill_delay *= 2;\n"
+        "    if (process->sigkill_delay >= TICKS_PER_SEC / 2)\n"
+        "        signal = SIGKILL;\n\n"
+        "    if (!kill( process->unix_pid, signal ) && !signal)\n"
+        "        process->sigkill_timeout = add_timeout_user( -process->sigkill_delay, process_sigkill, process );"
+    )
+    new_block = (
+        "    if (process->sigkill_delay < TICKS_PER_SEC / 2)\n"
+        "        process->sigkill_delay *= 2;\n"
+        "    else\n"
+        "        process->sigkill_delay += TICKS_PER_SEC / 2;\n"
+        "    if (process->sigkill_delay >= (timeout_t)TICKS_PER_SEC * 30)\n"
+        "        signal = SIGKILL;\n\n"
+        "    if (!kill( process->unix_pid, signal ) && !signal)\n"
+        "    {\n"
+        "        timeout_t step = process->sigkill_delay < TICKS_PER_SEC / 2 ? process->sigkill_delay : TICKS_PER_SEC / 2;\n"
+        "        process->sigkill_timeout = add_timeout_user( -step, process_sigkill, process );\n"
+        "    }"
+    )
+
+    if old_block in text:
+        text = text.replace(old_block, new_block, 1)
+        dst_process_c.write_text(text, encoding="utf-8")
+    elif "(timeout_t)TICKS_PER_SEC * 30" not in text:
+        raise ValueError(f"Unable to locate process_sigkill() block in {src_process_c}")
+    elif not dst_process_c.is_file():
+        dst_process_c.write_text(text, encoding="utf-8")
+
+    if makefile_path is not None and makefile_path.is_file():
+        mk = makefile_path.read_text(encoding="utf-8", errors="replace")
+        mk_updated = re.sub(
+            r"^(server/process\.o:\s*)(\S*/server/process\.c)$",
+            r"\1server/process.c",
+            mk,
+            flags=re.MULTILINE,
+        )
+        mk_updated = re.sub(
+            r"^(\t\$\(CC\) -c -o \$@ )(\S*/server/process\.c)( \\)$",
+            r"\1server/process.c\3",
+            mk_updated,
+            flags=re.MULTILINE,
+        )
+        if mk_updated != mk:
+            makefile_path.write_text(mk_updated, encoding="utf-8")
+
+    return True
 
 
 def run_logged(cmd, cwd: Path):
@@ -520,6 +585,7 @@ def main():
                 wasm_server_dir,
             )
             if ok2:
+                patch_wineserver_process_sigkill(wine_src, wasm_server_dir, wasm_server_dir / "Makefile")
                 ok2, err2 = run_logged(["make", "-C", "server", jobs, "wineserver"], wasm_server_dir)
             report["stages"]["wasm64Server"] = {
                 "dir": str(wasm_server_dir),
