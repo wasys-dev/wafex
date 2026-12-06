@@ -6906,6 +6906,10 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
     r2_pe_win_ms = (r1_r2_sp.get("pe_win_ms") or {}).get("r2") if isinstance(r1_r2_sp.get("pe_win_ms"), dict) else None
     if r2_pe_win_ms is None:
         r2_pe_win_ms = ss_r2.get("pe_win_ms") if ss_r2.get("pe_win_ms") is not None else ss.get("r2_pe_win_ms")
+    ws = report.get("wineserver") if isinstance(report.get("wineserver"), dict) else {}
+    ws_ready_ms = report.get("wineserver_ready_ms") if report.get("wineserver_ready_ms") is not None else ws.get("ready_ms")
+    hh = report.get("host_hydrate_stats") if isinstance(report.get("host_hydrate_stats"), dict) else {}
+    precomp_ms = hh.get("precompileMs") if hh.get("precompileMs") is not None else cc.get("precompileMs")
     return {
         "label": label,
         "explorer_s": stages.get("explorer_s"),
@@ -6917,6 +6921,8 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
         "hit_rate": cc.get("hitRate"),
         "evictions": evictions,
         "peak_chrome_rss_mib": hm.get("peak_chrome_rss_mib"),
+        "wineserver_ready_ms": ws_ready_ms,
+        "precomp_ms": precomp_ms,
         "launch->first_trace": _interval_ms("launch", "first_trace"),
         "x11drv_init": es_dt.get("x11drv_init"),
         "desktop_create->display_settings": _interval_ms("desktop_create", "display_settings"),
@@ -6941,6 +6947,8 @@ def format_trend_markdown(labeled_reports: Any) -> str:
         "hit_rate",
         "evictions",
         "peak_chrome_rss_mib",
+        "wineserver_ready_ms",
+        "precomp_ms",
         "launch->first_trace",
     ]
     if has_x11drv_init:
@@ -6976,6 +6984,8 @@ def format_trend_markdown(labeled_reports: Any) -> str:
             _fmt_num(row["hit_rate"]),
             "-" if row["evictions"] is None else f"{int(row['evictions'])}",
             "-" if row["peak_chrome_rss_mib"] is None else f"{float(row['peak_chrome_rss_mib']):.1f}MiB",
+            _fmt_ms(row["wineserver_ready_ms"]),
+            _fmt_ms(row["precomp_ms"]),
             _fmt_ms(row["launch->first_trace"]),
         ]
         if has_x11drv_init:
