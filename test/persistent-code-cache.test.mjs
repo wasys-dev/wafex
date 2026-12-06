@@ -2491,3 +2491,89 @@ test("PersistentCodeCache 40960 / 320 MiB hydrates 40500 packed entries, tracks 
 
   await cache.close();
 });
+
+test("PersistentCodeCache handles truncated/corrupt packed rows, precompile failures, duplicate onModuleCompiled, and pendingBytesCap", async () => {
+  const makeMod = (tag, len = 14) => {
+    const b = new Uint8Array(len);
+    b.set([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00]);
+    b[11] = tag & 0xff;
+    b[12] = (tag >> 8) & 0xff;
+    return b;
+  };
+  const valid1 = makeMod(1);
+  const valid2 = makeMod(2);
+  const corrupt = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]);
+  const enc = new TextEncoder();
+  const packList = [
+    { h: enc.encode(hashWasmBytes(valid1)), b: valid1 },
+    { h: enc.encode("corrupt-row"), b: corrupt },
+    { h: enc.encode(hashWasmBytes(valid2)), b: valid2 },
+  ];
+  let totalBytes = 16;
+  for (const r of packList) {
+    totalBytes = (totalBytes + 12 + r.h.byteLength + r.b.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes + 12); // +12B partial 4th record header -> triggers skipReason="truncated"
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, 4, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of packList) {
+    dv.setUint32(off + 0, r.h.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.b.byteLength, true);
+    off += 12;
+    u8.set(r.h, off);
+    off += r.h.byteLength;
+    u8.set(r.b, off);
+    off = (off + r.b.byteLength + 3) & ~3;
+  }
+  dv.setUint32(off + 0, 8, true);
+  dv.setUint32(off + 4, 0, true);
+  dv.setUint32(off + 8, 64, true);
+
+  const emittedKeys = [];
+  const persisted = [];
+  const cache = createPersistentCodeCache({
+    maxEntries: 40960,
+    maxPendingBytes: 128,
+    batchFlushMs: 60_000,
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    onModuleCompiled: (k) => emittedKeys.push(k),
+    onPersist: (batch) => {
+      for (const op of batch.ops) persisted.push(op);
+    },
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: 4 }),
+  });
+  await cache.ready;
+
+  const stReady = cache.getStats();
+  assert.equal(stReady.hydratedEntries, 2);
+  assert.equal(stReady.compileErrors, 1);
+  assert.equal(stReady.evictions, 1);
+  assert.equal(stReady.hydrateDebug.skipReason, "truncated");
+
+  // Precompile: valid1 throws/returns null on first attempt, valid2 compiles; concurrent getOrCompile deduplicates onModuleCompiled
+  let calls = 0;
+  const compiled = await cache.precompileTopCandidates(async (bytes) => {
+    calls += 1;
+    if (calls === 1) throw new Error("boom");
+    cache.getOrCompile(valid2); // concurrent hit compiles valid2 first
+    return { fromPrecompile: true, len: bytes.byteLength };
+  }, 4);
+  assert.equal(compiled, 0);
+  assert.equal(emittedKeys.filter((k) => k === hashWasmBytes(valid2)).length, 1);
+
+  // Oversized puts beyond maxPendingBytes=128 drop older pending puts cleanly
+  cache.getOrCompile(makeMod(10, 80));
+  cache.getOrCompile(makeMod(11, 80)); // 80 + 80 > 128 -> drops mod 10 put
+  cache.flushSync();
+  const stEnd = cache.getStats();
+  assert.ok(stEnd.idbDroppedPendingOps >= 1);
+  assert.ok(persisted.some((op) => op.op === "delete" && op.hash === "corrupt-row"));
+
+  await cache.close();
+});
