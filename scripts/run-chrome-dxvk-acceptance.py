@@ -1584,23 +1584,24 @@ def evaluate_acceptance(
         summary["input_status"] = input_status_str
     if input_summary is not None:
         summary["input_summary"] = input_summary
-    startup_split_summary = extract_startup_split_summary(
-        "\n".join(
-            [
-                str(payload.get("console_text") or ""),
-                str(payload.get("log_text") or ""),
-                *[str(rs.get("console_text") or "") for rs in round_summaries if isinstance(rs, dict)],
-                *[
-                    f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
-                    for r in (rounds if isinstance(rounds, list) else [])
-                    if isinstance(r, dict)
-                ],
-            ]
-        ),
-        payload=payload,
+    startup_combined_text = "\n".join(
+        [
+            str(payload.get("console_text") or ""),
+            str(payload.get("log_text") or ""),
+            *[str(rs.get("console_text") or "") for rs in round_summaries if isinstance(rs, dict)],
+            *[
+                f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
+                for r in (rounds if isinstance(rounds, list) else [])
+                if isinstance(r, dict)
+            ],
+        ]
     )
+    startup_split_summary = extract_startup_split_summary(startup_combined_text, payload=payload)
     if startup_split_summary is not None:
         summary["startup_split"] = startup_split_summary
+    explorer_stages_summary = extract_explorer_stages(startup_combined_text, payload=payload)
+    if explorer_stages_summary is not None:
+        summary["explorer_stages"] = explorer_stages_summary
     r1_to_r2 = compute_r1_to_r2_speedup(rounds, timing_delta)
     if r1_to_r2 is not None:
         summary["r1_to_r2"] = r1_to_r2
@@ -1848,6 +1849,19 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
                     pe_win_ms = w_v - n_v
             if isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool):
                 header += f" pe_win_ms={pe_win_ms}"
+    exp_stages = summary.get("explorer_stages")
+    if isinstance(exp_stages, dict):
+        if isinstance(exp_stages.get("ready"), int) and not isinstance(exp_stages.get("ready"), bool):
+            header += f" explorer_ready_ms={exp_stages['ready']}"
+        else:
+            r1_es = exp_stages.get("round1") if isinstance(exp_stages.get("round1"), dict) else None
+            r2_es = exp_stages.get("round2") if isinstance(exp_stages.get("round2"), dict) else None
+            r1_ready = r1_es.get("ready") if isinstance(r1_es, dict) else None
+            r2_ready = r2_es.get("ready") if isinstance(r2_es, dict) else None
+            if isinstance(r1_ready, int) and not isinstance(r1_ready, bool) and isinstance(r2_ready, int) and not isinstance(r2_ready, bool):
+                header += f" explorer_ready_ms={r1_ready}->{r2_ready}"
+            elif isinstance(r1_ready, int) and not isinstance(r1_ready, bool):
+                header += f" explorer_ready_ms={r1_ready}"
     r12 = summary.get("r1_to_r2")
     if isinstance(r12, dict):
         for k in ("explorer_speedup", "app_speedup", "noop_speedup", "win_speedup", "misses_speedup", "hit_rate_speedup"):
@@ -2932,6 +2946,48 @@ def _parse_split_win_stages(text: str) -> dict[str, dict[str, int]]:
                 "total_ms": int(m_tot.group(1)),
             }
     return stages
+
+
+_EXPLORER_STAGE_RE = re.compile(r"\bEXPLORER_STAGE=([A-Za-z0-9_.-]+)([^\r\n]*)")
+
+
+def _parse_explorer_stages(text: str) -> dict[str, int]:
+    """Parse EXPLORER_STAGE=<stage> dt_ms=<N> markers from text."""
+    stages: dict[str, int] = {}
+    for ln in text.splitlines():
+        if "DXVK_RUNNER_START" in ln:
+            continue
+        m = _EXPLORER_STAGE_RE.search(ln)
+        if not m:
+            continue
+        stage = m.group(1)
+        tail = m.group(2)
+        if stage in stages:
+            continue
+        if m_dt := re.search(r"\bdt_ms=(\d+)\b", tail):
+            stages[stage] = int(m_dt.group(1))
+        elif m_dts := re.search(r"\bdt_s=([0-9]+(?:\.[0-9]+)?)\b", tail):
+            stages[stage] = round(float(m_dts.group(1)) * 1000)
+    return stages
+
+
+def extract_explorer_stages(text: str, payload: dict[str, object] | None = None) -> dict[str, object] | None:
+    """Extract EXPLORER_STAGE dt_ms timings per round (or flat for single-text) when present."""
+    rounds_payload = payload.get("rounds") if isinstance(payload, dict) else None
+    if isinstance(rounds_payload, list) and rounds_payload:
+        per_round: dict[str, dict[str, int]] = {}
+        for idx, r in enumerate(rounds_payload):
+            if not isinstance(r, dict):
+                continue
+            r_text = f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
+            r_stages = _parse_explorer_stages(r_text)
+            if r_stages:
+                r_num = r.get("round", idx + 1)
+                per_round[f"round{r_num}"] = r_stages
+        if per_round:
+            return dict(per_round)
+    flat = _parse_explorer_stages(text)
+    return dict(flat) if flat else None
 
 
 def extract_startup_split_summary(text: str, payload: dict[str, object] | None = None) -> dict[str, object] | None:

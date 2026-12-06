@@ -2408,6 +2408,98 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("hit_rate=0.9500", table_wow)
         self.assertIn("evictions=0", table_wow)
 
+    def test_evaluate_acceptance_extracts_explorer_stages_and_formats_table(self) -> None:
+        flat = MOD.extract_explorer_stages(
+            "EXPLORER_STAGE=rpcss dt_ms=120\n"
+            "EXPLORER_STAGE=display_settings dt_ms=450\n"
+            "EXPLORER_STAGE=work_area dt_ms=800\n"
+            "EXPLORER_STAGE=desktop_loop dt_ms=1100\n"
+            "EXPLORER_STAGE=ready dt_ms=1120\n"
+        )
+        self.assertEqual(
+            flat,
+            {
+                "rpcss": 120,
+                "display_settings": 450,
+                "work_area": 800,
+                "desktop_loop": 1100,
+                "ready": 1120,
+            },
+        )
+
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": (
+                            "EXPLORER_STAGE=rpcss dt_ms=200\n"
+                            "EXPLORER_STAGE=display_settings dt_ms=700\n"
+                            "EXPLORER_STAGE=work_area dt_ms=1500\n"
+                            "EXPLORER_STAGE=desktop_loop dt_ms=3400\n"
+                            "EXPLORER_STAGE=ready dt_ms=3420\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=500\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=1500\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                    {
+                        "round": 2,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": (
+                            "EXPLORER_STAGE=rpcss dt_ms=80\n"
+                            "EXPLORER_STAGE=display_settings dt_ms=250\n"
+                            "EXPLORER_STAGE=work_area dt_ms=550\n"
+                            "EXPLORER_STAGE=desktop_loop dt_ms=1200\n"
+                            "EXPLORER_STAGE=ready dt_ms=1220\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=200\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=600\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                ],
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok, fails)
+        self.assertEqual(
+            summary.get("explorer_stages"),
+            {
+                "round1": {
+                    "rpcss": 200,
+                    "display_settings": 700,
+                    "work_area": 1500,
+                    "desktop_loop": 3400,
+                    "ready": 3420,
+                },
+                "round2": {
+                    "rpcss": 80,
+                    "display_settings": 250,
+                    "work_area": 550,
+                    "desktop_loop": 1200,
+                    "ready": 1220,
+                },
+            },
+        )
+        table = MOD.format_acceptance_table(summary)
+        self.assertIn("explorer_ready_ms=3420->1220", table)
+
 
 if __name__ == "__main__":
     unittest.main()

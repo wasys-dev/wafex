@@ -596,3 +596,13 @@ test("dxvk-guest-runner.c fires EXPLORER_STAGE=ready on desktop-loop/sleep2 and 
   assert.ok(passBlock, "expected runner_pass block");
   assert.doesNotMatch(passBlock[0], /usleep\(/);
 });
+
+test("dxvk-guest-runner.c retries EINTR in stream_pipe and probe_pipe reads and guards null/closed pipe_reader", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  const streamFn = src.match(/static void stream_pipe\([\s\S]*?\n\}/);
+  assert.ok(streamFn, "expected stream_pipe definition");
+  assert.match(streamFn[0], /if \(!pr \|\| pr->fd < 0\) return;/);
+  assert.match(streamFn[0], /if \(n < 0\) \{\s*if \(errno == EINTR\) continue;\s*break;\s*\}/);
+  assert.match(src, /static void flush_pipe_reader\([^)]*\)\s*\{\s*if \(!pr\) return;\s*if \(pr->fd >= 0\) stream_pipe\(/);
+  assert.match(src, /pn = read\(probe_pipe\[0\], pbuf, sizeof\(pbuf\) - 1\);\s*if \(pn < 0\) \{\s*if \(errno == EINTR\) continue;\s*break;\s*\}/);
+});
