@@ -14,13 +14,20 @@ $end_info$
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 namespace CodeEmitter {
 
 class CodeBuffer {
 public:
   void Reserve(size_t Size) {
-    Data.reserve(Data.size() + Size);
+    const size_t CurrentSize = Data.size();
+    const size_t MaxSize = Data.max_size();
+    if (Size > MaxSize - CurrentSize) {
+      Data.reserve(MaxSize);
+      return;
+    }
+    Data.reserve(CurrentSize + Size);
   }
 
   void Emit8(uint8_t V) {
@@ -68,6 +75,9 @@ public:
   }
 
   void Append(void const* Ptr, size_t Size) {
+    if (Size == 0 || Ptr == nullptr) {
+      return;
+    }
     Data.resize(Data.size() + Size);
     memcpy(&Data[Data.size() - Size], Ptr, Size);
   }
@@ -85,7 +95,9 @@ public:
   }
 
   void PatchByte(size_t Offset, uint8_t V) {
-    Data[Offset] = V;
+    if (Offset < Data.size()) {
+      Data[Offset] = V;
+    }
   }
 
   void Truncate(size_t NewSize) {
