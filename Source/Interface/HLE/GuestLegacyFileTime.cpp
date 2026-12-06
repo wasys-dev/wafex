@@ -62,6 +62,14 @@ long HostAddress(const void* Pointer) noexcept {
   return static_cast<long>(reinterpret_cast<std::uintptr_t>(Pointer));
 }
 
+template<typename T>
+int CopyGuestTimes(std::uint64_t GuestTimes, T& Out) noexcept {
+  if (GuestTimes > UINTPTR_MAX || sizeof(T) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestTimes)) {
+    return EFAULT;
+  }
+  return FEXWasmCopyFromUser(&Out, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(T));
+}
+
 std::uint64_t RunUtime32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestPath, std::uint64_t GuestTimes) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
@@ -72,8 +80,7 @@ std::uint64_t RunUtime32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   const struct timespec* HostTimesPointer = nullptr;
   if (GuestTimes != 0) {
     LinuxX86Utimbuf32 GuestTimesValue {};
-    const int CopyError =
-      FEXWasmCopyFromUser(&GuestTimesValue, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(GuestTimesValue));
+    const int CopyError = CopyGuestTimes(GuestTimes, GuestTimesValue);
     if (CopyError != 0) {
       return ErrorResult(CopyError);
     }
@@ -112,8 +119,7 @@ std::uint64_t RunFutimesat32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t D
   const struct timespec* HostTimesPointer = nullptr;
   if (GuestTimes != 0) {
     LinuxX86Timeval32 GuestTimesValue[2] {};
-    const int CopyError =
-      FEXWasmCopyFromUser(GuestTimesValue, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(GuestTimesValue));
+    const int CopyError = CopyGuestTimes(GuestTimes, GuestTimesValue);
     if (CopyError != 0) {
       return ErrorResult(CopyError);
     }
@@ -162,8 +168,7 @@ FEXWasmGuestFutimesat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, s
   const struct timespec* HostTimesPointer = nullptr;
   if (GuestTimes != 0) {
     LinuxX64Timeval GuestTimesValue[2] {};
-    const int CopyError =
-      FEXWasmCopyFromUser(GuestTimesValue, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimes)), sizeof(GuestTimesValue));
+    const int CopyError = CopyGuestTimes(GuestTimes, GuestTimesValue);
     if (CopyError != 0) {
       return ErrorResult(CopyError);
     }

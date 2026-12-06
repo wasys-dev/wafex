@@ -206,6 +206,23 @@ int main() {
     const std::string SyslogSrc = ReadText("Source/Interface/HLE/GuestSyslog.cpp");
     assert(SyslogSrc.find("IsGuestTaskRange(std::uint64_t Address, std::size_t Size, std::uint64_t Limit)") != std::string::npos);
     assert(SyslogSrc.find("errno = 0;") != std::string::npos);
+
+    // 11. Verify GuestLegacyFileTime, GuestLegacyMmap, GuestLegacyUname, and GuestMiscSyscalls guards.
+    const std::string LegacyTimeSrc = ReadText("Source/Interface/HLE/GuestLegacyFileTime.cpp");
+    assert(LegacyTimeSrc.find("CopyGuestTimes(std::uint64_t GuestTimes, T& Out)") != std::string::npos);
+    assert(LegacyTimeSrc.find("GuestTimes > UINTPTR_MAX || sizeof(T) - 1 > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestTimes)") !=
+           std::string::npos);
+    assert(LegacyTimeSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string LegacyMmapSrc = ReadText("Source/Interface/HLE/GuestLegacyMmap.cpp");
+    assert(LegacyMmapSrc.find("GuestArguments == 0 || sizeof(Captured) - 1 > UINT32_MAX - GuestArguments") != std::string::npos);
+
+    const std::string LegacyUnameSrc = ReadText("Source/Interface/HLE/GuestLegacyUname.cpp");
+    assert(LegacyUnameSrc.find("GuestOutput == 0 || sizeof(GuestUtsname) - 1 > UINT32_MAX - GuestOutput") != std::string::npos);
+    assert(LegacyUnameSrc.find("FEX::HLE::_SyscallHandler == nullptr") != std::string::npos);
+
+    const std::string MiscSrc = ReadText("Source/Interface/HLE/GuestMiscSyscalls.cpp");
+    assert(MiscSrc.find("errno = 0;") != std::string::npos);
   }
 
   ::close(FD);

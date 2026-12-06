@@ -19,7 +19,8 @@ FEXWasmReadLegacyMmapArguments(FEXCore::Core::CpuStateFrame* Frame, std::uint32_
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   FEXWasmLegacyMmapArguments Captured {};
-  if (FEXWasmCopyFromUser(&Captured, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArguments)), sizeof(Captured)) != 0) {
+  if (GuestArguments == 0 || sizeof(Captured) - 1 > UINT32_MAX - GuestArguments ||
+      FEXWasmCopyFromUser(&Captured, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArguments)), sizeof(Captured)) != 0) {
     return -EFAULT;
   }
   *Arguments = Captured;

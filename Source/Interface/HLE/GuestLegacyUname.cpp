@@ -72,13 +72,16 @@ LegacyUtsname<FieldSize> BuildGuestUtsname() noexcept {
 template<typename T>
 std::uint64_t CopyUtsnameToGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestOutput, const T& GuestUtsname) noexcept {
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  if (GuestOutput == 0 || sizeof(GuestUtsname) - 1 > UINT32_MAX - GuestOutput) {
+    return ErrorResult(EFAULT);
+  }
   auto* Output = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput));
   return FEXWasmCopyToUser(Output, &GuestUtsname, sizeof(GuestUtsname)) == 0 ? 0 : ErrorResult(EFAULT);
 }
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestOldoldUname32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestOutput) {
-  if (Frame == nullptr) {
+  if (Frame == nullptr || FEX::HLE::_SyscallHandler == nullptr) {
     return ErrorResult(EFAULT);
   }
   const auto Guest = BuildGuestUtsname<__OLD_UTS_LEN + 1, __OLD_UTS_LEN>();
@@ -86,7 +89,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestOldoldUname32(FEXCor
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestOldUname32(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t GuestOutput) {
-  if (Frame == nullptr) {
+  if (Frame == nullptr || FEX::HLE::_SyscallHandler == nullptr) {
     return ErrorResult(EFAULT);
   }
   const auto Guest = BuildGuestUtsname<__NEW_UTS_LEN + 1, __NEW_UTS_LEN>();
