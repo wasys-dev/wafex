@@ -409,7 +409,8 @@ export function createWebAudioPlayer(options = {}) {
     ) {
       return 0;
     }
-    const f32 = samples instanceof Float32Array ? samples : new Float32Array(samples);
+    const isInputF32 = samples instanceof Float32Array;
+    const f32 = isInputF32 ? samples : new Float32Array(samples);
     const frames =
       channels === 2 ? (f32.length >>> 1) : channels === 1 ? f32.length : Math.floor(f32.length / channels);
     if (frames <= 0) {
@@ -454,7 +455,7 @@ export function createWebAudioPlayer(options = {}) {
             handle,
             sampleRate,
             channels,
-            samples: new Float32Array(f32),
+            samples: isInputF32 ? new Float32Array(f32) : f32,
             frames,
           });
           pendingWorkletFrames += frames;

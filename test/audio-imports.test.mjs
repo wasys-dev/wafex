@@ -1358,3 +1358,18 @@ test("AudioImports guards null/OOB ring pointers, maxStreams=0, and double strea
   assert.equal(api.stream_close(h1), -9); // -EBADF on double close
   audio.retire();
 });
+
+test("AudioImports consumeFrames updates underrunCount on both SAB (hdrI32) and non-SAB (hdrU32) memories", () => {
+  for (const shared of [true, false]) {
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared });
+    const audio = createAudioImports({ memory });
+    const api = audio.imports.fex_audio_v1;
+    const h = api.stream_open(48000, 2, FexAudioFormat.F32LE, 4096n, 256);
+    assert.ok(h > 0);
+    const res = audio.consumeFrames(h, 4);
+    assert.equal(res.underrun, true);
+    assert.equal(res.framesRead, 0);
+    assert.equal(new DataView(memory.buffer).getUint32(4096 + 28, true), 1);
+    audio.retire();
+  }
+});

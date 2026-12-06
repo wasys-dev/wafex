@@ -291,9 +291,11 @@ export function createAudioImports(options) {
       return;
     }
     stream.cachedBuffer = buffer;
-    stream.hdrI32 = (stream.ringOffset & 3) === 0 ? new Int32Array(buffer, stream.ringOffset, 8) : null;
-    stream.hdrU32 = (stream.ringOffset & 3) === 0 ? new Uint32Array(buffer, stream.ringOffset, 8) : null;
-    stream.hdrView = stream.hdrU32 ? null : new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
+    const alignedRing = (stream.ringOffset & 3) === 0;
+    const isSab = HAS_SAB && buffer instanceof SharedArrayBuffer;
+    stream.hdrI32 = alignedRing && isSab ? new Int32Array(buffer, stream.ringOffset, 8) : null;
+    stream.hdrU32 = alignedRing && !isSab ? new Uint32Array(buffer, stream.ringOffset, 8) : null;
+    stream.hdrView = (stream.hdrI32 || stream.hdrU32) ? null : new DataView(buffer, stream.ringOffset, FEX_AUDIO_RING_HEADER_BYTES);
     stream.dataView = null;
     stream.u8View = null;
     stream.i16View =
@@ -367,8 +369,8 @@ export function createAudioImports(options) {
       sharedGen = ((Atomics.add(regI32, 0, 1) + 1) >>> 0) || 1;
     }
     const stream = buildStreamObject(handle, rate, ch, fmt, cap, ringOffset, buffer, sharedGen);
-    if (stream.hdrU32) {
-      const h = stream.hdrU32;
+    const h = stream.hdrU32 || stream.hdrI32;
+    if (h) {
       h[0] = 0; // write_pos
       h[1] = 0; // read_pos
       h[2] = cap; // capacity_bytes
@@ -662,6 +664,7 @@ export function createAudioImports(options) {
     if (underrun) {
       stream.underrunCount += 1;
       if (hdrU32) hdrU32[7] = stream.underrunCount >>> 0;
+      else if (hdrI32) hdrI32[7] = stream.underrunCount | 0;
       else header.setUint32(28, stream.underrunCount >>> 0, true);
     }
 
