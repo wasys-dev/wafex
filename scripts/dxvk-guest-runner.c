@@ -1287,11 +1287,17 @@ int main(void) {
     _exit(127);
   }
   close(xw_pipe[1]);
+  if (xw_pid < 0) {
+    close(xw_pipe[0]);
+    log_line("DXVK_RUNNER_FAIL reason=fork-xwayland");
+    return 125;
+  }
   struct pipe_reader xw_reader = {xw_pipe[0], {0}, 0};
   log_line("DXVK_XWAYLAND_PID=%d", xw_pid);
 
   /* Pre-launch persistent wineserver64 in parallel with Xwayland startup */
   pid_t ws_pid = -1;
+  struct timespec ws_launch_t0 = {0, 0};
   int ws_pipe[2] = {-1, -1};
   struct pipe_reader ws_reader = {-1, {0}, 0};
   const int has_local_wasm64 = (access("/usr/local/bin/wineserver-wasm64", X_OK) == 0);
@@ -1320,6 +1326,7 @@ int main(void) {
       ws_pipe[1] = -1;
       if (ws_pid > 0) {
         g_ws_pid = ws_pid;
+        clock_gettime(CLOCK_MONOTONIC, &ws_launch_t0);
         ws_reader.fd = ws_pipe[0];
         log_line("DXVK_WINESERVER_PID=%d", ws_pid);
       } else {
@@ -1407,7 +1414,12 @@ int main(void) {
       log_line("DXVK_WINEPREFIX_STAT errno=%d uid=%u", errno, (unsigned)getuid());
     }
     if (ws_ready) {
+      struct timespec ws_ready_ts;
+      clock_gettime(CLOCK_MONOTONIC, &ws_ready_ts);
+      long long ws_total_ms = (long long)(ws_ready_ts.tv_sec - ws_launch_t0.tv_sec) * 1000LL +
+                              (long long)(ws_ready_ts.tv_nsec - ws_launch_t0.tv_nsec) / 1000000LL;
       log_line("DXVK_WINESERVER_READY=1 elapsed=%.2fs", ws_elapsed_s);
+      log_line("DXVK_WINESERVER_STAGE=ready dt_ms=%lld", ws_total_ms);
       log_line("DXVK_WINESERVER_SOCK=%s", ws_sock_path);
       if (expected_server_dir[0] != '\0' && ws_server_dir[0] != '\0' &&
           strcmp(ws_server_dir, expected_server_dir) != 0) {

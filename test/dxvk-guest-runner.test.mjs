@@ -674,3 +674,10 @@ test("dxvk-guest-runner.c assigns unique bitmasks to all 8 EXPLORER_STAGE stages
   assert.equal(stages.size, 8, "every EXPLORER_STAGE name must be unique");
   assert.match(src, /if \(exp_pid < 0\) \{\s*close\(exp_pipe\[0\]\);/);
 });
+
+test("dxvk-guest-runner.c guards xw_pid < 0 and logs DXVK_WINESERVER_STAGE=ready dt_ms from wineserver fork", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /if \(xw_pid < 0\) \{\s*close\(xw_pipe\[0\]\);/);
+  assert.match(src, /if \(ws_pid > 0\) \{\s*g_ws_pid = ws_pid;\s*clock_gettime\(CLOCK_MONOTONIC, &ws_launch_t0\);/);
+  assert.match(src, /log_line\("DXVK_WINESERVER_STAGE=ready dt_ms=%lld", ws_total_ms\);/);
+});
