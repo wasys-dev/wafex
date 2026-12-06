@@ -5272,6 +5272,87 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             c_md,
         )
 
+    def test_format_trend_markdown_and_cli_trend(self) -> None:
+        import contextlib
+        import io
+        import json
+        import tempfile
+
+        r1 = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 160.5},
+                "startup_split": {"win_ms": 9500, "pe_win_ms": 6200},
+                "codeCacheSummary": {"hitRate": 0.42, "evictions": 120},
+                "host_mem": {"peak_chrome_rss_mib": 1450.5},
+                "explorer_stages": {
+                    "launch": 0,
+                    "first_trace": 2200,
+                    "desktop_create": 5000,
+                    "display_settings": 18000,
+                    "ready": 30000,
+                },
+            }
+        )
+        r2 = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 98.2},
+                "startup_split": {"win_ms": 4800, "pe_win_ms": 2900},
+                "codeCacheSummary": {"hitRate": 0.875, "evictions": 0},
+                "host_mem": {"peak_chrome_rss_mib": 980.0},
+                "explorer_stages": {
+                    "launch": 0,
+                    "first_trace": 900,
+                    "desktop_create": 2100,
+                    "x11drv_init": 3100,
+                    "display_settings": 7500,
+                    "ready": 15000,
+                },
+            }
+        )
+
+        md = mod.format_trend_markdown([("w305", r1), ("w306", r2)])
+        self.assertIn("## Boot Profile Trend", md)
+        self.assertIn(
+            "| Run | explorer_s | win_ms | pe_win_ms | hit_rate | evictions | peak_chrome_rss_mib | launch->first_trace | desktop_create->display_settings |",
+            md,
+        )
+        self.assertIn("| `w305` | 160.5s | 9500ms | 6200ms | 0.42 | 120 | 1450.5MiB | 2200ms | 13000ms |", md)
+        self.assertIn("| `w306` | 98.2s | 4800ms | 2900ms | 0.875 | 0 | 980.0MiB | 900ms | 5400ms |", md)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = Path(tmpdir) / "w305.json"
+            p2 = Path(tmpdir) / "w306.json"
+            p1.write_text(
+                json.dumps(
+                    {
+                        "timing": {"explorer_s": 160.5},
+                        "startup_split": {"win_ms": 9500, "pe_win_ms": 6200},
+                        "codeCacheSummary": {"hitRate": 0.42, "evictions": 120},
+                        "host_mem": {"peak_chrome_rss_mib": 1450.5},
+                        "explorer_stages": {"launch": 0, "first_trace": 2200, "desktop_create": 5000, "display_settings": 18000},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p2.write_text(
+                json.dumps(
+                    {
+                        "timing": {"explorer_s": 98.2},
+                        "startup_split": {"win_ms": 4800, "pe_win_ms": 2900},
+                        "codeCacheSummary": {"hitRate": 0.875, "evictions": 0},
+                        "host_mem": {"peak_chrome_rss_mib": 980.0},
+                        "explorer_stages": {"launch": 0, "first_trace": 900, "desktop_create": 2100, "x11drv_init": 3100, "display_settings": 7500},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf):
+                rc = mod.main(["--trend", str(p1), str(p2)])
+            self.assertEqual(rc, 0)
+            self.assertIn("| `w305` | 160.5s | 9500ms | 6200ms | 0.42 | 120 | 1450.5MiB | 2200ms | 13000ms |", out_buf.getvalue())
+            self.assertIn("| `w306` | 98.2s | 4800ms | 2900ms | 0.875 | 0 | 980.0MiB | 900ms | 5400ms |", out_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6830,6 +6830,81 @@ def _load_report_or_json(path: str | Path) -> dict[str, Any]:
     return parse_boot_log_file(path)
 
 
+def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
+    """Extract key progression metrics from a parsed boot report for trend tables."""
+    stages = report.get("stages") if isinstance(report.get("stages"), dict) else {}
+    ss = report.get("startup_split") if isinstance(report.get("startup_split"), dict) else {}
+    cc = (
+        report.get("code_cache_summary")
+        if isinstance(report.get("code_cache_summary"), dict)
+        else (report.get("code_cache_stats") if isinstance(report.get("code_cache_stats"), dict) else {})
+    )
+    cc_sat = report.get("code_cache_saturation") if isinstance(report.get("code_cache_saturation"), dict) else {}
+    hm = report.get("host_mem") if isinstance(report.get("host_mem"), dict) else {}
+    es = report.get("explorer_stages") if isinstance(report.get("explorer_stages"), dict) else {}
+    es_dt = es.get("stage_dt_ms") if isinstance(es.get("stage_dt_ms"), dict) else {}
+    es_ivs = es.get("intervals_ms") or _build_explorer_stage_intervals(es_dt) or []
+    iv_map = {iv["interval"]: iv.get("delta_ms") for iv in es_ivs if isinstance(iv, dict) and iv.get("interval")}
+
+    def _interval_ms(from_st: str, to_st: str) -> int | None:
+        direct = iv_map.get(f"{from_st}->{to_st}")
+        if direct is not None:
+            return int(direct)
+        if from_st in es_dt and to_st in es_dt:
+            delta = int(es_dt[to_st]) - int(es_dt[from_st])
+            return delta if delta >= 0 else None
+        return None
+
+    evictions = cc.get("evictions") if cc.get("evictions") is not None else cc_sat.get("evictions")
+    return {
+        "label": label,
+        "explorer_s": stages.get("explorer_s"),
+        "win_ms": ss.get("win_ms"),
+        "pe_win_ms": ss.get("pe_win_ms"),
+        "hit_rate": cc.get("hitRate"),
+        "evictions": evictions,
+        "peak_chrome_rss_mib": hm.get("peak_chrome_rss_mib"),
+        "launch->first_trace": _interval_ms("launch", "first_trace"),
+        "desktop_create->display_settings": _interval_ms("desktop_create", "display_settings"),
+    }
+
+
+def format_trend_markdown(labeled_reports: Any) -> str:
+    """Format a compact Markdown progression table across multiple labeled runs."""
+    pairs = list(labeled_reports.items()) if isinstance(labeled_reports, dict) else list(labeled_reports)
+    lines = [
+        "## Boot Profile Trend",
+        "",
+        "| Run | explorer_s | win_ms | pe_win_ms | hit_rate | evictions | peak_chrome_rss_mib | launch->first_trace | desktop_create->display_settings |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+
+    def _fmt_ms(val: Any) -> str:
+        return "-" if val is None else f"{int(val)}ms"
+
+    def _fmt_num(val: Any, suffix: str = "") -> str:
+        if val is None:
+            return "-"
+        if isinstance(val, float):
+            return f"{round(val, 4)}{suffix}"
+        return f"{val}{suffix}"
+
+    for label, report in pairs:
+        row = extract_trend_row(str(label), report if isinstance(report, dict) else {})
+        exp_s = _fmt_num(row["explorer_s"], "s")
+        win_ms = _fmt_ms(row["win_ms"])
+        pe_win_ms = _fmt_ms(row["pe_win_ms"])
+        hr = _fmt_num(row["hit_rate"])
+        ev = "-" if row["evictions"] is None else f"{int(row['evictions'])}"
+        rss = "-" if row["peak_chrome_rss_mib"] is None else f"{float(row['peak_chrome_rss_mib']):.1f}MiB"
+        l2ft = _fmt_ms(row["launch->first_trace"])
+        dc2ds = _fmt_ms(row["desktop_create->display_settings"])
+        lines.append(
+            f"| `{row['label']}` | {exp_s} | {win_ms} | {pe_win_ms} | {hr} | {ev} | {rss} | {l2ft} | {dc2ds} |"
+        )
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze Chrome DXVK / FEX cold-boot logs.")
     parser.add_argument("logfile", nargs="?", help="Path to acceptance log file")
@@ -6837,6 +6912,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--markdown", action="store_true", help="Emit Markdown output")
     parser.add_argument("--json-out", type=Path, help="Optional path to write JSON report (even when emitting Markdown)")
     parser.add_argument("--compare", nargs=2, metavar=("BASELINE", "OPTIMIZED"), help="Compare two boot logs or JSON summaries")
+    parser.add_argument("--trend", nargs="+", metavar="FILE", help="Render multi-run trend summary across boot logs or JSON summaries")
     args = parser.parse_args(argv)
 
     if args.compare:
@@ -6857,8 +6933,26 @@ def main(argv: list[str] | None = None) -> int:
             print(format_compare_markdown(comp))
         return 0
 
+    if args.trend:
+        for p in args.trend:
+            if not Path(p).is_file():
+                print(f"analyze-boot-profile: file not found: {p}", file=sys.stderr)
+                return 2
+        labeled_reports = [(Path(p).stem, _load_report_or_json(p)) for p in args.trend]
+        trend_payload = {"runs": [extract_trend_row(label, rep) for label, rep in labeled_reports]}
+        try:
+            _validate_and_write_json_out(args.json_out, [Path(p) for p in args.trend], trend_payload)
+        except (OSError, ValueError) as exc:
+            print(f"analyze-boot-profile: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(trend_payload, indent=2))
+        else:
+            print(format_trend_markdown(labeled_reports))
+        return 0
+
     if not args.logfile:
-        parser.error("logfile is required unless --compare is provided")
+        parser.error("logfile is required unless --compare or --trend is provided")
     if not Path(args.logfile).is_file():
         print(f"analyze-boot-profile: file not found: {args.logfile}", file=sys.stderr)
         return 2
