@@ -1108,7 +1108,8 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
 VkResult fex_vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo* pCreateInfo,
                                   const void* pAllocator, VkShaderModule* pShaderModule) {
   (void)pAllocator;
-  if (!device || !pCreateInfo || !pShaderModule || !pCreateInfo->pCode || pCreateInfo->codeSize == 0) {
+  if (!device || !pCreateInfo || !pShaderModule || !pCreateInfo->pCode || pCreateInfo->codeSize == 0 ||
+      (pCreateInfo->codeSize & 3u) != 0u || pCreateInfo->codeSize > UINT32_MAX) {
     if (HostVkDebugEnabled()) {
       char buf[128];
       const int n = std::snprintf(

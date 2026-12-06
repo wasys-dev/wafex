@@ -3888,6 +3888,87 @@ int main() {
     fex_vkDestroyDevice(dev15, nullptr);
   }
 
+  // Wave 286: vkCreateShaderModule, vkCreatePipelineLayout, vkCreateRenderPass, vkCreateFramebuffer guards.
+  {
+    VkDevice dev16 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev16) == VK_SUCCESS && dev16 != nullptr);
+
+    const uint32_t spirv[4] = {0x07230203u, 0x00010000u, 0u, 1u};
+    VkShaderModuleCreateInfo smci{};
+    smci.codeSize = sizeof(spirv);
+    smci.pCode = spirv;
+    VkShaderModule sm16 = nullptr;
+    CHECK(fex_vkCreateShaderModule(nullptr, &smci, nullptr, &sm16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateShaderModule(dev16, nullptr, nullptr, &sm16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateShaderModule(dev16, &smci, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+
+    VkShaderModuleCreateInfo smci_bad = smci;
+    smci_bad.codeSize = 0u;
+    CHECK(fex_vkCreateShaderModule(dev16, &smci_bad, nullptr, &sm16) == VK_ERROR_INITIALIZATION_FAILED);
+    smci_bad.codeSize = 6u; // unaligned
+    CHECK(fex_vkCreateShaderModule(dev16, &smci_bad, nullptr, &sm16) == VK_ERROR_INITIALIZATION_FAILED);
+    smci_bad.codeSize = sizeof(spirv);
+    smci_bad.pCode = nullptr;
+    CHECK(fex_vkCreateShaderModule(dev16, &smci_bad, nullptr, &sm16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateShaderModule(dev16, &smci, nullptr, &sm16) == VK_SUCCESS && sm16 != nullptr);
+
+    VkDescriptorSetLayoutCreateInfo dsl_ci{};
+    VkDescriptorSetLayout dsl16 = nullptr;
+    CHECK(fex_vkCreateDescriptorSetLayout(dev16, &dsl_ci, nullptr, &dsl16) == VK_SUCCESS);
+    VkDescriptorSetLayout set_layouts[6] = {dsl16, dsl16, dsl16, dsl16, dsl16, dsl16};
+    VkPipelineLayoutCreateInfo pl_ci{};
+    pl_ci.setLayoutCount = 6u;
+    pl_ci.pSetLayouts = set_layouts;
+    VkPipelineLayout pl16 = nullptr;
+    CHECK(fex_vkCreatePipelineLayout(nullptr, &pl_ci, nullptr, &pl16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreatePipelineLayout(dev16, nullptr, nullptr, &pl16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreatePipelineLayout(dev16, &pl_ci, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreatePipelineLayout(dev16, &pl_ci, nullptr, &pl16) == VK_SUCCESS && pl16 != nullptr);
+
+    VkRenderPass rp16 = nullptr;
+    CHECK(fex_vkCreateRenderPass(nullptr, nullptr, nullptr, &rp16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateRenderPass(dev16, nullptr, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateRenderPass(dev16, nullptr, nullptr, &rp16) == VK_SUCCESS && rp16 != nullptr);
+
+    VkImageCreateInfo ici{};
+    ici.imageType = 1u;
+    ici.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ici.extent = {8u, 8u, 1u};
+    ici.mipLevels = 1u;
+    ici.arrayLayers = 1u;
+    ici.samples = 1u;
+    VkImage img16 = nullptr;
+    CHECK(fex_vkCreateImage(dev16, &ici, nullptr, &img16) == VK_SUCCESS);
+    VkImageViewCreateInfo ivci{};
+    ivci.image = img16;
+    ivci.viewType = 1u;
+    ivci.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ivci.subresourceRange.aspectMask = 1u;
+    ivci.subresourceRange.levelCount = 1u;
+    ivci.subresourceRange.layerCount = 1u;
+    VkImageView iv16 = nullptr;
+    CHECK(fex_vkCreateImageView(dev16, &ivci, nullptr, &iv16) == VK_SUCCESS);
+
+    VkImageView atts[6] = {iv16, iv16, iv16, iv16, iv16, iv16};
+    VkFramebufferCreateInfo fb_ci{};
+    fb_ci.renderPass = rp16;
+    fb_ci.attachmentCount = 6u;
+    fb_ci.pAttachments = atts;
+    VkFramebuffer fb16 = nullptr;
+    CHECK(fex_vkCreateFramebuffer(nullptr, &fb_ci, nullptr, &fb16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateFramebuffer(dev16, &fb_ci, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateFramebuffer(dev16, &fb_ci, nullptr, &fb16) == VK_SUCCESS && fb16 != nullptr);
+
+    fex_vkDestroyFramebuffer(dev16, fb16, nullptr);
+    fex_vkDestroyImageView(dev16, iv16, nullptr);
+    fex_vkDestroyImage(dev16, img16, nullptr);
+    fex_vkDestroyRenderPass(dev16, rp16, nullptr);
+    fex_vkDestroyPipelineLayout(dev16, pl16, nullptr);
+    fex_vkDestroyDescriptorSetLayout(dev16, dsl16, nullptr);
+    fex_vkDestroyShaderModule(dev16, sm16, nullptr);
+    fex_vkDestroyDevice(dev16, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;
