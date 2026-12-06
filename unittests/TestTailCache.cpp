@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 
 int main() {
   using namespace FEXCore::CPU;
@@ -95,6 +96,34 @@ int main() {
   Cache.Insert(Rip64Key, 402, E3, E3);
   assert(Cache.Lookup(Rip32Key, E3) == 401);
   assert(Cache.Lookup(Rip64Key, E3) == 402);
+
+  // Source-invariant checks for Dispatcher, JIT, and IRCompiler guards.
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    auto ReadFileStr = [](const std::string& Path) {
+      std::FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+    const std::string DispSrc = ReadFileStr(Root + "Source/Interface/Core/Dispatcher/Dispatcher.cpp");
+    assert(DispSrc.find("if (!Frame || !Frame->Thread || !Frame->Thread->CTX || !Frame->Thread->LookupCache ||") != std::string::npos);
+    assert(DispSrc.find("if (FailLen > 0 && static_cast<size_t>(FailLen) < sizeof(FailBuf))") != std::string::npos);
+
+    const std::string JitSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/JIT.cpp");
+    assert(JitSrc.find("if (IR == nullptr || ThreadState == nullptr || ThreadState->CTX == nullptr)") != std::string::npos);
+
+    const std::string IrSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/IRCompiler.cpp");
+    assert(IrSrc.find("Block->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - Entry") != std::string::npos);
+  }
 
   return 0;
 }
