@@ -41,7 +41,10 @@ int EmitChainCase(char const* Path) {
 
   uint32_t BlockFunc = Builder.AddFunction(TypeIndex);
   uint32_t RunFunc = Builder.AddFunction(TypeIndex);
-  Builder.ExportFunction(RunFunc, "run");
+  if (!Builder.ExportFunction(RunFunc, "run")) {
+    fprintf(stderr, "cannot export run function\n");
+    return 1;
+  }
 
   {
     FunctionEmitter FE{{ValType::I64}};
@@ -55,23 +58,37 @@ int EmitChainCase(char const* Path) {
     FE.I64Const(1);
     FE.I64Sub();
     FE.ReturnCall(BlockFunc);
-    Builder.SetCodeBody(BlockFunc, FE.Finish());
+    if (!Builder.SetCodeBody(BlockFunc, FE.Finish())) {
+      fprintf(stderr, "cannot set block function body\n");
+      return 1;
+    }
   }
   {
     FunctionEmitter FE{{ValType::I64}};
     FE.LocalGet(0);
     FE.Call(BlockFunc);
-    Builder.SetCodeBody(RunFunc, FE.Finish());
+    if (!Builder.SetCodeBody(RunFunc, FE.Finish())) {
+      fprintf(stderr, "cannot set run function body\n");
+      return 1;
+    }
   }
 
   fextl::vector<uint8_t> Module = Builder.Finalize();
+  if (Module.empty()) {
+    fprintf(stderr, "module finalization failed\n");
+    return 1;
+  }
   FILE* File = fopen(Path, "wb");
   if (!File) {
     fprintf(stderr, "cannot open %s\n", Path);
     return 1;
   }
-  fwrite(Module.data(), 1, Module.size(), File);
-  fclose(File);
+  const size_t Written = fwrite(Module.data(), 1, Module.size(), File);
+  const int CloseStatus = fclose(File);
+  if (Written != Module.size() || CloseStatus != 0) {
+    fprintf(stderr, "failed writing %s\n", Path);
+    return 1;
+  }
   fprintf(stderr, "wrote %s (%zu bytes)\n", Path, Module.size());
   return 0;
 }
