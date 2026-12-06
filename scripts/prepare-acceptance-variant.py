@@ -80,6 +80,7 @@ WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 GUI_SUBSYSTEM_PROFILES = {"d3d9-triangle", "d3d9-cube", "d3d11-cube", "d3d11-scene", "d3d11-minigame"}
 DXVK_CONF_TARGET = "/etc/dxvk.conf"
 DXVK_LOG_LEVEL_TARGET = "/etc/dxvk-log-level"
+FEX_TRACE_SPIN_TARGET = "/etc/fex-trace-spin"
 DXVK_LOG_LEVEL_CHOICES = ("none", "error", "warn", "info", "debug")
 WOW64_DXVK_CONF = (
     "dxvk.enableStateCache = False\n"
@@ -1703,6 +1704,7 @@ def main() -> None:
                 + (1 if audio_alsa else 0)
                 + (1 if stage_wow64_dxvk_conf else 0)
                 + (1 if args.dxvk_log_level else 0)
+                + (1 if args.app_trace_spin else 0)
                 + (1 if args.profile else 0)
             )
             pre_check_report = inspect_ext4_free_space(
@@ -1750,6 +1752,12 @@ def main() -> None:
                 dxvk_ll_file.write_text(f"{args.dxvk_log_level}\n", encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, dxvk_ll_file, DXVK_LOG_LEVEL_TARGET, "0100644")
+                )
+            if args.app_trace_spin:
+                ts_spin_file = tmp_dir / "fex-trace-spin"
+                ts_spin_file.write_text("1\n", encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, ts_spin_file, FEX_TRACE_SPIN_TARGET, "0100644")
                 )
             if fast_fontconfig:
                 fc_file = tmp_dir / "fonts.conf"
@@ -2030,6 +2038,7 @@ def main() -> None:
         + ([ASOUND_CONF_TARGET] if audio_alsa else [])
         + ([DXVK_CONF_TARGET] if stage_wow64_dxvk_conf else [])
         + ([DXVK_LOG_LEVEL_TARGET] if args.dxvk_log_level else [])
+        + ([FEX_TRACE_SPIN_TARGET] if args.app_trace_spin else [])
         + ([WINESERVER_WASM64_TARGET, WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
         + [dst_ext4 for _, dst_ext4 in wow64_hardlinks]
