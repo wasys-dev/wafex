@@ -2187,3 +2187,42 @@ test("PersistentCodeCache hydrateFromPackedBuffer and materializeEntry handle 25
 
   await cache.close();
 });
+
+test("PersistentCodeCache batches 300-miss persistEntry/flushSync into <=64-op chunks and never clamps 32768/Infinity defaults", async () => {
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff,
+    ]);
+
+  const batchSizes = [];
+  let totalPersistedOps = 0;
+  const cache = createPersistentCodeCache({
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    onPersist: (batch) => {
+      batchSizes.push(batch.ops.length);
+      totalPersistedOps += batch.ops.length;
+    },
+  });
+  await cache.ready;
+
+  assert.equal(cache.getStats().maxEntries, 32768);
+  assert.equal(cache.getStats().maxTotalBytes, null);
+
+  for (let i = 0; i < 300; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  cache.flushSync();
+  const batchesAfterFirstFlush = batchSizes.length;
+  cache.flushSync();
+
+  const st = cache.getStats();
+  assert.equal(st.misses, 300);
+  assert.equal(st.stores, 300);
+  assert.equal(totalPersistedOps, 300);
+  assert.deepEqual(batchSizes, [64, 64, 64, 64, 44]);
+  assert.equal(batchSizes.length, batchesAfterFirstFlush);
+  assert.equal(st.idbDroppedPendingOps, 0);
+
+  await cache.close();
+});

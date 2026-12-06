@@ -4387,6 +4387,64 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIsNone(single_rep["startup_split"]["win_stages_r1_vs_r2"])
         self.assertNotIn("#### Startup Split `win_stages` (Round 1 -> Round 2)", mod.format_markdown_report(single_rep))
 
+    def test_compare_multi_round_win_stages_r1_vs_r2_and_r1_to_r2(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: DXVK_EXPLORER_READY=1 elapsed=20.00s",
+                    "Round 1: STARTUP_SPLIT_OK=1 ts_ms=25000 noop_ms=1000 win_ms=4000",
+                    "Round 1: SPLIT_WIN_STAGE=create_window dt_ms=800 total_ms=2000",
+                    "Round 1: SPLIT_WIN_STAGE=first_msg dt_ms=400 total_ms=2400",
+                    "Round 1: SPLIT_WIN_STAGE=before_exit dt_ms=100 total_ms=2500",
+                    "Round 2: DXVK_EXPLORER_READY=1 elapsed=10.00s",
+                    "Round 2: STARTUP_SPLIT_OK=1 ts_ms=40000 noop_ms=500 win_ms=2000",
+                    "Round 2: SPLIT_WIN_STAGE=create_window dt_ms=400 total_ms=1000",
+                    "Round 2: SPLIT_WIN_STAGE=first_msg dt_ms=200 total_ms=1200",
+                    "Round 2: SPLIT_WIN_STAGE=before_exit dt_ms=50 total_ms=1250",
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: DXVK_EXPLORER_READY=1 elapsed=12.00s",
+                    "Round 1: STARTUP_SPLIT_OK=1 ts_ms=15000 noop_ms=800 win_ms=3000",
+                    "Round 1: SPLIT_WIN_STAGE=create_window dt_ms=600 total_ms=1500",
+                    "Round 1: SPLIT_WIN_STAGE=first_msg dt_ms=300 total_ms=1800",
+                    "Round 1: SPLIT_WIN_STAGE=before_exit dt_ms=60 total_ms=1860",
+                    "Round 2: DXVK_EXPLORER_READY=1 elapsed=4.00s",
+                    "Round 2: STARTUP_SPLIT_OK=1 ts_ms=25000 noop_ms=400 win_ms=1000",
+                    "Round 2: SPLIT_WIN_STAGE=create_window dt_ms=200 total_ms=600",
+                    "Round 2: SPLIT_WIN_STAGE=first_msg dt_ms=100 total_ms=700",
+                    "Round 2: SPLIT_WIN_STAGE=before_exit dt_ms=20 total_ms=720",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["win_stage_r2_create_window_ms"]["delta"], -200)
+        self.assertEqual(rows["win_stage_r2_first_msg_ms"]["delta"], -100)
+        self.assertEqual(rows["win_stage_r2_before_exit_ms"]["delta"], -30)
+
+        ws_comp = {r["stage"]: r for r in comp["win_stages_r1_vs_r2"]}
+        self.assertEqual(ws_comp["create_window"]["baseline_speedup"], 2.0)
+        self.assertEqual(ws_comp["create_window"]["optimized_speedup"], 3.0)
+        self.assertEqual(ws_comp["create_window"]["r2_delta_ms"], -200)
+
+        r12 = comp["r1_to_r2"]
+        self.assertEqual(r12["noop_ms"]["baseline_speedup"], 2.0)
+        self.assertEqual(r12["noop_ms"]["optimized_speedup"], 2.0)
+        self.assertEqual(r12["win_ms"]["baseline_speedup"], 2.0)
+        self.assertEqual(r12["win_ms"]["optimized_speedup"], 3.0)
+
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("### `win_stages` Round 1 -> Round 2 Comparison", md)
+        self.assertIn("| `create_window` | 800ms -> 400ms (2.0x) | 600ms -> 200ms (3.0x) | -200ms |", md)
+        self.assertIn("| `first_msg` | 400ms -> 200ms (2.0x) | 300ms -> 100ms (3.0x) | -100ms |", md)
+        self.assertIn("| `before_exit` | 100ms -> 50ms (2.0x) | 60ms -> 20ms (3.0x) | -30ms |", md)
+        self.assertIn("### Round 1 -> Round 2 Speedup Comparison", md)
+        self.assertIn("| `win_ms` | 4000ms -> 2000ms (2.0x) | 3000ms -> 1000ms (3.0x) |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

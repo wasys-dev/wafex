@@ -3959,6 +3959,63 @@ int main() {
     CHECK(fex_vkCreateFramebuffer(dev16, &fb_ci, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
     CHECK(fex_vkCreateFramebuffer(dev16, &fb_ci, nullptr, &fb16) == VK_SUCCESS && fb16 != nullptr);
 
+    // Null-pointer, zero-count, and vertex-layout overflow guards for
+    // DescriptorPool / AllocateDescriptorSets / GraphicsPipelines / CommandPool.
+    VkDescriptorPoolSize dps16{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1u};
+    VkDescriptorPoolCreateInfo dpci16{0, nullptr, 0, 1u, 1u, &dps16};
+    VkDescriptorPool dpool16 = reinterpret_cast<VkDescriptorPool>(0x1);
+    CHECK(fex_vkCreateDescriptorPool(nullptr, &dpci16, nullptr, &dpool16) == VK_ERROR_INITIALIZATION_FAILED &&
+          dpool16 == nullptr);
+    dpool16 = reinterpret_cast<VkDescriptorPool>(0x1);
+    CHECK(fex_vkCreateDescriptorPool(dev16, nullptr, nullptr, &dpool16) == VK_ERROR_INITIALIZATION_FAILED &&
+          dpool16 == nullptr);
+    CHECK(fex_vkCreateDescriptorPool(dev16, &dpci16, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    VkDescriptorPoolCreateInfo dpci16_bad = dpci16;
+    dpci16_bad.pPoolSizes = nullptr;
+    dpool16 = reinterpret_cast<VkDescriptorPool>(0x1);
+    CHECK(fex_vkCreateDescriptorPool(dev16, &dpci16_bad, nullptr, &dpool16) == VK_ERROR_INITIALIZATION_FAILED &&
+          dpool16 == nullptr);
+
+    VkDescriptorSetAllocateInfo dsai16{0, nullptr, nullptr, 1u, &dsl16};
+    VkDescriptorSet dset16 = nullptr;
+    CHECK(fex_vkAllocateDescriptorSets(nullptr, &dsai16, &dset16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkAllocateDescriptorSets(dev16, nullptr, &dset16) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkAllocateDescriptorSets(dev16, &dsai16, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    VkDescriptorSetAllocateInfo dsai16_zero{0, nullptr, nullptr, 0u, nullptr};
+    CHECK(fex_vkAllocateDescriptorSets(dev16, &dsai16_zero, nullptr) == VK_SUCCESS);
+
+    VkGraphicsPipelineCreateInfo gpci16{};
+    VkPipeline gp16 = reinterpret_cast<VkPipeline>(0x1);
+    CHECK(fex_vkCreateGraphicsPipelines(nullptr, nullptr, 1u, &gpci16, nullptr, &gp16) == VK_ERROR_INITIALIZATION_FAILED &&
+          gp16 == nullptr);
+    gp16 = reinterpret_cast<VkPipeline>(0x1);
+    CHECK(fex_vkCreateGraphicsPipelines(dev16, nullptr, 1u, nullptr, nullptr, &gp16) == VK_ERROR_INITIALIZATION_FAILED &&
+          gp16 == nullptr);
+    CHECK(fex_vkCreateGraphicsPipelines(dev16, nullptr, 1u, &gpci16, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateGraphicsPipelines(dev16, nullptr, 0u, nullptr, nullptr, nullptr) == VK_SUCCESS);
+
+    VkVertexInputBindingDescription vb16{};
+    VkPipelineVertexInputStateCreateInfo vi16_overflow{};
+    vi16_overflow.vertexBindingDescriptionCount = 0x10000001u;
+    vi16_overflow.pVertexBindingDescriptions = &vb16;
+    VkGraphicsPipelineCreateInfo gpci16_overflow{};
+    gpci16_overflow.pVertexInputState = &vi16_overflow;
+    gp16 = reinterpret_cast<VkPipeline>(0x1);
+    CHECK(fex_vkCreateGraphicsPipelines(dev16, nullptr, 1u, &gpci16_overflow, nullptr, &gp16) ==
+              VK_ERROR_INITIALIZATION_FAILED &&
+          gp16 == nullptr);
+
+    VkCommandPoolCreateInfo cpci16{};
+    VkCommandPool cp16 = reinterpret_cast<VkCommandPool>(0x1);
+    CHECK(fex_vkCreateCommandPool(nullptr, &cpci16, nullptr, &cp16) == VK_ERROR_INITIALIZATION_FAILED &&
+          cp16 == nullptr);
+    cp16 = reinterpret_cast<VkCommandPool>(0x1);
+    CHECK(fex_vkCreateCommandPool(dev16, nullptr, nullptr, &cp16) == VK_ERROR_INITIALIZATION_FAILED &&
+          cp16 == nullptr);
+    CHECK(fex_vkCreateCommandPool(dev16, &cpci16, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateCommandPool(dev16, &cpci16, nullptr, &cp16) == VK_SUCCESS && cp16 != nullptr);
+    fex_vkDestroyCommandPool(dev16, cp16, nullptr);
+
     fex_vkDestroyFramebuffer(dev16, fb16, nullptr);
     fex_vkDestroyImageView(dev16, iv16, nullptr);
     fex_vkDestroyImage(dev16, img16, nullptr);

@@ -1567,6 +1567,173 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn('[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\ThemeManager]', cat_user.stdout)
             self.assertIn('"ThemeActive"="0"', cat_user.stdout)
 
+    def test_wow64_draw_and_d3d11_minigame_staging_invariants_with_libvulkan_and_fast_boot(self) -> None:
+        import io
+        import struct
+        import tarfile
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d9-triangle\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix/drive_c/windows/system32").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                '[Software\\\\Wine\\\\Drivers] 1796350525\n"Graphics"="x11"\n',
+                encoding="utf-8",
+            )
+            (seed_dir / "tmp/wineprefix/system.reg").write_text(
+                '[System\\\\CurrentControlSet\\\\Services\\\\Themes] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003\n',
+                encoding="utf-8",
+            )
+            i386_dir = seed_dir / "usr/lib/x86_64-linux-gnu/wine/i386-windows"
+            i386_dir.mkdir(parents=True, exist_ok=True)
+            (i386_dir / "ntdll.dll").write_bytes(b"MZ" + b"\x00" * 62)
+
+            base_img = td_p / "base_w289.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "16M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            # Synthetic i386 wine deb
+            deb_path = td_p / "libwine_test_i386.deb"
+            data_tar_bytes = io.BytesIO()
+            with tarfile.open(fileobj=data_tar_bytes, mode="w:gz") as tf:
+                payload = b"MZ" + b"\x00" * 62
+                ti = tarfile.TarInfo("./usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll")
+                ti.size = len(payload)
+                tf.addfile(ti, io.BytesIO(payload))
+            subprocess.run(
+                ["ar", "rc", str(deb_path)],
+                check=True,
+                capture_output=True,
+            ) if False else None
+            # Build minimal valid ar archive for dpkg-deb -x / ar fallback
+            deb_data_tar = td_p / "data.tar.gz"
+            deb_data_tar.write_bytes(data_tar_bytes.getvalue())
+            deb_ctrl_tar = td_p / "control.tar.gz"
+            ctrl_bytes = io.BytesIO()
+            with tarfile.open(fileobj=ctrl_bytes, mode="w:gz") as tf:
+                ctrl_txt = b"Package: libwine-test\nVersion: 1.0\nArchitecture: i386\n"
+                ti = tarfile.TarInfo("./control")
+                ti.size = len(ctrl_txt)
+                tf.addfile(ti, io.BytesIO(ctrl_txt))
+            deb_ctrl_tar.write_bytes(ctrl_bytes.getvalue())
+            deb_bin = td_p / "debian-binary"
+            deb_bin.write_bytes(b"2.0\n")
+            subprocess.run(
+                ["ar", "rc", str(deb_path), str(deb_bin), str(deb_ctrl_tar), str(deb_data_tar)],
+                check=True,
+                capture_output=True,
+            )
+
+            # Synthetic DXVK tarball with x32 DLLs
+            dxvk_tar = td_p / "dxvk-test.tar.gz"
+            with tarfile.open(dxvk_tar, "w:gz") as tf:
+                for dll in ("d3d11.dll", "dxgi.dll", "d3d9.dll"):
+                    data = b"MZ" + dll.encode("ascii") + b"\x00" * 48
+                    ti = tarfile.TarInfo(f"dxvk-test/x32/{dll}")
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+
+            # Synthetic ELF64 libvulkan_guest.so (ET_DYN=3, EM_X86_64=62) and wasm32 libvulkan_host.wasm
+            elf64_so = td_p / "libvulkan-guest.so"
+            elf64_hdr = bytearray(64)
+            elf64_hdr[0:4] = b"\x7fELF"
+            elf64_hdr[4] = 2  # ELFCLASS64
+            elf64_hdr[5] = 1  # ELFDATA2LSB
+            elf64_hdr[6] = 1
+            struct.pack_into("<HHI", elf64_hdr, 16, 3, 62, 1)
+            elf64_so.write_bytes(bytes(elf64_hdr))
+
+            wasm_host = td_p / "libvulkan_host.wasm"
+            wasm_host.write_bytes(b"\x00asm\x01\x00\x00\x00")
+
+            wow_img = td_p / "wow64_draw_out.ext4"
+            res_wow = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(wow_img),
+                    "--profile",
+                    "wow64-probe",
+                    "--wow64-mode",
+                    "d3d11-draw",
+                    "--include-wow64",
+                    "--wow64-deb",
+                    str(deb_path),
+                    "--dxvk-tarball",
+                    str(dxvk_tar),
+                    "--libvulkan-guest",
+                    str(elf64_so),
+                    "--libvulkan-host",
+                    str(wasm_host),
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            wow_sum = json.loads(res_wow.stdout)
+            self.assertEqual(wow_sum["profile"], "wow64-probe")
+            self.assertEqual(wow_sum["wow64Mode"], "d3d11-draw")
+            self.assertEqual(set(wow_sum["dxvkX32Staged"]), {"d3d11.dll", "dxgi.dll", "d3d9.dll"})
+            self.assertEqual(wow_sum["libvulkanGuest"], str(elf64_so.resolve()))
+            self.assertEqual(wow_sum["libvulkanHost"], str(wasm_host.resolve()))
+
+            cat_sys = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/system.reg", str(wow_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\Themes] 1796350525\n"Start"=dword:00000004', cat_sys.stdout)
+            self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003', cat_sys.stdout)
+
+            cat_user = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(wow_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"UseXVidMode"="N"', cat_user.stdout)
+            self.assertIn('"ThemeActive"="0"', cat_user.stdout)
+
+            mg_img = td_p / "minigame_out.ext4"
+            res_mg = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(mg_img),
+                    "--profile",
+                    "d3d11-minigame",
+                    "--libvulkan-guest",
+                    str(elf64_so),
+                    "--libvulkan-host",
+                    str(wasm_host),
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            mg_sum = json.loads(res_mg.stdout)
+            self.assertEqual(mg_sum["profile"], "d3d11-minigame")
+            self.assertTrue(mg_sum["disableConhost"])
+            self.assertEqual(mg_sum["libvulkanGuest"], str(elf64_so.resolve()))
+            self.assertEqual(mg_sum["libvulkanHost"], str(wasm_host.resolve()))
+            self.assertIn("/tmp/wineprefix/drive_c/windows/system32/d3d11_minigame.exe", mg_sum["plannedWrites"])
+
 
 if __name__ == "__main__":
     unittest.main()

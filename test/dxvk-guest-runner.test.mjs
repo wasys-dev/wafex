@@ -339,7 +339,7 @@ test("dxvk-guest-runner.c routes vulkan-readback pass through runner_pass so std
 
 test("dxvk-guest-runner.c trims teardown and rpcss-ready sleep overhead to 10ms/20ms", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
-  assert.match(src, /if \((?:exp_pid > 0 \|\| xw_pid > 0|need_exp \|\| need_xw)\) \{\s*usleep\(10000\);/);
+  assert.match(src, /if \((?:exp_pid > 0 \|\| xw_pid > 0|need_exp \|\| need_xw(?:\s*\|\|\s*need_ws)?)\) \{\s*usleep\(10000\);/);
   assert.match(src, /if \(saw_rpcss && !wait_work_area\) \{\s*usleep\(20000\);/);
 });
 
@@ -530,4 +530,14 @@ test("dxvk-guest-runner.c gates sleep2 on saw_work_area or (saw_rpcss && !wait_w
     src,
     /g_explorer_t0_ms = \(long long\)exp_t0\.tv_sec \* 1000LL \+ \(long long\)exp_t0\.tv_nsec \/ 1000000LL;\s*g_explorer_stage_mask = 0;/,
   );
+});
+
+test("cleanup_children_and_sockets terminates lingering wineserver (g_ws_pid) and detaches /run/user/0/wine", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /static pid_t g_ws_pid = -1;/);
+  assert.match(src, /int need_ws = \(g_ws_pid > 0 && waitpid\(g_ws_pid, &st, WNOHANG\) == 0\);/);
+  assert.match(src, /if \(need_ws\) kill\(g_ws_pid, SIGTERM\);/);
+  assert.match(src, /if \(need_ws && waitpid\(g_ws_pid, &st, WNOHANG\) == 0\)\s*\{\s*kill\(g_ws_pid, SIGKILL\);/);
+  assert.match(src, /g_ws_pid = -1;\s*\(void\)umount2\("\/run\/user\/0\/wine", MNT_DETACH\);/);
+  assert.match(src, /if \(ws_pid > 0\) \{\s*g_ws_pid = ws_pid;/);
 });
