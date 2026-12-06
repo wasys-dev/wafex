@@ -7810,3 +7810,69 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "uch1": uch1, "uch2": uch2, "p1": p1, 
   assert.equal(calls[1].rehydrate, true);
   await cache.close();
 });
+
+test("PersistentCodeCache.precompileTopCandidates precomputes hashKey tie-break across 25000 SAB entries capped at 8192", async () => {
+  const N = 25000;
+  const makeSizedMod = (tag, extra = 0) => {
+    const out = new Uint8Array(14 + extra);
+    out.set([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00], 0);
+    out[11] = tag & 0xff;
+    out[12] = (tag >> 8) & 0xff;
+    out[13] = (tag >> 16) & 0xff;
+    return out;
+  };
+  const enc = new TextEncoder();
+  const rows = [];
+  let totalBytes = 16;
+  for (let i = 0; i < N; i++) {
+    const bytes = makeSizedMod(i, i < 15000 ? 0 : 16);
+    const hash = hashWasmBytes(bytes);
+    const hb = enc.encode(hash);
+    rows.push({ hash, hb, bytes });
+    totalBytes = (totalBytes + 12 + hb.byteLength + bytes.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, N, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of rows) {
+    dv.setUint32(off, r.hb.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.bytes.byteLength, true);
+    off += 12;
+    u8.set(r.hb, off);
+    off += r.hb.byteLength;
+    u8.set(r.bytes, off);
+    off = (off + r.bytes.byteLength + 3) & ~3;
+  }
+
+  const compiled = [];
+  const cache = createPersistentCodeCache({
+    maxTotalBytes: 320 * 1024 * 1024,
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: N }),
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+  });
+  await cache.ready;
+  const count = await cache.precompileTopCandidates(
+    (bytes, candidate) => {
+      compiled.push(candidate);
+      return { len: bytes.byteLength };
+    },
+    8192,
+    { concurrency: 1 },
+  );
+  assert.equal(count, 8192);
+  assert.equal(compiled.length, 8192);
+  // All 8192 selected must be 14-byte modules sorted deterministically by hashKey
+  for (let i = 0; i < compiled.length; i++) {
+    assert.equal(compiled[i].byteLength, 14);
+    if (i > 0) {
+      assert.ok(compiled[i - 1].hash < compiled[i].hash);
+    }
+  }
+  await cache.close();
+});

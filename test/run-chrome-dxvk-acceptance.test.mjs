@@ -5555,3 +5555,15 @@ print("W314_CHROME_TMP_DIR_OK")
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("run-chrome-dxvk-acceptance.py run_chrome_live initializes tail_text before try block", () => {
+  const src = fs.readFileSync(ACCEPTANCE_PY, "utf8");
+  const fnStart = src.indexOf("def run_chrome_live(");
+  assert.notEqual(fnStart, -1);
+  const fnBody = src.slice(fnStart);
+  const tailInitIdx = fnBody.indexOf('tail_text = ""');
+  const tryIdx = fnBody.indexOf("    try:\n");
+  assert.notEqual(tailInitIdx, -1, "tail_text = \"\" must be initialized in run_chrome_live");
+  assert.notEqual(tryIdx, -1, "try: block must exist in run_chrome_live");
+  assert.ok(tailInitIdx < tryIdx, "tail_text = \"\" must precede try: so early Chrome exit avoids UnboundLocalError");
+});

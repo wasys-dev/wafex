@@ -439,9 +439,12 @@ std::uint64_t GetDents(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std
   if (Result > Count) {
     return ErrorResult(EIO);
   }
-  if (Result != 0 &&
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), Buffer, static_cast<std::size_t>(Result)) != 0) {
-    return ErrorResult(EFAULT);
+  if (Result != 0) {
+    constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+    if (GuestOutput == 0 || GuestOutput > MaxAddress || Result > MaxAddress - GuestOutput ||
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), Buffer, static_cast<std::size_t>(Result)) != 0) {
+      return ErrorResult(EFAULT);
+    }
   }
   return Result;
 }

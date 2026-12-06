@@ -67,6 +67,7 @@ FAST_FONTCONFIG_XML = """<?xml version="1.0"?>
   <dir>/usr/share/fonts/truetype/dejavu</dir>
   <cachedir>/tmp/fontconfig-cache</cachedir>
   <cachedir>/var/cache/fontconfig</cachedir>
+  <rescan><int>3600</int></rescan>
 </fontconfig>
 """
 
@@ -1943,6 +1944,14 @@ def main() -> None:
                         "ListviewAlphaSelect",
                         "0",
                     )
+                    updated_reg = set_user_reg_value(
+                        updated_reg,
+                        "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Advanced]",
+                        "EnableBalloonTips",
+                        "0",
+                    )
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Sound]", "Beep", "no")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Sound]", "ExtendedSounds", "no")
                     updated_reg = set_user_reg_value(
                         updated_reg,
                         "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\ThemeManager]",

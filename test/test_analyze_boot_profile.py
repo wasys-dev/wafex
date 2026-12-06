@@ -5569,6 +5569,31 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("last_hydrate_ms", md)
         self.assertIn("| `w313` | 130.0s | - | 7800ms | 2950ms | 5000ms | 2000ms | 950ms | - | - | - | - | 1246ms | 1820ms |", md)
 
+    def test_trend_optional_launch_to_first_trace_ms_and_desktop_to_display_ms(self) -> None:
+        r_absent = mod.parse_summary_json_data({"timing": {"explorer_s": 200.0}})
+        md_absent = mod.format_trend_markdown([("w290", r_absent)])
+        self.assertNotIn("launch_to_first_trace_ms", md_absent)
+        self.assertNotIn("desktop_to_display_ms", md_absent)
+
+        r_present = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 145.0},
+                "explorer_stages": {
+                    "launch": 10,
+                    "first_trace": 65010,
+                    "desktop_create": 65020,
+                    "display_settings": 133020,
+                    "ready": 145000,
+                },
+            }
+        )
+        row = mod.extract_trend_row("w315", r_present)
+        self.assertEqual(row["launch_to_first_trace_ms"], 65000)
+        self.assertEqual(row["desktop_to_display_ms"], 68000)
+        md_present = mod.format_trend_markdown([("w290", r_absent), ("w315", r_present)])
+        self.assertIn("launch_to_first_trace_ms | desktop_to_display_ms", md_present)
+        self.assertIn("65000ms | 68000ms |", md_present)
+
 
 if __name__ == "__main__":
     unittest.main()

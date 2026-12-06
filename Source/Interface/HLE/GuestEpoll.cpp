@@ -28,6 +28,11 @@ std::uint64_t CopyErrorResult(int Error) noexcept {
   return Error == 0 ? 0 : ErrorResult(Error);
 }
 
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
+
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollCtl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollFD,
@@ -41,6 +46,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollCtl(FEXCore::Co
   struct epoll_event* HostEventPointer = nullptr;
   if (Operation != EPOLL_CTL_DEL) {
     LinuxX64EpollEvent Guest {};
+    if (!ValidateGuestBuffer(GuestEvent, sizeof(Guest))) {
+      return ErrorResult(EFAULT);
+    }
     const int CopyError = FEXWasmCopyFromUser(&Guest, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestEvent)), sizeof(Guest));
     if (CopyError != 0) {
       return CopyErrorResult(CopyError);
@@ -51,9 +59,10 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollCtl(FEXCore::Co
 
   // Linux ignores event for DEL, including an invalid guest pointer. Passing
   // nullptr preserves that behavior without touching guest memory.
+  errno = 0;
   if (::epoll_ctl(EpollFD, Operation, FD, HostEventPointer) == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
   return 0;
 }
@@ -83,10 +92,11 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollWait(
 
   // The syscall blocks using an entirely host-owned buffer. No guest-memory
   // lock or translated guest pointer is held across this wait.
+  errno = 0;
   const int Result = ::epoll_wait(EpollFD, HostEvents, MaxEvents, Timeout);
-  if (Result == -1) {
+  if (Result < 0) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
   if (Result > MaxEvents) {
     return ErrorResult(EIO);
@@ -100,7 +110,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestEpollWait(
     return ErrorResult(EOVERFLOW);
   }
   const std::size_t GuestBufferSize = ReturnedCount * sizeof(LinuxX64EpollEvent);
-  if (GuestBufferSize > std::numeric_limits<std::uint64_t>::max() - GuestEvents) {
+  if (!ValidateGuestBuffer(GuestEvents, GuestBufferSize)) {
     return ErrorResult(EFAULT);
   }
 

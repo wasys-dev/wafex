@@ -28,6 +28,7 @@ uint64_t WithGuestPath(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager
     return ErrorResult(PathError);
   }
 
+  errno = 0;
   const uint64_t Result = HostOperation(*Manager, HostPath);
   if (Result == static_cast<uint64_t>(-1)) {
     const int HostError = errno;

@@ -2090,6 +2090,11 @@ function selectPrecompileEntries(entries, limit = 256, options = {}) {
     const hash = item.hash ?? fallbackKey;
     list.push({
       hash,
+      hashKey: deterministicTieBreak
+        ? typeof hash === "string"
+          ? hash
+          : String(hash ?? "")
+        : "",
       entry: item,
       hits: Math.max(0, hitScore),
       byteLength,
@@ -2097,7 +2102,7 @@ function selectPrecompileEntries(entries, limit = 256, options = {}) {
   };
 
   if (entries instanceof Map) {
-    for (const [k, v] of entries.entries()) {
+    for (const [k, v] of entries) {
       pushCandidate(v, k);
     }
   } else if (typeof entries[Symbol.iterator] === "function") {
@@ -2115,10 +2120,8 @@ function selectPrecompileEntries(entries, limit = 256, options = {}) {
     if (a.byteLength !== b.byteLength) {
       return preferSmaller ? a.byteLength - b.byteLength : b.byteLength - a.byteLength;
     }
-    if (deterministicTieBreak) {
-      const ah = String(a.hash ?? "");
-      const bh = String(b.hash ?? "");
-      if (ah !== bh) return ah < bh ? -1 : 1;
+    if (deterministicTieBreak && a.hashKey !== b.hashKey) {
+      return a.hashKey < b.hashKey ? -1 : 1;
     }
     return 0;
   });
