@@ -4772,6 +4772,59 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             md,
         )
 
+    def test_compare_single_round_explorer_stages_wow64_and_minigame(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_XWAYLAND_READY=1 elapsed=2.00s",
+                    "DXVK_WINESERVER_READY=1 elapsed=0.50s",
+                    "EXPLORER_STAGE=rpcss dt_ms=4000",
+                    "EXPLORER_STAGE=display_settings dt_ms=6000",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=9000",
+                    "EXPLORER_STAGE=ready dt_ms=10000",
+                    "DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=10.00s",
+                    "WOW64_D3D11_STAGE=draw dt_ms=15000",
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_XWAYLAND_READY=1 elapsed=1.00s",
+                    "DXVK_WINESERVER_READY=1 elapsed=0.25s",
+                    "EXPLORER_STAGE=rpcss dt_ms=2000",
+                    "EXPLORER_STAGE=display_settings dt_ms=3000",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=4500",
+                    "EXPLORER_STAGE=ready dt_ms=5000",
+                    "DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=5.00s",
+                    "WOW64_D3D11_STAGE=draw dt_ms=7500",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_stage_display_settings_ms"]["baseline"], 6000)
+        self.assertEqual(rows["explorer_stage_display_settings_ms"]["optimized"], 3000)
+        self.assertEqual(rows["explorer_stage_display_settings_ms"]["delta"], -3000)
+        self.assertEqual(rows["explorer_stage_desktop_loop_ms"]["baseline"], 9000)
+        self.assertEqual(rows["explorer_stage_desktop_loop_ms"]["optimized"], 4500)
+        self.assertEqual(rows["explorer_stage_ready_ms"]["baseline"], 10000)
+        self.assertEqual(rows["explorer_stage_ready_ms"]["optimized"], 5000)
+
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("### Explorer Stages Comparison", md)
+        self.assertIn("| `display_settings` | 6000ms | 3000ms | -3000ms | 2.0x |", md)
+        self.assertIn("| `desktop_loop` | 9000ms | 4500ms | -4500ms | 2.0x |", md)
+        self.assertIn("| `ready` | 10000ms | 5000ms | -5000ms | 2.0x |", md)
+
+        json_b = mod.parse_summary_json_data({"timing": {"explorer_s": 8.0}, "explorer_stages": {"display_settings": 4000, "desktop_loop": 7000, "ready": 8000}})
+        json_o = mod.parse_summary_json_data({"timing": {"explorer_s": 4.0}, "explorer_stages": {"display_settings": 2000, "desktop_loop": 3500, "ready": 4000}})
+        j_comp = mod.compare_reports(json_b, json_o)
+        j_rows = {r["metric"]: r for r in j_comp["rows"]}
+        self.assertEqual(j_rows["explorer_stage_display_settings_ms"]["delta"], -2000)
+        self.assertEqual(j_rows["explorer_stage_desktop_loop_ms"]["delta"], -3500)
+        self.assertEqual(j_rows["explorer_stage_ready_ms"]["delta"], -4000)
+
 
 if __name__ == "__main__":
     unittest.main()
