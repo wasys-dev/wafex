@@ -326,7 +326,7 @@ test("dxvk-guest-runner.c detects Wasm magic in /usr/lib/wine/wineserver64 and e
 test("dxvk-guest-runner.c samples SPLIT-PROC during startup-split step 1 even when debug_mode is off", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(src, /const int split_sample_interval = trace_split_verbose \? 30 : 45;/);
-  assert.match(src, /const int trace_split_proc = \(step == 1\);/);
+  assert.match(src, /const int trace_split_proc = \(step == 1 \|\| trace_spin_mode\);/);
   assert.match(src, /sample_split_proc\(sp_pid\);/);
 });
 
@@ -484,4 +484,16 @@ test("dxvk-guest-runner.c logs DXVK_MEMINFO on clean wow64-probe / d3d11-minigam
   );
   assert.match(src, /if \(g_swapchain_marker && strstr\(line, g_swapchain_marker\)\) g_saw_swapchain = 1;/);
   assert.match(src, /if \(g_done_marker && strstr\(line, g_done_marker\)\) g_saw_present_frames_ok = 1;/);
+});
+
+test("dxvk-guest-runner.c enables FEX_WASM_TRACE_SPIN and trace_split_proc when /etc/fex-trace-spin exists without enabling WINEDEBUG", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /const int trace_spin_mode =\s*\(debug_mode \|\| env_flag_enabled\("FEX_WASM_TRACE_SPIN"\) \|\| access\("\/etc\/fex-trace-spin", F_OK\) == 0\);/,
+  );
+  const traceSpinSets = src.match(/if \(trace_spin_mode\) \{\s*setenv\("FEX_WASM_TRACE_SPIN", "1", 1\);/g) || [];
+  assert.equal(traceSpinSets.length, 3);
+  assert.match(src, /const int trace_split_proc = \(step == 1 \|\| trace_spin_mode\);/);
+  assert.match(src, /setenv\("WINEDEBUG", debug_mode \? "err\+all,warn\+vulkan" : "-all", 1\);/);
 });
