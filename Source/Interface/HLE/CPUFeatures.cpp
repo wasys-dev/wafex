@@ -47,6 +47,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmCycleCounter(FEXCore::Cor
   static_cast<void>(GetContext(Frame, "Wasm cycle-counter bridge"));
 
   timespec Time {};
+  errno = 0;
   if (clock_gettime(CLOCK_MONOTONIC, &Time) != 0) {
     const int Error = errno;
     ERROR_AND_DIE_FMT("clock_gettime(CLOCK_MONOTONIC) failed: errno={} ({})", Error, std::strerror(Error));

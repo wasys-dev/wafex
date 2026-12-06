@@ -476,6 +476,18 @@ int main() {
     const std::string GuestMemorySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMemory.cpp");
     CHECK(GuestMemorySrc.find("std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
     CHECK(GuestMemorySrc.find("sysconf") == std::string::npos);
+
+    const std::string CpuFeaturesSrc = ReadFileStr(Root + "Source/Interface/HLE/CPUFeatures.cpp");
+    CHECK(CpuFeaturesSrc.find("errno = 0;") != std::string::npos);
+    CHECK(CpuFeaturesSrc.find("sysconf") == std::string::npos);
+
+    const std::string AddrSpaceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAddressSpace.cpp");
+    CHECK(AddrSpaceSrc.find("*Region.BackingBase == 0 || *Region.BackingBase > MaxAddress || CopyLength > MaxAddress - *Region.BackingBase") !=
+          std::string::npos);
+    CHECK(AddrSpaceSrc.find("sysconf") == std::string::npos);
+
+    const std::string AnonMapSrc = ReadFileStr(Root + "Source/Interface/HLE/AnonymousMapping.cpp");
+    CHECK(AnonMapSrc.find("sysconf") == std::string::npos);
   }
 
   return 0;
