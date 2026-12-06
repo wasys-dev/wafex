@@ -41,6 +41,7 @@ __attribute__((weak)) bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFram
                                                      char* OutName, std::size_t OutNameSize,
                                                      std::uint64_t* OutOffset, std::uint64_t* OutMapBase,
                                                      std::uint64_t* OutFileOffset) noexcept;
+__attribute__((weak)) bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) noexcept;
 
 namespace {
   std::atomic<WasmFlattenedSignalReturnHandler> FlattenedSignalReturnHandler {nullptr};
@@ -365,14 +366,19 @@ namespace {
         }
 
         const uint64_t ExitSyscallNumber = Is64BitMode ? 60 : 1;
-        if (Mode == DispatchMode::SignalHandler && SyscallNumber == ExitSyscallNumber) {
-          // Defer SYS_exit from a nested kernel signal callback (e.g. SIGCANCEL
-          // during blocking nanosleep/futex) until the outer dispatcher unwinds
-          // cleanly past noexcept scopes and the Wasm kernel signal trampoline.
+        if (SyscallNumber == ExitSyscallNumber) {
           const uint64_t Status = Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
                                                                  : FEXCore::X86State::REG_RBX];
-          DeferredWasmSignalExit = {.Active = true, .Frame = Frame, .Status = Status};
-          return static_cast<uint64_t>(WasmExitReason::Stop);
+          if (Mode == DispatchMode::SignalHandler || Mode == DispatchMode::Callback) {
+            // Defer SYS_exit from a nested signal/callback until the outer Normal
+            // dispatcher unwinds cleanly past noexcept scopes and Wasm trampolines.
+            DeferredWasmSignalExit = {.Active = true, .Frame = Frame, .Status = Status};
+            return static_cast<uint64_t>(WasmExitReason::Stop);
+          }
+          if (FEX::HLE::TryPrepareWasmThreadExit &&
+              FEX::HLE::TryPrepareWasmThreadExit(Frame, static_cast<int>(Status))) {
+            return static_cast<uint64_t>(WasmExitReason::Stop);
+          }
         }
 
         auto InvokeSyscallWithTrace = [&]() {
@@ -497,6 +503,10 @@ namespace {
             DeferredWasmSignalExit.Frame == Frame && Frame->WasmSignalHandlerDepth == 0) {
           const uint64_t Status = DeferredWasmSignalExit.Status;
           DeferredWasmSignalExit = {};
+          if (FEX::HLE::TryPrepareWasmThreadExit &&
+              FEX::HLE::TryPrepareWasmThreadExit(Frame, static_cast<int>(Status))) {
+            return static_cast<uint64_t>(WasmExitReason::Stop);
+          }
           Frame->State.gregs[FEXCore::X86State::REG_RAX] = ExitSyscallNumber;
           Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
                                          : FEXCore::X86State::REG_RBX] = Status;
