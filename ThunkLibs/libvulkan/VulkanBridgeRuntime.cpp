@@ -2188,10 +2188,14 @@ void fex_vkCmdBeginRenderPass(VkCommandBuffer commandBuffer,
 void fex_vkCmdBindVertexBuffers(VkCommandBuffer commandBuffer, uint32_t firstBinding,
                                 uint32_t bindingCount, const VkBuffer* pBuffers,
                                 const VkDeviceSize* pOffsets) {
-  if (!commandBuffer || !commandBuffer->recording || !pBuffers || bindingCount == 0u) {
+  constexpr uint32_t kMaxVertexBindings = 32u;
+  if (!commandBuffer || !commandBuffer->recording || !pBuffers ||
+      bindingCount == 0u || firstBinding >= kMaxVertexBindings) {
     return;
   }
-  for (uint32_t i = 0; i < bindingCount; ++i) {
+  const uint32_t max_count =
+      (bindingCount < (kMaxVertexBindings - firstBinding)) ? bindingCount : (kMaxVertexBindings - firstBinding);
+  for (uint32_t i = 0; i < max_count; ++i) {
     FexGpuVkCmdBindVertexBuffers pkt{};
     pkt.first_binding = firstBinding + i;
     pkt.binding_count = 1u;
@@ -3405,12 +3409,17 @@ void fex_vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffe
                                 VkImage dstImage, uint32_t dstImageLayout,
                                 uint32_t regionCount, const VkBufferImageCopy* pRegions) {
   (void)dstImageLayout;
-  if (!commandBuffer || !commandBuffer->recording || regionCount == 0u || !pRegions) {
+  if (!commandBuffer || !commandBuffer->recording || !srcBuffer || !dstImage ||
+      regionCount == 0u || !pRegions) {
     return;
   }
-  const uint32_t vk_format = dstImage ? dstImage->format : 0u;
+  const uint32_t vk_format = dstImage->format;
   for (uint32_t i = 0; i < regionCount; ++i) {
     const auto& r = pRegions[i];
+    if (r.imageExtent.width == 0u || r.imageExtent.height == 0u ||
+        r.bufferOffset > std::numeric_limits<uint32_t>::max()) {
+      continue;
+    }
     const uint32_t row_texels = r.bufferRowLength ? r.bufferRowLength : r.imageExtent.width;
     const uint32_t slice_rows = r.bufferImageHeight ? r.bufferImageHeight : r.imageExtent.height;
     uint32_t bpr = 0u;
@@ -3420,10 +3429,15 @@ void fex_vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffe
     const uint32_t layers = std::max<uint32_t>(1u, r.imageSubresource.layerCount);
     const uint16_t flags = compressed ? FEX_GPU_VK_COPY_FLAG_BLOCK_COMPRESSED : 0u;
     for (uint32_t l = 0; l < layers; ++l) {
+      const uint64_t layer_byte_offset = static_cast<uint64_t>(l) * static_cast<uint64_t>(slice_bytes);
+      if (layer_byte_offset > std::numeric_limits<uint32_t>::max() - r.bufferOffset ||
+          l > std::numeric_limits<uint32_t>::max() - r.imageSubresource.baseArrayLayer) {
+        break;
+      }
       FexGpuVkCmdCopyBufferToImage pkt{};
-      pkt.src_buffer_id = srcBuffer ? srcBuffer->id : 0u;
-      pkt.dst_image_id = dstImage ? dstImage->id : 0u;
-      pkt.src_offset = static_cast<uint32_t>(r.bufferOffset) + l * slice_bytes;
+      pkt.src_buffer_id = srcBuffer->id;
+      pkt.dst_image_id = dstImage->id;
+      pkt.src_offset = static_cast<uint32_t>(r.bufferOffset + layer_byte_offset);
       pkt.bytes_per_row = bpr;
       pkt.width = r.imageExtent.width;
       pkt.height = r.imageExtent.height;
@@ -4151,19 +4165,24 @@ VkResult fex_vkEnumerateDeviceLayerProperties(VkPhysicalDevice physicalDevice,
 
 void fex_vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBuffer dstBuffer,
                          uint32_t regionCount, const VkBufferCopy* pRegions) {
-  if (!commandBuffer || !commandBuffer->recording || !pRegions) {
+  if (!commandBuffer || !commandBuffer->recording || !srcBuffer || !dstBuffer ||
+      regionCount == 0u || !pRegions) {
     return;
   }
-  if (dstBuffer) {
-    dstBuffer->gpu_written = true;
-  }
+  dstBuffer->gpu_written = true;
   for (uint32_t i = 0; i < regionCount; ++i) {
+    const auto& r = pRegions[i];
+    if (r.size == 0u ||
+        r.srcOffset > std::numeric_limits<uint64_t>::max() - r.size ||
+        r.dstOffset > std::numeric_limits<uint64_t>::max() - r.size) {
+      continue;
+    }
     FexGpuVkCmdCopyBuffer pkt{};
-    pkt.src_buffer_id = srcBuffer ? srcBuffer->id : 0u;
-    pkt.dst_buffer_id = dstBuffer ? dstBuffer->id : 0u;
-    pkt.src_offset = pRegions[i].srcOffset;
-    pkt.dst_offset = pRegions[i].dstOffset;
-    pkt.size_bytes = pRegions[i].size;
+    pkt.src_buffer_id = srcBuffer->id;
+    pkt.dst_buffer_id = dstBuffer->id;
+    pkt.src_offset = r.srcOffset;
+    pkt.dst_offset = r.dstOffset;
+    pkt.size_bytes = r.size;
     commandBuffer->Record(FEX_GPU_VK_CMD_COPY_BUFFER, pkt);
   }
 }
@@ -4666,15 +4685,18 @@ void fex_vkCmdCopyImageToBuffer(VkCommandBuffer commandBuffer, VkImage srcImage,
                                 uint32_t srcImageLayout, VkBuffer dstBuffer,
                                 uint32_t regionCount, const VkBufferImageCopy* pRegions) {
   (void)srcImageLayout;
-  if (!commandBuffer || !commandBuffer->recording || regionCount == 0u || !pRegions) {
+  if (!commandBuffer || !commandBuffer->recording || !srcImage || !dstBuffer ||
+      regionCount == 0u || !pRegions) {
     return;
   }
-  if (dstBuffer) {
-    dstBuffer->gpu_written = true;
-  }
-  const uint32_t vk_format = srcImage ? srcImage->format : 0u;
+  dstBuffer->gpu_written = true;
+  const uint32_t vk_format = srcImage->format;
   for (uint32_t i = 0; i < regionCount; ++i) {
     const auto& r = pRegions[i];
+    if (r.imageExtent.width == 0u || r.imageExtent.height == 0u ||
+        r.bufferOffset > std::numeric_limits<uint32_t>::max()) {
+      continue;
+    }
     const uint32_t row_texels = r.bufferRowLength ? r.bufferRowLength : r.imageExtent.width;
     const uint32_t slice_rows = r.bufferImageHeight ? r.bufferImageHeight : r.imageExtent.height;
     uint32_t bpr = 0u;
@@ -4684,10 +4706,15 @@ void fex_vkCmdCopyImageToBuffer(VkCommandBuffer commandBuffer, VkImage srcImage,
     const uint32_t layers = std::max<uint32_t>(1u, r.imageSubresource.layerCount);
     const uint16_t flags = compressed ? FEX_GPU_VK_COPY_FLAG_BLOCK_COMPRESSED : 0u;
     for (uint32_t l = 0; l < layers; ++l) {
+      const uint64_t layer_byte_offset = static_cast<uint64_t>(l) * static_cast<uint64_t>(slice_bytes);
+      if (layer_byte_offset > std::numeric_limits<uint32_t>::max() - r.bufferOffset ||
+          l > std::numeric_limits<uint32_t>::max() - r.imageSubresource.baseArrayLayer) {
+        break;
+      }
       FexGpuVkCmdCopyImageToBuffer pkt{};
-      pkt.src_image_id = srcImage ? srcImage->id : 0u;
-      pkt.dst_buffer_id = dstBuffer ? dstBuffer->id : 0u;
-      pkt.dst_offset = static_cast<uint32_t>(r.bufferOffset) + l * slice_bytes;
+      pkt.src_image_id = srcImage->id;
+      pkt.dst_buffer_id = dstBuffer->id;
+      pkt.dst_offset = static_cast<uint32_t>(r.bufferOffset + layer_byte_offset);
       pkt.bytes_per_row = bpr;
       pkt.width = r.imageExtent.width;
       pkt.height = r.imageExtent.height;

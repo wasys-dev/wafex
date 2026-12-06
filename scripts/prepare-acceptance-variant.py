@@ -114,6 +114,15 @@ HEAVY_AUTOSTART_SERVICES = {
     "lanmanserver",
     "lanmanworkstation",
     "themes",
+    "windefend",
+    "diagtrack",
+    "wsearch",
+    "dnscache",
+    "sharedaccess",
+    "winhttpautoproxysvc",
+    "dhcp",
+    "lmhosts",
+    "netprofm",
 }
 _SERVICE_SECTION_RE = re.compile(
     r"^\[System\\\\(?:CurrentControlSet|ControlSet001)\\\\Services\\\\([^\\\]]+)\]",
@@ -1862,12 +1871,15 @@ def main() -> None:
                         updated_reg = set_user_reg_driver(updated_reg, "Audio", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXIM", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXVidMode", "N")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXRandR", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UsePrimarySelection", "N")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\Explorer]", "ShowSystray", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "Wallpaper", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "CursorBlinkRate", "-1")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "ScreenSaveActive", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop\\\\WindowMetrics]", "MinAnimate", "0")
                     updated_reg = set_user_reg_value(
                         updated_reg,

@@ -1734,6 +1734,68 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertEqual(mg_sum["libvulkanHost"], str(wasm_host.resolve()))
             self.assertIn("/tmp/wineprefix/drive_c/windows/system32/d3d11_minigame.exe", mg_sum["plannedWrites"])
 
+    def test_fast_boot_disables_extra_unused_services_and_x11_shell_hooks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("startup-split\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                '[Software\\\\Wine\\\\Drivers] 1796350525\n"Graphics"="x11"\n',
+                encoding="utf-8",
+            )
+            (seed_dir / "tmp/wineprefix/system.reg").write_text(
+                '[System\\\\CurrentControlSet\\\\Services\\\\WinDefend] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\Dnscache] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\WSearch] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\Dhcp] 1796350525\n"Start"=dword:00000002\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003\n',
+                encoding="utf-8",
+            )
+            base_img = td_p / "base_w292.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out_img = td_p / "out_w292.ext4"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_sys = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/system.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            for svc in ("WinDefend", "Dnscache", "WSearch", "Dhcp"):
+                self.assertIn(f'[System\\\\CurrentControlSet\\\\Services\\\\{svc}] 1796350525\n"Start"=dword:00000004', cat_sys.stdout)
+            self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003', cat_sys.stdout)
+
+            cat_user = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"UseXRandR"="N"', cat_user.stdout)
+            self.assertIn('[Software\\\\Wine\\\\Explorer]', cat_user.stdout)
+            self.assertIn('"ShowSystray"="N"', cat_user.stdout)
+            self.assertIn('"ScreenSaveActive"="0"', cat_user.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
