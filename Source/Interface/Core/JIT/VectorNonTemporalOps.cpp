@@ -97,15 +97,18 @@ namespace {
 } // namespace
 
 void EmitVectorNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 VStoreNonTemporal received null IR op");
   switch (IROp->Op) {
   case IR::IROps::OP_VSTORENONTEMPORAL: {
     const auto* Op = Context.IR.GetOp<IR::IROp_VStoreNonTemporal>(CodeNode);
+    Require(Op != nullptr, "Wasm64 VStoreNonTemporal missing payload");
     EmitSingleStore(Context, IROp, Op);
     return;
   }
   case IR::IROps::OP_VSTORENONTEMPORALPAIR: {
     Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VStoreNonTemporalPair supports only i128 elements");
     const auto* Op = Context.IR.GetOp<IR::IROp_VStoreNonTemporalPair>(CodeNode);
+    Require(Op != nullptr, "Wasm64 VStoreNonTemporalPair missing payload");
     EmitPairStore(Context, Op);
     return;
   }

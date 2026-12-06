@@ -53,12 +53,14 @@ namespace {
 } // namespace
 
 void EmitVectorIntegerInsert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 vector integer insert received null IR op");
   Require(IROp->Op == IR::IROps::OP_VSTOFVECTORINSERT, "Wasm64 vector integer insert received unsupported opcode {}", IR::GetName(IROp->Op));
   Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VSToFVectorInsert supports only 128-bit vectors");
   Require(IROp->ElementSize == IR::OpSize::i32Bit || IROp->ElementSize == IR::OpSize::i64Bit, "Wasm64 VSToFVectorInsert supports only "
                                                                                               "f32/f64 destinations");
 
   const auto* Op = Context.IR.GetOp<IR::IROp_VSToFVectorInsert>(CodeNode);
+  Require(Op != nullptr, "Wasm64 VSToFVectorInsert missing payload");
   Require(Op->SrcElementSize == IR::OpSize::i32Bit || Op->SrcElementSize == IR::OpSize::i64Bit, "Wasm64 VSToFVectorInsert supports only "
                                                                                                 "signed i32/i64 FPR sources");
   Require(Op->HasTwoElements <= 1, "Wasm64 VSToFVectorInsert HasTwoElements must be zero or one");
