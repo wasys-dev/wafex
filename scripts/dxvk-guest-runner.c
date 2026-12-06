@@ -1037,9 +1037,16 @@ static void process_pipe_line(const char* line, const char* prefix, int* saw_wor
 }
 
 static void stream_pipe(struct pipe_reader* pr, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
+  if (!pr || pr->fd < 0) return;
   char buf[4096];
   ssize_t n;
-  while ((n = read(pr->fd, buf, sizeof(buf) - 1)) > 0) {
+  for (;;) {
+    n = read(pr->fd, buf, sizeof(buf) - 1);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (n == 0) break;
     buf[n] = 0;
     char* cur = buf;
     while (cur && *cur) {
@@ -1083,7 +1090,8 @@ static void stream_pipe(struct pipe_reader* pr, const char* prefix, int* saw_wor
 }
 
 static void flush_pipe_reader(struct pipe_reader* pr, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
-  stream_pipe(pr, prefix, saw_work_area, saw_rpcss, is_app);
+  if (!pr) return;
+  if (pr->fd >= 0) stream_pipe(pr, prefix, saw_work_area, saw_rpcss, is_app);
   if (pr->partial_len > 0) {
     pr->partial[pr->partial_len] = '\0';
     process_pipe_line(pr->partial, prefix, saw_work_area, saw_rpcss, is_app);
@@ -1541,7 +1549,13 @@ int main(void) {
         stream_pipe(&exp_reader, "EXPLORER", NULL, NULL, 0);
         char pbuf[1024];
         ssize_t pn;
-        while ((pn = read(probe_pipe[0], pbuf, sizeof(pbuf) - 1)) > 0) {
+        for (;;) {
+          pn = read(probe_pipe[0], pbuf, sizeof(pbuf) - 1);
+          if (pn < 0) {
+            if (errno == EINTR) continue;
+            break;
+          }
+          if (pn == 0) break;
           pbuf[pn] = '\0';
           if (strstr(pbuf, "WINE_READY_OK") != NULL) saw_probe_ok = 1;
           char* line = pbuf;
