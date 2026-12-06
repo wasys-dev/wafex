@@ -115,6 +115,12 @@ void ParseAncillary(msghdr& Message, const ReceiveControlBuffer& Control, Ancill
 
 int ReceivePacket(int Socket, void* Data, std::size_t DataSize, ReceivedPacket& Packet) noexcept {
   Packet = {};
+  if (Socket < 0) {
+    return -EBADF;
+  }
+  if (Data == nullptr && DataSize != 0) {
+    return -EFAULT;
+  }
   for (unsigned Attempt = 0; Attempt < MaxInterruptedCalls; ++Attempt) {
     alignas(cmsghdr) ReceiveControlBuffer Control {};
     iovec Vector {Data, DataSize};
@@ -124,6 +130,7 @@ int ReceivePacket(int Socket, void* Data, std::size_t DataSize, ReceivedPacket& 
     Message.msg_control = Control.data();
     Message.msg_controllen = Control.size();
 
+    errno = 0;
     const ssize_t Result = ::recvmsg(Socket, &Message, MSG_CMSG_CLOEXEC);
     if (Result < 0) {
       if (errno == EINTR && Attempt + 1 < MaxInterruptedCalls) continue;
@@ -139,6 +146,12 @@ int ReceivePacket(int Socket, void* Data, std::size_t DataSize, ReceivedPacket& 
 }
 
 int SendPacket(int Socket, const void* Data, std::size_t DataSize, int File) noexcept {
+  if (Socket < 0) {
+    return -EBADF;
+  }
+  if (Data == nullptr && DataSize != 0) {
+    return -EFAULT;
+  }
   iovec Vector {const_cast<void*>(Data), DataSize};
   msghdr Message {};
   Message.msg_iov = &Vector;
@@ -156,6 +169,7 @@ int SendPacket(int Socket, const void* Data, std::size_t DataSize, int File) noe
   }
 
   for (unsigned Attempt = 0; Attempt < MaxInterruptedCalls; ++Attempt) {
+    errno = 0;
     const ssize_t Result = ::sendmsg(Socket, &Message, MSG_NOSIGNAL);
     if (Result < 0) {
       if (errno == EINTR && Attempt + 1 < MaxInterruptedCalls) continue;

@@ -446,6 +446,24 @@ int main() {
     CHECK(LeasesSrc.find("if (FD < 0) {\n    return -EBADF;\n  }") != std::string::npos);
     CHECK(LeasesSrc.find("ValidBytes > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) - FileOffset") != std::string::npos);
     CHECK(SharedSrc.find("errno = 0;\n    auto Backing = WasmGuestBacking::Allocate(CurrentHostPageSize);") != std::string::npos);
+
+    const std::string TransportSrc = ReadFile("Source/Interface/HLE/SharedFileLeaseTransport.cpp");
+    CHECK(TransportSrc.find("if (Socket < 0) {\n    return -EBADF;\n  }") != std::string::npos);
+    CHECK(TransportSrc.find("if (Data == nullptr && DataSize != 0) {\n    return -EFAULT;\n  }") != std::string::npos);
+    CHECK(TransportSrc.find("errno = 0;\n    const ssize_t Result = ::recvmsg(") != std::string::npos);
+    CHECK(TransportSrc.find("errno = 0;\n    const ssize_t Result = ::sendmsg(") != std::string::npos);
+
+    const std::string CodeInvSrc = ReadFile("Source/Interface/HLE/SharedFileCodeInvalidation.cpp");
+    CHECK(CodeInvSrc.find("Length > std::numeric_limits<std::uint64_t>::max() - FileOffset") != std::string::npos);
+    CHECK(CodeInvSrc.find("const int SavedErrno = errno;") != std::string::npos);
+
+    const std::string ClientSrc = ReadFile("Source/Interface/HLE/SharedFileLeaseClient.cpp");
+    CHECK(ClientSrc.find("if (FD < 0) {\n    return -EBADF;\n  }") != std::string::npos);
+    CHECK(ClientSrc.find("if (Token == 0) {\n    return -EINVAL;\n  }") != std::string::npos);
+
+    const std::string ConnSrc = ReadFile("Source/Interface/HLE/SharedFileLeaseConnection.cpp");
+    CHECK(ConnSrc.find("if (!Registry || SocketFD < 0)") != std::string::npos);
+    CHECK(ConnSrc.find("if (Received.Get() < 0)") != std::string::npos);
   }
 
   ::close(TempFD);
