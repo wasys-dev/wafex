@@ -4,6 +4,7 @@
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestMemoryLock.h"
 #include "FEXWasm/UserMemory.h"
+#include "../ThunkLibs/libz/GuestAllocatorPackets.h"
 
 #include <FEXCore/Core/CoreState.h>
 
@@ -319,6 +320,25 @@ int main() {
     assert(ResidencySrc.find("Size <= GuestTaskAddressLimit - Address") != std::string::npos);
     const std::string AdviceSrc = ReadText("Source/Interface/HLE/GuestAdvice.cpp");
     assert(AdviceSrc.find("Length > std::numeric_limits<std::uint64_t>::max() - GuestPageMask") != std::string::npos);
+
+    // Pure behavioral check of libz GuestAllocatorPackets ABI layout and values.
+    {
+      using FEXWasm::LibZInternal::GuestAllocatePacket;
+      using FEXWasm::LibZInternal::GuestFreePacket;
+      static_assert(offsetof(GuestAllocatePacket, Opaque) == 0);
+      static_assert(offsetof(GuestAllocatePacket, Items) == 8);
+      static_assert(offsetof(GuestAllocatePacket, Size) == 12);
+      static_assert(offsetof(GuestAllocatePacket, Result) == 16);
+      static_assert(offsetof(GuestFreePacket, Opaque) == 0);
+      static_assert(offsetof(GuestFreePacket, Address) == 8);
+
+      GuestAllocatePacket AllocPkt {0x123456789ABCDEF0ULL, 4, 64, 0};
+      assert(AllocPkt.Opaque == 0x123456789ABCDEF0ULL);
+      assert(AllocPkt.Items == 4 && AllocPkt.Size == 64 && AllocPkt.Result == 0);
+
+      GuestFreePacket FreePkt {0x123456789ABCDEF0ULL, 0xCAFEBABEULL};
+      assert(FreePkt.Opaque == 0x123456789ABCDEF0ULL && FreePkt.Address == 0xCAFEBABEULL);
+    }
   }
 
   return 0;

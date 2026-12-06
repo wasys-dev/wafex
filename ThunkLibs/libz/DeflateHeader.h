@@ -44,7 +44,9 @@ private:
 
 struct [[gnu::visibility("hidden")]] DeflateHeaderDeleter {
   void operator()(OwnedDeflateHeader* Header) const noexcept {
-    Header->Release();
+    if (Header != nullptr) {
+      Header->Release();
+    }
   }
 };
 

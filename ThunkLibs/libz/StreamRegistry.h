@@ -123,6 +123,9 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline StreamSession* RegistryHead {};
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline uint64_t NextToken {1};
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline void ReleaseSession(StreamSession* Session) noexcept {
+  if (Session == nullptr) {
+    return;
+  }
   if (Session->References.fetch_sub(1, std::memory_order_acq_rel) == 1) {
     Session->~StreamSession();
     std::free(Session);
@@ -165,6 +168,9 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline StreamSession* AllocateSession(
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline SessionReference AcquireSession(
   uint64_t GuestAddress, uint64_t Token, StreamFamily Family) noexcept {
+  if (GuestAddress == 0 || Token == 0) {
+    return {};
+  }
   std::lock_guard Lock {RegistryMutex};
   for (StreamSession* Session = RegistryHead; Session; Session = Session->Next) {
     if (!Session->Initializing && Session->Family == Family && Session->Token == Token &&
@@ -182,6 +188,9 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline SessionReference AcquireSession(
 }
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool InsertInitializingSession(StreamSession* Session) noexcept {
+  if (Session == nullptr || Session->GuestAddress == 0) {
+    return false;
+  }
   std::lock_guard Lock {RegistryMutex};
   for (StreamSession* Existing = RegistryHead; Existing; Existing = Existing->Next) {
     if (Existing->GuestAddress == Session->GuestAddress) {
@@ -197,6 +206,9 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool InsertInitializingSession(StreamSession
 }
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline void UnregisterSession(StreamSession* Session) noexcept {
+  if (Session == nullptr) {
+    return;
+  }
   bool Removed {};
   {
     std::lock_guard Lock {RegistryMutex};
@@ -219,6 +231,9 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline void UnregisterSession(StreamSession* Sessio
 }
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool AssignSessionToken(StreamSession* Session) noexcept {
+  if (Session == nullptr) {
+    return false;
+  }
   std::lock_guard Lock {RegistryMutex};
   if (!Session->InRegistry || !Session->Initializing || NextToken == 0) {
     return false;
@@ -229,6 +244,9 @@ FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool AssignSessionToken(StreamSession* Sessi
 }
 
 FEXWASM_LIBZ_REGISTRY_HIDDEN inline bool ActivateSession(StreamSession* Session) noexcept {
+  if (Session == nullptr) {
+    return false;
+  }
   std::lock_guard Lock {RegistryMutex};
   if (!Session->InRegistry || !Session->Initializing || Session->Token == 0) {
     return false;

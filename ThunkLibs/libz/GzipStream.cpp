@@ -485,6 +485,13 @@ int GzipStreamReadResult(uint64_t GuestFile, uint64_t GuestBuffer, unsigned Leng
     return Result;
   }
 
+  uint64_t ValidatedGuestBuffer {};
+  if (GuestBuffer == 0 ||
+      !FEXWasmValidateThunkResultRange(GuestBuffer, 0, Length, &ValidatedGuestBuffer)) {
+    TriggerWriteFault();
+    return -1;
+  }
+
   auto* Output = static_cast<Bytef*>(std::malloc(Length));
   if (!Output) {
     Errno.Capture();
@@ -535,6 +542,12 @@ int GzipStreamWriteResult(uint64_t GuestFile, uint64_t GuestBuffer, unsigned Len
     const int Result = ::gzwrite(Session->HostFile, nullptr, 0);
     Errno.Capture();
     return Result;
+  }
+
+  uint64_t EndAddress {};
+  if (GuestBuffer == 0 || !AddGuestOffset(GuestBuffer, Length - 1, &EndAddress)) {
+    TriggerReadFault();
+    return 0;
   }
 
   auto* Input = static_cast<Bytef*>(std::malloc(Length));

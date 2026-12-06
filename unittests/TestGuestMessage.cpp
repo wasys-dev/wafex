@@ -3,6 +3,7 @@
 #include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/GuestMessage.h"
 #include "FEXWasm/UserMemory.h"
+#include "../ThunkLibs/libz/GzipStream.h"
 
 #include <FEXCore/Core/CoreState.h>
 
@@ -369,6 +370,19 @@ int main() {
     assert(MsgCtlSrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(MsgCtlSrc.find("CopyFromGuest(") != std::string::npos);
     assert(MsgCtlSrc.find("CopyToGuest(") != std::string::npos);
+  }
+
+  // Behavioral checks for GzipStream close-result packing/unpacking.
+  {
+    using namespace FEXWasm::LibZInternal;
+    static_assert(GzipCloseStatus(PackGzipCloseResult(0, true)) == 0);
+    static_assert(GzipCloseConsumed(PackGzipCloseResult(0, true)));
+    static_assert(GzipCloseStatus(PackGzipCloseResult(-1, false)) == -1);
+    static_assert(!GzipCloseConsumed(PackGzipCloseResult(-1, false)));
+    static_assert(GzipCloseStatus(PackGzipCloseResult(INT32_MIN, true)) == INT32_MIN);
+    static_assert(GzipCloseConsumed(PackGzipCloseResult(INT32_MIN, true)));
+    assert(GzipCloseStatus(PackGzipCloseResult(-5, true)) == -5);
+    assert(GzipCloseConsumed(PackGzipCloseResult(-5, true)));
   }
 
   (void)::close(PipeFds[0]);

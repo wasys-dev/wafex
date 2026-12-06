@@ -574,6 +574,8 @@ uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
   Session->ResetAdler = ResetAdlerForWindowBits(WindowBits);
 
   if (!AssignSessionToken(Session.get())) {
+    Session->EndCalled = true;
+    (void)::inflateEnd(&Session->Stream);
     UnregisterSession(Session.get());
     return ResultWithMessage(Z_MEM_ERROR, InflateMessageNull);
   }
@@ -585,10 +587,14 @@ uint64_t InflateStreamInit2Result(uint64_t GuestStream, int WindowBits,
       !WriteField(GuestStream, offsetof(GuestZStream64, TotalIn), TotalIn) ||
       !WriteField(GuestStream, offsetof(GuestZStream64, Adler), Adler) ||
       !WriteField(GuestStream, offsetof(GuestZStream64, State), Session->Token)) {
+    Session->EndCalled = true;
+    (void)::inflateEnd(&Session->Stream);
     UnregisterSession(Session.get());
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
   }
   if (!ActivateSession(Session.get())) {
+    Session->EndCalled = true;
+    (void)::inflateEnd(&Session->Stream);
     UnregisterSession(Session.get());
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessageNull);
   }
@@ -774,6 +780,10 @@ uint64_t InflateStreamRunResult(uint64_t GuestStream, int Flush) noexcept {
   }
   const uint32_t Consumed = Guest.AvailableIn - Session->Stream.avail_in;
   const uint32_t Produced = Guest.AvailableOut - Session->Stream.avail_out;
+  if (Consumed > UINT64_MAX - Guest.NextIn || Produced > UINT64_MAX - Guest.NextOut) {
+    Session->Poisoned = true;
+    return ResultWithMessage(Z_DATA_ERROR, MessageID);
+  }
   const uint64_t NewNextIn = Guest.NextIn + Consumed;
   const uint64_t NewNextOut = Guest.NextOut + Produced;
   const Bytef* ProducedBytes = Guest.AvailableIn != 0 && Guest.AvailableOut != 0 &&
@@ -1099,9 +1109,12 @@ uint64_t InflateStreamSetDictionaryResult(uint64_t GuestStream, uint64_t GuestDi
     return ResultWithMessage(Z_STREAM_ERROR, InflateMessagePreserve);
   }
 
-  const uint32_t WindowSize = State->wsize != 0
+  const uint32_t RawWindowSize = State->wsize != 0
     ? State->wsize
-    : static_cast<uint32_t>(1U << State->wbits);
+    : (State->wbits <= MAX_WBITS
+      ? static_cast<uint32_t>(1U << State->wbits)
+      : static_cast<uint32_t>(InflateDictionaryWindowCapacity));
+  const uint32_t WindowSize = std::min<uint32_t>(RawWindowSize, static_cast<uint32_t>(InflateDictionaryWindowCapacity));
   std::array<Bytef, InflateDictionaryWindowCapacity> Tail {};
   uint32_t TailLength {};
   uLong FullAdler = ::adler32(0L, Z_NULL, 0);
