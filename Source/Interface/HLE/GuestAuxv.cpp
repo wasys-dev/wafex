@@ -93,7 +93,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestGetAuxv64(FEXCore::C
     // Linux permits a zero-sized query without touching either guest address.
     return Auxv.size;
   }
-  if (GuestRangeOverflows(Auxv.address, CopySize) || GuestRangeOverflows(GuestTarget, CopySize)) {
+  if (Auxv.address == 0 || GuestTarget == 0 || GuestRangeOverflows(Auxv.address, CopySize) ||
+      GuestRangeOverflows(GuestTarget, CopySize)) {
     return ErrorResult(EFAULT);
   }
 
