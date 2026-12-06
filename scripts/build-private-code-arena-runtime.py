@@ -2166,7 +2166,7 @@ def _upgrade_index_gpu_routing(index_text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "message.rehydrate === true" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 4096" in index_text and "Math.floor(rawMaxMods) : 4096" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "message.rehydrate === true" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2415,152 +2415,202 @@ def patch_compiled_index_js(index_text):
                             if (port && typeof port.postMessage === "function") {
                                 const respond = (rows, mirrorEntry) => {
                                     try {
-                                        if (message.supportsPacked === true && typeof SharedArrayBuffer === "function" && Array.isArray(rows) && rows.length > 0) {
+                                        if (message.supportsPacked === true && typeof SharedArrayBuffer === "function") {
                                             if (!globalThis.__fexCodeCacheHostPacked) {
                                                 globalThis.__fexCodeCacheHostPacked = new Map();
                                             }
                                             let packed = globalThis.__fexCodeCacheHostPacked.get(dbName);
-                                            const rawDirtyThresh = globalThis.__fexCodeCacheHostPackedDirtyThreshold;
-                                            const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 16384;
-                                            const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
-                                            const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
-                                            const nowMs = Date.now();
-                                            const needRebuild = !packed
-                                                || packed.forceRebuild
-                                                || packed.dirtyOps >= dirtyThresh
-                                                || (packed.dirtyOps >= 512 && packed.count < 2048)
-                                                || ((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)
-                                                || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
-                                                || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
-                                                || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 24576)
-                                                || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
-                                            if (needRebuild) {
-                                                const packHostCacheRows = (rowList) => {
-                                                    const enc = typeof TextEncoder === "function" ? new TextEncoder() : null;
-                                                    const encodeAscii = (s) => {
-                                                        if (enc)
-                                                            return enc.encode(s);
-                                                        const a = new Uint8Array(s.length);
-                                                        for (let i = 0; i < s.length; i++)
-                                                            a[i] = s.charCodeAt(i) & 0x7f;
-                                                        return a;
-                                                    };
-                                                    const encoded = new Array(rowList.length);
-                                                    let totalBytes = 16;
-                                                    let validCount = 0;
-                                                    for (let i = 0; i < rowList.length; i++) {
-                                                        const r = rowList[i];
-                                                        const rb = r?.bytes instanceof Uint8Array ? r.bytes : r?.bytes instanceof ArrayBuffer ? new Uint8Array(r.bytes) : null;
-                                                        if (!r?.hash || !rb)
-                                                            continue;
-                                                        const hb = encodeAscii(String(r.hash));
-                                                        const ab = r.abiKey ? encodeAscii(String(r.abiKey)) : null;
-                                                        const abLen = ab ? ab.byteLength : 0;
-                                                        const recBytes = (12 + hb.byteLength + abLen + rb.byteLength + 3) & ~3;
-                                                        encoded[validCount++] = { hb, ab, rb };
-                                                        totalBytes += recBytes;
-                                                    }
-                                                    const rawMaxBytes = globalThis.__fexCodeCacheHostPackedMaxBytes;
-                                                    const maxByteLength = typeof rawMaxBytes === "number" && Number.isFinite(rawMaxBytes) && rawMaxBytes >= totalBytes
-                                                        ? Math.floor(rawMaxBytes)
-                                                        : Math.max(totalBytes, Math.min(totalBytes * 2, 256 * 1024 * 1024));
-                                                    let sab;
-                                                    if (maxByteLength > totalBytes) {
-                                                        try {
-                                                            sab = new SharedArrayBuffer(totalBytes, { maxByteLength });
+                                            const hasRows = Array.isArray(rows) && rows.length > 0;
+                                            if (hasRows || packed?.sharedBuffer) {
+                                                const rawDirtyThresh = globalThis.__fexCodeCacheHostPackedDirtyThreshold;
+                                                const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 16384;
+                                                const rawRebuildTtl = globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
+                                                const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
+                                                const nowMs = Date.now();
+                                                const needRebuild = !packed
+                                                    || packed.forceRebuild
+                                                    || packed.dirtyOps >= dirtyThresh
+                                                    || (packed.dirtyOps >= 512 && packed.count < 2048)
+                                                    || ((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)
+                                                    || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
+                                                    || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
+                                                    || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 24576)
+                                                    || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
+                                                let didRebuild = false;
+                                                if (needRebuild && (hasRows || (packed?.sharedBuffer && mirrorEntry && mirrorEntry.rows.size > 0))) {
+                                                    const packHostCacheRows = (rowList) => {
+                                                        const enc = typeof TextEncoder === "function" ? new TextEncoder() : null;
+                                                        const encodeAscii = (s) => {
+                                                            if (enc)
+                                                                return enc.encode(s);
+                                                            const a = new Uint8Array(s.length);
+                                                            for (let i = 0; i < s.length; i++)
+                                                                a[i] = s.charCodeAt(i) & 0x7f;
+                                                            return a;
+                                                        };
+                                                        const encoded = new Array(rowList.length);
+                                                        let totalBytes = 16;
+                                                        let validCount = 0;
+                                                        for (let i = 0; i < rowList.length; i++) {
+                                                            const r = rowList[i];
+                                                            const rb = r?.bytes instanceof Uint8Array ? r.bytes : r?.bytes instanceof ArrayBuffer ? new Uint8Array(r.bytes) : null;
+                                                            if (!r?.hash || !rb)
+                                                                continue;
+                                                            const hb = encodeAscii(String(r.hash));
+                                                            const ab = r.abiKey ? encodeAscii(String(r.abiKey)) : null;
+                                                            const abLen = ab ? ab.byteLength : 0;
+                                                            const recBytes = (12 + hb.byteLength + abLen + rb.byteLength + 3) & ~3;
+                                                            encoded[validCount++] = { hb, ab, rb };
+                                                            totalBytes += recBytes;
                                                         }
-                                                        catch {
+                                                        const rawMaxBytes = globalThis.__fexCodeCacheHostPackedMaxBytes;
+                                                        const maxByteLength = typeof rawMaxBytes === "number" && Number.isFinite(rawMaxBytes) && rawMaxBytes >= totalBytes
+                                                            ? Math.floor(rawMaxBytes)
+                                                            : Math.max(totalBytes, Math.min(totalBytes * 2, 256 * 1024 * 1024));
+                                                        let sab;
+                                                        if (maxByteLength > totalBytes) {
+                                                            try {
+                                                                sab = new SharedArrayBuffer(totalBytes, { maxByteLength });
+                                                            }
+                                                            catch {
+                                                                sab = new SharedArrayBuffer(totalBytes);
+                                                            }
+                                                        }
+                                                        else {
                                                             sab = new SharedArrayBuffer(totalBytes);
                                                         }
-                                                    }
-                                                    else {
-                                                        sab = new SharedArrayBuffer(totalBytes);
-                                                    }
-                                                    const u8 = new Uint8Array(sab);
-                                                    const dv = new DataView(sab);
-                                                    dv.setUint32(0, 0x46455843, true);
-                                                    dv.setUint32(4, 1, true);
-                                                    dv.setUint32(8, validCount, true);
-                                                    dv.setUint32(12, 0, true);
-                                                    let off = 16;
-                                                    for (let i = 0; i < validCount; i++) {
-                                                        const { hb, ab, rb } = encoded[i];
-                                                        encoded[i] = null;
-                                                        const abLen = ab ? ab.byteLength : 0;
-                                                        dv.setUint32(off, hb.byteLength, true);
-                                                        dv.setUint32(off + 4, abLen, true);
-                                                        dv.setUint32(off + 8, rb.byteLength, true);
-                                                        off += 12;
-                                                        u8.set(hb, off);
-                                                        off += hb.byteLength;
-                                                        if (ab) {
-                                                            u8.set(ab, off);
-                                                            off += abLen;
+                                                        const u8 = new Uint8Array(sab);
+                                                        const dv = new DataView(sab);
+                                                        dv.setUint32(0, 0x46455843, true);
+                                                        dv.setUint32(4, 1, true);
+                                                        dv.setUint32(8, validCount, true);
+                                                        dv.setUint32(12, 0, true);
+                                                        let off = 16;
+                                                        for (let i = 0; i < validCount; i++) {
+                                                            const { hb, ab, rb } = encoded[i];
+                                                            encoded[i] = null;
+                                                            const abLen = ab ? ab.byteLength : 0;
+                                                            dv.setUint32(off, hb.byteLength, true);
+                                                            dv.setUint32(off + 4, abLen, true);
+                                                            dv.setUint32(off + 8, rb.byteLength, true);
+                                                            off += 12;
+                                                            u8.set(hb, off);
+                                                            off += hb.byteLength;
+                                                            if (ab) {
+                                                                u8.set(ab, off);
+                                                                off += abLen;
+                                                            }
+                                                            u8.set(rb, off);
+                                                            off += rb.byteLength;
+                                                            off = (off + 3) & ~3;
                                                         }
-                                                        u8.set(rb, off);
-                                                        off += rb.byteLength;
-                                                        off = (off + 3) & ~3;
+                                                        return { sharedBuffer: sab, maxByteLength: sab.maxByteLength ?? totalBytes, count: validCount, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set(), deletedHashes: new Set() };
+                                                    };
+                                                    let rowsToPack = rows;
+                                                    if (!hasRows && packed?.sharedBuffer && mirrorEntry && mirrorEntry.rows.size > 0) {
+                                                        const mergedMap = new Map();
+                                                        const pSab = packed.sharedBuffer;
+                                                        const pU8 = new Uint8Array(pSab);
+                                                        const pDv = new DataView(pSab);
+                                                        if (pU8.byteLength >= 16 && pDv.getUint32(0, true) === 0x46455843 && pDv.getUint32(4, true) === 1) {
+                                                            const pCount = Math.min(packed.count >>> 0, pDv.getUint32(8, true));
+                                                            const pDec = typeof TextDecoder === "function" ? new TextDecoder() : null;
+                                                            const decStr = (s, l) => {
+                                                                if (l === 0) return "";
+                                                                if (pDec) return pDec.decode(pU8.slice(s, s + l));
+                                                                let out = "";
+                                                                for (let j = 0; j < l; j++) out += String.fromCharCode(pU8[s + j]);
+                                                                return out;
+                                                            };
+                                                            let pOff = 16;
+                                                            for (let pi = 0; pi < pCount && pOff + 12 <= pU8.byteLength; pi++) {
+                                                                const hl = pDv.getUint32(pOff, true);
+                                                                const al = pDv.getUint32(pOff + 4, true);
+                                                                const bl = pDv.getUint32(pOff + 8, true);
+                                                                pOff += 12;
+                                                                if (pOff + hl + al + bl > pU8.byteLength) break;
+                                                                const ph = decStr(pOff, hl);
+                                                                pOff += hl;
+                                                                const pa = decStr(pOff, al);
+                                                                pOff += al;
+                                                                const pb = pU8.slice(pOff, pOff + bl);
+                                                                pOff = (pOff + bl + 3) & ~3;
+                                                                if (ph && (!packed.deletedHashes || !packed.deletedHashes.has(ph))) {
+                                                                    mergedMap.set(ph, { hash: ph, abiKey: pa, bytes: pb });
+                                                                }
+                                                            }
+                                                        }
+                                                        for (const [mh, mr] of mirrorEntry.rows) {
+                                                            if (mr && mr.bytes && mr.bytes.byteLength > 0) {
+                                                                mergedMap.set(mh, mr);
+                                                            }
+                                                        }
+                                                        rowsToPack = Array.from(mergedMap.values());
                                                     }
-                                                    return { sharedBuffer: sab, maxByteLength: sab.maxByteLength ?? totalBytes, count: validCount, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set(), deletedHashes: new Set() };
-                                                };
-                                                packed = packHostCacheRows(rows);
-                                                globalThis.__fexCodeCacheHostPacked.set(dbName, packed);
-                                                hStats.packedRebuilds = (hStats.packedRebuilds || 0) + 1;
-                                                if (mirrorEntry && mirrorEntry.rows.size > 0) {
-                                                    mirrorEntry.rows.clear();
-                                                    mirrorEntry.totalBytes = 0;
+                                                    packed = packHostCacheRows(rowsToPack);
+                                                    globalThis.__fexCodeCacheHostPacked.set(dbName, packed);
+                                                    hStats.packedRebuilds = (hStats.packedRebuilds || 0) + 1;
+                                                    hStats.lastRowCount = packed.count;
+                                                    didRebuild = true;
+                                                    if (mirrorEntry && mirrorEntry.rows.size > 0) {
+                                                        mirrorEntry.rows.clear();
+                                                        mirrorEntry.totalBytes = 0;
+                                                    }
+                                                    const curHp = globalThis.__fexCodeCacheHostHydratePromises?.get(dbName);
+                                                    if (curHp && !curHp.__fexPackedBacked) {
+                                                        const compactSentinel = Promise.resolve([]);
+                                                        compactSentinel.__fexPackedBacked = true;
+                                                        compactSentinel.__fexPackedOwnerId = curHp.__fexHydrateId;
+                                                        globalThis.__fexCodeCacheHostHydratePromises.set(dbName, compactSentinel);
+                                                    }
+                                                    const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
+                                                    const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
+                                                        ? Array.from(modMap.entries())
+                                                        : null;
+                                                    const payload = { sharedBuffer: packed.sharedBuffer, count: packed.count };
+                                                    try {
+                                                        port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
+                                                        if (compiledList)
+                                                            hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
+                                                    }
+                                                    catch {
+                                                        if (compiledList)
+                                                            hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
+                                                        port.postMessage(payload);
+                                                    }
                                                 }
-                                                const curHp = globalThis.__fexCodeCacheHostHydratePromises?.get(dbName);
-                                                if (curHp && !curHp.__fexPackedBacked) {
-                                                    const compactSentinel = Promise.resolve([]);
-                                                    compactSentinel.__fexPackedBacked = true;
-                                                    compactSentinel.__fexPackedOwnerId = curHp.__fexHydrateId;
-                                                    globalThis.__fexCodeCacheHostHydratePromises.set(dbName, compactSentinel);
-                                                }
-                                                const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
-                                                const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
-                                                    ? Array.from(modMap.entries())
-                                                    : null;
-                                                const payload = { sharedBuffer: packed.sharedBuffer, count: packed.count };
-                                                try {
-                                                    port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
-                                                    if (compiledList)
-                                                        hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
-                                                }
-                                                catch {
-                                                    if (compiledList)
-                                                        hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
-                                                    port.postMessage(payload);
+                                                if (!didRebuild) {
+                                                    let deltaRows = null;
+                                                    if (packed.deltaHashes && packed.deltaHashes.size > 0 && mirrorEntry && mirrorEntry.rows.size > 0) {
+                                                        deltaRows = [];
+                                                        for (const dh of packed.deltaHashes) {
+                                                            const dr = mirrorEntry.rows.get(dh);
+                                                            if (dr && dr.bytes && dr.bytes.byteLength > 0) {
+                                                                deltaRows.push(dr);
+                                                            }
+                                                        }
+                                                        if (deltaRows.length === 0)
+                                                            deltaRows = null;
+                                                    }
+                                                    const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
+                                                    const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
+                                                        ? Array.from(modMap.entries())
+                                                        : null;
+                                                    const payload = deltaRows ? { sharedBuffer: packed.sharedBuffer, count: packed.count, deltaRows } : { sharedBuffer: packed.sharedBuffer, count: packed.count };
+                                                    try {
+                                                        port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
+                                                        if (compiledList)
+                                                            hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
+                                                    }
+                                                    catch {
+                                                        if (compiledList)
+                                                            hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
+                                                        port.postMessage(payload);
+                                                    }
                                                 }
                                             }
                                             else {
-                                                let deltaRows = null;
-                                                if (packed.deltaHashes && packed.deltaHashes.size > 0 && mirrorEntry && mirrorEntry.rows.size > 0) {
-                                                    deltaRows = [];
-                                                    for (const dh of packed.deltaHashes) {
-                                                        const dr = mirrorEntry.rows.get(dh);
-                                                        if (dr && dr.bytes && dr.bytes.byteLength > 0) {
-                                                            deltaRows.push(dr);
-                                                        }
-                                                    }
-                                                    if (deltaRows.length === 0)
-                                                        deltaRows = null;
-                                                }
-                                                const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
-                                                const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
-                                                    ? Array.from(modMap.entries())
-                                                    : null;
-                                                const payload = deltaRows ? { sharedBuffer: packed.sharedBuffer, count: packed.count, deltaRows } : { sharedBuffer: packed.sharedBuffer, count: packed.count };
-                                                try {
-                                                    port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
-                                                    if (compiledList)
-                                                        hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
-                                                }
-                                                catch {
-                                                    if (compiledList)
-                                                        hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
-                                                    port.postMessage(payload);
-                                                }
+                                                port.postMessage({ rows });
                                             }
                                         }
                                         else {
