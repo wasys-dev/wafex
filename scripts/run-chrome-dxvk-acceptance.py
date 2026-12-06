@@ -1752,6 +1752,13 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         mg_states = summary.get("minigame_frame_states")
         if isinstance(mg_states, list):
             header += f" minigame_states={len(mg_states)}"
+            if mg_states:
+                header += f" minigame_frame_states={','.join(str(s) for s in mg_states[:8])}"
+        mg_deltas = summary.get("minigame_input_deltas")
+        if isinstance(mg_deltas, list) and mg_deltas:
+            header += f" minigame_input_delta={','.join(str(d) for d in mg_deltas[:8])}"
+        elif summary.get("minigame_input_delta") is not None:
+            header += f" minigame_input_delta={summary['minigame_input_delta']}"
         mg_px_chg = summary.get("minigame_pixel_change")
         if isinstance(mg_px_chg, bool):
             header += f" minigame_pixel_change={'true' if mg_px_chg else 'false'}"

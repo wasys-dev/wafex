@@ -1709,10 +1709,10 @@ void fex_vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
   }
   for (uint32_t i = 0; i < descriptorWriteCount; ++i) {
     const auto& w = pDescriptorWrites[i];
-    if (!w.dstSet) {
+    if (!w.dstSet || w.descriptorCount == 0u) {
       continue;
     }
-    const uint32_t count = (w.descriptorCount > 0u) ? w.descriptorCount : 1u;
+    const uint32_t count = w.descriptorCount;
     if ((w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
          w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
          w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||

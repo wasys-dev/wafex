@@ -3942,9 +3942,22 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
 
     b_ws_list = baseline.get("wow64_stages") or []
     o_ws_list = optimized.get("wow64_stages") or []
-    if b_ws_list or o_ws_list:
-        b_ws_dt = {str(s["stage"]): s["dt_ms"] for s in b_ws_list if isinstance(s, dict) and s.get("stage") and s.get("dt_ms") is not None}
-        o_ws_dt = {str(s["stage"]): s["dt_ms"] for s in o_ws_list if isinstance(s, dict) and s.get("stage") and s.get("dt_ms") is not None}
+    b_wds = baseline.get("wow64_d3d_stage") or {}
+    o_wds = optimized.get("wow64_d3d_stage") or {}
+
+    def _ws_dt_map(ws_list: list[Any], wds_map: dict[str, Any]) -> dict[str, int]:
+        out = {str(s["stage"]): s["dt_ms"] for s in ws_list if isinstance(s, dict) and s.get("stage") and s.get("dt_ms") is not None}
+        if not out and isinstance(wds_map, dict):
+            for api_map in wds_map.values():
+                if isinstance(api_map, dict):
+                    for st_name, st_info in api_map.items():
+                        if isinstance(st_info, dict) and st_info.get("dt_ms") is not None:
+                            out[str(st_name)] = int(st_info["dt_ms"])
+        return out
+
+    if b_ws_list or o_ws_list or b_wds or o_wds:
+        b_ws_dt = _ws_dt_map(b_ws_list, b_wds)
+        o_ws_dt = _ws_dt_map(o_ws_list, o_wds)
         ordered_stages: list[str] = []
         for st_name in ("create_window", "loadlib", "calling_create_device", "draw", "present"):
             if st_name in b_ws_dt or st_name in o_ws_dt:
@@ -3956,6 +3969,17 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             rows.append(metric_row(f"wow64_{st_name}_ms", b_ws_dt.get(st_name), o_ws_dt.get(st_name), "ms"))
         if ordered_stages:
             comp["wow64_stages"] = {"baseline": b_ws_dt, "optimized": o_ws_dt}
+        if isinstance(b_wds, dict) or isinstance(o_wds, dict):
+            for api_name in ("d3d9", "d3d11"):
+                b_api = b_wds.get(api_name) if isinstance(b_wds.get(api_name), dict) else {}
+                o_api = o_wds.get(api_name) if isinstance(o_wds.get(api_name), dict) else {}
+                for st_name in ("draw", "present"):
+                    b_v = (b_api.get(st_name) or {}).get("dt_ms")
+                    o_v = (o_api.get(st_name) or {}).get("dt_ms")
+                    if b_v is not None or o_v is not None:
+                        rows.append(metric_row(f"wow64_{api_name}_{st_name}_ms", b_v, o_v, "ms"))
+            if b_wds or o_wds:
+                comp["wow64_d3d_stage"] = {"baseline": b_wds or None, "optimized": o_wds or None}
 
     b_mg = baseline.get("minigame") or baseline.get("d3d11_minigame") or {}
     o_mg = optimized.get("minigame") or optimized.get("d3d11_minigame") or {}
@@ -5414,6 +5438,21 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         b_ws_s = ", ".join(f"{k}={v}ms" for k, v in b_ws_m.items()) or "none"
         o_ws_s = ", ".join(f"{k}={v}ms" for k, v in o_ws_m.items()) or "none"
         lines.append(f"- wow64_stages: `{b_ws_s}` -> `{o_ws_s}`")
+    wds_comp = comp.get("wow64_d3d_stage")
+    if isinstance(wds_comp, dict):
+        def _fmt_wds(wmap: Any) -> str:
+            if not isinstance(wmap, dict) or not wmap:
+                return "none"
+            parts = []
+            for api_n in ("d3d9", "d3d11"):
+                amap = wmap.get(api_n)
+                if isinstance(amap, dict) and amap:
+                    st_parts = [f"{st}={(amap[st] or {}).get('dt_ms')}ms" for st in ("create_swapchain", "draw", "present") if st in amap]
+                    if st_parts:
+                        parts.append(f"{api_n}({', '.join(st_parts)})")
+            return "; ".join(parts) or "none"
+
+        lines.append(f"- wow64_d3d_stage: `{_fmt_wds(wds_comp.get('baseline'))}` -> `{_fmt_wds(wds_comp.get('optimized'))}`")
     mg_comp = comp.get("minigame")
     if isinstance(mg_comp, dict):
         b_mg = mg_comp.get("baseline") or {}
