@@ -1424,6 +1424,89 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertIn(b"WOW64_D3D9_DRAW_OK", cat_pe.stdout)
 
+    def test_fast_boot_preserves_winebus_and_pre_check_accounts_fast_boot_inodes_and_bytes(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d9-triangle\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                '[Software\\\\Wine\\\\Drivers] 1796350525\n"Graphics"="x11"\n',
+                encoding="utf-8",
+            )
+            (seed_dir / "tmp/wineprefix/system.reg").write_text(
+                '[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003\n'
+                '[System\\\\CurrentControlSet\\\\Services\\\\Schedule] 1796350525\n"Start"=dword:00000002\n',
+                encoding="utf-8",
+            )
+            wine_inf = seed_dir / "usr/share/wine/wine.inf"
+            wine_inf.parent.mkdir(parents=True, exist_ok=True)
+            wine_inf.write_text('[Version]\nSignature="$Chicago$"\n', encoding="utf-8")
+            fixed_mtime = 1700000456
+            os.utime(wine_inf, (fixed_mtime, fixed_mtime))
+
+            base_img = td_p / "base_fast_precheck.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out_img = td_p / "out_fast_precheck.ext4"
+            json_out = td_p / "summary.json"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--fast-boot",
+                    "--runner-timeout",
+                    "600",
+                    "--pre-check",
+                    "--json-out",
+                    str(json_out),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(json_out.read_text(encoding="utf-8"))
+            pre_check = summary.get("preCheck") or {}
+            self.assertTrue(pre_check.get("ok"))
+            self.assertEqual(pre_check.get("requiredInodes"), 5)
+            self.assertGreaterEqual(pre_check.get("requiredInjectionBytes", 0), 128 * 1024)
+
+            cat_sys = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/system.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003', cat_sys.stdout)
+            self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\Schedule] 1796350525\n"Start"=dword:00000004', cat_sys.stdout)
+
+            cat_user = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"UseXVidMode"="N"', cat_user.stdout)
+
+            cat_ts = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/.update-timestamp", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cat_ts.stdout.strip(), str(fixed_mtime))
+
 
 if __name__ == "__main__":
     unittest.main()

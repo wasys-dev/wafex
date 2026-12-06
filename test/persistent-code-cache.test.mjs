@@ -2084,3 +2084,36 @@ test("PersistentCodeCache Round 2 warm start at 26000 packed + 8192 compiledModu
 
   await cache.close();
 });
+
+test("PersistentCodeCache defaults maxTotalBytes to null (Infinity) and evictIfNeeded trims strictly to byteCap without over-eviction", async () => {
+  const defaultCache = createPersistentCodeCache();
+  assert.equal(defaultCache.getStats().maxTotalBytes, null);
+  assert.equal(defaultCache.getStats().maxEntries, 32768);
+  await defaultCache.close();
+
+  // Simulate 1 KiB entries hitting a 100 KiB byteCap: evicts 1-by-1 strictly to <= byteCap (0 over-eviction)
+  const makeSizedMod = (tag, targetLen) => {
+    const buf = new Uint8Array(targetLen);
+    buf.set([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00]);
+    buf[11] = tag & 0xff;
+    buf[12] = (tag >> 8) & 0xff;
+    return buf;
+  };
+  const modSize = 1024;
+  const cache = createPersistentCodeCache({
+    maxEntries: 32768,
+    maxTotalBytes: 100 * modSize,
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+  });
+  await cache.ready;
+
+  for (let i = 0; i < 120; i++) {
+    cache.getOrCompile(makeSizedMod(i, modSize));
+  }
+  const st = cache.getStats();
+  assert.equal(st.entries, 100);
+  assert.equal(st.totalBytes, 100 * modSize);
+  assert.equal(st.evictions, 20);
+
+  await cache.close();
+});

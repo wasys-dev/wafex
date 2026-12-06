@@ -507,3 +507,11 @@ test("dxvk-guest-runner.c uses CLOCK_MONOTONIC for Xwayland and wineserver readi
   assert.match(src, /if \(ws_elapsed_s >= 6\.0\) \{\s*break;\s*\}/);
   assert.doesNotMatch(src, /i \* 0\.02|ws_i \* 0\.02/);
 });
+
+test("dxvk-guest-runner.c scans up to 2048 kmsg records and SIGKILL-escalates lingering app_pid on stall/timeout", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /for \(int i = 0; i < 2048 && matches < 10; \+\+i\)/);
+  assert.match(src, /DXVK_RUNNER_STALL_EARLY_EXIT[\s\S]*?log_meminfo_line\("DXVK_MEMINFO"\)/);
+  const sigkillCalls = src.match(/kill\(app_pid, SIGKILL\);/g) || [];
+  assert.equal(sigkillCalls.length, 2);
+});

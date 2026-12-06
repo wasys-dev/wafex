@@ -4251,6 +4251,57 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("### Profile Bottlenecks", no_es_md)
         self.assertNotIn("- explorer_stages_deltas_s:", no_es_md)
 
+    def test_compare_startup_split_and_profile_bottlenecks(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=12.50s",
+                    "STARTUP_SPLIT_OK=1 ts_ms=18000 noop_ms=1200 win_ms=4200",
+                    "[fex-slow-sys] tid=10 sys=0 ms=600 mod=libc.so.6",
+                    "[fex-slow-sys] tid=10 sys=202 ms=400 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=500 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=500 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=500 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=200 mod=win32u.so",
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=6.25s",
+                    "STARTUP_SPLIT_OK=1 ts_ms=9000 noop_ms=800 win_ms=2000",
+                    "[fex-slow-sys] tid=10 sys=202 ms=250 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=300 mod=win32u.so",
+                    "[fex-sample] tid=10 dt_ms=300 mod=win32u.so",
+                    "[fex-sample] tid=10 dt_ms=100 mod=ntdll.so",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["startup_split_explorer_s"]["baseline"], 12.5)
+        self.assertEqual(rows["startup_split_explorer_s"]["optimized"], 6.25)
+        self.assertEqual(rows["startup_split_pe_win_ms"]["baseline"], 3000)
+        self.assertEqual(rows["startup_split_pe_win_ms"]["optimized"], 1200)
+        self.assertEqual(rows["startup_split_pe_win_ms"]["delta"], -1800)
+
+        pb_c = comp["profile_bottlenecks"]
+        self.assertEqual(pb_c["baseline"]["top_sample_hotspot"]["module"], "ntdll.so")
+        self.assertEqual(pb_c["baseline"]["top_sample_hotspot"]["pct"], 75.0)
+        self.assertEqual(pb_c["optimized"]["top_sample_hotspot"]["module"], "win32u.so")
+        self.assertEqual(pb_c["optimized"]["top_sample_hotspot"]["pct"], 66.7)
+        self.assertEqual(pb_c["baseline"]["slow_sys_total_ms"], 1000)
+        self.assertEqual(pb_c["optimized"]["slow_sys_total_ms"], 250)
+        self.assertEqual(pb_c["slow_sys_total_ms_delta"], -750)
+
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("explorer_s=12.5, noop_ms=1200, win_ms=4200, pe_win_ms=3000", md)
+        self.assertIn("explorer_s=6.25, noop_ms=800, win_ms=2000, pe_win_ms=1200", md)
+        self.assertIn("### Profile Bottlenecks", md)
+        self.assertIn("- top_sample_hotspot: `ntdll.so` (3 hits, 1500ms, 75.0%) -> `win32u.so` (2 hits, 600ms, 66.7%)", md)
+        self.assertIn("- slow_sys_total_ms: `1000ms` -> `250ms` (delta `-750ms`)", md)
+
 
 if __name__ == "__main__":
     unittest.main()

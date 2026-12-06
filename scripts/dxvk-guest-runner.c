@@ -299,7 +299,7 @@ static void dump_oom_diagnostics(void) {
   int kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
   if (kfd >= 0) {
     int matches = 0;
-    for (int i = 0; i < 256 && matches < 10; ++i) {
+    for (int i = 0; i < 2048 && matches < 10; ++i) {
       char kbuf[1024];
       ssize_t n = read(kfd, kbuf, sizeof(kbuf) - 1);
       if (n < 0) {
@@ -1856,9 +1856,14 @@ int main(void) {
       if (g_saw_swapchain && (silent_sec >= 180 || main_frozen_streak >= 4)) {
         log_line("DXVK_RUNNER_STALL_EARLY_EXIT elapsed=%ds silent=%lds frozen=%d",
                  elapsed, silent_sec, main_frozen_streak);
+        log_meminfo_line("DXVK_MEMINFO");
         kill(app_pid, SIGTERM);
         usleep(200000);
-        (void)waitpid(app_pid, &app_status, WNOHANG);
+        if (waitpid(app_pid, &app_status, WNOHANG) == 0) {
+          kill(app_pid, SIGKILL);
+          usleep(20000);
+          (void)waitpid(app_pid, &app_status, WNOHANG);
+        }
         flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);
         flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
         flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -1899,7 +1904,11 @@ int main(void) {
       dump_oom_diagnostics();
       kill(app_pid, SIGTERM);
       usleep(200000);
-      (void)waitpid(app_pid, &st, WNOHANG);
+      if (waitpid(app_pid, &st, WNOHANG) == 0) {
+        kill(app_pid, SIGKILL);
+        usleep(20000);
+        (void)waitpid(app_pid, &st, WNOHANG);
+      }
       flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);

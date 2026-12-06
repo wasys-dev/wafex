@@ -328,7 +328,7 @@ export function createPersistentCodeCache({
       ? Math.floor(maxPendingBytes)
       : Number.isFinite(byteCap)
         ? byteCap
-        : 192 * 1024 * 1024;
+        : 256 * 1024 * 1024;
   const expectedAbiKey = abiKey ? String(abiKey) : "";
   const mem = new Map();
   const emittedCompiledHashes = typeof onModuleCompiled === "function" ? new Set() : null;
