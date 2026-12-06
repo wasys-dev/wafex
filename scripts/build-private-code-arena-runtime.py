@@ -1240,6 +1240,8 @@ def patch_compiled_worker_js(worker_text):
         and "onModuleCompiled" in worker_text
         and "maybe_rehydrate_shared_code_cache" in worker_text
         and "(hd.modCount || 0) >= 1024" in worker_text
+        and "setTimeout(cleanup, 35000)" in worker_text
+        and "rehydrate: true, knownCount: Number.isFinite(st?.hydratedEntries)" in worker_text
         and "shared_compiled_modules.size >= 4096" not in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
         and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
@@ -1453,7 +1455,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
             }
             catch { }
         };
-        const timer = setTimeout(cleanup, 10000);
+        const timer = setTimeout(cleanup, 35000);
         ch.port1.onmessage = (ev) => {
             clearTimeout(timer);
             cleanup();
@@ -1470,7 +1472,7 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
             }
             catch { }
         };
-        postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);
+        postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, rehydrate: true, knownCount: Number.isFinite(st?.hydratedEntries) ? st.hydratedEntries : 0, port: ch.port2 }, [ch.port2]);
     }
     catch { }
 };""",
@@ -1482,6 +1484,17 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
             'if (!hd || (hd.sharedBufferBytes > 0 && hd.skipReason !== "all_early_keys" && (hd.rowCount || 0) >= 1024 && (hd.modCount || 0) >= 1024))',
             1,
         )
+    if "maybe_rehydrate_shared_code_cache" in patched:
+        if "const timer = setTimeout(cleanup, 10000);" in patched:
+            patched = patched.replace(
+                "const timer = setTimeout(cleanup, 10000);",
+                "const timer = setTimeout(cleanup, 35000);",
+                1,
+            )
+        old_rehydrate_post = '        postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, port: ch.port2 }, [ch.port2]);'
+        new_rehydrate_post = '        postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", supportsCompiledModules: true, rehydrate: true, knownCount: Number.isFinite(st?.hydratedEntries) ? st.hydratedEntries : 0, port: ch.port2 }, [ch.port2]);'
+        if old_rehydrate_post in patched and "rehydrate: true, knownCount: Number.isFinite(st?.hydratedEntries)" not in patched:
+            patched = patched.replace(old_rehydrate_post, new_rehydrate_post, 1)
 
     retire_clear_anchor = "    active_generated_code_retires.clear();\n};"
     if retire_clear_anchor in patched and "shared_code_cache = undefined;" not in patched:
