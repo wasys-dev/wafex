@@ -1243,7 +1243,7 @@ try {
       if (typeof mod?.createPersistentCodeCache !== "function") return;
       const cache = mod.createPersistentCodeCache({
         dbName: "fex-wasm-code-cache",
-        maxEntries: 24576,
+        maxEntries: 32768,
         maxTotalBytes: 192 * 1024 * 1024,
       });
       await cache.ready;

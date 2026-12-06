@@ -557,6 +557,60 @@ def _compute_code_cache_saturation(cc_stats: Any, cc_summary: Any = None) -> dic
     }
 
 
+def _build_round1_to_round2_speedup(
+    stages: dict[str, Any],
+    startup_split_rounds: list[dict[str, Any]],
+    code_cache_by_round: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Build Round 1 -> Round 2 warm-cache speedup breakdown across boot & cache metrics."""
+    def _pair(r1_v: float | int | None, r2_v: float | int | None, with_speedup: bool = True) -> dict[str, Any]:
+        delta = round(r2_v - r1_v, 4) if (isinstance(r1_v, float) or isinstance(r2_v, float)) and r1_v is not None and r2_v is not None else (
+            (r2_v - r1_v) if (r1_v is not None and r2_v is not None) else None
+        )
+        sp = (
+            round(r1_v / r2_v, 2)
+            if (with_speedup and r1_v is not None and r2_v is not None and r2_v > 0)
+            else None
+        )
+        out: dict[str, Any] = {"r1": r1_v, "r2": r2_v, "delta": delta}
+        if with_speedup:
+            out["speedup"] = sp
+        return out
+
+    r1_r2 = stages.get("round1_vs_round2") if isinstance(stages.get("round1_vs_round2"), dict) else None
+    has_split_r2 = len(startup_split_rounds) >= 2
+    cc_r1 = code_cache_by_round.get("round1") if isinstance(code_cache_by_round, dict) else None
+    cc_r2 = code_cache_by_round.get("round2") if isinstance(code_cache_by_round, dict) else None
+    has_cc_r2 = isinstance(cc_r1, dict) and isinstance(cc_r2, dict)
+
+    if r1_r2 is None and not has_split_r2 and not has_cc_r2:
+        return None
+
+    res: dict[str, Any] = {}
+    if r1_r2 is not None:
+        res["explorer_s"] = _pair(r1_r2.get("r1_explorer_s"), r1_r2.get("r2_explorer_s"))
+        res["app_s"] = _pair(r1_r2.get("r1_app_s"), r1_r2.get("r2_app_s"))
+    if has_split_r2:
+        sr1, sr2 = startup_split_rounds[0], startup_split_rounds[-1]
+        if sr1.get("noop_ms") is not None or sr2.get("noop_ms") is not None:
+            res["noop_ms"] = _pair(sr1.get("noop_ms"), sr2.get("noop_ms"))
+        if sr1.get("win_ms") is not None or sr2.get("win_ms") is not None:
+            res["win_ms"] = _pair(sr1.get("win_ms"), sr2.get("win_ms"))
+    if has_cc_r2:
+        def _cc_hit_rate(b: dict[str, Any]) -> float | None:
+            if b.get("hitRate") is not None:
+                return round(float(b["hitRate"]), 4)
+            h, m = b.get("hits"), b.get("misses")
+            if isinstance(h, (int, float)) and isinstance(m, (int, float)) and (h + m) > 0:
+                return round(float(h) / float(h + m), 4)
+            return None
+
+        res["hit_rate"] = _pair(_cc_hit_rate(cc_r1), _cc_hit_rate(cc_r2), with_speedup=False)
+        res["hydrated_entries"] = _pair(cc_r1.get("hydratedEntries"), cc_r2.get("hydratedEntries"), with_speedup=False)
+        res["misses"] = _pair(cc_r1.get("misses"), cc_r2.get("misses"))
+    return res or None
+
+
 def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | None:
     """Aggregate per-round and per-worker code cache metrics without cross-round double-counting."""
     if not isinstance(code_cache_stats, list) or not code_cache_stats:
@@ -884,6 +938,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     startup_split_ts_ms: int | None = None
     startup_split_noop_ms: int | None = None
     startup_split_win_ms: int | None = None
+    startup_split_rounds: list[dict[str, Any]] = []
+    startup_split_rounds_round: list[dict[str, Any]] = []
     split_fail_markers: list[str] = []
     seen_startup_split = False
     STARTUP_SPLIT_PHASES = (
@@ -1588,6 +1644,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 startup_split_noop_ms = _safe_int(kv["noop_ms"], 0)
             if "win_ms" in kv:
                 startup_split_win_ms = _safe_int(kv["win_ms"], 0)
+            sr_entry = {
+                "ts_ms": _safe_int(kv["ts_ms"], 0) if "ts_ms" in kv else None,
+                "noop_ms": _safe_int(kv["noop_ms"], 0) if "noop_ms" in kv else None,
+                "win_ms": _safe_int(kv["win_ms"], 0) if "win_ms" in kv else None,
+            }
+            (startup_split_rounds_round if RE_ROUND_PREFIX.match(line.lstrip()) else startup_split_rounds).append(sr_entry)
             seen_startup_split = True
         if m := RE_SPLIT_WIN_FAIL.search(line):
             tok = m.group(0).strip()
@@ -3067,8 +3129,20 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "fex_vk_map_lines": fex_vk_map_lines[:20],
         }
 
+    startup_split_rounds = _dedup_paired_items(
+        startup_split_rounds_round,
+        startup_split_rounds,
+        lambda x: (x.get("ts_ms"), x.get("noop_ms"), x.get("win_ms")),
+    )
+    round1_to_round2_speedup = _build_round1_to_round2_speedup(
+        stages,
+        startup_split_rounds,
+        code_cache_by_round,
+    )
+
     return {
         "stages": stages,
+        "round1_to_round2_speedup": round1_to_round2_speedup,
         "explorer_stages": explorer_stages_summary,
         "milestones": milestones,
         "slow_sys": {
@@ -3459,6 +3533,18 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
         report["gpu_trace_summary"] = summarize_gpu_trace_lines([str(x) for x in data["gpu_trace"]])
     if isinstance(data.get("startup_split"), dict) and not report.get("startup_split"):
         report["startup_split"] = dict(data["startup_split"])
+    json_split_rounds = [
+        r["startup_split"]
+        for r in rounds
+        if isinstance(r, dict) and isinstance(r.get("startup_split"), dict)
+    ]
+    r1_r2_speedup = _build_round1_to_round2_speedup(
+        report["stages"],
+        json_split_rounds,
+        report.get("code_cache_by_round"),
+    )
+    if r1_r2_speedup is not None:
+        report["round1_to_round2_speedup"] = r1_r2_speedup
     if isinstance(data.get("split_proc_attribution"), dict) and not report.get("split_proc_attribution"):
         report["split_proc_attribution"] = dict(data["split_proc_attribution"])
 
@@ -4221,6 +4307,32 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"\n- Round 1 -> Round 2: explorer `{r1_r2['r1_explorer_s']}s -> {r1_r2['r2_explorer_s']}s`{exp_sp_s}, "
             f"app `{r1_r2['r1_app_s']}s -> {r1_r2['r2_app_s']}s`{app_sp_s}"
         )
+    r12_sp = report.get("round1_to_round2_speedup")
+    if isinstance(r12_sp, dict) and r12_sp:
+        lines += [
+            "",
+            "### Round 1 -> Round 2 Warm-Cache Speedup",
+            "| Metric | Round 1 | Round 2 | Delta | Speedup |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for m_key, unit in (
+            ("explorer_s", "s"),
+            ("app_s", "s"),
+            ("noop_ms", "ms"),
+            ("win_ms", "ms"),
+            ("hit_rate", ""),
+            ("hydrated_entries", ""),
+            ("misses", ""),
+        ):
+            item = r12_sp.get(m_key)
+            if not isinstance(item, dict):
+                continue
+            r1_v = "-" if item.get("r1") is None else f"{item['r1']}{unit}"
+            r2_v = "-" if item.get("r2") is None else f"{item['r2']}{unit}"
+            d_v = item.get("delta")
+            d_str = "-" if d_v is None else (f"{d_v:+.4f}" if isinstance(d_v, float) else f"{d_v:+d}")
+            sp_str = f"{item['speedup']}x" if item.get("speedup") is not None else "-"
+            lines.append(f"| `{m_key}` | {r1_v} | {r2_v} | {d_str} | {sp_str} |")
     lines += [
         "",
         "### Explorer Startup Stage Breakdown",

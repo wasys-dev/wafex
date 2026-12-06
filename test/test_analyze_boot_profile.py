@@ -3995,6 +3995,47 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["explorer_stage_desktop_loop_ms"]["baseline"], 180000)
         self.assertEqual(rows["explorer_stage_desktop_loop_ms"]["optimized"], 68000)
 
+    def test_round1_to_round2_warm_cache_speedup_breakdown(self):
+        cc_stats = [
+            {"workerId": "w1", "round": 1, "phase": "live", "hits": 100, "misses": 900, "hydratedEntries": 400, "hitRate": 0.1},
+            {"workerId": "w1", "round": 2, "phase": "live", "hits": 950, "misses": 50, "hydratedEntries": 24000, "hitRate": 0.95},
+        ]
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: DXVK_TIMING xwayland_s=6.0 explorer_s=200.0 app_s=400.0",
+                    "Round 1: STARTUP_SPLIT_OK=1 ts_ms=400000 noop_ms=60000 win_ms=300000",
+                    "Round 2: DXVK_TIMING xwayland_s=3.0 explorer_s=40.0 app_s=80.0",
+                    "Round 2: STARTUP_SPLIT_OK=1 ts_ms=80000 noop_ms=12000 win_ms=50000",
+                    f"CODE_CACHE_STATS: {json.dumps(cc_stats)}",
+                ]
+            )
+        )
+        sp = rep["round1_to_round2_speedup"]
+        self.assertEqual(sp["explorer_s"]["r1"], 200.0)
+        self.assertEqual(sp["explorer_s"]["r2"], 40.0)
+        self.assertEqual(sp["explorer_s"]["speedup"], 5.0)
+        self.assertEqual(sp["app_s"]["speedup"], 5.0)
+        self.assertEqual(sp["noop_ms"]["r1"], 60000)
+        self.assertEqual(sp["noop_ms"]["r2"], 12000)
+        self.assertEqual(sp["noop_ms"]["speedup"], 5.0)
+        self.assertEqual(sp["win_ms"]["r1"], 300000)
+        self.assertEqual(sp["win_ms"]["r2"], 50000)
+        self.assertEqual(sp["win_ms"]["speedup"], 6.0)
+        self.assertEqual(sp["hit_rate"]["r1"], 0.1)
+        self.assertEqual(sp["hit_rate"]["r2"], 0.95)
+        self.assertEqual(sp["hydrated_entries"]["r1"], 400)
+        self.assertEqual(sp["hydrated_entries"]["r2"], 24000)
+        self.assertEqual(sp["misses"]["r1"], 900)
+        self.assertEqual(sp["misses"]["r2"], 50)
+        self.assertEqual(sp["misses"]["speedup"], 18.0)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Round 1 -> Round 2 Warm-Cache Speedup", md)
+        self.assertIn("| `explorer_s` | 200.0s | 40.0s | -160.0000 | 5.0x |", md)
+        self.assertIn("| `win_ms` | 300000ms | 50000ms | -250000 | 6.0x |", md)
+        self.assertIn("| `hydrated_entries` | 400 | 24000 | +23600 | - |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

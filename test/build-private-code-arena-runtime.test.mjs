@@ -966,6 +966,7 @@ print(json.dumps({
     "hasOnModuleCompiled": "onModuleCompiled:" in w1,
     "hasModuleShare": "code_cache_module_share" in w1,
     "hasSharedSet": "const shared_compiled_modules = new Set();" in w1,
+    "hasMaxEntries32768": "maxEntries: 32768," in w1,
 }))
 `),
   );
@@ -977,6 +978,7 @@ print(json.dumps({
   assert.equal(res.hasOnModuleCompiled, true);
   assert.equal(res.hasModuleShare, true);
   assert.equal(res.hasSharedSet, true);
+  assert.equal(res.hasMaxEntries32768, true);
 });
 
 test("patch_compiled_index_js avoids packedRebuilds on < 4096 deletes and upgrades already-patched index.js idempotently", async () => {

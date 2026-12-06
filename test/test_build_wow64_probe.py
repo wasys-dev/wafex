@@ -263,6 +263,50 @@ class BuildWow64ProbeTests(unittest.TestCase):
             self.assertIn(b"WOW64_D3D11_STAGE=thread_diag ok=", pe_bytes)
             self.assertIn(b"CreateThread", pe_bytes)
 
+    def test_d3d9_and_d3d11_draw_stage_timings_and_clean_teardown(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for flag, stages in (
+                (
+                    "--d3d9-draw",
+                    [
+                        b"WOW64_D3D9_STAGE=create_window",
+                        b"WOW64_D3D9_STAGE=loadlib",
+                        b"WOW64_D3D9_STAGE=create9",
+                        b"WOW64_D3D9_STAGE=create_device",
+                        b"WOW64_D3D9_STAGE=draw",
+                        b"WOW64_D3D9_STAGE=present",
+                        b"WOW64_D3D9_DRAW_OK",
+                    ],
+                ),
+                (
+                    "--d3d11-draw",
+                    [
+                        b"WOW64_D3D11_STAGE=create_window",
+                        b"WOW64_D3D11_STAGE=loadlib",
+                        b"WOW64_D3D11_STAGE=calling_create_device",
+                        b"WOW64_D3D11_STAGE=create_device",
+                        b"WOW64_D3D11_STAGE=create_swapchain",
+                        b"WOW64_D3D11_STAGE=draw",
+                        b"WOW64_D3D11_STAGE=present",
+                        b"WOW64_D3D11_DRAW_OK",
+                    ],
+                ),
+            ):
+                out_exe = pathlib.Path(tmpdir) / f"probe-{flag.lstrip('-')}.exe"
+                res = subprocess.run(
+                    [sys.executable, str(SCRIPT), flag, "--output", str(out_exe)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                pe_bytes = out_exe.read_bytes()
+                MOD.verify_pe32_header(pe_bytes)
+                for marker in stages:
+                    self.assertIn(marker, pe_bytes)
+                self.assertIn(b"DestroyWindow", pe_bytes)
+                self.assertIn(b"FlushFileBuffers", pe_bytes)
+                self.assertIn(b"TerminateProcess", pe_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

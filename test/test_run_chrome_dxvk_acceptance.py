@@ -2007,6 +2007,67 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertEqual(summary.get("dxvk_memory_errors"), [err1, err2])
         self.assertIn("dxvk_mem_errs=2", MOD.format_acceptance_table(summary))
 
+    def test_r1_to_r2_warm_cache_speedup_in_summary_and_table(self) -> None:
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "timing": {"xwayland_s": 8.0, "explorer_s": 200.0, "app_s": 300.0},
+                        "console_text": (
+                            "DXVK_TIMING xwayland_s=8.0 explorer_s=200.0 app_s=300.0\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=60000\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=240000\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                    {
+                        "round": 2,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "timing": {"xwayland_s": 4.0, "explorer_s": 50.0, "app_s": 100.0},
+                        "console_text": (
+                            "DXVK_TIMING xwayland_s=4.0 explorer_s=50.0 app_s=100.0\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=15000\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=80000\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                ],
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok, fails)
+        self.assertEqual(
+            summary.get("r1_to_r2"),
+            {
+                "explorer_speedup": 4.0,
+                "app_speedup": 3.0,
+                "noop_speedup": 4.0,
+                "win_speedup": 3.0,
+            },
+        )
+        table = MOD.format_acceptance_table(summary)
+        self.assertIn("explorer_speedup=4.0x", table)
+        self.assertIn("app_speedup=3.0x", table)
+        self.assertIn("noop_speedup=4.0x", table)
+        self.assertIn("win_speedup=3.0x", table)
+
 
 if __name__ == "__main__":
     unittest.main()

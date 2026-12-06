@@ -802,6 +802,46 @@ def compute_multi_round_timing_delta(round_summaries: list[dict[str, object]]) -
     return out or None
 
 
+def compute_r1_to_r2_speedup(
+    rounds: object,
+    timing_delta: dict[str, object] | None,
+) -> dict[str, float] | None:
+    """Compute compact Round 1 -> Round 2 warm-cache speedup ratios."""
+    if not isinstance(rounds, list) or len(rounds) < 2:
+        return None
+    out: dict[str, float] = {}
+    if isinstance(timing_delta, dict):
+        exp_sp = timing_delta.get("explorer_s_speedup")
+        if isinstance(exp_sp, (int, float)) and not isinstance(exp_sp, bool):
+            out["explorer_speedup"] = round(float(exp_sp), 3)
+        app_sp = timing_delta.get("app_s_speedup")
+        if isinstance(app_sp, (int, float)) and not isinstance(app_sp, bool):
+            out["app_speedup"] = round(float(app_sp), 3)
+    r1, r2 = rounds[0], rounds[1]
+    if isinstance(r1, dict) and isinstance(r2, dict):
+        ss1 = extract_startup_split_summary(
+            f"{r1.get('console_text') or ''}\n{r1.get('log_text') or ''}",
+            payload=r1,
+        )
+        ss2 = extract_startup_split_summary(
+            f"{r2.get('console_text') or ''}\n{r2.get('log_text') or ''}",
+            payload=r2,
+        )
+        if isinstance(ss1, dict) and isinstance(ss2, dict):
+            for src_key, dst_key in (("noop_ms", "noop_speedup"), ("win_ms", "win_speedup")):
+                v1 = ss1.get(src_key)
+                v2 = ss2.get(src_key)
+                if (
+                    isinstance(v1, (int, float))
+                    and not isinstance(v1, bool)
+                    and isinstance(v2, (int, float))
+                    and not isinstance(v2, bool)
+                    and float(v2) > 0
+                ):
+                    out[dst_key] = round(float(v1) / float(v2), 3)
+    return out or None
+
+
 def _parse_status_kv(status_str: str) -> dict[str, object]:
     """Parse space-separated key=value tokens into a typed dict."""
     kv: dict[str, object] = {}
@@ -1526,6 +1566,9 @@ def evaluate_acceptance(
     )
     if startup_split_summary is not None:
         summary["startup_split"] = startup_split_summary
+    r1_to_r2 = compute_r1_to_r2_speedup(rounds, timing_delta)
+    if r1_to_r2 is not None:
+        summary["r1_to_r2"] = r1_to_r2
     if profile == "startup-split":
         top_sample_text = f"{payload.get('console_text') or ''}\n{payload.get('log_text') or ''}"
         if top_sample_text.strip():
@@ -1729,6 +1772,14 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         header += f" app_delta={td['app_s_delta']}s"
         if td.get("app_s_speedup") is not None:
             header += f" app_speedup={td['app_s_speedup']}x"
+    r12 = summary.get("r1_to_r2")
+    if isinstance(r12, dict):
+        for k in ("explorer_speedup", "app_speedup", "noop_speedup", "win_speedup"):
+            val = r12.get(k)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                if k == "app_speedup" and " app_speedup=" in header:
+                    continue
+                header += f" {k}={val}x"
     hm = summary.get("host_mem")
     if isinstance(hm, dict):
         for key in (
