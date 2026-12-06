@@ -306,6 +306,15 @@ RE_WINE_LOADDLL = re.compile(r"\b[0-9a-fA-F]{4}:trace:loaddll:[^\s:]+\s+(.*)")
 RE_WINE_LOADDLL_PATH = re.compile(r'(?:L)?"([^"]+)"')
 RE_WINE_ERR = re.compile(r"\b[0-9a-fA-F]{4}:err:([^\s:]+):([^\s]+)\s*(.*)")
 RE_WINE_SEH = re.compile(r"\b[0-9a-fA-F]{4}:trace:seh:([^\s]+)\s*(.*)")
+RE_WINE_SYSCALL_FAULT_HEAD = re.compile(
+    r"\b([0-9a-fA-F]{4}):trace:seh:handle_syscall_fault\s+code=([^\s]+)\s+flags=([^\s]+)\s+addr=([^\s]+)\s+ip=([^\s]+)\s+tid=([^\s]+)"
+)
+RE_WINE_SYSCALL_FAULT_INFO = re.compile(
+    r"\b([0-9a-fA-F]{4}):trace:seh:handle_syscall_fault\s+info\[([01])\]=([^\s]+)"
+)
+RE_WINE_SYSCALL_FAULT_RET = re.compile(
+    r"\b([0-9a-fA-F]{4}):trace:seh:handle_syscall_fault\s+returning to user mode\s+ip=([^\s]+)\s+ret=([^\s]+)"
+)
 RE_WINE_VULKAN = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|fixme|err):vulkan:([^\s]+)\s*(.*)")
 RE_WINE_PROCESS_TRACE = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|warn|err):process:([^\s]+)\s*(.*)")
 RE_DXVK_LOG_LINE = re.compile(r"(?:\[APP\]\s*)?((info|warn|err):\s{2,}(.+))$")
@@ -857,6 +866,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wine_vulkan_count = 0
     wine_process_count = 0
     wine_seh_lines: list[str] = []
+    wine_syscall_faults: list[dict[str, Any]] = []
+    wine_syscall_faults_round: list[dict[str, Any]] = []
+    wine_syscall_fault_cur: dict[tuple[bool, str], dict[str, Any]] = {}
     wine_vulkan_lines: list[str] = []
     wine_process_lines: list[str] = []
     dxvk_info_lines: list[str] = []
@@ -1500,6 +1512,32 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if wine_first_error is None:
                 wine_first_error = line.strip()
             wine_last_trace = line.strip()
+            is_rp_seh = bool(RE_ROUND_PREFIX.match(line.lstrip()))
+            if mf := RE_WINE_SYSCALL_FAULT_HEAD.search(line):
+                f_tid = mf.group(6)
+                f_entry: dict[str, Any] = {
+                    "tid": f_tid,
+                    "code": mf.group(2),
+                    "flags": mf.group(3),
+                    "addr": mf.group(4),
+                    "ip": mf.group(5),
+                    "info0": None,
+                    "info1": None,
+                    "ret_ip": None,
+                    "ret": None,
+                    "ts_s": ts_s,
+                }
+                (wine_syscall_faults_round if is_rp_seh else wine_syscall_faults).append(f_entry)
+                wine_syscall_fault_cur[(is_rp_seh, mf.group(1))] = f_entry
+            elif mi := RE_WINE_SYSCALL_FAULT_INFO.search(line):
+                cur_f = wine_syscall_fault_cur.get((is_rp_seh, mi.group(1)))
+                if cur_f is not None:
+                    cur_f[f"info{mi.group(2)}"] = mi.group(3)
+            elif mr := RE_WINE_SYSCALL_FAULT_RET.search(line):
+                cur_f = wine_syscall_fault_cur.get((is_rp_seh, mr.group(1)))
+                if cur_f is not None:
+                    cur_f["ret_ip"] = mr.group(2)
+                    cur_f["ret"] = mr.group(3)
             clean_s = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
             if clean_s not in wine_seh_lines and len(wine_seh_lines) < 32:
                 wine_seh_lines.append(clean_s)
@@ -2493,6 +2531,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "code_cache_by_round": code_cache_xref or None,
         }
 
+    wine_syscall_faults = _dedup_paired_items(
+        wine_syscall_faults_round,
+        wine_syscall_faults,
+        lambda x: (x["tid"], x["code"], x["addr"], x["ip"], x.get("info1")),
+    )
+
     wine_diag_summary: dict[str, Any] | None = None
     if (
         wine_loaded_dlls
@@ -2505,6 +2549,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         or wine_process_count > 0
         or vk_create_device_lines
         or nt_terminate_process_lines
+        or wine_syscall_faults
     ):
         if wine_first_error is None and wow64_fail_markers:
             wine_first_error = wow64_fail_markers[0]
@@ -2521,6 +2566,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "dxvk_d3d11_lines": dxvk_d3d11_lines,
             "dxvk_err_lines": dxvk_err_lines,
             "seh_lines": wine_seh_lines,
+            "handle_syscall_faults": wine_syscall_faults,
+            "handle_syscall_fault": wine_syscall_faults[0] if wine_syscall_faults else None,
             "vulkan_lines": wine_vulkan_lines,
             "process_lines": wine_process_lines,
             "vk_create_device_lines": vk_create_device_lines,
@@ -4505,6 +4552,12 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- NtTerminateProcess ({len(wd['nt_terminate_process_lines'])}): `{' | '.join(wd['nt_terminate_process_lines'][:5])}`")
         if wd.get("seh_lines"):
             lines.append(f"- wine_seh_traces ({len(wd['seh_lines'])}): `{' | '.join(wd['seh_lines'][:5])}`")
+        if wd.get("handle_syscall_faults"):
+            hsf_str = ", ".join(
+                f"tid={f['tid']} code={f['code']} ip={f['ip']} addr={f['addr']} info1={f.get('info1')} ret={f.get('ret')}"
+                for f in wd["handle_syscall_faults"][:5]
+            )
+            lines.append(f"- handle_syscall_faults ({len(wd['handle_syscall_faults'])}): `{hsf_str}`")
         if wd.get("vulkan_lines"):
             lines.append(f"- wine_vulkan_traces ({len(wd['vulkan_lines'])}): `{' | '.join(wd['vulkan_lines'][:5])}`")
         if wd.get("fail_markers"):
