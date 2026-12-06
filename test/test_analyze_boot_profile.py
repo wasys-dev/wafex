@@ -3372,6 +3372,91 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `user32_load` | `pe_win.exe` | 3 | 75.0% | 7500 |", md)
         self.assertIn("| `teardown` | `explorer.exe` | 2 | 66.7% | 6667 |", md)
 
+    def test_compare_logs_and_json_user32_teardown_and_code_cache_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_json = Path(tmp) / "base.json"
+            opt_log = Path(tmp) / "opt.log"
+            base_json.write_text(
+                json.dumps(
+                    {
+                        "timing": {"xwayland_s": 7.2, "explorer_s": 144.3, "app_s": 392.9},
+                        "startup_split": {
+                            "ok": True,
+                            "noop_ms": 67226,
+                            "win_ms": 325698,
+                            "win_overhead_ms": 258472,
+                            "user32_load_ms": 264400,
+                            "teardown_ms": 60400,
+                        },
+                        "codeCacheSummary": {
+                            "hits": 41,
+                            "misses": 6999,
+                            "hydratedEntries": 401,
+                            "hitRate": 0.0058,
+                            "hydrateDebug": {"skipReason": "all_early_keys"},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            opt_log.write_text(
+                "\n".join(
+                    [
+                        "[+ 5.000s] DXVK_TIMING xwayland_s=5.000 explorer_s=50.000 app_s=120.000",
+                        "[+ 10.000s] SPLIT_WIN_LAUNCH ts_ms=10000 pe=C:\\windows\\system32\\pe_win.exe",
+                        "[+ 11.000s] [APP] SPLIT_WIN_ENTRY",
+                        "[+ 41.000s] [APP] SPLIT_WIN_USER32_LOADED_OK",
+                        "[+ 42.000s] [APP] SPLIT_WIN_CREATEWIN_OK",
+                        "[+ 43.000s] [APP] SPLIT_WIN_FIRST_MSG_OK",
+                        "[+ 48.000s] [SPLIT-PROC] pid=65 comm=explorer.exe wchan=ep_poll fd0=pipe:[1]",
+                        "[+ 53.000s] SPLIT_WIN_EXIT status=0 ts_ms=53000 dt_ms=43000",
+                        "[+ 54.000s] STARTUP_SPLIT_OK=1 ts_ms=54000 noop_ms=10000 win_ms=43000",
+                        "[+ 55.000s] CODE_CACHE_SUMMARY: "
+                        + json.dumps({"hits": 850, "misses": 150, "hydratedEntries": 2400, "hitRate": 0.85}),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            proc_json = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(base_json), str(opt_log), "--json"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            comp = json.loads(proc_json.stdout)
+            by_metric = {r["metric"]: r for r in comp["rows"]}
+            self.assertEqual(by_metric["explorer_s"]["baseline"], 144.3)
+            self.assertEqual(by_metric["explorer_s"]["optimized"], 50.0)
+            self.assertEqual(by_metric["app_s"]["baseline"], 392.9)
+            self.assertEqual(by_metric["app_s"]["optimized"], 120.0)
+            self.assertEqual(by_metric["startup_split_win_ms"]["baseline"], 325698)
+            self.assertEqual(by_metric["startup_split_win_ms"]["optimized"], 43000)
+            self.assertEqual(by_metric["user32_load_ms"]["baseline"], 264400)
+            self.assertEqual(by_metric["user32_load_ms"]["optimized"], 30000)
+            self.assertEqual(by_metric["teardown_ms"]["baseline"], 60400)
+            self.assertEqual(by_metric["teardown_ms"]["optimized"], 10000)
+            self.assertEqual(by_metric["code_cache_hit_rate"]["baseline"], 0.0058)
+            self.assertEqual(by_metric["code_cache_hit_rate"]["optimized"], 0.85)
+            self.assertEqual(by_metric["code_cache_hydrated_entries"]["baseline"], 401)
+            self.assertEqual(by_metric["code_cache_hydrated_entries"]["optimized"], 2400)
+            self.assertEqual(by_metric["code_cache_misses"]["baseline"], 6999)
+            self.assertEqual(by_metric["code_cache_misses"]["optimized"], 150)
+
+            ccs = comp["codeCacheSummary"]
+            self.assertEqual(ccs["baseline"]["skipReason"], "all_early_keys")
+            self.assertIsNone(ccs["optimized"]["skipReason"])
+
+            proc_md = subprocess.run(
+                [sys.executable, str(SCRIPT), "--compare", str(base_json), str(opt_log), "--markdown"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("| `user32_load_ms` | 264400ms | 30000ms | -234400 | 8.81x |", proc_md.stdout)
+            self.assertIn("| `teardown_ms` | 60400ms | 10000ms | -50400 | 6.04x |", proc_md.stdout)
+            self.assertIn("skipReason=all_early_keys", proc_md.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
