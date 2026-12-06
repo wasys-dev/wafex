@@ -10,9 +10,12 @@ import tempfile
 
 KERNEL32_DEF = """LIBRARY KERNEL32.dll
 EXPORTS
+  CloseHandle@4
+  CreateThread@24
   ExitProcess@4
   FlushFileBuffers@4
   GetCurrentProcess@0
+  GetCurrentThreadId@0
   GetLastError@0
   GetModuleFileNameA@12
   GetModuleHandleA@4
@@ -24,6 +27,7 @@ EXPORTS
   SetUnhandledExceptionFilter@4
   Sleep@4
   TerminateProcess@8
+  WaitForSingleObject@8
   WriteFile@20
 """
 
@@ -62,6 +66,10 @@ PROBE_C = r"""#include <stddef.h>
 #define WOW64_HOLD_MS 0
 #endif
 
+#ifndef WOW64_THREAD_DIAG
+#define WOW64_THREAD_DIAG 0
+#endif
+
 typedef int32_t HRESULT;
 typedef int32_t BOOL;
 typedef uint32_t UINT;
@@ -80,9 +88,12 @@ typedef void* HBRUSH;
 typedef void* HMENU;
 typedef const char* LPCSTR;
 
+__declspec(dllimport) BOOL __stdcall CloseHandle(HANDLE hObject);
+__declspec(dllimport) HANDLE __stdcall CreateThread(void* lpThreadAttributes, size_t dwStackSize, uint32_t (__stdcall *lpStartAddress)(void*), void* lpParameter, DWORD dwCreationFlags, DWORD* lpThreadId);
 __declspec(dllimport) void __stdcall ExitProcess(UINT uExitCode);
 __declspec(dllimport) BOOL __stdcall FlushFileBuffers(HANDLE hFile);
 __declspec(dllimport) HANDLE __stdcall GetCurrentProcess(void);
+__declspec(dllimport) DWORD __stdcall GetCurrentThreadId(void);
 __declspec(dllimport) DWORD __stdcall GetLastError(void);
 __declspec(dllimport) DWORD __stdcall GetModuleFileNameA(HMODULE hModule, char* lpFilename, DWORD nSize);
 __declspec(dllimport) HINSTANCE __stdcall GetModuleHandleA(LPCSTR lpModuleName);
@@ -110,6 +121,7 @@ __declspec(dllimport) void* __stdcall AddVectoredExceptionHandler(uint32_t First
 __declspec(dllimport) void* __stdcall SetUnhandledExceptionFilter(PFN_UnhandledExceptionFilter lpTopLevelExceptionFilter);
 __declspec(dllimport) void __stdcall Sleep(DWORD dwMilliseconds);
 __declspec(dllimport) BOOL __stdcall TerminateProcess(HANDLE hProcess, UINT uExitCode);
+__declspec(dllimport) DWORD __stdcall WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds);
 __declspec(dllimport) BOOL __stdcall WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 
 #if WOW64_D3D9 || WOW64_D3D9_DRAW
@@ -741,6 +753,69 @@ static IDXGIAdapter1* wow64_d3d11_log_dxgi_factory(HMODULE dxgi_mod, int keep_ad
   }
   return adapter0;
 }
+
+#if WOW64_THREAD_DIAG
+typedef struct WOW64_THREAD_DIAG_INFO {
+  volatile uint32_t tid;
+  volatile uint32_t teb;
+  volatile uint32_t peb;
+} WOW64_THREAD_DIAG_INFO;
+
+static uint32_t wow64_read_fs_dword(uint32_t off) {
+  uint32_t val = 0u;
+  __asm__ volatile("movl %%fs:(%1), %0" : "=r"(val) : "r"(off));
+  return val;
+}
+
+static uint32_t __stdcall wow64_thread_diag_proc(void* param) {
+  WOW64_THREAD_DIAG_INFO* info = (WOW64_THREAD_DIAG_INFO*)param;
+  if (info) {
+    info->tid = (uint32_t)GetCurrentThreadId();
+    info->teb = wow64_read_fs_dword(0x18u);
+    info->peb = wow64_read_fs_dword(0x30u);
+  }
+  return 0u;
+}
+
+static void wow64_d3d11_run_thread_diag(void) {
+  uint32_t main_tid = (uint32_t)GetCurrentThreadId();
+  uint32_t main_teb = wow64_read_fs_dword(0x18u);
+  uint32_t main_peb = wow64_read_fs_dword(0x30u);
+  WOW64_THREAD_DIAG_INFO info;
+  info.tid = 0u;
+  info.teb = 0u;
+  info.peb = 0u;
+  DWORD created_tid = 0u;
+  HANDLE hThread = CreateThread(NULL, 0u, wow64_thread_diag_proc, &info, 0u, &created_tid);
+  DWORD wait_rc = 0xFFFFFFFFu;
+  uint32_t err = hThread ? 0u : (uint32_t)GetLastError();
+  if (hThread) {
+    wait_rc = WaitForSingleObject(hThread, 5000u);
+    CloseHandle(hThread);
+  }
+  static const char pfx[] = "WOW64_D3D11_STAGE=thread_diag ok=";
+  print_lit(pfx, (DWORD)(sizeof(pfx) - 1));
+  char buf[192];
+  size_t idx = 0;
+  buf[idx++] = (hThread && wait_rc == 0u && info.tid != 0u) ? '1' : '0';
+  idx = append_cstr(buf, idx, " err=");
+  idx = append_hex_u32(buf, idx, err);
+  idx = append_cstr(buf, idx, " tid=");
+  idx = append_hex_u32(buf, idx, main_tid);
+  idx = append_cstr(buf, idx, " teb=");
+  idx = append_hex_u32(buf, idx, main_teb);
+  idx = append_cstr(buf, idx, " peb=");
+  idx = append_hex_u32(buf, idx, main_peb);
+  idx = append_cstr(buf, idx, " child_tid=");
+  idx = append_hex_u32(buf, idx, info.tid ? info.tid : (uint32_t)created_tid);
+  idx = append_cstr(buf, idx, " child_teb=");
+  idx = append_hex_u32(buf, idx, info.teb);
+  idx = append_cstr(buf, idx, " wait=");
+  idx = append_hex_u32(buf, idx, (uint32_t)wait_rc);
+  buf[idx++] = '\n';
+  print_lit(buf, (DWORD)idx);
+}
+#endif
 #endif
 
 static void print_d3d11_create_device_stage(uint32_t dt_ms, int is_warp, uint32_t fl) {
@@ -1047,6 +1122,9 @@ void mainCRTStartup(void) {
   ID3D11Device* dev = NULL;
   ID3D11DeviceContext* ctx = NULL;
   UINT fl = 0;
+#if WOW64_THREAD_DIAG
+  wow64_d3d11_run_thread_diag();
+#endif
   print_stage("WOW64_D3D11_STAGE=calling_create_device", 39u, (uint32_t)(GetTickCount() - start_tick));
   HRESULT hr = pD3D11CreateDevice(NULL, 1u, NULL, 0u, feature_levels, 2u, 7u, &dev, &fl, &ctx);
   if (hr < 0) {
@@ -1108,6 +1186,9 @@ void mainCRTStartup(void) {
   HMODULE dxgi_mod = wow64_d3d11_log_loadlib("load_dxgi", "dxgi.dll");
   wow64_d3d11_log_loadlib("load_winevulkan", "winevulkan.dll");
   IDXGIAdapter1* adapter0 = wow64_d3d11_log_dxgi_factory(dxgi_mod, 1);
+#if WOW64_THREAD_DIAG
+  wow64_d3d11_run_thread_diag();
+#endif
   PFN_D3D11CreateDevice pCreateDev =
       (PFN_D3D11CreateDevice)GetProcAddress(d3d11_mod, "D3D11CreateDevice");
   PFN_D3D11CreateDeviceAndSwapChain pCreateDevSC =
@@ -1139,6 +1220,9 @@ void mainCRTStartup(void) {
   UINT fl = 0;
   int is_warp = 0;
   HRESULT hr = (HRESULT)0x80004005u;
+#if WOW64_THREAD_DIAG
+  wow64_d3d11_run_thread_diag();
+#endif
   print_stage("WOW64_D3D11_STAGE=calling_create_device", 39u, (uint32_t)(GetTickCount() - start_tick));
   if (pCreateDev) {
     print_stage("WOW64_D3D11_STAGE=calling_create_device_hw", 42u, (uint32_t)(GetTickCount() - start_tick));
@@ -1514,6 +1598,7 @@ def main() -> None:
     mode.add_argument("--d3d11", action="store_true", help="Include 32-bit d3d11.dll D3D11CreateDevice probe")
     mode.add_argument("--d3d11-draw", action="store_true", help="Include 32-bit d3d11.dll 256x256 ClearRenderTargetView + Present + readback probe")
     parser.add_argument("--no-draw", action="store_true", help="Skip triangle draw in --d3d9-draw / --d3d11-draw (clear-only negative check)")
+    parser.add_argument("--thread-diag", action="store_true", help="Run a pre-D3D11CreateDevice 32-bit CreateThread+TEB/PEB diagnostic")
     parser.add_argument("--hold-ms", type=int, default=0, help="Sleep N ms after *_DRAW_OK before destroying window and exiting")
     parser.add_argument("--subsystem", choices=("console", "windows"), default="console", help="PE32 subsystem (default: console)")
     parser.add_argument("--dry-run", action="store_true", help="Plan build and emit manifest without invoking clang/lld-link or writing .exe")
@@ -1577,6 +1662,7 @@ def main() -> None:
                 f"-DWOW64_D3D11={1 if args.d3d11 else 0}",
                 f"-DWOW64_D3D11_DRAW={1 if args.d3d11_draw else 0}",
                 f"-DWOW64_NO_DRAW={1 if args.no_draw else 0}",
+                f"-DWOW64_THREAD_DIAG={1 if args.thread_diag else 0}",
                 f"-DWOW64_HOLD_MS={int(args.hold_ms)}",
                 "-c",
                 str(src_path),
