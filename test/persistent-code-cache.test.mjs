@@ -1698,3 +1698,55 @@ test("PersistentCodeCache applies superseded rehydrate response if event loop de
 
   await cache.close();
 });
+
+test("PersistentCodeCache sets rehydratePending for hydratedEntries<=512 after misses>=16 and defaults rehydrateStaleMs=35000", async () => {
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const initialMod = makeMod(7001);
+  const laterMod = makeMod(7002);
+  const initialRow = { hash: hashWasmBytes(initialMod), abiKey: "", bytes: initialMod };
+  const laterRow = { hash: hashWasmBytes(laterMod), abiKey: "", bytes: laterMod };
+
+  let fakeNow = 1000;
+  let releaseInitial;
+  let releaseRehydrate;
+  let hostCalls = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 2048,
+    now: () => fakeNow,
+    hydrateFromHost: () => {
+      hostCalls += 1;
+      if (hostCalls === 1) {
+        return new Promise((resolve) => {
+          releaseInitial = () => resolve({ deltaRows: [initialRow] });
+        });
+      }
+      return new Promise((resolve) => {
+        releaseRehydrate = () => resolve({ deltaRows: [laterRow] });
+      });
+    },
+  });
+
+  // 20 misses while ready is still pending
+  for (let i = 0; i < 20; i++) cache.getOrCompile(makeMod(i));
+  assert.equal(cache.getStats().rehydrateAttempts, 0);
+
+  // Ready settles with hydratedEntries=1 (<=512) -> next miss (21) immediately triggers rehydrate
+  releaseInitial();
+  await cache.ready;
+  cache.getOrCompile(makeMod(900));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cache.getStats().rehydrateAttempts, 1);
+
+  // Advance 20s (< 35s default rehydrateStaleMs) and hit 256 misses -> does NOT supersede in-flight request
+  fakeNow += 20_000;
+  for (let i = 20; i < 260; i++) cache.getOrCompile(makeMod(i));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cache.getStats().rehydrateAttempts, 1);
+
+  releaseRehydrate();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cache.getStats().rehydrateHits, 1);
+  assert.ok(cache.getOrCompile(laterMod) instanceof WebAssembly.Module);
+
+  await cache.close();
+});
