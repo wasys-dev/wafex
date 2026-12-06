@@ -515,3 +515,19 @@ test("dxvk-guest-runner.c scans up to 2048 kmsg records and SIGKILL-escalates li
   const sigkillCalls = src.match(/kill\(app_pid, SIGKILL\);/g) || [];
   assert.equal(sigkillCalls.length, 2);
 });
+
+test("dxvk-guest-runner.c gates sleep2 on saw_work_area or (saw_rpcss && !wait_work_area) and initializes EXPLORER_STAGE timing", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /const int wait_work_area = wait_work_area_env\s*\?\s*env_flag_enabled\("DXVK_EXPLORER_WAIT_WORK_AREA"\)\s*:\s*\(strcmp\(profile->name, "startup-split"\) == 0\);/,
+  );
+  assert.match(
+    src,
+    /if \(saw_work_area \|\| \(saw_rpcss && !wait_work_area\)\) \{[\s\S]*?reason=desktop-loop[\s\S]*?reason=rpcss[\s\S]*?explorer_is_sleeping\(\)[\s\S]*?reason=sleep2/,
+  );
+  assert.match(
+    src,
+    /g_explorer_t0_ms = \(long long\)exp_t0\.tv_sec \* 1000LL \+ \(long long\)exp_t0\.tv_nsec \/ 1000000LL;\s*g_explorer_stage_mask = 0;/,
+  );
+});
