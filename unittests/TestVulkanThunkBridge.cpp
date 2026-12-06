@@ -3635,6 +3635,76 @@ int main() {
     fex_vkDestroyDevice(dev11, nullptr);
   }
 
+  // Wave 281: 16-bit + 32-bit index buffer bind, vkCmdDrawIndexed, and vkQueueSubmit null-guards.
+  {
+    VkDevice dev12 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev12) == VK_SUCCESS && dev12 != nullptr);
+    VkQueue q12 = nullptr;
+    fex_vkGetDeviceQueue(dev12, 0u, 0u, &q12);
+    CHECK(q12 != nullptr);
+
+    VkBufferCreateInfo ib_ci{};
+    ib_ci.size = 64u;
+    ib_ci.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+    VkBuffer ib = nullptr;
+    CHECK(fex_vkCreateBuffer(dev12, &ib_ci, nullptr, &ib) == VK_SUCCESS && ib != nullptr);
+
+    VkMemoryRequirements ib_mr{};
+    fex_vkGetBufferMemoryRequirements(dev12, ib, &ib_mr);
+    VkMemoryAllocateInfo ib_ai{};
+    ib_ai.allocationSize = ib_mr.size;
+    ib_ai.memoryTypeIndex = 1u;
+    VkDeviceMemory ib_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev12, &ib_ai, nullptr, &ib_mem) == VK_SUCCESS && ib_mem != nullptr);
+    CHECK(fex_vkBindBufferMemory(dev12, ib, ib_mem, 0u) == VK_SUCCESS);
+
+    void* ib_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev12, ib_mem, 0u, 64u, 0u, &ib_ptr) == VK_SUCCESS && ib_ptr != nullptr);
+    auto* u16 = static_cast<uint16_t*>(ib_ptr);
+    u16[0] = 0u;
+    u16[1] = 1u;
+    u16[2] = 2u;
+    auto* u32 = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(ib_ptr) + 16u);
+    u32[0] = 0u;
+    u32[1] = 1u;
+    u32[2] = 2u;
+    fex_vkUnmapMemory(dev12, ib_mem);
+
+    VkCommandPoolCreateInfo cp_ci{};
+    VkCommandPool cp12 = nullptr;
+    CHECK(fex_vkCreateCommandPool(dev12, &cp_ci, nullptr, &cp12) == VK_SUCCESS);
+    VkCommandBufferAllocateInfo cb_ai{};
+    cb_ai.commandPool = cp12;
+    cb_ai.commandBufferCount = 1u;
+    VkCommandBuffer cb12 = nullptr;
+    CHECK(fex_vkAllocateCommandBuffers(dev12, &cb_ai, &cb12) == VK_SUCCESS);
+
+    VkCommandBufferBeginInfo bi{};
+    CHECK(fex_vkBeginCommandBuffer(cb12, &bi) == VK_SUCCESS);
+    fex_vkCmdBindIndexBuffer(cb12, ib, 0u, 0u /* VK_INDEX_TYPE_UINT16 */);
+    fex_vkCmdDrawIndexed(cb12, 3u, 1u, 0u, 0, 0u);
+    fex_vkCmdBindIndexBuffer(cb12, ib, 16u, 1u /* VK_INDEX_TYPE_UINT32 */);
+    fex_vkCmdDrawIndexed(cb12, 3u, 2u, 0u, -1, 0u);
+    CHECK(fex_vkEndCommandBuffer(cb12) == VK_SUCCESS);
+
+    CHECK(fex_vkQueueSubmit(q12, 1u, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    VkSubmitInfo null_cb_si{};
+    null_cb_si.commandBufferCount = 1u;
+    null_cb_si.pCommandBuffers = nullptr;
+    CHECK(fex_vkQueueSubmit(q12, 1u, &null_cb_si, nullptr) == VK_SUCCESS);
+
+    VkSubmitInfo si{};
+    si.commandBufferCount = 1u;
+    si.pCommandBuffers = &cb12;
+    CHECK(fex_vkQueueSubmit(q12, 1u, &si, nullptr) == VK_SUCCESS);
+
+    fex_vkFreeCommandBuffers(dev12, cp12, 1u, &cb12);
+    fex_vkDestroyCommandPool(dev12, cp12, nullptr);
+    fex_vkDestroyBuffer(dev12, ib, nullptr);
+    fex_vkFreeMemory(dev12, ib_mem, nullptr);
+    fex_vkDestroyDevice(dev12, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;

@@ -403,12 +403,20 @@ static void setup_wineserver_run_user_bind(const char* server_dir_name) {
 
 static void cleanup_children_and_sockets(pid_t exp_pid, pid_t xw_pid) {
   int st = 0;
-  if (exp_pid > 0) kill(exp_pid, SIGTERM);
-  if (xw_pid > 0) kill(xw_pid, SIGTERM);
-  if (exp_pid > 0 || xw_pid > 0) {
+  int need_exp = (exp_pid > 0 && waitpid(exp_pid, &st, WNOHANG) == 0);
+  int need_xw = (xw_pid > 0 && waitpid(xw_pid, &st, WNOHANG) == 0);
+  if (need_exp) kill(exp_pid, SIGTERM);
+  if (need_xw) kill(xw_pid, SIGTERM);
+  if (need_exp || need_xw) {
     usleep(10000);
-    if (exp_pid > 0) (void)waitpid(exp_pid, &st, WNOHANG);
-    if (xw_pid > 0) (void)waitpid(xw_pid, &st, WNOHANG);
+    if (need_exp && waitpid(exp_pid, &st, WNOHANG) == 0) {
+      kill(exp_pid, SIGKILL);
+      (void)waitpid(exp_pid, &st, WNOHANG);
+    }
+    if (need_xw && waitpid(xw_pid, &st, WNOHANG) == 0) {
+      kill(xw_pid, SIGKILL);
+      (void)waitpid(xw_pid, &st, WNOHANG);
+    }
   }
   (void)unlink("/tmp/.X0-lock");
   (void)unlink("/tmp/.X11-unix/X0");

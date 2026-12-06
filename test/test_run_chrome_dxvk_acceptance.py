@@ -2068,6 +2068,43 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("noop_speedup=4.0x", table)
         self.assertIn("win_speedup=3.0x", table)
 
+    def test_extract_wow64_probe_summary_surfaces_wow64_d3d_stage_timings(self) -> None:
+        log_d3d11 = (
+            "Round 1: [APP] WOW64_D3D11_STAGE=create_device dt_ms=1200 warp=0 fl=0xb000\n"
+            "Round 1: [APP] WOW64_D3D11_STAGE=create_swapchain dt_ms=1450\n"
+            "Round 1: [APP] WOW64_D3D11_STAGE=draw dt_ms=1600\n"
+            "Round 1: [APP] WOW64_D3D11_STAGE=present dt_ms=1750\n"
+            "Round 1: [APP] WOW64_D3D11_DRAW_OK\n"
+        )
+        res11 = MOD.extract_wow64_probe_summary(log_d3d11, wow64_mode="d3d11-draw")
+        self.assertTrue(res11["d3d11_draw_ok"])
+        self.assertEqual(
+            res11["wow64_d3d_stage"],
+            {
+                "create_device_ms": 1200,
+                "create_swapchain_ms": 1450,
+                "draw_ms": 1600,
+                "present_ms": 1750,
+            },
+        )
+
+        log_d3d9 = (
+            "WOW64_D3D9_STAGE=create_device dt_ms=800\n"
+            "WOW64_D3D9_STAGE=draw dt_ms=950\n"
+            "WOW64_D3D9_STAGE=present dt_ms=1100\n"
+            "WOW64_D3D9_DRAW_OK\n"
+        )
+        res9 = MOD.extract_wow64_probe_summary(log_d3d9, wow64_mode="d3d9-draw")
+        self.assertTrue(res9["d3d9_draw_ok"])
+        self.assertEqual(
+            res9["wow64_d3d_stage"],
+            {
+                "create_device_ms": 800,
+                "draw_ms": 950,
+                "present_ms": 1100,
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -608,6 +608,8 @@ def _build_round1_to_round2_speedup(
         res["hit_rate"] = _pair(_cc_hit_rate(cc_r1), _cc_hit_rate(cc_r2), with_speedup=False)
         res["hydrated_entries"] = _pair(cc_r1.get("hydratedEntries"), cc_r2.get("hydratedEntries"), with_speedup=False)
         res["misses"] = _pair(cc_r1.get("misses"), cc_r2.get("misses"))
+        res["code_cache_evictions"] = _pair(cc_r1.get("evictions"), cc_r2.get("evictions"))
+        res["lazy_materialize_ms"] = _pair(cc_r1.get("lazyMaterializeMs"), cc_r2.get("lazyMaterializeMs"))
     return res or None
 
 
@@ -642,6 +644,7 @@ def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | Non
                 "hydratedEntries": 0,
                 "hydratedMs": 0.0,
                 "bytesSaved": 0,
+                "evictions": 0,
                 "hostHydrateStats": None,
             },
         )
@@ -664,6 +667,8 @@ def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | Non
                 bucket["hydratedEntries"] = int(item.get("hydratedEntries") or 0)
             if "hydratedMs" in item and bucket["hydratedMs"] == 0.0:
                 bucket["hydratedMs"] = round(float(item.get("hydratedMs") or 0.0), 2)
+            if "evictions" in item and bucket["evictions"] == 0:
+                bucket["evictions"] = int(item.get("evictions") or 0)
         elif phase == "live":
             worker_rec = {
                 k: item[k]
@@ -678,6 +683,7 @@ def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | Non
                     "lazyMaterializations",
                     "lazyMaterializeMs",
                     "bytesSaved",
+                    "evictions",
                 )
                 if k in item
             }
@@ -689,6 +695,7 @@ def summarize_code_cache_by_round(code_cache_stats: Any) -> dict[str, Any] | Non
             bucket["lazyMaterializations"] += int(item.get("lazyMaterializations") or 0)
             bucket["lazyMaterializeMs"] = round(bucket["lazyMaterializeMs"] + float(item.get("lazyMaterializeMs") or 0.0), 2)
             bucket["bytesSaved"] += int(item.get("bytesSaved") or 0)
+            bucket["evictions"] += int(item.get("evictions") or 0)
             bucket["hydratedEntries"] = max(bucket["hydratedEntries"], int(item.get("hydratedEntries") or 0))
             bucket["hydratedMs"] = round(max(bucket["hydratedMs"], float(item.get("hydratedMs") or 0.0)), 2)
         if phase == "post-round" and isinstance(r_val, int):
@@ -4341,6 +4348,8 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             ("hit_rate", ""),
             ("hydrated_entries", ""),
             ("misses", ""),
+            ("code_cache_evictions", ""),
+            ("lazy_materialize_ms", "ms"),
         ):
             item = r12_sp.get(m_key)
             if not isinstance(item, dict):

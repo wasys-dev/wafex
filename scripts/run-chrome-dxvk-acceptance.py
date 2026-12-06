@@ -2982,6 +2982,7 @@ def extract_wow64_probe_summary(
                         fail_markers.append(ms)
 
     compile_fails: list[str] = []
+    wow64_d3d_stage: dict[str, int] = {}
     for ln in text.splitlines():
         if m_cf := _FEX_COMPILE_FAIL_RE.search(ln):
             raw_cf = m_cf.group(1).strip()
@@ -2993,6 +2994,8 @@ def extract_wow64_probe_summary(
         for mname in marker_names:
             if re.search(rf"\b{mname}\b", ln):
                 found.add(mname)
+        if m_st := re.search(r"\bWOW64_(?:D3D9|D3D11)_STAGE=([a-z0-9_]+)\b[^\r\n]*?\bdt_ms=(\d+)\b", ln):
+            wow64_d3d_stage[f"{m_st.group(1)}_ms"] = int(m_st.group(2))
         for m_seh in re.finditer(
             r"\b(WOW64_[A-Z0-9_]*_FAIL)=seh(?:\s+code=([^\s,;]+))?(?:\s+addr=([^\s,;]+))?",
             ln,
@@ -3055,6 +3058,7 @@ def extract_wow64_probe_summary(
         "seh_failures": seh_failures,
         "syscall_faults": extract_handle_syscall_fault_lines(text),
         "dxvk_memory_errors": extract_dxvk_memory_errors(text),
+        "wow64_d3d_stage": wow64_d3d_stage,
         "compile_fail_count": len(compile_fails),
         "compile_fails": compile_fails,
     }

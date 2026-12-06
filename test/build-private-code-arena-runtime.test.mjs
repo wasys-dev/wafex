@@ -1733,3 +1733,78 @@ const active_generated_code_retires = new Set();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("patch_compiled_index_js handles >= 25000 entries cleanly with 1 packedRebuild and fast-path sharedHits", async () => {
+  const fnBody = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+patched, _ = m.patch_compiled_index_js(stub)
+print(patched)
+`);
+
+  const g = {
+    __fexCodeCacheHostHydratePromises: new Map(),
+    __fexCodeCacheHostHydrateStats: { requests: 0, sharedHits: 0, idbReads: 0, ttlEvictions: 0, packedRebuilds: 0 },
+    __fexCodeCacheHostMirror: new Map(),
+    __fexCodeCacheHostPacked: new Map(),
+  };
+
+  const dispatch = new Function(
+    "globalThis",
+    "indexedDB",
+    "return async (message) => { " + fnBody + " };",
+  )(g, { open: () => ({}) });
+
+  const sampleBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const rows = Array.from({ length: 26000 }, (_, i) => ({
+    hash: `h-${i}`,
+    abiKey: "abi",
+    bytes: sampleBytes,
+  }));
+  g.__fexCodeCacheHostHydratePromises.set("db26k", Promise.resolve(rows));
+
+  const posted1 = [];
+  await dispatch({
+    type: "code_cache_hydrate_req",
+    dbName: "db26k",
+    supportsPacked: true,
+    port: { postMessage: (msg) => posted1.push(msg) },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(posted1.length, 1);
+  assert.ok(posted1[0].sharedBuffer instanceof SharedArrayBuffer);
+  assert.equal(posted1[0].count, 26000);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.lastRowCount, 26000);
+
+  // Add 500 dirty delta ops (< 1024 threshold) and request with rehydrate: true -> fast-path sharedHit, no extra rebuild
+  const mirror = g.__fexCodeCacheHostMirror.get("db26k") ?? { rows: new Map(), totalBytes: 0 };
+  g.__fexCodeCacheHostMirror.set("db26k", mirror);
+  const packed = g.__fexCodeCacheHostPacked.get("db26k");
+  for (let i = 0; i < 500; i++) {
+    const h = `delta-${i}`;
+    mirror.rows.set(h, { hash: h, abiKey: "abi", bytes: sampleBytes });
+    mirror.totalBytes += sampleBytes.byteLength;
+    packed.deltaHashes.add(h);
+    packed.dirtyOps += 1;
+  }
+
+  const posted2 = [];
+  await dispatch({
+    type: "code_cache_hydrate_req",
+    dbName: "db26k",
+    supportsPacked: true,
+    rehydrate: true,
+    port: { postMessage: (msg) => posted2.push(msg) },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(posted2.length, 1);
+  assert.equal(posted2[0].count, 26000);
+  assert.equal(posted2[0].deltaRows.length, 500);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.sharedHits, 2);
+});
