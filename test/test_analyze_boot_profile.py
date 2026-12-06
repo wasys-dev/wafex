@@ -4643,6 +4643,67 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `display_settings` | 5500ms -> - | - | - |", comp_md)
         self.assertIn("| `create_window` | 800ms -> 0ms | - | - |", comp_md)
 
+    def test_compare_d3d9_vs_d3d11_draw_and_minigame_telemetry(self):
+        d3d9_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] WOW64_D3D9_STAGE=create_swapchain dt_ms=5000",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=draw dt_ms=8000",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=present dt_ms=9500",
+                ]
+            )
+        )
+        d3d11_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] WOW64_D3D11_STAGE=create_swapchain dt_ms=4000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=draw dt_ms=6000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=present dt_ms=7000",
+                ]
+            )
+        )
+        d3d_comp = mod.compare_reports(d3d9_rep, d3d11_rep)
+        d3d_rows = {r["metric"]: r for r in d3d_comp["rows"]}
+        self.assertEqual(d3d_rows["wow64_d3d9_create_swapchain_to_draw_ms"]["baseline"], 3000)
+        self.assertIsNone(d3d_rows["wow64_d3d9_create_swapchain_to_draw_ms"]["optimized"])
+        self.assertEqual(d3d_rows["wow64_d3d11_create_swapchain_to_draw_ms"]["optimized"], 2000)
+        d3d_md = mod.format_compare_markdown(d3d_comp)
+        self.assertIn("- wow64_d3d_stage: `d3d9(create_swapchain=5000ms, draw=8000ms, present=9500ms)` -> `d3d11(create_swapchain=4000ms, draw=6000ms, present=7000ms)`", d3d_md)
+        self.assertIn("- wow64_d3d_stage_deltas: `d3d9(create_swapchain->draw=3000ms, draw->present=1500ms)` -> `d3d11(create_swapchain->draw=2000ms, draw->present=1000ms)`", d3d_md)
+
+        mg_base = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "MINIGAME_FRAME_STATE=init",
+                    "MINIGAME_FRAME_STATE=ready",
+                    "MINIGAME_INPUT_DELTA=key:0",
+                    "MINIGAME_PIXEL_CHANGE=0",
+                ]
+            )
+        )
+        mg_opt = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "MINIGAME_FRAME_STATE=init",
+                    "MINIGAME_FRAME_STATE=ready",
+                    "MINIGAME_FRAME_STATE=active",
+                    "MINIGAME_INPUT_DELTA=key:2",
+                    "MINIGAME_PIXEL_CHANGE=1",
+                ]
+            )
+        )
+        mg_comp = mod.compare_reports(mg_base, mg_opt)
+        mg_rows = {r["metric"]: r for r in mg_comp["rows"]}
+        self.assertEqual(mg_rows["minigame_distinct_frame_states"]["baseline"], 2)
+        self.assertEqual(mg_rows["minigame_distinct_frame_states"]["optimized"], 3)
+        self.assertEqual(mg_rows["minigame_pixel_change"]["baseline"], 0)
+        self.assertEqual(mg_rows["minigame_pixel_change"]["optimized"], 1)
+        mg_md = mod.format_compare_markdown(mg_comp)
+        self.assertIn(
+            "- minigame_telemetry: `frame_states=2(init,ready), input_deltas=1(key:0), pixel_change=False(0)` -> `frame_states=3(init,ready,active), input_deltas=1(key:2), pixel_change=True(1)`",
+            mg_md,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
