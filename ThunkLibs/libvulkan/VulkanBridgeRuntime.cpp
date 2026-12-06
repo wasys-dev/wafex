@@ -4786,18 +4786,23 @@ void fex_vkCmdClearDepthStencilImage(VkCommandBuffer commandBuffer, VkImage imag
                                      uint32_t rangeCount,
                                      const VkImageSubresourceRange* pRanges) {
   (void)imageLayout;
-  if (!commandBuffer || !commandBuffer->recording || !pDepthStencil || rangeCount == 0u ||
-      !pRanges) {
+  if (!commandBuffer || !commandBuffer->recording || !image || !pDepthStencil ||
+      rangeCount == 0u || !pRanges) {
     return;
   }
   for (uint32_t i = 0; i < rangeCount; ++i) {
+    const auto& r = pRanges[i];
+    if ((r.aspectMask != 0u && (r.aspectMask & 0x6u /* DEPTH | STENCIL */) == 0u) ||
+        r.levelCount == 0u || r.layerCount == 0u) {
+      continue;
+    }
     FexGpuVkCmdClearDepthStencilImage pkt{};
-    pkt.image_id = image ? image->id : 0u;
-    pkt.aspect_mask = pRanges[i].aspectMask;
+    pkt.image_id = image->id;
+    pkt.aspect_mask = r.aspectMask;
     pkt.depth = pDepthStencil->depth;
     pkt.stencil = pDepthStencil->stencil;
-    pkt.base_mip_level = pRanges[i].baseMipLevel;
-    pkt.base_array_layer = pRanges[i].baseArrayLayer;
+    pkt.base_mip_level = r.baseMipLevel;
+    pkt.base_array_layer = r.baseArrayLayer;
     commandBuffer->Record(FEX_GPU_VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE, pkt);
   }
 }
@@ -5046,12 +5051,16 @@ VkResult fex_vkGetQueryPoolResults(VkDevice device, VkQueryPool queryPool, uint3
   const bool wait = (flags & 0x2u) != 0u;   // VK_QUERY_RESULT_WAIT_BIT
   const bool with_avail = (flags & 0x4u) != 0u;
   const size_t elem_size = is_64 ? 8u : 4u;
-  const size_t step = stride ? static_cast<size_t>(stride) : (with_avail ? elem_size * 2u : elem_size);
+  const uint64_t step64 = stride ? stride : static_cast<uint64_t>(with_avail ? elem_size * 2u : elem_size);
   auto* dst = static_cast<uint8_t*>(pData);
   for (uint32_t i = 0; i < queryCount; ++i) {
+    if (i > std::numeric_limits<uint32_t>::max() - firstQuery ||
+        (step64 != 0ull && static_cast<uint64_t>(i) > static_cast<uint64_t>(dataSize) / step64)) {
+      break;
+    }
     const uint32_t idx = firstQuery + i;
-    const size_t off = static_cast<size_t>(i) * step;
-    if (off + elem_size > dataSize) {
+    const size_t off = static_cast<size_t>(static_cast<uint64_t>(i) * step64);
+    if (elem_size > dataSize - off) {
       break;
     }
     uint64_t val = (idx < queryPool->query_count) ? queryPool->values[idx] : 0ull;

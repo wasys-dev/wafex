@@ -4076,6 +4076,38 @@ int main() {
     fex_vkCmdCopyImageToBuffer(cb16, img16, 0u, nullptr, 1u, &bic16_overflow);
     fex_vkCmdCopyImageToBuffer(cb16, img16, 0u, buf16, 1u, &bic16_overflow);
 
+    // Wave 293: PipelineBarrier / ClearColorImage / ClearDepthStencilImage / ClearAttachments / Query guards.
+    fex_vkCmdPipelineBarrier(nullptr, 0u, 0u, 0u, 0u, nullptr, 0u, nullptr, 0u, nullptr);
+    VkClearColorValue cc16{};
+    VkImageSubresourceRange rng16_empty{};
+    fex_vkCmdClearColorImage(nullptr, img16, 0u, &cc16, 1u, &rng16_empty);
+    fex_vkCmdClearColorImage(cb16, nullptr, 0u, &cc16, 1u, &rng16_empty);
+    fex_vkCmdClearColorImage(cb16, img16, 0u, nullptr, 1u, &rng16_empty);
+    fex_vkCmdClearColorImage(cb16, img16, 0u, &cc16, 0u, &rng16_empty);
+    fex_vkCmdClearColorImage(cb16, img16, 0u, &cc16, 1u, nullptr);
+    fex_vkCmdClearColorImage(cb16, img16, 0u, &cc16, 1u, &rng16_empty); // levelCount==0
+
+    VkClearDepthStencilValue cds16{1.0f, 0u};
+    fex_vkCmdClearDepthStencilImage(nullptr, img16, 0u, &cds16, 1u, &rng16_empty);
+    fex_vkCmdClearDepthStencilImage(cb16, nullptr, 0u, &cds16, 1u, &rng16_empty);
+    fex_vkCmdClearDepthStencilImage(cb16, img16, 0u, nullptr, 1u, &rng16_empty);
+    fex_vkCmdClearDepthStencilImage(cb16, img16, 0u, &cds16, 0u, &rng16_empty);
+    fex_vkCmdClearDepthStencilImage(cb16, img16, 0u, &cds16, 1u, nullptr);
+    fex_vkCmdClearDepthStencilImage(cb16, img16, 0u, &cds16, 1u, &rng16_empty); // levelCount==0
+
+    VkClearAttachment ca16{};
+    VkClearRect cr16{};
+    fex_vkCmdClearAttachments(nullptr, 1u, &ca16, 1u, &cr16);
+    fex_vkCmdClearAttachments(cb16, 0u, &ca16, 1u, &cr16);
+    fex_vkCmdClearAttachments(cb16, 1u, nullptr, 1u, &cr16);
+    fex_vkCmdClearAttachments(cb16, 1u, &ca16, 0u, &cr16);
+    fex_vkCmdClearAttachments(cb16, 1u, &ca16, 1u, nullptr);
+
+    fex_vkCmdResetQueryPool(cb16, nullptr, 0u, 1u);
+    fex_vkCmdBeginQuery(cb16, nullptr, 0u, 0u);
+    fex_vkCmdEndQuery(cb16, nullptr, 0u);
+    fex_vkCmdWriteTimestamp(cb16, 0u, nullptr, 0u);
+
     CHECK(fex_vkEndCommandBuffer(cb16) == VK_SUCCESS);
     mock.decoded.clear();
     VkQueue q16 = nullptr;
@@ -4096,8 +4128,19 @@ int main() {
             c.type != FEX_GPU_VK_CMD_DRAW_INDEXED &&
             c.type != FEX_GPU_VK_CMD_COPY_BUFFER &&
             c.type != FEX_GPU_VK_CMD_COPY_BUFFER_TO_IMAGE &&
-            c.type != FEX_GPU_VK_CMD_COPY_IMAGE_TO_BUFFER);
+            c.type != FEX_GPU_VK_CMD_COPY_IMAGE_TO_BUFFER &&
+            c.type != FEX_GPU_VK_CMD_CLEAR_COLOR_IMAGE &&
+            c.type != FEX_GPU_VK_CMD_CLEAR_DEPTH_STENCIL_IMAGE &&
+            c.type != FEX_GPU_VK_CMD_CLEAR_ATTACHMENTS &&
+            c.type != FEX_GPU_VK_CMD_QUERY_OP);
     }
+    VkQueryPoolCreateInfo qpci16{0, nullptr, 0u, 0u, 2u, 0u};
+    VkQueryPool qp16 = nullptr;
+    CHECK(fex_vkCreateQueryPool(dev16, &qpci16, nullptr, &qp16) == VK_SUCCESS && qp16 != nullptr);
+    uint64_t qdata16[2] = {0u, 0u};
+    CHECK(fex_vkGetQueryPoolResults(dev16, qp16, std::numeric_limits<uint32_t>::max(), 2u,
+                                    sizeof(qdata16), qdata16, sizeof(uint64_t), 0x1u) == VK_SUCCESS);
+    fex_vkDestroyQueryPool(dev16, qp16, nullptr);
     fex_vkDestroyBuffer(dev16, buf16, nullptr);
     fex_vkFreeCommandBuffers(dev16, cp16, 1u, &cb16);
     fex_vkDestroyCommandPool(dev16, cp16, nullptr);
