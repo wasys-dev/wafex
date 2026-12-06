@@ -365,8 +365,20 @@ std::uint64_t SyncMappedFile(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
     }
   }
 
+  if (!FlushManagedFileThroughBroker) {
+    bool HasSharedFileMapping = false;
+    {
+      FEXCore::CPU::WasmGuestMemoryGuard Guard;
+      HasSharedFileMapping = AddressSpace.HasSharedFileMappingForInodeLocked(
+        static_cast<std::uint64_t>(Status.st_dev), static_cast<std::uint64_t>(Status.st_ino), Guard);
+    }
+    if (!HasSharedFileMapping) {
+      return Request.Call(StableFD);
+    }
+  }
+
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
-  const int CaptureResult = AddressSpace.CaptureMappings(Mappings);
+  const int CaptureResult = AddressSpace.CaptureSharedFileMappings(Mappings);
   if (CaptureResult != 0) {
     return ErrorResult(CaptureResult == -ENOMEM ? ENOMEM : EIO);
   }

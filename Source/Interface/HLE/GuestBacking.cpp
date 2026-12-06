@@ -204,7 +204,11 @@ std::shared_ptr<WasmGuestBacking> WasmGuestBacking::Allocate(std::uint64_t Lengt
   }
 
   errno = 0;
-  const long RawPageSize = ::sysconf(_SC_PAGESIZE);
+  static const long CachedPageSize = []() noexcept -> long {
+    const long Value = ::sysconf(_SC_PAGESIZE);
+    return Value > 0 ? Value : 0;
+  }();
+  const long RawPageSize = CachedPageSize > 0 ? CachedPageSize : ::sysconf(_SC_PAGESIZE);
   if (RawPageSize <= 0) {
     const int Error = errno;
     errno = Error != 0 ? Error : EINVAL;
@@ -480,7 +484,11 @@ std::optional<WasmGuestFileBacking> WasmGuestBacking::MapFile(std::shared_ptr<co
   }
 
   errno = 0;
-  const long RawHostPageSize = ::sysconf(_SC_PAGESIZE);
+  static const long CachedHostPageSize = []() noexcept -> long {
+    const long Value = ::sysconf(_SC_PAGESIZE);
+    return Value > 0 ? Value : 0;
+  }();
+  const long RawHostPageSize = CachedHostPageSize > 0 ? CachedHostPageSize : ::sysconf(_SC_PAGESIZE);
   if (RawHostPageSize <= 0) {
     const int Error = errno;
     return FileMappingFailure(Error != 0 ? Error : EINVAL);

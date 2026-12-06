@@ -209,7 +209,11 @@ std::optional<WasmGuestSharedFileBacking::PageView> WasmGuestSharedFileBacking::
     std::lock_guard CacheLock {Mutex};
     if (HostPageSize == 0) {
       errno = 0;
-      const long RawHostPageSize = ::sysconf(_SC_PAGESIZE);
+      static const long CachedHostPageSize = []() noexcept -> long {
+        const long Value = ::sysconf(_SC_PAGESIZE);
+        return Value > 0 ? Value : 0;
+      }();
+      const long RawHostPageSize = CachedHostPageSize > 0 ? CachedHostPageSize : ::sysconf(_SC_PAGESIZE);
       if (RawHostPageSize <= 0) {
         const int Error = errno;
         SetError(Error != 0 ? Error : EINVAL);
