@@ -6925,6 +6925,7 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
         "precomp_ms": precomp_ms,
         "launch->first_trace": _interval_ms("launch", "first_trace"),
         "x11drv_init": es_dt.get("x11drv_init"),
+        "systray_init": es_dt.get("systray_init"),
         "desktop_create->display_settings": _interval_ms("desktop_create", "display_settings"),
         "desktop_create->ready": _interval_ms("desktop_create", "ready"),
     }
@@ -6935,6 +6936,7 @@ def format_trend_markdown(labeled_reports: Any) -> str:
     pairs = list(labeled_reports.items()) if isinstance(labeled_reports, dict) else list(labeled_reports)
     rows = [extract_trend_row(str(label), report if isinstance(report, dict) else {}) for label, report in pairs]
     has_x11drv_init = any(r.get("x11drv_init") is not None for r in rows)
+    has_systray_init = any(r.get("systray_init") is not None for r in rows)
 
     headers = [
         "Run",
@@ -6953,6 +6955,8 @@ def format_trend_markdown(labeled_reports: Any) -> str:
     ]
     if has_x11drv_init:
         headers.append("x11drv_init")
+    if has_systray_init:
+        headers.append("systray_init")
     headers.extend(["desktop_create->display_settings", "desktop_create->ready"])
 
     lines = [
@@ -6990,6 +6994,8 @@ def format_trend_markdown(labeled_reports: Any) -> str:
         ]
         if has_x11drv_init:
             cells.append(_fmt_ms(row["x11drv_init"]))
+        if has_systray_init:
+            cells.append(_fmt_ms(row["systray_init"]))
         cells.extend([_fmt_ms(row["desktop_create->display_settings"]), _fmt_ms(row["desktop_create->ready"])])
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)

@@ -3049,3 +3049,98 @@ test("PersistentCodeCache never drops below 8192 idleResidentFloor and releases 
     assert.equal(st.retainedBytes, 0);
   }
 });
+
+test("PersistentCodeCache hydrateIncremental + getOrCompile overflow at 40960 maxEntries keeps totalBytes, retainedBytes, evictions, and onPersist deletes consistent", async () => {
+  const SAB_N = 40900;
+  const DELTA_N = 160;
+  const COMPILE_N = 50;
+  const makeSizedMod = (tag, len) => {
+    const out = new Uint8Array(len);
+    out.set([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00], 0);
+    out[11] = tag & 0xff;
+    out[12] = (tag >> 8) & 0xff;
+    out[13] = (tag >> 16) & 0xff;
+    return out;
+  };
+  const enc = new TextEncoder();
+  const sabRows = [];
+  let totalSabBytes = 16;
+  for (let i = 0; i < SAB_N; i++) {
+    const bytes = makeSizedMod(i, 14);
+    const hash = hashWasmBytes(bytes);
+    const hb = enc.encode(hash);
+    sabRows.push({ hash, hb, bytes });
+    totalSabBytes = (totalSabBytes + 12 + hb.byteLength + bytes.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalSabBytes);
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, SAB_N, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of sabRows) {
+    dv.setUint32(off, r.hb.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.bytes.byteLength, true);
+    off += 12;
+    u8.set(r.hb, off);
+    off += r.hb.byteLength;
+    u8.set(r.bytes, off);
+    off = (off + r.bytes.byteLength + 3) & ~3;
+  }
+
+  const persistedOps = [];
+  const cache = createPersistentCodeCache({
+    maxEntries: 40960,
+    maxTotalBytes: 320 * 1024 * 1024,
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: SAB_N }),
+    onPersist: (batch) => {
+      for (const op of batch.ops) {
+        persistedOps.push({ hash: op.hash, op: op.op });
+      }
+    },
+  });
+  await cache.ready;
+  assert.equal(cache.getStats().entries, SAB_N);
+  assert.equal(cache.getStats().totalBytes, SAB_N * 14);
+  assert.equal(cache.getStats().retainedBytes, SAB_N * 14);
+
+  // Add 160 deltaRows (20 bytes each) -> overflows 40960 by 100, evicting 100 oldest SAB entries
+  const deltaRows = [];
+  for (let i = 0; i < DELTA_N; i++) {
+    const bytes = makeSizedMod(100000 + i, 20);
+    deltaRows.push({ hash: hashWasmBytes(bytes), abiKey: "", bytes });
+  }
+  cache.hydrateIncremental({ deltaRows });
+  const stDelta = cache.getStats();
+  assert.equal(stDelta.entries, 40960);
+  assert.equal(stDelta.evictions, 100);
+  assert.equal(stDelta.totalBytes, (SAB_N - 100) * 14 + DELTA_N * 20);
+  assert.equal(stDelta.retainedBytes, stDelta.totalBytes);
+
+  // Compile 50 more entries (24 bytes each) -> evicts 50 more oldest SAB entries
+  for (let i = 0; i < COMPILE_N; i++) {
+    cache.getOrCompile(makeSizedMod(200000 + i, 24));
+  }
+  await cache.flush();
+
+  const stFinal = cache.getStats();
+  assert.equal(stFinal.entries, 40960);
+  assert.equal(stFinal.evictions, 150);
+  assert.equal(stFinal.totalBytes, (SAB_N - 150) * 14 + DELTA_N * 20 + COMPILE_N * 24);
+  // 50 compiled entries released their bytes on flush; 40910 lazy entries remain in retainedBytes
+  assert.equal(stFinal.retainedBytes, (SAB_N - 150) * 14 + DELTA_N * 20);
+
+  const deleteOps = persistedOps.filter((o) => o.op === "delete");
+  const putOps = persistedOps.filter((o) => o.op === "put");
+  assert.equal(deleteOps.length, 150);
+  assert.equal(putOps.length, COMPILE_N);
+  for (let i = 0; i < 150; i++) {
+    assert.equal(deleteOps[i].hash, sabRows[i].hash);
+  }
+
+  await cache.close();
+});

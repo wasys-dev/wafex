@@ -356,5 +356,21 @@ int main() {
     assert((reinterpret_cast<std::uintptr_t>(TestStack + UnalignedOffset) & (Alignment - 1)) == 0x123);
   }
 
+  // 20. GuestIOVector.cpp aligns StackPayload(4096) and bypasses PrepareDirectIOLayout fcntl/posix_memalign for single-segment stack transfers.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIOVector.cpp");
+    assert(In.is_open());
+    const std::string IoVecSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    assert(IoVecSrc.find("alignas(4096) std::byte StackPayload[FEX::HLE::kGuestIOStackBounceSize];") != std::string::npos);
+    assert(IoVecSrc.find("bool StackLayoutAlreadyAligned = false") != std::string::npos);
+    const auto PrepPos = IoVecSrc.find("PrepareDirectIOLayout(");
+    assert(PrepPos != std::string::npos);
+    const auto PrepHead = IoVecSrc.substr(PrepPos, 400);
+    const auto FastPos = PrepHead.find("StackLayoutAlreadyAligned");
+    const auto DirectPos = PrepHead.find("IsDirectIORegularOrBlockFD(FD)");
+    assert(FastPos != std::string::npos && DirectPos != std::string::npos && FastPos < DirectPos);
+  }
+
   return 0;
 }

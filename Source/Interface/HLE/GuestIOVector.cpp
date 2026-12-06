@@ -219,22 +219,32 @@ std::size_t PaddingForLowBits(std::size_t CurrentLowBits, std::size_t DesiredLow
                                           : Alignment - (CurrentLowBits - DesiredLowBits);
 }
 
+std::size_t HostPageAlignment() noexcept {
+  static const long PageSize = ::sysconf(_SC_PAGESIZE);
+  if (PageSize <= 0) {
+    return 0;
+  }
+  const auto Alignment = static_cast<std::size_t>(PageSize);
+  if (!std::has_single_bit(Alignment) || Alignment < sizeof(void*) || Alignment % sizeof(void*) != 0) {
+    return 0;
+  }
+  return Alignment;
+}
+
 int PrepareDirectIOLayout(int FD, const GuestIOVectorEntry* Entries, const iovec* DenseVectors, uint32_t VectorCount,
                           uint64_t SelectedTotal, std::byte* DensePayload, bool IsRead,
-                          DirectIOLayout& Layout, const bool* KnownDirectIO = nullptr) noexcept {
-  if (SelectedTotal == 0 || !(KnownDirectIO != nullptr ? *KnownDirectIO : IsDirectIORegularOrBlockFD(FD))) {
+                          DirectIOLayout& Layout, const bool* KnownDirectIO = nullptr,
+                          bool StackLayoutAlreadyAligned = false) noexcept {
+  if (SelectedTotal == 0 || StackLayoutAlreadyAligned ||
+      !(KnownDirectIO != nullptr ? *KnownDirectIO : IsDirectIORegularOrBlockFD(FD))) {
     return 0;
   }
 
   // Keep DensePayload packed for mapped-file synchronization. Only the
   // actual O_DIRECT syscall uses this page-aligned slab with each vector's
   // original guest-address low bits.
-  static const long PageSize = ::sysconf(_SC_PAGESIZE);
-  if (PageSize <= 0) {
-    return -EIO;
-  }
-  const auto Alignment = static_cast<std::size_t>(PageSize);
-  if (!std::has_single_bit(Alignment) || Alignment < sizeof(void*) || Alignment % sizeof(void*) != 0) {
+  const std::size_t Alignment = HostPageAlignment();
+  if (Alignment == 0) {
     return -EIO;
   }
 
@@ -319,13 +329,14 @@ void CopyDirectIOReadToDense(const DirectIOLayout& Layout, iovec* DenseVectors, 
 uint64_t GuestVectorPwrite(FEXCore::Core::CpuStateFrame* Frame, int HostDescriptor, const GuestIOVectorEntry* Entries,
                            iovec* HostVectors,
                            uint32_t VectorCount, uint64_t SelectedTotal, std::byte* Payload, bool IsPositioned,
-                           int64_t Offset, bool IsV2, uint32_t Flags) {
+                           int64_t Offset, bool IsV2, uint32_t Flags, bool StackLayoutAlreadyAligned) {
   iovec CoalescedVector {Payload, static_cast<std::size_t>(SelectedTotal)};
   std::optional<bool> KnownDirectIO;
   const auto PrepareCallVectors = [&](int CallFD, DirectIOLayout& DirectLayout, iovec*& CallVectors,
                                       int& CallCount, const std::optional<bool>& KnownDirect) noexcept {
     const int Result = PrepareDirectIOLayout(CallFD, Entries, HostVectors, VectorCount, SelectedTotal, Payload,
-                                             false, DirectLayout, KnownDirect.has_value() ? &*KnownDirect : nullptr);
+                                             false, DirectLayout, KnownDirect.has_value() ? &*KnownDirect : nullptr,
+                                             StackLayoutAlreadyAligned);
     if (Result == 0) {
       FEX::HLE::SelectCoalescedWriteVectors(DirectLayout.Active, static_cast<std::size_t>(SelectedTotal),
                                             DirectLayout.VectorsPtr, HostVectors, static_cast<int>(VectorCount),
@@ -615,10 +626,36 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
 
   const std::size_t PayloadSize = static_cast<std::size_t>(SelectedTotal);
   std::byte DummyPayload {};
-  std::byte StackPayload[FEX::HLE::kGuestIOStackBounceSize];
+  alignas(4096) std::byte StackPayload[FEX::HLE::kGuestIOStackBounceSize];
   FEX::HLE::GuestIOBounceBuffer PayloadHeap {nullptr};
-  std::byte* const PayloadBase = FEX::HLE::SelectGuestIOBounceBuffer(
+  std::byte* PayloadBase = nullptr;
+  bool StackLayoutAlreadyAligned = false;
+  if (PayloadSize != 0) {
+    uint32_t NonEmptyCount = 0;
+    uint32_t SingleNonEmptyIndex = 0;
+    for (uint32_t Index = 0; Index < VectorCount; ++Index) {
+      if (Entries[Index].SelectedLength != 0) {
+        SingleNonEmptyIndex = Index;
+        if (++NonEmptyCount > 1) {
+          break;
+        }
+      }
+    }
+    if (NonEmptyCount == 1) {
+      const std::size_t Alignment = HostPageAlignment();
+      if (Alignment != 0 && (reinterpret_cast<uintptr_t>(StackPayload) & (Alignment - 1)) == 0) {
+        const std::size_t Offset = static_cast<std::size_t>(Entries[SingleNonEmptyIndex].Base & (Alignment - 1));
+        if (Offset <= sizeof(StackPayload) && PayloadSize <= sizeof(StackPayload) - Offset) {
+          PayloadBase = StackPayload + Offset;
+          StackLayoutAlreadyAligned = true;
+        }
+      }
+    }
+  }
+  if (PayloadBase == nullptr) {
+    PayloadBase = FEX::HLE::SelectGuestIOBounceBuffer(
       PayloadSize, &DummyPayload, StackPayload, sizeof(StackPayload), PayloadHeap);
+  }
   if (!PayloadBase) {
     return ErrorResult(ENOMEM);
   }
@@ -659,7 +696,7 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
 
   if (!IsRead) {
     return GuestVectorPwrite(Frame, HostDescriptor, Entries, HostVectors, VectorCount, SelectedTotal, PayloadBase,
-                             IsPositioned, Offset, IsV2, Flags);
+                             IsPositioned, Offset, IsV2, Flags, StackLayoutAlreadyAligned);
   }
 
   int StableFD = -1;
@@ -687,7 +724,8 @@ uint64_t GuestVectorIO(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_
   DirectIOLayout DirectLayout;
   if (const int Result = PrepareDirectIOLayout(ReadFD, Entries, HostVectors, VectorCount, SelectedTotal,
                                                PayloadBase, true, DirectLayout,
-                                               Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
+                                               Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr,
+                                               StackLayoutAlreadyAligned);
       Result != 0) {
     return ErrorResult(-Result);
   }
