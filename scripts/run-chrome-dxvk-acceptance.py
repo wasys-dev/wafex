@@ -4221,6 +4221,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         print("CHROME_DISPLAY: headless-new (Xvfb unavailable)", flush=True)
 
     timed_out = False
+    tail_text = ""
     profile_mismatch_error: str | None = None
     cdp_port = _pick_free_port()
     chrome_tmp_dir = resolve_chrome_tmp_dir(getattr(args, "chrome_tmp_dir", None))
