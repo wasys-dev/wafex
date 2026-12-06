@@ -470,6 +470,9 @@ void fex_glShaderSource(GLuint shader, GLsizei count, const GLchar* const* strin
       combined.append(string[i]);
     }
   }
+  if (combined.size() > std::numeric_limits<uint32_t>::max()) {
+    return;
+  }
   const uint32_t off = ctx->AllocStaging(combined.data(), static_cast<uint32_t>(combined.size()));
   if (off == UINT32_MAX) {
     return;
@@ -569,7 +572,8 @@ void fex_glBindBuffer(GLenum target, GLuint buffer) {
 
 void fex_glBufferData(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
   auto* ctx = fex::gpu::GetCurrentGpuContext();
-  if (!ctx || size < 0) {
+  if (!ctx || size < 0 ||
+      static_cast<uint64_t>(size) > std::numeric_limits<uint32_t>::max()) {
     return;
   }
   const uint32_t buffer_id = (target == GL_ELEMENT_ARRAY_BUFFER)
@@ -652,7 +656,11 @@ void fex_glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei 
   if (!ctx || width <= 0 || height <= 0) {
     return;
   }
-  const uint32_t data_bytes = static_cast<uint32_t>(width) * static_cast<uint32_t>(height) * 4u;
+  const uint64_t total_bytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 4u;
+  if (total_bytes > std::numeric_limits<uint32_t>::max()) {
+    return;
+  }
+  const uint32_t data_bytes = static_cast<uint32_t>(total_bytes);
   const uint32_t off = pixels ? ctx->AllocStaging(pixels, data_bytes) : 0u;
   if (pixels && off == UINT32_MAX) {
     return;
@@ -701,8 +709,13 @@ void StageClientVertexArrays(fex::gpu::GpuContextState* ctx, GLint first, GLsize
     if (eff_stride == 0) {
       continue;
     }
+    constexpr size_t kMaxClientArrayBytes = 16u * 1024u * 1024u;
+    if (elem_bytes > kMaxClientArrayBytes ||
+        (num_verts - 1u) > (kMaxClientArrayBytes - elem_bytes) / eff_stride) {
+      continue;
+    }
     const size_t total_bytes = (num_verts - 1u) * eff_stride + elem_bytes;
-    if (total_bytes == 0 || total_bytes > 16u * 1024u * 1024u) {
+    if (total_bytes == 0 || total_bytes > kMaxClientArrayBytes) {
       continue;
     }
     std::vector<uint8_t> buf(total_bytes);
@@ -784,6 +797,9 @@ bool StageClientElementIndices(fex::gpu::GpuContextState* ctx, GLsizei count, GL
     if (val > max_idx) {
       max_idx = val;
     }
+  }
+  if (max_idx >= static_cast<uint32_t>(std::numeric_limits<GLsizei>::max())) {
+    return false;
   }
   StageClientVertexArrays(ctx, 0, static_cast<GLsizei>(max_idx + 1u));
 
@@ -964,6 +980,9 @@ GLint fex_glGetUniformLocation(GLuint program, const GLchar* name) {
     return it->second;
   }
   const GLint loc = static_cast<GLint>(map.size());
+  if (key.size() > std::numeric_limits<uint32_t>::max()) {
+    return -1;
+  }
   map.emplace(key, loc);
   const uint32_t name_bytes = static_cast<uint32_t>(key.size());
   const uint32_t off = ctx->AllocStaging(key.data(), name_bytes);
@@ -981,7 +1000,10 @@ GLint fex_glGetUniformLocation(GLuint program, const GLchar* name) {
 void fex_glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat* value) {
   auto* ctx = fex::gpu::GetCurrentGpuContext();
   if (!ctx || location < 0 || count <= 0 || !value) return;
-  const uint32_t bytes = static_cast<uint32_t>(count) * 16u * static_cast<uint32_t>(sizeof(GLfloat));
+  const uint64_t total_bytes =
+      static_cast<uint64_t>(count) * 16u * static_cast<uint64_t>(sizeof(GLfloat));
+  if (total_bytes > std::numeric_limits<uint32_t>::max()) return;
+  const uint32_t bytes = static_cast<uint32_t>(total_bytes);
   const uint32_t off = ctx->AllocStaging(value, bytes);
   if (off == UINT32_MAX) return;
   FexGpuCmdUniformMat4fv pkt{};
@@ -1113,7 +1135,11 @@ void fex_glBindAttribLocation(GLuint program, GLuint index, const GLchar* name) 
   if (!ctx || program == 0 || !name) {
     return;
   }
-  const uint32_t name_len = static_cast<uint32_t>(std::strlen(name));
+  const size_t raw_len = std::strlen(name);
+  if (raw_len > std::numeric_limits<uint32_t>::max()) {
+    return;
+  }
+  const uint32_t name_len = static_cast<uint32_t>(raw_len);
   const uint32_t off = ctx->AllocStaging(name, name_len);
   if (off == UINT32_MAX) {
     return;
@@ -1282,7 +1308,11 @@ void fex_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffse
   } else if (format == 0x190Au) { // GL_LUMINANCE_ALPHA
     bpp = 2u;
   }
-  const uint32_t data_bytes = static_cast<uint32_t>(width) * static_cast<uint32_t>(height) * bpp;
+  const uint64_t total_bytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * bpp;
+  if (total_bytes > std::numeric_limits<uint32_t>::max()) {
+    return;
+  }
+  const uint32_t data_bytes = static_cast<uint32_t>(total_bytes);
   const uint32_t off = pixels ? ctx->AllocStaging(pixels, data_bytes) : 0u;
   if (pixels && off == UINT32_MAX) {
     return;
@@ -1668,6 +1698,10 @@ void fex_glDrawBuffer(GLenum mode) { (void)mode; }
 GLuint fex_glGenLists(GLsizei range) {
   auto* ctx = fex::gpu::GetCurrentGpuContext();
   if (!ctx || range <= 0) return 0u;
+  if (static_cast<uint64_t>(ctx->next_list_id) + static_cast<uint64_t>(range) >
+      std::numeric_limits<uint32_t>::max()) {
+    return 0u;
+  }
   const GLuint base = ctx->next_list_id;
   ctx->next_list_id += static_cast<uint32_t>(range);
   return base;

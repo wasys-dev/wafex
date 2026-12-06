@@ -150,7 +150,8 @@ typedef struct FexXVisualInfo64 {
 void* glXChooseVisual(void* dpy, int screen, int* attribList) {
   (void)dpy;
   (void)attribList;
-  auto* vi = static_cast<FexXVisualInfo64*>(calloc(1, 64));
+  static_assert(sizeof(FexXVisualInfo64) == 64, "FexXVisualInfo64 ABI size mismatch");
+  auto* vi = static_cast<FexXVisualInfo64*>(calloc(1, sizeof(FexXVisualInfo64)));
   if (!vi) return nullptr;
   vi->visual = reinterpret_cast<void*>(uintptr_t{0x21});
   vi->visualid = 0x21ul;
