@@ -23,6 +23,7 @@ RE_EXPLORER_STAGE = re.compile(r"\bEXPLORER_STAGE=([^\s]+)\s+dt_ms=(\d+)\b")
 RE_DXVK_EXPLORER_PID = re.compile(r"\bDXVK_EXPLORER_PID=(\d+)\b")
 RE_WINE_READY = re.compile(r"\bWINE_READY_OK=\d+")
 RE_WINESERVER_READY = re.compile(r"\bDXVK_WINESERVER_READY=(\d+)\b(.*)")
+RE_WINESERVER_STAGE = re.compile(r"\bDXVK_WINESERVER_STAGE=([^\s]+)\s+dt_ms=(\d+)\b")
 RE_WINESERVER_SOCK = re.compile(r"\bDXVK_WINESERVER_SOCK=(\S+)")
 RE_WINESERVER_PID = re.compile(r"\bDXVK_WINESERVER_PID=(-?\d+)\b")
 RE_WINESERVER_EXITED = re.compile(r"\bDXVK_WINESERVER_EXITED\b(.*)$")
@@ -1251,6 +1252,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     pass
             if "reason" in kv:
                 wineserver_info["reason"] = kv["reason"]
+        if m := RE_WINESERVER_STAGE.search(line):
+            ws_stage = m.group(1)
+            ws_dt_ms = int(m.group(2))
+            wineserver_info.setdefault("stages_dt_ms", {})[ws_stage] = ws_dt_ms
+            if ws_stage == "ready" and "ready_ms" not in wineserver_info:
+                wineserver_info["ready_ms"] = ws_dt_ms
         if m := RE_WINESERVER_SOCK.search(line):
             wineserver_info["sock"] = m.group(1)
         if m := RE_WINESERVER_PID.search(line):
@@ -3439,6 +3446,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "wgsl_gpu_warning_count": wgsl_gpu_warnings,
         },
         "wineserver": wineserver_info,
+        "wineserver_ready_ms": wineserver_info.get("ready_ms"),
         "wineserver_mode": wineserver_mode,
         "chrome_low_mem": chrome_low_mem,
         "code_cache_stats": code_cache_stats,
@@ -3765,6 +3773,15 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
         report["gpu_trace_summary"] = summarize_gpu_trace_lines([str(x) for x in data["gpu_trace"]])
     if isinstance(data.get("startup_split"), dict) and not report.get("startup_split"):
         report["startup_split"] = dict(data["startup_split"])
+    ws_ready_raw = data.get("wineserver_ready_ms")
+    if ws_ready_raw is None and isinstance(data.get("timing"), dict):
+        ws_ready_raw = data["timing"].get("wineserver_ready_ms")
+    if ws_ready_raw is None and isinstance(data.get("wineserver"), dict):
+        ws_ready_raw = data["wineserver"].get("ready_ms")
+    if isinstance(ws_ready_raw, (int, float)) and not isinstance(ws_ready_raw, bool):
+        report["wineserver_ready_ms"] = int(ws_ready_raw)
+        if isinstance(report.get("wineserver"), dict):
+            report["wineserver"]["ready_ms"] = int(ws_ready_raw)
     if isinstance(data.get("explorer_stages"), dict) and not report.get("explorer_stages"):
         raw_es = data["explorer_stages"]
         if "stage_dt_ms" in raw_es or "deltas_s" in raw_es:
@@ -4009,6 +4026,16 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     o_ws = optimized.get("wineserver") or {}
     if b_ws.get("elapsed_s") is not None or o_ws.get("elapsed_s") is not None:
         rows.append(metric_row("wineserver_s", b_ws.get("elapsed_s"), o_ws.get("elapsed_s"), "s"))
+    b_ws_ready_ms = baseline.get("wineserver_ready_ms") if baseline.get("wineserver_ready_ms") is not None else b_ws.get("ready_ms")
+    o_ws_ready_ms = optimized.get("wineserver_ready_ms") if optimized.get("wineserver_ready_ms") is not None else o_ws.get("ready_ms")
+    ws_ready_comp: dict[str, Any] | None = None
+    if b_ws_ready_ms is not None or o_ws_ready_ms is not None:
+        rows.append(metric_row("wineserver_ready_ms", b_ws_ready_ms, o_ws_ready_ms, "ms"))
+        ws_ready_comp = {
+            "baseline": b_ws_ready_ms,
+            "optimized": o_ws_ready_ms,
+            "delta": (o_ws_ready_ms - b_ws_ready_ms) if (b_ws_ready_ms is not None and o_ws_ready_ms is not None) else None,
+        }
     b_cc = baseline.get("code_cache_summary") or (
         baseline.get("code_cache_stats") if isinstance(baseline.get("code_cache_stats"), dict) else {}
     )
@@ -4178,6 +4205,8 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         o_ws_mode = "wasm64" if (optimized.get("wineserver") or {}).get("wasm64") else "x86_64"
     if b_ws_mode is not None or o_ws_mode is not None:
         comp["wineserver_mode"] = {"baseline": b_ws_mode, "optimized": o_ws_mode}
+    if ws_ready_comp is not None:
+        comp["wineserver_ready_ms"] = ws_ready_comp
     b_lm = baseline.get("chrome_low_mem") if baseline.get("chrome_low_mem") is not None else b_cc.get("chrome_low_mem")
     o_lm = optimized.get("chrome_low_mem") if optimized.get("chrome_low_mem") is not None else o_cc.get("chrome_low_mem")
     if b_lm is not None or o_lm is not None:
@@ -4885,6 +4914,11 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         f"| Wine Ready TS | {st['wine_ready_ts_s']}s |" if st["wine_ready_ts_s"] is not None else "| Wine Ready TS | - |",
         f"| App Exit (rc={st['app_exit_code']}) | {st['app_s']}s |" if st["app_s"] is not None else "| App Exit | - |",
     ]
+    ws_ready_ms = report.get("wineserver_ready_ms")
+    if ws_ready_ms is None and isinstance(report.get("wineserver"), dict):
+        ws_ready_ms = report["wineserver"].get("ready_ms")
+    if ws_ready_ms is not None:
+        lines.append(f"| Wineserver Ready | {ws_ready_ms}ms |")
     r1_r2 = st.get("round1_vs_round2")
     if isinstance(r1_r2, dict):
         exp_sp_s = f" ({r1_r2['explorer_s_speedup']}x)" if r1_r2.get("explorer_s_speedup") is not None else ""
@@ -6019,6 +6053,12 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         )
     if isinstance(ws_mode, dict):
         lines.append(f"\n- wineserver_mode: `{ws_mode.get('baseline')}` -> `{ws_mode.get('optimized')}`")
+    ws_ready_c = comp.get("wineserver_ready_ms")
+    if isinstance(ws_ready_c, dict):
+        b_wsr = f"{ws_ready_c['baseline']}ms" if ws_ready_c.get("baseline") is not None else "-"
+        o_wsr = f"{ws_ready_c['optimized']}ms" if ws_ready_c.get("optimized") is not None else "-"
+        d_wsr = f" (delta `{ws_ready_c['delta']:+d}ms`)" if ws_ready_c.get("delta") is not None else ""
+        lines.append(f"- wineserver_ready_ms: `{b_wsr}` -> `{o_wsr}`{d_wsr}")
     lm = comp.get("chrome_low_mem")
     if isinstance(lm, dict):
         lines.append(f"- chrome_low_mem: `{lm.get('baseline')}` -> `{lm.get('optimized')}`")
