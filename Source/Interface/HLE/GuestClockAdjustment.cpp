@@ -209,18 +209,23 @@ std::uint64_t RunClockAdjustment(FEXCore::Core::CpuStateFrame* Frame, bool IsClo
   bool HasSnapshot = false;
   long HostTimex = 0;
   if (GuestAddress != 0) {
-    const auto* GuestPointer = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress));
-    const int CopyResult =
-      IsTimex32 ? FEXWasmCopyFromUser(&Timex32, GuestPointer, sizeof(Timex32)) : FEXWasmCopyFromUser(&Timex, GuestPointer, sizeof(Timex));
-    if (CopyResult == 0) {
-      if (IsTimex32) {
-        ExpandTimex32(Timex32, Timex);
+    const std::size_t CopySize = IsTimex32 ? sizeof(Timex32) : sizeof(Timex);
+    if (GuestAddress <= UINTPTR_MAX - CopySize) {
+      const auto* GuestPointer = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress));
+      const int CopyResult =
+        IsTimex32 ? FEXWasmCopyFromUser(&Timex32, GuestPointer, sizeof(Timex32)) : FEXWasmCopyFromUser(&Timex, GuestPointer, sizeof(Timex));
+      if (CopyResult == 0) {
+        if (IsTimex32) {
+          ExpandTimex32(Timex32, Timex);
+        }
+        HostTimex = static_cast<long>(reinterpret_cast<std::uintptr_t>(&Timex));
+        HasSnapshot = true;
+      } else {
+        // Let the kernel validate clock IDs and the user pointer in its normal
+        // order. The all-ones address remains non-null but cannot be mapped.
+        HostTimex = InvalidUserPointer;
       }
-      HostTimex = static_cast<long>(reinterpret_cast<std::uintptr_t>(&Timex));
-      HasSnapshot = true;
     } else {
-      // Let the kernel validate clock IDs and the user pointer in its normal
-      // order. The all-ones address remains non-null but cannot be mapped.
       HostTimex = InvalidUserPointer;
     }
   }

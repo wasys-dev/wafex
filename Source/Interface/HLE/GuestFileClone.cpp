@@ -97,6 +97,10 @@ void* GuestPointer(std::uint64_t Address) noexcept {
   return reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address));
 }
 
+bool IsValidGuestRange(std::uint64_t Address, std::size_t Size) noexcept {
+  return Size == 0 || (Address != 0 && Address <= std::numeric_limits<std::uintptr_t>::max() - Size);
+}
+
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
@@ -107,13 +111,17 @@ FEXWasmGuestFileCloneIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
   if (Command != FICLONERANGE && Command != FIDEDUPERANGE) {
     return NegativeErrno(ENOTTY);
   }
+  if (FD < 0) {
+    return NegativeErrno(EBADF);
+  }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   if (Command == FICLONERANGE) {
     FileCloneRangeX64 Range {};
     void* HostArgument = &Range;
-    if (FEXWasmCopyFromUser(&Range, GuestPointer(GuestArgument), sizeof(Range)) != 0) {
+    if (!IsValidGuestRange(GuestArgument, sizeof(Range)) ||
+        FEXWasmCopyFromUser(&Range, GuestPointer(GuestArgument), sizeof(Range)) != 0) {
       // Keep descriptor and security checks in the kernel before its usercopy
       // reports the invalid ioctl argument.
       HostArgument = InvalidHostPointer();
@@ -122,7 +130,7 @@ FEXWasmGuestFileCloneIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
   }
 
   std::uint16_t DestinationCount {};
-  if (GuestArgument > std::numeric_limits<std::uintptr_t>::max() - DedupeInputCountOffset ||
+  if (!IsValidGuestRange(GuestArgument, sizeof(FileDedupeRangeHeaderX64)) ||
       FEXWasmCopyFromUser(&DestinationCount, GuestPointer(GuestArgument + DedupeInputCountOffset), sizeof(DestinationCount)) != 0) {
     // The kernel reads dest_count after checking the ioctl FD and security
     // hook. Let its uaccess path preserve that order.
@@ -142,7 +150,8 @@ FEXWasmGuestFileCloneIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
   const std::size_t RequestSize = sizeof(FileDedupeRangeHeaderX64) + static_cast<std::size_t>(DestinationCount) * sizeof(FileDedupeRangeInfoX64);
   alignas(8) std::array<std::byte, DedupeBufferSize> OwnedRequest {};
   void* HostArgument = OwnedRequest.data();
-  if (FEXWasmCopyFromUser(OwnedRequest.data(), GuestPointer(GuestArgument), RequestSize) != 0) {
+  if (!IsValidGuestRange(GuestArgument, RequestSize) ||
+      FEXWasmCopyFromUser(OwnedRequest.data(), GuestPointer(GuestArgument), RequestSize) != 0) {
     // The kernel's full memdup_user happens after dest_count and the guest
     // size cap. A bad pointer still follows its FD/security path and returns
     // EFAULT without running per-destination operations.
@@ -158,7 +167,8 @@ FEXWasmGuestFileCloneIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t F
   // copyout fault therefore does not roll back work already done by the
   // filesystem. Match copy_to_user by exposing any prefix written before a
   // later guest mapping or protection fault.
-  if (FEXWasmCopyToUserPartial(GuestPointer(GuestArgument), OwnedRequest.data(), RequestSize) != 0) {
+  if (!IsValidGuestRange(GuestArgument, RequestSize) ||
+      FEXWasmCopyToUserPartial(GuestPointer(GuestArgument), OwnedRequest.data(), RequestSize) != 0) {
     return NegativeErrno(EFAULT);
   }
   return 0;
