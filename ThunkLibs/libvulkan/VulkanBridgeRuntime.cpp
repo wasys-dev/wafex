@@ -2250,7 +2250,7 @@ VkResult fex_vkEndCommandBuffer(VkCommandBuffer commandBuffer) {
 
 VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitInfo* pSubmits,
                            VkFence fence) {
-  if (!queue || !queue->device) {
+  if (!queue || !queue->device || (submitCount > 0u && !pSubmits)) {
     if (HostVkDebugEnabled()) {
       char buf[128];
       const int n = std::snprintf(buf, sizeof(buf),
@@ -2311,6 +2311,9 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
   uint32_t total_cmdbufs = 0;
   for (uint32_t s = 0; s < submitCount; ++s) {
     const auto& sub = pSubmits[s];
+    if (!sub.pCommandBuffers) {
+      continue;
+    }
     for (uint32_t c = 0; c < sub.commandBufferCount; ++c) {
       VkCommandBuffer cb = sub.pCommandBuffers[c];
       if (!cb) {
