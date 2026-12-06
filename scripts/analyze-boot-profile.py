@@ -50,6 +50,7 @@ RE_GPU_BACKEND_LIVE = re.compile(r"\bGPU_BACKEND_LIVE:\s*(.+?)\s*$")
 RE_GPU_PRESENT_BACKEND = re.compile(r"\bpresent#\d+\b.*\bbackend=(\S+)")
 RE_DXVK_CANVAS_LIVE = re.compile(r"\bDXVK_CANVAS_LIVE\s+phase=([^\s]+)\s+round=(\d+):\s*(\{.*\})")
 RE_WOW64_STAGE_TIMING = re.compile(r"\b(WOW64_(D3D9|D3D11)_STAGE)=([^\s]+)(?:\s+dt_ms=(\d+))?")
+RE_WOW64_SEH_FAIL = re.compile(r"\b(WOW64_[A-Z0-9_]*_FAIL)=seh\b(.*)$")
 RE_AUDIO_WHDR_DONE = re.compile(r"\b(?:AUDIO_PROBE_)?WHDR_DONE=([01])\b")
 RE_AUDIO_STATUS = re.compile(r"\bAUDIO_STATUS:\s*(.*)")
 RE_INPUT_PROBE_READY = re.compile(r"\bINPUT_PROBE_READY\b")
@@ -715,6 +716,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wow64_stages: list[str] = []
     wow64_stage_timings: list[dict[str, Any]] = []
     wow64_stage_timings_round: list[dict[str, Any]] = []
+    wow64_seh_failures: list[dict[str, Any]] = []
+    wow64_seh_failures_round: list[dict[str, Any]] = []
     seen_wow64_telemetry = False
     minigame_ok = False
     minigame_ready_ok = False
@@ -746,6 +749,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     vk_readback_ts_s: float | None = None
     vk_readback_lines: list[str] = []
     split_proc_samples: list[dict[str, Any]] = []
+    split_proc_samples_round: list[dict[str, Any]] = []
     gpu_present_px_raw_lines: list[str] = []
     gpu_present_px_live_lines: list[str] = []
     seen_minigame_telemetry = False
@@ -1110,6 +1114,18 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                         "stage": m.group(3),
                         "dt_ms": ws_dt,
                         "delta_ms": None,
+                        "ts_s": ts_s,
+                    }
+                )
+                seen_wow64_telemetry = True
+            if m := RE_WOW64_SEH_FAIL.search(line):
+                seh_kv = parse_kv_fields(m.group(2))
+                target_seh = wow64_seh_failures_round if is_round_prefixed else wow64_seh_failures
+                target_seh.append(
+                    {
+                        "marker": m.group(1),
+                        "code": seh_kv.get("code"),
+                        "addr": seh_kv.get("addr"),
                         "ts_s": ts_s,
                     }
                 )
@@ -1593,13 +1609,21 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     vk_readback_lines.append(s_ln)
         if m := RE_SPLIT_PROC.search(line):
             spkv = parse_kv_fields(m.group(2))
-            split_proc_samples.append(
+            if current_split_phase == "pe_win_user32_load":
+                sp_phase = "user32_load"
+            elif (current_split_phase == "pe_win_post_createwin" and split_win_first_msg_ok) or current_split_phase == "post_split":
+                sp_phase = "teardown"
+            else:
+                sp_phase = current_split_phase if seen_startup_split else None
+            sp_target = split_proc_samples_round if RE_ROUND_PREFIX.match(line.lstrip()) else split_proc_samples
+            sp_target.append(
                 {
                     "ts_s": int(m.group(1)) if m.group(1) is not None else ts_s,
                     "pid": _safe_int(spkv.get("pid"), 0) if "pid" in spkv else None,
                     "comm": spkv.get("comm"),
                     "wchan": spkv.get("wchan"),
                     "fd0": spkv.get("fd0"),
+                    "phase": sp_phase,
                     "raw": m.group(2).strip(),
                 }
             )
@@ -1890,12 +1914,20 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         group_by_api=True,
     )
 
+    wow64_seh_failures = _dedup_paired_items(
+        wow64_seh_failures_round,
+        wow64_seh_failures,
+        lambda x: (x["marker"], x.get("code"), x.get("addr")),
+    )
+
     wow64_probe_summary: dict[str, Any] | None = None
     if seen_wow64_telemetry:
         wow64_probe_summary = {
             "probe_ok": wow64_probe_ok,
             "markers": wow64_markers,
             "fail_markers": wow64_fail_markers,
+            "seh_failures": wow64_seh_failures,
+            "seh_fail": wow64_seh_failures[0] if wow64_seh_failures else None,
             "stages": wow64_stages,
         }
 
@@ -2380,6 +2412,88 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "classification": overall_cls,
         }
 
+    split_proc_samples = _dedup_paired_items(
+        split_proc_samples_round,
+        split_proc_samples,
+        lambda x: (x.get("ts_s"), x.get("pid"), x.get("comm"), x.get("wchan"), x.get("fd0")),
+    )
+
+    def _summarize_split_proc_scope(
+        rows: list[dict[str, Any]],
+        duration_ms: int | None = None,
+    ) -> dict[str, Any]:
+        total_cnt = len(rows)
+        by_comm: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in rows:
+            pname = r.get("comm") or (f"pid:{r['pid']}" if r.get("pid") is not None else "unknown")
+            by_comm[pname].append(r)
+        proc_map: dict[str, dict[str, Any]] = {}
+        sorted_comms = sorted(by_comm.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        for pname, prows in sorted_comms:
+            cnt = len(prows)
+            ts_vals = [float(r["ts_s"]) for r in prows if r.get("ts_s") is not None]
+            wchan_counts: dict[str, int] = defaultdict(int)
+            for r in prows:
+                if r.get("wchan"):
+                    wchan_counts[str(r["wchan"])] += 1
+            pids = sorted({int(r["pid"]) for r in prows if r.get("pid") is not None})
+            proc_map[pname] = {
+                "sample_count": cnt,
+                "share_pct": round(100.0 * cnt / total_cnt, 1) if total_cnt > 0 else 0.0,
+                "estimated_ms": round(duration_ms * cnt / total_cnt) if (duration_ms is not None and total_cnt > 0) else None,
+                "pids": pids,
+                "first_ts_s": min(ts_vals) if ts_vals else None,
+                "last_ts_s": max(ts_vals) if ts_vals else None,
+                "span_s": round(max(ts_vals) - min(ts_vals), 3) if len(ts_vals) >= 2 else 0.0,
+                "top_wchans": [
+                    {"wchan": w, "count": c}
+                    for w, c in sorted(wchan_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+                ],
+            }
+        return {
+            "sample_count": total_cnt,
+            "duration_ms": duration_ms,
+            "dominant_process": sorted_comms[0][0] if sorted_comms else None,
+            "by_process": proc_map,
+        }
+
+    split_proc_attribution: dict[str, Any] | None = None
+    if split_proc_samples:
+        user32_dur_ms = (
+            round((split_win_user32_loaded_ts_s - split_win_entry_ts_s) * 1000)
+            if (split_win_user32_loaded_ts_s is not None and split_win_entry_ts_s is not None)
+            else None
+        )
+        teardown_end_s: float | None = None
+        if split_win_exit_ts_ms is not None:
+            teardown_end_s = split_win_exit_ts_ms / 1000.0
+        else:
+            td_ts = [float(r["ts_s"]) for r in split_proc_samples if r.get("phase") == "teardown" and r.get("ts_s") is not None]
+            if td_ts:
+                teardown_end_s = max(td_ts)
+        teardown_dur_ms = (
+            round((teardown_end_s - split_win_first_msg_ts_s) * 1000)
+            if (teardown_end_s is not None and split_win_first_msg_ts_s is not None and teardown_end_s >= split_win_first_msg_ts_s)
+            else None
+        )
+        overall_scope = _summarize_split_proc_scope(split_proc_samples)
+        phase_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in split_proc_samples:
+            ph = r.get("phase") or "unclassified"
+            phase_groups[ph].append(r)
+        by_phase: dict[str, Any] = {}
+        for ph, ph_rows in phase_groups.items():
+            ph_dur = user32_dur_ms if ph == "user32_load" else (teardown_dur_ms if ph == "teardown" else None)
+            by_phase[ph] = _summarize_split_proc_scope(ph_rows, duration_ms=ph_dur)
+        split_proc_attribution = {
+            "total_samples": overall_scope["sample_count"],
+            "dominant_process": overall_scope["dominant_process"],
+            "user32_load_dominant": by_phase["user32_load"]["dominant_process"] if "user32_load" in by_phase else None,
+            "teardown_dominant": by_phase["teardown"]["dominant_process"] if "teardown" in by_phase else None,
+            "by_process": overall_scope["by_process"],
+            "by_phase": by_phase,
+        }
+
     gpu_errors_counts: dict[str, int] = defaultdict(int)
     for ge_msg in _dedup_paired_raw_and_live(gpu_errors_raw_lines, gpu_errors_live_lines):
         gpu_errors_counts[ge_msg] += 1
@@ -2507,6 +2621,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "wow64_child_summary": wow64_child_summary,
         "vulkan_readback": vulkan_readback_summary,
         "split_proc_samples": split_proc_samples or None,
+        "split_proc_attribution": split_proc_attribution,
         "gpu_present_pixel_samples": gpu_present_pixel_samples or None,
         "black_frame_diagnosis": black_frame_diag,
         "gpu_errors": gpu_errors_summary,
@@ -3533,6 +3648,12 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- stages: `{', '.join(wp['stages'])}`")
         if wp.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(wp['fail_markers'])}`")
+        if wp.get("seh_failures"):
+            seh_str = ", ".join(
+                f"{s['marker']} code={s.get('code') or '?'} addr={s.get('addr') or '?'}"
+                for s in wp["seh_failures"]
+            )
+            lines.append(f"- seh_failures: `{seh_str}`")
     if report.get("wow64_stages"):
         wstages = report["wow64_stages"]
         lines += [
@@ -3630,6 +3751,30 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(
                 f"| {row.get('ts_s', '-')} | {row.get('pid', '-')} | `{row.get('comm') or '-'}` | `{row.get('wchan') or '-'}` | `{row.get('fd0') or '-'}` |"
             )
+        spa = report.get("split_proc_attribution")
+        if isinstance(spa, dict) and spa.get("by_process"):
+            lines += [
+                "",
+                "#### `[SPLIT-PROC]` Per-Process Latency Attribution",
+                f"- dominant: overall=`{spa.get('dominant_process')}`, user32_load=`{spa.get('user32_load_dominant')}`, teardown=`{spa.get('teardown_dominant')}`",
+                "| scope | process | samples | share_pct | estimated_ms | span_s | top_wchan |",
+                "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+            ]
+            for pname, pinfo in spa["by_process"].items():
+                top_w = pinfo["top_wchans"][0]["wchan"] if pinfo.get("top_wchans") else "-"
+                est_s = str(pinfo["estimated_ms"]) if pinfo.get("estimated_ms") is not None else "-"
+                lines.append(
+                    f"| `overall` | `{pname}` | {pinfo['sample_count']} | {pinfo['share_pct']}% | {est_s} | {pinfo['span_s']} | `{top_w}` |"
+                )
+            for ph_name in ("user32_load", "teardown"):
+                ph_info = (spa.get("by_phase") or {}).get(ph_name)
+                if isinstance(ph_info, dict) and ph_info.get("by_process"):
+                    for pname, pinfo in ph_info["by_process"].items():
+                        top_w = pinfo["top_wchans"][0]["wchan"] if pinfo.get("top_wchans") else "-"
+                        est_s = str(pinfo["estimated_ms"]) if pinfo.get("estimated_ms") is not None else "-"
+                        lines.append(
+                            f"| `{ph_name}` | `{pname}` | {pinfo['sample_count']} | {pinfo['share_pct']}% | {est_s} | {pinfo['span_s']} | `{top_w}` |"
+                        )
     if report.get("wow64_child_liveness"):
         wcl = report["wow64_child_liveness"]
         wcs = report.get("wow64_child_summary")

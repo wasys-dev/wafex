@@ -221,7 +221,13 @@ class BuildWow64ProbeTests(unittest.TestCase):
         self.assertIn("D3D11_CULL_NONE", src)
         self.assertIn("ctx->lpVtbl->RSSetState(ctx, rs_state);", src)
         self.assertIn("SetUnhandledExceptionFilter(wow64_d3d11_draw_seh_filter);", src)
-        self.assertIn("WOW64_D3D11_DRAW_FAIL=seh code=0x", src)
+        self.assertIn("WOW64_D3D11_DRAW_FAIL=seh code=", src)
+        self.assertIn("AddVectoredExceptionHandler(1u, wow64_d3d11_draw_veh_handler);", src)
+        self.assertIn("WOW64_D3D11_DRAW_VEH=code=", src)
+        self.assertIn("offsetof(IDXGIFactory1Vtbl, EnumAdapters1) == 12u * 4u", src)
+        self.assertIn('wow64_d3d11_log_loadlib("load_dxgi", "dxgi.dll")', src)
+        self.assertIn('wow64_d3d11_log_loadlib("load_winevulkan", "winevulkan.dll")', src)
+        self.assertIn("WOW64_D3D11_STAGE=dxgi_factory ok=", src)
 
 
 if __name__ == "__main__":

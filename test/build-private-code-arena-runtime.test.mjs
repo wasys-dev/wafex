@@ -1564,3 +1564,29 @@ print(json.dumps({
   assert.equal(res.hostFnCount, 2);
   assert.equal(res.instanceCount, 2);
 });
+
+test("patch_compiled_index_js rebuilds packed SAB from existing packed + mirrorEntry when compactSentinel is active", () => {
+  const res = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = '''                        case "worker_exit": {
+                            break;
+                        }
+'''
+i1, ch1 = m.patch_compiled_index_js(stub)
+i2, ch2 = m.patch_compiled_index_js(i1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same": i1 == i2,
+    "hasMergedPack": "hasRows || packed?.sharedBuffer" in i1 and "mergedMap.set(mh, mr)" in i1,
+}))
+`),
+  );
+  assert.equal(res.ch1, true);
+  assert.equal(res.ch2, false);
+  assert.equal(res.same, true);
+  assert.equal(res.hasMergedPack, true);
+});

@@ -1788,6 +1788,113 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertEqual(summary.get("vk_readback"), "ok")
         self.assertIn("vk_readback=ok", MOD.format_acceptance_table(summary))
 
+    def test_extract_wow64_probe_summary_captures_structured_seh_failure(self) -> None:
+        log = (
+            "WOW64_PROBE_START mode=gui\n"
+            "WOW64_D3D11_OK\n"
+            "WOW64_D3D11_DRAW_FAIL=seh code=0xc0000005 addr=0x00123456\n"
+        )
+        res = MOD.extract_wow64_probe_summary(log, wow64_mode="d3d11-draw")
+        self.assertTrue(res["d3d11_ok"])
+        self.assertFalse(res["d3d11_draw_ok"])
+        self.assertIn("WOW64_D3D11_DRAW_FAIL=seh code=0xc0000005 addr=0x00123456", res["fail_markers"])
+        self.assertEqual(
+            res["seh_failures"],
+            [
+                {
+                    "marker": "WOW64_D3D11_DRAW_FAIL",
+                    "reason": "seh",
+                    "code": "0xc0000005",
+                    "addr": "0x00123456",
+                    "raw": "WOW64_D3D11_DRAW_FAIL=seh code=0xc0000005 addr=0x00123456",
+                }
+            ],
+        )
+
+    def test_code_cache_summary_and_table_include_hit_rate_and_skip_reason(self) -> None:
+        cc_sum = MOD.summarize_code_cache_stats(
+            {
+                "hits": 2,
+                "misses": 98,
+                "stores": 10,
+                "hitRate": 0.02,
+                "hydrateDebug": {"skipReason": "all_early_keys", "rowCount": 128},
+            }
+        )
+        self.assertIsNotNone(cc_sum)
+        assert cc_sum is not None
+        self.assertEqual(cc_sum.get("hitRate"), 0.02)
+        self.assertEqual(cc_sum.get("skipReason"), "all_early_keys")
+        table = MOD.format_acceptance_table(
+            {
+                "ok": True,
+                "mode": "accept",
+                "profile": "d3d11-minigame",
+                "expect_negative": "none",
+                "negative_matched": False,
+                "rounds_count": 1,
+                "gpu_presents": 5,
+                "failures": [],
+                "codeCacheSummary": cc_sum,
+            }
+        )
+        self.assertIn("hit_rate=0.0200", table)
+        self.assertIn("skip_reason=all_early_keys", table)
+
+    def test_minigame_ready_waits_for_non_uniform_frame_before_capturing(self) -> None:
+        class UniformThenRenderedPage:
+            def __init__(self):
+                self.canvas_evals = 0
+
+            def evaluate(self, _js):
+                self.canvas_evals += 1
+                if self.canvas_evals <= 2:
+                    return {"nonZero": 307200, "sum": 1200000, "uniq": 1, "hash": "clear", "presents": 2, "gs": "presents=2"}
+                return {"nonZero": 307200, "sum": 2500000, "uniq": 5, "hash": "rendered", "presents": 3, "gs": "presents=3"}
+
+        with tempfile.TemporaryDirectory() as td:
+            cap_path = Path(td) / "cap.png"
+            captured_phases: set[tuple[int, str]] = set()
+            ready_presents_by_round: dict[int, int] = {}
+            ready_hashes_by_round: dict[int, str] = {}
+            clock = [0.0]
+            sleeps: list[float] = []
+
+            def fake_now() -> float:
+                return clock[0]
+
+            def fake_sleep(dt: float) -> None:
+                sleeps.append(dt)
+                clock[0] += dt
+
+            def fake_cap(p: Path) -> bool:
+                p.write_bytes(b"PNG")
+                return True
+
+            page = UniformThenRenderedPage()
+            best = MOD.maybe_capture_live_minigame_snapshot(
+                profile="d3d11-minigame",
+                done_count=0,
+                console_lines=["MINIGAME_READY_OK"],
+                round_console_start=0,
+                captured_phases=captured_phases,
+                best_canvas_stats=None,
+                page=page,
+                capture_png=cap_path,
+                captured_rounds={},
+                capture_canvas_png_fn=fake_cap,
+                ready_presents_by_round=ready_presents_by_round,
+                ready_hashes_by_round=ready_hashes_by_round,
+                now_fn=fake_now,
+                sleep_fn=fake_sleep,
+            )
+            self.assertEqual(page.canvas_evals, 3)
+            self.assertEqual(len(sleeps), 2)
+            self.assertEqual(ready_presents_by_round[1], 3)
+            self.assertEqual(ready_hashes_by_round[1], "rendered")
+            self.assertEqual(best["uniq"], 5)
+            self.assertTrue((Path(td) / "cap.round1.ready.png").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
