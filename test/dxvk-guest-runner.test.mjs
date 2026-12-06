@@ -615,3 +615,15 @@ test("dxvk-guest-runner.c closes pipe readers on exit/stall and guards fork() < 
   assert.match(src, /if \(app_pid < 0\) \{\s*close\(app_pipe\[0\]\);/);
   assert.match(src, /close_pipe_reader\(&app_reader\);\s*close_pipe_reader\(&exp_reader\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);/);
 });
+
+test("dxvk-guest-runner.c emits EXPLORER_STAGE unconditionally under fast-boot (-all,trace+explorer)", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /setenv\("WINEDEBUG", debug_mode \? "err\+all,warn\+x11drv,trace\+explorer" : "-all,trace\+explorer", 1\);\s*exec_wine_pe\("C:\\\\windows\\\\system32\\\\explorer\.exe", "\/desktop", 1\);/,
+  );
+  const stageFn = src.match(/static void log_explorer_stage_once\([\s\S]*?\n\}/);
+  assert.ok(stageFn, "expected log_explorer_stage_once definition");
+  assert.doesNotMatch(stageFn[0], /debug_mode/);
+  assert.match(stageFn[0], /log_line\("EXPLORER_STAGE=%s dt_ms=%lld", stage, now_ms - g_explorer_t0_ms\);/);
+});
