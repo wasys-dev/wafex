@@ -3373,7 +3373,9 @@ test("prepare-acceptance-variant.py --fast-boot disables heavy autostart service
     assert.match(userReg, /^"Audio"=""$/m);
     assert.match(userReg, /\[Software\\\\Wine\\\\X11 Driver\]\n"UseXIM"="N"/);
     assert.match(userReg, /\[Control Panel\\\\Desktop\]\n"FontSmoothing"="0"\n"DragFullWindows"="0"\n"MenuShowDelay"="0"\n"Wallpaper"=""/);
-    assert.doesNotMatch(userReg, /winemenubuilder/i);
+    assert.match(userReg, /\[Software\\\\Wine\\\\DllOverrides\]\n"winemenubuilder\.exe"=""/);
+    const runSection = userReg.split("[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run]")[1]?.split("\n[")[0] ?? "";
+    assert.doesNotMatch(runSection, /winemenubuilder/i);
 
     const sysReg = debugfsCat(outImg, "/tmp/wineprefix/system.reg").toString("utf8");
     assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\Spooler\][\s\S]*"Start"=dword:00000004/);
