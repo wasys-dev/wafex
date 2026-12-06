@@ -1183,10 +1183,10 @@ export function createPersistentCodeCache({
   }
 
   function evictIfNeeded() {
+    if (mem.size <= cap && totalBytes <= byteCap) return;
     let evictedAny = false;
-    while (mem.size > cap || (totalBytes > byteCap && mem.size > 0)) {
-      const oldestKey = mem.keys().next().value;
-      const oldestEntry = mem.get(oldestKey);
+    for (const [oldestKey, oldestEntry] of mem) {
+      if (mem.size <= cap && totalBytes <= byteCap) break;
       mem.delete(oldestKey);
       emittedCompiledHashes?.delete(oldestKey);
       if (oldestEntry) {
@@ -1685,7 +1685,8 @@ export function createPersistentCodeCache({
         return mod;
       }
     }
-    const hash = toCacheKey(formatHashKey(h1, h2, len));
+    const hashKey = formatHashKey(h1, h2, len);
+    const hash = expectedAbiKey ? `${expectedAbiKey}:${hashKey}` : hashKey;
     const existing = mem.get(hash);
     let knownAbsent = !existing;
     if (existing) {
@@ -1709,6 +1710,7 @@ export function createPersistentCodeCache({
           bytesSaved += len;
           return mod;
         }
+        knownAbsent = true;
       }
     }
     misses++;

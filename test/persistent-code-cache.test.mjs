@@ -3144,3 +3144,49 @@ test("PersistentCodeCache hydrateIncremental + getOrCompile overflow at 40960 ma
 
   await cache.close();
 });
+
+test("PersistentCodeCache evictIfNeeded single-iterator LRU eviction under byteCap and materialize failure recompile", async () => {
+  const makeSizedMod = (tag, len) => {
+    const out = new Uint8Array(len);
+    out.set([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00], 0);
+    out[11] = tag & 0xff;
+    out[12] = (tag >> 8) & 0xff;
+    out[13] = (tag >> 16) & 0xff;
+    return out;
+  };
+  let failOnce = true;
+  const modLazy = makeSizedMod(1, 32);
+  const lazyHash = hashWasmBytes(modLazy);
+  const cache = createPersistentCodeCache({
+    maxEntries: 100,
+    maxTotalBytes: 128,
+    hydrateFromHost: async () => ({
+      deltaRows: [{ hash: lazyHash, abiKey: "", bytes: modLazy }],
+    }),
+    compileModule: (bytes) => {
+      if (failOnce && bytes.byteLength === 32) {
+        failOnce = false;
+        throw new Error("transient compile error");
+      }
+      return { len: bytes.byteLength };
+    },
+  });
+  await cache.ready;
+
+  // Materialize fails once -> evictEntry + knownAbsent=true -> falls through to compileModule and succeeds
+  const recovered = cache.getOrCompile(modLazy);
+  assert.equal(recovered.len, 32);
+  assert.equal(cache.getStats().entries, 1);
+
+  // Add 4x 32-byte modules -> total 5 * 32 = 160 > 128 byteCap -> evicts oldest (modLazy), leaving 4 entries (128 bytes)
+  for (let i = 2; i <= 5; i++) {
+    cache.getOrCompile(makeSizedMod(i, 32));
+  }
+  const st = cache.getStats();
+  assert.equal(st.entries, 4);
+  assert.equal(st.totalBytes, 128);
+  assert.ok(st.evictions >= 2);
+  assert.equal(cache.get(lazyHash), undefined);
+
+  await cache.close();
+});
