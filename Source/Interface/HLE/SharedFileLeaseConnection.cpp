@@ -29,9 +29,11 @@ public:
 
   void Close() noexcept {
     if (FileFD >= 0) {
+      const int SavedErrno = errno;
       const int File = FileFD;
       FileFD = -1;
       (void)::close(File);
+      errno = SavedErrno;
     }
   }
 
@@ -58,9 +60,11 @@ WasmSharedFileLeaseConnection::~WasmSharedFileLeaseConnection() {
 
 void WasmSharedFileLeaseConnection::CloseSocket() noexcept {
   if (SocketFD >= 0) {
+    const int SavedErrno = errno;
     const int Socket = SocketFD;
     SocketFD = -1;
     (void)::close(Socket);
+    errno = SavedErrno;
   }
 }
 

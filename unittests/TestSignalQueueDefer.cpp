@@ -552,6 +552,30 @@ int main() {
                      BorrowedTaskSrc.find("static_cast<std::int32_t>(Arg0) < 0") != std::string::npos &&
                      BorrowedTaskSrc.find("Error != 0 ? Error : EIO") != std::string::npos,
                    "BorrowedTaskIdentity fast-fails negative FDs and enforces errno hygiene");
+
+      // 21. SharedFile* and SignalControl/SignalTLS enforce errno hygiene and bounds guards.
+      const std::string SharedCodeInvSrc = ReadFileStr(Root + "Source/Interface/HLE/SharedFileCodeInvalidation.cpp");
+      Ok &= Expect(SharedCodeInvSrc.find("const int SavedErrno = errno;") != std::string::npos &&
+                     SharedCodeInvSrc.find("Length == 0") != std::string::npos,
+                   "SharedFileCodeInvalidation preserves errno and fast-paths zero length");
+
+      const std::string LeaseClientSrc = ReadFileStr(Root + "Source/Interface/HLE/SharedFileLeaseClient.cpp");
+      Ok &= Expect(LeaseClientSrc.find("const int SavedErrno = errno;") != std::string::npos &&
+                     LeaseClientSrc.find("::getpid() != OwnerPID") != std::string::npos,
+                   "SharedFileLeaseClient preserves errno on close and guards OwnerPID");
+
+      const std::string LeaseConnSrc = ReadFileStr(Root + "Source/Interface/HLE/SharedFileLeaseConnection.cpp");
+      Ok &= Expect(LeaseConnSrc.find("const int SavedErrno = errno;") != std::string::npos,
+                   "SharedFileLeaseConnection preserves errno on close");
+
+      const std::string SignalControlSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalControl.cpp");
+      Ok &= Expect(SignalControlSrc.find("HostErrnoRestore RestoreErrno;") != std::string::npos,
+                   "SignalControl restores host errno across dispatch");
+
+      const std::string SignalTLSSrc = ReadFileStr(Root + "Source/Interface/HLE/SignalTLS.cpp");
+      Ok &= Expect(SignalTLSSrc.find("errno = 0;\n  void* Mapping = FEXCore::Allocator::mmap") != std::string::npos &&
+                     SignalTLSSrc.find("errno = 0;\n  if (::sigaltstack") != std::string::npos,
+                   "SignalTLS clears errno before mmap and sigaltstack");
     }
   }
 

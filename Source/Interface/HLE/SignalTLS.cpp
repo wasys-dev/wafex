@@ -80,8 +80,11 @@ namespace {
 
   int UnmapAndUninstallTLS(FEX::HLE::ThreadStateObject* Thread, void* Mapping, size_t Size) {
     int UnmapError = 0;
-    if (Mapping != nullptr && Mapping != MAP_FAILED && FEXCore::Allocator::munmap(Mapping, Size) != 0) {
-      UnmapError = errno;
+    if (Mapping != nullptr && Mapping != MAP_FAILED) {
+      errno = 0;
+      if (FEXCore::Allocator::munmap(Mapping, Size) != 0) {
+        UnmapError = errno;
+      }
     }
     FEXCore::Allocator::UninstallTLSData(Thread->Thread);
     return UnmapError;
@@ -109,6 +112,7 @@ void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
     throw;
   }
 
+  errno = 0;
   void* Mapping = FEXCore::Allocator::mmap(nullptr, AltStackSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (Mapping == MAP_FAILED || Mapping == nullptr) {
     const int Error = errno;
@@ -135,6 +139,7 @@ void SignalDelegator::RegisterTLSState(FEX::HLE::ThreadStateObject* Thread) {
   AltStack.ss_sp = reinterpret_cast<void*>(BaseAddress + sizeof(ThreadStateObject*));
   AltStack.ss_size = AltStackSize - sizeof(ThreadStateObject*);
   AltStack.ss_flags = 0;
+  errno = 0;
   if (::sigaltstack(&AltStack, nullptr) == -1) {
     const int Error = errno;
     const int UnmapError = UnmapAndUninstallTLS(Thread, Mapping, AltStackSize);
@@ -160,6 +165,7 @@ void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
   ScopedHostSignalMask SignalMask;
   stack_t DisabledAltStack {};
   DisabledAltStack.ss_flags = SS_DISABLE;
+  errno = 0;
   if (::sigaltstack(&DisabledAltStack, nullptr) == -1) {
     const int Error = errno;
     // In particular, EPERM means the current thread is executing on this
@@ -169,6 +175,7 @@ void SignalDelegator::UninstallTLSState(FEX::HLE::ThreadStateObject* Thread) {
   }
 
   void* Mapping = Thread->SignalInfo.AltStackPtr;
+  errno = 0;
   if (FEXCore::Allocator::munmap(Mapping, GetAltStackSize()) != 0) {
     const int Error = errno;
     ERROR_AND_DIE_FMT("Failed to unmap disabled Wasm host signal altstack: errno={} ({})", Error, std::strerror(Error));
