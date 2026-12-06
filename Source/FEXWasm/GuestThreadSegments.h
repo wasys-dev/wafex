@@ -43,6 +43,18 @@ inline std::uint64_t FEXWasmNormalizeCodeSegmentRIP(const FEXCore::Core::CpuStat
                                                    std::uint64_t RIP) noexcept {
   return FEXWasmIs64BitCodeSegment(Frame, ProcessIs64Bit) ? RIP : static_cast<std::uint32_t>(RIP);
 }
+inline constexpr std::uint64_t FEXWasmCompat32CacheTag = 1ULL << 63;
+
+// Returns a mode-tagged LookupCache/TailCache key for RIP so 32-bit WoW64
+// compat32 blocks (CS=0x23) can be cached without aliasing 64-bit blocks.
+inline std::uint64_t FEXWasmCodeCacheKey(const FEXCore::Core::CpuStateFrame* Frame, bool ProcessIs64Bit,
+                                         std::uint64_t RIP) noexcept {
+  if (FEXWasmIs64BitCodeSegment(Frame, ProcessIs64Bit)) {
+    return RIP;
+  }
+  const std::uint64_t Normalized = static_cast<std::uint32_t>(RIP);
+  return ProcessIs64Bit ? (Normalized | FEXWasmCompat32CacheTag) : Normalized;
+}
 // Applies a far control-transfer code-segment switch (e.g. jmp far / retf /
 // iret between CS=0x33 and CS=0x23), updating cs_idx, cs_cached, and rip.
 inline bool FEXWasmApplyCodeSegmentTransition(FEXCore::Core::CpuStateFrame* Frame, std::uint16_t NewCS,

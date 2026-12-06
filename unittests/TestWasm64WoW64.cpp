@@ -49,12 +49,17 @@ void TestWow64Compat32ModeAndIRCompile() {
   CHECK(Seg != nullptr);
   CHECK(Seg->L == 0 && Seg->D == 1);
 
-  // 2. Verify RIP normalization in Compat32Mode (CS=0x23) vs 64-bit mode (CS=0x33).
+  // 2. Verify RIP normalization and mode-tagged code-cache keys in Compat32Mode (CS=0x23) vs 64-bit mode (CS=0x33).
   constexpr uint64_t HighRIP = 0x12345678'0040'1000ULL;
   CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, HighRIP) == 0x0040'1000ULL);
+  CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, HighRIP) == (0x0040'1000ULL | FEX::HLE::FEXWasmCompat32CacheTag));
+  CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, false, HighRIP) == 0x0040'1000ULL);
   CHECK(FEX::HLE::FEXWasmApplyCodeSegmentTransition(&Frame, 0x33, HighRIP));
   CHECK(FEX::HLE::FEXWasmIs64BitCodeSegment(&Frame, true));
   CHECK(FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(&Frame, true, HighRIP) == HighRIP);
+  CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL) == 0x0040'1000ULL);
+  CHECK(FEX::HLE::FEXWasmCodeCacheKey(&Frame, true, 0x0040'1000ULL) !=
+        (0x0040'1000ULL | FEX::HLE::FEXWasmCompat32CacheTag));
 
   // 3. Verify FS (TEB32) / GS (TEB64) retention across segment init, signal entry, and inherited LDT binding.
   Frame.State.fs_idx = 0x63;
@@ -147,6 +152,13 @@ void TestWow64Compat32ModeAndIRCompile() {
     const std::string DispSrc((std::istreambuf_iterator<char>(DispIn)), std::istreambuf_iterator<char>());
     CHECK(DispSrc.find("const uint64_t StackAdjustment = Is64BitMode ? 16 : 12;") != std::string::npos);
     CHECK(DispSrc.find("CallbackReturnAddress32 = static_cast<uint32_t>(CallbackReturnAddress);") != std::string::npos);
+    CHECK(DispSrc.find("FEX::HLE::FEXWasmCodeCacheKey(Frame, ProcessIs64Bit, RIP);") != std::string::npos);
+
+    std::ifstream CtxRtIn(RepoRoot + "Source/Interface/Context/ContextRuntime.cpp");
+    CHECK(CtxRtIn.is_open());
+    const std::string CtxRtSrc((std::istreambuf_iterator<char>(CtxRtIn)), std::istreambuf_iterator<char>());
+    CHECK(CtxRtSrc.find("FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);") != std::string::npos);
+    CHECK(CtxRtSrc.find("AddBlockExecutableRange(Thread, CacheEntryPoints,") != std::string::npos);
 
     std::ifstream SegIn(RepoRoot + "Source/Interface/HLE/GuestSegmentDescriptor.cpp");
     CHECK(SegIn.is_open());
