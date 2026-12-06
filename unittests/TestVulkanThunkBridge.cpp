@@ -3839,6 +3839,55 @@ int main() {
     fex_vkDestroyDevice(dev14, nullptr);
   }
 
+  // Wave 285: vkCreateBuffer, vkBindBufferMemory, vkCreateImage, vkBindImageMemory null/offset guards.
+  {
+    VkDevice dev15 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev15) == VK_SUCCESS && dev15 != nullptr);
+
+    VkBufferCreateInfo bci{};
+    bci.size = 512u;
+    bci.usage = 1u;
+    VkBuffer buf15 = nullptr;
+    CHECK(fex_vkCreateBuffer(nullptr, &bci, nullptr, &buf15) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateBuffer(dev15, nullptr, nullptr, &buf15) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateBuffer(dev15, &bci, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateBuffer(dev15, &bci, nullptr, &buf15) == VK_SUCCESS && buf15 != nullptr);
+
+    VkMemoryAllocateInfo mai{};
+    mai.allocationSize = 4096u;
+    mai.memoryTypeIndex = 1u;
+    VkDeviceMemory mem15 = nullptr;
+    CHECK(fex_vkAllocateMemory(dev15, &mai, nullptr, &mem15) == VK_SUCCESS && mem15 != nullptr);
+
+    CHECK(fex_vkBindBufferMemory(dev15, nullptr, mem15, 0u) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkBindBufferMemory(dev15, buf15, nullptr, 0u) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkBindBufferMemory(dev15, buf15, mem15, 8192u) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkBindBufferMemory(dev15, buf15, mem15, 256u) == VK_SUCCESS);
+
+    VkImageCreateInfo ici{};
+    ici.imageType = 1u;
+    ici.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ici.extent = {0u, 0u, 0u};
+    ici.mipLevels = 0u;
+    ici.arrayLayers = 0u;
+    ici.samples = 0u;
+    VkImage img15 = nullptr;
+    CHECK(fex_vkCreateImage(nullptr, &ici, nullptr, &img15) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateImage(dev15, nullptr, nullptr, &img15) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateImage(dev15, &ici, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateImage(dev15, &ici, nullptr, &img15) == VK_SUCCESS && img15 != nullptr);
+
+    CHECK(fex_vkBindImageMemory(dev15, nullptr, mem15, 0u) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkBindImageMemory(dev15, img15, nullptr, 0u) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkBindImageMemory(dev15, img15, mem15, 8192u) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkBindImageMemory(dev15, img15, mem15, 512u) == VK_SUCCESS);
+
+    fex_vkDestroyImage(dev15, img15, nullptr);
+    fex_vkDestroyBuffer(dev15, buf15, nullptr);
+    fex_vkFreeMemory(dev15, mem15, nullptr);
+    fex_vkDestroyDevice(dev15, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;

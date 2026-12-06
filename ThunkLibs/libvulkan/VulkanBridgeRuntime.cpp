@@ -3176,7 +3176,7 @@ void fex_vkGetImageMemoryRequirements(VkDevice device, VkImage image,
 VkResult fex_vkBindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory,
                                VkDeviceSize memoryOffset) {
   (void)device;
-  if (!image || !memory) {
+  if (!image || !memory || memoryOffset > memory->data.size()) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   image->bound_memory = memory;
