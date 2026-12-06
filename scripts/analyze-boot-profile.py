@@ -307,6 +307,10 @@ RE_WINE_LOADDLL_PATH = re.compile(r'(?:L)?"([^"]+)"')
 RE_WINE_ERR = re.compile(r"\b[0-9a-fA-F]{4}:err:([^\s:]+):([^\s]+)\s*(.*)")
 RE_WINE_SEH = re.compile(r"\b[0-9a-fA-F]{4}:trace:seh:([^\s]+)\s*(.*)")
 RE_WINE_VULKAN = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|fixme|err):vulkan:([^\s]+)\s*(.*)")
+RE_WINE_PROCESS_TRACE = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|warn|err):process:([^\s]+)\s*(.*)")
+RE_DXVK_LOG_LINE = re.compile(r"(?:\[APP\]\s*)?((info|warn|err):\s{2,}(.+))$")
+RE_VK_CREATE_DEVICE = re.compile(r"\bvkCreateDevice\b")
+RE_NT_TERMINATE_PROCESS = re.compile(r"\bNtTerminateProcess\b")
 RE_WINE_FONT_TRACE = re.compile(r"\b[0-9a-fA-F]{4}:trace:font:([^\s]+)\s*(.*)")
 RE_WINE_FONT_UNIX_PATH = re.compile(r'((?:/[^\s"\',;)]+)+)')
 RE_WINE_TRACE_LINE = re.compile(r"\b[0-9a-fA-F]{4}:(?:trace|err|fixme|warn):[^\s:]+:[^\s]+\s*.*")
@@ -851,6 +855,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wine_diag_error_count = 0
     wine_seh_count = 0
     wine_vulkan_count = 0
+    wine_process_count = 0
+    wine_seh_lines: list[str] = []
+    wine_vulkan_lines: list[str] = []
+    wine_process_lines: list[str] = []
+    dxvk_info_lines: list[str] = []
+    dxvk_err_lines: list[str] = []
+    dxvk_d3d11_lines: list[str] = []
+    vk_create_device_lines: list[str] = []
+    nt_terminate_process_lines: list[str] = []
     wine_last_trace: str | None = None
     trace_font_lines = 0
     unix_face_create_total = 0
@@ -1487,11 +1500,45 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if wine_first_error is None:
                 wine_first_error = line.strip()
             wine_last_trace = line.strip()
+            clean_s = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+            if clean_s not in wine_seh_lines and len(wine_seh_lines) < 32:
+                wine_seh_lines.append(clean_s)
         if RE_WINE_VULKAN.search(line):
             wine_vulkan_count += 1
             wine_last_trace = line.strip()
+            clean_v = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+            if clean_v not in wine_vulkan_lines and len(wine_vulkan_lines) < 32:
+                wine_vulkan_lines.append(clean_v)
+        elif RE_WINE_PROCESS_TRACE.search(line):
+            wine_process_count += 1
+            wine_last_trace = line.strip()
+            clean_p = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+            if clean_p not in wine_process_lines and len(wine_process_lines) < 32:
+                wine_process_lines.append(clean_p)
         elif RE_WINE_TRACE_LINE.search(line):
             wine_last_trace = line.strip()
+        if m := RE_DXVK_LOG_LINE.search(line):
+            dxvk_msg = m.group(1).strip()
+            dxvk_lvl = m.group(2)
+            dxvk_body = m.group(3).strip()
+            if dxvk_lvl == "info":
+                if dxvk_msg not in dxvk_info_lines and len(dxvk_info_lines) < 64:
+                    dxvk_info_lines.append(dxvk_msg)
+                if dxvk_body.startswith("D3D11") and dxvk_msg not in dxvk_d3d11_lines and len(dxvk_d3d11_lines) < 32:
+                    dxvk_d3d11_lines.append(dxvk_msg)
+            elif dxvk_lvl == "err":
+                if dxvk_msg not in dxvk_err_lines and len(dxvk_err_lines) < 64:
+                    dxvk_err_lines.append(dxvk_msg)
+                if wine_first_error is None:
+                    wine_first_error = dxvk_msg
+        if RE_VK_CREATE_DEVICE.search(line):
+            clean_vkcd = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+            if clean_vkcd not in vk_create_device_lines and len(vk_create_device_lines) < 16:
+                vk_create_device_lines.append(clean_vkcd)
+        if RE_NT_TERMINATE_PROCESS.search(line):
+            clean_ntp = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+            if clean_ntp not in nt_terminate_process_lines and len(nt_terminate_process_lines) < 16:
+                nt_terminate_process_lines.append(clean_ntp)
 
         if m := RE_WINE_FONT_TRACE.search(line):
             font_fn = m.group(1)
@@ -2453,6 +2500,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         or wine_last_trace is not None
         or wow64_fail_markers
         or trace_font_lines > 0
+        or dxvk_info_lines
+        or dxvk_err_lines
+        or wine_process_count > 0
+        or vk_create_device_lines
+        or nt_terminate_process_lines
     ):
         if wine_first_error is None and wow64_fail_markers:
             wine_first_error = wow64_fail_markers[0]
@@ -2463,6 +2515,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "error_count": wine_diag_error_count,
             "seh_count": wine_seh_count,
             "vulkan_count": wine_vulkan_count,
+            "process_count": wine_process_count,
+            "dxvk_info_count": len(dxvk_info_lines),
+            "dxvk_err_count": len(dxvk_err_lines),
+            "dxvk_d3d11_lines": dxvk_d3d11_lines,
+            "dxvk_err_lines": dxvk_err_lines,
+            "seh_lines": wine_seh_lines,
+            "vulkan_lines": wine_vulkan_lines,
+            "process_lines": wine_process_lines,
+            "vk_create_device_lines": vk_create_device_lines,
+            "nt_terminate_process_lines": nt_terminate_process_lines,
             "fail_markers": wow64_fail_markers,
             "last_trace": wine_last_trace,
             "font_stats": (
@@ -4428,10 +4490,23 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             "",
             "### Wine / `[APP]` Diagnostics",
             f"- loaded_dlls ({wd.get('loaded_dll_count', 0)}): `{', '.join(wd.get('loaded_dlls') or []) or 'none'}`",
-            f"- errors=`{wd.get('error_count', 0)}`, seh=`{wd.get('seh_count', 0)}`, vulkan=`{wd.get('vulkan_count', 0)}`",
+            f"- errors=`{wd.get('error_count', 0)}`, seh=`{wd.get('seh_count', 0)}`, vulkan=`{wd.get('vulkan_count', 0)}`, "
+            f"process=`{wd.get('process_count', 0)}`, dxvk_info=`{wd.get('dxvk_info_count', 0)}`, dxvk_err=`{wd.get('dxvk_err_count', 0)}`",
         ]
         if wd.get("first_error"):
             lines.append(f"- first_error: `{wd['first_error']}`")
+        if wd.get("dxvk_d3d11_lines"):
+            lines.append(f"- dxvk_d3d11 ({len(wd['dxvk_d3d11_lines'])}): `{' | '.join(wd['dxvk_d3d11_lines'][:5])}`")
+        if wd.get("dxvk_err_lines"):
+            lines.append(f"- dxvk_errors ({len(wd['dxvk_err_lines'])}): `{' | '.join(wd['dxvk_err_lines'][:5])}`")
+        if wd.get("vk_create_device_lines"):
+            lines.append(f"- vkCreateDevice ({len(wd['vk_create_device_lines'])}): `{' | '.join(wd['vk_create_device_lines'][:5])}`")
+        if wd.get("nt_terminate_process_lines"):
+            lines.append(f"- NtTerminateProcess ({len(wd['nt_terminate_process_lines'])}): `{' | '.join(wd['nt_terminate_process_lines'][:5])}`")
+        if wd.get("seh_lines"):
+            lines.append(f"- wine_seh_traces ({len(wd['seh_lines'])}): `{' | '.join(wd['seh_lines'][:5])}`")
+        if wd.get("vulkan_lines"):
+            lines.append(f"- wine_vulkan_traces ({len(wd['vulkan_lines'])}): `{' | '.join(wd['vulkan_lines'][:5])}`")
         if wd.get("fail_markers"):
             lines.append(f"- fail_markers: `{', '.join(wd['fail_markers'])}`")
         if wd.get("last_trace"):
