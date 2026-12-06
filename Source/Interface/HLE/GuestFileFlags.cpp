@@ -67,6 +67,19 @@ std::uint64_t HostPointer(const void* Pointer) noexcept {
   return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Pointer));
 }
 
+bool IsValidGuestRange(std::uint64_t Address, std::size_t Size) noexcept {
+  return Size == 0 || (Address != 0 && Address <= UINTPTR_MAX - Size);
+}
+
+bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  return IsValidGuestRange(GuestAddress, Size) && FEXWasmCopyFromUser(HostBuffer, GuestPointer(GuestAddress), Size) == 0;
+}
+
+bool CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
+  return IsValidGuestRange(GuestAddress, Size) &&
+         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
+}
+
 std::uint64_t RunIoctl(std::uint32_t FD, std::uint32_t Command, const void* Argument) noexcept {
   errno = 0;
   const long Result =
@@ -76,7 +89,7 @@ std::uint64_t RunIoctl(std::uint32_t FD, std::uint32_t Command, const void* Argu
 
 std::uint64_t Input32(std::uint32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) noexcept {
   std::uint32_t Value {};
-  const bool CopyFailed = FEXWasmCopyFromUser(&Value, GuestPointer(GuestArgument), sizeof(Value)) != 0;
+  const bool CopyFailed = !CopyFromGuest(&Value, GuestArgument, sizeof(Value));
 
   // ioctl checks the file descriptor and security policy before the command
   // handler reads its u32. Let the kernel preserve that ordering for a bad
@@ -93,7 +106,7 @@ std::uint64_t Output32(std::uint32_t FD, std::uint32_t Command, std::uint64_t Gu
   if (static_cast<std::int64_t>(Result) < 0) {
     return Result;
   }
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Value, sizeof(Value)) != 0) {
+  if (!CopyToGuest(GuestArgument, &Value, sizeof(Value))) {
     return ErrorResult(EFAULT);
   }
   return Result;
@@ -101,7 +114,7 @@ std::uint64_t Output32(std::uint32_t FD, std::uint32_t Command, std::uint64_t Gu
 
 std::uint64_t InputFsxattr(std::uint32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) noexcept {
   struct fsxattr Attributes {};
-  const bool CopyFailed = FEXWasmCopyFromUser(&Attributes, GuestPointer(GuestArgument), sizeof(Attributes)) != 0;
+  const bool CopyFailed = !CopyFromGuest(&Attributes, GuestArgument, sizeof(Attributes));
   const void* HostArgument = CopyFailed
                                ? reinterpret_cast<const void*>(std::numeric_limits<std::uintptr_t>::max())
                                : &Attributes;
@@ -117,8 +130,7 @@ std::uint64_t OutputFsxattr(std::uint32_t FD, std::uint32_t Command, std::uint64
   if (static_cast<std::int64_t>(Result) < 0) {
     return Result;
   }
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Attributes,
-                        sizeof(Attributes)) != 0) {
+  if (!CopyToGuest(GuestArgument, &Attributes, sizeof(Attributes))) {
     return ErrorResult(EFAULT);
   }
   return Result;
@@ -131,9 +143,11 @@ public:
   explicit ScopedFD(int Descriptor) noexcept
     : Descriptor {Descriptor} {}
   ~ScopedFD() {
+    const int SavedErrno = errno;
     if (Descriptor >= 0) {
       ::close(Descriptor);
     }
+    errno = SavedErrno;
   }
 
   ScopedFD(const ScopedFD&) = delete;
@@ -150,7 +164,7 @@ private:
 std::uint64_t InputFsLabel(std::uint32_t FD, std::uint32_t Command, std::uint64_t GuestArgument,
                            std::size_t BytesToRead) noexcept {
   std::array<char, FSLABEL_MAX> Label {};
-  const bool CopyFailed = FEXWasmCopyFromUser(Label.data(), GuestPointer(GuestArgument), BytesToRead) != 0;
+  const bool CopyFailed = !CopyFromGuest(Label.data(), GuestArgument, BytesToRead);
   const void* HostArgument = CopyFailed
                                ? reinterpret_cast<const void*>(std::numeric_limits<std::uintptr_t>::max())
                                : Label.data();
@@ -165,7 +179,7 @@ std::uint64_t OutputFsLabel(std::uint32_t FD, std::uint32_t Command, std::uint64
   if (static_cast<std::int64_t>(Result) < 0) {
     return Result;
   }
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), Label.data(), BytesToWrite) != 0) {
+  if (!CopyToGuest(GuestArgument, Label.data(), BytesToWrite)) {
     return ErrorResult(EFAULT);
   }
   return Result;
@@ -188,7 +202,7 @@ std::uint64_t OutputExfatFsLabel(std::uint32_t FD, std::uint32_t Command, std::u
   if (BytesToWrite < Label.size()) {
     ++BytesToWrite;
   }
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), Label.data(), BytesToWrite) != 0) {
+  if (!CopyToGuest(GuestArgument, Label.data(), BytesToWrite)) {
     return ErrorResult(EFAULT);
   }
   return Result;
@@ -210,13 +224,16 @@ std::uint64_t OutputBtrfsFsLabel(std::uint32_t FD, std::uint32_t Command, std::u
   if (Length == Label.size()) {
     --Length;
   }
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), Label.data(), Length) != 0) {
+  if (!CopyToGuest(GuestArgument, Label.data(), Length)) {
     return ErrorResult(EFAULT);
   }
   return Result;
 }
 
 std::uint64_t GuestFsLabel(std::uint32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) noexcept {
+  if (static_cast<std::int32_t>(FD) < 0) {
+    return ErrorResult(EBADF);
+  }
   errno = 0;
   const int Duplicate = ::fcntl(static_cast<int>(FD), F_DUPFD_CLOEXEC, 0);
   if (Duplicate == -1) {
