@@ -336,6 +336,7 @@ int BuildWasmGuestInitialStack(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
     auto* const RandomBytes = reinterpret_cast<std::uint8_t*>(RandomWords.data());
     std::size_t BytesRead {};
     while (BytesRead < RandomSize) {
+      errno = 0;
       const ssize_t RandomResult = ::getrandom(RandomBytes + BytesRead, RandomSize - BytesRead, 0);
       if (RandomResult > 0) {
         if (static_cast<std::size_t>(RandomResult) > RandomSize - BytesRead) {
@@ -353,6 +354,10 @@ int BuildWasmGuestInitialStack(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
   std::memcpy(StackImage.data() + RandomOffset, RandomWords.data(), RandomSize);
 
   {
+    constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+    if (GuestStackPointer == 0 || GuestStackPointer > MaxAddress || StackImage.size() > MaxAddress - GuestStackPointer) {
+      return EFAULT;
+    }
     FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
     const int CopyResult =
       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestStackPointer)), StackImage.data(), StackImage.size());
@@ -367,7 +372,7 @@ int BuildWasmGuestInitialStack(FEXCore::Core::CpuStateFrame* Frame, std::uint64_
 
 int InitializeWasmGuestVSyscall(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, FEXCore::Core::InternalThreadState* Thread,
                                 std::uint64_t GuestAddress) noexcept {
-  if (Frame == nullptr || Handler == nullptr || Thread == nullptr || (GuestAddress & PageMask) != 0) {
+  if (Frame == nullptr || Handler == nullptr || Thread == nullptr || GuestAddress == 0 || (GuestAddress & PageMask) != 0) {
     return EINVAL;
   }
   if (GuestAddress > std::numeric_limits<std::uint64_t>::max() - PageSize) {

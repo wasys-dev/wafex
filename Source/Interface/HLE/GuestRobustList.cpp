@@ -53,15 +53,22 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
 }
 
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
+
 int ProbeNativeRobustList(std::int32_t Pid) noexcept {
   // Use owned outputs only as a kernel permission/liveness probe. The native
   // robust-list address belongs to the FEX host thread and must never be
   // returned as a guest address.
   void* NativeHead {};
   std::size_t NativeLength {};
+  errno = 0;
   if (::syscall(static_cast<long>(SYS_get_robust_list), static_cast<long>(Pid), static_cast<long>(reinterpret_cast<std::uintptr_t>(&NativeHead)),
                 static_cast<long>(reinterpret_cast<std::uintptr_t>(&NativeLength)), 0L, 0L, 0L) < 0) {
-    return errno;
+    const int Error = errno;
+    return Error != 0 ? Error : EIO;
   }
   return EOPNOTSUPP;
 }
@@ -360,10 +367,12 @@ FEXWasmGuestGetRobustList64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pi
   const std::uint64_t Length = RobustListHeadSize;
   // Linux writes the length first. If the head output then faults, the length
   // remains visible to the caller.
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(LengthOut)), &Length, sizeof(Length)) != 0) {
+  if (!ValidateGuestBuffer(LengthOut, sizeof(Length)) ||
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(LengthOut)), &Length, sizeof(Length)) != 0) {
     return ErrorResult(EFAULT);
   }
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(HeadOut)), &Head, sizeof(Head)) != 0) {
+  if (!ValidateGuestBuffer(HeadOut, sizeof(Head)) ||
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(HeadOut)), &Head, sizeof(Head)) != 0) {
     return ErrorResult(EFAULT);
   }
   return 0;
@@ -376,6 +385,9 @@ FEXWasmGuestGetRobustList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pi
   }
 
   auto* CurrentThread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+  if (CurrentThread == nullptr) {
+    return ErrorResult(EFAULT);
+  }
   const auto CurrentTID = CurrentThread->ThreadInfo.TID.load(std::memory_order_acquire);
   const auto TargetTID = Pid == 0 ? CurrentTID : (Pid > 0 ? static_cast<std::uint32_t>(Pid) : 0);
 
@@ -391,10 +403,12 @@ FEXWasmGuestGetRobustList32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Pi
   constexpr std::uint32_t Length = 12;
   // The compat kernel writes len_ptr first, then head_ptr. Preserve the
   // partial-write behavior when the second user copy fails.
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(LengthOut)), &Length, sizeof(Length)) != 0) {
+  if (!ValidateGuestBuffer(LengthOut, sizeof(Length)) ||
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(LengthOut)), &Length, sizeof(Length)) != 0) {
     return ErrorResult(EFAULT);
   }
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(HeadOut)), &Head, sizeof(Head)) != 0) {
+  if (!ValidateGuestBuffer(HeadOut, sizeof(Head)) ||
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(HeadOut)), &Head, sizeof(Head)) != 0) {
     return ErrorResult(EFAULT);
   }
   return 0;

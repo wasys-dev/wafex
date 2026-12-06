@@ -73,7 +73,8 @@ bool CopyFromGuest(void* HostDestination, std::uint64_t GuestAddress, std::size_
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > UINTPTR_MAX) {
+  if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX ||
+      Size > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
   return FEXWasmCopyFromUser(HostDestination, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
@@ -83,7 +84,8 @@ bool CopyToGuest(std::uint64_t GuestAddress, const void* HostSource, std::size_t
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > UINTPTR_MAX) {
+  if (GuestAddress == 0 || GuestAddress > UINTPTR_MAX ||
+      Size > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, Size) == 0;

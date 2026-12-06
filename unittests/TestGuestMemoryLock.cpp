@@ -309,6 +309,16 @@ int main() {
     assert(UserMemPartialSrc.find("if (Dest == nullptr || Src == nullptr) {\n    return Size;") != std::string::npos);
     const std::string LifecycleSrc = ReadText("Source/Interface/HLE/SoftwareMapLifecycle.cpp");
     assert(LifecycleSrc.find("if (Context == nullptr || Handler == nullptr) {\n    return;\n  }") != std::string::npos);
+
+    // Verify Wave 330 cleanup & hardening in GuestSharedMemoryMapping.cpp, GuestNuma.cpp, GuestResidency.cpp, and GuestAdvice.cpp.
+    const std::string ShmMapSrc = ReadText("Source/Interface/HLE/GuestSharedMemoryMapping.cpp");
+    assert(ShmMapSrc.find("GuestProtectionMask") == std::string::npos);
+    const std::string NumaSrc = ReadText("Source/Interface/HLE/GuestNuma.cpp");
+    assert(NumaSrc.find("GuestAddress == 0 || GuestAddress > UINTPTR_MAX ||\n      Size > UINTPTR_MAX - static_cast<std::uintptr_t>(GuestAddress)") != std::string::npos);
+    const std::string ResidencySrc = ReadText("Source/Interface/HLE/GuestResidency.cpp");
+    assert(ResidencySrc.find("Size <= GuestTaskAddressLimit - Address") != std::string::npos);
+    const std::string AdviceSrc = ReadText("Source/Interface/HLE/GuestAdvice.cpp");
+    assert(AdviceSrc.find("Length > std::numeric_limits<std::uint64_t>::max() - GuestPageMask") != std::string::npos);
   }
 
   return 0;

@@ -28,7 +28,8 @@ namespace {
   }
 
   std::uint32_t SegmentBase(FEXCore::Core::CPUState& State, std::uint16_t Selector) {
-    return FEXCore::Core::CPUState::CalculateGDTBase(*FEXCore::Core::CPUState::GetSegmentFromIndex(State, Selector));
+    const auto* Segment = FEXCore::Core::CPUState::GetSegmentFromIndex(State, Selector);
+    return Segment != nullptr ? FEXCore::Core::CPUState::CalculateGDTBase(*Segment) : 0;
   }
 
   const FEXCore::Core::CPUState::gdt_segment* GetOwnedDescriptor(FEXCore::Core::CpuStateFrame* Frame, ThreadStateObject* Thread,

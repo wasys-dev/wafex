@@ -345,7 +345,8 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   const std::size_t GuestDescriptorSize = IovecFormat == GuestIovecFormat::Compat32 ? sizeof(CompatGuestIovec) : sizeof(GuestIovec);
   const std::size_t GuestDescriptorBytes = static_cast<std::size_t>(Count) * GuestDescriptorSize;
   const std::size_t HostOwnedBytes = static_cast<std::size_t>(Count) * sizeof(GuestIovec);
-  if (!IsGuestNumericRange(GuestIovecAddress, GuestDescriptorBytes, IovecFormat) || GuestIovecAddress > UINTPTR_MAX) {
+  if (GuestIovecAddress == 0 || !IsGuestNumericRange(GuestIovecAddress, GuestDescriptorBytes, IovecFormat) ||
+      GuestIovecAddress > UINTPTR_MAX) {
     return ErrorResult(EFAULT);
   }
 
@@ -402,6 +403,7 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   std::uint32_t RequiredProtection {};
   bool HostWritesGuestMemory {};
   if (SelectedTotal != 0) {
+    errno = 0;
     const int FDFlags = ::fcntl(FD, F_GETFL);
     if (FDFlags == -1) {
       return ErrorResult(HostError());
@@ -423,7 +425,8 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   if (Frame->WasmAddressSpace != nullptr) {
     const int CaptureResult = Frame->WasmAddressSpace->CaptureMappings(Mappings, &PermissionsEnabled);
     if (CaptureResult != 0) {
-      return ErrorResult(-CaptureResult);
+      const int Error = CaptureResult == std::numeric_limits<int>::min() ? EIO : -CaptureResult;
+      return ErrorResult(Error > 0 ? Error : EIO);
     }
   }
 

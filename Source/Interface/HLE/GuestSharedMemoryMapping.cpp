@@ -30,9 +30,6 @@ namespace FEX::HLE {
 namespace {
 constexpr std::uint64_t GuestPageSize = 4096;
 constexpr std::uint64_t GuestPageMask = GuestPageSize - 1;
-constexpr std::uint32_t GuestProtectionMask = FEXCore::CPU::WasmGuestAddressSpace::Read |
-                                               FEXCore::CPU::WasmGuestAddressSpace::Write |
-                                               FEXCore::CPU::WasmGuestAddressSpace::Execute;
 
 static_assert(sizeof(void*) == sizeof(std::uint64_t));
 static_assert(sizeof(long) == sizeof(std::uint64_t));

@@ -198,6 +198,9 @@ FEXWasmGuestFallocate64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, st
   if (Handler == nullptr || Frame->Thread == nullptr || AddressSpace == nullptr) {
     return CallHostFallocate(FD, Mode, Offset, Length);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
 
   const bool BorrowOriginalFD = (IsAllocation || IsCollapseRange || IsInsertRange) &&
                                 WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD);

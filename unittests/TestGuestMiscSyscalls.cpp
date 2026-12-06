@@ -726,6 +726,26 @@ int main() {
     const std::string NodeSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestNodeCreation.cpp");
     assert(NodeSrc.find("errno = 0;") != std::string::npos);
     assert(NodeSrc.find("Error == 0 ? EIO : Error") != std::string::npos);
+
+    // 33. GuestStack, GuestStackGrowth, GuestRobustList, and GuestVDSO enforce null/wraparound guards and errno hygiene.
+    const std::string StackSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestStack.cpp");
+    assert(StackSrc.find("GuestStackPointer == 0 || GuestStackPointer > MaxAddress || StackImage.size() > MaxAddress - GuestStackPointer") !=
+           std::string::npos);
+    assert(StackSrc.find("GuestAddress == 0 || (GuestAddress & PageMask) != 0") != std::string::npos);
+
+    const std::string StackGrowthSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestStackGrowth.cpp");
+    assert(StackGrowthSrc.find("RLIMIT_AS") != std::string::npos);
+    assert(StackGrowthSrc.find("RLIMIT_STACK") != std::string::npos);
+
+    const std::string RobustSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestRobustList.cpp");
+    assert(RobustSrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(RobustSrc.find("!ValidateGuestBuffer(LengthOut, sizeof(Length))") != std::string::npos);
+    assert(RobustSrc.find("if (CurrentThread == nullptr)") != std::string::npos);
+
+    const std::string VdsoSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestVDSO.cpp");
+    assert(VdsoSrc.find("GuestAddress == 0 ||\n      Length > std::numeric_limits<std::uint64_t>::max() - GuestAddress") !=
+           std::string::npos);
+    assert(VdsoSrc.find("Translation.HostAddress == 0 ||") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.
