@@ -3235,6 +3235,39 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if dl_to_ready is None and "desktop_loop" in explorer_stage_dt_ms and eff_exp_s is not None:
             dl_to_ready = round(eff_exp_s - explorer_stage_dt_ms["desktop_loop"] / 1000.0, 3)
 
+        explorer_stages_r1_vs_r2: list[dict[str, Any]] = []
+        if len(explorer_stage_dt_ms_by_round) >= 2:
+            es_r_keys = sorted(
+                explorer_stage_dt_ms_by_round.keys(),
+                key=lambda k: (0, int(k)) if k.isdigit() else (1, k),
+            )
+            r1_k, r2_k = ("1", "2") if ("1" in explorer_stage_dt_ms_by_round and "2" in explorer_stage_dt_ms_by_round) else (es_r_keys[0], es_r_keys[1])
+            es_r1_map = explorer_stage_dt_ms_by_round[r1_k]
+            es_r2_map = explorer_stage_dt_ms_by_round[r2_k]
+            es_canonical = ("rpcss", "display_settings", "work_area", "desktop_loop", "ready")
+            es_ordered = [st for st in es_canonical if st in es_r1_map or st in es_r2_map] + [
+                st for st in list(es_r1_map.keys()) + list(es_r2_map.keys())
+                if st not in es_canonical
+            ]
+            seen_es_ord: set[str] = set()
+            for st in es_ordered:
+                if st in seen_es_ord:
+                    continue
+                seen_es_ord.add(st)
+                r1_ms = es_r1_map.get(st)
+                r2_ms = es_r2_map.get(st)
+                delta_ms = (r2_ms - r1_ms) if (r1_ms is not None and r2_ms is not None) else None
+                speedup = round(r1_ms / r2_ms, 2) if (r1_ms is not None and r2_ms is not None and r2_ms > 0) else None
+                explorer_stages_r1_vs_r2.append(
+                    {
+                        "stage": st,
+                        "r1_ms": r1_ms,
+                        "r2_ms": r2_ms,
+                        "delta_ms": delta_ms,
+                        "speedup": speedup,
+                    }
+                )
+
         explorer_stages_summary = {
             "xwayland_s": stages["xwayland_s"],
             "wineserver_s": wineserver_info.get("elapsed_s"),
@@ -3242,6 +3275,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "explorer_reason": explorer_ready_reason,
             "stage_dt_ms": explorer_stage_dt_ms or None,
             "stage_dt_ms_by_round": explorer_stage_dt_ms_by_round or None,
+            "r1_vs_r2": explorer_stages_r1_vs_r2 or None,
             "timestamps_s": {
                 "xwayland": xwayland_ready_ts_s,
                 "wineserver": wineserver_ready_ts_s,
@@ -3853,6 +3887,45 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         for st_key in ("rpcss", "display_settings", "work_area", "desktop_loop", "ready"):
             if b_es_ms.get(st_key) is not None or o_es_ms.get(st_key) is not None:
                 rows.append(metric_row(f"explorer_stage_{st_key}_ms", b_es_ms.get(st_key), o_es_ms.get(st_key), "ms"))
+
+    b_es_r12 = {
+        r["stage"]: r
+        for r in ((baseline.get("explorer_stages") or {}).get("r1_vs_r2") or [])
+        if isinstance(r, dict) and r.get("stage")
+    }
+    o_es_r12 = {
+        r["stage"]: r
+        for r in ((optimized.get("explorer_stages") or {}).get("r1_vs_r2") or [])
+        if isinstance(r, dict) and r.get("stage")
+    }
+    es_r12_comp: list[dict[str, Any]] = []
+    if b_es_r12 or o_es_r12:
+        es_r12_order: list[str] = []
+        for st_key in ("rpcss", "display_settings", "work_area", "desktop_loop", "ready"):
+            if st_key in b_es_r12 or st_key in o_es_r12:
+                es_r12_order.append(st_key)
+        for st_key in list(b_es_r12.keys()) + list(o_es_r12.keys()):
+            if st_key not in es_r12_order:
+                es_r12_order.append(st_key)
+        for st_key in es_r12_order:
+            b_r = b_es_r12.get(st_key) or {}
+            o_r = o_es_r12.get(st_key) or {}
+            b_r2_ms = b_r.get("r2_ms")
+            o_r2_ms = o_r.get("r2_ms")
+            if b_r2_ms is not None or o_r2_ms is not None:
+                rows.append(metric_row(f"explorer_stage_r2_{st_key}_ms", b_r2_ms, o_r2_ms, "ms"))
+            es_r12_comp.append(
+                {
+                    "stage": st_key,
+                    "baseline_r1_ms": b_r.get("r1_ms"),
+                    "baseline_r2_ms": b_r2_ms,
+                    "baseline_speedup": b_r.get("speedup"),
+                    "optimized_r1_ms": o_r.get("r1_ms"),
+                    "optimized_r2_ms": o_r.get("r2_ms"),
+                    "optimized_speedup": o_r.get("speedup"),
+                    "r2_delta_ms": (o_r2_ms - b_r2_ms) if (b_r2_ms is not None and o_r2_ms is not None) else None,
+                }
+            )
     b_ws = baseline.get("wineserver") or {}
     o_ws = optimized.get("wineserver") or {}
     if b_ws.get("elapsed_s") is not None or o_ws.get("elapsed_s") is not None:
@@ -4001,6 +4074,8 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     }
     if b_es or o_es or b_es_ms or o_es_ms:
         comp["explorer_stages"] = {"baseline": baseline.get("explorer_stages"), "optimized": optimized.get("explorer_stages")}
+    if es_r12_comp:
+        comp["explorer_stages_r1_vs_r2"] = es_r12_comp
     if any(k in b_hm or k in o_hm for k in ("peak_chrome_rss_mib", "swap_used_mib_delta", "min_mem_available_mib", "peak_swap_used_mib")):
         b_rss = b_hm.get("peak_chrome_rss_mib")
         o_rss = o_hm.get("peak_chrome_rss_mib")
@@ -4789,6 +4864,19 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 for rk, rv in sorted(es["stage_dt_ms_by_round"].items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)
             ]
             lines.append(f"- stage_dt_ms_by_round: `{'; '.join(r_parts)}`")
+        if es.get("r1_vs_r2"):
+            lines += [
+                "",
+                "#### Explorer Stages (Round 1 -> Round 2)",
+                "| Stage | Round 1 | Round 2 | Delta | Speedup |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ]
+            for es_row in es["r1_vs_r2"]:
+                r1_s = f"{es_row['r1_ms']}ms" if es_row.get("r1_ms") is not None else "-"
+                r2_s = f"{es_row['r2_ms']}ms" if es_row.get("r2_ms") is not None else "-"
+                d_s = f"{es_row['delta_ms']:+d}ms" if es_row.get("delta_ms") is not None else "-"
+                sp_s = f"{es_row['speedup']}x" if es_row.get("speedup") is not None else "-"
+                lines.append(f"| `{es_row['stage']}` | {r1_s} | {r2_s} | {d_s} | {sp_s} |")
         if any(ts_m.get(k) is not None for k in ("explorer_rpcss", "display_settings", "work_area", "desktop_loop")):
             lines.append(
                 f"- timestamps_s: xwayland=`{ts_m.get('xwayland')}`, wineserver=`{ts_m.get('wineserver')}`, "
@@ -6025,6 +6113,35 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             b_cell = _fmt_r12_cell(entry.get("baseline_r1"), entry.get("baseline_r2"), entry.get("baseline_speedup"), u)
             o_cell = _fmt_r12_cell(entry.get("optimized_r1"), entry.get("optimized_r2"), entry.get("optimized_speedup"), u)
             lines.append(f"| `{k}` | {b_cell} | {o_cell} |")
+    es_comp = comp.get("explorer_stages")
+    if isinstance(es_comp, dict):
+        b_es_dt = (es_comp.get("baseline") or {}).get("stage_dt_ms") or {}
+        o_es_dt = (es_comp.get("optimized") or {}).get("stage_dt_ms") or {}
+        if b_es_dt or o_es_dt:
+            b_es_s = ", ".join(f"{k}={v}ms" for k, v in b_es_dt.items()) or "none"
+            o_es_s = ", ".join(f"{k}={v}ms" for k, v in o_es_dt.items()) or "none"
+            lines.append(f"- explorer_stage_dt_ms: `{b_es_s}` -> `{o_es_s}`")
+    es_r12_comp = comp.get("explorer_stages_r1_vs_r2")
+    if isinstance(es_r12_comp, list) and es_r12_comp:
+        def _fmt_es_pair(r1_ms: Any, r2_ms: Any, sp_v: Any) -> str:
+            if r1_ms is None and r2_ms is None:
+                return "-"
+            r1_s = f"{r1_ms}ms" if r1_ms is not None else "-"
+            r2_s = f"{r2_ms}ms" if r2_ms is not None else "-"
+            sp_s = f" ({sp_v}x)" if sp_v is not None else ""
+            return f"{r1_s} -> {r2_s}{sp_s}"
+
+        lines += [
+            "",
+            "### Explorer Stages Round 1 -> Round 2 Comparison",
+            "| Stage | Baseline (R1 -> R2, speedup) | Optimized (R1 -> R2, speedup) | R2 Delta |",
+            "| --- | --- | --- | ---: |",
+        ]
+        for row in es_r12_comp:
+            b_cell = _fmt_es_pair(row.get("baseline_r1_ms"), row.get("baseline_r2_ms"), row.get("baseline_speedup"))
+            o_cell = _fmt_es_pair(row.get("optimized_r1_ms"), row.get("optimized_r2_ms"), row.get("optimized_speedup"))
+            d_cell = f"{row['r2_delta_ms']:+d}ms" if row.get("r2_delta_ms") is not None else "-"
+            lines.append(f"| `{row['stage']}` | {b_cell} | {o_cell} | {d_cell} |")
     hh_comp = comp.get("host_hydrate_stats")
     if isinstance(hh_comp, dict):
         b_hh = hh_comp.get("baseline") or {}

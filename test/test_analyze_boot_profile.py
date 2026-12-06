@@ -4534,6 +4534,61 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             md,
         )
 
+    def test_explorer_stages_r1_vs_r2_table_and_compare_reports(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: EXPLORER_STAGE=rpcss dt_ms=4500",
+                    "Round 1: EXPLORER_STAGE=display_settings dt_ms=6000",
+                    "Round 1: EXPLORER_STAGE=work_area dt_ms=6500",
+                    "Round 1: EXPLORER_STAGE=desktop_loop dt_ms=7000",
+                    "Round 1: EXPLORER_STAGE=ready dt_ms=8000",
+                    "Round 2: EXPLORER_STAGE=rpcss dt_ms=1500",
+                    "Round 2: EXPLORER_STAGE=display_settings dt_ms=2000",
+                    "Round 2: EXPLORER_STAGE=work_area dt_ms=2500",
+                    "Round 2: EXPLORER_STAGE=desktop_loop dt_ms=2800",
+                    "Round 2: EXPLORER_STAGE=ready dt_ms=3200",
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: EXPLORER_STAGE=rpcss dt_ms=3000",
+                    "Round 1: EXPLORER_STAGE=display_settings dt_ms=4000",
+                    "Round 1: EXPLORER_STAGE=work_area dt_ms=4200",
+                    "Round 1: EXPLORER_STAGE=desktop_loop dt_ms=4500",
+                    "Round 1: EXPLORER_STAGE=ready dt_ms=5000",
+                    "Round 2: EXPLORER_STAGE=rpcss dt_ms=1000",
+                    "Round 2: EXPLORER_STAGE=display_settings dt_ms=1200",
+                    "Round 2: EXPLORER_STAGE=work_area dt_ms=1250",
+                    "Round 2: EXPLORER_STAGE=desktop_loop dt_ms=1400",
+                    "Round 2: EXPLORER_STAGE=ready dt_ms=1600",
+                ]
+            )
+        )
+        r12_single = {r["stage"]: r for r in base_rep["explorer_stages"]["r1_vs_r2"]}
+        self.assertEqual(r12_single["rpcss"]["delta_ms"], -3000)
+        self.assertEqual(r12_single["rpcss"]["speedup"], 3.0)
+        self.assertEqual(r12_single["ready"]["delta_ms"], -4800)
+        self.assertEqual(r12_single["ready"]["speedup"], 2.5)
+
+        single_md = mod.format_markdown_report(base_rep)
+        self.assertIn("#### Explorer Stages (Round 1 -> Round 2)", single_md)
+        self.assertIn("| `rpcss` | 4500ms | 1500ms | -3000ms | 3.0x |", single_md)
+        self.assertIn("| `ready` | 8000ms | 3200ms | -4800ms | 2.5x |", single_md)
+
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_stage_r2_rpcss_ms"]["delta"], -500)
+        self.assertEqual(rows["explorer_stage_r2_ready_ms"]["delta"], -1600)
+
+        comp_md = mod.format_compare_markdown(comp)
+        self.assertIn("- explorer_stage_dt_ms:", comp_md)
+        self.assertIn("### Explorer Stages Round 1 -> Round 2 Comparison", comp_md)
+        self.assertIn("| `rpcss` | 4500ms -> 1500ms (3.0x) | 3000ms -> 1000ms (3.0x) | -500ms |", comp_md)
+        self.assertIn("| `ready` | 8000ms -> 3200ms (2.5x) | 5000ms -> 1600ms (3.12x) | -1600ms |", comp_md)
+
 
 if __name__ == "__main__":
     unittest.main()
