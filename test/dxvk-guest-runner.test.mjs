@@ -441,3 +441,28 @@ test("dxvk-guest-runner.c logs saw_rpcss, saw_work_area, and saw_desktop_loop on
     );
   }
 });
+
+test("dxvk-guest-runner.c monitors wow64-probe d3d9-draw and d3d11-draw OK/FAIL markers and dumps WOW64-CHILD tids", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  for (const okMarker of [
+    "WOW64_GUI_PROBE_OK",
+    "WOW64_D3D9_PROBE_OK",
+    "WOW64_D3D11_PROBE_OK",
+    "WOW64_D3D9_DRAW_OK",
+    "WOW64_D3D11_DRAW_OK",
+  ]) {
+    assert.match(src, new RegExp(`strstr\\(line, "${okMarker}"\\)`));
+  }
+  for (const failMarker of [
+    "WOW64_PROBE_FAIL",
+    "WOW64_GUI_PROBE_FAIL",
+    "WOW64_D3D9_PROBE_FAIL",
+    "WOW64_D3D11_PROBE_FAIL",
+    "WOW64_D3D9_DRAW_FAIL",
+    "WOW64_D3D11_DRAW_FAIL",
+  ]) {
+    assert.match(src, new RegExp(`"${failMarker}"`));
+  }
+  const calls = src.match(/dump_wow64_child_tids\(elapsed, app_pid\);/g) || [];
+  assert.equal(calls.length, 2);
+});
