@@ -241,6 +241,61 @@ static int is_wasm_binary(const char* path) {
   return (n == 4 && magic[0] == 0x00 && magic[1] == 'a' && magic[2] == 's' && magic[3] == 'm');
 }
 
+static int file_contains_str(const char* path, const char* needle) {
+  FILE* f = fopen(path, "r");
+  if (!f) return 0;
+  char buf[4096];
+  size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[n] = '\0';
+  return strstr(buf, needle) != NULL;
+}
+
+static void dump_oom_diagnostics(void) {
+  FILE* mf = fopen("/proc/meminfo", "r");
+  if (mf) {
+    char line[256];
+    char mem_total[256] = "unknown";
+    char mem_avail[256] = "unknown";
+    while (fgets(line, sizeof(line), mf)) {
+      if (strncmp(line, "MemTotal:", 9) == 0) {
+        const char* p = line + 9;
+        while (*p == ' ' || *p == '\t') ++p;
+        snprintf(mem_total, sizeof(mem_total), "%s", p);
+        mem_total[strcspn(mem_total, "\r\n")] = '\0';
+      } else if (strncmp(line, "MemAvailable:", 13) == 0) {
+        const char* p = line + 13;
+        while (*p == ' ' || *p == '\t') ++p;
+        snprintf(mem_avail, sizeof(mem_avail), "%s", p);
+        mem_avail[strcspn(mem_avail, "\r\n")] = '\0';
+      }
+    }
+    fclose(mf);
+    log_line("DXVK_MEMINFO MemTotal=%s MemAvailable=%s", mem_total, mem_avail);
+  }
+
+  int kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
+  if (kfd >= 0) {
+    int matches = 0;
+    for (int i = 0; i < 256 && matches < 10; ++i) {
+      char kbuf[1024];
+      ssize_t n = read(kfd, kbuf, sizeof(kbuf) - 1);
+      if (n < 0) {
+        if (errno == EINTR || errno == EPIPE) continue;
+        break;
+      }
+      if (n == 0) break;
+      kbuf[n] = '\0';
+      kbuf[strcspn(kbuf, "\r\n")] = '\0';
+      if (strstr(kbuf, "Out of memory") || strstr(kbuf, "Killed process")) {
+        log_line("DXVK_KMSG_OOM %s", kbuf);
+        ++matches;
+      }
+    }
+    close(kfd);
+  }
+}
+
 static void exec_wine_pe(const char* pe_path, const char* arg1, int allow_direct) {
   const char* wineprefix = getenv("WINEPREFIX");
   char ready_path[512];
@@ -1077,6 +1132,8 @@ int main(void) {
   scrub_stale_tmp_sockets();
 
   const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG") || env_flag_enabled("DXVK_GUEST_RUNNER_DEBUG");
+  const char* caller_winedebug = getenv("WINEDEBUG");
+  const int has_caller_winedebug = (caller_winedebug && *caller_winedebug && strcmp(caller_winedebug, "-all") != 0);
   const int base_timeout_sec = parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 960);
   int app_timeout_sec = base_timeout_sec;
   if (!getenv("DXVK_GUEST_RUNNER_TIMEOUT_MS")) {
@@ -1555,6 +1612,7 @@ int main(void) {
           flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
           flush_pipe_reader(&sp_reader, "APP", NULL, NULL, 1);
           log_line("DXVK_SPLIT_TIMEOUT step=%d pe=%s elapsed=%ds", step, split_pes[step], app_timeout_sec);
+          dump_oom_diagnostics();
           split_rc = 124;
           break;
         }
@@ -1636,7 +1694,11 @@ int main(void) {
     setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 0);
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 0);
     setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
-    exec_wine_pe(target_pe, NULL, env_flag_enabled("DXVK_DIRECT_WINE_LAUNCH"));
+    const int wow64_direct = (strcmp(profile->name, "wow64-probe") == 0) &&
+                             !debug_mode &&
+                             !has_caller_winedebug &&
+                             !file_contains_str("/usr/local/bin/wine-x11-run", "if [ \"$WINEDEBUG\" = \"-all\" ]");
+    exec_wine_pe(target_pe, NULL, env_flag_enabled("DXVK_DIRECT_WINE_LAUNCH") || wow64_direct);
   }
   close(app_pipe[1]);
   struct pipe_reader app_reader = {app_pipe[0], {0}, 0};
@@ -1726,10 +1788,14 @@ int main(void) {
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);
       log_line("DXVK_APP_EXIT=%d elapsed=%ds", app_status, elapsed);
+      if (app_status < 0) {
+        dump_oom_diagnostics();
+      }
       break;
     }
     if (elapsed >= app_timeout_sec) {
       log_line("DXVK_RUNNER_TIMEOUT elapsed=%ds timeout_s=%d", elapsed, app_timeout_sec);
+      dump_oom_diagnostics();
       kill(app_pid, SIGTERM);
       usleep(200000);
       (void)waitpid(app_pid, &st, WNOHANG);

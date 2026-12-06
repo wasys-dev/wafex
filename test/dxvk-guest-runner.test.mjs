@@ -372,3 +372,15 @@ test("dxvk-guest-runner.c launches startup-split PEs directly via wine64 when .f
   assert.match(src, /wineboot\.exe,spoolsv\.exe/);
   assert.match(src, /setenv\("WINEDLLPATH",/);
 });
+
+test("dxvk-guest-runner.c logs /proc/meminfo and /dev/kmsg OOM diagnostics on signal kill or timeout, and bypasses wine-x11-run for wow64-probe without WINEDEBUG override", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /dump_oom_diagnostics\(void\)/);
+  assert.match(src, /fopen\("\/proc\/meminfo", "r"\)/);
+  assert.match(src, /DXVK_MEMINFO MemTotal=%s MemAvailable=%s/);
+  assert.match(src, /open\("\/dev\/kmsg", O_RDONLY \| O_NONBLOCK\)/);
+  assert.match(src, /Out of memory/);
+  assert.match(src, /Killed process/);
+  assert.match(src, /if \(app_status < 0\) \{\s*dump_oom_diagnostics\(\);/);
+  assert.match(src, /wow64_direct/);
+});
