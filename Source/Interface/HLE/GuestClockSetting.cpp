@@ -69,7 +69,8 @@ long CopyInArgument(std::uint64_t GuestAddress, void* HostBuffer, std::size_t Si
   if (GuestAddress == 0) {
     return 0L;
   }
-  if (FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) != 0) {
+  if (GuestAddress > UINTPTR_MAX - Size ||
+      FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) != 0) {
     // Keep a non-null invalid address for the raw syscall. This preserves the
     // kernel's validation order (for example, invalid clock IDs precede the
     // timespec copyin, and settimeofday validates timeval before timezone).
@@ -84,7 +85,8 @@ long CopyInTimespec32(std::uint64_t GuestAddress, KernelTimespec64& HostTimespec
   }
 
   GuestTimespec32 GuestTimespec {};
-  if (FEXWasmCopyFromUser(&GuestTimespec, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(GuestTimespec)) != 0) {
+  if (GuestAddress > UINTPTR_MAX - sizeof(GuestTimespec) ||
+      FEXWasmCopyFromUser(&GuestTimespec, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(GuestTimespec)) != 0) {
     return InvalidUserPointer;
   }
 
@@ -100,7 +102,7 @@ long CopyInTimeval32(std::uint64_t GuestAddress, KernelTimeval64& HostTimeval, b
   }
 
   constexpr std::uint64_t FieldSize = sizeof(std::int32_t);
-  if (GuestAddress > UINT64_MAX - FieldSize) {
+  if (GuestAddress > UINTPTR_MAX - 2 * FieldSize) {
     return InvalidUserPointer;
   }
 

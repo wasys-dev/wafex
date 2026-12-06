@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <signal.h>
 
 namespace {
@@ -48,13 +49,24 @@ static_assert(offsetof(GuestStack32, ss_sp) == offsetof(FEXCore::x86::stack_t, s
 static_assert(offsetof(GuestStack32, ss_flags) == offsetof(FEXCore::x86::stack_t, ss_flags));
 static_assert(offsetof(GuestStack32, ss_size) == offsetof(FEXCore::x86::stack_t, ss_size));
 
+bool ValidateGuestBuffer(uint64_t Address, size_t Size) noexcept {
+  constexpr uint64_t MaxAddress = static_cast<uint64_t>(std::numeric_limits<uintptr_t>::max());
+  return Address != 0 && Address <= MaxAddress && Size <= MaxAddress - Address;
+}
+
 template<typename WireStack>
 bool ReadGuestStack(WireStack& Stack, uint64_t Address) noexcept {
+  if (!ValidateGuestBuffer(Address, sizeof(Stack))) {
+    return false;
+  }
   return FEXWasmCopyFromUser(&Stack, reinterpret_cast<const void*>(static_cast<uintptr_t>(Address)), sizeof(Stack)) == 0;
 }
 
 template<typename WireStack>
 bool WriteGuestStack(uint64_t Address, const WireStack& Stack) noexcept {
+  if (!ValidateGuestBuffer(Address, sizeof(Stack))) {
+    return false;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), &Stack, sizeof(Stack)) == 0;
 }
 
@@ -123,7 +135,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestSigaltstack(FEXCore::Core
   }
 
   auto* Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
-  if (Thread == nullptr || FEX::HLE::_SyscallHandler == nullptr) {
+  if (Thread == nullptr || FEX::HLE::_SyscallHandler == nullptr || FEX::HLE::_SyscallHandler->GetSignalDelegator() == nullptr) {
     return static_cast<uint64_t>(-EFAULT);
   }
 

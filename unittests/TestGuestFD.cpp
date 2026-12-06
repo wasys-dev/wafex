@@ -285,6 +285,19 @@ int main() {
     const std::string ExtSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileExtents.cpp");
     assert(ExtSrc.find("StackFiemapBufferSize") != std::string::npos);
     assert(ExtSrc.find("IsValidGuestRange") != std::string::npos);
+
+    // 18. GuestFileClone.cpp, GuestClockAdjustment.cpp, and GuestClockSetting.cpp guard FD < 0 and UINTPTR_MAX wraparound.
+    const std::string CloneSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileClone.cpp");
+    assert(CloneSrc.find("if (FD < 0) {\n    return NegativeErrno(EBADF);\n  }") != std::string::npos);
+    assert(CloneSrc.find("IsValidGuestRange") != std::string::npos);
+
+    const std::string AdjSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestClockAdjustment.cpp");
+    assert(AdjSrc.find("GuestAddress <= UINTPTR_MAX - CopySize") != std::string::npos);
+
+    const std::string SetSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestClockSetting.cpp");
+    assert(SetSrc.find("GuestAddress > UINTPTR_MAX - Size") != std::string::npos);
+    assert(SetSrc.find("GuestAddress > UINTPTR_MAX - sizeof(GuestTimespec)") != std::string::npos);
+    assert(SetSrc.find("GuestAddress > UINTPTR_MAX - 2 * FieldSize") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

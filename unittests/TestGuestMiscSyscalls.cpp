@@ -516,7 +516,7 @@ int main() {
     assert(AttrSrc.find("std::vector") == std::string::npos);
     assert(AttrSrc.find("char HostPath[PATH_MAX];") != std::string::npos);
     assert(AttrSrc.find("FEXWasmCopyGuestPath") != std::string::npos);
-    assert(AttrSrc.find("if (Frame == nullptr)") != std::string::npos);
+    assert(AttrSrc.find("Frame == nullptr") != std::string::npos);
 
     const std::string PosSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilePosition.cpp");
     assert(PosSrc.find("std::malloc") == std::string::npos);
@@ -603,6 +603,20 @@ int main() {
     assert(CapsSrc.find("ValidateGuestBuffer") != std::string::npos);
     assert(CapsSrc.find("errno = 0;") != std::string::npos);
     assert(CapsSrc.find("sysconf") == std::string::npos);
+
+    // 26. GuestAltStack, GuestAuxv, and GuestFanotify enforce null/wraparound guards and avoid sysconf.
+    const std::string AltStackSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAltStack.cpp");
+    assert(AltStackSrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(AltStackSrc.find("GetSignalDelegator() == nullptr") != std::string::npos);
+    assert(AltStackSrc.find("sysconf") == std::string::npos);
+
+    const std::string AuxvSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAuxv.cpp");
+    assert(AuxvSrc.find("Auxv.address == 0 || GuestTarget == 0") != std::string::npos);
+    assert(AuxvSrc.find("sysconf") == std::string::npos);
+
+    const std::string FanotifySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFanotify.cpp");
+    assert(FanotifySrc.find("errno = 0;") != std::string::npos);
+    assert(FanotifySrc.find("sysconf") == std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

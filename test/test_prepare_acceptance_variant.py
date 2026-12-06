@@ -2389,6 +2389,46 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
         idx_cp = src.index('subprocess.run(["cp", "--reflink=auto"')
         self.assertLess(idx_wrote, idx_cp)
 
+    def test_fast_boot_disables_winedbg_exe_and_cleans_up_prep_variant_tmpdir(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/drive_c/windows/system32").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("startup-split\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix/user.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            base_img = td_p / "base_w322.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            isolated_tmp = td_p / "isolated_tmp"
+            isolated_tmp.mkdir()
+            env = dict(os.environ)
+            env["TMPDIR"] = str(isolated_tmp)
+            out_img = td_p / "out_w322.ext4"
+            subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--base", str(base_img), "--output", str(out_img), "--fast-boot"],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(list(isolated_tmp.iterdir()), [])
+            cat_user = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('"winedbg.exe"=""', cat_user.stdout)
+            self.assertIn('"winemenubuilder.exe"=""', cat_user.stdout)
+            self.assertNotIn('"UseTakeFocus"="N"', cat_user.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

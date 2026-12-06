@@ -376,3 +376,23 @@ test("MultiWindowCompositor rejects operations after idempotent destroy()", () =
   assert.equal(comp.focusWindow(1), false);
   assert.equal(comp.getWindowCount(), 0);
 });
+
+test("MultiWindowCompositor caches Uint8Array view for repeated Uint32Array presents and cleans up on destroy", () => {
+  const comp = createMultiWindowCompositor({
+    createPresenter: () => ({
+      disp_surface_create() {},
+      disp_surface_present() {},
+      disp_surface_destroy() {},
+      destroy() {},
+    }),
+  });
+  assert.equal(comp.onSurfaceCreate({ handle: 1, width: 2, height: 2 }), true);
+  const u32 = new Uint32Array([0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00]);
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: 0, width: 2, height: 2, pixels: u32 }), true);
+  u32[0] = 0xabcdef01;
+  assert.equal(comp.onSurfacePresent({ handle: 1, x: 0, y: 0, width: 2, height: 2, pixels: u32 }), true);
+  const px = comp.readPixels(1);
+  assert.deepEqual(Array.from(px.subarray(0, 4)), [0x01, 0xef, 0xcd, 0xab]);
+  assert.equal(comp.onSurfaceDestroy({ handle: 1 }), true);
+  comp.destroy();
+});

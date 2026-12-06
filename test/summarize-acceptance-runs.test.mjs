@@ -3110,3 +3110,57 @@ test("summarize-acceptance-runs.py surfaces packed_rebuilds, wineserver_ready_ms
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("summarize-acceptance-runs.py surfaces r2_chrome_rss_mib alongside peak_chrome_rss_mib and Wave 318 telemetry", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-sum-w322-"));
+  try {
+    const pJson = path.join(dir, "w322.summary.json");
+    const mdOut = path.join(dir, "agg.md");
+    const jsonOut = path.join(dir, "agg.json");
+    fs.writeFileSync(
+      pJson,
+      JSON.stringify({
+        mode: "accept",
+        profile: "startup-split",
+        ok: true,
+        app_exit: 0,
+        rounds_count: 2,
+        gpu_presents: 2,
+        wineserver_mode: "wasm64",
+        wineserver_ready_ms: 480,
+        host_mem: {
+          peak_chrome_rss_mib: 2608.4,
+          peak_swap_used_mib: 0.0,
+          after: { chrome_rss_mib: 2410.2 },
+        },
+        codeCacheSummary: { packedRebuilds: 1, hits: 100, misses: 2 },
+        explorer_stages: {
+          round1: { launch: 10, first_trace: 45010, desktop_create: 45020, display_settings: 93020, ready: 105000 },
+        },
+        rounds: [
+          { round: 1, app_exit: 0, gpu_presents: 1 },
+          { round: 2, app_exit: 0, gpu_presents: 1 },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      "python3",
+      [SUMMARIZE_PY, pJson, "--markdown-out", mdOut, "--out-json", jsonOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const agg = JSON.parse(fs.readFileSync(jsonOut, "utf8"));
+    const row = agg.rows[0];
+    assert.equal(row.peak_chrome_rss_mib, 2608.4);
+    assert.equal(row.r2_chrome_rss_mib, 2410.2);
+    assert.equal(row.packed_rebuilds, 1);
+    assert.equal(row.wineserver_ready_ms, 480);
+    const md = fs.readFileSync(mdOut, "utf8");
+    assert.match(md, /2608\/0 MiB \(r2=2410\)/);
+    assert.match(md, /wasm64\/480ms/);
+    assert.match(md, /45000ms\/48000ms/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
