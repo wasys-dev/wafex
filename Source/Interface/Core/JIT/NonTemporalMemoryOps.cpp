@@ -33,7 +33,9 @@ namespace {
 } // namespace
 
 void EmitWasmVLoadNonTemporal(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 WasmVLoadNonTemporal received null IR op");
   const auto* Op = Context.IR.GetOp<IR::IROp_WasmVLoadNonTemporal>(CodeNode);
+  Require(Op != nullptr, "Wasm64 WasmVLoadNonTemporal missing payload");
   Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 WasmVLoadNonTemporal supports only 128-bit results");
   RequireNonTemporalAddress(Context.IR, Op->Addr);
   Require(Op->RequiredAlignment == 16 || Op->RequiredAlignment == 32,

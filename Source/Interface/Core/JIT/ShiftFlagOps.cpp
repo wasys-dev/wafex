@@ -154,7 +154,9 @@ void EmitVariableShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR
           "Wasm64 ShiftFlags does not support shift type {}", static_cast<uint32_t>(Op->Shift));
   Require(IROp->Size == IR::OpSize::i64Bit, "Wasm64 ShiftFlags must return an i64 raw PF value");
 
-  const uint32_t DestLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
+  const IR::PhysicalRegister Destination(CodeNode);
+  Require(!Destination.IsInvalid(), "Wasm64 ShiftFlags has an invalid destination register");
+  const uint32_t DestLocal = LocalForRegister(Destination);
   const std::optional<uint32_t> ConstCount = TryGetMaskedShiftCount(Context.IR, Op->Src2, Op->Size);
   if (ConstCount && *ConstCount == 0) {
     EmitValue(Context.Function, Context.IR, Op->PFInput, Context.GuestEntry);

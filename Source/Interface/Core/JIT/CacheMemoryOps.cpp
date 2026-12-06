@@ -19,8 +19,11 @@ namespace {
 } // namespace
 
 void EmitCacheLineZero(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 cache-line zero emitter received null IR op");
   Require(IROp->Op == IR::IROps::OP_CACHELINEZERO, "Wasm64 cache-line zero emitter received unexpected IR opcode {}", IR::GetName(IROp->Op));
   const auto* Op = Context.IR.GetOp<IR::IROp_CacheLineZero>(CodeNode);
+  Require(Op != nullptr, "Wasm64 cache-line zero emitter missing CacheLineZero payload");
+  Require(!Op->Addr.IsInvalid(), "Wasm64 cache-line zero emitter received invalid address");
 
   // CLZERO clears exactly one 64-byte line. Route four 16-byte stores through
   // the guest-memory vector helper so address validation and fault delivery
@@ -58,15 +61,20 @@ void EmitCacheLineZero(LoweringContext& Context, IR::Ref CodeNode, const IR::IRO
 }
 
 void EmitCacheMaintenance(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 cache-maintenance emitter received null IR op");
   switch (IROp->Op) {
   case IR::IROps::OP_CACHELINECLEAR: {
     const auto* Op = Context.IR.GetOp<IR::IROp_CacheLineClear>(CodeNode);
+    Require(Op != nullptr, "Wasm64 cache-maintenance emitter missing CacheLineClear payload");
+    Require(!Op->Addr.IsInvalid(), "Wasm64 CacheLineClear received invalid address");
     // Even CLFLUSHOPT's Serialize=false case may use the stronger fence here.
     EmitCacheLineAddressCheck(Context, Op->Addr);
     return;
   }
   case IR::IROps::OP_CACHELINECLEAN: {
     const auto* Op = Context.IR.GetOp<IR::IROp_CacheLineClean>(CodeNode);
+    Require(Op != nullptr, "Wasm64 cache-maintenance emitter missing CacheLineClean payload");
+    Require(!Op->Addr.IsInvalid(), "Wasm64 CacheLineClean received invalid address");
     EmitCacheLineAddressCheck(Context, Op->Addr);
     return;
   }
