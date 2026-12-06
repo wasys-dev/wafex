@@ -136,6 +136,12 @@ HEAVY_AUTOSTART_SERVICES = {
     "netman",
     "rasman",
     "tapisrv",
+    "hidserv",
+    "tabletinputservice",
+    "uxsms",
+    "w32time",
+    "sens",
+    "sppsvc",
 }
 _SERVICE_SECTION_RE = re.compile(
     r"^\[System\\\\(?:CurrentControlSet|ControlSet001)\\\\Services\\\\([^\\\]]+)\]",
@@ -1903,6 +1909,7 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXFixes", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\Explorer]", "ShowSystray", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\FileOpenAssociations]", "Enable", "N")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "winemenubuilder.exe", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")
