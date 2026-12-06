@@ -11,6 +11,7 @@ $end_info$
 
 #include <cerrno>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 
 #include "thunkgen_host_libasound.inl"
@@ -81,6 +82,7 @@ int HwParamsGetValDir(const snd_pcm_hw_params_t* params, ValT* val, int* dir, Fn
 
 static int fexfn_impl_libasound_snd_pcm_open(snd_pcm_t** pcmp, const char* name,
                                              snd_pcm_stream_t stream, int mode) {
+  if (!pcmp) return -EINVAL;
   char name_buf[256] = {};
   const char* host_name = "default";
   if (name) {
@@ -122,6 +124,7 @@ static int fexfn_impl_libasound_snd_pcm_set_params(snd_pcm_t* pcm, snd_pcm_forma
 
 static size_t fexfn_impl_libasound_snd_pcm_hw_params_sizeof(void) { return ::snd_pcm_hw_params_sizeof(); }
 static int fexfn_impl_libasound_snd_pcm_hw_params_malloc(snd_pcm_hw_params_t** ptr) {
+  if (!ptr) return -EINVAL;
   snd_pcm_hw_params_t* local = nullptr;
   const int rc = ::snd_pcm_hw_params_malloc(&local);
   if (rc == 0 && ptr && !WriteGuest(ptr, local)) {
@@ -221,6 +224,7 @@ static int fexfn_impl_libasound_snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_par
 
 static size_t fexfn_impl_libasound_snd_pcm_sw_params_sizeof(void) { return ::snd_pcm_sw_params_sizeof(); }
 static int fexfn_impl_libasound_snd_pcm_sw_params_malloc(snd_pcm_sw_params_t** ptr) {
+  if (!ptr) return -EINVAL;
   snd_pcm_sw_params_t* local = nullptr;
   const int rc = ::snd_pcm_sw_params_malloc(&local);
   if (rc == 0 && ptr && !WriteGuest(ptr, local)) {
@@ -255,6 +259,7 @@ static int fexfn_impl_libasound_snd_pcm_sw_params(snd_pcm_t* pcm, snd_pcm_sw_par
 
 static size_t fexfn_impl_libasound_snd_pcm_info_sizeof(void) { return ::snd_pcm_info_sizeof(); }
 static int fexfn_impl_libasound_snd_pcm_info_malloc(snd_pcm_info_t** ptr) {
+  if (!ptr) return -EINVAL;
   snd_pcm_info_t* local = nullptr;
   const int rc = ::snd_pcm_info_malloc(&local);
   if (rc == 0 && ptr && !WriteGuest(ptr, local)) {
@@ -275,6 +280,9 @@ static int fexfn_impl_libasound_snd_pcm_info(snd_pcm_t* pcm, snd_pcm_info_t* inf
 static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_uframes_t size) {
   if (!pcm || !buffer) return -EINVAL;
   if (size == 0) return 0;
+  if (size > static_cast<snd_pcm_uframes_t>(std::numeric_limits<snd_pcm_sframes_t>::max())) {
+    return -EINVAL;
+  }
   const ssize_t total_bytes = ::snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
   if (total_bytes < 0) return total_bytes;
   if (total_bytes == 0) return 0;
@@ -322,6 +330,7 @@ static int fexfn_impl_libasound_snd_card_get_name(int card, char** name) {
 }
 
 static int fexfn_impl_libasound_snd_ctl_open(snd_ctl_t** ctl, const char* name, int mode) {
+  if (!ctl) return -EINVAL;
   char name_buf[256] = {};
   const char* host_name = "hw:0";
   if (name) {
@@ -431,6 +440,9 @@ static int fexfn_impl_libasound_snd_pcm_sw_params_set_stop_threshold(snd_pcm_t* 
 static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_readi(snd_pcm_t* pcm, void* buffer, snd_pcm_uframes_t size) {
   if (!pcm || !buffer) return -EINVAL;
   if (size == 0) return 0;
+  if (size > static_cast<snd_pcm_uframes_t>(std::numeric_limits<snd_pcm_sframes_t>::max())) {
+    return -EINVAL;
+  }
   const ssize_t total_bytes = ::snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
   if (total_bytes < 0) return total_bytes;
   if (total_bytes == 0) return 0;
