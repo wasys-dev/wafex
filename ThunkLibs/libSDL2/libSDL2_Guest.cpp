@@ -12,6 +12,7 @@ $end_info$
 #include <cstdlib>
 #include <cstring>
 #include <errno.h>
+#include <limits>
 #include <pthread.h>
 #include <time.h>
 
@@ -120,7 +121,8 @@ SDL_Surface* SDL_GetWindowSurface(SDL_Window* window) {
   int h = 0;
   if (fexfn_pack_FEXWasmSDL2GetWindowSize(window, reinterpret_cast<uint64_t>(&w),
                                           reinterpret_cast<uint64_t>(&h)) != 0 ||
-      w <= 0 || h <= 0) {
+      w <= 0 || h <= 0 || w > std::numeric_limits<int>::max() / 4 ||
+      static_cast<size_t>(w) > std::numeric_limits<size_t>::max() / static_cast<size_t>(h) / sizeof(uint32_t)) {
     return nullptr;
   }
   MutexGuard lock(&g_guest_surfaces_mutex);
@@ -249,7 +251,16 @@ SDL_Surface* SDL_CreateRGBSurface(uint32_t flags, int width, int height, int dep
   }
   const int bpp = (depth > 0) ? depth : 32;
   const int bytes_pp = (bpp + 7) / 8;
-  const int pitch = width * (bytes_pp > 0 ? bytes_pp : 4);
+  const int effective_bpp = bytes_pp > 0 ? bytes_pp : 4;
+  if (width > std::numeric_limits<int>::max() / effective_bpp) {
+    std::free(entry);
+    return nullptr;
+  }
+  const int pitch = width * effective_bpp;
+  if (static_cast<size_t>(height) > std::numeric_limits<size_t>::max() / static_cast<size_t>(pitch)) {
+    std::free(entry);
+    return nullptr;
+  }
   entry->pixels = static_cast<uint32_t*>(
       std::calloc(static_cast<size_t>(height) * static_cast<size_t>(pitch), 1));
   if (!entry->pixels) {
@@ -326,10 +337,13 @@ int SDL_LockTexture(SDL_Texture* texture, const SDL_Rect* rect, void** pixels, i
     return -1;
   }
   const SDL_Rect target = rect ? *rect : SDL_Rect{0, 0, tw, th};
-  if (target.w <= 0 || target.h <= 0) {
+  if (target.w <= 0 || target.h <= 0 || target.w > std::numeric_limits<int>::max() / 4) {
     return -1;
   }
   const int row_pitch = target.w * 4;
+  if (static_cast<size_t>(target.h) > std::numeric_limits<size_t>::max() / static_cast<size_t>(row_pitch)) {
+    return -1;
+  }
   void* buf = std::calloc(static_cast<size_t>(target.h), static_cast<size_t>(row_pitch));
   if (!buf) {
     return -1;

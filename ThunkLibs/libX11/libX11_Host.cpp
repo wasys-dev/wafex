@@ -11,6 +11,7 @@ $end_info$
 
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 
 #include "thunkgen_host_libX11.inl"
@@ -119,9 +120,18 @@ static int fexfn_impl_libX11_fex_XPutImage(Display* display, Drawable d, GC gc, 
   if (!local_img.data || local_img.width <= 0 || local_img.height <= 0) {
     return 0;
   }
-  const int stride =
-      (local_img.bytes_per_line > 0) ? local_img.bytes_per_line : (local_img.width * 4);
-  const size_t total_bytes = static_cast<size_t>(local_img.height) * static_cast<size_t>(stride);
+  const uint64_t min_stride = static_cast<uint64_t>(local_img.width) * 4u;
+  if (local_img.bytes_per_line <= 0 &&
+      min_stride > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+    return 0;
+  }
+  const size_t stride = (local_img.bytes_per_line > 0)
+                            ? static_cast<size_t>(local_img.bytes_per_line)
+                            : static_cast<size_t>(min_stride);
+  if (static_cast<size_t>(local_img.height) > std::numeric_limits<size_t>::max() / stride) {
+    return 0;
+  }
+  const size_t total_bytes = static_cast<size_t>(local_img.height) * stride;
   auto local_pixels = AllocHostBuf<char>(total_bytes);
   if (!local_pixels ||
       !FEXWasmReadThunkArguments(local_pixels.get(), reinterpret_cast<uint64_t>(local_img.data),
