@@ -1097,7 +1097,8 @@ def validate_input_status(
                 failures.append("input_status keys=0 mouse=0, expected > 0")
     summary_dict: dict[str, object] | None = dict(kv) if kv else None
     if summary_dict is not None:
-        summary_dict["wayland_compositor_detected"] = wayland_detected
+        if wayland_detected is not None:
+            summary_dict["wayland_compositor_detected"] = wayland_detected
     elif wayland_detected is not None or profile in ("d3d11-minigame", "input-probe") or interactive:
         summary_dict = {"wayland_compositor_detected": wayland_detected}
     return (status_str or None), summary_dict

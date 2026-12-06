@@ -949,25 +949,32 @@ static void log_explorer_stage_once(unsigned bit, const char* stage) {
 
 static void process_pipe_line(const char* line, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
   const int is_explorer = (prefix && strcmp(prefix, "EXPLORER") == 0);
+  const int is_trace_explorer = (is_explorer && strstr(line, "trace:explorer:") != NULL);
+  const int is_trace_x11drv = (is_explorer && strstr(line, "trace:x11drv:") != NULL);
   if (is_explorer) {
     log_explorer_stage_once(1u << 6, "first_trace");
+    if (is_trace_x11drv) log_explorer_stage_once(1u << 8, "x11drv_init");
+  }
+  if (is_trace_explorer) {
     if (strstr(line, "manage_desktop") || strstr(line, "desktop_wnd_proc")) {
       log_explorer_stage_once(1u << 7, "desktop_create");
     }
-    if (strstr(line, "trace:x11drv:")) log_explorer_stage_once(1u << 8, "x11drv_init");
     if (strstr(line, "start_rpcss")) log_explorer_stage_once(1u << 0, "rpcss");
     if (strstr(line, "initialize_display_settings")) log_explorer_stage_once(1u << 1, "display_settings");
     if (strstr(line, "get_work_area")) log_explorer_stage_once(1u << 2, "work_area");
+    if (strstr(line, "initialize_systray") || strstr(line, "systray")) {
+      log_explorer_stage_once(1u << 9, "systray_init");
+    }
+    if (saw_work_area &&
+        (strstr(line, "get_work_area") || strstr(line, "initialize_display_settings") ||
+         strstr(line, "desktop message loop starting"))) *saw_work_area = 1;
+    if (strstr(line, "desktop message loop starting") ||
+        (saw_work_area && *saw_work_area && strstr(line, "desktop_wnd_proc"))) {
+      g_saw_desktop_msg_loop = 1;
+      log_explorer_stage_once(1u << 3, "desktop_loop");
+    }
+    if (saw_rpcss && strstr(line, "start_rpcss")) *saw_rpcss = 1;
   }
-  if (saw_work_area &&
-      (strstr(line, "get_work_area") || strstr(line, "initialize_display_settings") ||
-       strstr(line, "desktop message loop starting"))) *saw_work_area = 1;
-  if (strstr(line, "desktop message loop starting") ||
-      (saw_work_area && *saw_work_area && strstr(line, "desktop_wnd_proc"))) {
-    g_saw_desktop_msg_loop = 1;
-    if (is_explorer) log_explorer_stage_once(1u << 3, "desktop_loop");
-  }
-  if (saw_rpcss && strstr(line, "start_rpcss")) *saw_rpcss = 1;
   if (is_app) {
     g_last_app_output = time(NULL);
     if (g_swapchain_marker && strstr(line, g_swapchain_marker)) g_saw_swapchain = 1;

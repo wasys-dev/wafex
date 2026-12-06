@@ -660,18 +660,18 @@ test("dxvk-guest-runner.c logs EXPLORER_STAGE launch, first_trace, and desktop_c
   );
   assert.match(
     src,
-    /if \(is_explorer\) \{\s*log_explorer_stage_once\(1u << 6, "first_trace"\);\s*if \(strstr\(line, "manage_desktop"\) \|\| strstr\(line, "desktop_wnd_proc"\)\) \{\s*log_explorer_stage_once\(1u << 7, "desktop_create"\);\s*\}/,
+    /if \(is_explorer\) \{\s*log_explorer_stage_once\(1u << 6, "first_trace"\);[\s\S]*?if \(is_trace_explorer\) \{\s*if \(strstr\(line, "manage_desktop"\) \|\| strstr\(line, "desktop_wnd_proc"\)\) \{\s*log_explorer_stage_once\(1u << 7, "desktop_create"\);\s*\}/,
   );
 });
 
-test("dxvk-guest-runner.c assigns unique bitmasks to all 9 EXPLORER_STAGE stages and guards exp_pid < 0", () => {
+test("dxvk-guest-runner.c assigns unique bitmasks to all 10 EXPLORER_STAGE stages and guards exp_pid < 0", () => {
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   const matches = [...src.matchAll(/log_explorer_stage_once\((1u << \d+),\s*"([^"]+)"\)/g)];
-  assert.equal(matches.length, 9);
+  assert.equal(matches.length, 10);
   const bits = new Set(matches.map((m) => m[1]));
   const stages = new Set(matches.map((m) => m[2]));
-  assert.equal(bits.size, 9, "every EXPLORER_STAGE must use a distinct bit");
-  assert.equal(stages.size, 9, "every EXPLORER_STAGE name must be unique");
+  assert.equal(bits.size, 10, "every EXPLORER_STAGE must use a distinct bit");
+  assert.equal(stages.size, 10, "every EXPLORER_STAGE name must be unique");
   assert.match(src, /if \(exp_pid < 0\) \{\s*close\(exp_pipe\[0\]\);/);
 });
 
@@ -709,7 +709,7 @@ test("dxvk-guest-runner.c suppresses EXPLORER_STAGE after ready and supports opt
     /env_flag_enabled\("DXVK_EXPLORER_X11_TRACE"\) \|\| access\("\/etc\/fex-explorer-x11-trace", F_OK\) == 0/,
   );
   assert.match(src, /"-all,trace\+explorer,trace\+x11drv"/);
-  assert.match(src, /if \(strstr\(line, "trace:x11drv:"\)\) log_explorer_stage_once\(1u << 8, "x11drv_init"\);/);
+  assert.match(src, /if \(is_trace_x11drv\) log_explorer_stage_once\(1u << 8, "x11drv_init"\);/);
 });
 
 test("dxvk-guest-runner.c flushes exp_reader on explorer-exited and keeps sleep2/ready ordering invariants", () => {
@@ -721,5 +721,15 @@ test("dxvk-guest-runner.c flushes exp_reader on explorer-exited and keeps sleep2
   assert.match(
     src,
     /if \(saw_work_area \|\| \(saw_rpcss && !wait_work_area\)\) \{[\s\S]*?if \(g_saw_desktop_msg_loop\) \{[\s\S]*?reason=desktop-loop[\s\S]*?if \(explorer_is_sleeping\(\)\) \{[\s\S]*?sleep_ms >= 2000[\s\S]*?reason=sleep2[\s\S]*?if \(explorer_ready\) \{\s*log_explorer_stage_once\(1u << 4, "ready"\);/,
+  );
+});
+
+test("dxvk-guest-runner.c scopes explorer stages to trace:explorer: and logs systray_init", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /const int is_trace_explorer = \(is_explorer && strstr\(line, "trace:explorer:"\) != NULL\);/);
+  assert.match(src, /const int is_trace_x11drv = \(is_explorer && strstr\(line, "trace:x11drv:"\) != NULL\);/);
+  assert.match(
+    src,
+    /if \(strstr\(line, "initialize_systray"\) \|\| strstr\(line, "systray"\)\) \{\s*log_explorer_stage_once\(1u << 9, "systray_init"\);\s*\}/,
   );
 });

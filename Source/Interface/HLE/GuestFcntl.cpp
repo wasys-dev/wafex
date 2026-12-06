@@ -95,7 +95,7 @@ bool IsValidGuestAddressABI(std::uint64_t Address, std::size_t Size, FEXWasmGues
   if (Is32BitABI(ABI) && (Address > UINT32_MAX || Size > (std::uint64_t {1} << 32) - Address)) {
     return false;
   }
-  return Address <= UINTPTR_MAX;
+  return Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
 }
 
 bool ValidateGuestRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, std::size_t Size, std::uint32_t Protection,

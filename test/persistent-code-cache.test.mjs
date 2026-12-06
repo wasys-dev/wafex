@@ -2880,11 +2880,7 @@ test("PersistentCodeCache drainQueuedWritesForPersist chunks <= 64 ops, releases
     dbName: "persist-batch-db",
     onPersist: (batch) => {
       if (shouldThrow) throw new Error("disk full");
-      batches.push({
-        dbName: batch.dbName,
-        clear: batch.clear,
-        ops: batch.ops.map((o) => ({ hash: o.hash, op: o.op, len: o.bytes?.byteLength ?? 0 })),
-      });
+      batches.push(batch);
     },
   });
   await cache.ready;

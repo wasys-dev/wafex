@@ -221,6 +221,21 @@ int main() {
     assert(EpollSrc.find("getrlimit") == std::string::npos);
     assert(EpollSrc.find("sysconf") == std::string::npos);
     assert(EpollSrc.find("std::vector") == std::string::npos);
+
+    // 13. GuestFcntl, GuestFilePosition, and GuestFileFlags avoid heap allocations and guard address/errno edge cases.
+    const std::string FcntlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFcntl.cpp");
+    assert(FcntlSrc.find("Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address") != std::string::npos);
+    assert(FcntlSrc.find("std::malloc") == std::string::npos);
+    assert(FcntlSrc.find("std::vector") == std::string::npos);
+
+    const std::string PosSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilePosition.cpp");
+    assert(PosSrc.find("std::malloc") == std::string::npos);
+    assert(PosSrc.find("std::vector") == std::string::npos);
+
+    const std::string FlagsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileFlags.cpp");
+    assert(FlagsSrc.find("if (Duplicate == -1) {\n    return HostIoctlError();") != std::string::npos);
+    assert(FlagsSrc.find("std::malloc") == std::string::npos);
+    assert(FlagsSrc.find("std::vector") == std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

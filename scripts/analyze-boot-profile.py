@@ -3917,11 +3917,33 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
                     "intervals_ms": _build_explorer_stage_intervals(stage_dt),
                     "deltas_s": None,
                 }
-    json_split_rounds = [
-        r["startup_split"]
-        for r in rounds
-        if isinstance(r, dict) and isinstance(r.get("startup_split"), dict)
-    ]
+    json_split_rounds: list[dict[str, Any]] = []
+    for r in rounds:
+        if not isinstance(r, dict):
+            continue
+        if isinstance(r.get("startup_split"), dict):
+            json_split_rounds.append(r["startup_split"])
+        elif isinstance(r.get("console_text"), str) and r["console_text"]:
+            r_noop = None
+            r_win = None
+            for ln in r["console_text"].splitlines():
+                if m_noop := RE_SPLIT_NOOP_EXIT.search(ln):
+                    kv_n = parse_kv_fields(m_noop.group(1))
+                    if "dt_ms" in kv_n:
+                        r_noop = _safe_int(kv_n["dt_ms"], 0)
+                if m_win := RE_SPLIT_WIN_EXIT.search(ln):
+                    kv_w = parse_kv_fields(m_win.group(1))
+                    if "dt_ms" in kv_w:
+                        r_win = _safe_int(kv_w["dt_ms"], 0)
+            if r_noop is not None or r_win is not None:
+                r_pe = (r_win - r_noop) if (r_win is not None and r_noop is not None) else None
+                json_split_rounds.append({"noop_ms": r_noop, "win_ms": r_win, "pe_win_ms": r_pe})
+    if isinstance(data.get("startup_split_r2"), dict):
+        report["startup_split_r2"] = dict(data["startup_split_r2"])
+        if len(json_split_rounds) == 0 and isinstance(report.get("startup_split"), dict):
+            json_split_rounds.append(report["startup_split"])
+        if len(json_split_rounds) == 1:
+            json_split_rounds.append(report["startup_split_r2"])
     r1_r2_speedup = _build_round1_to_round2_speedup(
         report["stages"],
         json_split_rounds,
@@ -6869,8 +6891,20 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
     pe_win_ms = ss.get("pe_win_ms")
     if pe_win_ms is None and isinstance(r1_r2_sp.get("pe_win_ms"), dict):
         pe_win_ms = r1_r2_sp["pe_win_ms"].get("r1")
-    r2_win_ms = (r1_r2_sp.get("win_ms") or {}).get("r2") if isinstance(r1_r2_sp.get("win_ms"), dict) else ss.get("r2_win_ms")
-    r2_pe_win_ms = (r1_r2_sp.get("pe_win_ms") or {}).get("r2") if isinstance(r1_r2_sp.get("pe_win_ms"), dict) else ss.get("r2_pe_win_ms")
+    ss_by_round = ss.get("by_round") if isinstance(ss.get("by_round"), dict) else {}
+    ss_r2 = (
+        ss_by_round.get("round2")
+        or ss_by_round.get("2")
+        or (report.get("startup_split_r2") if isinstance(report.get("startup_split_r2"), dict) else {})
+    )
+    if not isinstance(ss_r2, dict):
+        ss_r2 = {}
+    r2_win_ms = (r1_r2_sp.get("win_ms") or {}).get("r2") if isinstance(r1_r2_sp.get("win_ms"), dict) else None
+    if r2_win_ms is None:
+        r2_win_ms = ss_r2.get("win_ms") if ss_r2.get("win_ms") is not None else ss.get("r2_win_ms")
+    r2_pe_win_ms = (r1_r2_sp.get("pe_win_ms") or {}).get("r2") if isinstance(r1_r2_sp.get("pe_win_ms"), dict) else None
+    if r2_pe_win_ms is None:
+        r2_pe_win_ms = ss_r2.get("pe_win_ms") if ss_r2.get("pe_win_ms") is not None else ss.get("r2_pe_win_ms")
     return {
         "label": label,
         "explorer_s": stages.get("explorer_s"),
@@ -6885,6 +6919,7 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
         "launch->first_trace": _interval_ms("launch", "first_trace"),
         "x11drv_init": es_dt.get("x11drv_init"),
         "desktop_create->display_settings": _interval_ms("desktop_create", "display_settings"),
+        "desktop_create->ready": _interval_ms("desktop_create", "ready"),
     }
 
 
@@ -6909,7 +6944,7 @@ def format_trend_markdown(labeled_reports: Any) -> str:
     ]
     if has_x11drv_init:
         headers.append("x11drv_init")
-    headers.append("desktop_create->display_settings")
+    headers.extend(["desktop_create->display_settings", "desktop_create->ready"])
 
     lines = [
         "## Boot Profile Trend",
@@ -6944,7 +6979,7 @@ def format_trend_markdown(labeled_reports: Any) -> str:
         ]
         if has_x11drv_init:
             cells.append(_fmt_ms(row["x11drv_init"]))
-        cells.append(_fmt_ms(row["desktop_create->display_settings"]))
+        cells.extend([_fmt_ms(row["desktop_create->display_settings"]), _fmt_ms(row["desktop_create->ready"])])
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
