@@ -32,6 +32,11 @@ RE_WINESERVER_MODE = re.compile(r"\bwineserver_mode=([A-Za-z0-9_-]+)")
 RE_CHROME_LOW_MEM = re.compile(r"\bchrome_low_mem=(true|false)\b", re.IGNORECASE)
 RE_HOST_MEM = re.compile(r"\bHOST_MEM:?\s+(.*)")
 RE_APP_EXIT = re.compile(r"\bDXVK_APP_EXIT=(-?\d+)\b.*?\belapsed=([0-9]+(?:\.[0-9]+)?)s")
+RE_RUNNER_TIMEOUT = re.compile(r"\bDXVK_RUNNER_TIMEOUT\b")
+RE_GUEST_OOM = re.compile(r"\bOut of memory(?::.*)?$", re.IGNORECASE)
+RE_GUEST_KILLED_PROC = re.compile(r"\bKilled process\s+(\d+)\s*\(([^)]+)\)(.*)$", re.IGNORECASE)
+RE_GUEST_MEMINFO_AVAIL = re.compile(r"\bMemAvailable(?::\s*|\s*=\s*)(\d+)\s*(kB|MB|MiB|B)?\b", re.IGNORECASE)
+RE_GUEST_MEMINFO_TOTAL = re.compile(r"\bMemTotal(?::\s*|\s*=\s*)(\d+)\s*(kB|MB|MiB|B)?\b", re.IGNORECASE)
 RE_DXVK_TIMING = re.compile(
     r"\bDXVK_TIMING\b.*?\bxwayland_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bexplorer_s=([0-9]+(?:\.[0-9]+)?)\b.*?\bapp_s=([0-9]+(?:\.[0-9]+)?)"
 )
@@ -793,6 +798,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     split_win_teardown_ms: int | None = None
     split_win_stages: list[dict[str, Any]] = []
     split_win_stages_round: list[dict[str, Any]] = []
+    guest_oom_lines: list[str] = []
+    guest_killed_procs: list[dict[str, Any]] = []
+    guest_mem_available_kb: list[int] = []
+    guest_mem_total_kb: int | None = None
+    seen_runner_timeout = False
     startup_split_ok: bool | None = None
     startup_split_ts_ms: int | None = None
     startup_split_noop_ms: int | None = None
@@ -992,6 +1002,37 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if m := RE_APP_EXIT.search(line):
             stages["app_exit_code"] = int(m.group(1))
             stages["app_s"] = float(m.group(2))
+        if RE_RUNNER_TIMEOUT.search(line):
+            seen_runner_timeout = True
+        if m := RE_GUEST_OOM.search(line):
+            oom_s = re.sub(r"^(?:\[\+\s*[0-9.]+s\]\s*|Round\s+\d+:\s*)+", "", line.strip())
+            if oom_s and oom_s not in guest_oom_lines:
+                guest_oom_lines.append(oom_s)
+        if m := RE_GUEST_KILLED_PROC.search(line):
+            kp_entry = {
+                "pid": int(m.group(1)),
+                "comm": m.group(2).strip(),
+                "detail": m.group(3).strip(),
+                "ts_s": ts_s,
+            }
+            if not any(x["pid"] == kp_entry["pid"] and x["comm"] == kp_entry["comm"] for x in guest_killed_procs):
+                guest_killed_procs.append(kp_entry)
+        if m := RE_GUEST_MEMINFO_TOTAL.search(line):
+            val = int(m.group(1))
+            unit = (m.group(2) or "kB").lower()
+            if unit in ("mb", "mib"):
+                val *= 1024
+            elif unit == "b":
+                val //= 1024
+            guest_mem_total_kb = val
+        if m := RE_GUEST_MEMINFO_AVAIL.search(line):
+            val = int(m.group(1))
+            unit = (m.group(2) or "kB").lower()
+            if unit in ("mb", "mib"):
+                val *= 1024
+            elif unit == "b":
+                val //= 1024
+            guest_mem_available_kb.append(val)
         if m := RE_DXVK_TIMING.search(line):
             xw_t = float(m.group(1))
             exp_t = float(m.group(2))
@@ -2571,6 +2612,48 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "by_phase": by_phase,
         }
 
+    app_rc = stages.get("app_exit_code")
+    guest_sig: int | None = None
+    if isinstance(app_rc, int) and app_rc < 0:
+        guest_sig = -app_rc
+    elif isinstance(app_rc, int) and app_rc > 128:
+        guest_sig = app_rc - 128
+
+    guest_oom_summary: dict[str, Any] | None = None
+    if (
+        guest_sig is not None
+        or guest_oom_lines
+        or guest_killed_procs
+        or guest_mem_available_kb
+        or guest_mem_total_kb is not None
+    ):
+        oom_detected = bool(guest_oom_lines or guest_killed_procs)
+        if guest_sig == 9:
+            if oom_detected:
+                oom_cls = "OOM_SIGKILL"
+            elif seen_runner_timeout:
+                oom_cls = "TIMEOUT_SIGKILL"
+            else:
+                oom_cls = "SIGKILL_NO_TIMEOUT"
+        elif guest_sig is not None:
+            oom_cls = f"SIGNAL_{guest_sig}"
+        elif oom_detected:
+            oom_cls = "OOM_DETECTED"
+        else:
+            oom_cls = "MEMINFO_ONLY"
+        guest_oom_summary = {
+            "app_exit_code": app_rc,
+            "signal": guest_sig,
+            "classification": oom_cls,
+            "runner_timeout": seen_runner_timeout,
+            "oom_detected": oom_detected,
+            "oom_lines": guest_oom_lines,
+            "killed_processes": guest_killed_procs,
+            "mem_total_kb": guest_mem_total_kb,
+            "min_mem_available_kb": min(guest_mem_available_kb) if guest_mem_available_kb else None,
+            "last_mem_available_kb": guest_mem_available_kb[-1] if guest_mem_available_kb else None,
+        }
+
     gpu_errors_counts: dict[str, int] = defaultdict(int)
     for ge_msg in _dedup_paired_raw_and_live(gpu_errors_raw_lines, gpu_errors_live_lines):
         gpu_errors_counts[ge_msg] += 1
@@ -2699,6 +2782,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "vulkan_readback": vulkan_readback_summary,
         "split_proc_samples": split_proc_samples or None,
         "split_proc_attribution": split_proc_attribution,
+        "guest_oom": guest_oom_summary,
         "gpu_present_pixel_samples": gpu_present_pixel_samples or None,
         "black_frame_diagnosis": black_frame_diag,
         "gpu_errors": gpu_errors_summary,
@@ -4168,6 +4252,24 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(
                 f"| `{comm_name}` | `{pids_str}` | {p.get('samples', 0)} | {max_st} | {el_s} | {ft_s} | {lt_s} |"
             )
+    if report.get("guest_oom"):
+        goom = report["guest_oom"]
+        lines += [
+            "",
+            "### Guest OOM / Signal-Kill Diagnostics",
+            f"- classification: `{goom.get('classification')}`, app_exit_code: `{goom.get('app_exit_code')}`, "
+            f"signal: `{goom.get('signal')}`, oom_detected: `{goom.get('oom_detected')}`, runner_timeout: `{goom.get('runner_timeout')}`",
+        ]
+        if goom.get("min_mem_available_kb") is not None or goom.get("mem_total_kb") is not None:
+            lines.append(
+                f"- guest_meminfo_kb: MemTotal=`{goom.get('mem_total_kb')}`, "
+                f"min_MemAvailable=`{goom.get('min_mem_available_kb')}`, last_MemAvailable=`{goom.get('last_mem_available_kb')}`"
+            )
+        if goom.get("killed_processes"):
+            kp_str = ", ".join(f"pid={k['pid']}({k['comm']})" for k in goom["killed_processes"])
+            lines.append(f"- killed_processes: `{kp_str}`")
+        if goom.get("oom_lines"):
+            lines.append(f"- oom_lines: `{' | '.join(goom['oom_lines'][:5])}`")
     if report.get("startup_split"):
         sp = report["startup_split"]
         lines += [

@@ -3666,6 +3666,43 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `split_win_stage_create_window_ms` | 58352ms | 12000ms | -46352 | 4.86x |", md_comp)
         self.assertIn("- split_win_stages: `load_user32=0ms, register_class=237ms, create_window=58352ms, first_msg=1069ms, before_exit=9090ms` -> `load_user32=0ms, register_class=100ms, create_window=12000ms, first_msg=500ms, before_exit=1000ms`", md_comp)
 
+    def test_guest_oom_and_signal_kill_classification(self):
+        rep_oom = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[+ 10.000s] MemTotal:        2097152 kB",
+                    "[+ 10.001s] MemAvailable:    102400 kB",
+                    "[+ 50.000s] MemAvailable:    4096 kB",
+                    "[+ 50.100s] Out of memory: Killed process 86 (wow64_probe.exe) total-vm:1800000kB, anon-rss:1700000kB",
+                    "[+ 50.101s] Killed process 86 (wow64_probe.exe) total-vm:1800000kB",
+                    "DXVK_APP_EXIT=-9 elapsed=50s",
+                ]
+            )
+        )
+        goom = rep_oom["guest_oom"]
+        self.assertEqual(goom["classification"], "OOM_SIGKILL")
+        self.assertEqual(goom["signal"], 9)
+        self.assertTrue(goom["oom_detected"])
+        self.assertFalse(goom["runner_timeout"])
+        self.assertEqual(goom["mem_total_kb"], 2097152)
+        self.assertEqual(goom["min_mem_available_kb"], 4096)
+        self.assertEqual(goom["last_mem_available_kb"], 4096)
+        self.assertEqual(goom["killed_processes"][0]["pid"], 86)
+        self.assertEqual(goom["killed_processes"][0]["comm"], "wow64_probe.exe")
+        md_oom = mod.format_markdown_report(rep_oom)
+        self.assertIn("### Guest OOM / Signal-Kill Diagnostics", md_oom)
+        self.assertIn("classification: `OOM_SIGKILL`", md_oom)
+        self.assertIn("min_MemAvailable=`4096`", md_oom)
+        self.assertIn("pid=86(wow64_probe.exe)", md_oom)
+
+        rep_to = mod.parse_boot_log_text("DXVK_RUNNER_TIMEOUT\nDXVK_APP_EXIT=-9 elapsed=1200s\n")
+        self.assertEqual(rep_to["guest_oom"]["classification"], "TIMEOUT_SIGKILL")
+        self.assertTrue(rep_to["guest_oom"]["runner_timeout"])
+
+        rep_no_to = mod.parse_boot_log_text("DXVK_APP_EXIT=-9 elapsed=513s\n")
+        self.assertEqual(rep_no_to["guest_oom"]["classification"], "SIGKILL_NO_TIMEOUT")
+        self.assertFalse(rep_no_to["guest_oom"]["oom_detected"])
+
 
 if __name__ == "__main__":
     unittest.main()

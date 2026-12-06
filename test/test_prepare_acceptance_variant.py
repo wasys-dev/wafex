@@ -953,6 +953,83 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn("WINEDLLOVERRIDES=d3d9,d3d10core,d3d11,dxgi=n;mscoree=", r2.stdout)
             self.assertIn("WINEDEBUG=-all,trace+explorer", r2.stdout)
 
+    def test_wow64_stages_minimal_dxvk_conf_unless_overridden_by_inject(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            out_img = td_p / "wow64-dxvk-conf.ext4"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--profile",
+                    "wow64-probe",
+                    "--wow64-mode",
+                    "d3d11-draw",
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertEqual(summary["dxvkConf"], "/etc/dxvk.conf")
+            self.assertIn("/etc/dxvk.conf", summary["plannedWrites"])
+
+            cat_conf = subprocess.run(
+                ["debugfs", "-R", "cat /etc/dxvk.conf", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("dxvk.numCompilerThreads = 1", cat_conf.stdout)
+            self.assertIn("d3d11.enableContextLock = False", cat_conf.stdout)
+            self.assertIn("dxvk.enableStateCache = False", cat_conf.stdout)
+
+            cat_x11 = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn('export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-/etc/dxvk.conf}"', cat_x11.stdout)
+
+            custom_conf = td_p / "custom-dxvk.conf"
+            custom_conf.write_text("dxvk.numCompilerThreads = 2\n", encoding="utf-8")
+            out_override = td_p / "wow64-dxvk-override.ext4"
+            res_ov = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_override),
+                    "--profile",
+                    "wow64-probe",
+                    "--wow64-mode",
+                    "d3d11-draw",
+                    "--inject",
+                    f"{custom_conf}:/etc/dxvk.conf",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            ov_summary = json.loads(res_ov.stdout)
+            self.assertIsNone(ov_summary["dxvkConf"])
+            cat_ov = subprocess.run(
+                ["debugfs", "-R", "cat /etc/dxvk.conf", str(out_override)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cat_ov.stdout, "dxvk.numCompilerThreads = 2\n")
+
 
 if __name__ == "__main__":
     unittest.main()

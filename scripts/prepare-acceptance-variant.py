@@ -77,6 +77,12 @@ WAYLAND_GUEST_THUNK_TARGET = "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0"
 LIBVULKAN_GUEST_TARGET = "/usr/lib/x86_64-linux-gnu/libvulkan.so.1"
 LIBVULKAN_HOST_TARGET = "/usr/local/lib/fex-emu/HostThunks/libvulkan-host.so"
 WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
+DXVK_CONF_TARGET = "/etc/dxvk.conf"
+WOW64_DXVK_CONF = (
+    "dxvk.enableStateCache = False\n"
+    "dxvk.numCompilerThreads = 1\n"
+    "d3d11.enableContextLock = False\n"
+)
 WINE_USER_REG_TARGET = "/tmp/wineprefix/user.reg"
 WINE_SYSTEM_REG_TARGET = "/tmp/wineprefix/system.reg"
 WINE_X11_READY_TARGET = "/tmp/wineprefix/.fex-x11-ready"
@@ -191,6 +197,9 @@ export WINEDEBUG="${WINEDEBUG:--all}"
 export WINE_DISABLE_BOOT="${WINE_DISABLE_BOOT:-1}"
 export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine}"
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"
+if [ -f /etc/dxvk.conf ]; then
+  export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-/etc/dxvk.conf}"
+fi
 if [ -f /etc/fonts/fonts.conf ]; then
   export FONTCONFIG_FILE="${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}"
 fi
@@ -1634,6 +1643,11 @@ def main() -> None:
             )
             injections.append((built_pe, PROFILE_DEFAULT_TARGETS[args.profile], "0100755"))
 
+        stage_wow64_dxvk_conf = bool(
+            (include_wow64 or args.profile == "wow64-probe")
+            and not any(dst_p == DXVK_CONF_TARGET for _, dst_p, _ in injections)
+        )
+
         cached_inj_bytes: int | None = None
         if args.pre_check:
             cached_inj_bytes = sum(src_p.stat().st_size if src_p.is_file() else 0 for src_p, _, _ in injections)
@@ -1647,6 +1661,7 @@ def main() -> None:
                 + (2 if fast_fontconfig else 0)
                 + (1 if fast_wine_x11 else 0)
                 + (1 if audio_alsa else 0)
+                + (1 if stage_wow64_dxvk_conf else 0)
                 + (1 if args.profile else 0)
             )
             pre_check_report = inspect_ext4_free_space(
@@ -1752,6 +1767,12 @@ def main() -> None:
                 asound_file.write_text(AUDIO_ASOUND_CONF, encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, asound_file, ASOUND_CONF_TARGET, "0100644")
+                )
+            if stage_wow64_dxvk_conf:
+                dxvk_conf_file = tmp_dir / "dxvk.conf"
+                dxvk_conf_file.write_text(WOW64_DXVK_CONF, encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, dxvk_conf_file, DXVK_CONF_TARGET, "0100644")
                 )
             has_user_reg = (
                 ext4_path_exists(out_path, WINE_USER_REG_TARGET)
@@ -1938,6 +1959,7 @@ def main() -> None:
         + (["/etc/fonts/fonts.conf"] if fast_fontconfig else [])
         + ([WINE_X11_RUN_TARGET] if fast_wine_x11 else [])
         + ([ASOUND_CONF_TARGET] if audio_alsa else [])
+        + ([DXVK_CONF_TARGET] if stage_wow64_dxvk_conf else [])
         + ([WINESERVER_WASM64_TARGET, WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
         + [dst_ext4 for _, dst_ext4 in wow64_hardlinks]
@@ -1956,6 +1978,7 @@ def main() -> None:
         "fontconfigCacheFiles": fontconfig_cache_files,
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),
+        "dxvkConf": DXVK_CONF_TARGET if stage_wow64_dxvk_conf else None,
         "appWinedebug": args.app_winedebug,
         "appTraceSpin": bool(args.app_trace_spin),
         "runnerTimeoutSec": args.runner_timeout,

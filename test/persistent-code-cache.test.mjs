@@ -1539,7 +1539,7 @@ test("createWasmModuleGcNudger backs off patience when collected=0 and skips red
   assert.deepEqual(nudgeTimes[2], [1750, 16384]);
 });
 
-test("PersistentCodeCache default 180s idleModuleEvictMs and 512 resident floor prevent mid-boot re-materialization", async () => {
+test("PersistentCodeCache default 180s idleModuleEvictMs and 2048 resident floor prevent mid-boot re-materialization", async () => {
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
   let fakeNow = 1000;
   const cache = createPersistentCodeCache({
@@ -1560,9 +1560,9 @@ test("PersistentCodeCache default 180s idleModuleEvictMs and 512 resident floor 
   assert.ok(cache.getOrCompile(firstMod) instanceof WebAssembly.Module);
   assert.equal(cache.getStats().lazyMaterializations, 0);
 
-  // Even past 180s, automatic sweep preserves resident modules up to the 512 resident floor.
+  // Even past 180s, automatic sweep preserves resident modules up to the 2048 resident floor.
   fakeNow += 200_000;
-  for (let i = 110; i < 180; i++) {
+  for (let i = 110; i < 600; i++) {
     cache.getOrCompile(makeMod(i));
   }
   assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
