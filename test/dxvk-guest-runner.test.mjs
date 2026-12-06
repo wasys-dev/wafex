@@ -541,3 +541,23 @@ test("cleanup_children_and_sockets terminates lingering wineserver (g_ws_pid) an
   assert.match(src, /g_ws_pid = -1;\s*\(void\)umount2\("\/run\/user\/0\/wine", MNT_DETACH\);/);
   assert.match(src, /if \(ws_pid > 0\) \{\s*g_ws_pid = ws_pid;/);
 });
+
+test("dxvk-guest-runner.c emits distinct EXPLORER_STAGE bitmasks and sub-second sleep2 polling without extra delay", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /if \(\(g_explorer_stage_mask & bit\) != 0 \|\| g_explorer_t0_ms < 0\) return;/);
+  const expectedStages = [
+    ["1u << 0", "rpcss"],
+    ["1u << 1", "display_settings"],
+    ["1u << 2", "work_area"],
+    ["1u << 3", "desktop_loop"],
+    ["1u << 4", "ready"],
+  ];
+  for (const [bit, stage] of expectedStages) {
+    assert.match(src, new RegExp(`log_explorer_stage_once\\(${bit},\\s*"${stage}"\\)`));
+  }
+  assert.match(
+    src,
+    /long long sleep_ms = \(long long\)\(now\.tv_sec - sleep_t0\.tv_sec\) \* 1000LL \+\s*\(long long\)\(now\.tv_nsec - sleep_t0\.tv_nsec\) \/ 1000000LL;\s*if \(sleep_ms >= 2000\)/,
+  );
+  assert.match(src, /if \(e >= 720\) \{\s*log_line\("DXVK_EXPLORER_READY=0 timeout=%ds saw_work_area=%d", e, saw_work_area\);\s*break;\s*\}\s*usleep\(20000\);/);
+});
