@@ -901,6 +901,11 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME DisplayBridgeABI COMMAND TestDisplayBridgeABI)
 
+  add_executable(TestSignalQueueDefer unittests/TestSignalQueueDefer.cpp)
+  target_include_directories(TestSignalQueueDefer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+  add_test(NAME SignalQueueDefer COMMAND TestSignalQueueDefer)
+
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
     add_executable(TestX87Scale unittests/TestX87Scale.cpp)
     target_include_directories(TestX87Scale PRIVATE
@@ -965,11 +970,6 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME SIMDControl COMMAND TestSIMDControl)
-
-    add_executable(TestSignalQueueDefer unittests/TestSignalQueueDefer.cpp)
-    target_include_directories(TestSignalQueueDefer PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    add_test(NAME SignalQueueDefer COMMAND TestSignalQueueDefer)
 
     add_executable(TestGuiBridgeSyscall
       unittests/TestGuiBridgeSyscall.cpp

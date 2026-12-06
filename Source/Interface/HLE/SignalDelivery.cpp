@@ -163,6 +163,9 @@ namespace {
   }
 
   uint64_t RestoreGuestMXCSRStickyBits(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestUContextAddress) {
+    if (GuestUContextAddress == 0 || GuestUContextAddress > std::numeric_limits<uintptr_t>::max() - sizeof(FEXCore::x86_64::ucontext_t)) {
+      ERROR_AND_DIE_FMT("The guest x86-64 ucontext address is outside its address range while restoring MXCSR sticky flags");
+    }
     FEXCore::x86_64::ucontext_t GuestUContext {};
     if (FEXWasmCopyFromUser(&GuestUContext, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestUContextAddress)),
                             sizeof(GuestUContext)) != 0) {
@@ -214,7 +217,7 @@ namespace {
     static_assert(offsetof(FEXCore::x86::ucontext_t, uc_mcontext) == 20);
     static_assert(offsetof(FEXCore::x86::mcontext_t, fpregs) == 76);
 
-    if (GuestFrameAddress > UINT32_MAX || Offset > UINT32_MAX - GuestFrameAddress ||
+    if (GuestFrameAddress == 0 || GuestFrameAddress > UINT32_MAX || Offset > UINT32_MAX - GuestFrameAddress ||
         GuestFrameAddress + Offset > UINT32_MAX - (sizeof(uint32_t) - 1)) {
       ERROR_AND_DIE_FMT("The guest i386 {} signal frame fpstate pointer is outside its address range", FrameKind);
     }
@@ -751,6 +754,12 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmBeginTemporarySyscallSign
     return 0;
   }
   auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+  if (ThreadObject == nullptr) {
+    if (OutHostMask != nullptr) {
+      *OutHostMask = GuestTempMask;
+    }
+    return 0;
+  }
   const std::uint64_t OriginalMask = ThreadObject->SignalInfo.CurrentSignalMask.Val;
   FEX::HLE::SavedSyscallSignalMask = OriginalMask;
   const std::uint64_t FilteredGuestMask = FEX::HLE::FilterGuestSignalMask(GuestTempMask);
@@ -765,8 +774,9 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmEndTemporarySyscallSignalMask(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t OriginalMask) noexcept {
   if (FEX::HLE::SavedSyscallSignalMask.has_value()) {
     if (Frame != nullptr && Frame->Thread != nullptr) {
-      auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
-      ThreadObject->SignalInfo.CurrentSignalMask.Val = OriginalMask;
+      if (auto* ThreadObject = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame)) {
+        ThreadObject->SignalInfo.CurrentSignalMask.Val = OriginalMask;
+      }
     }
     FEX::HLE::SavedSyscallSignalMask.reset();
   }

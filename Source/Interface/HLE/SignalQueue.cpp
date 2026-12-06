@@ -156,7 +156,7 @@ namespace {
 } // namespace
 
 bool SignalDelegator::IsWasmAsyncSignal(const siginfo_t* Info, int Signal) {
-  if (Info->si_code <= SI_USER) {
+  if (Info == nullptr || Info->si_code <= SI_USER) {
     // Signals explicitly sent by userspace are asynchronous even when sent
     // with tgkill or sigqueue.
     return true;
@@ -329,9 +329,13 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   auto TerminateWithDefaultDisposition = [&] {
     const bool DefaultStop = Signal == SIGTSTP || Signal == SIGTTIN || Signal == SIGTTOU;
     if (!DefaultStop) {
-      CTX->FlushAndCloseCodeMap();
+      if (CTX != nullptr) {
+        CTX->FlushAndCloseCodeMap();
+      }
       SaveTelemetry();
-      FEX::HLE::_SyscallHandler->TM.CleanupForExit();
+      if (FEX::HLE::_SyscallHandler != nullptr) {
+        FEX::HLE::_SyscallHandler->TM.CleanupForExit();
+      }
     }
 
     kernel_sigaction DefaultAction {};

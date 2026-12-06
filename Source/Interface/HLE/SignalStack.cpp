@@ -24,7 +24,7 @@ namespace {
     static_assert(std::is_trivially_copyable_v<T>);
     static_assert(sizeof(size_t) <= sizeof(uint64_t));
 
-    if (GuestContextAddress > std::numeric_limits<uint64_t>::max() - Offset) {
+    if (GuestContextAddress == 0 || GuestContextAddress > std::numeric_limits<uint64_t>::max() - Offset) {
       ERROR_AND_DIE_FMT("Guest signal context field address overflows");
     }
     const uint64_t FieldAddress = GuestContextAddress + Offset;
@@ -49,6 +49,9 @@ namespace {
 } // namespace
 
 void SignalDelegator::RestoreWasmGuestSignalStack(ThreadStateObject* Thread, uint64_t GuestContextAddress, bool IsRealtime32) {
+  if (Thread == nullptr) {
+    ERROR_AND_DIE_FMT("Cannot restore guest signal altstack without a live thread");
+  }
   ::stack_t HostStack {};
   if (IsRealtime32) {
     constexpr size_t GuestStackOffset = offsetof(RTSigFrame_i32, uc) + offsetof(FEXCore::x86::ucontext_t, uc_stack);
