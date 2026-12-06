@@ -29,6 +29,9 @@
 #include <shared_mutex>
 
 namespace FEX::HLE {
+void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept;
+void FEXWasmInvalidateHostSignalMaskCache() noexcept;
+
 namespace {
   class ScopedErrno final {
   public:
@@ -92,6 +95,7 @@ namespace {
       const int Error = errno;
       ERROR_AND_DIE_FMT("Failed to block host signals before Wasm guest-fault delivery: errno={} ({})", Error, std::strerror(Error));
     }
+    FEXWasmInvalidateHostSignalMaskCache();
     return PreviousMask;
   }
 
@@ -102,6 +106,7 @@ namespace {
       const int Error = errno;
       ERROR_AND_DIE_FMT("Failed to apply host signal mask after Wasm guest-fault delivery: errno={} ({})", Error, std::strerror(Error));
     }
+    FEXWasmNoteAppliedHostSignalMask(Mask);
   }
 
   bool IsSupportedSynchronousGuestFault(int Signal) {

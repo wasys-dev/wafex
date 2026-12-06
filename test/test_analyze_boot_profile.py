@@ -4879,6 +4879,56 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- codeCacheSummary:", md)
         self.assertIn("- saturation: entries=`1050`, maxEntries=`40960`, evictions=`0`", md)
 
+    def test_unified_explorer_stages_with_launch_code_cache_and_wow64_compare(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=launch dt_ms=0",
+                    "EXPLORER_STAGE=rpcss dt_ms=4000",
+                    "EXPLORER_STAGE=display_settings dt_ms=8000",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=11000",
+                    "EXPLORER_STAGE=ready dt_ms=12000",
+                    "WOW64_D3D11_STAGE=load_dxgi ok=1",
+                    "WOW64_D3D11_STAGE=create_swapchain dt_ms=10000",
+                    "WOW64_D3D11_STAGE=draw dt_ms=16000",
+                    "WOW64_D3D11_STAGE=present dt_ms=19000",
+                    'CODE_CACHE_STATS: {"hitRate":0.70,"misses":3000,"entries":24576,"maxEntries":32768,"evictions":258}',
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=launch dt_ms=0",
+                    "EXPLORER_STAGE=rpcss dt_ms=1500",
+                    "EXPLORER_STAGE=display_settings dt_ms=3000",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=4500",
+                    "EXPLORER_STAGE=ready dt_ms=5000",
+                    "WOW64_D3D11_STAGE=load_dxgi ok=1",
+                    "WOW64_D3D11_STAGE=create_swapchain dt_ms=4000",
+                    "WOW64_D3D11_STAGE=draw dt_ms=6000",
+                    "WOW64_D3D11_STAGE=present dt_ms=7000",
+                    'CODE_CACHE_STATS: {"hitRate":0.95,"misses":200,"entries":26000,"maxEntries":40960,"evictions":0}',
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_stage_launch_ms"]["baseline"], 0)
+        self.assertEqual(rows["explorer_stage_launch_ms"]["optimized"], 0)
+        self.assertEqual(rows["explorer_stage_ready_ms"]["delta"], -7000)
+        self.assertEqual(rows["wow64_d3d11_create_swapchain_to_draw_ms"]["delta"], -4000)
+        self.assertEqual(rows["code_cache_evictions"]["baseline"], 258)
+        self.assertEqual(rows["code_cache_evictions"]["optimized"], 0)
+
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("### Explorer Stages Comparison", md)
+        self.assertIn("| `launch` | 0ms | 0ms | +0ms | - |", md)
+        self.assertIn("| `ready` | 12000ms | 5000ms | -7000ms | 2.4x |", md)
+        self.assertIn("- code_cache: `hit_rate=0.7, misses=3000, evictions=258, packed_rebuilds=None` -> `hit_rate=0.95, misses=200, evictions=0, packed_rebuilds=None`", md)
+        self.assertIn("- wow64_d3d_stage_deltas:", md)
+        self.assertIn("- wow64_d3d11_pre_call:", md)
+
 
 if __name__ == "__main__":
     unittest.main()

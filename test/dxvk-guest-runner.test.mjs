@@ -651,3 +651,15 @@ test("dxvk-guest-runner.c closes all pipe readers on DXVK_RUNNER_TIMEOUT and esc
     /kill\(sp_pid, SIGTERM\);[\s\S]*?kill\(sp_pid, SIGKILL\);[\s\S]*?DXVK_SPLIT_TIMEOUT[\s\S]*?split_rc = 124;/,
   );
 });
+
+test("dxvk-guest-runner.c logs EXPLORER_STAGE launch, first_trace, and desktop_create milestones before display_settings", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /g_explorer_t0_ms = \(long long\)exp_t0\.tv_sec \* 1000LL \+ \(long long\)exp_t0\.tv_nsec \/ 1000000LL;\s*g_explorer_stage_mask = 0;\s*log_explorer_stage_once\(1u << 5, "launch"\);/,
+  );
+  assert.match(
+    src,
+    /if \(is_explorer\) \{\s*log_explorer_stage_once\(1u << 6, "first_trace"\);\s*if \(strstr\(line, "manage_desktop"\) \|\| strstr\(line, "desktop_wnd_proc"\)\) \{\s*log_explorer_stage_once\(1u << 7, "desktop_create"\);\s*\}/,
+  );
+});

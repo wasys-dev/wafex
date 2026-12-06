@@ -214,6 +214,25 @@ int main() {
                        "SignalTLS.cpp ScopedHostSignalMask notes OriginalMask on exit");
         }
       }
+
+      // SignalFault.cpp invalidates on BlockHostSignalsAndGetMask and notes Mask on ApplyHostSignalMask.
+      {
+        const std::string FaultPath = TestFile.substr(0, Pos) + "Source/Interface/HLE/SignalFault.cpp";
+        FILE* FaultFP = std::fopen(FaultPath.c_str(), "rb");
+        Ok &= Expect(FaultFP != nullptr, "open SignalFault.cpp");
+        if (FaultFP != nullptr) {
+          std::string FaultSrc;
+          char Buf[4096];
+          while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FaultFP)) {
+            FaultSrc.append(Buf, N);
+          }
+          std::fclose(FaultFP);
+          Ok &= Expect(FaultSrc.find("FEXWasmInvalidateHostSignalMaskCache();") != std::string::npos,
+                       "SignalFault.cpp BlockHostSignalsAndGetMask invalidates cache on entry");
+          Ok &= Expect(FaultSrc.find("FEXWasmNoteAppliedHostSignalMask(Mask);") != std::string::npos,
+                       "SignalFault.cpp ApplyHostSignalMask notes Mask on exit");
+        }
+      }
     }
   }
 
@@ -378,6 +397,18 @@ int main() {
     Ok &= Expect(!TLSCache.ShouldApplyLazy(kUsr1, kUsr1 | kUsr2, &TLSStats) &&
                    TLSStats.LazyAppliedCount == 0 && TLSStats.LazySkippedCount == 1,
                  "post-RegisterTLSState lazy sigprocmask for covered signal skips syscall");
+
+    // 14. SignalFault ApplyHostSignalMask warms SignalMaskCache with restored Mask so
+    // post-fault sigprocmask calls incur 0 redundant syscalls.
+    FEX::HLE::SignalMaskCache FaultCache {};
+    FEX::HLE::SignalMaskCacheStats FaultStats {};
+    FaultCache.Invalidate();
+    FaultCache.NoteApplied(kUsr1);
+    Ok &= Expect(!FaultCache.ShouldApplyStrict(kUsr1, &FaultStats) && FaultStats.StrictAppliedCount == 0,
+                 "post-SignalFault strict sigprocmask(Mask) skips syscall");
+    Ok &= Expect(!FaultCache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2, &FaultStats) &&
+                   FaultStats.LazyAppliedCount == 0 && FaultStats.LazySkippedCount == 1,
+                 "post-SignalFault lazy sigprocmask for covered signal skips syscall");
   }
 
   if (!Ok) {

@@ -1955,6 +1955,58 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             self.assertIn(";conhost.exe=", cat_mg_x11.stdout)
             self.assertIn('export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"', cat_mg_x11.stdout)
 
+    def test_fast_boot_sets_desktop_timeout_and_explorer_shell_ui_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("startup-split\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                '[Software\\\\Wine\\\\Drivers] 1796350525\n"Graphics"="x11"\n',
+                encoding="utf-8",
+            )
+            (seed_dir / "tmp/wineprefix/system.reg").write_text(
+                '[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003\n',
+                encoding="utf-8",
+            )
+            base_img = td_p / "base_w298.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out_img = td_p / "out_w298.ext4"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--fast-boot",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_user = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            for kv in (
+                '"HungAppTimeout"="1000"',
+                '"WaitToKillAppTimeout"="1000"',
+                '"AutoEndTasks"="1"',
+                '"SmoothScroll"="0"',
+                '"ShowInfoTip"="0"',
+            ):
+                self.assertIn(kv, cat_user.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
