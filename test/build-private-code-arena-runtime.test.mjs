@@ -2101,9 +2101,15 @@ print(patched)
   assert.equal(newPacked.count, 28000);
   assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 2);
 
-  // __fexCloseHostCodeCache must explicitly null newPacked.sharedBuffer and clear inner Maps
+  // __fexCloseHostCodeCache must explicitly null newPacked.sharedBuffer and clear inner Maps (including modMap.__hits)
+  const modMap = new Map([["h1", {}]]);
+  modMap.__hits = new Map([["h1", 3]]);
+  g.__fexCodeCacheHostCompiledModules = new Map([["db26k", modMap]]);
   g.__fexCloseHostCodeCache();
   assert.equal(newPacked.sharedBuffer, null);
+  assert.equal(modMap.size, 0);
+  assert.equal(modMap.__hits.size, 0);
   assert.equal(g.__fexCodeCacheHostPacked.size, 0);
   assert.equal(g.__fexCodeCacheHostMirror.size, 0);
+  assert.equal(g.__fexCodeCacheHostCompiledModules.size, 0);
 });
