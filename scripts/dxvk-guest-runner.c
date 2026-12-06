@@ -483,6 +483,21 @@ static int has_wineserver_socket(char* sock_out, size_t sock_out_sz, char* serve
   return 0;
 }
 
+static int has_wineserver_socket_fast(const char* expected_server_dir, unsigned uid, char* sock_out, size_t sock_out_sz,
+                                      char* server_dir_out, size_t server_dir_out_sz) {
+  if (expected_server_dir && expected_server_dir[0] != '\0') {
+    char direct_sock[1024];
+    int sn = snprintf(direct_sock, sizeof(direct_sock), "/tmp/.wine-%u/%s/socket", uid, expected_server_dir);
+    struct stat st;
+    if (sn > 0 && (size_t)sn < sizeof(direct_sock) && stat(direct_sock, &st) == 0 && S_ISSOCK(st.st_mode)) {
+      if (sock_out && sock_out_sz > 0) snprintf(sock_out, sock_out_sz, "%s", direct_sock);
+      if (server_dir_out && server_dir_out_sz > 0) snprintf(server_dir_out, server_dir_out_sz, "%s", expected_server_dir);
+      return 1;
+    }
+  }
+  return has_wineserver_socket(sock_out, sock_out_sz, server_dir_out, server_dir_out_sz);
+}
+
 static void dump_wineserver_dir_entries(const char* wine_dir) {
   DIR* wd = opendir(wine_dir);
   if (!wd) {
@@ -1377,7 +1392,7 @@ int main(void) {
     if (xwayland_s >= 30.0) {
       break;
     }
-    usleep(20000);
+    usleep(xwayland_s < 1.0 ? 5000 : 20000);
   }
   if (!xw_ready) {
     flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -1390,11 +1405,24 @@ int main(void) {
   }
 
   if (ws_pid > 0) {
+    struct stat wp_st;
+    char expected_server_dir[128] = {0};
+    unsigned uid_val = (unsigned)getuid();
+    if (stat("/tmp/wineprefix", &wp_st) == 0) {
+      snprintf(expected_server_dir, sizeof(expected_server_dir), "server-%llx-%llx",
+               (unsigned long long)wp_st.st_dev, (unsigned long long)wp_st.st_ino);
+      log_line("DXVK_WINEPREFIX_STAT dev=%llx ino=%llx uid=%u expected=%s",
+               (unsigned long long)wp_st.st_dev, (unsigned long long)wp_st.st_ino,
+               uid_val, expected_server_dir);
+    } else {
+      log_line("DXVK_WINEPREFIX_STAT errno=%d uid=%u", errno, uid_val);
+    }
     struct timespec ws_t0, ws_t1;
     clock_gettime(CLOCK_MONOTONIC, &ws_t0);
     char ws_sock_path[1024] = {0};
     char ws_server_dir[256] = {0};
-    int ws_ready = has_wineserver_socket(ws_sock_path, sizeof(ws_sock_path), ws_server_dir, sizeof(ws_server_dir));
+    int ws_ready = has_wineserver_socket_fast(expected_server_dir, uid_val, ws_sock_path, sizeof(ws_sock_path),
+                                              ws_server_dir, sizeof(ws_server_dir));
     int ws_exited = 0;
     double ws_elapsed_s = 0.0;
     while (!ws_ready) {
@@ -1411,25 +1439,15 @@ int main(void) {
       }
       clock_gettime(CLOCK_MONOTONIC, &ws_t1);
       ws_elapsed_s = (double)(ws_t1.tv_sec - ws_t0.tv_sec) + (double)(ws_t1.tv_nsec - ws_t0.tv_nsec) / 1e9;
-      if (has_wineserver_socket(ws_sock_path, sizeof(ws_sock_path), ws_server_dir, sizeof(ws_server_dir))) {
+      if (has_wineserver_socket_fast(expected_server_dir, uid_val, ws_sock_path, sizeof(ws_sock_path),
+                                     ws_server_dir, sizeof(ws_server_dir))) {
         ws_ready = 1;
         break;
       }
       if (ws_elapsed_s >= 6.0) {
         break;
       }
-      usleep(20000);
-    }
-    struct stat wp_st;
-    char expected_server_dir[128] = {0};
-    if (stat("/tmp/wineprefix", &wp_st) == 0) {
-      snprintf(expected_server_dir, sizeof(expected_server_dir), "server-%llx-%llx",
-               (unsigned long long)wp_st.st_dev, (unsigned long long)wp_st.st_ino);
-      log_line("DXVK_WINEPREFIX_STAT dev=%llx ino=%llx uid=%u expected=%s",
-               (unsigned long long)wp_st.st_dev, (unsigned long long)wp_st.st_ino,
-               (unsigned)getuid(), expected_server_dir);
-    } else {
-      log_line("DXVK_WINEPREFIX_STAT errno=%d uid=%u", errno, (unsigned)getuid());
+      usleep(ws_elapsed_s < 1.0 ? 5000 : 20000);
     }
     if (ws_ready) {
       struct timespec ws_ready_ts;

@@ -295,6 +295,34 @@ void TestWow64Compat32ModeAndIRCompile() {
   // Report clearly: Frontend.cpp:1889 rejects CS=0x23 (L=0 -> Is64BitMode=false) when CTX->Config.Is64BitMode==true.
   std::printf("TestWasm64WoW64: Frontend.cpp:1889 strict mode assert present=%d\n", HasStrictModeAssert ? 1 : 0);
   CHECK(HasStrictModeAssert);
+
+  // 6. Verify GuestThreadArea, GuestThreadSegments, and SignalTLS invariants.
+  {
+    const std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    CHECK(Pos != std::string::npos);
+    const std::string RepoRoot = TestFile.substr(0, Pos);
+
+    std::ifstream AreaIn(RepoRoot + "Source/Interface/HLE/GuestThreadArea.cpp");
+    CHECK(AreaIn.is_open());
+    const std::string AreaSrc((std::istreambuf_iterator<char>(AreaIn)), std::istreambuf_iterator<char>());
+    CHECK(AreaSrc.find("GuestRangeFits(GuestUserDesc, sizeof(Desc))") != std::string::npos);
+    CHECK(AreaSrc.find("GuestRangeFits(GuestUserDesc, sizeof(UserDesc32))") != std::string::npos);
+    CHECK(AreaSrc.find("sysconf") == std::string::npos);
+
+    std::ifstream SegIn(RepoRoot + "Source/Interface/HLE/GuestThreadSegments.cpp");
+    CHECK(SegIn.is_open());
+    const std::string SegSrc((std::istreambuf_iterator<char>(SegIn)), std::istreambuf_iterator<char>());
+    CHECK(SegSrc.find("Frame != nullptr && Thread != nullptr") != std::string::npos);
+    CHECK(SegSrc.find("sysconf") == std::string::npos);
+
+    std::ifstream TlsIn(RepoRoot + "Source/Interface/HLE/SignalTLS.cpp");
+    CHECK(TlsIn.is_open());
+    const std::string TlsSrc((std::istreambuf_iterator<char>(TlsIn)), std::istreambuf_iterator<char>());
+    CHECK(TlsSrc.find("static const size_t CachedAltStackSize = ComputeAltStackSize();") != std::string::npos);
+    CHECK(TlsSrc.find("errno = 0;") != std::string::npos);
+    CHECK(TlsSrc.find("sysconf") == std::string::npos);
+  }
 }
 } // namespace
 

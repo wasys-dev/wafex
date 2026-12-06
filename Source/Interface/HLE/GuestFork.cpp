@@ -81,6 +81,7 @@ long SetSignalMask(const std::uint64_t& Mask, std::uint64_t* PreviousMask = null
   if (PreviousMask != nullptr) {
     FlushDeferredHostSignalMask();
   }
+  errno = 0;
   const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
                                 static_cast<long>(reinterpret_cast<std::uintptr_t>(&Mask)),
                                 static_cast<long>(reinterpret_cast<std::uintptr_t>(PreviousMask)),
@@ -241,6 +242,9 @@ std::uint64_t LaunchBorrowedChild(FEXCore::Core::CpuStateFrame* Frame, std::uint
                                   bool PrivateCopy = false, std::uint64_t Flags = 0, std::uint64_t ChildTID = 0) {
   auto* Handler = _SyscallHandler;
   auto* Parent = ThreadManager::GetStateObjectFromCPUState(Frame);
+  if (Handler == nullptr || Parent == nullptr || Handler->GetSignalDelegator() == nullptr) {
+    return ErrorResult(EIO);
+  }
   if (Handler->SeccompEmulator.HasFilter(Frame)) {
     if (ShouldTraceFork()) {
       std::fprintf(stderr, "[fex-fork] LaunchBorrowedChild: seccomp filter active -> EOPNOTSUPP\n");
@@ -696,6 +700,9 @@ std::optional<std::uint64_t> TryWasmGuestFork(FEXCore::Core::CpuStateFrame* Fram
     CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_VFORK | CLONE_VM | CLONE_CLEAR_SIGHAND | CLONE_PIDFD;
 
   auto* Handler = _SyscallHandler;
+  if (Handler == nullptr) {
+    return ErrorResult(EIO);
+  }
   const bool Is64Bit = Handler->Is64BitMode();
   if (CreatePIDFD && (Flags & CLONE_PARENT_SETTID) && PIDFDAddress == Args.parent_tid) {
     return ErrorResult(EINVAL);

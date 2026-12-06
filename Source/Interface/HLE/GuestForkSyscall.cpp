@@ -78,6 +78,7 @@ int CloneWasmFork(const WasmForkStack& Stack, int (*Entry)(void*), void* Arg, bo
   }
   auto* const StackTop = static_cast<char*>(Stack.Base) + WasmForkStackSize;
   const int Flags = SIGCHLD | (SuspendParent ? CLONE_VFORK : 0);
+  errno = 0;
   if (PIDFD) {
     static_assert(sizeof(pid_t) == sizeof(int));
     return ::clone(Entry, StackTop, Flags | CLONE_PIDFD, Arg, static_cast<pid_t*>(PIDFD),
@@ -92,6 +93,7 @@ int CloneWasmSharedVFork(const WasmForkStack& Stack, int (*Entry)(void*), void* 
     return -1;
   }
   auto* const StackTop = static_cast<char*>(Stack.Base) + WasmForkStackSize;
+  errno = 0;
   return ::clone(Entry, StackTop, SIGCHLD | CLONE_VM | CLONE_VFORK, Arg);
 }
 

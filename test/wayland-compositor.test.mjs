@@ -1107,3 +1107,34 @@ test("WaylandCompositor guards 4GiB-wrapping SHM/GPU geometry, clears focus on d
 
   compositor.destroy();
 });
+
+test("WaylandCompositor commitSurface 1-callback fast path allows re-queuing and destroySurface cleans xdg/non-xdg surfaces", () => {
+  const compositor = createWaylandCompositor({});
+  const s1 = compositor.createSurface();
+  const sPlain = compositor.createSurface();
+  const x1 = compositor.getXdgSurface(s1);
+  const tl1 = compositor.getToplevel(x1);
+  assert.ok(tl1 > 0);
+
+  let fired1 = 0;
+  let fired2 = 0;
+  compositor.frame(s1, () => {
+    fired1 += 1;
+    // Re-queueing inside the 1-callback fast path must defer to the next commitSurface()
+    compositor.frame(s1, () => {
+      fired2 += 1;
+    });
+  });
+  compositor.commit(s1);
+  assert.equal(fired1, 1);
+  assert.equal(fired2, 0);
+
+  compositor.commit(s1);
+  assert.equal(fired2, 1);
+
+  compositor.destroySurface(sPlain);
+  compositor.destroySurface(s1);
+  assert.throws(() => compositor.commit(s1), /unknown wl_surface/);
+  assert.throws(() => compositor.commit(sPlain), /unknown wl_surface/);
+  compositor.destroy();
+});

@@ -577,6 +577,17 @@ int main() {
 
     const std::string AdviceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAdvice.cpp");
     assert(AdviceSrc.find("sysconf") == std::string::npos);
+
+    // 24. GuestFork, GuestForkSyscall, and GuestExec enforce null/FD < 0 guards and clear errno.
+    const std::string ForkSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFork.cpp");
+    assert(ForkSrc.find("if (Handler == nullptr) {\n    return ErrorResult(EIO);\n  }") != std::string::npos);
+    assert(ForkSrc.find("Handler == nullptr || Parent == nullptr || Handler->GetSignalDelegator() == nullptr") != std::string::npos);
+
+    const std::string ForkSysSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestForkSyscall.cpp");
+    assert(ForkSysSrc.find("errno = 0;") != std::string::npos);
+
+    assert(ExecSrc.find("OriginalFD < 0") != std::string::npos);
+    assert(ExecSrc.find("Handler == nullptr || Handler->GetCodeLoader() == nullptr") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

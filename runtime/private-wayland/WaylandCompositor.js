@@ -398,9 +398,15 @@ export function createWaylandCompositor({
     p.gpuSurface = null;
 
     if (p.callbacks.length > 0) {
-      const callbacks = p.callbacks.splice(0);
       const nowMs = Date.now() >>> 0;
-      for (const cb of callbacks) cb(nowMs);
+      if (p.callbacks.length === 1) {
+        const cb = p.callbacks[0];
+        p.callbacks.length = 0;
+        cb(nowMs);
+      } else {
+        const callbacks = p.callbacks.splice(0);
+        for (const cb of callbacks) cb(nowMs);
+      }
     }
     return { surfaceId, dispHandle: c.dispHandle, width: c.width, height: c.height };
   }
@@ -426,30 +432,40 @@ export function createWaylandCompositor({
     }
     if (seat.pointerFocus === surfaceId) seat.pointerFocus = 0;
 
-    for (const [subId, sub] of subsurfaces.entries()) {
+    for (const [subId, sub] of subsurfaces) {
       if (sub.surfaceId === surfaceId || sub.parentId === surfaceId) {
         destroySubsurface(subId);
       }
     }
-    const removedXdgIds = new Set();
-    for (const [xsId, xs] of xdgSurfaces.entries()) {
+    let removedXdgIds = null;
+    for (const [xsId, xs] of xdgSurfaces) {
       if (xs.surfaceId === surfaceId) {
+        if (!removedXdgIds) removedXdgIds = new Set();
         removedXdgIds.add(xsId);
         xdgSurfaces.delete(xsId);
       }
     }
-    for (const [tlId, tl] of toplevels.entries()) {
-      if (tl.surfaceId === surfaceId || removedXdgIds.has(tl.xdgSurfaceId)) {
-        toplevels.delete(tlId);
+    if (removedXdgIds) {
+      for (const [tlId, tl] of toplevels) {
+        if (tl.surfaceId === surfaceId || removedXdgIds.has(tl.xdgSurfaceId)) {
+          toplevels.delete(tlId);
+        }
       }
-    }
-    for (const [popId, pop] of popups.entries()) {
-      if (
-        pop.surfaceId === surfaceId ||
-        removedXdgIds.has(pop.xdgSurfaceId) ||
-        removedXdgIds.has(pop.parentXdgSurfaceId)
-      ) {
-        popups.delete(popId);
+      for (const [popId, pop] of popups) {
+        if (
+          pop.surfaceId === surfaceId ||
+          removedXdgIds.has(pop.xdgSurfaceId) ||
+          removedXdgIds.has(pop.parentXdgSurfaceId)
+        ) {
+          popups.delete(popId);
+        }
+      }
+    } else {
+      for (const [tlId, tl] of toplevels) {
+        if (tl.surfaceId === surfaceId) toplevels.delete(tlId);
+      }
+      for (const [popId, pop] of popups) {
+        if (pop.surfaceId === surfaceId) popups.delete(popId);
       }
     }
   }
