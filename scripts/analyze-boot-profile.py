@@ -20,6 +20,17 @@ RE_EXPLORER_RPCSS = re.compile(r"\bstart_rpcss\b")
 RE_EXPLORER_DISPLAY_SETTINGS = re.compile(r"\binitialize_display_settings\b")
 RE_EXPLORER_DESKTOP_LOOP = re.compile(r"\bdesktop message loop starting\b")
 RE_EXPLORER_STAGE = re.compile(r"\bEXPLORER_STAGE=([^\s]+)\s+dt_ms=(\d+)\b")
+EXPLORER_STAGE_ORDER = (
+    "launch",
+    "first_trace",
+    "rpcss",
+    "desktop_create",
+    "x11drv_init",
+    "display_settings",
+    "work_area",
+    "desktop_loop",
+    "ready",
+)
 RE_DXVK_EXPLORER_PID = re.compile(r"\bDXVK_EXPLORER_PID=(\d+)\b")
 RE_WINE_READY = re.compile(r"\bWINE_READY_OK=\d+")
 RE_WINESERVER_READY = re.compile(r"\bDXVK_WINESERVER_READY=(\d+)\b(.*)")
@@ -779,8 +790,7 @@ def _build_explorer_stage_intervals(stage_dt_ms: dict[str, int] | None) -> list[
     """Build consecutive EXPLORER_STAGE interval deltas in ms and % of ready."""
     if not isinstance(stage_dt_ms, dict):
         return None
-    canonical = ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready")
-    present = [st for st in canonical if stage_dt_ms.get(st) is not None]
+    present = [st for st in EXPLORER_STAGE_ORDER if stage_dt_ms.get(st) is not None]
     if len(present) < 2:
         return None
     ready_ms = stage_dt_ms.get("ready")
@@ -1183,6 +1193,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     explorer_first_trace_ts_s: float | None = None
     explorer_rpcss_ts_s: float | None = None
     explorer_desktop_create_ts_s: float | None = None
+    explorer_x11drv_init_ts_s: float | None = None
     explorer_display_settings_ts_s: float | None = None
     explorer_work_area_ts_s: float | None = None
     explorer_desktop_loop_ts_s: float | None = None
@@ -1230,6 +1241,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     explorer_rpcss_ts_s = ts_s
                 elif es_name == "desktop_create" and explorer_desktop_create_ts_s is None:
                     explorer_desktop_create_ts_s = ts_s
+                elif es_name == "x11drv_init" and explorer_x11drv_init_ts_s is None:
+                    explorer_x11drv_init_ts_s = ts_s
                 elif es_name == "display_settings" and explorer_display_settings_ts_s is None:
                     explorer_display_settings_ts_s = ts_s
                 elif es_name == "work_area" and explorer_work_area_ts_s is None:
@@ -3308,7 +3321,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
         explorer_stages_r1_vs_r2 = _build_stage_r1_vs_r2(
             explorer_stage_dt_ms_by_round,
-            ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready"),
+            EXPLORER_STAGE_ORDER,
         )
 
         explorer_stages_summary = {
@@ -3798,7 +3811,7 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
             report["wineserver"]["ready_ms"] = int(ws_ready_raw)
     if isinstance(data.get("explorer_stages"), dict) and not report.get("explorer_stages"):
         raw_es = data["explorer_stages"]
-        es_canonical = ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready")
+        es_canonical = EXPLORER_STAGE_ORDER
         if "stage_dt_ms" in raw_es or "deltas_s" in raw_es:
             report["explorer_stages"] = dict(raw_es)
         elif any(isinstance(v, dict) for v in raw_es.values()):
@@ -3992,7 +4005,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         ):
             if b_es.get(ek) is not None or o_es.get(ek) is not None:
                 rows.append(metric_row(metric_name, b_es.get(ek), o_es.get(ek), "s"))
-        for st_key in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready"):
+        for st_key in EXPLORER_STAGE_ORDER:
             if b_es_ms.get(st_key) is not None or o_es_ms.get(st_key) is not None:
                 rows.append(metric_row(f"explorer_stage_{st_key}_ms", b_es_ms.get(st_key), o_es_ms.get(st_key), "ms"))
 
@@ -4009,7 +4022,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     es_r12_comp: list[dict[str, Any]] = []
     if b_es_r12 or o_es_r12:
         es_r12_order: list[str] = []
-        for st_key in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready"):
+        for st_key in EXPLORER_STAGE_ORDER:
             if st_key in b_es_r12 or st_key in o_es_r12:
                 es_r12_order.append(st_key)
         for st_key in list(b_es_r12.keys()) + list(o_es_r12.keys()):
@@ -6408,11 +6421,11 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             lines.append(f"- explorer_stage_dt_ms: `{b_es_s}` -> `{o_es_s}`")
             if not (isinstance(es_r12_comp, list) and es_r12_comp):
                 es_single_order = [
-                    st for st in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready")
+                    st for st in EXPLORER_STAGE_ORDER
                     if st in b_es_dt or st in o_es_dt
                 ] + [
                     st for st in list(b_es_dt.keys()) + list(o_es_dt.keys())
-                    if st not in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready")
+                    if st not in EXPLORER_STAGE_ORDER
                 ]
                 seen_single_es: set[str] = set()
                 lines += [
