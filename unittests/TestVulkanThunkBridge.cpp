@@ -3767,6 +3767,78 @@ int main() {
     fex_vkDestroyDevice(dev13, nullptr);
   }
 
+  // Wave 283: vkCreateImageView, vkCreateDescriptorSetLayout, and vkUpdateDescriptorSets null/bounds guards.
+  {
+    VkDevice dev14 = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev14) == VK_SUCCESS && dev14 != nullptr);
+
+    VkImageCreateInfo ici{};
+    ici.imageType = 1u;
+    ici.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ici.extent = {16u, 16u, 1u};
+    ici.mipLevels = 2u;
+    ici.arrayLayers = 2u;
+    ici.samples = 1u;
+    VkImage img14 = nullptr;
+    CHECK(fex_vkCreateImage(dev14, &ici, nullptr, &img14) == VK_SUCCESS && img14 != nullptr);
+
+    VkImageViewCreateInfo ivci{};
+    ivci.image = img14;
+    ivci.viewType = 1u;
+    ivci.format = VK_FORMAT_B8G8R8A8_UNORM;
+    ivci.subresourceRange.aspectMask = 1u;
+    ivci.subresourceRange.levelCount = 0xFFFFFFFFu;
+    ivci.subresourceRange.layerCount = 0xFFFFFFFFu;
+    VkImageView iv14 = nullptr;
+    CHECK(fex_vkCreateImageView(nullptr, &ivci, nullptr, &iv14) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateImageView(dev14, nullptr, nullptr, &iv14) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateImageView(dev14, &ivci, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateImageView(dev14, &ivci, nullptr, &iv14) == VK_SUCCESS && iv14 != nullptr);
+
+    VkDescriptorSetLayoutCreateInfo dslci{};
+    VkDescriptorSetLayout dsl14 = nullptr;
+    CHECK(fex_vkCreateDescriptorSetLayout(nullptr, &dslci, nullptr, &dsl14) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateDescriptorSetLayout(dev14, nullptr, nullptr, &dsl14) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateDescriptorSetLayout(dev14, &dslci, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkCreateDescriptorSetLayout(dev14, &dslci, nullptr, &dsl14) == VK_SUCCESS && dsl14 != nullptr);
+
+    VkDescriptorPoolCreateInfo dpci{};
+    VkDescriptorPool dp14 = nullptr;
+    CHECK(fex_vkCreateDescriptorPool(dev14, &dpci, nullptr, &dp14) == VK_SUCCESS && dp14 != nullptr);
+    VkDescriptorSetAllocateInfo dsai{};
+    dsai.descriptorPool = dp14;
+    dsai.descriptorSetCount = 1u;
+    dsai.pSetLayouts = &dsl14;
+    VkDescriptorSet dset14 = nullptr;
+    CHECK(fex_vkAllocateDescriptorSets(dev14, &dsai, &dset14) == VK_SUCCESS && dset14 != nullptr);
+
+    // Null / zero-count guards must all be safe no-ops.
+    fex_vkUpdateDescriptorSets(nullptr, 1u, nullptr, 0u, nullptr);
+    fex_vkUpdateDescriptorSets(dev14, 1u, nullptr, 0u, nullptr);
+    VkWriteDescriptorSet empty_w{};
+    empty_w.dstSet = dset14;
+    empty_w.descriptorCount = 0u;
+    empty_w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    empty_w.pBufferInfo = nullptr;
+    fex_vkUpdateDescriptorSets(dev14, 1u, &empty_w, 0u, nullptr);
+
+    VkDescriptorImageInfo img_info{};
+    img_info.imageView = iv14;
+    VkWriteDescriptorSet img_w{};
+    img_w.dstSet = dset14;
+    img_w.dstBinding = 0u;
+    img_w.descriptorCount = 1u;
+    img_w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    img_w.pImageInfo = &img_info;
+    fex_vkUpdateDescriptorSets(dev14, 1u, &img_w, 0u, nullptr);
+
+    fex_vkDestroyDescriptorPool(dev14, dp14, nullptr);
+    fex_vkDestroyDescriptorSetLayout(dev14, dsl14, nullptr);
+    fex_vkDestroyImageView(dev14, iv14, nullptr);
+    fex_vkDestroyImage(dev14, img14, nullptr);
+    fex_vkDestroyDevice(dev14, nullptr);
+  }
+
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
   return 0;
