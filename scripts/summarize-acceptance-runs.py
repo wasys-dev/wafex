@@ -758,6 +758,17 @@ def extract_run_row(
         rss_peak = host_mem.get("peak_chrome_rss_mib")
         if isinstance(rss_peak, (int, float)) and not isinstance(rss_peak, bool):
             row["peak_chrome_rss_mib"] = float(rss_peak)
+        hm_after = host_mem.get("after") if isinstance(host_mem.get("after"), dict) else {}
+        hm_samples = host_mem.get("samples") if isinstance(host_mem.get("samples"), list) else []
+        r2_rss = hm_after.get("chrome_rss_mib")
+        if r2_rss is None and hm_samples and isinstance(hm_samples[-1], dict):
+            r2_rss = hm_samples[-1].get("chrome_rss_mib")
+        if r2_rss is None and isinstance(rounds, list) and len(rounds) >= 2 and isinstance(rounds[-1], dict):
+            r2_hm = rounds[-1].get("host_mem") if isinstance(rounds[-1].get("host_mem"), dict) else rounds[-1].get("hostMem")
+            if isinstance(r2_hm, dict):
+                r2_rss = r2_hm.get("chrome_rss_mib", r2_hm.get("peak_chrome_rss_mib"))
+        if isinstance(r2_rss, (int, float)) and not isinstance(r2_rss, bool):
+            row["r2_chrome_rss_mib"] = float(r2_rss)
         swap_delta = host_mem.get("swap_used_mib_delta")
         if isinstance(swap_delta, (int, float)) and not isinstance(swap_delta, bool):
             row["swap_used_mib_delta"] = float(swap_delta)
@@ -1349,7 +1360,15 @@ def _format_host_mem_cell(hm: object) -> str:
     swap_delta = hm.get("swap_used_mib_delta")
     if isinstance(swap_delta, (int, float)) and not isinstance(swap_delta, bool) and swap_str != "-":
         swap_str += f"({float(swap_delta):+.0f})"
-    return f"{rss_str}/{swap_str} MiB"
+    out = f"{rss_str}/{swap_str} MiB"
+    hm_after = hm.get("after") if isinstance(hm.get("after"), dict) else {}
+    hm_samples = hm.get("samples") if isinstance(hm.get("samples"), list) else []
+    r2_rss = hm_after.get("chrome_rss_mib")
+    if r2_rss is None and hm_samples and isinstance(hm_samples[-1], dict):
+        r2_rss = hm_samples[-1].get("chrome_rss_mib")
+    if isinstance(r2_rss, (int, float)) and not isinstance(r2_rss, bool):
+        out += f" (r2={float(r2_rss):.0f})"
+    return out
 
 
 def _format_host_hydrate_cell(hh: object) -> str:
