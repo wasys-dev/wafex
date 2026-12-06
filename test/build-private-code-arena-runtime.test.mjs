@@ -1011,6 +1011,35 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
   assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 8192"));
   assert.ok(upg.p1.includes("deletedHashes?.size || 0) >= 8192"));
 
+  // Simulate Wave 291/292 already-patched index.js with packed.count < 32768 -> upgrades idempotently
+  const upg32k = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+p_cur, _ = m.patch_compiled_index_js(stub)
+p_old = (
+    p_cur.replace("(packed.count < 4096 || packed.dirtyOps >= 4096)", "packed.count < 32768")
+    .replace("(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)", "fastPacked.count < 32768")
+)
+p1, ch1 = m.patch_compiled_index_js(p_old)
+p2, ch2 = m.patch_compiled_index_js(p1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same12": p1 == p2,
+    "hasPackedGate": "(packed.count < 4096 || packed.dirtyOps >= 4096)" in p1,
+    "hasFastPackedGate": "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in p1,
+}))
+`),
+  );
+  assert.equal(upg32k.ch1, true);
+  assert.equal(upg32k.ch2, false);
+  assert.equal(upg32k.same12, true);
+  assert.equal(upg32k.hasPackedGate, true);
+  assert.equal(upg32k.hasFastPackedGate, true);
+
   // Verify < 4096 deletes do NOT set forceRebuild or trigger packedRebuilds
   const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const seedRows = [
