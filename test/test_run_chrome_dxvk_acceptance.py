@@ -2163,6 +2163,71 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("minigame_input_delta=0px", fail_table)
         self.assertIn("minigame_pixel_change=false", fail_table)
 
+    def test_format_acceptance_table_surfaces_startup_split_metrics_and_r1_to_r2_cache_speedup(self) -> None:
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "timing": {"xwayland_s": 8.0, "explorer_s": 200.0, "app_s": 300.0},
+                        "codeCacheStats": {"hits": 200, "misses": 800, "hitRate": 0.2},
+                        "console_text": (
+                            "DXVK_TIMING xwayland_s=8.0 explorer_s=200.0 app_s=300.0\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=60000\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=240000\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                    {
+                        "round": 2,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "timing": {"xwayland_s": 4.0, "explorer_s": 50.0, "app_s": 100.0},
+                        "codeCacheStats": {"hits": 800, "misses": 200, "hitRate": 0.8},
+                        "console_text": (
+                            "DXVK_TIMING xwayland_s=4.0 explorer_s=50.0 app_s=100.0\n"
+                            "SPLIT_NOOP_EXIT status=0 dt_ms=15000\n"
+                            "SPLIT_WIN_EXIT status=0 dt_ms=80000\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                ],
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok, fails)
+        r12 = summary.get("r1_to_r2")
+        self.assertIsInstance(r12, dict)
+        self.assertEqual(r12.get("misses_speedup"), 4.0)
+        self.assertEqual(r12.get("r1_hit_rate"), 0.2)
+        self.assertEqual(r12.get("r2_hit_rate"), 0.8)
+        self.assertEqual(r12.get("hit_rate_speedup"), 4.0)
+
+        table = MOD.format_acceptance_table(summary)
+        self.assertIn("explorer_s=250.0", table)
+        self.assertIn("noop_ms=60000", table)
+        self.assertIn("win_ms=240000", table)
+        self.assertIn("pe_win_ms=180000", table)
+        self.assertIn("misses_speedup=4.0x", table)
+        self.assertIn("hit_rate_speedup=4.0x", table)
+        self.assertIn("r1_to_r2_hit_rate=0.2000->0.8000", table)
+        self.assertIn("misses=200", table)
+
 
 if __name__ == "__main__":
     unittest.main()

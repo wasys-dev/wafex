@@ -839,6 +839,35 @@ def compute_r1_to_r2_speedup(
                     and float(v2) > 0
                 ):
                     out[dst_key] = round(float(v1) / float(v2), 3)
+        cc1 = r1.get("codeCacheStats") if r1.get("codeCacheStats") is not None else r1.get("code_cache_stats")
+        cc2 = r2.get("codeCacheStats") if r2.get("codeCacheStats") is not None else r2.get("code_cache_stats")
+        if isinstance(cc1, dict) and isinstance(cc2, dict):
+            m1 = cc1.get("misses")
+            m2 = cc2.get("misses")
+            if (
+                isinstance(m1, (int, float))
+                and not isinstance(m1, bool)
+                and isinstance(m2, (int, float))
+                and not isinstance(m2, bool)
+                and float(m2) > 0
+            ):
+                out["misses_speedup"] = round(float(m1) / float(m2), 3)
+            hr1 = (
+                cc1.get("hitRate")
+                if isinstance(cc1.get("hitRate"), (int, float)) and not isinstance(cc1.get("hitRate"), bool)
+                else _compute_hit_rate(cc1)
+            )
+            hr2 = (
+                cc2.get("hitRate")
+                if isinstance(cc2.get("hitRate"), (int, float)) and not isinstance(cc2.get("hitRate"), bool)
+                else _compute_hit_rate(cc2)
+            )
+            if hr1 is not None and hr2 is not None:
+                out["r1_hit_rate"] = round(float(hr1), 4)
+                out["r2_hit_rate"] = round(float(hr2), 4)
+                out["hit_rate_delta"] = round(float(hr2) - float(hr1), 4)
+                if float(hr1) > 0:
+                    out["hit_rate_speedup"] = round(float(hr2) / float(hr1), 3)
     return out or None
 
 
@@ -1560,6 +1589,11 @@ def evaluate_acceptance(
                 str(payload.get("console_text") or ""),
                 str(payload.get("log_text") or ""),
                 *[str(rs.get("console_text") or "") for rs in round_summaries if isinstance(rs, dict)],
+                *[
+                    f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
+                    for r in (rounds if isinstance(rounds, list) else [])
+                    if isinstance(r, dict)
+                ],
             ]
         ),
         payload=payload,
@@ -1787,14 +1821,48 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         header += f" app_delta={td['app_s_delta']}s"
         if td.get("app_s_speedup") is not None:
             header += f" app_speedup={td['app_s_speedup']}x"
+    if summary.get("profile") == "startup-split":
+        timing = summary.get("timing")
+        if isinstance(timing, dict):
+            exp_s = timing.get("explorer_s")
+            if isinstance(exp_s, (int, float)) and not isinstance(exp_s, bool):
+                header += f" explorer_s={exp_s}"
+        ss = summary.get("startup_split")
+        if isinstance(ss, dict):
+            for k in ("noop_ms", "win_ms"):
+                val = ss.get(k)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    header += f" {k}={val}"
+            pe_win_ms = ss.get("pe_win_ms")
+            if not (isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool)):
+                pe_win_ms = ss.get("win_overhead_ms")
+            if not (isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool)):
+                n_v, w_v = ss.get("noop_ms"), ss.get("win_ms")
+                if (
+                    isinstance(n_v, (int, float))
+                    and not isinstance(n_v, bool)
+                    and isinstance(w_v, (int, float))
+                    and not isinstance(w_v, bool)
+                ):
+                    pe_win_ms = w_v - n_v
+            if isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool):
+                header += f" pe_win_ms={pe_win_ms}"
     r12 = summary.get("r1_to_r2")
     if isinstance(r12, dict):
-        for k in ("explorer_speedup", "app_speedup", "noop_speedup", "win_speedup"):
+        for k in ("explorer_speedup", "app_speedup", "noop_speedup", "win_speedup", "misses_speedup", "hit_rate_speedup"):
             val = r12.get(k)
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 if k == "app_speedup" and " app_speedup=" in header:
                     continue
                 header += f" {k}={val}x"
+        if (
+            summary.get("profile") == "startup-split"
+            and isinstance(r12.get("r1_hit_rate"), (int, float))
+            and not isinstance(r12.get("r1_hit_rate"), bool)
+            and isinstance(r12.get("r2_hit_rate"), (int, float))
+            and not isinstance(r12.get("r2_hit_rate"), bool)
+        ):
+            header += f" r1_to_r2_hit_rate={r12['r1_hit_rate']:.4f}->{r12['r2_hit_rate']:.4f}"
     hm = summary.get("host_mem")
     if isinstance(hm, dict):
         for key in (
@@ -1833,6 +1901,12 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             header += f" shared_mod_hits={cc_sum['sharedModuleHits']}"
         if isinstance(cc_sum.get("hitRate"), (int, float)) and not isinstance(cc_sum.get("hitRate"), bool):
             header += f" hit_rate={cc_sum['hitRate']:.4f}"
+        if (
+            summary.get("profile") == "startup-split"
+            and isinstance(cc_sum.get("misses"), int)
+            and not isinstance(cc_sum.get("misses"), bool)
+        ):
+            header += f" misses={cc_sum['misses']}"
         skip_reason = cc_sum.get("skipReason")
         if not isinstance(skip_reason, str) or not skip_reason:
             hd = cc_sum.get("hydrateDebug")
