@@ -2050,5 +2050,17 @@ test("DisplayImports guards 4GiB/NaN wraparound in clipboard, surface_present, a
   const memBytes = new Uint8Array(memory.buffer, 4096, 8);
   assert.deepEqual(Array.from(memBytes), [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
 
+  // Full-width ABGR8888 writeSurfaceRgba fast-path works for both exact-length and oversized Uint8Array
+  const exactFull = new Uint8Array(4 * 4 * 4);
+  exactFull.fill(0x5a);
+  assert.equal(disp.writeSurfaceRgba(h, exactFull, 0, 0, 4, 4), 0);
+  assert.equal(new Uint8Array(memory.buffer, 4096, 64)[63], 0x5a);
+
+  const oversized = new Uint8Array(4 * 4 * 4 + 16);
+  oversized.fill(0x7c, 0, 64);
+  assert.equal(disp.writeSurfaceRgba(h, oversized, 0, 0, 4, 4), 0);
+  assert.equal(new Uint8Array(memory.buffer, 4096, 64)[63], 0x7c);
+
   disp.retire();
+  assert.equal(disp.getSurface(h), undefined);
 });
