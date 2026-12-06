@@ -5622,6 +5622,39 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("r1_explorer_s | r1_noop_ms", md)
         self.assertIn("| 135.2s | 62000ms |", md)
 
+    def test_trend_packed_rebuilds_and_r2_chrome_rss_mib(self) -> None:
+        r_after = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 210.0},
+                "hostHydrateStats": {"packedRebuilds": 2},
+                "host_mem": {"peak_chrome_rss_mib": 2608.4, "after": {"chrome_rss_mib": 2410.5}},
+            }
+        )
+        r_samples = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 220.0},
+                "codeCacheSummary": {"packedRebuilds": 8},
+                "host_mem": {
+                    "peak_chrome_rss_mib": 9812.2,
+                    "samples": [{"round": 1, "chrome_rss_mib": 2959.7}, {"round": 2, "chrome_rss_mib": 9812.2}],
+                },
+            }
+        )
+        r_missing = mod.parse_summary_json_data({"timing": {"explorer_s": 250.0}})
+        row_a = mod.extract_trend_row("w317", r_after)
+        row_s = mod.extract_trend_row("w306", r_samples)
+        row_m = mod.extract_trend_row("w290", r_missing)
+        self.assertEqual(row_a["packed_rebuilds"], 2)
+        self.assertEqual(row_a["r2_chrome_rss_mib"], 2410.5)
+        self.assertEqual(row_s["packed_rebuilds"], 8)
+        self.assertEqual(row_s["r2_chrome_rss_mib"], 9812.2)
+        self.assertIsNone(row_m["packed_rebuilds"])
+        self.assertIsNone(row_m["r2_chrome_rss_mib"])
+        md = mod.format_trend_markdown([("w290", r_missing), ("w306", r_samples), ("w317", r_after)])
+        self.assertIn("packed_rebuilds | r2_chrome_rss_mib", md)
+        self.assertIn("| 8 | 9812.2MiB |", md)
+        self.assertIn("| 2 | 2410.5MiB |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
