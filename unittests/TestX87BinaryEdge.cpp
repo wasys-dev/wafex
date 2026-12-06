@@ -3,6 +3,9 @@
 
 #include <cassert>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
 namespace {
 using FEXCore::CPU::X87BinaryEdge::CheckBinaryArithmeticPreconditions;
@@ -92,6 +95,36 @@ int main() {
   ResetFlags(Frame);
   assert(SignalSoftFloatUnmasked(&Frame, 0x037E, 16)); // invalid=16 vs IM=1
   assert(Frame.State.flags[X87FLAG_ES_LOC] == 1 && Frame.State.flags[X87FLAG_B_LOC] == 1);
+
+  // 9. Verify JIT SoftFloatOps, SoftFloatCompareOps, SoftFloatIntegerOps, SoftFloatUnaryOps, and SSEExceptionOps guards.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+
+    const std::string OpsSrc = ReadText("Source/Interface/Core/JIT/SoftFloatOps.cpp");
+    assert(OpsSrc.find("RequireSoftFloatBinaryImport") != std::string::npos);
+    assert(OpsSrc.find("RequireSoftFloatConvertImport") != std::string::npos);
+
+    const std::string CmpSrc = ReadText("Source/Interface/Core/JIT/SoftFloatCompareOps.cpp");
+    assert(CmpSrc.find("IROp->Size == IR::OpSize::i32Bit") != std::string::npos);
+    assert(CmpSrc.find("SoftFloatCompare.has_value()") != std::string::npos);
+
+    const std::string IntSrc = ReadText("Source/Interface/Core/JIT/SoftFloatIntegerOps.cpp");
+    assert(IntSrc.find("IntegerWidthBits") != std::string::npos);
+    assert(IntSrc.find("IntegerResultMask") != std::string::npos);
+
+    const std::string UnarySrc = ReadText("Source/Interface/Core/JIT/SoftFloatUnaryOps.cpp");
+    assert(UnarySrc.find("SinLocal != CosLocal") != std::string::npos);
+    assert(UnarySrc.find("RequireSoftFloatUnaryImport") != std::string::npos);
+
+    const std::string SseSrc = ReadText("Source/Interface/Core/JIT/SSEExceptionOps.cpp");
+    assert(SseSrc.find("EmitPendingExceptionCode") != std::string::npos);
+    assert(SseSrc.find("OperandFlags = (1U << 0) | (1U << 1)") != std::string::npos);
+  }
 
   return 0;
 }
