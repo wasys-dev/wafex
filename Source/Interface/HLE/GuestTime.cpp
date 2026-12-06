@@ -129,7 +129,11 @@ FEXWasmGuestClockGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock
     const int Error = errno;
     return ErrorResult(Error);
   }
-  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 4'000'000ULL);
+  const timespec* MonotonicNow =
+    (static_cast<clockid_t>(Clock) == CLOCK_MONOTONIC || static_cast<clockid_t>(Clock) == CLOCK_MONOTONIC_COARSE)
+      ? &HostTime
+      : nullptr;
+  FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, 4'000'000ULL, MonotonicNow);
   return CopyTimeStructToGuest(Output, &HostTime, sizeof(HostTime));
 }
 

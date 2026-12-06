@@ -141,7 +141,11 @@ FEXWasmGuestFsopen64(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestFil
   using NameAllocation = std::unique_ptr<char, decltype(&std::free)>;
   NameAllocation NonTerminatedName {nullptr, &std::free};
   if (NameResult == GuestStringResult::TooLong) {
-    const long HostPageSize = ::sysconf(_SC_PAGESIZE);
+    static const long CachedHostPageSize = []() noexcept -> long {
+      const long Value = ::sysconf(_SC_PAGESIZE);
+      return Value > 0 ? Value : 0;
+    }();
+    const long HostPageSize = CachedHostPageSize > 0 ? CachedHostPageSize : ::sysconf(_SC_PAGESIZE);
     if (HostPageSize > 0 && static_cast<unsigned long>(HostPageSize) <= std::numeric_limits<std::size_t>::max()) {
       const std::size_t BufferSize = std::max<std::size_t>(X86GuestStringLimit, static_cast<std::size_t>(HostPageSize));
       NonTerminatedName.reset(static_cast<char*>(std::malloc(BufferSize)));

@@ -2107,6 +2107,52 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             self.assertEqual(cat_trace.stdout, "1\n")
 
+    def test_wayland_guest_thunk_auto_wave_tiebreak_and_omitted_default(self) -> None:
+        import importlib.util
+        import os
+
+        spec = importlib.util.spec_from_file_location("prep_var_thunk_w306", SCRIPT_PATH)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            swarm_tmp = td_p / ".swarm-tmp"
+            swarm_tmp.mkdir()
+            repo_root = td_p / "repo"
+            repo_root.mkdir()
+
+            w99 = swarm_tmp / "libwayland-client.so.w99"
+            w300 = swarm_tmp / "libwayland-client.so.w300"
+            w99.write_bytes(b"\x7fELF" + b"\x00" * 60)
+            w300.write_bytes(b"\x7fELF" + b"\x01" * 60)
+            os.utime(w99, (5000, 5000))
+            os.utime(w300, (5000, 5000))
+
+            # Equal mtimes: numeric wave 300 beats lexicographical "w99" > "w300"
+            self.assertEqual(mod.resolve_wayland_guest_thunk_auto(repo_root), w300.resolve())
+
+            # Omitted --wayland-guest-thunk remains None in summary
+            base_img = _create_base_ext4(td_p)
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(td_p / "out_omitted.ext4"),
+                    "--fast-boot",
+                    "--dry-run",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertIsNone(summary.get("waylandGuestThunk"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -553,7 +553,7 @@ def resolve_wayland_guest_thunk_auto(repo_root: Path) -> Path:
         if resolved not in search_dirs:
             search_dirs.append(resolved)
 
-    candidates: list[tuple[float, str, Path]] = []
+    candidates: list[tuple[float, int, str, Path]] = []
     for base_dir in search_dirs:
         if not base_dir.is_dir():
             continue
@@ -563,7 +563,9 @@ def resolve_wayland_guest_thunk_auto(repo_root: Path) -> Path:
             try:
                 resolved_entry = entry.resolve(strict=True)
                 validate_elf_shared_object(resolved_entry, "--wayland-guest-thunk")
-                candidates.append((resolved_entry.stat().st_mtime, str(resolved_entry), resolved_entry))
+                m_wave = re.search(r"\.w(\d+)", entry.name)
+                wave_num = int(m_wave.group(1)) if m_wave else -1
+                candidates.append((resolved_entry.stat().st_mtime, wave_num, str(resolved_entry), resolved_entry))
             except (OSError, ValueError):
                 continue
 
@@ -571,8 +573,8 @@ def resolve_wayland_guest_thunk_auto(repo_root: Path) -> Path:
         raise FileNotFoundError(
             "Could not auto-locate a valid libwayland-client.so.w* ELF shared object under .swarm-tmp"
         )
-    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return candidates[0][2]
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return candidates[0][3]
 
 
 def resolve_wow64_debs_auto(repo_root: Path) -> list[Path]:

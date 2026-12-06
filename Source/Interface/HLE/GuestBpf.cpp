@@ -496,6 +496,14 @@ TailCheckResult CheckGuestTailZero(FEXCore::Core::CpuStateFrame* Frame, std::uin
   }
 }
 
+long CachedHostPageSize() noexcept {
+  static const long CachedPageSize = []() noexcept -> long {
+    const long Value = ::sysconf(_SC_PAGESIZE);
+    return Value > 0 ? Value : 0;
+  }();
+  return CachedPageSize > 0 ? CachedPageSize : ::sysconf(_SC_PAGESIZE);
+}
+
 struct CapturedAttribute {
   OwnedBuffer Storage;
   std::uint32_t Size {};
@@ -504,7 +512,7 @@ struct CapturedAttribute {
 
 long CaptureAttribute(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Command, std::uint64_t GuestAddress,
                      std::uint32_t AttrSize, std::uint32_t GuestWordBits, CapturedAttribute& Captured) noexcept {
-  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  const long PageSize = CachedHostPageSize();
   if (PageSize <= 0) {
     return -EIO;
   }
@@ -958,7 +966,7 @@ long HandleProgramTestRun(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
     return RawBpf(BPF_PROG_TEST_RUN, Captured.Storage.Get(), Captured.Size);
   }
 
-  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  const long PageSize = CachedHostPageSize();
   if (PageSize <= 0) {
     return -EIO;
   }
@@ -1281,7 +1289,7 @@ long HandleProgramGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
   const std::uint32_t RequestedInfoLength = OriginalAttribute.info.info_len;
   Captured.Attribute->info.bpf_fd = static_cast<std::uint32_t>(ProgramFD);
 
-  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  const long PageSize = CachedHostPageSize();
   if (PageSize <= 0) {
     return -EIO;
   }
@@ -1471,7 +1479,7 @@ long HandleBTFGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAt
   const std::uint32_t RequestedInfoLength = OriginalAttribute.info.info_len;
   Captured.Attribute->info.bpf_fd = static_cast<std::uint32_t>(BTFFD);
 
-  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  const long PageSize = CachedHostPageSize();
   if (PageSize <= 0) {
     return -EIO;
   }
@@ -1689,7 +1697,7 @@ long HandleObjectGetInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   const std::uint32_t RequestedInfoLength = OriginalAttribute.info.info_len;
   Captured.Attribute->info.bpf_fd = static_cast<std::uint32_t>(DuplicatedFD);
 
-  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  const long PageSize = CachedHostPageSize();
   if (PageSize <= 0) {
     return -EIO;
   }

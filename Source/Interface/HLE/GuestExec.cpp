@@ -217,7 +217,11 @@ int BuildHostPointerVector(const std::vector<std::size_t>& StringOffsets, const 
 
 int GetHostArgMax(std::uint64_t& ArgMax) noexcept {
   errno = 0;
-  const long Result = ::sysconf(_SC_ARG_MAX);
+  static const long CachedArgMax = []() noexcept -> long {
+    const long Value = ::sysconf(_SC_ARG_MAX);
+    return Value > 0 ? Value : 0;
+  }();
+  const long Result = CachedArgMax > 0 ? CachedArgMax : ::sysconf(_SC_ARG_MAX);
   if (Result < 0) {
     if (errno != 0) {
       return errno;

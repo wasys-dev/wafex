@@ -524,6 +524,23 @@ int main() {
     assert(PosSrc.find("sizeof(off_t) == sizeof(std::int64_t)") != std::string::npos);
     assert(PosSrc.find("if (Frame == nullptr)") != std::string::npos);
     assert(PosSrc.find("FEXWasmCopyToUser") != std::string::npos);
+
+    // 21. Remaining HLE sysconf(_SC_PAGESIZE / _SC_ARG_MAX) sites cache valid results.
+    const std::string FsCtxSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFilesystemContext.cpp");
+    assert(FsCtxSrc.find("static const long CachedHostPageSize =") != std::string::npos);
+
+    const std::string BpfSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestBpf.cpp");
+    assert(BpfSrc.find("long CachedHostPageSize() noexcept") != std::string::npos);
+    assert(BpfSrc.find("const long PageSize = CachedHostPageSize();") != std::string::npos);
+
+    const std::string LandlockSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestLandlock.cpp");
+    assert(LandlockSrc.find("static const long CachedPageSize =") != std::string::npos);
+
+    const std::string MountSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestLegacyMount.cpp");
+    assert(MountSrc.find("static const long CachedPageSize =") != std::string::npos);
+
+    const std::string ExecSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestExec.cpp");
+    assert(ExecSrc.find("static const long CachedArgMax =") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.
