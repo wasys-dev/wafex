@@ -4081,6 +4081,26 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rows["wow64_draw_ms"]["baseline"], 80000)
         self.assertEqual(rows["wow64_draw_ms"]["optimized"], 30000)
 
+    def test_round1_to_round2_evictions_and_lazy_materialize_ms(self):
+        cc_stats = [
+            {"workerId": "w1", "round": 1, "phase": "live", "hits": 100, "misses": 900, "hydratedEntries": 400, "evictions": 500, "lazyMaterializeMs": 8000.0},
+            {"workerId": "w1", "round": 2, "phase": "live", "hits": 950, "misses": 50, "hydratedEntries": 24000, "evictions": 25, "lazyMaterializeMs": 1000.0},
+        ]
+        rep = mod.parse_boot_log_text(f"CODE_CACHE_STATS: {json.dumps(cc_stats)}")
+        sp = rep["round1_to_round2_speedup"]
+        self.assertEqual(sp["code_cache_evictions"]["r1"], 500)
+        self.assertEqual(sp["code_cache_evictions"]["r2"], 25)
+        self.assertEqual(sp["code_cache_evictions"]["delta"], -475)
+        self.assertEqual(sp["code_cache_evictions"]["speedup"], 20.0)
+        self.assertEqual(sp["lazy_materialize_ms"]["r1"], 8000.0)
+        self.assertEqual(sp["lazy_materialize_ms"]["r2"], 1000.0)
+        self.assertEqual(sp["lazy_materialize_ms"]["delta"], -7000.0)
+        self.assertEqual(sp["lazy_materialize_ms"]["speedup"], 8.0)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("| `code_cache_evictions` | 500 | 25 | -475 | 20.0x |", md)
+        self.assertIn("| `lazy_materialize_ms` | 8000.0ms | 1000.0ms | -7000.0000 | 8.0x |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
