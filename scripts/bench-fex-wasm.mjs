@@ -342,7 +342,7 @@ async function benchNagaSpirvBridge() {
   const bytes = new Uint8Array(words.buffer);
   let naga = null;
   const nagaWasmPath = process.env.NAGA_SPV_WGSL_WASM;
-  if (nagaWasmPath && fs.existsSync(nagaWasmPath)) {
+  if (nagaWasmPath && fs.existsSync(nagaWasmPath) && fs.statSync(nagaWasmPath).isFile()) {
     naga = await createNagaSpirvCompiler(fs.readFileSync(nagaWasmPath));
   }
   const iterations = 500;

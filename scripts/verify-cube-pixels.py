@@ -136,9 +136,14 @@ def load_xwd_rgb(data: bytes):
     ncolors = fields[19]
     offset = header_size + ncolors * 12
     step = bpp // 8
-    if step not in (3, 4):
+    if bpp not in (24, 32):
         raise ValueError(f"unsupported XWD bpp={bpp}")
-    if width <= 0 or height <= 0 or bytes_per_line < width * step or offset + height * bytes_per_line > len(data):
+    if (
+        width <= 0
+        or height <= 0
+        or bytes_per_line < width * step
+        or offset + (height - 1) * bytes_per_line + width * step > len(data)
+    ):
         raise ValueError("truncated or invalid XWD pixel data")
     pixels = bytearray(width * height * 3)
     for y in range(height):
