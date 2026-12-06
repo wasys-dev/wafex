@@ -178,6 +178,8 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(DispSrc.find("CallbackReturnAddress32 = static_cast<uint32_t>(CallbackReturnAddress);") != std::string::npos);
     CHECK(DispSrc.find("FEX::HLE::FEXWasmCodeCacheKey(Frame, ProcessIs64Bit, RIP);") != std::string::npos);
     CHECK(DispSrc.find("FEX::HLE::TryPrepareWasmThreadExit(Frame, static_cast<int>(Status))") != std::string::npos);
+    CHECK(DispSrc.find("Mode == DispatchMode::SignalHandler || Mode == DispatchMode::Callback") != std::string::npos);
+    CHECK(DispSrc.find("if (Mode == DispatchMode::Normal && Frame->WasmSignalHandlerDepth == 0)") != std::string::npos);
 
     std::ifstream TidIn(RepoRoot + "Source/Interface/HLE/GuestThreadTID.cpp");
     CHECK(TidIn.is_open());
