@@ -550,6 +550,8 @@ export async function createOpfsBlockDevice(options = {}) {
   let skippedFlushes = 0;
   let dirtySinceFlush = false;
   let coalesceScratch = null;
+  let coalesceScratchLen = 0;
+  let coalesceScratchView = null;
   let bytesRead = 0;
   let bytesWritten = 0;
 
@@ -558,10 +560,17 @@ export async function createOpfsBlockDevice(options = {}) {
       let nextCap = coalesceScratch ? coalesceScratch.byteLength : Math.max(pageSize * 2, 65536);
       while (nextCap < byteLength) nextCap *= 2;
       coalesceScratch = new Uint8Array(nextCap);
+      coalesceScratchLen = 0;
+      coalesceScratchView = null;
     }
-    return byteLength === coalesceScratch.byteLength
-      ? coalesceScratch
-      : coalesceScratch.subarray(0, byteLength);
+    if (byteLength === coalesceScratch.byteLength) {
+      return coalesceScratch;
+    }
+    if (coalesceScratchLen !== byteLength || !coalesceScratchView) {
+      coalesceScratchLen = byteLength;
+      coalesceScratchView = coalesceScratch.subarray(0, byteLength);
+    }
+    return coalesceScratchView;
   }
 
   function ensureOpen() {
