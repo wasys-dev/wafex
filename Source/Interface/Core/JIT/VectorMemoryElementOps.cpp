@@ -148,6 +148,7 @@ namespace {
 } // namespace
 
 void EmitVectorMemoryElement(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 VectorMemoryElement received null IR op");
   const uint32_t RegisterWidth = RegisterBitWidth(IROp->Size, "VectorMemoryElement");
   const uint32_t ElementWidth = ElementBitWidth(IROp->ElementSize, "VectorMemoryElement");
   Require(RegisterWidth % ElementWidth == 0, "Wasm64 VectorMemoryElement element size does not divide the vector size");
@@ -167,18 +168,21 @@ void EmitVectorMemoryElement(LoweringContext& Context, IR::Ref CodeNode, const I
     const char* Operation;
     if (IROp->Op == IR::IROps::OP_VLOADVECTORELEMENT) {
       const auto* Op = Context.IR.GetOp<IR::IROp_VLoadVectorElement>(CodeNode);
+      Require(Op != nullptr, "Wasm64 VLoadVectorElement missing payload");
       DstSrc = Op->DstSrc;
       Addr = Op->Addr;
       Index = Op->Index;
       Operation = "VLoadVectorElement";
     } else if (IROp->Op == IR::IROps::OP_WASMVLOADVECTORELEMENT) {
       const auto* Op = Context.IR.GetOp<IR::IROp_WasmVLoadVectorElement>(CodeNode);
+      Require(Op != nullptr, "Wasm64 WasmVLoadVectorElement missing payload");
       DstSrc = Op->DstSrc;
       Addr = Op->Addr;
       Index = Op->Index;
       Operation = "WasmVLoadVectorElement";
     } else {
       const auto* Op = Context.IR.GetOp<IR::IROp_WasmVLoadContextElement>(CodeNode);
+      Require(Op != nullptr, "Wasm64 WasmVLoadContextElement missing payload");
       DstSrc = Op->DstSrc;
       Index = Op->Lane;
       ContextIndex = Op->ContextIndex;
@@ -233,6 +237,7 @@ void EmitVectorMemoryElement(LoweringContext& Context, IR::Ref CodeNode, const I
   }
   case IR::IROps::OP_VSTOREVECTORELEMENT: {
     const auto* Op = Context.IR.GetOp<IR::IROp_VStoreVectorElement>(CodeNode);
+    Require(Op != nullptr, "Wasm64 VStoreVectorElement missing payload");
     const uint32_t SourceWidth = FPRValueBitWidth(Context.IR, Op->Value, RegisterWidth, "VStoreVectorElement");
     Require(Op->Index < LaneCount, "Wasm64 VStoreVectorElement index {} exceeds {}-lane source", Op->Index, LaneCount);
     Require((static_cast<uint32_t>(Op->Index) + 1) * ElementBytes <= SourceWidth / 8,

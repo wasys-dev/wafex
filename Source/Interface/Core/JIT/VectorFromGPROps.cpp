@@ -20,10 +20,12 @@ namespace {
 } // namespace
 
 void EmitVectorFromGPR(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 VLoadTwoGPRs received null IR op");
   Require(IROp->Size == IR::OpSize::i128Bit && IROp->ElementSize == IR::OpSize::i64Bit, "Wasm64 VLoadTwoGPRs requires a 128-bit result "
                                                                                         "made from two 64-bit GPRs");
 
   const auto* Op = Context.IR.GetOp<IR::IROp_VLoadTwoGPRs>(CodeNode);
+  Require(Op != nullptr, "Wasm64 VLoadTwoGPRs missing payload");
   auto& Function = Context.Function;
 
   // Keep both inputs local/stack values until both lanes have been assembled;

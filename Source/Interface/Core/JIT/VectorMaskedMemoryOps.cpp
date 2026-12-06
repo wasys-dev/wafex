@@ -112,6 +112,7 @@ namespace {
 } // namespace
 
 void EmitVectorMaskedMemory(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 masked vector memory received null IR op");
   Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 masked vector memory supports only 128-bit vectors");
   Require(IROp->ElementSize == IR::OpSize::i32Bit || IROp->ElementSize == IR::OpSize::i64Bit, "Wasm64 masked vector memory supports only "
                                                                                               "32/64-bit lanes");
@@ -122,16 +123,19 @@ void EmitVectorMaskedMemory(LoweringContext& Context, IR::Ref CodeNode, const IR
   switch (IROp->Op) {
   case IR::IROps::OP_VLOADVECTORMASKED: {
     const auto* Op = Context.IR.GetOp<IR::IROp_VLoadVectorMasked>(CodeNode);
+    Require(Op != nullptr, "Wasm64 VLoadVectorMasked missing payload");
     EmitMaskedVectorLoad(Context, CodeNode, IROp, Op->Mask, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale);
     return;
   }
   case IR::IROps::OP_WASMLOADVECTORMASKED: {
     const auto* Op = Context.IR.GetOp<IR::IROp_WasmLoadVectorMasked>(CodeNode);
+    Require(Op != nullptr, "Wasm64 WasmLoadVectorMasked missing payload");
     EmitMaskedVectorLoad(Context, CodeNode, IROp, Op->Mask, Op->Addr, Op->Offset, Op->OffsetType, Op->OffsetScale);
     return;
   }
   case IR::IROps::OP_VSTOREVECTORMASKED: {
     const auto* Op = Context.IR.GetOp<IR::IROp_VStoreVectorMasked>(CodeNode);
+    Require(Op != nullptr, "Wasm64 VStoreVectorMasked missing payload");
     VectorSourceBitWidth(Context.IR, Op->Mask, "VStoreVectorMasked", "mask");
     VectorSourceBitWidth(Context.IR, Op->Data, "VStoreVectorMasked", "data");
 

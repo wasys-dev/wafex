@@ -34,9 +34,11 @@ namespace {
 } // namespace
 
 void EmitVectorMemoryTransfer(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 vector memory-transfer received null IR op");
   switch (IROp->Op) {
   case IR::IROps::OP_VLOADNONTEMPORAL: {
     const auto* Op = Context.IR.GetOp<IR::IROp_VLoadNonTemporal>(CodeNode);
+    Require(Op != nullptr, "Wasm64 VLoadNonTemporal missing payload");
     Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 VLoadNonTemporal currently supports only 128-bit vectors");
     RequireGPRAddress(Context.IR, Op->Addr, "VLoadNonTemporal");
 

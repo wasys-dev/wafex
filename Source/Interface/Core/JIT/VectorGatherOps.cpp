@@ -259,9 +259,11 @@ namespace {
 } // namespace
 
 void EmitVectorGather(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 vector gather received null IR op");
   switch (IROp->Op) {
   case IR::IROps::OP_WASMGATHERBEGIN: {
     const auto* Op = Context.IR.GetOp<IR::IROp_WasmGatherBegin>(CodeNode);
+    Require(Op != nullptr, "Wasm64 WasmGatherBegin missing payload");
     const uint32_t VectorBits = IR::OpSizeAsBits(Op->RegisterSize);
     const uint32_t ElementBits = IR::OpSizeAsBits(Op->ElementSize);
     const uint32_t IndexBits = IR::OpSizeAsBits(Op->VectorIndexElementSize);
@@ -289,18 +291,21 @@ void EmitVectorGather(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp
   case IR::IROps::OP_WASMGATHEREND: return;
   case IR::IROps::OP_VLOADVECTORGATHERMASKED: {
     const auto* Op = Context.IR.GetOp<IR::IROp_VLoadVectorGatherMasked>(CodeNode);
+    Require(Op != nullptr, "Wasm64 VLoadVectorGatherMasked missing payload");
     EmitGather(Context, CodeNode, IROp, Op->Incoming, Op->Mask, Op->AddrBase, Op->VectorIndexLow, Op->VectorIndexHigh,
                Op->VectorIndexElementSize, Op->OffsetScale, Op->DataElementOffsetStart, Op->IndexElementOffsetStart, Op->AddrSize, false);
     return;
   }
   case IR::IROps::OP_VLOADVECTORGATHERMASKEDQPS: {
     const auto* Op = Context.IR.GetOp<IR::IROp_VLoadVectorGatherMaskedQPS>(CodeNode);
+    Require(Op != nullptr, "Wasm64 VLoadVectorGatherMaskedQPS missing payload");
     EmitGather(Context, CodeNode, IROp, Op->Incoming, Op->MaskReg, Op->AddrBase, Op->VectorIndexLow, Op->VectorIndexHigh,
                IR::OpSize::i64Bit, Op->OffsetScale, 0, 0, Op->AddrSize, true);
     return;
   }
   case IR::IROps::OP_WASMVLOADVECTORGATHERMASKED: {
     const auto* Op = Context.IR.GetOp<IR::IROp_WasmVLoadVectorGatherMasked>(CodeNode);
+    Require(Op != nullptr, "Wasm64 WasmVLoadVectorGatherMasked missing payload");
     EmitGather(Context, CodeNode, IROp, Op->Incoming, Op->Mask, Op->AddrBase, Op->VectorIndexLow, Op->VectorIndexHigh,
                Op->VectorIndexElementSize, Op->OffsetScale, Op->DataElementOffsetStart, Op->IndexElementOffsetStart, Op->AddrSize, false,
                true, Op->DestFrameOffset, Op->MaskFrameOffset, Op->GlobalDataLaneBase);
@@ -308,6 +313,7 @@ void EmitVectorGather(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp
   }
   case IR::IROps::OP_WASMVLOADVECTORGATHERMASKEDQPS: {
     const auto* Op = Context.IR.GetOp<IR::IROp_WasmVLoadVectorGatherMaskedQPS>(CodeNode);
+    Require(Op != nullptr, "Wasm64 WasmVLoadVectorGatherMaskedQPS missing payload");
     EmitGather(Context, CodeNode, IROp, Op->Incoming, Op->MaskReg, Op->AddrBase, Op->VectorIndexLow, Op->VectorIndexHigh,
                IR::OpSize::i64Bit, Op->OffsetScale, 0, 0, Op->AddrSize, true, true, Op->DestFrameOffset, Op->MaskFrameOffset,
                Op->GlobalDataLaneBase);

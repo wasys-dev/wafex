@@ -9,8 +9,10 @@
 
 namespace FEXCore::CPU::Wasm64 {
 void EmitIndexedVectorConstant(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 indexed vector constant received null IR op");
   Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 indexed vector constants currently support only 128-bit results");
   const auto* Op = Context.IR.GetOp<IR::IROp_LoadNamedVectorIndexedConstant>(CodeNode);
+  Require(Op != nullptr, "Wasm64 indexed vector constant missing payload");
   const auto Table = FEXCore::CPU::CPUBackend::GetIndexedVectorConstantData(Op->Constant);
 
   const std::size_t RegisterSizeBytes = static_cast<std::uint8_t>(IROp->Size);
