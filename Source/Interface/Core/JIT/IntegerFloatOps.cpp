@@ -22,6 +22,7 @@ namespace {
 
   uint32_t VectorDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination {CodeNode};
+    Require(!Destination.IsInvalid(), "Wasm64 integer-to-float has an invalid destination register");
     Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed, "Wasm64 integer-to-float "
                                                                                                                  "destination must use an "
                                                                                                                  "allocated or fixed FPR "

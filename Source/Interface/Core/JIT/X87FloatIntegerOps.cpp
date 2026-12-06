@@ -17,6 +17,7 @@ void EmitX87FloatToInteger(LoweringContext& Context, IR::Ref CodeNode, IR::Order
   Require(Context.SystemImports->SoftFloatToInteger.has_value(), "Wasm64 reduced x87 float-to-integer has no SoftFloatToInteger import");
 
   const IR::PhysicalRegister Destination {CodeNode};
+  Require(!Destination.IsInvalid(), "Wasm64 reduced x87 float-to-integer has an invalid destination register");
   Require(Destination.AsRegClass() == IR::RegClass::GPR || Destination.AsRegClass() == IR::RegClass::GPRFixed,
           "Wasm64 reduced x87 float-to-integer result must use an allocated or fixed GPR local");
   const uint32_t DestinationLocal = LocalForRegister(Destination);
