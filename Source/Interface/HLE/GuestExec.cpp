@@ -252,7 +252,7 @@ struct ScopedExecFD {
 std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Frame, int OriginalFD, int Flags,
                                             char* const* Argv, char* const* Envp, const char* NamedGuestPath = nullptr) {
   using namespace FEX::HLE;
-  if (!(Flags & AT_EMPTY_PATH) || (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))) {
+  if (OriginalFD < 0 || !(Flags & AT_EMPTY_PATH) || (Flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))) {
     return std::nullopt;
   }
   bool AllowReadOnlyFD = false;
@@ -322,11 +322,12 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
   if ((Held.st_mode | Reopened.st_mode) & (S_ISUID | S_ISGID)) {
     return ErrorResult(EOPNOTSUPP);
   }
+  errno = 0;
   if (fgetxattr(Readable.FD, "security.capability", nullptr, 0) >= 0) {
     return ErrorResult(EOPNOTSUPP);
   }
   if (errno != ENODATA && errno != EOPNOTSUPP) {
-    return ErrorResult(errno);
+    return ErrorResult(errno != 0 ? errno : EIO);
   }
 
   std::string GuestName;
@@ -335,6 +336,9 @@ std::optional<std::uint64_t> TryExecPinnedELF(FEXCore::Core::CpuStateFrame* Fram
     return ErrorResult(Error);
   }
   auto* Handler = _SyscallHandler;
+  if (Handler == nullptr || Handler->GetCodeLoader() == nullptr) {
+    return ErrorResult(EIO);
+  }
   char ReadablePath[64];
   std::snprintf(ReadablePath, sizeof(ReadablePath), "/proc/self/fd/%d", Readable.FD);
   std::array<char, PATH_MAX> ProcLink;
