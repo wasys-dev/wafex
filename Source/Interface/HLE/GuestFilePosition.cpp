@@ -26,12 +26,16 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLLseek32(FEXCore::Co
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  const auto HostFD = std::bit_cast<std::int32_t>(FD);
+  if (HostFD < 0) {
+    return ErrorResult(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   const std::uint64_t OffsetBits = (static_cast<std::uint64_t>(OffsetHigh) << 32) | OffsetLow;
   const std::int64_t Offset = std::bit_cast<std::int64_t>(OffsetBits);
   errno = 0;
-  const off_t Result = ::lseek(std::bit_cast<std::int32_t>(FD), static_cast<off_t>(Offset), std::bit_cast<std::int32_t>(Whence));
+  const off_t Result = ::lseek(HostFD, static_cast<off_t>(Offset), std::bit_cast<std::int32_t>(Whence));
   if (Result == static_cast<off_t>(-1)) {
     const int HostError = errno;
     return ErrorResult(HostError == 0 ? EIO : HostError);
@@ -39,7 +43,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestLLseek32(FEXCore::Co
 
   const std::int64_t GuestOffset = static_cast<std::int64_t>(Result);
   void* GuestOutput = reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestResult));
-  if (FEXWasmCopyToUser(GuestOutput, &GuestOffset, sizeof(GuestOffset)) != 0) {
+  if (GuestResult == 0 || FEXWasmCopyToUser(GuestOutput, &GuestOffset, sizeof(GuestOffset)) != 0) {
     // Linux updates the open-file-description position before copying the
     // result to userspace; an EFAULT here does not roll that position back.
     return ErrorResult(EFAULT);
