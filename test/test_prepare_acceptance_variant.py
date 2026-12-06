@@ -1301,6 +1301,121 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
         self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003', updated)
         self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\CustomSvc] 1796350525\n"Start"=dword:00000002', updated)
 
+    def test_wow64_probe_d3d9_draw_include_wow64_and_wineserver_wasm64_combo(self) -> None:
+        import io
+        import tarfile
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("d3d9-triangle\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix/drive_c/windows/system32").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/system.reg").write_text(
+                '[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion] 1796350525\n"Test"="1"\n',
+                encoding="utf-8",
+            )
+            (seed_dir / "tmp/wineprefix/user.reg").write_text(
+                '[Software\\\\Wine\\\\Drivers] 1796350525\n"Graphics"="x11"\n',
+                encoding="utf-8",
+            )
+            (seed_dir / "usr/lib/wine").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "usr/lib/wine/wineserver64").write_bytes(b"\x7fELF" + b"\x00" * 60)
+            i386_dir = seed_dir / "usr/lib/x86_64-linux-gnu/wine/i386-windows"
+            i386_dir.mkdir(parents=True, exist_ok=True)
+            (i386_dir / "ntdll.dll").write_bytes(b"MZ" + b"\x00" * 62)
+
+            base_img = td_p / "base_d3d9_wow64.ext4"
+            subprocess.run(
+                [
+                    "mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0",
+                    "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "16M",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            dxvk_tgz = td_p / "dxvk-d3d9.tar.gz"
+            dll_payloads = {
+                "d3d9.dll": b"MZ_DXVK_X32_D3D9",
+                "dxgi.dll": b"MZ_DXVK_X32_DXGI",
+                "d3d11.dll": b"MZ_DXVK_X32_D3D11",
+            }
+            with tarfile.open(dxvk_tgz, "w:gz") as tf:
+                for name, data in dll_payloads.items():
+                    ti = tarfile.TarInfo(name=f"dxvk-2.4.1/x32/{name}")
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+
+            ws_wasm = td_p / "wineserver-wasm64"
+            ws_wasm.write_bytes(b"\x00asm\x01\x00\x00\x00" + b"\x00" * 24)
+
+            out_img = td_p / "wow64-d3d9-draw.ext4"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base", str(base_img),
+                    "--output", str(out_img),
+                    "--profile", "wow64-probe",
+                    "--wow64-mode", "d3d9-draw",
+                    "--include-wow64",
+                    "--fast-boot",
+                    "--dxvk-tarball", str(dxvk_tgz),
+                    "--wineserver-wasm64", str(ws_wasm),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            summary = json.loads(res.stdout)
+            self.assertEqual(summary["profile"], "wow64-probe")
+            self.assertEqual(summary["wow64Mode"], "d3d9-draw")
+            self.assertTrue(summary["includeWow64"])
+            self.assertEqual(summary["dxvkConf"], "/etc/dxvk.conf")
+            self.assertIn("d3d9.dll", summary["dxvkX32Staged"])
+            self.assertIn("dxgi.dll", summary["dxvkX32Staged"])
+
+            for dll_name, expected_bytes in dll_payloads.items():
+                cat_dll = subprocess.run(
+                    ["debugfs", "-R", f"cat /tmp/wineprefix/drive_c/windows/syswow64/{dll_name}", str(out_img)],
+                    check=True,
+                    capture_output=True,
+                )
+                self.assertEqual(cat_dll.stdout, expected_bytes)
+
+            cat_vk_json = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/drive_c/windows/syswow64/winevulkan.json", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("winevulkan.dll", cat_vk_json.stdout)
+
+            cat_dxvk_conf = subprocess.run(
+                ["debugfs", "-R", "cat /etc/dxvk.conf", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("dxvk.numCompilerThreads = 1", cat_dxvk_conf.stdout)
+
+            cat_x11 = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("export FEX_USE_WASM64_WINESERVER=1", cat_x11.stdout)
+
+            cat_pe = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/drive_c/windows/system32/wow64_probe.exe", str(out_img)],
+                check=True,
+                capture_output=True,
+            )
+            self.assertIn(b"WOW64_D3D9_DRAW_OK", cat_pe.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

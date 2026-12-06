@@ -1870,7 +1870,7 @@ VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
     FexGpuVkCmdCreateGraphicsPipeline pkt{};
     pkt.pipeline_id = pipe->id;
     pkt.layout_id = pCreateInfos[i].layout ? pCreateInfos[i].layout->id : 0u;
-    for (uint32_t s = 0; s < pCreateInfos[i].stageCount; ++s) {
+    for (uint32_t s = 0; pCreateInfos[i].pStages && s < pCreateInfos[i].stageCount; ++s) {
       const auto& st = pCreateInfos[i].pStages[s];
       if (st.stage == VK_SHADER_STAGE_VERTEX_BIT && st.module) {
         pkt.vs_shader_id = st.module->id;

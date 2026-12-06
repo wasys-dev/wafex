@@ -1074,6 +1074,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                     explorer_work_area_ts_s = ts_s
                 elif es_name == "desktop_loop" and explorer_desktop_loop_ts_s is None:
                     explorer_desktop_loop_ts_s = ts_s
+                elif es_name == "ready" and explorer_ready_ts_s is None:
+                    explorer_ready_ts_s = ts_s
         if RE_WINE_READY.search(line) and stages["wine_ready_ts_s"] is None and ts_s is not None:
             stages["wine_ready_ts_s"] = ts_s
         if m := RE_WINESERVER_READY.search(line):
@@ -2302,6 +2304,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         ),
         group_by_api=True,
     )
+    wow64_d3d_stage: dict[str, dict[str, dict[str, Any]]] | None = None
+    if wow64_stage_timings:
+        wow64_d3d_stage = {}
+        for ws_item in wow64_stage_timings:
+            api_bucket = wow64_d3d_stage.setdefault(ws_item["api"], {})
+            api_bucket[ws_item["stage"]] = {
+                "dt_ms": ws_item.get("dt_ms"),
+                "delta_ms": ws_item.get("delta_ms"),
+                "ts_s": ws_item.get("ts_s"),
+            }
 
     wow64_seh_failures = _dedup_paired_items(
         wow64_seh_failures_round,
@@ -3058,11 +3070,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         eff_disp_ts = _stage_ts_or_rel(explorer_display_settings_ts_s, "display_settings")
         eff_wa_ts = _stage_ts_or_rel(explorer_work_area_ts_s, "work_area")
         eff_dl_ts = _stage_ts_or_rel(explorer_desktop_loop_ts_s, "desktop_loop")
+        eff_ready_ts = _stage_ts_or_rel(explorer_ready_ts_s, "ready")
 
         xw_to_ws = _diff_s(xwayland_ready_ts_s, wineserver_ready_ts_s)
         if xw_to_ws is None:
             xw_to_ws = wineserver_info.get("elapsed_s")
         ws_to_exp = _diff_s(wineserver_ready_ts_s, explorer_ready_ts_s)
+        if ws_to_exp is None and "ready" in explorer_stage_dt_ms:
+            ws_to_exp = round(explorer_stage_dt_ms["ready"] / 1000.0, 3)
         if ws_to_exp is None:
             ws_to_exp = stages["explorer_s"]
 
@@ -3082,6 +3097,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         if disp_to_dl is None and "display_settings" in explorer_stage_dt_ms and "desktop_loop" in explorer_stage_dt_ms:
             disp_to_dl = round((explorer_stage_dt_ms["desktop_loop"] - explorer_stage_dt_ms["display_settings"]) / 1000.0, 3)
         dl_to_ready = _diff_s(explorer_desktop_loop_ts_s, explorer_ready_ts_s)
+        if dl_to_ready is None and "desktop_loop" in explorer_stage_dt_ms and "ready" in explorer_stage_dt_ms:
+            dl_to_ready = round((explorer_stage_dt_ms["ready"] - explorer_stage_dt_ms["desktop_loop"]) / 1000.0, 3)
         if dl_to_ready is None and "desktop_loop" in explorer_stage_dt_ms and stages["explorer_s"] is not None:
             dl_to_ready = round(stages["explorer_s"] - explorer_stage_dt_ms["desktop_loop"] / 1000.0, 3)
 
@@ -3098,7 +3115,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "display_settings": eff_disp_ts,
                 "work_area": eff_wa_ts,
                 "desktop_loop": eff_dl_ts,
-                "explorer_ready": explorer_ready_ts_s,
+                "explorer_ready": eff_ready_ts,
             },
             "deltas_s": {
                 "xwayland_to_wineserver": xw_to_ws,
@@ -3222,6 +3239,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         "input_probe": input_probe_summary,
         "wow64_probe": wow64_probe_summary,
         "wow64_stages": wow64_stage_timings or None,
+        "wow64_d3d_stage": wow64_d3d_stage,
         "d3d11_minigame": d3d11_minigame_summary,
         "minigame": d3d11_minigame_summary,
         "canvas_live_samples": canvas_live_samples or None,
@@ -3689,7 +3707,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         ):
             if b_es.get(ek) is not None or o_es.get(ek) is not None:
                 rows.append(metric_row(metric_name, b_es.get(ek), o_es.get(ek), "s"))
-        for st_key in ("rpcss", "display_settings", "work_area", "desktop_loop"):
+        for st_key in ("rpcss", "display_settings", "work_area", "desktop_loop", "ready"):
             if b_es_ms.get(st_key) is not None or o_es_ms.get(st_key) is not None:
                 rows.append(metric_row(f"explorer_stage_{st_key}_ms", b_es_ms.get(st_key), o_es_ms.get(st_key), "ms"))
     b_ws = baseline.get("wineserver") or {}
@@ -3913,7 +3931,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         b_ws_dt = {str(s["stage"]): s["dt_ms"] for s in b_ws_list if isinstance(s, dict) and s.get("stage") and s.get("dt_ms") is not None}
         o_ws_dt = {str(s["stage"]): s["dt_ms"] for s in o_ws_list if isinstance(s, dict) and s.get("stage") and s.get("dt_ms") is not None}
         ordered_stages: list[str] = []
-        for st_name in ("create_window", "loadlib", "calling_create_device"):
+        for st_name in ("create_window", "loadlib", "calling_create_device", "draw", "present"):
             if st_name in b_ws_dt or st_name in o_ws_dt:
                 ordered_stages.append(st_name)
         for st_name in list(b_ws_dt.keys()) + list(o_ws_dt.keys()):
