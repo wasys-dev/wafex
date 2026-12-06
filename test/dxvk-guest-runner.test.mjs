@@ -406,3 +406,8 @@ test("dxvk-guest-runner.c fast-exits explorer on desktop-loop, propagates conhos
   assert.match(src, /file_contains_str\("\/usr\/local\/bin\/wine-x11-run", "conhost\.exe="\)/);
   assert.match(src, /const int wow64_direct = !debug_mode &&/);
 });
+
+test("dxvk-guest-runner.c uses 20ms polling in probe and main app wait loops", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.doesNotMatch(src, /usleep\(50000\)/);
+});

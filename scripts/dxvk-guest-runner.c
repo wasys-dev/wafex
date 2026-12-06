@@ -1117,7 +1117,7 @@ int main(void) {
       if (waitpid(rb_pid, &st, WNOHANG) == rb_pid) {
         rb_exited = 1;
         rb_status = decode_wait_status(st);
-        usleep(50000);
+        usleep(20000);
         flush_pipe_reader(&rb_reader, "APP", NULL, NULL, 1);
         break;
       }
@@ -1128,7 +1128,7 @@ int main(void) {
         usleep(200000);
         if (waitpid(rb_pid, &st, WNOHANG) == 0) {
           kill(rb_pid, SIGKILL);
-          usleep(50000);
+          usleep(20000);
           (void)waitpid(rb_pid, &st, WNOHANG);
         }
         flush_pipe_reader(&rb_reader, "APP", NULL, NULL, 1);
@@ -1505,7 +1505,7 @@ int main(void) {
           waitpid(probe_pid, &pst, WNOHANG);
           break;
         }
-        usleep(50000);
+        usleep(20000);
       }
       close(probe_pipe[0]);
     }
@@ -1643,7 +1643,7 @@ int main(void) {
           usleep(200000);
           if (waitpid(sp_pid, &st, WNOHANG) == 0) {
             kill(sp_pid, SIGKILL);
-            usleep(50000);
+            usleep(20000);
             (void)waitpid(sp_pid, &st, WNOHANG);
           }
           flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -1851,7 +1851,7 @@ int main(void) {
                g_app_fail_marker[0] ? g_app_fail_marker : "none");
       return 124;
     }
-    usleep(50000);
+    usleep(20000);
   }
 
   clock_gettime(CLOCK_MONOTONIC, &now);
