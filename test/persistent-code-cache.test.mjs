@@ -2117,3 +2117,73 @@ test("PersistentCodeCache defaults maxTotalBytes to null (Infinity) and evictIfN
 
   await cache.close();
 });
+
+test("PersistentCodeCache hydrateFromPackedBuffer and materializeEntry handle 25500 entries and 3300 lazy materializations cleanly", async () => {
+  const N = 25500;
+  const MAT_N = 3300;
+  // Valid minimal Wasm module: magic + version + custom section (id=0, len=5, 5 payload bytes)
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x05, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff, 0x01,
+    ]);
+  const enc = new TextEncoder();
+  const rows = [];
+  let totalBytes = 16;
+  for (let i = 0; i < N; i++) {
+    const bytes = makeMod(i);
+    const hash = hashWasmBytes(bytes);
+    const hashBytes = enc.encode(hash);
+    rows.push({ hash, hashBytes, bytes });
+    totalBytes = (totalBytes + 12 + hashBytes.byteLength + bytes.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const dv = new DataView(sab);
+  const u8 = new Uint8Array(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, N, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (const r of rows) {
+    dv.setUint32(off + 0, r.hashBytes.byteLength, true);
+    dv.setUint32(off + 4, 0, true);
+    dv.setUint32(off + 8, r.bytes.byteLength, true);
+    off += 12;
+    u8.set(r.hashBytes, off);
+    off += r.hashBytes.byteLength;
+    u8.set(r.bytes, off);
+    off = (off + r.bytes.byteLength + 3) & ~3;
+  }
+
+  let emitted = 0;
+  const cache = createPersistentCodeCache({
+    onModuleCompiled: () => {
+      emitted += 1;
+    },
+    hydrateFromHost: async () => ({ sharedBuffer: sab, count: N }),
+  });
+  await cache.ready;
+
+  const stReady = cache.getStats();
+  assert.equal(stReady.entries, N);
+  assert.equal(stReady.evictions, 0);
+  assert.equal(stReady.lazyMaterializations, 0);
+  assert.equal(stReady.retainedBytes, N * 15);
+
+  // Materialize half via getOrCompile(callerBytes) and half via get(hash) (packedU8 -> compileScratchBuf)
+  for (let i = 0; i < MAT_N / 2; i++) {
+    assert.ok(cache.getOrCompile(rows[i].bytes) instanceof WebAssembly.Module);
+  }
+  for (let i = MAT_N / 2; i < MAT_N; i++) {
+    assert.ok(cache.get(rows[i].hash) instanceof WebAssembly.Module);
+  }
+
+  const stAfter = cache.getStats();
+  assert.equal(stAfter.lazyMaterializations, MAT_N);
+  assert.equal(stAfter.misses, 0);
+  assert.equal(stAfter.retainedBytes, (N - MAT_N) * 15);
+  assert.equal(emitted, MAT_N);
+
+  await cache.close();
+});
