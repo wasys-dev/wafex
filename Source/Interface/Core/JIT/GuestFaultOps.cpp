@@ -47,6 +47,7 @@ void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, boo
 
 void EmitX87PendingInvalidCheck(LoweringContext& Context, IR::Ref CodeNode) {
   const auto* Check = Context.IR.GetOp<IR::IROp_WasmCheckX87PendingInvalid>(CodeNode);
+  Require(Check != nullptr, "Wasm64 x87 pending-invalid check missing payload");
   auto& Function = Context.Function;
 
   // Combine IE from the IR operand with DE..PE from CpuStateFrame so FWAIT
