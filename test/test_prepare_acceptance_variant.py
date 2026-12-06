@@ -2259,6 +2259,48 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 self.assertIn(f'[System\\\\CurrentControlSet\\\\Services\\\\{svc}] 1796350525\n"Start"=dword:00000004', cat_sys.stdout)
             self.assertIn('[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525\n"Start"=dword:00000003', cat_sys.stdout)
 
+    def test_fast_boot_sets_fontconfig_rescan_sound_beep_no_and_balloon_tips_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            seed_dir = td_p / "seed"
+            (seed_dir / "etc").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "tmp/wineprefix/drive_c/windows/system32").mkdir(parents=True, exist_ok=True)
+            (seed_dir / "etc/dxvk-runner-profile").write_text("startup-split\n", encoding="utf-8")
+            (seed_dir / "tmp/wineprefix/user.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            base_img = td_p / "base_w315.ext4"
+            subprocess.run(
+                ["mke2fs", "-t", "ext4", "-O", "^metadata_csum", "-E", "root_owner=0:0", "-d", str(seed_dir), "-m", "0", "-F", str(base_img), "8M"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            out_img = td_p / "out_w315.ext4"
+            subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--base", str(base_img), "--output", str(out_img), "--fast-boot"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_fc = subprocess.run(
+                ["debugfs", "-R", "cat /etc/fonts/fonts.conf", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("<rescan><int>3600</int></rescan>", cat_fc.stdout)
+
+            cat_user = subprocess.run(
+                ["debugfs", "-R", "cat /tmp/wineprefix/user.reg", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("[Control Panel\\\\Sound]", cat_user.stdout)
+            self.assertIn('"Beep"="no"', cat_user.stdout)
+            self.assertIn('"ExtendedSounds"="no"', cat_user.stdout)
+            self.assertIn('"EnableBalloonTips"="0"', cat_user.stdout)
+            self.assertNotIn('"UseTakeFocus"="N"', cat_user.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
