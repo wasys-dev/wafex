@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 
 namespace {
@@ -39,6 +40,11 @@ uint64_t ErrorResult(int Error) noexcept {
   return static_cast<uint64_t>(-Error);
 }
 
+bool ValidateGuestBuffer(uint64_t GuestAddress, size_t Size) noexcept {
+  constexpr uint64_t MaxAddress = static_cast<uint64_t>(std::numeric_limits<uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
+
 template<typename CompatAction>
 uint64_t RunSignalAction(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal, uint64_t GuestActionAddress, uint64_t GuestOldActionAddress) {
   if (Frame == nullptr) {
@@ -50,7 +56,8 @@ uint64_t RunSignalAction(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal, ui
   const GuestSigAction* ActionPointer {};
   if (GuestActionAddress != 0) {
     std::array<std::byte, sizeof(CompatAction)> InputBytes {};
-    if (FEXWasmCopyFromUser(InputBytes.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestActionAddress)), InputBytes.size()) != 0) {
+    if (!ValidateGuestBuffer(GuestActionAddress, InputBytes.size()) ||
+        FEXWasmCopyFromUser(InputBytes.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestActionAddress)), InputBytes.size()) != 0) {
       return ErrorResult(EFAULT);
     }
     const CompatAction CompatInput = std::bit_cast<CompatAction>(InputBytes);
@@ -58,6 +65,10 @@ uint64_t RunSignalAction(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal, ui
     constexpr uint64_t UnblockableSignals = (uint64_t {1} << (SIGKILL - 1)) | (uint64_t {1} << (SIGSTOP - 1));
     Action.sa_mask.Val &= ~UnblockableSignals;
     ActionPointer = &Action;
+  }
+
+  if (FEX::HLE::_SyscallHandler == nullptr || FEX::HLE::_SyscallHandler->GetSignalDelegator() == nullptr) {
+    return ErrorResult(EFAULT);
   }
 
   GuestSigAction OldAction {};
@@ -69,7 +80,8 @@ uint64_t RunSignalAction(FEXCore::Core::CpuStateFrame* Frame, int32_t Signal, ui
 
   const CompatAction CompatOutput {OldAction};
   const auto OutputBytes = std::bit_cast<std::array<std::byte, sizeof(CompatAction)>>(CompatOutput);
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOldActionAddress)), OutputBytes.data(), OutputBytes.size()) != 0) {
+  if (!ValidateGuestBuffer(GuestOldActionAddress, OutputBytes.size()) ||
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOldActionAddress)), OutputBytes.data(), OutputBytes.size()) != 0) {
     // The action installation is already committed, matching Linux syscall
     // ordering: failure to copy oldact out does not roll it back.
     return ErrorResult(EFAULT);

@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -381,6 +382,11 @@ long SyscallWord(int32_t Value) noexcept {
   return static_cast<long>(Value);
 }
 
+bool ValidateGuestBuffer(uint64_t GuestAddress, size_t Size) noexcept {
+  constexpr uint64_t MaxAddress = static_cast<uint64_t>(std::numeric_limits<uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
+
 uint64_t CopyAndSend(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, const long* Arguments,
                      size_t ArgumentCount, uint64_t GuestInfo) {
   if (Frame == nullptr) {
@@ -389,12 +395,14 @@ uint64_t CopyAndSend(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, co
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   X86SigInfoWire Info {};
-  if (FEXWasmCopyFromUser(&Info, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestInfo)), sizeof(Info)) != 0) {
+  if (!ValidateGuestBuffer(GuestInfo, sizeof(Info)) ||
+      FEXWasmCopyFromUser(&Info, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestInfo)), sizeof(Info)) != 0) {
     return ErrorResult(EFAULT);
   }
 
   long Result {};
   const unsigned long InfoAddress = static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&Info));
+  errno = 0;
   switch (ArgumentCount) {
   case 2:
     Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));
@@ -421,7 +429,8 @@ uint64_t CopyAndSend32(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   CompatSigInfo32Wire GuestInfo32 {};
-  if (FEXWasmCopyFromUser(&GuestInfo32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestInfo)), sizeof(GuestInfo32)) != 0) {
+  if (!ValidateGuestBuffer(GuestInfo, sizeof(GuestInfo32)) ||
+      FEXWasmCopyFromUser(&GuestInfo32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestInfo)), sizeof(GuestInfo32)) != 0) {
     return ErrorResult(EFAULT);
   }
 
@@ -430,6 +439,7 @@ uint64_t CopyAndSend32(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, 
   const unsigned long InfoAddress = static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&HostInfo));
 
   long Result {};
+  errno = 0;
   switch (ArgumentCount) {
   case 2:
     Result = FEXWasm::HostSyscall(SyscallNumber, Arguments[0], Arguments[1], static_cast<long>(InfoAddress));

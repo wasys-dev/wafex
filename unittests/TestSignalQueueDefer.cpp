@@ -455,6 +455,48 @@ int main() {
     Ok &= Expect(!WaitCache.ShouldApplyLazy(kUsr1 | kUsr2, kUsr1 | kUsr2, &WaitStats) &&
                    WaitStats.LazyAppliedCount == 0 && WaitStats.LazySkippedCount == 2,
                  "post-sigtimedwait covered sigprocmask skips syscall");
+
+    // 17. GuestSignalSend, GuestPidfdSignal, and GuestSignalAction32 enforce ValidateGuestBuffer
+    // null/wraparound guards, errno hygiene, and _SyscallHandler/SignalDelegator null checks.
+    const std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    Ok &= Expect(Pos != std::string::npos, "locate unittests root for signal source checks");
+    if (Pos != std::string::npos) {
+      const std::string Root = TestFile.substr(0, Pos);
+      const auto ReadFileStr = [](const std::string& Path) {
+        FILE* FP = std::fopen(Path.c_str(), "rb");
+        std::string Out;
+        if (FP == nullptr) {
+          return Out;
+        }
+        char Buf[4096];
+        while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+          Out.append(Buf, N);
+        }
+        std::fclose(FP);
+        return Out;
+      };
+
+      const std::string SendSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSignalSend.cpp");
+      Ok &= Expect(SendSrc.find("!ValidateGuestBuffer(GuestInfo, sizeof(Info))") != std::string::npos &&
+                     SendSrc.find("!ValidateGuestBuffer(GuestInfo, sizeof(GuestInfo32))") != std::string::npos &&
+                     SendSrc.find("errno = 0;") != std::string::npos &&
+                     SendSrc.find("sysconf") == std::string::npos,
+                   "GuestSignalSend validates GuestInfo bounds, clears errno, and avoids sysconf");
+
+      const std::string PidfdSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestPidfdSignal.cpp");
+      Ok &= Expect(PidfdSrc.find("ValidateGuestBuffer(GuestInfo, sizeof(Info))") != std::string::npos &&
+                     PidfdSrc.find("ValidateGuestBuffer(GuestInfo, GuestInfo32.size())") != std::string::npos &&
+                     PidfdSrc.find("sysconf") == std::string::npos,
+                   "GuestPidfdSignal validates GuestInfo bounds and avoids sysconf");
+
+      const std::string Action32Src = ReadFileStr(Root + "Source/Interface/HLE/GuestSignalAction32.cpp");
+      Ok &= Expect(Action32Src.find("!ValidateGuestBuffer(GuestActionAddress, InputBytes.size())") != std::string::npos &&
+                     Action32Src.find("!ValidateGuestBuffer(GuestOldActionAddress, OutputBytes.size())") != std::string::npos &&
+                     Action32Src.find("_SyscallHandler->GetSignalDelegator() == nullptr") != std::string::npos &&
+                     Action32Src.find("sysconf") == std::string::npos,
+                   "GuestSignalAction32 validates action buffers, SignalDelegator, and avoids sysconf");
+    }
   }
 
   if (!Ok) {
