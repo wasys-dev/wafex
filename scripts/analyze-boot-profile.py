@@ -6930,9 +6930,11 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
         "precomp_ms": precomp_ms,
         "last_hydrate_ms": last_hydrate_ms,
         "launch->first_trace": _interval_ms("launch", "first_trace"),
+        "launch_to_first_trace_ms": _interval_ms("launch", "first_trace"),
         "x11drv_init": es_dt.get("x11drv_init"),
         "systray_init": es_dt.get("systray_init"),
         "desktop_create->display_settings": _interval_ms("desktop_create", "display_settings"),
+        "desktop_to_display_ms": _interval_ms("desktop_create", "display_settings"),
         "desktop_create->ready": _interval_ms("desktop_create", "ready"),
     }
 
@@ -6943,6 +6945,8 @@ def format_trend_markdown(labeled_reports: Any) -> str:
     rows = [extract_trend_row(str(label), report if isinstance(report, dict) else {}) for label, report in pairs]
     has_x11drv_init = any(r.get("x11drv_init") is not None for r in rows)
     has_systray_init = any(r.get("systray_init") is not None for r in rows)
+    has_launch_to_first_trace_ms = any(r.get("launch_to_first_trace_ms") is not None for r in rows)
+    has_desktop_to_display_ms = any(r.get("desktop_to_display_ms") is not None for r in rows)
 
     headers = [
         "Run",
@@ -6966,6 +6970,10 @@ def format_trend_markdown(labeled_reports: Any) -> str:
     if has_systray_init:
         headers.append("systray_init")
     headers.extend(["desktop_create->display_settings", "desktop_create->ready"])
+    if has_launch_to_first_trace_ms:
+        headers.append("launch_to_first_trace_ms")
+    if has_desktop_to_display_ms:
+        headers.append("desktop_to_display_ms")
 
     lines = [
         "## Boot Profile Trend",
@@ -7007,6 +7015,10 @@ def format_trend_markdown(labeled_reports: Any) -> str:
         if has_systray_init:
             cells.append(_fmt_ms(row["systray_init"]))
         cells.extend([_fmt_ms(row["desktop_create->display_settings"]), _fmt_ms(row["desktop_create->ready"])])
+        if has_launch_to_first_trace_ms:
+            cells.append(_fmt_ms(row["launch_to_first_trace_ms"]))
+        if has_desktop_to_display_ms:
+            cells.append(_fmt_ms(row["desktop_to_display_ms"]))
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
