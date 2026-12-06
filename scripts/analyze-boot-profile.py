@@ -6883,6 +6883,14 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
         return None
 
     evictions = cc.get("evictions") if cc.get("evictions") is not None else cc_sat.get("evictions")
+    rounds_timing = stages.get("rounds_timing") if isinstance(stages.get("rounds_timing"), list) else []
+    r1_explorer_s = r1_r2.get("r1_explorer_s")
+    if r1_explorer_s is None and isinstance(r1_r2_sp.get("explorer_s"), dict):
+        r1_explorer_s = r1_r2_sp["explorer_s"].get("r1")
+    if r1_explorer_s is None and rounds_timing and isinstance(rounds_timing[0], dict):
+        r1_explorer_s = rounds_timing[0].get("explorer_s")
+    if r1_explorer_s is None:
+        r1_explorer_s = stages.get("explorer_s")
     r2_explorer_s = r1_r2.get("r2_explorer_s")
     if r2_explorer_s is None and isinstance(r1_r2_sp.get("explorer_s"), dict):
         r2_explorer_s = r1_r2_sp["explorer_s"].get("r2")
@@ -6893,6 +6901,14 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
     if pe_win_ms is None and isinstance(r1_r2_sp.get("pe_win_ms"), dict):
         pe_win_ms = r1_r2_sp["pe_win_ms"].get("r1")
     ss_by_round = ss.get("by_round") if isinstance(ss.get("by_round"), dict) else {}
+    ss_r1 = ss_by_round.get("round1") or ss_by_round.get("1") or {}
+    if not isinstance(ss_r1, dict):
+        ss_r1 = {}
+    r1_noop_ms = ss_r1.get("noop_ms")
+    if r1_noop_ms is None and isinstance(r1_r2_sp.get("noop_ms"), dict):
+        r1_noop_ms = r1_r2_sp["noop_ms"].get("r1")
+    if r1_noop_ms is None:
+        r1_noop_ms = ss.get("noop_ms")
     ss_r2 = (
         ss_by_round.get("round2")
         or ss_by_round.get("2")
@@ -6917,11 +6933,13 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
     return {
         "label": label,
         "explorer_s": stages.get("explorer_s"),
+        "r1_explorer_s": r1_explorer_s,
         "r2_explorer_s": r2_explorer_s,
         "win_ms": win_ms,
         "r2_win_ms": r2_win_ms,
         "pe_win_ms": pe_win_ms,
         "r2_pe_win_ms": r2_pe_win_ms,
+        "r1_noop_ms": r1_noop_ms,
         "r2_noop_ms": r2_noop_ms,
         "hit_rate": cc.get("hitRate"),
         "evictions": evictions,
@@ -6969,7 +6987,7 @@ def format_trend_markdown(labeled_reports: Any) -> str:
         headers.append("x11drv_init")
     if has_systray_init:
         headers.append("systray_init")
-    headers.extend(["desktop_create->display_settings", "desktop_create->ready"])
+    headers.extend(["desktop_create->display_settings", "desktop_create->ready", "r1_explorer_s", "r1_noop_ms"])
     if has_launch_to_first_trace_ms:
         headers.append("launch_to_first_trace_ms")
     if has_desktop_to_display_ms:
@@ -7014,7 +7032,14 @@ def format_trend_markdown(labeled_reports: Any) -> str:
             cells.append(_fmt_ms(row["x11drv_init"]))
         if has_systray_init:
             cells.append(_fmt_ms(row["systray_init"]))
-        cells.extend([_fmt_ms(row["desktop_create->display_settings"]), _fmt_ms(row["desktop_create->ready"])])
+        cells.extend(
+            [
+                _fmt_ms(row["desktop_create->display_settings"]),
+                _fmt_ms(row["desktop_create->ready"]),
+                _fmt_num(row["r1_explorer_s"], "s"),
+                _fmt_ms(row["r1_noop_ms"]),
+            ]
+        )
         if has_launch_to_first_trace_ms:
             cells.append(_fmt_ms(row["launch_to_first_trace_ms"]))
         if has_desktop_to_display_ms:

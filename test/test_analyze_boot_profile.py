@@ -5594,6 +5594,34 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("launch_to_first_trace_ms | desktop_to_display_ms", md_present)
         self.assertIn("65000ms | 68000ms |", md_present)
 
+    def test_trend_r1_explorer_s_and_r1_noop_ms_distinct_from_combined(self) -> None:
+        r_multi = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 246.0},
+                "startup_split": {
+                    "noop_ms": 62000,
+                    "win_ms": 173000,
+                    "by_round": {
+                        "round1": {"noop_ms": 62000, "win_ms": 173000, "pe_win_ms": 111000},
+                        "round2": {"noop_ms": 48000, "win_ms": 130000, "pe_win_ms": 82000},
+                    },
+                },
+                "rounds": [
+                    {"round": 1, "timing": {"explorer_s": 135.2}},
+                    {"round": 2, "timing": {"explorer_s": 110.8}},
+                ],
+            }
+        )
+        row = mod.extract_trend_row("w316", r_multi)
+        self.assertEqual(row["explorer_s"], 246.0)
+        self.assertEqual(row["r1_explorer_s"], 135.2)
+        self.assertEqual(row["r2_explorer_s"], 110.8)
+        self.assertEqual(row["r1_noop_ms"], 62000)
+        self.assertEqual(row["r2_noop_ms"], 48000)
+        md = mod.format_trend_markdown([("w316", r_multi)])
+        self.assertIn("r1_explorer_s | r1_noop_ms", md)
+        self.assertIn("| 135.2s | 62000ms |", md)
+
 
 if __name__ == "__main__":
     unittest.main()
