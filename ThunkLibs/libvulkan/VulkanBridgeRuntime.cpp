@@ -1667,7 +1667,11 @@ VkResult fex_vkCreateDescriptorPool(VkDevice device,
                                     const void* pAllocator,
                                     VkDescriptorPool* pDescriptorPool) {
   (void)pAllocator;
-  if (!device || !pCreateInfo || !pDescriptorPool) {
+  if (!device || !pCreateInfo || !pDescriptorPool ||
+      (pCreateInfo->poolSizeCount > 0u && !pCreateInfo->pPoolSizes)) {
+    if (pDescriptorPool) {
+      *pDescriptorPool = nullptr;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* pool = new VkDescriptorPool_T();
@@ -1686,8 +1690,12 @@ void fex_vkDestroyDescriptorPool(VkDevice device, VkDescriptorPool descriptorPoo
 VkResult fex_vkAllocateDescriptorSets(VkDevice device,
                                       const VkDescriptorSetAllocateInfo* pAllocateInfo,
                                       VkDescriptorSet* pDescriptorSets) {
-  if (!device || !pAllocateInfo || !pDescriptorSets) {
+  if (!device || !pAllocateInfo ||
+      (pAllocateInfo->descriptorSetCount > 0u && !pDescriptorSets)) {
     return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (pAllocateInfo->descriptorSetCount == 0u) {
+    return VK_SUCCESS;
   }
   for (uint32_t i = 0; i < pAllocateInfo->descriptorSetCount; ++i) {
     auto* ds = new VkDescriptorSet_T();
@@ -1862,8 +1870,24 @@ VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
                                        const void* pAllocator, VkPipeline* pPipelines) {
   (void)pipelineCache;
   (void)pAllocator;
-  if (!device || !pCreateInfos || !pPipelines) {
+  if (!device || (createInfoCount > 0u && (!pCreateInfos || !pPipelines))) {
+    if (pPipelines && createInfoCount > 0u) {
+      std::memset(pPipelines, 0, static_cast<size_t>(createInfoCount) * sizeof(VkPipeline));
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (createInfoCount == 0u) {
+    return VK_SUCCESS;
+  }
+  for (uint32_t i = 0; i < createInfoCount; ++i) {
+    if (const auto* vi = pCreateInfos[i].pVertexInputState) {
+      const uint32_t b_cnt = vi->pVertexBindingDescriptions ? vi->vertexBindingDescriptionCount : 0u;
+      const uint32_t a_cnt = vi->pVertexAttributeDescriptions ? vi->vertexAttributeDescriptionCount : 0u;
+      if (b_cnt > UINT16_MAX || a_cnt > UINT16_MAX) {
+        std::memset(pPipelines, 0, static_cast<size_t>(createInfoCount) * sizeof(VkPipeline));
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+    }
   }
   for (uint32_t i = 0; i < createInfoCount; ++i) {
     auto* pipe = new VkPipeline_T();
@@ -2031,9 +2055,11 @@ VkResult fex_vkCreateComputePipelines(VkDevice device, void* pipelineCache,
 
 VkResult fex_vkCreateCommandPool(VkDevice device, const VkCommandPoolCreateInfo* pCreateInfo,
                                  const void* pAllocator, VkCommandPool* pCommandPool) {
-  (void)device;
   (void)pAllocator;
-  if (!pCreateInfo || !pCommandPool) {
+  if (!device || !pCreateInfo || !pCommandPool) {
+    if (pCommandPool) {
+      *pCommandPool = nullptr;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   *pCommandPool = new VkCommandPool_T{pCreateInfo->queueFamilyIndex};
