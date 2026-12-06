@@ -1562,11 +1562,14 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
       memory->bound_buffers.size());
   for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
     const auto& binding = memory->bound_buffers[i];
-    if (!binding.buffer || binding.buffer->size == 0) {
+    if (!binding.buffer || binding.buffer->size == 0 || binding.offset >= memory->data.size()) {
       continue;
     }
+    const VkDeviceSize buf_avail = static_cast<VkDeviceSize>(memory->data.size()) - binding.offset;
     const VkDeviceSize buf_end =
-        std::min<VkDeviceSize>(memory->data.size(), binding.offset + binding.buffer->size);
+        (binding.buffer->size > buf_avail)
+            ? static_cast<VkDeviceSize>(memory->data.size())
+            : (binding.offset + binding.buffer->size);
     const VkDeviceSize start = std::max(offset, binding.offset);
     const VkDeviceSize end = std::min(mem_end, buf_end);
     if (end <= start) {
@@ -5178,7 +5181,9 @@ void fex_vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layo
 
 void fex_vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, uint64_t dstOffset,
                            uint64_t dataSize, const void* pData) {
-  if (!commandBuffer || !commandBuffer->device || !dstBuffer || dataSize == 0 || !pData) {
+  if (!commandBuffer || !commandBuffer->device || !dstBuffer || dataSize == 0 || !pData ||
+      dataSize > std::numeric_limits<uint32_t>::max() ||
+      dstOffset > std::numeric_limits<uint32_t>::max()) {
     return;
   }
   dstBuffer->gpu_written = true;
@@ -5240,6 +5245,9 @@ static void fex_vkCmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffe
 
 void fex_vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* pQueueInfo, VkQueue* pQueue) {
   if (!pQueueInfo) {
+    if (pQueue) {
+      *pQueue = nullptr;
+    }
     return;
   }
   fex_vkGetDeviceQueue(device, pQueueInfo->queueFamilyIndex, pQueueInfo->queueIndex, pQueue);
@@ -5373,7 +5381,7 @@ void fex_vkGetImageMemoryRequirements2(VkDevice device,
 
 VkResult fex_vkBindBufferMemory2(VkDevice device, uint32_t bindInfoCount,
                                  const VkBindBufferMemoryInfo* pBindInfos) {
-  if (!pBindInfos && bindInfoCount > 0u) {
+  if (!device || (!pBindInfos && bindInfoCount > 0u)) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   for (uint32_t i = 0; i < bindInfoCount; ++i) {
@@ -5388,7 +5396,7 @@ VkResult fex_vkBindBufferMemory2(VkDevice device, uint32_t bindInfoCount,
 
 VkResult fex_vkBindImageMemory2(VkDevice device, uint32_t bindInfoCount,
                                 const VkBindImageMemoryInfo* pBindInfos) {
-  if (!pBindInfos && bindInfoCount > 0u) {
+  if (!device || (!pBindInfos && bindInfoCount > 0u)) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   for (uint32_t i = 0; i < bindInfoCount; ++i) {
