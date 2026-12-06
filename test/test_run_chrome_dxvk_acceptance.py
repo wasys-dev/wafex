@@ -2104,6 +2104,23 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
                 "present_ms": 1100,
             },
         )
+        table = MOD.format_acceptance_table(
+            {
+                "ok": True,
+                "mode": "accept",
+                "profile": "wow64-probe",
+                "expect_negative": "none",
+                "negative_matched": False,
+                "rounds_count": 1,
+                "gpu_presents": 3,
+                "failures": [],
+                "wow64_probe": res11,
+            }
+        )
+        self.assertIn("wow64_create_device_ms=1200", table)
+        self.assertIn("wow64_create_swapchain_ms=1450", table)
+        self.assertIn("wow64_draw_ms=1600", table)
+        self.assertIn("wow64_present_ms=1750", table)
 
 
 if __name__ == "__main__":

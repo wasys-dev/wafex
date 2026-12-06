@@ -2321,6 +2321,14 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 "delta_ms": ws_item.get("delta_ms"),
                 "ts_s": ws_item.get("ts_s"),
             }
+        for api_bucket in wow64_d3d_stage.values():
+            cs_dt = (api_bucket.get("create_swapchain") or {}).get("dt_ms")
+            dr_dt = (api_bucket.get("draw") or {}).get("dt_ms")
+            pr_dt = (api_bucket.get("present") or {}).get("dt_ms")
+            if cs_dt is not None and dr_dt is not None and "draw" in api_bucket:
+                api_bucket["draw"]["create_swapchain_to_draw_ms"] = dr_dt - cs_dt
+            if dr_dt is not None and pr_dt is not None and "present" in api_bucket:
+                api_bucket["present"]["draw_to_present_ms"] = pr_dt - dr_dt
 
     wow64_seh_failures = _dedup_paired_items(
         wow64_seh_failures_round,
@@ -4635,8 +4643,23 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                     details.append(f"adapters={st_info['adapters']}")
                 pc_parts.append(f"{st_name}({', '.join(details)})")
             lines.append(f"- d3d11_pre_call: `{', '.join(pc_parts)}`")
-    if report.get("wow64_stages"):
-        wstages = report["wow64_stages"]
+    if report.get("wow64_stages") or report.get("wow64_d3d_stage"):
+        wstages = report.get("wow64_stages") or []
+        wds = report.get("wow64_d3d_stage") or {}
+        if not wstages and isinstance(wds, dict):
+            wstages = [
+                {
+                    "api": api_name,
+                    "stage": st_name,
+                    "dt_ms": st_info.get("dt_ms"),
+                    "delta_ms": st_info.get("delta_ms"),
+                    "ts_s": st_info.get("ts_s"),
+                }
+                for api_name, api_map in wds.items()
+                if isinstance(api_map, dict)
+                for st_name, st_info in api_map.items()
+                if isinstance(st_info, dict)
+            ]
         lines += [
             "",
             "### WoW64 D3D Stage Timings",
@@ -4648,6 +4671,39 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             dlt_str = str(ws["delta_ms"]) if ws.get("delta_ms") is not None else "-"
             ts_str = str(ws["ts_s"]) if ws.get("ts_s") is not None else "-"
             lines.append(f"| `{ws['api']}` | `{ws['stage']}` | {dt_str} | {dlt_str} | {ts_str} |")
+        if isinstance(wds, dict):
+            for api_name in ("d3d9", "d3d11"):
+                api_map = wds.get(api_name)
+                if not isinstance(api_map, dict) or not api_map:
+                    continue
+                cs_dt = (api_map.get("create_swapchain") or {}).get("dt_ms")
+                dr_dt = (api_map.get("draw") or {}).get("dt_ms")
+                pr_dt = (api_map.get("present") or {}).get("dt_ms")
+                cs_to_dr = (api_map.get("draw") or {}).get("create_swapchain_to_draw_ms")
+                if cs_to_dr is None and cs_dt is not None and dr_dt is not None:
+                    cs_to_dr = dr_dt - cs_dt
+                dr_to_pr = (api_map.get("present") or {}).get("draw_to_present_ms")
+                if dr_to_pr is None and dr_dt is not None and pr_dt is not None:
+                    dr_to_pr = pr_dt - dr_dt
+                lines += [
+                    "",
+                    f"#### WoW64 {api_name} Stage Timings",
+                ]
+                if cs_to_dr is not None or dr_to_pr is not None:
+                    lines.append(
+                        f"- {api_name}_draw_deltas_ms: create_swapchain->draw=`{cs_to_dr}`, draw->present=`{dr_to_pr}`"
+                    )
+                lines += [
+                    "| stage | dt_ms | delta_ms | ts_s |",
+                    "| --- | ---: | ---: | ---: |",
+                ]
+                for st_name, st_info in api_map.items():
+                    if not isinstance(st_info, dict):
+                        continue
+                    dt_str = str(st_info["dt_ms"]) if st_info.get("dt_ms") is not None else "-"
+                    dlt_str = str(st_info["delta_ms"]) if st_info.get("delta_ms") is not None else "-"
+                    ts_str = str(st_info["ts_s"]) if st_info.get("ts_s") is not None else "-"
+                    lines.append(f"| `{st_name}` | {dt_str} | {dlt_str} | {ts_str} |")
     if report.get("minigame") or report.get("d3d11_minigame"):
         mg = report.get("minigame") or report["d3d11_minigame"]
         lines += [

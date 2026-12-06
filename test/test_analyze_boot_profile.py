@@ -4101,6 +4101,33 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `code_cache_evictions` | 500 | 25 | -475 | 20.0x |", md)
         self.assertIn("| `lazy_materialize_ms` | 8000.0ms | 1000.0ms | -7000.0000 | 8.0x |", md)
 
+    def test_wow64_d3d_stage_draw_deltas_and_d3d9_d3d11_tables(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] WOW64_D3D9_STAGE=create_swapchain dt_ms=10000",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=draw dt_ms=15000",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=present dt_ms=18500",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=create_swapchain dt_ms=20000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=draw dt_ms=27000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=present dt_ms=31000",
+                ]
+            )
+        )
+        wds = rep["wow64_d3d_stage"]
+        self.assertEqual(wds["d3d9"]["draw"]["create_swapchain_to_draw_ms"], 5000)
+        self.assertEqual(wds["d3d9"]["present"]["draw_to_present_ms"], 3500)
+        self.assertEqual(wds["d3d11"]["draw"]["create_swapchain_to_draw_ms"], 7000)
+        self.assertEqual(wds["d3d11"]["present"]["draw_to_present_ms"], 4000)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("#### WoW64 d3d9 Stage Timings", md)
+        self.assertIn("- d3d9_draw_deltas_ms: create_swapchain->draw=`5000`, draw->present=`3500`", md)
+        self.assertIn("#### WoW64 d3d11 Stage Timings", md)
+        self.assertIn("- d3d11_draw_deltas_ms: create_swapchain->draw=`7000`, draw->present=`4000`", md)
+        self.assertIn("| `draw` | 15000 | 5000 | - |", md)
+        self.assertIn("| `present` | 31000 | 4000 | - |", md)
+
 
 if __name__ == "__main__":
     unittest.main()

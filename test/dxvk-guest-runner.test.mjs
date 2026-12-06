@@ -475,3 +475,11 @@ test("cleanup_children_and_sockets skips usleep for already-reaped children and 
   assert.match(src, /if \(need_xw && waitpid\(xw_pid, &st, WNOHANG\) == 0\)\s*\{\s*kill\(xw_pid, SIGKILL\);/);
   assert.doesNotMatch(src, /wineserver\s+-k/);
 });
+
+test("dxvk-guest-runner.c logs DXVK_MEMINFO on clean wow64-probe exit and non-zero exits", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /if \(app_status < 0\)\s*\{\s*dump_oom_diagnostics\(\);\s*\}\s*else if \(strcmp\(profile->name, "wow64-probe"\) == 0 \|\| app_status > 0\)\s*\{\s*log_meminfo_line\("DXVK_MEMINFO"\);\s*\}/,
+  );
+});
