@@ -994,8 +994,8 @@ stub = 'switch (message.type) {\\n                        case "code_cache_stats
 p_cur, _ = m.patch_compiled_index_js(stub)
 p_old = (
     p_cur.replace("rawDirtyThresh : 16384", "rawDirtyThresh : 8192")
-    .replace("Math.floor(rawMaxPre) : 8192", "Math.floor(rawMaxPre) : 1024")
-    .replace("Math.floor(rawMaxMods) : 8192", "Math.floor(rawMaxMods) : 2048")
+    .replace("Math.floor(rawMaxPre) : 12288", "Math.floor(rawMaxPre) : 1024")
+    .replace("Math.floor(rawMaxMods) : 12288", "Math.floor(rawMaxMods) : 2048")
     .replace("deletedHashes?.size || 0) >= 8192", "deletedHashes?.size || 0) >= 4096")
 )
 p1, ch1 = m.patch_compiled_index_js(p_old)
@@ -1007,8 +1007,8 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
   assert.equal(upg.ch2, false);
   assert.equal(upg.same12, true);
   assert.ok(upg.p1.includes("rawDirtyThresh : 16384"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 8192"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 8192"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 12288"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 12288"));
   assert.ok(upg.p1.includes("deletedHashes?.size || 0) >= 8192"));
 
   // Simulate Wave 291/292 already-patched index.js with packed.count < 32768 -> upgrades idempotently

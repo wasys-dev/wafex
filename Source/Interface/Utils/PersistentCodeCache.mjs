@@ -398,7 +398,7 @@ export function createPersistentCodeCache({
     typeof idleMinResidentModules === "number" && Number.isFinite(idleMinResidentModules) && idleMinResidentModules >= 0
       ? Math.floor(idleMinResidentModules)
       : idleEvictThresholdMs >= 60_000
-        ? 8192
+        ? 12288
         : 0;
   let sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
   let lastIdleSweepMs = sampledNowMs;

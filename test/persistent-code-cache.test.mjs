@@ -1572,7 +1572,7 @@ test("PersistentCodeCache default 180s idleModuleEvictMs and 2048 resident floor
   await cache.close();
 });
 
-test("PersistentCodeCache default 300s idleModuleEvictMs and 8192 resident floor retain warm modules across 250s-310s sweeps", async () => {
+test("PersistentCodeCache default 300s idleModuleEvictMs and 12288 resident floor retain warm modules across 250s-310s sweeps", async () => {
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
   let fakeNow = 1000;
   const cache = createPersistentCodeCache({
@@ -1598,19 +1598,19 @@ test("PersistentCodeCache default 300s idleModuleEvictMs and 8192 resident floor
   cache.getOrCompile(firstMod);
   assert.equal(cache.getStats().lazyMaterializations, 0);
 
-  // Advance past 300s with 4096 resident modules: still within 8192 resident floor -> 0 idle drops.
+  // Advance past 300s with 4096 resident modules: still within 12288 resident floor -> 0 idle drops.
   fakeNow += 310_000;
   for (let i = 110; i < 4096; i++) {
     cache.getOrCompile(makeMod(i));
   }
   assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
 
-  // Populate past 8192 resident modules and advance another 310s: excess cold modules above 8192 are dropped.
-  for (let i = 4096; i < 8300; i++) {
+  // Populate past 12288 resident modules and advance another 310s: excess cold modules above 12288 are dropped.
+  for (let i = 4096; i < 12400; i++) {
     cache.getOrCompile(makeMod(i));
   }
   fakeNow += 310_000;
-  for (let i = 8300; i < 8400; i++) {
+  for (let i = 12400; i < 12500; i++) {
     cache.getOrCompile(makeMod(i));
   }
   assert.ok(cache.getStats().gcStats.idleModuleDrops > 0);
@@ -1883,7 +1883,7 @@ test("PersistentCodeCache backs off and stops redundant zero-hit rehydrate attem
   await cache.close();
 });
 
-test("PersistentCodeCache Round 2 warm start at 26000 entries hydrates with 0 evictions and enforces 8192 idle resident floor", async () => {
+test("PersistentCodeCache Round 2 warm start at 26000 entries hydrates with 0 evictions and enforces 12288 idle resident floor", async () => {
   const N = 26000;
   const makeMod = (tag) =>
     new Uint8Array([
@@ -1933,13 +1933,13 @@ test("PersistentCodeCache Round 2 warm start at 26000 entries hydrates with 0 ev
   assert.equal(stReady.evictions, 0);
   assert.equal(stReady.lazyMaterializations, 0);
 
-  // Materialize 8250 modules (> 8192 resident floor); hit module 0 twice so it stays hot.
+  // Materialize 12350 modules (> 12288 resident floor); hit module 0 twice so it stays hot.
   cache.getOrCompile(rows[0].bytes);
   cache.getOrCompile(rows[0].bytes);
-  for (let i = 1; i < 8250; i++) {
+  for (let i = 1; i < 12350; i++) {
     cache.getOrCompile(rows[i].bytes);
   }
-  assert.equal(cache.getStats().lazyMaterializations, 8250);
+  assert.equal(cache.getStats().lazyMaterializations, 12350);
   assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
 
   // Advance past default 300s idleModuleEvictMs and trigger maybeCheckIdleModules (every 64 accesses).
@@ -1948,7 +1948,7 @@ test("PersistentCodeCache Round 2 warm start at 26000 entries hydrates with 0 ev
     cache.getOrCompile(rows[1].bytes);
   }
   const stSwept = cache.getStats();
-  assert.equal(stSwept.gcStats.idleModuleDrops, 8250 - 8192);
+  assert.equal(stSwept.gcStats.idleModuleDrops, 12350 - 12288);
 
   // Hot module 0 remained resident (no extra lazyMaterializations).
   const matsBefore = stSwept.lazyMaterializations;
@@ -2371,8 +2371,8 @@ test("PersistentCodeCache keeps exact counts across interleaved 7500 sharedModul
   assert.equal(st.retainedBytes, 0);
 });
 
-test("PersistentCodeCache gcIdleModules drops only cold modules above 8192 floor while retaining sharedModuleHits across 350s", async () => {
-  const SHARED_N = 8400;
+test("PersistentCodeCache gcIdleModules drops only cold modules above 12288 floor while retaining sharedModuleHits across 350s", async () => {
+  const SHARED_N = 12400;
   const COLD_N = 200;
   const makeMod = (tag) =>
     new Uint8Array([
@@ -2395,7 +2395,7 @@ test("PersistentCodeCache gcIdleModules drops only cold modules above 8192 floor
   });
   await cache.ready;
 
-  // Compile 200 cold modules (hits = 1, !fromSharedModule) -> total 8600 resident (> 8192 floor)
+  // Compile 200 cold modules (hits = 1, !fromSharedModule) -> total 12600 resident (> 12288 floor)
   for (let i = 0; i < COLD_N; i++) {
     cache.getOrCompile(makeMod(50000 + i));
   }
@@ -2407,7 +2407,7 @@ test("PersistentCodeCache gcIdleModules drops only cold modules above 8192 floor
     cache.getOrCompile(sharedBytes[0]);
   }
 
-  // Only the 200 cold modules are dropped; all 8400 shared modules stay resident
+  // Only the 200 cold modules are dropped; all 12400 shared modules stay resident
   assert.equal(cache.getStats().gcStats.idleModuleDrops, COLD_N);
 
   for (let i = 0; i < SHARED_N; i++) {
@@ -2421,9 +2421,9 @@ test("PersistentCodeCache gcIdleModules drops only cold modules above 8192 floor
   await cache.close();
 });
 
-test("PersistentCodeCache 40960 / 320 MiB hydrates 40500 packed entries, tracks retainedBytes, and enforces 8192 idle floor", async () => {
+test("PersistentCodeCache 40960 / 320 MiB hydrates 40500 packed entries, tracks retainedBytes, and enforces 12288 idle floor", async () => {
   const N = 40500;
-  const MAT_N = 8300;
+  const MAT_N = 12396;
   const makeMod = (tag) =>
     new Uint8Array([
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -2472,7 +2472,7 @@ test("PersistentCodeCache 40960 / 320 MiB hydrates 40500 packed entries, tracks 
   assert.equal(stReady.evictions, 0);
   assert.equal(stReady.retainedBytes, N * 14);
 
-  // Materialize 8300 entries (> 8192 floor), releasing their packedU8 retainedBytes
+  // Materialize 12396 entries (> 12288 floor), releasing their packedU8 retainedBytes
   for (let i = 0; i < MAT_N; i++) {
     cache.getOrCompile(rows[i].bytes);
   }
@@ -2480,14 +2480,14 @@ test("PersistentCodeCache 40960 / 320 MiB hydrates 40500 packed entries, tracks 
   assert.equal(stMat.lazyMaterializations, MAT_N);
   assert.equal(stMat.retainedBytes, (N - MAT_N) * 14);
 
-  // Advance 310s and trigger sweep: drops excess 108 modules down to 8192 resident floor
+  // Advance 310s and trigger sweep: drops excess 108 modules down to 12288 resident floor
   fakeNow += 310_000;
   for (let i = 0; i < 64; i++) {
     cache.getOrCompile(rows[0].bytes);
   }
   const stSwept = cache.getStats();
-  assert.equal(stSwept.gcStats.idleModuleDrops, MAT_N - 8192);
-  assert.equal(stSwept.gcStats.released, MAT_N - 8192);
+  assert.equal(stSwept.gcStats.idleModuleDrops, MAT_N - 12288);
+  assert.equal(stSwept.gcStats.released, MAT_N - 12288);
 
   await cache.close();
 });
