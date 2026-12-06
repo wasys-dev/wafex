@@ -2403,16 +2403,40 @@ def summarize_code_cache_stats(
         out = _extract_gc_and_lazy_peaks(entries)
         live = [e for e in entries if e.get("phase") == "live"]
         post = [e for e in entries if e.get("phase") == "post-round"]
-        last = (live or post or entries)[-1]
+        pool = live or post or entries
+
+        def _entry_rank(e: dict[str, object]) -> tuple[int, int, int]:
+            h = e.get("hits") if isinstance(e.get("hits"), int) and not isinstance(e.get("hits"), bool) else 0
+            m = e.get("misses") if isinstance(e.get("misses"), int) and not isinstance(e.get("misses"), bool) else 0
+            hyd = e.get("hydratedEntries") if isinstance(e.get("hydratedEntries"), int) and not isinstance(e.get("hydratedEntries"), bool) else 0
+            return (h, h + m, hyd)
+
+        has_activity = any((_entry_rank(e)[1] > 0) for e in pool)
+        selected = max(pool, key=_entry_rank) if has_activity else pool[-1]
         for k in ("hits", "misses", "stores", "entries", "hydratedEntries", "bytesSaved", "hitRate"):
-            if k in last and k not in out:
-                out[k] = last[k]
-        for e in reversed(live or post or entries):
-            if isinstance(e.get("hydrateDebug"), dict):
-                out["hydrateDebug"] = dict(e["hydrateDebug"])
-                if isinstance(out["hydrateDebug"].get("skipReason"), str) and out["hydrateDebug"]["skipReason"]:
-                    out["skipReason"] = out["hydrateDebug"]["skipReason"]
-                break
+            if k in selected and k not in out:
+                out[k] = selected[k]
+        if "hitRate" not in out:
+            hr = _compute_hit_rate(out)
+            if hr is not None:
+                out["hitRate"] = hr
+        if isinstance(selected.get("hydrateDebug"), dict):
+            out["hydrateDebug"] = dict(selected["hydrateDebug"])
+            if isinstance(out["hydrateDebug"].get("skipReason"), str) and out["hydrateDebug"]["skipReason"]:
+                out["skipReason"] = out["hydrateDebug"]["skipReason"]
+        else:
+            for e in reversed(pool):
+                if isinstance(e.get("hydrateDebug"), dict):
+                    out["hydrateDebug"] = dict(e["hydrateDebug"])
+                    if isinstance(out["hydrateDebug"].get("skipReason"), str) and out["hydrateDebug"]["skipReason"]:
+                        out["skipReason"] = out["hydrateDebug"]["skipReason"]
+                    break
+        if "skipReason" not in out:
+            for e in reversed(pool):
+                hd = e.get("hydrateDebug")
+                if isinstance(hd, dict) and isinstance(hd.get("skipReason"), str) and hd["skipReason"]:
+                    out["anySkipReason"] = hd["skipReason"]
+                    break
         return out or None
     if not isinstance(code_cache_stats, dict):
         return None

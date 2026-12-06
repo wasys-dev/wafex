@@ -69,6 +69,7 @@ RE_SPLIT_WIN_CREATEWIN_OK = re.compile(r"\bSPLIT_WIN_CREATEWIN_OK\b")
 RE_SPLIT_WIN_FIRST_MSG_OK = re.compile(r"\bSPLIT_WIN_FIRST_MSG_OK\b")
 RE_SPLIT_WIN_EXIT = re.compile(r"\bSPLIT_WIN_EXIT\b(.*)$")
 RE_SPLIT_WIN_TEARDOWN_MS = re.compile(r"\bSPLIT_WIN_TEARDOWN_MS=(\d+)\b")
+RE_SPLIT_WIN_STAGE = re.compile(r"\bSPLIT_WIN_STAGE=([^\s]+)(.*)$")
 RE_STARTUP_SPLIT_OK = re.compile(r"\bSTARTUP_SPLIT_OK(?:=([01]))?\b(.*)$")
 RE_SPLIT_WIN_FAIL = re.compile(r"\bSPLIT_WIN_FAIL\b(.*)$")
 
@@ -790,6 +791,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     split_win_exit_status: int | None = None
     split_win_dt_ms: int | None = None
     split_win_teardown_ms: int | None = None
+    split_win_stages: list[dict[str, Any]] = []
+    split_win_stages_round: list[dict[str, Any]] = []
     startup_split_ok: bool | None = None
     startup_split_ts_ms: int | None = None
     startup_split_noop_ms: int | None = None
@@ -1366,6 +1369,19 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             seen_startup_split = True
         if m := RE_SPLIT_WIN_TEARDOWN_MS.search(line):
             split_win_teardown_ms = int(m.group(1))
+            seen_startup_split = True
+        if m := RE_SPLIT_WIN_STAGE.search(line):
+            st_name = m.group(1)
+            st_kv = parse_kv_fields(m.group(2))
+            st_target = split_win_stages_round if RE_ROUND_PREFIX.match(line.lstrip()) else split_win_stages
+            st_target.append(
+                {
+                    "stage": st_name,
+                    "dt_ms": _safe_int(st_kv["dt_ms"], 0) if "dt_ms" in st_kv else None,
+                    "total_ms": _safe_int(st_kv["total_ms"], 0) if "total_ms" in st_kv else None,
+                    "ts_s": ts_s,
+                }
+            )
             seen_startup_split = True
         if m := RE_STARTUP_SPLIT_OK.search(line):
             startup_split_ok = (m.group(1) != "0") if m.group(1) is not None else True
@@ -2306,6 +2322,16 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                         "hydratedEntries": r_val.get("hydratedEntries", 0),
                         "hydratedMs": r_val.get("hydratedMs", 0.0),
                     }
+        split_win_stages = _dedup_paired_items(
+            split_win_stages_round,
+            split_win_stages,
+            lambda x: (x["stage"], x.get("dt_ms"), x.get("total_ms")),
+        )
+        split_win_stages_dt_ms = {
+            s["stage"]: s["dt_ms"]
+            for s in split_win_stages
+            if s.get("dt_ms") is not None
+        }
         startup_split_summary = {
             "ok": startup_split_ok,
             "ts_ms": startup_split_ts_ms,
@@ -2327,6 +2353,8 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             "win_dt_ms": split_win_dt_ms,
             "split_win_teardown_ms": split_win_teardown_ms,
             "teardown_ms": split_win_teardown_ms,
+            "win_stages": split_win_stages or None,
+            "win_stages_dt_ms": split_win_stages_dt_ms or None,
             "noop_entry_from_launch_s": noop_entry_from_launch_s,
             "win_entry_from_launch_s": win_entry_from_launch_s,
             "win_user32_loaded_from_entry_s": win_user32_loaded_from_entry_s,
@@ -3400,6 +3428,32 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         if b_sp.get(sp_key) is not None or o_sp.get(sp_key) is not None:
             rows.append(metric_row(sp_key, b_sp.get(sp_key), o_sp.get(sp_key), "ms"))
 
+    def _extract_split_win_stage_map(sp: dict[str, Any]) -> dict[str, int]:
+        out: dict[str, int] = {}
+        if isinstance(sp.get("win_stages"), list):
+            for s in sp["win_stages"]:
+                if isinstance(s, dict) and s.get("stage") and s.get("dt_ms") is not None:
+                    out[str(s["stage"])] = int(s["dt_ms"])
+        elif isinstance(sp.get("win_stages_dt_ms"), dict):
+            for k, v in sp["win_stages_dt_ms"].items():
+                if v is not None:
+                    out[str(k)] = int(v)
+        return out
+
+    b_sw_stages = _extract_split_win_stage_map(b_sp)
+    o_sw_stages = _extract_split_win_stage_map(o_sp)
+    if b_sw_stages or o_sw_stages:
+        sw_order: list[str] = []
+        for st_name in ("load_user32", "register_class", "create_window", "first_msg", "before_exit"):
+            if st_name in b_sw_stages or st_name in o_sw_stages:
+                sw_order.append(st_name)
+        for st_name in list(b_sw_stages.keys()) + list(o_sw_stages.keys()):
+            if st_name not in sw_order:
+                sw_order.append(st_name)
+        for st_name in sw_order:
+            rows.append(metric_row(f"split_win_stage_{st_name}_ms", b_sw_stages.get(st_name), o_sw_stages.get(st_name), "ms"))
+        comp["split_win_stages"] = {"baseline": b_sw_stages, "optimized": o_sw_stages}
+
     def _extract_user32_load_ms(rep: dict[str, Any]) -> int | None:
         sp = rep.get("startup_split") or {}
         if sp.get("user32_load_ms") is not None:
@@ -4123,6 +4177,12 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- noop: launch_ts_ms=`{sp.get('noop_launch_ts_ms')}`, entry=`{sp.get('noop_entry')}`, exit_status=`{sp.get('noop_exit_status')}`, exit_ts_ms=`{sp.get('noop_exit_ts_ms')}`, dt_ms=`{sp.get('noop_dt_ms')}`",
             f"- win: launch_ts_ms=`{sp.get('win_launch_ts_ms')}`, entry=`{sp.get('win_entry')}`, createwin_ok=`{sp.get('win_createwin_ok')}`, first_msg_ok=`{sp.get('win_first_msg_ok')}`, exit_status=`{sp.get('win_exit_status')}`, exit_ts_ms=`{sp.get('win_exit_ts_ms')}`, dt_ms=`{sp.get('win_dt_ms')}`, teardown_ms=`{sp.get('split_win_teardown_ms')}`",
         ]
+        if sp.get("win_stages"):
+            ws_parts = [
+                f"{s['stage']}={s.get('dt_ms')}ms(total={s.get('total_ms')}ms)"
+                for s in sp["win_stages"]
+            ]
+            lines.append(f"- win_stages_ms: `{', '.join(ws_parts)}`")
         if sp.get("win_user32_loaded_from_entry_s") is not None or sp.get("win_createwin_from_entry_s") is not None or sp.get("win_first_msg_from_createwin_s") is not None:
             lines.append(
                 f"- win_deltas_s: entry->user32=`{sp.get('win_user32_loaded_from_entry_s')}`, entry->createwin=`{sp.get('win_createwin_from_entry_s')}`, createwin->first_msg=`{sp.get('win_first_msg_from_createwin_s')}`"
@@ -4588,6 +4648,13 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             lines.append(
                 f"- startup_split_phases_s: `{_fmt_sp_phases(b_sp)}` -> `{_fmt_sp_phases(o_sp)}`"
             )
+    sws_comp = comp.get("split_win_stages")
+    if isinstance(sws_comp, dict):
+        b_sws = sws_comp.get("baseline") or {}
+        o_sws = sws_comp.get("optimized") or {}
+        b_sws_s = ", ".join(f"{k}={v}ms" for k, v in b_sws.items()) or "none"
+        o_sws_s = ", ".join(f"{k}={v}ms" for k, v in o_sws.items()) or "none"
+        lines.append(f"- split_win_stages: `{b_sws_s}` -> `{o_sws_s}`")
     hh_comp = comp.get("host_hydrate_stats")
     if isinstance(hh_comp, dict):
         b_hh = hh_comp.get("baseline") or {}

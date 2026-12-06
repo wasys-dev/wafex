@@ -3607,6 +3607,65 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             md_m = mod.format_compare_markdown(comp_m)
             self.assertIn("- minigame: `ok=True, ready_to_input_s=10.1, diff_px=0, readback_all_zero=False` -> `ok=True, ready_to_input_s=3.0, diff_px=5120, readback_all_zero=False`", md_m)
 
+    def test_split_win_stage_extraction_and_comparison(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] SPLIT_WIN_STAGE=load_user32 dt_ms=0 total_ms=0",
+                    "Round 1: [APP] SPLIT_WIN_STAGE=register_class dt_ms=237 total_ms=237",
+                    "Round 1: [APP] SPLIT_WIN_STAGE=create_window dt_ms=58352 total_ms=58589",
+                    "Round 1: [APP] SPLIT_WIN_STAGE=first_msg dt_ms=1069 total_ms=59658",
+                    "Round 1: [APP] SPLIT_WIN_STAGE=before_exit dt_ms=9090 total_ms=68748",
+                    "[APP] SPLIT_WIN_STAGE=load_user32 dt_ms=0 total_ms=0",
+                    "[APP] SPLIT_WIN_STAGE=register_class dt_ms=237 total_ms=237",
+                    "[APP] SPLIT_WIN_STAGE=create_window dt_ms=58352 total_ms=58589",
+                    "[APP] SPLIT_WIN_STAGE=first_msg dt_ms=1069 total_ms=59658",
+                    "[APP] SPLIT_WIN_STAGE=before_exit dt_ms=9090 total_ms=68748",
+                    "Round 1: SPLIT_WIN_TEARDOWN_MS=9678",
+                ]
+            )
+        )
+        ws = base_rep["startup_split"]["win_stages"]
+        self.assertEqual(len(ws), 5)
+        self.assertEqual(
+            [s["stage"] for s in ws],
+            ["load_user32", "register_class", "create_window", "first_msg", "before_exit"],
+        )
+        self.assertEqual(
+            base_rep["startup_split"]["win_stages_dt_ms"],
+            {
+                "load_user32": 0,
+                "register_class": 237,
+                "create_window": 58352,
+                "first_msg": 1069,
+                "before_exit": 9090,
+            },
+        )
+        md_single = mod.format_markdown_report(base_rep)
+        self.assertIn("win_stages_ms: `load_user32=0ms(total=0ms), register_class=237ms(total=237ms)", md_single)
+
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] SPLIT_WIN_STAGE=load_user32 dt_ms=0 total_ms=0",
+                    "Round 1: [APP] SPLIT_WIN_STAGE=register_class dt_ms=100 total_ms=100",
+                    "Round 1: [APP] SPLIT_WIN_STAGE=create_window dt_ms=12000 total_ms=12100",
+                    "Round 1: [APP] SPLIT_WIN_STAGE=first_msg dt_ms=500 total_ms=12600",
+                    "Round 1: [APP] SPLIT_WIN_STAGE=before_exit dt_ms=1000 total_ms=13600",
+                    "Round 1: SPLIT_WIN_TEARDOWN_MS=1200",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["split_win_stage_create_window_ms"]["baseline"], 58352)
+        self.assertEqual(rows["split_win_stage_create_window_ms"]["optimized"], 12000)
+        self.assertEqual(rows["split_win_stage_before_exit_ms"]["baseline"], 9090)
+        self.assertEqual(rows["split_win_stage_before_exit_ms"]["optimized"], 1000)
+        md_comp = mod.format_compare_markdown(comp)
+        self.assertIn("| `split_win_stage_create_window_ms` | 58352ms | 12000ms | -46352 | 4.86x |", md_comp)
+        self.assertIn("- split_win_stages: `load_user32=0ms, register_class=237ms, create_window=58352ms, first_msg=1069ms, before_exit=9090ms` -> `load_user32=0ms, register_class=100ms, create_window=12000ms, first_msg=500ms, before_exit=1000ms`", md_comp)
+
 
 if __name__ == "__main__":
     unittest.main()

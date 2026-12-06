@@ -241,6 +241,29 @@ static int is_wasm_binary(const char* path) {
   return (n == 4 && magic[0] == 0x00 && magic[1] == 'a' && magic[2] == 's' && magic[3] == 'm');
 }
 
+static void exec_wine_pe(const char* pe_path, const char* arg1, int allow_direct) {
+  const char* wineprefix = getenv("WINEPREFIX");
+  char ready_path[512];
+  if (!wineprefix || !*wineprefix) wineprefix = "/tmp/wineprefix";
+  snprintf(ready_path, sizeof(ready_path), "%s/.fex-x11-ready", wineprefix);
+  if (allow_direct &&
+      !env_flag_enabled("DXVK_KEEP_WINE_X11_RUN") &&
+      access("/usr/lib/wine/wine64", X_OK) == 0 &&
+      access(ready_path, F_OK) == 0) {
+    if (arg1) {
+      execl("/usr/lib/wine/wine64", "wine64", pe_path, arg1, (char*)NULL);
+    } else {
+      execl("/usr/lib/wine/wine64", "wine64", pe_path, (char*)NULL);
+    }
+  }
+  if (arg1) {
+    execl("/usr/local/bin/wine-x11-run", "wine-x11-run", pe_path, arg1, (char*)NULL);
+  } else {
+    execl("/usr/local/bin/wine-x11-run", "wine-x11-run", pe_path, (char*)NULL);
+  }
+  _exit(127);
+}
+
 static void bridge_wineserver_file(const char* src, const char* dst) {
   struct stat st;
   if (stat(src, &st) != 0) return;
@@ -1074,8 +1097,16 @@ int main(void) {
   setenv("WINEDLLOVERRIDES",
          "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
          "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,"
-         "spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe=",
+         "wineboot.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe=",
          0);
+  setenv("WINEDLLPATH", "/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine", 0);
+  if (access("/etc/fonts/fonts.conf", R_OK) == 0) {
+    setenv("FONTCONFIG_FILE", "/etc/fonts/fonts.conf", 0);
+  }
+  setenv("LD_LIBRARY_PATH",
+         "/usr/local/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine:/usr/lib/x86_64-linux-gnu/wine/x86_64-unix",
+         0);
+  setenv("WINELOADER", access("/usr/lib/wine/wine64", X_OK) == 0 ? "/usr/lib/wine/wine64" : "/usr/bin/wine64", 0);
   setenv("FEX_USE_WASM64_WINESERVER", "0", 1);
   setenv("FEX_WL_DEBUG", debug_mode ? "1" : "0", 1);
 
@@ -1241,9 +1272,7 @@ int main(void) {
     setenv("DISPLAY", ":0", 1);
     unsetenv("WAYLAND_DISPLAY");
     setenv("WINEDEBUG", debug_mode ? "err+all,warn+x11drv,trace+explorer" : "-all,trace+explorer", 1);
-    execl("/usr/local/bin/wine-x11-run", "wine-x11-run",
-          "C:\\windows\\system32\\explorer.exe", "/desktop", (char*)NULL);
-    _exit(127);
+    exec_wine_pe("C:\\windows\\system32\\explorer.exe", "/desktop", 1);
   }
   close(exp_pipe[1]);
   struct pipe_reader exp_reader = {exp_pipe[0], {0}, 0};
@@ -1467,8 +1496,7 @@ int main(void) {
         setenv("FEX_VK_DEBUG", debug_mode ? "1" : "0", 1);
         setenv("DXVK_LOG_LEVEL", debug_mode ? "info" : "error", 0);
         setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
-        execl("/usr/local/bin/wine-x11-run", "wine-x11-run", split_pes[step], (char*)NULL);
-        _exit(127);
+        exec_wine_pe(split_pes[step], NULL, 1);
       }
       close(sp_pipe[1]);
       struct pipe_reader sp_reader = {sp_pipe[0], {0}, 0};
@@ -1608,8 +1636,7 @@ int main(void) {
     setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 0);
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 0);
     setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
-    execl("/usr/local/bin/wine-x11-run", "wine-x11-run", target_pe, (char*)NULL);
-    _exit(127);
+    exec_wine_pe(target_pe, NULL, env_flag_enabled("DXVK_DIRECT_WINE_LAUNCH"));
   }
   close(app_pipe[1]);
   struct pipe_reader app_reader = {app_pipe[0], {0}, 0};

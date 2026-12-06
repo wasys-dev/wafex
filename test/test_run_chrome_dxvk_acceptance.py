@@ -1895,6 +1895,40 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             self.assertEqual(best["uniq"], 5)
             self.assertTrue((Path(td) / "cap.round1.ready.png").is_file())
 
+    def test_summarize_code_cache_stats_prefers_primary_worker_over_late_short_lived_worker(self) -> None:
+        snapshots = [
+            {
+                "phase": "live",
+                "hits": 12905,
+                "misses": 1806,
+                "stores": 1806,
+                "entries": 22179,
+                "hydratedEntries": 20373,
+                "bytesSaved": 1000000,
+                "hitRate": 0.8772347223166338,
+                "hydrateDebug": {"rowCount": 128, "modCount": 20373, "skipReason": None},
+            },
+            {
+                "phase": "live",
+                "hits": 45,
+                "misses": 6291,
+                "stores": 6291,
+                "entries": 6690,
+                "hydratedEntries": 399,
+                "bytesSaved": 351220,
+                "hitRate": 0.007102272727272727,
+                "hydrateDebug": {"rowCount": 128, "modCount": 399, "skipReason": "all_early_keys"},
+            },
+        ]
+        cc_sum = MOD.summarize_code_cache_stats(snapshots)
+        self.assertIsNotNone(cc_sum)
+        assert cc_sum is not None
+        self.assertEqual(cc_sum["hits"], 12905)
+        self.assertEqual(cc_sum["hydratedEntries"], 20373)
+        self.assertAlmostEqual(float(cc_sum["hitRate"]), 0.8772347223166338)
+        self.assertNotIn("skipReason", cc_sum)
+        self.assertEqual(cc_sum.get("anySkipReason"), "all_early_keys")
+
 
 if __name__ == "__main__":
     unittest.main()

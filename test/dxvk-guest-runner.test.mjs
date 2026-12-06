@@ -362,3 +362,13 @@ test("dxvk-guest-runner.c avoids desktop_wnd_proc false positive on saw_rpcss an
   assert.match(src, /if \(!saw_rpcss && !saw_work_area\)/);
   assert.match(src, /app_status = decode_wait_status\(st\);\s*usleep\(10000\);/);
 });
+
+test("dxvk-guest-runner.c launches startup-split PEs directly via wine64 when .fex-x11-ready exists and preserves wine-x11-run fallback", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /static void exec_wine_pe\(const char\* pe_path, const char\* arg1, int allow_direct\)/);
+  assert.match(src, /execl\("\/usr\/lib\/wine\/wine64", "wine64"/);
+  assert.match(src, /execl\("\/usr\/local\/bin\/wine-x11-run", "wine-x11-run"/);
+  assert.match(src, /exec_wine_pe\(split_pes\[step\], NULL, 1\);/);
+  assert.match(src, /wineboot\.exe,spoolsv\.exe/);
+  assert.match(src, /setenv\("WINEDLLPATH",/);
+});

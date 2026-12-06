@@ -199,9 +199,25 @@ namespace {
       // Every poll happens with guest state materialized and before compilation
       // or execution of another guest block. A stop returns through the owning
       // C++ controller rather than resuming the old guest RIP.
-      if (DeferredWasmSignalExit.Active && DeferredWasmSignalExit.Frame == Frame &&
-          Mode == DispatchMode::SignalHandler) {
-        return static_cast<uint64_t>(WasmExitReason::Stop);
+      if (DeferredWasmSignalExit.Active && DeferredWasmSignalExit.Frame == Frame) {
+        if (Mode == DispatchMode::SignalHandler || Mode == DispatchMode::Callback) {
+          return static_cast<uint64_t>(WasmExitReason::Stop);
+        }
+        if (Mode == DispatchMode::Normal && Frame->WasmSignalHandlerDepth == 0) {
+          const bool Is64BitMode =
+            FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
+          const uint64_t ExitSyscallNumber = Is64BitMode ? 60 : 1;
+          const uint64_t Status = DeferredWasmSignalExit.Status;
+          DeferredWasmSignalExit = {};
+          if (FEX::HLE::TryPrepareWasmThreadExit &&
+              FEX::HLE::TryPrepareWasmThreadExit(Frame, static_cast<int>(Status))) {
+            return static_cast<uint64_t>(WasmExitReason::Stop);
+          }
+          Frame->State.gregs[FEXCore::X86State::REG_RAX] = ExitSyscallNumber;
+          Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
+                                         : FEXCore::X86State::REG_RBX] = Status;
+          CTX->SyscallHandler->HandleSyscall(Frame);
+        }
       }
       if (CTX->SignalDelegation && !CTX->SignalDelegation->CheckWasmPendingSignals(Thread)) {
         return static_cast<uint64_t>(WasmExitReason::Stop);

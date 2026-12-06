@@ -1571,3 +1571,44 @@ test("PersistentCodeCache default 180s idleModuleEvictMs and 512 resident floor 
 
   await cache.close();
 });
+
+test("PersistentCodeCache sets rehydratePending when ready settles with hydratedEntries=0 after >=32 misses", async () => {
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  const recoveredMod = makeMod(5001);
+  const recoveredRow = { hash: hashWasmBytes(recoveredMod), abiKey: "", bytes: recoveredMod };
+
+  let releaseInitial;
+  let hostCalls = 0;
+  const cache = createPersistentCodeCache({
+    maxEntries: 512,
+    hydrateFromHost: () => {
+      hostCalls += 1;
+      if (hostCalls === 1) {
+        return new Promise((resolve) => {
+          releaseInitial = () => resolve(null);
+        });
+      }
+      return Promise.resolve({ deltaRows: [recoveredRow] });
+    },
+  });
+
+  // Incur 40 misses (non-256 boundary) while initial ready is still pending.
+  for (let i = 0; i < 40; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  assert.equal(cache.getStats().rehydrateAttempts, 0);
+
+  // Settle initial ready with null (hydratedEntries=0), then trigger 1 more miss (41, non-checkpoint).
+  releaseInitial();
+  await cache.ready;
+  cache.getOrCompile(makeMod(999));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const st = cache.getStats();
+  assert.equal(st.rehydrateAttempts, 1);
+  assert.equal(st.rehydrateHits, 1);
+  assert.equal(st.hydratedEntries, 1);
+  assert.ok(cache.getOrCompile(recoveredMod) instanceof WebAssembly.Module);
+
+  await cache.close();
+});

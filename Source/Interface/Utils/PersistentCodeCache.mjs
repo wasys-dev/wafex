@@ -1091,6 +1091,9 @@ export function createPersistentCodeCache({
     hydratedMs = Math.max(0, nowMs() - hydrateStart);
   })().finally(() => {
     readySettled = true;
+    if (!closed && typeof hydrateFromHost === "function" && hydratedEntries === 0 && misses >= 32) {
+      rehydratePending = true;
+    }
   });
 
   function subRetainedBytes(entry) {
