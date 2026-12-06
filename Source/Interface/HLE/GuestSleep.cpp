@@ -124,7 +124,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep(
   if (RequestCopyError != 0) {
     return ErrorResult(RequestCopyError);
   }
-  if (!IsValidTimespec(Request)) {
+  if (!IsValidTimespec(Request) || (Flags & ~TIMER_ABSTIME) != 0) {
     return ErrorResult(EINVAL);
   }
 
@@ -194,7 +194,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep32(
     return ErrorResult(RequestCopyError);
   }
   const timespec Request = ToHostTimespec(GuestRequest32);
-  if (!IsValidTimespec(Request)) {
+  if (!IsValidTimespec(Request) || (Flags & ~TIMER_ABSTIME) != 0) {
     return ErrorResult(EINVAL);
   }
 

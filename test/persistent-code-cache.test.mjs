@@ -2813,3 +2813,57 @@ test("PersistentCodeCache precompileTopCandidates strictly prioritizes highest h
 
   await cache.close();
 });
+
+test("PersistentCodeCache getOrCompile fast-path options, knownAbsent touchLru, and materializeEntry non-SAB direct bytes", async () => {
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const lazyMod = makeMod(77);
+  const lazyHash = hashWasmBytes(lazyMod);
+  const compiledInputs = [];
+  const cache = createPersistentCodeCache({
+    compileModule: (bytes) => {
+      compiledInputs.push(bytes);
+      return { compiled: true, len: bytes.byteLength };
+    },
+    hydrateFromHost: async () => ({
+      deltaRows: [{ hash: lazyHash, abiKey: "", bytes: lazyMod }],
+    }),
+  });
+  await cache.ready;
+
+  // get() on non-SAB lazy entry should pass entry.bytes directly without copying
+  const matMod = cache.get(lazyHash);
+  assert.ok(matMod && matMod.compiled);
+  assert.equal(compiledInputs.length, 1);
+  assert.equal(compiledInputs[0], lazyMod);
+
+  // 1-arg getOrCompile cold miss, lastEntry fast-hit, and mem.get hit
+  const modA = makeMod(88);
+  const modB = makeMod(89);
+  const rA1 = cache.getOrCompile(modA);
+  const rA2 = cache.getOrCompile(modA);
+  assert.equal(rA1, rA2);
+  const rB1 = cache.getOrCompile(modB);
+  const rA3 = cache.getOrCompile(modA);
+  assert.equal(rA3, rA1);
+  assert.ok(rB1);
+  assert.equal(cache.getStats().hits, 2);
+  assert.equal(cache.getStats().misses, 2);
+
+  // 2-arg getOrCompile with takeOwnership + beforeCompile
+  const modC = makeMod(90);
+  let beforeSeen = null;
+  const rC = cache.getOrCompile(modC, {
+    takeOwnership: true,
+    beforeCompile: (owned) => {
+      beforeSeen = owned;
+    },
+  });
+  assert.ok(rC);
+  assert.equal(beforeSeen, modC);
+
+  await cache.close();
+});

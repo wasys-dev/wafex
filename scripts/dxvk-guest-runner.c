@@ -1518,6 +1518,7 @@ int main(void) {
     stream_pipe(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
     int exp_st = 0;
     if (waitpid(exp_pid, &exp_st, WNOHANG) == exp_pid) {
+      flush_pipe_reader(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
       log_line("DXVK_EXPLORER_READY=0 reason=explorer-exited status=%d", decode_wait_status(exp_st));
       break;
     }

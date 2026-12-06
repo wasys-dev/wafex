@@ -711,3 +711,15 @@ test("dxvk-guest-runner.c suppresses EXPLORER_STAGE after ready and supports opt
   assert.match(src, /"-all,trace\+explorer,trace\+x11drv"/);
   assert.match(src, /if \(strstr\(line, "trace:x11drv:"\)\) log_explorer_stage_once\(1u << 8, "x11drv_init"\);/);
 });
+
+test("dxvk-guest-runner.c flushes exp_reader on explorer-exited and keeps sleep2/ready ordering invariants", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /if \(waitpid\(exp_pid, &exp_st, WNOHANG\) == exp_pid\) \{\s*flush_pipe_reader\(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0\);\s*log_line\("DXVK_EXPLORER_READY=0 reason=explorer-exited/,
+  );
+  assert.match(
+    src,
+    /if \(saw_work_area \|\| \(saw_rpcss && !wait_work_area\)\) \{[\s\S]*?if \(g_saw_desktop_msg_loop\) \{[\s\S]*?reason=desktop-loop[\s\S]*?if \(explorer_is_sleeping\(\)\) \{[\s\S]*?sleep_ms >= 2000[\s\S]*?reason=sleep2[\s\S]*?if \(explorer_ready\) \{\s*log_explorer_stage_once\(1u << 4, "ready"\);/,
+  );
+});

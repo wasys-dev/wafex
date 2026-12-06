@@ -432,6 +432,10 @@ int main() {
     const std::string TimeSrc = ReadFile("Source/Interface/HLE/GuestTime.cpp");
     CHECK(TimeSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, 4'000'000ULL, MonotonicNow)") != std::string::npos);
     CHECK(TimeSrc.find("CLOCK_MONOTONIC_COARSE") != std::string::npos);
+    const auto Gettime32Pos = TimeSrc.find("FEXWasmGuestClockGettime32(");
+    CHECK(Gettime32Pos != std::string::npos);
+    const auto Gettime32Body = TimeSrc.substr(Gettime32Pos, 512);
+    CHECK(Gettime32Body.find("RefreshSharedMappingsForClock(Frame, Clock, HostTime)") != std::string::npos);
   }
 
   ::close(TempFD);

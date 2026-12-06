@@ -147,5 +147,16 @@ int main() {
   assert(Rem32.Seconds == 7 && Rem32.Nanoseconds == 9);
   assert(RefreshCalls == 10);
 
+  // Invalid Flags (~TIMER_ABSTIME) and invalid Clock fail with -EINVAL without refresh.
+  assert(FEXWasmGuestClockNanosleep(&Frame, CLOCK_MONOTONIC, 0x2, reinterpret_cast<std::uintptr_t>(&ZeroReq), 0) ==
+         static_cast<std::uint64_t>(-EINVAL));
+  assert(FEXWasmGuestClockNanosleep32(&Frame, CLOCK_MONOTONIC, 0x2, reinterpret_cast<std::uintptr_t>(&ZeroReq32), 0) ==
+         static_cast<std::uint64_t>(-EINVAL));
+  assert(FEXWasmGuestClockNanosleep(&Frame, -1, 0, reinterpret_cast<std::uintptr_t>(&ZeroReq), 0) ==
+         static_cast<std::uint64_t>(-EINVAL));
+  assert(FEXWasmGuestClockNanosleep32(&Frame, -1, 0, reinterpret_cast<std::uintptr_t>(&ZeroReq32), 0) ==
+         static_cast<std::uint64_t>(-EINVAL));
+  assert(RefreshCalls == 10);
+
   return 0;
 }
