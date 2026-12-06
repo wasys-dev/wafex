@@ -1119,7 +1119,9 @@ long double modfl(long double Value, long double* Integral) noexcept {
   const uint16_t Exponent = Raw.SignExponent & X87Exponent;
   const int UnbiasedExponent = Exponent - 0x3fff;
   if (UnbiasedExponent < 0) {
-    *Integral = WithX87Sign({0, 0}, Sign);
+    if (Integral != nullptr) {
+      *Integral = WithX87Sign({0, 0}, Sign);
+    }
     return Value;
   }
 
@@ -1129,7 +1131,9 @@ long double modfl(long double Value, long double* Integral) noexcept {
       // Quiet signaling NaNs and handle unsupported encodings in guest x87.
       __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value) : : "memory");
     }
-    *Integral = Value;
+    if (Integral != nullptr) {
+      *Integral = Value;
+    }
     if (Exponent == X87Exponent && (Raw.Significand & ~X87IntegerBit) != 0) {
       return Value;
     }
@@ -1138,7 +1142,9 @@ long double modfl(long double Value, long double* Integral) noexcept {
 
   const uint64_t FractionMask = (uint64_t{1} << (63 - UnbiasedExponent)) - 1;
   const uint64_t Fraction = Raw.Significand & FractionMask;
-  *Integral = WithX87Sign({Raw.Significand & ~FractionMask, Exponent}, Sign);
+  if (Integral != nullptr) {
+    *Integral = WithX87Sign({Raw.Significand & ~FractionMask, Exponent}, Sign);
+  }
   if (Fraction == 0) {
     return WithX87Sign({0, 0}, Sign);
   }
@@ -1158,7 +1164,9 @@ long double frexpl(long double Value, int* Exponent) noexcept {
   const uint16_t Sign = Raw.SignExponent & X87Sign;
   const uint16_t InputExponent = Raw.SignExponent & X87Exponent;
   if (InputExponent == X87Exponent || (InputExponent == 0 && Raw.Significand == 0)) {
-    *Exponent = 0;
+    if (Exponent != nullptr) {
+      *Exponent = 0;
+    }
     // Preserve the x87 signed zero and infinity; quiet an sNaN in x87.
     __asm__ volatile("fadd %%st(0), %%st" : "+t"(Value) : : "memory");
     return Value;
@@ -1174,7 +1182,9 @@ long double frexpl(long double Value, int* Exponent) noexcept {
     Raw = ReadX87Encoding(Normalized);
     ScaleExponent = 65;
   }
-  *Exponent = (Raw.SignExponent & X87Exponent) - Bias + 1 - ScaleExponent;
+  if (Exponent != nullptr) {
+    *Exponent = (Raw.SignExponent & X87Exponent) - Bias + 1 - ScaleExponent;
+  }
   return WithX87Sign({Raw.Significand, Bias - 1}, Sign);
 }
 
@@ -1248,7 +1258,9 @@ long double remquol(long double Left, long double Right, int* Quotient) noexcept
   }
   if (RightExponent == X87Exponent) {
     CheckX87OperandForDomain(Left, LHS);
-    *Quotient = 0;
+    if (Quotient != nullptr) {
+      *Quotient = 0;
+    }
     return WithX87Sign(LHS, LHS.SignExponent & X87Sign);
   }
 
@@ -1256,7 +1268,9 @@ long double remquol(long double Left, long double Right, int* Quotient) noexcept
   const long double Result = X87RemainderLoop<true>(Left, Right, Status);
   // C0:C3:C1 holds the magnitude of the completed quotient modulo eight.
   const int Magnitude = ((Status >> 6) & 4) | ((Status >> 13) & 2) | ((Status >> 9) & 1);
-  *Quotient = ((LHS.SignExponent ^ RHS.SignExponent) & X87Sign) != 0 ? -Magnitude : Magnitude;
+  if (Quotient != nullptr) {
+    *Quotient = ((LHS.SignExponent ^ RHS.SignExponent) & X87Sign) != 0 ? -Magnitude : Magnitude;
+  }
   return Result;
 }
 
