@@ -377,10 +377,16 @@ test("dxvk-guest-runner.c logs /proc/meminfo and /dev/kmsg OOM diagnostics on si
   const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
   assert.match(src, /dump_oom_diagnostics\(void\)/);
   assert.match(src, /fopen\("\/proc\/meminfo", "r"\)/);
-  assert.match(src, /DXVK_MEMINFO MemTotal=%s MemAvailable=%s/);
+  assert.match(src, /log_meminfo_line\("DXVK_MEMINFO"\)/);
   assert.match(src, /open\("\/dev\/kmsg", O_RDONLY \| O_NONBLOCK\)/);
   assert.match(src, /Out of memory/);
   assert.match(src, /Killed process/);
   assert.match(src, /if \(app_status < 0\) \{\s*dump_oom_diagnostics\(\);/);
   assert.match(src, /wow64_direct/);
+});
+
+test("dxvk-guest-runner.c exports DXVK_CONFIG_FILE=/etc/dxvk.conf in main when readable and logs DXVK_MEMINFO_BASELINE", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /if \(access\("\/etc\/dxvk\.conf", R_OK\) == 0\) \{\s*setenv\("DXVK_CONFIG_FILE", "\/etc\/dxvk\.conf", 0\);/);
+  assert.match(src, /log_meminfo_line\("DXVK_MEMINFO_BASELINE"\)/);
 });
