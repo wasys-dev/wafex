@@ -1330,7 +1330,7 @@ export function createPersistentCodeCache({
       return forwardPersistBatch(true, EMPTY_OPS);
     }
     const items = [];
-    const payloadOps = [];
+    let payloadOps = [];
     let chunkIndex = 0;
     let ok = true;
     const flushChunk = (chunkClear) => {
@@ -1376,7 +1376,7 @@ export function createPersistentCodeCache({
         chunkIndex += 1;
         ok = flushChunk(chunkClear);
         items.length = 0;
-        payloadOps.length = 0;
+        payloadOps = [];
         if (!ok) break;
       }
     }
