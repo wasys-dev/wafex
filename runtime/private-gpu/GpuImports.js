@@ -135,7 +135,14 @@ export function copyStagingRange(
   bytes,
   isShared = HAS_SAB && stagingView.buffer instanceof SharedArrayBuffer,
 ) {
-  if (bytes < 0 || offset < 0 || offset + bytes > stagingView.byteLength) {
+  if (
+    !Number.isSafeInteger(offset) ||
+    !Number.isSafeInteger(bytes) ||
+    bytes < 0 ||
+    offset < 0 ||
+    offset > stagingView.byteLength ||
+    bytes > stagingView.byteLength - offset
+  ) {
     throw new RangeError(
       `copyStagingRange out of bounds: offset=${offset} bytes=${bytes} stagingLen=${stagingView.byteLength}`,
     );
@@ -1881,7 +1888,12 @@ export function createGpuImports({
     }
     const ringAddr = Number(cmdRingPtr);
     const stgAddr = Number(stagingPtr);
-    if (!Number.isSafeInteger(ringAddr) || !Number.isSafeInteger(stgAddr)) {
+    if (
+      !Number.isSafeInteger(ringAddr) ||
+      !Number.isSafeInteger(stgAddr) ||
+      !Number.isSafeInteger(ringAddr + ringBytes) ||
+      !Number.isSafeInteger(stgAddr + stgBytes)
+    ) {
       return -EINVAL;
     }
     const maxEnd = Math.max(ringAddr + ringBytes, stgAddr + stgBytes);
@@ -2093,7 +2105,12 @@ export function createGpuImports({
     const offNum = Number(offset);
     const dstAddr = Number(dstPtr);
     const size = sizeBytes >>> 0;
-    if (!Number.isSafeInteger(offNum) || !Number.isSafeInteger(dstAddr)) {
+    if (
+      !Number.isSafeInteger(offNum) ||
+      !Number.isSafeInteger(dstAddr) ||
+      !Number.isSafeInteger(offNum + size) ||
+      !Number.isSafeInteger(dstAddr + size)
+    ) {
       return -EINVAL;
     }
     if (size === 0) {

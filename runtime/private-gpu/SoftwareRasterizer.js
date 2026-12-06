@@ -16,6 +16,7 @@ function getFb32(fb) {
   if (
     !IS_LITTLE_ENDIAN ||
     !ArrayBuffer.isView(fb) ||
+    fb.byteLength === 0 ||
     (fb.byteOffset & 3) !== 0 ||
     (fb.byteLength & 3) !== 0
   ) {

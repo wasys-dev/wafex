@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MIT
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  createDisplayImports,
+  FexDispPixelFormat,
+  FexDispPresentFlags,
+} from "../runtime/private-display/DisplayImports.js";
+import { createMultiWindowCompositor } from "../runtime/private-display/MultiWindowCompositor.js";
+
+test("DisplayImports validates surface_create bounds, clips surface_present, and cleans up on retire", () => {
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  const presents = [];
+  const destroyed = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => presents.push(ev),
+    onSurfaceDestroy: (ev) => destroyed.push(ev.handle),
+  });
+  const api = disp.imports.fex_disp_v1;
+
+  // Reject invalid width, height, stride < width*4, and out-of-bounds shm pointer.
+  assert.equal(api.surface_create(0, 4, FexDispPixelFormat.ARGB8888, 0n, 16) < 0, true);
+  assert.equal(api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, 0n, 12) < 0, true);
+  assert.equal(api.surface_create(4, 4, FexDispPixelFormat.ARGB8888, 0x100000n, 16) < 0, true);
+
+  const handle = api.surface_create(4, 4, FexDispPixelFormat.RGBA8888, 0n, 16);
+  assert.ok(handle > 0);
+  // Clip negative/oversized rect cleanly without throwing.
+  assert.equal(api.surface_present(handle, -2, -2, 4, 4, FexDispPresentFlags.NONE), 0);
+  assert.equal(presents.length, 1);
+  assert.equal(presents[0].x, 0);
+  assert.equal(presents[0].y, 0);
+  assert.equal(presents[0].width, 2);
+  assert.equal(presents[0].height, 2);
+
+  disp.retire();
+  assert.deepEqual(destroyed, [handle]);
+  assert.equal(api.surface_present(handle, 0, 0, 4, 4, FexDispPresentFlags.FULL) < 0, true);
+});
+
+test("MultiWindowCompositor rejects overflowing surface sizes without leaking container nodes", () => {
+  const children = [];
+  const container = {
+    appendChild(node) {
+      children.push(node);
+      return node;
+    },
+  };
+  const compositor = createMultiWindowCompositor({
+    container,
+    createPresenter: () => ({
+      disp_surface_create() {
+        return true;
+      },
+      disp_surface_present() {
+        return true;
+      },
+      disp_surface_destroy() {
+        return true;
+      },
+      destroy() {},
+    }),
+  });
+
+  assert.equal(compositor.onSurfaceCreate({ handle: 1, width: 0x40000000, height: 0x40000000 }), false);
+  assert.equal(children.length, 0);
+  assert.equal(compositor.getWindowCount(), 0);
+
+  assert.equal(compositor.onSurfaceCreate({ handle: 1, width: 4, height: 4, title: "ok" }), true);
+  assert.equal(compositor.getWindowCount(), 1);
+  assert.equal(
+    compositor.onSurfacePresent({ handle: 1, x: 0, y: 0, width: 4, height: 4, pixels: new Uint8Array(8) }),
+    false,
+  );
+  compositor.destroy();
+  assert.equal(compositor.getWindowCount(), 0);
+});

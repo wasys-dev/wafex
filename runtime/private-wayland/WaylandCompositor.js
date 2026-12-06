@@ -108,7 +108,15 @@ export function createWaylandCompositor({
   };
 
   function createShmPool(guestPtr, sizeBytes) {
-    const ptr = typeof guestPtr === "bigint" ? guestPtr : BigInt(guestPtr);
+    if (guestPtr === null || guestPtr === undefined || typeof guestPtr === "boolean") {
+      throw new RangeError("invalid wl_shm_pool");
+    }
+    let ptr;
+    try {
+      ptr = typeof guestPtr === "bigint" ? guestPtr : BigInt(guestPtr);
+    } catch {
+      throw new RangeError("invalid wl_shm_pool");
+    }
     if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > 0xffffffff) {
       throw new RangeError("invalid wl_shm_pool");
     }
@@ -1146,8 +1154,10 @@ export function attachDisplayInput(canvas, { compositor = null, pushToRing = nul
     const ch = canvas.height || rect.height || 0;
     const scaleX = rect.width > 0 && cw > 0 ? cw / rect.width : 1;
     const scaleY = rect.height > 0 && ch > 0 ? ch / rect.height : 1;
-    let x = Math.round(((ev?.clientX ?? 0) - (rect.left ?? 0)) * scaleX);
-    let y = Math.round(((ev?.clientY ?? 0) - (rect.top ?? 0)) * scaleY);
+    const rawClientX = Number.isFinite(ev?.clientX) ? ev.clientX : 0;
+    const rawClientY = Number.isFinite(ev?.clientY) ? ev.clientY : 0;
+    let x = Math.round((rawClientX - (rect.left ?? 0)) * scaleX);
+    let y = Math.round((rawClientY - (rect.top ?? 0)) * scaleY);
     if (cw > 0) x = Math.max(0, Math.min(cw, x));
     if (ch > 0) y = Math.max(0, Math.min(ch, y));
     return { x, y };
@@ -1171,7 +1181,9 @@ export function attachDisplayInput(canvas, { compositor = null, pushToRing = nul
   };
   const onWheel = (ev) => {
     ev?.preventDefault?.();
-    emit({ type: 7, modifiers: modifiersFromEvent(ev), dx: Math.round(ev?.deltaX ?? 0), dy: Math.round(ev?.deltaY ?? 0) });
+    const dx = Number.isFinite(ev?.deltaX) ? Math.round(ev.deltaX) : 0;
+    const dy = Number.isFinite(ev?.deltaY) ? Math.round(ev.deltaY) : 0;
+    emit({ type: 7, modifiers: modifiersFromEvent(ev), dx, dy });
   };
   const onKeyDown = (ev) => {
     emit({ type: 2, keyOrButton: DOM_CODE_TO_EVDEV[ev?.code] ?? (ev?.keyCode | 0), modifiers: modifiersFromEvent(ev) });

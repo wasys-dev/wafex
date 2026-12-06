@@ -93,8 +93,15 @@ export function createMultiWindowCompositor(options = {}) {
       !Number.isInteger(width) ||
       width <= 0 ||
       !Number.isInteger(height) ||
-      height <= 0
+      height <= 0 ||
+      !Number.isSafeInteger(width * height * 4)
     ) {
+      return false;
+    }
+    let pixels;
+    try {
+      pixels = new Uint8Array(width * height * 4);
+    } catch {
       return false;
     }
     if (windows.has(handle)) {
@@ -147,9 +154,20 @@ export function createMultiWindowCompositor(options = {}) {
       container.appendChild(wrapper);
     }
 
-    const presenter = presenterFactory({ canvas, handle });
-    if (presenter && typeof presenter.disp_surface_create === "function") {
-      presenter.disp_surface_create(handle, width, height);
+    let presenter = null;
+    try {
+      presenter = presenterFactory({ canvas, handle });
+      if (presenter && typeof presenter.disp_surface_create === "function") {
+        presenter.disp_surface_create(handle, width, height);
+      }
+    } catch (err) {
+      try {
+        presenter?.destroy?.();
+      } catch {
+        // ignore presenter cleanup failure
+      }
+      wrapper.remove?.();
+      throw err;
     }
 
     const entry = {
@@ -164,7 +182,7 @@ export function createMultiWindowCompositor(options = {}) {
       presents: 0,
       zIndex: nextZIndex,
       title: titleEl.textContent,
-      pixels: new Uint8Array(width * height * 4),
+      pixels,
     };
     windows.set(handle, entry);
     lastWinHandle = handle;
@@ -193,6 +211,7 @@ export function createMultiWindowCompositor(options = {}) {
       !Number.isInteger(height) ||
       width <= 0 ||
       height <= 0 ||
+      !Number.isSafeInteger(width * height * 4) ||
       pixels.byteLength < width * height * 4
     ) {
       return false;

@@ -6994,8 +6994,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     enc.copyBufferToBuffer(srcBuf, alignedOffset, staging, 0, copySize);
     device.queue.submit([enc.finish()]);
     const READ_MODE = typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1;
-    await staging.mapAsync(READ_MODE);
     try {
+      await staging.mapAsync(READ_MODE);
       const mapped = staging.getMappedRange(delta, reqSize);
       return new Uint8Array(mapped).slice();
     } finally {

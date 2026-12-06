@@ -409,37 +409,35 @@ async function ensureInitialized() {
           }
         : webgpuCtx;
       const runSwiftshaderReadback = async ({ texObj, w, h, detailStr, epoch }) => {
-        const liveTex = swiftshaderOffscreenTex?._raw ? swiftshaderOffscreenTex : texObj;
-        if (shuttingDown || epoch !== bridgeEpoch || !liveTex?._raw || !prewarmedGpuDevice) {
-          swiftshaderReadbackInFlight = false;
-          swiftshaderPendingReadback = null;
-          return;
-        }
-        const readW = Math.max(1, liveTex.width | 0);
-        const readH = Math.max(1, liveTex.height | 0);
-        const bytesPerRow = Math.ceil((readW * 4) / 256) * 256;
-        const needed = bytesPerRow * readH;
-        const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
-        const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;
-        if (!swiftshaderStagingBuf || swiftshaderStagingBytes < needed) {
-          try {
-            swiftshaderStagingBuf?.destroy?.();
-          } catch {}
-          swiftshaderStagingBuf = prewarmedGpuDevice.createBuffer({
-            size: needed,
-            usage: MAP_READ | COPY_DST,
-          });
-          swiftshaderStagingBytes = needed;
-        }
-        const staging = swiftshaderStagingBuf;
-        const enc = prewarmedGpuDevice.createCommandEncoder();
-        enc.copyTextureToBuffer(
-          { texture: liveTex._raw },
-          { buffer: staging, bytesPerRow, rowsPerImage: readH },
-          { width: readW, height: readH, depthOrArrayLayers: 1 },
-        );
-        prewarmedGpuDevice.queue.submit([enc.finish()]);
         try {
+          const liveTex = swiftshaderOffscreenTex?._raw ? swiftshaderOffscreenTex : texObj;
+          if (shuttingDown || epoch !== bridgeEpoch || !liveTex?._raw || !prewarmedGpuDevice) {
+            return;
+          }
+          const readW = Math.max(1, liveTex.width | 0);
+          const readH = Math.max(1, liveTex.height | 0);
+          const bytesPerRow = Math.ceil((readW * 4) / 256) * 256;
+          const needed = bytesPerRow * readH;
+          const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
+          const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;
+          if (!swiftshaderStagingBuf || swiftshaderStagingBytes < needed) {
+            try {
+              swiftshaderStagingBuf?.destroy?.();
+            } catch {}
+            swiftshaderStagingBuf = prewarmedGpuDevice.createBuffer({
+              size: needed,
+              usage: MAP_READ | COPY_DST,
+            });
+            swiftshaderStagingBytes = needed;
+          }
+          const staging = swiftshaderStagingBuf;
+          const enc = prewarmedGpuDevice.createCommandEncoder();
+          enc.copyTextureToBuffer(
+            { texture: liveTex._raw },
+            { buffer: staging, bytesPerRow, rowsPerImage: readH },
+            { width: readW, height: readH, depthOrArrayLayers: 1 },
+          );
+          prewarmedGpuDevice.queue.submit([enc.finish()]);
           const READ_MODE = typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1;
           try {
             await staging.mapAsync(READ_MODE);
@@ -712,6 +710,21 @@ function handleRpc(bridge, req, port) {
         const readOffset = typeof req.offset === "bigint" ? Number(req.offset) : Number(req.offset ?? 0);
         const dstAddr = typeof req.dstPtr === "bigint" ? Number(req.dstPtr) : Number(req.dstPtr ?? 0);
         const readSize = typeof req.size === "bigint" ? Number(req.size) : Number(req.size ?? 0);
+        if (
+          !Number.isSafeInteger(req.bufferId) ||
+          req.bufferId <= 0 ||
+          req.bufferId > 0xffffffff ||
+          !Number.isSafeInteger(readOffset) ||
+          readOffset < 0 ||
+          !Number.isSafeInteger(readSize) ||
+          readSize < 0 ||
+          readSize > 0xffffffff ||
+          !Number.isSafeInteger(readOffset + readSize) ||
+          (req.dstPtr !== undefined && (!Number.isSafeInteger(dstAddr) || dstAddr < 0))
+        ) {
+          rc = -22;
+          break;
+        }
         const readbackFn =
           typeof bridge?.backend?.readBuffer === "function"
             ? () => bridge.backend.readBuffer(req.bufferId, readOffset, readSize, req.ctxHandle)
@@ -744,12 +757,14 @@ function handleRpc(bridge, req, port) {
               return;
             }
             if (result instanceof Uint8Array && req.memory?.buffer && req.dstPtr !== undefined) {
+              const buf = req.memory.buffer;
               if (
                 Number.isSafeInteger(dstAddr) &&
                 dstAddr > 0 &&
-                dstAddr + result.byteLength <= req.memory.buffer.byteLength
+                dstAddr <= buf.byteLength &&
+                result.byteLength <= buf.byteLength - dstAddr
               ) {
-                const dst = new Uint8Array(req.memory.buffer, dstAddr, result.byteLength);
+                const dst = new Uint8Array(buf, dstAddr, result.byteLength);
                 dst.set(result);
                 notifyCtrl(ctrl, result.byteLength);
               } else {
@@ -806,6 +821,10 @@ function handleRpc(bridge, req, port) {
           if (sabSet) {
             sabSet.delete(req.ctrl);
             if (sabSet.size === 0) portCtrlSabs.delete(port);
+          }
+          if (lastPortCtrlPort === port && lastPortCtrlSab === req.ctrl) {
+            lastPortCtrlPort = null;
+            lastPortCtrlSab = null;
           }
         }
         ctrlViewCache.delete(req.ctrl);
@@ -985,6 +1004,10 @@ self.onmessage = async (event) => {
         }
       }
       portCtrlSabs.delete(msg.port);
+    }
+    if (lastPortCtrlPort === msg.port) {
+      lastPortCtrlPort = null;
+      lastPortCtrlSab = null;
     }
     try {
       msg.port.onmessage = null;

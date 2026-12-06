@@ -1460,7 +1460,10 @@ export function createIndexedDbWgslCache(dbName = "fex-wgsl-cache-v1", { maxEntr
           req.onsuccess = () => {
             const rawVal = req.result?.wgsl;
             const val = typeof rawVal === "string" ? sanitizeNonFiniteBitcastWgsl(rawVal) : rawVal;
-            if (typeof val === "string") mem.set(hash, val);
+            if (typeof val === "string") {
+              touchLru(hash, val);
+              evictMemoryIfNeeded();
+            }
             finish(val);
           };
           req.onerror = () => finish(undefined, true);
