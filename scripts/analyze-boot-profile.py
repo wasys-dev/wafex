@@ -5815,6 +5815,19 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- saturation: entries=`{cc_sat.get('entries')}`, maxEntries=`{cc_sat.get('maxEntries')}`, "
             f"evictions=`{cc_sat.get('evictions')}`, utilization_pct=`{cc_sat.get('utilization_pct')}`"
         )
+    cc_sum = report.get("code_cache_summary") or (
+        report.get("codeCacheSummary") if isinstance(report.get("codeCacheSummary"), dict) else None
+    )
+    if isinstance(cc_sum, dict) and cc_sum:
+        if "### Code Cache Stats" not in lines:
+            lines += ["", "### Code Cache Stats"]
+        sum_parts = [
+            f"{k}=`{cc_sum.get(k)}`"
+            for k in ("hitRate", "misses", "hydratedEntries", "bytesSaved", "evictions", "entries", "maxEntries", "utilization_pct")
+            if cc_sum.get(k) is not None
+        ]
+        if sum_parts:
+            lines.append(f"- codeCacheSummary: {', '.join(sum_parts)}")
     cc_reh = report.get("code_cache_rehydration")
     if isinstance(cc_reh, dict) and cc_reh.get("processes"):
         lines += [

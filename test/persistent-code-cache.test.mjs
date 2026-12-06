@@ -1583,7 +1583,7 @@ test("PersistentCodeCache default 300s idleModuleEvictMs and 8192 resident floor
   await cache.ready;
 
   const defaultCache = createPersistentCodeCache();
-  assert.equal(defaultCache.getStats().maxEntries, 32768);
+  assert.equal(defaultCache.getStats().maxEntries, 40960);
   await defaultCache.close();
 
   const firstMod = makeMod(1);
@@ -1927,7 +1927,7 @@ test("PersistentCodeCache Round 2 warm start at 26000 entries hydrates with 0 ev
   await cache.ready;
 
   const stReady = cache.getStats();
-  assert.equal(stReady.maxEntries, 32768);
+  assert.equal(stReady.maxEntries, 40960);
   assert.equal(stReady.entries, N);
   assert.equal(stReady.hydratedEntries, N);
   assert.equal(stReady.evictions, 0);
@@ -2088,7 +2088,7 @@ test("PersistentCodeCache Round 2 warm start at 26000 packed + 8192 compiledModu
 test("PersistentCodeCache defaults maxTotalBytes to null (Infinity) and evictIfNeeded trims strictly to byteCap without over-eviction", async () => {
   const defaultCache = createPersistentCodeCache();
   assert.equal(defaultCache.getStats().maxTotalBytes, null);
-  assert.equal(defaultCache.getStats().maxEntries, 32768);
+  assert.equal(defaultCache.getStats().maxEntries, 40960);
   await defaultCache.close();
 
   // Simulate 1 KiB entries hitting a 100 KiB byteCap: evicts 1-by-1 strictly to <= byteCap (0 over-eviction)
@@ -2188,7 +2188,7 @@ test("PersistentCodeCache hydrateFromPackedBuffer and materializeEntry handle 25
   await cache.close();
 });
 
-test("PersistentCodeCache batches 300-miss persistEntry/flushSync into <=64-op chunks and never clamps 32768/Infinity defaults", async () => {
+test("PersistentCodeCache batches 300-miss persistEntry/flushSync into <=64-op chunks and never clamps 40960/Infinity defaults", async () => {
   const makeMod = (tag) =>
     new Uint8Array([
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -2206,7 +2206,7 @@ test("PersistentCodeCache batches 300-miss persistEntry/flushSync into <=64-op c
   });
   await cache.ready;
 
-  assert.equal(cache.getStats().maxEntries, 32768);
+  assert.equal(cache.getStats().maxEntries, 40960);
   assert.equal(cache.getStats().maxTotalBytes, null);
 
   for (let i = 0; i < 300; i++) {
@@ -2227,9 +2227,9 @@ test("PersistentCodeCache batches 300-miss persistEntry/flushSync into <=64-op c
   await cache.close();
 });
 
-test("PersistentCodeCache handles 32768 exact cap and 32770 overflow cleanly across Round 1 -> Round 2", async () => {
-  const N = 32768;
-  const OVER = 32770;
+test("PersistentCodeCache handles 40960 exact cap and 40962 overflow cleanly across Round 1 -> Round 2", async () => {
+  const N = 40960;
+  const OVER = 40962;
   const makeMod = (tag) =>
     new Uint8Array([
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -2266,11 +2266,11 @@ test("PersistentCodeCache handles 32768 exact cap and 32770 overflow cleanly acr
     return { sab, rows };
   };
 
-  // Round 1 -> 2 exact 32768 cap: 0 evictions, 0 redundant puts
+  // Round 1 -> 2 exact 40960 cap: 0 evictions, 0 redundant puts
   const { sab: sabExact, rows: rowsExact } = buildSab(N);
   let r2Puts = 0;
   const r2 = createPersistentCodeCache({
-    maxTotalBytes: 256 * 1024 * 1024,
+    maxTotalBytes: 320 * 1024 * 1024,
     compileModule: (bytes) => ({ len: bytes.byteLength }),
     onPersist: () => {
       r2Puts += 1;
@@ -2288,11 +2288,11 @@ test("PersistentCodeCache handles 32768 exact cap and 32770 overflow cleanly acr
   assert.equal(r2Puts, 0);
   await r2.close();
 
-  // Overflow 32770 -> trims 2 oldest, keeps 32768
+  // Overflow 40962 -> trims 2 oldest, keeps 40960
   const { sab: sabOver } = buildSab(OVER);
   let deleted = 0;
   const rOver = createPersistentCodeCache({
-    maxTotalBytes: 256 * 1024 * 1024,
+    maxTotalBytes: 320 * 1024 * 1024,
     compileModule: (bytes) => ({ len: bytes.byteLength }),
     onPersist: (batch) => {
       for (const op of batch.ops) {

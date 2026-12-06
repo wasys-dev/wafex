@@ -4825,6 +4825,60 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(j_rows["explorer_stage_desktop_loop_ms"]["delta"], -3500)
         self.assertEqual(j_rows["explorer_stage_ready_ms"]["delta"], -4000)
 
+    def test_combined_explorer_stage_code_cache_summary_and_startup_split(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: DXVK_XWAYLAND_READY=1 elapsed=2.00s",
+                    "Round 1: DXVK_WINESERVER_READY=1 elapsed=0.50s",
+                    "Round 1: EXPLORER_STAGE=rpcss dt_ms=4000",
+                    "Round 1: EXPLORER_STAGE=display_settings dt_ms=6000",
+                    "Round 1: EXPLORER_STAGE=work_area dt_ms=6500",
+                    "Round 1: EXPLORER_STAGE=desktop_loop dt_ms=9000",
+                    "Round 1: EXPLORER_STAGE=ready dt_ms=10000",
+                    "Round 1: DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=10.00s",
+                    "Round 1: STARTUP_SPLIT_OK=1 ts_ms=14000 noop_ms=1000 win_ms=3500",
+                    "Round 1: SPLIT_WIN_STAGE=create_window dt_ms=800 total_ms=2000",
+                    "Round 1: SPLIT_WIN_STAGE=first_msg dt_ms=400 total_ms=2400",
+                    "Round 1: SPLIT_WIN_STAGE=before_exit dt_ms=100 total_ms=2500",
+                    'Round 1: CODE_CACHE_STATS: {"round":1,"phase":"live","hits":200,"misses":1000,"hydratedEntries":0,"evictions":0,"entries":1000,"maxEntries":40960}',
+                    "Round 2: DXVK_XWAYLAND_READY=1 elapsed=1.00s",
+                    "Round 2: DXVK_WINESERVER_READY=1 elapsed=0.20s",
+                    "Round 2: EXPLORER_STAGE=rpcss dt_ms=1200",
+                    "Round 2: EXPLORER_STAGE=display_settings dt_ms=2000",
+                    "Round 2: EXPLORER_STAGE=work_area dt_ms=2200",
+                    "Round 2: EXPLORER_STAGE=desktop_loop dt_ms=3000",
+                    "Round 2: EXPLORER_STAGE=ready dt_ms=3500",
+                    "Round 2: DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=3.50s",
+                    "Round 2: STARTUP_SPLIT_OK=1 ts_ms=21000 noop_ms=500 win_ms=1500",
+                    "Round 2: SPLIT_WIN_STAGE=create_window dt_ms=300 total_ms=900",
+                    "Round 2: SPLIT_WIN_STAGE=first_msg dt_ms=100 total_ms=1000",
+                    "Round 2: SPLIT_WIN_STAGE=before_exit dt_ms=50 total_ms=1050",
+                    'Round 2: CODE_CACHE_STATS: {"round":2,"phase":"live","hits":1150,"misses":50,"hydratedEntries":1000,"evictions":0,"entries":1050,"maxEntries":40960,"bytesSaved":65536}',
+                ]
+            )
+        )
+        es_r12 = {r["stage"]: r for r in rep["explorer_stages"]["r1_vs_r2"]}
+        self.assertEqual(es_r12["display_settings"]["speedup"], 3.0)
+        self.assertEqual(es_r12["desktop_loop"]["speedup"], 3.0)
+        self.assertEqual(es_r12["ready"]["delta_ms"], -6500)
+        self.assertEqual(rep["code_cache_saturation"]["maxEntries"], 40960)
+        self.assertEqual(rep["code_cache_summary"]["misses"], 50)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Round 1 -> Round 2 Warm-Cache Speedup", md)
+        self.assertIn("### Profile Bottlenecks", md)
+        self.assertIn("### Explorer Startup Stage Breakdown", md)
+        self.assertIn("#### Explorer Stages (Round 1 -> Round 2)", md)
+        self.assertIn("| `display_settings` | 6000ms | 2000ms | -4000ms | 3.0x |", md)
+        self.assertIn("| `desktop_loop` | 9000ms | 3000ms | -6000ms | 3.0x |", md)
+        self.assertIn("| `ready` | 10000ms | 3500ms | -6500ms | 2.86x |", md)
+        self.assertIn("### Startup Split", md)
+        self.assertIn("#### Startup Split `win_stages` (Round 1 -> Round 2)", md)
+        self.assertIn("### Code Cache Stats", md)
+        self.assertIn("- codeCacheSummary:", md)
+        self.assertIn("- saturation: entries=`1050`, maxEntries=`40960`, evictions=`0`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -639,3 +639,15 @@ test("dxvk-guest-runner.c guards log_meminfo_line, breaks early on MemTotal+MemA
   assert.match(src, /log_line\("DXVK_APP_EXIT=0 elapsed=%ds", \(int\)split_app_s\);/);
   assert.match(src, /log_line\("DXVK_APP_EXIT=%d elapsed=%ds raw_st=0x%x", app_status, elapsed, \(unsigned int\)st\);/);
 });
+
+test("dxvk-guest-runner.c closes all pipe readers on DXVK_RUNNER_TIMEOUT and escalates startup-split timeout to SIGKILL", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /DXVK_RUNNER_TIMEOUT elapsed=%ds timeout_s=%d[\s\S]*?kill\(app_pid, SIGKILL\);[\s\S]*?cleanup_children_and_sockets\(exp_pid, xw_pid\);\s*close_pipe_reader\(&app_reader\);\s*close_pipe_reader\(&exp_reader\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);[\s\S]*?reason=timeout[\s\S]*?return 124;/,
+  );
+  assert.match(
+    src,
+    /kill\(sp_pid, SIGTERM\);[\s\S]*?kill\(sp_pid, SIGKILL\);[\s\S]*?DXVK_SPLIT_TIMEOUT[\s\S]*?split_rc = 124;/,
+  );
+});
