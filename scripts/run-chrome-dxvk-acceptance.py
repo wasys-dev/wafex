@@ -1727,6 +1727,15 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             header += f" packed_rebuilds={cc_sum['packedRebuilds']}"
         if cc_sum.get("sharedModuleHits") is not None:
             header += f" shared_mod_hits={cc_sum['sharedModuleHits']}"
+        if isinstance(cc_sum.get("hitRate"), (int, float)) and not isinstance(cc_sum.get("hitRate"), bool):
+            header += f" hit_rate={cc_sum['hitRate']:.4f}"
+        skip_reason = cc_sum.get("skipReason")
+        if not isinstance(skip_reason, str) or not skip_reason:
+            hd = cc_sum.get("hydrateDebug")
+            if isinstance(hd, dict) and isinstance(hd.get("skipReason"), str):
+                skip_reason = hd.get("skipReason")
+        if isinstance(skip_reason, str) and skip_reason:
+            header += f" skip_reason={skip_reason}"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]
@@ -2401,6 +2410,8 @@ def summarize_code_cache_stats(
         for e in reversed(live or post or entries):
             if isinstance(e.get("hydrateDebug"), dict):
                 out["hydrateDebug"] = dict(e["hydrateDebug"])
+                if isinstance(out["hydrateDebug"].get("skipReason"), str) and out["hydrateDebug"]["skipReason"]:
+                    out["skipReason"] = out["hydrateDebug"]["skipReason"]
                 break
         return out or None
     if not isinstance(code_cache_stats, dict):
@@ -2425,6 +2436,8 @@ def summarize_code_cache_stats(
             out[k] = code_cache_stats[k]
     if isinstance(code_cache_stats.get("hydrateDebug"), dict):
         out["hydrateDebug"] = dict(code_cache_stats["hydrateDebug"])
+        if isinstance(out["hydrateDebug"].get("skipReason"), str) and out["hydrateDebug"]["skipReason"]:
+            out["skipReason"] = out["hydrateDebug"]["skipReason"]
     peak_entries: list[dict[str, object]] = [code_cache_stats]
     if isinstance(round_summaries, list):
         for rs in round_summaries:
@@ -2801,6 +2814,8 @@ def extract_wow64_probe_summary(
     )
     found: set[str] = set()
     fail_markers: list[str] = []
+    seh_failures: list[dict[str, str]] = []
+    seen_seh: set[tuple[str, str, str]] = set()
     if isinstance(payload, dict):
         for m in payload.get("markers") or []:
             ms = str(m).strip()
@@ -2829,7 +2844,28 @@ def extract_wow64_probe_summary(
         for mname in marker_names:
             if re.search(rf"\b{mname}\b", ln):
                 found.add(mname)
+        for m_seh in re.finditer(
+            r"\b(WOW64_[A-Z0-9_]*_FAIL)=seh(?:\s+code=([^\s,;]+))?(?:\s+addr=([^\s,;]+))?",
+            ln,
+        ):
+            seh_marker = m_seh.group(1)
+            seh_code = m_seh.group(2) or ""
+            seh_addr = m_seh.group(3) or ""
+            seh_raw = m_seh.group(0).strip()
+            seh_key = (seh_marker, seh_code, seh_addr)
+            if seh_key not in seen_seh:
+                seen_seh.add(seh_key)
+                entry: dict[str, str] = {"marker": seh_marker, "reason": "seh", "raw": seh_raw}
+                if seh_code:
+                    entry["code"] = seh_code
+                if seh_addr:
+                    entry["addr"] = seh_addr
+                seh_failures.append(entry)
+            if seh_raw not in fail_markers:
+                fail_markers.append(seh_raw)
         for fm in re.findall(r"\bWOW64_[A-Z0-9_]*_FAIL(?:=[^\s,;]+)?", ln):
+            if fm.endswith("=seh") and any(s["marker"] == fm.split("=", 1)[0] and ("code" in s or "addr" in s) for s in seh_failures):
+                continue
             if fm not in fail_markers:
                 fail_markers.append(fm)
 
@@ -2867,6 +2903,7 @@ def extract_wow64_probe_summary(
         "d3d11_draw_ok": d3d11_draw_ok,
         "markers": sorted(found),
         "fail_markers": fail_markers,
+        "seh_failures": seh_failures,
         "compile_fail_count": len(compile_fails),
         "compile_fails": compile_fails,
     }
@@ -3249,6 +3286,23 @@ def maybe_capture_live_minigame_snapshot(
             snap = page.evaluate(_CANVAS_STATS_JS)
         except Exception:
             snap = None
+        if phase == "ready":
+            def _is_non_uniform_frame(cur_snap: object) -> bool:
+                if not isinstance(cur_snap, dict):
+                    return False
+                u = cur_snap.get("uniq")
+                return isinstance(u, int) and not isinstance(u, bool) and u > 1
+
+            if not _is_non_uniform_frame(snap) and max_present_wait_s > 0:
+                deadline = get_now() + max_present_wait_s
+                while not _is_non_uniform_frame(snap) and get_now() < deadline:
+                    do_sleep(poll_interval_s)
+                    try:
+                        updated_snap = page.evaluate(_CANVAS_STATS_JS)
+                        if isinstance(updated_snap, dict):
+                            snap = updated_snap
+                    except Exception:
+                        break
         if phase == "ready" and isinstance(snap, dict):
             if isinstance(ready_presents_by_round, dict):
                 rp = parse_gpu_presents(
