@@ -65,7 +65,7 @@ bool FitsGuestRange64(std::uint64_t Address, std::size_t Size) noexcept {
   if (Size == 0) {
     return Address <= UINTPTR_MAX;
   }
-  return Address <= UINTPTR_MAX && static_cast<std::uint64_t>(Size - 1) <= UINTPTR_MAX - Address;
+  return Address != 0 && Address <= UINTPTR_MAX && static_cast<std::uint64_t>(Size - 1) <= UINTPTR_MAX - Address;
 }
 
 bool CopyFromGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, void* HostDestination,
@@ -84,7 +84,7 @@ bool CopyToGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Address, con
 
 bool FitsGuestRange32(std::uint64_t Address, std::size_t Size) noexcept {
   constexpr std::uint64_t GuestAddressSpaceSize = std::uint64_t {1} << 32;
-  if (Address > UINT32_MAX) {
+  if (Address > UINT32_MAX || (Size != 0 && Address == 0)) {
     return false;
   }
   return static_cast<std::uint64_t>(Size) <= GuestAddressSpaceSize - Address;
@@ -144,11 +144,16 @@ std::uint64_t GuestTimerfdGettime(FEXCore::Core::CpuStateFrame* Frame, std::int3
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct itimerspec HostValue {};
+  errno = 0;
   if (::timerfd_gettime(FD, &HostValue) == -1) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
 
   const GuestItimerspec64 GuestValue = FromHost(HostValue);
@@ -169,12 +174,17 @@ std::uint64_t GuestTimerfdSettime(FEXCore::Core::CpuStateFrame* Frame, std::int3
   if (!CopyFromGuest(Frame, GuestNewValue, &GuestNew, sizeof(GuestNew))) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   const struct itimerspec HostNew = ToHost(GuestNew);
 
   struct itimerspec HostOld {};
   struct itimerspec* HostOldPointer = GuestOldValue == 0 ? nullptr : &HostOld;
+  errno = 0;
   if (::timerfd_settime(FD, Flags, &HostNew, HostOldPointer) == -1) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
 
   // A failed copyout after a successful set does not undo the timer update.
@@ -192,11 +202,16 @@ std::uint64_t GuestTimerfdGettime32(FEXCore::Core::CpuStateFrame* Frame, std::in
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct itimerspec HostValue {};
+  errno = 0;
   if (::timerfd_gettime(FD, &HostValue) == -1) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
 
   const GuestItimerspec32 GuestValue = FromHost32(HostValue);
@@ -217,12 +232,17 @@ std::uint64_t GuestTimerfdSettime32(FEXCore::Core::CpuStateFrame* Frame, std::in
   if (!CopyFromGuest32(Frame, GuestNewValue, &GuestNew, sizeof(GuestNew))) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   const struct itimerspec HostNew = ToHost(GuestNew);
 
   struct itimerspec HostOld {};
   struct itimerspec* HostOldPointer = GuestOldValue == 0 ? nullptr : &HostOld;
+  errno = 0;
   if (::timerfd_settime(FD, Flags, &HostNew, HostOldPointer) == -1) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
 
   // A failed copyout after a successful update does not undo the timer change.

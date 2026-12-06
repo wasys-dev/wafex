@@ -260,6 +260,19 @@ int main() {
     assert(FcntlSrc.find("if (Address == 0) {\n    return false;\n  }") != std::string::npos);
     assert(FlagsSrc.find("IsValidGuestRange") != std::string::npos);
     assert(FlagsSrc.find("Address != 0 && Address <= UINTPTR_MAX - Size") != std::string::npos);
+
+    // 16. GuestTimerFD.cpp, GuestMemfd.cpp, and GuestRandom.cpp guard null/FD < 0 and clear errno.
+    const std::string TimerSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestTimerFD.cpp");
+    assert(TimerSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    assert(TimerSrc.find("Address != 0 && Address <= UINTPTR_MAX") != std::string::npos);
+    assert(TimerSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string MemfdSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMemfd.cpp");
+    assert(MemfdSrc.find("if (GuestName == 0) {\n    return NameCopyResult::Fault;\n  }") != std::string::npos);
+
+    const std::string RandSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestRandom.cpp");
+    assert(RandSrc.find("errno = 0;") != std::string::npos);
+    assert(RandSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);
