@@ -78,6 +78,7 @@ void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR,
 }
 
 void EmitUnsupported(const IR::IROp_Header* IROp) {
+  Require(IROp != nullptr, "Wasm64 JIT received null IR opcode");
   Require(false, "Wasm64 JIT does not implement IR opcode {}", IR::GetName(IROp->Op));
 }
 
@@ -191,7 +192,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Require(IR.PostRA(), "Wasm64 JIT requires register-allocated IR");
   Require(GuestAddressSize == IR::OpSize::i32Bit || GuestAddressSize == IR::OpSize::i64Bit,
           "Wasm64 JIT requires a 32-bit or 64-bit guest address size");
-  const uint32_t ExpectedBlockCount = IR.GetHeader()->BlockCount;
+  const auto* IRHeader = IR.GetHeader();
+  Require(IRHeader != nullptr, "Wasm64 JIT received null IR header");
+  const uint32_t ExpectedBlockCount = IRHeader->BlockCount;
   Require(ExpectedBlockCount != 0, "Wasm64 JIT received no IR blocks");
 
   struct CompileBlock {
@@ -209,8 +212,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   for (auto [Node, Header] : IR.GetBlocks()) {
     (void)Header;
     const auto* Block = IR.GetOp<IR::IROp_CodeBlock>(Node);
+    Require(Block != nullptr, "Wasm64 JIT encountered null code block header");
     Require(Block->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - Entry,
             "Wasm64 guest block entrypoint overflows for offset {}", Block->GuestEntryOffset);
+    Require(Blocks.size() < std::numeric_limits<uint32_t>::max(), "Wasm64 IR block count overflows uint32_t");
 
     const uint32_t Index = static_cast<uint32_t>(Blocks.size());
     const IR::NodeID NodeID = IR.WrapNode(Node).ID();
@@ -513,6 +518,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_INVALIDATEFLAGS: break;
       case IR::IROps::OP_GUESTOPCODE: {
         const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
+        Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
         Require(Marker->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - GuestEntry, "Wasm64 instruction RIP overflows");
         Context.CurrentGuestRIP = GuestEntry + Marker->GuestEntryOffset;
         Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
@@ -753,10 +759,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_F64FYL2X:
       case IR::IROps::OP_F64FYL2XP1:
       case IR::IROps::OP_F64SINCOS: EmitReducedFloat(Context, CodeNode, IROp); break;
-      case IR::IROps::OP_BREAK:
-        EmitGuestFaultExit(Context, IR.GetOp<IR::IROp_Break>(CodeNode)->Reason, false);
+      case IR::IROps::OP_BREAK: {
+        const auto* BreakOp = IR.GetOp<IR::IROp_Break>(CodeNode);
+        Require(BreakOp != nullptr, "Wasm64 Break op missing payload");
+        EmitGuestFaultExit(Context, BreakOp->Reason, false);
         Context.SawTerminator = true;
         break;
+      }
       case IR::IROps::OP_VLOADVECTORELEMENT:
       case IR::IROps::OP_WASMVLOADVECTORELEMENT:
       case IR::IROps::OP_WASMVLOADCONTEXTELEMENT:
@@ -1007,6 +1016,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     EmitTailExitSequence(Function, UsedRegisters, &SystemImports, &ImportTracker);
   }
   const CodeEmitter::WasmFunctionBody Body = Function.Finish();
+  Require(Body.Data != nullptr && Body.Size > 0, "Wasm64 IR compilation produced an empty function body");
   return Wasm64IRCompileResult {
     .FunctionBody = fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size),
     .GuestEntry = GuestEntry,

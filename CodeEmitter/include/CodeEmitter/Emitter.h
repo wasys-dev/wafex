@@ -1120,32 +1120,48 @@ public:
     ResetPeepholeTrackers();
     Body.Emit8(Wasm::Unreachable);
   }
-  void Block() {
+  bool Block() {
+    if (ControlDepth == std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
     ResetPeepholeTrackers();
     ++ControlDepth;
     Body.Emit8(Wasm::Block);
     Body.Emit8(Wasm::Empty);
+    return true;
   }
-  void Block(ValType Result) {
+  bool Block(ValType Result) {
+    if (ControlDepth == std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
     ResetPeepholeTrackers();
     ++ControlDepth;
     Body.Emit8(Wasm::Block);
     Body.Emit8(static_cast<uint8_t>(Result));
+    return true;
   }
   uint32_t CurrentControlDepth() const {
     return ControlDepth;
   }
-  void If() {
+  bool If() {
+    if (ControlDepth == std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
     ResetPeepholeTrackers();
     ++ControlDepth;
     Body.Emit8(Wasm::If);
     Body.Emit8(Wasm::Empty);
+    return true;
   }
-  void Loop() {
+  bool Loop() {
+    if (ControlDepth == std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
     ResetPeepholeTrackers();
     ++ControlDepth;
     Body.Emit8(Wasm::Loop);
     Body.Emit8(Wasm::Empty);
+    return true;
   }
   // Branch depths 0..ControlDepth address an open block or the implicit
   // function label. Invalid depths are rejected without emitting bytes.
@@ -1177,14 +1193,22 @@ public:
     Body.EmitULEB128(DefaultDepth);
     return true;
   }
-  void Else() {
+  bool Else() {
+    if (ControlDepth == 0) {
+      return false;
+    }
     ResetPeepholeTrackers();
     Body.Emit8(Wasm::Else);
+    return true;
   }
-  void End() {
+  bool End() {
+    if (ControlDepth == 0) {
+      return false;
+    }
     ResetPeepholeTrackers();
     --ControlDepth;
     Body.Emit8(Wasm::End);
+    return true;
   }
   void Return() {
     ResetPeepholeTrackers();
@@ -1573,6 +1597,9 @@ public:
    */
   bool SetCodeBody(uint32_t FuncIndex, WasmFunctionBody BodyBytes) {
     if (FuncIndex < NumImportedFunctions || FuncIndex >= NumFunctions()) {
+      return false;
+    }
+    if (BodyBytes.Size != 0 && BodyBytes.Data == nullptr) {
       return false;
     }
     CodeBuffer& Slot = CodeByFuncIndex[FuncIndex];

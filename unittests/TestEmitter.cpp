@@ -1535,6 +1535,33 @@ int main() {
     const auto Bytes = MB.Finalize();
     assert(!Bytes.empty());
   }
+  // Behavioral checks for control-depth underflow, null/empty SetCodeBody, and CodeBuffer safety.
+  {
+    using namespace CodeEmitter;
+    FunctionEmitter F{{ValType::I64}};
+    assert(F.CurrentControlDepth() == 0);
+    assert(!F.End());
+    assert(!F.Else());
+    assert(F.CurrentControlDepth() == 0);
+    assert(!F.Br(1));
+    assert(F.If());
+    assert(F.CurrentControlDepth() == 1);
+    assert(F.Else());
+    assert(F.End());
+    assert(F.CurrentControlDepth() == 0);
+    assert(!F.End());
+
+    CodeBuffer Buf;
+    Buf.Append(nullptr, 0);
+    Buf.PatchByte(0, 0xAA);
+    assert(Buf.Size() == 0);
+
+    ModuleBuilder MB;
+    const uint32_t Ty = MB.GetOrAddType(BlockABIType());
+    const uint32_t FnIdx = MB.AddFunction(Ty);
+    assert(!MB.SetCodeBody(FnIdx, WasmFunctionBody {nullptr, 4}));
+    assert(MB.SetCodeBody(FnIdx, WasmFunctionBody {nullptr, 0}));
+  }
   printf("TestEmitter: all pass\n");
   return 0;
 }
