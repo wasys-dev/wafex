@@ -27,6 +27,7 @@ namespace {
   public:
     ScopedHostSignalMask() {
       const uint64_t BlockAllSignals = ~uint64_t {0};
+      errno = 0;
       const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
                                     static_cast<long>(reinterpret_cast<uintptr_t>(&BlockAllSignals)),
                                     static_cast<long>(reinterpret_cast<uintptr_t>(&OriginalMask)), 8L, 0L, 0L);
@@ -41,6 +42,7 @@ namespace {
     ScopedHostSignalMask& operator=(const ScopedHostSignalMask&) = delete;
 
     ~ScopedHostSignalMask() {
+      errno = 0;
       const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
                                     static_cast<long>(reinterpret_cast<uintptr_t>(&OriginalMask)), 0L, 8L, 0L, 0L);
       if (Result == -1) {
@@ -57,7 +59,7 @@ namespace {
     uint64_t OriginalMask {};
   };
 
-  size_t GetAltStackSize() {
+  size_t ComputeAltStackSize() {
     const uint64_t BaseSize = static_cast<uint64_t>(SIGSTKSZ);
     if (BaseSize == 0 || BaseSize > std::numeric_limits<size_t>::max() / 16) {
       ERROR_AND_DIE_FMT("Invalid host SIGSTKSZ for Wasm signal altstack: {}", BaseSize);
@@ -69,6 +71,11 @@ namespace {
       ERROR_AND_DIE_FMT("Host Wasm signal altstack size {} is below MINSIGSTKSZ {}", AltStackSize, MinimumStackSize);
     }
     return AltStackSize;
+  }
+
+  size_t GetAltStackSize() {
+    static const size_t CachedAltStackSize = ComputeAltStackSize();
+    return CachedAltStackSize;
   }
 
   int UnmapAndUninstallTLS(FEX::HLE::ThreadStateObject* Thread, void* Mapping, size_t Size) {
