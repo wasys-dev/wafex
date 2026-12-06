@@ -397,7 +397,7 @@ static void setup_wineserver_run_user_bind(const char* server_dir_name) {
       }
     }
   }
-  char run_sock[512];
+  char run_sock[512] = {0};
   int rn = snprintf(run_sock, sizeof(run_sock), "/run/user/0/wine/%s/socket", srv);
   struct stat run_st;
   if (rn > 0 && (size_t)rn < sizeof(run_sock) && stat(run_sock, &run_st) == 0 && S_ISSOCK(run_st.st_mode)) {
@@ -1700,6 +1700,9 @@ int main(void) {
     if (!win_pe_exists(split_prefix, "C:\\windows\\system32\\pe_win.exe")) {
       log_line("DXVK_RUNNER_FAIL reason=missing-pe pe=C:\\windows\\system32\\pe_win.exe");
       cleanup_children_and_sockets(exp_pid, xw_pid);
+      close_pipe_reader(&exp_reader);
+      close_pipe_reader(&xw_reader);
+      close_pipe_reader(&ws_reader);
       return 2;
     }
     struct timespec split_t0;
@@ -1784,6 +1787,7 @@ int main(void) {
           sp_status = decode_wait_status(st);
           usleep(10000);
           flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
+          if (ws_reader.fd >= 0) flush_pipe_reader(&ws_reader, "WINESERVER", NULL, NULL, 0);
           flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
           flush_pipe_reader(&sp_reader, "APP", NULL, NULL, 1);
           break;
@@ -1870,6 +1874,9 @@ int main(void) {
   if (pipe2(app_pipe, O_NONBLOCK) != 0) {
     perror("pipe2 app");
     cleanup_children_and_sockets(exp_pid, xw_pid);
+    close_pipe_reader(&exp_reader);
+    close_pipe_reader(&xw_reader);
+    close_pipe_reader(&ws_reader);
     log_line("DXVK_RUNNER_FAIL reason=pipe-app");
     return 125;
   }

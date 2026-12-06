@@ -733,3 +733,20 @@ test("dxvk-guest-runner.c scopes explorer stages to trace:explorer: and logs sys
     /if \(strstr\(line, "initialize_systray"\) \|\| strstr\(line, "systray"\)\) \{\s*log_explorer_stage_once\(1u << 9, "systray_init"\);\s*\}/,
   );
 });
+
+test("dxvk-guest-runner.c closes pipe readers on missing-pe/pipe-app errors, flushes ws_reader in startup-split, and zero-inits run_sock", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /char run_sock\[512\] = \{0\};/);
+  assert.match(
+    src,
+    /reason=missing-pe[\s\S]*?cleanup_children_and_sockets\(exp_pid, xw_pid\);\s*close_pipe_reader\(&exp_reader\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);\s*return 2;/,
+  );
+  assert.match(
+    src,
+    /if \(waitpid\(sp_pid, &st, WNOHANG\) == sp_pid\) \{[\s\S]*?if \(ws_reader\.fd >= 0\) flush_pipe_reader\(&ws_reader, "WINESERVER", NULL, NULL, 0\);/,
+  );
+  assert.match(
+    src,
+    /if \(pipe2\(app_pipe, O_NONBLOCK\) != 0\) \{[\s\S]*?cleanup_children_and_sockets\(exp_pid, xw_pid\);\s*close_pipe_reader\(&exp_reader\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);\s*log_line\("DXVK_RUNNER_FAIL reason=pipe-app"\);/,
+  );
+});
