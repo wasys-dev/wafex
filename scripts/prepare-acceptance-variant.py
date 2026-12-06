@@ -95,6 +95,7 @@ HEAVY_AUTOSTART_SERVICES = {
     "plugplay",
     "spooler",
     "rpcss",
+    "schedule",
     "schedsvc",
     "winmgmt",
     "termsrv",
@@ -104,6 +105,14 @@ HEAVY_AUTOSTART_SERVICES = {
     "fontcache",
     "msiserver",
     "stisvc",
+    "winebus",
+    "wineusb",
+    "mountmgr",
+    "eventlog",
+    "nsiproxy",
+    "wersvc",
+    "lanmanserver",
+    "lanmanworkstation",
 }
 _SERVICE_SECTION_RE = re.compile(
     r"^\[System\\\\(?:CurrentControlSet|ControlSet001)\\\\Services\\\\([^\\\]]+)\]",
@@ -1842,10 +1851,12 @@ def main() -> None:
                         updated_reg = set_user_reg_driver(updated_reg, "Audio", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXIM", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UseXVidMode", "N")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\X11 Driver]", "UsePrimarySelection", "N")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "Wallpaper", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop\\\\WindowMetrics]", "MinAnimate", "0")
                     reg_changed = True
                 if fast_fontconfig:
                     updated_reg, user_font_removed = prune_wine_registry_fonts_text(

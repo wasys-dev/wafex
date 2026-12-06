@@ -910,14 +910,32 @@ struct pipe_reader {
 };
 
 static int g_saw_desktop_msg_loop = 0;
+static long long g_explorer_t0_ms = -1;
+static unsigned g_explorer_stage_mask = 0;
+
+static void log_explorer_stage_once(unsigned bit, const char* stage) {
+  if ((g_explorer_stage_mask & bit) != 0 || g_explorer_t0_ms < 0) return;
+  g_explorer_stage_mask |= bit;
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  long long now_ms = (long long)ts.tv_sec * 1000LL + (long long)ts.tv_nsec / 1000000LL;
+  log_line("EXPLORER_STAGE=%s dt_ms=%lld", stage, now_ms - g_explorer_t0_ms);
+}
 
 static void process_pipe_line(const char* line, const char* prefix, int* saw_work_area, int* saw_rpcss, int is_app) {
+  const int is_explorer = (prefix && strcmp(prefix, "EXPLORER") == 0);
+  if (is_explorer) {
+    if (strstr(line, "start_rpcss")) log_explorer_stage_once(1u << 0, "rpcss");
+    if (strstr(line, "initialize_display_settings")) log_explorer_stage_once(1u << 1, "display_settings");
+    if (strstr(line, "get_work_area")) log_explorer_stage_once(1u << 2, "work_area");
+  }
   if (saw_work_area &&
       (strstr(line, "get_work_area") || strstr(line, "initialize_display_settings") ||
        strstr(line, "desktop message loop starting"))) *saw_work_area = 1;
   if (strstr(line, "desktop message loop starting") ||
       (saw_work_area && *saw_work_area && strstr(line, "desktop_wnd_proc"))) {
     g_saw_desktop_msg_loop = 1;
+    if (is_explorer) log_explorer_stage_once(1u << 3, "desktop_loop");
   }
   if (saw_rpcss && strstr(line, "start_rpcss")) *saw_rpcss = 1;
   if (is_app) {
@@ -1374,6 +1392,8 @@ int main(void) {
   struct timespec exp_t0, now, sleep_t0;
   clock_gettime(CLOCK_MONOTONIC, &exp_t0);
   sleep_t0 = exp_t0;
+  g_explorer_t0_ms = (long long)exp_t0.tv_sec * 1000LL + (long long)exp_t0.tv_nsec / 1000000LL;
+  g_explorer_stage_mask = 0;
   int saw_work_area = 0;
   int saw_rpcss = 0;
   g_saw_desktop_msg_loop = 0;

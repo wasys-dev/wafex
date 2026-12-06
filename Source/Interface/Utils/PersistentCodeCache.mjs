@@ -299,7 +299,7 @@ export function createPersistentCodeCache({
   hydrateFromHost = null,
   compileModule = DEFAULT_COMPILE_MODULE,
   gcNudger = null,
-  idleModuleEvictMs = 180_000,
+  idleModuleEvictMs = 300_000,
   idleMinResidentModules = undefined,
   rehydrateStaleMs = 35_000,
   now = null,
@@ -398,7 +398,7 @@ export function createPersistentCodeCache({
     typeof idleMinResidentModules === "number" && Number.isFinite(idleMinResidentModules) && idleMinResidentModules >= 0
       ? Math.floor(idleMinResidentModules)
       : idleEvictThresholdMs >= 60_000
-        ? 2048
+        ? 8192
         : 0;
   let sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
   let lastIdleSweepMs = sampledNowMs;

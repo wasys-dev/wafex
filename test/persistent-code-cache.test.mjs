@@ -1572,6 +1572,48 @@ test("PersistentCodeCache default 180s idleModuleEvictMs and 2048 resident floor
   await cache.close();
 });
 
+test("PersistentCodeCache default 300s idleModuleEvictMs and 8192 resident floor retain warm modules across 250s-310s sweeps", async () => {
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    maxEntries: 16384,
+    compileModule: (bytes) => ({ len: bytes.byteLength }),
+    now: () => fakeNow,
+  });
+  await cache.ready;
+
+  const firstMod = makeMod(1);
+  cache.getOrCompile(firstMod);
+
+  // Advance 250s (past old 180s default, within new 300s default) and compile 100 modules.
+  fakeNow += 250_000;
+  for (let i = 10; i < 110; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
+  cache.getOrCompile(firstMod);
+  assert.equal(cache.getStats().lazyMaterializations, 0);
+
+  // Advance past 300s with 4096 resident modules: still within 8192 resident floor -> 0 idle drops.
+  fakeNow += 310_000;
+  for (let i = 110; i < 4096; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
+
+  // Populate past 8192 resident modules and advance another 310s: excess cold modules above 8192 are dropped.
+  for (let i = 4096; i < 8300; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  fakeNow += 310_000;
+  for (let i = 8300; i < 8400; i++) {
+    cache.getOrCompile(makeMod(i));
+  }
+  assert.ok(cache.getStats().gcStats.idleModuleDrops > 0);
+
+  await cache.close();
+});
+
 test("PersistentCodeCache sets rehydratePending when ready settles with hydratedEntries=0 after >=32 misses", async () => {
   const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
   const recoveredMod = makeMod(5001);

@@ -3901,6 +3901,47 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md_c = mod.format_compare_markdown(comp)
         self.assertIn("- vk_map_diag: `overflow=True, map_fail=1, ptr32_overflow=1` -> `overflow=False, map_fail=0, ptr32_overflow=0`", md_c)
 
+    def test_code_cache_saturation_and_compare(self):
+        base_rep = mod.parse_boot_log_text(
+            "CODE_CACHE_STATS: "
+            + json.dumps(
+                [
+                    {"workerId": "w1", "round": 1, "entries": 24576, "maxEntries": 24576, "evictions": 500, "hits": 900, "misses": 100},
+                    {"workerId": "w2", "round": 1, "entries": 12000, "maxEntries": 24576, "evictions": 39, "hits": 400, "misses": 50},
+                ]
+            )
+        )
+        sat_b = base_rep["code_cache_saturation"]
+        self.assertEqual(sat_b["entries"], 24576)
+        self.assertEqual(sat_b["maxEntries"], 24576)
+        self.assertEqual(sat_b["evictions"], 539)
+        self.assertEqual(sat_b["utilization_pct"], 100.0)
+        md_b = mod.format_markdown_report(base_rep)
+        self.assertIn("- saturation: entries=`24576`, maxEntries=`24576`, evictions=`539`, utilization_pct=`100.0`", md_b)
+
+        opt_rep = mod.parse_boot_log_text(
+            "CODE_CACHE_SUMMARY: "
+            + json.dumps(
+                {"entries": 24576, "maxEntries": 32768, "evictions": 0, "hits": 1400, "misses": 50, "hitRate": 0.9655}
+            )
+        )
+        sat_o = opt_rep["code_cache_saturation"]
+        self.assertEqual(sat_o["entries"], 24576)
+        self.assertEqual(sat_o["maxEntries"], 32768)
+        self.assertEqual(sat_o["evictions"], 0)
+        self.assertEqual(sat_o["utilization_pct"], 75.0)
+
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["code_cache_max_entries"]["baseline"], 24576)
+        self.assertEqual(rows["code_cache_max_entries"]["optimized"], 32768)
+        self.assertEqual(rows["code_cache_evictions"]["baseline"], 539)
+        self.assertEqual(rows["code_cache_evictions"]["optimized"], 0)
+        self.assertEqual(rows["code_cache_utilization_pct"]["baseline"], 100.0)
+        self.assertEqual(rows["code_cache_utilization_pct"]["optimized"], 75.0)
+        md_c = mod.format_compare_markdown(comp)
+        self.assertIn("- code_cache_saturation: `entries=24576/24576, evictions=539, util=100.0%` -> `entries=24576/32768, evictions=0, util=75.0%`", md_c)
+
 
 if __name__ == "__main__":
     unittest.main()
