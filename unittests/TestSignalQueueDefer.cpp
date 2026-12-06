@@ -132,6 +132,8 @@ int main() {
                      "SignalQueue.cpp exposes FEXWasmApplyHostSignalMaskIfChanged");
         Ok &= Expect(Src.find("FEXWasmInvalidateHostSignalMaskCache") != std::string::npos,
                      "SignalQueue.cpp invalidates host signal mask cache on kernel-frame/default mask change");
+        Ok &= Expect(Src.find("FEXWasmNoteAppliedHostSignalMask(ResumeHostMask)") != std::string::npos,
+                     "SignalQueue.cpp notes ResumeHostMask on deferred kernel-frame return instead of invalidating");
         Ok &= Expect(Src.find("FEXWasmFlushDeferredHostSignalMask") != std::string::npos,
                      "SignalQueue.cpp exposes FEXWasmFlushDeferredHostSignalMask");
         Ok &= Expect(Src.find("FEX_WASM_TRACE_SIGMASK") != std::string::npos,
@@ -318,6 +320,18 @@ int main() {
     WineCache.NoteApplied(*WineFlushed);
     Ok &= Expect(WineCache.ShouldApplyLazy(0, WineInstalled, &WineStats) && WineStats.LazyAppliedCount == 1,
                  "Wine SIG_SETMASK(old) after flush unblocks kernel-blocked bit");
+
+    // 11. Deferred kernel-frame return notes ResumeHostMask instead of invalidating,
+    // so subsequent strict/lazy checks for the same mask incur 0 syscalls.
+    FEX::HLE::SignalMaskCache KernelReturnCache {};
+    FEX::HLE::SignalMaskCacheStats KernelReturnStats {};
+    KernelReturnCache.NoteApplied(kUsr1);
+    Ok &= Expect(!KernelReturnCache.ShouldApplyStrict(kUsr1, &KernelReturnStats) &&
+                   KernelReturnStats.StrictAppliedCount == 0,
+                 "post-kernel-return strict check for ResumeHostMask skips syscall");
+    Ok &= Expect(!KernelReturnCache.ShouldApplyLazy(kUsr1, kUsr1 | kUsr2, &KernelReturnStats) &&
+                   KernelReturnStats.LazyAppliedCount == 0 && KernelReturnStats.LazySkippedCount == 1,
+                 "post-kernel-return lazy check for ResumeHostMask skips syscall");
   }
 
   if (!Ok) {
