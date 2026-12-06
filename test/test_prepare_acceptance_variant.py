@@ -890,6 +890,69 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 self.assertIn("/etc/dxvk-runner-profile", summary["plannedWrites"])
                 self.assertIn(expected_pe, summary["plannedWrites"])
 
+    def test_wow64_probe_d3d11_draw_fast_boot_wine_x11_run_winedlloverrides_and_app_winedebug(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_img = _create_base_ext4(td_p)
+            out_img = td_p / "wow64-env.ext4"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--base",
+                    str(base_img),
+                    "--output",
+                    str(out_img),
+                    "--profile",
+                    "wow64-probe",
+                    "--wow64-mode",
+                    "d3d11-draw",
+                    "--fast-boot",
+                    "--app-winedebug",
+                    "+loaddll,+seh",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cat_res = subprocess.run(
+                ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            script_text = cat_res.stdout
+            self.assertIn(
+                'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"',
+                script_text,
+            )
+            self.assertIn("export WINEDEBUG='+loaddll,+seh'", script_text)
+
+            # Verify runtime env resolution by replacing exec /usr/local/bin/wine-fast-run with a shell probe
+            stub_script = script_text.replace(
+                'exec /usr/local/bin/wine-fast-run "$@"',
+                'printf "WINEDLLOVERRIDES=%s\\nWINEDEBUG=%s\\n" "$WINEDLLOVERRIDES" "$WINEDEBUG"',
+            )
+            stub_path = td_p / "wine-x11-run.sh"
+            stub_path.write_text(stub_script, encoding="utf-8")
+
+            # 1) Default wow64_probe.exe invocation (WINEDEBUG=-all, WINEDLLOVERRIDES unset)
+            env1 = {"PATH": "/usr/bin:/bin", "WINEPREFIX": str(td_p / "missing-prefix")}
+            r1 = subprocess.run(["/bin/sh", str(stub_path), "C:\\windows\\system32\\wow64_probe.exe"], env=env1, check=True, capture_output=True, text=True)
+            self.assertIn("WINEDLLOVERRIDES=d3d9,d3d10core,d3d11,dxgi=n", r1.stdout)
+            self.assertIn("WINEDEBUG=+loaddll,+seh", r1.stdout)
+
+            # 2) explorer.exe invocation preserves WINEDEBUG=-all,trace+explorer and caller WINEDLLOVERRIDES
+            env2 = {
+                "PATH": "/usr/bin:/bin",
+                "WINEPREFIX": str(td_p / "missing-prefix"),
+                "WINEDEBUG": "-all,trace+explorer",
+                "WINEDLLOVERRIDES": "d3d9,d3d10core,d3d11,dxgi=n;mscoree=",
+            }
+            r2 = subprocess.run(["/bin/sh", str(stub_path), "explorer.exe"], env=env2, check=True, capture_output=True, text=True)
+            self.assertIn("WINEDLLOVERRIDES=d3d9,d3d10core,d3d11,dxgi=n;mscoree=", r2.stdout)
+            self.assertIn("WINEDEBUG=-all,trace+explorer", r2.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
