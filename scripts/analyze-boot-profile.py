@@ -4092,12 +4092,42 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     if any(
         d.get(k) is not None
         for d in (b_sp, o_sp)
-        for k in ("ok", "noop_ms", "win_ms", "win_overhead_ms")
+        for k in ("ok", "explorer_s", "noop_ms", "win_ms", "pe_win_ms", "win_overhead_ms")
     ):
+        def _sp_pe_win_ms(sp: dict[str, Any]) -> int | float | None:
+            if sp.get("pe_win_ms") is not None:
+                return sp["pe_win_ms"]
+            if sp.get("win_overhead_ms") is not None:
+                return sp["win_overhead_ms"]
+            if sp.get("win_ms") is not None and sp.get("noop_ms") is not None:
+                return sp["win_ms"] - sp["noop_ms"]
+            return None
+
+        b_sp_exp = b_sp.get("explorer_s") if b_sp.get("explorer_s") is not None else b_st.get("explorer_s")
+        o_sp_exp = o_sp.get("explorer_s") if o_sp.get("explorer_s") is not None else o_st.get("explorer_s")
+        b_pe_win = _sp_pe_win_ms(b_sp)
+        o_pe_win = _sp_pe_win_ms(o_sp)
+        if b_sp_exp is not None or o_sp_exp is not None:
+            rows.append(metric_row("startup_split_explorer_s", b_sp_exp, o_sp_exp, "s"))
         rows.append(metric_row("startup_split_noop_ms", b_sp.get("noop_ms"), o_sp.get("noop_ms"), "ms"))
         rows.append(metric_row("startup_split_win_ms", b_sp.get("win_ms"), o_sp.get("win_ms"), "ms"))
+        if b_pe_win is not None or o_pe_win is not None:
+            rows.append(metric_row("startup_split_pe_win_ms", b_pe_win, o_pe_win, "ms"))
         rows.append(metric_row("startup_split_win_overhead_ms", b_sp.get("win_overhead_ms"), o_sp.get("win_overhead_ms"), "ms"))
-        comp["startup_split"] = {"baseline": baseline.get("startup_split"), "optimized": optimized.get("startup_split")}
+        comp["startup_split"] = {
+            "baseline": baseline.get("startup_split"),
+            "optimized": optimized.get("startup_split"),
+            "explorer_s": {
+                "baseline": b_sp_exp,
+                "optimized": o_sp_exp,
+                "delta": round(o_sp_exp - b_sp_exp, 3) if (b_sp_exp is not None and o_sp_exp is not None) else None,
+            },
+            "pe_win_ms": {
+                "baseline": b_pe_win,
+                "optimized": o_pe_win,
+                "delta": (o_pe_win - b_pe_win) if (b_pe_win is not None and o_pe_win is not None) else None,
+            },
+        }
     for sp_key in (
         "split_noop_entry_ms",
         "split_win_pre_entry_ms",
@@ -4328,6 +4358,38 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
                 }
             )
         comp["slow_sys_top3"] = slow_sys_top3
+
+    def _get_pb(rep: dict[str, Any]) -> dict[str, Any]:
+        pb = rep.get("profile_bottlenecks")
+        if isinstance(pb, dict):
+            return pb
+        samp = rep.get("sample") or {}
+        return _build_profile_bottlenecks(
+            samp.get("by_module") or [],
+            samp.get("total_hits") or 0,
+            (rep.get("slow_sys") or {}).get("total_ms") or 0,
+            rep.get("slow_sys_by_nr") or [],
+            rep.get("explorer_stages"),
+        )
+
+    b_pb = _get_pb(baseline)
+    o_pb = _get_pb(optimized)
+    b_top1 = (b_pb.get("top_sample_hotspots") or [None])[0]
+    o_top1 = (o_pb.get("top_sample_hotspots") or [None])[0]
+    b_slow_total = int((baseline.get("slow_sys") or {}).get("total_ms") or 0)
+    o_slow_total = int((optimized.get("slow_sys") or {}).get("total_ms") or 0)
+    if b_top1 is not None or o_top1 is not None or b_slow_total > 0 or o_slow_total > 0:
+        comp["profile_bottlenecks"] = {
+            "baseline": {
+                "top_sample_hotspot": b_top1,
+                "slow_sys_total_ms": b_slow_total,
+            },
+            "optimized": {
+                "top_sample_hotspot": o_top1,
+                "slow_sys_total_ms": o_slow_total,
+            },
+            "slow_sys_total_ms_delta": o_slow_total - b_slow_total,
+        }
     b_eexist = int((baseline.get("mmap") or {}).get("total_eexist_retries") or 0)
     o_eexist = int((optimized.get("mmap") or {}).get("total_eexist_retries") or 0)
     if b_eexist > 0 or o_eexist > 0:
@@ -5595,9 +5657,13 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
     if isinstance(sp_comp, dict):
         b_sp = sp_comp.get("baseline") or {}
         o_sp = sp_comp.get("optimized") or {}
+        b_sp_exp = (sp_comp.get("explorer_s") or {}).get("baseline", b_sp.get("explorer_s"))
+        o_sp_exp = (sp_comp.get("explorer_s") or {}).get("optimized", o_sp.get("explorer_s"))
+        b_pe_win = (sp_comp.get("pe_win_ms") or {}).get("baseline", b_sp.get("pe_win_ms") if b_sp.get("pe_win_ms") is not None else b_sp.get("win_overhead_ms"))
+        o_pe_win = (sp_comp.get("pe_win_ms") or {}).get("optimized", o_sp.get("pe_win_ms") if o_sp.get("pe_win_ms") is not None else o_sp.get("win_overhead_ms"))
         lines.append(
-            f"- startup_split: `ok={b_sp.get('ok')}, noop_ms={b_sp.get('noop_ms')}, win_ms={b_sp.get('win_ms')}, win_overhead_ms={b_sp.get('win_overhead_ms')}` -> "
-            f"`ok={o_sp.get('ok')}, noop_ms={o_sp.get('noop_ms')}, win_ms={o_sp.get('win_ms')}, win_overhead_ms={o_sp.get('win_overhead_ms')}`"
+            f"- startup_split: `ok={b_sp.get('ok')}, explorer_s={b_sp_exp}, noop_ms={b_sp.get('noop_ms')}, win_ms={b_sp.get('win_ms')}, pe_win_ms={b_pe_win}, win_overhead_ms={b_sp.get('win_overhead_ms')}` -> "
+            f"`ok={o_sp.get('ok')}, explorer_s={o_sp_exp}, noop_ms={o_sp.get('noop_ms')}, win_ms={o_sp.get('win_ms')}, pe_win_ms={o_pe_win}, win_overhead_ms={o_sp.get('win_overhead_ms')}`"
         )
         if any(
             d.get(k) is not None
@@ -5717,6 +5783,24 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         top3_names = [f"{e['sys']}={syscall_name(e['sys'])}" for e in top3 if syscall_name(e["sys"])]
         if top3_names:
             lines.append(f"- syscall_names: `{', '.join(top3_names)}`")
+    pb_comp = comp.get("profile_bottlenecks")
+    if isinstance(pb_comp, dict):
+        def _fmt_top1(item: dict[str, Any] | None) -> str:
+            if not isinstance(item, dict):
+                return "(none)"
+            return f"`{item['module']}` ({item['hits']} hits, {item['dt_ms']}ms, {item['pct']}%)"
+
+        b_pb_c = pb_comp.get("baseline") or {}
+        o_pb_c = pb_comp.get("optimized") or {}
+        b_slow_tot = b_pb_c.get("slow_sys_total_ms", 0)
+        o_slow_tot = o_pb_c.get("slow_sys_total_ms", 0)
+        slow_tot_delta = pb_comp.get("slow_sys_total_ms_delta", o_slow_tot - b_slow_tot)
+        lines += [
+            "",
+            "### Profile Bottlenecks",
+            f"- top_sample_hotspot: {_fmt_top1(b_pb_c.get('top_sample_hotspot'))} -> {_fmt_top1(o_pb_c.get('top_sample_hotspot'))}",
+            f"- slow_sys_total_ms: `{b_slow_tot}ms` -> `{o_slow_tot}ms` (delta `{slow_tot_delta:+d}ms`)",
+        ]
     tid_comp = comp.get("per_tid_breakdown")
     if isinstance(tid_comp, list) and tid_comp:
         lines += [
