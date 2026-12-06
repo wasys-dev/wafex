@@ -310,6 +310,13 @@ int main() {
   assert(FEXWasmGuestRecvMsg(&Frame, PipeFds[0], 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
   assert(FEXWasmGuestSendMMsg64(&Frame, PipeFds[0], 0, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
   assert(FEXWasmGuestSendMMsg64(&Frame, PipeFds[0], 0, 1, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(FEXWasmGuestRecvMMsg64(&Frame, -1, 0, 0, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(FEXWasmGuestRecvMMsg64(&Frame, -1, 0, 1, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(FEXWasmGuestRecvMMsg64(&Frame, PipeFds[0], 0, 0, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(FEXWasmGuestRecvMMsg64(&Frame, PipeFds[0], 0, 1, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(FEXWasmGuestRecvMMsg64(&Frame, Sockets[1], std::numeric_limits<std::uintptr_t>::max() - 8, 1, MSG_DONTWAIT, 0) ==
+         static_cast<std::uint64_t>(-EAGAIN));
+  assert(FEXWasmGuestRecvMMsg64(&Frame, Sockets[1], 0x1000ULL, 0, 0, 0) == 0);
 
   (void)::close(PipeFds[0]);
   (void)::close(PipeFds[1]);
