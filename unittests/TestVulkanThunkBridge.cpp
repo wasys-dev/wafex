@@ -27,6 +27,7 @@ struct ReadbackMockState {
   uint32_t last_size = 0;
   uint8_t fill_byte = 0xAB;
   int32_t rc = 0;
+  bool return_byte_count = false;
 };
 static ReadbackMockState g_readback_mock;
 
@@ -37,11 +38,13 @@ extern "C" int32_t fex_gpu_buffer_readback(int32_t ctx_handle, uint32_t buffer_i
   g_readback_mock.last_buffer_id = buffer_id;
   g_readback_mock.last_offset = offset;
   g_readback_mock.last_size = size_bytes;
-  if (g_readback_mock.rc == 0 && dst_ptr != 0 && size_bytes > 0) {
+  if (g_readback_mock.rc >= 0 && dst_ptr != 0 && size_bytes > 0) {
     std::memset(reinterpret_cast<void*>(static_cast<uintptr_t>(dst_ptr)),
                 g_readback_mock.fill_byte, size_bytes);
   }
-  return g_readback_mock.rc;
+  return (g_readback_mock.rc == 0 && g_readback_mock.return_byte_count)
+             ? static_cast<int32_t>(size_bytes)
+             : g_readback_mock.rc;
 }
 
 namespace {
@@ -3438,6 +3441,9 @@ int main() {
     CHECK(fex_vkMapMemory(dev9, cpu_mem, 0u, 64u, 0x80000000u, &inv_ptr) == VK_SUCCESS);
     CHECK(g_readback_mock.calls == 1u);
     CHECK(static_cast<const uint8_t*>(cpu_ptr)[0] == 0xAB);
+    FexVkReadbackSyncRange inv_ranges9[4]{};
+    CHECK(fex_vkDrainReadbackSyncRanges(dev9, inv_ranges9, 4u) == 1u);
+    CHECK(inv_ranges9[0].memory == cpu_mem && inv_ranges9[0].offset == 0u && inv_ranges9[0].size == 64u);
 
     // (b) GPU-written mapped buffer (vkCmdCopyImageToBuffer) triggers readback on vkWaitForFences & vkQueueWaitIdle
     g_readback_mock = ReadbackMockState{};
@@ -3476,6 +3482,7 @@ int main() {
     VkSubmitInfo si2{};
     si2.commandBufferCount = 1u;
     si2.pCommandBuffers = &cmd2;
+    g_readback_mock.return_byte_count = true;
     CHECK(fex_vkQueueSubmit(queue9, 1u, &si2, fence) == VK_SUCCESS);
 
     CHECK(fex_vkWaitForFences(dev9, 1u, &fence, VK_TRUE, 0ull) == VK_SUCCESS);
@@ -3483,6 +3490,9 @@ int main() {
     CHECK(g_readback_mock.last_size == 64u);
     CHECK(static_cast<const uint8_t*>(gpu_ptr)[0] == 0xCD);
     CHECK(static_cast<const uint8_t*>(gpu_ptr)[63] == 0xCD);
+    FexVkReadbackSyncRange rb_ranges9[4]{};
+    CHECK(fex_vkDrainReadbackSyncRanges(dev9, rb_ranges9, 4u) == 1u);
+    CHECK(rb_ranges9[0].memory == gpu_mem && rb_ranges9[0].offset == 0u && rb_ranges9[0].size == 64u);
 
     // Already-synced gpu_buf does not re-readback redundantly on subsequent waits/polls.
     CHECK(fex_vkQueueWaitIdle(queue9) == VK_SUCCESS);

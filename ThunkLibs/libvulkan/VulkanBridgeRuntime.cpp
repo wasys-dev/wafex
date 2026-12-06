@@ -1361,7 +1361,7 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
     const uint64_t dst_ptr =
         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(memory->data.data() + start));
     const int32_t rb_rc = fex_gpu_buffer_readback(device->ctx_handle, buf->id, buf_off, dst_ptr, sz);
-    if (rb_rc == 0) {
+    if (rb_rc >= 0) {
       device->pending_guest_sync_ranges.push_back(
           FexVkReadbackSyncRange{memory, start, end - start});
       binding.uploaded_nonzero = true;
@@ -1409,7 +1409,7 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
         const uint64_t dst_ptr =
             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(memory->data.data() + start));
         const int32_t rb_rc = fex_gpu_buffer_readback(device->ctx_handle, img->readback_buffer_id, img_off, dst_ptr, sz);
-        if (rb_rc == 0) {
+        if (rb_rc >= 0) {
           device->pending_guest_sync_ranges.push_back(
               FexVkReadbackSyncRange{memory, start, end - start});
         }
