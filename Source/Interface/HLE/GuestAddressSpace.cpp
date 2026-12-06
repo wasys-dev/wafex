@@ -1499,6 +1499,19 @@ bool WasmGuestAddressSpace::HasSharedFileMappingForInodeLocked(uint64_t Device, 
   return false;
 }
 
+bool WasmGuestAddressSpace::HasRegularFileMappingForInodeLocked(uint64_t Device, uint64_t Inode,
+                                                                 const WasmGuestMemoryGuard& Guard) const noexcept {
+  (void)Guard;
+  for (const auto& [Base, Region] : State->Regions) {
+    (void)Base;
+    if (!Region.BusError && Region.FileSource && Region.FileSource->IsRegularFile() &&
+        Region.FileSource->GetDevice() == Device && Region.FileSource->GetInode() == Inode) {
+      return true;
+    }
+  }
+  return false;
+}
+
 namespace {
 
 struct LastMappingCacheEntry {

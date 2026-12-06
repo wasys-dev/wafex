@@ -5232,6 +5232,46 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             c_md,
         )
 
+    def test_explorer_stage_intervals_by_round_json_markdown_and_compare(self):
+        b_rep = mod.parse_summary_json_data(
+            {
+                "explorer_stages": {
+                    "round1": {"launch": 0, "first_trace": 2000, "desktop_create": 5000, "ready": 10000},
+                    "round2": {"launch": 0, "first_trace": 1000, "desktop_create": 2500, "ready": 5000},
+                }
+            }
+        )
+        o_rep = mod.parse_summary_json_data(
+            {
+                "explorer_stages": {
+                    "round1": {"launch": 0, "first_trace": 1000, "desktop_create": 3000, "ready": 6000},
+                    "round2": {"launch": 0, "first_trace": 250, "desktop_create": 750, "ready": 2000},
+                }
+            }
+        )
+        b_by_r = b_rep["explorer_stages"]["intervals_ms_by_round"]
+        self.assertEqual(b_by_r["1"][0]["delta_ms"], 2000)
+        self.assertEqual(b_by_r["1"][0]["pct_of_ready"], 20.0)
+        self.assertEqual(b_by_r["2"][0]["delta_ms"], 1000)
+        self.assertEqual(b_by_r["2"][0]["pct_of_ready"], 20.0)
+
+        b_md = mod.format_markdown_report(b_rep)
+        self.assertIn("- intervals_ms_by_round: `Round 1(", b_md)
+        self.assertIn("Round 2(launch->first_trace=1000ms (20.0%)", b_md)
+
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_interval_r2_launch_to_first_trace_ms"]["baseline"], 1000)
+        self.assertEqual(rows["explorer_interval_r2_launch_to_first_trace_ms"]["optimized"], 250)
+        self.assertEqual(rows["explorer_interval_r2_launch_to_first_trace_ms"]["delta"], -750)
+
+        c_md = mod.format_compare_markdown(comp)
+        self.assertIn("### Explorer Stage Intervals Round 1 -> Round 2 Comparison", c_md)
+        self.assertIn(
+            "| `launch->first_trace` | 2000ms (20.0%) -> 1000ms (20.0%) (2.0x) | 1000ms (16.7%) -> 250ms (12.5%) (4.0x) | -750ms |",
+            c_md,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

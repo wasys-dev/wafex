@@ -491,7 +491,7 @@ export function createPersistentCodeCache({
     return dbPromise;
   }
 
-  function hydrateEntry(hash, rowAbiKey, rawBytes, earlyKeys, abiPrefix) {
+  function hydrateEntry(hash, rowAbiKey, rawBytes, earlyKeys, abiPrefix, rowHits = 0) {
     if (hash && rowAbiKey !== expectedAbiKey) {
       evictions++;
       if (canPersist && !closed) {
@@ -536,6 +536,9 @@ export function createPersistentCodeCache({
       packedOff: 0,
       byteLength: rawBytes.byteLength,
     };
+    if (Number.isFinite(rowHits) && rowHits > 0) {
+      entry.hits = Math.floor(rowHits);
+    }
     mem.set(key, entry);
     if (persistedHashes.size < MAX_PERSISTED_HASHES) {
       persistedHashes.add(key);
@@ -603,7 +606,12 @@ export function createPersistentCodeCache({
           : row?.bytes instanceof ArrayBuffer
             ? new Uint8Array(row.bytes)
             : null;
-      if (hydrateEntry(row?.hash, rowAbiKey, rawBytes, earlyKeys, abiPrefix)) {
+      const rowHits = Number.isFinite(row?.hits)
+        ? row.hits
+        : Number.isFinite(row?.hitCount)
+          ? row.hitCount
+          : 0;
+      if (hydrateEntry(row?.hash, rowAbiKey, rawBytes, earlyKeys, abiPrefix, rowHits)) {
         queuedDeletes = true;
       }
     }
@@ -853,7 +861,10 @@ export function createPersistentCodeCache({
       Number.isFinite(rawConcurrency) && rawConcurrency > 0
         ? Math.floor(rawConcurrency)
         : 4;
-    const candidates = selectPrecompileEntries(mem, limit);
+    const candidates = selectPrecompileEntries(mem, limit, {
+      preferSmaller: true,
+      deterministicTieBreak: true,
+    });
     if (candidates.length === 0) return 0;
 
     let nextIndex = 0;
@@ -1969,9 +1980,11 @@ export function createPersistentCodeCache({
   };
 }
 
-function selectPrecompileEntries(entries, limit = 256) {
+function selectPrecompileEntries(entries, limit = 256, options = {}) {
   const cap = Number.isFinite(limit) ? Math.floor(limit) : 256;
   if (!entries || cap <= 0) return [];
+  const preferSmaller = Boolean(options?.preferSmaller);
+  const deterministicTieBreak = Boolean(options?.deterministicTieBreak);
   const list = [];
   const pushCandidate = (item, fallbackKey = null) => {
     if (!item || typeof item !== "object") return;
@@ -2010,7 +2023,15 @@ function selectPrecompileEntries(entries, limit = 256) {
 
   list.sort((a, b) => {
     if (b.hits !== a.hits) return b.hits - a.hits;
-    return b.byteLength - a.byteLength;
+    if (a.byteLength !== b.byteLength) {
+      return preferSmaller ? a.byteLength - b.byteLength : b.byteLength - a.byteLength;
+    }
+    if (deterministicTieBreak) {
+      const ah = String(a.hash ?? "");
+      const bh = String(b.hash ?? "");
+      if (ah !== bh) return ah < bh ? -1 : 1;
+    }
+    return 0;
   });
 
   if (list.length > cap) {

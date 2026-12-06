@@ -78,6 +78,7 @@ LIBVULKAN_GUEST_TARGET = "/usr/lib/x86_64-linux-gnu/libvulkan.so.1"
 LIBVULKAN_HOST_TARGET = "/usr/local/lib/fex-emu/HostThunks/libvulkan-host.so"
 WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
 GUI_SUBSYSTEM_PROFILES = {"d3d9-triangle", "d3d9-cube", "d3d11-cube", "d3d11-scene", "d3d11-minigame"}
+FAST_BOOT_DISABLE_CONHOST_PROFILES = GUI_SUBSYSTEM_PROFILES | {"wow64-probe", "startup-split"}
 DXVK_CONF_TARGET = "/etc/dxvk.conf"
 DXVK_LOG_LEVEL_TARGET = "/etc/dxvk-log-level"
 FEX_TRACE_SPIN_TARGET = "/etc/fex-trace-spin"
@@ -1511,7 +1512,7 @@ def main() -> None:
 
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
     minimal_fonts = bool((args.minimal_fonts or args.fast_boot) and not args.no_minimal_fonts)
-    disable_conhost = bool(args.disable_conhost or (args.fast_boot and args.profile in GUI_SUBSYSTEM_PROFILES))
+    disable_conhost = bool(args.disable_conhost or (args.fast_boot and args.profile in FAST_BOOT_DISABLE_CONHOST_PROFILES))
     fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug or args.app_trace_spin or disable_conhost or args.dxvk_log_level)
     audio_alsa = args.profile == "audio-probe"
 

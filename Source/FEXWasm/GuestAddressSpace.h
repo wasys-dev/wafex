@@ -231,6 +231,7 @@ public:
   bool PermissionsEnabledLocked(const WasmGuestMemoryGuard& Guard) const noexcept;
   bool HasSharedFileMappingsLocked(const WasmGuestMemoryGuard& Guard) const noexcept;
   bool HasSharedFileMappingForInodeLocked(uint64_t Device, uint64_t Inode, const WasmGuestMemoryGuard& Guard) const noexcept;
+  bool HasRegularFileMappingForInodeLocked(uint64_t Device, uint64_t Inode, const WasmGuestMemoryGuard& Guard) const noexcept;
 
   // Caller must hold Guard for the full duration. This method does not copy
   // the shared snapshot, allocate, yield, or make system calls.

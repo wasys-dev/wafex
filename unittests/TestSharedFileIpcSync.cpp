@@ -17,6 +17,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <span>
@@ -394,6 +396,30 @@ int main() {
     ProcA.GetSharedFileBacking().MergeInitializedBytesPreservingDirty(
       ChunksA, std::numeric_limits<uint64_t>::max() - 1, FourBytes);
     ProcA.GetSharedFileBacking().ZeroInitializedRange(ChunksA, 4096, 4096);
+  }
+
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    auto ReadFile = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      CHECK(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string SyncSrc = ReadFile("Source/Interface/HLE/GuestMappingSync.cpp");
+    const auto SyncPos = SyncSrc.find("SyncMappedFile(");
+    const auto SyncEnd = SyncSrc.find("FEXWasmGuestSyncFile(", SyncPos);
+    CHECK(SyncPos != std::string::npos && SyncEnd != std::string::npos && SyncEnd > SyncPos);
+    const auto SyncBody = SyncSrc.substr(SyncPos, SyncEnd - SyncPos);
+    CHECK(SyncBody.find("HasSharedFileMappingForInodeLocked(") != std::string::npos);
+    CHECK(SyncBody.find("CaptureSharedFileMappings(Mappings)") != std::string::npos);
+    CHECK(SyncBody.find("CaptureMappings(") == std::string::npos);
+
+    const std::string BackingSrc = ReadFile("Source/Interface/HLE/GuestBacking.cpp");
+    CHECK(BackingSrc.find("static const long CachedPageSize =") != std::string::npos);
+    CHECK(BackingSrc.find("static const long CachedHostPageSize =") != std::string::npos);
+
+    const std::string SharedSrc = ReadFile("Source/Interface/HLE/SharedFileBacking.cpp");
+    CHECK(SharedSrc.find("static const long CachedHostPageSize =") != std::string::npos);
   }
 
   ::close(TempFD);
