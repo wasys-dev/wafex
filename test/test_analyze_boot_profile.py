@@ -4195,6 +4195,61 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         empty_md = mod.format_markdown_report(mod.parse_boot_log_text(""))
         self.assertIn("| - | 0 | 0 | 0 | 0.0% |", empty_md)
         self.assertIn("| (none) | 0 | 0 | 0.0% |", empty_md)
+        self.assertNotIn("### Profile Bottlenecks", empty_md)
+
+    def test_profile_bottlenecks_summary_section(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_XWAYLAND_READY=1 elapsed=2.00s",
+                    "DXVK_WINESERVER_READY=1 elapsed=0.50s",
+                    "EXPLORER_STAGE=rpcss dt_ms=4500",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=7000",
+                    "DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=8.50s",
+                    "[fex-slow-sys] tid=10 sys=0 ms=500 mod=libc.so.6",
+                    "[fex-slow-sys] tid=10 sys=202 ms=300 mod=ntdll.so",
+                    "[fex-slow-sys] tid=10 sys=1 ms=150 mod=libc.so.6",
+                    "[fex-slow-sys] tid=10 sys=999 ms=50 mod=win32u.so",
+                    "[fex-sample] tid=10 dt_ms=500 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=500 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=500 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=500 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=400 mod=win32u.so",
+                    "[fex-sample] tid=10 dt_ms=400 mod=win32u.so",
+                    "[fex-sample] tid=10 dt_ms=400 mod=win32u.so",
+                    "[fex-sample] tid=10 dt_ms=300 mod=kernel32.dll",
+                    "[fex-sample] tid=10 dt_ms=300 mod=kernel32.dll",
+                    "[fex-sample] tid=10 dt_ms=100 mod=gdi32.dll",
+                ]
+            )
+        )
+        pb = rep["profile_bottlenecks"]
+        self.assertEqual([h["module"] for h in pb["top_sample_hotspots"]], ["ntdll.so", "win32u.so", "kernel32.dll"])
+        self.assertEqual([h["pct"] for h in pb["top_sample_hotspots"]], [40.0, 30.0, 20.0])
+        self.assertEqual([s["sys"] for s in pb["top_slow_syscalls"]], ["0", "202", "1"])
+        self.assertEqual([s["pct"] for s in pb["top_slow_syscalls"]], [50.0, 30.0, 15.0])
+        self.assertIsNotNone(pb["explorer_stages_deltas_s"])
+        self.assertEqual(pb["explorer_stages_deltas_s"]["desktop_loop_to_explorer_ready"], 1.5)
+
+        md = mod.format_markdown_report(rep)
+        self.assertIn("### Profile Bottlenecks", md)
+        self.assertIn(
+            "- top_sample_hotspots: `ntdll.so` (4 hits, 2000ms, 40.0%), `win32u.so` (3 hits, 1200ms, 30.0%), `kernel32.dll` (2 hits, 600ms, 20.0%)",
+            md,
+        )
+        self.assertNotIn("`gdi32.dll` (1 hits", md)
+        self.assertIn(
+            "- top_slow_syscalls: `0(read)` (500ms, 1x, 50.0%), `202(futex)` (300ms, 1x, 30.0%), `1(write)` (150ms, 1x, 15.0%)",
+            md,
+        )
+        self.assertNotIn("`999` (50ms", md)
+        self.assertIn("- explorer_stages_deltas_s:", md)
+        self.assertIn("desktop_loop_to_explorer_ready=`1.5s`", md)
+
+        no_es_rep = mod.parse_boot_log_text("[fex-sample] tid=10 dt_ms=100 mod=ntdll.so\n")
+        no_es_md = mod.format_markdown_report(no_es_rep)
+        self.assertIn("### Profile Bottlenecks", no_es_md)
+        self.assertNotIn("- explorer_stages_deltas_s:", no_es_md)
 
 
 if __name__ == "__main__":

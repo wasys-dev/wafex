@@ -126,7 +126,8 @@ test("dxvk-guest-runner.c pre-launches wineserver64 with -f -p and waits for win
   assert.match(src, /pipe2\(ws_pipe,\s*O_NONBLOCK\)/);
   assert.match(src, /stream_pipe\(&ws_reader,\s*"WINESERVER"/);
   assert.match(src, /has_wineserver_socket\(/);
-  assert.match(src, /ws_i < 300 && !ws_ready/);
+  assert.match(src, /while \(!ws_ready\)/);
+  assert.match(src, /ws_elapsed_s >= 6\.0/);
   assert.match(src, /strncmp\(name,\s*"wine-",\s*5\)/);
   assert.match(src, /dump_wineserver_tmp_dirs\(/);
   assert.match(src, /DXVK_WINESERVER_TMP/);
@@ -496,4 +497,13 @@ test("dxvk-guest-runner.c enables FEX_WASM_TRACE_SPIN and trace_split_proc when 
   assert.equal(traceSpinSets.length, 3);
   assert.match(src, /const int trace_split_proc = \(step == 1 \|\| trace_spin_mode\);/);
   assert.match(src, /setenv\("WINEDEBUG", debug_mode \? "err\+all,warn\+vulkan" : "-all", 1\);/);
+});
+
+test("dxvk-guest-runner.c uses CLOCK_MONOTONIC for Xwayland and wineserver readiness timing", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /log_line\("DXVK_XWAYLAND_READY=1 elapsed=%.2fs", xwayland_s\);/);
+  assert.match(src, /if \(xwayland_s >= 30\.0\) \{\s*break;\s*\}/);
+  assert.match(src, /log_line\("DXVK_WINESERVER_READY=1 elapsed=%.2fs", ws_elapsed_s\);/);
+  assert.match(src, /if \(ws_elapsed_s >= 6\.0\) \{\s*break;\s*\}/);
+  assert.doesNotMatch(src, /i \* 0\.02|ws_i \* 0\.02/);
 });
