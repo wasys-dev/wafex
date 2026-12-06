@@ -2207,7 +2207,7 @@ def _upgrade_index_gpu_routing(index_text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 8192" in index_text and "Math.floor(rawMaxMods) : 8192" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "a.len - b.len" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "prevPacked.sharedBuffer = null;" in index_text and "modMap?.__hits?.clear();" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 8192" in index_text and "Math.floor(rawMaxMods) : 8192" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "a.len - b.len" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "prevPacked.sharedBuffer = null;" in index_text and "modMap?.__hits?.clear();" in index_text and "mirrorEntry?.rows?.size || 0) >= 256" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2505,7 +2505,7 @@ def patch_compiled_index_js(index_text):
                                                     || packed.dirtyOps >= dirtyThresh
                                                     || (packed.dirtyOps >= 512 && packed.count < 2048)
                                                     || ((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)
-                                                    || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
+                                                    || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) >= 256 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
                                                     || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
                                                     || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && (packed.count < 4096 || packed.dirtyOps >= 4096))
                                                     || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
@@ -2513,27 +2513,34 @@ def patch_compiled_index_js(index_text):
                                                 if (needRebuild && (hasRows || (packed?.sharedBuffer && mirrorEntry && mirrorEntry.rows.size > 0))) {
                                                     const packHostCacheRows = (rowList) => {
                                                         const enc = typeof TextEncoder === "function" ? new TextEncoder() : null;
-                                                        const encodeAscii = (s) => {
-                                                            if (enc)
-                                                                return enc.encode(s);
-                                                            const a = new Uint8Array(s.length);
-                                                            for (let i = 0; i < s.length; i++)
-                                                                a[i] = s.charCodeAt(i) & 0x7f;
-                                                            return a;
+                                                        const isAscii = (s) => {
+                                                            for (let j = 0; j < s.length; j++) {
+                                                                if (s.charCodeAt(j) >= 0x80) return false;
+                                                            }
+                                                            return true;
                                                         };
-                                                        const encoded = new Array(rowList.length);
+                                                        const n = rowList.length;
+                                                        const validHashes = new Array(n);
+                                                        const validAbis = new Array(n);
+                                                        const validBytes = new Array(n);
                                                         let totalBytes = 16;
                                                         let validCount = 0;
-                                                        for (let i = 0; i < rowList.length; i++) {
+                                                        for (let i = 0; i < n; i++) {
                                                             const r = rowList[i];
                                                             const rb = r?.bytes instanceof Uint8Array ? r.bytes : r?.bytes instanceof ArrayBuffer ? new Uint8Array(r.bytes) : null;
                                                             if (!r?.hash || !rb)
                                                                 continue;
-                                                            const hb = encodeAscii(String(r.hash));
-                                                            const ab = r.abiKey ? encodeAscii(String(r.abiKey)) : null;
-                                                            const abLen = ab ? ab.byteLength : 0;
-                                                            const recBytes = (12 + hb.byteLength + abLen + rb.byteLength + 3) & ~3;
-                                                            encoded[validCount++] = { hb, ab, rb };
+                                                            const hs = typeof r.hash === "string" ? r.hash : String(r.hash);
+                                                            const hb = isAscii(hs) ? hs : (enc ? enc.encode(hs) : hs);
+                                                            const hLen = typeof hb === "string" ? hb.length : hb.byteLength;
+                                                            const as = r.abiKey ? (typeof r.abiKey === "string" ? r.abiKey : String(r.abiKey)) : "";
+                                                            const ab = as ? (isAscii(as) ? as : (enc ? enc.encode(as) : as)) : "";
+                                                            const abLen = typeof ab === "string" ? ab.length : ab.byteLength;
+                                                            const recBytes = (12 + hLen + abLen + rb.byteLength + 3) & ~3;
+                                                            validHashes[validCount] = hb;
+                                                            validAbis[validCount] = ab;
+                                                            validBytes[validCount] = rb;
+                                                            validCount += 1;
                                                             totalBytes += recBytes;
                                                         }
                                                         const rawMaxBytes = globalThis.__fexCodeCacheHostPackedMaxBytes;
@@ -2560,24 +2567,41 @@ def patch_compiled_index_js(index_text):
                                                         dv.setUint32(12, 0, true);
                                                         let off = 16;
                                                         for (let i = 0; i < validCount; i++) {
-                                                            const { hb, ab, rb } = encoded[i];
-                                                            encoded[i] = null;
-                                                            const abLen = ab ? ab.byteLength : 0;
-                                                            dv.setUint32(off, hb.byteLength, true);
+                                                            const hb = validHashes[i];
+                                                            const ab = validAbis[i];
+                                                            const rb = validBytes[i];
+                                                            validHashes[i] = null;
+                                                            validAbis[i] = null;
+                                                            validBytes[i] = null;
+                                                            const hLen = typeof hb === "string" ? hb.length : hb.byteLength;
+                                                            const abLen = typeof ab === "string" ? ab.length : ab.byteLength;
+                                                            dv.setUint32(off, hLen, true);
                                                             dv.setUint32(off + 4, abLen, true);
                                                             dv.setUint32(off + 8, rb.byteLength, true);
                                                             off += 12;
-                                                            u8.set(hb, off);
-                                                            off += hb.byteLength;
-                                                            if (ab) {
-                                                                u8.set(ab, off);
+                                                            if (typeof hb === "string") {
+                                                                for (let j = 0; j < hLen; j++) u8[off + j] = hb.charCodeAt(j) & 0x7f;
+                                                            }
+                                                            else {
+                                                                u8.set(hb, off);
+                                                            }
+                                                            off += hLen;
+                                                            if (abLen > 0) {
+                                                                if (typeof ab === "string") {
+                                                                    for (let j = 0; j < abLen; j++) u8[off + j] = ab.charCodeAt(j) & 0x7f;
+                                                                }
+                                                                else {
+                                                                    u8.set(ab, off);
+                                                                }
                                                                 off += abLen;
                                                             }
                                                             u8.set(rb, off);
                                                             off += rb.byteLength;
                                                             off = (off + 3) & ~3;
                                                         }
-                                                        encoded.length = 0;
+                                                        validHashes.length = 0;
+                                                        validAbis.length = 0;
+                                                        validBytes.length = 0;
                                                         return { sharedBuffer: sab, maxByteLength: sab.maxByteLength ?? totalBytes, count: validCount, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set(), deletedHashes: new Set() };
                                                     };
                                                     let rowsToPack = rows;
@@ -2811,7 +2835,7 @@ def patch_compiled_index_js(index_text):
                                             || fastPacked.dirtyOps >= dirtyThresh
                                             || (fastPacked.dirtyOps >= 512 && fastPacked.count < 2048)
                                             || ((mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 1024)
-                                            || (fastPacked.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096)
+                                            || (fastPacked.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) >= 256 && (mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
                                             || (message.rehydrate === true && fastPacked.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && (fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096))
                                             || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
