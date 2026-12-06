@@ -528,9 +528,20 @@ int main() {
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.
   assert(FEXWasmGuestMembarrier64(nullptr, MEMBARRIER_CMD_QUERY, 0) == Err(EFAULT));
+  assert(FEXWasmGuestMembarrier64(nullptr, MEMBARRIER_CMD_QUERY, 1) == Err(EFAULT));
+  assert(FEXWasmGuestMembarrier64(&Frame, MEMBARRIER_CMD_QUERY, 0xFFFFFFFFu) == Err(EINVAL));
+  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x1U) == Err(ENOSYS));
+  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x2U) == Err(ENOSYS));
   assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x3U) == Err(ENOSYS));
+  assert(FEXWasmGuestPkeyAlloc64(&Frame, 0, 0x4U) == Err(EINVAL));
+  assert(FEXWasmGuestPkeyFree64(&Frame, -1) == Err(EINVAL));
+  assert(FEXWasmGuestPkeyFree64(&Frame, 15) == Err(EINVAL));
+  assert(FEXWasmGuestRemapFilePages64(nullptr, 0, 0, 0, 0, 0) == Err(ENOSYS));
   assert(FEXWasmGuestMlockall64(&Frame, MCL_CURRENT | MCL_ONFAULT) == 0);
   assert(FEXWasmGuestMlockall64(&Frame, MCL_FUTURE | MCL_ONFAULT) == 0);
+  assert(FEXWasmGuestMlockall64(&Frame, MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) == 0);
+  assert(FEXWasmGuestMlockall64(&Frame, -1) == Err(EINVAL));
+  assert(FEXWasmGuestMunlockall64(nullptr) == 0);
 
   return 0;
 }
