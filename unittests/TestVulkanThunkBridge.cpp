@@ -4212,6 +4212,49 @@ int main() {
     fex_vkDestroySemaphore(dev16, nullptr, nullptr);
     fex_vkDestroyDevice(nullptr, nullptr);
 
+    // Wave 296: AllocateMemory, MapMemory, UnmapMemory, FreeMemory null/bounds/overflow guards.
+    VkMemoryAllocateInfo mai16{};
+    mai16.allocationSize = 256u;
+    VkDeviceMemory mem16 = reinterpret_cast<VkDeviceMemory>(0x1);
+    CHECK(fex_vkAllocateMemory(nullptr, &mai16, nullptr, &mem16) == VK_ERROR_INITIALIZATION_FAILED &&
+          mem16 == nullptr);
+    mem16 = reinterpret_cast<VkDeviceMemory>(0x1);
+    CHECK(fex_vkAllocateMemory(dev16, nullptr, nullptr, &mem16) == VK_ERROR_INITIALIZATION_FAILED &&
+          mem16 == nullptr);
+    CHECK(fex_vkAllocateMemory(dev16, &mai16, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    VkMemoryAllocateInfo mai16_zero{};
+    mai16_zero.allocationSize = 0u;
+    mem16 = reinterpret_cast<VkDeviceMemory>(0x1);
+    CHECK(fex_vkAllocateMemory(dev16, &mai16_zero, nullptr, &mem16) == VK_ERROR_INITIALIZATION_FAILED &&
+          mem16 == nullptr);
+    CHECK(fex_vkAllocateMemory(dev16, &mai16, nullptr, &mem16) == VK_SUCCESS && mem16 != nullptr);
+
+    void* map16 = reinterpret_cast<void*>(0x1);
+    CHECK(fex_vkMapMemory(nullptr, mem16, 0u, 64u, 0u, &map16) == VK_ERROR_INITIALIZATION_FAILED &&
+          map16 == nullptr);
+    map16 = reinterpret_cast<void*>(0x1);
+    CHECK(fex_vkMapMemory(dev16, nullptr, 0u, 64u, 0u, &map16) == VK_ERROR_INITIALIZATION_FAILED &&
+          map16 == nullptr);
+    CHECK(fex_vkMapMemory(dev16, mem16, 0u, 64u, 0u, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    map16 = reinterpret_cast<void*>(0x1);
+    CHECK(fex_vkMapMemory(dev16, mem16, 0u, 0u, 0u, &map16) == VK_ERROR_INITIALIZATION_FAILED &&
+          map16 == nullptr);
+    map16 = reinterpret_cast<void*>(0x1);
+    CHECK(fex_vkMapMemory(dev16, mem16, 256u, VK_WHOLE_SIZE, 0u, &map16) == VK_ERROR_INITIALIZATION_FAILED &&
+          map16 == nullptr);
+    map16 = reinterpret_cast<void*>(0x1);
+    CHECK(fex_vkMapMemory(dev16, mem16, 128u, std::numeric_limits<VkDeviceSize>::max() - 10u, 0u, &map16) ==
+              VK_ERROR_INITIALIZATION_FAILED &&
+          map16 == nullptr);
+    map16 = reinterpret_cast<void*>(0x1);
+    CHECK(fex_vkMapMemory(dev16, mem16, 128u, 200u, 0u, &map16) == VK_ERROR_INITIALIZATION_FAILED &&
+          map16 == nullptr);
+    CHECK(fex_vkMapMemory(dev16, mem16, 128u, VK_WHOLE_SIZE, 0u, &map16) == VK_SUCCESS && map16 != nullptr);
+    fex_vkUnmapMemory(nullptr, mem16);
+    fex_vkUnmapMemory(dev16, nullptr);
+    fex_vkFreeMemory(dev16, mem16, nullptr);
+    fex_vkFreeMemory(dev16, nullptr, nullptr);
+
     fex_vkDestroyBuffer(dev16, buf16, nullptr);
     fex_vkFreeCommandBuffers(dev16, cp16, 1u, &cb16);
     fex_vkDestroyCommandPool(dev16, cp16, nullptr);
