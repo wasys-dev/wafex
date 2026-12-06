@@ -750,3 +750,27 @@ test("dxvk-guest-runner.c closes pipe readers on missing-pe/pipe-app errors, flu
     /if \(pipe2\(app_pipe, O_NONBLOCK\) != 0\) \{[\s\S]*?cleanup_children_and_sockets\(exp_pid, xw_pid\);\s*close_pipe_reader\(&exp_reader\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);\s*log_line\("DXVK_RUNNER_FAIL reason=pipe-app"\);/,
   );
 });
+
+test("dxvk-guest-runner.c closes pipe readers on xwayland/pipe-explorer/wine-not-ready errors and SIGKILL-escalates probe timeout", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(
+    src,
+    /cleanup_children_and_sockets\(-1, xw_pid\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);\s*log_line\("DXVK_RUNNER_FAIL reason=xwayland-exited/,
+  );
+  assert.match(
+    src,
+    /cleanup_children_and_sockets\(-1, xw_pid\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);\s*log_line\("DXVK_RUNNER_FAIL reason=xwayland-socket-timeout"\);/,
+  );
+  assert.match(
+    src,
+    /cleanup_children_and_sockets\(-1, xw_pid\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);\s*log_line\("DXVK_RUNNER_FAIL reason=pipe-explorer"\);/,
+  );
+  assert.match(
+    src,
+    /if \(ws_reader\.fd >= 0\) flush_pipe_reader\(&ws_reader, "WINESERVER", NULL, NULL, 0\);\s*cleanup_children_and_sockets\(exp_pid, xw_pid\);\s*close_pipe_reader\(&exp_reader\);\s*close_pipe_reader\(&xw_reader\);\s*close_pipe_reader\(&ws_reader\);\s*log_line\("DXVK_RUNNER_FAIL reason=wine-not-ready"\);/,
+  );
+  assert.match(
+    src,
+    /WINE_READY_PROBE_DONE exit=timeout[\s\S]*?kill\(probe_pid, SIGKILL\);/,
+  );
+});
