@@ -5735,6 +5735,45 @@ class AnalyzeBootProfileTests(unittest.TestCase):
                 rc_coll = mod.main(["--trend", str(p1), "--json-out", str(p1)])
             self.assertEqual(rc_coll, 2)
 
+    def test_compare_and_trend_display_settings_wineserver_ready_and_r2_chrome_rss_mib(self) -> None:
+        base_rep = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 240.0},
+                "wineserver_ready_ms": 800,
+                "host_mem": {"peak_chrome_rss_mib": 9812.2, "after": {"chrome_rss_mib": 9812.2}},
+                "explorer_stages": {"launch": 10, "first_trace": 65010, "desktop_create": 65020, "display_settings": 133020},
+            }
+        )
+        opt_rep = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 180.0},
+                "wineserver_ready_ms": 420,
+                "host_mem": {"peak_chrome_rss_mib": 2608.4, "after": {"chrome_rss_mib": 2410.5}},
+                "explorer_stages": {"launch": 5, "first_trace": 45005, "desktop_create": 45015, "display_settings": 93015},
+            }
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_stage_display_settings_ms"]["baseline"], 133020)
+        self.assertEqual(rows["explorer_stage_display_settings_ms"]["optimized"], 93015)
+        self.assertEqual(rows["wineserver_ready_ms"]["baseline"], 800)
+        self.assertEqual(rows["wineserver_ready_ms"]["optimized"], 420)
+        self.assertEqual(rows["r2_chrome_rss_mib"]["baseline"], 9812.2)
+        self.assertEqual(rows["r2_chrome_rss_mib"]["optimized"], 2410.5)
+        self.assertEqual(comp["host_mem"]["r2_chrome_rss_mib_delta"], -7401.7)
+
+        c_md = mod.format_compare_markdown(comp)
+        self.assertIn("| `explorer_stage_display_settings_ms` | 133020ms | 93015ms |", c_md)
+        self.assertIn("- wineserver_ready_ms: `800ms` -> `420ms` (delta `-380ms`)", c_md)
+        self.assertIn("r2_rss_delta=-7401.7 MiB", c_md)
+
+        t_md = mod.format_trend_markdown([("base", base_rep), ("opt", opt_rep)])
+        self.assertIn("| `base` | 240.0s |", t_md)
+        self.assertIn("| 800ms |", t_md)
+        self.assertIn("| 9812.2MiB |", t_md)
+        self.assertIn("| 420ms |", t_md)
+        self.assertIn("| 2410.5MiB |", t_md)
+
 
 if __name__ == "__main__":
     unittest.main()

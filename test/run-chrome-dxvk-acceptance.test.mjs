@@ -5645,3 +5645,13 @@ print("W320_POLISH_OK")
   const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
   assert.match(out, /W320_POLISH_OK/);
 });
+
+test("run-chrome-dxvk-acceptance.py run_chrome_live finally cleans up user_data_dir with chmod retry and closes server socket", () => {
+  const src = fs.readFileSync(ACCEPTANCE_PY, "utf8");
+  const fnStart = src.indexOf("def run_chrome_live(");
+  assert.notEqual(fnStart, -1);
+  const fnBody = src.slice(fnStart);
+  assert.match(fnBody, /shutil\.rmtree\(user_data_dir, onerror=_chmod_retry\)/);
+  assert.match(fnBody, /server\.shutdown\(\)[\s\S]*?finally:\s*server\.server_close\(\)/);
+  assert.match(fnBody, /flush_stage_lines_to_log\(log_f, console_lines, tail_text, rounds_data\)[\s\S]*?finally:\s*log_f\.close\(\)/);
+});

@@ -691,6 +691,7 @@ int WasmGuestAddressSpace::ClonePrivateCopyForBorrowedFork(std::unique_ptr<WasmG
           return -ENOMEM;
         }
         const std::size_t CopyLength = static_cast<std::size_t>(Region.Length);
+        errno = 0;
         void* CopyPtr = ::mmap(nullptr, CopyLength, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (CopyPtr == MAP_FAILED) {
           const int Error = errno;
@@ -702,6 +703,10 @@ int WasmGuestAddressSpace::ClonePrivateCopyForBorrowedFork(std::unique_ptr<WasmG
           }
         });
         if (!Region.WipeOnFork) {
+          constexpr uint64_t MaxAddress = static_cast<uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+          if (*Region.BackingBase == 0 || *Region.BackingBase > MaxAddress || CopyLength > MaxAddress - *Region.BackingBase) {
+            return -EFAULT;
+          }
           const auto* Src = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(*Region.BackingBase));
           std::memcpy(CopyPtr, Src, CopyLength);
         }
@@ -786,6 +791,7 @@ int WasmGuestAddressSpace::PrepareForkExclusions(std::vector<ForkExcludedRange>&
         if (TotalAuxiliaryLength > std::numeric_limits<std::size_t>::max()) {
           return -ENOMEM;
         }
+        errno = 0;
         AuxiliaryCopy = WasmGuestBacking::Allocate(TotalAuxiliaryLength);
         if (!AuxiliaryCopy) {
           const int Error = errno;

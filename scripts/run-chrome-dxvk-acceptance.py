@@ -4567,7 +4567,15 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 os.killpg(chrome_proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError, OSError):
                 pass
-        shutil.rmtree(user_data_dir, ignore_errors=True)
+        def _chmod_retry(func, p, _exc_info):
+            try:
+                os.chmod(p, 0o700)
+                func(p)
+            except OSError:
+                pass
+
+        if user_data_dir.exists():
+            shutil.rmtree(user_data_dir, onerror=_chmod_retry)
         if xvfb_proc is not None:
             xvfb_proc.terminate()
             try:
@@ -4576,14 +4584,19 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                 xvfb_proc.kill()
                 xvfb_proc.wait()
         if log_f is not None:
-            flush_stage_lines_to_log(log_f, console_lines, tail_text, rounds_data)
-            if args.gpu_trace and len(gpu_trace_lines) > 80:
-                log_f.write(
-                    f"GPU_TRACE_LIVE_SUMMARY: total={len(gpu_trace_lines)} printed=80 truncated={len(gpu_trace_lines) - 80}\n"
-                )
-                log_f.flush()
-            log_f.close()
-        server.shutdown()
+            try:
+                flush_stage_lines_to_log(log_f, console_lines, tail_text, rounds_data)
+                if args.gpu_trace and len(gpu_trace_lines) > 80:
+                    log_f.write(
+                        f"GPU_TRACE_LIVE_SUMMARY: total={len(gpu_trace_lines)} printed=80 truncated={len(gpu_trace_lines) - 80}\n"
+                    )
+                    log_f.flush()
+            finally:
+                log_f.close()
+        try:
+            server.shutdown()
+        finally:
+            server.server_close()
 
     all_text = "\n".join(console_lines) + "\n" + tail_text
     for line in extract_diag_lines(all_text):

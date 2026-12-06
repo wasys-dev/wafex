@@ -74,6 +74,10 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
 }
 
+bool IsValidGuestRange(std::uint64_t Address, std::size_t Size) noexcept {
+  return Size == 0 || (Address != 0 && Address <= UINTPTR_MAX - Size);
+}
+
 long HostPointerWord(const void* Pointer) noexcept {
   return static_cast<long>(reinterpret_cast<std::uintptr_t>(Pointer));
 }
@@ -88,14 +92,19 @@ long RunBlockIoctl(std::int32_t FD, std::uint32_t Command, void* HostOutput) noe
 }
 
 std::uint64_t LoopIoctlResult(long Result) noexcept {
-  return Result == -1 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
+  if (Result == -1) {
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
+  }
+  return static_cast<std::uint64_t>(Result);
 }
 
 template<typename Value>
 std::uint64_t RunLoopInput(std::int32_t FD, std::uint32_t Command, std::uintptr_t GuestArgument) noexcept {
   Value Input {};
   void* HostArgument = &Input;
-  if (FEXWasmCopyFromUser(&Input, reinterpret_cast<const void*>(GuestArgument), sizeof(Input)) != 0) {
+  if (!IsValidGuestRange(GuestArgument, sizeof(Input)) ||
+      FEXWasmCopyFromUser(&Input, reinterpret_cast<const void*>(GuestArgument), sizeof(Input)) != 0) {
     // Let Linux perform fd and permission checks before rejecting the buffer.
     HostArgument = reinterpret_cast<void*>(UINTPTR_MAX);
   }
@@ -131,7 +140,10 @@ std::uint64_t RunLoopIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_
     if (Result != 0 || GuestArgument == 0) {
       return LoopIoctlResult(Result);
     }
-    return FEXWasmCopyToUserPartial(reinterpret_cast<void*>(GuestArgument), &Output, sizeof(Output)) == 0 ? 0 : ErrorResult(EFAULT);
+    return IsValidGuestRange(GuestArgument, sizeof(Output)) &&
+               FEXWasmCopyToUserPartial(reinterpret_cast<void*>(GuestArgument), &Output, sizeof(Output)) == 0
+             ? 0
+             : ErrorResult(EFAULT);
   }
   default: return ErrorResult(ENOTTY);
   }
@@ -142,14 +154,16 @@ std::uint64_t RunScalarMutation(FEXCore::Core::CpuStateFrame* Frame, std::int32_
                                 std::uint32_t Command, GuestPointer GuestArgument) noexcept {
   std::int32_t Value {};
   void* HostArgument = &Value;
-  if (FEXWasmCopyFromUser(&Value,
+  if (!IsValidGuestRange(static_cast<std::uint64_t>(GuestArgument), sizeof(Value)) ||
+      FEXWasmCopyFromUser(&Value,
                           reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Value)) != 0) {
     HostArgument = reinterpret_cast<void*>(UINTPTR_MAX);
   }
 
   const long Result = RunBlockIoctl(FD, Command, HostArgument);
   if (Result == -1) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
 
   (void)Frame;
@@ -165,14 +179,16 @@ std::uint64_t RunRangeMutation(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
   std::uint64_t Range[2] {};
   static_assert(sizeof(Range) == 16);
   void* HostArgument = Range;
-  if (FEXWasmCopyFromUser(&Range[0], reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)),
+  if (!IsValidGuestRange(static_cast<std::uint64_t>(GuestArgument), sizeof(Range)) ||
+      FEXWasmCopyFromUser(&Range[0], reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)),
                           sizeof(Range)) != 0) {
     HostArgument = reinterpret_cast<void*>(UINTPTR_MAX);
   }
 
   const long Result = RunBlockIoctl(FD, Command, HostArgument);
   if (Result == -1) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
 
   (void)Frame;
@@ -186,11 +202,13 @@ std::uint64_t RunQuery(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std
   // The read-ahead queries specifically return EINVAL for a null pointer.
   const long Result = RunBlockIoctl(FD, Command, GuestArgument == 0 ? nullptr : &Output);
   if (Result == -1) {
-    return ErrorResult(errno);
+    const int Error = errno;
+    return ErrorResult(Error == 0 ? EIO : Error);
   }
 
   const GuestValue GuestOutput = static_cast<GuestValue>(Output);
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestOutput, sizeof(GuestOutput)) != 0) {
+  if (!IsValidGuestRange(GuestArgument, sizeof(GuestOutput)) ||
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestOutput, sizeof(GuestOutput)) != 0) {
     return ErrorResult(EFAULT);
   }
   (void)Frame;
@@ -201,6 +219,9 @@ std::uint64_t GuestBlockIoctl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
                               std::uint64_t GuestArgument) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
+  }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
   }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
@@ -252,6 +273,9 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
@@ -283,13 +307,15 @@ std::uint64_t GuestBlockIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_
     unsigned long Output {};
     const long Result = RunBlockIoctl(FD, BLKGETSIZE, &Output);
     if (Result == -1) {
-      return ErrorResult(errno);
+      const int Error = errno;
+      return ErrorResult(Error == 0 ? EIO : Error);
     }
     if (Output > UINT32_MAX) {
       return ErrorResult(EOVERFLOW);
     }
     const std::uint32_t GuestOutput = static_cast<std::uint32_t>(Output);
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestOutput,
+    if (!IsValidGuestRange(GuestArgument, sizeof(GuestOutput)) ||
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestOutput,
                           sizeof(GuestOutput)) != 0) {
       return ErrorResult(EFAULT);
     }

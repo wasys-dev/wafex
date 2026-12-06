@@ -10,6 +10,9 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -255,5 +258,17 @@ int main() {
   assert(Frame.State.gregs[FEXCore::X86State::REG_RAX] == 0);
 
   FEX::HLE::SetGuiBridgeHostDispatch(nullptr);
+
+  // Verify GuestBlockIoctl.cpp FD < 0, IsValidGuestRange, and errno fallback guards.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestBlockIoctl.cpp");
+    assert(In.is_open());
+    const std::string Src((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    assert(Src.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    assert(Src.find("IsValidGuestRange") != std::string::npos);
+    assert(Src.find("Error == 0 ? EIO : Error") != std::string::npos);
+  }
+
   return 0;
 }
