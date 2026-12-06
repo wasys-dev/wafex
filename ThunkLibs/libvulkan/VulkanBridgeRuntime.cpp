@@ -2356,7 +2356,7 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
       while (off + sizeof(FexGpuCmdHeader) <= cb->recorded.size()) {
         FexGpuCmdHeader hdr{};
         std::memcpy(&hdr, cb->recorded.data() + off, sizeof(hdr));
-        if (hdr.size_bytes < sizeof(FexGpuCmdHeader) || off + hdr.size_bytes > cb->recorded.size()) {
+        if (hdr.size_bytes < sizeof(FexGpuCmdHeader) || hdr.size_bytes > cb->recorded.size() - off) {
           break;
         }
         if (patch_idx < cb->deferred_staging.size() &&
@@ -3450,7 +3450,10 @@ void fex_vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffe
 
 VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences,
                              VkBool32 waitAll, uint64_t timeout) {
-  if (fenceCount == 0u || !pFences) {
+  if (fenceCount > 0u && !pFences) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (fenceCount == 0u) {
     return VK_SUCCESS;
   }
   if (HostVkDebugEnabled()) {
@@ -3501,7 +3504,9 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
     }
   }
   if (!has_valid_fence || (!waitAll && any_signaled) || (waitAll && all_signaled)) {
-    SyncDeviceCoherentReadbacks(wait_dev);
+    if (wait_dev) {
+      SyncDeviceCoherentReadbacks(wait_dev);
+    }
     return log_wait(VK_SUCCESS);
   }
   if (timeout == 0ull) {
@@ -3559,12 +3564,12 @@ VkResult fex_vkWaitForFences(VkDevice device, uint32_t fenceCount, const VkFence
 }
 
 VkResult fex_vkResetFences(VkDevice device, uint32_t fenceCount, const VkFence* pFences) {
-  (void)device;
-  if (pFences) {
-    for (uint32_t i = 0; i < fenceCount; ++i) {
-      if (pFences[i]) {
-        pFences[i]->signaled.store(false, std::memory_order_release);
-      }
+  if (!device || (fenceCount > 0u && !pFences)) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  for (uint32_t i = 0; i < fenceCount; ++i) {
+    if (pFences[i]) {
+      pFences[i]->signaled.store(false, std::memory_order_release);
     }
   }
   return VK_SUCCESS;
@@ -3574,6 +3579,9 @@ VkResult fex_vkCreateFence(VkDevice device, const VkFenceCreateInfo* pCreateInfo
                            const void* pAllocator, VkFence* pFence) {
   (void)pAllocator;
   if (!device || !pFence) {
+    if (pFence) {
+      *pFence = nullptr;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   auto* f = new VkFence_T();
