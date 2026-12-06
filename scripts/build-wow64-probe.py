@@ -1082,6 +1082,7 @@ void mainCRTStartup(void) {
     px_msg[idx++] = '\n';
     print_lit(px_msg, (DWORD)idx);
   }
+  print_stage("WOW64_D3D9_STAGE=draw", 21u, (uint32_t)(GetTickCount() - start_tick));
   for (int frame = 0; frame < 3; ++frame) {
     op_hr = dev->lpVtbl->Present(dev, NULL, NULL, NULL, NULL);
     if (op_hr < 0) {
@@ -1500,6 +1501,7 @@ void mainCRTStartup(void) {
     px_msg[idx++] = '\n';
     print_lit(px_msg, (DWORD)idx);
   }
+  print_stage("WOW64_D3D11_STAGE=draw", 22u, (uint32_t)(GetTickCount() - start_tick));
   for (int frame = 0; frame < 3; ++frame) {
     hr = sc->lpVtbl->Present(sc, 0u, 0u);
     if (hr < 0) {
