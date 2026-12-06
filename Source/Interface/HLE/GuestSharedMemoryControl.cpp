@@ -210,6 +210,10 @@ void* GuestWritablePointer(std::uint64_t Address) noexcept {
   return reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address));
 }
 
+bool GuestRangeFits(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
+}
+
 std::uint64_t RawShmctl(std::int32_t ShmID, std::int32_t Command, const void* Buffer) noexcept {
   // The x86-64 syscall entry supplies IPC_64 itself. Preserve the command
   // exactly and pass only a host-owned pointer (or null), never GuestBuffer.
@@ -238,7 +242,8 @@ std::uint64_t SharedMemoryControl(FEXCore::Core::CpuStateFrame* Frame, std::int3
     if (IsError(Result)) {
       return Result;
     }
-    if (FEXWasmCopyToUser(GuestWritablePointer(GuestBuffer), &Information, sizeof(Information)) != 0) {
+    if (!GuestRangeFits(GuestBuffer, sizeof(Information)) ||
+        FEXWasmCopyToUser(GuestWritablePointer(GuestBuffer), &Information, sizeof(Information)) != 0) {
       return ErrorResult(EFAULT);
     }
     return Result;
@@ -249,7 +254,8 @@ std::uint64_t SharedMemoryControl(FEXCore::Core::CpuStateFrame* Frame, std::int3
     if (IsError(Result)) {
       return Result;
     }
-    if (FEXWasmCopyToUser(GuestWritablePointer(GuestBuffer), &Information, sizeof(Information)) != 0) {
+    if (!GuestRangeFits(GuestBuffer, sizeof(Information)) ||
+        FEXWasmCopyToUser(GuestWritablePointer(GuestBuffer), &Information, sizeof(Information)) != 0) {
       return ErrorResult(EFAULT);
     }
     return Result;
@@ -260,14 +266,16 @@ std::uint64_t SharedMemoryControl(FEXCore::Core::CpuStateFrame* Frame, std::int3
     if (IsError(Result)) {
       return Result;
     }
-    if (FEXWasmCopyToUser(GuestWritablePointer(GuestBuffer), &Information, sizeof(Information)) != 0) {
+    if (!GuestRangeFits(GuestBuffer, sizeof(Information)) ||
+        FEXWasmCopyToUser(GuestWritablePointer(GuestBuffer), &Information, sizeof(Information)) != 0) {
       return ErrorResult(EFAULT);
     }
     return Result;
   }
   case IPC_SET: {
     struct shmid64_ds GuestInformation {};
-    if (FEXWasmCopyFromUser(&GuestInformation, GuestPointer(GuestBuffer), sizeof(GuestInformation)) != 0) {
+    if (!GuestRangeFits(GuestBuffer, sizeof(GuestInformation)) ||
+        FEXWasmCopyFromUser(&GuestInformation, GuestPointer(GuestBuffer), sizeof(GuestInformation)) != 0) {
       return ErrorResult(EFAULT);
     }
 
@@ -334,7 +342,8 @@ std::uint64_t SharedMemoryControl32(FEXCore::Core::CpuStateFrame* Frame, std::in
       GuestInformation.shm_cpid = static_cast<std::uint16_t>(Information.shm_cpid);
       GuestInformation.shm_lpid = static_cast<std::uint16_t>(Information.shm_lpid);
       GuestInformation.shm_nattch = static_cast<std::uint16_t>(Information.shm_nattch);
-      if (FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
+      if (!GuestRangeFits(GuestBuffer, sizeof(GuestInformation)) ||
+          FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
         return ErrorResult(EFAULT);
       }
     } else {
@@ -361,7 +370,8 @@ std::uint64_t SharedMemoryControl32(FEXCore::Core::CpuStateFrame* Frame, std::in
       GuestInformation.shm_cpid = Information.shm_cpid;
       GuestInformation.shm_lpid = Information.shm_lpid;
       GuestInformation.shm_nattch = static_cast<std::uint32_t>(Information.shm_nattch);
-      if (FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
+      if (!GuestRangeFits(GuestBuffer, sizeof(GuestInformation)) ||
+          FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -381,7 +391,8 @@ std::uint64_t SharedMemoryControl32(FEXCore::Core::CpuStateFrame* Frame, std::in
         static_cast<std::uint32_t>(Information.shmseg),
         static_cast<std::uint32_t>(Information.shmall),
       };
-      if (FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
+      if (!GuestRangeFits(GuestBuffer, sizeof(GuestInformation)) ||
+          FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
         return ErrorResult(EFAULT);
       }
     } else {
@@ -393,7 +404,8 @@ std::uint64_t SharedMemoryControl32(FEXCore::Core::CpuStateFrame* Frame, std::in
         static_cast<std::uint32_t>(Information.shmall),
         {0, 0, 0, 0},
       };
-      if (FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
+      if (!GuestRangeFits(GuestBuffer, sizeof(GuestInformation)) ||
+          FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -413,7 +425,8 @@ std::uint64_t SharedMemoryControl32(FEXCore::Core::CpuStateFrame* Frame, std::in
       static_cast<std::uint32_t>(Information.swap_attempts),
       static_cast<std::uint32_t>(Information.swap_successes),
     };
-    if (FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
+    if (!GuestRangeFits(GuestBuffer, sizeof(GuestInformation)) ||
+        FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
       return ErrorResult(EFAULT);
     }
     return Result;
@@ -421,7 +434,8 @@ std::uint64_t SharedMemoryControl32(FEXCore::Core::CpuStateFrame* Frame, std::in
   case IPC_SET: {
     if (Version == 0) {
       IpcPerm32Wire GuestPermissions {};
-      if (FEXWasmCopyFromUser(&GuestPermissions, GuestReadPointer, sizeof(GuestPermissions)) != 0) {
+      if (!GuestRangeFits(GuestBuffer, sizeof(GuestPermissions)) ||
+          FEXWasmCopyFromUser(&GuestPermissions, GuestReadPointer, sizeof(GuestPermissions)) != 0) {
         return ErrorResult(EFAULT);
       }
       struct shmid64_ds HostInformation {};
@@ -432,7 +446,8 @@ std::uint64_t SharedMemoryControl32(FEXCore::Core::CpuStateFrame* Frame, std::in
     }
 
     IpcPerm64Wire GuestPermissions {};
-    if (FEXWasmCopyFromUser(&GuestPermissions, GuestReadPointer, sizeof(GuestPermissions)) != 0) {
+    if (!GuestRangeFits(GuestBuffer, sizeof(GuestPermissions)) ||
+        FEXWasmCopyFromUser(&GuestPermissions, GuestReadPointer, sizeof(GuestPermissions)) != 0) {
       return ErrorResult(EFAULT);
     }
     struct shmid64_ds HostInformation {};

@@ -653,6 +653,20 @@ int main() {
     const std::string SysVMsgSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSysVMessage.cpp");
     assert(SysVMsgSrc.find("if (Address == 0 || Size - 1 > std::numeric_limits<std::uint64_t>::max() - Address)") !=
            std::string::npos);
+
+    // 29. GuestSemaphore, GuestSemaphoreControl, GuestSharedMemoryControl, and GuestSharedMemoryMapping guards.
+    const std::string SemSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSemaphore.cpp");
+    assert(SemSrc.find("GuestRangeFits") != std::string::npos);
+
+    const std::string SemCtlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSemaphoreControl.cpp");
+    assert(SemCtlSrc.find("GuestRangeFits") != std::string::npos);
+    assert(SemCtlSrc.find("ArgumentCell") != std::string::npos);
+
+    const std::string ShmCtlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSharedMemoryControl.cpp");
+    assert(ShmCtlSrc.find("GuestRangeFits") != std::string::npos);
+
+    const std::string ShmMapSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSharedMemoryMapping.cpp");
+    assert(ShmMapSrc.find("(GuestAddress & GuestPageMask) != 0") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

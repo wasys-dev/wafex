@@ -362,7 +362,7 @@ std::uint64_t WasmAttachGuestSharedMemory(FEXCore::Context::Context* Context, Sy
 
 std::uint64_t WasmDetachGuestSharedMemory(FEXCore::Context::Context* Context, SyscallHandler* Handler,
                                          FEXCore::Core::InternalThreadState* Thread, std::uint64_t GuestAddress) {
-  if (Context == nullptr || Handler == nullptr) {
+  if (Context == nullptr || Handler == nullptr || GuestAddress == 0 || (GuestAddress & GuestPageMask) != 0) {
     return ErrorResult(EINVAL);
   }
 
