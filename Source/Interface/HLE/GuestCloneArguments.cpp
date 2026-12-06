@@ -39,7 +39,7 @@ std::uint64_t ErrorResult(int Error) noexcept {
 
 bool IsLinuxUserRange(std::uint64_t GuestAddress, std::uint64_t Size) noexcept {
   constexpr std::uint64_t TaskMaximum = FEX::HLE::SyscallHandler::TASK_MAX_64BIT;
-  return Size == 0 || (GuestAddress <= TaskMaximum && Size <= TaskMaximum - GuestAddress);
+  return Size == 0 || (GuestAddress != 0 && GuestAddress <= TaskMaximum && Size <= TaskMaximum - GuestAddress);
 }
 
 int CopyGuestBytes(std::uint64_t GuestAddress, void* Destination, std::size_t Size) noexcept {

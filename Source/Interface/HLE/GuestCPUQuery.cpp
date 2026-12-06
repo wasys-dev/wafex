@@ -7,6 +7,7 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <limits>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -16,6 +17,10 @@ std::uint64_t ErrorResult(int Error) noexcept {
 }
 
 bool CopyToGuest(std::uint64_t Address, const std::uint32_t* Value) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  if (Address == 0 || Address > MaxAddress || sizeof(*Value) > MaxAddress - Address) {
+    return false;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, sizeof(*Value)) == 0;
 }
 } // namespace
