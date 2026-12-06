@@ -142,29 +142,49 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
   }
 
   bool PermissionsEnabled {};
+  bool HasSharedFileMappings {};
   {
     FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
     PermissionsEnabled = Frame->WasmAddressSpace->PermissionsEnabledLocked(MemoryGuard);
+    HasSharedFileMappings = PermissionsEnabled && Frame->WasmAddressSpace->HasSharedFileMappingsLocked(MemoryGuard);
   }
   if (!PermissionsEnabled) {
     return 0;
   }
 
   const bool BorrowOriginalFD = WasmAuxiliaryFileMappingScope::IsCurrentWritableFile(FD);
+  const auto* CurrentSession = WasmAuxiliaryFileMappingScope::Current();
+  const bool HasWritableSession = CurrentSession != nullptr && CurrentSession->Writable;
+  if (!BorrowOriginalFD && !HasSharedFileMappings && !HasWritableSession) {
+    return 0;
+  }
   if (!BorrowOriginalFD) {
-    // Fast-path: pipes, sockets, character devices, and FIFOs never have backing
-    // shared-file mappings, so skip F_DUPFD_CLOEXEC + F_GETFL + close on every read().
+    // Fast-path: pipes, sockets, character devices, FIFOs, and regular files
+    // whose (st_dev, st_ino) do not match any shared file mapping or writable
+    // managed session never need F_DUPFD_CLOEXEC / F_GETFL / CaptureMappings.
     struct stat PreStatus {};
-    if (::fstat(FD, &PreStatus) == 0 && !S_ISREG(PreStatus.st_mode)) {
-      if (Classification != nullptr) {
-        Classification->HasMode = true;
-        Classification->Mode = PreStatus.st_mode;
-        if (!FEX::HLE::ShouldProbeDirectIOForMode(PreStatus.st_mode)) {
-          Classification->HasDirectIO = true;
-          Classification->IsDirectIO = false;
+    if (::fstat(FD, &PreStatus) == 0) {
+      bool SkipSync = !S_ISREG(PreStatus.st_mode);
+      if (!SkipSync) {
+        bool HasMatchingInode {};
+        {
+          FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+          HasMatchingInode = Frame->WasmAddressSpace->HasSharedFileMappingForInodeLocked(
+            static_cast<std::uint64_t>(PreStatus.st_dev), static_cast<std::uint64_t>(PreStatus.st_ino), MemoryGuard);
         }
+        SkipSync = !HasMatchingInode && MatchingWritableManagedFileSession(PreStatus) == nullptr;
       }
-      return 0;
+      if (SkipSync) {
+        if (Classification != nullptr) {
+          Classification->HasMode = true;
+          Classification->Mode = PreStatus.st_mode;
+          if (!FEX::HLE::ShouldProbeDirectIOForMode(PreStatus.st_mode)) {
+            Classification->HasDirectIO = true;
+            Classification->IsDirectIO = false;
+          }
+        }
+        return 0;
+      }
     }
   }
   int DuplicatedFD = -1;
@@ -228,7 +248,7 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
-    const int CaptureResult = Frame->WasmAddressSpace->CaptureMappings(Mappings);
+    const int CaptureResult = Frame->WasmAddressSpace->CaptureSharedFileMappings(Mappings);
     if (CaptureResult != 0) {
       const int Error = CaptureResult == std::numeric_limits<int>::min() ? EIO : -CaptureResult;
       return ErrorResult(Error > 0 ? Error : EIO);
@@ -372,7 +392,7 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
-    const int CaptureResult = Frame->WasmAddressSpace->CaptureMappings(Mappings);
+    const int CaptureResult = Frame->WasmAddressSpace->CaptureSharedFileMappings(Mappings);
     if (CaptureResult != 0) {
       const int Error = CaptureResult == std::numeric_limits<int>::min() ? EIO : -CaptureResult;
       return ErrorResult(Error > 0 ? Error : EIO);
@@ -522,7 +542,7 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
   std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
   {
     auto Lock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
-    const int CaptureResult = Frame->WasmAddressSpace->CaptureMappings(Mappings);
+    const int CaptureResult = Frame->WasmAddressSpace->CaptureSharedFileMappings(Mappings);
     if (CaptureResult != 0) {
       const int Error = CaptureResult == std::numeric_limits<int>::min() ? EIO : -CaptureResult;
       return ErrorResult(Error > 0 ? Error : EIO);

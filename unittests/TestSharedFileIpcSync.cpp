@@ -341,6 +341,14 @@ int main() {
     CHECK(PermsEnabled);
     CHECK(SharedCaptured.size() == 1);
     CHECK(SharedCaptured[0].Base == 0x200000ULL);
+    {
+      WasmGuestMemoryGuard Guard;
+      CHECK(ProcA.HasSharedFileMappingsLocked(Guard));
+      CHECK(ProcA.HasSharedFileMappingForInodeLocked(
+        static_cast<uint64_t>(St.st_dev), static_cast<uint64_t>(St.st_ino), Guard));
+      CHECK(!ProcA.HasSharedFileMappingForInodeLocked(
+        static_cast<uint64_t>(St.st_dev), static_cast<uint64_t>(St.st_ino) + 1ULL, Guard));
+    }
   }
 
   // 8) SharedAnonymousBacking & SharedFileBacking bounds, zero-length, and overflow guards.
