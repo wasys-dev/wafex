@@ -93,6 +93,14 @@ std::uint64_t CopyTimeStructToGuest(std::uint64_t Address, const void* Value, st
   const int Error = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address)), Value, Size);
   return Error == 0 ? 0 : ErrorResult(Error);
 }
+
+void RefreshSharedMappingsForClock(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock, const timespec& HostTime) noexcept {
+  const timespec* MonotonicNow =
+    (static_cast<clockid_t>(Clock) == CLOCK_MONOTONIC || static_cast<clockid_t>(Clock) == CLOCK_MONOTONIC_COARSE)
+      ? &HostTime
+      : nullptr;
+  FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, 4'000'000ULL, MonotonicNow);
+}
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestTime(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Output) {
@@ -129,11 +137,7 @@ FEXWasmGuestClockGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock
     const int Error = errno;
     return ErrorResult(Error);
   }
-  const timespec* MonotonicNow =
-    (static_cast<clockid_t>(Clock) == CLOCK_MONOTONIC || static_cast<clockid_t>(Clock) == CLOCK_MONOTONIC_COARSE)
-      ? &HostTime
-      : nullptr;
-  FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, 4'000'000ULL, MonotonicNow);
+  RefreshSharedMappingsForClock(Frame, Clock, HostTime);
   return CopyTimeStructToGuest(Output, &HostTime, sizeof(HostTime));
 }
 
@@ -229,6 +233,7 @@ FEXWasmGuestClockGettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clo
     const int Error = errno;
     return ErrorResult(Error);
   }
+  RefreshSharedMappingsForClock(Frame, Clock, HostTime);
 
   // Match the legacy i386 timespec32 wire format by narrowing each field;
   // the old syscall does not add a separate overflow rejection.
