@@ -1046,6 +1046,29 @@ def validate_audio_status(
     return (status_str or None), (kv or None)
 
 
+def _extract_wayland_compositor_detected(payload: dict[str, object]) -> bool | None:
+    raw = payload.get("wayland_compositor_detected")
+    if isinstance(raw, bool):
+        return raw
+    texts = [
+        str(payload.get("console_text") or ""),
+        str(payload.get("log_text") or ""),
+    ]
+    rounds = payload.get("rounds")
+    if isinstance(rounds, list):
+        for r in rounds:
+            if isinstance(r, dict):
+                texts.append(str(r.get("console_text") or ""))
+                texts.append(str(r.get("log_text") or ""))
+    combined = "\n".join(t for t in texts if t)
+    matches = re.findall(r"\bINPUT_PROBE_CDP_DISPATCHED\b[^\n]*?\bhasWayland=(True|False)\b", combined)
+    if "True" in matches:
+        return True
+    if "False" in matches:
+        return False
+    return None
+
+
 def validate_input_status(
     payload: dict[str, object],
     profile: str,
@@ -1053,8 +1076,11 @@ def validate_input_status(
     failures: list[str],
     interactive: bool = False,
 ) -> tuple[str | None, dict[str, object] | None]:
+    wayland_detected = _extract_wayland_compositor_detected(payload)
     raw_status = payload.get("input_status")
     if raw_status is None:
+        if wayland_detected is not None or profile in ("d3d11-minigame", "input-probe") or interactive:
+            return None, {"wayland_compositor_detected": wayland_detected}
         return None, None
     status_str = str(raw_status).strip()
     kv = _parse_status_kv(status_str)
@@ -1069,7 +1095,12 @@ def validate_input_status(
                 failures.append(f"input_status events={kv['events']}, expected > 0")
             elif isinstance(kv.get("keys"), int) and isinstance(kv.get("mouse"), int) and kv["keys"] <= 0 and kv["mouse"] <= 0:
                 failures.append("input_status keys=0 mouse=0, expected > 0")
-    return (status_str or None), (kv or None)
+    summary_dict: dict[str, object] | None = dict(kv) if kv else None
+    if summary_dict is not None:
+        summary_dict["wayland_compositor_detected"] = wayland_detected
+    elif wayland_detected is not None or profile in ("d3d11-minigame", "input-probe") or interactive:
+        summary_dict = {"wayland_compositor_detected": wayland_detected}
+    return (status_str or None), summary_dict
 
 
 def _find_missing_markers(
@@ -3706,6 +3737,7 @@ def maybe_dispatch_input_probe(
     min_retry_interval_s: float = 2.0,
     max_attempts: int = 8,
     now_fn: object = None,
+    wayland_state: dict[str, object] | None = None,
 ) -> bool:
     """Dispatch external CDP input if readiness marker is present for the current round."""
     if not (profile == "input-probe" or profile == "d3d11-minigame" or (profile == "d3d11-scene" and interactive)):
@@ -3755,15 +3787,29 @@ def maybe_dispatch_input_probe(
             if minigame_phase_by_round is not None and minigame_phase:
                 minigame_phase_by_round[cur_round] = minigame_phase
             phase_suffix = f" phase={minigame_phase}" if minigame_phase else ""
+            has_wayland = inp_diag.get("hasWaylandCompositor")
             print(
                 f"INPUT_PROBE_CDP_DISPATCHED round={cur_round} "
                 f"attempt={next_attempts} "
                 f"pushCount={push_count} "
                 f"pushDelta={(push_count - prev_push) if isinstance(push_count, int) else 'na'} "
                 f"ringCount={ring_count} "
-                f"hasWayland={inp_diag.get('hasWaylandCompositor')}{phase_suffix}",
+                f"hasWayland={has_wayland}{phase_suffix}",
                 flush=True,
             )
+            if isinstance(has_wayland, bool):
+                if wayland_state is not None:
+                    if wayland_state.get("detected") is None or has_wayland:
+                        wayland_state["detected"] = has_wayland
+                if (profile in ("d3d11-minigame", "input-probe") or interactive) and has_wayland is False:
+                    if wayland_state is None or not wayland_state.get("warned"):
+                        if wayland_state is not None:
+                            wayland_state["warned"] = True
+                        print(
+                            "WARNING: hasWayland=False on interactive profile (missing --wayland-guest-thunk in ext4 image?)",
+                            file=sys.stderr,
+                            flush=True,
+                        )
             return True
         if cur_round not in not_ready_logged_rounds:
             not_ready_logged_rounds.add(cur_round)
@@ -4201,6 +4247,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             minigame_ready_hashes_by_round: dict[int, str] = {}
             best_live_canvas_stats: dict[str, object] | None = None
             not_ready_logged_rounds: set[int] = set()
+            wayland_state: dict[str, object] = {"detected": None, "warned": False}
             prev_done_count = 0
             prev_cc_len = 0
             round_console_start = 0
@@ -4272,6 +4319,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         page=page,
                         last_dispatch_ts_by_round=last_dispatch_ts_by_round,
                         minigame_phase_by_round=minigame_phase_by_round,
+                        wayland_state=wayland_state,
                     )
                     best_live_canvas_stats = maybe_capture_live_minigame_snapshot(
                         profile=args.profile,
@@ -4301,6 +4349,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         page=page,
                         last_dispatch_ts_by_round=last_dispatch_ts_by_round,
                         minigame_phase_by_round=minigame_phase_by_round,
+                        wayland_state=wayland_state,
                     )
                     best_live_canvas_stats = maybe_capture_live_minigame_snapshot(
                         profile=args.profile,
@@ -4483,6 +4532,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         payload["profile_mismatch"] = profile_mismatch_error
     if host_mem_summary is not None:
         payload["host_mem"] = host_mem_summary
+    if wayland_state.get("detected") is not None:
+        payload["wayland_compositor_detected"] = wayland_state["detected"]
     ok, failures, summary = evaluate_acceptance(
         payload,
         required_markers=required_markers,

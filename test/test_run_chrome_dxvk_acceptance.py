@@ -2863,6 +2863,119 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
             ],
         )
 
+    def test_wayland_compositor_warning_and_input_summary_detection(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        class FakePage:
+            def __init__(self, has_wayland: bool):
+                self.has_wayland = has_wayland
+
+            def evaluate(self, _js):
+                return {"pushCount": 3, "ringCount": 1, "hasWaylandCompositor": self.has_wayland}
+
+        wayland_state: dict[str, object] = {"detected": None, "warned": False}
+        injected_attempts: dict[int, int] = {}
+        last_push: dict[int, int] = {}
+        last_ts: dict[int, float] = {}
+        err_buf = io.StringIO()
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(MOD, "dispatch_input_probe_cdp", return_value=True),
+            contextlib.redirect_stderr(err_buf),
+            contextlib.redirect_stdout(out_buf),
+        ):
+            ok1 = MOD.maybe_dispatch_input_probe(
+                profile="d3d11-minigame",
+                interactive=False,
+                done_count=0,
+                console_lines=["MINIGAME_READY_OK"],
+                round_console_start=0,
+                injected_attempts=injected_attempts,
+                last_push_count_by_round=last_push,
+                not_ready_logged_rounds=set(),
+                cdp_session=object(),
+                page=FakePage(False),
+                last_dispatch_ts_by_round=last_ts,
+                now_fn=lambda: 10.0,
+                wayland_state=wayland_state,
+            )
+            ok2 = MOD.maybe_dispatch_input_probe(
+                profile="d3d11-minigame",
+                interactive=False,
+                done_count=0,
+                console_lines=["MINIGAME_READY_OK"],
+                round_console_start=0,
+                injected_attempts=injected_attempts,
+                last_push_count_by_round=last_push,
+                not_ready_logged_rounds=set(),
+                cdp_session=object(),
+                page=FakePage(False),
+                last_dispatch_ts_by_round=last_ts,
+                now_fn=lambda: 13.0,
+                wayland_state=wayland_state,
+            )
+        self.assertTrue(ok1)
+        self.assertTrue(ok2)
+        self.assertIs(wayland_state["detected"], False)
+        self.assertTrue(wayland_state["warned"])
+        self.assertEqual(
+            err_buf.getvalue().count(
+                "WARNING: hasWayland=False on interactive profile (missing --wayland-guest-thunk in ext4 image?)"
+            ),
+            1,
+        )
+        self.assertIn("hasWayland=False", out_buf.getvalue())
+
+        # evaluate_acceptance records wayland_compositor_detected in summary["input_summary"]
+        # 1) from explicit payload field (with input_status absent)
+        _, _, sum_false = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "app_exit": 0,
+                "console_text": "INPUT_PROBE_READY\nINPUT_PROBE_OK\n",
+                "wayland_compositor_detected": False,
+            },
+            required_markers=["INPUT_PROBE_OK"],
+            require_gpu_presents=0,
+            mode="smoke",
+            profile="input-probe",
+        )
+        self.assertIs(sum_false["input_summary"]["wayland_compositor_detected"], False)
+
+        # 2) from INPUT_PROBE_CDP_DISPATCHED console line + input_status present
+        _, _, sum_true = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "app_exit": 0,
+                "console_text": "INPUT_PROBE_CDP_DISPATCHED round=1 attempt=1 pushCount=4 pushDelta=4 ringCount=0 hasWayland=True\nDX11_SCENE_INTERACTIVE_INPUT_OK\n",
+                "input_status": "state=active events=4 keys=2 mouse=2",
+            },
+            required_markers=["DX11_SCENE_INTERACTIVE_INPUT_OK"],
+            require_gpu_presents=0,
+            mode="smoke",
+            profile="d3d11-scene",
+            interactive=True,
+        )
+        self.assertIs(sum_true["input_summary"]["wayland_compositor_detected"], True)
+        self.assertEqual(sum_true["input_summary"]["events"], 4)
+
+        # 3) None when interactive profile has not observed hasWayland
+        _, _, sum_none = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "app_exit": 0,
+                "console_text": "MINIGAME_READY_OK\n",
+            },
+            required_markers=["MINIGAME_READY_OK"],
+            require_gpu_presents=0,
+            mode="smoke",
+            profile="d3d11-minigame",
+        )
+        self.assertIn("wayland_compositor_detected", sum_none["input_summary"])
+        self.assertIsNone(sum_none["input_summary"]["wayland_compositor_detected"])
+
 
 if __name__ == "__main__":
     unittest.main()
