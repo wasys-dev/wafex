@@ -4704,6 +4704,74 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             mg_md,
         )
 
+    def test_compare_code_cache_summary_json_hit_rate_misses_evictions_packed_rebuilds(self):
+        base_rep = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 12.0, "app_s": 18.0},
+                "codeCacheSummary": {
+                    "hitRate": 0.72,
+                    "misses": 4200,
+                    "entries": 24576,
+                    "maxEntries": 24576,
+                    "evictions": 339,
+                },
+                "hostHydrateStats": {
+                    "requests": 2,
+                    "idbReads": 24576,
+                    "sharedHits": 1200,
+                    "lastRowCount": 24576,
+                    "lastHydrateMs": 450,
+                    "packedRebuilds": 9,
+                },
+            }
+        )
+        opt_rep = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 6.0, "app_s": 9.0},
+                "codeCacheSummary": {
+                    "hitRate": 0.96,
+                    "misses": 320,
+                    "entries": 26000,
+                    "maxEntries": 32768,
+                    "evictions": 0,
+                },
+                "hostHydrateStats": {
+                    "requests": 1,
+                    "idbReads": 26000,
+                    "sharedHits": 8000,
+                    "lastRowCount": 26000,
+                    "lastHydrateMs": 120,
+                    "packedRebuilds": 1,
+                },
+            }
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["code_cache_hit_rate"]["baseline"], 0.72)
+        self.assertEqual(rows["code_cache_hit_rate"]["optimized"], 0.96)
+        self.assertEqual(rows["code_cache_misses"]["baseline"], 4200)
+        self.assertEqual(rows["code_cache_misses"]["optimized"], 320)
+        self.assertEqual(rows["code_cache_evictions"]["baseline"], 339)
+        self.assertEqual(rows["code_cache_evictions"]["optimized"], 0)
+        self.assertEqual(rows["code_cache_packed_rebuilds"]["baseline"], 9)
+        self.assertEqual(rows["code_cache_packed_rebuilds"]["optimized"], 1)
+
+        cc = comp["code_cache"]
+        self.assertEqual(cc["baseline"]["hit_rate"], 0.72)
+        self.assertEqual(cc["baseline"]["misses"], 4200)
+        self.assertEqual(cc["baseline"]["evictions"], 339)
+        self.assertEqual(cc["baseline"]["packed_rebuilds"], 9)
+        self.assertEqual(cc["optimized"]["hit_rate"], 0.96)
+        self.assertEqual(cc["optimized"]["misses"], 320)
+        self.assertEqual(cc["optimized"]["evictions"], 0)
+        self.assertEqual(cc["optimized"]["packed_rebuilds"], 1)
+
+        md = mod.format_compare_markdown(comp)
+        self.assertIn(
+            "- code_cache: `hit_rate=0.72, misses=4200, evictions=339, packed_rebuilds=9` -> `hit_rate=0.96, misses=320, evictions=0, packed_rebuilds=1`",
+            md,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

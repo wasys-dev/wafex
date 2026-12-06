@@ -4572,6 +4572,48 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             if m_name not in existing_sat_metrics and (b_sd.get(sk) is not None or o_sd.get(sk) is not None):
                 rows.append(metric_row(m_name, b_sd.get(sk), o_sd.get(sk), unit))
         comp["code_cache_saturation"] = {"baseline": b_sat, "optimized": o_sat}
+
+    def _extract_code_cache_comp_side(rep: dict[str, Any], sat: dict[str, Any] | None) -> dict[str, Any]:
+        ccs = rep.get("codeCacheSummary") if isinstance(rep.get("codeCacheSummary"), dict) else {}
+        cc_sum = rep.get("code_cache_summary") if isinstance(rep.get("code_cache_summary"), dict) else {}
+        cc_raw = rep.get("code_cache_stats") if isinstance(rep.get("code_cache_stats"), dict) else {}
+        hh = rep.get("host_hydrate_stats") if isinstance(rep.get("host_hydrate_stats"), dict) else {}
+        sat_d = sat if isinstance(sat, dict) else {}
+
+        def _pick(*vals: Any) -> Any:
+            for v in vals:
+                if v is not None:
+                    return v
+            return None
+
+        return {
+            "hit_rate": _pick(ccs.get("hitRate"), cc_sum.get("hitRate"), cc_raw.get("hitRate")),
+            "misses": _pick(ccs.get("misses"), cc_sum.get("misses"), cc_raw.get("misses")),
+            "evictions": _pick(ccs.get("evictions"), cc_sum.get("evictions"), sat_d.get("evictions"), cc_raw.get("evictions")),
+            "packed_rebuilds": _pick(
+                hh.get("packedRebuilds"),
+                ccs.get("packedRebuilds"),
+                cc_sum.get("packedRebuilds"),
+                cc_raw.get("packedRebuilds"),
+            ),
+        }
+
+    b_cc_comp = _extract_code_cache_comp_side(baseline, b_sat)
+    o_cc_comp = _extract_code_cache_comp_side(optimized, o_sat)
+    if any(v is not None for v in list(b_cc_comp.values()) + list(o_cc_comp.values())):
+        existing_cc_metrics = {r["metric"] for r in rows}
+        for ck, m_name, unit in (
+            ("hit_rate", "code_cache_hit_rate", ""),
+            ("misses", "code_cache_misses", ""),
+            ("evictions", "code_cache_evictions", ""),
+            ("packed_rebuilds", "code_cache_packed_rebuilds", "rebuilds"),
+        ):
+            if m_name not in existing_cc_metrics and (b_cc_comp[ck] is not None or o_cc_comp[ck] is not None):
+                rows.append(metric_row(m_name, b_cc_comp[ck], o_cc_comp[ck], unit))
+        comp["code_cache"] = {
+            "baseline": b_cc_comp,
+            "optimized": o_cc_comp,
+        }
     def _trap_count(rep: dict[str, Any]) -> int:
         cnt = rep.get("wasm_trap_count")
         if isinstance(cnt, int):
@@ -6223,6 +6265,16 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             f"evictions={b_s.get('evictions')}, util={b_s.get('utilization_pct')}%` -> "
             f"`entries={o_s.get('entries')}/{o_s.get('maxEntries')}, "
             f"evictions={o_s.get('evictions')}, util={o_s.get('utilization_pct')}%`"
+        )
+    cc_unified = comp.get("code_cache")
+    if isinstance(cc_unified, dict):
+        b_cu = cc_unified.get("baseline") or {}
+        o_cu = cc_unified.get("optimized") or {}
+        lines.append(
+            f"- code_cache: `hit_rate={b_cu.get('hit_rate')}, misses={b_cu.get('misses')}, "
+            f"evictions={b_cu.get('evictions')}, packed_rebuilds={b_cu.get('packed_rebuilds')}` -> "
+            f"`hit_rate={o_cu.get('hit_rate')}, misses={o_cu.get('misses')}, "
+            f"evictions={o_cu.get('evictions')}, packed_rebuilds={o_cu.get('packed_rebuilds')}`"
         )
     wt_comp = comp.get("wasm_traps")
     if isinstance(wt_comp, dict):
