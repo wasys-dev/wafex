@@ -61,6 +61,10 @@ uint64_t SyscallError() noexcept {
   return ErrorResult(Error != 0 ? Error : EIO);
 }
 
+bool GuestRangeFits(uint64_t Address, size_t Size) noexcept {
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
+}
+
 uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t SemID, uint64_t GuestOperations, uint64_t OperationCount,
                                 uint64_t GuestTimeout, TimeoutLayout TimeoutFormat) {
   if (Frame == nullptr) {
@@ -73,13 +77,15 @@ uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t Sem
   if (TimeoutFormat != TimeoutLayout::None && GuestTimeout != 0) {
     if (TimeoutFormat == TimeoutLayout::Time32) {
       KernelTimespec32 GuestTimeout32 {};
-      if (FEXWasmCopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(GuestTimeout32)) != 0) {
+      if (!GuestRangeFits(GuestTimeout, sizeof(GuestTimeout32)) ||
+          FEXWasmCopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(GuestTimeout32)) != 0) {
         return ErrorResult(EFAULT);
       }
       Timeout.Seconds = GuestTimeout32.Seconds;
       Timeout.Nanoseconds = GuestTimeout32.Nanoseconds;
     } else {
-      if (FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
+      if (!GuestRangeFits(GuestTimeout, sizeof(Timeout)) ||
+          FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -124,7 +130,9 @@ uint64_t RunSemaphoreOperations(FEXCore::Core::CpuStateFrame* Frame, int32_t Sem
     Operations = AllocatedOperations.get();
   }
 
-  if (FEXWasmCopyFromUser(Operations, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestOperations)), OperationBytes) != 0) {
+  if (OperationBytes != 0 &&
+      (!GuestRangeFits(GuestOperations, OperationBytes) ||
+       FEXWasmCopyFromUser(Operations, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestOperations)), OperationBytes) != 0)) {
     return ErrorResult(EFAULT);
   }
 
