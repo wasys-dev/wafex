@@ -5075,6 +5075,52 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         j_rows = {r["metric"]: r for r in j_comp["rows"]}
         self.assertEqual(j_rows["wineserver_ready_ms"]["delta"], -900)
 
+    def test_summary_json_round_keyed_win_stages_and_explorer_stages_markdown_and_compare(self):
+        b_data = {
+            "timing": {"explorer_s": 130.0, "app_s": 180.0},
+            "explorer_stages": {
+                "round1": {"display_settings": 122797, "desktop_loop": 138557, "ready": 138595},
+                "round2": {"display_settings": 119213, "desktop_loop": 131848, "ready": 131869},
+            },
+            "startup_split": {
+                "ok": True,
+                "noop_ms": 1000,
+                "win_ms": 50000,
+                "win_stages": {
+                    "round1": {"load_user32": {"dt_ms": 0, "total_ms": 0}, "create_window": {"dt_ms": 44788, "total_ms": 44960}},
+                    "round2": {"load_user32": {"dt_ms": 0, "total_ms": 0}, "create_window": {"dt_ms": 45977, "total_ms": 46167}},
+                },
+            },
+        }
+        o_data = {
+            "timing": {"explorer_s": 150.0, "app_s": 190.0},
+            "explorer_stages": {
+                "round1": {"launch": 3, "first_trace": 71293, "desktop_create": 71299, "display_settings": 139696, "desktop_loop": 297825, "ready": 154646},
+                "round2": {"launch": 13, "first_trace": 79415, "desktop_create": 79418, "display_settings": 157558, "desktop_loop": 173518, "ready": 173541},
+            },
+            "startup_split": {
+                "ok": True,
+                "noop_ms": 900,
+                "win_ms": 46000,
+                "win_stages": {
+                    "round1": {"load_user32": {"dt_ms": 0, "total_ms": 0}, "create_window": {"dt_ms": 51454, "total_ms": 51893}},
+                    "round2": {"load_user32": {"dt_ms": 0, "total_ms": 0}, "create_window": {"dt_ms": 42117, "total_ms": 42464}},
+                },
+            },
+        }
+        b_rep = mod.parse_summary_json_data(b_data)
+        o_rep = mod.parse_summary_json_data(o_data)
+        md_o = mod.format_markdown_report(o_rep)
+        self.assertIn("- win_stages_ms: `round1(", md_o)
+        self.assertIn("#### Startup Split `win_stages` (Round 1 -> Round 2)", md_o)
+        self.assertIn("#### Explorer Stages (Round 1 -> Round 2)", md_o)
+
+        comp = mod.compare_reports(b_rep, o_rep)
+        comp_md = mod.format_compare_markdown(comp)
+        self.assertIn("### Explorer Stages Round 1 -> Round 2 Comparison", comp_md)
+        self.assertIn("### Explorer Stage Intervals Comparison", comp_md)
+        self.assertIn("### `win_stages` Round 1 -> Round 2 Comparison", comp_md)
+
 
 if __name__ == "__main__":
     unittest.main()
