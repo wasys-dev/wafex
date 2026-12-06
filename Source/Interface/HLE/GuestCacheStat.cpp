@@ -47,11 +47,17 @@ int CopyCachestatToGuest(std::uint64_t Address, const X64Cachestat* Statistics) 
 }
 
 bool GuestRecordRangeIsValid(std::uint64_t Address, std::size_t Size, std::uint32_t GuestWordBits) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  if (Address == 0) {
+    return false;
+  }
   if (GuestWordBits == 32) {
     constexpr std::uint64_t GuestAddressLimit = std::uint64_t {1} << 32;
     return Address < GuestAddressLimit && Size <= GuestAddressLimit - Address;
   }
-  return GuestWordBits == 64;
+  return GuestWordBits == 64 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
 }
 
 std::uint64_t RunGuestCachestat(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestRange,
@@ -64,21 +70,22 @@ std::uint64_t RunGuestCachestat(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  // Linux's cachestat obtains an fd reference before copying the range. This
-  // F_GETFD check preserves the observable EBADF-before-EFAULT order without
-  // allocating a duplicate descriptor that could spuriously fail with EMFILE.
-  if (::fcntl(FD, F_GETFD) == -1) {
-    const int Error = errno;
-    return ErrorResult(Error);
-  }
+  const auto CheckDescriptorOnFault = [&](int FallbackError) noexcept -> std::uint64_t {
+    errno = 0;
+    if (::fcntl(FD, F_GETFD) == -1) {
+      const int Error = errno;
+      return ErrorResult(Error != 0 ? Error : EIO);
+    }
+    return ErrorResult(FallbackError);
+  };
 
   X64CachestatRange Range {};
   if (!GuestRecordRangeIsValid(GuestRange, sizeof(Range), GuestWordBits)) {
-    return ErrorResult(EFAULT);
+    return CheckDescriptorOnFault(EFAULT);
   }
   const int RangeCopyError = CopyCachestatRangeFromGuest(GuestRange, &Range);
   if (RangeCopyError != 0) {
-    return ErrorResult(RangeCopyError);
+    return CheckDescriptorOnFault(RangeCopyError);
   }
 
   X64Cachestat Statistics {};
@@ -88,13 +95,14 @@ std::uint64_t RunGuestCachestat(FEXCore::Core::CpuStateFrame* Frame, std::int32_
   // The count unit is the backing kernel's page size. A 64-KiB Wasm kernel
   // does not expose enough residency detail to reconstruct x86 4-KiB counts
   // for arbitrary partial-page ranges, so do not scale or synthesize counts.
+  errno = 0;
   const long Result = FEXWasm::HostSyscall(static_cast<long>(SYS_cachestat), static_cast<unsigned long>(static_cast<std::uint32_t>(FD)),
                                           static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Range)),
                                           static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(&Statistics)),
                                           static_cast<unsigned long>(Flags));
   if (Result == -1) {
     const int Error = errno;
-    return ErrorResult(Error);
+    return ErrorResult(Error != 0 ? Error : EIO);
   }
 
   if (!GuestRecordRangeIsValid(GuestCachestat, sizeof(Statistics), GuestWordBits)) {
