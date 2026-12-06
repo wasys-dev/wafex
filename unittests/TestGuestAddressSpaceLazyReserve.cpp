@@ -451,5 +451,32 @@ int main() {
     CHECK(AddressSpace.Unmap(0x80000000ULL, 4096ULL * 3) == 0);
   }
 
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    CHECK(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      CHECK(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+
+    const std::string MapFileSrc = ReadFileStr(Root + "Source/Interface/HLE/SoftwareMapFile.cpp");
+    CHECK(MapFileSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    CHECK(MapFileSrc.find("if (Offset < 0 || (static_cast<std::uint64_t>(Offset) & (GuestPageSize - 1)) != 0)") != std::string::npos);
+    CHECK(MapFileSrc.find("if ((Fixed || NoReplace) && (Address & (GuestPageSize - 1)) != 0)") != std::string::npos);
+
+    const std::string GuestMemorySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMemory.cpp");
+    CHECK(GuestMemorySrc.find("std::numeric_limits<uint64_t>::max() - Address") != std::string::npos);
+    CHECK(GuestMemorySrc.find("sysconf") == std::string::npos);
+  }
+
   return 0;
 }
