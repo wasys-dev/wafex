@@ -4014,6 +4014,53 @@ int main() {
           cp16 == nullptr);
     CHECK(fex_vkCreateCommandPool(dev16, &cpci16, nullptr, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
     CHECK(fex_vkCreateCommandPool(dev16, &cpci16, nullptr, &cp16) == VK_SUCCESS && cp16 != nullptr);
+
+    // Null, count-bound, and wraparound guards for vkCmd* functions.
+    VkCommandBufferAllocateInfo cbai16{0, nullptr, cp16, 0u, 1u};
+    VkCommandBuffer cb16 = nullptr;
+    CHECK(fex_vkAllocateCommandBuffers(dev16, &cbai16, &cb16) == VK_SUCCESS && cb16 != nullptr);
+    VkCommandBufferBeginInfo cbbi16{};
+    CHECK(fex_vkBeginCommandBuffer(cb16, &cbbi16) == VK_SUCCESS);
+
+    fex_vkCmdBindPipeline(nullptr, VK_PIPELINE_BIND_POINT_GRAPHICS, nullptr);
+    fex_vkCmdBeginRenderPass(nullptr, nullptr, 0u);
+    fex_vkCmdBeginRenderPass(cb16, nullptr, 0u);
+
+    VkDescriptorSet dsets16[2] = {nullptr, nullptr};
+    fex_vkCmdBindDescriptorSets(nullptr, VK_PIPELINE_BIND_POINT_GRAPHICS, pl16, 0u, 2u, dsets16, 0u, nullptr);
+    fex_vkCmdBindDescriptorSets(cb16, VK_PIPELINE_BIND_POINT_GRAPHICS, pl16, 0u, 2u, nullptr, 0u, nullptr);
+    fex_vkCmdBindDescriptorSets(cb16, VK_PIPELINE_BIND_POINT_GRAPHICS, pl16, 0xFFFFFFFFu, 2u, dsets16, 0u, nullptr);
+    fex_vkCmdBindDescriptorSets(cb16, VK_PIPELINE_BIND_POINT_GRAPHICS, pl16, 4u, 1u, dsets16, 0u, nullptr);
+
+    VkViewport vp16{0.0f, 0.0f, 8.0f, 8.0f, 0.0f, 1.0f};
+    fex_vkCmdSetViewport(nullptr, 0u, 1u, &vp16);
+    fex_vkCmdSetViewport(cb16, 0u, 0u, &vp16);
+    fex_vkCmdSetViewport(cb16, 0u, 1u, nullptr);
+    fex_vkCmdSetViewport(cb16, 1u, 1u, &vp16);
+
+    VkRect2D sc16{{0, 0}, {8u, 8u}};
+    fex_vkCmdSetScissor(nullptr, 0u, 1u, &sc16);
+    fex_vkCmdSetScissor(cb16, 0u, 0u, &sc16);
+    fex_vkCmdSetScissor(cb16, 0u, 1u, nullptr);
+    fex_vkCmdSetScissor(cb16, 1u, 1u, &sc16);
+
+    CHECK(fex_vkEndCommandBuffer(cb16) == VK_SUCCESS);
+    mock.decoded.clear();
+    VkQueue q16 = nullptr;
+    fex_vkGetDeviceQueue(dev16, 0u, 0u, &q16);
+    VkSubmitInfo si16{};
+    si16.commandBufferCount = 1u;
+    si16.pCommandBuffers = &cb16;
+    CHECK(fex_vkQueueSubmit(q16, 1u, &si16, nullptr) == VK_SUCCESS);
+    for (const auto& c : mock.decoded) {
+      CHECK(c.type != FEX_GPU_VK_CMD_BIND_PIPELINE &&
+            c.type != FEX_GPU_VK_CMD_BEGIN_RENDER_PASS &&
+            c.type != FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT &&
+            c.type != FEX_GPU_VK_CMD_BIND_BIND_GROUP &&
+            c.type != FEX_GPU_VK_CMD_SET_VIEWPORT &&
+            c.type != FEX_GPU_VK_CMD_SET_SCISSOR);
+    }
+    fex_vkFreeCommandBuffers(dev16, cp16, 1u, &cb16);
     fex_vkDestroyCommandPool(dev16, cp16, nullptr);
 
     fex_vkDestroyFramebuffer(dev16, fb16, nullptr);

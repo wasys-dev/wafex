@@ -2109,14 +2109,14 @@ void fex_vkCmdBindDescriptorSets(VkCommandBuffer commandBuffer, uint32_t pipelin
                                  const VkDescriptorSet* pDescriptorSets,
                                  uint32_t dynamicOffsetCount, const uint32_t* pDynamicOffsets) {
   (void)layout;
-  if (!commandBuffer || !commandBuffer->recording || !pDescriptorSets) {
+  if (!commandBuffer || !commandBuffer->recording || !pDescriptorSets ||
+      firstSet >= 4u || descriptorSetCount == 0u) {
     return;
   }
-  for (uint32_t i = 0; i < descriptorSetCount; ++i) {
+  const uint32_t max_count =
+      (descriptorSetCount < (4u - firstSet)) ? descriptorSetCount : (4u - firstSet);
+  for (uint32_t i = 0; i < max_count; ++i) {
     const uint32_t set_idx = firstSet + i;
-    if (set_idx >= 4u) {
-      continue;
-    }
     FexGpuVkCmdBindBindGroup pkt{};
     pkt.bind_point = pipelineBindPoint;
     pkt.set_index = set_idx;
@@ -2140,7 +2140,7 @@ void fex_vkCmdBeginRenderPass(VkCommandBuffer commandBuffer,
   const bool load_color = pRenderPassBegin->renderPass && pRenderPassBegin->renderPass->load_color;
   if (fb && fb->color_count > 1u) {
     FexGpuVkCmdBeginRenderPassMrt pkt{};
-    pkt.color_count = fb->color_count;
+    pkt.color_count = fb->color_count <= 4u ? fb->color_count : 4u;
     for (uint32_t i = 0; i < 4u; ++i) {
       pkt.color_image_ids[i] = fb->color_image_ids[i];
     }
@@ -3298,8 +3298,8 @@ void fex_vkGetBufferMemoryRequirements(VkDevice device, VkBuffer buffer,
 
 void fex_vkCmdSetViewport(VkCommandBuffer commandBuffer, uint32_t firstViewport,
                           uint32_t viewportCount, const VkViewport* pViewports) {
-  (void)firstViewport;
-  if (!commandBuffer || !commandBuffer->recording || viewportCount == 0u || !pViewports) {
+  if (!commandBuffer || !commandBuffer->recording || firstViewport != 0u ||
+      viewportCount == 0u || !pViewports) {
     return;
   }
   FexGpuVkCmdSetViewport pkt{};
@@ -3314,8 +3314,8 @@ void fex_vkCmdSetViewport(VkCommandBuffer commandBuffer, uint32_t firstViewport,
 
 void fex_vkCmdSetScissor(VkCommandBuffer commandBuffer, uint32_t firstScissor,
                          uint32_t scissorCount, const VkRect2D* pScissors) {
-  (void)firstScissor;
-  if (!commandBuffer || !commandBuffer->recording || scissorCount == 0u || !pScissors) {
+  if (!commandBuffer || !commandBuffer->recording || firstScissor != 0u ||
+      scissorCount == 0u || !pScissors) {
     return;
   }
   FexGpuVkCmdSetScissor pkt{};
