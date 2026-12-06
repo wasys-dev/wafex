@@ -4,6 +4,7 @@
 #include <FEXCore/Utils/CompilerDefs.h>
 
 #include <cstdint>
+#include <ctime>
 #include <vector>
 
 #include "FEXWasm/GuestAddressSpace.h"
@@ -26,6 +27,8 @@ std::uint64_t FEXWasmGuestSyncFileRange(FEXCore::Core::CpuStateFrame* Frame, std
 void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcept;
 void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Frame) noexcept;
 void FEXWasmRefreshSmallSharedMappingsIfDue(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs) noexcept;
+void FEXWasmRefreshSmallSharedMappingsIfDueAt(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs,
+                                             const struct timespec* MonotonicNow) noexcept;
 
 namespace FEX::HLE {
 // Flush guest-dirty bytes in mappings matching one regular-file range. The

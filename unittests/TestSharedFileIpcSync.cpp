@@ -420,6 +420,18 @@ int main() {
 
     const std::string SharedSrc = ReadFile("Source/Interface/HLE/SharedFileBacking.cpp");
     CHECK(SharedSrc.find("static const long CachedHostPageSize =") != std::string::npos);
+
+    const auto RefreshPos = SyncSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt(");
+    CHECK(RefreshPos != std::string::npos);
+    const auto RefreshBody = SyncSrc.substr(RefreshPos);
+    const auto GuardPos = RefreshBody.find("HasSharedFileMappingsLocked(Guard)");
+    const auto ClockPos = RefreshBody.find("::clock_gettime(CLOCK_MONOTONIC");
+    CHECK(GuardPos != std::string::npos && ClockPos != std::string::npos && GuardPos < ClockPos);
+    CHECK(RefreshBody.find("MonotonicNow") != std::string::npos);
+
+    const std::string TimeSrc = ReadFile("Source/Interface/HLE/GuestTime.cpp");
+    CHECK(TimeSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, 4'000'000ULL, MonotonicNow)") != std::string::npos);
+    CHECK(TimeSrc.find("CLOCK_MONOTONIC_COARSE") != std::string::npos);
   }
 
   ::close(TempFD);

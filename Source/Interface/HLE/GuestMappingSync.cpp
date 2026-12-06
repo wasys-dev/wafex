@@ -717,15 +717,31 @@ void FEXWasmRefreshSharedMappingsAfterIpcRecv(FEXCore::Core::CpuStateFrame* Fram
   RefreshSharedFileMappings(Frame, false);
 }
 
-void FEXWasmRefreshSmallSharedMappingsIfDue(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs) noexcept {
-  if (Frame == nullptr) {
+void FEXWasmRefreshSmallSharedMappingsIfDueAt(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs,
+                                             const struct timespec* MonotonicNow) noexcept {
+  if (Frame == nullptr || Frame->WasmAddressSpace == nullptr) {
+    return;
+  }
+  bool HasSharedFileMappings {};
+  {
+    FEXCore::CPU::WasmGuestMemoryGuard Guard;
+    HasSharedFileMappings = Frame->WasmAddressSpace->HasSharedFileMappingsLocked(Guard);
+  }
+  if (!HasSharedFileMappings) {
     return;
   }
   if (MinIntervalNs > 0) {
     static std::atomic<std::uint64_t> LastRefreshNs {0};
     timespec Now {};
-    if (::clock_gettime(CLOCK_MONOTONIC, &Now) == 0) {
-      const std::uint64_t NowNs = static_cast<std::uint64_t>(Now.tv_sec) * 1'000'000'000ULL + static_cast<std::uint64_t>(Now.tv_nsec);
+    const timespec* NowPtr = MonotonicNow;
+    if (NowPtr == nullptr) {
+      if (::clock_gettime(CLOCK_MONOTONIC, &Now) == 0) {
+        NowPtr = &Now;
+      }
+    }
+    if (NowPtr != nullptr) {
+      const std::uint64_t NowNs =
+        static_cast<std::uint64_t>(NowPtr->tv_sec) * 1'000'000'000ULL + static_cast<std::uint64_t>(NowPtr->tv_nsec);
       std::uint64_t PreviousNs = LastRefreshNs.load(std::memory_order_relaxed);
       if (NowNs >= PreviousNs && NowNs - PreviousNs < MinIntervalNs) {
         return;
@@ -736,4 +752,8 @@ void FEXWasmRefreshSmallSharedMappingsIfDue(FEXCore::Core::CpuStateFrame* Frame,
     }
   }
   RefreshSharedFileMappings(Frame, true);
+}
+
+void FEXWasmRefreshSmallSharedMappingsIfDue(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t MinIntervalNs) noexcept {
+  FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, MinIntervalNs, nullptr);
 }
