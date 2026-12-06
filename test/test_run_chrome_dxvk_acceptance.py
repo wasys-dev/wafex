@@ -2500,6 +2500,35 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         table = MOD.format_acceptance_table(summary)
         self.assertIn("explorer_ready_ms=3420->1220", table)
 
+    def test_extract_diag_lines_and_merge_round_streamed_preserve_explorer_stage(self) -> None:
+        all_text = (
+            "noise line\n"
+            "Round 1: EXPLORER_STAGE=work_area dt_ms=1450\n"
+            "Round 1: EXPLORER_STAGE=ready dt_ms=3420\n"
+            "Round 1: DXVK_EXPLORER_READY=1 reason=sleep2\n"
+            "Round 1: EXPLORER_STAGE=ready dt_ms=3420\n"
+        )
+        diag = MOD.extract_diag_lines(all_text)
+        self.assertEqual(
+            diag,
+            [
+                "Round 1: EXPLORER_STAGE=work_area dt_ms=1450",
+                "Round 1: EXPLORER_STAGE=ready dt_ms=3420",
+                "Round 1: DXVK_EXPLORER_READY=1 reason=sleep2",
+            ],
+        )
+
+        rounds_data = [{"round": 1, "console_text": "Round 1: DXVK_EXPLORER_READY=1\n"}]
+        console_lines = [
+            "Round 1: EXPLORER_STAGE=rpcss dt_ms=100",
+            "Round 1: EXPLORER_STAGE=work_area dt_ms=1450",
+            "Round 1: EXPLORER_STAGE=ready dt_ms=3420",
+        ]
+        MOD.merge_round_streamed_console_text(rounds_data, console_lines, {1: (0, len(console_lines))})
+        self.assertIn("EXPLORER_STAGE=rpcss dt_ms=100", rounds_data[0]["console_text"])
+        self.assertIn("EXPLORER_STAGE=work_area dt_ms=1450", rounds_data[0]["console_text"])
+        self.assertIn("EXPLORER_STAGE=ready dt_ms=3420", rounds_data[0]["console_text"])
+
 
 if __name__ == "__main__":
     unittest.main()

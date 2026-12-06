@@ -973,6 +973,9 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
                                   const void* pAllocator, VkSwapchainKHR* pSwapchain) {
   (void)pAllocator;
   if (!device || !pCreateInfo || !pSwapchain) {
+    if (pSwapchain) {
+      *pSwapchain = nullptr;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   std::lock_guard<std::recursive_mutex> lk(device->mu);
@@ -1020,9 +1023,11 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
 
 VkResult fex_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
                                    VkSemaphore semaphore, VkFence fence, uint32_t* pImageIndex) {
-  (void)device;
   (void)timeout;
-  if (!swapchain || swapchain->image_count == 0u || !pImageIndex) {
+  if (!device || !swapchain || swapchain->image_count == 0u || !pImageIndex) {
+    if (pImageIndex) {
+      *pImageIndex = 0u;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   *pImageIndex = swapchain->next_image;
@@ -1067,6 +1072,14 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   VkSwapchainKHR sc = pPresentInfo->pSwapchains[0];
+  if (!sc) {
+    if (pPresentInfo->pResults) {
+      for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i) {
+        pPresentInfo->pResults[i] = VK_ERROR_INITIALIZATION_FAILED;
+      }
+    }
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
   std::lock_guard<std::recursive_mutex> lk(queue->device->mu);
   const uint32_t img_idx = pPresentInfo->pImageIndices ? pPresentInfo->pImageIndices[0] : 0u;
   if (HostVkDebugEnabled()) {
@@ -1092,8 +1105,13 @@ VkResult fex_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentIn
       char buf[128];
       const int n = std::snprintf(buf, sizeof(buf),
                                   "[fex-vk-host] vkQueuePresentKHR submit failed rc=%d sc=%u\n",
-                                  rc, sc ? sc->id : 0u);
+                                  rc, sc->id);
       WriteHostVkDebug(buf, n, sizeof(buf));
+    }
+    if (pPresentInfo->pResults) {
+      for (uint32_t i = 0; i < pPresentInfo->swapchainCount; ++i) {
+        pPresentInfo->pResults[i] = VK_ERROR_INITIALIZATION_FAILED;
+      }
     }
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -3101,8 +3119,7 @@ void fex_vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const vo
 
 VkResult fex_vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain,
                                     uint32_t* pSwapchainImageCount, VkImage* pSwapchainImages) {
-  (void)device;
-  if (!swapchain || !pSwapchainImageCount) {
+  if (!device || !swapchain || !pSwapchainImageCount) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   const uint32_t total = static_cast<uint32_t>(swapchain->images.size());
