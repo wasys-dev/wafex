@@ -1080,9 +1080,7 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                     "--output",
                     str(td_p / "cui.ext4"),
                     "--profile",
-                    "wow64-probe",
-                    "--wow64-mode",
-                    "d3d11-draw",
+                    "audio-probe",
                     "--fast-boot",
                     "--no-minimal-fonts",
                     "--dry-run",
@@ -1105,9 +1103,7 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                     "--output",
                     str(cui_conhost_img),
                     "--profile",
-                    "wow64-probe",
-                    "--wow64-mode",
-                    "d3d11-draw",
+                    "audio-probe",
                     "--fast-boot",
                     "--disable-conhost",
                 ],
@@ -1813,10 +1809,11 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
 
             cases = [
                 (["--profile", "d3d11-minigame", "--fast-boot", "--pre-check", "--dry-run"], True, None),
-                (["--profile", "wow64-probe", "--wow64-mode", "d3d11-draw", "--fast-boot", "--pre-check", "--dry-run"], False, None),
-                (["--profile", "startup-split", "--win-subsystem", "console", "--fast-boot", "--pre-check", "--dry-run"], False, "console"),
-                (["--profile", "startup-split", "--win-subsystem", "windows", "--fast-boot", "--pre-check", "--dry-run"], False, "windows"),
-                (["--profile", "startup-split", "--win-subsystem", "windows", "--fast-boot", "--disable-conhost", "--pre-check", "--dry-run"], True, "windows"),
+                (["--profile", "wow64-probe", "--wow64-mode", "d3d11-draw", "--fast-boot", "--pre-check", "--dry-run"], True, None),
+                (["--profile", "startup-split", "--win-subsystem", "console", "--fast-boot", "--pre-check", "--dry-run"], True, "console"),
+                (["--profile", "startup-split", "--win-subsystem", "windows", "--fast-boot", "--pre-check", "--dry-run"], True, "windows"),
+                (["--profile", "audio-probe", "--fast-boot", "--pre-check", "--dry-run"], False, None),
+                (["--profile", "audio-probe", "--fast-boot", "--disable-conhost", "--pre-check", "--dry-run"], True, None),
             ]
             for idx, (extra_args, exp_conhost, exp_win_subsys) in enumerate(cases):
                 res = subprocess.run(
@@ -1887,7 +1884,7 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 sum_wow = json.loads(res_wow.stdout)
                 self.assertEqual(sum_wow["dxvkConf"], "/etc/dxvk.conf")
                 self.assertEqual(sum_wow["dxvkLogLevel"], "warn")
-                self.assertFalse(sum_wow["disableConhost"])
+                self.assertTrue(sum_wow["disableConhost"])
 
                 cat_conf = subprocess.run(
                     ["debugfs", "-R", "cat /etc/dxvk.conf", str(out_wow)],
