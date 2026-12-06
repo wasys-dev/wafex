@@ -3920,7 +3920,7 @@ def maybe_capture_live_minigame_snapshot(
     capture_canvas_png_fn: object = None,
     ready_presents_by_round: dict[int, int] | None = None,
     ready_hashes_by_round: dict[int, str] | None = None,
-    max_present_wait_s: float = 2.5,
+    max_present_wait_s: float = 10.0,
     poll_interval_s: float = 0.1,
     now_fn: object = None,
     sleep_fn: object = None,

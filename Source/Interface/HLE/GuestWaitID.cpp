@@ -96,6 +96,7 @@ uint64_t RunGuestWaitID(int32_t Which, int32_t PID, uint64_t GuestInfo, int32_t 
   if ((Options & WNOHANG) == 0) {
     FlushDeferredHostSignalMask();
   }
+  errno = 0;
   const long Result = FEXWasm::HostSyscall(SYS_waitid, static_cast<long>(Which), static_cast<long>(PID),
                                           static_cast<long>(reinterpret_cast<uintptr_t>(&Info)), static_cast<long>(Options),
                                           static_cast<long>(GuestRusage == 0 ? 0 : reinterpret_cast<uintptr_t>(&Usage)));
@@ -116,7 +117,8 @@ uint64_t RunGuestWaitID(int32_t Which, int32_t PID, uint64_t GuestInfo, int32_t 
         return ErrorResult(EFAULT);
       }
     } else {
-      if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestRusage)), &Usage, sizeof(Usage)) != 0) {
+      if (!IsGuestRangeNumericallyValid(GuestRusage, sizeof(Usage), false) ||
+          FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestRusage)), &Usage, sizeof(Usage)) != 0) {
         return ErrorResult(EFAULT);
       }
     }

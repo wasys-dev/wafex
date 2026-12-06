@@ -50,6 +50,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
   if (Size == 0) {
     return 0;
   }
+  if (Dest == nullptr || Src == nullptr) {
+    return Size;
+  }
 
   // Never read beyond the owned result buffer, even if the guest destination
   // faults partway through its mapping.

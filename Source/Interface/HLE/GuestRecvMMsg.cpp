@@ -259,12 +259,12 @@ std::uint64_t ReceiveMessages(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
     }
   }
 
-  errno = 0;
   const std::uint32_t HostFlags =
     ABI == GuestMessageABI::X86_32 ? static_cast<std::uint32_t>(Flags) & ~0x80000000U : static_cast<std::uint32_t>(Flags);
   if ((HostFlags & MSG_DONTWAIT) == 0) {
     FlushDeferredHostSignalMask();
   }
+  errno = 0;
   const long RawResult =
     FEXWasm::HostSyscall(static_cast<long>(SYS_recvmmsg), static_cast<long>(FD),
                          HostAddress(HostVLen == 0 ? nullptr : HostMessagesPtr), static_cast<unsigned long>(HostVLen),

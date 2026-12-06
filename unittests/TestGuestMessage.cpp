@@ -154,6 +154,12 @@ int main() {
     const std::string SockSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocket.cpp");
     assert(SockSrc.find("Size <= UINTPTR_MAX - Address") != std::string::npos);
     assert(SockSrc.find("Size > UINTPTR_MAX - GuestAddress") != std::string::npos);
+    assert(SockSrc.find("ErrnoResult()") != std::string::npos);
+    assert(SockSrc.find("if (FD < 0)") != std::string::npos);
+
+    const std::string SockCallSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocketCall.cpp");
+    assert(SockCallSrc.find("GuestArguments == 0") != std::string::npos);
+    assert(SockCallSrc.find("errno = 0;") != std::string::npos);
 
     const std::string SockOptSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocketOptions.cpp");
     assert(SockOptSrc.find("GuestAddress == 0 || GuestAddress > UINTPTR_MAX - Size") != std::string::npos);

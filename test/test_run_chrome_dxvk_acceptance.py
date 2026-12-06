@@ -3102,6 +3102,81 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertNotIn("explorer_systray_init_ms=", table_without)
         self.assertIn("explorer_desktop_create_ms=66000->21000", table_without)
 
+    def test_minigame_input_changed_waits_past_2_5s_under_default_10s_timeout(self) -> None:
+        class SlowPresentPage:
+            def __init__(self, clock_ref):
+                self.clock_ref = clock_ref
+                self.status_polls = 0
+
+            def evaluate(self, js):
+                if "#gpu-status" in js and "getImageData" not in js:
+                    self.status_polls += 1
+                    presents = 4 if self.clock_ref[0] >= 3.5 else 3
+                    return f"backend=webgpu presents={presents}"
+                if self.clock_ref[0] >= 3.5:
+                    return {
+                        "nonZero": 720,
+                        "sum": 15000,
+                        "uniq": 6,
+                        "hash": "after35s",
+                        "presents": 4,
+                        "gs": "backend=webgpu presents=4",
+                    }
+                return {
+                    "nonZero": 400,
+                    "sum": 8000,
+                    "uniq": 4,
+                    "hash": "ready0",
+                    "presents": 3,
+                    "gs": "backend=webgpu presents=3",
+                }
+
+        clock = [0.0]
+
+        def fake_now() -> float:
+            return clock[0]
+
+        def fake_sleep(dt: float) -> None:
+            clock[0] += dt
+
+        captured_phases: set[tuple[int, str]] = set()
+        ready_presents_by_round: dict[int, int] = {}
+        ready_hashes_by_round: dict[int, str] = {}
+        page = SlowPresentPage(clock)
+        lines = ["MINIGAME_READY_OK"]
+        best = MOD.maybe_capture_live_minigame_snapshot(
+            profile="d3d11-minigame",
+            done_count=0,
+            console_lines=lines,
+            round_console_start=0,
+            captured_phases=captured_phases,
+            best_canvas_stats=None,
+            page=page,
+            ready_presents_by_round=ready_presents_by_round,
+            ready_hashes_by_round=ready_hashes_by_round,
+            now_fn=fake_now,
+            sleep_fn=fake_sleep,
+        )
+        self.assertEqual(ready_hashes_by_round[1], "ready0")
+
+        lines.append("MINIGAME_INPUT_CHANGED_FRAME_OK")
+        best = MOD.maybe_capture_live_minigame_snapshot(
+            profile="d3d11-minigame",
+            done_count=0,
+            console_lines=lines,
+            round_console_start=0,
+            captured_phases=captured_phases,
+            best_canvas_stats=best,
+            page=page,
+            ready_presents_by_round=ready_presents_by_round,
+            ready_hashes_by_round=ready_hashes_by_round,
+            now_fn=fake_now,
+            sleep_fn=fake_sleep,
+        )
+        self.assertGreaterEqual(clock[0], 3.5)
+        self.assertEqual(best["hash"], "after35s")
+        self.assertEqual(best["presents"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

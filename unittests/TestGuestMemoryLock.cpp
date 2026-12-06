@@ -300,6 +300,15 @@ int main() {
     const std::string SyncSrc = ReadText("Source/Interface/HLE/GuestMappingSync.cpp");
     assert(SyncSrc.find("if (FD < 0) {\n    return ErrorResult(EBADF);") != std::string::npos);
     assert(SyncSrc.find("NowPtr->tv_sec >= 0 && NowPtr->tv_nsec >= 0") != std::string::npos);
+
+    // Verify Wave 325 hardening in UserMemory.cpp, UserMemoryPartial.cpp, and SoftwareMapLifecycle.cpp.
+    const std::string UserMemSrc = ReadText("Source/Interface/HLE/UserMemory.cpp");
+    assert(UserMemSrc.find("if (TotalSize > UINT64_MAX - Address)") != std::string::npos);
+    assert(UserMemSrc.find("if (Dest == nullptr || Src == nullptr) {\n    return EFAULT;") != std::string::npos);
+    const std::string UserMemPartialSrc = ReadText("Source/Interface/HLE/UserMemoryPartial.cpp");
+    assert(UserMemPartialSrc.find("if (Dest == nullptr || Src == nullptr) {\n    return Size;") != std::string::npos);
+    const std::string LifecycleSrc = ReadText("Source/Interface/HLE/SoftwareMapLifecycle.cpp");
+    assert(LifecycleSrc.find("if (Context == nullptr || Handler == nullptr) {\n    return;\n  }") != std::string::npos);
   }
 
   return 0;

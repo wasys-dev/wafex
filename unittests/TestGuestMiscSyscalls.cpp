@@ -617,6 +617,24 @@ int main() {
     const std::string FanotifySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFanotify.cpp");
     assert(FanotifySrc.find("errno = 0;") != std::string::npos);
     assert(FanotifySrc.find("sysconf") == std::string::npos);
+
+    // 27. GuestWait, GuestWaitID, GuestReadlink, and GuestWorkingDirectory enforce null/wraparound guards and errno hygiene.
+    const std::string WaitSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestWait.cpp");
+    assert(WaitSrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(WaitSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string WaitIDSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestWaitID.cpp");
+    assert(WaitIDSrc.find("!IsGuestRangeNumericallyValid(GuestRusage, sizeof(Usage), false)") != std::string::npos);
+    assert(WaitIDSrc.find("errno = 0;") != std::string::npos);
+
+    const std::string ReadlinkSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestReadlink.cpp");
+    assert(ReadlinkSrc.find("GuestBuffer == 0 || GuestBuffer > MaxAddress || Result.size() > MaxAddress - GuestBuffer") !=
+           std::string::npos);
+
+    const std::string CwdSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestWorkingDirectory.cpp");
+    assert(CwdSrc.find("GuestBuffer == 0 || GuestBuffer > MaxAddress || CopySize > MaxAddress - GuestBuffer") !=
+           std::string::npos);
+    assert(CwdSrc.find("errno = 0;") != std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

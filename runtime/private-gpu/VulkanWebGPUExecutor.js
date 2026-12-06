@@ -1434,12 +1434,15 @@ export function createVulkanWebGPUExecutor({
       ? Promise.resolve(persistentCache.loadAll(wgslCache)).catch(() => 0)
       : Promise.resolve(0);
   const EMPTY_U8 = new Uint8Array(0);
+  const EMPTY_U32 = new Uint32Array(0);
   let transferBuffer = new Uint8Array(4096);
+  let transferBufferU32 = new Uint32Array(transferBuffer.buffer);
   const ensureTransferBuffer = (minBytes) => {
     if (transferBuffer.byteLength < minBytes) {
       let cap = transferBuffer.byteLength || 4096;
       while (cap < minBytes) cap *= 2;
       transferBuffer = new Uint8Array(cap);
+      transferBufferU32 = new Uint32Array(transferBuffer.buffer);
     }
     return transferBuffer;
   };
@@ -2200,73 +2203,79 @@ export function createVulkanWebGPUExecutor({
       state.lastDrawError = msg;
       console.error("[vulkan-webgpu] draw failed:", err);
     };
-    const runDrawSafe = (fn) => {
-      if (!renderPass) return;
-      try {
-        resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
-        const reqSlots = activeGraphicsPipelineEntry?.requiredVertexSlots;
-        if (reqSlots && reqSlots.length > 0 && typeof renderPass.setVertexBuffer === "function") {
-          for (const slot of reqSlots) {
-            if (!passLastVertexBuffers.has(slot)) {
-              const bound = cmdBoundVertexBuffers.get(slot);
-              if (bound) {
-                passLastVertexBuffers.set(slot, { buf: bound.buf, offset: bound.offset, bufferId: bound.bufferId ?? 0 });
-                renderPass.setVertexBuffer(slot, bound.buf, bound.offset);
-              } else {
-                const dummyBuf = getDummyBuffer();
-                if (dummyBuf) {
-                  passLastVertexBuffers.set(slot, { buf: dummyBuf, offset: 0, bufferId: 0 });
-                  renderPass.setVertexBuffer(slot, dummyBuf, 0);
-                }
+    const prepareDraw = () => {
+      resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
+      const reqSlots = activeGraphicsPipelineEntry?.requiredVertexSlots;
+      if (reqSlots && reqSlots.length > 0 && typeof renderPass.setVertexBuffer === "function") {
+        for (const slot of reqSlots) {
+          if (!passLastVertexBuffers.has(slot)) {
+            const bound = cmdBoundVertexBuffers.get(slot);
+            if (bound) {
+              passLastVertexBuffers.set(slot, { buf: bound.buf, offset: bound.offset, bufferId: bound.bufferId ?? 0 });
+              renderPass.setVertexBuffer(slot, bound.buf, bound.offset);
+            } else {
+              const dummyBuf = getDummyBuffer();
+              if (dummyBuf) {
+                passLastVertexBuffers.set(slot, { buf: dummyBuf, offset: 0, bufferId: 0 });
+                renderPass.setVertexBuffer(slot, dummyBuf, 0);
               }
             }
           }
         }
+      }
+    };
+    const finishDraw = () => {
+      if (debugTrace || globalThis.__fexGpuTrace) {
+        logGpuTrace(
+          `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"} negY=${Boolean(cmdViewport && cmdViewport.height < 0)}`,
+        );
+      }
+      if (
+        (debugTrace || globalThis.__fexGpuTrace) &&
+        state.stats.swapchainPresents < 1 &&
+        !state.dumpedW115Vbo &&
+        activeGraphicsPipelineEntry?.requiredVertexSlots?.length > 0
+      ) {
+        state.dumpedW115Vbo = true;
+        const maxW = Math.max(1, activeRenderPassWidth);
+        const maxH = Math.max(1, activeRenderPassHeight);
+        let vx = cmdViewport && Number.isFinite(cmdViewport.x) ? cmdViewport.x : 0;
+        let vy = cmdViewport && Number.isFinite(cmdViewport.y) ? cmdViewport.y : 0;
+        let vw = cmdViewport && Number.isFinite(cmdViewport.width) ? cmdViewport.width : maxW;
+        let vh = cmdViewport && Number.isFinite(cmdViewport.height) ? cmdViewport.height : maxH;
+        if (vw < 0) { vx += vw; vw = -vw; }
+        if (vh < 0) { vy += vh; vh = -vh; }
+        vx = Math.max(0, Math.min(vx, maxW - 1));
+        vy = Math.max(0, Math.min(vy, maxH - 1));
+        vw = Math.max(1, Math.min(vw, maxW - vx));
+        vh = Math.max(1, Math.min(vh, maxH - vy));
+        logGpuTrace(
+          `w115-draw rp=${maxW}x${maxH} appliedVp=[${vx},${vy},${vw},${vh}] sc=${JSON.stringify(cmdScissor)} cull=${dynamicState.cullMode ?? activeGraphicsPipelineEntry.pipelineDesc?.primitive?.cullMode ?? "none"} ff=${dynamicState.frontFace ?? activeGraphicsPipelineEntry.pipelineDesc?.primitive?.frontFace ?? "ccw"} topo=${dynamicState.topology ?? activeGraphicsPipelineEntry.pipelineDesc?.primitive?.topology ?? "triangle-list"} stride0=${dynamicState.vertexStrides?.get(0) ?? activeGraphicsPipelineEntry.pipelineDesc?.vertex?.buffers?.[0]?.arrayStride ?? "?"}`,
+        );
+        const set2 = passBoundDescriptorSets.get(2);
+        const b0 = set2?.bg?.entriesByBinding?.get(0);
+        const shadow = b0?.bufferId ? state.bufferShadow.get(b0.bufferId) : null;
+        const readF32 = (byteOff, count) => {
+          if (!shadow || byteOff + count * 4 > shadow.byteLength) return "oob";
+          const dv = new DataView(shadow.buffer, shadow.byteOffset, shadow.byteLength);
+          const arr = [];
+          for (let k = 0; k < count; k++) arr.push(Number(dv.getFloat32(byteOff + k * 4, true).toPrecision(5)));
+          return arr;
+        };
+        const baseOff = b0?.offset || 0;
+        logGpuTrace(
+          `w115-consts buf=${b0?.bufferId ?? 0} off=${baseOff} shadowLen=${shadow?.byteLength ?? 0} wv0=${JSON.stringify(readF32(baseOff, 4))} vpInfo=${JSON.stringify(readF32(baseOff + 768, 8))}`,
+        );
+      }
+      didDrawSincePush = true;
+      state.didDrawSincePush = true;
+    };
+    const runDrawSafe = (fn) => {
+      if (!renderPass) return;
+      try {
+        prepareDraw();
         fn();
-        if (debugTrace || globalThis.__fexGpuTrace) {
-          logGpuTrace(
-            `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"} negY=${Boolean(cmdViewport && cmdViewport.height < 0)}`,
-          );
-        }
-        if (
-          (debugTrace || globalThis.__fexGpuTrace) &&
-          state.stats.swapchainPresents < 1 &&
-          !state.dumpedW115Vbo &&
-          activeGraphicsPipelineEntry?.requiredVertexSlots?.length > 0
-        ) {
-          state.dumpedW115Vbo = true;
-          const maxW = Math.max(1, activeRenderPassWidth);
-          const maxH = Math.max(1, activeRenderPassHeight);
-          let vx = cmdViewport && Number.isFinite(cmdViewport.x) ? cmdViewport.x : 0;
-          let vy = cmdViewport && Number.isFinite(cmdViewport.y) ? cmdViewport.y : 0;
-          let vw = cmdViewport && Number.isFinite(cmdViewport.width) ? cmdViewport.width : maxW;
-          let vh = cmdViewport && Number.isFinite(cmdViewport.height) ? cmdViewport.height : maxH;
-          if (vw < 0) { vx += vw; vw = -vw; }
-          if (vh < 0) { vy += vh; vh = -vh; }
-          vx = Math.max(0, Math.min(vx, maxW - 1));
-          vy = Math.max(0, Math.min(vy, maxH - 1));
-          vw = Math.max(1, Math.min(vw, maxW - vx));
-          vh = Math.max(1, Math.min(vh, maxH - vy));
-          logGpuTrace(
-            `w115-draw rp=${maxW}x${maxH} appliedVp=[${vx},${vy},${vw},${vh}] sc=${JSON.stringify(cmdScissor)} cull=${dynamicState.cullMode ?? activeGraphicsPipelineEntry.pipelineDesc?.primitive?.cullMode ?? "none"} ff=${dynamicState.frontFace ?? activeGraphicsPipelineEntry.pipelineDesc?.primitive?.frontFace ?? "ccw"} topo=${dynamicState.topology ?? activeGraphicsPipelineEntry.pipelineDesc?.primitive?.topology ?? "triangle-list"} stride0=${dynamicState.vertexStrides?.get(0) ?? activeGraphicsPipelineEntry.pipelineDesc?.vertex?.buffers?.[0]?.arrayStride ?? "?"}`,
-          );
-          const set2 = passBoundDescriptorSets.get(2);
-          const b0 = set2?.bg?.entriesByBinding?.get(0);
-          const shadow = b0?.bufferId ? state.bufferShadow.get(b0.bufferId) : null;
-          const readF32 = (byteOff, count) => {
-            if (!shadow || byteOff + count * 4 > shadow.byteLength) return "oob";
-            const dv = new DataView(shadow.buffer, shadow.byteOffset, shadow.byteLength);
-            const arr = [];
-            for (let k = 0; k < count; k++) arr.push(Number(dv.getFloat32(byteOff + k * 4, true).toPrecision(5)));
-            return arr;
-          };
-          const baseOff = b0?.offset || 0;
-          logGpuTrace(
-            `w115-consts buf=${b0?.bufferId ?? 0} off=${baseOff} shadowLen=${shadow?.byteLength ?? 0} wv0=${JSON.stringify(readF32(baseOff, 4))} vpInfo=${JSON.stringify(readF32(baseOff + 768, 8))}`,
-          );
-        }
-        didDrawSincePush = true;
-        state.didDrawSincePush = true;
+        finishDraw();
       } catch (err) {
         recordDrawError(err);
       }
@@ -3739,8 +3748,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 const chunkBytes = Math.min(fillSize, 1024 * 1024);
                 const tb = ensureTransferBuffer(chunkBytes);
-                const words = new Uint32Array(tb.buffer, tb.byteOffset, chunkBytes >>> 2);
-                words.fill(fillVal);
+                transferBufferU32.fill(fillVal, 0, chunkBytes >>> 2);
                 for (let written = 0; written < fillSize; written += chunkBytes) {
                   const len = Math.min(chunkBytes, fillSize - written);
                   device.queue.writeBuffer(buf, dstOff + written, tb.subarray(0, len));
@@ -5228,14 +5236,18 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const firstInstance = Number.isFinite(cmd.firstInstance)
               ? (cmd.firstInstance < 0 ? 0 : Math.trunc(cmd.firstInstance))
               : 0;
-            runDrawSafe(() => {
+            try {
+              prepareDraw();
               renderPass.draw(
                 cmd.vertexCount >>> 0,
                 cmd.instanceCount >>> 0,
                 firstVertex,
                 firstInstance,
               );
-            });
+              finishDraw();
+            } catch (err) {
+              recordDrawError(err);
+            }
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED:
@@ -5253,7 +5265,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ? (cmd.firstInstance < 0 ? 0 : Math.trunc(cmd.firstInstance))
               : 0;
             const vertexOffset = Number.isFinite(cmd.vertexOffset) ? (cmd.vertexOffset | 0) : 0;
-            runDrawSafe(() => {
+            try {
+              prepareDraw();
               syncPassIndexBuffer(renderPass);
               renderPass.drawIndexed(
                 cmd.indexCount >>> 0,
@@ -5262,7 +5275,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 vertexOffset,
                 firstInstance,
               );
-            });
+              finishDraw();
+            } catch (err) {
+              recordDrawError(err);
+            }
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT:
@@ -6902,6 +6918,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.devices?.clear?.();
     wgslCache.clear();
     transferBuffer = EMPTY_U8;
+    transferBufferU32 = EMPTY_U32;
     state.shadowPushData = EMPTY_U8;
     state.lastDrawError = null;
     state.stats.lastDrawError = null;

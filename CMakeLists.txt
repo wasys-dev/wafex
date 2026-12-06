@@ -828,6 +828,28 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   add_test(NAME GuestAddressSpaceLazyReserve COMMAND TestGuestAddressSpaceLazyReserve)
 
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Utils/TypeDefines.h")
+    set(_FEX_ELF_TEST_CORE_INC "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Utils/TypeDefines.h")
+    set(_FEX_ELF_TEST_CORE_INC "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include")
+  else()
+    set(_FEX_ELF_TEST_CORE_INC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  endif()
+
+  add_executable(TestFixedELFImage
+    unittests/TestFixedELFImage.cpp
+    Source/Interface/HLE/FixedELFImage.cpp
+    Source/Interface/HLE/AnonymousMapping.cpp
+    Source/Interface/HLE/GuestAddressSpace.cpp
+    Source/Interface/HLE/GuestBacking.cpp
+    Source/Interface/HLE/SharedAnonymousBacking.cpp
+    Source/Interface/HLE/SharedFileBacking.cpp)
+  target_include_directories(TestFixedELFImage PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${_FEX_ELF_TEST_CORE_INC})
+  add_test(NAME FixedELFImage COMMAND TestFixedELFImage)
+
   add_executable(TestGuestMiscSyscalls
     unittests/TestGuestMiscSyscalls.cpp
     Source/Interface/HLE/GuestMiscSyscalls.cpp)
