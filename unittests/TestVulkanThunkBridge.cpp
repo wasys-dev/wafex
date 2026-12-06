@@ -4044,6 +4044,38 @@ int main() {
     fex_vkCmdSetScissor(cb16, 0u, 1u, nullptr);
     fex_vkCmdSetScissor(cb16, 1u, 1u, &sc16);
 
+    // Wave 292: null, binding-bound, and offset-overflow guards for
+    // DrawIndexed / BindVertexBuffers / BindIndexBuffer / CopyBuffer / CopyBufferToImage / CopyImageToBuffer.
+    VkBufferCreateInfo bci16{};
+    bci16.size = 256u;
+    VkBuffer buf16 = nullptr;
+    CHECK(fex_vkCreateBuffer(dev16, &bci16, nullptr, &buf16) == VK_SUCCESS && buf16 != nullptr);
+    VkDeviceSize vb_off16 = 0u;
+    fex_vkCmdBindVertexBuffers(nullptr, 0u, 1u, &buf16, &vb_off16);
+    fex_vkCmdBindVertexBuffers(cb16, 0u, 1u, nullptr, &vb_off16);
+    fex_vkCmdBindVertexBuffers(cb16, 32u, 1u, &buf16, &vb_off16);
+    fex_vkCmdBindVertexBuffers(cb16, 0xFFFFFFFFu, 2u, &buf16, &vb_off16);
+    fex_vkCmdBindIndexBuffer(nullptr, buf16, 0u, VK_INDEX_TYPE_UINT16);
+    fex_vkCmdDrawIndexed(nullptr, 3u, 1u, 0u, 0, 0u);
+
+    VkBufferCopy bc16_overflow{std::numeric_limits<uint64_t>::max() - 4u, 0u, 16u};
+    fex_vkCmdCopyBuffer(cb16, nullptr, buf16, 1u, &bc16_overflow);
+    fex_vkCmdCopyBuffer(cb16, buf16, nullptr, 1u, &bc16_overflow);
+    fex_vkCmdCopyBuffer(cb16, buf16, buf16, 0u, &bc16_overflow);
+    fex_vkCmdCopyBuffer(cb16, buf16, buf16, 1u, nullptr);
+    fex_vkCmdCopyBuffer(cb16, buf16, buf16, 1u, &bc16_overflow);
+
+    VkBufferImageCopy bic16_overflow{};
+    bic16_overflow.bufferOffset = static_cast<VkDeviceSize>(std::numeric_limits<uint32_t>::max()) + 1ull;
+    bic16_overflow.imageExtent = {8u, 8u, 1u};
+    bic16_overflow.imageSubresource.layerCount = 1u;
+    fex_vkCmdCopyBufferToImage(cb16, nullptr, img16, 0u, 1u, &bic16_overflow);
+    fex_vkCmdCopyBufferToImage(cb16, buf16, nullptr, 0u, 1u, &bic16_overflow);
+    fex_vkCmdCopyBufferToImage(cb16, buf16, img16, 0u, 1u, &bic16_overflow);
+    fex_vkCmdCopyImageToBuffer(cb16, nullptr, 0u, buf16, 1u, &bic16_overflow);
+    fex_vkCmdCopyImageToBuffer(cb16, img16, 0u, nullptr, 1u, &bic16_overflow);
+    fex_vkCmdCopyImageToBuffer(cb16, img16, 0u, buf16, 1u, &bic16_overflow);
+
     CHECK(fex_vkEndCommandBuffer(cb16) == VK_SUCCESS);
     mock.decoded.clear();
     VkQueue q16 = nullptr;
@@ -4058,8 +4090,15 @@ int main() {
             c.type != FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT &&
             c.type != FEX_GPU_VK_CMD_BIND_BIND_GROUP &&
             c.type != FEX_GPU_VK_CMD_SET_VIEWPORT &&
-            c.type != FEX_GPU_VK_CMD_SET_SCISSOR);
+            c.type != FEX_GPU_VK_CMD_SET_SCISSOR &&
+            c.type != FEX_GPU_VK_CMD_BIND_VERTEX_BUFFERS &&
+            c.type != FEX_GPU_VK_CMD_BIND_INDEX_BUFFER &&
+            c.type != FEX_GPU_VK_CMD_DRAW_INDEXED &&
+            c.type != FEX_GPU_VK_CMD_COPY_BUFFER &&
+            c.type != FEX_GPU_VK_CMD_COPY_BUFFER_TO_IMAGE &&
+            c.type != FEX_GPU_VK_CMD_COPY_IMAGE_TO_BUFFER);
     }
+    fex_vkDestroyBuffer(dev16, buf16, nullptr);
     fex_vkFreeCommandBuffers(dev16, cp16, 1u, &cb16);
     fex_vkDestroyCommandPool(dev16, cp16, nullptr);
 
