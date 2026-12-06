@@ -738,10 +738,18 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   target_link_libraries(TestEmitter PRIVATE FEXWasmCodeEmitter)
   add_test(NAME Emitter COMMAND TestEmitter)
 
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+    set(_FEX_CFB_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+    set(_FEX_CFB_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm")
+  else()
+    set(_FEX_CFB_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm")
+  endif()
+
   add_executable(TestConditionalFlagBranch unittests/TestConditionalFlagBranch.cpp)
   target_include_directories(TestConditionalFlagBranch PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+    ${_FEX_CFB_WASM_DIR}/FEXCore/include
+    ${_FEX_CFB_WASM_DIR}/External/fmt/include
     ${CMAKE_CURRENT_SOURCE_DIR}/Source
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(TestConditionalFlagBranch PRIVATE FEXWasmCodeEmitter)
