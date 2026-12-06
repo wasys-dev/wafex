@@ -77,6 +77,7 @@ WAYLAND_GUEST_THUNK_TARGET = "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0"
 LIBVULKAN_GUEST_TARGET = "/usr/lib/x86_64-linux-gnu/libvulkan.so.1"
 LIBVULKAN_HOST_TARGET = "/usr/local/lib/fex-emu/HostThunks/libvulkan-host.so"
 WINE_X11_RUN_TARGET = "/usr/local/bin/wine-x11-run"
+GUI_SUBSYSTEM_PROFILES = {"d3d9-triangle", "d3d9-cube", "d3d11-cube", "d3d11-scene", "d3d11-minigame"}
 DXVK_CONF_TARGET = "/etc/dxvk.conf"
 WOW64_DXVK_CONF = (
     "dxvk.enableStateCache = False\n"
@@ -1204,6 +1205,16 @@ def main() -> None:
         help="Keep only DejaVuSans.ttf in /usr/share/fonts/truetype/dejavu and rebuild fontconfig cache for it.",
     )
     parser.add_argument(
+        "--no-minimal-fonts",
+        action="store_true",
+        help="Disable automatic --minimal-fonts pruning when --fast-boot is used.",
+    )
+    parser.add_argument(
+        "--disable-conhost",
+        action="store_true",
+        help="Append conhost.exe= to WINEDLLOVERRIDES in wine-x11-run (auto-enabled with --fast-boot for WINDOWS_GUI profiles).",
+    )
+    parser.add_argument(
         "--fast-wine-x11",
         action="store_true",
         help="Inject optimized /usr/local/bin/wine-x11-run (no 1-byte read() spin) and pre-set Graphics=x11 in /tmp/wineprefix/user.reg.",
@@ -1444,8 +1455,9 @@ def main() -> None:
             raise ValueError("--app-winedebug must be a non-empty single-line Wine debug specification")
 
     fast_fontconfig = bool(args.fast_fontconfig or args.fast_boot)
-    minimal_fonts = bool(args.minimal_fonts)
-    fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug or args.app_trace_spin)
+    minimal_fonts = bool((args.minimal_fonts or args.fast_boot) and not args.no_minimal_fonts)
+    disable_conhost = bool(args.disable_conhost or (args.fast_boot and args.profile in GUI_SUBSYSTEM_PROFILES))
+    fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug or args.app_trace_spin or disable_conhost)
     audio_alsa = args.profile == "audio-probe"
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -1758,6 +1770,12 @@ def main() -> None:
                         'export WINEDEBUG="${WINEDEBUG:--all}"\nexport FEX_USE_WASM64_WINESERVER=1\n',
                         1,
                     )
+                if disable_conhost:
+                    x11_script = x11_script.replace(
+                        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"\n',
+                        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"\ncase ",${WINEDLLOVERRIDES:-}," in *conhost.exe*) ;; *) export WINEDLLOVERRIDES="${WINEDLLOVERRIDES};conhost.exe=" ;; esac\n',
+                        1,
+                    )
                 x11_file.write_text(x11_script, encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, x11_file, WINE_X11_RUN_TARGET, "0100755")
@@ -1978,6 +1996,7 @@ def main() -> None:
         "fontconfigCacheFiles": fontconfig_cache_files,
         "fastWineX11": fast_wine_x11,
         "fastBoot": bool(args.fast_boot),
+        "disableConhost": disable_conhost,
         "dxvkConf": DXVK_CONF_TARGET if stage_wow64_dxvk_conf else None,
         "appWinedebug": args.app_winedebug,
         "appTraceSpin": bool(args.app_trace_spin),
