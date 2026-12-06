@@ -3703,6 +3703,49 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(rep_no_to["guest_oom"]["classification"], "SIGKILL_NO_TIMEOUT")
         self.assertFalse(rep_no_to["guest_oom"]["oom_detected"])
 
+    def test_guest_meminfo_baseline_delta_and_kmsg_oom_compare(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_MEMINFO_BASELINE MemTotal=2097152kB MemAvailable=1800000kB",
+                    "DXVK_MEMINFO MemTotal=2097152kB MemAvailable=12000kB",
+                    "DXVK_KMSG_OOM 3,42,50100000,-;Out of memory: Killed process 86 (wow64_probe.exe) total-vm:1800000kB",
+                    "DXVK_APP_EXIT=-9 elapsed=513s",
+                ]
+            )
+        )
+        bg = base_rep["guest_oom"]
+        self.assertEqual(bg["classification"], "OOM_SIGKILL")
+        self.assertEqual(bg["baseline_mem_available_kb"], 1800000)
+        self.assertEqual(bg["exit_mem_available_kb"], 12000)
+        self.assertEqual(bg["mem_available_delta_kb"], -1788000)
+        self.assertEqual(len(bg["kmsg_oom_lines"]), 1)
+        self.assertEqual(bg["killed_processes"][0]["pid"], 86)
+        md_b = mod.format_markdown_report(base_rep)
+        self.assertIn("baseline_MemAvailable=`1800000`", md_b)
+        self.assertIn("exit_MemAvailable=`12000`", md_b)
+        self.assertIn("delta=`-1788000`", md_b)
+        self.assertIn("kmsg_oom_lines:", md_b)
+
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "DXVK_MEMINFO_BASELINE MemTotal=2097152kB MemAvailable=1800000kB",
+                    "DXVK_MEMINFO MemTotal=2097152kB MemAvailable=1200000kB",
+                    "DXVK_APP_EXIT=0 elapsed=120s",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["guest_baseline_mem_available_kb"]["baseline"], 1800000)
+        self.assertEqual(rows["guest_exit_mem_available_kb"]["baseline"], 12000)
+        self.assertEqual(rows["guest_exit_mem_available_kb"]["optimized"], 1200000)
+        self.assertEqual(rows["guest_mem_available_delta_kb"]["baseline"], -1788000)
+        self.assertEqual(rows["guest_mem_available_delta_kb"]["optimized"], -600000)
+        md_c = mod.format_compare_markdown(comp)
+        self.assertIn("- guest_oom: `cls=OOM_SIGKILL, base_avail=1800000kB, exit_avail=12000kB, delta=-1788000kB, kmsg_oom=1` -> `cls=MEMINFO_ONLY, base_avail=1800000kB, exit_avail=1200000kB, delta=-600000kB, kmsg_oom=0`", md_c)
+
 
 if __name__ == "__main__":
     unittest.main()
