@@ -21,6 +21,7 @@ namespace {
 
   uint32_t VectorFloatRoundDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination(CodeNode);
+    Require(!Destination.IsInvalid(), "Wasm64 vector float round has an invalid destination register");
     Require(Destination.AsRegClass() == IR::RegClass::FPR || Destination.AsRegClass() == IR::RegClass::FPRFixed, "Wasm64 vector float "
                                                                                                                  "round result must use an "
                                                                                                                  "allocated or fixed FPR "

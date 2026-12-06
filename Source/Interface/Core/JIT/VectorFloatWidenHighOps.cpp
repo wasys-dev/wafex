@@ -17,6 +17,7 @@ namespace {
 
   uint32_t VectorFloatWidenHighDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination {CodeNode};
+    Require(!Destination.IsInvalid(), "Wasm64 VFCVTL2 has an invalid destination register");
     if (Destination.AsRegClass() == IR::RegClass::FPR) {
       Require(Destination.Reg < WasmFPRLocalCount, "Wasm64 VFCVTL2 destination FPR {} is out of range", Destination.Reg);
     } else if (Destination.AsRegClass() == IR::RegClass::FPRFixed) {

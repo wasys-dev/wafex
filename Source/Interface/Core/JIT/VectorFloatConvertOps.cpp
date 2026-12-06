@@ -31,6 +31,7 @@ namespace {
 
   uint32_t VectorFloatConvertDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination {CodeNode};
+    Require(!Destination.IsInvalid(), "Wasm64 vector float conversion has an invalid destination register");
     if (Destination.AsRegClass() == IR::RegClass::FPR) {
       Require(Destination.Reg < WasmFPRLocalCount, "Wasm64 vector float conversion FPR {} is out of range", Destination.Reg);
     } else if (Destination.AsRegClass() == IR::RegClass::FPRFixed) {

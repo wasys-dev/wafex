@@ -34,6 +34,8 @@ bool IsDeadVectorFloatCompareResult(IR::Ref CodeNode, const char *Operation) {
 
 uint32_t VectorFloatCompareDestinationLocal(IR::Ref CodeNode) {
   const IR::PhysicalRegister Destination{CodeNode};
+  Require(!Destination.IsInvalid(),
+          "Wasm64 packed float comparison has an invalid destination register");
   Require(Destination.AsRegClass() == IR::RegClass::FPR ||
               Destination.AsRegClass() == IR::RegClass::FPRFixed,
           "Wasm64 packed float comparison result must use an allocated or "

@@ -148,6 +148,7 @@ namespace {
 
   uint32_t VectorFloatReciprocalDestinationLocal(IR::Ref CodeNode) {
     const IR::PhysicalRegister Destination {CodeNode};
+    Require(!Destination.IsInvalid(), "Wasm64 vector reciprocal has an invalid destination register");
     if (Destination.AsRegClass() == IR::RegClass::FPR) {
       Require(Destination.Reg < WasmFPRLocalCount, "Wasm64 vector reciprocal FPR {} is out of range", Destination.Reg);
     } else if (Destination.AsRegClass() == IR::RegClass::FPRFixed) {
