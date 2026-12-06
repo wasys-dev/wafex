@@ -2633,6 +2633,70 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         keys = [part.split("=", 1)[0] for part in header.split() if "=" in part]
         self.assertEqual(len(keys), len(set(keys)), f"duplicate header keys: {keys}")
 
+    def test_extract_explorer_stages_orders_launch_first_trace_desktop_create_and_formats_table(self) -> None:
+        # Out-of-order input should be normalized into canonical EXPLORER_STAGE_ORDER
+        flat = MOD.extract_explorer_stages(
+            "EXPLORER_STAGE=ready dt_ms=119000\n"
+            "EXPLORER_STAGE=desktop_create dt_ms=115000\n"
+            "EXPLORER_STAGE=first_trace dt_ms=110000\n"
+            "EXPLORER_STAGE=launch dt_ms=0\n"
+        )
+        self.assertEqual(list((flat or {}).keys()), ["launch", "first_trace", "desktop_create", "ready"])
+        self.assertEqual(
+            flat,
+            {"launch": 0, "first_trace": 110000, "desktop_create": 115000, "ready": 119000},
+        )
+
+        ok, fails, summary = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": (
+                            "EXPLORER_STAGE=launch dt_ms=0\n"
+                            "EXPLORER_STAGE=first_trace dt_ms=110000\n"
+                            "EXPLORER_STAGE=desktop_create dt_ms=115000\n"
+                            "EXPLORER_STAGE=ready dt_ms=119000\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                    {
+                        "round": 2,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": (
+                            "EXPLORER_STAGE=launch dt_ms=0\n"
+                            "EXPLORER_STAGE=first_trace dt_ms=42000\n"
+                            "EXPLORER_STAGE=desktop_create dt_ms=45000\n"
+                            "EXPLORER_STAGE=ready dt_ms=47000\n"
+                            "STARTUP_SPLIT_OK=1\n"
+                        ),
+                    },
+                ],
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok, fails)
+        table = MOD.format_acceptance_table(summary)
+        self.assertIn("explorer_first_trace_ms=110000->42000", table)
+        self.assertIn("explorer_desktop_create_ms=115000->45000", table)
+        self.assertIn("explorer_ready_ms=119000->47000", table)
+
 
 if __name__ == "__main__":
     unittest.main()

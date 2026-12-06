@@ -1889,17 +1889,23 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
                 header += f" pe_win_ms={pe_win_ms}"
     exp_stages = summary.get("explorer_stages")
     if isinstance(exp_stages, dict):
-        if isinstance(exp_stages.get("ready"), int) and not isinstance(exp_stages.get("ready"), bool):
-            header += f" explorer_ready_ms={exp_stages['ready']}"
-        else:
-            r1_es = exp_stages.get("round1") if isinstance(exp_stages.get("round1"), dict) else None
-            r2_es = exp_stages.get("round2") if isinstance(exp_stages.get("round2"), dict) else None
-            r1_ready = r1_es.get("ready") if isinstance(r1_es, dict) else None
-            r2_ready = r2_es.get("ready") if isinstance(r2_es, dict) else None
-            if isinstance(r1_ready, int) and not isinstance(r1_ready, bool) and isinstance(r2_ready, int) and not isinstance(r2_ready, bool):
-                header += f" explorer_ready_ms={r1_ready}->{r2_ready}"
-            elif isinstance(r1_ready, int) and not isinstance(r1_ready, bool):
-                header += f" explorer_ready_ms={r1_ready}"
+        r1_es = exp_stages.get("round1") if isinstance(exp_stages.get("round1"), dict) else None
+        r2_es = exp_stages.get("round2") if isinstance(exp_stages.get("round2"), dict) else None
+        for st_key, hdr_key in (
+            ("first_trace", "explorer_first_trace_ms"),
+            ("desktop_create", "explorer_desktop_create_ms"),
+            ("ready", "explorer_ready_ms"),
+        ):
+            flat_v = exp_stages.get(st_key)
+            if isinstance(flat_v, int) and not isinstance(flat_v, bool):
+                header += f" {hdr_key}={flat_v}"
+            else:
+                v1 = r1_es.get(st_key) if isinstance(r1_es, dict) else None
+                v2 = r2_es.get(st_key) if isinstance(r2_es, dict) else None
+                if isinstance(v1, int) and not isinstance(v1, bool) and isinstance(v2, int) and not isinstance(v2, bool):
+                    header += f" {hdr_key}={v1}->{v2}"
+                elif isinstance(v1, int) and not isinstance(v1, bool):
+                    header += f" {hdr_key}={v1}"
     r12 = summary.get("r1_to_r2")
     if isinstance(r12, dict):
         for k in ("explorer_speedup", "app_speedup", "noop_speedup", "win_speedup", "misses_speedup", "hit_rate_speedup"):
@@ -2987,11 +2993,21 @@ def _parse_split_win_stages(text: str) -> dict[str, dict[str, int]]:
 
 
 _EXPLORER_STAGE_RE = re.compile(r"\bEXPLORER_STAGE=([A-Za-z0-9_.-]+)([^\r\n]*)")
+EXPLORER_STAGE_ORDER = (
+    "launch",
+    "first_trace",
+    "desktop_create",
+    "rpcss",
+    "display_settings",
+    "work_area",
+    "desktop_loop",
+    "ready",
+)
 
 
 def _parse_explorer_stages(text: str) -> dict[str, int]:
-    """Parse EXPLORER_STAGE=<stage> dt_ms=<N> markers from text."""
-    stages: dict[str, int] = {}
+    """Parse EXPLORER_STAGE=<stage> dt_ms=<N> markers from text in canonical stage order."""
+    raw: dict[str, int] = {}
     for ln in text.splitlines():
         if "DXVK_RUNNER_START" in ln:
             continue
@@ -3000,13 +3016,20 @@ def _parse_explorer_stages(text: str) -> dict[str, int]:
             continue
         stage = m.group(1)
         tail = m.group(2)
-        if stage in stages:
+        if stage in raw:
             continue
         if m_dt := re.search(r"\bdt_ms=(\d+)\b", tail):
-            stages[stage] = int(m_dt.group(1))
+            raw[stage] = int(m_dt.group(1))
         elif m_dts := re.search(r"\bdt_s=([0-9]+(?:\.[0-9]+)?)\b", tail):
-            stages[stage] = round(float(m_dts.group(1)) * 1000)
-    return stages
+            raw[stage] = round(float(m_dts.group(1)) * 1000)
+    ordered: dict[str, int] = {}
+    for st in EXPLORER_STAGE_ORDER:
+        if st in raw:
+            ordered[st] = raw[st]
+    for st, val in raw.items():
+        if st not in ordered:
+            ordered[st] = val
+    return ordered
 
 
 def extract_explorer_stages(text: str, payload: dict[str, object] | None = None) -> dict[str, object] | None:
