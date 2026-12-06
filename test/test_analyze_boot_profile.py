@@ -5182,6 +5182,56 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("desktop_create->display_settings", c_ivs)
         self.assertNotIn("x11drv_init", str(c_ivs))
 
+    def test_memory_efficiency_summary_and_late_explorer_stage_guard(self):
+        # 1) Late pre-ready stage exceeding ready (e.g. desktop_loop=297825 > ready=154646) is excluded
+        late_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=launch dt_ms=3",
+                    "EXPLORER_STAGE=first_trace dt_ms=71293",
+                    "EXPLORER_STAGE=desktop_create dt_ms=71299",
+                    "EXPLORER_STAGE=display_settings dt_ms=139696",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=297825",
+                    "EXPLORER_STAGE=ready dt_ms=154646",
+                ]
+            )
+        )
+        ivs = late_rep["explorer_stages"]["intervals_ms"]
+        iv_names = [iv["interval"] for iv in ivs]
+        self.assertNotIn("desktop_loop->ready", iv_names)
+        self.assertIn("display_settings->ready", iv_names)
+        self.assertTrue(all(iv["delta_ms"] >= 0 and iv["pct_of_ready"] >= 0.0 for iv in ivs))
+
+        # 2) memory_efficiency summary (rss_mib_per_1k_entries and precompiled_modules vs peak_chrome_rss_mib)
+        b_rep = mod.parse_summary_json_data(
+            {
+                "host_mem": {"peak_chrome_rss_mib": 11571.0, "swap_used_mib_delta": 500.0},
+                "codeCacheSummary": {"entries": 32000, "maxEntries": 40960, "evictions": 0},
+                "hostHydrateStats": {"precompiledModules": 12288, "requests": 1, "idbReads": 32000, "sharedHits": 12288, "lastRowCount": 32000, "lastHydrateMs": 200},
+            }
+        )
+        o_rep = mod.parse_summary_json_data(
+            {
+                "host_mem": {"peak_chrome_rss_mib": 2508.0, "swap_used_mib_delta": 10.0},
+                "codeCacheSummary": {"entries": 32000, "maxEntries": 40960, "evictions": 0},
+                "hostHydrateStats": {"precompiledModules": 8192, "requests": 1, "idbReads": 32000, "sharedHits": 8192, "lastRowCount": 32000, "lastHydrateMs": 150},
+            }
+        )
+        b_md = mod.format_markdown_report(b_rep)
+        self.assertIn(
+            "- memory_efficiency: peak_chrome_rss_mib=`11571.0 MiB`, precompiled_modules=`12288`, entries=`32000`, rss_mib_per_1k_entries=`361.6`",
+            b_md,
+        )
+        comp = mod.compare_reports(b_rep, o_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["rss_mib_per_1k_entries"]["baseline"], 361.6)
+        self.assertEqual(rows["rss_mib_per_1k_entries"]["optimized"], 78.4)
+        c_md = mod.format_compare_markdown(comp)
+        self.assertIn(
+            "- memory_efficiency: `peak_chrome_rss_mib=11571.0, precompiled_modules=12288, rss_mib_per_1k_entries=361.6` -> `peak_chrome_rss_mib=2508.0, precompiled_modules=8192, rss_mib_per_1k_entries=78.4`",
+            c_md,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
