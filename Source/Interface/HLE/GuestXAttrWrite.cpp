@@ -66,7 +66,7 @@ uint64_t CopyValue(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestValue, uin
   if (Size == 0) {
     return 0;
   }
-  if (GuestValue > UINTPTR_MAX) {
+  if (GuestValue == 0 || GuestValue > UINTPTR_MAX || Size - 1 > UINTPTR_MAX - static_cast<uintptr_t>(GuestValue)) {
     return ErrorResult(EFAULT);
   }
 
@@ -120,6 +120,7 @@ uint64_t PathSetXAttr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
     return ErrorResult(PathError);
   }
 
+  errno = 0;
   return HostResult(HostOperation(*Manager, HostPath, HostName, ValuePtr, static_cast<std::size_t>(Size), Flags));
 }
 
@@ -148,7 +149,11 @@ uint64_t FDSetXAttr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestN
   if (CopyValueError != 0) {
     return CopyValueError;
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
 
+  errno = 0;
   return HostResult(HostOperation(FD, HostName, ValuePtr, static_cast<std::size_t>(Size), Flags));
 }
 
@@ -172,6 +177,7 @@ uint64_t PathRemoveXAttr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manag
     return ErrorResult(PathError);
   }
 
+  errno = 0;
   return HostResult(HostOperation(*Manager, HostPath, HostName));
 }
 
@@ -188,6 +194,11 @@ uint64_t FDRemoveXAttr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t Gue
     return ErrorResult(NameError);
   }
 
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
+
+  errno = 0;
   return HostResult(HostOperation(FD, HostName));
 }
 } // namespace

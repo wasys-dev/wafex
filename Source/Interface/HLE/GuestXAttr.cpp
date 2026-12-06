@@ -46,6 +46,7 @@ uint64_t ReadXAttr(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestOutput, ui
   // attacker-controlled amount or truncating a valid result.
   const std::size_t Amount = static_cast<std::size_t>(RequestedSize < MaximumSize ? RequestedSize : MaximumSize);
   if (RequestedSize == 0) {
+    errno = 0;
     const uint64_t Result = Operation(nullptr, 0);
     if (Result == static_cast<uint64_t>(-1)) {
       const int HostError = errno;
@@ -65,6 +66,7 @@ uint64_t ReadXAttr(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestOutput, ui
     BufferPtr = HeapBuffer.get();
   }
 
+  errno = 0;
   const uint64_t Result = Operation(BufferPtr, Amount);
   if (Result == static_cast<uint64_t>(-1)) {
     const int HostError = errno;
@@ -76,8 +78,9 @@ uint64_t ReadXAttr(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestOutput, ui
   if (Result == 0) {
     return 0;
   }
-  if (GuestOutput > UINTPTR_MAX ||
-      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOutput)), BufferPtr, static_cast<std::size_t>(Result)) != 0) {
+  if (Result > 0 &&
+      (GuestOutput == 0 || GuestOutput > UINTPTR_MAX || Result - 1 > UINTPTR_MAX - static_cast<uintptr_t>(GuestOutput) ||
+       FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestOutput)), BufferPtr, static_cast<std::size_t>(Result)) != 0)) {
     return ErrorResult(EFAULT);
   }
   return Result;
@@ -101,6 +104,9 @@ uint64_t PathGetXAttr(FEXCore::Core::CpuStateFrame* Frame, FileManager* Manager,
   const int NameError = CopyGuestXAttrName(Frame, GuestName, HostName);
   if (NameError != 0) {
     return ErrorResult(NameError);
+  }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
   }
 
   return ReadXAttr(Frame, GuestValue, Size, XATTR_SIZE_MAX,
@@ -142,6 +148,9 @@ uint64_t FDGetXAttr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t GuestN
   if (NameError != 0) {
     return ErrorResult(NameError);
   }
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
 
   return ReadXAttr(Frame, GuestValue, Size, XATTR_SIZE_MAX,
                    [&Operation, FD, &HostName](void* Buffer, std::size_t Amount) {
@@ -155,6 +164,9 @@ uint64_t FDListXAttr(FEXCore::Core::CpuStateFrame* Frame, int FD, uint64_t Guest
     return ErrorResult(EFAULT);
   }
   FEXCore::CPU::WasmGuestExecutionScope Scope {Frame};
+  if (FD < 0) {
+    return ErrorResult(EBADF);
+  }
   return ReadXAttr(Frame, GuestList, Size, XATTR_LIST_MAX,
                    [&Operation, FD](void* Buffer, std::size_t Amount) {
                      return Operation(FD, static_cast<char*>(Buffer), Amount);
