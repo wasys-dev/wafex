@@ -53,6 +53,9 @@ std::optional<uintptr_t> InstallWasmFixedELFImage(FEXCore::Context::Context* Con
 
   auto Image = PrepareWasmFixedELFImage(FD, Headers, BrkReserve, LoadBias);
   if (!Image) {
+    if (errno == 0) {
+      errno = EINVAL;
+    }
     return {};
   }
 

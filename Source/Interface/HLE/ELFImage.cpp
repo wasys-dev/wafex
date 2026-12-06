@@ -491,8 +491,9 @@ std::optional<WasmELFImage> LoadWasmDynamicELFImage(int FD, std::span<const Elf6
     const uintptr_t SegmentOffset = static_cast<uintptr_t>(Header.p_vaddr - MinPageVaddr);
     const uintptr_t SegmentAddress = PlacementBase + SegmentOffset;
     if (Header.p_filesz != 0 && !ReadExact(FD, SegmentAddress, Header.p_offset, Header.p_filesz)) {
-      const int ReadError = errno;
-      errno = ReadError;
+      if (errno == 0) {
+        errno = EIO;
+      }
       return {};
     }
     if (Header.p_memsz > Header.p_filesz) {

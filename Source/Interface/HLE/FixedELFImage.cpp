@@ -195,6 +195,7 @@ std::optional<WasmFixedELFImage> PrepareWasmFixedELFImage(int FD, std::span<cons
     return {};
   }
 
+  errno = 0;
   auto Backing = FEXCore::CPU::WasmGuestBacking::Allocate(AllocationSize);
   if (!Backing) {
     if (errno == 0) {
@@ -219,6 +220,9 @@ std::optional<WasmFixedELFImage> PrepareWasmFixedELFImage(int FD, std::span<cons
     const uintptr_t SegmentOffset = static_cast<uintptr_t>(Header.p_vaddr - MinPageVaddr);
     const uintptr_t SegmentAddress = HostImageBase + SegmentOffset;
     if (Header.p_filesz != 0 && !ReadExact(FD, SegmentAddress, Header.p_offset, Header.p_filesz)) {
+      if (errno == 0) {
+        errno = EIO;
+      }
       return {};
     }
     if (Header.p_memsz > Header.p_filesz) {
