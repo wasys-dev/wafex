@@ -2976,6 +2976,75 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("wayland_compositor_detected", sum_none["input_summary"])
         self.assertIsNone(sum_none["input_summary"]["wayland_compositor_detected"])
 
+    def test_startup_split_multi_round_r1_to_r2_table_and_single_round_flat_format(self) -> None:
+        ok_2r, fails_2r, sum_2r = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "page_errors": [],
+                "rounds": [
+                    {
+                        "round": 1,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": "SPLIT_NOOP_EXIT status=0 dt_ms=4000\nSPLIT_WIN_EXIT status=0 dt_ms=10000\nSTARTUP_SPLIT_OK=1\n",
+                    },
+                    {
+                        "round": 2,
+                        "result": "PASS",
+                        "app_exit": 0,
+                        "markers": ["STARTUP_SPLIT_OK=1"],
+                        "gpu_presents_delta": 0,
+                        "machine_closed": True,
+                        "page_errors": [],
+                        "console_text": "SPLIT_NOOP_EXIT status=0 dt_ms=1000\nSPLIT_WIN_EXIT status=0 dt_ms=2500\nSTARTUP_SPLIT_OK=1\n",
+                    },
+                ],
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok_2r, fails_2r)
+        ss_2r = sum_2r.get("startup_split") or {}
+        self.assertEqual(
+            ss_2r.get("by_round"),
+            {
+                "round1": {"noop_ms": 4000, "win_ms": 10000, "pe_win_ms": 6000},
+                "round2": {"noop_ms": 1000, "win_ms": 2500, "pe_win_ms": 1500},
+            },
+        )
+        table_2r = MOD.format_acceptance_table(sum_2r)
+        self.assertIn("noop_ms=4000->1000", table_2r)
+        self.assertIn("win_ms=10000->2500", table_2r)
+        self.assertIn("pe_win_ms=6000->1500", table_2r)
+
+        ok_1r, fails_1r, sum_1r = MOD.evaluate_acceptance(
+            {
+                "result": "PASS",
+                "app_exit": 0,
+                "markers": ["STARTUP_SPLIT_OK=1"],
+                "gpu_presents_delta": 0,
+                "machine_closed": True,
+                "page_errors": [],
+                "console_text": "SPLIT_NOOP_EXIT status=0 dt_ms=4000\nSPLIT_WIN_EXIT status=0 dt_ms=10000\nSTARTUP_SPLIT_OK=1\n",
+            },
+            required_markers=["STARTUP_SPLIT_OK=1"],
+            require_gpu_presents=0,
+            mode="accept",
+            profile="startup-split",
+        )
+        self.assertTrue(ok_1r, fails_1r)
+        table_1r = MOD.format_acceptance_table(sum_1r)
+        self.assertIn("noop_ms=4000 ", table_1r)
+        self.assertIn("win_ms=10000 ", table_1r)
+        self.assertIn("pe_win_ms=6000", table_1r)
+        self.assertNotIn("noop_ms=4000->", table_1r)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -169,6 +169,15 @@ int main() {
     TEST_REQUIRE(FEXWasmGuestSelect(&Frame, 1, 0, 0, UINTPTR_MAX - 3, 0) == static_cast<std::uint64_t>(-EFAULT));
     TEST_REQUIRE(FEXWasmGuestSelect32(&Frame, 0, 0, 0, 0, UINTPTR_MAX - 3) == static_cast<std::uint64_t>(-EFAULT));
     TEST_REQUIRE(FEXWasmGuestSelect32(&Frame, 1, UINTPTR_MAX - 3, 0, 0, 0) == static_cast<std::uint64_t>(-EFAULT));
+
+    // 8. Negative NFDS returns -EINVAL cleanly (both with null and non-null timeout) and NFDS==0 skips fd_set copy.
+    TEST_REQUIRE(FEXWasmGuestSelect(&Frame, -1, UINTPTR_MAX - 3, 0, 0, 0) == static_cast<std::uint64_t>(-EINVAL));
+    struct timeval NegNfdsTv {0, 0};
+    TEST_REQUIRE(FEXWasmGuestSelect(&Frame, -1, 0, 0, 0, reinterpret_cast<std::uintptr_t>(&NegNfdsTv)) ==
+                 static_cast<std::uint64_t>(-EINVAL));
+    TEST_REQUIRE(FEXWasmGuestSelect(&Frame, 0, UINTPTR_MAX - 3, UINTPTR_MAX - 3, UINTPTR_MAX - 3,
+                                    reinterpret_cast<std::uintptr_t>(&NegNfdsTv)) == 0);
+    TEST_REQUIRE(FEXWasmGuestSelect32(&Frame, -1, UINTPTR_MAX - 3, 0, 0, 0) == static_cast<std::uint64_t>(-EINVAL));
   }
 
   (void)::close(PipeFds[0]);

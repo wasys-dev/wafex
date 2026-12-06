@@ -2016,24 +2016,47 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
                 header += f" explorer_s={exp_s}"
         ss = summary.get("startup_split")
         if isinstance(ss, dict):
+            by_round = ss.get("by_round") if isinstance(ss.get("by_round"), dict) else None
+            r1_ss = by_round.get("round1") if isinstance(by_round, dict) and isinstance(by_round.get("round1"), dict) else None
+            r2_ss = by_round.get("round2") if isinstance(by_round, dict) and isinstance(by_round.get("round2"), dict) else None
             for k in ("noop_ms", "win_ms"):
-                val = ss.get(k)
-                if isinstance(val, (int, float)) and not isinstance(val, bool):
-                    header += f" {k}={val}"
-            pe_win_ms = ss.get("pe_win_ms")
-            if not (isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool)):
-                pe_win_ms = ss.get("win_overhead_ms")
-            if not (isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool)):
-                n_v, w_v = ss.get("noop_ms"), ss.get("win_ms")
+                v1 = r1_ss.get(k) if isinstance(r1_ss, dict) else None
+                v2 = r2_ss.get(k) if isinstance(r2_ss, dict) else None
                 if (
-                    isinstance(n_v, (int, float))
-                    and not isinstance(n_v, bool)
-                    and isinstance(w_v, (int, float))
-                    and not isinstance(w_v, bool)
+                    isinstance(v1, (int, float))
+                    and not isinstance(v1, bool)
+                    and isinstance(v2, (int, float))
+                    and not isinstance(v2, bool)
                 ):
-                    pe_win_ms = w_v - n_v
-            if isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool):
-                header += f" pe_win_ms={pe_win_ms}"
+                    header += f" {k}={v1}->{v2}"
+                else:
+                    val = ss.get(k)
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        header += f" {k}={val}"
+            pe1 = r1_ss.get("pe_win_ms") if isinstance(r1_ss, dict) else None
+            pe2 = r2_ss.get("pe_win_ms") if isinstance(r2_ss, dict) else None
+            if (
+                isinstance(pe1, (int, float))
+                and not isinstance(pe1, bool)
+                and isinstance(pe2, (int, float))
+                and not isinstance(pe2, bool)
+            ):
+                header += f" pe_win_ms={pe1}->{pe2}"
+            else:
+                pe_win_ms = ss.get("pe_win_ms")
+                if not (isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool)):
+                    pe_win_ms = ss.get("win_overhead_ms")
+                if not (isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool)):
+                    n_v, w_v = ss.get("noop_ms"), ss.get("win_ms")
+                    if (
+                        isinstance(n_v, (int, float))
+                        and not isinstance(n_v, bool)
+                        and isinstance(w_v, (int, float))
+                        and not isinstance(w_v, bool)
+                    ):
+                        pe_win_ms = w_v - n_v
+                if isinstance(pe_win_ms, (int, float)) and not isinstance(pe_win_ms, bool):
+                    header += f" pe_win_ms={pe_win_ms}"
     exp_stages = summary.get("explorer_stages")
     if isinstance(exp_stages, dict):
         r1_es = exp_stages.get("round1") if isinstance(exp_stages.get("round1"), dict) else None
@@ -3211,17 +3234,10 @@ def extract_explorer_stages(text: str, payload: dict[str, object] | None = None)
     return dict(flat) if flat else None
 
 
-def extract_startup_split_summary(text: str, payload: dict[str, object] | None = None) -> dict[str, object] | None:
-    """Extract startup_split timing fields (noop_ms, win_ms, win_overhead_ms, ok, and sub-stage ms) from payload/console text."""
-    existing = None
-    if isinstance(payload, dict):
-        cand = payload.get("startup_split") if isinstance(payload.get("startup_split"), dict) else payload.get("startupSplit")
-        if isinstance(cand, dict) and cand:
-            existing = dict(cand)
+def _extract_noop_win_ms(text: str) -> tuple[int | None, int | None]:
+    """Extract (noop_ms, win_ms) from STARTUP_SPLIT_OK or SPLIT_NOOP_EXIT/SPLIT_WIN_EXIT lines."""
     noop_ms: int | None = None
     win_ms: int | None = None
-    ok_flag = bool(re.search(r"\bSTARTUP_SPLIT_OK\b", text))
-
     if m_ok := _STARTUP_SPLIT_OK_RE.search(text):
         tail = m_ok.group(1)
         if m_n := re.search(r"\bnoop_ms=(\d+)", tail):
@@ -3232,6 +3248,18 @@ def extract_startup_split_summary(text: str, payload: dict[str, object] | None =
         noop_ms = int(m_noop.group(1))
     if win_ms is None and (m_win := _SPLIT_WIN_EXIT_DT_RE.search(text)):
         win_ms = int(m_win.group(1))
+    return noop_ms, win_ms
+
+
+def extract_startup_split_summary(text: str, payload: dict[str, object] | None = None) -> dict[str, object] | None:
+    """Extract startup_split timing fields (noop_ms, win_ms, win_overhead_ms, ok, and sub-stage ms) from payload/console text."""
+    existing = None
+    if isinstance(payload, dict):
+        cand = payload.get("startup_split") if isinstance(payload.get("startup_split"), dict) else payload.get("startupSplit")
+        if isinstance(cand, dict) and cand:
+            existing = dict(cand)
+    noop_ms, win_ms = _extract_noop_win_ms(text)
+    ok_flag = bool(re.search(r"\bSTARTUP_SPLIT_OK\b", text))
 
     stage_ts_s: dict[str, float] = {}
     stage_names = (
@@ -3265,16 +3293,27 @@ def extract_startup_split_summary(text: str, payload: dict[str, object] | None =
             substages[field] = round((stage_ts_s[end_tag] - stage_ts_s[start_tag]) * 1000)
 
     win_stages: dict[str, object] = {}
+    by_round: dict[str, dict[str, int]] = {}
     rounds_payload = payload.get("rounds") if isinstance(payload, dict) else None
     if isinstance(rounds_payload, list) and rounds_payload:
         for idx, r in enumerate(rounds_payload):
             if not isinstance(r, dict):
                 continue
+            r_num = r.get("round", idx + 1)
             r_text = f"{r.get('console_text') or ''}\n{r.get('log_text') or ''}"
             r_stages = _parse_split_win_stages(r_text)
             if r_stages:
-                r_num = r.get("round", idx + 1)
                 win_stages[f"round{r_num}"] = r_stages
+            r_noop, r_win = _extract_noop_win_ms(r_text)
+            if r_noop is not None or r_win is not None:
+                r_entry: dict[str, int] = {}
+                if r_noop is not None:
+                    r_entry["noop_ms"] = r_noop
+                if r_win is not None:
+                    r_entry["win_ms"] = r_win
+                if r_noop is not None and r_win is not None:
+                    r_entry["pe_win_ms"] = r_win - r_noop
+                by_round[f"round{r_num}"] = r_entry
     if not win_stages:
         win_stages = dict(_parse_split_win_stages(text))
 
@@ -3303,6 +3342,8 @@ def extract_startup_split_summary(text: str, payload: dict[str, object] | None =
             out[field] = val
     if win_stages and out.get("win_stages") is None:
         out["win_stages"] = win_stages
+    if by_round and out.get("by_round") is None:
+        out["by_round"] = by_round
     return out
 
 

@@ -123,6 +123,9 @@ int CopyHostEventsToGuest(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gue
   if (Result < 0) {
     return EIO;
   }
+  if (HostEvents == nullptr) {
+    return -EFAULT;
+  }
   if (static_cast<std::uint32_t>(Result) > static_cast<std::uint32_t>(FEX::HLE::EpollInternal::MaxLinuxEpollEvents)) {
     return EIO;
   }

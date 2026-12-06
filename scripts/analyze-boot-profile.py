@@ -608,6 +608,8 @@ def _build_round1_to_round2_speedup(
             res["noop_ms"] = _pair(sr1.get("noop_ms"), sr2.get("noop_ms"))
         if sr1.get("win_ms") is not None or sr2.get("win_ms") is not None:
             res["win_ms"] = _pair(sr1.get("win_ms"), sr2.get("win_ms"))
+        if sr1.get("pe_win_ms") is not None or sr2.get("pe_win_ms") is not None:
+            res["pe_win_ms"] = _pair(sr1.get("pe_win_ms"), sr2.get("pe_win_ms"))
     if has_cc_r2:
         def _cc_hit_rate(b: dict[str, Any]) -> float | None:
             if b.get("hitRate") is not None:
@@ -6833,6 +6835,8 @@ def _load_report_or_json(path: str | Path) -> dict[str, Any]:
 def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
     """Extract key progression metrics from a parsed boot report for trend tables."""
     stages = report.get("stages") if isinstance(report.get("stages"), dict) else {}
+    r1_r2 = stages.get("round1_vs_round2") if isinstance(stages.get("round1_vs_round2"), dict) else {}
+    r1_r2_sp = report.get("round1_to_round2_speedup") if isinstance(report.get("round1_to_round2_speedup"), dict) else {}
     ss = report.get("startup_split") if isinstance(report.get("startup_split"), dict) else {}
     cc = (
         report.get("code_cache_summary")
@@ -6856,15 +6860,30 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
         return None
 
     evictions = cc.get("evictions") if cc.get("evictions") is not None else cc_sat.get("evictions")
+    r2_explorer_s = r1_r2.get("r2_explorer_s")
+    if r2_explorer_s is None and isinstance(r1_r2_sp.get("explorer_s"), dict):
+        r2_explorer_s = r1_r2_sp["explorer_s"].get("r2")
+    win_ms = ss.get("win_ms")
+    if win_ms is None and isinstance(r1_r2_sp.get("win_ms"), dict):
+        win_ms = r1_r2_sp["win_ms"].get("r1")
+    pe_win_ms = ss.get("pe_win_ms")
+    if pe_win_ms is None and isinstance(r1_r2_sp.get("pe_win_ms"), dict):
+        pe_win_ms = r1_r2_sp["pe_win_ms"].get("r1")
+    r2_win_ms = (r1_r2_sp.get("win_ms") or {}).get("r2") if isinstance(r1_r2_sp.get("win_ms"), dict) else ss.get("r2_win_ms")
+    r2_pe_win_ms = (r1_r2_sp.get("pe_win_ms") or {}).get("r2") if isinstance(r1_r2_sp.get("pe_win_ms"), dict) else ss.get("r2_pe_win_ms")
     return {
         "label": label,
         "explorer_s": stages.get("explorer_s"),
-        "win_ms": ss.get("win_ms"),
-        "pe_win_ms": ss.get("pe_win_ms"),
+        "r2_explorer_s": r2_explorer_s,
+        "win_ms": win_ms,
+        "r2_win_ms": r2_win_ms,
+        "pe_win_ms": pe_win_ms,
+        "r2_pe_win_ms": r2_pe_win_ms,
         "hit_rate": cc.get("hitRate"),
         "evictions": evictions,
         "peak_chrome_rss_mib": hm.get("peak_chrome_rss_mib"),
         "launch->first_trace": _interval_ms("launch", "first_trace"),
+        "x11drv_init": es_dt.get("x11drv_init"),
         "desktop_create->display_settings": _interval_ms("desktop_create", "display_settings"),
     }
 
@@ -6872,11 +6891,31 @@ def extract_trend_row(label: str, report: dict[str, Any]) -> dict[str, Any]:
 def format_trend_markdown(labeled_reports: Any) -> str:
     """Format a compact Markdown progression table across multiple labeled runs."""
     pairs = list(labeled_reports.items()) if isinstance(labeled_reports, dict) else list(labeled_reports)
+    rows = [extract_trend_row(str(label), report if isinstance(report, dict) else {}) for label, report in pairs]
+    has_x11drv_init = any(r.get("x11drv_init") is not None for r in rows)
+
+    headers = [
+        "Run",
+        "explorer_s",
+        "r2_explorer_s",
+        "win_ms",
+        "r2_win_ms",
+        "pe_win_ms",
+        "r2_pe_win_ms",
+        "hit_rate",
+        "evictions",
+        "peak_chrome_rss_mib",
+        "launch->first_trace",
+    ]
+    if has_x11drv_init:
+        headers.append("x11drv_init")
+    headers.append("desktop_create->display_settings")
+
     lines = [
         "## Boot Profile Trend",
         "",
-        "| Run | explorer_s | win_ms | pe_win_ms | hit_rate | evictions | peak_chrome_rss_mib | launch->first_trace | desktop_create->display_settings |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| " + " | ".join(headers) + " |",
+        "| --- | " + " | ".join(["---:"] * (len(headers) - 1)) + " |",
     ]
 
     def _fmt_ms(val: Any) -> str:
@@ -6889,19 +6928,24 @@ def format_trend_markdown(labeled_reports: Any) -> str:
             return f"{round(val, 4)}{suffix}"
         return f"{val}{suffix}"
 
-    for label, report in pairs:
-        row = extract_trend_row(str(label), report if isinstance(report, dict) else {})
-        exp_s = _fmt_num(row["explorer_s"], "s")
-        win_ms = _fmt_ms(row["win_ms"])
-        pe_win_ms = _fmt_ms(row["pe_win_ms"])
-        hr = _fmt_num(row["hit_rate"])
-        ev = "-" if row["evictions"] is None else f"{int(row['evictions'])}"
-        rss = "-" if row["peak_chrome_rss_mib"] is None else f"{float(row['peak_chrome_rss_mib']):.1f}MiB"
-        l2ft = _fmt_ms(row["launch->first_trace"])
-        dc2ds = _fmt_ms(row["desktop_create->display_settings"])
-        lines.append(
-            f"| `{row['label']}` | {exp_s} | {win_ms} | {pe_win_ms} | {hr} | {ev} | {rss} | {l2ft} | {dc2ds} |"
-        )
+    for row in rows:
+        cells = [
+            f"`{row['label']}`",
+            _fmt_num(row["explorer_s"], "s"),
+            _fmt_num(row["r2_explorer_s"], "s"),
+            _fmt_ms(row["win_ms"]),
+            _fmt_ms(row["r2_win_ms"]),
+            _fmt_ms(row["pe_win_ms"]),
+            _fmt_ms(row["r2_pe_win_ms"]),
+            _fmt_num(row["hit_rate"]),
+            "-" if row["evictions"] is None else f"{int(row['evictions'])}",
+            "-" if row["peak_chrome_rss_mib"] is None else f"{float(row['peak_chrome_rss_mib']):.1f}MiB",
+            _fmt_ms(row["launch->first_trace"]),
+        ]
+        if has_x11drv_init:
+            cells.append(_fmt_ms(row["x11drv_init"]))
+        cells.append(_fmt_ms(row["desktop_create->display_settings"]))
+        lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 
