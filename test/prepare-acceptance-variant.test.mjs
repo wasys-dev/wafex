@@ -4216,3 +4216,52 @@ test("prepare-acceptance-variant.py --include-wow64 stages syswow64/winevulkan.j
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("prepare-acceptance-variant.py --fast-boot disables winebrowser.exe and nlasvc/wevtsvc while preserving winebus and omitting UseTakeFocus", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prep-variant-w324-"));
+  try {
+    const baseImg = createBaseExt4(tmpDir);
+    const userSeed = path.join(tmpDir, "user.reg.seed");
+    const sysSeed = path.join(tmpDir, "system.reg.seed");
+    fs.writeFileSync(userSeed, "WINE REGISTRY Version 2\n", "utf8");
+    fs.writeFileSync(
+      sysSeed,
+      [
+        "WINE REGISTRY Version 2",
+        "",
+        "[System\\\\CurrentControlSet\\\\Services\\\\nlasvc] 1796350525",
+        '"Start"=dword:00000002',
+        "",
+        "[System\\\\CurrentControlSet\\\\Services\\\\wevtsvc] 1796350525",
+        '"Start"=dword:00000002',
+        "",
+        "[System\\\\CurrentControlSet\\\\Services\\\\winebus] 1796350525",
+        '"Start"=dword:00000003',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    execFileSync("debugfs", ["-w", "-R", `write ${userSeed} /tmp/wineprefix/user.reg`, baseImg], { stdio: "pipe" });
+    execFileSync("debugfs", ["-w", "-R", `write ${sysSeed} /tmp/wineprefix/system.reg`, baseImg], { stdio: "pipe" });
+
+    const outImg = path.join(tmpDir, "out.ext4");
+    execFileSync(
+      "python3",
+      [PREPARE_SCRIPT, "--base", baseImg, "--output", outImg, "--fast-boot"],
+      { encoding: "utf8" },
+    );
+
+    const userReg = debugfsCat(outImg, "/tmp/wineprefix/user.reg").toString("utf8");
+    assert.match(userReg, /"winemenubuilder\.exe"=""/);
+    assert.match(userReg, /"winedbg\.exe"=""/);
+    assert.match(userReg, /"winebrowser\.exe"=""/);
+    assert.doesNotMatch(userReg, /"UseTakeFocus"="N"/);
+
+    const sysReg = debugfsCat(outImg, "/tmp/wineprefix/system.reg").toString("utf8");
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\nlasvc\] 1796350525\n"Start"=dword:00000004/);
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\wevtsvc\] 1796350525\n"Start"=dword:00000004/);
+    assert.match(sysReg, /\[System\\\\CurrentControlSet\\\\Services\\\\winebus\] 1796350525\n"Start"=dword:00000003/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
