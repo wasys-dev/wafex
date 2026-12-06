@@ -895,6 +895,42 @@ print(p1)
   assert.equal(modMap.has("abi1:hot-small"), true);
   assert.equal(modMap.has("abi1:cold-large"), false);
   assert.equal(modMap.has("abi1:cold-small"), false);
+
+  // When cap=2, tie between hot-small (10 hits) and hot-large (10 hits) must pick hot-small first
+  const compileOrder = [];
+  const origCompile = WebAssembly.compile;
+  WebAssembly.compile = async (bytes) => {
+    compileOrder.push(bytes.byteLength);
+    return origCompile(bytes);
+  };
+  try {
+    const tieGlobals = {
+      __fexCodeCacheHostPrecompileMax: 2,
+      indexedDB: hostGlobals.indexedDB,
+    };
+    const dispatchTie = new Function(
+      "globalThis",
+      "indexedDB",
+      `return async (message) => { switch (message.type) { ${switchBody} } };`,
+    )(tieGlobals, tieGlobals.indexedDB);
+    await dispatchTie({
+      type: "code_cache_hydrate_req",
+      dbName: "rank-tie-db",
+      supportsPacked: true,
+      supportsCompiledModules: true,
+      port: { postMessage: () => {} },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    const tieMap = tieGlobals.__fexCodeCacheHostCompiledModules?.get("rank-tie-db");
+    assert.ok(tieMap instanceof Map);
+    assert.equal(tieMap.size, 2);
+    assert.equal(tieMap.has("abi1:hottest"), true);
+    assert.equal(tieMap.has("abi1:hot-small"), true);
+    assert.equal(tieMap.has("abi1:hot-large"), false);
+    assert.deepEqual(compileOrder, [seedRows[1].bytes.byteLength, seedRows[0].bytes.byteLength]);
+  } finally {
+    WebAssembly.compile = origCompile;
+  }
 });
 
 test("patch_compiled_worker_js upgrades already-hoisted worker.js with supportsCompiledModules, compiledModules, and onModuleCompiled", () => {
@@ -1070,6 +1106,32 @@ print(json.dumps({
   assert.equal(upg12k.has8kPre, true);
   assert.equal(upg12k.has8kMods, true);
   assert.equal(upg12k.has12k, false);
+
+  // Simulate Wave 305 already-patched index.js with b.len - a.len -> upgrades idempotently to a.len - b.len
+  const upgPreRank = JSON.parse(
+    runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+p_cur, _ = m.patch_compiled_index_js(stub)
+p_old = p_cur.replace("if (a.len !== b.len) return a.len - b.len;", "if (b.len !== a.len) return b.len - a.len;")
+p1, ch1 = m.patch_compiled_index_js(p_old)
+p2, ch2 = m.patch_compiled_index_js(p1)
+print(json.dumps({
+    "ch1": ch1,
+    "ch2": ch2,
+    "same12": p1 == p2,
+    "hasSmallerTie": "a.len - b.len" in p1,
+    "hasOldLargerTie": "b.len - a.len" in p1,
+}))
+`),
+  );
+  assert.equal(upgPreRank.ch1, true);
+  assert.equal(upgPreRank.ch2, false);
+  assert.equal(upgPreRank.same12, true);
+  assert.equal(upgPreRank.hasSmallerTie, true);
+  assert.equal(upgPreRank.hasOldLargerTie, false);
 
   // Verify < 4096 deletes do NOT set forceRebuild or trigger packedRebuilds
   const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
