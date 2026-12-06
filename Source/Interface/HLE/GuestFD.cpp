@@ -88,13 +88,15 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
     return static_cast<std::uint64_t>(Result);
   }
 
-  struct rlimit Limit {};
-  if (::getrlimit(RLIMIT_NOFILE, &Limit) == -1) {
-    const int Error = errno;
-    return ErrorResult(Error);
-  }
-  if (static_cast<std::uint64_t>(Nfds) > static_cast<std::uint64_t>(Limit.rlim_cur)) {
-    return ErrorResult(EINVAL);
+  if (Nfds > FEX::HLE::kGuestPollStackFDCount) {
+    struct rlimit Limit {};
+    if (::getrlimit(RLIMIT_NOFILE, &Limit) == -1) {
+      const int Error = errno;
+      return ErrorResult(Error);
+    }
+    if (static_cast<std::uint64_t>(Nfds) > static_cast<std::uint64_t>(Limit.rlim_cur)) {
+      return ErrorResult(EINVAL);
+    }
   }
 
   if (static_cast<std::size_t>(Nfds) > std::numeric_limits<std::size_t>::max() / sizeof(struct pollfd)) {
