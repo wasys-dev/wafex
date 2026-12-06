@@ -92,9 +92,17 @@ long HostAddress(const void* Pointer) noexcept {
   return static_cast<long>(reinterpret_cast<std::uintptr_t>(Pointer));
 }
 
+bool GuestRangeFits(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
+}
+
 int CopyGuestFDSetIn(GuestFDSet& Set, std::size_t Size) noexcept {
   if (Set.GuestAddress == 0 || Size == 0) {
     return 0;
+  }
+  if (!GuestRangeFits(Set.GuestAddress, Size)) {
+    Set.ForceKernelFault = true;
+    return EFAULT;
   }
 
   void* Buffer {};
@@ -116,6 +124,9 @@ int CopyGuestFDSetIn(GuestFDSet& Set, std::size_t Size) noexcept {
 int CopyGuestFDSetOut(GuestFDSet& Set, std::size_t Size) noexcept {
   if (Set.GuestAddress == 0 || Size == 0) {
     return 0;
+  }
+  if (!GuestRangeFits(Set.GuestAddress, Size)) {
+    return EFAULT;
   }
 
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(Set.GuestAddress)), Set.Data, Size);
@@ -145,6 +156,9 @@ FEXWasmGuestPselect(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t NFDSArgum
   GuestSigsetArg SigsetArg {};
   const bool HasSignalArg = GuestSignalArg != 0;
   if (HasSignalArg) {
+    if (!GuestRangeFits(GuestSignalArg, sizeof(SigsetArg))) {
+      return ErrorResult(EFAULT);
+    }
     const int CopyError =
       FEXWasmCopyFromUser(&SigsetArg, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSignalArg)), sizeof(SigsetArg));
     if (CopyError != 0) {
@@ -155,6 +169,9 @@ FEXWasmGuestPselect(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t NFDSArgum
   struct timespec HostTimeout {};
   const bool HasTimeout = GuestTimeout != 0;
   if (HasTimeout) {
+    if (!GuestRangeFits(GuestTimeout, sizeof(HostTimeout))) {
+      return ErrorResult(EFAULT);
+    }
     const int CopyError =
       FEXWasmCopyFromUser(&HostTimeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(HostTimeout));
     if (CopyError != 0) {
@@ -177,6 +194,9 @@ FEXWasmGuestPselect(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t NFDSArgum
       if (SigsetArg.Size != KernelSignalSetSize) {
         return ErrorResult(EINVAL);
       }
+      if (!GuestRangeFits(SigsetArg.Sigset, sizeof(HostSignalMask))) {
+        return ErrorResult(EFAULT);
+      }
       const int CopyError = FEXWasmCopyFromUser(
         &HostSignalMask, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(SigsetArg.Sigset)), sizeof(HostSignalMask));
       if (CopyError != 0) {
@@ -188,6 +208,9 @@ FEXWasmGuestPselect(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t NFDSArgum
   }
 
   const std::int32_t NFDS = std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(NFDSArgument));
+  if (NFDS < 0 && !HasNonzeroTimeout) {
+    return ErrorResult(EINVAL);
+  }
   GuestFDSet ReadSet {GuestReadFDs};
   GuestFDSet WriteSet {GuestWriteFDs};
   GuestFDSet ExceptSet {GuestExceptFDs};
@@ -221,7 +244,6 @@ FEXWasmGuestPselect(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t NFDSArgum
     HostSignalMask = TemporarySignalMaskScope.HostMask();
   }
 
-  errno = 0;
   const long RawResult = RawPselect6(NFDS, ReadSet, WriteSet, ExceptSet, HasTimeout ? &HostTimeout : nullptr, HostSignalArgPointer);
   const int Error = RawResult == -1 ? (errno != 0 ? errno : EIO) : 0;
 
@@ -294,6 +316,10 @@ int CopyGuestFDSet32In(GuestFDSet32& Set, std::size_t GuestWordCount, std::size_
   }
 
   const std::size_t GuestSize = GuestWordCount * sizeof(std::uint32_t);
+  if (!GuestRangeFits(Set.GuestAddress, GuestSize)) {
+    Set.ForceKernelFault = true;
+    return EFAULT;
+  }
   const std::size_t HostSize = HostWordCount * sizeof(std::uint64_t);
   std::array<std::uint32_t, kStackFdSetWords * 2> StackGuestWords {};
   OwnedBuffer HeapGuestWords {nullptr, &std::free};
@@ -345,6 +371,9 @@ int CopyGuestFDSet32Out(GuestFDSet32& Set, std::size_t GuestWordCount) noexcept 
   }
 
   const std::size_t GuestSize = GuestWordCount * sizeof(std::uint32_t);
+  if (!GuestRangeFits(Set.GuestAddress, GuestSize)) {
+    return EFAULT;
+  }
   std::array<std::uint32_t, kStackFdSetWords * 2> StackGuestWords {};
   OwnedBuffer HeapGuestWords {nullptr, &std::free};
   void* GuestBuf {};
@@ -385,6 +414,9 @@ std::uint64_t RunPselect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFD
   GuestSigsetArg32 SigsetArg {};
   const bool HasSignalArg = GuestSignalArg != 0;
   if (HasSignalArg) {
+    if (!GuestRangeFits(GuestSignalArg, sizeof(SigsetArg))) {
+      return ErrorResult(EFAULT);
+    }
     const int CopyError = FEXWasmCopyFromUser(
       &SigsetArg, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSignalArg)), sizeof(SigsetArg));
     if (CopyError != 0) {
@@ -396,6 +428,9 @@ std::uint64_t RunPselect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFD
   const bool HasTimeout = GuestTimeout != 0;
   if (HasTimeout) {
     if (Time64) {
+      if (!GuestRangeFits(GuestTimeout, sizeof(HostTimeout))) {
+        return ErrorResult(EFAULT);
+      }
       const int CopyError = FEXWasmCopyFromUser(
         &HostTimeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(HostTimeout));
       if (CopyError != 0) {
@@ -403,6 +438,9 @@ std::uint64_t RunPselect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFD
       }
     } else {
       GuestTimespec32 GuestTimeout32 {};
+      if (!GuestRangeFits(GuestTimeout, sizeof(GuestTimeout32))) {
+        return ErrorResult(EFAULT);
+      }
       const int CopyError = FEXWasmCopyFromUser(
         &GuestTimeout32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(GuestTimeout32));
       if (CopyError != 0) {
@@ -426,6 +464,9 @@ std::uint64_t RunPselect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFD
       if (SigsetArg.Size != KernelSignalSetSize) {
         return ErrorResult(EINVAL);
       }
+      if (!GuestRangeFits(SigsetArg.Sigset, sizeof(HostSignalMask))) {
+        return ErrorResult(EFAULT);
+      }
       const int CopyError = FEXWasmCopyFromUser(
         &HostSignalMask, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(SigsetArg.Sigset)), sizeof(HostSignalMask));
       if (CopyError != 0) {
@@ -434,6 +475,10 @@ std::uint64_t RunPselect32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t NFD
       HostSignalArg.Sigset = &HostSignalMask;
       HostSignalArg.Size = KernelSignalSetSize;
     }
+  }
+
+  if (NFDS < 0 && !HasNonzeroTimeout) {
+    return ErrorResult(EINVAL);
   }
 
   std::size_t GuestWordCount {};

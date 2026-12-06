@@ -113,14 +113,16 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   if (GuestTimeout != 0) {
     if (GuestTimeoutIs32Bit) {
       X86KernelTimespec32 GuestTimeout32 {};
-      if (FEXWasmCopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)),
+      if (!GuestRangeFits(GuestTimeout, sizeof(GuestTimeout32)) ||
+          FEXWasmCopyFromUser(&GuestTimeout32, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)),
                               sizeof(GuestTimeout32)) != 0) {
         return ErrorResult(EFAULT);
       }
       Timeout.Seconds = GuestTimeout32.Seconds;
       Timeout.Nanoseconds = GuestTimeout32.Nanoseconds;
     } else {
-      if (FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
+      if (!GuestRangeFits(GuestTimeout, sizeof(Timeout)) ||
+          FEXWasmCopyFromUser(&Timeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(Timeout)) != 0) {
         return ErrorResult(EFAULT);
       }
     }
@@ -137,7 +139,8 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
     if (SignalSetSize != KernelSignalSetSize) {
       return ErrorResult(EINVAL);
     }
-    if (FEXWasmCopyFromUser(&SignalMask, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSignalMask)), sizeof(SignalMask)) != 0) {
+    if (!GuestRangeFits(GuestSignalMask, sizeof(SignalMask)) ||
+        FEXWasmCopyFromUser(&SignalMask, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSignalMask)), sizeof(SignalMask)) != 0) {
       return ErrorResult(EFAULT);
     }
     HostSignalMask = &SignalMask;
@@ -206,6 +209,9 @@ static std::uint64_t RunPpoll(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   }
 
   const bool HasNonzeroTimeout = HostTimeout != nullptr && (Timeout.Seconds != 0 || Timeout.Nanoseconds != 0);
+  if (Nfds == 0 && HostTimeout != nullptr && !HasNonzeroTimeout && HostSignalMask == nullptr && !ZeroLengthOutputFault) {
+    return 0;
+  }
   std::uint64_t EffectiveSignalMask {};
   const std::uint64_t* EffectiveHostSignalMask = nullptr;
   FEXWasm::TemporarySyscallSignalMaskScope TemporarySignalMaskScope {Frame, HostSignalMask != nullptr, SignalMask};

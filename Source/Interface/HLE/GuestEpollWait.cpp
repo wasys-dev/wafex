@@ -62,6 +62,11 @@ long HostAddress(const void* Pointer) noexcept {
   return static_cast<long>(reinterpret_cast<std::uintptr_t>(Pointer));
 }
 
+bool IsGuestUserRange(std::uint64_t Address, std::uint64_t Length) noexcept {
+  const std::uint64_t Maximum = FEX::HLE::SyscallHandler::TASK_MAX_64BIT;
+  return Address <= Maximum && Length <= Maximum - Address;
+}
+
 int CopySignalMask(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestSignalMask, std::uint64_t SignalSetSize,
                    std::uint64_t& HostSignalMask) noexcept {
   if (GuestSignalMask == 0) {
@@ -71,13 +76,11 @@ int CopySignalMask(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestSigna
   if (SignalSetSize != KernelSignalSetSize) {
     return EINVAL;
   }
+  if (!IsGuestUserRange(GuestSignalMask, sizeof(HostSignalMask))) {
+    return EFAULT;
+  }
   (void)Frame;
   return FEXWasmCopyFromUser(&HostSignalMask, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestSignalMask)), sizeof(HostSignalMask));
-}
-
-bool IsGuestUserRange(std::uint64_t Address, std::uint64_t Length) noexcept {
-  const std::uint64_t Maximum = FEX::HLE::SyscallHandler::TASK_MAX_64BIT;
-  return Address <= Maximum && Length <= Maximum - Address;
 }
 
 struct HostEventBuffer {
@@ -228,6 +231,9 @@ FEXWasmGuestEpollPwait2(FEXCore::Core::CpuStateFrame* Frame, std::int32_t EpollF
   struct timespec HostTimeout {};
   const struct timespec* TimeoutPointer {};
   if (GuestTimeout != 0) {
+    if (!IsGuestUserRange(GuestTimeout, sizeof(HostTimeout))) {
+      return ErrorResult(EFAULT);
+    }
     const int CopyError =
       FEXWasmCopyFromUser(&HostTimeout, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestTimeout)), sizeof(HostTimeout));
     if (CopyError != 0) {
