@@ -37,6 +37,9 @@ std::uint64_t SyscallResult(long Result, int HostError = errno) noexcept {
 }
 
 int CheckDescriptor(std::int32_t FD) noexcept {
+  if (FD < 0) {
+    return EBADF;
+  }
   errno = 0;
   const long Result = ::syscall(static_cast<long>(SYS_fcntl64), static_cast<long>(FD), static_cast<long>(F_GETFD), 0L, 0L, 0L, 0L);
   if (Result >= 0) {
@@ -47,10 +50,16 @@ int CheckDescriptor(std::int32_t FD) noexcept {
 }
 
 bool CopyOffsetFromGuest(std::uint64_t GuestAddress, std::int64_t* Offset) noexcept {
+  if (GuestAddress > UINTPTR_MAX - sizeof(*Offset)) {
+    return false;
+  }
   return FEXWasmCopyFromUser(Offset, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), sizeof(*Offset)) == 0;
 }
 
 bool CopyOffsetToGuest(std::uint64_t GuestAddress, const std::int64_t* Offset) noexcept {
+  if (GuestAddress > UINTPTR_MAX - sizeof(*Offset)) {
+    return false;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), Offset, sizeof(*Offset)) == 0;
 }
 
@@ -132,7 +141,8 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSendfile32(FEXCore::
 
   long Result;
   int ForcedError = 0;
-  if (HostOffset != nullptr && Offset + static_cast<std::int64_t>(Count) > MaxNonLFS) {
+  if (HostOffset != nullptr && Offset >= 0 &&
+      (Offset >= MaxNonLFS || static_cast<std::uint64_t>(Count) > static_cast<std::uint64_t>(MaxNonLFS - Offset))) {
     // The compat syscall checks descriptors and file modes before its
     // MAX_NON_LFS check. A zero-byte host syscall runs those basic checks
     // without consuming data, then the 32-bit limit can be enforced before
@@ -176,31 +186,35 @@ FEXWasmGuestCopyFileRange64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t In
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
-  // copy_file_range obtains both file references before reading either offset.
-  // F_GETFD reproduces its EBADF ordering without passing guest pointers or
-  // triggering any file transfer.
-  int Error = CheckDescriptor(InFD);
-  if (Error != 0) {
-    return ErrorResult(Error);
-  }
-  Error = CheckDescriptor(OutFD);
-  if (Error != 0) {
-    return ErrorResult(Error);
+  // Fast-fail negative descriptors without syscalls. Defer CheckDescriptor
+  // (F_GETFD) to offset copyin failure so normal copy_file_range calls avoid
+  // two extra host syscalls while preserving EBADF-before-EFAULT ordering.
+  if (InFD < 0 || OutFD < 0) {
+    return ErrorResult(EBADF);
   }
 
   std::int64_t InOffset {};
   std::int64_t OutOffset {};
   std::int64_t* HostInOffset = nullptr;
   std::int64_t* HostOutOffset = nullptr;
+  const auto ValidateDescriptorsOnFault = [&]() noexcept -> std::uint64_t {
+    if (const int InError = CheckDescriptor(InFD); InError != 0) {
+      return ErrorResult(InError);
+    }
+    if (const int OutError = CheckDescriptor(OutFD); OutError != 0) {
+      return ErrorResult(OutError);
+    }
+    return ErrorResult(EFAULT);
+  };
   if (GuestInOffset != 0) {
     if (!CopyOffsetFromGuest(GuestInOffset, &InOffset)) {
-      return ErrorResult(EFAULT);
+      return ValidateDescriptorsOnFault();
     }
     HostInOffset = &InOffset;
   }
   if (GuestOutOffset != 0) {
     if (!CopyOffsetFromGuest(GuestOutOffset, &OutOffset)) {
-      return ErrorResult(EFAULT);
+      return ValidateDescriptorsOnFault();
     }
     HostOutOffset = &OutOffset;
   }

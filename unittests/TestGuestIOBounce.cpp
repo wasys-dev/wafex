@@ -372,5 +372,26 @@ int main() {
     assert(FastPos != std::string::npos && DirectPos != std::string::npos && FastPos < DirectPos);
   }
 
+  // 21. GuestFileTransfer.cpp defers CheckDescriptor off the copy_file_range hot path and guards offset wraparound;
+  //     GuestAIO.cpp guards UINTPTR_MAX wraparound and MinNr * sizeof(GuestAioEvent) overflow.
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const auto ReadText = [&](const char* RelPath) {
+      std::ifstream In(RepoRoot / RelPath);
+      assert(In.is_open());
+      return std::string((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    };
+    const std::string TransferSrc = ReadText("Source/Interface/HLE/GuestFileTransfer.cpp");
+    assert(TransferSrc.find("GuestAddress > UINTPTR_MAX - sizeof(*Offset)") != std::string::npos);
+    assert(TransferSrc.find("ValidateDescriptorsOnFault") != std::string::npos);
+    assert(TransferSrc.find("static_cast<std::uint64_t>(MaxNonLFS - Offset)") != std::string::npos);
+
+    const std::string AioSrc = ReadText("Source/Interface/HLE/GuestAIO.cpp");
+    assert(AioSrc.find("Size <= UINTPTR_MAX - Address") != std::string::npos);
+    assert(AioSrc.find("Size > UINTPTR_MAX - GuestAddress") != std::string::npos);
+    assert(AioSrc.find("std::numeric_limits<std::size_t>::max() / sizeof(GuestAioEvent)") != std::string::npos);
+    assert(AioSrc.find("offsetof(GuestAioIocb, Key)") != std::string::npos);
+  }
+
   return 0;
 }

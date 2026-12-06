@@ -5313,11 +5313,11 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_trend_markdown([("w305", r1), ("w306", r2)])
         self.assertIn("## Boot Profile Trend", md)
         self.assertIn(
-            "| Run | explorer_s | r2_explorer_s | win_ms | r2_win_ms | pe_win_ms | r2_pe_win_ms | hit_rate | evictions | peak_chrome_rss_mib | wineserver_ready_ms | precomp_ms | launch->first_trace | x11drv_init | desktop_create->display_settings | desktop_create->ready |",
+            "| Run | explorer_s | r2_explorer_s | win_ms | r2_win_ms | pe_win_ms | r2_pe_win_ms | r2_noop_ms | hit_rate | evictions | peak_chrome_rss_mib | wineserver_ready_ms | precomp_ms | last_hydrate_ms | launch->first_trace | x11drv_init | desktop_create->display_settings | desktop_create->ready |",
             md,
         )
-        self.assertIn("| `w305` | 160.5s | - | 9500ms | - | 6200ms | - | 0.42 | 120 | 1450.5MiB | - | - | 2200ms | - | 13000ms | 25000ms |", md)
-        self.assertIn("| `w306` | 98.2s | - | 4800ms | - | 2900ms | - | 0.875 | 0 | 980.0MiB | - | - | 900ms | 3100ms | 5400ms | 12900ms |", md)
+        self.assertIn("| `w305` | 160.5s | - | 9500ms | - | 6200ms | - | - | 0.42 | 120 | 1450.5MiB | - | - | - | 2200ms | - | 13000ms | 25000ms |", md)
+        self.assertIn("| `w306` | 98.2s | - | 4800ms | - | 2900ms | - | - | 0.875 | 0 | 980.0MiB | - | - | - | 900ms | 3100ms | 5400ms | 12900ms |", md)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             p1 = Path(tmpdir) / "w305.json"
@@ -5350,8 +5350,8 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             with contextlib.redirect_stdout(out_buf):
                 rc = mod.main(["--trend", str(p1), str(p2)])
             self.assertEqual(rc, 0)
-            self.assertIn("| `w305` | 160.5s | - | 9500ms | - | 6200ms | - | 0.42 | 120 | 1450.5MiB | - | - | 2200ms | - | 13000ms | - |", out_buf.getvalue())
-            self.assertIn("| `w306` | 98.2s | - | 4800ms | - | 2900ms | - | 0.875 | 0 | 980.0MiB | - | - | 900ms | 3100ms | 5400ms | - |", out_buf.getvalue())
+            self.assertIn("| `w305` | 160.5s | - | 9500ms | - | 6200ms | - | - | 0.42 | 120 | 1450.5MiB | - | - | - | 2200ms | - | 13000ms | - |", out_buf.getvalue())
+            self.assertIn("| `w306` | 98.2s | - | 4800ms | - | 2900ms | - | - | 0.875 | 0 | 980.0MiB | - | - | - | 900ms | 3100ms | 5400ms | - |", out_buf.getvalue())
 
     def test_trend_r1_and_r2_progression_and_optional_x11drv_init(self) -> None:
         r_multi = mod.parse_summary_json_data(
@@ -5387,7 +5387,7 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md_no_x11 = mod.format_trend_markdown([("w308", r_multi)])
         self.assertNotIn("x11drv_init", md_no_x11)
         self.assertIn(
-            "| `w308` | 140.0s | 62.5s | 8000ms | 2400ms | 5000ms | 1500ms | 0.91 | 0 | 880.0MiB | - | - | 500ms | 3000ms | - |",
+            "| `w308` | 140.0s | 62.5s | 8000ms | 2400ms | 5000ms | 1500ms | - | 0.91 | 0 | 880.0MiB | - | - | - | 500ms | 3000ms | - |",
             md_no_x11,
         )
 
@@ -5482,9 +5482,9 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertEqual(row_b["wineserver_ready_ms"], 180)
         self.assertEqual(row_b["precomp_ms"], 1246)
         md = mod.format_trend_markdown([("w306", r_a), ("w311", r_b)])
-        self.assertIn("wineserver_ready_ms | precomp_ms", md)
-        self.assertIn("| `w306` | 180.0s | - | - | - | - | - | - | - | - | 420ms | 2462ms |", md)
-        self.assertIn("| `w311` | 120.0s | - | - | - | - | - | - | - | - | 180ms | 1246ms |", md)
+        self.assertIn("wineserver_ready_ms | precomp_ms | last_hydrate_ms", md)
+        self.assertIn("| `w306` | 180.0s | - | - | - | - | - | - | - | - | - | 420ms | 2462ms | - |", md)
+        self.assertIn("| `w311` | 120.0s | - | - | - | - | - | - | - | - | - | 180ms | 1246ms | - |", md)
 
     def test_trend_optional_systray_init_mixed_old_and_new_json_summaries(self) -> None:
         import contextlib
@@ -5523,8 +5523,8 @@ class AnalyzeBootProfileTests(unittest.TestCase):
 
         md_mixed = mod.format_trend_markdown([("old", r_old), ("new", r_new)])
         self.assertIn("x11drv_init | systray_init | desktop_create->display_settings | desktop_create->ready", md_mixed)
-        self.assertIn("| `old` | 240.0s | - | - | - | - | - | - | - | - | - | - | 64995ms | - | - | - | 54990ms |", md_mixed)
-        self.assertIn("| `new` | 180.0s | - | - | - | - | - | - | - | - | - | - | 54996ms | 60000ms | 72500ms | - | 35012ms |", md_mixed)
+        self.assertIn("| `old` | 240.0s | - | - | - | - | - | - | - | - | - | - | - | - | 64995ms | - | - | - | 54990ms |", md_mixed)
+        self.assertIn("| `new` | 180.0s | - | - | - | - | - | - | - | - | - | - | - | - | 54996ms | 60000ms | 72500ms | - | 35012ms |", md_mixed)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             p_old = Path(tmpdir) / "old.json"
@@ -5540,6 +5540,34 @@ class AnalyzeBootProfileTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("systray_init", out_buf.getvalue())
             self.assertIn("72500ms", out_buf.getvalue())
+
+    def test_trend_r2_noop_ms_and_last_hydrate_ms(self) -> None:
+        r_with = mod.parse_summary_json_data(
+            {
+                "timing": {"explorer_s": 130.0},
+                "startup_split": {
+                    "noop_ms": 2800,
+                    "win_ms": 7800,
+                    "pe_win_ms": 5000,
+                    "by_round": {
+                        "round1": {"noop_ms": 2800, "win_ms": 7800, "pe_win_ms": 5000},
+                        "round2": {"noop_ms": 950, "win_ms": 2950, "pe_win_ms": 2000},
+                    },
+                },
+                "hostHydrateStats": {"precompileMs": 1246, "lastHydrateMs": 1820},
+            }
+        )
+        r_missing = mod.parse_summary_json_data({"timing": {"explorer_s": 240.0}})
+        row_with = mod.extract_trend_row("w313", r_with)
+        row_missing = mod.extract_trend_row("w292", r_missing)
+        self.assertEqual(row_with["r2_noop_ms"], 950)
+        self.assertEqual(row_with["last_hydrate_ms"], 1820)
+        self.assertIsNone(row_missing["r2_noop_ms"])
+        self.assertIsNone(row_missing["last_hydrate_ms"])
+        md = mod.format_trend_markdown([("w292", r_missing), ("w313", r_with)])
+        self.assertIn("r2_noop_ms", md)
+        self.assertIn("last_hydrate_ms", md)
+        self.assertIn("| `w313` | 130.0s | - | 7800ms | 2950ms | 5000ms | 2000ms | 950ms | - | - | - | - | 1246ms | 1820ms |", md)
 
 
 if __name__ == "__main__":
