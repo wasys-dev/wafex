@@ -2207,7 +2207,7 @@ def _upgrade_index_gpu_routing(index_text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 12288" in index_text and "Math.floor(rawMaxMods) : 12288" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 8192" in index_text and "Math.floor(rawMaxMods) : 8192" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text):
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2911,7 +2911,7 @@ def patch_compiled_index_js(index_text):
                                         if (!hydratePromise.__fexPrecompileStarted && typeof WebAssembly?.compile === "function" && rows.length > 0) {
                                             hydratePromise.__fexPrecompileStarted = true;
                                             const rawMaxPre = globalThis.__fexCodeCacheHostPrecompileMax;
-                                            const maxPre = typeof rawMaxPre === "number" && Number.isFinite(rawMaxPre) && rawMaxPre >= 0 ? Math.floor(rawMaxPre) : 12288;
+                                            const maxPre = typeof rawMaxPre === "number" && Number.isFinite(rawMaxPre) && rawMaxPre >= 0 ? Math.floor(rawMaxPre) : 8192;
                                             const gen = globalThis.__fexCodeCacheHostPrecompileGen || 0;
                                             if (maxPre > 0) {
                                                 const ranked = [];
@@ -2944,7 +2944,7 @@ def patch_compiled_index_js(index_text):
                                                         globalThis.__fexCodeCacheHostCompiledModules.set(dbName, modMap);
                                                     }
                                                     const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
-                                                    const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 12288;
+                                                    const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 8192;
                                                     for (let i = 0; i < ranked.length; i += 4) {
                                                         if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen) {
                                                             ranked.length = 0;
@@ -3102,7 +3102,7 @@ def patch_compiled_index_js(index_text):
                                 modMap.__hits = new Map();
                             const modHits = modMap.__hits;
                             const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
-                            const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 12288;
+                            const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 8192;
                             const recordMod = (hash, mod) => {
                                 if (!hash || !(mod instanceof WebAssembly.Module))
                                     return;

@@ -314,5 +314,19 @@ int main() {
     assert(IoVecSrc.find("static const long PageSize = ::sysconf(_SC_PAGESIZE);") != std::string::npos);
   }
 
+  // 18. FEXWasmGuestWrite gates pre-write fstat and IPC sync behind MayHaveSharedFileMappings(Frame).
+  {
+    const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIO.cpp");
+    assert(In.is_open());
+    const std::string GuestIOSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    const auto WritePos = GuestIOSrc.find("FEXWasmGuestWrite(");
+    assert(WritePos != std::string::npos);
+    const auto WriteBody = GuestIOSrc.substr(WritePos, 600);
+    assert(WriteBody.find("(Count != 0 && MayHaveSharedFileMappings(Frame)) && (::fstat(static_cast<int>(FD), &St) == 0)") !=
+           std::string::npos);
+    assert(WriteBody.find("HavePreStatus ? &St : nullptr") != std::string::npos);
+  }
+
   return 0;
 }

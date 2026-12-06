@@ -267,6 +267,13 @@ int main() {
     assert(FEXWasmGuestMunlock64(&Frame, std::numeric_limits<std::uint64_t>::max() - 0x100ULL, 0x200) == Err(ENOMEM));
     assert(FEXWasmGuestMlock264(&Frame, std::numeric_limits<std::uint64_t>::max() - 0x100ULL, 0x200, 1) == Err(ENOMEM));
 
+    // HasSharedFileMappingForInodeLocked returns false when only anonymous mappings exist.
+    {
+      FEXCore::CPU::WasmGuestMemoryGuard Guard;
+      assert(!AddressSpace.HasSharedFileMappingsLocked(Guard));
+      assert(!AddressSpace.HasSharedFileMappingForInodeLocked(1, 2, Guard));
+    }
+
     // set_mempolicy_home_node unaligned start with len == 0 -> EINVAL; >= GuestTaskAddressLimit with len > 0 -> ENOMEM.
     assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, 0x30001, 0, 0, 0) == Err(EINVAL));
     assert(FEXWasmGuestSetMempolicyHomeNode64(&Frame, std::uint64_t {1} << 48, 0x1000, 0, 0) == Err(ENOMEM));

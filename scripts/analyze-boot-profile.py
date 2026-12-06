@@ -795,11 +795,23 @@ def _build_explorer_stage_intervals(stage_dt_ms: dict[str, int] | None) -> list[
         return None
     ready_ms = stage_dt_ms.get("ready")
     ready_denom = int(ready_ms) if (ready_ms is not None and int(ready_ms) > 0) else None
+    if ready_denom is not None and "ready" in present:
+        ready_idx = present.index("ready")
+        filtered = [
+            st
+            for idx, st in enumerate(present)
+            if idx >= ready_idx or int(stage_dt_ms[st]) <= ready_denom
+        ]
+        present = filtered
+        if len(present) < 2:
+            return None
     out: list[dict[str, Any]] = []
     for i in range(len(present) - 1):
         prev_st = present[i]
         next_st = present[i + 1]
         delta_ms = int(stage_dt_ms[next_st]) - int(stage_dt_ms[prev_st])
+        if delta_ms < 0:
+            continue
         pct = round(100.0 * delta_ms / ready_denom, 1) if ready_denom is not None else None
         out.append(
             {
@@ -811,6 +823,36 @@ def _build_explorer_stage_intervals(stage_dt_ms: dict[str, int] | None) -> list[
             }
         )
     return out or None
+
+
+def _compute_memory_efficiency(report: dict[str, Any]) -> dict[str, Any] | None:
+    """Compute rss_mib_per_1k_entries and precompiled_modules vs peak_chrome_rss_mib."""
+    hm = report.get("host_mem") if isinstance(report.get("host_mem"), dict) else {}
+    peak_rss = hm.get("peak_chrome_rss_mib")
+    if not isinstance(peak_rss, (int, float)) or isinstance(peak_rss, bool) or peak_rss <= 0:
+        return None
+    cc_sat = report.get("code_cache_saturation") if isinstance(report.get("code_cache_saturation"), dict) else {}
+    cc_sum = report.get("code_cache_summary") if isinstance(report.get("code_cache_summary"), dict) else {}
+    ccs = report.get("codeCacheSummary") if isinstance(report.get("codeCacheSummary"), dict) else {}
+    hh = report.get("host_hydrate_stats") if isinstance(report.get("host_hydrate_stats"), dict) else {}
+
+    def _pick_num(*vals: Any) -> int | None:
+        for v in vals:
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return int(v)
+        return None
+
+    entries = _pick_num(cc_sat.get("entries"), cc_sum.get("entries"), ccs.get("entries"), hh.get("lastRowCount"))
+    precompiled = _pick_num(hh.get("precompiledModules"), cc_sum.get("precompiledModules"), ccs.get("precompiledModules"))
+    if entries is None and precompiled is None:
+        return None
+    rss_per_1k = round(float(peak_rss) / (float(entries) / 1000.0), 1) if (entries is not None and entries > 0) else None
+    return {
+        "peak_chrome_rss_mib": round(float(peak_rss), 1),
+        "entries": entries,
+        "rss_mib_per_1k_entries": rss_per_1k,
+        "precompiled_modules": precompiled,
+    }
 
 
 def _build_stage_r1_vs_r2(
@@ -4248,6 +4290,14 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
             "peak_chrome_rss_mib_delta": round(float(o_rss) - float(b_rss), 1) if rss_ok else None,
             "swap_used_mib_delta_change": round(float(o_swd) - float(b_swd), 1) if swd_ok else None,
         }
+    b_me = _compute_memory_efficiency(baseline)
+    o_me = _compute_memory_efficiency(optimized)
+    if b_me is not None or o_me is not None:
+        b_rpk = (b_me or {}).get("rss_mib_per_1k_entries")
+        o_rpk = (o_me or {}).get("rss_mib_per_1k_entries")
+        if b_rpk is not None or o_rpk is not None:
+            rows.append(metric_row("rss_mib_per_1k_entries", b_rpk, o_rpk, "MiB/1k"))
+        comp["memory_efficiency"] = {"baseline": b_me, "optimized": o_me}
     b_ws_mode = baseline.get("wineserver_mode") or (baseline.get("wineserver") or {}).get("mode")
     o_ws_mode = optimized.get("wineserver_mode") or (optimized.get("wineserver") or {}).get("mode")
     if b_ws_mode is None and (baseline.get("wineserver") or {}).get("wasm64") is not None:
@@ -6102,6 +6152,16 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(
                 f"- swap_used_trend: `{hm['first_swap_used_mib']} -> {hm['last_swap_used_mib']} MiB ({hm['swap_used_mib_delta']:+.1f} MiB)`"
             )
+    mem_eff = _compute_memory_efficiency(report)
+    if isinstance(mem_eff, dict):
+        if not report.get("host_mem"):
+            lines += ["", "### Host Memory / Swap"]
+        lines.append(
+            f"- memory_efficiency: peak_chrome_rss_mib=`{mem_eff.get('peak_chrome_rss_mib')} MiB`, "
+            f"precompiled_modules=`{mem_eff.get('precompiled_modules')}`, "
+            f"entries=`{mem_eff.get('entries')}`, "
+            f"rss_mib_per_1k_entries=`{mem_eff.get('rss_mib_per_1k_entries')}`"
+        )
     if report["sample"].get("top5"):
         lines += [
             "",
@@ -6568,6 +6628,14 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
         lines.append(
             f"- host_mem: `peak_chrome_rss_mib={b_hm_c.get('peak_chrome_rss_mib')}, swap_used_mib_delta={b_hm_c.get('swap_used_mib_delta')}` -> "
             f"`peak_chrome_rss_mib={o_hm_c.get('peak_chrome_rss_mib')}, swap_used_mib_delta={o_hm_c.get('swap_used_mib_delta')}`{hm_delta_str}"
+        )
+    me_comp = comp.get("memory_efficiency")
+    if isinstance(me_comp, dict):
+        b_me_c = me_comp.get("baseline") or {}
+        o_me_c = me_comp.get("optimized") or {}
+        lines.append(
+            f"- memory_efficiency: `peak_chrome_rss_mib={b_me_c.get('peak_chrome_rss_mib')}, precompiled_modules={b_me_c.get('precompiled_modules')}, rss_mib_per_1k_entries={b_me_c.get('rss_mib_per_1k_entries')}` -> "
+            f"`peak_chrome_rss_mib={o_me_c.get('peak_chrome_rss_mib')}, precompiled_modules={o_me_c.get('precompiled_modules')}, rss_mib_per_1k_entries={o_me_c.get('rss_mib_per_1k_entries')}`"
         )
     top3 = comp.get("slow_sys_top3")
     if isinstance(top3, list) and top3:

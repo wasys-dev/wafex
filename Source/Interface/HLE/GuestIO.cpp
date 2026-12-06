@@ -743,7 +743,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
   struct stat St {};
   const bool HavePreStatus =
-    (Frame != nullptr && Frame->WasmAddressSpace != nullptr && Count != 0) && (::fstat(static_cast<int>(FD), &St) == 0);
+    (Count != 0 && MayHaveSharedFileMappings(Frame)) && (::fstat(static_cast<int>(FD), &St) == 0);
   if (HavePreStatus && FEX::HLE::IsGuestIpcMode(St.st_mode)) {
     FEXWasmSyncSharedMappingsForIpcSend(Frame);
   }
