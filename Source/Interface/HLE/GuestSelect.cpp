@@ -177,6 +177,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestSelect(FEXCore::Core
   }
 
   if (NFDS < 0) {
+    if (GuestTimeout == 0) {
+      return ErrorResult(EINVAL);
+    }
     // Let the kernel produce EINVAL after it has started the timeout, as the
     // x86 select syscall does. This also lets pselect6 update the remaining
     // timeout on the same error path.
