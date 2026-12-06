@@ -212,6 +212,15 @@ int main() {
     // 11. GuestPoll.cpp also skips getrlimit(RLIMIT_NOFILE) on stack-buffered poll (Nfds <= PollStackFDCount).
     const std::string GuestPollSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestPoll.cpp");
     assert(GuestPollSrc.find("if (Nfds > PollStackFDCount)") != std::string::npos);
+
+    // 12. GuestEpollWait.cpp uses stack HostEventBuffer (64 events), guards HostEvents == nullptr,
+    // and avoids getrlimit/sysconf/std::vector.
+    const std::string EpollSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestEpollWait.cpp");
+    assert(EpollSrc.find("kGuestEpollStackEventCount") != std::string::npos);
+    assert(EpollSrc.find("if (HostEvents == nullptr)") != std::string::npos);
+    assert(EpollSrc.find("getrlimit") == std::string::npos);
+    assert(EpollSrc.find("sysconf") == std::string::npos);
+    assert(EpollSrc.find("std::vector") == std::string::npos);
   }
 
   (void)::close(PipeFds[0]);
