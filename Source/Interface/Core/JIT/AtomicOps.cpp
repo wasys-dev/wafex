@@ -95,7 +95,7 @@ void LoweringContext::Op_Atomic(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   default: Require(false, "Wasm64 does not lower atomic IR opcode {}", IR::GetName(IROp->Op)); return;
   }
 
-  const uint32_t Width = RequireIntegerBitWidth(IROp->Size);
+  const uint32_t Width = ScalarSize(IROp->Size) * 8;
   const uint64_t Mask = LowBitsMask(Width);
   const auto EmitOperand = [&](IR::OrderedNodeWrapper Operand) {
     EmitValue(Function, IR, Operand, GuestEntry);

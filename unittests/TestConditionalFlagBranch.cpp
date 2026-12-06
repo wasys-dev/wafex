@@ -584,7 +584,8 @@ void TestJitAtomicAndBranchGuards() {
   };
 
   const std::string AtomicSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/AtomicOps.cpp");
-  assert(AtomicSrc.find("RequireIntegerBitWidth(IROp->Size)") != std::string::npos);
+  // Scalar atomics support 8/16/32/64-bit widths via ScalarSize -> EmitGuestMemoryAtomic.
+  assert(AtomicSrc.find("ScalarSize(IROp->Size) * 8") != std::string::npos);
 
   const std::string AtomicPairSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/AtomicPairOps.cpp");
   assert(AtomicPairSrc.find("IROp->Size == IR::OpSize::i32Bit || IROp->Size == IR::OpSize::i64Bit") != std::string::npos);
