@@ -4171,6 +4171,31 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         md = mod.format_compare_markdown(comp)
         self.assertIn("- wow64_d3d_stage: `d3d9(create_swapchain=10000ms, draw=15000ms, present=18500ms); d3d11(create_swapchain=20000ms, draw=27000ms, present=31000ms)` -> `d3d9(create_swapchain=4000ms, draw=6000ms, present=7000ms); d3d11(create_swapchain=8000ms, draw=11000ms, present=12500ms)`", md)
 
+    def test_sample_hotspots_and_slow_sys_top5_pct_share_columns(self):
+        rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "[fex-slow-sys] tid=10 sys=0 ms=750 mod=libc.so.6",
+                    "[fex-slow-sys] tid=10 sys=202 ms=250 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=1000 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=1000 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=1000 mod=ntdll.so",
+                    "[fex-sample] tid=10 dt_ms=1000 mod=win32u.so",
+                ]
+            )
+        )
+        md = mod.format_markdown_report(rep)
+        self.assertIn("| sys | ms | count | max_ms | pct% |", md)
+        self.assertIn("| 0 | 750 | 1 | 750 | 75.0% |", md)
+        self.assertIn("| 202 | 250 | 1 | 250 | 25.0% |", md)
+        self.assertIn("| module | hits | dt_ms | pct% |", md)
+        self.assertIn("| `ntdll.so` | 3 | 3000 | 75.0% |", md)
+        self.assertIn("| `win32u.so` | 1 | 1000 | 25.0% |", md)
+
+        empty_md = mod.format_markdown_report(mod.parse_boot_log_text(""))
+        self.assertIn("| - | 0 | 0 | 0 | 0.0% |", empty_md)
+        self.assertIn("| (none) | 0 | 0 | 0.0% |", empty_md)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -421,6 +421,7 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             summary = json.loads(res.stdout)
             self.assertTrue(summary["fastWineX11"])
             self.assertTrue(summary["appTraceSpin"])
+            self.assertIn("/etc/fex-trace-spin", summary["plannedWrites"])
             cat_res = subprocess.run(
                 ["debugfs", "-R", "cat /usr/local/bin/wine-x11-run", str(out_img)],
                 check=True,
@@ -428,6 +429,13 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
                 text=True,
             )
             self.assertIn('case "${1:-}" in *explorer.exe*) export FEX_WASM_TRACE_SPIN=0 ;; *) export FEX_WASM_TRACE_SPIN=1 ;; esac', cat_res.stdout)
+            cat_spin = subprocess.run(
+                ["debugfs", "-R", "cat /etc/fex-trace-spin", str(out_img)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cat_spin.stdout, "1\n")
 
     def test_wow64_probe_d3d11_draw_include_wow64_fast_boot_stages_dxvk_x32_and_vulkan(self) -> None:
         import io

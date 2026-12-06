@@ -88,5 +88,13 @@ int main() {
   assert(Cache.Lookup(0x602000, E3) == 302);
   assert(Cache.Lookup(0x603000, E3) == 303);
 
+  // Compat32-tagged keys (bit 63 set) stay isolated from 64-bit keys at identical low RIPs.
+  const uint64_t Rip32Key = 0x00401000ULL | (1ULL << 63);
+  const uint64_t Rip64Key = 0x00401000ULL;
+  Cache.Insert(Rip32Key, 401, E3, E3);
+  Cache.Insert(Rip64Key, 402, E3, E3);
+  assert(Cache.Lookup(Rip32Key, E3) == 401);
+  assert(Cache.Lookup(Rip64Key, E3) == 402);
+
   return 0;
 }

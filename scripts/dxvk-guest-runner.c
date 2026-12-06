@@ -1186,6 +1186,8 @@ int main(void) {
   scrub_stale_tmp_sockets();
 
   const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG") || env_flag_enabled("DXVK_GUEST_RUNNER_DEBUG");
+  const int trace_spin_mode =
+      (debug_mode || env_flag_enabled("FEX_WASM_TRACE_SPIN") || access("/etc/fex-trace-spin", F_OK) == 0);
   const char* caller_winedebug = getenv("WINEDEBUG");
   const int has_caller_winedebug = (caller_winedebug && *caller_winedebug && strcmp(caller_winedebug, "-all") != 0);
   const int base_timeout_sec = parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 960);
@@ -1390,6 +1392,11 @@ int main(void) {
     close(exp_pipe[1]);
     setenv("DISPLAY", ":0", 1);
     unsetenv("WAYLAND_DISPLAY");
+    if (trace_spin_mode) {
+      setenv("FEX_WASM_TRACE_SPIN", "1", 1);
+    } else {
+      setenv("FEX_WASM_TRACE_SPIN", "0", 0);
+    }
     setenv("WINEDEBUG", debug_mode ? "err+all,warn+x11drv,trace+explorer" : "-all,trace+explorer", 1);
     exec_wine_pe("C:\\windows\\system32\\explorer.exe", "/desktop", 1);
   }
@@ -1622,7 +1629,7 @@ int main(void) {
         close(sp_pipe[1]);
         setenv("DISPLAY", ":0", 1);
         unsetenv("WAYLAND_DISPLAY");
-        if (debug_mode) {
+        if (trace_spin_mode) {
           setenv("FEX_WASM_TRACE_SPIN", "1", 1);
         } else {
           setenv("FEX_WASM_TRACE_SPIN", "0", 0);
@@ -1637,10 +1644,10 @@ int main(void) {
       int sp_exited = 0;
       int sp_status = -1;
       long long t_first_msg_ms = -1;
-      const int trace_split_verbose = (debug_mode || env_flag_enabled("FEX_WASM_TRACE_SPIN"));
+      const int trace_split_verbose = trace_spin_mode;
       const int split_sample_interval = trace_split_verbose ? 30 : 45;
       int next_split_sample = split_sample_interval;
-      const int trace_split_proc = (step == 1);
+      const int trace_split_proc = (step == 1 || trace_spin_mode);
 
       for (;;) {
         stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
@@ -1758,7 +1765,7 @@ int main(void) {
     close(app_pipe[1]);
     setenv("DISPLAY", ":0", 1);
     unsetenv("WAYLAND_DISPLAY");
-    if (debug_mode) {
+    if (trace_spin_mode) {
       setenv("FEX_WASM_TRACE_SPIN", "1", 1);
     } else {
       setenv("FEX_WASM_TRACE_SPIN", "0", 0);
