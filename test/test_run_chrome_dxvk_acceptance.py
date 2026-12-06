@@ -3045,6 +3045,30 @@ class RunChromeDxvkAcceptanceTests(unittest.TestCase):
         self.assertIn("pe_win_ms=6000", table_1r)
         self.assertNotIn("noop_ms=4000->", table_1r)
 
+    def test_explorer_stage_order_places_systray_init_between_work_area_and_desktop_loop(self) -> None:
+        self.assertIn("systray_init", MOD.EXPLORER_STAGE_ORDER)
+        idx_work = MOD.EXPLORER_STAGE_ORDER.index("work_area")
+        idx_systray = MOD.EXPLORER_STAGE_ORDER.index("systray_init")
+        idx_loop = MOD.EXPLORER_STAGE_ORDER.index("desktop_loop")
+        self.assertLess(idx_work, idx_systray)
+        self.assertLess(idx_systray, idx_loop)
+
+        # Out-of-order input with systray_init is normalized, and output without systray_init is unchanged
+        with_systray = MOD.extract_explorer_stages(
+            "EXPLORER_STAGE=desktop_loop dt_ms=120000\n"
+            "EXPLORER_STAGE=systray_init dt_ms=95000\n"
+            "EXPLORER_STAGE=work_area dt_ms=72000\n"
+        )
+        self.assertEqual(list((with_systray or {}).keys()), ["work_area", "systray_init", "desktop_loop"])
+        self.assertEqual(with_systray, {"work_area": 72000, "systray_init": 95000, "desktop_loop": 120000})
+
+        without_systray = MOD.extract_explorer_stages(
+            "EXPLORER_STAGE=desktop_loop dt_ms=120000\n"
+            "EXPLORER_STAGE=work_area dt_ms=72000\n"
+        )
+        self.assertEqual(list((without_systray or {}).keys()), ["work_area", "desktop_loop"])
+        self.assertNotIn("systray_init", without_systray or {})
+
 
 if __name__ == "__main__":
     unittest.main()

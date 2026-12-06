@@ -3184,6 +3184,7 @@ EXPLORER_STAGE_ORDER = (
     "rpcss",
     "display_settings",
     "work_area",
+    "systray_init",
     "desktop_loop",
     "ready",
 )
