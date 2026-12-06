@@ -588,6 +588,21 @@ int main() {
 
     assert(ExecSrc.find("OriginalFD < 0") != std::string::npos);
     assert(ExecSrc.find("Handler == nullptr || Handler->GetCodeLoader() == nullptr") != std::string::npos);
+
+    // 25. GuestCloneArguments, GuestCPUQuery, and GuestCapabilities enforce null/wraparound guards and errno hygiene.
+    const std::string CloneArgsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestCloneArguments.cpp");
+    assert(CloneArgsSrc.find("GuestAddress != 0 && GuestAddress <= TaskMaximum && Size <= TaskMaximum - GuestAddress") !=
+           std::string::npos);
+    assert(CloneArgsSrc.find("sysconf") == std::string::npos);
+
+    const std::string CpuQuerySrc = ReadFileStr(Root + "Source/Interface/HLE/GuestCPUQuery.cpp");
+    assert(CpuQuerySrc.find("Address == 0 || Address > MaxAddress || sizeof(*Value) > MaxAddress - Address") != std::string::npos);
+    assert(CpuQuerySrc.find("sysconf") == std::string::npos);
+
+    const std::string CapsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestCapabilities.cpp");
+    assert(CapsSrc.find("ValidateGuestBuffer") != std::string::npos);
+    assert(CapsSrc.find("errno = 0;") != std::string::npos);
+    assert(CapsSrc.find("sysconf") == std::string::npos);
   }
 
   // 20. GuestMiscSyscalls null-frame / flag-mask boundary checks.

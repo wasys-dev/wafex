@@ -365,12 +365,29 @@ export function createGpuDisplayPresenter(options = {}) {
     if (pixels.byteLength < expectedBytes) {
       return false;
     }
-    const uploadPixels =
-      pixels.BYTES_PER_ELEMENT > 1
-        ? new Uint8Array(pixels.buffer, pixels.byteOffset, expectedBytes)
-        : pixels.byteLength > expectedBytes
-          ? pixels.subarray(0, expectedBytes)
-          : pixels;
+    let uploadPixels;
+    if (pixels.BYTES_PER_ELEMENT > 1) {
+      if (
+        surf.uploadSrcBuffer === pixels.buffer &&
+        surf.uploadSrcOffset === pixels.byteOffset &&
+        surf.uploadSrcLen >= expectedBytes &&
+        surf.uploadSrcU8
+      ) {
+        uploadPixels =
+          surf.uploadSrcU8.byteLength === expectedBytes
+            ? surf.uploadSrcU8
+            : surf.uploadSrcU8.subarray(0, expectedBytes);
+      } else {
+        uploadPixels = new Uint8Array(pixels.buffer, pixels.byteOffset, expectedBytes);
+        surf.uploadSrcBuffer = pixels.buffer;
+        surf.uploadSrcOffset = pixels.byteOffset;
+        surf.uploadSrcLen = expectedBytes;
+        surf.uploadSrcU8 = uploadPixels;
+      }
+    } else {
+      uploadPixels =
+        pixels.byteLength > expectedBytes ? pixels.subarray(0, expectedBytes) : pixels;
+    }
     ensureCanvasSize(surf.width, surf.height);
     if (backend === "webgl2" && gl && surf.texture) {
       if (contextLost || gl.isContextLost?.()) {
@@ -478,6 +495,10 @@ export function createGpuDisplayPresenter(options = {}) {
       surf.texture = null;
       surf.cachedImageData = null;
       surf.cachedImageMap?.clear();
+      surf.uploadSrcBuffer = null;
+      surf.uploadSrcOffset = -1;
+      surf.uploadSrcLen = -1;
+      surf.uploadSrcU8 = null;
       surf.cachedImageMap = null;
       surfaces.delete(handle);
     }

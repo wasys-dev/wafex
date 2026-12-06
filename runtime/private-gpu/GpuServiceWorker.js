@@ -661,6 +661,8 @@ void ensureInitialized();
 let ctrlViewCache = new WeakMap();
 let lastCtrlSab = null;
 let lastCtrlView = null;
+let lastPortCtrlPort = null;
+let lastPortCtrlSab = null;
 
 function getCtrlView(sab) {
   if (sab === lastCtrlSab && lastCtrlView !== null) {
@@ -689,13 +691,15 @@ function isValidCtrlBuffer(ctrl) {
 function handleRpc(bridge, req, port) {
   if (!req || !isValidCtrlBuffer(req.ctrl)) return;
   const ctrl = getCtrlView(req.ctrl);
-  if (port) {
+  if (port && (port !== lastPortCtrlPort || req.ctrl !== lastPortCtrlSab)) {
     let sabs = portCtrlSabs.get(port);
     if (!sabs) {
       sabs = new Set();
       portCtrlSabs.set(port, sabs);
     }
     sabs.add(req.ctrl);
+    lastPortCtrlPort = port;
+    lastPortCtrlSab = req.ctrl;
   }
   let rc = -22;
   try {
@@ -754,7 +758,11 @@ function handleRpc(bridge, req, port) {
               return;
             }
             if (result instanceof Uint8Array && port) {
-              const copy = result.slice();
+              const isExactNonSab =
+                !(typeof SharedArrayBuffer === "function" && result.buffer instanceof SharedArrayBuffer) &&
+                result.byteOffset === 0 &&
+                result.byteLength === result.buffer.byteLength;
+              const copy = isExactNonSab ? result : result.slice();
               port.postMessage({ type: "buffer_readback_done", id: req.id, data: copy }, [copy.buffer]);
               notifyCtrl(ctrl, copy.byteLength);
               return;
@@ -853,6 +861,8 @@ function cleanupActiveBridge() {
   attachedPorts.clear();
   portContexts.clear();
   portCtrlSabs.clear();
+  lastPortCtrlPort = null;
+  lastPortCtrlSab = null;
   ctrlViewCache = new WeakMap();
   lastCtrlSab = null;
   lastCtrlView = null;

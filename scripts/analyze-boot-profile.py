@@ -6971,8 +6971,6 @@ def format_trend_markdown(labeled_reports: Any) -> str:
     rows = [extract_trend_row(str(label), report if isinstance(report, dict) else {}) for label, report in pairs]
     has_x11drv_init = any(r.get("x11drv_init") is not None for r in rows)
     has_systray_init = any(r.get("systray_init") is not None for r in rows)
-    has_launch_to_first_trace_ms = any(r.get("launch_to_first_trace_ms") is not None for r in rows)
-    has_desktop_to_display_ms = any(r.get("desktop_to_display_ms") is not None for r in rows)
 
     headers = [
         "Run",
@@ -7005,10 +7003,6 @@ def format_trend_markdown(labeled_reports: Any) -> str:
             "r2_chrome_rss_mib",
         ]
     )
-    if has_launch_to_first_trace_ms:
-        headers.append("launch_to_first_trace_ms")
-    if has_desktop_to_display_ms:
-        headers.append("desktop_to_display_ms")
 
     lines = [
         "## Boot Profile Trend",
@@ -7059,10 +7053,6 @@ def format_trend_markdown(labeled_reports: Any) -> str:
                 "-" if row["r2_chrome_rss_mib"] is None else f"{float(row['r2_chrome_rss_mib']):.1f}MiB",
             ]
         )
-        if has_launch_to_first_trace_ms:
-            cells.append(_fmt_ms(row["launch_to_first_trace_ms"]))
-        if has_desktop_to_display_ms:
-            cells.append(_fmt_ms(row["desktop_to_display_ms"]))
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 

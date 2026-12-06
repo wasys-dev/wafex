@@ -55,6 +55,7 @@ static_assert(FIGETBSZ == 0x00000002);
 
 constexpr std::size_t FiemapHeaderSize = sizeof(FiemapHeaderWire);
 constexpr std::size_t FiemapExtentSize = sizeof(struct fiemap_extent);
+constexpr std::size_t StackFiemapBufferSize = 1024;
 constexpr std::uint32_t MaxFiemapExtents = std::numeric_limits<std::uint32_t>::max() / FiemapExtentSize;
 constexpr std::uint32_t OutputMarker = std::numeric_limits<std::uint32_t>::max();
 
@@ -67,12 +68,18 @@ std::uint64_t HostIoctlError() noexcept {
   return ErrorResult(Error != 0 ? Error : EIO);
 }
 
-const void* GuestPointer(std::uint64_t Address) noexcept {
-  return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address));
+bool IsValidGuestRange(std::uint64_t Address, std::size_t Size) noexcept {
+  return Size == 0 || (Address != 0 && Address <= UINTPTR_MAX - Size);
 }
 
-void* GuestWritablePointer(std::uint64_t Address) noexcept {
-  return reinterpret_cast<void*>(static_cast<std::uintptr_t>(Address));
+bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  return IsValidGuestRange(GuestAddress, Size) &&
+         FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestAddress)), Size) == 0;
+}
+
+bool CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t Size) noexcept {
+  return IsValidGuestRange(GuestAddress, Size) &&
+         FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
 }
 
 std::uint64_t RunFileIoctl(std::uint32_t FD, std::uint32_t Command, const void* Buffer) noexcept {
@@ -88,7 +95,7 @@ std::uint64_t GuestFiemap(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   FiemapHeaderWire InputHeader {};
-  if (FEXWasmCopyFromUser(&InputHeader, GuestPointer(GuestArgument), sizeof(InputHeader)) != 0) {
+  if (!CopyFromGuest(&InputHeader, GuestArgument, sizeof(InputHeader))) {
     // ioctl first checks fd/security and whether the inode implements fiemap;
     // preserve those errors before the header's copy_from_user fault.
     return RunFileIoctl(FD, Command, reinterpret_cast<const void*>(std::numeric_limits<std::uintptr_t>::max()));
@@ -104,20 +111,28 @@ std::uint64_t GuestFiemap(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
     BufferSize += Count * FiemapExtentSize;
   }
 
-  std::unique_ptr<std::byte[]> Buffer {new (std::nothrow) std::byte[BufferSize]};
-  if (!Buffer) {
-    // Do not run a second FIEMAP with different extent_count just to probe
-    // errors: this query can synchronize data and filesystem implementations
-    // may treat a count-only request differently.
-    return ErrorResult(ENOMEM);
+  std::array<std::byte, StackFiemapBufferSize> StackBuffer {};
+  std::unique_ptr<std::byte[]> HeapBuffer;
+  std::byte* Buffer = nullptr;
+  if (BufferSize <= StackBuffer.size()) {
+    Buffer = StackBuffer.data();
+  } else {
+    HeapBuffer.reset(new (std::nothrow) std::byte[BufferSize]);
+    if (!HeapBuffer) {
+      // Do not run a second FIEMAP with different extent_count just to probe
+      // errors: this query can synchronize data and filesystem implementations
+      // may treat a count-only request differently.
+      return ErrorResult(ENOMEM);
+    }
+    std::fill_n(HeapBuffer.get(), BufferSize, std::byte {});
+    Buffer = HeapBuffer.get();
   }
-  std::fill_n(Buffer.get(), BufferSize, std::byte {});
   InputHeader.MappedExtents = OutputMarker;
-  std::memcpy(Buffer.get(), &InputHeader, sizeof(InputHeader));
+  std::memcpy(Buffer, &InputHeader, sizeof(InputHeader));
 
-  const std::uint64_t Result = RunFileIoctl(FD, Command, Buffer.get());
+  const std::uint64_t Result = RunFileIoctl(FD, Command, Buffer);
   FiemapHeaderWire OutputHeader {};
-  std::memcpy(&OutputHeader, Buffer.get(), sizeof(OutputHeader));
+  std::memcpy(&OutputHeader, Buffer, sizeof(OutputHeader));
 
   // FD/security/i_op failures and ioctl_fiemap's oversized-count check return
   // before copyback. In those cases the guest header and extent array stay
@@ -133,12 +148,13 @@ std::uint64_t GuestFiemap(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
       InvalidMappedCount = true;
     } else if (OutputHeader.MappedExtents != 0) {
       const std::size_t ExtentBytes = static_cast<std::size_t>(OutputHeader.MappedExtents) * FiemapExtentSize;
-      if (GuestArgument > std::numeric_limits<std::uint64_t>::max() - FiemapHeaderSize) {
+      if (GuestArgument > std::numeric_limits<std::uint64_t>::max() - FiemapHeaderSize ||
+          !IsValidGuestRange(GuestArgument + FiemapHeaderSize, ExtentBytes)) {
         OutputHeader.MappedExtents = 0;
         CopyFailed = true;
       } else {
         const std::size_t Remaining = FEXWasmCopyToUserPartial(
-          reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument + FiemapHeaderSize)), Buffer.get() + FiemapHeaderSize, ExtentBytes);
+          reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument + FiemapHeaderSize)), Buffer + FiemapHeaderSize, ExtentBytes);
         if (Remaining != 0) {
           const std::size_t CopiedBytes = Remaining < ExtentBytes ? ExtentBytes - Remaining : 0;
           // Linux increments fm_mapped_extents only after an entire 56-byte
@@ -152,7 +168,7 @@ std::uint64_t GuestFiemap(FEXCore::Core::CpuStateFrame* Frame, std::uint32_t FD,
   }
 
   // ioctl_fiemap copies the header even after a filesystem callback error.
-  if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &OutputHeader, sizeof(OutputHeader)) != 0) {
+  if (!CopyToGuest(GuestArgument, &OutputHeader, sizeof(OutputHeader))) {
     CopyFailed = true;
   }
 
@@ -174,7 +190,7 @@ std::uint64_t GuestFileBlockInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint3
 
   if (Command == FIBMAP) {
     std::int32_t Block {};
-    const bool InputFault = FEXWasmCopyFromUser(&Block, GuestPointer(GuestArgument), sizeof(Block)) != 0;
+    const bool InputFault = !CopyFromGuest(&Block, GuestArgument, sizeof(Block));
     const std::int32_t RequestedBlock = Block;
     const void* HostArgument = InputFault
                                  ? reinterpret_cast<const void*>(std::numeric_limits<std::uintptr_t>::max())
@@ -197,7 +213,7 @@ std::uint64_t GuestFileBlockInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint3
                                  Result == ErrorResult(EBADF) || Result == ErrorResult(ENOTTY);
     const bool HasOutput = static_cast<std::int64_t>(Result) >= 0 || Result == ErrorResult(ERANGE) ||
                            Block != RequestedBlock || (RequestedBlock == 0 && !BeforeBmapError);
-    if (HasOutput && FEXWasmCopyToUser(GuestWritablePointer(GuestArgument), &Block, sizeof(Block)) != 0) {
+    if (HasOutput && !CopyToGuest(GuestArgument, &Block, sizeof(Block))) {
       return ErrorResult(EFAULT);
     }
     return Result;
@@ -211,7 +227,7 @@ std::uint64_t GuestFileBlockInfo(FEXCore::Core::CpuStateFrame* Frame, std::uint3
     if (static_cast<std::int64_t>(Result) < 0) {
       return Result;
     }
-    if (FEXWasmCopyToUser(GuestWritablePointer(GuestArgument), &BlockSize, sizeof(BlockSize)) != 0) {
+    if (!CopyToGuest(GuestArgument, &BlockSize, sizeof(BlockSize))) {
       return ErrorResult(EFAULT);
     }
     return Result;

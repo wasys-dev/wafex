@@ -273,6 +273,18 @@ int main() {
     const std::string RandSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestRandom.cpp");
     assert(RandSrc.find("errno = 0;") != std::string::npos);
     assert(RandSrc.find("Address == 0 || Address > std::numeric_limits<std::uintptr_t>::max()") != std::string::npos);
+
+    // 17. GuestFilePosition.cpp, GuestFileAttributes.cpp, and GuestFileExtents.cpp guard null/FD < 0/wraparound
+    // and use stack buffer for small FIEMAP queries.
+    assert(PosSrc.find("if (HostFD < 0) {\n    return ErrorResult(EBADF);\n  }") != std::string::npos);
+    assert(PosSrc.find("GuestResult == 0 ||") != std::string::npos);
+
+    const std::string AttrSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileAttributes.cpp");
+    assert(AttrSrc.find("if (Frame == nullptr || GuestPath == 0)") != std::string::npos);
+
+    const std::string ExtSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFileExtents.cpp");
+    assert(ExtSrc.find("StackFiemapBufferSize") != std::string::npos);
+    assert(ExtSrc.find("IsValidGuestRange") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

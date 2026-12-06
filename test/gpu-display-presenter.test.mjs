@@ -766,3 +766,22 @@ test("GpuDisplayPresenter deletes partial textures on texImage2D failure, multi-
   presenter.destroy();
   assert.deepEqual(deletedTextures, [3, 5, 4, 6, 7]);
 });
+
+test("GpuDisplayPresenter reuses uploadSrcU8 view across repeated Uint32Array presents and clears on destroy", () => {
+  const uploaded = [];
+  const gl = makeMockWebGL2Context();
+  gl.texSubImage2D = (_t, _l, _x, _y, _w, _h, _f, _type, pixels) => uploaded.push(pixels);
+  const canvas = { width: 4, height: 4, getContext: (k) => (k === "webgl2" ? gl : null) };
+  const presenter = createGpuDisplayPresenter({ canvas });
+  assert.equal(presenter.disp_surface_create(1, 4, 4), true);
+
+  const u32 = new Uint32Array(16);
+  u32.fill(0xff112233);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 4, 4, u32), true);
+  assert.equal(presenter.disp_surface_present(1, 0, 0, 4, 4, u32), true);
+  assert.equal(uploaded.length, 2);
+  // Second present with same Uint32Array buffer/offset/size reuses the exact Uint8Array view
+  assert.equal(uploaded[1], uploaded[0]);
+
+  presenter.destroy();
+});

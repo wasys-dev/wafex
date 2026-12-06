@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -55,11 +56,22 @@ unsigned DataWordCount(uint32_t Version) noexcept {
   }
 }
 
+bool ValidateGuestBuffer(uint64_t GuestAddress, size_t Size) noexcept {
+  constexpr uint64_t MaxAddress = static_cast<uint64_t>(std::numeric_limits<uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
+
 bool CopyFromGuest(uint64_t GuestAddress, void* Destination, size_t Size) noexcept {
+  if (!ValidateGuestBuffer(GuestAddress, Size)) {
+    return false;
+  }
   return FEXWasmCopyFromUser(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
 }
 
 bool CopyToGuest(uint64_t GuestAddress, const void* Source, size_t Size) noexcept {
+  if (!ValidateGuestBuffer(GuestAddress, Size)) {
+    return false;
+  }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Source, Size) == 0;
 }
 
@@ -120,6 +132,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapget64(FEXCore::Core::C
 
   CapabilityHeader Header {Version, PID};
   std::array<CapabilityData, 2> Data {};
+  errno = 0;
   const long Result = FEXWasm::HostSyscall(SYS_capget, static_cast<long>(reinterpret_cast<uintptr_t>(&Header)),
                                           static_cast<long>(reinterpret_cast<uintptr_t>(Data.data())));
   if (Result == -1) {
@@ -154,6 +167,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapset64(FEXCore::Core::C
     return ErrorResult(EFAULT);
   }
   if (PID != 0) {
+    errno = 0;
     const long CurrentPID = FEXWasm::HostSyscall(SYS_getpid);
     if (CurrentPID == -1) {
       return CaptureSyscallError();
@@ -170,6 +184,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestCapset64(FEXCore::Core::C
   }
 
   CapabilityHeader Header {Version, PID};
+  errno = 0;
   const long Result = FEXWasm::HostSyscall(SYS_capset, static_cast<long>(reinterpret_cast<uintptr_t>(&Header)),
                                           static_cast<long>(reinterpret_cast<uintptr_t>(Data.data())));
   if (Result == -1) {

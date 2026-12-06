@@ -27,7 +27,7 @@ std::uint64_t HostResult(long Result) noexcept {
 template<typename Operation>
 std::uint64_t WithGuestPath(FEXCore::Core::CpuStateFrame* Frame, std::int32_t DirFD, std::uint64_t GuestPath,
                             Operation&& HostOperation) {
-  if (Frame == nullptr) {
+  if (Frame == nullptr || GuestPath == 0) {
     return ErrorResult(EFAULT);
   }
 
