@@ -98,7 +98,7 @@ void LoweringContext::Op_ConditionalSelect(IR::Ref CodeNode, const IR::IROp_Head
   }
   (void)RequireIntegerBitWidth(IROp->Size);
 
-  if (Select->Cond == IR::CondClass::AL) {
+  if (Select->Cond == IR::CondClass::AL || IsSameOperand(Select->TrueVal, Select->FalseVal)) {
     EmitValue(Function, IR, Select->TrueVal, GuestEntry);
   } else {
     // The non-NZCV condition helper consumes only these comparison fields.

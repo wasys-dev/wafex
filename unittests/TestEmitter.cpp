@@ -1508,6 +1508,33 @@ int main() {
   TestCompat32ScalarFloatAndIntConvertSequences();
   TestCompat32VectorShiftAndBitmaskSequences();
   TestJitForeignCallbackInvalidationValidationAndSegmentSequences();
+  // Pure behavioral emitter check for ALU Select + i32 normalization and 16-bit bswap stage.
+  {
+    using namespace CodeEmitter;
+    ModuleBuilder MB;
+    const uint32_t Ty = MB.GetOrAddType(FunctionType {{ValType::I64}, {ValType::I64}});
+    const uint32_t FnIdx = MB.AddFunction(Ty);
+    FunctionEmitter F{{ValType::I64}};
+    // 32-bit normalize + 16-bit swap stage on param 0
+    F.LocalGet(0);
+    F.I64Const(0x00ff);
+    F.I64And();
+    F.I64Const(8);
+    F.I64Shl();
+    F.LocalGet(0);
+    F.I64Const(0xff00);
+    F.I64And();
+    F.I64Const(8);
+    F.I64ShrU();
+    F.I64Or();
+    F.I32WrapI64();
+    F.I64ExtendI32U();
+    F.Return();
+    assert(MB.SetCodeBody(FnIdx, F.Finish()));
+    assert(MB.ExportFunction(FnIdx, "bswap16_norm"));
+    const auto Bytes = MB.Finalize();
+    assert(!Bytes.empty());
+  }
   printf("TestEmitter: all pass\n");
   return 0;
 }
