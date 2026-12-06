@@ -243,6 +243,19 @@ int main() {
   CHECK(fex_XCreateSimpleWindow(dpy2, 0, 0, 0, 65536u, 65536u, 0, 0, 0) == 0);
   CHECK(fex_XCreateSimpleWindow(dpy2, 0, 0, 0, 0x20000000u, 1u, 0, 0, 0) == 0);
   CHECK(fex_XResizeWindow(dpy2, 1, 65536u, 65536u) == 0);
+  // Overflow / negative-coord guards on XPutImage and XFillRectangle.
+  Window w2 = fex_XCreateSimpleWindow(dpy2, 0, 0, 0, 16, 16, 0, 0, 0);
+  CHECK(w2 != 0);
+  uint32_t img_px[16] = {};
+  XImage img2{};
+  img2.width = 4;
+  img2.height = 4;
+  img2.bytes_per_line = 16;
+  img2.data = reinterpret_cast<char*>(img_px);
+  CHECK(fex_XPutImage(dpy2, w2, nullptr, &img2, -1, 0, 0, 0, 4, 4) == 0);
+  CHECK(fex_XPutImage(dpy2, w2, nullptr, &img2, 0, 0, 0, 0, 0x80000004u, 4) == 0);
+  CHECK(fex_XFillRectangle(dpy2, w2, nullptr, 0x7FFFFFF0, 0, 32u, 4u) == 0);
+  fex_XDestroyWindow(dpy2, w2);
   fex_XCloseDisplay(dpy2);
 
   return 0;

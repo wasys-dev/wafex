@@ -167,7 +167,7 @@ void ClosePcmStream(snd_pcm_t* pcm) {
 }
 
 bool EnsurePcmStreamOpen(snd_pcm_t* pcm) {
-  if (!pcm) return false;
+  if (!pcm || pcm->channels == 0 || pcm->channels > 1024u || pcm->rate == 0) return false;
   if (pcm->stream_handle > 0) return true;
   uint32_t sample_bytes = 2u;
   const uint32_t fex_fmt = FormatToFexAudio(pcm->format, &sample_bytes);
@@ -371,7 +371,7 @@ int snd_pcm_hw_params_set_format(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, sn
 
 int snd_pcm_hw_params_set_channels(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int val) {
   (void)pcm;
-  if (!params || val == 0) return -EINVAL;
+  if (!params || val == 0 || val > 1024u) return -EINVAL;
   params->channels = val;
   return 0;
 }
