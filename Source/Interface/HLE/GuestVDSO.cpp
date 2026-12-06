@@ -179,7 +179,8 @@ bool FEXWasmInitializeGuestBytes(FEXCore::Core::CpuStateFrame* Frame, std::uint6
   if (Length == 0) {
     return true;
   }
-  if (Frame == nullptr || Frame->WasmAddressSpace == nullptr || Source == nullptr) {
+  if (Frame == nullptr || Frame->WasmAddressSpace == nullptr || Source == nullptr || GuestAddress == 0 ||
+      Length > std::numeric_limits<std::uint64_t>::max() - GuestAddress) {
     return false;
   }
 
@@ -194,7 +195,9 @@ bool FEXWasmInitializeGuestBytes(FEXCore::Core::CpuStateFrame* Frame, std::uint6
     const std::uint64_t Remaining = static_cast<std::uint64_t>(Length) - Offset;
     const auto Translation = AddressSpace->TranslateLocked(GuestAddress + Offset, Remaining, WasmGuestAddressSpace::Write, Guard);
     if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 || Translation.Length > Remaining ||
-        Translation.HostAddress > std::numeric_limits<std::uintptr_t>::max() || Translation.Length > std::numeric_limits<std::size_t>::max() ||
+        Translation.HostAddress == 0 || Translation.HostAddress > std::numeric_limits<std::uintptr_t>::max() ||
+        Translation.Length > std::numeric_limits<std::size_t>::max() ||
+        Translation.Length > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(Translation.HostAddress) ||
         FEXWasmValidateUserRange(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Translation.HostAddress)),
                                  static_cast<std::size_t>(Translation.Length)) != 0) {
       return false;
