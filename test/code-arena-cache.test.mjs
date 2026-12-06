@@ -876,7 +876,7 @@ test("build-private-code-arena-runtime.py wires shared PersistentCodeCache into 
     "utf8",
   );
   assert.match(builderPy, /import\s*\{\s*createPersistentCodeCache\s*\}\s*from\s*"\.\/private-code-arena\/PersistentCodeCache\.js"/);
-  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*24576,\s*maxTotalBytes:\s*192 \* 1024 \* 1024/);
+  assert.match(builderPy, /createPersistentCodeCache\(\{\s*dbName:\s*"fex-wasm-code-cache",\s*maxEntries:\s*32768,\s*maxTotalBytes:\s*192 \* 1024 \* 1024/);
   assert.match(builderPy, /codeCache:\s*get_shared_code_cache\(\)/);
   assert.match(builderPy, /PersistentCodeCache\.d\.ts/);
   assert.match(builderPy, /shared_code_cache[\s\S]*cache\.close\(\)/);
@@ -955,13 +955,13 @@ test("build-private-code-arena-runtime.py --sync-runtime-dir updates external ru
     assert.match(workerAfter, /emit_code_cache_stats/);
     assert.match(workerAfter, /cache\.flushSync\?\.\(\);\s*emit_code_cache_stats\(cache\)/);
     assert.match(workerAfter, /code_cache_publish_count/);
-    assert.match(workerAfter, /maxEntries:\s*24576/);
+    assert.match(workerAfter, /maxEntries:\s*32768/);
     assert.match(workerAfter, /maxTotalBytes:\s*192 \* 1024 \* 1024/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /hydratedMs/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializations/);
     assert.match(fs.readFileSync(path.join(arenaDir, "PersistentCodeCache.js"), "utf8"), /lazyMaterializeMs/);
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpDir, "private-code-arena-build.json"), "utf8"));
-    assert.equal(manifestAfter.codeCacheMaxEntries, 24576);
+    assert.equal(manifestAfter.codeCacheMaxEntries, 32768);
     assert.equal(manifestAfter.codeCacheMaxTotalBytes, 192 * 1024 * 1024);
 
     // 2. Re-running is idempotent (workerPatched: false)
@@ -2020,13 +2020,13 @@ test("PersistentCodeCache defaults maxEntries to 16384 and avoids eviction thras
   };
 
   try {
-    // Default maxEntries must be 24576; 2500 distinct blocks fit with 0 evictions under 192 MiB
+    // Default maxEntries must be 32768; 2500 distinct blocks fit with 0 evictions under 192 MiB
     const c1 = createPersistentCodeCache({
       dbName: "w143-16k-entries",
       maxTotalBytes: 192 * 1024 * 1024,
       compileModule: (bytes) => ({ len: bytes.byteLength }),
     });
-    assert.equal(c1.getStats().maxEntries, 24576);
+    assert.equal(c1.getStats().maxEntries, 32768);
     await c1.ready;
 
     const blocks = Array.from({ length: 2500 }, (_, i) =>
@@ -3194,8 +3194,8 @@ test("PersistentCodeCache releases retainedBytes when dropping pending puts unde
   }
 });
 
-test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero duplicate puts at 24576 / 192 MiB defaults", async () => {
-  const totalRows = 24600;
+test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero duplicate puts at 32768 / 192 MiB defaults", async () => {
+  const totalRows = 32800;
   const blocks = Array.from({ length: totalRows }, (_, i) =>
     new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, i & 0xff, (i >> 8) & 0xff]),
   );
@@ -3246,7 +3246,7 @@ test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero dup
   };
 
   try {
-    // 1. Prewarm probe (like fex-browser-runner.html) cleans excess > 24576 rows cleanly
+    // 1. Prewarm probe (like fex-browser-runner.html) cleans excess > 32768 rows cleanly
     const prewarm = createPersistentCodeCache({
       dbName: "w156-24k-scale",
       maxTotalBytes: 192 * 1024 * 1024,
@@ -3255,13 +3255,13 @@ test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero dup
     });
     await prewarm.ready;
     await prewarm.close();
-    assert.equal(prewarm.getStats().maxEntries, 24576);
-    assert.equal(prewarm.getStats().hydratedEntries, 24576);
-    assert.equal(prewarm.getStats().evictions, totalRows - 24576);
-    assert.equal(deleteCount, totalRows - 24576);
-    assert.equal(store.size, 24576);
+    assert.equal(prewarm.getStats().maxEntries, 32768);
+    assert.equal(prewarm.getStats().hydratedEntries, 32768);
+    assert.equal(prewarm.getStats().evictions, totalRows - 32768);
+    assert.equal(deleteCount, totalRows - 32768);
+    assert.equal(store.size, 32768);
 
-    // 2. Live worker hydrates 24576 entries lazily with 0 duplicate puts and 0 upfront compiles
+    // 2. Live worker hydrates 32768 entries lazily with 0 duplicate puts and 0 upfront compiles
     const live = createPersistentCodeCache({
       dbName: "w156-24k-scale",
       maxTotalBytes: 192 * 1024 * 1024,
@@ -3270,9 +3270,9 @@ test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero dup
     });
     await live.ready;
     const sBefore = live.getStats();
-    assert.equal(sBefore.hydratedEntries, 24576);
+    assert.equal(sBefore.hydratedEntries, 32768);
     assert.equal(sBefore.lazyMaterializations, 0);
-    assert.equal(sBefore.retainedBytes, 24576 * 10);
+    assert.equal(sBefore.retainedBytes, 32768 * 10);
 
     // Hit newest block -> lazyMaterializations === 1, zero duplicate put
     assert.deepEqual(live.getOrCompile(blocks[totalRows - 1]), { len: 10 });
@@ -3281,7 +3281,7 @@ test("PersistentCodeCache lazy hydration, idbCommittedTransactions, and zero dup
     assert.equal(sAfter.hits, 1);
     assert.equal(sAfter.misses, 0);
     assert.equal(sAfter.lazyMaterializations, 1);
-    assert.equal(sAfter.retainedBytes, 24575 * 10);
+    assert.equal(sAfter.retainedBytes, 32767 * 10);
     assert.equal(putCount, 0);
     await live.close();
   } finally {
