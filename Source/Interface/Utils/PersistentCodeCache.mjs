@@ -816,7 +816,7 @@ export function createPersistentCodeCache({
       const mod = pair[1];
       if (!rawHash || (typeof mod !== "object" && typeof mod !== "function") || mod === null) continue;
       const hashStr = String(rawHash);
-      const key = abiPrefix && !hashStr.startsWith(abiPrefix) ? toCacheKey(hashStr) : hashStr;
+      const key = abiPrefix && !hashStr.startsWith(abiPrefix) ? abiPrefix + hashStr : hashStr;
       const existing = mem.get(key);
       if (existing) {
         if ((existing.abiKey ?? "") !== expectedAbiKey) continue;
@@ -828,6 +828,8 @@ export function createPersistentCodeCache({
           nudger.track(mod);
           releaseEntryBytes(existing);
           installed += 1;
+        } else if (existing.packedU8 || (existing.bytes && !queuedWrites.has(key))) {
+          releaseEntryBytes(existing);
         }
       } else {
         const entry = {

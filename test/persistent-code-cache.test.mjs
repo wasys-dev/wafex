@@ -2906,3 +2906,79 @@ test("PersistentCodeCache drainQueuedWritesForPersist chunks <= 64 ops, releases
 
   await cache.close();
 });
+
+test("PersistentCodeCache hydrateCompiledModules releases packedU8/bytes and keeps retainedBytes accurate across evictIdleModules and multi-round hydration", async () => {
+  const makeMod = (tag) =>
+    new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff,
+    ]);
+  const packRows = (items) => {
+    const enc = new TextEncoder();
+    let totalBytes = 16;
+    const encoded = items.map((bytes) => {
+      const hb = enc.encode(hashWasmBytes(bytes));
+      totalBytes = (totalBytes + 12 + hb.byteLength + bytes.byteLength + 3) & ~3;
+      return { hb, bytes };
+    });
+    const sab = new SharedArrayBuffer(totalBytes);
+    const dv = new DataView(sab);
+    const u8 = new Uint8Array(sab);
+    dv.setUint32(0, 0x46455843, true);
+    dv.setUint32(4, 1, true);
+    dv.setUint32(8, items.length, true);
+    dv.setUint32(12, 0, true);
+    let off = 16;
+    for (const r of encoded) {
+      dv.setUint32(off, r.hb.byteLength, true);
+      dv.setUint32(off + 4, 0, true);
+      dv.setUint32(off + 8, r.bytes.byteLength, true);
+      off += 12;
+      u8.set(r.hb, off);
+      off += r.hb.byteLength;
+      u8.set(r.bytes, off);
+      off = (off + r.bytes.byteLength + 3) & ~3;
+    }
+    return sab;
+  };
+
+  const r1Mods = Array.from({ length: 10 }, (_, i) => makeMod(i));
+  const r2Mods = Array.from({ length: 6 }, (_, i) => makeMod(100 + i));
+  const sab1 = packRows(r1Mods);
+  const sab2 = packRows(r2Mods);
+  const compiled1 = r1Mods.slice(0, 6).map((b, i) => [hashWasmBytes(b), { shared: true, i }]);
+
+  let fakeNow = 1000;
+  const cache = createPersistentCodeCache({
+    compileModule: (bytes) => ({ compiled: true, len: bytes.byteLength }),
+    hydrateFromHost: async () => ({ sharedBuffer: sab1, count: r1Mods.length, compiledModules: compiled1 }),
+    idleModuleEvictMs: 10_000,
+    idleMinResidentModules: 0,
+    now: () => fakeNow,
+  });
+  await cache.ready;
+
+  // 10 packed rows (14 bytes each) - 6 attached via compiledModules -> 4 lazy rows remain (56 bytes)
+  const st1 = cache.getStats();
+  assert.equal(st1.entries, 10);
+  assert.equal(st1.retainedBytes, 4 * 14);
+  assert.equal(st1.totalBytes, 10 * 14);
+
+  // Evict idle modules: shared modules drop to lazy without affecting retainedBytes; getOrCompile re-materializes from callerBytes
+  fakeNow += 20_000;
+  const dropped = cache.evictIdleModules(fakeNow, 10_000, false, 0);
+  assert.equal(dropped, 6);
+  assert.equal(cache.getStats().retainedBytes, 4 * 14);
+  assert.ok(cache.getOrCompile(r1Mods[0]).compiled);
+  assert.equal(cache.getStats().retainedBytes, 4 * 14);
+
+  // Round 2 after clear(): retainedBytes resets to 0, then tracks new packed hydration & full compiledModules release
+  cache.clear();
+  assert.equal(cache.getStats().retainedBytes, 0);
+  cache.hydrateIncremental({ sharedBuffer: sab2, count: r2Mods.length });
+  assert.equal(cache.getStats().retainedBytes, 6 * 14);
+  cache.hydrateCompiledModules(r2Mods.map((b, i) => [hashWasmBytes(b), { shared: true, r2: i }]));
+  assert.equal(cache.getStats().retainedBytes, 0);
+
+  await cache.close();
+});
