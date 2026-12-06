@@ -82,6 +82,11 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
+std::uint64_t ErrnoResult() noexcept {
+  const int Error = errno;
+  return ErrorResult(Error != 0 ? Error : EIO);
+}
+
 bool GuestPointerFits(std::uint64_t Address, std::size_t Size) noexcept {
   return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
 }
@@ -133,9 +138,9 @@ FEXWasmGuestClockGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   timespec HostTime {};
+  errno = 0;
   if (::clock_gettime(static_cast<clockid_t>(Clock), &HostTime) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
   RefreshSharedMappingsForClock(Frame, Clock, HostTime);
   return CopyTimeStructToGuest(Output, &HostTime, sizeof(HostTime));
@@ -151,9 +156,9 @@ FEXWasmGuestClockGetres(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clock,
   // Always pass a valid host buffer so even a null guest output still follows
   // the host's clock-id validation path.
   timespec HostResolution {};
+  errno = 0;
   if (::clock_getres(static_cast<clockid_t>(Clock), &HostResolution) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
   if (Output == 0) {
     return 0;
@@ -175,9 +180,9 @@ FEXWasmGuestGettimeofday(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv, 
   // libc implementations dereference these pointers unconditionally.
   timeval HostTime {};
   struct timezone HostTimezone {};
+  errno = 0;
   if (::gettimeofday(&HostTime, &HostTimezone) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
   FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 4'000'000ULL);
   if (Tv != 0) {
@@ -229,9 +234,9 @@ FEXWasmGuestClockGettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Clo
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   timespec HostTime {};
+  errno = 0;
   if (::clock_gettime(static_cast<clockid_t>(Clock), &HostTime) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
   RefreshSharedMappingsForClock(Frame, Clock, HostTime);
 
@@ -251,9 +256,9 @@ FEXWasmGuestClockGetres32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Cloc
   // Keep a host-owned output buffer so clock-id validation still precedes a
   // null guest output, as it does for the native i386 route.
   timespec HostResolution {};
+  errno = 0;
   if (::clock_getres(static_cast<clockid_t>(Clock), &HostResolution) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
   if (Output == 0) {
     return 0;
@@ -275,9 +280,9 @@ FEXWasmGuestGettimeofday32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Tv
 
   timeval HostTime {};
   struct timezone HostTimezone {};
+  errno = 0;
   if (::gettimeofday(&HostTime, &HostTimezone) != 0) {
-    const int Error = errno;
-    return ErrorResult(Error);
+    return ErrnoResult();
   }
   FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 4'000'000ULL);
 

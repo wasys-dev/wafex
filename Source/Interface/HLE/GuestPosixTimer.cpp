@@ -103,16 +103,24 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-Error);
 }
 
+std::uint64_t ErrnoResult() noexcept {
+  const int Error = errno;
+  return ErrorResult(Error != 0 ? Error : EIO);
+}
+
 bool FitsGuestRange64(std::uint64_t Address, std::size_t Size) noexcept {
   if (Size == 0) {
     return Address <= UINTPTR_MAX;
   }
-  return Address <= UINTPTR_MAX && static_cast<std::uint64_t>(Size - 1) <= UINTPTR_MAX - Address;
+  return Address != 0 && Address <= UINTPTR_MAX && static_cast<std::uint64_t>(Size - 1) <= UINTPTR_MAX - Address;
 }
 
 bool FitsGuestRange32(std::uint64_t Address, std::size_t Size) noexcept {
   constexpr std::uint64_t GuestAddressSpaceSize = std::uint64_t {1} << 32;
-  return Address <= UINT32_MAX && static_cast<std::uint64_t>(Size) <= GuestAddressSpaceSize - Address;
+  if (Size == 0) {
+    return Address <= UINT32_MAX;
+  }
+  return Address != 0 && Address <= UINT32_MAX && static_cast<std::uint64_t>(Size) <= GuestAddressSpaceSize - Address;
 }
 
 bool CopyFromGuest(FEXCore::Core::CpuStateFrame* /*Frame*/, std::uint64_t Address, void* HostDestination,
@@ -248,7 +256,7 @@ std::uint64_t TimerCreate(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Cloc
   const long Result = Syscall3(SYS_timer_create, static_cast<long>(ClockID), MachineWord(HostEventPointer),
                                MachineWord(&HostTimerID));
   if (Result == -1) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
 
   if (!CopyToGuest(Frame, GuestTimerID, &HostTimerID, sizeof(HostTimerID))) {
@@ -282,7 +290,7 @@ std::uint64_t TimerCreate32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Cl
   const long Result = Syscall3(SYS_timer_create, static_cast<long>(ClockID), MachineWord(HostEventPointer),
                                MachineWord(&HostTimerID));
   if (Result == -1) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
 
   if (!CopyToGuest32(Frame, GuestTimerID, &HostTimerID, sizeof(HostTimerID))) {
@@ -296,10 +304,13 @@ std::uint64_t TimerDelete(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Time
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (TimerID < 0) {
+    return ErrorResult(EINVAL);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   errno = 0;
   const long Result = Syscall1(SYS_timer_delete, static_cast<long>(TimerID));
-  return Result == -1 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
+  return Result == -1 ? ErrnoResult() : static_cast<std::uint64_t>(Result);
 }
 
 std::uint64_t TimerGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t TimerID,
@@ -307,13 +318,16 @@ std::uint64_t TimerGettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Tim
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (TimerID < 0) {
+    return ErrorResult(EINVAL);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct itimerspec HostValue {};
   errno = 0;
   const long Result = Syscall2(SYS_timer_gettime, static_cast<long>(TimerID), MachineWord(&HostValue));
   if (Result == -1) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   const GuestItimerspec64 GuestValue = FromHost(HostValue);
   return CopyToGuest(Frame, GuestCurrentValue, &GuestValue, sizeof(GuestValue)) ? 0 : ErrorResult(EFAULT);
@@ -324,13 +338,16 @@ std::uint64_t TimerGettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t T
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (TimerID < 0) {
+    return ErrorResult(EINVAL);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   struct itimerspec HostValue {};
   errno = 0;
   const long Result = Syscall2(SYS_timer_gettime, static_cast<long>(TimerID), MachineWord(&HostValue));
   if (Result == -1) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
   const GuestItimerspec32 GuestValue = FromHost32(HostValue);
   if (!CopyToGuest32(Frame, GuestCurrentValue, &GuestValue, sizeof(GuestValue))) {
@@ -358,7 +375,7 @@ std::uint64_t TimerSettime(FEXCore::Core::CpuStateFrame* Frame, std::int32_t Tim
   const long Result = Syscall4(SYS_timer_settime, static_cast<long>(TimerID), static_cast<long>(Flags),
                                MachineWord(&HostNew), MachineWord(HostOldPointer));
   if (Result == -1) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
 
   // A copyout fault after a successful update does not roll back the timer.
@@ -390,7 +407,7 @@ std::uint64_t TimerSettime32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t T
   const long Result = Syscall4(SYS_timer_settime, static_cast<long>(TimerID), static_cast<long>(Flags),
                                MachineWord(&HostNew), MachineWord(HostOldPointer));
   if (Result == -1) {
-    return ErrorResult(errno);
+    return ErrnoResult();
   }
 
   if (GuestOldValue != 0) {
@@ -406,10 +423,13 @@ std::uint64_t TimerGetoverrun(FEXCore::Core::CpuStateFrame* Frame, std::int32_t 
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
   }
+  if (TimerID < 0) {
+    return ErrorResult(EINVAL);
+  }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   errno = 0;
   const long Result = Syscall1(SYS_timer_getoverrun, static_cast<long>(TimerID));
-  return Result == -1 ? ErrorResult(errno) : static_cast<std::uint64_t>(Result);
+  return Result == -1 ? ErrnoResult() : static_cast<std::uint64_t>(Result);
 }
 } // namespace
 

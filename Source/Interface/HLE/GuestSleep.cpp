@@ -95,7 +95,7 @@ FEXWasmGuestNanosleep(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRe
   timespec Remaining {};
   errno = 0;
   const int Result = ::nanosleep(&Request, GuestRemaining == 0 ? nullptr : &Remaining);
-  const int Error = Result == 0 ? 0 : errno;
+  const int Error = Result == 0 ? 0 : (errno != 0 ? errno : EIO);
   if (Result == 0 || Error == EINTR) {
     FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
   }
@@ -163,7 +163,7 @@ FEXWasmGuestNanosleep32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
   timespec Remaining {};
   errno = 0;
   const int Result = ::nanosleep(&Request, GuestRemaining == 0 ? nullptr : &Remaining);
-  const int Error = Result == 0 ? 0 : errno;
+  const int Error = Result == 0 ? 0 : (errno != 0 ? errno : EIO);
   if (Result == 0 || Error == EINTR) {
     FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
   }
