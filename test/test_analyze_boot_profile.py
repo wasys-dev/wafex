@@ -4929,6 +4929,62 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("- wow64_d3d_stage_deltas:", md)
         self.assertIn("- wow64_d3d11_pre_call:", md)
 
+    def test_explorer_stages_first_trace_and_desktop_create_parse_and_compare(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: EXPLORER_STAGE=launch dt_ms=0",
+                    "Round 1: EXPLORER_STAGE=first_trace dt_ms=2500",
+                    "Round 1: EXPLORER_STAGE=desktop_create dt_ms=6000",
+                    "Round 1: EXPLORER_STAGE=display_settings dt_ms=9000",
+                    "Round 1: EXPLORER_STAGE=desktop_loop dt_ms=11000",
+                    "Round 1: EXPLORER_STAGE=ready dt_ms=12000",
+                    "Round 2: EXPLORER_STAGE=launch dt_ms=0",
+                    "Round 2: EXPLORER_STAGE=first_trace dt_ms=500",
+                    "Round 2: EXPLORER_STAGE=desktop_create dt_ms=1500",
+                    "Round 2: EXPLORER_STAGE=display_settings dt_ms=2500",
+                    "Round 2: EXPLORER_STAGE=desktop_loop dt_ms=3000",
+                    "Round 2: EXPLORER_STAGE=ready dt_ms=3500",
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: EXPLORER_STAGE=launch dt_ms=0",
+                    "Round 1: EXPLORER_STAGE=first_trace dt_ms=1000",
+                    "Round 1: EXPLORER_STAGE=desktop_create dt_ms=3000",
+                    "Round 1: EXPLORER_STAGE=display_settings dt_ms=4500",
+                    "Round 1: EXPLORER_STAGE=desktop_loop dt_ms=5500",
+                    "Round 1: EXPLORER_STAGE=ready dt_ms=6000",
+                    "Round 2: EXPLORER_STAGE=launch dt_ms=0",
+                    "Round 2: EXPLORER_STAGE=first_trace dt_ms=250",
+                    "Round 2: EXPLORER_STAGE=desktop_create dt_ms=750",
+                    "Round 2: EXPLORER_STAGE=display_settings dt_ms=1250",
+                    "Round 2: EXPLORER_STAGE=desktop_loop dt_ms=1500",
+                    "Round 2: EXPLORER_STAGE=ready dt_ms=1750",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_stage_first_trace_ms"]["delta"], -1500)
+        self.assertEqual(rows["explorer_stage_desktop_create_ms"]["delta"], -3000)
+        self.assertEqual(rows["explorer_stage_r2_first_trace_ms"]["delta"], -250)
+        self.assertEqual(rows["explorer_stage_r2_desktop_create_ms"]["delta"], -750)
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("### Explorer Stages Round 1 -> Round 2 Comparison", md)
+        self.assertIn("| `first_trace` | 2500ms -> 500ms (5.0x) | 1000ms -> 250ms (4.0x) | -250ms |", md)
+        self.assertIn("| `desktop_create` | 6000ms -> 1500ms (4.0x) | 3000ms -> 750ms (4.0x) | -750ms |", md)
+
+        jb = mod.parse_summary_json_data({"explorer_stages": {"launch": 0, "first_trace": 2000, "desktop_create": 5000, "display_settings": 8000, "desktop_loop": 10000, "ready": 11000}})
+        jo = mod.parse_summary_json_data({"explorer_stages": {"launch": 0, "first_trace": 1000, "desktop_create": 2500, "display_settings": 4000, "desktop_loop": 5000, "ready": 5500}})
+        j_comp = mod.compare_reports(jb, jo)
+        j_md = mod.format_compare_markdown(j_comp)
+        self.assertIn("### Explorer Stages Comparison", j_md)
+        self.assertIn("| `first_trace` | 2000ms | 1000ms | -1000ms | 2.0x |", j_md)
+        self.assertIn("| `desktop_create` | 5000ms | 2500ms | -2500ms | 2.0x |", j_md)
+
 
 if __name__ == "__main__":
     unittest.main()

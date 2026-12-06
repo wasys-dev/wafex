@@ -45,6 +45,8 @@
 namespace FEX::HLE {
 #if defined(ARCHITECTURE_wasm64)
 void FEXWasmFlushDeferredHostSignalMask();
+void FEXWasmNoteAppliedHostSignalMask(std::uint64_t Mask) noexcept;
+void FEXWasmInvalidateHostSignalMaskCache() noexcept;
 #endif
 namespace {
 
@@ -79,10 +81,20 @@ long SetSignalMask(const std::uint64_t& Mask, std::uint64_t* PreviousMask = null
   if (PreviousMask != nullptr) {
     FlushDeferredHostSignalMask();
   }
-  return ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
-                   static_cast<long>(reinterpret_cast<std::uintptr_t>(&Mask)),
-                   static_cast<long>(reinterpret_cast<std::uintptr_t>(PreviousMask)),
-                   static_cast<long>(sizeof(Mask)), 0L, 0L);
+  const long Result = ::syscall(static_cast<long>(SYS_rt_sigprocmask), static_cast<long>(SIG_SETMASK),
+                                static_cast<long>(reinterpret_cast<std::uintptr_t>(&Mask)),
+                                static_cast<long>(reinterpret_cast<std::uintptr_t>(PreviousMask)),
+                                static_cast<long>(sizeof(Mask)), 0L, 0L);
+#if defined(ARCHITECTURE_wasm64)
+  if (Result == 0) {
+    if (PreviousMask != nullptr) {
+      FEX::HLE::FEXWasmInvalidateHostSignalMaskCache();
+    } else {
+      FEX::HLE::FEXWasmNoteAppliedHostSignalMask(Mask);
+    }
+  }
+#endif
+  return Result;
 }
 
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK

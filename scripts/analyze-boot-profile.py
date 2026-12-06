@@ -1151,7 +1151,9 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     xwayland_ready_ts_s: float | None = None
     wineserver_ready_ts_s: float | None = None
     explorer_launch_ts_s: float | None = None
+    explorer_first_trace_ts_s: float | None = None
     explorer_rpcss_ts_s: float | None = None
+    explorer_desktop_create_ts_s: float | None = None
     explorer_display_settings_ts_s: float | None = None
     explorer_work_area_ts_s: float | None = None
     explorer_desktop_loop_ts_s: float | None = None
@@ -1193,8 +1195,12 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             if ts_s is not None:
                 if es_name == "launch" and explorer_launch_ts_s is None:
                     explorer_launch_ts_s = ts_s
+                elif es_name == "first_trace" and explorer_first_trace_ts_s is None:
+                    explorer_first_trace_ts_s = ts_s
                 elif es_name == "rpcss" and explorer_rpcss_ts_s is None:
                     explorer_rpcss_ts_s = ts_s
+                elif es_name == "desktop_create" and explorer_desktop_create_ts_s is None:
+                    explorer_desktop_create_ts_s = ts_s
                 elif es_name == "display_settings" and explorer_display_settings_ts_s is None:
                     explorer_display_settings_ts_s = ts_s
                 elif es_name == "work_area" and explorer_work_area_ts_s is None:
@@ -3267,7 +3273,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
 
         explorer_stages_r1_vs_r2 = _build_stage_r1_vs_r2(
             explorer_stage_dt_ms_by_round,
-            ("launch", "rpcss", "display_settings", "work_area", "desktop_loop", "ready"),
+            ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready"),
         )
 
         explorer_stages_summary = {
@@ -3738,7 +3744,7 @@ def parse_summary_json_data(data: dict[str, Any]) -> dict[str, Any]:
             stage_dt = {
                 k: int(v)
                 for k, v in raw_es.items()
-                if k in ("launch", "rpcss", "display_settings", "work_area", "desktop_loop", "ready") and isinstance(v, (int, float)) and not isinstance(v, bool)
+                if k in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready") and isinstance(v, (int, float)) and not isinstance(v, bool)
             }
             if stage_dt:
                 report["explorer_stages"] = {"stage_dt_ms": stage_dt, "deltas_s": None}
@@ -3898,7 +3904,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         ):
             if b_es.get(ek) is not None or o_es.get(ek) is not None:
                 rows.append(metric_row(metric_name, b_es.get(ek), o_es.get(ek), "s"))
-        for st_key in ("launch", "rpcss", "display_settings", "work_area", "desktop_loop", "ready"):
+        for st_key in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready"):
             if b_es_ms.get(st_key) is not None or o_es_ms.get(st_key) is not None:
                 rows.append(metric_row(f"explorer_stage_{st_key}_ms", b_es_ms.get(st_key), o_es_ms.get(st_key), "ms"))
 
@@ -3915,7 +3921,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
     es_r12_comp: list[dict[str, Any]] = []
     if b_es_r12 or o_es_r12:
         es_r12_order: list[str] = []
-        for st_key in ("launch", "rpcss", "display_settings", "work_area", "desktop_loop", "ready"):
+        for st_key in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready"):
             if st_key in b_es_r12 or st_key in o_es_r12:
                 es_r12_order.append(st_key)
         for st_key in list(b_es_r12.keys()) + list(o_es_r12.keys()):
@@ -6224,11 +6230,11 @@ def format_compare_markdown(comp: dict[str, Any]) -> str:
             lines.append(f"- explorer_stage_dt_ms: `{b_es_s}` -> `{o_es_s}`")
             if not (isinstance(es_r12_comp, list) and es_r12_comp):
                 es_single_order = [
-                    st for st in ("launch", "rpcss", "display_settings", "work_area", "desktop_loop", "ready")
+                    st for st in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready")
                     if st in b_es_dt or st in o_es_dt
                 ] + [
                     st for st in list(b_es_dt.keys()) + list(o_es_dt.keys())
-                    if st not in ("launch", "rpcss", "display_settings", "work_area", "desktop_loop", "ready")
+                    if st not in ("launch", "first_trace", "rpcss", "desktop_create", "display_settings", "work_area", "desktop_loop", "ready")
                 ]
                 seen_single_es: set[str] = set()
                 lines += [
