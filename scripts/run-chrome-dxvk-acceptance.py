@@ -2445,9 +2445,10 @@ def check_temp_disk_headroom(min_mib: int = 128, path: Path | None = None) -> No
     target = path or resolve_chrome_tmp_dir()
     free_bytes = shutil.disk_usage(target).free
     min_bytes = min_mib * 1024 * 1024
+    free_mib = free_bytes / (1024.0 * 1024.0)
     if free_bytes < min_bytes:
-        free_mib = free_bytes / (1024.0 * 1024.0)
         raise ValueError(f"insufficient free space in {target} ({free_mib:.1f} MiB < {min_mib} MiB required)")
+    print(f"CHROME_TMP_DIR: {target} free_mib={free_mib:.1f}", flush=True)
 
 
 def build_static_assets(
@@ -4264,7 +4265,6 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             browser.on("disconnected", lambda: print("CHROME_BROWSER_DISCONNECTED", file=sys.stderr, flush=True))
 
             live_start = time.monotonic()
-            gpu_trace_lines: list[str] = []
             seen_gpu_backends: set[str] = set()
 
             def on_console(msg):

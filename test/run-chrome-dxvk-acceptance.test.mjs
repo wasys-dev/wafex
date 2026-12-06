@@ -5567,3 +5567,44 @@ test("run-chrome-dxvk-acceptance.py run_chrome_live initializes tail_text before
   assert.notEqual(tryIdx, -1, "try: block must exist in run_chrome_live");
   assert.ok(tailInitIdx < tryIdx, "tail_text = \"\" must precede try: so early Chrome exit avoids UnboundLocalError");
 });
+
+test("run-chrome-dxvk-acceptance.py run_chrome_live initializes rounds_data/gpu_trace_lines before try and logs CHROME_TMP_DIR for /dev/shm", () => {
+  const src = fs.readFileSync(ACCEPTANCE_PY, "utf8");
+  const fnStart = src.indexOf("def run_chrome_live(");
+  assert.notEqual(fnStart, -1);
+  const fnBody = src.slice(fnStart);
+  const tryIdx = fnBody.indexOf("    try:\n");
+  assert.notEqual(tryIdx, -1);
+  const roundsInitIdx = fnBody.indexOf("rounds_data: list[dict[str, Any]] = []");
+  const gpuTraceInitIdx = fnBody.indexOf("gpu_trace_lines: list[str] = []");
+  assert.notEqual(roundsInitIdx, -1);
+  assert.notEqual(gpuTraceInitIdx, -1);
+  assert.ok(roundsInitIdx < tryIdx, "rounds_data must be initialized before try:");
+  assert.ok(gpuTraceInitIdx < tryIdx, "gpu_trace_lines must be initialized before try:");
+  assert.equal(
+    fnBody.indexOf("gpu_trace_lines: list[str] = []", tryIdx),
+    -1,
+    "gpu_trace_lines should not be re-initialized inside try:",
+  );
+
+  const py = `
+import importlib.util
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("run_accept_w317", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+shm = Path("/dev/shm")
+if shm.is_dir():
+    resolved = mod.resolve_chrome_tmp_dir(shm)
+    assert resolved == shm.resolve(), resolved
+    mod.check_temp_disk_headroom(min_mib=1, path=resolved)
+print("W317_OK")
+`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert.match(out, /W317_OK/);
+  if (fs.existsSync("/dev/shm")) {
+    assert.match(out, /CHROME_TMP_DIR: \/dev\/shm free_mib=\d+\.\d+/);
+  }
+});
