@@ -4128,6 +4128,49 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `draw` | 15000 | 5000 | - |", md)
         self.assertIn("| `present` | 31000 | 4000 | - |", md)
 
+    def test_compare_wow64_d3d_stage_d3d9_and_d3d11_draw_present(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] WOW64_D3D9_STAGE=create_swapchain dt_ms=10000",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=draw dt_ms=15000",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=present dt_ms=18500",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=create_swapchain dt_ms=20000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=draw dt_ms=27000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=present dt_ms=31000",
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "Round 1: [APP] WOW64_D3D9_STAGE=create_swapchain dt_ms=4000",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=draw dt_ms=6000",
+                    "Round 1: [APP] WOW64_D3D9_STAGE=present dt_ms=7000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=create_swapchain dt_ms=8000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=draw dt_ms=11000",
+                    "Round 1: [APP] WOW64_D3D11_STAGE=present dt_ms=12500",
+                ]
+            )
+        )
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["wow64_draw_ms"]["baseline"], 27000)
+        self.assertEqual(rows["wow64_draw_ms"]["optimized"], 11000)
+        self.assertEqual(rows["wow64_present_ms"]["baseline"], 31000)
+        self.assertEqual(rows["wow64_present_ms"]["optimized"], 12500)
+        self.assertEqual(rows["wow64_d3d9_draw_ms"]["baseline"], 15000)
+        self.assertEqual(rows["wow64_d3d9_draw_ms"]["optimized"], 6000)
+        self.assertEqual(rows["wow64_d3d9_present_ms"]["baseline"], 18500)
+        self.assertEqual(rows["wow64_d3d9_present_ms"]["optimized"], 7000)
+        self.assertEqual(rows["wow64_d3d11_draw_ms"]["baseline"], 27000)
+        self.assertEqual(rows["wow64_d3d11_draw_ms"]["optimized"], 11000)
+        self.assertEqual(rows["wow64_d3d11_present_ms"]["baseline"], 31000)
+        self.assertEqual(rows["wow64_d3d11_present_ms"]["optimized"], 12500)
+
+        md = mod.format_compare_markdown(comp)
+        self.assertIn("- wow64_d3d_stage: `d3d9(create_swapchain=10000ms, draw=15000ms, present=18500ms); d3d11(create_swapchain=20000ms, draw=27000ms, present=31000ms)` -> `d3d9(create_swapchain=4000ms, draw=6000ms, present=7000ms); d3d11(create_swapchain=8000ms, draw=11000ms, present=12500ms)`", md)
+
 
 if __name__ == "__main__":
     unittest.main()
