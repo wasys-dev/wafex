@@ -5423,6 +5423,43 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("desktop_create->ready", md)
         self.assertIn("53886ms", md)
 
+    def test_systray_init_explorer_stage_order_intervals_and_backward_compat(self) -> None:
+        self.assertIn("systray_init", mod.EXPLORER_STAGE_ORDER)
+        self.assertLess(
+            mod.EXPLORER_STAGE_ORDER.index("work_area"),
+            mod.EXPLORER_STAGE_ORDER.index("systray_init"),
+        )
+        self.assertLess(
+            mod.EXPLORER_STAGE_ORDER.index("systray_init"),
+            mod.EXPLORER_STAGE_ORDER.index("desktop_loop"),
+        )
+        log_with_systray = (
+            "[+1.00s] EXPLORER_STAGE=work_area dt_ms=1000\n"
+            "[+3.50s] EXPLORER_STAGE=systray_init dt_ms=3500\n"
+            "[+5.00s] EXPLORER_STAGE=desktop_loop dt_ms=5000\n"
+            "[+5.10s] EXPLORER_STAGE=ready dt_ms=5100\n"
+        )
+        rep = mod.parse_boot_log_text(log_with_systray)
+        es = rep["explorer_stages"]
+        self.assertEqual(es["stage_dt_ms"]["systray_init"], 3500)
+        ivs = [iv["interval"] for iv in es["intervals_ms"]]
+        self.assertEqual(
+            ivs,
+            ["work_area->systray_init", "systray_init->desktop_loop", "desktop_loop->ready"],
+        )
+        md = mod.format_markdown_report(rep)
+        self.assertIn("systray_init=3500ms", md)
+        self.assertIn("work_area->systray_init=2500ms", md)
+
+        # Backward compatibility when systray_init is absent
+        rep_no_systray = mod.parse_boot_log_text(
+            "[+1.00s] EXPLORER_STAGE=work_area dt_ms=1000\n"
+            "[+5.00s] EXPLORER_STAGE=desktop_loop dt_ms=5000\n"
+            "[+5.10s] EXPLORER_STAGE=ready dt_ms=5100\n"
+        )
+        ivs_no = [iv["interval"] for iv in rep_no_systray["explorer_stages"]["intervals_ms"]]
+        self.assertEqual(ivs_no, ["work_area->desktop_loop", "desktop_loop->ready"])
+
 
 if __name__ == "__main__":
     unittest.main()
