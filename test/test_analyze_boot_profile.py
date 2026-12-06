@@ -4985,6 +4985,56 @@ class AnalyzeBootProfileTests(unittest.TestCase):
         self.assertIn("| `first_trace` | 2000ms | 1000ms | -1000ms | 2.0x |", j_md)
         self.assertIn("| `desktop_create` | 5000ms | 2500ms | -2500ms | 2.0x |", j_md)
 
+    def test_explorer_stage_intervals_ms_and_pct_of_ready(self):
+        base_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=launch dt_ms=0",
+                    "EXPLORER_STAGE=first_trace dt_ms=2000",
+                    "EXPLORER_STAGE=desktop_create dt_ms=5000",
+                    "EXPLORER_STAGE=display_settings dt_ms=7000",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=9000",
+                    "EXPLORER_STAGE=ready dt_ms=10000",
+                ]
+            )
+        )
+        opt_rep = mod.parse_boot_log_text(
+            "\n".join(
+                [
+                    "EXPLORER_STAGE=launch dt_ms=0",
+                    "EXPLORER_STAGE=first_trace dt_ms=1000",
+                    "EXPLORER_STAGE=desktop_create dt_ms=2000",
+                    "EXPLORER_STAGE=display_settings dt_ms=3000",
+                    "EXPLORER_STAGE=desktop_loop dt_ms=4000",
+                    "EXPLORER_STAGE=ready dt_ms=5000",
+                ]
+            )
+        )
+        b_ivs = {iv["interval"]: iv for iv in base_rep["explorer_stages"]["intervals_ms"]}
+        self.assertEqual(b_ivs["launch->first_trace"]["delta_ms"], 2000)
+        self.assertEqual(b_ivs["launch->first_trace"]["pct_of_ready"], 20.0)
+        self.assertEqual(b_ivs["first_trace->desktop_create"]["delta_ms"], 3000)
+        self.assertEqual(b_ivs["first_trace->desktop_create"]["pct_of_ready"], 30.0)
+        self.assertEqual(b_ivs["desktop_create->display_settings"]["delta_ms"], 2000)
+        self.assertEqual(b_ivs["display_settings->desktop_loop"]["delta_ms"], 2000)
+        self.assertEqual(b_ivs["desktop_loop->ready"]["delta_ms"], 1000)
+        self.assertEqual(b_ivs["desktop_loop->ready"]["pct_of_ready"], 10.0)
+
+        single_md = mod.format_markdown_report(base_rep)
+        self.assertIn(
+            "- intervals_ms: `launch->first_trace=2000ms (20.0%), first_trace->desktop_create=3000ms (30.0%), desktop_create->display_settings=2000ms (20.0%), display_settings->desktop_loop=2000ms (20.0%), desktop_loop->ready=1000ms (10.0%)`",
+            single_md,
+        )
+
+        comp = mod.compare_reports(base_rep, opt_rep)
+        rows = {r["metric"]: r for r in comp["rows"]}
+        self.assertEqual(rows["explorer_interval_launch_to_first_trace_ms"]["delta"], -1000)
+        self.assertEqual(rows["explorer_interval_first_trace_to_desktop_create_ms"]["delta"], -2000)
+        comp_md = mod.format_compare_markdown(comp)
+        self.assertIn("### Explorer Stage Intervals Comparison", comp_md)
+        self.assertIn("| `launch->first_trace` | 2000ms (20.0%) | 1000ms (20.0%) | -1000ms | 2.0x |", comp_md)
+        self.assertIn("| `first_trace->desktop_create` | 3000ms (30.0%) | 1000ms (20.0%) | -2000ms | 3.0x |", comp_md)
+
 
 if __name__ == "__main__":
     unittest.main()

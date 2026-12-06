@@ -4310,6 +4310,20 @@ int main() {
     CHECK(fex_vkWaitSemaphores(dev16, &swi16_bad, 0ull) == VK_ERROR_INITIALIZATION_FAILED);
     fex_vkDestroySemaphore(dev16, sem16, nullptr);
 
+    // Wave 300: CmdUpdateBuffer 32-bit truncation, BindBufferMemory2/BindImageMemory2, GetDeviceQueue2 guards.
+    const uint32_t upd_data16 = 0x12345678u;
+    fex_vkCmdUpdateBuffer(cb16, buf16, 0u, static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) + 4ull,
+                          &upd_data16);
+    fex_vkCmdUpdateBuffer(cb16, buf16, static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) + 4ull, 4u,
+                          &upd_data16);
+    CHECK(fex_vkBindBufferMemory2(nullptr, 0u, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkBindBufferMemory2(dev16, 1u, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkBindImageMemory2(nullptr, 0u, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    CHECK(fex_vkBindImageMemory2(dev16, 1u, nullptr) == VK_ERROR_INITIALIZATION_FAILED);
+    VkQueue q2_16 = reinterpret_cast<VkQueue>(0x1);
+    fex_vkGetDeviceQueue2(dev16, nullptr, &q2_16);
+    CHECK(q2_16 == nullptr);
+
     fex_vkDestroyBuffer(dev16, buf16, nullptr);
     fex_vkFreeCommandBuffers(dev16, cp16, 1u, &cb16);
     fex_vkDestroyCommandPool(dev16, cp16, nullptr);
