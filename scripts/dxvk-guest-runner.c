@@ -306,7 +306,7 @@ static void cleanup_children_and_sockets(pid_t exp_pid, pid_t xw_pid) {
   if (exp_pid > 0) kill(exp_pid, SIGTERM);
   if (xw_pid > 0) kill(xw_pid, SIGTERM);
   if (exp_pid > 0 || xw_pid > 0) {
-    usleep(50000);
+    usleep(10000);
     if (exp_pid > 0) (void)waitpid(exp_pid, &st, WNOHANG);
     if (xw_pid > 0) (void)waitpid(xw_pid, &st, WNOHANG);
   }
@@ -1280,7 +1280,7 @@ int main(void) {
     }
     if (saw_work_area || saw_rpcss) {
       if (saw_rpcss) {
-        usleep(100000);
+        usleep(20000);
         stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
         stream_pipe(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
         log_line("DXVK_EXPLORER_READY=1 reason=rpcss elapsed=%ds", e);
@@ -1469,7 +1469,7 @@ int main(void) {
       int sp_exited = 0;
       int sp_status = -1;
       const int trace_split_verbose = (debug_mode || env_flag_enabled("FEX_WASM_TRACE_SPIN"));
-      const int split_sample_interval = trace_split_verbose ? 30 : 60;
+      const int split_sample_interval = trace_split_verbose ? 30 : 45;
       int next_split_sample = split_sample_interval;
       const int trace_split_proc = (step == 1);
 
@@ -1491,7 +1491,7 @@ int main(void) {
         if (waitpid(sp_pid, &st, WNOHANG) == sp_pid) {
           sp_exited = 1;
           sp_status = decode_wait_status(st);
-          usleep(50000);
+          usleep(10000);
           flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
           flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
           flush_pipe_reader(&sp_reader, "APP", NULL, NULL, 1);
