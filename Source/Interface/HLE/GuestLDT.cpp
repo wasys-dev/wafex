@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <sys/mman.h>
 
 static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm guest addresses require 64-bit pointers");
@@ -101,12 +102,29 @@ Segment BuildDescriptor(const UserDesc32& Desc, bool Legacy) noexcept {
   return Result;
 }
 
+bool GuestRangeFits32(std::uint64_t Address, std::size_t Size) noexcept {
+  if (Size == 0) {
+    return true;
+  }
+  constexpr std::uint64_t GuestAddressSpaceSize = std::uint64_t {1} << 32;
+  return Address != 0 && Address < GuestAddressSpaceSize && static_cast<std::uint64_t>(Size) <= GuestAddressSpaceSize - Address;
+}
+
 int CopyToGuest(std::uint32_t GuestBuffer, std::size_t Offset, const void* Source, std::size_t Size) noexcept {
+  if (Offset > std::numeric_limits<std::uint64_t>::max() - static_cast<std::uint64_t>(GuestBuffer)) {
+    return EFAULT;
+  }
   const std::uint64_t Address = static_cast<std::uint64_t>(GuestBuffer) + Offset;
+  if (!GuestRangeFits32(Address, Size)) {
+    return EFAULT;
+  }
   return FEXWasmCopyToUser(GuestPointer(Address), Source, Size);
 }
 
 int CopyFromGuest(void* Destination, std::uint32_t GuestBuffer, std::size_t Size) noexcept {
+  if (!GuestRangeFits32(GuestBuffer, Size)) {
+    return EFAULT;
+  }
   return FEXWasmCopyFromUser(Destination, GuestConstPointer(GuestBuffer), Size);
 }
 

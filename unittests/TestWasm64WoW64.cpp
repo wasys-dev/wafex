@@ -314,7 +314,14 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(SegIn.is_open());
     const std::string SegSrc((std::istreambuf_iterator<char>(SegIn)), std::istreambuf_iterator<char>());
     CHECK(SegSrc.find("Frame != nullptr && Thread != nullptr") != std::string::npos);
+    CHECK(SegSrc.find("Segment != nullptr ? FEXCore::Core::CPUState::CalculateGDTBase(*Segment) : 0") != std::string::npos);
     CHECK(SegSrc.find("sysconf") == std::string::npos);
+
+    std::ifstream LdtIn(RepoRoot + "Source/Interface/HLE/GuestLDT.cpp");
+    CHECK(LdtIn.is_open());
+    const std::string LdtSrc((std::istreambuf_iterator<char>(LdtIn)), std::istreambuf_iterator<char>());
+    CHECK(LdtSrc.find("GuestRangeFits32") != std::string::npos);
+    CHECK(LdtSrc.find("Address != 0 && Address < GuestAddressSpaceSize") != std::string::npos);
 
     std::ifstream TlsIn(RepoRoot + "Source/Interface/HLE/SignalTLS.cpp");
     CHECK(TlsIn.is_open());
