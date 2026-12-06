@@ -87,6 +87,7 @@ typedef void* HCURSOR;
 typedef void* HBRUSH;
 typedef void* HMENU;
 typedef const char* LPCSTR;
+#define STD_OUTPUT_HANDLE ((DWORD)-11)
 
 __declspec(dllimport) BOOL __stdcall CloseHandle(HANDLE hObject);
 __declspec(dllimport) HANDLE __stdcall CreateThread(void* lpThreadAttributes, size_t dwStackSize, uint32_t (__stdcall *lpStartAddress)(void*), void* lpParameter, DWORD dwCreationFlags, DWORD* lpThreadId);
@@ -1097,7 +1098,8 @@ void mainCRTStartup(void) {
 #if WOW64_HOLD_MS > 0
   Sleep((DWORD)WOW64_HOLD_MS);
 #endif
-  (void)hwnd;
+  DestroyWindow(hwnd);
+  FlushFileBuffers(GetStdHandle(STD_OUTPUT_HANDLE));
 #elif WOW64_D3D11
   HMODULE d3d11_mod = LoadLibraryA("d3d11.dll");
   if (!d3d11_mod) {
@@ -1515,7 +1517,8 @@ void mainCRTStartup(void) {
   Sleep((DWORD)WOW64_HOLD_MS);
 #endif
   /* Exit directly via TerminateProcess to avoid DXVK worker-thread unwind SIGSEGV. */
-  (void)hwnd;
+  DestroyWindow(hwnd);
+  FlushFileBuffers(GetStdHandle(STD_OUTPUT_HANDLE));
   (void)rtv;
   (void)backbuf;
 #if !WOW64_NO_DRAW
@@ -1527,6 +1530,7 @@ void mainCRTStartup(void) {
 #endif
   static const char msg[] = "WOW64_PROBE_OK\n";
   print_lit(msg, (DWORD)(sizeof(msg) - 1));
+  FlushFileBuffers(GetStdHandle(STD_OUTPUT_HANDLE));
   TerminateProcess(GetCurrentProcess(), 0);
   ExitProcess(0);
 }

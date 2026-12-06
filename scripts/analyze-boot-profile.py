@@ -19,6 +19,7 @@ RE_EXPLORER = re.compile(r"\bDXVK_EXPLORER_READY=\d+\b(.*?)\belapsed=([0-9]+(?:\
 RE_EXPLORER_RPCSS = re.compile(r"\bstart_rpcss\b")
 RE_EXPLORER_DISPLAY_SETTINGS = re.compile(r"\binitialize_display_settings\b")
 RE_EXPLORER_DESKTOP_LOOP = re.compile(r"\bdesktop message loop starting\b")
+RE_EXPLORER_STAGE = re.compile(r"\bEXPLORER_STAGE=([^\s]+)\s+dt_ms=(\d+)\b")
 RE_DXVK_EXPLORER_PID = re.compile(r"\bDXVK_EXPLORER_PID=(\d+)\b")
 RE_WINE_READY = re.compile(r"\bWINE_READY_OK=\d+")
 RE_WINESERVER_READY = re.compile(r"\bDXVK_WINESERVER_READY=(\d+)\b(.*)")
@@ -977,9 +978,11 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
     wineserver_ready_ts_s: float | None = None
     explorer_rpcss_ts_s: float | None = None
     explorer_display_settings_ts_s: float | None = None
+    explorer_work_area_ts_s: float | None = None
     explorer_desktop_loop_ts_s: float | None = None
     explorer_ready_ts_s: float | None = None
     explorer_ready_reason: str | None = None
+    explorer_stage_dt_ms: dict[str, int] = {}
 
     for line in text.splitlines():
         ts_match = RE_PREFIX_TS.search(line)
@@ -1002,6 +1005,19 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
             explorer_display_settings_ts_s = ts_s
         if RE_EXPLORER_DESKTOP_LOOP.search(line) and explorer_desktop_loop_ts_s is None and ts_s is not None:
             explorer_desktop_loop_ts_s = ts_s
+        if m := RE_EXPLORER_STAGE.search(line):
+            es_name = m.group(1)
+            es_dt_ms = int(m.group(2))
+            explorer_stage_dt_ms.setdefault(es_name, es_dt_ms)
+            if ts_s is not None:
+                if es_name == "rpcss" and explorer_rpcss_ts_s is None:
+                    explorer_rpcss_ts_s = ts_s
+                elif es_name == "display_settings" and explorer_display_settings_ts_s is None:
+                    explorer_display_settings_ts_s = ts_s
+                elif es_name == "work_area" and explorer_work_area_ts_s is None:
+                    explorer_work_area_ts_s = ts_s
+                elif es_name == "desktop_loop" and explorer_desktop_loop_ts_s is None:
+                    explorer_desktop_loop_ts_s = ts_s
         if RE_WINE_READY.search(line) and stages["wine_ready_ts_s"] is None and ts_s is not None:
             stages["wine_ready_ts_s"] = ts_s
         if m := RE_WINESERVER_READY.search(line):
@@ -2951,6 +2967,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         stages["xwayland_s"] is not None
         or wineserver_info.get("elapsed_s") is not None
         or stages["explorer_s"] is not None
+        or explorer_stage_dt_ms
         or any(
             x is not None
             for x in (
@@ -2958,6 +2975,7 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 wineserver_ready_ts_s,
                 explorer_rpcss_ts_s,
                 explorer_display_settings_ts_s,
+                explorer_work_area_ts_s,
                 explorer_desktop_loop_ts_s,
                 explorer_ready_ts_s,
             )
@@ -2966,31 +2984,68 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
         def _diff_s(a: float | None, b: float | None) -> float | None:
             return round(b - a, 3) if (a is not None and b is not None) else None
 
+        def _stage_ts_or_rel(ts_val: float | None, st_key: str) -> float | None:
+            if ts_val is not None:
+                return ts_val
+            if st_key in explorer_stage_dt_ms:
+                base = wineserver_ready_ts_s if wineserver_ready_ts_s is not None else 0.0
+                return round(base + explorer_stage_dt_ms[st_key] / 1000.0, 3)
+            return None
+
+        eff_rpcss_ts = _stage_ts_or_rel(explorer_rpcss_ts_s, "rpcss")
+        eff_disp_ts = _stage_ts_or_rel(explorer_display_settings_ts_s, "display_settings")
+        eff_wa_ts = _stage_ts_or_rel(explorer_work_area_ts_s, "work_area")
+        eff_dl_ts = _stage_ts_or_rel(explorer_desktop_loop_ts_s, "desktop_loop")
+
         xw_to_ws = _diff_s(xwayland_ready_ts_s, wineserver_ready_ts_s)
         if xw_to_ws is None:
             xw_to_ws = wineserver_info.get("elapsed_s")
         ws_to_exp = _diff_s(wineserver_ready_ts_s, explorer_ready_ts_s)
         if ws_to_exp is None:
             ws_to_exp = stages["explorer_s"]
+
+        ws_to_rpcss = _diff_s(wineserver_ready_ts_s, explorer_rpcss_ts_s)
+        if ws_to_rpcss is None and "rpcss" in explorer_stage_dt_ms:
+            ws_to_rpcss = round(explorer_stage_dt_ms["rpcss"] / 1000.0, 3)
+        rpcss_to_disp = _diff_s(explorer_rpcss_ts_s, explorer_display_settings_ts_s)
+        if rpcss_to_disp is None and "rpcss" in explorer_stage_dt_ms and "display_settings" in explorer_stage_dt_ms:
+            rpcss_to_disp = round((explorer_stage_dt_ms["display_settings"] - explorer_stage_dt_ms["rpcss"]) / 1000.0, 3)
+        disp_to_wa = _diff_s(explorer_display_settings_ts_s, explorer_work_area_ts_s)
+        if disp_to_wa is None and "display_settings" in explorer_stage_dt_ms and "work_area" in explorer_stage_dt_ms:
+            disp_to_wa = round((explorer_stage_dt_ms["work_area"] - explorer_stage_dt_ms["display_settings"]) / 1000.0, 3)
+        wa_to_dl = _diff_s(explorer_work_area_ts_s, explorer_desktop_loop_ts_s)
+        if wa_to_dl is None and "work_area" in explorer_stage_dt_ms and "desktop_loop" in explorer_stage_dt_ms:
+            wa_to_dl = round((explorer_stage_dt_ms["desktop_loop"] - explorer_stage_dt_ms["work_area"]) / 1000.0, 3)
+        disp_to_dl = _diff_s(explorer_display_settings_ts_s, explorer_desktop_loop_ts_s)
+        if disp_to_dl is None and "display_settings" in explorer_stage_dt_ms and "desktop_loop" in explorer_stage_dt_ms:
+            disp_to_dl = round((explorer_stage_dt_ms["desktop_loop"] - explorer_stage_dt_ms["display_settings"]) / 1000.0, 3)
+        dl_to_ready = _diff_s(explorer_desktop_loop_ts_s, explorer_ready_ts_s)
+        if dl_to_ready is None and "desktop_loop" in explorer_stage_dt_ms and stages["explorer_s"] is not None:
+            dl_to_ready = round(stages["explorer_s"] - explorer_stage_dt_ms["desktop_loop"] / 1000.0, 3)
+
         explorer_stages_summary = {
             "xwayland_s": stages["xwayland_s"],
             "wineserver_s": wineserver_info.get("elapsed_s"),
             "explorer_s": stages["explorer_s"],
             "explorer_reason": explorer_ready_reason,
+            "stage_dt_ms": explorer_stage_dt_ms or None,
             "timestamps_s": {
                 "xwayland": xwayland_ready_ts_s,
                 "wineserver": wineserver_ready_ts_s,
-                "explorer_rpcss": explorer_rpcss_ts_s,
-                "display_settings": explorer_display_settings_ts_s,
-                "desktop_loop": explorer_desktop_loop_ts_s,
+                "explorer_rpcss": eff_rpcss_ts,
+                "display_settings": eff_disp_ts,
+                "work_area": eff_wa_ts,
+                "desktop_loop": eff_dl_ts,
                 "explorer_ready": explorer_ready_ts_s,
             },
             "deltas_s": {
                 "xwayland_to_wineserver": xw_to_ws,
-                "wineserver_to_rpcss": _diff_s(wineserver_ready_ts_s, explorer_rpcss_ts_s),
-                "rpcss_to_display_settings": _diff_s(explorer_rpcss_ts_s, explorer_display_settings_ts_s),
-                "display_settings_to_desktop_loop": _diff_s(explorer_display_settings_ts_s, explorer_desktop_loop_ts_s),
-                "desktop_loop_to_explorer_ready": _diff_s(explorer_desktop_loop_ts_s, explorer_ready_ts_s),
+                "wineserver_to_rpcss": ws_to_rpcss,
+                "rpcss_to_display_settings": rpcss_to_disp,
+                "display_settings_to_work_area": disp_to_wa,
+                "work_area_to_desktop_loop": wa_to_dl,
+                "display_settings_to_desktop_loop": disp_to_dl,
+                "desktop_loop_to_explorer_ready": dl_to_ready,
                 "wineserver_to_explorer_ready": ws_to_exp,
             },
         }
@@ -3537,14 +3592,20 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         )
     b_es = (baseline.get("explorer_stages") or {}).get("deltas_s") or {}
     o_es = (optimized.get("explorer_stages") or {}).get("deltas_s") or {}
-    if b_es or o_es:
+    b_es_ms = (baseline.get("explorer_stages") or {}).get("stage_dt_ms") or {}
+    o_es_ms = (optimized.get("explorer_stages") or {}).get("stage_dt_ms") or {}
+    if b_es or o_es or b_es_ms or o_es_ms:
         for ek, metric_name in (
             ("wineserver_to_rpcss", "explorer_rpcss_s"),
             ("rpcss_to_display_settings", "explorer_display_settings_s"),
+            ("display_settings_to_work_area", "explorer_work_area_s"),
             ("display_settings_to_desktop_loop", "explorer_desktop_loop_s"),
         ):
             if b_es.get(ek) is not None or o_es.get(ek) is not None:
                 rows.append(metric_row(metric_name, b_es.get(ek), o_es.get(ek), "s"))
+        for st_key in ("rpcss", "display_settings", "work_area", "desktop_loop"):
+            if b_es_ms.get(st_key) is not None or o_es_ms.get(st_key) is not None:
+                rows.append(metric_row(f"explorer_stage_{st_key}_ms", b_es_ms.get(st_key), o_es_ms.get(st_key), "ms"))
     b_ws = baseline.get("wineserver") or {}
     o_ws = optimized.get("wineserver") or {}
     if b_ws.get("elapsed_s") is not None or o_ws.get("elapsed_s") is not None:
@@ -3691,7 +3752,7 @@ def compare_reports(baseline: dict[str, Any], optimized: dict[str, Any]) -> dict
         "optimized": optimized.get("path", "optimized"),
         "rows": rows,
     }
-    if b_es or o_es:
+    if b_es or o_es or b_es_ms or o_es_ms:
         comp["explorer_stages"] = {"baseline": baseline.get("explorer_stages"), "optimized": optimized.get("explorer_stages")}
     if any(k in b_hm or k in o_hm for k in ("peak_chrome_rss_mib", "swap_used_mib_delta", "min_mem_available_mib", "peak_swap_used_mib")):
         b_rss = b_hm.get("peak_chrome_rss_mib")
@@ -4177,11 +4238,15 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"display_settings->desktop_loop=`{dl_m.get('display_settings_to_desktop_loop')}`, "
             f"desktop_loop->ready=`{dl_m.get('desktop_loop_to_explorer_ready')}`",
         ]
-        if any(ts_m.get(k) is not None for k in ("explorer_rpcss", "display_settings", "desktop_loop")):
+        if isinstance(es.get("stage_dt_ms"), dict):
+            sd_parts = [f"{k}={v}ms" for k, v in es["stage_dt_ms"].items()]
+            lines.append(f"- stage_dt_ms: `{', '.join(sd_parts)}`")
+        if any(ts_m.get(k) is not None for k in ("explorer_rpcss", "display_settings", "work_area", "desktop_loop")):
             lines.append(
                 f"- timestamps_s: xwayland=`{ts_m.get('xwayland')}`, wineserver=`{ts_m.get('wineserver')}`, "
                 f"rpcss=`{ts_m.get('explorer_rpcss')}`, display_settings=`{ts_m.get('display_settings')}`, "
-                f"desktop_loop=`{ts_m.get('desktop_loop')}`, explorer_ready=`{ts_m.get('explorer_ready')}`"
+                f"work_area=`{ts_m.get('work_area')}`, desktop_loop=`{ts_m.get('desktop_loop')}`, "
+                f"explorer_ready=`{ts_m.get('explorer_ready')}`"
             )
     lines += [
         "",

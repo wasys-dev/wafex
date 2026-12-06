@@ -289,7 +289,7 @@ const DEFAULT_COMPILE_MODULE = (bytes) => new WebAssembly.Module(bytes);
 export function createPersistentCodeCache({
   dbName = "fex-code-cache-v1",
   abiKey = "",
-  maxEntries = 24576,
+  maxEntries = 32768,
   maxTotalBytes = Infinity,
   maxPendingWrites = undefined,
   maxPendingBytes = undefined,

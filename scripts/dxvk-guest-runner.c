@@ -1429,7 +1429,8 @@ int main(void) {
     }
     if (saw_work_area || (saw_rpcss && !wait_work_area)) {
       if (g_saw_desktop_msg_loop) {
-        log_line("DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=%ds", e);
+        log_line("DXVK_EXPLORER_READY=1 reason=desktop-loop elapsed=%ds saw_rpcss=%d saw_work_area=%d saw_desktop_loop=%d",
+                 e, saw_rpcss, saw_work_area, g_saw_desktop_msg_loop);
         explorer_ready = 1;
         break;
       }
@@ -1437,7 +1438,8 @@ int main(void) {
         usleep(20000);
         stream_pipe(&xw_reader, "XWAYLAND", NULL, NULL, 0);
         stream_pipe(&exp_reader, "EXPLORER", &saw_work_area, &saw_rpcss, 0);
-        log_line("DXVK_EXPLORER_READY=1 reason=rpcss elapsed=%ds", e);
+        log_line("DXVK_EXPLORER_READY=1 reason=rpcss elapsed=%ds saw_rpcss=%d saw_work_area=%d saw_desktop_loop=%d",
+                 e, saw_rpcss, saw_work_area, g_saw_desktop_msg_loop);
         explorer_ready = 1;
         break;
       }
@@ -1449,7 +1451,8 @@ int main(void) {
           long long sleep_ms = (long long)(now.tv_sec - sleep_t0.tv_sec) * 1000LL +
                                (long long)(now.tv_nsec - sleep_t0.tv_nsec) / 1000000LL;
           if (sleep_ms >= 2000) {
-            log_line("DXVK_EXPLORER_READY=1 reason=sleep2 elapsed=%ds", e);
+            log_line("DXVK_EXPLORER_READY=1 reason=sleep2 elapsed=%ds saw_rpcss=%d saw_work_area=%d saw_desktop_loop=%d",
+                     e, saw_rpcss, saw_work_area, g_saw_desktop_msg_loop);
             explorer_ready = 1;
             break;
           }

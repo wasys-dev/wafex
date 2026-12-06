@@ -116,7 +116,7 @@ const get_shared_code_cache = () => {
     try {
       shared_code_cache = createPersistentCodeCache({
         dbName: "fex-wasm-code-cache",
-        maxEntries: 24576,
+        maxEntries: 32768,
         maxTotalBytes: 192 * 1024 * 1024,
       });
     } catch {
@@ -1220,7 +1220,7 @@ def patch_compiled_worker_js(worker_text):
         and ("let code_cache_publish_count = 0;" not in worker_text or "rehydrateAttempts" in worker_text)
         and "maxTotalBytes" in worker_text
         and "flushSync" in worker_text
-        and "maxEntries: 24576" in worker_text
+        and "maxEntries: 32768" in worker_text
         and "maxTotalBytes: 192 * 1024 * 1024" in worker_text
         and "code_cache_put" in worker_text
         and 'postMessage({ type: "code_cache_put", batch }, transfer)' in worker_text
@@ -1278,7 +1278,7 @@ const get_shared_code_cache = () => {
         try {
             shared_code_cache = createPersistentCodeCache({
                 dbName: "fex-wasm-code-cache",
-                maxEntries: 24576,
+                maxEntries: 32768,
                 maxTotalBytes: 192 * 1024 * 1024,
                 hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
                     ? (info) => new Promise((resolve) => {
@@ -1573,16 +1573,18 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
             )
 
     if "maxEntries: 2048," in patched:
-        patched = patched.replace("maxEntries: 2048,", "maxEntries: 24576,", 1)
+        patched = patched.replace("maxEntries: 2048,", "maxEntries: 32768,", 1)
     if "maxEntries: 16384," in patched:
-        patched = patched.replace("maxEntries: 16384,", "maxEntries: 24576,", 1)
+        patched = patched.replace("maxEntries: 16384,", "maxEntries: 32768,", 1)
+    if "maxEntries: 24576," in patched:
+        patched = patched.replace("maxEntries: 24576,", "maxEntries: 32768,", 1)
 
     if "maxTotalBytes" not in patched:
-        budget_anchor = 'dbName: "fex-wasm-code-cache",\n                maxEntries: 24576,'
+        budget_anchor = 'dbName: "fex-wasm-code-cache",\n                maxEntries: 32768,'
         if budget_anchor in patched:
             patched = patched.replace(
                 budget_anchor,
-                'dbName: "fex-wasm-code-cache",\n                maxEntries: 24576,\n                maxTotalBytes: 192 * 1024 * 1024,',
+                'dbName: "fex-wasm-code-cache",\n                maxEntries: 32768,\n                maxTotalBytes: 192 * 1024 * 1024,',
                 1,
             )
 
@@ -2459,7 +2461,7 @@ def patch_compiled_index_js(index_text):
                                                     || ((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)
                                                     || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
                                                     || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
-                                                    || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 24576)
+                                                    || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 32768)
                                                     || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
                                                 let didRebuild = false;
                                                 if (needRebuild && (hasRows || (packed?.sharedBuffer && mirrorEntry && mirrorEntry.rows.size > 0))) {
@@ -2731,7 +2733,7 @@ def patch_compiled_index_js(index_text):
                                             || ((mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 1024)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
-                                            || (message.rehydrate === true && fastPacked.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 24576)
+                                            || (message.rehydrate === true && fastPacked.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 32768)
                                             || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
                                         if (!needRebuild) {
                                             hStats.sharedHits += 1;
@@ -3056,7 +3058,7 @@ def patch_compiled_index_js(index_text):
                                             merged.push(mr);
                                         }
                                     }
-                                    for (let i = effectiveBase.length - 1; i >= 0 && merged.length < 24576; i--) {
+                                    for (let i = effectiveBase.length - 1; i >= 0 && merged.length < 32768; i--) {
                                         const br = effectiveBase[i];
                                         if (br?.hash && !seenMerge.has(br.hash)) {
                                             seenMerge.add(br.hash);
@@ -3261,7 +3263,7 @@ def sync_runtime_dir(args):
         updated_manifest = dict(manifest)
         updated_manifest["codeCacheSynced"] = True
         updated_manifest["codeCacheDbName"] = "fex-wasm-code-cache"
-        updated_manifest["codeCacheMaxEntries"] = 24576
+        updated_manifest["codeCacheMaxEntries"] = 32768
         updated_manifest["codeCacheMaxTotalBytes"] = 192 * 1024 * 1024
         manifest_path.write_text(json.dumps(updated_manifest, indent=2) + "\n", encoding="utf-8")
 

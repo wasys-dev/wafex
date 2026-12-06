@@ -1582,6 +1582,10 @@ test("PersistentCodeCache default 300s idleModuleEvictMs and 8192 resident floor
   });
   await cache.ready;
 
+  const defaultCache = createPersistentCodeCache();
+  assert.equal(defaultCache.getStats().maxEntries, 32768);
+  await defaultCache.close();
+
   const firstMod = makeMod(1);
   cache.getOrCompile(firstMod);
 
