@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 
 #include "thunkgen_host_libEGL.inl"
@@ -42,6 +43,9 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglInitialize(EGLDisplay d, EGLint* maj,
 }
 static EGLBoolean fexfn_impl_libEGL_fex_eglTerminate(EGLDisplay d) { return ::fex_eglTerminate(d); }
 static EGLBoolean fexfn_impl_libEGL_fex_eglChooseConfig(EGLDisplay d, const EGLint* a, EGLConfig* c, EGLint s, EGLint* n) {
+  if (c && s < 0) {
+    return EGL_FALSE;
+  }
   EGLConfig stack_configs[16] = {};
   HostBuf<EGLConfig> heap_configs;
   EGLConfig* cfg_ptr = nullptr;
@@ -49,6 +53,9 @@ static EGLBoolean fexfn_impl_libEGL_fex_eglChooseConfig(EGLDisplay d, const EGLi
     if (s <= 16) {
       cfg_ptr = stack_configs;
     } else {
+      if (static_cast<size_t>(s) > std::numeric_limits<size_t>::max() / sizeof(EGLConfig)) {
+        return EGL_FALSE;
+      }
       heap_configs = AllocHostBuf<EGLConfig>(static_cast<size_t>(s));
       if (!heap_configs) {
         return EGL_FALSE;

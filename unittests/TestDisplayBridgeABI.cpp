@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -87,6 +88,38 @@ int main() {
              static_cast<uint64_t>(reinterpret_cast<uintptr_t>(got)),
              sizeof(got)) == 13);
   assert(std::strcmp(got, sample) == 0);
+
+  // Verify libEGL runtime and host thunk guards.
+  {
+    const std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+
+    const std::string RuntimeSrc = ReadFileStr(Root + "ThunkLibs/libEGL/EGLBridgeRuntime.cpp");
+    assert(RuntimeSrc.find("if (!d || !d->initialized || (configs && config_size < 0))") != std::string::npos);
+    assert(RuntimeSrc.find("if (!d || !d->initialized || !surf || !cur)") != std::string::npos);
+    assert(RuntimeSrc.find("if (api != EGL_OPENGL_ES_API && api != kEglOpenGLApi)") != std::string::npos);
+
+    const std::string HostSrc = ReadFileStr(Root + "ThunkLibs/libEGL/libEGL_Host.cpp");
+    assert(HostSrc.find("if (c && s < 0)") != std::string::npos);
+    assert(HostSrc.find("std::numeric_limits<size_t>::max() / sizeof(EGLConfig)") != std::string::npos);
+    assert(HostSrc.find("throw ") == std::string::npos);
+
+    const std::string GuestSrc = ReadFileStr(Root + "ThunkLibs/libEGL/libEGL_Guest.cpp");
+    assert(GuestSrc.find("if (!procname)") != std::string::npos);
+  }
 
   return 0;
 }

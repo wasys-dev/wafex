@@ -161,7 +161,7 @@ EGLDisplay fex_eglGetDisplay(EGLNativeDisplayType display_id) {
 
 EGLBoolean fex_eglInitialize(EGLDisplay dpy, EGLint* major, EGLint* minor) {
   auto* d = static_cast<FexEglDisplay*>(dpy);
-  if (!d) {
+  if (!d || !d->initialized) {
     return EGL_FALSE;
   }
   d->initialized = true;
@@ -176,7 +176,7 @@ EGLBoolean fex_eglInitialize(EGLDisplay dpy, EGLint* major, EGLint* minor) {
 
 EGLBoolean fex_eglTerminate(EGLDisplay dpy) {
   auto* d = static_cast<FexEglDisplay*>(dpy);
-  if (!d) {
+  if (!d || !d->initialized) {
     return EGL_FALSE;
   }
   delete d;
@@ -187,7 +187,7 @@ EGLBoolean fex_eglChooseConfig(EGLDisplay dpy, const EGLint* attrib_list, EGLCon
                                EGLint config_size, EGLint* num_config) {
   (void)attrib_list;
   auto* d = static_cast<FexEglDisplay*>(dpy);
-  if (!d || !d->initialized) {
+  if (!d || !d->initialized || (configs && config_size < 0)) {
     return EGL_FALSE;
   }
   if (num_config) {
@@ -250,7 +250,7 @@ EGLBoolean fex_eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, 
   auto* d = static_cast<FexEglDisplay*>(dpy);
   auto* surf = static_cast<FexEglSurface*>(draw);
   auto* c = static_cast<FexEglContext*>(ctx);
-  if (!d) {
+  if (!d || !d->initialized) {
     return EGL_FALSE;
   }
   if (!c) {
@@ -271,7 +271,7 @@ EGLBoolean fex_eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, 
 
 EGLBoolean fex_eglSwapInterval(EGLDisplay dpy, EGLint interval) {
   auto* d = static_cast<FexEglDisplay*>(dpy);
-  if (!d) {
+  if (!d || !d->initialized) {
     return EGL_FALSE;
   }
   d->swap_interval = (interval >= 0) ? static_cast<uint32_t>(interval) : 0u;
@@ -285,7 +285,7 @@ EGLBoolean fex_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
   auto* d = static_cast<FexEglDisplay*>(dpy);
   auto* surf = static_cast<FexEglSurface*>(surface);
   auto* cur = BridgeGetCurrent();
-  if (!d || !surf || !cur) {
+  if (!d || !d->initialized || !surf || !cur) {
     return EGL_FALSE;
   }
   BridgeSwapWindow();
@@ -293,7 +293,10 @@ EGLBoolean fex_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 }
 
 EGLBoolean fex_eglBindAPI(EGLenum api) {
-  (void)api;
+  constexpr EGLenum kEglOpenGLApi = 0x30A2u;
+  if (api != EGL_OPENGL_ES_API && api != kEglOpenGLApi) {
+    return EGL_FALSE;
+  }
   return EGL_TRUE;
 }
 
