@@ -298,6 +298,23 @@ int main() {
     assert(SetSrc.find("GuestAddress > UINTPTR_MAX - Size") != std::string::npos);
     assert(SetSrc.find("GuestAddress > UINTPTR_MAX - sizeof(GuestTimespec)") != std::string::npos);
     assert(SetSrc.find("GuestAddress > UINTPTR_MAX - 2 * FieldSize") != std::string::npos);
+
+    // 19. GuestSocketIoctl, GuestSocketTimestampIoctl, GuestNetworkIoctl, and GuestInterfaceList guard FD < 0 and wraparound.
+    const std::string SockIoctlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocketIoctl.cpp");
+    assert(SockIoctlSrc.find("if (FD < 0)") != std::string::npos);
+    assert(SockIoctlSrc.find("GuestArgumentFitsHostInt") != std::string::npos);
+
+    const std::string SockTsSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestSocketTimestampIoctl.cpp");
+    assert(SockTsSrc.find("if (FD < 0)") != std::string::npos);
+    assert(SockTsSrc.find("GuestRangeFits") != std::string::npos);
+
+    const std::string NetIoctlSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestNetworkIoctl.cpp");
+    assert(NetIoctlSrc.find("if (FD < 0)") != std::string::npos);
+    assert(NetIoctlSrc.find("GuestRangeFits") != std::string::npos);
+
+    const std::string IfListSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestInterfaceList.cpp");
+    assert(IfListSrc.find("if (FD < 0)") != std::string::npos);
+    assert(IfListSrc.find("GuestRangeFits") != std::string::npos);
   }
 
   (void)::close(PipeFds[0]);

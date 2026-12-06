@@ -559,6 +559,9 @@ BatchModuleCodeManager::ResolveFunction(CodeHandle Handle) const {
 std::optional<uint32_t>
 BatchModuleCodeManager::FindFunctionImport(const char *Module,
                                            const char *Field) const {
+  if (Module == nullptr || Field == nullptr) {
+    return std::nullopt;
+  }
   uint32_t ImportIndex = 0;
   for (FunctionImport const &Import : Cfg.FunctionImports) {
     if (NameEquals(Import.Module, Module) && NameEquals(Import.Field, Field)) {

@@ -44,7 +44,8 @@ extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmCommitSignalFrame64(
   FEXCore::Core::CpuStateFrame* Frame, const FEX::HLE::WasmSignalFrame64Layout* Layout, const void* UContext, std::size_t UContextSize,
   const void* SigInfo, std::size_t SigInfoSize, const void* FPState, std::size_t FPStateSize) noexcept {
   if (Frame == nullptr || Layout == nullptr || UContext == nullptr || SigInfo == nullptr || FPState == nullptr ||
-      Layout->OriginalGuestSP < 128 || Layout->FrameStart < Layout->GuestStackLowerBound || Layout->FrameEnd < Layout->FrameStart ||
+      Layout->FrameStart == 0 || Layout->OriginalGuestSP < 128 || Layout->FrameStart < Layout->GuestStackLowerBound ||
+      Layout->FrameEnd < Layout->FrameStart ||
       Layout->FrameEnd > Layout->OriginalGuestSP - 128 || Layout->RestorerLocation != Layout->FrameStart ||
       Layout->HostStackLocation > UINT64_MAX - sizeof(uint64_t) || Layout->HostStackLocation + sizeof(uint64_t) != Layout->FrameEnd) {
     return EFAULT;

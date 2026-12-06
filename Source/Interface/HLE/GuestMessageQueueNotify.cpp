@@ -74,7 +74,7 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
+  if (GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
@@ -96,6 +96,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestMqNotify64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestEvent) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
+  }
+  if (FD < 0 && GuestEvent == 0) {
+    return ErrorResult(EBADF);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
@@ -134,6 +137,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestMqNotify32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint64_t GuestEventAddress) {
   if (Frame == nullptr) {
     return ErrorResult(EFAULT);
+  }
+  if (FD < 0 && GuestEventAddress == 0) {
+    return ErrorResult(EBADF);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <sys/ipc.h>
 #include <sys/msg.h>
 #include <sys/syscall.h>
@@ -223,6 +224,25 @@ const void* GuestPointer(std::uint64_t Address) noexcept {
   return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(Address));
 }
 
+bool ValidateGuestBuffer(std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  constexpr std::uint64_t MaxAddress = static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max());
+  return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
+}
+
+bool CopyFromGuest(void* Destination, std::uint64_t GuestAddress, std::size_t Size) noexcept {
+  if (!ValidateGuestBuffer(GuestAddress, Size)) {
+    return false;
+  }
+  return FEXWasmCopyFromUser(Destination, GuestPointer(GuestAddress), Size) == 0;
+}
+
+bool CopyToGuest(std::uint64_t GuestAddress, const void* Source, std::size_t Size) noexcept {
+  if (!ValidateGuestBuffer(GuestAddress, Size)) {
+    return false;
+  }
+  return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), Source, Size) == 0;
+}
+
 std::uint64_t RunRawMessageControl(std::int32_t MessageID, std::int32_t Command, const void* Buffer) noexcept {
   // x86-64 has IPC_64 == 0; msgctl's syscall entry supplies IPC_64 as the
   // version argument. The command itself is matched exactly, so do not mask or
@@ -253,8 +273,7 @@ std::uint64_t MessageControl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
     if (static_cast<std::int64_t>(Result) < 0) {
       return Result;
     }
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), &Information,
-                          sizeof(Information)) != 0) {
+    if (!CopyToGuest(GuestBuffer, &Information, sizeof(Information))) {
       return ErrorResult(EFAULT);
     }
     return Result;
@@ -266,15 +285,14 @@ std::uint64_t MessageControl(FEXCore::Core::CpuStateFrame* Frame, std::int32_t M
     if (static_cast<std::int64_t>(Result) < 0) {
       return Result;
     }
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestBuffer)), &Information,
-                          sizeof(Information)) != 0) {
+    if (!CopyToGuest(GuestBuffer, &Information, sizeof(Information))) {
       return ErrorResult(EFAULT);
     }
     return Result;
   }
   case IPC_SET: {
     struct msqid_ds GuestInformation {};
-    if (FEXWasmCopyFromUser(&GuestInformation, GuestPointer(GuestBuffer), sizeof(GuestInformation)) != 0) {
+    if (!CopyFromGuest(&GuestInformation, GuestBuffer, sizeof(GuestInformation))) {
       return ErrorResult(EFAULT);
     }
 
@@ -367,7 +385,7 @@ std::uint64_t MessageControl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
       GuestInformation.QueueBytes = static_cast<std::uint32_t>(Information.QueueBytes);
       GuestInformation.LastSendPID = std::bit_cast<std::uint32_t>(Information.LastSendPID);
       GuestInformation.LastReceivePID = std::bit_cast<std::uint32_t>(Information.LastReceivePID);
-      if (FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
+      if (!CopyToGuest(GuestBuffer, &GuestInformation, sizeof(GuestInformation))) {
         return ErrorResult(EFAULT);
       }
     } else {
@@ -394,7 +412,7 @@ std::uint64_t MessageControl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
       GuestInformation.QueueBytes = static_cast<std::uint16_t>(Information.QueueBytes);
       GuestInformation.LastSendPID = static_cast<std::uint16_t>(Information.LastSendPID);
       GuestInformation.LastReceivePID = static_cast<std::uint16_t>(Information.LastReceivePID);
-      if (FEXWasmCopyToUser(GuestWritePointer, &GuestInformation, sizeof(GuestInformation)) != 0) {
+      if (!CopyToGuest(GuestBuffer, &GuestInformation, sizeof(GuestInformation))) {
         return ErrorResult(EFAULT);
       }
     }
@@ -412,7 +430,7 @@ std::uint64_t MessageControl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
     }
     // struct msginfo has the same fixed-width 32-byte layout for compat and
     // native Linux ABIs; the zeroed tail padding must not leak host bytes.
-    if (FEXWasmCopyToUser(GuestWritePointer, &Information, sizeof(Information)) != 0) {
+    if (!CopyToGuest(GuestBuffer, &Information, sizeof(Information))) {
       return ErrorResult(EFAULT);
     }
     return Result;
@@ -421,7 +439,7 @@ std::uint64_t MessageControl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
     X86_64Msqid64DS Information {};
     if (IPC64) {
       CompatIpcPermission64 GuestPermission {};
-      if (FEXWasmCopyFromUser(&GuestPermission, GuestReadPointer, sizeof(GuestPermission)) != 0) {
+      if (!CopyFromGuest(&GuestPermission, GuestBuffer, sizeof(GuestPermission))) {
         return ErrorResult(EFAULT);
       }
       std::uint32_t QueueBytesAddress {};
@@ -429,7 +447,7 @@ std::uint64_t MessageControl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
         return ErrorResult(EFAULT);
       }
       std::uint32_t QueueBytes {};
-      if (FEXWasmCopyFromUser(&QueueBytes, GuestPointer(QueueBytesAddress), sizeof(QueueBytes)) != 0) {
+      if (!CopyFromGuest(&QueueBytes, QueueBytesAddress, sizeof(QueueBytes))) {
         return ErrorResult(EFAULT);
       }
       Information.Permission.UID = GuestPermission.UID;
@@ -438,7 +456,7 @@ std::uint64_t MessageControl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
       Information.QueueBytes = QueueBytes;
     } else {
       CompatIpcPermission32 GuestPermission {};
-      if (FEXWasmCopyFromUser(&GuestPermission, GuestReadPointer, sizeof(GuestPermission)) != 0) {
+      if (!CopyFromGuest(&GuestPermission, GuestBuffer, sizeof(GuestPermission))) {
         return ErrorResult(EFAULT);
       }
       std::uint32_t QueueBytesAddress {};
@@ -446,7 +464,7 @@ std::uint64_t MessageControl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t
         return ErrorResult(EFAULT);
       }
       std::uint16_t QueueBytes {};
-      if (FEXWasmCopyFromUser(&QueueBytes, GuestPointer(QueueBytesAddress), sizeof(QueueBytes)) != 0) {
+      if (!CopyFromGuest(&QueueBytes, QueueBytesAddress, sizeof(QueueBytes))) {
         return ErrorResult(EFAULT);
       }
       Information.Permission.UID = GuestPermission.UID;

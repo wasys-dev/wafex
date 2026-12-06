@@ -45,9 +45,17 @@ std::uint64_t ErrorResult(int Error) noexcept {
   return static_cast<std::uint64_t>(-static_cast<std::int64_t>(Error));
 }
 
+bool GuestRangeFits(std::uint64_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Address <= UINTPTR_MAX && Size <= UINTPTR_MAX - Address;
+}
+
 // Keep the kernel ioctl ahead of guest copyout in both ABIs. This preserves
 // fd and timestamp-availability errors when the guest output address is bad.
 int ReadHostTimestamp(std::int32_t FD, std::uint32_t Command, X64SocketTimestamp& Timestamp, int& Result) noexcept {
+  if (FD < 0) {
+    Result = -1;
+    return EBADF;
+  }
   errno = 0;
   Result = ::ioctl(FD, Command, &Timestamp);
   return Result == -1 ? (errno == 0 ? EIO : errno) : 0;
@@ -72,7 +80,8 @@ FEXWasmGuestSocketTimestampIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int
     if (const int Error = ReadHostTimestamp(FD, Command, Timestamp, Result); Error != 0) {
       return ErrorResult(Error);
     }
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Timestamp, sizeof(Timestamp)) != 0) {
+    if (!GuestRangeFits(GuestArgument, sizeof(Timestamp)) ||
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Timestamp, sizeof(Timestamp)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);
@@ -104,7 +113,8 @@ FEXWasmGuestSocketTimestampIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int
       static_cast<std::int32_t>(HostTimestamp.Seconds),
       static_cast<std::int32_t>(HostTimestamp.Subsecond),
     };
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestTimestamp, sizeof(GuestTimestamp)) != 0) {
+    if (!GuestRangeFits(GuestArgument, sizeof(GuestTimestamp)) ||
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &GuestTimestamp, sizeof(GuestTimestamp)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);
@@ -116,7 +126,8 @@ FEXWasmGuestSocketTimestampIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int
     if (const int Error = ReadHostTimestamp(FD, Command, Timestamp, Result); Error != 0) {
       return ErrorResult(Error);
     }
-    if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Timestamp, sizeof(Timestamp)) != 0) {
+    if (!GuestRangeFits(GuestArgument, sizeof(Timestamp)) ||
+        FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestArgument)), &Timestamp, sizeof(Timestamp)) != 0) {
       return ErrorResult(EFAULT);
     }
     return static_cast<std::uint64_t>(Result);

@@ -40,7 +40,8 @@ bool GetOffset(uint64_t Address, std::size_t Size, uint64_t FrameStart, std::siz
 extern "C" FEX_DEFAULT_VISIBILITY int
 FEXWasmCommitSignalFrame32(FEXCore::Core::CpuStateFrame* Frame, const FEX::HLE::WasmSignalFrame32Layout* Layout, const void* SignalFrame,
                            std::size_t SignalFrameSize, const void* FPState, std::size_t FPStateSize) noexcept {
-  if (Frame == nullptr || Layout == nullptr || SignalFrame == nullptr || FPState == nullptr || Layout->OriginalGuestSP > UINT32_MAX ||
+  if (Frame == nullptr || Layout == nullptr || SignalFrame == nullptr || FPState == nullptr || Layout->FrameStart == 0 ||
+      Layout->OriginalGuestSP > UINT32_MAX ||
       Layout->FrameStart > UINT32_MAX || Layout->FrameEnd < Layout->FrameStart || Layout->FrameEnd > Layout->OriginalGuestSP ||
       Layout->FrameEnd > GuestAddressLimit || Layout->FrameStart < Layout->GuestStackLowerBound || Layout->FPStateLocation > UINT32_MAX ||
       Layout->HostStackLocation > UINT32_MAX || Layout->HostStackLocation > UINT64_MAX - sizeof(uint64_t) ||

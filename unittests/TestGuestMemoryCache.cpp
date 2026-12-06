@@ -199,6 +199,22 @@ int main() {
     assert(MapAnonSrc.find("const bool NeedsGuestPlacement = !Fixed && !NoReplace;") != std::string::npos);
     assert(MapAnonSrc.find("DefaultAnonymousPlacementLimit = (1ULL << 47) - GuestPageSize;") != std::string::npos);
     assert(MapAnonSrc.find("ErrorResult(errno != 0 ? errno : ENOMEM)") != std::string::npos);
+
+    const std::string CodeMgrSrc = ReadFileStr(Root + "Source/Interface/Core/CodeManager.cpp");
+    assert(CodeMgrSrc.find("if (Module == nullptr || Field == nullptr)") != std::string::npos);
+    assert(CodeMgrSrc.find("if (Body.Data == nullptr || Body.Size == 0)") != std::string::npos);
+    assert(CodeMgrSrc.find("Previous->Last != UINT64_MAX && Previous->Last + 1 == HandleId") != std::string::npos);
+
+    const std::string CodeInvSrc = ReadFileStr(Root + "Source/Interface/HLE/CodeInvalidation.cpp");
+    assert(CodeInvSrc.find("Frame == nullptr") != std::string::npos);
+    assert(CodeInvSrc.find("Thread == nullptr") != std::string::npos);
+    assert(CodeInvSrc.find("Thread->CTX == nullptr") != std::string::npos);
+    assert(CodeInvSrc.find("FEXWasmBumpTailCacheEpoch()") != std::string::npos);
+
+    const std::string CodeValSrc = ReadFileStr(Root + "Source/Interface/HLE/CodeValidation.cpp");
+    assert(CodeValSrc.find("Length == 0 || Length > MaximumCodeValidationLength") != std::string::npos);
+    assert(CodeValSrc.find("std::numeric_limits<std::uint64_t>::max() - Address") != std::string::npos);
+    assert(CodeValSrc.find("RecordInstructionFetchFault(Frame, FaultAddress)") != std::string::npos);
   }
 
   return 0;

@@ -325,7 +325,8 @@ bool CopyFromGuest(void* HostBuffer, uint64_t GuestAddress, std::size_t Size) no
   if (Size == 0) {
     return true;
   }
-  if (!IsNumericallyValidRange(GuestAddress, Size) || GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
+  if (GuestAddress == 0 || !IsNumericallyValidRange(GuestAddress, Size) || GuestAddress > UINTPTR_MAX ||
+      Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
   return FEXWasmCopyFromUser(HostBuffer, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Size) == 0;
@@ -335,7 +336,8 @@ bool CopyToGuest(uint64_t GuestAddress, const void* HostBuffer, std::size_t Size
   if (Size == 0) {
     return true;
   }
-  if (!IsNumericallyValidRange(GuestAddress, Size) || GuestAddress > UINTPTR_MAX || Size > UINTPTR_MAX - GuestAddress) {
+  if (GuestAddress == 0 || !IsNumericallyValidRange(GuestAddress, Size) || GuestAddress > UINTPTR_MAX ||
+      Size > UINTPTR_MAX - GuestAddress) {
     return false;
   }
   return FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), HostBuffer, Size) == 0;
@@ -534,6 +536,7 @@ uint64_t SendMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t G
   // user_msghdr to the real Linux syscall instead of that lossy wrapper.
   const int32_t HostFlags = ABI == GuestMessageABI::X86_32 ? static_cast<int32_t>(static_cast<uint32_t>(Flags) & ~MsgCmsgCompat) : Flags;
   FEXWasmSyncSharedMappingsForIpcSend(Frame);
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(SYS_sendmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&HostMessage.Header)),
                          static_cast<long>(HostFlags));
@@ -1082,6 +1085,7 @@ uint64_t ReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_
   if ((static_cast<uint32_t>(HostFlags) & MSG_DONTWAIT) == 0) {
     FlushDeferredHostSignalMask();
   }
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(SYS_recvmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(&Prepared.HostMessage)),
                          static_cast<long>(HostFlags));
@@ -1199,6 +1203,7 @@ uint64_t SendMessages(FEXCore::Core::CpuStateFrame* Frame, int32_t FD, uint64_t 
   const uint32_t HostFlags =
     (ABI == GuestMessageABI::X86_32 ? OriginalFlags & ~MsgCmsgCompat : OriginalFlags) | (GuestBatchContinues ? MsgBatch : 0);
   FEXWasmSyncSharedMappingsForIpcSend(Frame);
+  errno = 0;
   const long Result =
     FEXWasm::HostSyscall(SYS_sendmmsg, static_cast<long>(FD), static_cast<long>(reinterpret_cast<uintptr_t>(HostMessages)),
                          static_cast<long>(PreparedCount), static_cast<long>(HostFlags));

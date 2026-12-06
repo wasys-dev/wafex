@@ -122,6 +122,10 @@ void* InvalidHostPointer() noexcept {
   return reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max());
 }
 
+bool GuestRangeFits(std::uintptr_t Address, std::size_t Size) noexcept {
+  return Address != 0 && Size <= std::numeric_limits<std::uintptr_t>::max() - Address;
+}
+
 bool IsGetterCommand(std::uint32_t Command) noexcept {
   switch (Command) {
   case SIOCGIFNAME:
@@ -347,6 +351,9 @@ int CopyEttoolQueryToGuest(std::uint32_t Command, std::uintptr_t GuestEttoolAddr
   } else if (Command == ETHTOOL_GSTRINGS) {
     BaseSize = sizeof(struct ethtool_gstrings);
   } else {
+    if (!GuestRangeFits(GuestEttoolAddress, Size)) {
+      return EFAULT;
+    }
     return FEXWasmCopyToUser(reinterpret_cast<void*>(GuestEttoolAddress), Buffer.Bytes.data(), Size);
   }
 
@@ -356,7 +363,8 @@ int CopyEttoolQueryToGuest(std::uint32_t Command, std::uintptr_t GuestEttoolAddr
   if (Size < BaseSize) {
     return EFAULT;
   }
-  if (FEXWasmCopyToUserPartial(reinterpret_cast<void*>(GuestEttoolAddress), Buffer.Bytes.data(), BaseSize) != 0) {
+  if (!GuestRangeFits(GuestEttoolAddress, Size) ||
+      FEXWasmCopyToUserPartial(reinterpret_cast<void*>(GuestEttoolAddress), Buffer.Bytes.data(), BaseSize) != 0) {
     return EFAULT;
   }
   const std::size_t PayloadBytes = Size - BaseSize;
@@ -391,6 +399,9 @@ std::uint64_t FinishSyscall(long Result) noexcept {
 
 template<typename GuestIfreq>
 std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t GuestArgument) noexcept {
+  if (FD < 0) {
+    return NegativeErrno(EBADF);
+  }
   if (IsTunScalarCommand(Command)) {
     // Linux consumes the third word directly for these _IOW requests.
     // The i386 entry passes its unsigned 32-bit argument, zero-extended here.
@@ -404,20 +415,27 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
     if (Result != 0) {
       return FinishSyscall(Result);
     }
-    return FEXWasmCopyToUser(GuestPointer, &Features, sizeof(Features)) == 0 ? 0 : NegativeErrno(EFAULT);
+    return GuestRangeFits(GuestArgument, sizeof(Features)) &&
+               FEXWasmCopyToUser(GuestPointer, &Features, sizeof(Features)) == 0
+             ? 0
+             : NegativeErrno(EFAULT);
   }
 
   if (IsTunIntPointerCommand(Command)) {
     const bool IsSetter = Command == TUNSETSNDBUF || Command == TUNSETVNETHDRSZ;
     std::int32_t Value {};
     void* HostArgument = &Value;
-    if (IsSetter && FEXWasmCopyFromUser(&Value, GuestPointer, sizeof(Value)) != 0) {
+    if (IsSetter && (!GuestRangeFits(GuestArgument, sizeof(Value)) ||
+                     FEXWasmCopyFromUser(&Value, GuestPointer, sizeof(Value)) != 0)) {
       // The kernel checks that the file is attached before reading the size.
       HostArgument = InvalidHostPointer();
     }
     const long Result = RawIoctl(FD, Command, HostArgument);
     if (Result != 0 || IsSetter) {
       return FinishSyscall(Result);
+    }
+    if (!GuestRangeFits(GuestArgument, sizeof(Value))) {
+      return NegativeErrno(EFAULT);
     }
     // TUNGETSNDBUF uses copy_to_user. TUNGETVNETHDRSZ uses put_user.
     if (Command == TUNGETSNDBUF) {
@@ -431,7 +449,8 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
   const bool CopyIn = Command == TUNSETIFF || Command == TUNSETQUEUE;
   X64Ifreq Ifreq {};
   void* HostArgument = &Ifreq;
-  if (CopyIn && FEXWasmCopyFromUser(&Ifreq, GuestPointer, sizeof(GuestIfreq)) != 0) {
+  if (CopyIn && (!GuestRangeFits(GuestArgument, sizeof(GuestIfreq)) ||
+                 FEXWasmCopyFromUser(&Ifreq, GuestPointer, sizeof(GuestIfreq)) != 0)) {
     // Retain the kernel's fd and ioctl validation order on a bad input.
     HostArgument = InvalidHostPointer();
   }
@@ -442,7 +461,10 @@ std::uint64_t RunTunIoctl(std::int32_t FD, std::uint32_t Command, std::uintptr_t
   // SETIFF returns the assigned name after successfully attaching the file.
   // GETIFF never reads the guest object. For both commands Linux uses
   // copy_to_user, so a fault can leave an already-copied prefix in place.
-  return FEXWasmCopyToUserPartial(GuestPointer, &Ifreq, sizeof(GuestIfreq)) == 0 ? 0 : NegativeErrno(EFAULT);
+  return GuestRangeFits(GuestArgument, sizeof(GuestIfreq)) &&
+             FEXWasmCopyToUserPartial(GuestPointer, &Ifreq, sizeof(GuestIfreq)) == 0
+           ? 0
+           : NegativeErrno(EFAULT);
 }
 } // namespace
 
@@ -450,6 +472,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
 FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD, std::uint32_t Command, std::uint64_t GuestArgument) {
   if (Frame == nullptr) {
     return NegativeErrno(EFAULT);
+  }
+  if (FD < 0) {
+    return NegativeErrno(EBADF);
   }
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   if (IsTunCommand(Command)) {
@@ -462,6 +487,8 @@ FEXWasmGuestNetworkIoctl64(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   // union bytes. Keep that shape for both input faults and getter copyout.
   const bool IsEttoolCommand = Command == SIOCETHTOOL;
   if ((IsSupportedCommand(Command) || IsEttoolCommand) &&
+      GuestArgument <= std::numeric_limits<std::uintptr_t>::max() &&
+      GuestRangeFits(static_cast<std::uintptr_t>(GuestArgument), sizeof(Ifreq)) &&
       FEXWasmCopyFromUser(&Ifreq, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(GuestArgument)), sizeof(Ifreq)) == 0) {
     HostArgument = &Ifreq;
   }
@@ -536,6 +563,9 @@ FEXWasmGuestNetworkIoctl32(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD,
   const bool TunCommand = IsTunCommand(Command);
   if (!IsSupportedCommand(Command) && !IsEttoolCommand && !TunCommand) {
     return NegativeErrno(ENOTTY);
+  }
+  if (FD < 0) {
+    return NegativeErrno(EBADF);
   }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};

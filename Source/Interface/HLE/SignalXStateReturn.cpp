@@ -100,6 +100,9 @@ FEXWasmRestoreSignalYMM64(FEXCore::Context::Context* Context, FEXCore::Core::Int
   if (Context == nullptr || Thread == nullptr || Thread->CurrentFrame == nullptr || GuestFPStateAddress > UINTPTR_MAX) {
     return EINVAL;
   }
+  if (GuestFPStateAddress == 0 || GuestFPStateAddress > UINTPTR_MAX - LegacyFXStateSize) {
+    return EFAULT;
+  }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Thread->CurrentFrame};
 
@@ -130,7 +133,7 @@ FEXWasmRestoreSignalYMM64(FEXCore::Context::Context* Context, FEXCore::Core::Int
     return EFAULT;
   }
   const uint64_t MagicAddress = GuestFPStateAddress + SoftwareBytes.xstate_size;
-  if (MagicAddress > UINTPTR_MAX) {
+  if (MagicAddress > UINTPTR_MAX - sizeof(uint32_t)) {
     return EFAULT;
   }
 
@@ -147,7 +150,7 @@ FEXWasmRestoreSignalYMM64(FEXCore::Context::Context* Context, FEXCore::Core::Int
     return EFAULT;
   }
   const uint64_t HeaderAddress = GuestFPStateAddress + LegacyFXStateSize;
-  if (HeaderAddress > UINTPTR_MAX) {
+  if (HeaderAddress > UINTPTR_MAX - sizeof(FEXCore::x86_64::xstate_header)) {
     return EFAULT;
   }
   FEXCore::x86_64::xstate_header Header {};
@@ -175,7 +178,8 @@ FEXWasmRestoreSignalYMM32(FEXCore::Context::Context* Context, FEXCore::Core::Int
   if (Context == nullptr || Thread == nullptr || Thread->CurrentFrame == nullptr) {
     return EINVAL;
   }
-  if (GuestFPStateAddress >= GuestAddressLimit32 || GuestFPStateAddress > GuestAddressLimit32 - LegacyStateSize32) {
+  if (GuestFPStateAddress == 0 || GuestFPStateAddress >= GuestAddressLimit32 ||
+      GuestFPStateAddress > GuestAddressLimit32 - LegacyStateSize32) {
     return EFAULT;
   }
 

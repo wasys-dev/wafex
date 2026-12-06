@@ -72,7 +72,7 @@ bool CopyFromGuest(void* HostBuffer, std::uint64_t GuestAddress, std::size_t Siz
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
+  if (GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
@@ -83,7 +83,7 @@ bool CopyToGuest(std::uint64_t GuestAddress, const void* HostBuffer, std::size_t
   if (Size == 0) {
     return true;
   }
-  if (GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
+  if (GuestAddress == 0 || GuestAddress > std::numeric_limits<std::uintptr_t>::max() ||
       Size - 1 > std::numeric_limits<std::uintptr_t>::max() - static_cast<std::uintptr_t>(GuestAddress)) {
     return false;
   }
@@ -97,6 +97,9 @@ enum class NameCopyResult {
 };
 
 NameCopyResult CopyGuestName(std::uint64_t GuestAddress, std::array<char, LinuxPathMax>& Name) noexcept {
+  if (GuestAddress == 0) {
+    return NameCopyResult::Fault;
+  }
   for (std::size_t Index = 0; Index < Name.size(); ++Index) {
     if (GuestAddress > std::numeric_limits<std::uint64_t>::max() - Index) {
       return NameCopyResult::Fault;
@@ -335,7 +338,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive64(FEX
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
   }
-  if (static_cast<std::uint64_t>(Result) > MessageCapacity) {
+  if (Result < 0 || static_cast<std::uint64_t>(Result) > MessageCapacity) {
     return ErrorResult(EIO);
   }
 
@@ -384,7 +387,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestMqTimedreceive32(FEX
     const int Error = errno;
     return ErrorResult(Error == 0 ? EIO : Error);
   }
-  if (static_cast<std::uint64_t>(Result) > MessageCapacity) {
+  if (Result < 0 || static_cast<std::uint64_t>(Result) > MessageCapacity) {
     return ErrorResult(EIO);
   }
 
