@@ -302,6 +302,15 @@ int main() {
     (void)::munmap(LowMem, 4096);
   }
 
+  // Verify EBADF / ENOTSOCK take precedence over EFAULT msghdr even without upfront getsockopt on the hot path.
+  assert(FEXWasmGuestSendMsg(&Frame, -1, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(FEXWasmGuestRecvMsg(&Frame, -1, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(FEXWasmGuestSendMMsg64(&Frame, -1, 0, 0, 0) == static_cast<std::uint64_t>(-EBADF));
+  assert(FEXWasmGuestSendMsg(&Frame, PipeFds[0], 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(FEXWasmGuestRecvMsg(&Frame, PipeFds[0], 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(FEXWasmGuestSendMMsg64(&Frame, PipeFds[0], 0, 0, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+  assert(FEXWasmGuestSendMMsg64(&Frame, PipeFds[0], 0, 1, 0) == static_cast<std::uint64_t>(-ENOTSOCK));
+
   (void)::close(PipeFds[0]);
   (void)::close(PipeFds[1]);
   (void)::close(Sockets[0]);
