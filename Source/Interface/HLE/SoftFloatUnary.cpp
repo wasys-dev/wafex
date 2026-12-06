@@ -632,7 +632,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmSoftFloatVector FEXWasmSoftFloatUnary(Gues
   case WasmSoftFloatUnaryOperation::Tan: {
     const X80SoftFloat Input {Source};
     const uint16_t Exp = Input.Top.Exponent;
-    if (Exp >= (0x3fff + 63) && Exp < 0x7fff) {
+    if ((Input.Significand >> 63) != 0 && Exp >= (0x3fff + 63) && Exp < 0x7fff) {
       Frame->State.flags[FEXCore::X86State::X87FLAG_C2_LOC] = 1;
       return ToWasmVector(Source);
     }

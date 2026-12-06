@@ -228,12 +228,9 @@ namespace {
   }
 
   GuestVector EvalAtan(uint16_t FCW, WasmSoftFloatVector Left, WasmSoftFloatVector Right, GuestFrame* Frame) {
+    using namespace FEXCore::X86State;
     if (IsUnsupportedExt80(Left) || IsUnsupportedExt80(Right)) {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 1;
-      if ((FCW & 0x01) == 0) {
-        Frame->State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = 1;
-        Frame->State.flags[FEXCore::X86State::X87FLAG_B_LOC] = 1;
-      }
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_IE_LOC, 0x0001);
       return IndefiniteExt80();
     }
     if (IsNaNExt80(Left) || IsNaNExt80(Right)) {
@@ -247,11 +244,7 @@ namespace {
     const bool YInf = IsInfExt80(Left);
     const bool XInf = IsInfExt80(Right);
     auto RecordPE = [&]() {
-      Frame->State.flags[FEXCore::X86State::X87FLAG_PE_LOC] = 1;
-      if ((FCW & 0x20) == 0) {
-        Frame->State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = 1;
-        Frame->State.flags[FEXCore::X86State::X87FLAG_B_LOC] = 1;
-      }
+      X87Scale::RecordX87Flag(Frame, FCW, X87FLAG_PE_LOC, 0x0020);
     };
     if (YZero) {
       if (XSign == 0) {
