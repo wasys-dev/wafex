@@ -9,13 +9,15 @@
 
 namespace FEXCore::CPU {
 
-inline constexpr size_t WasmTailCacheSize = 1024;
+inline constexpr size_t WasmTailCacheSize = 4096;
 static_assert((WasmTailCacheSize & (WasmTailCacheSize - 1)) == 0,
               "WasmTailCacheSize must be a power of two");
 
 struct WasmTailCacheEntry {
   uint64_t GuestRIP {};
   uint64_t Slot {};
+  uint32_t Epoch {};
+  uint32_t Pad {};
 };
 
 inline std::atomic<uint64_t> GlobalWasmTailCacheEpoch {1};
@@ -32,7 +34,8 @@ struct WasmTailCache {
   std::array<WasmTailCacheEntry, WasmTailCacheSize> Entries {};
 
   static constexpr size_t Index(uint64_t GuestRIP) noexcept {
-    return static_cast<size_t>((GuestRIP ^ (GuestRIP >> 12)) & (WasmTailCacheSize - 1));
+    const uint64_t Mixed = GuestRIP ^ (GuestRIP >> 12) ^ (GuestRIP >> 24) ^ (GuestRIP >> 52);
+    return static_cast<size_t>(Mixed & (WasmTailCacheSize - 1));
   }
 
   void Clear() noexcept {
@@ -45,7 +48,9 @@ struct WasmTailCache {
 
   void Sync(uint64_t Epoch) noexcept {
     if (LocalEpoch != Epoch) {
-      Entries.fill({});
+      if ((Epoch >> 32) != (LocalEpoch >> 32) || static_cast<uint32_t>(Epoch) == 0) {
+        Entries.fill({});
+      }
       LastEntry0 = {};
       LastEntry1 = {};
       LocalEpoch = Epoch;
@@ -66,8 +71,9 @@ struct WasmTailCache {
       std::swap(LastEntry0, LastEntry1);
       return LastEntry0.Slot;
     }
+    const uint32_t EntryEpoch = static_cast<uint32_t>(CurrentEpoch);
     const auto& Entry = Entries[Index(GuestRIP)];
-    if (Entry.GuestRIP == GuestRIP && Entry.Slot != 0) {
+    if (EntryEpoch != 0 && Entry.Epoch == EntryEpoch && Entry.GuestRIP == GuestRIP && Entry.Slot != 0) {
       LastEntry1 = LastEntry0;
       LastEntry0 = Entry;
       return Entry.Slot;
@@ -81,8 +87,9 @@ struct WasmTailCache {
       return;
     }
     Sync(EpochAfter);
-    if (Slot != 0) {
-      const WasmTailCacheEntry Entry {GuestRIP, Slot};
+    const uint32_t EntryEpoch = static_cast<uint32_t>(EpochAfter);
+    if (Slot != 0 && EntryEpoch != 0) {
+      const WasmTailCacheEntry Entry {GuestRIP, Slot, EntryEpoch, 0};
       Entries[Index(GuestRIP)] = Entry;
       if (LastEntry0.GuestRIP != GuestRIP) {
         LastEntry1 = LastEntry0;
