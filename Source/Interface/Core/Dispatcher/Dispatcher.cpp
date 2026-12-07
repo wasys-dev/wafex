@@ -196,7 +196,7 @@ namespace {
     uint32_t ProbeReports = 0;
     uint32_t Probe64Seen = 0;
     uint32_t Probe32Seen = 0;
-    uint64_t ProbeLow32[8] {};
+    uint64_t ProbeLow32[48] {};
     uint32_t ProbeLow32Count = 0;
     uint64_t ProbeSys32[4] {};
     uint32_t ProbeSys32Count = 0;
@@ -257,7 +257,7 @@ namespace {
         } else {
           ++Probe32Seen;
           if (CurrentRIP < 0x70000000ull) {
-            if (ProbeLow32Count < 8 && (ProbeLow32Count == 0 || ProbeLow32[ProbeLow32Count - 1] != CurrentRIP)) {
+            if (ProbeLow32Count < 48 && (ProbeLow32Count == 0 || ProbeLow32[ProbeLow32Count - 1] != CurrentRIP)) {
               ProbeLow32[ProbeLow32Count++] = CurrentRIP;
             }
           } else {
@@ -267,7 +267,7 @@ namespace {
           }
         }
         --ProbeBlocksLeft;
-        if (ProbeLow32Count >= 8 || ProbeBlocksLeft == 0) {
+        if (ProbeLow32Count >= 48 || ProbeBlocksLeft == 0) {
           char App0Name[64] {"none"};
           uint64_t App0Off = 0;
           if (ProbeLow32Count > 0) {
@@ -280,13 +280,15 @@ namespace {
             FEX::HLE::ResolveGuestRIPMappingOrUnknown(
               Frame, ProbeSys32[0], Sys0Name, sizeof(Sys0Name), &Sys0Off);
           }
+          const long Tid = GetSpinTraceTid();
+          const uint32_t PrimaryEnd = std::min<uint32_t>(ProbeLow32Count, 16u);
           char ProbeBuf[512];
           int ProbeLen = std::snprintf(
             ProbeBuf, sizeof(ProbeBuf),
             "[fex-probe32] tid=%ld p64=%u p32=%u appn=%u app0=%s+0x%llx app=[",
-            GetSpinTraceTid(), Probe64Seen, Probe32Seen, ProbeLow32Count,
+            Tid, Probe64Seen, Probe32Seen, ProbeLow32Count,
             App0Name, static_cast<unsigned long long>(App0Off));
-          for (uint32_t i = 0; i < ProbeLow32Count && ProbeLen > 0 && static_cast<size_t>(ProbeLen) < sizeof(ProbeBuf); ++i) {
+          for (uint32_t i = 0; i < PrimaryEnd && ProbeLen > 0 && static_cast<size_t>(ProbeLen) < sizeof(ProbeBuf); ++i) {
             const int N = std::snprintf(
               ProbeBuf + ProbeLen, sizeof(ProbeBuf) - static_cast<size_t>(ProbeLen),
               "%s0x%llx", i == 0 ? "" : ",", static_cast<unsigned long long>(ProbeLow32[i]));
@@ -317,6 +319,27 @@ namespace {
             ProbeBuf[ProbeLen] = '\0';
           }
           WriteSpinTraceLine(ProbeBuf, ProbeLen);
+          for (uint32_t Base = 16u; Base < ProbeLow32Count; Base += 16u) {
+            const uint32_t End = std::min<uint32_t>(ProbeLow32Count, Base + 16u);
+            char ContBuf[512];
+            int ContLen = std::snprintf(
+              ContBuf, sizeof(ContBuf),
+              "[fex-probe32+] tid=%ld off=%u app=[", Tid, Base);
+            for (uint32_t i = Base; i < End && ContLen > 0 && static_cast<size_t>(ContLen) < sizeof(ContBuf); ++i) {
+              const int N = std::snprintf(
+                ContBuf + ContLen, sizeof(ContBuf) - static_cast<size_t>(ContLen),
+                "%s0x%llx", i == Base ? "" : ",", static_cast<unsigned long long>(ProbeLow32[i]));
+              if (N > 0) {
+                ContLen += N;
+              }
+            }
+            if (ContLen > 0 && static_cast<size_t>(ContLen) + 2 < sizeof(ContBuf)) {
+              ContBuf[ContLen++] = ']';
+              ContBuf[ContLen++] = '\n';
+              ContBuf[ContLen] = '\0';
+            }
+            WriteSpinTraceLine(ContBuf, ContLen);
+          }
           ProbeBlocksLeft = 0;
           Probe64Seen = 0;
           Probe32Seen = 0;
@@ -476,8 +499,8 @@ namespace {
               static_cast<unsigned long long>(SysHist[(SysHistIdx - 2u) & 3u]),
               static_cast<unsigned long long>(SysHist[(SysHistIdx - 1u) & 3u]));
             WriteSpinTraceLine(Buf, Len);
-            if (SampleReports >= 12u && ProbeReports < 20u && ProbeBlocksLeft == 0) {
-              ProbeBlocksLeft = 2048u;
+            if (SampleReports >= 12u && ProbeReports < 30u && ProbeBlocksLeft == 0) {
+              ProbeBlocksLeft = 8192u;
               Probe64Seen = 0;
               Probe32Seen = 0;
               ProbeLow32Count = 0;
