@@ -4657,5 +4657,89 @@ int main() {
     fex_vkDestroyInstance(inst, nullptr);
   }
 
+  // Wave 366: fex_vkQueueSubmit2 stack fast-path (submitCount == 1) and >8 cmdbuf fallback.
+  {
+    fex::vk::ResetVulkanBridgeForTesting();
+    MockVkGpuState s2_mock{};
+    FexGpuHostDispatch s2_dispatch{
+        .context_create = &MockCreate,
+        .context_destroy = &MockDestroy,
+        .submit = &MockSubmit,
+        .userdata = &s2_mock,
+    };
+    fex_gpu_set_host_dispatch(&s2_dispatch);
+
+    VkInstance inst = nullptr;
+    CHECK(fex_vkCreateInstance(nullptr, nullptr, &inst) == VK_SUCCESS);
+    uint32_t pd_cnt = 1u;
+    VkPhysicalDevice phys = nullptr;
+    CHECK(fex_vkEnumeratePhysicalDevices(inst, &pd_cnt, &phys) == VK_SUCCESS);
+    VkDevice dev = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev) == VK_SUCCESS);
+    VkQueue q = nullptr;
+    fex_vkGetDeviceQueue(dev, 0u, 0u, &q);
+
+    VkCommandPool pool = nullptr;
+    VkCommandPoolCreateInfo cpci{};
+    CHECK(fex_vkCreateCommandPool(dev, &cpci, nullptr, &pool) == VK_SUCCESS);
+    VkCommandBuffer cbs[10]{};
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.commandPool = pool;
+    cbai.commandBufferCount = 10u;
+    CHECK(fex_vkAllocateCommandBuffers(dev, &cbai, cbs) == VK_SUCCESS);
+    for (int i = 0; i < 10; ++i) {
+      VkCommandBufferBeginInfo bi{};
+      CHECK(fex_vkBeginCommandBuffer(cbs[i], &bi) == VK_SUCCESS);
+      CHECK(fex_vkEndCommandBuffer(cbs[i]) == VK_SUCCESS);
+    }
+
+    VkSemaphoreTypeCreateInfo stci{};
+    stci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+    stci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    stci.initialValue = 0ull;
+    VkSemaphoreCreateInfo sci{};
+    sci.pNext = &stci;
+    VkSemaphore tsem = nullptr;
+    CHECK(fex_vkCreateSemaphore(dev, &sci, nullptr, &tsem) == VK_SUCCESS);
+
+    VkFence fence = nullptr;
+    VkFenceCreateInfo fci{};
+    CHECK(fex_vkCreateFence(dev, &fci, nullptr, &fence) == VK_SUCCESS);
+
+    VkCommandBufferSubmitInfo cb_info{};
+    cb_info.commandBuffer = cbs[0];
+    VkSemaphoreSubmitInfo sig_info{};
+    sig_info.semaphore = tsem;
+    sig_info.value = 5ull;
+    VkSubmitInfo2 sub1{};
+    sub1.commandBufferInfoCount = 1u;
+    sub1.pCommandBufferInfos = &cb_info;
+    sub1.signalSemaphoreInfoCount = 1u;
+    sub1.pSignalSemaphoreInfos = &sig_info;
+    CHECK(fex_vkQueueSubmit2(q, 1u, &sub1, fence) == VK_SUCCESS);
+    CHECK(fex_vkGetFenceStatus(dev, fence) == VK_SUCCESS);
+    uint64_t sem_val = 0ull;
+    CHECK(fex_vkGetSemaphoreCounterValue(dev, tsem, &sem_val) == VK_SUCCESS && sem_val == 5ull);
+
+    // >8 command buffers falls back cleanly to vector path.
+    VkCommandBufferSubmitInfo cb_infos10[10]{};
+    for (int i = 0; i < 10; ++i) {
+      cb_infos10[i].commandBuffer = cbs[i];
+    }
+    VkSubmitInfo2 sub10{};
+    sub10.commandBufferInfoCount = 10u;
+    sub10.pCommandBufferInfos = cb_infos10;
+    CHECK(fex_vkResetFences(dev, 1u, &fence) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit2(q, 1u, &sub10, fence) == VK_SUCCESS);
+    CHECK(fex_vkGetFenceStatus(dev, fence) == VK_SUCCESS);
+
+    fex_vkDestroyFence(dev, fence, nullptr);
+    fex_vkDestroySemaphore(dev, tsem, nullptr);
+    fex_vkFreeCommandBuffers(dev, pool, 10u, cbs);
+    fex_vkDestroyCommandPool(dev, pool, nullptr);
+    fex_vkDestroyDevice(dev, nullptr);
+    fex_vkDestroyInstance(inst, nullptr);
+  }
+
   return 0;
 }
