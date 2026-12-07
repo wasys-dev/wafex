@@ -40,5 +40,5 @@ test("All runtime/private-{gpu,display,audio,wayland} .d.ts declarations match .
       checked += 1;
     }
   }
-  assert.equal(checked, 14);
+  assert.equal(checked, 15);
 });

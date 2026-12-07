@@ -16,6 +16,7 @@ Examples:
 """
 
 import argparse
+import fnmatch
 import json
 import os
 from pathlib import Path
@@ -246,7 +247,7 @@ export DISPLAY="${DISPLAY:-:0}"
 export WINEDEBUG="${WINEDEBUG:--all}"
 export WINE_DISABLE_BOOT="${WINE_DISABLE_BOOT:-1}"
 export WINEDLLPATH="${WINEDLLPATH:-/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine}"
-export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"
 if [ -f /etc/dxvk.conf ]; then
   export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-/etc/dxvk.conf}"
 fi
@@ -745,23 +746,29 @@ def _compute_auto_grow_target_mb(cur_bytes: int, free_inside: int, required_byte
     return ((target_bytes + align - 1) // align) * 4
 
 
-def ensure_ext4_capacity(image_path: Path, required_bytes: int) -> None:
-    """Grow a cloned ext4 image with resize2fs if free blocks cannot fit required_bytes."""
-    if required_bytes <= 0:
+def ensure_ext4_capacity(image_path: Path, required_bytes: int, required_inodes: int = 0) -> None:
+    """Grow a cloned ext4 image with resize2fs if free blocks or inodes cannot fit requirements."""
+    if required_bytes <= 0 and required_inodes <= 0:
         return
     stats = inspect_ext4_free_space(image_path)
     free_inside = int(stats["freeBytesInsideImage"])
-    if free_inside >= required_bytes:
+    free_inodes = int(stats["freeInodes"])
+    if free_inside >= required_bytes and free_inodes >= required_inodes:
         return
     resize2fs = shutil.which("resize2fs") or "/usr/sbin/resize2fs"
     e2fsck = shutil.which("e2fsck") or "/usr/sbin/e2fsck"
     if not (Path(resize2fs).is_file() and Path(e2fsck).is_file()):
         raise RuntimeError(
-            f"Insufficient free space inside ext4 image {image_path}: "
-            f"need {required_bytes} bytes, only {free_inside} bytes free (and resize2fs/e2fsck not found)"
+            f"Insufficient free space/inodes inside ext4 image {image_path}: "
+            f"need {required_bytes} bytes / {required_inodes} inodes, "
+            f"only {free_inside} bytes / {free_inodes} inodes free (and resize2fs/e2fsck not found)"
         )
     cur_bytes = image_path.stat().st_size
-    target_mb = _compute_auto_grow_target_mb(cur_bytes, free_inside, required_bytes)
+    effective_required = max(
+        required_bytes,
+        free_inside + max(0, required_inodes - free_inodes) * 16384,
+    )
+    target_mb = _compute_auto_grow_target_mb(cur_bytes, free_inside, effective_required)
     grow_bytes = max(0, target_mb * 1024 * 1024 - cur_bytes)
     host_free = shutil.disk_usage(image_path.parent).free
     if host_free < grow_bytes:
@@ -1005,6 +1012,104 @@ def remove_and_verify_file(image_path: Path, ext4_path: str) -> dict:
     }
 
 
+def parse_inject_dir_spec(spec: str) -> tuple[Path, str]:
+    if ":" not in spec:
+        raise ValueError(f"--inject-dir must be HOST_DIR:EXT4_DIR, got: {spec!r}")
+    src_raw, dst_raw = spec.rsplit(":", 1)
+    if not src_raw.strip():
+        raise ValueError(f"--inject-dir source directory must not be empty: {spec!r}")
+    dst_dir = normalize_ext4_path(dst_raw)
+    raw_path = Path(src_raw)
+    if not raw_path.exists():
+        raise FileNotFoundError(f"--inject-dir source not found: {src_raw}")
+    src_dir = raw_path.resolve(strict=True)
+    if not src_dir.is_dir():
+        raise ValueError(f"--inject-dir source must be a directory: {src_dir}")
+    return src_dir, dst_dir
+
+
+def _is_excluded_name(name: str, excludes: list[str]) -> bool:
+    return any(fnmatch.fnmatch(name, pat) for pat in excludes)
+
+
+def collect_inject_dir_entries(
+    host_dir: Path, ext4_dir: str, excludes: list[str]
+) -> tuple[list[str], list[tuple[Path, str, str]], int]:
+    """Walk host_dir and return (ext4_dirs, [(src_file, dst_ext4, mode)], total_bytes)."""
+    ext4_root = ext4_dir.rstrip("/") or "/"
+    dirs_to_create: list[str] = [ext4_root]
+    files: list[tuple[Path, str, str]] = []
+    total_bytes = 0
+    for root, dirnames, filenames in os.walk(host_dir):
+        dirnames[:] = sorted(d for d in dirnames if not _is_excluded_name(d, excludes))
+        rel_root = Path(root).relative_to(host_dir)
+        cur_ext4 = ext4_root if rel_root == Path(".") else f"{ext4_root}/{rel_root.as_posix()}"
+        for d in dirnames:
+            dirs_to_create.append(f"{cur_ext4}/{d}")
+        for fname in sorted(filenames):
+            if _is_excluded_name(fname, excludes):
+                continue
+            src_file = Path(root) / fname
+            if not src_file.is_file():
+                continue
+            mode = "0100755" if os.access(src_file, os.X_OK) else "0100644"
+            files.append((src_file, f"{cur_ext4}/{fname}", mode))
+            total_bytes += src_file.stat().st_size
+    return dirs_to_create, files, total_bytes
+
+
+def write_dir_entries_batched(
+    image_path: Path, dirs: list[str], files: list[tuple[Path, str, str]]
+) -> list[dict]:
+    """Batch-create directories and write files into ext4 via debugfs -w."""
+    existing_dirs: set[str] = set()
+    new_dirs: list[str] = []
+    if dirs:
+        root_dir = dirs[0]
+        ensure_ext4_dir(image_path, root_dir, "040755")
+        existing_dirs.add(root_dir)
+        for d in dirs[1:]:
+            if ext4_path_exists(image_path, d):
+                existing_dirs.add(d)
+            else:
+                new_dirs.append(d)
+    mkdir_cmds: list[str] = []
+    for d in new_dirs:
+        mkdir_cmds.append(f'mkdir "{d}"')
+        mkdir_cmds.append(f'set_inode_field "{d}" mode 040755')
+        mkdir_cmds.append(f'set_inode_field "{d}" uid 0')
+        mkdir_cmds.append(f'set_inode_field "{d}" gid 0')
+    for idx in range(0, len(mkdir_cmds), 200):
+        run_debugfs_write(image_path, mkdir_cmds[idx : idx + 200])
+
+    existing_files_by_dir: dict[str, set[str]] = {}
+    for d in existing_dirs:
+        ls_res = run_debugfs_read(image_path, f'ls -l "{d}"')
+        names: set[str] = set()
+        if ls_res.returncode == 0:
+            for line in ls_res.stdout.splitlines():
+                parts = line.strip().split()
+                if parts and parts[-1] not in (".", ".."):
+                    names.add(parts[-1])
+        existing_files_by_dir[d] = names
+
+    write_cmds: list[str] = []
+    entries: list[dict] = []
+    for src_p, dst_p, mode_octal in files:
+        parent_ext4 = dst_p.rsplit("/", 1)[0] or "/"
+        fname = dst_p.rsplit("/", 1)[-1]
+        if fname in existing_files_by_dir.get(parent_ext4, ()):
+            write_cmds.append(f'rm "{dst_p}"')
+        write_cmds.append(f'write "{src_p}" "{dst_p}"')
+        write_cmds.append(f'set_inode_field "{dst_p}" mode {mode_octal}')
+        write_cmds.append(f'set_inode_field "{dst_p}" uid 0')
+        write_cmds.append(f'set_inode_field "{dst_p}" gid 0')
+        entries.append({"ext4Path": dst_p, "mode": mode_octal, "size": src_p.stat().st_size, "batched": True})
+    for idx in range(0, len(write_cmds), 200):
+        run_debugfs_write(image_path, write_cmds[idx : idx + 200])
+    return entries
+
+
 def parse_inject_spec(spec: str, profile: str | None = None) -> tuple[Path, str]:
     if ":" in spec:
         src_raw, dst_raw = spec.rsplit(":", 1)
@@ -1225,8 +1330,34 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True, help="Output cloned ext4 image path.")
     parser.add_argument(
         "--profile",
-        choices=sorted(PROFILE_DEFAULT_TARGETS.keys()),
+        choices=sorted(set(PROFILE_DEFAULT_TARGETS.keys()) | {"custom-app"}),
         help="Optional /etc/dxvk-runner-profile value to write.",
+    )
+    parser.add_argument("--custom-pe", help="Guest PE path for --profile custom-app (/etc/dxvk-runner-custom-pe).")
+    parser.add_argument("--custom-cwd", help="Guest working directory for --profile custom-app (/etc/dxvk-runner-custom-cwd).")
+    parser.add_argument(
+        "--custom-arg",
+        action="append",
+        default=[],
+        help="Argument for --profile custom-app (repeatable, written to /etc/dxvk-runner-custom-args).",
+    )
+    parser.add_argument(
+        "--custom-env",
+        action="append",
+        default=[],
+        help="KEY=VAL env var for --profile custom-app (repeatable, written to /etc/dxvk-runner-custom-env).",
+    )
+    parser.add_argument(
+        "--inject-dir",
+        action="append",
+        default=[],
+        help="HOST_DIR:EXT4_DIR recursive directory injection (repeatable).",
+    )
+    parser.add_argument(
+        "--inject-dir-exclude",
+        action="append",
+        default=[],
+        help="Basename or fnmatch glob pattern to exclude from --inject-dir (repeatable).",
     )
     parser.add_argument("--inject-pe", type=Path, help="Optional Win64 PE executable to inject.")
     parser.add_argument(
@@ -1581,9 +1712,22 @@ def main() -> None:
                 dxvk_tarball_path = cand_dxvk
                 break
 
-    if not args.profile and not injections and not removals and not fast_fontconfig and not minimal_fonts and not fast_wine_x11 and ws_src is None and not args.pre_check and not include_wow64 and not args.explorer_x11_trace:
+    inject_dir_plans: list[tuple[Path, str, list[str], list[tuple[Path, str, str]], int]] = []
+    for dir_spec in args.inject_dir:
+        host_dir, dst_dir = parse_inject_dir_spec(dir_spec)
+        d_list, f_list, d_bytes = collect_inject_dir_entries(host_dir, dst_dir, args.inject_dir_exclude)
+        inject_dir_plans.append((host_dir, dst_dir, d_list, f_list, d_bytes))
+
+    if args.profile == "custom-app":
+        if not (args.custom_pe and args.custom_pe.strip()) and not args.dry_run:
+            raise ValueError("--custom-pe is required when --profile custom-app is used")
+    for env_entry in args.custom_env:
+        if "=" not in env_entry or env_entry.startswith("=") or "\n" in env_entry or "\r" in env_entry:
+            raise ValueError(f"--custom-env must be single-line KEY=VAL, got: {env_entry!r}")
+
+    if not args.profile and not injections and not inject_dir_plans and not removals and not fast_fontconfig and not minimal_fonts and not fast_wine_x11 and ws_src is None and not args.pre_check and not include_wow64 and not args.explorer_x11_trace:
         raise ValueError(
-            "Specify at least one of --profile, --inject-pe, --inject, --remove, --no-draw, --fast-fontconfig, --minimal-fonts, --fast-wine-x11, --fast-boot, --wineserver-wasm64, --wow64-deb, --include-wow64, or --pre-check"
+            "Specify at least one of --profile, --inject-pe, --inject, --inject-dir, --remove, --no-draw, --fast-fontconfig, --minimal-fonts, --fast-wine-x11, --fast-boot, --wineserver-wasm64, --wow64-deb, --include-wow64, or --pre-check"
         )
 
     if args.json_out is not None:
@@ -1761,15 +1905,18 @@ def main() -> None:
         )
 
         cached_inj_bytes: int | None = None
+        dir_inj_bytes = sum(p[4] for p in inject_dir_plans)
+        dir_inj_inodes = sum(len(p[2]) + len(p[3]) for p in inject_dir_plans)
         if args.pre_check:
             cached_inj_bytes = sum(src_p.stat().st_size if src_p.is_file() else 0 for src_p, _, _ in injections)
-            inj_bytes = cached_inj_bytes
+            inj_bytes = cached_inj_bytes + dir_inj_bytes
             if ws_src is not None and ws_src.is_file():
                 inj_bytes += ws_src.stat().st_size
             if fast_fontconfig:
                 inj_bytes += 128 * 1024
             inj_inodes = (
                 len(injections)
+                + dir_inj_inodes
                 + (2 if ws_src is not None else 0)
                 + (2 if include_wow64 else 0)
                 + (2 if fast_fontconfig else 0)
@@ -1781,6 +1928,10 @@ def main() -> None:
                 + (1 if args.app_trace_spin else 0)
                 + (1 if args.explorer_x11_trace else 0)
                 + (1 if args.profile else 0)
+                + (1 if args.custom_pe else 0)
+                + (1 if args.custom_cwd else 0)
+                + (1 if args.custom_arg else 0)
+                + (1 if args.custom_env else 0)
             )
             pre_check_report = inspect_ext4_free_space(
                 base_path,
@@ -1800,12 +1951,12 @@ def main() -> None:
                 cached_inj_bytes
                 if cached_inj_bytes is not None
                 else sum(src_p.stat().st_size for src_p, _, _ in injections if src_p.is_file())
-            )
+            ) + dir_inj_bytes
             if ws_src is not None and ws_src.is_file():
                 total_inj_bytes += ws_src.stat().st_size
             if fast_fontconfig:
                 total_inj_bytes += 128 * 1024
-            ensure_ext4_capacity(out_path, total_inj_bytes)
+            ensure_ext4_capacity(out_path, total_inj_bytes, required_inodes=dir_inj_inodes + len(injections))
 
             removed_entries = [remove_and_verify_file(out_path, rem_p) for rem_p in removals]
             if minimal_fonts:
@@ -1816,6 +1967,32 @@ def main() -> None:
                 verified_entries.append(
                     write_and_verify_file(out_path, profile_file, "/etc/dxvk-runner-profile", "0100644")
                 )
+            if args.custom_pe:
+                cpe_file = tmp_dir / "dxvk-runner-custom-pe"
+                cpe_file.write_text(f"{args.custom_pe.strip()}\n", encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, cpe_file, "/etc/dxvk-runner-custom-pe", "0100644")
+                )
+            if args.custom_cwd:
+                ccwd_file = tmp_dir / "dxvk-runner-custom-cwd"
+                ccwd_file.write_text(f"{args.custom_cwd.strip()}\n", encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, ccwd_file, "/etc/dxvk-runner-custom-cwd", "0100644")
+                )
+            if args.custom_arg:
+                cargs_file = tmp_dir / "dxvk-runner-custom-args"
+                cargs_file.write_text("".join(f"{a}\n" for a in args.custom_arg), encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, cargs_file, "/etc/dxvk-runner-custom-args", "0100644")
+                )
+            if args.custom_env:
+                cenv_file = tmp_dir / "dxvk-runner-custom-env"
+                cenv_file.write_text("".join(f"{e}\n" for e in args.custom_env), encoding="utf-8")
+                verified_entries.append(
+                    write_and_verify_file(out_path, cenv_file, "/etc/dxvk-runner-custom-env", "0100644")
+                )
+            for _, _, d_list, f_list, _ in inject_dir_plans:
+                verified_entries.extend(write_dir_entries_batched(out_path, d_list, f_list))
             if args.runner_timeout is not None:
                 timeout_file = tmp_dir / "dxvk-runner-timeout"
                 timeout_file.write_text(f"{args.runner_timeout}\n", encoding="utf-8")
@@ -1898,8 +2075,8 @@ def main() -> None:
                     )
                 if disable_conhost:
                     x11_script = x11_script.replace(
-                        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"\n',
-                        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"\ncase ",${WINEDLLOVERRIDES:-}," in *conhost.exe*) ;; *) export WINEDLLOVERRIDES="${WINEDLLOVERRIDES};conhost.exe=" ;; esac\n',
+                        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"\n',
+                        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"\ncase ",${WINEDLLOVERRIDES:-}," in *conhost.exe*) ;; *) export WINEDLLOVERRIDES="${WINEDLLOVERRIDES};conhost.exe=" ;; esac\n',
                         1,
                     )
                 if args.dxvk_log_level:
@@ -2204,6 +2381,10 @@ def main() -> None:
 
     planned_writes = (
         (["/etc/dxvk-runner-profile"] if args.profile else [])
+        + (["/etc/dxvk-runner-custom-pe"] if args.custom_pe else [])
+        + (["/etc/dxvk-runner-custom-cwd"] if args.custom_cwd else [])
+        + (["/etc/dxvk-runner-custom-args"] if args.custom_arg else [])
+        + (["/etc/dxvk-runner-custom-env"] if args.custom_env else [])
         + (["/etc/dxvk-runner-timeout"] if args.runner_timeout is not None else [])
         + (["/etc/fonts/fonts.conf"] if fast_fontconfig else [])
         + ([WINE_X11_RUN_TARGET] if fast_wine_x11 else [])
@@ -2214,6 +2395,7 @@ def main() -> None:
         + ([FEX_EXPLORER_X11_TRACE_TARGET] if args.explorer_x11_trace else [])
         + ([WINESERVER_WASM64_TARGET, WINESERVER_TARGET] if ws_src is not None else [])
         + [dst_p for _, dst_p, _ in injections]
+        + [dst_p for _, _, _, f_list, _ in inject_dir_plans for _, dst_p, _ in f_list]
         + [dst_ext4 for _, dst_ext4 in wow64_hardlinks]
         + (["/usr/lib/wine/i386-windows", "/usr/lib/i386-linux-gnu/wine/i386-windows"] if include_wow64 else [])
     )

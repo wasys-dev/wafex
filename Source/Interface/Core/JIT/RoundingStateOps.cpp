@@ -119,8 +119,7 @@ namespace {
     // Save the complete private execution word (including validity and DAZ),
     // rather than the architecturally unrelated AArch64 FPCR encoding.
     EmitGetExecutionFPControl(Context.Function);
-    Context.Function.LocalSet(WasmScratchLocal2);
-    Context.Function.LocalGet(WasmScratchLocal2);
+    Context.Function.LocalTee(WasmScratchLocal2);
     const uint32_t DestinationLocal = GetPushRoundingModeDestination(CodeNode);
     Context.Function.LocalSet(DestinationLocal);
 
@@ -144,15 +143,8 @@ namespace {
 
     // Push returns the full zero-extended WasmFPControl word. Restore it
     // exactly; MXCSR's sticky flags/masks and x87 FCW are separate guest state.
-    EmitValue(Context.Function, Context.IR, Op->FPCR, Context.GuestEntry);
-    Context.Function.LocalSet(WasmScratchLocal0);
-    Context.Function.LocalGet(WasmScratchLocal0);
-    Context.Function.I64Const(UINT64_C(0xffffffff));
-    Context.Function.I64And();
-    Context.Function.LocalSet(WasmScratchLocal2);
-
     Context.Function.LocalGet(WasmStateParameter);
-    Context.Function.LocalGet(WasmScratchLocal2);
+    EmitValue(Context.Function, Context.IR, Op->FPCR, Context.GuestEntry);
     Require(Context.Function.I64Store32(FPControlOffset), "Wasm64 could not pop private execution FP control");
   }
 

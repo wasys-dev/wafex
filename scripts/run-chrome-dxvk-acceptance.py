@@ -107,6 +107,7 @@ PROFILE_REQUIRED_MARKERS: dict[str, list[str]] = {
     "vulkan-readback": [
         "VK_READBACK_COHERENT_OK",
     ],
+    "custom-app": [],
 }
 DEFAULT_REQUIRED_MARKERS = PROFILE_REQUIRED_MARKERS["d3d11-probe"]
 TRIANGLE_PROFILES = {"d3d9-triangle", "d3d11-triangle"}
@@ -2332,9 +2333,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["accept", "diag"], default="accept", help="Evaluation mode")
     parser.add_argument(
         "--profile",
-        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-minigame", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe", "startup-split", "vulkan-readback"],
+        choices=["d3d9-triangle", "d3d9-cube", "d3d11-triangle", "d3d11-cube", "d3d11-scene", "d3d11-minigame", "d3d11-probe", "wow64-probe", "input-probe", "audio-probe", "startup-split", "vulkan-readback", "custom-app"],
         default="d3d11-probe",
         help="Runner & marker profile (default: d3d11-probe)",
+    )
+    parser.add_argument(
+        "--disk-mode",
+        choices=["opfs", "http-cow"],
+        default="opfs",
+        help="Browser guest disk mode: opfs (default) or http-cow (HTTP Range COW)",
     )
     parser.add_argument(
         "--wow64-mode",
@@ -2545,7 +2552,10 @@ def build_static_assets(
 
 
 def build_runner_url(port: int, args: argparse.Namespace) -> str:
-    if args.disk_img is not None:
+    disk_mode = getattr(args, "disk_mode", "opfs") or "opfs"
+    if disk_mode == "http-cow":
+        disk_q = "&disk=http-cow"
+    elif args.disk_img is not None:
         opfs_name = sanitize_opfs_name(args.disk_img)
         disk_q = f"&disk=opfs&opfsName={opfs_name}&opfsReset=1"
     else:

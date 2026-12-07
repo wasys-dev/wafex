@@ -519,5 +519,28 @@ int main() {
     CHECK(HostFeatSrc.find("ApplyWasmHostFeatures") != std::string::npos);
   }
 
+  // Wave 367: 32-bit WoW64 400 MiB+ large-file VA placement (< 4 GiB) backed by 64-bit HostBase (> 4 GiB).
+  {
+    WasmGuestAddressSpace AddressSpace;
+    constexpr uint64_t Guest32Limit = 1ULL << 32;
+    constexpr uint64_t ArchiveSize = 420ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t HighHostBase = 0x2'0000'0000ULL;
+
+    const auto GuestBase = FEX::HLE::FindFreeWasmGuestRange(AddressSpace, 0, ArchiveSize, Guest32Limit);
+    CHECK(GuestBase.has_value());
+    CHECK(*GuestBase >= 4096ULL);
+    CHECK(*GuestBase + ArchiveSize <= Guest32Limit);
+
+    WasmGuestAddressSpace::PreparedMappings Prepared;
+    CHECK(AddressSpace.PrepareMapBacking(*GuestBase, HighHostBase, ArchiveSize, WasmGuestAddressSpace::Read, false, Prepared) == 0);
+    CHECK(AddressSpace.PublishMappings(std::move(Prepared)) == 0);
+
+    WasmGuestMemoryGuard Guard;
+    const auto TailRead = AddressSpace.TranslateReadLocked(*GuestBase + ArchiveSize - 4096ULL, 4096ULL, Guard);
+    CHECK(TailRead.Kind == WasmGuestAddressSpace::CheckKind::None);
+    CHECK(TailRead.HostAddress == HighHostBase + ArchiveSize - 4096ULL);
+    CHECK(TailRead.Length == 4096ULL);
+  }
+
   return 0;
 }

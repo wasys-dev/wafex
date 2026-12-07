@@ -4741,5 +4741,96 @@ int main() {
     fex_vkDestroyInstance(inst, nullptr);
   }
 
+  // Wave 367: DXVK 2.4.1 D3D8/D3D9 format properties (BC1-BC3 & 16-bit packed) and dynamic state/draw ops.
+  {
+    fex::vk::ResetVulkanBridgeForTesting();
+    MockVkGpuState d3d8_mock{};
+    FexGpuHostDispatch d3d8_dispatch{
+        .context_create = &MockCreate,
+        .context_destroy = &MockDestroy,
+        .submit = &MockSubmit,
+        .userdata = &d3d8_mock,
+    };
+    fex_gpu_set_host_dispatch(&d3d8_dispatch);
+
+    VkInstance inst = nullptr;
+    CHECK(fex_vkCreateInstance(nullptr, nullptr, &inst) == VK_SUCCESS);
+    uint32_t pd_cnt = 1u;
+    VkPhysicalDevice phys = nullptr;
+    CHECK(fex_vkEnumeratePhysicalDevices(inst, &pd_cnt, &phys) == VK_SUCCESS);
+
+    for (uint32_t bc_fmt : {131u, 132u, 133u, 134u, 135u, 136u, 137u, 138u}) {
+      VkFormatProperties fp{};
+      fex_vkGetPhysicalDeviceFormatProperties(phys, bc_fmt, &fp);
+      CHECK(fp.linearTilingFeatures == 0u);
+      CHECK(fp.optimalTilingFeatures == 0xD001u);
+      CHECK(fp.bufferFeatures == 0u);
+    }
+    for (uint32_t fmt16 : {3u, 4u, 5u, 6u, 7u, 8u}) {
+      VkFormatProperties fp{};
+      fex_vkGetPhysicalDeviceFormatProperties(phys, fmt16, &fp);
+      CHECK(fp.linearTilingFeatures == 0u);
+      CHECK(fp.optimalTilingFeatures == 0u);
+      CHECK(fp.bufferFeatures == 0u);
+    }
+
+    VkDevice dev = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev) == VK_SUCCESS);
+    VkQueue q = nullptr;
+    fex_vkGetDeviceQueue(dev, 0u, 0u, &q);
+
+    VkBufferCreateInfo bci{};
+    bci.size = 1024u;
+    bci.usage = 0x80u;
+    VkBuffer vb0 = nullptr;
+    VkBuffer vb1 = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &vb0) == VK_SUCCESS);
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &vb1) == VK_SUCCESS);
+
+    VkCommandPool pool = nullptr;
+    VkCommandPoolCreateInfo cpci{};
+    CHECK(fex_vkCreateCommandPool(dev, &cpci, nullptr, &pool) == VK_SUCCESS);
+    VkCommandBuffer cb = nullptr;
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.commandPool = pool;
+    cbai.commandBufferCount = 1u;
+    CHECK(fex_vkAllocateCommandBuffers(dev, &cbai, &cb) == VK_SUCCESS);
+
+    VkCommandBufferBeginInfo bi{};
+    CHECK(fex_vkBeginCommandBuffer(cb, &bi) == VK_SUCCESS);
+    const float blend[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+    fex_vkCmdSetBlendConstants(cb, blend);
+    fex_vkCmdSetDepthBias(cb, 1.0f, 0.0f, 1.5f);
+    fex_vkCmdSetStencilReference(cb, 3u, 0xABu);
+    VkBuffer vbs[2] = {vb0, vb1};
+    VkDeviceSize offs[2] = {16u, 64u};
+    fex_vkCmdBindVertexBuffers(cb, 0u, 2u, vbs, offs);
+    fex_vkCmdDrawIndexed(cb, 36u, 2u, 12u, -4, 1u);
+    CHECK(fex_vkEndCommandBuffer(cb) == VK_SUCCESS);
+
+    VkSubmitInfo sub{};
+    sub.commandBufferCount = 1u;
+    sub.pCommandBuffers = &cb;
+    CHECK(fex_vkQueueSubmit(q, 1u, &sub, nullptr) == VK_SUCCESS);
+
+    bool saw_bias = false, saw_blend = false, saw_stencil = false, saw_draw_idx = false;
+    uint32_t vb_binds = 0u;
+    for (const auto& cmd : d3d8_mock.decoded) {
+      if (cmd.type == FEX_GPU_VK_CMD_SET_DEPTH_BIAS) saw_bias = true;
+      if (cmd.type == FEX_GPU_VK_CMD_SET_BLEND_CONSTANTS) saw_blend = true;
+      if (cmd.type == FEX_GPU_VK_CMD_SET_STENCIL_REFERENCE) saw_stencil = true;
+      if (cmd.type == FEX_GPU_VK_CMD_BIND_VERTEX_BUFFERS) ++vb_binds;
+      if (cmd.type == FEX_GPU_VK_CMD_DRAW_INDEXED) saw_draw_idx = true;
+    }
+    CHECK(saw_bias && saw_blend && saw_stencil && saw_draw_idx && vb_binds == 2u);
+
+    fex_vkFreeCommandBuffers(dev, pool, 1u, &cb);
+    fex_vkDestroyCommandPool(dev, pool, nullptr);
+    fex_vkDestroyBuffer(dev, vb1, nullptr);
+    fex_vkDestroyBuffer(dev, vb0, nullptr);
+    fex_vkDestroyDevice(dev, nullptr);
+    fex_vkDestroyInstance(inst, nullptr);
+  }
+
   return 0;
 }
