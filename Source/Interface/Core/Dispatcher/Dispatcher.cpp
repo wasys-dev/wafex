@@ -192,6 +192,14 @@ namespace {
     uint32_t SysSpinReports = 0;
     uint32_t SampleReports = 0;
     uint32_t SlowSysReports = 0;
+    uint32_t ProbeBlocksLeft = 0;
+    uint32_t ProbeReports = 0;
+    uint32_t Probe64Seen = 0;
+    uint32_t Probe32Seen = 0;
+    uint64_t ProbeLow32[8] {};
+    uint32_t ProbeLow32Count = 0;
+    uint64_t ProbeSys32[4] {};
+    uint32_t ProbeSys32Count = 0;
     uint64_t ConsecutiveMmapOps = 0;
     uint64_t NonMmapSyscalls = 0;
     uint64_t LargeProtNoneMmapCount = 0;
@@ -236,10 +244,85 @@ namespace {
       const uint64_t CurrentRIP =
         FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, CTX->Config.Is64BitMode, Frame->State.rip);
       Frame->State.rip = CurrentRIP;
-      if (TraceSpin && !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode)) {
+      const bool CurIs64 = FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
+      if (TraceSpin && !CurIs64) {
         Last32BitRIP = CurrentRIP;
         if (CurrentRIP < 0x70000000ull) {
           LastLow32RIP = CurrentRIP;
+        }
+      }
+      if (TraceSpin && ProbeBlocksLeft > 0) {
+        if (CurIs64) {
+          ++Probe64Seen;
+        } else {
+          ++Probe32Seen;
+          if (CurrentRIP < 0x70000000ull) {
+            if (ProbeLow32Count < 8 && (ProbeLow32Count == 0 || ProbeLow32[ProbeLow32Count - 1] != CurrentRIP)) {
+              ProbeLow32[ProbeLow32Count++] = CurrentRIP;
+            }
+          } else {
+            if (ProbeSys32Count < 4 && (ProbeSys32Count == 0 || ProbeSys32[ProbeSys32Count - 1] != CurrentRIP)) {
+              ProbeSys32[ProbeSys32Count++] = CurrentRIP;
+            }
+          }
+        }
+        --ProbeBlocksLeft;
+        if (ProbeLow32Count >= 8 || ProbeBlocksLeft == 0) {
+          char App0Name[64] {"none"};
+          uint64_t App0Off = 0;
+          if (ProbeLow32Count > 0) {
+            FEX::HLE::ResolveGuestRIPMappingOrUnknown(
+              Frame, ProbeLow32[0], App0Name, sizeof(App0Name), &App0Off);
+          }
+          char Sys0Name[64] {"none"};
+          uint64_t Sys0Off = 0;
+          if (ProbeSys32Count > 0) {
+            FEX::HLE::ResolveGuestRIPMappingOrUnknown(
+              Frame, ProbeSys32[0], Sys0Name, sizeof(Sys0Name), &Sys0Off);
+          }
+          char ProbeBuf[512];
+          int ProbeLen = std::snprintf(
+            ProbeBuf, sizeof(ProbeBuf),
+            "[fex-probe32] tid=%ld p64=%u p32=%u appn=%u app0=%s+0x%llx app=[",
+            GetSpinTraceTid(), Probe64Seen, Probe32Seen, ProbeLow32Count,
+            App0Name, static_cast<unsigned long long>(App0Off));
+          for (uint32_t i = 0; i < ProbeLow32Count && ProbeLen > 0 && static_cast<size_t>(ProbeLen) < sizeof(ProbeBuf); ++i) {
+            const int N = std::snprintf(
+              ProbeBuf + ProbeLen, sizeof(ProbeBuf) - static_cast<size_t>(ProbeLen),
+              "%s0x%llx", i == 0 ? "" : ",", static_cast<unsigned long long>(ProbeLow32[i]));
+            if (N > 0) {
+              ProbeLen += N;
+            }
+          }
+          if (ProbeLen > 0 && static_cast<size_t>(ProbeLen) < sizeof(ProbeBuf)) {
+            const int N = std::snprintf(
+              ProbeBuf + ProbeLen, sizeof(ProbeBuf) - static_cast<size_t>(ProbeLen),
+              "] sysn=%u sys0=%s+0x%llx sys=[", ProbeSys32Count,
+              Sys0Name, static_cast<unsigned long long>(Sys0Off));
+            if (N > 0) {
+              ProbeLen += N;
+            }
+          }
+          for (uint32_t i = 0; i < ProbeSys32Count && ProbeLen > 0 && static_cast<size_t>(ProbeLen) < sizeof(ProbeBuf); ++i) {
+            const int N = std::snprintf(
+              ProbeBuf + ProbeLen, sizeof(ProbeBuf) - static_cast<size_t>(ProbeLen),
+              "%s0x%llx", i == 0 ? "" : ",", static_cast<unsigned long long>(ProbeSys32[i]));
+            if (N > 0) {
+              ProbeLen += N;
+            }
+          }
+          if (ProbeLen > 0 && static_cast<size_t>(ProbeLen) + 2 < sizeof(ProbeBuf)) {
+            ProbeBuf[ProbeLen++] = ']';
+            ProbeBuf[ProbeLen++] = '\n';
+            ProbeBuf[ProbeLen] = '\0';
+          }
+          WriteSpinTraceLine(ProbeBuf, ProbeLen);
+          ProbeBlocksLeft = 0;
+          Probe64Seen = 0;
+          Probe32Seen = 0;
+          ProbeLow32Count = 0;
+          ProbeSys32Count = 0;
+          ++ProbeReports;
         }
       }
       auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP);
@@ -281,7 +364,7 @@ namespace {
       }
 
       const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
-      Frame->CooperativeDispatchBudget = WasmDispatchBudget;
+      Frame->CooperativeDispatchBudget = (TraceSpin && ProbeBlocksLeft > 0) ? 1u : WasmDispatchBudget;
       const uint64_t Reason = [&] {
         TailDispatchState Normal {Frame, &Manager};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
@@ -393,6 +476,13 @@ namespace {
               static_cast<unsigned long long>(SysHist[(SysHistIdx - 2u) & 3u]),
               static_cast<unsigned long long>(SysHist[(SysHistIdx - 1u) & 3u]));
             WriteSpinTraceLine(Buf, Len);
+            if (SampleReports >= 12u && ProbeReports < 20u && ProbeBlocksLeft == 0) {
+              ProbeBlocksLeft = 2048u;
+              Probe64Seen = 0;
+              Probe32Seen = 0;
+              ProbeLow32Count = 0;
+              ProbeSys32Count = 0;
+            }
           }
         }
       }
