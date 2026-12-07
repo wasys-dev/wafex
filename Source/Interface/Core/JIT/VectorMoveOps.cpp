@@ -221,10 +221,11 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
 
     EmitGPRLaneValue(Function, IR, Op->Src, Width, GuestEntry);
     EmitSplat(Function, Width);
-    Function.LocalSet(VectorDestinationLocal(CodeNode));
     if (RegisterWidth == 256) {
-      Function.LocalGet(VectorDestinationLocal(CodeNode));
+      Function.LocalTee(VectorDestinationLocal(CodeNode));
       Function.LocalSet(VectorDestinationHighLocal(CodeNode));
+    } else {
+      Function.LocalSet(VectorDestinationLocal(CodeNode));
     }
     return;
   }
@@ -356,8 +357,7 @@ void LoweringContext::Op_VectorTransfer(IR::Ref CodeNode, const IR::IROp_Header*
       EmitVectorHalf(Function, IR, Op->Vector, SourceWidth, Half, "VDupElement");
       EmitExtractLane(Function, Width, Lane);
       EmitSplat(Function, Width);
-      Function.LocalSet(VectorDestinationLocal(CodeNode));
-      Function.LocalGet(VectorDestinationLocal(CodeNode));
+      Function.LocalTee(VectorDestinationLocal(CodeNode));
       Function.LocalSet(VectorDestinationHighLocal(CodeNode));
       return;
     }
