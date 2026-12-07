@@ -1623,3 +1623,125 @@ test("GpuServiceWorker swiftshader-readback coalesces overlapping presents while
     globalThis.ImageData = origImageData;
   }
 });
+
+test("GpuServiceWorker reset destroys SwiftShader offscreen texture and staging buffer", async () => {
+  const origSelf = globalThis.self;
+  const origNav = globalThis.navigator;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origFetch = globalThis.fetch;
+  const origCreateImageBitmap = globalThis.createImageBitmap;
+  const origImageData = globalThis.ImageData;
+
+  let texDestroyed = 0;
+  let bufDestroyed = 0;
+  let rawUnconfigureCalls = 0;
+  const mockDevice = {
+    addEventListener() {},
+    removeEventListener() {},
+    destroy() {},
+    createTexture() {
+      return { createView: () => ({}), destroy: () => { texDestroyed++; } };
+    },
+    createBuffer() {
+      return {
+        mapAsync: async () => {},
+        getMappedRange: () => new Uint8Array(256 * 256 * 4).buffer,
+        unmap() {},
+        destroy: () => { bufDestroyed++; },
+      };
+    },
+    createCommandEncoder() {
+      return {
+        copyTextureToBuffer() {},
+        finish: () => ({}),
+      };
+    },
+    queue: { submit() {} },
+  };
+  globalThis.OffscreenCanvas = class {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+    }
+    getContext(kind) {
+      if (kind === "webgpu") {
+        return {
+          configure() {},
+          unconfigure() { rawUnconfigureCalls++; },
+        };
+      }
+      return null;
+    }
+  };
+  globalThis.fetch = undefined;
+  globalThis.ImageData = class {
+    constructor(data, w, h) {
+      this.data = data;
+      this.width = w;
+      this.height = h;
+    }
+  };
+  globalThis.createImageBitmap = async (img) => ({ width: img.width, height: img.height, close() {} });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "rgba8unorm",
+        requestAdapter: async () => ({
+          features: new Set(),
+          info: { vendor: "google", architecture: "swiftshader", description: "swiftshader" },
+          requestDevice: async () => mockDevice,
+        }),
+      },
+    },
+  });
+  globalThis.self = {
+    postMessage() {},
+    close() {},
+    onmessage: null,
+  };
+
+  try {
+    await import(`../runtime/private-gpu/GpuServiceWorker.js?w354reset=${Date.now()}`);
+    const port = { onmessage: null, start() {}, close() {} };
+    await globalThis.self.onmessage({ data: { type: "attach_client", port } });
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const hdr = new DataView(mem.buffer, 1024, 32);
+    hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
+    hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
+    hdr.setUint32(8, 32, true);
+    hdr.setUint32(12, 4096 - 32, true);
+    const ctrl = new SharedArrayBuffer(16);
+    port.onmessage({
+      data: { op: "context_create", dispHandle: 1, cmdRingPtr: 1024n, cmdRingBytes: 4096, stagingPtr: 8192n, stagingBytes: 4096, memory: mem, ctrl },
+    });
+    const ctxHandle = Atomics.load(new Int32Array(ctrl), 1);
+
+    const cmdView = new DataView(mem.buffer, 1024 + 32, 16);
+    cmdView.setUint16(0, 15, true); // SWAP_BUFFERS
+    cmdView.setUint16(2, 0, true);
+    cmdView.setUint32(4, 16, true);
+    cmdView.setInt32(8, 1, true);
+    cmdView.setUint32(12, 0, true);
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 16, flags: 0, ctrl } });
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(texDestroyed, 0);
+    assert.equal(bufDestroyed, 0);
+
+    await globalThis.self.onmessage({ data: { type: "reset" } });
+    assert.equal(texDestroyed, 1);
+    assert.equal(bufDestroyed, 1);
+    assert.equal(rawUnconfigureCalls, 1);
+
+    await globalThis.self.onmessage({ data: { type: "shutdown" } });
+  } finally {
+    globalThis.self = origSelf;
+    if (origNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNav });
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.fetch = origFetch;
+    globalThis.createImageBitmap = origCreateImageBitmap;
+    globalThis.ImageData = origImageData;
+  }
+});

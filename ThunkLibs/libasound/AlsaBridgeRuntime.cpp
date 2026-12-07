@@ -197,6 +197,18 @@ bool EnsurePcmStreamOpen(snd_pcm_t* pcm) {
   return pcm->stream_handle > 0;
 }
 
+ssize_t FramesToBytesLocked(const snd_pcm_t* pcm, snd_pcm_sframes_t frames) noexcept {
+  if (!pcm || frames < 0 || pcm->channels == 0) return -EINVAL;
+  uint32_t sample_bytes = 2u;
+  (void)FormatToFexAudio(pcm->format, &sample_bytes);
+  const ssize_t frame_bytes = static_cast<ssize_t>(pcm->channels) * static_cast<ssize_t>(sample_bytes);
+  if (frame_bytes <= 0) return -EINVAL;
+  if (static_cast<ssize_t>(frames) > std::numeric_limits<ssize_t>::max() / frame_bytes) {
+    return -EINVAL;
+  }
+  return static_cast<ssize_t>(frames) * frame_bytes;
+}
+
 } // namespace
 
 namespace fex::alsa {
@@ -250,11 +262,15 @@ snd_pcm_type_t snd_pcm_type(snd_pcm_t* pcm) {
 }
 
 snd_pcm_stream_t snd_pcm_stream(snd_pcm_t* pcm) {
-  return pcm ? pcm->stream : SND_PCM_STREAM_PLAYBACK;
+  if (!pcm) return SND_PCM_STREAM_PLAYBACK;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
+  return pcm->stream;
 }
 
 snd_pcm_state_t snd_pcm_state(snd_pcm_t* pcm) {
-  return pcm ? pcm->state : SND_PCM_STATE_DISCONNECTED;
+  if (!pcm) return SND_PCM_STATE_DISCONNECTED;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
+  return pcm->state;
 }
 
 int snd_pcm_prepare(snd_pcm_t* pcm) {
@@ -286,6 +302,7 @@ int snd_pcm_drop(snd_pcm_t* pcm) {
 
 int snd_pcm_drain(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   pcm->state = SND_PCM_STATE_PREPARED;
   return 0;
 }
@@ -316,6 +333,7 @@ int snd_pcm_recover(snd_pcm_t* pcm, int err, int silent) {
 
 int snd_pcm_nonblock(snd_pcm_t* pcm, int nonblock) {
   if (!pcm) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   if (nonblock) pcm->mode |= SND_PCM_NONBLOCK;
   else pcm->mode &= ~SND_PCM_NONBLOCK;
   return 0;
@@ -353,6 +371,7 @@ void snd_pcm_hw_params_free(snd_pcm_hw_params_t* obj) { delete obj; }
 
 int snd_pcm_hw_params_any(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
   if (!pcm || !params) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   params->access = pcm->access;
   params->format = pcm->format;
   params->channels = pcm->channels;
@@ -549,6 +568,7 @@ void snd_pcm_sw_params_free(snd_pcm_sw_params_t* obj) { delete obj; }
 
 int snd_pcm_sw_params_current(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) {
   if (!pcm || !params) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   params->start_threshold = pcm->start_threshold;
   params->avail_min = pcm->avail_min;
   return 0;
@@ -577,6 +597,7 @@ int snd_pcm_sw_params_set_avail_min(snd_pcm_t* pcm, snd_pcm_sw_params_t* params,
 
 int snd_pcm_sw_params(snd_pcm_t* pcm, snd_pcm_sw_params_t* params) {
   if (!pcm || !params) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   pcm->start_threshold = params->start_threshold;
   pcm->avail_min = params->avail_min;
   return 0;
@@ -593,6 +614,7 @@ int snd_pcm_info_malloc(snd_pcm_info_t** ptr) {
 void snd_pcm_info_free(snd_pcm_info_t* obj) { delete obj; }
 int snd_pcm_info(snd_pcm_t* pcm, snd_pcm_info_t* info) {
   if (!pcm || !info) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   info->card = 0;
   info->device = 0;
   info->subdevice = 0;
@@ -726,6 +748,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
 
 snd_pcm_sframes_t snd_pcm_avail(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   if (!pcm->ring_storage) return static_cast<snd_pcm_sframes_t>(pcm->buffer_size);
   const auto* hdr = reinterpret_cast<const FexAudioRingHeader*>(pcm->ring_storage.get());
   const uint32_t used = hdr->write_pos - hdr->read_pos;
@@ -751,6 +774,7 @@ snd_pcm_sframes_t snd_pcm_avail_update(snd_pcm_t* pcm) {
 
 int snd_pcm_delay(snd_pcm_t* pcm, snd_pcm_sframes_t* delayp) {
   if (!pcm || !delayp) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   if (!pcm->ring_storage) {
     *delayp = 0;
     return 0;
@@ -767,19 +791,15 @@ int snd_pcm_wait(snd_pcm_t* pcm, int timeout) {
 }
 
 ssize_t snd_pcm_frames_to_bytes(snd_pcm_t* pcm, snd_pcm_sframes_t frames) {
-  if (!pcm || frames < 0 || pcm->channels == 0) return -EINVAL;
-  uint32_t sample_bytes = 2u;
-  (void)FormatToFexAudio(pcm->format, &sample_bytes);
-  const ssize_t frame_bytes = static_cast<ssize_t>(pcm->channels) * static_cast<ssize_t>(sample_bytes);
-  if (frame_bytes <= 0) return -EINVAL;
-  if (static_cast<ssize_t>(frames) > std::numeric_limits<ssize_t>::max() / frame_bytes) {
-    return -EINVAL;
-  }
-  return static_cast<ssize_t>(frames) * frame_bytes;
+  if (!pcm) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
+  return FramesToBytesLocked(pcm, frames);
 }
 
 snd_pcm_sframes_t snd_pcm_bytes_to_frames(snd_pcm_t* pcm, ssize_t bytes) {
-  if (!pcm || pcm->channels == 0) return -EINVAL;
+  if (!pcm) return -EINVAL;
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
+  if (pcm->channels == 0) return -EINVAL;
   uint32_t sample_bytes = 2u;
   (void)FormatToFexAudio(pcm->format, &sample_bytes);
   const ssize_t fb = static_cast<ssize_t>(pcm->channels * sample_bytes);
@@ -827,7 +847,8 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t* pcm, void* buffer, snd_pcm_uframes_t 
   if (size > static_cast<snd_pcm_uframes_t>(std::numeric_limits<snd_pcm_sframes_t>::max())) {
     return -EINVAL;
   }
-  const ssize_t bytes = snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
+  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
+  const ssize_t bytes = FramesToBytesLocked(pcm, static_cast<snd_pcm_sframes_t>(size));
   if (bytes < 0) return bytes;
   if (bytes > 0) {
     const uint8_t fill = (pcm->format == SND_PCM_FORMAT_U8) ? 0x80u : 0x00u;
