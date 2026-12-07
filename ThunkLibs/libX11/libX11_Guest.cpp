@@ -592,7 +592,7 @@ int XParseGeometry(const char* parsestring, int* x_return, int* y_return,
       return 0;
     }
     unsigned int ux = 0;
-    if (!parse_uint(p, ux)) {
+    if (!parse_uint(p, ux) || ux > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
       return 0;
     }
     x = neg ? -static_cast<int>(ux) : static_cast<int>(ux);
@@ -605,7 +605,7 @@ int XParseGeometry(const char* parsestring, int* x_return, int* y_return,
       return 0;
     }
     unsigned int uy = 0;
-    if (!parse_uint(p, uy)) {
+    if (!parse_uint(p, uy) || uy > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
       return 0;
     }
     y = neg ? -static_cast<int>(uy) : static_cast<int>(uy);

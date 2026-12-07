@@ -102,7 +102,8 @@ static void fexfn_impl_libGL_fex_glAttachShader(GLuint p, GLuint s) { ::fex_glAt
 static void fexfn_impl_libGL_fex_glLinkProgram(GLuint p) { ::fex_glLinkProgram(p); }
 static void fexfn_impl_libGL_fex_glUseProgram(GLuint p) { ::fex_glUseProgram(p); }
 static void fexfn_impl_libGL_fex_glGenBuffers(GLsizei n, GLuint* b) {
-  if (n <= 0 || !b) {
+  if (n <= 0 || !b ||
+      static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
     return;
   }
   auto local_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
@@ -132,7 +133,8 @@ static void fexfn_impl_libGL_fex_glBufferData(GLenum t, GLsizeiptr sz, const voi
 }
 static void fexfn_impl_libGL_fex_glVertexAttribPointer(GLuint i, GLint sz, GLenum t, GLboolean norm, GLsizei st, const void* p) { ::fex_glVertexAttribPointer(i, sz, t, norm, st, p); }
 static void fexfn_impl_libGL_fex_glGenTextures(GLsizei n, GLuint* t) {
-  if (n <= 0 || !t) {
+  if (n <= 0 || !t ||
+      static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
     return;
   }
   auto local_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
@@ -271,7 +273,8 @@ static void fexfn_impl_libGL_fex_glTexParameteri(GLenum target, GLenum pname, GL
 }
 
 static void fexfn_impl_libGL_fex_glGenVertexArrays(GLsizei n, GLuint* arrays) {
-  if (n <= 0 || !arrays) {
+  if (n <= 0 || !arrays ||
+      static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
     return;
   }
   auto local_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
@@ -360,7 +363,8 @@ static void fexfn_impl_libGL_fex_glGetProgramiv(GLuint program, GLenum pname, GL
 }
 
 static void fexfn_impl_libGL_fex_glGenFramebuffers(GLsizei n, GLuint* framebuffers) {
-  if (n <= 0 || !framebuffers) {
+  if (n <= 0 || !framebuffers ||
+      static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
     return;
   }
   auto buf = AllocHostBuf<GLuint>(static_cast<size_t>(n));
@@ -387,7 +391,8 @@ static GLenum fexfn_impl_libGL_fex_glCheckFramebufferStatus(GLenum target) {
 }
 
 static void DeleteResourceIds(void (*fn)(GLsizei, const GLuint*), GLsizei n, const GLuint* ids) {
-  if (n <= 0 || !ids) {
+  if (n <= 0 || !ids ||
+      static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
     return;
   }
   auto buf = AllocHostBuf<GLuint>(static_cast<size_t>(n));
@@ -472,7 +477,7 @@ static void fexfn_impl_libGL_fex_glUniform3f(GLint location, GLfloat v0, GLfloat
 }
 
 static void fexfn_impl_libGL_fex_glUniform3fv(GLint location, GLsizei count, const GLfloat* value) {
-  if (count <= 0 || !value) {
+  if (location < 0 || count <= 0 || !value) {
     return;
   }
   if (static_cast<uint64_t>(count) > std::numeric_limits<uint32_t>::max() / (3u * sizeof(GLfloat))) {
@@ -496,7 +501,8 @@ static void fexfn_impl_libGL_fex_glUniform3fv(GLint location, GLsizei count, con
 }
 
 static void fexfn_impl_libGL_fex_glUniform1fv(GLint location, GLsizei count, const GLfloat* value) {
-  if (count <= 0 || !value) {
+  if (location < 0 || count <= 0 || !value ||
+      static_cast<uint64_t>(count) > std::numeric_limits<uint32_t>::max() / sizeof(GLfloat)) {
     return;
   }
   const size_t floats = static_cast<size_t>(count);
