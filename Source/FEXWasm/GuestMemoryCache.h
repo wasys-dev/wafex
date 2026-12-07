@@ -102,8 +102,10 @@ struct WasmMemoryPageCacheEntry {
   uint64_t GuestPage {};
   uint64_t HostPage {};
   uint32_t Perms {};
-  uint32_t Pad {};
+  uint32_t EntryEpoch {};
 };
+static_assert(sizeof(WasmMemoryPageCacheEntry) == 24,
+              "WasmMemoryPageCacheEntry must remain 24 bytes");
 
 struct WasmMemoryPageCache {
   uint64_t LocalEpoch {};
@@ -127,12 +129,19 @@ struct WasmMemoryPageCache {
   }
 
   void Sync(uint64_t Epoch, uint64_t Identity) noexcept {
-    if (LocalEpoch != Epoch || BoundIdentity != Identity) {
+    if (BoundIdentity != Identity || (Epoch >> 32) != (LocalEpoch >> 32) ||
+        static_cast<uint32_t>(Epoch) == 0 || Epoch < LocalEpoch) {
       Entries.fill({});
       LastEntry0 = {};
       LastEntry1 = {};
       LocalEpoch = Epoch;
       BoundIdentity = Identity;
+      return;
+    }
+    if (LocalEpoch != Epoch) {
+      LastEntry0 = {};
+      LastEntry1 = {};
+      LocalEpoch = Epoch;
     }
   }
 
@@ -159,7 +168,8 @@ struct WasmMemoryPageCache {
       return LastEntry0.HostPage + PageOffset;
     }
     const auto& Entry = Entries[Index(GuestPage)];
-    if (Entry.GuestPage == GuestPage && (Entry.Perms & RequiredPerm) == RequiredPerm) {
+    if (Entry.EntryEpoch == static_cast<uint32_t>(LocalEpoch) &&
+        Entry.GuestPage == GuestPage && (Entry.Perms & RequiredPerm) == RequiredPerm) {
       LastEntry1 = LastEntry0;
       LastEntry0 = Entry;
       return Entry.HostPage + PageOffset;
@@ -173,7 +183,7 @@ struct WasmMemoryPageCache {
       return;
     }
     Sync(Epoch, AddressSpaceIdentity);
-    const WasmMemoryPageCacheEntry Entry {GuestPage, HostPage, Perms, 0};
+    const WasmMemoryPageCacheEntry Entry {GuestPage, HostPage, Perms, static_cast<uint32_t>(Epoch)};
     Entries[Index(GuestPage)] = Entry;
     if (LastEntry0.GuestPage != GuestPage) {
       LastEntry1 = LastEntry0;

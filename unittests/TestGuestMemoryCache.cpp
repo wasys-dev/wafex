@@ -162,6 +162,26 @@ int main() {
   assert(Cache.Lookup(GuestPage + WasmMemoryPageSize - 4, 8, 1, Id1, EpochNow) == 0);
   assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1 + 1, EpochNow) == 0);
 
+  // O(1) epoch-tagged Sync(): normal epoch bump invalidates without zeroing Entries,
+  // while 32-bit epoch wrap performs a full clear so low-32-bit tags cannot collide.
+  static_assert(sizeof(WasmMemoryPageCacheEntry) == 24);
+  Cache.Clear();
+  const uint64_t TagEpoch1 = 1;
+  const uint64_t TagEpoch2 = 2;
+  const size_t Slot = WasmMemoryPageCache::Index(GuestPage);
+  Cache.Insert(GuestPage, HostPage, 3, Id1, TagEpoch1);
+  assert(Cache.Entries[Slot].EntryEpoch == 1u);
+  assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, TagEpoch1) == HostPage + 0x10);
+  // Bump epoch within same 32-bit window: misses, and Entries[Slot] was not zeroed.
+  assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, TagEpoch2) == 0);
+  assert(Cache.Entries[Slot].EntryEpoch == 1u);
+  assert(Cache.Entries[Slot].GuestPage == GuestPage);
+  // 32-bit epoch wrap (high 32 bits change) performs full clear so old EntryEpoch == 1 cannot collide.
+  const uint64_t WrappedEpoch = (1ULL << 32) | 1ULL;
+  assert(Cache.Lookup(GuestPage + 0x10, 8, 1, Id1, WrappedEpoch) == 0);
+  assert(Cache.Entries[Slot].EntryEpoch == 0u);
+  assert(Cache.Entries[Slot].GuestPage == 0u);
+
   // LinuxModuleTransport, CallbackRegistry, and CallbackTrampoline retain bounds and leak-safety guards.
   {
     std::string TestFile(__FILE__);
