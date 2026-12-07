@@ -283,6 +283,22 @@ namespace {
       }();
 
       if (Reason == static_cast<uint64_t>(WasmExitReason::GuestFault)) {
+        static const bool TraceFaults = IsWasmEnvFlagEnabled("FEX_TRACE_GUEST_FAULTS");
+        if (TraceFaults) {
+          const auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
+          char FaultBuf[256];
+          const int FaultLen = std::snprintf(
+            FaultBuf, sizeof(FaultBuf),
+            "[fex-guest-fault] tid=%ld rip=0x%llx sig=%u trap=%u si_code=%u err_code=0x%x to_top=%u\n",
+            GetSpinTraceTid(),
+            static_cast<unsigned long long>(Frame->State.rip),
+            static_cast<unsigned>(Fault.Signal),
+            static_cast<unsigned>(Fault.TrapNo),
+            static_cast<unsigned>(Fault.si_code),
+            static_cast<unsigned>(Fault.err_code),
+            Fault.FaultToTopAndGeneratedException ? 1u : 0u);
+          WriteSpinTraceLine(FaultBuf, FaultLen);
+        }
         if (!CTX->SignalDelegation || !CTX->SignalDelegation->HandleWasmGuestFault(Thread)) {
           ERROR_AND_DIE_FMT("Wasm synchronous guest fault has no signal delivery controller");
         }

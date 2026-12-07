@@ -1863,7 +1863,9 @@ def main() -> None:
                 if audio_alsa:
                     x11_script = x11_script.replace(
                         'export WINEDEBUG="${WINEDEBUG:--all}"\n',
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\nexport FEX_ALSA_DEBUG="${FEX_ALSA_DEBUG:-1}"\n',
+                        'export WINEDEBUG="${WINEDEBUG:--all}"\n'
+                        'export FEX_ALSA_DEBUG="${FEX_ALSA_DEBUG:-1}"\n'
+                        'export FEX_TRACE_GUEST_FAULTS="${FEX_TRACE_GUEST_FAULTS:-1}"\n',
                         1,
                     )
                 if args.app_trace_spin:
