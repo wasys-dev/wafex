@@ -3,12 +3,14 @@
 #include "ThunkLibs/libasound/AlsaBridgeRuntime.h"
 
 #undef NDEBUG
+#include <atomic>
 #include <cassert>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -492,6 +494,56 @@ void TestRingBoundsAndNullGuards() {
   assert(snd_pcm_close(pcm_mono) == 0);
 }
 
+void TestConcurrentWriteiAvailDelayAndHwParams() {
+  fex::alsa::ResetBridgeStateForTesting();
+  MockAlsaAudio mock{};
+  FexAudioHostDispatch dispatch{
+      .stream_open = &MockOpen,
+      .stream_write_notify = &MockNotify,
+      .stream_pause = &MockPause,
+      .stream_close = &MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0 && pcm != nullptr);
+  snd_pcm_hw_params_t* hw = nullptr;
+  assert(snd_pcm_hw_params_malloc(&hw) == 0 && hw != nullptr);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+  assert(snd_pcm_hw_params_set_channels(pcm, hw, 1) == 0);
+  unsigned int rate = 44100;
+  int dir = 0;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, &dir) == 0);
+  assert(snd_pcm_hw_params(pcm, hw) == 0);
+
+  std::atomic<bool> stop{false};
+  std::thread reader([&]() {
+    while (!stop.load(std::memory_order_acquire)) {
+      const snd_pcm_sframes_t avail = snd_pcm_avail_update(pcm);
+      assert(avail >= 0);
+      snd_pcm_sframes_t delay = -1;
+      assert(snd_pcm_delay(pcm, &delay) == 0 && delay >= 0);
+      const snd_pcm_state_t st = snd_pcm_state(pcm);
+      assert(st == SND_PCM_STATE_PREPARED || st == SND_PCM_STATE_RUNNING);
+      assert(snd_pcm_frames_to_bytes(pcm, 4410) == 8820);
+    }
+  });
+
+  std::vector<int16_t> samples(441, 0x1111);
+  for (int iter = 0; iter < 50; ++iter) {
+    assert(snd_pcm_writei(pcm, samples.data(), 441) == 441);
+    if ((iter % 10) == 0) {
+      assert(snd_pcm_hw_params(pcm, hw) == 0);
+    }
+  }
+  stop.store(true, std::memory_order_release);
+  reader.join();
+
+  snd_pcm_hw_params_free(hw);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -505,5 +557,6 @@ int main() {
   TestTwoChunkWriteAndDebugEnv();
   TestCrossWorkerEbadfReopenPreservesRingAndRetries();
   TestRingBoundsAndNullGuards();
+  TestConcurrentWriteiAvailDelayAndHwParams();
   return 0;
 }
