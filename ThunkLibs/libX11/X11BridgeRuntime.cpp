@@ -214,7 +214,11 @@ Window fex_XCreateSimpleWindow(Display* display, Window parent, int x, int y,
     return 0;
   }
   xdg_surface* xdg_surf = fex_xdg_wm_base_get_xdg_surface(display->wm_base, surf);
-  xdg_toplevel* tl = fex_xdg_surface_get_toplevel(xdg_surf);
+  xdg_toplevel* tl = xdg_surf ? fex_xdg_surface_get_toplevel(xdg_surf) : nullptr;
+  if (!xdg_surf || !tl) {
+    fex_wl_surface_destroy(surf);
+    return 0;
+  }
   fex_xdg_toplevel_add_listener(tl, &kToplevelListener, display);
 
   const int w = static_cast<int>(width);
@@ -266,6 +270,9 @@ int fex_XDestroyWindow(Display* display, Window w) {
   }
   auto* win = it->second;
   display->windows.erase(it);
+  if (display->active_window == w) {
+    display->active_window = display->windows.empty() ? 0 : display->windows.begin()->first;
+  }
   if (win->buffer) fex_wl_buffer_destroy(win->buffer);
   if (win->pool) fex_wl_shm_pool_destroy(win->pool);
   if (win->surface) fex_wl_surface_destroy(win->surface);
@@ -365,6 +372,10 @@ int fex_XPutImage(Display* display, Drawable d, GC gc, XImage* image,
   }
 
   const int src_stride = (image->bytes_per_line > 0) ? image->bytes_per_line : (image->width * 4);
+  if (static_cast<uint64_t>(src_stride) <
+      (static_cast<uint64_t>(src_x) + static_cast<uint64_t>(copy_w)) * 4u) {
+    return 0;
+  }
   for (int row = 0; row < copy_h; ++row) {
     const auto* src_row = reinterpret_cast<const uint8_t*>(image->data) +
                           static_cast<size_t>(src_y + row) * static_cast<size_t>(src_stride) +
@@ -625,7 +636,7 @@ int fex_XParseGeometry(const char* parsestring, int* x_return, int* y_return,
       return 0;
     }
     unsigned int ux = 0;
-    if (!parse_uint(p, ux)) {
+    if (!parse_uint(p, ux) || ux > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
       return 0;
     }
     x = neg ? -static_cast<int>(ux) : static_cast<int>(ux);
@@ -638,7 +649,7 @@ int fex_XParseGeometry(const char* parsestring, int* x_return, int* y_return,
       return 0;
     }
     unsigned int uy = 0;
-    if (!parse_uint(p, uy)) {
+    if (!parse_uint(p, uy) || uy > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
       return 0;
     }
     y = neg ? -static_cast<int>(uy) : static_cast<int>(uy);
