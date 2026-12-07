@@ -1149,8 +1149,8 @@ try {
   if (expectedStage !== null && (!expectedStage || expectedStage.length > 4096 || /[\r\n]/.test(expectedStage))) {
     throw new Error("stage must be one nonempty console line");
   }
-  if (diskMode !== null && diskMode !== "snapshot" && diskMode !== "data-ext4" && diskMode !== "opfs") {
-    throw new Error("disk mode must be snapshot, data-ext4, or opfs");
+  if (diskMode !== null && diskMode !== "snapshot" && diskMode !== "data-ext4" && diskMode !== "opfs" && diskMode !== "http-cow") {
+    throw new Error("disk mode must be snapshot, data-ext4, opfs, or http-cow");
   }
   if (!/^[0-9]+$/.test(runtimeArgument) || !Number.isInteger(runtimeSeconds) ||
       runtimeSeconds < 1 || runtimeSeconds > 2400) {
@@ -1223,6 +1223,51 @@ try {
         close() {
           return opfsDevice.close().then(() => {
             globalThis.__fexOpfsStats.push({ ...opfsDevice.getStats(), round, opfsName });
+          });
+        },
+      });
+    };
+  } else if (diskMode === "http-cow") {
+    const { createHttpCowBlockDevice, MAX_HTTP_COW_DISK_BYTES } = await bounded(
+      import("/kernel/dist/private-display/HttpCowBlockDevice.js"), bootTimeout, "HTTP-CoW block device module import",
+    );
+    const headResponse = await fetch("/disk.img", { method: "HEAD", signal: AbortSignal.timeout(bootTimeout) });
+    if (!headResponse.ok) throw new Error(`disk HEAD failed: HTTP ${headResponse.status}`);
+    const capacity = Number(headResponse.headers.get("Content-Length"));
+    if (!Number.isSafeInteger(capacity) || capacity <= 0 ||
+        capacity % 512 !== 0 || capacity > MAX_HTTP_COW_DISK_BYTES) {
+      throw new Error("HTTP-CoW disk must be sector-aligned and at most 8 GiB");
+    }
+    const fetchChunk = async (offset, length) => {
+      const chunkResponse = await fetch("/disk.img", {
+        headers: { Range: `bytes=${offset}-${offset + length - 1}` },
+        signal: AbortSignal.timeout(bootTimeout),
+      });
+      if (!chunkResponse.ok && chunkResponse.status !== 206) {
+        throw new Error(`disk Range fetch failed: HTTP ${chunkResponse.status}`);
+      }
+      return new Uint8Array(await chunkResponse.arrayBuffer());
+    };
+    globalThis.__fexOpfsStats = [];
+    createDisk = async (round) => {
+      const cowDevice = createHttpCowBlockDevice({ capacity, fetchChunk });
+      return kernel.blockDevice({
+        capacity: cowDevice.capacity,
+        read(offset, target) {
+          return cowDevice.read(offset, target);
+        },
+        write(offset, source) {
+          return cowDevice.write(offset, source);
+        },
+        writeZeroes(offset, length) {
+          return cowDevice.writeZeroes(offset, length);
+        },
+        flush() {
+          return cowDevice.flush();
+        },
+        close() {
+          return cowDevice.close().then(() => {
+            globalThis.__fexOpfsStats.push({ ...cowDevice.getStats(), round });
           });
         },
       });

@@ -32,7 +32,7 @@ def active_arena_sources():
     ]
 DISP_NAMESPACE = "fex_disp_v1"
 DISP_IMPORTS = ("surface_create", "surface_destroy", "surface_present", "poll_events", "clipboard_set", "clipboard_get")
-DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter", "MultiWindowCompositor", "BrowserEnvCheck", "OpfsBlockDevice", "OpfsBlockWorker")
+DISP_SOURCES = ("DisplayImports", "GpuDisplayPresenter", "MultiWindowCompositor", "BrowserEnvCheck", "OpfsBlockDevice", "OpfsBlockWorker", "HttpCowBlockDevice")
 AUDIO_NAMESPACE = "fex_audio_v1"
 AUDIO_IMPORTS = ("stream_open", "stream_write_notify", "stream_pause", "stream_close")
 AUDIO_SOURCES = ("AudioImports", "WebAudioPlayer")
