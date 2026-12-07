@@ -26,6 +26,60 @@ HostBuf<T> AllocHostBuf(size_t count) noexcept {
   return HostBuf<T>{static_cast<T*>(std::calloc(count, sizeof(T)))};
 }
 
+template <typename T>
+struct HostBufArray {
+  HostBuf<T>* ptr = nullptr;
+  size_t count = 0;
+  HostBufArray() noexcept = default;
+  HostBufArray(const HostBufArray&) = delete;
+  HostBufArray& operator=(const HostBufArray&) = delete;
+  HostBufArray(HostBufArray&& o) noexcept : ptr(o.ptr), count(o.count) {
+    o.ptr = nullptr;
+    o.count = 0;
+  }
+  HostBufArray& operator=(HostBufArray&& o) noexcept {
+    if (this != &o) {
+      reset();
+      ptr = o.ptr;
+      count = o.count;
+      o.ptr = nullptr;
+      o.count = 0;
+    }
+    return *this;
+  }
+  ~HostBufArray() { reset(); }
+  void reset() noexcept {
+    if (ptr) {
+      for (size_t i = 0; i < count; ++i) {
+        ptr[i].~HostBuf<T>();
+      }
+      std::free(ptr);
+      ptr = nullptr;
+      count = 0;
+    }
+  }
+  explicit operator bool() const noexcept { return ptr != nullptr; }
+  HostBuf<T>& operator[](size_t i) noexcept { return ptr[i]; }
+};
+
+template <typename T>
+HostBufArray<T> AllocHostBufArray(size_t count) noexcept {
+  HostBufArray<T> arr;
+  if (count == 0 || count > (std::numeric_limits<size_t>::max() / sizeof(HostBuf<T>))) {
+    return arr;
+  }
+  auto* raw = static_cast<HostBuf<T>*>(std::calloc(count, sizeof(HostBuf<T>)));
+  if (!raw) {
+    return arr;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    new (raw + i) HostBuf<T>();
+  }
+  arr.ptr = raw;
+  arr.count = count;
+  return arr;
+}
+
 bool ReadGuestClientArray(void* dst, uint64_t guest_addr, size_t bytes) {
   return FEXWasmReadThunkArguments(dst, guest_addr, bytes);
 }
@@ -58,7 +112,7 @@ static void fexfn_impl_libGL_fex_glShaderSource(GLuint s, GLsizei c, const GLcha
     }
     len_ptr = local_len.get();
   }
-  std::unique_ptr<HostBuf<char>[]> str_bufs(new (std::nothrow) HostBuf<char>[count]);
+  auto str_bufs = AllocHostBufArray<char>(count);
   auto local_ptrs = AllocHostBuf<const GLchar*>(count);
   if (!str_bufs || !local_ptrs) {
     return;

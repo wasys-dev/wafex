@@ -26,6 +26,60 @@ HostBuf<T> AllocHostBuf(size_t count) noexcept {
   return HostBuf<T>{static_cast<T*>(std::calloc(count, sizeof(T)))};
 }
 
+template <typename T>
+struct HostBufArray {
+  HostBuf<T>* ptr = nullptr;
+  size_t count = 0;
+  HostBufArray() noexcept = default;
+  HostBufArray(const HostBufArray&) = delete;
+  HostBufArray& operator=(const HostBufArray&) = delete;
+  HostBufArray(HostBufArray&& o) noexcept : ptr(o.ptr), count(o.count) {
+    o.ptr = nullptr;
+    o.count = 0;
+  }
+  HostBufArray& operator=(HostBufArray&& o) noexcept {
+    if (this != &o) {
+      reset();
+      ptr = o.ptr;
+      count = o.count;
+      o.ptr = nullptr;
+      o.count = 0;
+    }
+    return *this;
+  }
+  ~HostBufArray() { reset(); }
+  void reset() noexcept {
+    if (ptr) {
+      for (size_t i = 0; i < count; ++i) {
+        ptr[i].~HostBuf<T>();
+      }
+      std::free(ptr);
+      ptr = nullptr;
+      count = 0;
+    }
+  }
+  explicit operator bool() const noexcept { return ptr != nullptr; }
+  HostBuf<T>& operator[](size_t i) noexcept { return ptr[i]; }
+};
+
+template <typename T>
+HostBufArray<T> AllocHostBufArray(size_t count) noexcept {
+  HostBufArray<T> arr;
+  if (count == 0 || count > (std::numeric_limits<size_t>::max() / sizeof(HostBuf<T>))) {
+    return arr;
+  }
+  auto* raw = static_cast<HostBuf<T>*>(std::calloc(count, sizeof(HostBuf<T>)));
+  if (!raw) {
+    return arr;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    new (raw + i) HostBuf<T>();
+  }
+  arr.ptr = raw;
+  arr.count = count;
+  return arr;
+}
+
 template <typename T, size_t StackCap>
 const T* ReadGuestArray(const T* guest_ptr, size_t count, T (&stack_buf)[StackCap],
                         HostBuf<T>& heap_buf) noexcept {
@@ -1116,20 +1170,20 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   HostBuf<VkSubmitInfo> local_subs;
-  std::unique_ptr<HostBuf<VkCommandBuffer>[]> local_cbs;
-  std::unique_ptr<HostBuf<VkSemaphore>[]> local_waits;
-  std::unique_ptr<HostBuf<VkSemaphore>[]> local_sigs;
+  HostBufArray<VkCommandBuffer> local_cbs;
+  HostBufArray<VkSemaphore> local_waits;
+  HostBufArray<VkSemaphore> local_sigs;
   HostBuf<VkTimelineSemaphoreSubmitInfo> local_ts;
-  std::unique_ptr<HostBuf<uint64_t>[]> local_wait_vals;
-  std::unique_ptr<HostBuf<uint64_t>[]> local_sig_vals;
+  HostBufArray<uint64_t> local_wait_vals;
+  HostBufArray<uint64_t> local_sig_vals;
   if (b > 0) {
     local_subs = AllocHostBuf<VkSubmitInfo>(b);
-    local_cbs.reset(new (std::nothrow) HostBuf<VkCommandBuffer>[b]());
-    local_waits.reset(new (std::nothrow) HostBuf<VkSemaphore>[b]());
-    local_sigs.reset(new (std::nothrow) HostBuf<VkSemaphore>[b]());
+    local_cbs = AllocHostBufArray<VkCommandBuffer>(b);
+    local_waits = AllocHostBufArray<VkSemaphore>(b);
+    local_sigs = AllocHostBufArray<VkSemaphore>(b);
     local_ts = AllocHostBuf<VkTimelineSemaphoreSubmitInfo>(b);
-    local_wait_vals.reset(new (std::nothrow) HostBuf<uint64_t>[b]());
-    local_sig_vals.reset(new (std::nothrow) HostBuf<uint64_t>[b]());
+    local_wait_vals = AllocHostBufArray<uint64_t>(b);
+    local_sig_vals = AllocHostBufArray<uint64_t>(b);
     if (!local_subs || !local_cbs || !local_waits || !local_sigs || !local_ts ||
         !local_wait_vals || !local_sig_vals ||
         !FEXWasmReadThunkArguments(local_subs.get(), reinterpret_cast<uint64_t>(c),
@@ -2783,14 +2837,14 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit2(VkQueue a, uint32_t b,
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   HostBuf<VkSubmitInfo2> local_subs;
-  std::unique_ptr<HostBuf<VkCommandBufferSubmitInfo>[]> local_cbs;
-  std::unique_ptr<HostBuf<VkSemaphoreSubmitInfo>[]> local_waits;
-  std::unique_ptr<HostBuf<VkSemaphoreSubmitInfo>[]> local_sigs;
+  HostBufArray<VkCommandBufferSubmitInfo> local_cbs;
+  HostBufArray<VkSemaphoreSubmitInfo> local_waits;
+  HostBufArray<VkSemaphoreSubmitInfo> local_sigs;
   if (b > 0) {
     local_subs = AllocHostBuf<VkSubmitInfo2>(b);
-    local_cbs.reset(new (std::nothrow) HostBuf<VkCommandBufferSubmitInfo>[b]());
-    local_waits.reset(new (std::nothrow) HostBuf<VkSemaphoreSubmitInfo>[b]());
-    local_sigs.reset(new (std::nothrow) HostBuf<VkSemaphoreSubmitInfo>[b]());
+    local_cbs = AllocHostBufArray<VkCommandBufferSubmitInfo>(b);
+    local_waits = AllocHostBufArray<VkSemaphoreSubmitInfo>(b);
+    local_sigs = AllocHostBufArray<VkSemaphoreSubmitInfo>(b);
     if (!local_subs || !local_cbs || !local_waits || !local_sigs ||
         !FEXWasmReadThunkArguments(local_subs.get(), reinterpret_cast<uint64_t>(c),
                                    static_cast<size_t>(b) * sizeof(VkSubmitInfo2))) {
