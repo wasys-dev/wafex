@@ -267,6 +267,13 @@ int main() {
       if (!in.good()) {
         in.open(std::string("../") + path);
       }
+      if (!in.good()) {
+        const std::string test_file(__FILE__);
+        const std::size_t pos = test_file.rfind("unittests/");
+        if (pos != std::string::npos) {
+          in.open(test_file.substr(0, pos) + path);
+        }
+      }
       CHECK(in.good());
       return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     };
