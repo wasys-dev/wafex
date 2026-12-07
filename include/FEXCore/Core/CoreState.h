@@ -64,5 +64,9 @@ struct CpuStateFrame {
 
 static_assert(sizeof(CPUState) % 8 == 0, "CPUState must stay 8-byte aligned in size");
 static_assert(offsetof(CPUState, gregs) == 8, "gregs expected right after rip in the prototype layout");
+static_assert(offsetof(CPUState, flags) == 8 + sizeof(uint64_t) * 16, "flags expected right after gregs in the prototype layout");
+static_assert(offsetof(CpuStateFrame, State) == 0, "State expected at offset 0 of CpuStateFrame");
+static_assert(offsetof(CpuStateFrame, ExitFunctionLinkers) == sizeof(CPUState),
+              "ExitFunctionLinkers expected right after State in CpuStateFrame");
 
 } // namespace FEXCore::Core

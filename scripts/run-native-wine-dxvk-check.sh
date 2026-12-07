@@ -14,15 +14,24 @@ TIMEOUT_S="45"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --work-dir) WORK_DIR="$2"; shift 2 ;;
-    --preseed-prefix) PRESEED_PREFIX="$2"; shift 2 ;;
-    --dxvk-tarball) DXVK_TARBALL="$2"; shift 2 ;;
-    --pe) PE_PATH="$2"; shift 2 ;;
-    --pe-name) PE_NAME="$2"; shift 2 ;;
-    --rootfs) ROOTFS_DIR="$2"; shift 2 ;;
-    --icd) ICD_MODE="$2"; shift 2 ;;
-    --capture-png) CAPTURE_PNG="$2"; shift 2 ;;
-    --timeout-s) TIMEOUT_S="$2"; shift 2 ;;
+    --work-dir|--preseed-prefix|--dxvk-tarball|--pe|--pe-name|--rootfs|--icd|--capture-png|--timeout-s)
+      if [ "$#" -lt 2 ]; then
+        echo "Missing value for $1" >&2
+        exit 2
+      fi
+      case "$1" in
+        --work-dir) WORK_DIR="$2" ;;
+        --preseed-prefix) PRESEED_PREFIX="$2" ;;
+        --dxvk-tarball) DXVK_TARBALL="$2" ;;
+        --pe) PE_PATH="$2" ;;
+        --pe-name) PE_NAME="$2" ;;
+        --rootfs) ROOTFS_DIR="$2" ;;
+        --icd) ICD_MODE="$2" ;;
+        --capture-png) CAPTURE_PNG="$2" ;;
+        --timeout-s) TIMEOUT_S="$2" ;;
+      esac
+      shift 2
+      ;;
     *)
       echo "Unknown option: $1" >&2
       exit 2

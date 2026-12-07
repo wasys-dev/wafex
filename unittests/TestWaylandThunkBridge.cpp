@@ -2088,6 +2088,17 @@ int main() {
     CHECK(fex::wl::PollDisplayEvents(dpy, nullptr, 4) == 0);
     CHECK(fex::wl::PollDisplayEvents(dpy, &ring, 0) == 0);
 
+    // Destroying a surface with an attached xdg_toplevel must not leave a dangling pointer in display->toplevels.
+    wl_registry* reg2 = fex_wl_display_get_registry(dpy);
+    auto* comp2 = static_cast<wl_compositor*>(fex_wl_registry_bind(reg2, 1, &fex_wl_compositor_interface, 4));
+    auto* wm2 = static_cast<xdg_wm_base*>(fex_wl_registry_bind(reg2, 4, &fex_xdg_wm_base_interface, 2));
+    wl_surface* surf2 = fex_wl_compositor_create_surface(comp2);
+    xdg_surface* xsurf2 = fex_xdg_wm_base_get_xdg_surface(wm2, surf2);
+    xdg_toplevel* xtl2 = fex_xdg_surface_get_toplevel(xsurf2);
+    CHECK(surf2 != nullptr && xsurf2 != nullptr && xtl2 != nullptr);
+    fex_wl_surface_destroy(surf2);
+    CHECK(fex_wl_display_dispatch(dpy) >= 0);
+
     fex_wl_display_disconnect(dpy);
   }
 

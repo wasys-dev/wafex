@@ -11,10 +11,12 @@ ELF_BIN="${ELF_BIN:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --fex-runner)
+      [[ $# -ge 2 ]] || { echo "usage: $0 [--fex-runner CMD] [--elf PATH]" >&2; exit 2; }
       FEX_RUNNER="$2"
       shift 2
       ;;
     --elf)
+      [[ $# -ge 2 ]] || { echo "usage: $0 [--fex-runner CMD] [--elf PATH]" >&2; exit 2; }
       ELF_BIN="$2"
       shift 2
       ;;
@@ -26,7 +28,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 TMP_DIR="$(mktemp -d /tmp/fex-mmap-diff-XXXXXX)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'rm -rf -- "$TMP_DIR"' EXIT
 
 if [[ -z "$ELF_BIN" ]]; then
   ELF_BIN="$TMP_DIR/mmap-sequence-replay"

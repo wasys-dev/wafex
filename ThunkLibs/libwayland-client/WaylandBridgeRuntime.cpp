@@ -55,7 +55,7 @@ void LogPollDisplayCall(int rc, int32_t sid) noexcept {
       call_seq, rc, sid);
   if (len > 0) {
     const size_t nbytes = std::min<size_t>(static_cast<size_t>(len), sizeof(buf) - 1);
-    (void)::write(STDERR_FILENO, buf, nbytes);
+    if (::write(STDERR_FILENO, buf, nbytes) < 0) {}
   }
 }
 
@@ -79,7 +79,7 @@ void LogDeliveredDisplayEvents(const FexWlEventRing* ring, int count) noexcept {
         logged_events, ev.type, ev.surface_id, ev.key_or_button, ev.state, ev.x, ev.y);
     if (len > 0) {
       const size_t nbytes = std::min<size_t>(static_cast<size_t>(len), sizeof(buf) - 1);
-      (void)::write(STDERR_FILENO, buf, nbytes);
+      if (::write(STDERR_FILENO, buf, nbytes) < 0) {}
     }
   }
 }
@@ -776,7 +776,8 @@ void fex_wl_surface_attach(wl_surface* surface, wl_buffer* buffer, int32_t x, in
     surface->has_attached = false;
     return;
   }
-  if (!buffer->pool || !buffer->pool->mapped) {
+  if (!buffer->pool || !buffer->pool->mapped || buffer->offset < 0 ||
+      static_cast<size_t>(buffer->offset) > buffer->pool->size) {
     return;
   }
   const uint8_t* pixels = buffer->pool->mapped + buffer->offset;
@@ -840,6 +841,18 @@ void fex_wl_surface_commit(wl_surface* surface) {
 void fex_wl_surface_destroy(wl_surface* surface) {
   if (!surface) {
     return;
+  }
+  if (surface->display) {
+    auto& tls = surface->display->toplevels;
+    for (auto* tl : tls) {
+      if (tl && tl->xdg_surf && tl->xdg_surf->surface == surface) {
+        tl->xdg_surf->surface = nullptr;
+      }
+    }
+    tls.erase(std::remove_if(tls.begin(), tls.end(), [](const xdg_toplevel* tl) {
+                return !tl || !tl->xdg_surf || !tl->xdg_surf->surface;
+              }),
+              tls.end());
   }
 #if defined(__wasm__)
   if (surface->disp_handle > 0) {
