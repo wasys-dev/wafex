@@ -406,29 +406,21 @@ void LoweringContext::Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp
     Src2 = Op->Src2;
   }
 
+  Function.LocalGet(WasmStateParameter);
+
   EmitValue(Function, IR, Src1, GuestEntry);
-  if (Width < 64) {
-    Function.I64Const((uint64_t {1} << Width) - 1);
-    Function.I64And();
-  }
-  Function.LocalSet(WasmScratchLocal0);
-
   EmitValue(Function, IR, Src2, GuestEntry);
+  Function.I64And();
   if (Width < 64) {
     Function.I64Const((uint64_t {1} << Width) - 1);
     Function.I64And();
   }
-  Function.LocalSet(WasmScratchLocal1);
-
-  Function.LocalGet(WasmScratchLocal0);
-  Function.LocalGet(WasmScratchLocal1);
-  Function.I64And();
-  Function.LocalSet(WasmArithmeticResultLocal);
 
   // TestZ leaves N architecturally undefined; clear it for stable NZCV output.
   // Both operations set C=V=0 and update only the packed NZCV compatibility word.
-  Function.I64Const(0);
   if (TestNZ) {
+    Function.LocalSet(WasmArithmeticResultLocal);
+
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.I64Const(Width - 1);
     Function.I64ShrU();
@@ -436,18 +428,20 @@ void LoweringContext::Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp
     Function.I64And();
     Function.I64Const(31);
     Function.I64Shl();
-    Function.I64Or();
-  }
-  Function.LocalGet(WasmArithmeticResultLocal);
-  Function.I64Eqz();
-  Function.I64ExtendI32U();
-  Function.I64Const(30);
-  Function.I64Shl();
-  Function.I64Or();
-  Function.LocalSet(WasmScratchLocal2);
 
-  Function.LocalGet(WasmStateParameter);
-  Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Eqz();
+    Function.I64ExtendI32U();
+    Function.I64Const(30);
+    Function.I64Shl();
+    Function.I64Or();
+  } else {
+    Function.I64Eqz();
+    Function.I64ExtendI32U();
+    Function.I64Const(30);
+    Function.I64Shl();
+  }
+
   Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store TestNZ/TestZ NZCV");
   return;
 }
