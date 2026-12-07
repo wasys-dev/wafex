@@ -690,6 +690,12 @@ int SDL_UpdateTexture(SDL_Texture* texture, const SDL_Rect* rect, const void* pi
     return -1;
   }
   const int src_bpp = 4;
+  if (texture->format == SDL_PIXELFORMAT_ARGB8888 && target.x == 0 && target.w == texture->w &&
+      static_cast<size_t>(pitch) == row_bytes) {
+    uint32_t* dst = texture->pixels.data() + static_cast<size_t>(target.y) * static_cast<size_t>(texture->w);
+    std::memcpy(dst, src_bytes, static_cast<size_t>(target.h) * row_bytes);
+    return 0;
+  }
   for (int row = 0; row < target.h; ++row) {
     uint32_t* dst_row = texture->pixels.data() +
                         static_cast<size_t>(target.y + row) * static_cast<size_t>(texture->w) +

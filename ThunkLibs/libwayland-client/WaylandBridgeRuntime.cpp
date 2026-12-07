@@ -813,12 +813,17 @@ void fex_wl_surface_commit(wl_surface* surface) {
     const uint32_t h = surface->attached_h;
     const uint32_t stride = surface->attached_stride;
     surface->disp_pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
-    for (uint32_t row = 0; row < h; ++row) {
-      const uint8_t* src_row =
-          surface->attached_pixels.data() + static_cast<size_t>(row) * static_cast<size_t>(stride);
-      uint32_t* dst_row = surface->disp_pixels.data() + static_cast<size_t>(row) * static_cast<size_t>(w);
-      for (uint32_t col = 0; col < w; ++col) {
-        dst_row[col] = ConvertWlPixelToARGB8888(surface->attached_format, src_row + col * 4u);
+    if (surface->attached_format == WL_SHM_FORMAT_ARGB8888 && stride == w * 4u) {
+      std::memcpy(surface->disp_pixels.data(), surface->attached_pixels.data(),
+                  static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+    } else {
+      for (uint32_t row = 0; row < h; ++row) {
+        const uint8_t* src_row =
+            surface->attached_pixels.data() + static_cast<size_t>(row) * static_cast<size_t>(stride);
+        uint32_t* dst_row = surface->disp_pixels.data() + static_cast<size_t>(row) * static_cast<size_t>(w);
+        for (uint32_t col = 0; col < w; ++col) {
+          dst_row[col] = ConvertWlPixelToARGB8888(surface->attached_format, src_row + col * 4u);
+        }
       }
     }
     if (surface->disp_handle > 0 && (surface->disp_w != w || surface->disp_h != h)) {
@@ -1070,20 +1075,22 @@ static std::atomic<uint32_t> g_next_subsurface_z{1};
 
 static bool SyncHostClipboard() noexcept {
   static constexpr size_t kClipBufSize = 65536;
-  std::vector<char> local_buf(kClipBufSize, 0);
+  std::lock_guard<std::mutex> lock(g_wl_mutex);
+  if (g_clipboard_scratch.size() < kClipBufSize) {
+    g_clipboard_scratch.resize(kClipBufSize);
+  }
   const int32_t n = fex_disp_clipboard_get(
-      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(local_buf.data())),
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_clipboard_scratch.data())),
       static_cast<uint32_t>(kClipBufSize - 1));
   if (n <= 0) {
     return false;
   }
   const size_t len = std::min<size_t>(static_cast<size_t>(n), kClipBufSize - 1);
-  std::lock_guard<std::mutex> lock(g_wl_mutex);
   if (g_wl_clipboard_text.size() == len &&
-      std::memcmp(g_wl_clipboard_text.data(), local_buf.data(), len) == 0) {
+      std::memcmp(g_wl_clipboard_text.data(), g_clipboard_scratch.data(), len) == 0) {
     return false;
   }
-  g_wl_clipboard_text.assign(local_buf.data(), len);
+  g_wl_clipboard_text.assign(g_clipboard_scratch.data(), len);
   return true;
 }
 

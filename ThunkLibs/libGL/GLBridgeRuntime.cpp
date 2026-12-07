@@ -185,6 +185,8 @@ struct GpuContextState {
   std::unordered_map<uint32_t, uint32_t> shader_types;
   std::unordered_map<uint32_t, ProgramAttachments> programs;
   std::unordered_map<uint32_t, std::unordered_map<std::string, GLint>> program_uniforms;
+  std::vector<uint8_t> client_array_scratch;
+  std::vector<uint8_t> client_index_scratch;
 
   FexGpuCmdRingHeader* Header() noexcept {
     return reinterpret_cast<FexGpuCmdRingHeader*>(ring_storage.data());
@@ -719,8 +721,13 @@ void StageClientVertexArrays(fex::gpu::GpuContextState* ctx, GLint first, GLsize
     if (total_bytes == 0 || total_bytes > kMaxClientArrayBytes) {
       continue;
     }
-    std::vector<uint8_t> buf(total_bytes);
-    if (!ReadClientArrayBytes(buf.data(), a.guest_ptr, total_bytes)) {
+    uint8_t stack_buf[4096];
+    uint8_t* buf_ptr = stack_buf;
+    if (total_bytes > sizeof(stack_buf)) {
+      ctx->client_array_scratch.resize(total_bytes);
+      buf_ptr = ctx->client_array_scratch.data();
+    }
+    if (!ReadClientArrayBytes(buf_ptr, a.guest_ptr, total_bytes)) {
       continue;
     }
     const uint32_t tmp_vbo = 0x80000000u + idx;
@@ -729,7 +736,7 @@ void StageClientVertexArrays(fex::gpu::GpuContextState* ctx, GLint first, GLsize
     create_pkt.target = GL_ARRAY_BUFFER;
     ctx->Enqueue(FEX_GPU_CMD_CREATE_BUFFER, create_pkt);
 
-    const uint32_t off = ctx->AllocStaging(buf.data(), static_cast<uint32_t>(total_bytes));
+    const uint32_t off = ctx->AllocStaging(buf_ptr, static_cast<uint32_t>(total_bytes));
     if (off == UINT32_MAX) {
       continue;
     }
@@ -779,21 +786,26 @@ bool StageClientElementIndices(fex::gpu::GpuContextState* ctx, GLsizei count, GL
   if (total_bytes == 0 || total_bytes > 16u * 1024u * 1024u) {
     return false;
   }
-  std::vector<uint8_t> idx_buf(total_bytes);
-  if (!ReadClientArrayBytes(idx_buf.data(), reinterpret_cast<uint64_t>(indices), total_bytes)) {
+  uint8_t stack_idx[4096];
+  uint8_t* idx_ptr = stack_idx;
+  if (total_bytes > sizeof(stack_idx)) {
+    ctx->client_index_scratch.resize(total_bytes);
+    idx_ptr = ctx->client_index_scratch.data();
+  }
+  if (!ReadClientArrayBytes(idx_ptr, reinterpret_cast<uint64_t>(indices), total_bytes)) {
     return false;
   }
   uint32_t max_idx = 0;
   for (GLsizei i = 0; i < count; ++i) {
     uint32_t val = 0;
     if (elem_size == 1u) {
-      val = idx_buf[static_cast<size_t>(i)];
+      val = idx_ptr[static_cast<size_t>(i)];
     } else if (elem_size == 2u) {
       uint16_t v16 = 0;
-      std::memcpy(&v16, idx_buf.data() + static_cast<size_t>(i) * 2u, 2u);
+      std::memcpy(&v16, idx_ptr + static_cast<size_t>(i) * 2u, 2u);
       val = v16;
     } else {
-      std::memcpy(&val, idx_buf.data() + static_cast<size_t>(i) * 4u, 4u);
+      std::memcpy(&val, idx_ptr + static_cast<size_t>(i) * 4u, 4u);
     }
     if (val > max_idx) {
       max_idx = val;
@@ -810,7 +822,7 @@ bool StageClientElementIndices(fex::gpu::GpuContextState* ctx, GLsizei count, GL
   create_pkt.target = GL_ELEMENT_ARRAY_BUFFER;
   ctx->Enqueue(FEX_GPU_CMD_CREATE_BUFFER, create_pkt);
 
-  const uint32_t off = ctx->AllocStaging(idx_buf.data(), static_cast<uint32_t>(total_bytes));
+  const uint32_t off = ctx->AllocStaging(idx_ptr, static_cast<uint32_t>(total_bytes));
   if (off == UINT32_MAX) {
     return false;
   }
