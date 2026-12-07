@@ -41,6 +41,19 @@ GPU_IMPORTS = ("context_create", "context_destroy", "submit", "buffer_readback")
 GPU_SOURCES = ("GpuImports", "GpuServiceWorker", "NagaSpirvBridge", "SoftwareRasterizer", "SpirvToWgsl", "VulkanWebGPUExecutor")
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.tmp.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def replace_once(source, needle, replacement):
     text = source.read_text(encoding="utf-8")
     if text.count(needle) != 1:
@@ -3535,7 +3548,7 @@ def sync_runtime_dir(args):
         updated_manifest["codeCacheDbName"] = "fex-wasm-code-cache"
         updated_manifest["codeCacheMaxEntries"] = 40960
         updated_manifest["codeCacheMaxTotalBytes"] = 320 * 1024 * 1024
-        manifest_path.write_text(json.dumps(updated_manifest, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(manifest_path, json.dumps(updated_manifest, indent=2) + "\n")
 
     print(
         json.dumps(
@@ -3720,7 +3733,7 @@ def patch_runtime_dir(args):
             }
             if any(manifest.get(k) != v for k, v in desired_manifest.items()):
                 manifest.update(desired_manifest)
-                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+                _atomic_write_text(manifest_path, json.dumps(manifest, indent=2) + "\n")
                 manifest_updated = True
 
     node_exe = shutil.which("node")
