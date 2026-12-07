@@ -3307,9 +3307,16 @@ VkResult fex_vkCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo
 
 void fex_vkDestroyImage(VkDevice device, VkImage image, const void* pAllocator) {
   (void)pAllocator;
-  if (device && image) {
-    std::lock_guard<std::recursive_mutex> lk(device->mu);
-    device->images_by_id.erase(image->id);
+  std::unique_lock<std::recursive_mutex> lk;
+  if (device) {
+    lk = std::unique_lock<std::recursive_mutex>(device->mu);
+    if (image) {
+      device->images_by_id.erase(image->id);
+    }
+  }
+  if (image && image->bound_memory && image->bound_memory->bound_image == image) {
+    image->bound_memory->bound_image = nullptr;
+    image->bound_memory->bound_image_offset = 0u;
   }
   delete image;
 }
@@ -3330,9 +3337,16 @@ void fex_vkGetImageMemoryRequirements(VkDevice device, VkImage image,
 
 VkResult fex_vkBindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory,
                                VkDeviceSize memoryOffset) {
-  (void)device;
   if (!image || !memory || memoryOffset > memory->data.size()) {
     return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  std::unique_lock<std::recursive_mutex> lk;
+  if (device) {
+    lk = std::unique_lock<std::recursive_mutex>(device->mu);
+  }
+  if (image->bound_memory && image->bound_memory != memory && image->bound_memory->bound_image == image) {
+    image->bound_memory->bound_image = nullptr;
+    image->bound_memory->bound_image_offset = 0u;
   }
   image->bound_memory = memory;
   image->bound_offset = memoryOffset;
@@ -4073,8 +4087,9 @@ void fex_vkDestroyCommandPool(VkDevice device, VkCommandPool commandPool, const 
 
 void fex_vkFreeMemory(VkDevice device, VkDeviceMemory memory, const void* pAllocator) {
   (void)pAllocator;
+  std::unique_lock<std::recursive_mutex> lk;
   if (device && memory) {
-    std::lock_guard<std::recursive_mutex> lk(device->mu);
+    lk = std::unique_lock<std::recursive_mutex>(device->mu);
     auto& mm = device->mapped_memories;
     mm.erase(std::remove(mm.begin(), mm.end(), memory), mm.end());
     auto& psr = device->pending_guest_sync_ranges;
@@ -4087,6 +4102,10 @@ void fex_vkFreeMemory(VkDevice device, VkDeviceMemory memory, const void* pAlloc
       if (binding.buffer && binding.buffer->bound_memory == memory) {
         binding.buffer->bound_memory = nullptr;
       }
+    }
+    if (memory->bound_image && memory->bound_image->bound_memory == memory) {
+      memory->bound_image->bound_memory = nullptr;
+      memory->bound_image->bound_offset = 0u;
     }
   }
   delete memory;
