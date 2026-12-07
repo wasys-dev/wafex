@@ -42,6 +42,12 @@ __attribute__((weak)) bool TryResolveGuestRIPMapping(FEXCore::Core::CpuStateFram
                                                      std::uint64_t* OutOffset, std::uint64_t* OutMapBase,
                                                      std::uint64_t* OutFileOffset) noexcept;
 __attribute__((weak)) bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) noexcept;
+extern "C" __attribute__((weak)) void FEXWasmMaybeFinishPThreadExit(std::uint64_t StackTop) noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmPostStackPivot(std::uint64_t StackTop) noexcept {
+  if (FEXWasmMaybeFinishPThreadExit) {
+    FEXWasmMaybeFinishPThreadExit(StackTop);
+  }
+}
 
 namespace {
   std::atomic<WasmFlattenedSignalReturnHandler> FlattenedSignalReturnHandler {nullptr};

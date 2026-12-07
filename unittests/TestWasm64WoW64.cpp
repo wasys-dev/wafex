@@ -188,6 +188,14 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(TidSrc.find("WasmExiting.store(true, std::memory_order_release)") != std::string::npos);
     CHECK(TidSrc.find("_SyscallHandler->UninstallTLSState") == std::string::npos);
     CHECK(TidSrc.find("FEXCore::CPU::FEXWasmUntrackActiveThread();") != std::string::npos);
+    CHECK(TidSrc.find("FEXWasmMaybeFinishPThreadExit(") != std::string::npos);
+    CHECK(TidSrc.find("DeallocateStackObjectAndExit(") != std::string::npos);
+    CHECK(DispSrc.find("FEXWasmPostStackPivot(") != std::string::npos);
+
+    std::ifstream StackIn(RepoRoot + "Source/Interface/Core/Dispatcher/Wasm64Stack.s");
+    CHECK(StackIn.is_open());
+    const std::string StackSrc((std::istreambuf_iterator<char>(StackIn)), std::istreambuf_iterator<char>());
+    CHECK(StackSrc.find("call FEXWasmPostStackPivot") != std::string::npos);
 
     std::ifstream CtxRtIn(RepoRoot + "Source/Interface/Context/ContextRuntime.cpp");
     CHECK(CtxRtIn.is_open());

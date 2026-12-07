@@ -10,6 +10,7 @@
 	.text
 	.file	"Wasm64Stack.s"
 	.globaltype __stack_pointer, i64
+	.functype FEXWasmPostStackPivot (i64) -> ()
 	.globl	FEXWasmStackPivotAndCall
 	.functype FEXWasmStackPivotAndCall (i64, i64, i64) -> (i64)
 	.section	.text.FEXWasmStackPivotAndCall,"",@
@@ -29,5 +30,7 @@ FEXWasmStackPivotAndCall:
 	local.set 4
 	local.get 3
 	global.set __stack_pointer
+	local.get 2
+	call FEXWasmPostStackPivot
 	local.get 4
 	end_function

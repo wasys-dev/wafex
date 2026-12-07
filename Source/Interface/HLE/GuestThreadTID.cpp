@@ -7,11 +7,23 @@
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
+#include "LinuxSyscalls/Utils/Threads.h"
+
+#include <FEXCore/Utils/Allocator.h>
 
 #include <cerrno>
 #include <cstdint>
 #include <limits>
 #include <linux/futex.h>
+
+namespace {
+struct PendingWasmPThreadExitState {
+  bool Active {};
+  int Status {};
+};
+
+constinit thread_local PendingWasmPThreadExitState PendingWasmPThreadExit {};
+} // namespace
 
 namespace FEX::HLE {
 int CopyGuestTID(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestAddress, std::int32_t TID) noexcept {
@@ -59,6 +71,19 @@ bool TryPrepareWasmThreadExit(FEXCore::Core::CpuStateFrame* Frame, int Status) n
   // (Thread.cpp:99 / Thread.cpp:305 / GuestFork.cpp:213), which owns
   // UninstallTLSState(Thread) immediately before TM.DestroyThread(Thread).
   FEXCore::CPU::FEXWasmUntrackActiveThread();
+  PendingWasmPThreadExit = {.Active = true, .Status = Status};
   return true;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMaybeFinishPThreadExit(std::uint64_t StackTop) noexcept {
+  if (!PendingWasmPThreadExit.Active) {
+    return;
+  }
+  const int Status = PendingWasmPThreadExit.Status;
+  PendingWasmPThreadExit = {};
+  FEXCore::Allocator::YesIKnowImNotSupposedToUseTheGlibcAllocator::HardDisable();
+  void* StackBase =
+    reinterpret_cast<void*>(static_cast<std::uintptr_t>(StackTop - FEX::LinuxEmulation::Threads::STACK_SIZE));
+  FEX::LinuxEmulation::Threads::DeallocateStackObjectAndExit(StackBase, Status);
 }
 } // namespace FEX::HLE
