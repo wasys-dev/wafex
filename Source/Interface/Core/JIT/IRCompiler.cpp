@@ -160,9 +160,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     // exhausted; the outer dispatcher will handle signals and re-arm budget.
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
     Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at tail exit");
-    Function.I64Eqz();
-    Function.I32Eqz();
+    Require(Function.I32Load(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at tail exit");
     Function.If();
     // The resolver sees the materialized successor state. Zero leaves
     // dispatch to the outer loop, and a hit returns a table64 index.
