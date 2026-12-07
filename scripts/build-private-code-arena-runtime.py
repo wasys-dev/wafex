@@ -2529,7 +2529,7 @@ def patch_compiled_index_js(index_text):
                                                         const validHashes = new Array(n);
                                                         const validAbis = new Array(n);
                                                         const validBytes = new Array(n);
-                                                        const packedHashes = new Set();
+                                                        const packedHashes = new Map();
                                                         let totalBytes = 16;
                                                         let validCount = 0;
                                                         for (let i = 0; i < n; i++) {
@@ -2538,10 +2538,10 @@ def patch_compiled_index_js(index_text):
                                                             if (!r?.hash || !rb)
                                                                 continue;
                                                             const hs = typeof r.hash === "string" ? r.hash : String(r.hash);
-                                                            packedHashes.add(hs);
                                                             const hb = isAscii(hs) ? hs : (enc ? enc.encode(hs) : hs);
                                                             const hLen = typeof hb === "string" ? hb.length : hb.byteLength;
                                                             const as = r.abiKey ? (typeof r.abiKey === "string" ? r.abiKey : String(r.abiKey)) : "";
+                                                            packedHashes.set(hs, as);
                                                             const ab = as ? (isAscii(as) ? as : (enc ? enc.encode(as) : as)) : "";
                                                             const abLen = typeof ab === "string" ? ab.length : ab.byteLength;
                                                             const recBytes = (12 + hLen + abLen + rb.byteLength + 3) & ~3;
@@ -2554,7 +2554,7 @@ def patch_compiled_index_js(index_text):
                                                         const rawMaxBytes = globalThis.__fexCodeCacheHostPackedMaxBytes;
                                                         const maxByteLength = typeof rawMaxBytes === "number" && Number.isFinite(rawMaxBytes) && rawMaxBytes >= totalBytes
                                                             ? Math.floor(rawMaxBytes)
-                                                            : Math.max(totalBytes, Math.min(totalBytes * 2, 320 * 1024 * 1024));
+                                                            : Math.max(totalBytes, 320 * 1024 * 1024);
                                                         let sab;
                                                         if (maxByteLength > totalBytes) {
                                                             try {
@@ -2639,20 +2639,34 @@ def patch_compiled_index_js(index_text):
                                                             if (!mh || !rb || rb.byteLength === 0)
                                                                 continue;
                                                             const hs = typeof mh === "string" ? mh : String(mh);
+                                                            const as = mr.abiKey ? (typeof mr.abiKey === "string" ? mr.abiKey : String(mr.abiKey)) : "";
                                                             if (packed.packedHashes.has(hs)) {
+                                                                if (packed.packedHashes.get(hs) === as) {
+                                                                    continue;
+                                                                }
                                                                 canAppend = false;
                                                                 break;
                                                             }
                                                             const hb = isAscii(hs) ? hs : (enc ? enc.encode(hs) : hs);
                                                             const hLen = typeof hb === "string" ? hb.length : hb.byteLength;
-                                                            const as = mr.abiKey ? (typeof mr.abiKey === "string" ? mr.abiKey : String(mr.abiKey)) : "";
                                                             const ab = as ? (isAscii(as) ? as : (enc ? enc.encode(as) : as)) : "";
                                                             const abLen = typeof ab === "string" ? ab.length : ab.byteLength;
                                                             const recBytes = (12 + hLen + abLen + rb.byteLength + 3) & ~3;
-                                                            appendRows.push({ hs, hb, hLen, ab, abLen, rb });
+                                                            appendRows.push({ hs, as, hb, hLen, ab, abLen, rb });
                                                             appendBytes += recBytes;
                                                         }
-                                                        if (canAppend && appendRows.length > 0 && packed.writeOffset + appendBytes <= packed.maxByteLength) {
+                                                        if (canAppend && appendRows.length === 0) {
+                                                            packed.builtAtMs = nowMs;
+                                                            packed.dirtyOps = 0;
+                                                            packed.forceRebuild = false;
+                                                            packed.deltaHashes?.clear();
+                                                            mirrorEntry.rows.clear();
+                                                            mirrorEntry.totalBytes = 0;
+                                                            hStats.lastRowCount = packed.count;
+                                                            didRebuild = true;
+                                                            appendedInPlace = true;
+                                                        }
+                                                        else if (canAppend && appendRows.length > 0 && packed.writeOffset + appendBytes <= packed.maxByteLength) {
                                                             const pSab = packed.sharedBuffer;
                                                             const newTotalBytes = packed.writeOffset + appendBytes;
                                                             pSab.grow(newTotalBytes);
@@ -2684,7 +2698,7 @@ def patch_compiled_index_js(index_text):
                                                                 pU8.set(item.rb, off);
                                                                 off += item.rb.byteLength;
                                                                 off = (off + 3) & ~3;
-                                                                packed.packedHashes.add(item.hs);
+                                                                packed.packedHashes.set(item.hs, item.as);
                                                             }
                                                             const newCount = packed.count + appendRows.length;
                                                             pDv.setUint32(8, newCount, true);
@@ -3229,11 +3243,15 @@ def patch_compiled_index_js(index_text):
                                                 const rbLen = mr?.bytes?.byteLength || 0;
                                                 if (!mh || rbLen === 0) continue;
                                                 const hs = typeof mh === "string" ? mh : String(mh);
+                                                const as = mr.abiKey ? (typeof mr.abiKey === "string" ? mr.abiKey : String(mr.abiKey)) : "";
                                                 if (curPacked.packedHashes.has(hs)) {
+                                                    if (curPacked.packedHashes.get(hs) === as) {
+                                                        continue;
+                                                    }
                                                     noOverwrite = false;
                                                     break;
                                                 }
-                                                const asLen = mr.abiKey ? String(mr.abiKey).length * 3 : 0;
+                                                const asLen = as ? as.length * 3 : 0;
                                                 appendEst += (12 + hs.length * 3 + asLen + rbLen + 3) & ~3;
                                             }
                                             if (noOverwrite && curPacked.writeOffset + appendEst <= curPacked.maxByteLength) {
