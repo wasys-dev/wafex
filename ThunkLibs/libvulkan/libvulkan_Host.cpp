@@ -590,18 +590,24 @@ static VkResult fexfn_impl_libvulkan_fex_vkUploadMappedRange(VkDevice a, VkDevic
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   constexpr VkDeviceSize kChunk = 256ull * 1024ull;
-  const size_t buf_sz = static_cast<size_t>(std::min(d, kChunk));
-  auto local_src = AllocHostBuf<uint8_t>(buf_sz);
-  if (!local_src) {
-    return VK_ERROR_INITIALIZATION_FAILED;
+  uint8_t stack_src[4096];
+  HostBuf<uint8_t> heap_src;
+  uint8_t* src_buf = stack_src;
+  if (d > sizeof(stack_src)) {
+    const size_t buf_sz = static_cast<size_t>(std::min(d, kChunk));
+    heap_src = AllocHostBuf<uint8_t>(buf_sz);
+    if (!heap_src) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    src_buf = heap_src.get();
   }
   for (VkDeviceSize off = 0; off < d;) {
     const VkDeviceSize chunk = std::min(d - off, kChunk);
-    if (!FEXWasmReadThunkArguments(local_src.get(), reinterpret_cast<uint64_t>(e) + off,
+    if (!FEXWasmReadThunkArguments(src_buf, reinterpret_cast<uint64_t>(e) + off,
                                    static_cast<size_t>(chunk))) {
       return VK_ERROR_INITIALIZATION_FAILED;
     }
-    const VkResult rc = ::fex_vkUploadMappedRange(a, b, c + off, chunk, local_src.get());
+    const VkResult rc = ::fex_vkUploadMappedRange(a, b, c + off, chunk, src_buf);
     if (rc != VK_SUCCESS) {
       return rc;
     }
@@ -1191,6 +1197,86 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
   if (b > 0 && !c) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  if (b == 0) {
+    return ::fex_vkQueueSubmit(a, 0, nullptr, d);
+  }
+  if (b == 1) {
+    VkSubmitInfo sub{};
+    if (!FEXWasmReadThunkArguments(&sub, reinterpret_cast<uint64_t>(c), sizeof(sub))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    VkCommandBuffer stack_cbs[8];
+    HostBuf<VkCommandBuffer> heap_cbs;
+    if (sub.commandBufferCount > 0 && sub.pCommandBuffers) {
+      const VkCommandBuffer* ptr = ReadGuestArray(sub.pCommandBuffers, sub.commandBufferCount, stack_cbs, heap_cbs);
+      if (!ptr) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      sub.pCommandBuffers = ptr;
+    }
+    VkSemaphore stack_waits[8];
+    HostBuf<VkSemaphore> heap_waits;
+    if (sub.waitSemaphoreCount > 0 && sub.pWaitSemaphores) {
+      const VkSemaphore* ptr = ReadGuestArray(sub.pWaitSemaphores, sub.waitSemaphoreCount, stack_waits, heap_waits);
+      if (!ptr) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      sub.pWaitSemaphores = ptr;
+    }
+    VkSemaphore stack_sigs[8];
+    HostBuf<VkSemaphore> heap_sigs;
+    if (sub.signalSemaphoreCount > 0 && sub.pSignalSemaphores) {
+      const VkSemaphore* ptr = ReadGuestArray(sub.pSignalSemaphores, sub.signalSemaphoreCount, stack_sigs, heap_sigs);
+      if (!ptr) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      sub.pSignalSemaphores = ptr;
+    }
+    VkTimelineSemaphoreSubmitInfo ts{};
+    uint64_t stack_wait_vals[8];
+    HostBuf<uint64_t> heap_wait_vals;
+    uint64_t stack_sig_vals[8];
+    HostBuf<uint64_t> heap_sig_vals;
+    const void* next_ptr = sub.pNext;
+    sub.pNext = nullptr;
+    while (next_ptr) {
+      struct BaseHdr {
+        uint32_t sType;
+        const void* pNext;
+      } hdr{};
+      if (!FEXWasmReadThunkArguments(&hdr, reinterpret_cast<uint64_t>(next_ptr), sizeof(hdr))) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      if (hdr.sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) {
+        if (!FEXWasmReadThunkArguments(&ts, reinterpret_cast<uint64_t>(next_ptr), sizeof(ts))) {
+          return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        ts.pNext = nullptr;
+        if (ts.waitSemaphoreValueCount > 0 && ts.pWaitSemaphoreValues) {
+          const uint64_t* ptr = ReadGuestArray(ts.pWaitSemaphoreValues, ts.waitSemaphoreValueCount, stack_wait_vals, heap_wait_vals);
+          if (!ptr) {
+            return VK_ERROR_INITIALIZATION_FAILED;
+          }
+          ts.pWaitSemaphoreValues = ptr;
+        } else {
+          ts.pWaitSemaphoreValues = nullptr;
+        }
+        if (ts.signalSemaphoreValueCount > 0 && ts.pSignalSemaphoreValues) {
+          const uint64_t* ptr = ReadGuestArray(ts.pSignalSemaphoreValues, ts.signalSemaphoreValueCount, stack_sig_vals, heap_sig_vals);
+          if (!ptr) {
+            return VK_ERROR_INITIALIZATION_FAILED;
+          }
+          ts.pSignalSemaphoreValues = ptr;
+        } else {
+          ts.pSignalSemaphoreValues = nullptr;
+        }
+        sub.pNext = &ts;
+        break;
+      }
+      next_ptr = hdr.pNext;
+    }
+    return ::fex_vkQueueSubmit(a, 1, &sub, d);
+  }
   HostBuf<VkSubmitInfo> local_subs;
   HostBufArray<VkCommandBuffer> local_cbs;
   HostBufArray<VkSemaphore> local_waits;
@@ -1198,8 +1284,7 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
   HostBuf<VkTimelineSemaphoreSubmitInfo> local_ts;
   HostBufArray<uint64_t> local_wait_vals;
   HostBufArray<uint64_t> local_sig_vals;
-  if (b > 0) {
-    local_subs = AllocHostBuf<VkSubmitInfo>(b);
+  local_subs = AllocHostBuf<VkSubmitInfo>(b);
     local_cbs = AllocHostBufArray<VkCommandBuffer>(b);
     local_waits = AllocHostBufArray<VkSemaphore>(b);
     local_sigs = AllocHostBufArray<VkSemaphore>(b);
@@ -1287,9 +1372,6 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
           break;
         }
         next_ptr = hdr.pNext;
-      }
-    }
-  }
   return ::fex_vkQueueSubmit(a, b, local_subs ? local_subs.get() : nullptr, d);
 }
 
@@ -2858,12 +2940,48 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit2(VkQueue a, uint32_t b,
   if (b > 0 && !c) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  if (b == 0) {
+    return ::fex_vkQueueSubmit2(a, 0, nullptr, d);
+  }
+  if (b == 1) {
+    VkSubmitInfo2 sub{};
+    if (!FEXWasmReadThunkArguments(&sub, reinterpret_cast<uint64_t>(c), sizeof(sub))) {
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    VkCommandBufferSubmitInfo stack_cbs[8];
+    HostBuf<VkCommandBufferSubmitInfo> heap_cbs;
+    if (sub.commandBufferInfoCount > 0 && sub.pCommandBufferInfos) {
+      const VkCommandBufferSubmitInfo* ptr = ReadGuestArray(sub.pCommandBufferInfos, sub.commandBufferInfoCount, stack_cbs, heap_cbs);
+      if (!ptr) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      sub.pCommandBufferInfos = ptr;
+    }
+    VkSemaphoreSubmitInfo stack_waits[8];
+    HostBuf<VkSemaphoreSubmitInfo> heap_waits;
+    if (sub.waitSemaphoreInfoCount > 0 && sub.pWaitSemaphoreInfos) {
+      const VkSemaphoreSubmitInfo* ptr = ReadGuestArray(sub.pWaitSemaphoreInfos, sub.waitSemaphoreInfoCount, stack_waits, heap_waits);
+      if (!ptr) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      sub.pWaitSemaphoreInfos = ptr;
+    }
+    VkSemaphoreSubmitInfo stack_sigs[8];
+    HostBuf<VkSemaphoreSubmitInfo> heap_sigs;
+    if (sub.signalSemaphoreInfoCount > 0 && sub.pSignalSemaphoreInfos) {
+      const VkSemaphoreSubmitInfo* ptr = ReadGuestArray(sub.pSignalSemaphoreInfos, sub.signalSemaphoreInfoCount, stack_sigs, heap_sigs);
+      if (!ptr) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      sub.pSignalSemaphoreInfos = ptr;
+    }
+    return ::fex_vkQueueSubmit2(a, 1, &sub, d);
+  }
   HostBuf<VkSubmitInfo2> local_subs;
   HostBufArray<VkCommandBufferSubmitInfo> local_cbs;
   HostBufArray<VkSemaphoreSubmitInfo> local_waits;
   HostBufArray<VkSemaphoreSubmitInfo> local_sigs;
-  if (b > 0) {
-    local_subs = AllocHostBuf<VkSubmitInfo2>(b);
+  local_subs = AllocHostBuf<VkSubmitInfo2>(b);
     local_cbs = AllocHostBufArray<VkCommandBufferSubmitInfo>(b);
     local_waits = AllocHostBufArray<VkSemaphoreSubmitInfo>(b);
     local_sigs = AllocHostBufArray<VkSemaphoreSubmitInfo>(b);
@@ -2905,7 +3023,6 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit2(VkQueue a, uint32_t b,
           return VK_ERROR_INITIALIZATION_FAILED;
         }
         local_subs[s].pSignalSemaphoreInfos = local_sigs[s].get();
-      }
     }
   }
   return ::fex_vkQueueSubmit2(a, b, local_subs ? local_subs.get() : nullptr, d);
