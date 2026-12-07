@@ -1008,6 +1008,10 @@ def main():
     parser.add_argument("--manifest-out", type=Path, help="Optional JSON manifest output path.")
     parser.add_argument("--dry-run", action="store_true", help="Build in memory and emit manifest without writing output exe.")
     args = parser.parse_args()
+    if not str(args.output).strip():
+        parser.error("--output must be non-empty")
+    if args.manifest_out is not None and not str(args.manifest_out).strip():
+        parser.error("--manifest-out must be non-empty when provided")
 
     out_path = args.output.resolve()
     if not args.dry_run and out_path.exists() and out_path.is_dir():
