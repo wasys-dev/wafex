@@ -9,14 +9,40 @@ $end_info$
 #include "common/Host.h"
 #include "FEXWasm/ThunkArguments.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <unistd.h>
 
 #include "thunkgen_host_libasound.inl"
 
 namespace {
+bool AlsaHostDebugEnabled() noexcept {
+  static const bool enabled = []() {
+    const char* v = std::getenv("FEX_ALSA_DEBUG");
+    return v && v[0] == '1' && v[1] == '\0';
+  }();
+  return enabled;
+}
+
+void LogAlsaHostDebug(const char* fmt, ...) noexcept {
+  if (!AlsaHostDebugEnabled()) return;
+  char buf[256];
+  va_list ap;
+  va_start(ap, fmt);
+  const int n = std::vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (n > 0) {
+    const size_t len = std::min<size_t>(static_cast<size_t>(n), sizeof(buf) - 1);
+    const ssize_t written = ::write(STDERR_FILENO, buf, len);
+    (void)written;
+  }
+}
+
 struct FreeDeleter {
   void operator()(void* p) const noexcept { std::free(p); }
 };
@@ -298,7 +324,13 @@ static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, con
                                  static_cast<size_t>(total_bytes))) {
     return -EFAULT;
   }
-  return ::snd_pcm_writei(pcm, ptr, size);
+  const snd_pcm_sframes_t written = ::snd_pcm_writei(pcm, ptr, size);
+  LogAlsaHostDebug("[fex-alsa-host] snd_pcm_writei post-call written=%ld total_bytes=%zd heap=%d\n",
+                   static_cast<long>(written), total_bytes, heap_buf ? 1 : 0);
+  heap_buf.reset();
+  LogAlsaHostDebug("[fex-alsa-host] snd_pcm_writei post-reset written=%ld\n",
+                   static_cast<long>(written));
+  return written;
 }
 
 static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_avail(snd_pcm_t* pcm) { return ::snd_pcm_avail(pcm); }
