@@ -270,7 +270,11 @@ def main() -> None:
 
     if manifest_path is not None:
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        _write_bytes_atomic(
+            manifest_path,
+            (json.dumps(manifest, indent=2) + "\n").encode("utf-8"),
+            f".{manifest_path.name}.tmp.",
+        )
 
     print(json.dumps(manifest))
 

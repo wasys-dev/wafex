@@ -10,9 +10,24 @@ import glob
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.tmp.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _safe_int_or(val: object, default: int = 0) -> int:
@@ -2284,14 +2299,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.out_json is not None:
-            args.out_json.parent.mkdir(parents=True, exist_ok=True)
-            args.out_json.write_text(json_output, encoding="utf-8")
+            _atomic_write_text(args.out_json, json_output)
         if args.markdown_out is not None:
-            args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
-            args.markdown_out.write_text(md_output, encoding="utf-8")
+            _atomic_write_text(args.markdown_out, md_output)
         if args.out is not None:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(output, encoding="utf-8")
+            _atomic_write_text(args.out, output)
     except OSError as exc:
         print(f"summarize-acceptance-runs: {exc}", file=sys.stderr)
         return 2

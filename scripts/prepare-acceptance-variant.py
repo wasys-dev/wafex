@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -1625,8 +1626,21 @@ def main() -> None:
     pre_check_report = None
     wow64_staged_count = 0
     dxvk_x32_staged: list[str] = []
-    tmp_dir = Path(tempfile.mkdtemp(prefix="prep-variant-"))
+    env_tmpdir = (os.environ.get("TMPDIR") or "").strip()
+    if env_tmpdir:
+        Path(env_tmpdir).mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="prep-variant-", dir=env_tmpdir or None))
     wrote_out_image = False
+    prev_sigterm = None
+
+    def _handle_sigterm(signum, _frame):
+        raise KeyboardInterrupt(f"Interrupted by signal {signum}")
+
+    if hasattr(signal, "SIGTERM"):
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+        except ValueError:
+            prev_sigterm = None
     try:
         if args.input_probe_external and not any(
             dst_p == PROFILE_DEFAULT_TARGETS["input-probe"] for _, dst_p, _ in injections
@@ -2182,6 +2196,11 @@ def main() -> None:
                 pass
 
         shutil.rmtree(tmp_dir, onerror=_chmod_retry)
+        if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except ValueError:
+                pass
 
     planned_writes = (
         (["/etc/dxvk-runner-profile"] if args.profile else [])
