@@ -181,7 +181,13 @@ def main() -> None:
             out_bytes = tmp_exe.read_bytes()
 
         verify_pe64_header(out_bytes, expected_subsystem=subsystem_code)
-        out_path.write_bytes(out_bytes)
+        tmp_out = out_path.with_name(f".{out_path.name}.tmp.{os.getpid()}")
+        try:
+            tmp_out.write_bytes(out_bytes)
+            os.replace(tmp_out, out_path)
+        except BaseException:
+            tmp_out.unlink(missing_ok=True)
+            raise
 
     if manifest_path is not None:
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
