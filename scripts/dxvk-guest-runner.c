@@ -2086,7 +2086,7 @@ int main(void) {
       unsigned long long mdstime = 0;
       int main_found = 0;
       dump_tids(elapsed, app_pid, &mst, &mstime, &mdstime, &main_found);
-      if (strcmp(profile->name, "wow64-probe") == 0) {
+      if (strcmp(profile->name, "wow64-probe") == 0 || strcmp(profile->name, "custom-app") == 0) {
         dump_wow64_child_tids(elapsed, app_pid);
       }
       if (strcmp(profile->name, "custom-app") == 0 && elapsed > 0 && (elapsed % 60) == 0) {
@@ -2147,7 +2147,7 @@ int main(void) {
       flush_pipe_reader(&xw_reader, "XWAYLAND", NULL, NULL, 0);
       flush_pipe_reader(&exp_reader, "EXPLORER", NULL, NULL, 0);
       flush_pipe_reader(&app_reader, "APP", NULL, NULL, 1);
-      if (strcmp(profile->name, "wow64-probe") == 0) {
+      if (strcmp(profile->name, "wow64-probe") == 0 || strcmp(profile->name, "custom-app") == 0) {
         dump_wow64_child_tids(elapsed, app_pid);
       }
       log_line("DXVK_APP_EXIT=%d elapsed=%ds raw_st=0x%x", app_status, elapsed, (unsigned int)st);
