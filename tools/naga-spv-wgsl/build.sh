@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
-DEFAULT_TARGET_DIR="/symlink-mnt/s/VirtualHuman2026/repos/web86/FEX-exp/.swarm-tmp/x87-fwait/naga-target"
+DEFAULT_TARGET_DIR="${TMPDIR:-/tmp}/fex-naga-spv-wgsl-target"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${DEFAULT_TARGET_DIR}}"
 
 cargo build \
