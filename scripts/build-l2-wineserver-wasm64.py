@@ -406,7 +406,13 @@ def prepare_downloaded_wine_source(build_dir: Path) -> Path:
     src_root.mkdir(parents=True, exist_ok=True)
     tarball = cache_dir / f"wine-{WINE_VERSION}.tar.xz"
     if not tarball.is_file():
-        urllib.request.urlretrieve(WINE_SOURCE_URL, tarball)
+        tmp_tarball = cache_dir / f"wine-{WINE_VERSION}.tar.xz.tmp.{os.getpid()}"
+        try:
+            urllib.request.urlretrieve(WINE_SOURCE_URL, tmp_tarball)
+            tmp_tarball.replace(tarball)
+        except Exception:
+            tmp_tarball.unlink(missing_ok=True)
+            raise
     subprocess.run(["tar", "-xf", str(tarball), "-C", str(src_root)], check=True)
     return wine_src
 
@@ -607,14 +613,16 @@ def main():
                         magic = fh.read(8)
                     wasm_valid = magic == b"\x00asm\x01\x00\x00\x00"
                     report["wasmMagicValid"] = wasm_valid
-                    file_proc = subprocess.run(
-                        ["file", str(wineserver_bin)],
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    )
-                    if file_proc.returncode == 0:
-                        report["fileOutput"] = file_proc.stdout.strip()
+                    file_exe = shutil.which("file")
+                    if file_exe:
+                        file_proc = subprocess.run(
+                            [file_exe, str(wineserver_bin)],
+                            text=True,
+                            capture_output=True,
+                            check=False,
+                        )
+                        if file_proc.returncode == 0:
+                            report["fileOutput"] = file_proc.stdout.strip()
                     if not wasm_valid:
                         build_failed = True
                         report["errorTail"] = (
