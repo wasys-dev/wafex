@@ -3514,6 +3514,13 @@ void ComputeFormatCopyLayout(uint32_t vk_format, uint32_t row_texels, uint32_t s
       out_bpr = row_texels * 1u;
       out_slice_bytes = out_bpr * slice_rows;
       return;
+    case 2u:   // R4G4B4A4_UNORM_PACK16
+    case 3u:   // B4G4R4A4_UNORM_PACK16
+    case 4u:   // R5G6B5_UNORM_PACK16
+    case 5u:   // B5G6R5_UNORM_PACK16
+    case 6u:   // R5G5B5A1_UNORM_PACK16
+    case 7u:   // B5G5R5A1_UNORM_PACK16
+    case 8u:   // A1R5G5B5_UNORM_PACK16
     case 16u:  // R8G8_UNORM
     case 76u:  // R16_SFLOAT
     case 124u: // D16_UNORM
@@ -4221,10 +4228,25 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
       pFormatProperties->optimalTilingFeatures = 0xDE01u;
       pFormatProperties->bufferFeatures = 0u;
       break;
+    case 2u:   // R4G4B4A4_UNORM_PACK16
+    case 3u:   // B4G4R4A4_UNORM_PACK16
+    case 4u:   // R5G6B5_UNORM_PACK16
+    case 5u:   // B5G6R5_UNORM_PACK16
+    case 6u:   // R5G5B5A1_UNORM_PACK16
+    case 7u:   // B5G5R5A1_UNORM_PACK16
+    case 8u:   // A1R5G5B5_UNORM_PACK16
+      // WebGPU has no native 16-bit packed color formats; report unsupported so DXVK
+      // converts D3D8/D3D9 16-bit textures to 32-bit BGRA8/RGBA8 cleanly.
+      pFormatProperties->linearTilingFeatures = 0u;
+      pFormatProperties->optimalTilingFeatures = 0u;
+      pFormatProperties->bufferFeatures = 0u;
+      break;
     case 131u: // BC1_RGB_UNORM
     case 132u: // BC1_RGB_SRGB
     case 133u: // BC1_RGBA_UNORM
     case 134u: // BC1_RGBA_SRGB
+    case 135u: // BC2_UNORM
+    case 136u: // BC2_SRGB
     case 137u: // BC3_UNORM
     case 138u: // BC3_SRGB
     case 139u: // BC4_UNORM
