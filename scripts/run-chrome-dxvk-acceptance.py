@@ -2398,6 +2398,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Enable interactive d3d11-scene CDP input dispatch and require DX11_SCENE_INTERACTIVE_INPUT_OK",
     )
+    parser.add_argument(
+        "--custom-poke-seconds",
+        type=int,
+        default=0,
+        help="For custom-app, dispatch a generic CDP click + Escape/Space/Enter poke after N elapsed seconds (0 disables)",
+    )
     parser.add_argument("--self-test-eval", type=Path, help="Evaluate a saved acceptance JSON payload and exit")
     return parser
 
@@ -3857,6 +3863,63 @@ def dispatch_input_probe_cdp(
     return True
 
 
+def build_custom_poke_cdp_sequence(
+    canvas_box: dict[str, float] | None = None,
+) -> list[tuple[str, dict[str, object]]]:
+    """Generic center click + Escape/Space/Enter poke sequence for custom-app diagnostics."""
+    cx = float(canvas_box["x"] + canvas_box["width"] * 0.5) if canvas_box else 320.0
+    cy = float(canvas_box["y"] + canvas_box["height"] * 0.5) if canvas_box else 240.0
+    seq: list[tuple[str, dict[str, object]]] = [
+        ("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy}),
+        ("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "buttons": 1, "clickCount": 1}),
+        ("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "buttons": 0, "clickCount": 1}),
+    ]
+    for key_name, code_name, vk in (
+        ("Escape", "Escape", 27),
+        (" ", "Space", 32),
+        ("Enter", "Enter", 13),
+    ):
+        seq.append(("Input.dispatchKeyEvent", {"type": "keyDown", "key": key_name, "code": code_name, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}))
+        seq.append(("Input.dispatchKeyEvent", {"type": "keyUp", "key": key_name, "code": code_name, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}))
+    return seq
+
+
+def maybe_dispatch_custom_poke(
+    *,
+    profile: str,
+    custom_poke_seconds: int,
+    elapsed_s: float,
+    poke_count: int,
+    last_poke_ts: float,
+    cdp_session: object,
+    page: object,
+    now_fn: object = None,
+) -> tuple[int, float]:
+    """Dispatch a generic CDP click + key poke for custom-app once elapsed_s >= custom_poke_seconds."""
+    if profile != "custom-app" or custom_poke_seconds <= 0 or poke_count >= 2:
+        return poke_count, last_poke_ts
+    if elapsed_s < float(custom_poke_seconds):
+        return poke_count, last_poke_ts
+    get_now = now_fn if callable(now_fn) else time.monotonic
+    now = float(get_now())
+    if poke_count > 0 and (now - last_poke_ts) < 20.0:
+        return poke_count, last_poke_ts
+    info = inspect_input_probe_canvas(page)
+    if not info.get("ready"):
+        return poke_count, last_poke_ts
+    selector = str(info.get("selector") or "#fex-display")
+    box = page.locator(selector).bounding_box()
+    for method, params in build_custom_poke_cdp_sequence(box):
+        cdp_session.send(method, params)
+    inp_diag = read_input_probe_diagnostics(page)
+    push_count = inp_diag.get("pushCount")
+    print(
+        f"CUSTOM_POKE_CDP_DISPATCHED attempt={poke_count + 1} elapsed={elapsed_s:.1f}s pushCount={push_count}",
+        flush=True,
+    )
+    return poke_count + 1, now
+
+
 def read_input_probe_diagnostics(page: object) -> dict[str, object]:
     """Read optional browser input-probe counters (#input-status, __fexInputPushCount, __fexInputRingCount, __fexInputState)."""
     try:
@@ -4428,6 +4491,9 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             prev_cc_len = 0
             round_console_start = 0
             round_console_ranges: dict[int, tuple[int, int]] = {}
+            custom_poke_count = 0
+            custom_poke_last_ts = 0.0
+            custom_poke_t0 = time.monotonic()
             page.on("console", on_console)
             try:
                 for existing_worker in getattr(page, "workers", ()):
@@ -4466,6 +4532,9 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                                 print(format_host_mem_line(hm, round_num=done_count), flush=True)
                                 host_mem_samples.append({**hm, "round": done_count})
                             prev_done_count = done_count
+                            custom_poke_count = 0
+                            custom_poke_last_ts = 0.0
+                            custom_poke_t0 = time.monotonic()
                             cur_end = len(console_lines)
                             if done_count >= 1:
                                 for r_num in range(1, done_count + 1):
@@ -4499,6 +4568,15 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         minigame_phase_by_round=minigame_phase_by_round,
                         wayland_state=wayland_state,
                     )
+                    custom_poke_count, custom_poke_last_ts = maybe_dispatch_custom_poke(
+                        profile=args.profile,
+                        custom_poke_seconds=int(args.custom_poke_seconds),
+                        elapsed_s=time.monotonic() - custom_poke_t0,
+                        poke_count=custom_poke_count,
+                        last_poke_ts=custom_poke_last_ts,
+                        cdp_session=cdp_session,
+                        page=page,
+                    )
                     best_live_canvas_stats = maybe_capture_live_minigame_snapshot(
                         profile=args.profile,
                         done_count=done_count,
@@ -4528,6 +4606,15 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                         last_dispatch_ts_by_round=last_dispatch_ts_by_round,
                         minigame_phase_by_round=minigame_phase_by_round,
                         wayland_state=wayland_state,
+                    )
+                    custom_poke_count, custom_poke_last_ts = maybe_dispatch_custom_poke(
+                        profile=args.profile,
+                        custom_poke_seconds=int(args.custom_poke_seconds),
+                        elapsed_s=time.monotonic() - custom_poke_t0,
+                        poke_count=custom_poke_count,
+                        last_poke_ts=custom_poke_last_ts,
+                        cdp_session=cdp_session,
+                        page=page,
                     )
                     best_live_canvas_stats = maybe_capture_live_minigame_snapshot(
                         profile=args.profile,

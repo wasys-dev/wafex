@@ -5655,3 +5655,77 @@ test("run-chrome-dxvk-acceptance.py run_chrome_live finally cleans up user_data_
   assert.match(fnBody, /server\.shutdown\(\)[\s\S]*?finally:\s*server\.server_close\(\)/);
   assert.match(fnBody, /flush_stage_lines_to_log\(log_f, console_lines, tail_text, rounds_data\)[\s\S]*?finally:\s*log_f\.close\(\)/);
 });
+
+test("run-chrome-dxvk-acceptance.py --custom-poke-seconds dispatches generic CDP poke with cooldown and max 2 attempts", () => {
+  const py = `
+import importlib.util
+spec = importlib.util.spec_from_file_location("run_accept_w374", ${JSON.stringify(ACCEPTANCE_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+parser = mod.build_parser()
+assert parser.parse_args([]).custom_poke_seconds == 0
+assert parser.parse_args(["--custom-poke-seconds", "300"]).custom_poke_seconds == 300
+
+seq = mod.build_custom_poke_cdp_sequence({"x": 10.0, "y": 20.0, "width": 640.0, "height": 480.0})
+assert seq[0][0] == "Input.dispatchMouseEvent" and seq[1][1]["type"] == "mousePressed"
+assert any(m == "Input.dispatchKeyEvent" and p.get("code") == "Escape" for m, p in seq)
+assert any(m == "Input.dispatchKeyEvent" and p.get("code") == "Space" for m, p in seq)
+assert any(m == "Input.dispatchKeyEvent" and p.get("code") == "Enter" for m, p in seq)
+
+sent = []
+class FakeCDP:
+    def send(self, m, p):
+        sent.append((m, p))
+class FakeLoc:
+    def bounding_box(self):
+        return {"x": 0.0, "y": 0.0, "width": 640.0, "height": 480.0}
+class FakePage:
+    def locator(self, sel):
+        return FakeLoc()
+    def evaluate(self, js):
+        if "#fex-display" in js:
+            return {"ready": True, "selector": "#fex-display"}
+        return {"pushCount": 9}
+
+c, ts = mod.maybe_dispatch_custom_poke(
+    profile="custom-app", custom_poke_seconds=0, elapsed_s=400.0,
+    poke_count=0, last_poke_ts=0.0, cdp_session=FakeCDP(), page=FakePage(), now_fn=lambda: 100.0,
+)
+assert (c, len(sent)) == (0, 0)
+
+c, ts = mod.maybe_dispatch_custom_poke(
+    profile="custom-app", custom_poke_seconds=300, elapsed_s=299.0,
+    poke_count=0, last_poke_ts=0.0, cdp_session=FakeCDP(), page=FakePage(), now_fn=lambda: 100.0,
+)
+assert (c, len(sent)) == (0, 0)
+
+c, ts = mod.maybe_dispatch_custom_poke(
+    profile="custom-app", custom_poke_seconds=300, elapsed_s=300.0,
+    poke_count=0, last_poke_ts=0.0, cdp_session=FakeCDP(), page=FakePage(), now_fn=lambda: 100.0,
+)
+assert c == 1 and ts == 100.0 and len(sent) == len(seq)
+
+# Cooldown < 20s skips
+c2, ts2 = mod.maybe_dispatch_custom_poke(
+    profile="custom-app", custom_poke_seconds=300, elapsed_s=310.0,
+    poke_count=c, last_poke_ts=ts, cdp_session=FakeCDP(), page=FakePage(), now_fn=lambda: 110.0,
+)
+assert c2 == 1 and len(sent) == len(seq)
+
+# After cooldown >= 20s fires 2nd and caps at 2
+c3, ts3 = mod.maybe_dispatch_custom_poke(
+    profile="custom-app", custom_poke_seconds=300, elapsed_s=325.0,
+    poke_count=c2, last_poke_ts=ts2, cdp_session=FakeCDP(), page=FakePage(), now_fn=lambda: 125.0,
+)
+assert c3 == 2 and len(sent) == 2 * len(seq)
+c4, ts4 = mod.maybe_dispatch_custom_poke(
+    profile="custom-app", custom_poke_seconds=300, elapsed_s=350.0,
+    poke_count=c3, last_poke_ts=ts3, cdp_session=FakeCDP(), page=FakePage(), now_fn=lambda: 150.0,
+)
+assert c4 == 2 and len(sent) == 2 * len(seq)
+print("W374_CUSTOM_POKE_OK")
+`;
+  const out = execFileSync("python3", ["-c", py], { encoding: "utf8" });
+  assert.match(out, /W374_CUSTOM_POKE_OK/);
+});

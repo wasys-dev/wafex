@@ -331,10 +331,12 @@ namespace {
         } else if (Reason == static_cast<uint64_t>(WasmExitReason::Syscall)) {
           ++SyscallCount;
         }
-        if ((StepCount & 255ull) == 0 && SampleReports < 30u) {
+        const uint64_t SampleMask = (SampleReports < 15u) ? 255ull : 63ull;
+        const uint64_t SampleIntervalMs = (SampleReports < 15u) ? 2000ull : 15000ull;
+        if ((StepCount & SampleMask) == 0 && SampleReports < 60u) {
           const uint64_t NowMs = GetSpinTraceMonotonicMs();
           const uint64_t DtMs = NowMs >= SampleLastMs ? (NowMs - SampleLastMs) : 0ull;
-          if (DtMs >= 2000ull) {
+          if (DtMs >= SampleIntervalMs) {
             SampleLastMs = NowMs;
             ++SampleReports;
             char ModName[64] {"[unknown]"};
@@ -451,10 +453,10 @@ namespace {
             }
           }
 
-          const uint64_t SysStartMs = (TraceSpin && SlowSysReports < 10u) ? GetSpinTraceMonotonicMs() : 0;
+          const uint64_t SysStartMs = (TraceSpin && SlowSysReports < 20u) ? GetSpinTraceMonotonicMs() : 0;
           CTX->SyscallHandler->HandleSyscall(Frame);
 
-          if (TraceSpin && SlowSysReports < 10u) {
+          if (TraceSpin && SlowSysReports < 20u) {
             const uint64_t SysElapsedMs = GetSpinTraceMonotonicMs() - SysStartMs;
             if (SysElapsedMs > 5000ull) {
               ++SlowSysReports;
