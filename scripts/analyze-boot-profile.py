@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -438,28 +439,59 @@ def parse_kv_fields(rest: str) -> dict[str, str]:
     return {m.group(1): m.group(2) for m in RE_KV.finditer(rest)}
 
 
-def _safe_int(val: str | None, default: int = 0) -> int:
-    if val is None:
+def _safe_int(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
         return default
-    try:
-        return int(val)
-    except ValueError:
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return int(val) if math.isfinite(val) else default
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return default
+        try:
+            return int(s)
+        except ValueError:
+            try:
+                f = float(s)
+                return int(f) if math.isfinite(f) else default
+            except ValueError:
+                return default
+    return default
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool) or val is None:
         return default
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if math.isfinite(f) else default
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return default
+        try:
+            f = float(s)
+            return f if math.isfinite(f) else default
+        except ValueError:
+            return default
+    return default
 
 
 def detect_warm_cache_hydration_timeout(code_cache_stats: Any) -> dict[str, Any] | None:
     """Detect when hostHydrateStats/entries indicate warm cache exists while live workers have hydratedEntries == 0."""
     if isinstance(code_cache_stats, dict):
         hh = code_cache_stats.get("hostHydrateStats")
-        hh_req = int(hh.get("requests") or 0) if isinstance(hh, dict) else 0
-        hh_rows = int(hh.get("lastRowCount") or 0) if isinstance(hh, dict) else 0
-        hyd = int(code_cache_stats.get("hydratedEntries") or 0)
+        hh_req = _safe_int(hh.get("requests"), 0) if isinstance(hh, dict) else 0
+        hh_rows = _safe_int(hh.get("lastRowCount"), 0) if isinstance(hh, dict) else 0
+        hyd = _safe_int(code_cache_stats.get("hydratedEntries"), 0)
         if hyd == 0 and (hh_req > 0 or hh_rows > 0):
             return {
                 "hydration_timeout": True,
                 "live_workers_zero_hydrated": 1,
                 "post_round_hydrated_entries": hh_rows,
-                "post_round_hydrated_ms": round(float(hh.get("lastHydrateMs") or 0.0), 1) if isinstance(hh, dict) else 0.0,
+                "post_round_hydrated_ms": round(_safe_float(hh.get("lastHydrateMs"), 0.0), 1) if isinstance(hh, dict) else 0.0,
                 "host_hydrate_requests": hh_req,
                 "message": (
                     f"warm-cache hydration regression: hostHydrateStats.requests={hh_req} "
@@ -576,16 +608,24 @@ def _build_round1_to_round2_speedup(
     code_cache_by_round: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     """Build Round 1 -> Round 2 warm-cache speedup breakdown across boot & cache metrics."""
-    def _pair(r1_v: float | int | None, r2_v: float | int | None, with_speedup: bool = True) -> dict[str, Any]:
-        delta = round(r2_v - r1_v, 4) if (isinstance(r1_v, float) or isinstance(r2_v, float)) and r1_v is not None and r2_v is not None else (
-            (r2_v - r1_v) if (r1_v is not None and r2_v is not None) else None
+    def _pair(r1_v: Any, r2_v: Any, with_speedup: bool = True) -> dict[str, Any]:
+        n1 = _safe_num(r1_v)
+        n2 = _safe_num(r2_v)
+        if n1 is not None and not math.isfinite(float(n1)):
+            n1 = None
+        if n2 is not None and not math.isfinite(float(n2)):
+            n2 = None
+        delta = (
+            round(n2 - n1, 4)
+            if (isinstance(n1, float) or isinstance(n2, float)) and n1 is not None and n2 is not None
+            else ((n2 - n1) if (n1 is not None and n2 is not None) else None)
         )
         sp = (
-            round(r1_v / r2_v, 2)
-            if (with_speedup and r1_v is not None and r2_v is not None and r2_v > 0)
+            round(n1 / n2, 2)
+            if (with_speedup and n1 is not None and n2 is not None and n2 > 0)
             else None
         )
-        out: dict[str, Any] = {"r1": r1_v, "r2": r2_v, "delta": delta}
+        out: dict[str, Any] = {"r1": n1, "r2": n2, "delta": delta}
         if with_speedup:
             out["speedup"] = sp
         return out
@@ -613,10 +653,11 @@ def _build_round1_to_round2_speedup(
             res["pe_win_ms"] = _pair(sr1.get("pe_win_ms"), sr2.get("pe_win_ms"))
     if has_cc_r2:
         def _cc_hit_rate(b: dict[str, Any]) -> float | None:
-            if b.get("hitRate") is not None:
-                return round(float(b["hitRate"]), 4)
-            h, m = b.get("hits"), b.get("misses")
-            if isinstance(h, (int, float)) and isinstance(m, (int, float)) and (h + m) > 0:
+            hr = _safe_num(b.get("hitRate"))
+            if hr is not None and math.isfinite(float(hr)):
+                return round(float(hr), 4)
+            h, m = _safe_num(b.get("hits")), _safe_num(b.get("misses"))
+            if h is not None and m is not None and (h + m) > 0:
                 return round(float(h) / float(h + m), 4)
             return None
 
@@ -789,21 +830,26 @@ def summarize_code_cache_rehydration(code_cache_stats: Any) -> dict[str, Any] | 
     }
 
 
-def _build_explorer_stage_intervals(stage_dt_ms: dict[str, int] | None) -> list[dict[str, Any]] | None:
+def _build_explorer_stage_intervals(stage_dt_ms: dict[str, Any] | None) -> list[dict[str, Any]] | None:
     """Build consecutive EXPLORER_STAGE interval deltas in ms and % of ready."""
     if not isinstance(stage_dt_ms, dict):
         return None
-    present = [st for st in EXPLORER_STAGE_ORDER if stage_dt_ms.get(st) is not None]
+    numeric_stages: dict[str, int] = {}
+    for st in EXPLORER_STAGE_ORDER:
+        raw_v = _safe_num(stage_dt_ms.get(st))
+        if raw_v is not None and math.isfinite(float(raw_v)):
+            numeric_stages[st] = int(raw_v)
+    present = [st for st in EXPLORER_STAGE_ORDER if st in numeric_stages]
     if len(present) < 2:
         return None
-    ready_ms = stage_dt_ms.get("ready")
-    ready_denom = int(ready_ms) if (ready_ms is not None and int(ready_ms) > 0) else None
+    ready_ms = numeric_stages.get("ready")
+    ready_denom = ready_ms if (ready_ms is not None and ready_ms > 0) else None
     if ready_denom is not None and "ready" in present:
         ready_idx = present.index("ready")
         filtered = [
             st
             for idx, st in enumerate(present)
-            if idx >= ready_idx or int(stage_dt_ms[st]) <= ready_denom
+            if idx >= ready_idx or numeric_stages[st] <= ready_denom
         ]
         present = filtered
         if len(present) < 2:
@@ -812,7 +858,7 @@ def _build_explorer_stage_intervals(stage_dt_ms: dict[str, int] | None) -> list[
     for i in range(len(present) - 1):
         prev_st = present[i]
         next_st = present[i + 1]
-        delta_ms = int(stage_dt_ms[next_st]) - int(stage_dt_ms[prev_st])
+        delta_ms = numeric_stages[next_st] - numeric_stages[prev_st]
         if delta_ms < 0:
             continue
         pct = round(100.0 * delta_ms / ready_denom, 1) if ready_denom is not None else None
@@ -1721,12 +1767,15 @@ def parse_boot_log_text(text: str) -> dict[str, Any]:
                 )
         if m := RE_FEX_SIGMASK.search(line):
             sigmask_processes += 1
-            sigmask_lazy_skipped += int(m.group(1))
-            sigmask_strict_applied += int(m.group(2))
-            sigmask_lazy_applied += int(m.group(3))
-            sigmask_flushes += int(m.group(4))
+            sigmask_lazy_skipped += _safe_int(m.group(1))
+            sigmask_strict_applied += _safe_int(m.group(2))
+            sigmask_lazy_applied += _safe_int(m.group(3))
+            sigmask_flushes += _safe_int(m.group(4))
             raw_bits = m.group(5)
-            sigmask_uncovered_mask |= int(raw_bits, 16) if raw_bits.startswith("0x") else int(raw_bits)
+            try:
+                sigmask_uncovered_mask |= int(raw_bits, 16) if raw_bits.startswith("0x") else int(raw_bits)
+            except ValueError:
+                pass
         if m := RE_WATCHDOG_PROC.search(line):
             wd_comm = m.group(4).strip()
             wd_pid = int(m.group(2))
@@ -7090,10 +7139,10 @@ def main(argv: list[str] | None = None) -> int:
             if not Path(p).is_file():
                 print(f"analyze-boot-profile: file not found: {p}", file=sys.stderr)
                 return 2
-        comp = compare_reports(_load_report_or_json(base_path), _load_report_or_json(opt_path))
         try:
+            comp = compare_reports(_load_report_or_json(base_path), _load_report_or_json(opt_path))
             _validate_and_write_json_out(args.json_out, [Path(base_path), Path(opt_path)], comp)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f"analyze-boot-profile: {exc}", file=sys.stderr)
             return 2
         if args.json:
@@ -7107,11 +7156,11 @@ def main(argv: list[str] | None = None) -> int:
             if not Path(p).is_file():
                 print(f"analyze-boot-profile: file not found: {p}", file=sys.stderr)
                 return 2
-        labeled_reports = [(Path(p).stem, _load_report_or_json(p)) for p in args.trend]
-        trend_payload = {"runs": [extract_trend_row(label, rep) for label, rep in labeled_reports]}
         try:
+            labeled_reports = [(Path(p).stem, _load_report_or_json(p)) for p in args.trend]
+            trend_payload = {"runs": [extract_trend_row(label, rep) for label, rep in labeled_reports]}
             _validate_and_write_json_out(args.json_out, [Path(p) for p in args.trend], trend_payload)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f"analyze-boot-profile: {exc}", file=sys.stderr)
             return 2
         if args.json:
@@ -7126,10 +7175,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"analyze-boot-profile: file not found: {args.logfile}", file=sys.stderr)
         return 2
 
-    report = parse_boot_log_file(args.logfile)
     try:
+        report = parse_boot_log_file(args.logfile)
         _validate_and_write_json_out(args.json_out, [Path(args.logfile)], report)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"analyze-boot-profile: {exc}", file=sys.stderr)
         return 2
     if args.json:

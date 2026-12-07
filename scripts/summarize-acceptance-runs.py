@@ -9,9 +9,50 @@ import argparse
 import glob
 import importlib.util
 import json
+import math
 from pathlib import Path
 import re
 import sys
+
+
+def _safe_int_or(val: object, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return int(val) if math.isfinite(val) else default
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return default
+        try:
+            return int(s)
+        except ValueError:
+            try:
+                f = float(s)
+                return int(f) if math.isfinite(f) else default
+            except ValueError:
+                return default
+    return default
+
+
+def _safe_float_or(val: object, default: float = 0.0) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if math.isfinite(f) else default
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return default
+        try:
+            f = float(s)
+            return f if math.isfinite(f) else default
+        except ValueError:
+            return default
+    return default
 
 
 def _fmt_val(val: object, default: str = "-") -> str:
@@ -49,8 +90,11 @@ def _extract_round_details(summary: dict[str, object]) -> list[dict[str, object]
         colors_ok_raw = r.get("colorsOk", px_dict.get("colorsOk"))
         present_colors_raw = r.get("presentColors", px_dict.get("presentColors"))
         present_colors = [str(c) for c in present_colors_raw] if isinstance(present_colors_raw, list) else None
+        round_num = _safe_int_or(r.get("round"), idx + 1)
+        if round_num <= 0:
+            round_num = idx + 1
         detail: dict[str, object] = {
-            "round": r.get("round", idx + 1),
+            "round": round_num,
             "gpu_presents": _fmt_val(r.get("gpu_presents")),
             "app_exit": _fmt_val(r.get("app_exit")),
             "nonBgCount": _fmt_val(r.get("nonBgCount")),
@@ -61,7 +105,7 @@ def _extract_round_details(summary: dict[str, object]) -> list[dict[str, object]
         }
         cc_stats = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
         if isinstance(cc_stats, list):
-            cc_stats = _aggregate_cc_entries_for_round(cc_stats, int(detail["round"]))
+            cc_stats = _aggregate_cc_entries_for_round(cc_stats, round_num)
         if isinstance(cc_stats, dict):
             detail["codeCacheStats"] = cc_stats
         details.append(detail)
@@ -90,20 +134,20 @@ def _aggregate_cc_entries_for_round(entries: list[object], round_num: int) -> di
     live = [e for e in selected if e.get("phase") == "live"]
     post = [e for e in selected if e.get("phase") == "post-round"]
     src = live if live else selected
-    hits = sum(int(e.get("hits") or 0) for e in src)
-    misses = sum(int(e.get("misses") or 0) for e in src)
-    stores = sum(int(e.get("stores") or 0) for e in src)
-    compile_ms = round(sum(float(e.get("totalCompileMs") or 0.0) for e in src), 2)
-    lazy_mat = sum(int(e.get("lazyMaterializations") or 0) for e in src)
-    lazy_ms = round(sum(float(e.get("lazyMaterializeMs") or 0.0) for e in src), 2)
-    bytes_saved = sum(int(e.get("bytesSaved") or 0) for e in src)
-    hyd_entries = max((int(e.get("hydratedEntries") or 0) for e in live), default=0) if live else 0
+    hits = sum(_safe_int_or(e.get("hits")) for e in src)
+    misses = sum(_safe_int_or(e.get("misses")) for e in src)
+    stores = sum(_safe_int_or(e.get("stores")) for e in src)
+    compile_ms = round(sum(_safe_float_or(e.get("totalCompileMs")) for e in src), 2)
+    lazy_mat = sum(_safe_int_or(e.get("lazyMaterializations")) for e in src)
+    lazy_ms = round(sum(_safe_float_or(e.get("lazyMaterializeMs")) for e in src), 2)
+    bytes_saved = sum(_safe_int_or(e.get("bytesSaved")) for e in src)
+    hyd_entries = max((_safe_int_or(e.get("hydratedEntries")) for e in live), default=0) if live else 0
     if hyd_entries == 0 and post:
-        hyd_entries = max((int(e.get("hydratedEntries") or 0) for e in post), default=0)
-    hyd_ms = round(max((float(e.get("hydratedMs") or 0.0) for e in live), default=0.0), 2) if live else 0.0
+        hyd_entries = max((_safe_int_or(e.get("hydratedEntries")) for e in post), default=0)
+    hyd_ms = round(max((_safe_float_or(e.get("hydratedMs")) for e in live), default=0.0), 2) if live else 0.0
     if hyd_ms == 0.0 and post:
-        hyd_ms = round(max((float(e.get("hydratedMs") or 0.0) for e in post), default=0.0), 2)
-    entries_count = max((int(e.get("entries") or 0) for e in (post or src)), default=0)
+        hyd_ms = round(max((_safe_float_or(e.get("hydratedMs")) for e in post), default=0.0), 2)
+    entries_count = max((_safe_int_or(e.get("entries")) for e in (post or src)), default=0)
     return {
         "round": round_num,
         "workers": len(live),
@@ -235,7 +279,9 @@ def _extract_code_cache_by_round(summary: dict[str, object]) -> dict[str, dict[s
         for idx, r in enumerate(rounds):
             if not isinstance(r, dict):
                 continue
-            r_num = int(r.get("round") or (idx + 1))
+            r_num = _safe_int_or(r.get("round"), idx + 1)
+            if r_num <= 0:
+                r_num = idx + 1
             r_cc = r.get("codeCacheStats") if r.get("codeCacheStats") is not None else r.get("code_cache_stats")
             if isinstance(r_cc, list):
                 agg = _aggregate_cc_entries_for_round(r_cc, r_num)
@@ -1972,7 +2018,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _safe_float(val: object) -> float | None:
     if isinstance(val, (int, float)) and not isinstance(val, bool):
-        return float(val)
+        f = float(val)
+        return f if math.isfinite(f) else None
     return None
 
 
@@ -2006,7 +2053,7 @@ def collect_latest_summaries_from_dirs(summary_dirs: list[Path]) -> list[str]:
 def load_baseline_summary(path: Path) -> dict[str, dict[str, object]]:
     if not path.is_file():
         raise ValueError(f"--baseline-summary file not found: {path}")
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     if not isinstance(raw, dict):
         raise ValueError(f"--baseline-summary must be a JSON object: {path}")
     by_profile: dict[str, dict[str, object]] = {}
@@ -2235,15 +2282,19 @@ def main(argv: list[str] | None = None) -> int:
     json_output = json.dumps(agg, indent=2) + "\n"
     output = json_output if args.as_json else md_output
 
-    if args.out_json is not None:
-        args.out_json.parent.mkdir(parents=True, exist_ok=True)
-        args.out_json.write_text(json_output, encoding="utf-8")
-    if args.markdown_out is not None:
-        args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
-        args.markdown_out.write_text(md_output, encoding="utf-8")
-    if args.out is not None:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(output, encoding="utf-8")
+    try:
+        if args.out_json is not None:
+            args.out_json.parent.mkdir(parents=True, exist_ok=True)
+            args.out_json.write_text(json_output, encoding="utf-8")
+        if args.markdown_out is not None:
+            args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+            args.markdown_out.write_text(md_output, encoding="utf-8")
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(output, encoding="utf-8")
+    except OSError as exc:
+        print(f"summarize-acceptance-runs: {exc}", file=sys.stderr)
+        return 2
     sys.stdout.write(output)
     if expectation_failures:
         print("summarize-acceptance-runs: " + "; ".join(expectation_failures), file=sys.stderr)
