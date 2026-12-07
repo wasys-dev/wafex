@@ -161,7 +161,7 @@ EGLDisplay fex_eglGetDisplay(EGLNativeDisplayType display_id) {
 
 EGLBoolean fex_eglInitialize(EGLDisplay dpy, EGLint* major, EGLint* minor) {
   auto* d = static_cast<FexEglDisplay*>(dpy);
-  if (!d || !d->initialized) {
+  if (!d) {
     return EGL_FALSE;
   }
   d->initialized = true;
@@ -176,7 +176,7 @@ EGLBoolean fex_eglInitialize(EGLDisplay dpy, EGLint* major, EGLint* minor) {
 
 EGLBoolean fex_eglTerminate(EGLDisplay dpy) {
   auto* d = static_cast<FexEglDisplay*>(dpy);
-  if (!d || !d->initialized) {
+  if (!d) {
     return EGL_FALSE;
   }
   delete d;
@@ -239,6 +239,9 @@ EGLBoolean fex_eglDestroyContext(EGLDisplay dpy, EGLContext ctx) {
   (void)dpy;
   auto* c = static_cast<FexEglContext*>(ctx);
   if (c) {
+    if (c->gpu_ctx && c->gpu_ctx == BridgeGetCurrent()) {
+      BridgeMakeCurrent(nullptr);
+    }
     BridgeDestroyContext(c->gpu_ctx);
     delete c;
   }
