@@ -4766,12 +4766,23 @@ int main() {
       CHECK(fp.optimalTilingFeatures == 0xD001u);
       CHECK(fp.bufferFeatures == 0u);
     }
-    for (uint32_t fmt16 : {3u, 4u, 5u, 6u, 7u, 8u}) {
+    for (uint32_t fmt16 : {2u, 3u, 4u, 5u, 6u, 7u, 8u, 70u, 1000340000u, 1000340001u, 1000470000u, 1000470001u}) {
       VkFormatProperties fp{};
       fex_vkGetPhysicalDeviceFormatProperties(phys, fmt16, &fp);
       CHECK(fp.linearTilingFeatures == 0u);
       CHECK(fp.optimalTilingFeatures == 0u);
       CHECK(fp.bufferFeatures == 0u);
+
+      VkPhysicalDeviceImageFormatInfo2 if_info_bad{0, nullptr, fmt16, 1u, 0u, 0x04u, 0u};
+      VkImageFormatProperties2 if_props_bad{0, nullptr, {}};
+      CHECK(fex_vkGetPhysicalDeviceImageFormatProperties2(phys, &if_info_bad, &if_props_bad) == -11);
+    }
+    for (uint32_t vtx_fmt : {77u, 91u, 106u}) {
+      VkFormatProperties fp{};
+      fex_vkGetPhysicalDeviceFormatProperties(phys, vtx_fmt, &fp);
+      CHECK(fp.linearTilingFeatures == 0u);
+      CHECK(fp.optimalTilingFeatures == 0u);
+      CHECK(fp.bufferFeatures == 0x7Fu);
     }
 
     VkDevice dev = nullptr;

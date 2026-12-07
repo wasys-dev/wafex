@@ -3510,30 +3510,48 @@ void ComputeFormatCopyLayout(uint32_t vk_format, uint32_t row_texels, uint32_t s
                              uint32_t& out_bpr, uint32_t& out_slice_bytes, bool& out_compressed) {
   out_compressed = false;
   switch (vk_format) {
-    case 9u: // R8_UNORM
+    case 9u:         // R8_UNORM
+    case 10u:        // R8_SNORM
+    case 13u:        // R8_UINT
+    case 14u:        // R8_SINT
+    case 1000470001u: // A8_UNORM_KHR
       out_bpr = row_texels * 1u;
       out_slice_bytes = out_bpr * slice_rows;
       return;
-    case 2u:   // R4G4B4A4_UNORM_PACK16
-    case 3u:   // B4G4R4A4_UNORM_PACK16
-    case 4u:   // R5G6B5_UNORM_PACK16
-    case 5u:   // B5G6R5_UNORM_PACK16
-    case 6u:   // R5G5B5A1_UNORM_PACK16
-    case 7u:   // B5G5R5A1_UNORM_PACK16
-    case 8u:   // A1R5G5B5_UNORM_PACK16
-    case 16u:  // R8G8_UNORM
-    case 76u:  // R16_SFLOAT
-    case 124u: // D16_UNORM
+    case 2u:         // R4G4B4A4_UNORM_PACK16
+    case 3u:         // B4G4R4A4_UNORM_PACK16
+    case 4u:         // R5G6B5_UNORM_PACK16
+    case 5u:         // B5G6R5_UNORM_PACK16
+    case 6u:         // R5G5B5A1_UNORM_PACK16
+    case 7u:         // B5G5R5A1_UNORM_PACK16
+    case 8u:         // A1R5G5B5_UNORM_PACK16
+    case 16u:        // R8G8_UNORM
+    case 17u:        // R8G8_SNORM
+    case 20u:        // R8G8_UINT
+    case 21u:        // R8G8_SINT
+    case 74u:        // R16_UINT
+    case 75u:        // R16_SINT
+    case 76u:        // R16_SFLOAT
+    case 124u:       // D16_UNORM
+    case 1000340000u: // A4R4G4B4_UNORM_PACK16
+    case 1000340001u: // A4B4G4R4_UNORM_PACK16
+    case 1000470000u: // A1B5G5R5_UNORM_PACK16_KHR
       out_bpr = row_texels * 2u;
       out_slice_bytes = out_bpr * slice_rows;
       return;
-    case 97u:  // R16G16B16A16_SFLOAT
-    case 103u: // R32G32_SFLOAT
-    case 130u: // D32_SFLOAT_S8_UINT
+    case 95u:        // R16G16B16A16_UINT
+    case 96u:        // R16G16B16A16_SINT
+    case 97u:        // R16G16B16A16_SFLOAT
+    case 101u:       // R32G32_UINT
+    case 102u:       // R32G32_SINT
+    case 103u:       // R32G32_SFLOAT
+    case 130u:       // D32_SFLOAT_S8_UINT
       out_bpr = row_texels * 8u;
       out_slice_bytes = out_bpr * slice_rows;
       return;
-    case 109u: // R32G32B32A32_SFLOAT
+    case 107u:       // R32G32B32A32_UINT
+    case 108u:       // R32G32B32A32_SINT
+    case 109u:       // R32G32B32A32_SFLOAT
       out_bpr = row_texels * 16u;
       out_slice_bytes = out_bpr * slice_rows;
       return;
@@ -4194,7 +4212,13 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
   }
   switch (format) {
     case 9u:   // R8_UNORM
+    case 10u:  // R8_SNORM
+    case 13u:  // R8_UINT
+    case 14u:  // R8_SINT
     case 16u:  // R8G8_UNORM
+    case 17u:  // R8G8_SNORM
+    case 20u:  // R8G8_UINT
+    case 21u:  // R8G8_SINT
     case 37u:  // R8G8B8A8_UNORM
     case 38u:  // R8G8B8A8_SNORM
     case 41u:  // R8G8B8A8_UINT
@@ -4203,42 +4227,51 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
     case 44u:  // B8G8R8A8_UNORM
     case 50u:  // B8G8R8A8_SRGB
     case 64u:  // A2B10G10R10_UNORM_PACK32
-    case 70u:  // R16_UNORM
+    case 68u:  // A2B10G10R10_UINT_PACK32
+    case 74u:  // R16_UINT
+    case 75u:  // R16_SINT
     case 76u:  // R16_SFLOAT
-    case 77u:  // R16G16_UNORM
+    case 81u:  // R16G16_UINT
+    case 82u:  // R16G16_SINT
     case 83u:  // R16G16_SFLOAT
-    case 91u:  // R16G16B16A16_UNORM
+    case 95u:  // R16G16B16A16_UINT
+    case 96u:  // R16G16B16A16_SINT
     case 97u:  // R16G16B16A16_SFLOAT
     case 98u:  // R32_UINT
     case 99u:  // R32_SINT
     case 100u: // R32_SFLOAT
-    case 102u: // R32G32_UINT
+    case 101u: // R32G32_UINT
+    case 102u: // R32G32_SINT
     case 103u: // R32G32_SFLOAT
+    case 107u: // R32G32B32A32_UINT
+    case 108u: // R32G32B32A32_SINT
     case 109u: // R32G32B32A32_SFLOAT
     case 122u: // B10G11R11_UFLOAT_PACK32
+    case 123u: // E5B9G9R9_UFLOAT_PACK32
       pFormatProperties->linearTilingFeatures = 0xDD87u;
       pFormatProperties->optimalTilingFeatures = 0xDD87u;
       pFormatProperties->bufferFeatures = 0x7Fu;
       break;
+    case 58u:  // A2R10G10B10_UNORM_PACK32 (vertex attribute only)
+    case 77u:  // R16G16_UNORM (vertex attribute only)
+    case 78u:  // R16G16_SNORM (vertex attribute only)
+    case 91u:  // R16G16B16A16_UNORM (vertex attribute only)
+    case 92u:  // R16G16B16A16_SNORM (vertex attribute only)
+    case 104u: // R32G32B32_UINT (vertex attribute only)
+    case 105u: // R32G32B32_SINT (vertex attribute only)
+    case 106u: // R32G32B32_SFLOAT (vertex attribute only)
+      pFormatProperties->linearTilingFeatures = 0u;
+      pFormatProperties->optimalTilingFeatures = 0u;
+      pFormatProperties->bufferFeatures = 0x7Fu;
+      break;
     case 124u: // D16_UNORM
+    case 125u: // X8_D24_UNORM_PACK32
     case 126u: // D32_SFLOAT
+    case 127u: // S8_UINT
     case 129u: // D24_UNORM_S8_UINT
     case 130u: // D32_SFLOAT_S8_UINT
       pFormatProperties->linearTilingFeatures = 0u;
       pFormatProperties->optimalTilingFeatures = 0xDE01u;
-      pFormatProperties->bufferFeatures = 0u;
-      break;
-    case 2u:   // R4G4B4A4_UNORM_PACK16
-    case 3u:   // B4G4R4A4_UNORM_PACK16
-    case 4u:   // R5G6B5_UNORM_PACK16
-    case 5u:   // B5G6R5_UNORM_PACK16
-    case 6u:   // R5G5B5A1_UNORM_PACK16
-    case 7u:   // B5G5R5A1_UNORM_PACK16
-    case 8u:   // A1R5G5B5_UNORM_PACK16
-      // WebGPU has no native 16-bit packed color formats; report unsupported so DXVK
-      // converts D3D8/D3D9 16-bit textures to 32-bit BGRA8/RGBA8 cleanly.
-      pFormatProperties->linearTilingFeatures = 0u;
-      pFormatProperties->optimalTilingFeatures = 0u;
       pFormatProperties->bufferFeatures = 0u;
       break;
     case 131u: // BC1_RGB_UNORM
@@ -4250,7 +4283,11 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
     case 137u: // BC3_UNORM
     case 138u: // BC3_SRGB
     case 139u: // BC4_UNORM
+    case 140u: // BC4_SNORM
     case 141u: // BC5_UNORM
+    case 142u: // BC5_SNORM
+    case 143u: // BC6H_UFLOAT
+    case 144u: // BC6H_SFLOAT
     case 145u: // BC7_UNORM
     case 146u: // BC7_SRGB
       pFormatProperties->linearTilingFeatures = 0u;
@@ -4258,9 +4295,12 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
       pFormatProperties->bufferFeatures = 0u;
       break;
     default:
-      pFormatProperties->linearTilingFeatures = 0xDD87u;
-      pFormatProperties->optimalTilingFeatures = 0xDD87u;
-      pFormatProperties->bufferFeatures = 0x7Fu;
+      // Reject formats without native WebGPU texture support (e.g. 2u..8u, 70u, 23u..36u,
+      // 1000340000u A4R4G4B4, 1000340001u A4B4G4R4, 1000470000u A1B5G5R5, 1000470001u A8)
+      // so DXVK converts them to supported 32-bit BGRA8/RGBA8 textures instead of misinterpreting texel strides.
+      pFormatProperties->linearTilingFeatures = 0u;
+      pFormatProperties->optimalTilingFeatures = 0u;
+      pFormatProperties->bufferFeatures = 0u;
       break;
   }
 }
@@ -5538,10 +5578,17 @@ void PopulateMemoryRequirements2PNext(void* pNext) {
 VkResult fex_vkGetPhysicalDeviceImageFormatProperties2(
     VkPhysicalDevice physicalDevice, const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
     VkImageFormatProperties2* pImageFormatProperties) {
-  (void)physicalDevice;
-  (void)pImageFormatInfo;
   if (!pImageFormatProperties) {
     return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  if (pImageFormatInfo && pImageFormatInfo->format != 0u) {
+    VkFormatProperties fp{};
+    fex_vkGetPhysicalDeviceFormatProperties(physicalDevice, pImageFormatInfo->format, &fp);
+    const uint32_t tiling_feats =
+        (pImageFormatInfo->tiling == 1u) ? fp.linearTilingFeatures : fp.optimalTilingFeatures;
+    if (tiling_feats == 0u) {
+      return static_cast<VkResult>(-11); // VK_ERROR_FORMAT_NOT_SUPPORTED
+    }
   }
   pImageFormatProperties->imageFormatProperties.maxExtent = {16384u, 16384u, 2048u};
   pImageFormatProperties->imageFormatProperties.maxMipLevels = 15u;

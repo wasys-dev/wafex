@@ -323,6 +323,35 @@ export function vkVertexFormatToWebGpu(vkFormat) {
   return VK_VERTEX_FORMAT_TO_WEBGPU[vkFormat] || "float32x4";
 }
 
+const WEBGPU_STORAGE_TEXTURE_FORMATS = new Set([
+  "rgba8unorm",
+  "rgba8snorm",
+  "rgba8uint",
+  "rgba8sint",
+  "rgba16uint",
+  "rgba16sint",
+  "rgba16float",
+  "r32uint",
+  "r32sint",
+  "r32float",
+  "rg32uint",
+  "rg32sint",
+  "rg32float",
+  "rgba32uint",
+  "rgba32sint",
+  "rgba32float",
+]);
+
+export function isWebGpuStorageTextureFormat(texFormat, device = null) {
+  if (WEBGPU_STORAGE_TEXTURE_FORMATS.has(texFormat)) {
+    return true;
+  }
+  if (texFormat === "bgra8unorm") {
+    return Boolean(device?.features?.has?.("bgra8unorm-storage"));
+  }
+  return false;
+}
+
 export function vkFormatToWebGpu(vkFormat, device = null) {
   if (VK_FORMAT_TO_WEBGPU[vkFormat]) {
     return VK_FORMAT_TO_WEBGPU[vkFormat];
@@ -3805,7 +3834,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (isDepth || !isBc) {
             texUsage |= 0x0010; // RENDER_ATTACHMENT
           }
-          if (!isDepth && !isBc && (texFormat === "rgba8unorm" || hasStorageUsage)) {
+          if (
+            !isDepth &&
+            !isBc &&
+            (texFormat === "rgba8unorm" ||
+              (hasStorageUsage && isWebGpuStorageTextureFormat(texFormat, device)))
+          ) {
             texUsage |= 0x0008; // STORAGE_BINDING
           }
           const imgW = isBc ? Math.max(4, (Math.max(1, cmd.width) + 3) & ~3) : Math.max(1, cmd.width);
@@ -3861,7 +3895,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (dimension !== "1d" && (isDepth || !isCompressed)) {
             texUsage |= 0x0010; // RENDER_ATTACHMENT
           }
-          if (!isDepth && !isCompressed && (texFormat === "rgba8unorm" || hasStorageUsage)) {
+          if (
+            !isDepth &&
+            !isCompressed &&
+            (texFormat === "rgba8unorm" ||
+              (hasStorageUsage && isWebGpuStorageTextureFormat(texFormat, device)))
+          ) {
             texUsage |= 0x0008; // STORAGE_BINDING
           }
           const rawSamples = cmd.samples > 1 ? cmd.samples : (((cmd.flags >> 8) & 0xff) > 1 ? ((cmd.flags >> 8) & 0xff) : 1);
@@ -4234,7 +4273,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   totalRows > 1 ? alignedBpr * (totalRows - 1) + minRowBytes : minRowBytes;
                 const directOob = srcBufSize > 0 && alignedOff + minDirectBytes > srcBufSize;
                 if (
-                  (directOob || ((isCompressed || copyD > 1) && rawBpr % 256 !== 0)) &&
+                  (directOob || rawBpr % 256 !== 0) &&
                   typeof enc.copyBufferToBuffer === "function"
                 ) {
                   const scratchNeeded = alignedBpr * totalRows;

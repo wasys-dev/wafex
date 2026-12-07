@@ -2829,10 +2829,13 @@ test("VulkanWebGPUExecutor enforces copyBufferToImage/copyImageToBuffer row-leng
     { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 16, usage: 0x04 },
     { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 4096, usage: 0x04 },
     { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 16, height: 16, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 4, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 37, usage: 0x15, flags: 0 },
     // Zero-extent VK_UPLOAD_IMAGE_STAGING must be skipped
     { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 10, width: 0, height: 4, bytesPerRow: 0, mipLevel: 0, arrayLayer: 0, data: new Uint8Array([1, 2, 3, 4]) },
-    // Unaligned bufferOffset (6 -> 4) & undersized bytesPerRow (8 -> min 16*4=64 -> aligned 256) + custom rowsPerImage=32
+    // Unaligned bufferOffset (6 -> 4) & undersized bytesPerRow (8 -> min 16*4=64 -> repacked to 256) + custom rowsPerImage=32
     { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 2, imageId: 10, bufferOffset: 6, bytesPerRow: 8, rowsPerImage: 32, width: 16, height: 8, mipLevel: 0, arrayLayer: 0, flags: 0 },
+    // Aligned 256B row (64*4=256) with unaligned bufferOffset (6 -> 4) uses direct copyBufferToTexture
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 2, imageId: 11, bufferOffset: 6, bytesPerRow: 256, rowsPerImage: 4, width: 64, height: 4, mipLevel: 0, arrayLayer: 0, flags: 0 },
     // copyImageToBuffer with undersized bytesPerRow (12 -> min 16*4=64 -> aligned 256) + custom rowsPerImage=24
     { type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER, srcImageId: 10, dstBufferId: 2, dstOffset: 0, width: 16, height: 4, bytesPerRow: 12, rowsPerImage: 24, mipLevel: 0, arrayLayer: 0 },
     // copyBuffer size=14 at srcOffset=8 on 16B buffer -> clamped to 16 - 8 = 8 (not 16)
@@ -2840,10 +2843,19 @@ test("VulkanWebGPUExecutor enforces copyBufferToImage/copyImageToBuffer row-leng
   ]);
 
   assert.equal(writeTex.length, 0);
-  assert.equal(bufToTex.length, 1);
-  assert.equal(bufToTex[0].src.offset, 4);
+  assert.equal(bufToTex.length, 2);
+  // First copy (rawBpr=64) repacks 8 rows via copyBufferToBuffer into uploadScratch starting at aligned so=4
+  const repackRows = bufToBuf.filter((c) => c.d?.usage === 0x0c && c.sz === 64);
+  assert.equal(repackRows.length, 8);
+  assert.equal(repackRows[0].so, 4);
+  assert.equal(repackRows[0].doff, 0);
+  assert.equal(bufToTex[0].src.offset, 0);
   assert.equal(bufToTex[0].src.bytesPerRow, 256);
   assert.equal(bufToTex[0].src.rowsPerImage, 32);
+  // Second copy (rawBpr=256) keeps direct aligned offset=4
+  assert.equal(bufToTex[1].src.offset, 4);
+  assert.equal(bufToTex[1].src.bytesPerRow, 256);
+  assert.equal(bufToTex[1].src.rowsPerImage, 4);
 
   assert.equal(texToBuf.length, 1);
   assert.equal(texToBuf[0].dst.bytesPerRow, 256);
@@ -10658,4 +10670,54 @@ test("VulkanWebGPUExecutor pools sparse vertex buffer and bind group slot record
   assert.equal(setVbs.length, 4);
   assert.deepEqual(setVbs.map((x) => [x.slot, x.off]), [[1, 0], [1, 0], [1, 16], [1, 32]]);
   ex.destroy();
+});
+
+test("VulkanWebGPUExecutor gates bgra8unorm STORAGE_BINDING on feature and repacks unaligned 2D buffer-to-image copies", () => {
+  for (const hasBgraStorage of [false, true]) {
+    const createdTextures = [];
+    const copyB2B = [];
+    const copyB2T = [];
+    let nextBufId = 1;
+    const fakeDevice = {
+      features: new Set(hasBgraStorage ? ["bgra8unorm-storage"] : []),
+      createBuffer: (desc) => ({ __id: nextBufId++, ...desc, destroy() {} }),
+      createTexture: (desc) => {
+        createdTextures.push(desc);
+        return { ...desc, createView: () => ({}), destroy() {} };
+      },
+      createCommandEncoder: () => ({
+        copyBufferToBuffer(src, srcOff, dst, dstOff, size) {
+          copyB2B.push({ srcId: src.__id, srcOff, dstId: dst.__id, dstOff, size });
+        },
+        copyBufferToTexture(src, dst, size) {
+          copyB2T.push({ srcId: src.buffer.__id, srcOff: src.offset, bytesPerRow: src.bytesPerRow, size });
+        },
+        finish: () => ({}),
+      }),
+      queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+    };
+    const ex = createVulkanWebGPUExecutor({ device: fakeDevice });
+    ex.executeBatch([
+      // vkFormat=44 (bgra8unorm) with storage usage (0x08)
+      { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 32, height: 8, format: 44, usage: 0x08, mipLevels: 1, samples: 1 },
+      { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 32, height: 8, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x08, flags: 0 },
+      // Buffer without bufferShadow (e.g. GPU-written buffer) copied to 32x8 bgra8unorm (rawBpr=128)
+      { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 4096, usage: 0x04 },
+      { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 10, imageId: 1, width: 32, height: 8, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 128, rowsPerImage: 8 },
+    ]);
+    assert.equal(createdTextures.length, 2);
+    for (const t of createdTextures) {
+      assert.equal(t.format, "bgra8unorm");
+      assert.equal((t.usage & 0x0008) !== 0, hasBgraStorage);
+    }
+    assert.equal(copyB2B.length, 8);
+    assert.deepEqual(
+      copyB2B.map((c) => [c.srcId, c.srcOff, c.dstOff, c.size]),
+      Array.from({ length: 8 }, (_, r) => [1, r * 128, r * 256, 128]),
+    );
+    assert.equal(copyB2T.length, 1);
+    assert.equal(copyB2T[0].bytesPerRow, 256);
+    assert.notEqual(copyB2T[0].srcId, 1);
+    ex.destroy();
+  }
 });

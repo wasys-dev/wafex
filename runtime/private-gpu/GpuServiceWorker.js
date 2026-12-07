@@ -103,7 +103,7 @@ async function prewarmResources() {
             return;
           }
           prewarmedGpuAdapter = adapter;
-          const wantFeatures = ["texture-compression-bc", "timestamp-query"].filter((f) =>
+          const wantFeatures = ["texture-compression-bc", "bgra8unorm-storage", "timestamp-query"].filter((f) =>
             Boolean(adapter.features?.has?.(f)),
           );
           let dev = null;
