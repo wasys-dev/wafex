@@ -142,5 +142,17 @@ int main() {
   assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits64, ResNegZero) == 0ULL);
   assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_PE_LOC] == 0);
 
+  // 10. Masked PM on inexact conversion (1.75 -> 1) sets PE=1, ES=0;
+  //     RecordFloatLoadSNaN(false) and valid CheckUnsupportedExt80Store do not set IE/ES.
+  ResetFlags(Frame);
+  auto Res32MaskedPE = EvaluateX87IntegerStore({uint64_t {7} << 61, Bias}, X87IntegerStoreSize::Bits32, 0x037F, true);
+  assert(CommitScalarIntegerConversion(&Frame, 0x037F, X87IntegerStoreSize::Bits32, Res32MaskedPE) == 1ULL);
+  assert(Frame.State.flags[X87FLAG_PE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  ResetFlags(Frame);
+  RecordFloatLoadSNaN(&Frame, 0x037E, IsFloat32SNaN(0x7fc00001u));
+  assert(!CheckUnsupportedExt80Store(&Frame, 0x037E, IntegerBit, Bias));
+  assert(Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
   return 0;
 }

@@ -28,6 +28,29 @@ int main() {
   assert(TryHandleF2XM1Special(&Frame, NegInf, F2xm1Out, [](const Ext80Value& V) { return V; }));
   assert(F2xm1Out.Sign == 1 && F2xm1Out.Exponent == 0x3fff && F2xm1Out.Significand == UINT64_C(0x8000000000000000));
 
+  // F2XM1(+Inf) -> +Inf, (+/-0.0) -> (+/-0.0), (+1.0) -> +1.0, (-1.0) -> -0.5, unsupported -> Indefinite+IE, 0.5 -> false.
+  const Ext80Value PosInf {0, 0x7fff, UINT64_C(0x8000000000000000)};
+  assert(TryHandleF2XM1Special(&Frame, PosInf, F2xm1Out, [](const Ext80Value& V) { return V; }));
+  assert(F2xm1Out.Sign == 0 && F2xm1Out.Exponent == 0x7fff && F2xm1Out.Significand == UINT64_C(0x8000000000000000));
+
+  assert(TryHandleF2XM1Special(&Frame, {1, 0, 0}, F2xm1Out, [](const Ext80Value& V) { return V; }));
+  assert(F2xm1Out.Sign == 1 && F2xm1Out.Exponent == 0 && F2xm1Out.Significand == 0);
+
+  assert(TryHandleF2XM1Special(&Frame, OneExt80(), F2xm1Out, [](const Ext80Value& V) { return V; }));
+  assert(F2xm1Out.Sign == 0 && F2xm1Out.Exponent == 0x3fff && F2xm1Out.Significand == UINT64_C(0x8000000000000000));
+
+  assert(TryHandleF2XM1Special(&Frame, {1, 0x3fff, UINT64_C(0x8000000000000000)}, F2xm1Out,
+                               [](const Ext80Value& V) { return V; }));
+  assert(F2xm1Out.Sign == 1 && F2xm1Out.Exponent == 0x3ffe && F2xm1Out.Significand == UINT64_C(0x8000000000000000));
+
+  Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 0;
+  assert(TryHandleF2XM1Special(&Frame, {0, 0x3fff, 1}, F2xm1Out, [](const Ext80Value& V) { return V; }));
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 1);
+  assert(F2xm1Out.Sign == 1 && F2xm1Out.Exponent == 0x7fff && F2xm1Out.Significand == UINT64_C(0xc000000000000000));
+
+  assert(!TryHandleF2XM1Special(&Frame, {0, 0x3ffe, UINT64_C(0x8000000000000000)}, F2xm1Out,
+                                [](const Ext80Value& V) { return V; }));
+
   bool FaultRecorded = false;
   auto Fault = [&](FEXCore::Core::CpuStateFrame*) { FaultRecorded = true; };
   auto Eval = [&](uint16_t, const Ext80Value& In, uint8_t Kind, Ext80Value& Out1, Ext80Value& Out2) -> bool {
@@ -93,6 +116,43 @@ int main() {
   assert(Frame.State.flags[FEXCore::X86State::X87FLAG_C2_LOC] == 0);
   assert(Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 1);
   assert(Frame.State.mm[6][0] == UINT64_C(0xc000000000000000) && Frame.State.mm[6][1] == 0xffff);
+
+  // 7. Empty ST(0) -> stack underflow (SF=1, IE=1); masked writes Indefinite, unmasked invokes Fault.
+  Frame.State.AbridgedFTW = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] = 7;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 0;
+  Frame.State.FCW = 0x037F;
+  FaultRecorded = false;
+  FEXCore::CPU::X87Trig::CommitX87TrigStack(&Frame, 0, Eval, Fault);
+  assert(!FaultRecorded && Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] == 1 &&
+         Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 1);
+  assert(Frame.State.mm[7][0] == UINT64_C(0xc000000000000000) && Frame.State.mm[7][1] == 0xffff);
+
+  Frame.State.AbridgedFTW = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 0;
+  Frame.State.FCW = 0x037E;
+  FaultRecorded = false;
+  FEXCore::CPU::X87Trig::CommitX87TrigStack(&Frame, 0, Eval, Fault);
+  assert(FaultRecorded && Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] == 1 &&
+         Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 1);
+
+  // 8. Stack overflow on FPTAN/FSINCOS push when slot 6 is already occupied -> SF=1, IE=1, C1=1.
+  Frame.State.FCW = 0x037F;
+  Frame.State.AbridgedFTW = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] = 7;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] = 0;
+  Frame.State.flags[FEXCore::X86State::X87FLAG_C1_LOC] = 0;
+  WriteSlotExt80(Frame.State, 7, {0, 0, 0});
+  WriteSlotExt80(Frame.State, 6, OneExt80());
+  FEXCore::CPU::X87Trig::CommitX87TrigStack(&Frame, 2, Eval, Fault);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_SF_LOC] == 1 &&
+         Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 1 &&
+         Frame.State.flags[FEXCore::X86State::X87FLAG_C1_LOC] == 1);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_TOP_LOC] == 7);
+  assert(Frame.State.mm[7][0] == UINT64_C(0xc000000000000000) && Frame.State.mm[7][1] == 0xffff);
 
   return 0;
 }

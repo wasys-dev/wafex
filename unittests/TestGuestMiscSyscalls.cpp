@@ -371,6 +371,14 @@ int main() {
     char TempPath[] = "/tmp/fex-procmaps-test-XXXXXX";
     const int FD = ::mkstemp(TempPath);
     assert(FD >= 0);
+    struct TempFileGuard {
+      int FD;
+      const char* Path;
+      ~TempFileGuard() {
+        if (FD >= 0) ::close(FD);
+        if (Path) ::unlink(Path);
+      }
+    } Guard{FD, TempPath};
     char LinkPath[64];
     const int LinkLen = std::snprintf(LinkPath, sizeof(LinkPath), "/proc/self/fd/%d", FD);
     assert(LinkLen > 0 && static_cast<std::size_t>(LinkLen) < sizeof(LinkPath));
@@ -378,8 +386,6 @@ int main() {
     const ssize_t ReadLen = ::readlink(LinkPath, Buffer, sizeof(Buffer));
     assert(ReadLen > 0 && static_cast<std::size_t>(ReadLen) < sizeof(Buffer));
     assert(std::string(Buffer, static_cast<std::size_t>(ReadLen)) == TempPath);
-    ::close(FD);
-    ::unlink(TempPath);
 
     std::string TestFile(__FILE__);
     const std::size_t Pos = TestFile.rfind("unittests/");
