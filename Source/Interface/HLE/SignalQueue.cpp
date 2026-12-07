@@ -8,6 +8,7 @@
 #include "FEXWasm/SignalSyscallDecision.h"
 
 #include <FEXCore/Core/Context.h>
+#include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Utils/LogManager.h>
 #include <FEXHeaderUtils/Syscalls.h>
 
@@ -52,6 +53,24 @@ namespace {
   bool IsSigmaskTraceEnabled() noexcept {
     const char* Val = std::getenv("FEX_WASM_TRACE_SIGMASK");
     return Val != nullptr && std::strcmp(Val, "1") == 0;
+  }
+
+  bool IsGuestFaultTraceEnabled() noexcept {
+    static const bool Enabled = []() noexcept {
+      const char* Val = std::getenv("FEX_TRACE_GUEST_FAULTS");
+      return Val != nullptr && Val[0] != '\0' && std::strcmp(Val, "0") != 0 &&
+             std::strcmp(Val, "false") != 0 && std::strcmp(Val, "FALSE") != 0;
+    }();
+    return Enabled;
+  }
+
+  void WriteGuestFaultTraceLine(const char* Buf, int Len) noexcept {
+    if (Len <= 0) {
+      return;
+    }
+    const size_t Clamped = static_cast<size_t>(Len > 511 ? 511 : Len);
+    const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+    (void)Ignored;
   }
 
   const bool TraceSigmaskEnabled = IsSigmaskTraceEnabled();
@@ -304,8 +323,28 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   }
 
   const auto GuestDisposition = GuestAction.sigaction_handler.handler;
+  const auto OldDisposition = OldAction.handler;
   const bool ForceDefaultForSynchronousFault =
     !Async && (GuestMasked || GuestDisposition == SIG_IGN || GuestDisposition == SIG_DFL);
+  if ((Signal == SIGSEGV || Signal == SIGBUS || Signal == SIGILL) && IsGuestFaultTraceEnabled()) {
+    const auto& State = Thread->Thread->CurrentFrame->State;
+    char Buf[512];
+    const int Len = std::snprintf(
+      Buf, sizeof(Buf),
+      "[fex-sigqueue] tid=%ld sig=%d async=%u si_code=%d si_addr=0x%llx guest_disp=0x%llx guest_masked=%u force_dfl=%u rip=0x%llx rsp=0x%llx old_disp=0x%llx\n",
+      static_cast<long>(FHU::Syscalls::gettid()),
+      Signal,
+      Async ? 1u : 0u,
+      Info->si_code,
+      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(Info->si_addr)),
+      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(GuestDisposition)),
+      GuestMasked ? 1u : 0u,
+      ForceDefaultForSynchronousFault ? 1u : 0u,
+      static_cast<unsigned long long>(State.rip),
+      static_cast<unsigned long long>(State.gregs[FEXCore::X86State::REG_RSP]),
+      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(OldDisposition)));
+    WriteGuestFaultTraceLine(Buf, Len);
+  }
   if (GuestDisposition == SIG_IGN && !ForceDefaultForSynchronousFault) {
     // A real kernel context will restore its saved mask automatically. A
     // synthesized deferred context has no sigreturn, so keep the actual host
@@ -327,6 +366,25 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   }
 
   auto TerminateWithDefaultDisposition = [&] {
+    if (IsGuestFaultTraceEnabled()) {
+      const auto& State = Thread->Thread->CurrentFrame->State;
+      char Buf[512];
+      const int Len = std::snprintf(
+        Buf, sizeof(Buf),
+        "[fex-sigqueue-dfl] tid=%ld sig=%d async=%u si_code=%d si_addr=0x%llx guest_disp=0x%llx guest_masked=%u force_dfl=%u rip=0x%llx rsp=0x%llx old_disp=0x%llx\n",
+        static_cast<long>(FHU::Syscalls::gettid()),
+        Signal,
+        Async ? 1u : 0u,
+        Info->si_code,
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(Info->si_addr)),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(GuestDisposition)),
+        GuestMasked ? 1u : 0u,
+        ForceDefaultForSynchronousFault ? 1u : 0u,
+        static_cast<unsigned long long>(State.rip),
+        static_cast<unsigned long long>(State.gregs[FEXCore::X86State::REG_RSP]),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(OldDisposition)));
+      WriteGuestFaultTraceLine(Buf, Len);
+    }
     const bool DefaultStop = Signal == SIGTSTP || Signal == SIGTTIN || Signal == SIGTTOU;
     if (!DefaultStop) {
       if (CTX != nullptr) {
@@ -379,7 +437,6 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
 
   // The guest has SIG_DFL for this signal. Let the previous host action see
   // it where one exists, but never invoke a null SIG_DFL function pointer.
-  const auto OldDisposition = OldAction.handler;
   if (!ForceDefaultForSynchronousFault &&
       ((ResetToDefault && Handler.DefaultBehaviour == DEFAULT_IGNORE) ||
        (!ResetToDefault && (OldDisposition == SIG_IGN || (OldDisposition == SIG_DFL && Handler.DefaultBehaviour == DEFAULT_IGNORE))))) {

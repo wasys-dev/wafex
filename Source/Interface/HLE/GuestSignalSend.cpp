@@ -6,11 +6,16 @@
 #include "FEXWasm/HostSyscall.h"
 #include "FEXWasm/UserMemory.h"
 
+#include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/X86Enums.h>
+
 #include <array>
 #include <bit>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <signal.h>
@@ -387,6 +392,39 @@ bool ValidateGuestBuffer(uint64_t GuestAddress, size_t Size) noexcept {
   return GuestAddress != 0 && GuestAddress <= MaxAddress && Size <= MaxAddress - GuestAddress;
 }
 
+bool IsGuestFaultTraceEnabled() noexcept {
+  static const bool Enabled = []() noexcept {
+    const char* Val = std::getenv("FEX_TRACE_GUEST_FAULTS");
+    return Val != nullptr && Val[0] != '\0' && std::strcmp(Val, "0") != 0 &&
+           std::strcmp(Val, "false") != 0 && std::strcmp(Val, "FALSE") != 0;
+  }();
+  return Enabled;
+}
+
+void TraceGuestSegvSend(const FEXCore::Core::CpuStateFrame* Frame, int32_t Signal, int32_t SiCode,
+                        uint64_t SiAddr, long Target0, long Target1, bool HasTid) noexcept {
+  if (Signal != X86SigSEGV || !IsGuestFaultTraceEnabled()) {
+    return;
+  }
+  char Buf[512];
+  const int Len = std::snprintf(
+    Buf, sizeof(Buf),
+    "[fex-sigsend] tid=%ld sig=%d async=1 si_code=%d si_addr=0x%llx target_pid=%ld target_tid=%ld rip=0x%llx rsp=0x%llx\n",
+    static_cast<long>(::syscall(SYS_gettid)),
+    Signal,
+    SiCode,
+    static_cast<unsigned long long>(SiAddr),
+    Target0,
+    HasTid ? Target1 : -1L,
+    static_cast<unsigned long long>(Frame->State.rip),
+    static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RSP]));
+  if (Len > 0) {
+    const size_t Clamped = static_cast<size_t>(Len > 511 ? 511 : Len);
+    const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+    (void)Ignored;
+  }
+}
+
 uint64_t CopyAndSend(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, const long* Arguments,
                      size_t ArgumentCount, uint64_t GuestInfo) {
   if (Frame == nullptr) {
@@ -399,6 +437,11 @@ uint64_t CopyAndSend(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, co
       FEXWasmCopyFromUser(&Info, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestInfo)), sizeof(Info)) != 0) {
     return ErrorResult(EFAULT);
   }
+
+  uint64_t SiAddr = 0;
+  std::memcpy(&SiAddr, Info.Fields.data(), sizeof(SiAddr));
+  TraceGuestSegvSend(Frame, Info.Signo, Info.Code, SiAddr, Arguments[0],
+                     ArgumentCount == 3 ? Arguments[1] : -1L, ArgumentCount == 3);
 
   long Result {};
   const unsigned long InfoAddress = static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&Info));
@@ -436,6 +479,9 @@ uint64_t CopyAndSend32(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, 
 
   siginfo_t HostInfo {};
   FEX::HLE::Wasm::ConvertCompatSigInfo32ToHost(&GuestInfo32, HostInfo, Signal);
+  TraceGuestSegvSend(Frame, HostInfo.si_signo, HostInfo.si_code,
+                     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(HostInfo.si_addr)),
+                     Arguments[0], ArgumentCount == 3 ? Arguments[1] : -1L, ArgumentCount == 3);
   const unsigned long InfoAddress = static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&HostInfo));
 
   long Result {};
