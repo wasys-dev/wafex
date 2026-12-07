@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -674,6 +675,52 @@ void TestBoundsOverflowAndNullGuards() {
   SDL_Quit();
 }
 
+void TestConcurrentAudioAndGLStateSafety() {
+  fex_audio_set_host_dispatch(nullptr);
+  assert(SDL_Init(0x20u) == 0);
+
+  // Concurrent audio device open / queue / close across 4 threads.
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([t]() {
+      SDL_AudioSpec desired{};
+      desired.freq = 44100;
+      desired.format = 0x8010u;
+      desired.channels = 2;
+      desired.samples = 256;
+      SDL_AudioSpec obtained{};
+      const SDL_AudioDeviceID dev = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, 0);
+      assert(dev != 0);
+      uint8_t pcm[64]{};
+      std::memset(pcm, t + 1, sizeof(pcm));
+      assert(SDL_QueueAudio(dev, pcm, sizeof(pcm)) == 0);
+      assert(SDL_GetQueuedAudioSize(dev) == sizeof(pcm));
+      SDL_ClearQueuedAudio(dev);
+      assert(SDL_GetQueuedAudioSize(dev) == 0);
+      SDL_CloseAudioDevice(dev);
+    });
+  }
+  for (auto& th : threads) {
+    th.join();
+  }
+
+  // Concurrent SDL_GL_SetAttribute / SDL_GL_SetSwapInterval.
+  std::vector<std::thread> gl_threads;
+  for (int t = 0; t < 4; ++t) {
+    gl_threads.emplace_back([t]() {
+      for (int i = 0; i < 50; ++i) {
+        assert(SDL_GL_SetAttribute(i % 16, t + i) == 0);
+        assert(SDL_GL_SetSwapInterval((t + i) & 1) == 0);
+      }
+    });
+  }
+  for (auto& th : gl_threads) {
+    th.join();
+  }
+
+  SDL_Quit();
+}
+
 } // namespace
 
 int main() {
@@ -685,5 +732,6 @@ int main() {
   TestPhase2RealAppAndAudioAPIs();
   TestPhase3AudioRingYUVFillAndMix();
   TestBoundsOverflowAndNullGuards();
+  TestConcurrentAudioAndGLStateSafety();
   return 0;
 }

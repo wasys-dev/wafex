@@ -3,6 +3,7 @@
 #include "../../include/FEXWasm/AudioBridgeABI.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -217,8 +218,8 @@ int32_t fex_disp_surface_create(uint32_t width, uint32_t height, uint32_t format
     return dispatch.surface_create(width, height, format, shm_guest_ptr, stride_bytes,
                                    dispatch.userdata);
   }
-  static int32_t next_fallback_handle = 1;
-  return next_fallback_handle++;
+  static std::atomic<int32_t> next_fallback_handle{1};
+  return next_fallback_handle.fetch_add(1, std::memory_order_relaxed);
 }
 
 __attribute__((weak))
@@ -308,8 +309,8 @@ int32_t fex_audio_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t 
     return dispatch.stream_open(sample_rate, channels, format, ring_guest_ptr, capacity_bytes,
                                 dispatch.userdata);
   }
-  static int32_t next_audio_handle = 1;
-  return next_audio_handle++;
+  static std::atomic<int32_t> next_audio_handle{1};
+  return next_audio_handle.fetch_add(1, std::memory_order_relaxed);
 }
 
 __attribute__((weak))
@@ -907,8 +908,10 @@ struct SharedGLBridge {
   void (*swap_window)() = nullptr;
   bool resolved = false;
   bool available = false;
+  std::mutex mutex;
 
   bool EnsureResolved() noexcept {
+    std::lock_guard<std::mutex> lock(mutex);
     if (resolved) {
       return available;
     }
@@ -970,27 +973,40 @@ __attribute__((weak)) void* fex_gl_shared_create_context(int32_t disp_handle) {
 }
 __attribute__((weak)) void fex_gl_shared_destroy_context(void* ctx) {
   auto* c = static_cast<NativeSdlGlContext*>(ctx);
-  if (g_native_gl_current == c) {
-    g_native_gl_current = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    if (g_native_gl_current == c) {
+      g_native_gl_current = nullptr;
+    }
   }
   delete c;
 }
 __attribute__((weak)) void fex_gl_shared_make_current(void* ctx) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
   g_native_gl_current = static_cast<NativeSdlGlContext*>(ctx);
 }
 __attribute__((weak)) void* fex_gl_shared_get_current() {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
   return g_native_gl_current;
 }
 __attribute__((weak)) void fex_gl_shared_set_swap_interval(void* ctx, uint32_t interval) {
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
   if (auto* c = static_cast<NativeSdlGlContext*>(ctx)) {
     c->swap_interval = interval;
   }
 }
 __attribute__((weak)) void fex_gl_shared_swap_window() {
-  if (g_native_gl_current) {
-    fex_disp_surface_present(g_native_gl_current->disp_handle, 0, 0, 0, 0,
-                             g_native_gl_current->swap_interval ? 1u : 0u);
+  int32_t disp_handle = 0;
+  uint32_t swap_interval = 1;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    if (!g_native_gl_current) {
+      return;
+    }
+    disp_handle = g_native_gl_current->disp_handle;
+    swap_interval = g_native_gl_current->swap_interval;
   }
+  fex_disp_surface_present(disp_handle, 0, 0, 0, 0, swap_interval ? 1u : 0u);
 }
 #endif
 
@@ -1004,6 +1020,11 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window* window) {
     SetErrorMessage("SDL_GL_CreateContext: invalid window");
     return nullptr;
   }
+  uint32_t swap_interval = 1;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    swap_interval = g_sdl_gl_swap_interval;
+  }
 #if defined(__wasm__)
   if (!g_sdl_shared_gl.EnsureResolved()) {
     SetErrorMessage("SDL_GL_CreateContext: failed to resolve libGL-host.so");
@@ -1011,14 +1032,14 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window* window) {
   }
   void* ctx = g_sdl_shared_gl.create_context(window->disp_handle);
   if (ctx) {
-    g_sdl_shared_gl.set_swap_interval(ctx, g_sdl_gl_swap_interval);
+    g_sdl_shared_gl.set_swap_interval(ctx, swap_interval);
     g_sdl_shared_gl.make_current(ctx);
   }
   return ctx;
 #else
   void* ctx = fex_gl_shared_create_context(window->disp_handle);
   if (ctx) {
-    fex_gl_shared_set_swap_interval(ctx, g_sdl_gl_swap_interval);
+    fex_gl_shared_set_swap_interval(ctx, swap_interval);
     fex_gl_shared_make_current(ctx);
   }
   return ctx;
@@ -1067,21 +1088,26 @@ int SDL_GL_SetAttribute(int attr, int value) {
   if (attr < 0 || attr >= 32) {
     return -1;
   }
+  std::lock_guard<std::mutex> lock(g_sdl2_mutex);
   g_sdl_gl_attrs[attr] = value;
   return 0;
 }
 
 int SDL_GL_SetSwapInterval(int interval) {
-  g_sdl_gl_swap_interval = (interval > 0) ? 1u : 0u;
+  const uint32_t norm = (interval > 0) ? 1u : 0u;
+  {
+    std::lock_guard<std::mutex> lock(g_sdl2_mutex);
+    g_sdl_gl_swap_interval = norm;
+  }
 #if defined(__wasm__)
   if (g_sdl_shared_gl.EnsureResolved()) {
     if (void* cur = g_sdl_shared_gl.get_current()) {
-      g_sdl_shared_gl.set_swap_interval(cur, g_sdl_gl_swap_interval);
+      g_sdl_shared_gl.set_swap_interval(cur, norm);
     }
   }
 #else
   if (void* cur = fex_gl_shared_get_current()) {
-    fex_gl_shared_set_swap_interval(cur, g_sdl_gl_swap_interval);
+    fex_gl_shared_set_swap_interval(cur, norm);
   }
 #endif
   return 0;

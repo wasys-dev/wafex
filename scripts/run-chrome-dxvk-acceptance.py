@@ -323,6 +323,7 @@ _WINE_ERROR_TOKENS = (
 
 _WASM_ERROR_TOKENS = (
     "[fex-code-arena] publish failed:",
+    "error running user module:",
     "RuntimeError:",
 )
 
@@ -569,6 +570,9 @@ DIAG_LINE_SUBSTRINGS = (
     "info:",
     "debug:",
     "::vm-test::",
+    "[fex-code-arena] publish failed:",
+    "error running user module:",
+    "RuntimeError:",
 )
 
 
@@ -4345,6 +4349,8 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             round_console_ranges: dict[int, tuple[int, int]] = {}
             page.on("console", on_console)
             try:
+                for existing_worker in getattr(page, "workers", ()):
+                    on_worker(existing_worker)
                 page.on("worker", on_worker)
             except Exception:
                 pass

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <mutex>
 #endif
 
 namespace {
@@ -21,8 +22,10 @@ struct SharedGLBridge {
   void (*swap_window)() = nullptr;
   bool resolved = false;
   bool available = false;
+  std::mutex mutex;
 
   bool EnsureResolved() noexcept {
+    std::lock_guard<std::mutex> lock(mutex);
     if (resolved) {
       return available;
     }

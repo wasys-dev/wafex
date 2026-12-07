@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -72,8 +73,8 @@ int32_t fex_gpu_context_create(int32_t disp_handle, uint64_t cmd_ring_ptr,
     return dispatch.context_create(disp_handle, cmd_ring_ptr, cmd_ring_bytes,
                                    staging_ptr, staging_bytes, dispatch.userdata);
   }
-  static int32_t next_ctx = 1;
-  return next_ctx++;
+  static std::atomic<int32_t> next_ctx{1};
+  return next_ctx.fetch_add(1, std::memory_order_relaxed);
 }
 
 __attribute__((weak))
@@ -1342,12 +1343,19 @@ void fex_glDeleteTextures(GLsizei n, const GLuint* textures) {
 
 void fex_glDeleteShader(GLuint shader) {
   if (shader != 0) {
+    if (auto* ctx = fex::gpu::GetCurrentGpuContext()) {
+      ctx->shader_types.erase(shader);
+    }
     EmitDeleteResources(3u, 1, &shader);
   }
 }
 
 void fex_glDeleteProgram(GLuint program) {
   if (program != 0) {
+    if (auto* ctx = fex::gpu::GetCurrentGpuContext()) {
+      ctx->programs.erase(program);
+      ctx->program_uniforms.erase(program);
+    }
     EmitDeleteResources(4u, 1, &program);
   }
 }
@@ -1707,11 +1715,24 @@ GLuint fex_glGenLists(GLsizei range) {
   return base;
 }
 
+static void DestroyGL1ChunkBuffers(std::vector<fex::gpu::GpuContextState::GL1Chunk>& chunks) {
+  for (auto& chunk : chunks) {
+    if (chunk.vbo != 0) {
+      fex_glDeleteBuffers(1, &chunk.vbo);
+      chunk.vbo = 0;
+    }
+  }
+}
+
 void fex_glDeleteLists(GLuint list, GLsizei range) {
   auto* ctx = fex::gpu::GetCurrentGpuContext();
   if (!ctx || range <= 0) return;
   for (GLsizei i = 0; i < range; ++i) {
-    ctx->display_lists.erase(list + static_cast<GLuint>(i));
+    auto it = ctx->display_lists.find(list + static_cast<GLuint>(i));
+    if (it != ctx->display_lists.end()) {
+      DestroyGL1ChunkBuffers(it->second.chunks);
+      ctx->display_lists.erase(it);
+    }
   }
 }
 
@@ -1720,7 +1741,9 @@ void fex_glNewList(GLuint list, GLenum mode) {
   if (!ctx || list == 0) return;
   ctx->recording_list = list;
   ctx->recording_mode = mode;
-  ctx->display_lists[list].chunks.clear();
+  auto& chunks = ctx->display_lists[list].chunks;
+  DestroyGL1ChunkBuffers(chunks);
+  chunks.clear();
 }
 
 void fex_glEndList(void) {
@@ -1782,6 +1805,7 @@ void fex_glEnd(void) {
     std::vector<fex::gpu::GpuContextState::GL1Chunk> immediate(1);
     immediate[0] = std::move(chunk);
     DrawGL1Chunks(ctx, immediate);
+    DestroyGL1ChunkBuffers(immediate);
   }
 }
 
