@@ -1533,7 +1533,49 @@ struct LastMappingCacheEntry {
   bool HasAuxiliary {};
 };
 
-inline thread_local LastMappingCacheEntry g_LastMappingCache {};
+inline thread_local std::array<LastMappingCacheEntry, 2> g_LastMappingCache {};
+
+const LastMappingCacheEntry* FindCachedMapping(uint64_t Identity, uint64_t Seq, uint64_t Addr, uint64_t End,
+                                               bool RequireNoAux = false) noexcept {
+  auto& C0 = g_LastMappingCache[0];
+  if (__builtin_expect(C0.OwnerIdentity == Identity && C0.Seq == Seq &&
+                       (!RequireNoAux || !C0.HasAuxiliary) &&
+                       Addr >= C0.Base && End <= C0.End, 1)) {
+    return &C0;
+  }
+  auto& C1 = g_LastMappingCache[1];
+  if (C1.OwnerIdentity == Identity && C1.Seq == Seq &&
+      (!RequireNoAux || !C1.HasAuxiliary) &&
+      Addr >= C1.Base && End <= C1.End) {
+    std::swap(C0, C1);
+    return &C0;
+  }
+  return nullptr;
+}
+
+template<typename RegionT>
+void RecordCachedMapping(uint64_t Identity, uint64_t Seq, uint64_t Base, const RegionT& R,
+                         uint32_t ReadPerm, uint32_t WritePerm,
+                         bool (*HasPerm)(uint32_t, uint32_t)) noexcept {
+  uint32_t FpPerms = 0;
+  if (!R.LazyUnbacked && !R.BusError && !R.AuxiliaryReadBacking) {
+    if (HasPerm(R.Protection, ReadPerm)) {
+      FpPerms |= ReadPerm;
+    }
+    if (HasPerm(R.Protection, WritePerm) && !R.PrivateFileState && !R.SharedFileChunk) {
+      FpPerms |= WritePerm;
+    }
+  }
+  const LastMappingCacheEntry Entry {
+    Identity, Seq, Base, R.End, R.HostBase, R.Protection,
+    FpPerms, R.LazyUnbacked, R.BusError, static_cast<bool>(R.AuxiliaryReadBacking),
+  };
+  if (g_LastMappingCache[0].OwnerIdentity != Identity || g_LastMappingCache[0].Seq != Seq ||
+      g_LastMappingCache[0].Base != Base) {
+    g_LastMappingCache[1] = g_LastMappingCache[0];
+  }
+  g_LastMappingCache[0] = Entry;
+}
 
 } // namespace
 
@@ -1547,16 +1589,17 @@ WasmGuestAddressSpace::CheckResult WasmGuestAddressSpace::CheckLocked(uint64_t A
   const bool Overflows = Length > std::numeric_limits<uint64_t>::max() - Address;
   const uint64_t End = Overflows ? std::numeric_limits<uint64_t>::max() : Address + Length;
   const uint64_t CurSeq = SnapshotSeq.load(std::memory_order_relaxed);
-  if (!Overflows && g_LastMappingCache.OwnerIdentity == Identity && g_LastMappingCache.Seq == CurSeq &&
-      Address >= g_LastMappingCache.Base && End <= g_LastMappingCache.End) {
-    LastMappingCacheHits.fetch_add(1, std::memory_order_relaxed);
-    if (!HasEffectiveProtection(g_LastMappingCache.Protection, RequiredProtection)) {
-      return {CheckKind::Protection, Address, g_LastMappingCache.Protection};
+  if (!Overflows) {
+    if (const auto* Cached = FindCachedMapping(Identity, CurSeq, Address, End)) {
+      LastMappingCacheHits.fetch_add(1, std::memory_order_relaxed);
+      if (!HasEffectiveProtection(Cached->Protection, RequiredProtection)) {
+        return {CheckKind::Protection, Address, Cached->Protection};
+      }
+      if (Cached->BusError) {
+        return {CheckKind::BusError, Address};
+      }
+      return {CheckKind::None, Address};
     }
-    if (g_LastMappingCache.BusError) {
-      return {CheckKind::BusError, Address};
-    }
-    return {CheckKind::None, Address};
   }
 
   const auto& Regions = State->Regions;
@@ -1574,14 +1617,7 @@ WasmGuestAddressSpace::CheckResult WasmGuestAddressSpace::CheckLocked(uint64_t A
       return {CheckKind::Unmapped, Cursor};
     }
     if (Cursor == Address && !Overflows && End <= RegionIt->second.End) {
-      const Region& R = RegionIt->second;
-      uint32_t FpPerms = 0;
-      if (!R.LazyUnbacked && !R.BusError && !R.AuxiliaryReadBacking) {
-        if (HasEffectiveProtection(R.Protection, Read)) FpPerms |= Read;
-        if (HasEffectiveProtection(R.Protection, Write) && !R.PrivateFileState && !R.SharedFileChunk) FpPerms |= Write;
-      }
-      g_LastMappingCache = {Identity, CurSeq, RegionIt->first, R.End, R.HostBase, R.Protection,
-                            FpPerms, R.LazyUnbacked, R.BusError, static_cast<bool>(R.AuxiliaryReadBacking)};
+      RecordCachedMapping(Identity, CurSeq, RegionIt->first, RegionIt->second, Read, Write, HasEffectiveProtection);
     }
     if (!HasEffectiveProtection(RegionIt->second.Protection, RequiredProtection)) {
       return {CheckKind::Protection, Cursor, RegionIt->second.Protection};
@@ -1779,19 +1815,17 @@ WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLockedI
   }
 
   const uint64_t CurSeq = SnapshotSeq.load(std::memory_order_relaxed);
-  if (g_LastMappingCache.OwnerIdentity == Identity && g_LastMappingCache.Seq == CurSeq &&
-      !g_LastMappingCache.HasAuxiliary &&
-      GuestAddress >= g_LastMappingCache.Base && GuestAddress < g_LastMappingCache.End) {
+  if (const auto* Cached = FindCachedMapping(Identity, CurSeq, GuestAddress, GuestAddress + 1, true)) {
     LastMappingCacheHits.fetch_add(1, std::memory_order_relaxed);
-    if (!HasEffectiveProtection(g_LastMappingCache.Protection, RequiredProtection) ||
-        g_LastMappingCache.LazyUnbacked) {
-      return {CheckKind::Protection, GuestAddress, 0, 0, g_LastMappingCache.Protection};
+    if (!HasEffectiveProtection(Cached->Protection, RequiredProtection) ||
+        Cached->LazyUnbacked) {
+      return {CheckKind::Protection, GuestAddress, 0, 0, Cached->Protection};
     }
-    if (g_LastMappingCache.BusError) {
+    if (Cached->BusError) {
       return {CheckKind::BusError, GuestAddress, 0, 0};
     }
-    const uint64_t HostAddress = g_LastMappingCache.HostBase + (GuestAddress - g_LastMappingCache.Base);
-    const uint64_t Available = g_LastMappingCache.End - GuestAddress;
+    const uint64_t HostAddress = Cached->HostBase + (GuestAddress - Cached->Base);
+    const uint64_t Available = Cached->End - GuestAddress;
     return {CheckKind::None, GuestAddress, HostAddress, std::min(RequestedLength, Available), 0, nullptr};
   }
 
@@ -1809,13 +1843,7 @@ WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLockedI
   }
   const Region& R = RegionIt->second;
   if (!R.AuxiliaryReadBacking) {
-    uint32_t FpPerms = 0;
-    if (!R.LazyUnbacked && !R.BusError) {
-      if (HasEffectiveProtection(R.Protection, Read)) FpPerms |= Read;
-      if (HasEffectiveProtection(R.Protection, Write) && !R.PrivateFileState && !R.SharedFileChunk) FpPerms |= Write;
-    }
-    g_LastMappingCache = {Identity, CurSeq, RegionIt->first, R.End, R.HostBase, R.Protection,
-                          FpPerms, R.LazyUnbacked, R.BusError, false};
+    RecordCachedMapping(Identity, CurSeq, RegionIt->first, R, Read, Write, HasEffectiveProtection);
   }
   if (!HasEffectiveProtection(R.Protection, RequiredProtection)) {
     return {CheckKind::Protection, GuestAddress, 0, 0, R.Protection};
@@ -1847,14 +1875,13 @@ std::optional<WasmGuestAddressSpace::FastPathPageInfo> WasmGuestAddressSpace::Tr
   }
   const uint64_t PageEnd = GuestPage + WasmMemoryPageSize;
   const uint64_t CurSeq = SnapshotSeq.load(std::memory_order_relaxed);
-  if (g_LastMappingCache.OwnerIdentity == Identity && g_LastMappingCache.Seq == CurSeq &&
-      GuestPage >= g_LastMappingCache.Base && PageEnd <= g_LastMappingCache.End) {
+  if (const auto* Cached = FindCachedMapping(Identity, CurSeq, GuestPage, PageEnd)) {
     LastMappingCacheHits.fetch_add(1, std::memory_order_relaxed);
-    if (g_LastMappingCache.FastPathPerms == 0) {
+    if (Cached->FastPathPerms == 0) {
       return std::nullopt;
     }
-    const uint64_t HostPage = g_LastMappingCache.HostBase + (GuestPage - g_LastMappingCache.Base);
-    return FastPathPageInfo {HostPage, g_LastMappingCache.FastPathPerms};
+    const uint64_t HostPage = Cached->HostBase + (GuestPage - Cached->Base);
+    return FastPathPageInfo {HostPage, Cached->FastPathPerms};
   }
 
   const auto& Regions = State->Regions;
@@ -1869,17 +1896,8 @@ std::optional<WasmGuestAddressSpace::FastPathPageInfo> WasmGuestAddressSpace::Tr
     return std::nullopt;
   }
   const Region& R = RegionIt->second;
-  uint32_t Perms = 0;
-  if (!R.LazyUnbacked && !R.BusError && !R.AuxiliaryReadBacking) {
-    if (HasEffectiveProtection(R.Protection, Read)) {
-      Perms |= Read;
-    }
-    if (HasEffectiveProtection(R.Protection, Write) && !R.PrivateFileState && !R.SharedFileChunk) {
-      Perms |= Write;
-    }
-  }
-  g_LastMappingCache = {Identity, CurSeq, RegionIt->first, R.End, R.HostBase, R.Protection,
-                        Perms, R.LazyUnbacked, R.BusError, static_cast<bool>(R.AuxiliaryReadBacking)};
+  RecordCachedMapping(Identity, CurSeq, RegionIt->first, R, Read, Write, HasEffectiveProtection);
+  const uint32_t Perms = g_LastMappingCache[0].FastPathPerms;
   if (Perms == 0) {
     return std::nullopt;
   }
