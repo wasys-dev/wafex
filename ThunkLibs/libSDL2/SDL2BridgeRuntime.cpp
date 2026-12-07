@@ -1313,23 +1313,20 @@ SDL_Surface* SDL_CreateRGBSurface(uint32_t flags, int width, int height, int dep
   if (width <= 0 || height <= 0) {
     return nullptr;
   }
-  auto* surf = static_cast<SDL_Surface*>(std::calloc(1, sizeof(SDL_Surface)));
-  auto* fmt = static_cast<SDL_PixelFormat*>(std::calloc(1, sizeof(SDL_PixelFormat)));
-  if (!surf || !fmt) {
-    std::free(surf);
-    std::free(fmt);
-    return nullptr;
-  }
   const int bpp = depth > 0 ? depth : 32;
   const int bytes_pp = std::max(1, (bpp + 7) / 8);
   if (width > std::numeric_limits<int>::max() / bytes_pp) {
-    std::free(surf);
-    std::free(fmt);
     return nullptr;
   }
   const int pitch = width * bytes_pp;
-  void* pixels = std::calloc(static_cast<size_t>(height) * static_cast<size_t>(pitch), 1);
-  if (!pixels) {
+  if (static_cast<size_t>(height) > std::numeric_limits<size_t>::max() / static_cast<size_t>(pitch)) {
+    return nullptr;
+  }
+  auto* surf = static_cast<SDL_Surface*>(std::calloc(1, sizeof(SDL_Surface)));
+  auto* fmt = static_cast<SDL_PixelFormat*>(std::calloc(1, sizeof(SDL_PixelFormat)));
+  void* pixels = (surf && fmt) ? std::calloc(static_cast<size_t>(height) * static_cast<size_t>(pitch), 1) : nullptr;
+  if (!surf || !fmt || !pixels) {
+    std::free(pixels);
     std::free(surf);
     std::free(fmt);
     return nullptr;
@@ -1691,9 +1688,7 @@ int SDL_RenderFillRect(SDL_Renderer* renderer, const SDL_Rect* rect) {
   const uint32_t color = PackARGB8888(renderer->draw_r, renderer->draw_g, renderer->draw_b, renderer->draw_a);
   for (int y = y0; y < y1; ++y) {
     uint32_t* row = win->pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(win->w);
-    for (int x = x0; x < x1; ++x) {
-      row[x] = color;
-    }
+    std::fill(row + x0, row + x1, color);
   }
   ExpandDirtyRect(renderer, x0, y0, x1 - x0, y1 - y0);
   return 0;

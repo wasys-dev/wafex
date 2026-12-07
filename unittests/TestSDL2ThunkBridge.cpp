@@ -721,6 +721,42 @@ void TestConcurrentAudioAndGLStateSafety() {
   SDL_Quit();
 }
 
+void TestSurfaceOverflowAndRenderFillRectClip() {
+  fex::sdl2::ResetBridgeStateForTesting();
+  MockDisplayState mock{};
+  FexDispHostDispatch dispatch{
+      .surface_create = &MockCreate,
+      .surface_destroy = &MockDestroy,
+      .surface_present = &MockPresent,
+      .poll_events = &MockPollEvents,
+      .userdata = &mock,
+  };
+  fex_disp_set_host_dispatch(&dispatch);
+
+  assert(SDL_CreateRGBSurface(0, 0x40000001, 2, 32, 0, 0, 0, 0) == nullptr);
+  assert(SDL_CreateRGBSurface(0, 0, 4, 32, 0, 0, 0, 0) == nullptr);
+
+  assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+  SDL_Window* win = SDL_CreateWindow("fill-clip", 0, 0, 8, 6, SDL_WINDOW_SHOWN);
+  assert(win != nullptr);
+  SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+  assert(ren != nullptr);
+
+  assert(SDL_SetRenderDrawColor(ren, 0x12, 0x34, 0x56, 0xFF) == 0);
+  const SDL_Rect partial{-2, -1, 5, 4};
+  assert(SDL_RenderFillRect(ren, &partial) == 0);
+  SDL_RenderPresent(ren);
+  assert(mock.presents.size() == 1u);
+  assert(mock.shm_pixels != nullptr);
+  assert(mock.shm_pixels[0] == 0xFF123456u);
+  assert(mock.shm_pixels[2] == 0xFF123456u);
+  assert(mock.shm_pixels[3] == 0xFF000000u);
+
+  SDL_DestroyRenderer(ren);
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+}
+
 } // namespace
 
 int main() {
@@ -733,5 +769,6 @@ int main() {
   TestPhase3AudioRingYUVFillAndMix();
   TestBoundsOverflowAndNullGuards();
   TestConcurrentAudioAndGLStateSafety();
+  TestSurfaceOverflowAndRenderFillRectClip();
   return 0;
 }
