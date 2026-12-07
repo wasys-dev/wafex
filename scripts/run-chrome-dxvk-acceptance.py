@@ -2457,6 +2457,32 @@ def resolve_chrome_tmp_dir(chrome_tmp_dir: Path | None = None) -> Path:
     return Path(tempfile.gettempdir())
 
 
+def _detect_mount_fs_type(target: Path, mounts_text: str | None = None) -> str | None:
+    """Return the filesystem type (e.g. 'tmpfs', 'fuseblk') for `target` from /proc/mounts."""
+    if mounts_text is None:
+        try:
+            mounts_text = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    resolved = str(target.resolve())
+    best_len = -1
+    best_fs: str | None = None
+    for line in mounts_text.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mount_point = parts[1].replace("\\040", " ").replace("\\011", "\t")
+        fs_type = parts[2]
+        if mount_point == "/":
+            matched = True
+        else:
+            matched = resolved == mount_point or resolved.startswith(mount_point.rstrip("/") + "/")
+        if matched and len(mount_point) > best_len:
+            best_len = len(mount_point)
+            best_fs = fs_type
+    return best_fs
+
+
 def check_temp_disk_headroom(min_mib: int = 128, path: Path | None = None) -> None:
     target = path or resolve_chrome_tmp_dir()
     free_bytes = shutil.disk_usage(target).free
@@ -2465,6 +2491,13 @@ def check_temp_disk_headroom(min_mib: int = 128, path: Path | None = None) -> No
     if free_bytes < min_bytes:
         raise ValueError(f"insufficient free space in {target} ({free_mib:.1f} MiB < {min_mib} MiB required)")
     print(f"CHROME_TMP_DIR: {target} free_mib={free_mib:.1f}", flush=True)
+    fs_type = _detect_mount_fs_type(target)
+    if fs_type == "fuseblk":
+        print(
+            f"WARN: CHROME_TMP_DIR {target} is on fuseblk; consider --chrome-tmp-dir /dev/shm (tmpfs) for Chrome/OPFS",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def build_static_assets(
