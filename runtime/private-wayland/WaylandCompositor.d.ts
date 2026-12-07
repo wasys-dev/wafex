@@ -46,3 +46,25 @@ export function createWaylandCompositor(options?: {
     text: string | null;
   }) => void;
 }): Record<string, unknown>;
+
+export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>>;
+
+export function attachDisplayInput(
+  canvas: {
+    width?: number;
+    height?: number;
+    ownerDocument?: { defaultView?: unknown } | null;
+    getBoundingClientRect?: () => { left?: number; top?: number; width: number; height: number };
+    addEventListener?(type: string, listener: (ev?: unknown) => void, options?: unknown): void;
+    removeEventListener?(type: string, listener: (ev?: unknown) => void): void;
+    focus?(): void;
+  } | null | undefined,
+  options?: {
+    compositor?: { dispatchInputEvent?(event: Record<string, unknown>): void } | null;
+    pushToRing?: ((event: Record<string, unknown>) => void) | null;
+    windowTarget?: {
+      addEventListener?(type: string, listener: (ev?: unknown) => void): void;
+      removeEventListener?(type: string, listener: (ev?: unknown) => void): void;
+    } | null;
+  },
+): { detach(): void };

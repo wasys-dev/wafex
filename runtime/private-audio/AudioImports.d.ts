@@ -103,7 +103,7 @@ export function createAudioImports(options: {
         sampleRate: number,
         channels: number,
         format: number,
-        ringGuestPtr: bigint,
+        ringGuestPtr: bigint | number,
         capacityBytes: number,
       ): number;
       stream_write_notify(handle: number, bytesWritten: number): number;
