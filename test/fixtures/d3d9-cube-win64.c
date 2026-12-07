@@ -425,7 +425,7 @@ void mainCRTStartup(void) {
   D3DLOCKED_RECT lr;
   memset(&lr, 0, sizeof(lr));
   hr = tex->lpVtbl->LockRect(tex, 0, &lr, NULL, 0);
-  if (hr < 0 || !lr.pBits) fail_hr("RESOURCES", hr, 3);
+  if (hr < 0 || !lr.pBits || lr.Pitch < 64 * 4) fail_hr("RESOURCES", hr < 0 ? hr : (HRESULT)0x80070057u, 3);
   for (int y = 0; y < 64; ++y) {
     uint8_t* row = (uint8_t*)lr.pBits + y * lr.Pitch;
     for (int x = 0; x < 64; ++x) {
