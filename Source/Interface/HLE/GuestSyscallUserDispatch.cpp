@@ -25,18 +25,33 @@ struct SyscallUserDispatchState {
 std::mutex g_sud_mutex;
 std::unordered_map<const void*, SyscallUserDispatchState> g_sud_per_frame;
 std::atomic<uint32_t> g_sud_enabled_frames {0};
+std::atomic<uint64_t> g_sud_epoch {1};
 thread_local SyscallUserDispatchState g_sud_tls_fallback {};
 
+struct SyscallUserDispatchTlsCache {
+  const void* Frame {nullptr};
+  uint64_t Epoch {0};
+  SyscallUserDispatchState State {};
+};
+
+thread_local SyscallUserDispatchTlsCache g_sud_tls_cache {};
+
 SyscallUserDispatchState GetStateForFrame(const FEXCore::Core::CpuStateFrame* Frame) noexcept {
-  if (!Frame) {
+  if (__builtin_expect(!Frame, 0)) {
     return g_sud_tls_fallback;
   }
-  if (g_sud_enabled_frames.load(std::memory_order_acquire) == 0) {
+  if (__builtin_expect(g_sud_enabled_frames.load(std::memory_order_acquire) == 0, 1)) {
     return SyscallUserDispatchState {};
+  }
+  const uint64_t Epoch = g_sud_epoch.load(std::memory_order_acquire);
+  if (__builtin_expect(g_sud_tls_cache.Frame == Frame && g_sud_tls_cache.Epoch == Epoch, 1)) {
+    return g_sud_tls_cache.State;
   }
   std::lock_guard<std::mutex> Lock(g_sud_mutex);
   const auto It = g_sud_per_frame.find(Frame);
-  return (It != g_sud_per_frame.end()) ? It->second : SyscallUserDispatchState {};
+  const SyscallUserDispatchState State = (It != g_sud_per_frame.end()) ? It->second : SyscallUserDispatchState {};
+  g_sud_tls_cache = {Frame, g_sud_epoch.load(std::memory_order_relaxed), State};
+  return State;
 }
 
 void SetStateForFrame(const FEXCore::Core::CpuStateFrame* Frame, const SyscallUserDispatchState& State) noexcept {
@@ -48,6 +63,7 @@ void SetStateForFrame(const FEXCore::Core::CpuStateFrame* Frame, const SyscallUs
   if (!State.Enabled) {
     if (g_sud_per_frame.erase(Frame) != 0) {
       g_sud_enabled_frames.fetch_sub(1, std::memory_order_release);
+      g_sud_epoch.fetch_add(1, std::memory_order_release);
     }
   } else {
     auto [It, Inserted] = g_sud_per_frame.emplace(Frame, State);
@@ -56,7 +72,9 @@ void SetStateForFrame(const FEXCore::Core::CpuStateFrame* Frame, const SyscallUs
     } else {
       g_sud_enabled_frames.fetch_add(1, std::memory_order_release);
     }
+    g_sud_epoch.fetch_add(1, std::memory_order_release);
   }
+  g_sud_tls_cache = {Frame, g_sud_epoch.load(std::memory_order_relaxed), State};
 }
 
 } // namespace

@@ -294,6 +294,15 @@ int main() {
       const auto R1 = AddressSpace.TranslateReadLocked(HeapBase, ChunkLen, Guard);
       CHECK(R1.Kind == WasmGuestAddressSpace::CheckKind::None);
       CHECK(*reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(R1.HostAddress)) == 0xCD);
+      // 2-way MRU mapping cache: alternating between HeapBase and HeapBase + ChunkLen hits cache.
+      const uint64_t AltHitsBefore = AddressSpace.GetLastMappingCacheHits();
+      CHECK(AddressSpace.CheckLocked(HeapBase + ChunkLen, 4096ULL, WasmGuestAddressSpace::Read, Guard).Kind ==
+            WasmGuestAddressSpace::CheckKind::None);
+      CHECK(AddressSpace.CheckLocked(HeapBase, 4096ULL, WasmGuestAddressSpace::Read, Guard).Kind ==
+            WasmGuestAddressSpace::CheckKind::None);
+      CHECK(AddressSpace.TranslateReadLocked(HeapBase + ChunkLen, 4096ULL, Guard).Kind ==
+            WasmGuestAddressSpace::CheckKind::None);
+      CHECK(AddressSpace.GetLastMappingCacheHits() >= AltHitsBefore + 3);
       // Tail remains LazyUnbacked.
       CHECK(AddressSpace.CheckLocked(HeapBase + 2 * ChunkLen, 4096ULL, WasmGuestAddressSpace::Read, Guard).Kind ==
             WasmGuestAddressSpace::CheckKind::Protection);

@@ -132,13 +132,19 @@ static int fexfn_impl_libX11_fex_XPutImage(Display* display, Drawable d, GC gc, 
     return 0;
   }
   const size_t total_bytes = static_cast<size_t>(local_img.height) * stride;
-  auto local_pixels = AllocHostBuf<char>(total_bytes);
-  if (!local_pixels ||
-      !FEXWasmReadThunkArguments(local_pixels.get(), reinterpret_cast<uint64_t>(local_img.data),
+  char stack_pixels[4096];
+  HostBuf<char> heap_pixels;
+  char* dst_pixels = stack_pixels;
+  if (total_bytes > sizeof(stack_pixels)) {
+    heap_pixels = AllocHostBuf<char>(total_bytes);
+    dst_pixels = heap_pixels.get();
+  }
+  if (!dst_pixels ||
+      !FEXWasmReadThunkArguments(dst_pixels, reinterpret_cast<uint64_t>(local_img.data),
                                  total_bytes)) {
     return 0;
   }
-  local_img.data = local_pixels.get();
+  local_img.data = dst_pixels;
   return ::fex_XPutImage(display, d, gc, &local_img, src_x, src_y, dest_x, dest_y, width, height);
 }
 

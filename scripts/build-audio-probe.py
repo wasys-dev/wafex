@@ -193,7 +193,16 @@ def main() -> None:
             "sizeBytes": 0 if out_bytes is None else len(out_bytes),
             "sha256": None if out_bytes is None else hashlib.sha256(out_bytes).hexdigest(),
         }
-        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        manifest_payload = json.dumps(manifest, indent=2) + "\n"
+        fd, tmp_m_name = tempfile.mkstemp(prefix=f".{manifest_path.name}.tmp.", dir=manifest_path.parent)
+        tmp_manifest = pathlib.Path(tmp_m_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(manifest_payload)
+            os.replace(tmp_manifest, manifest_path)
+        except BaseException:
+            tmp_manifest.unlink(missing_ok=True)
+            raise
 
 
 if __name__ == "__main__":

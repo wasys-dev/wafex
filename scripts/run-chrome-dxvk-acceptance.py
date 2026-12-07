@@ -2159,6 +2159,10 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
             header += f" packed_rebuilds={cc_sum['packedRebuilds']}"
         elif isinstance(summary.get("hostHydrateStats"), dict) and summary["hostHydrateStats"].get("packedRebuilds") is not None:
             header += f" packed_rebuilds={summary['hostHydrateStats']['packedRebuilds']}"
+        if cc_sum.get("packedAppends") is not None:
+            header += f" packed_appends={cc_sum['packedAppends']}"
+        elif isinstance(summary.get("hostHydrateStats"), dict) and summary["hostHydrateStats"].get("packedAppends") is not None:
+            header += f" packed_appends={summary['hostHydrateStats']['packedAppends']}"
         if cc_sum.get("sharedModuleHits") is not None:
             header += f" shared_mod_hits={cc_sum['sharedModuleHits']}"
         if isinstance(cc_sum.get("hitRate"), (int, float)) and not isinstance(cc_sum.get("hitRate"), bool):
@@ -2178,8 +2182,11 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
                 skip_reason = hd.get("skipReason")
         if isinstance(skip_reason, str) and skip_reason:
             header += f" skip_reason={skip_reason}"
-    elif isinstance(summary.get("hostHydrateStats"), dict) and summary["hostHydrateStats"].get("packedRebuilds") is not None:
-        header += f" packed_rebuilds={summary['hostHydrateStats']['packedRebuilds']}"
+    elif isinstance(summary.get("hostHydrateStats"), dict):
+        if summary["hostHydrateStats"].get("packedRebuilds") is not None:
+            header += f" packed_rebuilds={summary['hostHydrateStats']['packedRebuilds']}"
+        if summary["hostHydrateStats"].get("packedAppends") is not None:
+            header += f" packed_appends={summary['hostHydrateStats']['packedAppends']}"
     rounds = summary.get("rounds")
     if not isinstance(rounds, list) or len(rounds) == 0:
         lines = [header, "(no per-round entries)"]
@@ -2832,6 +2839,7 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
     precompiled_mods: list[int] = []
     precompile_ms: list[float] = []
     packed_rebuilds: list[int] = []
+    packed_appends: list[int] = []
     shared_mod_hits: list[int] = []
     evictions_vals: list[int] = []
     for e in entries:
@@ -2867,6 +2875,8 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
                 precompile_ms.append(float(hh["precompileMs"]))
             if isinstance(hh.get("packedRebuilds"), (int, float)) and not isinstance(hh.get("packedRebuilds"), bool):
                 packed_rebuilds.append(int(hh["packedRebuilds"]))
+            if isinstance(hh.get("packedAppends"), (int, float)) and not isinstance(hh.get("packedAppends"), bool):
+                packed_appends.append(int(hh["packedAppends"]))
     res: dict[str, object] = {}
     if lazy_mats:
         res["lazyMaterializations"] = max(lazy_mats)
@@ -2888,6 +2898,8 @@ def _extract_gc_and_lazy_peaks(entries: list[dict[str, object]]) -> dict[str, ob
         res["precompileMs"] = max(precompile_ms)
     if packed_rebuilds:
         res["packedRebuilds"] = max(packed_rebuilds)
+    if packed_appends:
+        res["packedAppends"] = max(packed_appends)
     if shared_mod_hits:
         res["sharedModuleHits"] = max(shared_mod_hits)
     if evictions_vals:
@@ -2982,6 +2994,7 @@ def summarize_code_cache_stats(
         "precompiledModules",
         "precompileMs",
         "packedRebuilds",
+        "packedAppends",
         "sharedModuleHits",
     ):
         if pk in peaks:
