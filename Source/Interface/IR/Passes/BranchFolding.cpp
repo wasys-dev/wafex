@@ -169,6 +169,9 @@ bool FoldAddZeroBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR::IRO
   }
 
   const auto* Add = CurrentIR.GetOp<IR::IROp_AddNZCV>(AddNode);
+  if (Add->Src1.IsInvalid() || Add->Src2.IsInvalid() || !Add->Src1.IsPointer() || !Add->Src2.IsPointer()) {
+    return false;
+  }
   const auto SavedWriteCursor = IREmit->GetWriteCursor();
   IREmit->SetWriteCursorBefore(AddNode);
 
@@ -255,6 +258,9 @@ bool FoldSubWithFlagsBranch(IR::IREmitter* IREmit, IR::IRListView& CurrentIR, IR
 }
 
 bool IsConstantNode(IR::IRListView &CurrentIR, IR::Ref Node, int64_t Value) {
+  if (Node == nullptr) {
+    return false;
+  }
   const auto *Header = CurrentIR.GetOp<IR::IROp_Header>(Node);
   if (Header->Op == IR::OP_CONSTANT) {
     return CurrentIR.GetOp<IR::IROp_Constant>(Node)->Constant == Value;
@@ -267,11 +273,11 @@ bool IsConstantNode(IR::IRListView &CurrentIR, IR::Ref Node, int64_t Value) {
 
 bool IsNode(IR::IRListView &CurrentIR, IR::OrderedNodeWrapper Value,
             IR::Ref Expected) {
-  return !Value.IsInvalid() && CurrentIR.GetNode(Value) == Expected;
+  return !Value.IsInvalid() && Value.IsPointer() && CurrentIR.GetNode(Value) == Expected;
 }
 
 bool IsZeroNode(IR::IRListView &CurrentIR, IR::OrderedNodeWrapper Value) {
-  return !Value.IsInvalid() &&
+  return !Value.IsInvalid() && Value.IsPointer() &&
          IsConstantNode(CurrentIR, CurrentIR.GetNode(Value), 0);
 }
 
@@ -313,7 +319,13 @@ CarryNormalization MatchCarryNormalization(IR::IRListView& CurrentIR, IR::Ref St
 
 bool GetBlockExit(IR::IRListView &CurrentIR, IR::Ref BlockNode,
                   IR::Ref &ExitNode, IR::IROp_Header *&ExitHeader) {
+  if (BlockNode == nullptr) {
+    return false;
+  }
   const auto *Block = CurrentIR.GetOp<IR::IROp_CodeBlock>(BlockNode);
+  if (Block->Last.IsInvalid()) {
+    return false;
+  }
   auto CodeLast = CurrentIR.at(Block->Last);
   --CodeLast;
   auto [Node, Header] = CodeLast();
@@ -420,6 +432,9 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
     return false;
   }
 
+  if (Guard->Cmp1.IsInvalid() || !Guard->Cmp1.IsPointer()) {
+    return false;
+  }
   const IR::Ref GuardOrNode = CurrentIR.GetNode(Guard->Cmp1);
   const auto *GuardOrHeader = CurrentIR.GetOp<IR::IROp_Header>(GuardOrNode);
   if (GuardOrHeader->Op != IR::OP_OR) {
@@ -551,6 +566,9 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
         CurrentIR.GetOp<IR::IROp_Header>(StoreNZCVNode);
     const auto *Xor = CurrentIR.GetOp<IR::IROp_Xor>(XorNode);
     const auto *StoreNZCV = CurrentIR.GetOp<IR::IROp_StoreNZCV>(StoreNZCVNode);
+    if (Xor->Src1.IsInvalid() || Xor->Src2.IsInvalid() || !Xor->Src1.IsPointer() || !Xor->Src2.IsPointer()) {
+      return false;
+    }
     const IR::Ref XorSrc1 = CurrentIR.GetNode(Xor->Src1);
     const IR::Ref XorSrc2 = CurrentIR.GetNode(Xor->Src2);
     PreservesSignedComparisonFlags =
@@ -588,6 +606,9 @@ bool FoldSMCGuardedFlagResultBranch(IR::IREmitter *IREmit,
     // branch, compare the original operands at the same width and retain the
     // SubNZCV producer for the deopt/guest flag state.
     const auto *Compare = CurrentIR.GetOp<IR::IROp_SubNZCV>(ProducerNode);
+    if (Compare->Src1.IsInvalid() || Compare->Src2.IsInvalid() || !Compare->Src1.IsPointer() || !Compare->Src2.IsPointer()) {
+      return false;
+    }
     CompareLeft = CurrentIR.GetNode(Compare->Src1);
     CompareRight = CurrentIR.GetNode(Compare->Src2);
   } else {
@@ -753,10 +774,16 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
   }
 
   const auto* Compare = CurrentIR.GetOp<IR::IROp_SubNZCV>(CompareNode);
+  if (Compare->Src1.IsInvalid() || Compare->Src2.IsInvalid() || !Compare->Src1.IsPointer() || !Compare->Src2.IsPointer()) {
+    return false;
+  }
   IREmit->ReplaceNodeArgument(CodeNode, 0, CurrentIR.GetNode(Compare->Src1));
   IREmit->ReplaceNodeArgument(CodeNode, 1, CurrentIR.GetNode(Compare->Src2));
   Op->FromNZCV = false;
   Op->CompareSize = Compare->Header.Size;
+  if (IREmit->GetWriteCursor() == CompareNode) {
+    IREmit->SetWriteCursor(CodeNode);
+  }
   IREmit->Remove(CompareNode);
   return true;
 }
