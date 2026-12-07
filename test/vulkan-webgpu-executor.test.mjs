@@ -8,6 +8,7 @@ import {
   decodeVulkanCommand,
   normalizeUnnormalizedSamplersWgsl,
   unflipVertexPositionY,
+  unpackEmulatedVkFormatToRgba8,
   vkFormatToWebGpu,
   vkVertexFormatToWebGpu,
 } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
@@ -10720,4 +10721,73 @@ test("VulkanWebGPUExecutor gates bgra8unorm STORAGE_BINDING on feature and repac
     assert.notEqual(copyB2T[0].srcId, 1);
     ex.destroy();
   }
+});
+
+test("VulkanWebGPUExecutor unpacks 16-bit packed (A4R4G4B4, R5G6B5, A1R5G5B5, B4G4R4A4) and A8 textures to rgba8unorm", () => {
+  // 1) Direct unit check on unpackEmulatedVkFormatToRgba8
+  const dst = new Uint8Array(4);
+  // A4R4G4B4 (1000340000): 0xF123 -> A=F(255), R=1(17), G=2(34), B=3(51)
+  unpackEmulatedVkFormatToRgba8(1000340000, new Uint8Array([0x23, 0xf1]), 0, 2, 1, 1, dst);
+  assert.deepEqual([...dst], [17, 34, 51, 255]);
+  // B4G4R4A4 (3): 0x123F -> B=1(17), G=2(34), R=3(51), A=F(255)
+  unpackEmulatedVkFormatToRgba8(3, new Uint8Array([0x3f, 0x12]), 0, 2, 1, 1, dst);
+  assert.deepEqual([...dst], [51, 34, 17, 255]);
+  // R5G6B5 (4): 0xF800 -> R=255, G=0, B=0, A=255
+  unpackEmulatedVkFormatToRgba8(4, new Uint8Array([0x00, 0xf8]), 0, 2, 1, 1, dst);
+  assert.deepEqual([...dst], [255, 0, 0, 255]);
+  // A1R5G5B5 (8): 0x801F -> A=255, R=0, G=0, B=255; 0x7C00 -> A=0, R=255, G=0, B=0
+  unpackEmulatedVkFormatToRgba8(8, new Uint8Array([0x1f, 0x80]), 0, 2, 1, 1, dst);
+  assert.deepEqual([...dst], [0, 0, 255, 255]);
+  unpackEmulatedVkFormatToRgba8(8, new Uint8Array([0x00, 0x7c]), 0, 2, 1, 1, dst);
+  assert.deepEqual([...dst], [255, 0, 0, 0]);
+  // A8 (1000470001): 0xA5 -> R=0, G=0, B=0, A=0xA5
+  unpackEmulatedVkFormatToRgba8(1000470001, new Uint8Array([0xa5]), 0, 1, 1, 1, dst);
+  assert.deepEqual([...dst], [0, 0, 0, 165]);
+
+  // 2) End-to-end VK_CMD_COPY_BUFFER_TO_IMAGE (A4R4G4B4) and VK_UPLOAD_IMAGE_STAGING (R5G6B5, A1R5G5B5)
+  const writeTex = [];
+  const createdTextures = [];
+  const fakeDevice = {
+    features: new Set(),
+    createBuffer: (desc) => ({ ...desc, destroy() {} }),
+    createTexture: (desc) => {
+      createdTextures.push(desc);
+      return { ...desc, createView: () => ({}), destroy() {} };
+    },
+    createCommandEncoder: () => ({ finish: () => ({}) }),
+    queue: {
+      writeBuffer() {},
+      writeTexture(dstArg, data, layout, size) {
+        writeTex.push({ dstArg, data: new Uint8Array(data), layout, size });
+      },
+      submit() {},
+    },
+  };
+  const ex = createVulkanWebGPUExecutor({ device: fakeDevice });
+  // 2x2 A4R4G4B4: [0xF123, 0x8456, 0x0ABC, 0xFFFF] -> LE bytes
+  const a4r4g4b4Bytes = new Uint8Array([0x23, 0xf1, 0x56, 0x84, 0xbc, 0x0a, 0xff, 0xff]);
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 2, height: 2, format: 1000340000, usage: 0x06, mipLevels: 1, samples: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 64, usage: 0x04 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 10, dstOffset: 0, data: a4r4g4b4Bytes },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER_TO_IMAGE, bufferId: 10, imageId: 1, width: 2, height: 2, mipLevel: 0, arrayLayer: 0, bufferOffset: 0, bytesPerRow: 4, rowsPerImage: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 2, width: 1, height: 1, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 4, usage: 0x06, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 2, width: 1, height: 1, mipLevel: 0, bytesPerRow: 2, data: new Uint8Array([0xe0, 0x07]) }, // R5G6B5 green (0, 255, 0, 255)
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 3, width: 1, height: 1, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 8, usage: 0x06, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING, imageId: 3, width: 1, height: 1, mipLevel: 0, bytesPerRow: 2, data: new Uint8Array([0x00, 0xfc]) }, // A1R5G5B5 red (255, 0, 0, 255)
+  ]);
+
+  assert.equal(createdTextures[0].format, "rgba8unorm");
+  assert.equal(createdTextures[1].format, "rgba8unorm");
+  assert.equal(createdTextures[2].format, "rgba8unorm");
+  assert.equal(writeTex.length, 3);
+  assert.deepEqual(writeTex[0].layout, { bytesPerRow: 8, rowsPerImage: 2 });
+  assert.deepEqual(writeTex[0].size, [2, 2, 1]);
+  assert.deepEqual(
+    [...writeTex[0].data],
+    [17, 34, 51, 255, 68, 85, 102, 136, 170, 187, 204, 0, 255, 255, 255, 255],
+  );
+  assert.deepEqual([...writeTex[1].data], [0, 255, 0, 255]);
+  assert.deepEqual([...writeTex[2].data], [255, 0, 0, 255]);
+  ex.destroy();
 });

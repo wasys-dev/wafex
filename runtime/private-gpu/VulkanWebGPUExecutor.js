@@ -352,9 +352,140 @@ export function isWebGpuStorageTextureFormat(texFormat, device = null) {
   return false;
 }
 
+const VK_EMULATED_PACKED_TEXEL_BYTES = Object.freeze({
+  2: 2,
+  3: 2,
+  4: 2,
+  5: 2,
+  6: 2,
+  7: 2,
+  8: 2,
+  1000340000: 2,
+  1000340001: 2,
+  1000470000: 2,
+  1000470001: 1,
+});
+
+export function isEmulatedPackedVkFormat(vkFormat) {
+  return Boolean(VK_EMULATED_PACKED_TEXEL_BYTES[vkFormat]);
+}
+
+export function unpackEmulatedVkFormatToRgba8(
+  vkFormat,
+  src,
+  srcOffset,
+  srcBpr,
+  width,
+  height,
+  dst,
+  dstOffset = 0,
+) {
+  const srcLen = src.byteLength;
+  const expand4 = (v) => (v << 4) | v;
+  const expand5 = (v) => (v << 3) | (v >>> 2);
+  const expand6 = (v) => (v << 2) | (v >>> 4);
+  if (vkFormat === 1000470001) {
+    for (let y = 0; y < height; y++) {
+      const rowSrc = srcOffset + y * srcBpr;
+      let rowDst = dstOffset + y * width * 4;
+      for (let x = 0; x < width; x++) {
+        const s = rowSrc + x;
+        dst[rowDst] = 0;
+        dst[rowDst + 1] = 0;
+        dst[rowDst + 2] = 0;
+        dst[rowDst + 3] = s >= 0 && s < srcLen ? src[s] : 0;
+        rowDst += 4;
+      }
+    }
+    return;
+  }
+  for (let y = 0; y < height; y++) {
+    const rowSrc = srcOffset + y * srcBpr;
+    let rowDst = dstOffset + y * width * 4;
+    for (let x = 0; x < width; x++) {
+      const s = rowSrc + x * 2;
+      const p = s >= 0 && s + 1 < srcLen ? (src[s] | (src[s + 1] << 8)) : 0;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 255;
+      switch (vkFormat) {
+        case 2: // R4G4B4A4_UNORM_PACK16
+          r = expand4((p >>> 12) & 0xf);
+          g = expand4((p >>> 8) & 0xf);
+          b = expand4((p >>> 4) & 0xf);
+          a = expand4(p & 0xf);
+          break;
+        case 3: // B4G4R4A4_UNORM_PACK16
+          b = expand4((p >>> 12) & 0xf);
+          g = expand4((p >>> 8) & 0xf);
+          r = expand4((p >>> 4) & 0xf);
+          a = expand4(p & 0xf);
+          break;
+        case 1000340000: // A4R4G4B4_UNORM_PACK16
+          a = expand4((p >>> 12) & 0xf);
+          r = expand4((p >>> 8) & 0xf);
+          g = expand4((p >>> 4) & 0xf);
+          b = expand4(p & 0xf);
+          break;
+        case 1000340001: // A4B4G4R4_UNORM_PACK16
+          a = expand4((p >>> 12) & 0xf);
+          b = expand4((p >>> 8) & 0xf);
+          g = expand4((p >>> 4) & 0xf);
+          r = expand4(p & 0xf);
+          break;
+        case 4: // R5G6B5_UNORM_PACK16
+          r = expand5((p >>> 11) & 0x1f);
+          g = expand6((p >>> 5) & 0x3f);
+          b = expand5(p & 0x1f);
+          break;
+        case 5: // B5G6R5_UNORM_PACK16
+          b = expand5((p >>> 11) & 0x1f);
+          g = expand6((p >>> 5) & 0x3f);
+          r = expand5(p & 0x1f);
+          break;
+        case 6: // R5G5B5A1_UNORM_PACK16
+          r = expand5((p >>> 11) & 0x1f);
+          g = expand5((p >>> 6) & 0x1f);
+          b = expand5((p >>> 1) & 0x1f);
+          a = (p & 1) !== 0 ? 255 : 0;
+          break;
+        case 7: // B5G5R5A1_UNORM_PACK16
+          b = expand5((p >>> 11) & 0x1f);
+          g = expand5((p >>> 6) & 0x1f);
+          r = expand5((p >>> 1) & 0x1f);
+          a = (p & 1) !== 0 ? 255 : 0;
+          break;
+        case 8: // A1R5G5B5_UNORM_PACK16
+          a = (p & 0x8000) !== 0 ? 255 : 0;
+          r = expand5((p >>> 10) & 0x1f);
+          g = expand5((p >>> 5) & 0x1f);
+          b = expand5(p & 0x1f);
+          break;
+        case 1000470000: // A1B5G5R5_UNORM_PACK16_KHR
+          a = (p & 0x8000) !== 0 ? 255 : 0;
+          b = expand5((p >>> 10) & 0x1f);
+          g = expand5((p >>> 5) & 0x1f);
+          r = expand5(p & 0x1f);
+          break;
+        default:
+          break;
+      }
+      dst[rowDst] = r;
+      dst[rowDst + 1] = g;
+      dst[rowDst + 2] = b;
+      dst[rowDst + 3] = a;
+      rowDst += 4;
+    }
+  }
+}
+
 export function vkFormatToWebGpu(vkFormat, device = null) {
   if (VK_FORMAT_TO_WEBGPU[vkFormat]) {
     return VK_FORMAT_TO_WEBGPU[vkFormat];
+  }
+  if (VK_EMULATED_PACKED_TEXEL_BYTES[vkFormat]) {
+    return "rgba8unorm";
   }
   const bc = VK_BC_FORMAT_TO_WEBGPU[vkFormat];
   if (bc) {
@@ -3874,6 +4005,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mipLevels,
             samples: sampleCount,
             isCompressed: isBc,
+            emulatedPacked: isEmulatedPackedVkFormat(cmd.format),
           });
           break;
         }
@@ -3945,6 +4077,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mipLevels,
             samples: sampleCount,
             isCompressed,
+            emulatedPacked: isEmulatedPackedVkFormat(cmd.vkFormat),
           });
           break;
         }
@@ -4144,6 +4277,23 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               mipLevel,
               origin: { x: 0, y: 0, z: arrayLayer },
             };
+            const rawData = copyNonShared(cmd.data);
+            if (meta?.emulatedPacked) {
+              const srcTexelBytes = VK_EMULATED_PACKED_TEXEL_BYTES[meta.vkFormat] || 2;
+              const srcMinRowBytes = copyW * srcTexelBytes;
+              const srcBpr = Math.max(srcMinRowBytes, cmd.bytesPerRow || srcMinRowBytes);
+              const neededRgba = copyW * copyH * 4;
+              const out = ensureTransferBuffer(neededRgba).subarray(0, neededRgba);
+              unpackEmulatedVkFormatToRgba8(meta.vkFormat, rawData, 0, srcBpr, copyW, copyH, out, 0);
+              device.queue.writeTexture(
+                dst,
+                out,
+                { bytesPerRow: copyW * 4, rowsPerImage: copyH },
+                [copyW, copyH, 1],
+              );
+              markImageWritten(cmd.imageId);
+              break;
+            }
             const blockBytes =
               meta?.format?.startsWith("bc1") || meta?.format?.startsWith("bc4") ? 8 : 16;
             const texelBytes = webGpuTexelBytes(meta?.format);
@@ -4154,7 +4304,6 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               ? minRowBytes
               : Math.max(minRowBytes, cmd.bytesPerRow || minRowBytes);
             const neededBytes = bytesPerRow * rowsPerImage;
-            const rawData = copyNonShared(cmd.data);
             let uploadData = rawData;
             if (rawData.byteLength < neededBytes) {
               const scratch = ensureTransferBuffer(neededBytes);
@@ -4238,6 +4387,45 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             };
             const shadow = state.bufferShadow.get(cmd.bufferId);
             const bufOff = Number.isFinite(cmd.bufferOffset) ? Math.max(0, Math.trunc(cmd.bufferOffset)) : 0;
+            if (meta?.emulatedPacked) {
+              const srcTexelBytes = VK_EMULATED_PACKED_TEXEL_BYTES[meta.vkFormat] || 2;
+              const srcMinRowBytes = copyW * srcTexelBytes;
+              const srcBpr = Math.max(srcMinRowBytes, reqBpr || srcMinRowBytes);
+              const srcRowsPerImage = Math.max(copyH, reqRows || copyH);
+              const srcTotalRows = copyD > 1 ? srcRowsPerImage * (copyD - 1) + copyH : copyH;
+              const srcMinShadowBytes = srcTotalRows > 1 ? srcBpr * (srcTotalRows - 1) + srcMinRowBytes : srcMinRowBytes;
+              if (
+                shadow &&
+                bufOff + srcMinShadowBytes <= shadow.byteLength &&
+                typeof device.queue?.writeTexture === "function"
+              ) {
+                if (didRecordEncoderWork) {
+                  flushEncoder();
+                }
+                const neededRgba = copyW * copyH * copyD * 4;
+                const out = ensureTransferBuffer(neededRgba).subarray(0, neededRgba);
+                for (let z = 0; z < copyD; z++) {
+                  unpackEmulatedVkFormatToRgba8(
+                    meta.vkFormat,
+                    shadow,
+                    bufOff + z * srcRowsPerImage * srcBpr,
+                    srcBpr,
+                    copyW,
+                    copyH,
+                    out,
+                    z * copyW * copyH * 4,
+                  );
+                }
+                device.queue.writeTexture(
+                  dst,
+                  out,
+                  { bytesPerRow: copyW * 4, rowsPerImage: copyH },
+                  [copyW, copyH, copyD],
+                );
+                markImageWritten(cmd.imageId);
+              }
+              break;
+            }
             const totalRows = copyD > 1 ? rowsPerImage * (copyD - 1) + minRows : minRows;
             const minShadowBytes = totalRows > 1 ? rawBpr * (totalRows - 1) + minRowBytes : minRowBytes;
             if (

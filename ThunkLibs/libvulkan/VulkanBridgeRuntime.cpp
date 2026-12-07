@@ -4294,10 +4294,23 @@ void fex_vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice, ui
       pFormatProperties->optimalTilingFeatures = 0xD001u;
       pFormatProperties->bufferFeatures = 0u;
       break;
+    case 2u:          // R4G4B4A4_UNORM_PACK16 (emulated via rgba8unorm)
+    case 3u:          // B4G4R4A4_UNORM_PACK16 (emulated via rgba8unorm)
+    case 4u:          // R5G6B5_UNORM_PACK16 (emulated via rgba8unorm)
+    case 5u:          // B5G6R5_UNORM_PACK16 (emulated via rgba8unorm)
+    case 6u:          // R5G5B5A1_UNORM_PACK16 (emulated via rgba8unorm)
+    case 7u:          // B5G5R5A1_UNORM_PACK16 (emulated via rgba8unorm)
+    case 8u:          // A1R5G5B5_UNORM_PACK16 (emulated via rgba8unorm)
+    case 1000340000u: // A4R4G4B4_UNORM_PACK16 (emulated via rgba8unorm)
+    case 1000340001u: // A4B4G4R4_UNORM_PACK16 (emulated via rgba8unorm)
+    case 1000470000u: // A1B5G5R5_UNORM_PACK16_KHR (emulated via rgba8unorm)
+    case 1000470001u: // A8_UNORM_KHR (emulated via rgba8unorm)
+      pFormatProperties->linearTilingFeatures = 0xDD87u;
+      pFormatProperties->optimalTilingFeatures = 0xDD87u;
+      pFormatProperties->bufferFeatures = 0u;
+      break;
     default:
-      // Reject formats without native WebGPU texture support (e.g. 2u..8u, 70u, 23u..36u,
-      // 1000340000u A4R4G4B4, 1000340001u A4B4G4R4, 1000470000u A1B5G5R5, 1000470001u A8)
-      // so DXVK converts them to supported 32-bit BGRA8/RGBA8 textures instead of misinterpreting texel strides.
+      // Reject formats without native or emulated WebGPU texture support (e.g. 70u, 23u..36u).
       pFormatProperties->linearTilingFeatures = 0u;
       pFormatProperties->optimalTilingFeatures = 0u;
       pFormatProperties->bufferFeatures = 0u;
