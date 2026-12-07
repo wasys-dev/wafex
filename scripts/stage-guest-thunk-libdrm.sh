@@ -88,9 +88,11 @@ else
   done
   deb_file="$output_dir/$package_name"
   if [[ ! -f $deb_file ]]; then
+    tmp_deb="$deb_file.tmp"
+    trap 'rm -f -- "$tmp_deb"' EXIT
     curl --fail --location --retry 3 --connect-timeout 15 --max-time 180 --silent --show-error \
-      --output "$deb_file.tmp" "$package_url"
-    mv -- "$deb_file.tmp" "$deb_file"
+      --output "$tmp_deb" "$package_url"
+    mv -- "$tmp_deb" "$deb_file"
   fi
 fi
 

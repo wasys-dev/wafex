@@ -77,6 +77,7 @@ guest_rootfs="${work_dir}.guest-rootfs"
 [[ $guest_rootfs == /tmp/* ]] || fail 'work directory must be under /tmp'
 [[ ! -e $guest_rootfs ]] || fail "guest rootfs path already exists: $guest_rootfs"
 mkdir -p -- "$guest_rootfs"
+trap 'rm -rf -- "$guest_rootfs"' EXIT
 python3 - "$ip_binary" "$guest_rootfs" <<'PY'
 import os
 import pathlib
