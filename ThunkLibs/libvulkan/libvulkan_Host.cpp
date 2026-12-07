@@ -5,9 +5,11 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <new>
+#include <vector>
 
 #include "thunkgen_host_libvulkan.inl"
 
@@ -457,6 +459,127 @@ void RemoveHostGuestMapsForDevice(VkDevice dev) {
   }
 }
 
+struct HostGuestMapSnapshot {
+  VkDevice device = nullptr;
+  VkDeviceMemory memory = nullptr;
+  uint64_t guest_ptr = 0;
+  VkDeviceSize offset = 0;
+  VkDeviceSize size = 0;
+  void* host_ptr = nullptr;
+};
+
+void SyncHostGuestMapRange(const HostGuestMapSnapshot& entry, VkDeviceSize rel_off,
+                           VkDeviceSize rel_size) {
+  if (!entry.device || !entry.memory || entry.guest_ptr == 0 || !entry.host_ptr ||
+      entry.size == 0 || rel_off >= entry.size || rel_size == 0) {
+    return;
+  }
+  const VkDeviceSize avail = entry.size - rel_off;
+  const VkDeviceSize sync_size =
+      (rel_size == VK_WHOLE_SIZE || rel_size > avail) ? avail : rel_size;
+  constexpr VkDeviceSize kChunkBytes = 65536ull;
+  constexpr VkDeviceSize kPageBytes = 4096ull;
+  alignas(16) uint8_t chunk[65536];
+  const auto* host_base = static_cast<const uint8_t*>(entry.host_ptr);
+  for (VkDeviceSize pos = rel_off; pos < rel_off + sync_size;) {
+    const VkDeviceSize chunk_len = std::min<VkDeviceSize>(rel_off + sync_size - pos, kChunkBytes);
+    if (!FEXWasmReadThunkArguments(chunk, entry.guest_ptr + pos, static_cast<size_t>(chunk_len))) {
+      break;
+    }
+    VkDeviceSize run_start = 0;
+    VkDeviceSize run_len = 0;
+    for (VkDeviceSize page_off = 0; page_off < chunk_len; page_off += kPageBytes) {
+      const VkDeviceSize page_len = std::min<VkDeviceSize>(chunk_len - page_off, kPageBytes);
+      const bool dirty = std::memcmp(chunk + page_off, host_base + pos + page_off,
+                                     static_cast<size_t>(page_len)) != 0;
+      if (dirty) {
+        if (run_len == 0) {
+          run_start = page_off;
+        }
+        run_len += page_len;
+      } else if (run_len > 0) {
+        (void)::fex_vkUploadMappedRange(entry.device, entry.memory,
+                                        entry.offset + pos + run_start, run_len,
+                                        chunk + run_start);
+        run_len = 0;
+      }
+    }
+    if (run_len > 0) {
+      (void)::fex_vkUploadMappedRange(entry.device, entry.memory,
+                                      entry.offset + pos + run_start, run_len,
+                                      chunk + run_start);
+    }
+    pos += chunk_len;
+  }
+}
+
+void SyncAllHostGuestMaps() {
+  HostGuestMapSnapshot stack_maps[32];
+  size_t stack_count = 0;
+  std::vector<HostGuestMapSnapshot> heap_maps;
+  {
+    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+    for (HostGuestMapEntry* it = g_host_guest_maps; it != nullptr; it = it->next) {
+      if (it->device && it->memory && it->guest_ptr != 0 && it->host_ptr && it->size > 0) {
+        HostGuestMapSnapshot snap{it->device, it->memory, it->guest_ptr,
+                                  it->offset, it->size, it->host_ptr};
+        if (heap_maps.empty() && stack_count < 32) {
+          stack_maps[stack_count++] = snap;
+        } else {
+          if (heap_maps.empty()) {
+            heap_maps.assign(stack_maps, stack_maps + stack_count);
+          }
+          heap_maps.push_back(snap);
+        }
+      }
+    }
+  }
+  if (!heap_maps.empty()) {
+    for (const auto& snap : heap_maps) {
+      SyncHostGuestMapRange(snap, 0, snap.size);
+    }
+  } else {
+    for (size_t i = 0; i < stack_count; ++i) {
+      SyncHostGuestMapRange(stack_maps[i], 0, stack_maps[i].size);
+    }
+  }
+}
+
+void SyncHostGuestMapByMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
+                              VkDeviceSize size) {
+  if (!device || !memory || size == 0) {
+    return;
+  }
+  HostGuestMapSnapshot snap{};
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+    for (HostGuestMapEntry* it = g_host_guest_maps; it != nullptr; it = it->next) {
+      if (it->memory == memory && it->device == device &&
+          it->guest_ptr != 0 && it->host_ptr != nullptr && it->size > 0) {
+        snap = HostGuestMapSnapshot{it->device, it->memory, it->guest_ptr,
+                                    it->offset, it->size, it->host_ptr};
+        found = true;
+        break;
+      }
+    }
+  }
+  if (!found) {
+    return;
+  }
+  const VkDeviceSize entry_end = snap.offset + snap.size;
+  const VkDeviceSize range_end =
+      (size == VK_WHOLE_SIZE || size > entry_end - std::min(offset, entry_end))
+          ? entry_end
+          : (offset + size);
+  const VkDeviceSize clip_start = std::max(snap.offset, offset);
+  const VkDeviceSize clip_end = std::min(entry_end, range_end);
+  if (clip_end <= clip_start) {
+    return;
+  }
+  SyncHostGuestMapRange(snap, clip_start - snap.offset, clip_end - clip_start);
+}
+
 void SyncHostGuestMapsForDevice(VkDevice dev) {
   if (!dev) {
     return;
@@ -569,6 +692,7 @@ static VkResult fexfn_impl_libvulkan_fex_vkMapMemory(VkDevice a, VkDeviceMemory 
 }
 
 static void fexfn_impl_libvulkan_fex_vkUnmapMemory(VkDevice a, VkDeviceMemory b) {
+  SyncHostGuestMapByMemory(a, b, 0, VK_WHOLE_SIZE);
   RemoveHostGuestMap(b);
   ::fex_vkUnmapMemory(a, b);
 }
@@ -584,6 +708,10 @@ static VkResult fexfn_impl_libvulkan_fex_vkFlushMappedMemoryRanges(VkDevice a, u
     ranges_ptr = ReadGuestArray(c, b, stack_ranges, heap_ranges);
     if (!ranges_ptr) {
       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    for (uint32_t i = 0; i < b; ++i) {
+      const VkMappedMemoryRange& r = ranges_ptr[i];
+      SyncHostGuestMapByMemory(a, r.memory, r.offset, r.size);
     }
   }
   return ::fex_vkFlushMappedMemoryRanges(a, b, ranges_ptr);
@@ -1231,6 +1359,7 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
   if (b > 0 && !c) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  SyncAllHostGuestMaps();
   if (b == 0) {
     return ::fex_vkQueueSubmit(a, 0, nullptr, d);
   }
@@ -2976,6 +3105,7 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit2(VkQueue a, uint32_t b,
   if (b > 0 && !c) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  SyncAllHostGuestMaps();
   if (b == 0) {
     return ::fex_vkQueueSubmit2(a, 0, nullptr, d);
   }

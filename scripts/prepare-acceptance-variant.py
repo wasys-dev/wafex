@@ -302,6 +302,67 @@ exec /usr/local/bin/wine-fast-run "$@"
 """
 
 
+def build_wine_x11_run_script(
+    *,
+    profile: str | None = None,
+    app_winedebug: str | None = None,
+    app_trace_spin: bool = False,
+    use_wasm64_wineserver: bool = False,
+    disable_conhost: bool = False,
+    dxvk_log_level: str | None = None,
+) -> str:
+    """Build /usr/local/bin/wine-x11-run with profile-specific environment exports."""
+    x11_script = FAST_WINE_X11_RUN
+    if app_winedebug:
+        escaped_wd = app_winedebug.replace("'", "'\"'\"'")
+        x11_script = x11_script.replace(
+            'export WINEDEBUG="${WINEDEBUG:--all}"\n',
+            f'export WINEDEBUG="${{WINEDEBUG:--all}}"\nif [ "$WINEDEBUG" = "-all" ]; then\n  export WINEDEBUG=\'{escaped_wd}\'\nfi\n',
+            1,
+        )
+    if profile == "audio-probe":
+        x11_script = x11_script.replace(
+            'export WINEDEBUG="${WINEDEBUG:--all}"\n',
+            'export WINEDEBUG="${WINEDEBUG:--all}"\n'
+            'export FEX_ALSA_DEBUG="${FEX_ALSA_DEBUG:-1}"\n'
+            'export FEX_TRACE_GUEST_FAULTS="${FEX_TRACE_GUEST_FAULTS:-1}"\n',
+            1,
+        )
+    elif profile == "custom-app":
+        x11_script = x11_script.replace(
+            'export WINEDEBUG="${WINEDEBUG:--all}"\n',
+            'export WINEDEBUG="${WINEDEBUG:--all}"\n'
+            'export FEX_ALSA_MAX_RATE="${FEX_ALSA_MAX_RATE:-22050}"\n'
+            'export FEX_ALSA_MIN_PERIOD_US="${FEX_ALSA_MIN_PERIOD_US:-40000}"\n',
+            1,
+        )
+    if app_trace_spin:
+        x11_script = x11_script.replace(
+            'export WINEDEBUG="${WINEDEBUG:--all}"\n',
+            'export WINEDEBUG="${WINEDEBUG:--all}"\ncase "${1:-}" in *explorer.exe*) export FEX_WASM_TRACE_SPIN=0 ;; *) export FEX_WASM_TRACE_SPIN=1 ;; esac\n',
+            1,
+        )
+    if use_wasm64_wineserver:
+        x11_script = x11_script.replace(
+            'export WINEDEBUG="${WINEDEBUG:--all}"\n',
+            'export WINEDEBUG="${WINEDEBUG:--all}"\nexport FEX_USE_WASM64_WINESERVER=1\n',
+            1,
+        )
+    if disable_conhost:
+        x11_script = x11_script.replace(
+            'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"\n',
+            'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"\ncase ",${WINEDLLOVERRIDES:-}," in *conhost.exe*) ;; *) export WINEDLLOVERRIDES="${WINEDLLOVERRIDES};conhost.exe=" ;; esac\n',
+            1,
+        )
+    if dxvk_log_level:
+        x11_script = x11_script.replace(
+            'export WINEDEBUG="${WINEDEBUG:--all}"\n',
+            f'export WINEDEBUG="${{WINEDEBUG:--all}}"\nexport DXVK_LOG_LEVEL="${{DXVK_LOG_LEVEL:-{dxvk_log_level}}}"\nexport DXVK_LOG_PATH="${{DXVK_LOG_PATH:-none}}"\n',
+            1,
+        )
+    return x11_script
+
+
 def set_user_reg_value(reg_text: str, section: str, key: str, value: str) -> str:
     """Ensure <section> has "<key>"="<value>" in user.reg."""
     target_line = f'"{key}"="{value}"'
@@ -2095,46 +2156,14 @@ def main() -> None:
                     ensure_ext4_dir(out_path, conf_avail, "040755")
             if fast_wine_x11:
                 x11_file = tmp_dir / "wine-x11-run"
-                x11_script = FAST_WINE_X11_RUN
-                if args.app_winedebug:
-                    escaped_wd = args.app_winedebug.replace("'", "'\"'\"'")
-                    x11_script = x11_script.replace(
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\n',
-                        f'export WINEDEBUG="${{WINEDEBUG:--all}}"\nif [ "$WINEDEBUG" = "-all" ]; then\n  export WINEDEBUG=\'{escaped_wd}\'\nfi\n',
-                        1,
-                    )
-                if args.profile == "audio-probe":
-                    x11_script = x11_script.replace(
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\n',
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\n'
-                        'export FEX_ALSA_DEBUG="${FEX_ALSA_DEBUG:-1}"\n'
-                        'export FEX_TRACE_GUEST_FAULTS="${FEX_TRACE_GUEST_FAULTS:-1}"\n',
-                        1,
-                    )
-                if args.app_trace_spin:
-                    x11_script = x11_script.replace(
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\n',
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\ncase "${1:-}" in *explorer.exe*) export FEX_WASM_TRACE_SPIN=0 ;; *) export FEX_WASM_TRACE_SPIN=1 ;; esac\n',
-                        1,
-                    )
-                if ws_src is not None:
-                    x11_script = x11_script.replace(
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\n',
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\nexport FEX_USE_WASM64_WINESERVER=1\n',
-                        1,
-                    )
-                if disable_conhost:
-                    x11_script = x11_script.replace(
-                        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"\n',
-                        'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"\ncase ",${WINEDLLOVERRIDES:-}," in *conhost.exe*) ;; *) export WINEDLLOVERRIDES="${WINEDLLOVERRIDES};conhost.exe=" ;; esac\n',
-                        1,
-                    )
-                if args.dxvk_log_level:
-                    x11_script = x11_script.replace(
-                        'export WINEDEBUG="${WINEDEBUG:--all}"\n',
-                        f'export WINEDEBUG="${{WINEDEBUG:--all}}"\nexport DXVK_LOG_LEVEL="${{DXVK_LOG_LEVEL:-{args.dxvk_log_level}}}"\nexport DXVK_LOG_PATH="${{DXVK_LOG_PATH:-none}}"\n',
-                        1,
-                    )
+                x11_script = build_wine_x11_run_script(
+                    profile=args.profile,
+                    app_winedebug=args.app_winedebug,
+                    app_trace_spin=bool(args.app_trace_spin),
+                    use_wasm64_wineserver=(ws_src is not None),
+                    disable_conhost=disable_conhost,
+                    dxvk_log_level=args.dxvk_log_level,
+                )
                 x11_file.write_text(x11_script, encoding="utf-8")
                 verified_entries.append(
                     write_and_verify_file(out_path, x11_file, WINE_X11_RUN_TARGET, "0100755")

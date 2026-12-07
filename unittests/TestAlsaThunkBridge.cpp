@@ -632,6 +632,84 @@ void TestRealtimeClockPacingWhenHostConsumesRingImmediately() {
   assert(snd_pcm_close(pcm) == 0);
 }
 
+void TestEnvRateChannelAndMinPeriodClamping() {
+  setenv("FEX_ALSA_MAX_RATE", "22050", 1);
+  setenv("FEX_ALSA_MAX_CHANNELS", "1", 1);
+  setenv("FEX_ALSA_MIN_PERIOD_US", "40000", 1);
+  fex::alsa::ResetBridgeStateForTesting();
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  snd_pcm_hw_params_t* hw = nullptr;
+  assert(snd_pcm_hw_params_malloc(&hw) == 0);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+
+  unsigned int max_rate = 0;
+  int dir = 99;
+  assert(snd_pcm_hw_params_get_rate_max(hw, &max_rate, &dir) == 0);
+  assert(max_rate == 22050u);
+  assert(dir == 0);
+
+  unsigned int max_channels = 0;
+  assert(snd_pcm_hw_params_get_channels_max(hw, &max_channels) == 0);
+  assert(max_channels == 1u);
+
+  unsigned int rate = 44100u;
+  dir = 99;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, &dir) == 0);
+  assert(rate == 22050u);
+  assert(dir == -1);
+  unsigned int got_rate = 0;
+  assert(snd_pcm_hw_params_get_rate(hw, &got_rate, nullptr) == 0);
+  assert(got_rate == 22050u);
+
+  unsigned int low_rate = 11025u;
+  dir = 99;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &low_rate, &dir) == 0);
+  assert(low_rate == 11025u);
+  assert(dir == 0);
+
+  // Restore rate to 22050 before testing period_time_near calculation.
+  rate = 22050u;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, nullptr) == 0);
+
+  unsigned int period_us = 10000u;
+  dir = 99;
+  assert(snd_pcm_hw_params_set_period_time_near(pcm, hw, &period_us, &dir) == 0);
+  assert(period_us == 40000u);
+  assert(dir == 1);
+  snd_pcm_uframes_t period_frames = 0;
+  assert(snd_pcm_hw_params_get_period_size(hw, &period_frames, nullptr) == 0);
+  assert(period_frames == 882u);
+
+  unsigned int large_period_us = 50000u;
+  dir = 99;
+  assert(snd_pcm_hw_params_set_period_time_near(pcm, hw, &large_period_us, &dir) == 0);
+  assert(large_period_us == 50000u);
+  assert(dir == 0);
+  assert(snd_pcm_hw_params_get_period_size(hw, &period_frames, nullptr) == 0);
+  assert(period_frames == 1102u);
+
+  snd_pcm_hw_params_free(hw);
+  assert(snd_pcm_close(pcm) == 0);
+
+  unsetenv("FEX_ALSA_MAX_RATE");
+  unsetenv("FEX_ALSA_MAX_CHANNELS");
+  unsetenv("FEX_ALSA_MIN_PERIOD_US");
+  fex::alsa::ResetBridgeStateForTesting();
+
+  // Verify defaults are restored after ResetBridgeStateForTesting().
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(snd_pcm_hw_params_malloc(&hw) == 0);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+  assert(snd_pcm_hw_params_get_rate_max(hw, &max_rate, nullptr) == 0);
+  assert(max_rate == 96000u);
+  assert(snd_pcm_hw_params_get_channels_max(hw, &max_channels) == 0);
+  assert(max_channels == 2u);
+  snd_pcm_hw_params_free(hw);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -647,5 +725,6 @@ int main() {
   TestRingBoundsAndNullGuards();
   TestConcurrentWriteiAvailDelayAndHwParams();
   TestRealtimeClockPacingWhenHostConsumesRingImmediately();
+  TestEnvRateChannelAndMinPeriodClamping();
   return 0;
 }

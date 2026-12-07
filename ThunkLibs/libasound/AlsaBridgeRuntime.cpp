@@ -45,6 +45,47 @@ std::mutex g_alsa_mutex;
 FexAudioHostDispatch g_alsa_audio_dispatch{};
 #endif
 
+std::atomic<int> g_cached_max_rate{-1};
+std::atomic<int> g_cached_max_channels{-1};
+std::atomic<int> g_cached_min_period_us{-1};
+
+int ParseClampedEnvInt(const char* name, std::atomic<int>& cache, int default_val, int min_val, int max_val) noexcept {
+  const int cached = cache.load(std::memory_order_acquire);
+  if (cached >= 0) return cached;
+  int parsed = default_val;
+  if (const char* v = std::getenv(name); v && v[0] != '\0') {
+    char* end = nullptr;
+    errno = 0;
+    const long raw = std::strtol(v, &end, 10);
+    if (errno == 0 && end != v && *end == '\0') {
+      if (raw < min_val) {
+        parsed = min_val;
+      } else if (raw > max_val) {
+        parsed = max_val;
+      } else {
+        parsed = static_cast<int>(raw);
+      }
+    }
+  }
+  cache.store(parsed, std::memory_order_release);
+  return parsed;
+}
+
+unsigned int GetMaxRate() noexcept {
+  return static_cast<unsigned int>(
+      ParseClampedEnvInt("FEX_ALSA_MAX_RATE", g_cached_max_rate, 96000, 8000, 96000));
+}
+
+unsigned int GetMaxChannels() noexcept {
+  return static_cast<unsigned int>(
+      ParseClampedEnvInt("FEX_ALSA_MAX_CHANNELS", g_cached_max_channels, 2, 1, 2));
+}
+
+unsigned int GetMinPeriodUs() noexcept {
+  return static_cast<unsigned int>(
+      ParseClampedEnvInt("FEX_ALSA_MIN_PERIOD_US", g_cached_min_period_us, 0, 0, 100000));
+}
+
 uint32_t FormatToFexAudio(snd_pcm_format_t fmt, uint32_t* out_sample_bytes) noexcept {
   switch (fmt) {
     case SND_PCM_FORMAT_FLOAT_LE:
@@ -300,6 +341,9 @@ ssize_t FramesToBytesLocked(const snd_pcm_t* pcm, snd_pcm_sframes_t frames) noex
 
 namespace fex::alsa {
 void ResetBridgeStateForTesting() noexcept {
+  g_cached_max_rate.store(-1, std::memory_order_release);
+  g_cached_max_channels.store(-1, std::memory_order_release);
+  g_cached_min_period_us.store(-1, std::memory_order_release);
 #if !defined(__wasm__)
   std::lock_guard<std::mutex> lock(g_alsa_mutex);
   g_alsa_audio_dispatch = FexAudioHostDispatch{};
@@ -523,8 +567,14 @@ int snd_pcm_hw_params_set_rate(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsi
 int snd_pcm_hw_params_set_rate_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
   (void)pcm;
   if (!params || !val || *val == 0) return -EINVAL;
+  const unsigned int max_rate = GetMaxRate();
+  if (*val > max_rate) {
+    *val = max_rate;
+    if (dir) *dir = -1;
+  } else {
+    if (dir) *dir = 0;
+  }
   params->rate = *val;
-  if (dir) *dir = 0;
   return 0;
 }
 
@@ -556,10 +606,16 @@ int snd_pcm_hw_params_set_buffer_time_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* 
 int snd_pcm_hw_params_set_period_time_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
   (void)pcm;
   if (!params || !val) return -EINVAL;
+  const unsigned int min_period_us = GetMinPeriodUs();
+  bool raised = false;
+  if (min_period_us > 0u && *val < min_period_us) {
+    *val = min_period_us;
+    raised = true;
+  }
   const snd_pcm_uframes_t frames = static_cast<snd_pcm_uframes_t>(
       (static_cast<uint64_t>(params->rate) * (*val)) / 1000000ull);
   if (frames > 0) params->period_size = frames;
-  if (dir) *dir = 0;
+  if (dir) *dir = raised ? 1 : 0;
   return 0;
 }
 
@@ -597,7 +653,7 @@ int snd_pcm_hw_params_get_channels_min(const snd_pcm_hw_params_t* params, unsign
 
 int snd_pcm_hw_params_get_channels_max(const snd_pcm_hw_params_t* params, unsigned int* val) {
   if (!params || !val) return -EINVAL;
-  *val = 2u;
+  *val = GetMaxChannels();
   return 0;
 }
 
@@ -610,7 +666,7 @@ int snd_pcm_hw_params_get_rate_min(const snd_pcm_hw_params_t* params, unsigned i
 
 int snd_pcm_hw_params_get_rate_max(const snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
   if (!params || !val) return -EINVAL;
-  *val = 96000u;
+  *val = GetMaxRate();
   if (dir) *dir = 0;
   return 0;
 }

@@ -51,6 +51,69 @@ static_assert(sizeof(off_t) == sizeof(int64_t));
 
 using BounceBuffer = FEX::HLE::GuestIOBounceBuffer;
 
+constexpr std::size_t kThreadLocalBounceCap = 1024 * 1024;
+
+struct ThreadLocalBounceSlot {
+  std::byte* Base {};
+  std::size_t Capacity {};
+  std::size_t Alignment {};
+  bool InUse {};
+
+  ~ThreadLocalBounceSlot() noexcept {
+    std::free(Base);
+  }
+};
+
+struct ThreadLocalBounceLease {
+  bool* InUseFlag {};
+
+  ThreadLocalBounceLease() noexcept = default;
+  ~ThreadLocalBounceLease() noexcept {
+    if (InUseFlag != nullptr) {
+      *InUseFlag = false;
+    }
+  }
+
+  ThreadLocalBounceLease(const ThreadLocalBounceLease&) = delete;
+  ThreadLocalBounceLease& operator=(const ThreadLocalBounceLease&) = delete;
+
+  void Bind(bool* Flag) noexcept {
+    InUseFlag = Flag;
+    *InUseFlag = true;
+  }
+};
+
+std::byte* TryAcquireThreadLocalBounce(std::size_t Amount, std::size_t Offset, std::size_t Alignment,
+                                       ThreadLocalBounceLease& Lease) noexcept {
+  if (Amount == 0 || Amount > kThreadLocalBounceCap || Offset > kThreadLocalBounceCap - Amount) {
+    return nullptr;
+  }
+  const std::size_t RequiredSize = Amount + Offset;
+  thread_local ThreadLocalBounceSlot Slot {};
+  if (Slot.InUse) {
+    return nullptr;
+  }
+
+  const std::size_t EffectiveAlignment = std::max<std::size_t>(Alignment, alignof(std::max_align_t));
+  if (!std::has_single_bit(EffectiveAlignment) || EffectiveAlignment < sizeof(void*)) {
+    return nullptr;
+  }
+
+  if (Slot.Base == nullptr || Slot.Capacity < RequiredSize || Slot.Alignment < EffectiveAlignment) {
+    void* NewBase {};
+    if (::posix_memalign(&NewBase, EffectiveAlignment, RequiredSize) != 0) {
+      return nullptr;
+    }
+    std::free(Slot.Base);
+    Slot.Base = static_cast<std::byte*>(NewBase);
+    Slot.Capacity = RequiredSize;
+    Slot.Alignment = EffectiveAlignment;
+  }
+
+  Lease.Bind(&Slot.InUse);
+  return Slot.Base + Offset;
+}
+
 struct ScopedHostFD {
   explicit ScopedHostFD(int FD) noexcept
     : FD {FD} {}
@@ -257,7 +320,8 @@ bool IsDirectIOFile(int FD) noexcept {
 
 std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int FD, std::byte* Dummy,
                                 std::byte* StackBuffer, std::size_t StackCapacity,
-                                BounceBuffer& Allocation, const bool* KnownDirectIO = nullptr) noexcept {
+                                BounceBuffer& Allocation, ThreadLocalBounceLease& Lease,
+                                const bool* KnownDirectIO = nullptr) noexcept {
   if (Amount == 0) {
     return Dummy;
   }
@@ -293,6 +357,9 @@ std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int F
     if (Offset > std::numeric_limits<std::size_t>::max() - Amount) {
       return nullptr;
     }
+    if (std::byte* Reused = TryAcquireThreadLocalBounce(Amount, Offset, Alignment, Lease)) {
+      return Reused;
+    }
 
     void* Base {};
     // The base is host-page aligned; retain the guest address's low bits
@@ -306,6 +373,11 @@ std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int F
   }
 #endif
 
+  if (StackBuffer == nullptr || Amount > StackCapacity) {
+    if (std::byte* Reused = TryAcquireThreadLocalBounce(Amount, 0, alignof(std::max_align_t), Lease)) {
+      return Reused;
+    }
+  }
   return FEX::HLE::SelectGuestIOBounceBuffer(Amount, Dummy, StackBuffer, StackCapacity, Allocation);
 }
 
@@ -379,8 +451,9 @@ uint64_t GuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Ad
   std::byte DummyBuffer {};
   alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
+  ThreadLocalBounceLease BounceLease {};
   std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer,
-                                           Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
+                                           BounceLease, Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -453,8 +526,9 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   std::byte DummyBuffer {};
   alignas(4096) std::byte StackBuffer[FEX::HLE::kGuestIOStackBounceSize];
   BounceBuffer AllocatedBuffer {nullptr};
+  ThreadLocalBounceLease BounceLease {};
   std::byte* Buffer = AllocateBounceBuffer(Amount, Address, ReadFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer,
-                                           Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
+                                           BounceLease, Classification.HasDirectIO ? &Classification.IsDirectIO : nullptr);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -555,8 +629,9 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
 
   std::byte DummyBuffer {};
   BounceBuffer AllocatedBuffer {nullptr};
+  ThreadLocalBounceLease BounceLease {};
   std::byte* Buffer = AllocateBounceBuffer(Amount, Address, WriteFD, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer,
-                                           HasKnownDirectIO ? &KnownDirectIO : nullptr);
+                                           BounceLease, HasKnownDirectIO ? &KnownDirectIO : nullptr);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }
@@ -689,7 +764,9 @@ uint64_t GuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t 
 
   std::byte DummyBuffer {};
   BounceBuffer AllocatedBuffer {nullptr};
-  std::byte* Buffer = AllocateBounceBuffer(Amount, Address, StableDescriptor, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer);
+  ThreadLocalBounceLease BounceLease {};
+  std::byte* Buffer =
+    AllocateBounceBuffer(Amount, Address, StableDescriptor, &DummyBuffer, StackBuffer, sizeof(StackBuffer), AllocatedBuffer, BounceLease);
   if (!Buffer) {
     return ErrorResult(ENOMEM);
   }

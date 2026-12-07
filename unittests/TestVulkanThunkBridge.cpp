@@ -5160,5 +5160,85 @@ int main() {
     fex_vkDestroyInstance(inst, nullptr);
   }
 
+  // Native host dirty-page sync contract: fex_vkMapMemory host_ptr is updated in-place by
+  // fex_vkUploadMappedRange across 64 KiB chunks / 4 KiB pages, and clean pages are skipped.
+  {
+    MockVkGpuState mock{};
+    FexGpuHostDispatch dispatch{
+        .context_create = &MockCreate,
+        .context_destroy = &MockDestroy,
+        .submit = &MockSubmit,
+        .userdata = &mock,
+    };
+    fex_gpu_set_host_dispatch(&dispatch);
+
+    VkInstance inst = nullptr;
+    CHECK(fex_vkCreateInstance(nullptr, nullptr, &inst) == VK_SUCCESS);
+    uint32_t pd_cnt = 1;
+    VkPhysicalDevice phys = nullptr;
+    CHECK(fex_vkEnumeratePhysicalDevices(inst, &pd_cnt, &phys) == VK_SUCCESS);
+    VkDevice dev = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev) == VK_SUCCESS);
+    VkQueue q = nullptr;
+    fex_vkGetDeviceQueue(dev, 0u, 0u, &q);
+
+    constexpr VkDeviceSize kMapOffset = 4096u;
+    constexpr VkDeviceSize kMapSize = 70000u; // spans > 64 KiB chunk + partial tail page
+    constexpr VkDeviceSize kTotalSize = kMapOffset + kMapSize;
+
+    VkBufferCreateInfo bci{};
+    bci.sType = 12;
+    bci.size = kTotalSize;
+    bci.usage = 0x1u;
+    VkBuffer buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf) == VK_SUCCESS);
+
+    VkMemoryAllocateInfo mai{};
+    mai.sType = 5;
+    mai.allocationSize = kTotalSize;
+    mai.memoryTypeIndex = 0u;
+    VkDeviceMemory mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &mai, nullptr, &mem) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, buf, mem, 0u) == VK_SUCCESS);
+
+    void* host_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev, mem, kMapOffset, kMapSize, 0u, &host_ptr) == VK_SUCCESS);
+    CHECK(host_ptr != nullptr);
+    const auto* host_bytes = static_cast<const uint8_t*>(host_ptr);
+
+    std::vector<uint8_t> guest_buf(kMapSize, 0u);
+    // Clean diff: no bytes differ from host_ptr.
+    CHECK(std::memcmp(guest_buf.data(), host_bytes, kMapSize) == 0);
+
+    // Dirty two contiguous pages [0, 8192) in chunk 0 and the trailing partial page in chunk 1.
+    guest_buf[123u] = 0x11u;
+    guest_buf[4096u + 55u] = 0x22u;
+    guest_buf[65536u + 100u] = 0x33u;
+
+    mock.decoded.clear();
+    CHECK(fex_vkUploadMappedRange(dev, mem, kMapOffset, 8192u, guest_buf.data()) == VK_SUCCESS);
+    CHECK(fex_vkUploadMappedRange(dev, mem, kMapOffset + 65536u, kMapSize - 65536u,
+                                  guest_buf.data() + 65536u) == VK_SUCCESS);
+    CHECK(host_bytes[123u] == 0x11u);
+    CHECK(host_bytes[4096u + 55u] == 0x22u);
+    CHECK(host_bytes[65536u + 100u] == 0x33u);
+    CHECK(std::memcmp(guest_buf.data(), host_bytes, kMapSize) == 0);
+
+    CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+    uint32_t upload_pkts = 0;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_UPLOAD_STAGING) {
+        ++upload_pkts;
+      }
+    }
+    CHECK(upload_pkts == 2u);
+
+    fex_vkUnmapMemory(dev, mem);
+    fex_vkFreeMemory(dev, mem, nullptr);
+    fex_vkDestroyBuffer(dev, buf, nullptr);
+    fex_vkDestroyDevice(dev, nullptr);
+    fex_vkDestroyInstance(inst, nullptr);
+  }
+
   return 0;
 }

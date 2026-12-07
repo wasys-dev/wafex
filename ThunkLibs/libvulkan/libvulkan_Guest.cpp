@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "VulkanBridgeRuntime.h"
-#include "VulkanDirtyPageDiff.h"
 #include "VulkanGuestMapAlloc.h"
 #include "common/Guest.h"
 
@@ -28,7 +27,6 @@ struct GuestMapEntry {
   VkDeviceSize offset;
   VkDeviceSize size;
   void* ptr;
-  void* shadow;
   size_t mmap_len;
   bool used_mmap;
   GuestMapEntry* next;
@@ -72,56 +70,6 @@ bool VkDebugEnabled() {
     __atomic_store_n(&enabled, val, __ATOMIC_RELEASE);
   }
   return val != 0;
-}
-
-void FlushAllGuestMaps() {
-  uint32_t map_count = 0;
-  uint32_t dirty_pages = 0;
-  uint32_t upload_calls = 0;
-  uint64_t uploaded_bytes = 0;
-  uint64_t total_bytes = 0;
-  pthread_mutex_lock(&g_guest_map_mutex);
-  for (GuestMapEntry* it = g_guest_maps; it != nullptr; it = it->next) {
-    if (it->size > 0 && it->ptr != nullptr) {
-      ++map_count;
-      total_bytes += static_cast<uint64_t>(it->size);
-      if (it->shadow != nullptr) {
-        uint32_t entry_dirty_pages = 0;
-        uint32_t entry_upload_calls = 0;
-        uploaded_bytes += FlushDirtyPageRuns4K(
-            static_cast<const uint8_t*>(it->ptr),
-            static_cast<uint8_t*>(it->shadow),
-            static_cast<size_t>(it->size),
-            [&](size_t run_off, size_t run_sz) -> bool {
-              return fex_vkUploadMappedRange(
-                         it->device, it->memory,
-                         it->offset + static_cast<VkDeviceSize>(run_off),
-                         static_cast<VkDeviceSize>(run_sz),
-                         static_cast<const uint8_t*>(it->ptr) + run_off) == VK_SUCCESS;
-            },
-            &entry_dirty_pages,
-            &entry_upload_calls);
-        dirty_pages += entry_dirty_pages;
-        upload_calls += entry_upload_calls;
-      } else {
-        ++upload_calls;
-        uploaded_bytes += static_cast<uint64_t>(it->size);
-        (void)fex_vkUploadMappedRange(it->device, it->memory, it->offset, it->size, it->ptr);
-      }
-    }
-  }
-  pthread_mutex_unlock(&g_guest_map_mutex);
-  if (VkDebugEnabled()) {
-    static uint32_t flush_count = 0;
-    if (flush_count < 8u) {
-      ++flush_count;
-      fprintf(stderr,
-              "[fex-vk] FlushAllGuestMaps #%u maps=%u dirtyPages=%u uploadCalls=%u uploadedBytes=%llu totalBytes=%llu\n",
-              flush_count, map_count, dirty_pages, upload_calls,
-              static_cast<unsigned long long>(uploaded_bytes),
-              static_cast<unsigned long long>(total_bytes));
-    }
-  }
 }
 
 } // namespace
@@ -234,13 +182,9 @@ VkResult vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize 
   size_t mmap_len = 0;
   bool used_mmap = false;
   void* guest_buf = AllocGuestVkMapBuffer(alloc_bytes, &mmap_len, &used_mmap);
-  const size_t shadow_len = AlignGuestVkMapLen(alloc_bytes);
-  void* shadow_raw = mmap(nullptr, shadow_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  void* shadow = (shadow_raw == MAP_FAILED) ? nullptr : shadow_raw;
   GuestMapEntry* node = static_cast<GuestMapEntry*>(calloc(1, sizeof(GuestMapEntry)));
-  if (!guest_buf || !shadow || !node) {
+  if (!guest_buf || !node) {
     FreeGuestVkMapBuffer(guest_buf, mmap_len, used_mmap);
-    FreeGuestVkMapBuffer(shadow, shadow_len, true);
     free(node);
     return VK_ERROR_OUT_OF_HOST_MEMORY;
   }
@@ -248,17 +192,14 @@ VkResult vkMapMemory(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize 
   const VkResult rc = fex_vkMapMemory(a, b, c, map_size, e, &host_inout);
   if (rc != VK_SUCCESS) {
     FreeGuestVkMapBuffer(guest_buf, mmap_len, used_mmap);
-    FreeGuestVkMapBuffer(shadow, shadow_len, true);
     free(node);
     return rc;
   }
-  memcpy(shadow, guest_buf, alloc_bytes);
   node->device = a;
   node->memory = b;
   node->offset = c;
   node->size = map_size;
   node->ptr = guest_buf;
-  node->shadow = shadow;
   node->mmap_len = mmap_len;
   node->used_mmap = used_mmap;
   if (VkDebugEnabled()) {
@@ -292,29 +233,11 @@ void vkUnmapMemory(VkDevice a, VkDeviceMemory b) {
     prev = &(*prev)->next;
   }
   pthread_mutex_unlock(&g_guest_map_mutex);
+  fex_vkUnmapMemory(a, b);
   if (found) {
-    if (found->size > 0 && found->ptr) {
-      if (found->shadow) {
-        (void)FlushDirtyPageRuns4K(
-            static_cast<const uint8_t*>(found->ptr),
-            static_cast<uint8_t*>(found->shadow),
-            static_cast<size_t>(found->size),
-            [&](size_t run_off, size_t run_sz) -> bool {
-              return fex_vkUploadMappedRange(
-                         a, b,
-                         found->offset + static_cast<VkDeviceSize>(run_off),
-                         static_cast<VkDeviceSize>(run_sz),
-                         static_cast<const uint8_t*>(found->ptr) + run_off) == VK_SUCCESS;
-            });
-      } else {
-        (void)fex_vkUploadMappedRange(a, b, found->offset, found->size, found->ptr);
-      }
-    }
-    FreeGuestVkMapBuffer(found->shadow, found->mmap_len, true);
     FreeGuestVkMapBuffer(found->ptr, found->mmap_len, found->used_mmap);
     free(found);
   }
-  fex_vkUnmapMemory(a, b);
 }
 
 struct FexVkMemoryMapInfoKHR {
@@ -349,52 +272,7 @@ VkResult vkUnmapMemory2KHR(VkDevice a, const FexVkMemoryUnmapInfoKHR* b) {
 }
 
 VkResult vkFlushMappedMemoryRanges(VkDevice a, uint32_t b, const VkMappedMemoryRange* c) {
-  if (b > 0 && !c) {
-    return VK_ERROR_INITIALIZATION_FAILED;
-  }
-  for (uint32_t i = 0; i < b; ++i) {
-    const VkMappedMemoryRange r = c[i];
-    void* mapped_ptr = nullptr;
-    void* mapped_shadow = nullptr;
-    VkDeviceSize mapped_off = 0;
-    VkDeviceSize mapped_sz = 0;
-    bool found = false;
-    pthread_mutex_lock(&g_guest_map_mutex);
-    for (GuestMapEntry* it = g_guest_maps; it != nullptr; it = it->next) {
-      if (it->memory == r.memory) {
-        mapped_ptr = it->ptr;
-        mapped_shadow = it->shadow;
-        mapped_off = it->offset;
-        mapped_sz = it->size;
-        found = true;
-        break;
-      }
-    }
-    pthread_mutex_unlock(&g_guest_map_mutex);
-    if (!found || !mapped_ptr || r.offset < mapped_off) {
-      continue;
-    }
-    const VkDeviceSize rel_off = r.offset - mapped_off;
-    if (rel_off >= mapped_sz) {
-      continue;
-    }
-    const VkDeviceSize avail = mapped_sz - rel_off;
-    const VkDeviceSize upload_sz = (r.size == VK_WHOLE_SIZE) ? avail : (r.size < avail ? r.size : avail);
-    if (upload_sz > 0) {
-      const VkResult rc = fex_vkUploadMappedRange(
-          a, r.memory, r.offset, upload_sz,
-          static_cast<const uint8_t*>(mapped_ptr) + rel_off);
-      if (rc != VK_SUCCESS) {
-        return rc;
-      }
-      if (mapped_shadow) {
-        memcpy(static_cast<uint8_t*>(mapped_shadow) + rel_off,
-               static_cast<const uint8_t*>(mapped_ptr) + rel_off,
-               static_cast<size_t>(upload_sz));
-      }
-    }
-  }
-  return VK_SUCCESS;
+  return fex_vkFlushMappedMemoryRanges(a, b, c);
 }
 VkResult vkBindBufferMemory(VkDevice a, VkBuffer b, VkDeviceMemory c, VkDeviceSize d) { return fex_vkBindBufferMemory(a, b, c, d); }
 VkResult vkCreateDescriptorSetLayout(VkDevice a, const VkDescriptorSetLayoutCreateInfo* b, const void* c, VkDescriptorSetLayout* d) { return fex_vkCreateDescriptorSetLayout(a, b, c, d); }
@@ -427,7 +305,6 @@ VkResult vkQueueSubmit(VkQueue a, uint32_t b, const VkSubmitInfo* c, VkFence d) 
       fprintf(stderr, "[fex-vk] vkQueueSubmit #%u submitCount=%u\n", submit_count, b);
     }
   }
-  FlushAllGuestMaps();
   return fex_vkQueueSubmit(a, b, c, d);
 }
 VkResult vkQueueWaitIdle(VkQueue a) {
@@ -586,7 +463,6 @@ void vkFreeMemory(VkDevice a, VkDeviceMemory b, const void* c) {
     if ((*map_prev)->memory == b) {
       GuestMapEntry* dead_map = *map_prev;
       *map_prev = dead_map->next;
-      FreeGuestVkMapBuffer(dead_map->shadow, dead_map->mmap_len, true);
       FreeGuestVkMapBuffer(dead_map->ptr, dead_map->mmap_len, dead_map->used_mmap);
       free(dead_map);
     } else {
@@ -934,7 +810,6 @@ VkResult vkQueueSubmit2(VkQueue a, uint32_t b, const VkSubmitInfo2* c, VkFence d
       fprintf(stderr, "[fex-vk] vkQueueSubmit2 #%u submitCount=%u\n", submit2_count, b);
     }
   }
-  FlushAllGuestMaps();
   return fex_vkQueueSubmit2(a, b, c, d);
 }
 VkResult vkQueueSubmit2KHR(VkQueue a, uint32_t b, const VkSubmitInfo2* c, VkFence d) {
@@ -945,7 +820,6 @@ VkResult vkQueueSubmit2KHR(VkQueue a, uint32_t b, const VkSubmitInfo2* c, VkFenc
       fprintf(stderr, "[fex-vk] vkQueueSubmit2KHR #%u submitCount=%u\n", submit2khr_count, b);
     }
   }
-  FlushAllGuestMaps();
   return fex_vkQueueSubmit2(a, b, c, d);
 }
 VkResult vkCreateRenderPass2(VkDevice a, const VkRenderPassCreateInfo2* b, const void* c,
@@ -1543,7 +1417,6 @@ VkResult vkInvalidateMappedMemoryRanges(VkDevice a, uint32_t b, const void* c) {
   for (uint32_t i = 0; i < b; ++i) {
     const VkMappedMemoryRange r = ranges[i];
     void* mapped_ptr = nullptr;
-    void* mapped_shadow = nullptr;
     VkDeviceSize mapped_off = 0;
     VkDeviceSize mapped_sz = 0;
     bool found = false;
@@ -1551,7 +1424,6 @@ VkResult vkInvalidateMappedMemoryRanges(VkDevice a, uint32_t b, const void* c) {
     for (GuestMapEntry* it = g_guest_maps; it != nullptr; it = it->next) {
       if (it->memory == r.memory) {
         mapped_ptr = it->ptr;
-        mapped_shadow = it->shadow;
         mapped_off = it->offset;
         mapped_sz = it->size;
         found = true;
@@ -1573,9 +1445,6 @@ VkResult vkInvalidateMappedMemoryRanges(VkDevice a, uint32_t b, const void* c) {
       const VkResult rc = fex_vkMapMemory(a, r.memory, r.offset, sync_sz, 0x80000000u, &guest_dst);
       if (rc != VK_SUCCESS) {
         return rc;
-      }
-      if (mapped_shadow) {
-        memcpy(static_cast<uint8_t*>(mapped_shadow) + rel_off, guest_dst, static_cast<size_t>(sync_sz));
       }
     }
   }
