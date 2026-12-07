@@ -9,6 +9,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, TypeVar
@@ -6908,7 +6909,16 @@ def _validate_and_write_json_out(json_out: Path | None, input_paths: list[Path],
         if resolved_out == inp.resolve():
             raise ValueError(f"--json-out must not point to input file: {inp}")
     json_out.parent.mkdir(parents=True, exist_ok=True)
-    json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    payload_text = json.dumps(payload, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{json_out.name}.tmp.", dir=str(json_out.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload_text)
+        os.replace(tmp_path, json_out)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _load_report_or_json(path: str | Path) -> dict[str, Any]:

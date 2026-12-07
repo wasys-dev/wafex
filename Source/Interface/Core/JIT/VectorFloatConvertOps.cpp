@@ -119,11 +119,9 @@ namespace {
     Function.LocalGet(WasmMemoryVectorLocal);
     Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract half-conversion result bits");
     Function.LocalSet(WasmScratchLocal0);
+    Function.LocalGet(WasmArithmeticResultLocal);
     Function.LocalGet(WasmMemoryVectorLocal);
     Require(Function.I64x2ExtractLane(1), "Wasm64 could not extract half-conversion flags");
-    Function.LocalSet(WasmForeignGenerationLocal);
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Function.LocalGet(WasmForeignGenerationLocal);
     Function.I64Or();
     Function.LocalSet(WasmArithmeticResultLocal);
   }
@@ -312,16 +310,16 @@ namespace {
   }
 
   void EmitLoadPackedMXCSRControl(CodeEmitter::FunctionEmitter& Function) {
-    // Pack RC in bits 0..1, DAZ in bit 2, and FTZ in bit 3.
+    // Pack RC in bits 0..1, DAZ in bit 2, and FTZ in bit 3 from a single MXCSR load.
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR controls for packed f64-to-f32 conversion");
+    Function.LocalTee(WasmScratchLocal1);
     Function.I64Const(13);
     Function.I64ShrU();
     Function.I64Const(3);
     Function.I64And();
 
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR DAZ for packed f64-to-f32 conversion");
+    Function.LocalGet(WasmScratchLocal1);
     Function.I64Const(6);
     Function.I64ShrU();
     Function.I64Const(1);
@@ -330,8 +328,7 @@ namespace {
     Function.I64Shl();
     Function.I64Or();
 
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR FTZ for packed f64-to-f32 conversion");
+    Function.LocalGet(WasmScratchLocal1);
     Function.I64Const(15);
     Function.I64ShrU();
     Function.I64Const(1);

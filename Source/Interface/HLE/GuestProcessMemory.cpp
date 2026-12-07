@@ -91,6 +91,38 @@ int ReadGuestIovecs(uint64_t GuestIov, uint64_t Count, GuestIOVectorEntry* Entri
     return EFAULT;
   }
 
+  if (Count <= FastIovCount) {
+    std::array<GuestIOVectorEntry, FastIovCount> Batch64;
+    if (IovWordSize == sizeof(uint64_t)) {
+      if (FEXWasmCopyFromUser(Batch64.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestIov)),
+                              static_cast<size_t>(DescriptorBytes)) == 0) {
+        for (uint64_t Index = 0; Index < Count; ++Index) {
+          if (std::bit_cast<int64_t>(Batch64[Index].Length) < 0) {
+            return EINVAL;
+          }
+          Entries[Index] = Batch64[Index];
+        }
+        return 0;
+      }
+    } else {
+      struct GuestIOVec32 {
+        uint32_t Base;
+        uint32_t Length;
+      };
+      std::array<GuestIOVec32, FastIovCount> Batch32;
+      if (FEXWasmCopyFromUser(Batch32.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestIov)),
+                              static_cast<size_t>(DescriptorBytes)) == 0) {
+        for (uint64_t Index = 0; Index < Count; ++Index) {
+          if (std::bit_cast<int32_t>(Batch32[Index].Length) < 0) {
+            return EINVAL;
+          }
+          Entries[Index] = {Batch32[Index].Base, Batch32[Index].Length};
+        }
+        return 0;
+      }
+    }
+  }
+
   for (uint64_t Index = 0; Index < Count; ++Index) {
     const uint64_t Descriptor = GuestIov + Index * IovEntrySize;
     uint64_t RawLength {};
