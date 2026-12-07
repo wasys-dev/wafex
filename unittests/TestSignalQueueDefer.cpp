@@ -576,6 +576,26 @@ int main() {
       Ok &= Expect(SignalTLSSrc.find("errno = 0;\n  void* Mapping = FEXCore::Allocator::mmap") != std::string::npos &&
                      SignalTLSSrc.find("errno = 0;\n  if (::sigaltstack") != std::string::npos,
                    "SignalTLS clears errno before mmap and sigaltstack");
+
+      // 22. GuestThreadTID / SignalTLS / GuestFork enforce single-owner TLS teardown invariants.
+      const std::string ThreadTidSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestThreadTID.cpp");
+      Ok &= Expect(ThreadTidSrc.find("ThreadObject->WasmExiting.store(true, std::memory_order_release)") != std::string::npos &&
+                     ThreadTidSrc.find("FEXCore::CPU::FEXWasmUntrackActiveThread()") != std::string::npos &&
+                     ThreadTidSrc.find("->UninstallTLSState(") == std::string::npos &&
+                     ThreadTidSrc.find(".UninstallTLSState(") == std::string::npos,
+                   "GuestThreadTID::TryPrepareWasmThreadExit never calls UninstallTLSState directly");
+
+      Ok &= Expect(SignalTLSSrc.find("Thread->SignalInfo.AltStackPtr == nullptr || Thread->SignalInfo.Delegator != this") != std::string::npos &&
+                     SignalTLSSrc.find("Thread->SignalInfo.AltStackPtr = nullptr;\n  Thread->SignalInfo.Delegator = nullptr;") != std::string::npos,
+                   "SignalTLS::UninstallTLSState guards double-uninstall and clears AltStackPtr/Delegator");
+
+      const std::string GuestForkSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestFork.cpp");
+      const std::size_t RegPos = GuestForkSrc.find("Handler->RegisterTLSState(Child);");
+      const std::size_t UninstPos = GuestForkSrc.find("Handler->UninstallTLSState(Child);");
+      const std::size_t DestroyPos = GuestForkSrc.find("Handler->TM.DestroyThread(Child);");
+      Ok &= Expect(RegPos != std::string::npos && UninstPos != std::string::npos && DestroyPos != std::string::npos &&
+                     RegPos < UninstPos && UninstPos < DestroyPos,
+                   "GuestFork pairs RegisterTLSState -> UninstallTLSState -> DestroyThread");
     }
   }
 
