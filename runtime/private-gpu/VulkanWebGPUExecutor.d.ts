@@ -74,12 +74,14 @@ export function createVulkanWebGPUExecutor(options?: {
   persistentCache?: unknown;
   onPresent?: (ev: { swapchainId: number; imageIndex: number; dispHandle?: number; width?: number; height?: number }) => void;
   debugTrace?: boolean;
+  onTrace?: (entry: unknown) => void;
 }): {
   state: unknown;
   wgslCache: Map<string, string>;
   ready: Promise<number>;
   shaderCompiler: "naga" | "builtin";
   executeBatch(commands: Array<Record<string, unknown>>): void;
+  readBuffer(bufferId: number, offset?: number | bigint, size?: number | bigint): Promise<Uint8Array | null>;
   getStats(): VulkanWebGPUExecutorStats;
   destroy(): void;
 };

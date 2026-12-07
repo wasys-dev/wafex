@@ -110,6 +110,13 @@ export function createGpuImports(options?: {
       ): number;
       context_destroy(ctxHandle: number): number;
       submit(ctxHandle: number, writeOffset: number, flags: number): number;
+      buffer_readback(
+        ctxHandle: number,
+        bufferId: number,
+        offset: bigint,
+        dstPtr: bigint,
+        sizeBytes: number,
+      ): number;
     };
   };
   backend: unknown;
