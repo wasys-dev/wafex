@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <mutex>
 #include <unordered_map>
 
 struct _XGC {
@@ -41,6 +42,7 @@ struct Display {
   wl_keyboard* keyboard = nullptr;
   wl_pointer* pointer = nullptr;
 
+  std::mutex mutex;
   Window next_window_id = 1;
   Window active_window = 0;
   std::unordered_map<Window, X11WindowState*> windows;
@@ -176,15 +178,18 @@ int fex_XCloseDisplay(Display* display) {
   if (!display) {
     return 0;
   }
-  for (auto& [id, win] : display->windows) {
-    (void)id;
-    if (win->buffer) fex_wl_buffer_destroy(win->buffer);
-    if (win->pool) fex_wl_shm_pool_destroy(win->pool);
-    if (win->surface) fex_wl_surface_destroy(win->surface);
-    delete win;
+  {
+    std::lock_guard<std::mutex> lock(display->mutex);
+    for (auto& [id, win] : display->windows) {
+      (void)id;
+      if (win->buffer) fex_wl_buffer_destroy(win->buffer);
+      if (win->pool) fex_wl_shm_pool_destroy(win->pool);
+      if (win->surface) fex_wl_surface_destroy(win->surface);
+      delete win;
+    }
+    display->windows.clear();
+    fex_wl_display_disconnect(display->wl);
   }
-  display->windows.clear();
-  fex_wl_display_disconnect(display->wl);
   delete display;
   return 0;
 }
@@ -209,6 +214,7 @@ Window fex_XCreateSimpleWindow(Display* display, Window parent, int x, int y,
           static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
     return 0;
   }
+  std::lock_guard<std::mutex> lock(display->mutex);
   wl_surface* surf = fex_wl_compositor_create_surface(display->compositor);
   if (!surf) {
     return 0;
@@ -264,6 +270,7 @@ int fex_XDestroyWindow(Display* display, Window w) {
   if (!display) {
     return 0;
   }
+  std::lock_guard<std::mutex> lock(display->mutex);
   auto it = display->windows.find(w);
   if (it == display->windows.end()) {
     return 0;
@@ -282,6 +289,7 @@ int fex_XDestroyWindow(Display* display, Window w) {
 
 int fex_XMapWindow(Display* display, Window w) {
   if (!display) return 0;
+  std::lock_guard<std::mutex> lock(display->mutex);
   auto it = display->windows.find(w);
   if (it == display->windows.end()) return 0;
   auto* win = it->second;
@@ -318,6 +326,7 @@ int fex_XMapWindow(Display* display, Window w) {
 
 int fex_XStoreName(Display* display, Window w, const char* window_name) {
   if (!display || !window_name) return 0;
+  std::lock_guard<std::mutex> lock(display->mutex);
   auto it = display->windows.find(w);
   if (it == display->windows.end() || !it->second->toplevel) return 0;
   fex_xdg_toplevel_set_title(it->second->toplevel, window_name);
@@ -350,6 +359,7 @@ int fex_XPutImage(Display* display, Drawable d, GC gc, XImage* image,
                   unsigned int width, unsigned int height) {
   (void)gc;
   if (!display || !image || !image->data) return 0;
+  std::lock_guard<std::mutex> lock(display->mutex);
   auto it = display->windows.find(d);
   if (it == display->windows.end()) return 0;
   auto* win = it->second;
@@ -403,6 +413,7 @@ int fex_XPutImage(Display* display, Drawable d, GC gc, XImage* image,
 
 int fex_XFlush(Display* display) {
   if (!display) return 0;
+  std::lock_guard<std::mutex> lock(display->mutex);
   for (auto& [id, win] : display->windows) {
     (void)id;
     if (win->dirty) {
@@ -418,6 +429,7 @@ int fex_XFlush(Display* display) {
 
 int fex_XPending(Display* display) {
   if (!display) return 0;
+  std::lock_guard<std::mutex> lock(display->mutex);
   if (display->events.empty()) {
     fex_wl_display_dispatch(display->wl);
   }
@@ -426,6 +438,7 @@ int fex_XPending(Display* display) {
 
 int fex_XNextEvent(Display* display, XEvent* event_return) {
   if (!display || !event_return) return -1;
+  std::lock_guard<std::mutex> lock(display->mutex);
   if (display->events.empty()) {
     fex_wl_display_dispatch(display->wl);
   }
@@ -469,6 +482,7 @@ int fex_XFillRectangle(Display* display, Drawable d, GC gc, int x, int y,
           static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
     return 0;
   }
+  std::lock_guard<std::mutex> lock(display->mutex);
   auto it = display->windows.find(d);
   if (it == display->windows.end()) {
     return 0;
@@ -509,6 +523,7 @@ int fex_XResizeWindow(Display* display, Window w, unsigned int width, unsigned i
           static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
     return 0;
   }
+  std::lock_guard<std::mutex> lock(display->mutex);
   auto it = display->windows.find(w);
   if (it == display->windows.end()) {
     return 0;
@@ -609,7 +624,11 @@ int fex_XParseGeometry(const char* parsestring, int* x_return, int* y_return,
     }
     unsigned int val = 0;
     while (*s >= '0' && *s <= '9') {
-      val = val * 10u + static_cast<unsigned int>(*s - '0');
+      const unsigned int digit = static_cast<unsigned int>(*s - '0');
+      if (val > (std::numeric_limits<unsigned int>::max() - digit) / 10u) {
+        return false;
+      }
+      val = val * 10u + digit;
       ++s;
     }
     out = val;
