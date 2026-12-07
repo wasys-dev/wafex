@@ -93,7 +93,14 @@ def main():
                 command.append("--snapshot-first-disk")
             command.extend([kernel, initramfs])
             if disk_mode == "data-ext4":
-                work = Path(cleanup.enter_context(TemporaryDirectory(prefix="fex-wasm-bundle-", dir="/tmp")))
+                env_tmpdir = (os.environ.get("TMPDIR") or "").strip()
+                if env_tmpdir:
+                    Path(env_tmpdir).mkdir(parents=True, exist_ok=True)
+                work = Path(
+                    cleanup.enter_context(
+                        TemporaryDirectory(prefix="fex-wasm-bundle-", dir=env_tmpdir or None)
+                    )
+                )
                 writable = work / "data-ext4.img"
                 shutil.copyfile(disk, writable)
                 disk = writable
