@@ -184,6 +184,10 @@ namespace {
     uint64_t ContinueCount = 0;
     uint64_t SampleLastMs = TraceSpin ? GetSpinTraceMonotonicMs() : 0;
     uint64_t PrevRIP = 0;
+    uint64_t Last32BitRIP = 0;
+    uint64_t LastLow32RIP = 0;
+    uint64_t SysHist[4] {0, 0, 0, 0};
+    uint32_t SysHistIdx = 0;
     uint32_t SpinReports = 0;
     uint32_t SysSpinReports = 0;
     uint32_t SampleReports = 0;
@@ -232,6 +236,12 @@ namespace {
       const uint64_t CurrentRIP =
         FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, CTX->Config.Is64BitMode, Frame->State.rip);
       Frame->State.rip = CurrentRIP;
+      if (TraceSpin && !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode)) {
+        Last32BitRIP = CurrentRIP;
+        if (CurrentRIP < 0x70000000ull) {
+          LastLow32RIP = CurrentRIP;
+        }
+      }
       auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP);
       if (!Handle.has_value()) {
         uint8_t GuestBytes[16] {};
@@ -343,15 +353,27 @@ namespace {
             uint64_t ModOff = 0;
             FEX::HLE::ResolveGuestRIPMappingOrUnknown(
               Frame, Frame->State.rip, ModName, sizeof(ModName), &ModOff);
+            char Mod32Name[64] {"none"};
+            uint64_t Mod32Off = 0;
+            if (Last32BitRIP != 0) {
+              FEX::HLE::ResolveGuestRIPMappingOrUnknown(
+                Frame, Last32BitRIP, Mod32Name, sizeof(Mod32Name), &Mod32Off);
+            }
+            char App32Name[64] {"none"};
+            uint64_t App32Off = 0;
+            if (LastLow32RIP != 0) {
+              FEX::HLE::ResolveGuestRIPMappingOrUnknown(
+                Frame, LastLow32RIP, App32Name, sizeof(App32Name), &App32Off);
+            }
             const uint64_t RawSys = Frame->State.gregs[FEXCore::X86State::REG_RAX];
             const bool SampleIs64Bit =
               FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
             const uint64_t SysNum =
               SampleIs64Bit ? RawSys : static_cast<uint32_t>(RawSys);
-            char Buf[320];
+            char Buf[512];
             const int Len = std::snprintf(
               Buf, sizeof(Buf),
-              "[fex-sample] tid=%ld dt_ms=%llu steps=%llu cont=%llu sys_cnt=%llu reason=%llu sys=%llu rip=0x%llx prev=0x%llx rsp=0x%llx mod=%s+0x%llx\n",
+              "[fex-sample] tid=%ld dt_ms=%llu steps=%llu cont=%llu sys_cnt=%llu reason=%llu sys=%llu rip=0x%llx prev=0x%llx rsp=0x%llx mod=%s+0x%llx rip32=0x%llx mod32=%s+0x%llx app32=0x%llx appmod=%s+0x%llx sys_hist=%llu,%llu,%llu,%llu\n",
               GetSpinTraceTid(), static_cast<unsigned long long>(DtMs),
               static_cast<unsigned long long>(StepCount),
               static_cast<unsigned long long>(ContinueCount),
@@ -361,7 +383,15 @@ namespace {
               static_cast<unsigned long long>(Frame->State.rip),
               static_cast<unsigned long long>(PrevRIP),
               static_cast<unsigned long long>(Frame->State.gregs[FEXCore::X86State::REG_RSP]),
-              ModName, static_cast<unsigned long long>(ModOff));
+              ModName, static_cast<unsigned long long>(ModOff),
+              static_cast<unsigned long long>(Last32BitRIP),
+              Mod32Name, static_cast<unsigned long long>(Mod32Off),
+              static_cast<unsigned long long>(LastLow32RIP),
+              App32Name, static_cast<unsigned long long>(App32Off),
+              static_cast<unsigned long long>(SysHist[(SysHistIdx - 4u) & 3u]),
+              static_cast<unsigned long long>(SysHist[(SysHistIdx - 3u) & 3u]),
+              static_cast<unsigned long long>(SysHist[(SysHistIdx - 2u) & 3u]),
+              static_cast<unsigned long long>(SysHist[(SysHistIdx - 1u) & 3u]));
             WriteSpinTraceLine(Buf, Len);
           }
         }
@@ -375,6 +405,8 @@ namespace {
         const uint64_t SyscallNumber =
           Is64BitMode ? RawSyscallNumber : static_cast<uint32_t>(RawSyscallNumber);
         if (TraceSpin) {
+          SysHist[SysHistIdx & 3u] = SyscallNumber;
+          ++SysHistIdx;
           if ((SyscallCount == 50000 || SyscallCount == 250000 || SyscallCount == 1000000) && SysSpinReports < 4) {
             ++SysSpinReports;
             char Buf[256];
