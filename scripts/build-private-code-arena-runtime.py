@@ -2618,9 +2618,12 @@ def patch_compiled_index_js(index_text):
                                                             const pDec = typeof TextDecoder === "function" ? new TextDecoder() : null;
                                                             const decStr = (s, l) => {
                                                                 if (l === 0) return "";
-                                                                if (pDec) return pDec.decode(pU8.slice(s, s + l));
                                                                 let out = "";
-                                                                for (let j = 0; j < l; j++) out += String.fromCharCode(pU8[s + j]);
+                                                                for (let j = 0; j < l; j++) {
+                                                                    const c = pU8[s + j];
+                                                                    if (c >= 0x80 && pDec) return pDec.decode(pU8.slice(s, s + l));
+                                                                    out += String.fromCharCode(c);
+                                                                }
                                                                 return out;
                                                             };
                                                             let pOff = 16;

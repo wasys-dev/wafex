@@ -131,8 +131,11 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     if (!Manager.ResolveFunction(*Cached).has_value()) {
       ERROR_AND_DIE_FMT("Cached Wasm code handle is not callable");
     }
+    if (!SingleStep) {
+      return Cached;
+    }
     const auto StepBlock = Runtime->SingleStepBlocks.find(CacheKey);
-    if (!SingleStep || (StepBlock != Runtime->SingleStepBlocks.end() && StepBlock->second == Cached->Id())) {
+    if (StepBlock != Runtime->SingleStepBlocks.end() && StepBlock->second == Cached->Id()) {
       return Cached;
     }
   }

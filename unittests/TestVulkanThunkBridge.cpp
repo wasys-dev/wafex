@@ -4582,5 +4582,80 @@ int main() {
     fex_vkDestroyInstance(conc_inst, nullptr);
   }
 
+  // Wave 360: Repeated fex_vkUploadMappedRange across multiple bound buffers reuses scratch runs cleanly.
+  {
+    fex::vk::ResetVulkanBridgeForTesting();
+    MockVkGpuState upload_mock{};
+    FexGpuHostDispatch upload_dispatch{
+        .context_create = &MockCreate,
+        .context_destroy = &MockDestroy,
+        .submit = &MockSubmit,
+        .userdata = &upload_mock,
+    };
+    fex_gpu_set_host_dispatch(&upload_dispatch);
+
+    VkInstance inst = nullptr;
+    CHECK(fex_vkCreateInstance(nullptr, nullptr, &inst) == VK_SUCCESS);
+    uint32_t pd_cnt = 1u;
+    VkPhysicalDevice phys = nullptr;
+    CHECK(fex_vkEnumeratePhysicalDevices(inst, &pd_cnt, &phys) == VK_SUCCESS);
+    VkDevice dev = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev) == VK_SUCCESS);
+
+    VkMemoryAllocateInfo mai{};
+    mai.allocationSize = 16384u;
+    VkDeviceMemory mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &mai, nullptr, &mem) == VK_SUCCESS);
+
+    VkBufferCreateInfo bci{};
+    bci.size = 4096u;
+    bci.usage = 0x1u;
+    VkBuffer buf0 = nullptr;
+    VkBuffer buf1 = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf0) == VK_SUCCESS);
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf1) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, buf0, mem, 0u) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, buf1, mem, 8192u) == VK_SUCCESS);
+
+    std::vector<uint8_t> src0(16384u, 0u);
+    src0[100u] = 0x5Au;
+    src0[8192u + 200u] = 0xA5u;
+    CHECK(fex_vkUploadMappedRange(dev, mem, 0u, src0.size(), src0.data()) == VK_SUCCESS);
+
+    // Second upload with no changes must enqueue 0 new uploads.
+    VkQueue q = nullptr;
+    fex_vkGetDeviceQueue(dev, 0u, 0u, &q);
+    CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+    const size_t before_cmds = upload_mock.decoded.size();
+    CHECK(fex_vkUploadMappedRange(dev, mem, 0u, src0.size(), src0.data()) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+    size_t upload_cmds = 0;
+    for (size_t i = before_cmds; i < upload_mock.decoded.size(); ++i) {
+      if (upload_mock.decoded[i].type == FEX_GPU_VK_CMD_UPLOAD_STAGING) {
+        ++upload_cmds;
+      }
+    }
+    CHECK(upload_cmds == 0u);
+
+    // Third upload modifying only buf1 must upload only buf1.
+    src0[8192u + 201u] = 0x77u;
+    const size_t before_cmds2 = upload_mock.decoded.size();
+    CHECK(fex_vkUploadMappedRange(dev, mem, 0u, src0.size(), src0.data()) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+    size_t upload_cmds2 = 0;
+    for (size_t i = before_cmds2; i < upload_mock.decoded.size(); ++i) {
+      if (upload_mock.decoded[i].type == FEX_GPU_VK_CMD_UPLOAD_STAGING) {
+        ++upload_cmds2;
+      }
+    }
+    CHECK(upload_cmds2 == 1u);
+
+    fex_vkDestroyBuffer(dev, buf1, nullptr);
+    fex_vkDestroyBuffer(dev, buf0, nullptr);
+    fex_vkFreeMemory(dev, mem, nullptr);
+    fex_vkDestroyDevice(dev, nullptr);
+    fex_vkDestroyInstance(inst, nullptr);
+  }
+
   return 0;
 }

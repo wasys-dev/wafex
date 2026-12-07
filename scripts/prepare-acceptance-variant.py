@@ -294,6 +294,7 @@ if [ -n "${WINEPREFIX:-}" ] && [ ! -f "$WINEPREFIX/.fex-x11-ready" ] && [ -f "$W
   else
     printf '\\n[Software\\Wine\\Drivers]\\n"Graphics"="%s"\\n' 'x11' >> "$WINEPREFIX/user.reg"
   fi
+  : > "$WINEPREFIX/.fex-x11-ready" 2>/dev/null || true
 fi
 exec /usr/local/bin/wine-fast-run "$@"
 """
@@ -1934,6 +1935,9 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "winemenubuilder.exe", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "winedbg.exe", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "winebrowser.exe", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "spoolsv.exe", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "iexplore.exe", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "tabtip.exe", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")
@@ -2247,7 +2251,16 @@ def main() -> None:
     if args.json_out is not None:
         json_out = args.json_out.resolve()
         json_out.parent.mkdir(parents=True, exist_ok=True)
-        json_out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        payload = json.dumps(summary, indent=2) + "\n"
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{json_out.name}.tmp.", dir=str(json_out.parent))
+        tmp_json = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_json, json_out)
+        except BaseException:
+            tmp_json.unlink(missing_ok=True)
+            raise
     print(json.dumps(summary))
 
 

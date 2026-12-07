@@ -171,6 +171,8 @@ struct VkDevice_T {
   std::unordered_map<uint32_t, VkBuffer_T*> buffers_by_id;
   std::unordered_map<uint32_t, VkImage_T*> images_by_id;
   std::vector<FexVkReadbackSyncRange> pending_guest_sync_ranges;
+  std::vector<std::pair<VkDeviceSize, VkDeviceSize>> upload_dirty_runs;
+  std::vector<std::pair<size_t, size_t>> upload_buffer_run_ranges;
 
   FexGpuCmdRingHeader* Header() noexcept {
     return reinterpret_cast<FexGpuCmdRingHeader*>(ring_storage.data());
@@ -1628,11 +1630,15 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
   const auto* src_bytes = static_cast<const uint8_t*>(srcData);
   const VkDeviceSize mem_end = offset + sz;
   constexpr VkDeviceSize kDirtyPageBytes = 4096ull;
-  std::vector<std::vector<std::pair<VkDeviceSize, VkDeviceSize>>> dirty_runs(
-      memory->bound_buffers.size());
+  auto& dirty_runs = device->upload_dirty_runs;
+  auto& buffer_run_ranges = device->upload_buffer_run_ranges;
+  dirty_runs.clear();
+  buffer_run_ranges.resize(memory->bound_buffers.size());
   for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
+    const size_t run_begin = dirty_runs.size();
     const auto& binding = memory->bound_buffers[i];
     if (!binding.buffer || binding.buffer->size == 0 || binding.offset >= memory->data.size()) {
+      buffer_run_ranges[i] = {run_begin, run_begin};
       continue;
     }
     const VkDeviceSize buf_avail = static_cast<VkDeviceSize>(memory->data.size()) - binding.offset;
@@ -1643,9 +1649,9 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
     const VkDeviceSize start = std::max(offset, binding.offset);
     const VkDeviceSize end = std::min(mem_end, buf_end);
     if (end <= start) {
+      buffer_run_ranges[i] = {run_begin, run_begin};
       continue;
     }
-    auto& runs = dirty_runs[i];
     for (VkDeviceSize p = start; p < end; p += kDirtyPageBytes) {
       const VkDeviceSize p_end = std::min(end, p + kDirtyPageBytes);
       const size_t chunk_sz = static_cast<size_t>(p_end - p);
@@ -1656,31 +1662,32 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
       if (!dirty) {
         continue;
       }
-      if (!runs.empty() && runs.back().second == p) {
-        runs.back().second = p_end;
+      if (dirty_runs.size() > run_begin && dirty_runs.back().second == p) {
+        dirty_runs.back().second = p_end;
       } else {
-        runs.emplace_back(p, p_end);
+        dirty_runs.emplace_back(p, p_end);
       }
     }
+    buffer_run_ranges[i] = {run_begin, dirty_runs.size()};
   }
   if (memory->bound_image) {
     std::memcpy(memory->data.data() + offset, srcData, static_cast<size_t>(sz));
     memory->has_written_data = true;
   } else {
-    for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
-      for (const auto& run : dirty_runs[i]) {
-        std::memcpy(memory->data.data() + run.first, src_bytes + (run.first - offset),
-                    static_cast<size_t>(run.second - run.first));
-        memory->has_written_data = true;
-      }
+    for (const auto& run : dirty_runs) {
+      std::memcpy(memory->data.data() + run.first, src_bytes + (run.first - offset),
+                  static_cast<size_t>(run.second - run.first));
+      memory->has_written_data = true;
     }
   }
   for (size_t i = 0; i < memory->bound_buffers.size(); ++i) {
-    if (dirty_runs[i].empty()) {
+    const auto [run_begin, run_end] = buffer_run_ranges[i];
+    if (run_begin == run_end) {
       continue;
     }
     auto& binding = memory->bound_buffers[i];
-    for (const auto& run : dirty_runs[i]) {
+    for (size_t r = run_begin; r < run_end; ++r) {
+      const auto& run = dirty_runs[r];
       const VkResult rc = EnqueueBufferSliceChunked(device, binding.buffer, memory, run.first,
                                                     run.second, binding.offset);
       if (rc != VK_SUCCESS) {

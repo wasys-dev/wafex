@@ -35,13 +35,14 @@ int main() {
   assert(Cache.Lookup(0x401000, E2) == 0);
 
   // Re-inserting under current epoch succeeds; colliding RIP replaces entry.
+  static_assert(WasmTailCacheSize == 4096);
   Cache.Insert(0x401000, 88, E2, E2);
   assert(Cache.Lookup(0x401000, E2) == 88);
-  const uint64_t CollidingRIP = 0x401000 ^ (1ULL << 22);
-  static_assert(WasmTailCache::Index(0x401000) == WasmTailCache::Index(0x401000 ^ (1ULL << 22)));
+  const uint64_t CollidingRIP = 0x401000 ^ (1ULL << 36);
+  static_assert(WasmTailCache::Index(0x401000) == WasmTailCache::Index(0x401000 ^ (1ULL << 36)));
   Cache.Insert(CollidingRIP, 99, E2, E2);
   assert(Cache.Lookup(CollidingRIP, E2) == 99);
-  const uint64_t CollidingRIP2 = 0x401000 ^ (2ULL << 22);
+  const uint64_t CollidingRIP2 = 0x401000 ^ (2ULL << 36);
   Cache.Insert(CollidingRIP2, 100, E2, E2);
   assert(Cache.Lookup(CollidingRIP2, E2) == 100);
   assert(Cache.Lookup(0x401000, E2) == 0);
@@ -89,13 +90,38 @@ int main() {
   assert(Cache.Lookup(0x602000, E3) == 302);
   assert(Cache.Lookup(0x603000, E3) == 303);
 
-  // Compat32-tagged keys (bit 63 set) stay isolated from 64-bit keys at identical low RIPs.
+  // Compat32-tagged keys (bit 63 set) stay isolated from 64-bit keys at identical low RIPs
+  // and do not collide in the direct-mapped hash index.
   const uint64_t Rip32Key = 0x00401000ULL | (1ULL << 63);
   const uint64_t Rip64Key = 0x00401000ULL;
+  static_assert(WasmTailCache::Index(0x00401000ULL | (1ULL << 63)) != WasmTailCache::Index(0x00401000ULL));
   Cache.Insert(Rip32Key, 401, E3, E3);
   Cache.Insert(Rip64Key, 402, E3, E3);
   assert(Cache.Lookup(Rip32Key, E3) == 401);
   assert(Cache.Lookup(Rip64Key, E3) == 402);
+
+  // O(1) epoch-tag invalidation and 32-bit epoch wraparound safety.
+  {
+    WasmTailCache WrapCache {};
+    const uint64_t LowEpoch1 = 1ULL;
+    const uint64_t HighWrapZero = 0x100000000ULL;
+    const uint64_t HighWrapOne = 0x100000001ULL;
+    WrapCache.Insert(0x701000, 501, LowEpoch1, LowEpoch1);
+    assert(WrapCache.Lookup(0x701000, LowEpoch1) == 501);
+    assert(WrapCache.Entries[WasmTailCache::Index(0x701000)].Epoch == 1u);
+
+    // Normal epoch bump invalidates in O(1) without clearing untouched slots.
+    assert(WrapCache.Lookup(0x701000, 2ULL) == 0);
+    assert(WrapCache.Entries[WasmTailCache::Index(0x701000)].Epoch == 1u);
+
+    // Crossing 32-bit epoch boundary clears the table so Epoch==1 cannot alias.
+    WrapCache.Insert(0x701000, 502, 2ULL, 2ULL);
+    assert(WrapCache.Lookup(0x701000, HighWrapZero) == 0);
+    assert(WrapCache.Entries[WasmTailCache::Index(0x701000)].Slot == 0);
+    assert(WrapCache.Lookup(0x701000, HighWrapOne) == 0);
+    WrapCache.Insert(0x701000, 503, HighWrapOne, HighWrapOne);
+    assert(WrapCache.Lookup(0x701000, HighWrapOne) == 503);
+  }
 
   // Source-invariant checks for Dispatcher, JIT, and IRCompiler guards.
   {
