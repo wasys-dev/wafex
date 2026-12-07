@@ -84,7 +84,7 @@ int CopySignalMask(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestSigna
 }
 
 struct HostEventBuffer {
-  std::array<struct epoll_event, FEX::HLE::EpollInternal::kGuestEpollStackEventCount> StackEvents {};
+  std::array<struct epoll_event, FEX::HLE::EpollInternal::kGuestEpollStackEventCount> StackEvents;
   FEX::HLE::EpollInternal::GuestEpollHeapAlloc Storage {nullptr, &std::free};
   struct epoll_event* Events {};
   bool ForceKernelRangeFault {};

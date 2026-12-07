@@ -31,7 +31,7 @@ struct SignalMaskCache final {
   bool HasDeferredHostMask {false};
 
   bool ShouldApplyStrict(uint64_t HostMask, SignalMaskCacheStats* Stats = nullptr) noexcept {
-    if (AppliedHostMask.has_value() && *AppliedHostMask == HostMask) {
+    if (__builtin_expect(AppliedHostMask.has_value() && *AppliedHostMask == HostMask, 1)) {
       DesiredHostMask = HostMask;
       HasDeferredHostMask = false;
       return false;
@@ -44,8 +44,8 @@ struct SignalMaskCache final {
 
   bool ShouldApplyLazy(uint64_t HostMask, uint64_t InstalledHostHandlerMask,
                        SignalMaskCacheStats* Stats = nullptr) noexcept {
-    if (AppliedHostMask.has_value()) {
-      if (*AppliedHostMask == HostMask) {
+    if (__builtin_expect(AppliedHostMask.has_value(), 1)) {
+      if (__builtin_expect(*AppliedHostMask == HostMask, 1)) {
         DesiredHostMask = HostMask;
         HasDeferredHostMask = false;
         if (Stats != nullptr) {
@@ -75,7 +75,7 @@ struct SignalMaskCache final {
   }
 
   std::optional<uint64_t> TakeDeferredMaskToFlush(SignalMaskCacheStats* Stats = nullptr) noexcept {
-    if (!HasDeferredHostMask) {
+    if (__builtin_expect(!HasDeferredHostMask, 1)) {
       return std::nullopt;
     }
     if (AppliedHostMask.has_value() && *AppliedHostMask == DesiredHostMask) {
