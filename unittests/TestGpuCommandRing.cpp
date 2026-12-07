@@ -746,7 +746,7 @@ void TestOverflowAndBoundsGuards() {
   const std::string root = this_file.substr(0, pos);
   const std::string host_src = ReadSourceFile(root + "ThunkLibs/libGL/libGL_Host.cpp");
   assert(host_src.find("std::make_unique") == std::string::npos);
-  assert(host_src.find("new (std::nothrow) HostBuf<char>[count]") != std::string::npos);
+  assert(host_src.find("AllocHostBufArray<char>(count)") != std::string::npos);
   assert(host_src.find("std::numeric_limits<uint32_t>::max() / 4u / static_cast<uint64_t>(h)") != std::string::npos);
   assert(host_src.find("std::numeric_limits<uint32_t>::max() / bpp / static_cast<uint64_t>(height)") != std::string::npos);
   assert(host_src.find("std::numeric_limits<uint32_t>::max() / (16u * sizeof(GLfloat))") != std::string::npos);
@@ -755,6 +755,44 @@ void TestOverflowAndBoundsGuards() {
   assert(guest_src.find("sizeof(FexXVisualInfo64)") != std::string::npos);
 
   fex::gpu::DestroyGpuContext(ctx);
+}
+
+void TestEGLInitializeTerminateAndCurrentContextCleanup() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  // 1. Terminating an uninitialized display returns EGL_TRUE cleanly.
+  EGLDisplay uninit_dpy = fex_eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  assert(uninit_dpy != EGL_NO_DISPLAY);
+  assert(fex_eglTerminate(uninit_dpy) == EGL_TRUE);
+
+  // 2. fex_eglInitialize succeeds on a fresh display and on re-initialization.
+  EGLDisplay dpy = fex_eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  EGLint maj = 0, min = 0;
+  assert(fex_eglInitialize(dpy, &maj, &min) == EGL_TRUE && maj == 1 && min == 5);
+  assert(fex_eglInitialize(dpy, &maj, &min) == EGL_TRUE);
+
+  // 3. fex_eglDestroyContext on the currently bound context clears current GPU context.
+  EGLConfig cfg = nullptr;
+  EGLint ncfg = 0;
+  assert(fex_eglChooseConfig(dpy, nullptr, &cfg, 1, &ncfg) == EGL_TRUE && ncfg == 1);
+  EGLSurface surf = fex_eglCreateWindowSurface(dpy, cfg, 9, nullptr);
+  EGLContext ctx = fex_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, nullptr);
+  assert(fex_eglMakeCurrent(dpy, surf, surf, ctx) == EGL_TRUE);
+  assert(fex::gpu::GetCurrentGpuContext() != nullptr);
+  assert(fex_eglDestroyContext(dpy, ctx) == EGL_TRUE);
+  assert(fex::gpu::GetCurrentGpuContext() == nullptr);
+  assert(mock.destroy_calls == 1);
+
+  assert(fex_eglDestroySurface(dpy, surf) == EGL_TRUE);
+  assert(fex_eglTerminate(dpy) == EGL_TRUE);
 }
 
 } // namespace
@@ -769,5 +807,6 @@ int main() {
   TestClientSideVertexArraysOnDrawArrays();
   TestClientIndexStagingAndGLES3InstancedMipmap();
   TestOverflowAndBoundsGuards();
+  TestEGLInitializeTerminateAndCurrentContextCleanup();
   return 0;
 }

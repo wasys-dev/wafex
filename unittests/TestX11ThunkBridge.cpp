@@ -256,7 +256,10 @@ int main() {
   img2.data = reinterpret_cast<char*>(img_px);
   CHECK(fex_XPutImage(dpy2, w2, nullptr, &img2, -1, 0, 0, 0, 4, 4) == 0);
   CHECK(fex_XPutImage(dpy2, w2, nullptr, &img2, 0, 0, 0, 0, 0x80000004u, 4) == 0);
+  img2.bytes_per_line = 8; // undersized stride (< 4 * 4)
+  CHECK(fex_XPutImage(dpy2, w2, nullptr, &img2, 0, 0, 0, 0, 4, 4) == 0);
   CHECK(fex_XFillRectangle(dpy2, w2, nullptr, 0x7FFFFFF0, 0, 32u, 4u) == 0);
+  CHECK((fex_XParseGeometry("300x200+4294967295+0", &gx, &gy, &gw, &gh) & (0x0001 | 0x0002)) == 0);
   fex_XDestroyWindow(dpy2, w2);
   fex_XCloseDisplay(dpy2);
 
