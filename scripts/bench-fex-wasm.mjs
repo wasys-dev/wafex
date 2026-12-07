@@ -733,6 +733,63 @@ function benchAudioPcmRingThroughput() {
   };
 }
 
+async function benchPersistentCodeCacheSabHydrate() {
+  const rowCount = 2000;
+  const abiKey = "bench-abi-v1";
+  const enc = new TextEncoder();
+  const abiBytes = enc.encode(abiKey);
+  const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const hashes = Array.from({ length: rowCount }, (_, i) => enc.encode(`h${i.toString(16).padStart(14, "0")}`));
+  let totalBytes = 16;
+  for (let i = 0; i < rowCount; i++) {
+    totalBytes = (totalBytes + 12 + hashes[i].byteLength + abiBytes.byteLength + wasmBytes.byteLength + 3) & ~3;
+  }
+  const sab = new SharedArrayBuffer(totalBytes);
+  const u8 = new Uint8Array(sab);
+  const dv = new DataView(sab);
+  dv.setUint32(0, 0x46455843, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, rowCount, true);
+  dv.setUint32(12, 0, true);
+  let off = 16;
+  for (let i = 0; i < rowCount; i++) {
+    const h = hashes[i];
+    dv.setUint32(off, h.byteLength, true);
+    dv.setUint32(off + 4, abiBytes.byteLength, true);
+    dv.setUint32(off + 8, wasmBytes.byteLength, true);
+    off += 12;
+    u8.set(h, off);
+    off += h.byteLength;
+    u8.set(abiBytes, off);
+    off += abiBytes.byteLength;
+    u8.set(wasmBytes, off);
+    off = (off + wasmBytes.byteLength + 3) & ~3;
+  }
+
+  const iterations = 10;
+  let totalHydrated = 0;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    const cache = createPersistentCodeCache({
+      abiKey,
+      maxEntries: rowCount + 64,
+      hydrateFromHost: async () => ({ sharedBuffer: sab, count: rowCount }),
+    });
+    await cache.ready;
+    totalHydrated += cache.getStats().hydratedEntries;
+    await cache.close();
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  return {
+    metric: "sab_hydrate_rate",
+    unit: "entries/s",
+    value: totalHydrated / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { rowCount, sabBytes: totalBytes, totalHydrated },
+  };
+}
+
 function benchSoftwareRasterizerThroughput() {
   const width = 256;
   const height = 256;
@@ -785,6 +842,7 @@ async function main() {
     display_swizzle_throughput: await sampleMedian(benchDisplaySwizzleThroughput, args.samples),
     gpu_submit_batch_latency: await sampleMedian(benchGpuSubmitBatchLatency, args.samples),
     audio_pcm_ring_throughput: await sampleMedian(benchAudioPcmRingThroughput, args.samples),
+    persistent_code_cache_sab_hydrate: await sampleMedian(benchPersistentCodeCacheSabHydrate, args.samples),
     software_rasterizer_throughput: await sampleMedian(benchSoftwareRasterizerThroughput, args.samples),
   };
 
@@ -802,8 +860,17 @@ async function main() {
 
   const jsonText = JSON.stringify(report, null, 2);
   if (args.output) {
-    fs.mkdirSync(path.dirname(path.resolve(args.output)), { recursive: true });
-    fs.writeFileSync(args.output, jsonText + "\n", "utf8");
+    const resolvedOut = path.resolve(args.output);
+    const outDir = path.dirname(resolvedOut);
+    fs.mkdirSync(outDir, { recursive: true });
+    const tmpOut = path.join(outDir, `.${path.basename(resolvedOut)}.tmp.${process.pid}`);
+    try {
+      fs.writeFileSync(tmpOut, jsonText + "\n", "utf8");
+      fs.renameSync(tmpOut, resolvedOut);
+    } catch (err) {
+      fs.rmSync(tmpOut, { force: true });
+      throw err;
+    }
   }
   if (args.summaryMarkdown || baseline !== null) {
     if (baseline !== null) {

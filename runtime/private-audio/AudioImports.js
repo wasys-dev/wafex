@@ -95,6 +95,8 @@ export function createAudioImports(options) {
   const hasOnError = typeof onError === "function";
 
   const streams = new Map();
+  const wrapBytes = new Uint8Array(4);
+  const wrapView = new DataView(wrapBytes.buffer);
   let nextHandle = 1;
   let lastStreamId = -1;
   let lastStream = null;
@@ -558,18 +560,12 @@ export function createAudioImports(options) {
       } else {
         const dataView = stream.dataView || (stream.dataView = new DataView(buffer));
         const u8 = stream.u8View || (stream.u8View = new Uint8Array(buffer));
-        let wrapBytes = null;
-        let wrapView = null;
         for (let i = 0; i < sampleCount; i += 1) {
           const pos = (readPos + i * bps) >>> 0;
           const byteOff = stream.isPow2Cap ? (pos & stream.capMask) : ((pos % stream.capacityBytes) >>> 0);
           let viewToRead = dataView;
           let readOff = dataBase + byteOff;
           if (byteOff + bps > stream.capacityBytes) {
-            if (!wrapBytes) {
-              wrapBytes = new Uint8Array(4);
-              wrapView = new DataView(wrapBytes.buffer);
-            }
             for (let b = 0; b < bps; b += 1) {
               const wrappedOff = (byteOff + b) % stream.capacityBytes;
               wrapBytes[b] = u8[dataBase + wrappedOff];

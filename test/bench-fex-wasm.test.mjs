@@ -39,6 +39,10 @@ test("bench-fex-wasm.mjs supports --samples N median sampling, display_buffer_re
     assert.equal(report1.benchmarks.audio_pcm_ring_throughput.metric, "audio_pcm_ring_throughput");
     assert.equal(report1.benchmarks.audio_pcm_ring_throughput.unit, "MiB/s");
     assert.ok(report1.benchmarks.audio_pcm_ring_throughput.value > 0);
+    assert.ok(report1.benchmarks.persistent_code_cache_sab_hydrate);
+    assert.equal(report1.benchmarks.persistent_code_cache_sab_hydrate.metric, "sab_hydrate_rate");
+    assert.equal(report1.benchmarks.persistent_code_cache_sab_hydrate.unit, "entries/s");
+    assert.ok(report1.benchmarks.persistent_code_cache_sab_hydrate.value > 0);
     assert.ok(report1.benchmarks.software_rasterizer_throughput);
     assert.equal(report1.benchmarks.software_rasterizer_throughput.metric, "software_rasterizer_throughput");
     assert.equal(report1.benchmarks.software_rasterizer_throughput.unit, "MiB/s");

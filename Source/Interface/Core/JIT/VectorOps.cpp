@@ -330,7 +330,9 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     if (IsDeadVectorResult(CodeNode, "LoadNamedVectorConstant")) return;
     const auto* Op = IR.GetOp<IR::IROp_LoadNamedVectorConstant>(CodeNode);
     EmitNamedVectorConstant(Function, WasmStateParameter, Op->Constant);
-    EmitClearVectorUpper64(Function, IROp->Size, "LoadNamedVectorConstant");
+    if (Op->Constant != IR::NamedVectorConstant::NAMED_VECTOR_ZERO) {
+      EmitClearVectorUpper64(Function, IROp->Size, "LoadNamedVectorConstant");
+    }
     Function.LocalSet(VectorDestinationLocal(CodeNode));
     return;
   }
@@ -535,8 +537,14 @@ void LoweringContext::Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
                                                                                                          "requires a fixed guest XMM "
                                                                                                          "destination");
     Require128BitVector(IROp->Size, "FPR StoreRegister");
+    const uint32_t DestLocal = WasmFixedFPRLocalBase + Destination.Reg;
+    uint32_t SourceBytes = 0;
+    const uint32_t SourceLocal = FPRSourceLocal(IR, Op->Value, "FPR StoreRegister", SourceBytes);
+    if (SourceBytes == VectorWidthBytes && SourceLocal == DestLocal) {
+      return;
+    }
     EmitVectorValue(Function, IR, Op->Value, GuestEntry);
-    Function.LocalSet(WasmFixedFPRLocalBase + Destination.Reg);
+    Function.LocalSet(DestLocal);
     return;
   }
   case IR::IROps::OP_LOADCONTEXT: {

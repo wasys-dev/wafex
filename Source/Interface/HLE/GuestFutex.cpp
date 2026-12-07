@@ -1756,9 +1756,16 @@ RunWaitv(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters, uint32_t Co
   }
 
   // The kernel allocates its parsed futex_vector only after timeout setup.
-  std::unique_ptr<Waiter[]> Entries {new (std::nothrow) Waiter[Count] {}};
-  if (!Entries) {
-    return ErrorResult(ENOMEM);
+  constexpr uint32_t kStackWaitvCount = 8;
+  std::array<Waiter, kStackWaitvCount> StackEntries {};
+  std::unique_ptr<Waiter[]> HeapEntries {};
+  Waiter* Entries = StackEntries.data();
+  if (Count > kStackWaitvCount) {
+    HeapEntries.reset(new (std::nothrow) Waiter[Count] {});
+    if (!HeapEntries) {
+      return ErrorResult(ENOMEM);
+    }
+    Entries = HeapEntries.get();
   }
 
   bool HasUnsupportedNumaMode {};

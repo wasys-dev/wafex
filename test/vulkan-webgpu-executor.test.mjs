@@ -10599,3 +10599,63 @@ test("VulkanWebGPUExecutor VK_CMD_FILL_BUFFER reuses transferBufferU32 and draw 
   assert.match(ex.getStats().lastDrawError, /synthetic draw failure/);
   ex.destroy();
 });
+
+test("VulkanWebGPUExecutor pools sparse vertex buffer and bind group slot records across batches and subpasses", () => {
+  const setVbs = [];
+  const passDraws = [];
+  const makePass = () => ({
+    setPipeline() {},
+    setBindGroup() {},
+    setVertexBuffer(slot, buf, off) {
+      setVbs.push({ slot, bufId: buf.__id, off });
+    },
+    setViewport() {},
+    setScissor() {},
+    draw(v) {
+      passDraws.push(v);
+    },
+    end() {},
+  });
+  let nextBufId = 1;
+  const fakeDevice = {
+    limits: { maxVertexBuffers: 8 },
+    createBuffer: () => ({ __id: nextBufId++, destroy() {} }),
+    createTexture: () => ({ createView: () => ({}), destroy() {} }),
+    createSampler: () => ({}),
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => makePass(),
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+  const ex = createVulkanWebGPUExecutor({ device: fakeDevice });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 37, minImageCount: 2 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 10, sizeBytes: 256, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 11, sizeBytes: 256, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, imageIndex: 0, width: 64, height: 64 },
+    // Sparse slot 1 (leaves slot 0 undefined in passVbPool)
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 1, bufferId: 10, offsetBytes: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_NEXT_SUBPASS },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 1, bufferId: 11, offsetBytes: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+  // Second batch exercises resetBatchScratch() on sparse pools
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, imageIndex: 1, width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_VERTEX_BUFFERS, firstBinding: 1, bufferId: 10, offsetBytes: 32 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 9, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+  assert.deepEqual(passDraws, [3, 6, 9]);
+  assert.equal(setVbs.length, 4);
+  assert.deepEqual(setVbs.map((x) => [x.slot, x.off]), [[1, 0], [1, 0], [1, 16], [1, 32]]);
+  ex.destroy();
+});

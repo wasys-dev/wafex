@@ -85,7 +85,7 @@ int AppendGuestCString(std::uint64_t GuestString, std::uint64_t MaxStringBytes, 
 
   StringOffset = Storage.size();
   CopiedBytes = 0;
-  std::array<char, GuestPageSize> Buffer {};
+  std::array<char, GuestPageSize> Buffer;
   while (CopiedBytes < MaxStringBytes) {
     if (CopiedBytes == MaxAggregateBytes) {
       return E2BIG;
@@ -501,6 +501,7 @@ static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::u
 
   try {
     std::vector<char> StringStorage;
+    StringStorage.reserve(1024);
     std::size_t PathOffset {};
     std::uint64_t PathBytes {};
     const std::uint64_t InitialGuestPointerBytes = 2 * GuestPointerSize;
@@ -530,6 +531,8 @@ static std::uint64_t GuestExecveImpl(FEXCore::Core::CpuStateFrame* Frame, std::u
     std::uint64_t StringCount {};
     std::vector<std::size_t> ArgumentOffsets;
     std::vector<std::size_t> EnvironmentOffsets;
+    ArgumentOffsets.reserve(16);
+    EnvironmentOffsets.reserve(32);
     int CaptureError = CaptureGuestVector(GuestArgv, StringStorage, ArgumentOffsets, GuestPointerSize, ArgMax, WasmArgPayloadLimit,
                                           PathBytes, GuestPointerBytes, WasmPointerBytes, ArgumentStringBytes, StringCount);
     if (CaptureError != 0) {

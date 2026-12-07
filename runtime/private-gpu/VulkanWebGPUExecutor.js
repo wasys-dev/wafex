@@ -1563,6 +1563,33 @@ export function createVulkanWebGPUExecutor({
   const passLastIndexBuffer = { buf: null, indexFormat: null, offset: 0 };
   const cmdBoundIndexBuffer = { buf: null, bufferId: 0, indexFormat: null, offset: 0 };
   const dynOffsetScratch = [0];
+  const savedSetsScratch = new Map();
+  const passVbPool = [];
+  const passBgPool = [];
+  const computeBgPool = [];
+  const getPassVbRec = (slot, buf, offset, bufferId) => {
+    let rec = passVbPool[slot];
+    if (!rec) {
+      rec = { buf, offset, bufferId };
+      passVbPool[slot] = rec;
+    } else {
+      rec.buf = buf;
+      rec.offset = offset;
+      rec.bufferId = bufferId;
+    }
+    return rec;
+  };
+  const getPassBgRec = (pool, setIndex, obj, dynOff) => {
+    let rec = pool[setIndex];
+    if (!rec) {
+      rec = { obj, dynOff };
+      pool[setIndex] = rec;
+    } else {
+      rec.obj = obj;
+      rec.dynOff = dynOff;
+    }
+    return rec;
+  };
   const unnormSetBindingsScratch = new Set();
   const cmdViewportScratch = { x: 0, y: 0, width: 0, height: 0, minDepth: 0, maxDepth: 1 };
   const cmdScissorScratch = { x: 0, y: 0, width: 0, height: 0 };
@@ -1606,6 +1633,10 @@ export function createVulkanWebGPUExecutor({
     passLastIndexBuffer.offset = 0;
     cmdBoundIndexBuffer.buf = null;
     cmdBoundIndexBuffer.bufferId = 0;
+    savedSetsScratch.clear();
+    for (let i = 0; i < passVbPool.length; i++) if (passVbPool[i]) passVbPool[i].buf = null;
+    for (let i = 0; i < passBgPool.length; i++) if (passBgPool[i]) passBgPool[i].obj = null;
+    for (let i = 0; i < computeBgPool.length; i++) if (computeBgPool[i]) computeBgPool[i].obj = null;
     cmdBoundIndexBuffer.indexFormat = null;
     cmdBoundIndexBuffer.offset = 0;
     resetDynamicState();
@@ -2132,7 +2163,7 @@ export function createVulkanWebGPUExecutor({
         }
         if (renderPass && cmdBoundVertexBuffers.size > 0 && typeof renderPass.setVertexBuffer === "function") {
           for (const [slot, rec] of cmdBoundVertexBuffers.entries()) {
-            passLastVertexBuffers.set(slot, { buf: rec.buf, offset: rec.offset, bufferId: rec.bufferId ?? 0 });
+            passLastVertexBuffers.set(slot, getPassVbRec(slot, rec.buf, rec.offset, rec.bufferId ?? 0));
             renderPass.setVertexBuffer(slot, rec.buf, rec.offset);
           }
         }
@@ -2211,12 +2242,12 @@ export function createVulkanWebGPUExecutor({
           if (!passLastVertexBuffers.has(slot)) {
             const bound = cmdBoundVertexBuffers.get(slot);
             if (bound) {
-              passLastVertexBuffers.set(slot, { buf: bound.buf, offset: bound.offset, bufferId: bound.bufferId ?? 0 });
+              passLastVertexBuffers.set(slot, getPassVbRec(slot, bound.buf, bound.offset, bound.bufferId ?? 0));
               renderPass.setVertexBuffer(slot, bound.buf, bound.offset);
             } else {
               const dummyBuf = getDummyBuffer();
               if (dummyBuf) {
-                passLastVertexBuffers.set(slot, { buf: dummyBuf, offset: 0, bufferId: 0 });
+                passLastVertexBuffers.set(slot, getPassVbRec(slot, dummyBuf, 0, 0));
                 renderPass.setVertexBuffer(slot, dummyBuf, 0);
               }
             }
@@ -2827,7 +2858,8 @@ export function createVulkanWebGPUExecutor({
         dynOff = Math.floor(clamped / align) * align;
       }
       if (targetPass === renderPass || targetPass === computePass) {
-        const bgMap = targetPass === renderPass ? passLastBindGroups : computeLastBindGroups;
+        const isRender = targetPass === renderPass;
+        const bgMap = isRender ? passLastBindGroups : computeLastBindGroups;
         const cached = bgMap.get(setIndex);
         if (cached) {
           if (cached.obj === boundObj && cached.dynOff === dynOff) {
@@ -2836,7 +2868,7 @@ export function createVulkanWebGPUExecutor({
           cached.obj = boundObj;
           cached.dynOff = dynOff;
         } else {
-          bgMap.set(setIndex, { obj: boundObj, dynOff });
+          bgMap.set(setIndex, getPassBgRec(isRender ? passBgPool : computeBgPool, setIndex, boundObj, dynOff));
         }
       }
       if (hasDyn) {
@@ -5134,18 +5166,22 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const bg = getBindGroupFast(cmd.groupId);
           if (!bg) break;
           const isCompute = cmd.bindPoint === 1;
-          const rec = {
-            bg,
-            flags: cmd.flags,
-            dynamicOffset: cmd.dynamicOffset,
-          };
-          if (isCompute) {
-            computeBoundDescriptorSets.set(cmd.setIndex, rec);
+          const targetMap = isCompute ? computeBoundDescriptorSets : cmdBoundDescriptorSets;
+          let rec = targetMap.get(cmd.setIndex);
+          if (rec) {
+            rec.bg = bg;
+            rec.flags = cmd.flags;
+            rec.dynamicOffset = cmd.dynamicOffset;
           } else {
-            cmdBoundDescriptorSets.set(cmd.setIndex, rec);
-            if (renderPass) {
-              passBoundDescriptorSets.set(cmd.setIndex, rec);
-            }
+            rec = {
+              bg,
+              flags: cmd.flags,
+              dynamicOffset: cmd.dynamicOffset,
+            };
+            targetMap.set(cmd.setIndex, rec);
+          }
+          if (!isCompute && renderPass) {
+            passBoundDescriptorSets.set(cmd.setIndex, rec);
           }
           const targetPass = isCompute ? computePass : renderPass;
           const targetPipeline = isCompute ? activeComputePipeline : activeGraphicsPipeline;
@@ -5189,7 +5225,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   renderPass.setVertexBuffer(slot, buf, offset);
                 }
               } else {
-                passLastVertexBuffers.set(slot, { buf, offset, bufferId: cmd.bufferId });
+                passLastVertexBuffers.set(slot, getPassVbRec(slot, buf, offset, cmd.bufferId));
                 renderPass.setVertexBuffer(slot, buf, offset);
               }
             }
@@ -5798,7 +5834,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             if (!hasTargetColor && !canClearDepth && !canClearStencil) break;
           }
           const savedPipeEntry = activeGraphicsPipelineEntry;
-          const savedSets = new Map(passBoundDescriptorSets);
+          savedSetsScratch.clear();
+          for (const [sIdx, rec] of passBoundDescriptorSets.entries()) {
+            savedSetsScratch.set(sIdx, rec);
+          }
           const savedRpImages = activeRenderPassImageIds;
           const savedRpFormat = activeRenderPassFormat;
           const savedRpFormats = activeRenderPassFormats;
@@ -5875,9 +5914,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             activeRenderPassDepthFormat = savedRpDepthFormat;
             activeRenderPassImageIds = savedRpImages;
             for (const imgId of savedRpImages) markImageWritten(imgId);
-            for (const [sIdx, rec] of savedSets.entries()) {
+            for (const [sIdx, rec] of savedSetsScratch.entries()) {
               passBoundDescriptorSets.set(sIdx, rec);
             }
+            savedSetsScratch.clear();
             activeGraphicsPipelineEntry = savedPipeEntry;
             if (renderPass && savedPipeEntry) {
               resolveDynamicGraphicsPipeline(renderPass, savedPipeEntry);
@@ -6324,7 +6364,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           if (!renderPass || !activeRenderPassDesc) break;
           const savedDesc = activeRenderPassDesc;
           const savedPipeEntry = activeGraphicsPipelineEntry;
-          const savedSets = new Map(passBoundDescriptorSets);
+          savedSetsScratch.clear();
+          for (const [sIdx, rec] of passBoundDescriptorSets.entries()) {
+            savedSetsScratch.set(sIdx, rec);
+          }
           const savedRpImages = activeRenderPassImageIds;
           const savedRpFormat = activeRenderPassFormat;
           const savedRpFormats = activeRenderPassFormats;
@@ -6355,9 +6398,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           activeRenderPassDepthFormat = savedRpDepthFormat;
           activeRenderPassImageIds = savedRpImages;
           for (const imgId of savedRpImages) markImageWritten(imgId);
-          for (const [sIdx, rec] of savedSets.entries()) {
+          for (const [sIdx, rec] of savedSetsScratch.entries()) {
             passBoundDescriptorSets.set(sIdx, rec);
           }
+          savedSetsScratch.clear();
           activeGraphicsPipelineEntry = savedPipeEntry;
           if (renderPass && savedPipeEntry) {
             resolveDynamicGraphicsPipeline(renderPass, savedPipeEntry);

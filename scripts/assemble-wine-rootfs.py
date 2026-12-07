@@ -1069,7 +1069,10 @@ def stage_wow64_pe(
     debs_dir: Path | None = None,
 ) -> list[str]:
     staged = []
-    with tempfile.TemporaryDirectory(prefix="fex-wow64-") as tmp_str:
+    env_tmpdir = (os.environ.get("TMPDIR") or "").strip()
+    if env_tmpdir:
+        Path(env_tmpdir).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="fex-wow64-", dir=env_tmpdir or None) as tmp_str:
         tmp_dir = Path(tmp_str)
         extract_dir = tmp_dir / "extract"
         extract_dir.mkdir(parents=True, exist_ok=True)
