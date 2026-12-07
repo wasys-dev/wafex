@@ -55,7 +55,7 @@ using OwnedBuffer = std::unique_ptr<void, decltype(&std::free)>;
 
 struct GuestFDSet {
   std::uint64_t GuestAddress {};
-  std::array<std::uint64_t, kStackFDSetWords> StackWords {};
+  std::array<std::uint64_t, kStackFDSetWords> StackWords;
   OwnedBuffer Buffer {nullptr, &std::free};
   void* Data {};
 
@@ -318,7 +318,7 @@ int CopyGuestFDSet32In(GuestFDSet32& Set, std::size_t GuestWordCount, std::size_
     return EFAULT;
   }
   const std::size_t HostSize = HostWordCount * sizeof(std::uint64_t);
-  std::array<std::uint32_t, kStackFDSetWords * 2> StackGuestWords {};
+  std::array<std::uint32_t, kStackFDSetWords * 2> StackGuestWords;
   OwnedBuffer HeapGuestWords {nullptr, &std::free};
   void* GuestBuf {};
   if (GuestWordCount <= StackGuestWords.size()) {
@@ -333,7 +333,6 @@ int CopyGuestFDSet32In(GuestFDSet32& Set, std::size_t GuestWordCount, std::size_
 
   std::uint64_t* Host {};
   if (HostWordCount <= Set.StackHostWords.size()) {
-    Set.StackHostWords.fill(0);
     Host = Set.StackHostWords.data();
   } else {
     OwnedBuffer HeapHostWords {std::calloc(1, HostSize), &std::free};
@@ -370,7 +369,7 @@ int CopyGuestFDSet32Out(GuestFDSet32& Set, std::size_t GuestWordCount) noexcept 
     return EFAULT;
   }
 
-  std::array<std::uint32_t, kStackFDSetWords * 2> StackGuestWords {};
+  std::array<std::uint32_t, kStackFDSetWords * 2> StackGuestWords;
   OwnedBuffer HeapGuestWords {nullptr, &std::free};
   void* GuestBuf {};
   if (GuestWordCount <= StackGuestWords.size()) {

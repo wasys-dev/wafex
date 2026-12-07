@@ -237,14 +237,11 @@ void EmitRotateFlags(LoweringContext& Context, IR::Ref CodeNode) {
 
   if (!ConstCount) {
     EmitValue(Context.Function, Context.IR, Op->Shift, Context.GuestEntry);
-    Context.Function.LocalSet(WasmScratchLocal1);
-
     // Frontend already masks this value; repeat the x86 mask here to make the
     // lowering's zero-count condition explicit. For i8/i16 it remains 5 bits,
     // so nonzero multiples of the operand width still update CF/OF.
-    EmitMaskShiftCount(Context.Function, WasmScratchLocal1, Op->Size);
-
-    Context.Function.LocalGet(WasmScratchLocal1);
+    Context.Function.I64Const(Op->Size == IR::OpSize::i64Bit ? 0x3f : 0x1f);
+    Context.Function.I64And();
     Context.Function.I32WrapI64();
     Context.Function.If();
   }

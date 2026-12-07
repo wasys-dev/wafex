@@ -106,7 +106,7 @@ FEXWasmGuestPoll(Core::CpuStateFrame* Frame, std::uint64_t GuestFds, std::uint32
   if (!ValidateGuestRange(Frame, GuestFds, DescriptorBytes, CPU::WasmGuestAddressSpace::Write)) {
     return ErrorResult(EFAULT);
   }
-  std::array<struct pollfd, FEX::HLE::kGuestPollStackFDCount> StackDescriptors {};
+  std::array<struct pollfd, FEX::HLE::kGuestPollStackFDCount> StackDescriptors;
   FEX::HLE::GuestPollHeapAlloc HeapDescriptors {nullptr, &std::free};
   struct pollfd* Descriptors =
     FEX::HLE::SelectGuestPollBuffer(Nfds, StackDescriptors.data(), StackDescriptors.size(), HeapDescriptors);

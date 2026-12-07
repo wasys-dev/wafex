@@ -2350,8 +2350,8 @@ print(patched)
   assert.equal(cache.get("h3").tail, 3);
   await cache.close();
 
-  // Overwrite of existing hash h1 must fall back to full unpack+repack (packedRebuilds = 2)
-  mirror.rows.set("h1", { hash: "h1", abiKey: "abi", bytes: wasm3 });
+  // Overwrite of existing hash h1 with differing abiKey must fall back to full unpack+repack (packedRebuilds = 2)
+  mirror.rows.set("h1", { hash: "h1", abiKey: "abi-v2", bytes: wasm3 });
   mirror.rows.set("h4", { hash: "h4", abiKey: "abi", bytes: wasm0 });
   mirror.totalBytes += wasm3.byteLength + wasm0.byteLength;
   packed.deltaHashes.add("h1");
@@ -2384,5 +2384,108 @@ print(patched)
   assert.equal(posted4[0].count, 7);
   assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 3);
   assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 1);
+  g.__fexCloseHostCodeCache?.();
+});
+
+test("patch_compiled_index_js cold-start default 320MiB maxByteLength grows in-place across appends and skips identical-abiKey duplicates", async () => {
+  const fnBody = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+patched, _ = m.patch_compiled_index_js(stub)
+print(patched)
+`);
+
+  const g = {
+    __fexCodeCacheHostHydratePromises: new Map(),
+    __fexCodeCacheHostHydrateStats: { requests: 0, sharedHits: 0, idbReads: 0, ttlEvictions: 0, packedRebuilds: 0, packedAppends: 0 },
+    __fexCodeCacheHostMirror: new Map(),
+    __fexCodeCacheHostPacked: new Map(),
+    __fexCodeCacheHostPackedDirtyThreshold: 1,
+  };
+
+  const dispatch = new Function(
+    "globalThis",
+    "indexedDB",
+    "return async (message) => { " + fnBody + " };",
+  )(g, { open: () => ({}) });
+
+  const makeWasm = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, tag]);
+  // Cold start with just 1 small row and NO __fexCodeCacheHostPackedMaxBytes override
+  g.__fexCodeCacheHostHydratePromises.set("db-default-max", Promise.resolve([
+    { hash: "h0", abiKey: "abi-1", bytes: makeWasm(0) },
+  ]));
+
+  const p1 = [];
+  await dispatch({ type: "code_cache_hydrate_req", dbName: "db-default-max", supportsPacked: true, port: { postMessage: (m) => p1.push(m) } });
+  await new Promise((r) => setTimeout(r, 15));
+  const sab1 = p1[0].sharedBuffer;
+  assert.equal(sab1.growable, true);
+  assert.equal(sab1.maxByteLength, 320 * 1024 * 1024);
+  assert.equal(p1[0].count, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 0);
+
+  // Append 1: new hash -> grows in-place on same SAB
+  const mirror = g.__fexCodeCacheHostMirror.get("db-default-max") ?? { rows: new Map(), totalBytes: 0 };
+  g.__fexCodeCacheHostMirror.set("db-default-max", mirror);
+  const packed = g.__fexCodeCacheHostPacked.get("db-default-max");
+  mirror.rows.set("h1", { hash: "h1", abiKey: "abi-1", bytes: makeWasm(1) });
+  mirror.totalBytes += 8;
+  packed.deltaHashes.add("h1");
+  packed.dirtyOps += 1;
+
+  const p2 = [];
+  await dispatch({ type: "code_cache_hydrate_req", dbName: "db-default-max", supportsPacked: true, port: { postMessage: (m) => p2.push(m) } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(p2[0].sharedBuffer, sab1);
+  assert.equal(p2[0].count, 2);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 1);
+
+  // Append 2: duplicate identical-abiKey put (h1, abi-1) + new hash h2 -> skips h1, appends h2 in-place
+  mirror.rows.set("h1", { hash: "h1", abiKey: "abi-1", bytes: makeWasm(1) });
+  mirror.rows.set("h2", { hash: "h2", abiKey: "abi-1", bytes: makeWasm(2) });
+  mirror.totalBytes += 16;
+  packed.deltaHashes.add("h1");
+  packed.deltaHashes.add("h2");
+  packed.dirtyOps += 2;
+
+  const p3 = [];
+  await dispatch({ type: "code_cache_hydrate_req", dbName: "db-default-max", supportsPacked: true, port: { postMessage: (m) => p3.push(m) } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(p3[0].sharedBuffer, sab1);
+  assert.equal(p3[0].count, 3);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 2);
+
+  // Append 3: duplicate identical-abiKey only (no new hashes) -> skips cleanly without rebuild
+  mirror.rows.set("h2", { hash: "h2", abiKey: "abi-1", bytes: makeWasm(2) });
+  mirror.totalBytes += 8;
+  packed.deltaHashes.add("h2");
+  packed.dirtyOps += 1;
+
+  const p4 = [];
+  await dispatch({ type: "code_cache_hydrate_req", dbName: "db-default-max", supportsPacked: true, port: { postMessage: (m) => p4.push(m) } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(p4[0].sharedBuffer, sab1);
+  assert.equal(p4[0].count, 3);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 2);
+
+  // Differing-abiKey collision on h2 -> falls back to full rebuild
+  mirror.rows.set("h2", { hash: "h2", abiKey: "abi-2", bytes: makeWasm(9) });
+  mirror.totalBytes += 8;
+  packed.deltaHashes.add("h2");
+  packed.dirtyOps += 1;
+
+  const p5 = [];
+  await dispatch({ type: "code_cache_hydrate_req", dbName: "db-default-max", supportsPacked: true, port: { postMessage: (m) => p5.push(m) } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.notEqual(p5[0].sharedBuffer, sab1);
+  assert.equal(p5[0].count, 3);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 2);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 2);
   g.__fexCloseHostCodeCache?.();
 });

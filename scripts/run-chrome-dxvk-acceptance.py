@@ -4309,6 +4309,16 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
     cdp_port = _pick_free_port()
     user_data_dir: Path | None = None
     chrome_proc: subprocess.Popen[bytes] | None = None
+    prev_sigterm = None
+
+    def _handle_sigterm(signum, _frame):
+        raise KeyboardInterrupt(f"Interrupted by signal {signum}")
+
+    if hasattr(signal, "SIGTERM"):
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+        except ValueError:
+            prev_sigterm = None
     try:
         chrome_tmp_dir = resolve_chrome_tmp_dir(getattr(args, "chrome_tmp_dir", None))
         if getattr(args, "chrome_tmp_dir", None) is not None:
@@ -4679,6 +4689,11 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             server.shutdown()
         finally:
             server.server_close()
+            if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
+                try:
+                    signal.signal(signal.SIGTERM, prev_sigterm)
+                except ValueError:
+                    pass
 
     all_text = "\n".join(console_lines) + "\n" + tail_text
     for line in extract_diag_lines(all_text):

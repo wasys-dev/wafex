@@ -5091,6 +5091,7 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
     };
     globalThis.__fexCodeCacheHostPackedDirtyThreshold = 4;
     globalThis.__fexCodeCacheHostPackedRebuildTtlMs = 60000;
+    globalThis.__fexCodeCacheHostPackedMaxBytes = 512;
     const handle = handleFn(fakeIdb);
     const sendPackedReq = () =>
       new Promise((resolve) => {
@@ -5164,6 +5165,7 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
     delete globalThis.__fexCodeCacheHostPacked;
     delete globalThis.__fexCodeCacheHostPackedDirtyThreshold;
     delete globalThis.__fexCodeCacheHostPackedRebuildTtlMs;
+    delete globalThis.__fexCodeCacheHostPackedMaxBytes;
     delete globalThis.__fexCodeCacheHostDbs;
     delete globalThis.__fexCodeCacheHostHydratePromises;
     delete globalThis.__fexCodeCacheHostHydrateTimers;

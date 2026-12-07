@@ -680,8 +680,8 @@ int ConvertHostControlToCompat(PreparedReceiveMessage& Prepared, std::size_t Ret
           if (CopiedDescriptors != 0) {
             const std::size_t CopiedPayloadLength = CopiedDescriptors * sizeof(std::int32_t);
             const GuestCmsghdr32 GuestHeader {static_cast<std::uint32_t>(sizeof(GuestCmsghdr32) + CopiedPayloadLength), Header.Level, Header.Type};
-            std::memcpy(Prepared.GuestControl.get() + GuestOffset, &GuestHeader, sizeof(GuestHeader));
-            std::memcpy(Prepared.GuestControl.get() + GuestOffset + sizeof(GuestHeader),
+            std::memcpy(Prepared.GuestControlPtr + GuestOffset, &GuestHeader, sizeof(GuestHeader));
+            std::memcpy(Prepared.GuestControlPtr + GuestOffset + sizeof(GuestHeader),
                         Prepared.ControlPtr + HostOffset + sizeof(Header), CopiedPayloadLength);
             const std::size_t GuestConsumed = AlignCompatControl(sizeof(GuestCmsghdr32) + CopiedPayloadLength);
             GuestOffset += GuestConsumed;
@@ -700,9 +700,9 @@ int ConvertHostControlToCompat(PreparedReceiveMessage& Prepared, std::size_t Ret
         const std::size_t FullGuestLength = sizeof(GuestCmsghdr32) + Translated.Length;
         const std::size_t CopyPayloadLength = std::min(Translated.Length, GuestRemaining - sizeof(GuestCmsghdr32));
         const GuestCmsghdr32 GuestHeader {static_cast<std::uint32_t>(sizeof(GuestCmsghdr32) + CopyPayloadLength), Header.Level, Header.Type};
-        std::memcpy(Prepared.GuestControl.get() + GuestOffset, &GuestHeader, sizeof(GuestHeader));
+        std::memcpy(Prepared.GuestControlPtr + GuestOffset, &GuestHeader, sizeof(GuestHeader));
         if (CopyPayloadLength != 0) {
-          std::memcpy(Prepared.GuestControl.get() + GuestOffset + sizeof(GuestHeader), Translated.Data, CopyPayloadLength);
+          std::memcpy(Prepared.GuestControlPtr + GuestOffset + sizeof(GuestHeader), Translated.Data, CopyPayloadLength);
         }
 
         const std::size_t FullAlignedLength = AlignCompatControl(FullGuestLength);
@@ -948,11 +948,16 @@ int PrepareReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestMsg
   }
 
   if (ABI == GuestMessageABI::X86_32 && Prepared.GuestControlCapacity != 0) {
-    Prepared.GuestControl.reset(static_cast<std::byte*>(std::malloc(Prepared.GuestControlCapacity)));
-    if (!Prepared.GuestControl) {
-      return ENOMEM;
+    if (Prepared.GuestControlCapacity <= Prepared.StackGuestControl.size()) {
+      Prepared.GuestControlPtr = Prepared.StackGuestControl.data();
+    } else {
+      Prepared.GuestControl.reset(static_cast<std::byte*>(std::malloc(Prepared.GuestControlCapacity)));
+      if (!Prepared.GuestControl) {
+        return ENOMEM;
+      }
+      Prepared.GuestControlPtr = Prepared.GuestControl.get();
     }
-    std::memset(Prepared.GuestControl.get(), 0, Prepared.GuestControlCapacity);
+    std::memset(Prepared.GuestControlPtr, 0, Prepared.GuestControlCapacity);
   }
 
   Prepared.HostMessage = {};
@@ -1004,7 +1009,7 @@ bool FinishReceiveMessage(FEXCore::Core::CpuStateFrame* Frame, PreparedReceiveMe
     PayloadOffset += Entry.SelectedLength;
   }
 
-  const std::byte* GuestControlData = Prepared.ABI == GuestMessageABI::X86_32 ? Prepared.GuestControl.get() : Prepared.ControlPtr;
+  const std::byte* GuestControlData = Prepared.ABI == GuestMessageABI::X86_32 ? Prepared.GuestControlPtr : Prepared.ControlPtr;
   const std::size_t GuestControlLength = Prepared.ABI == GuestMessageABI::X86_32 ? Prepared.GuestControlUsed : ReturnedControlLength;
   if (!CopyToGuestABI(Prepared.GuestMessage.Control, GuestControlData, GuestControlLength, Prepared.ABI)) {
     Error = EFAULT;
