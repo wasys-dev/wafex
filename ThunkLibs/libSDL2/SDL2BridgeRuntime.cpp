@@ -683,14 +683,19 @@ int SDL_UpdateTexture(SDL_Texture* texture, const SDL_Rect* rect, const void* pi
   }
 
   const auto* src_bytes = static_cast<const uint8_t*>(pixels);
-  const int src_bpp = (texture->format == SDL_PIXELFORMAT_RGB888) ? 4 : 4;
+  const size_t row_bytes = static_cast<size_t>(target.w) * 4u;
+  if (static_cast<size_t>(pitch) < row_bytes) {
+    SetErrorMessage("SDL_UpdateTexture: pitch smaller than row bytes");
+    return -1;
+  }
+  const int src_bpp = 4;
   for (int row = 0; row < target.h; ++row) {
     uint32_t* dst_row = texture->pixels.data() +
                         static_cast<size_t>(target.y + row) * static_cast<size_t>(texture->w) +
                         static_cast<size_t>(target.x);
     const uint8_t* src_row = src_bytes + static_cast<size_t>(row) * static_cast<size_t>(pitch);
     if (texture->format == SDL_PIXELFORMAT_ARGB8888) {
-      std::memcpy(dst_row, src_row, static_cast<size_t>(target.w) * 4u);
+      std::memcpy(dst_row, src_row, row_bytes);
     } else {
       for (int col = 0; col < target.w; ++col) {
         dst_row[col] = ConvertPixelToARGB8888(texture->format, src_row + col * src_bpp);
@@ -1126,14 +1131,16 @@ int SDL_RenderCopyEx(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_Rec
   if (src.w <= 0 || src.h <= 0 || dst.w <= 0 || dst.h <= 0) {
     return 0;
   }
-  if (src.x < 0 || src.y < 0 || src.x + src.w > texture->w || src.y + src.h > texture->h) {
+  if (src.x < 0 || src.y < 0 ||
+      static_cast<int64_t>(src.x) + static_cast<int64_t>(src.w) > texture->w ||
+      static_cast<int64_t>(src.y) + static_cast<int64_t>(src.h) > texture->h) {
     SetErrorMessage("SDL_RenderCopyEx: srcrect out of bounds");
     return -1;
   }
   const int clip_x0 = std::max(0, dst.x);
   const int clip_y0 = std::max(0, dst.y);
-  const int clip_x1 = std::min(renderer->window->w, dst.x + dst.w);
-  const int clip_y1 = std::min(renderer->window->h, dst.y + dst.h);
+  const int clip_x1 = static_cast<int>(std::min<int64_t>(renderer->window->w, static_cast<int64_t>(dst.x) + static_cast<int64_t>(dst.w)));
+  const int clip_y1 = static_cast<int>(std::min<int64_t>(renderer->window->h, static_cast<int64_t>(dst.y) + static_cast<int64_t>(dst.h)));
   if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) {
     return 0;
   }
@@ -1452,6 +1459,7 @@ int SDL_LockTexture(SDL_Texture* texture, const SDL_Rect* rect, void** pixels, i
   if (!texture || !pixels || !pitch) return -1;
   const int rx = rect ? std::max(0, rect->x) : 0;
   const int ry = rect ? std::max(0, rect->y) : 0;
+  if (rx >= texture->w || ry >= texture->h) return -1;
   *pixels = texture->pixels.data() + static_cast<size_t>(ry) * static_cast<size_t>(texture->w) +
             static_cast<size_t>(rx);
   *pitch = texture->pitch;
@@ -1638,10 +1646,13 @@ int SDL_RenderFillRect(SDL_Renderer* renderer, const SDL_Rect* rect) {
   }
   SDL_Window* win = renderer->window;
   const SDL_Rect r = rect ? *rect : SDL_Rect{0, 0, win->w, win->h};
+  if (r.w <= 0 || r.h <= 0) {
+    return 0;
+  }
   const int x0 = std::max(0, r.x);
   const int y0 = std::max(0, r.y);
-  const int x1 = std::min(win->w, r.x + r.w);
-  const int y1 = std::min(win->h, r.y + r.h);
+  const int x1 = static_cast<int>(std::min<int64_t>(win->w, static_cast<int64_t>(r.x) + static_cast<int64_t>(r.w)));
+  const int y1 = static_cast<int>(std::min<int64_t>(win->h, static_cast<int64_t>(r.y) + static_cast<int64_t>(r.h)));
   if (x0 >= x1 || y0 >= y1) {
     return 0;
   }
@@ -1681,10 +1692,15 @@ int SDL_UpdateYUVTexture(SDL_Texture* texture, const SDL_Rect* rect,
   SDL_Rect target{0, 0, texture->w, texture->h};
   if (rect) {
     if (rect->x < 0 || rect->y < 0 || rect->w <= 0 || rect->h <= 0 ||
-        rect->x + rect->w > texture->w || rect->y + rect->h > texture->h) {
+        rect->x > texture->w || rect->y > texture->h ||
+        rect->w > texture->w - rect->x || rect->h > texture->h - rect->y) {
       return -1;
     }
     target = *rect;
+  }
+  const int uv_w = (target.w + 1) / 2;
+  if (Ypitch < target.w || Upitch < uv_w || Vpitch < uv_w) {
+    return -1;
   }
   auto clamp_u8 = [](int v) noexcept -> uint8_t {
     return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));

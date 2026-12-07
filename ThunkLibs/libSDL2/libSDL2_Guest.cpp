@@ -249,7 +249,7 @@ SDL_Surface* SDL_CreateRGBSurface(uint32_t flags, int width, int height, int dep
   if (!entry) {
     return nullptr;
   }
-  const int bpp = (depth > 0) ? depth : 32;
+  const int bpp = (depth > 0 && depth <= 32) ? depth : 32;
   const int bytes_pp = (bpp + 7) / 8;
   const int effective_bpp = bytes_pp > 0 ? bytes_pp : 4;
   if (width > std::numeric_limits<int>::max() / effective_bpp) {
