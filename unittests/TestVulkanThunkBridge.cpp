@@ -2,6 +2,7 @@
 #include "ThunkLibs/libvulkan/VulkanBridgeABI.h"
 #include "ThunkLibs/libvulkan/VulkanBridgeRuntime.h"
 #include "ThunkLibs/libvulkan/VulkanDirtyPageDiff.h"
+#include "ThunkLibs/libvulkan/VulkanGuestMapAlloc.h"
 
 #include <chrono>
 #include <cstdio>
@@ -4442,5 +4443,95 @@ int main() {
 
   fex_vkDestroySurfaceKHR(inst, surface, nullptr);
   fex_vkDestroyInstance(inst, nullptr);
+
+  // Wave 352: VulkanGuestMapAlloc.h alignment/overflow guards and alloc/free lifecycle.
+  {
+    CHECK(AlignGuestVkMapLen(0u) == 4096u);
+    CHECK(AlignGuestVkMapLen(1u) == 4096u);
+    CHECK(AlignGuestVkMapLen(4096u) == 4096u);
+    CHECK(AlignGuestVkMapLen(4097u) == 8192u);
+    CHECK(AlignGuestVkMapLen(SIZE_MAX) == 0u);
+    CHECK(AlignGuestVkMapLen(SIZE_MAX - 4094u) == 0u);
+    CHECK(AlignGuestVkMapLen(SIZE_MAX - 4095u) == (SIZE_MAX - 4095u));
+
+    size_t mmap_len = 123u;
+    bool used_mmap = true;
+    CHECK(AllocGuestVkMapBuffer(SIZE_MAX, &mmap_len, &used_mmap) == nullptr);
+    CHECK(mmap_len == 0u);
+    CHECK(used_mmap == false);
+
+    void* map_buf = AllocGuestVkMapBuffer(4096u, &mmap_len, &used_mmap);
+    CHECK(map_buf != nullptr);
+    CHECK(mmap_len == 4096u);
+    CHECK(used_mmap == true);
+    static_cast<uint8_t*>(map_buf)[0] = 0x5Au;
+    static_cast<uint8_t*>(map_buf)[4095] = 0xA5u;
+    FreeGuestVkMapBuffer(map_buf, mmap_len, used_mmap);
+    FreeGuestVkMapBuffer(nullptr, 0u, false);
+  }
+
+  // Wave 352: VulkanDirtyPageDiff.h boundary cases (null/zero, partial tail page, disjoint runs, upload failure).
+  {
+    uint8_t dummy = 0u;
+    uint32_t dirty_pages = 99u;
+    uint32_t upload_calls = 99u;
+    CHECK(FlushDirtyPageRuns4K(nullptr, &dummy, 4096u, [](size_t, size_t) { return true; },
+                               &dirty_pages, &upload_calls) == 0u);
+    CHECK(dirty_pages == 0u && upload_calls == 0u);
+
+    dirty_pages = 99u;
+    upload_calls = 99u;
+    CHECK(FlushDirtyPageRuns4K(&dummy, nullptr, 4096u, [](size_t, size_t) { return true; },
+                               &dirty_pages, &upload_calls) == 0u);
+    CHECK(dirty_pages == 0u && upload_calls == 0u);
+
+    dirty_pages = 99u;
+    upload_calls = 99u;
+    CHECK(FlushDirtyPageRuns4K(&dummy, &dummy, 0u, [](size_t, size_t) { return true; },
+                               &dirty_pages, &upload_calls) == 0u);
+    CHECK(dirty_pages == 0u && upload_calls == 0u);
+
+    constexpr size_t kPartialTotal = 3u * kVulkanGuestDirtyPageSize + 512u;
+    std::vector<uint8_t> guest(kPartialTotal, 0u);
+    std::vector<uint8_t> shadow(kPartialTotal, 0u);
+    guest[10u] = 1u;
+    guest[kVulkanGuestDirtyPageSize + 20u] = 2u;
+    guest[3u * kVulkanGuestDirtyPageSize + 100u] = 3u;
+
+    struct RunRecord {
+      size_t off;
+      size_t sz;
+    };
+    std::vector<RunRecord> runs;
+    const uint64_t fail_bytes = FlushDirtyPageRuns4K(
+        guest.data(), shadow.data(), kPartialTotal,
+        [&](size_t off, size_t sz) {
+          runs.push_back({off, sz});
+          return false;
+        },
+        &dirty_pages, &upload_calls);
+    CHECK(fail_bytes == 0u);
+    CHECK(dirty_pages == 3u);
+    CHECK(upload_calls == 2u);
+    CHECK(runs.size() == 2u);
+    CHECK(runs[0].off == 0u && runs[0].sz == 2u * kVulkanGuestDirtyPageSize);
+    CHECK(runs[1].off == 3u * kVulkanGuestDirtyPageSize && runs[1].sz == 512u);
+    // Failed upload must not advance shadow bytes.
+    CHECK(shadow[10u] == 0u && shadow[3u * kVulkanGuestDirtyPageSize + 100u] == 0u);
+
+    runs.clear();
+    const uint64_t ok_bytes = FlushDirtyPageRuns4K(
+        guest.data(), shadow.data(), kPartialTotal,
+        [&](size_t off, size_t sz) {
+          runs.push_back({off, sz});
+          return true;
+        },
+        &dirty_pages, &upload_calls);
+    CHECK(ok_bytes == 2u * kVulkanGuestDirtyPageSize + 512u);
+    CHECK(dirty_pages == 3u);
+    CHECK(upload_calls == 2u);
+    CHECK(std::memcmp(guest.data(), shadow.data(), kPartialTotal) == 0);
+  }
+
   return 0;
 }
