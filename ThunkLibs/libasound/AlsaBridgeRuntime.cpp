@@ -153,6 +153,8 @@ struct _snd_pcm {
   std::unique_ptr<uint8_t[]> ring_storage;
   uint32_t ring_capacity = 65536u;
   bool logged_first_write = false;
+  uint32_t debug_write_logs = 0;
+  uint32_t debug_avail_logs = 0;
   std::mutex io_mutex;
 };
 
@@ -228,6 +230,8 @@ int snd_pcm_open(snd_pcm_t** pcmp, const char* name, snd_pcm_stream_t stream, in
 
 int snd_pcm_close(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
+  LogAlsaDebug("[fex-alsa] snd_pcm_close pcm=%p stream_handle=%d\n",
+               static_cast<void*>(pcm), pcm->stream_handle);
   {
     std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
     ClosePcmStream(pcm);
@@ -710,11 +714,12 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
     LogAlsaDebug("[fex-alsa] writei reopen old=%d new=%d retry_rc=%d\n",
                  old_handle, new_handle, notify_rc);
   }
-  if (!pcm->logged_first_write) {
+  if (!pcm->logged_first_write || pcm->debug_write_logs < 5u) {
     pcm->logged_first_write = true;
-    LogAlsaDebug("[fex-alsa] snd_pcm_writei first pcm=%p stream_handle=%d frames=%lu bytes=%u notify_rc=%d\n",
-                 static_cast<void*>(pcm), pcm->stream_handle, static_cast<unsigned long>(write_frames),
-                 total_bytes, notify_rc);
+    ++pcm->debug_write_logs;
+    LogAlsaDebug("[fex-alsa] snd_pcm_writei #%u pcm=%p stream_handle=%d frames=%lu bytes=%u notify_rc=%d\n",
+                 pcm->debug_write_logs, static_cast<void*>(pcm), pcm->stream_handle,
+                 static_cast<unsigned long>(write_frames), total_bytes, notify_rc);
   }
   return static_cast<snd_pcm_sframes_t>(write_frames);
 }
@@ -725,7 +730,19 @@ snd_pcm_sframes_t snd_pcm_avail(snd_pcm_t* pcm) {
   const auto* hdr = reinterpret_cast<const FexAudioRingHeader*>(pcm->ring_storage.get());
   const uint32_t used = hdr->write_pos - hdr->read_pos;
   const uint32_t free_bytes = (used < pcm->ring_capacity) ? (pcm->ring_capacity - used) : 0u;
-  return static_cast<snd_pcm_sframes_t>(hdr->frame_bytes > 0 ? free_bytes / hdr->frame_bytes : 0u);
+  snd_pcm_uframes_t avail_frames =
+      static_cast<snd_pcm_uframes_t>(hdr->frame_bytes > 0 ? free_bytes / hdr->frame_bytes : 0u);
+  if (pcm->buffer_size > 0 && avail_frames > pcm->buffer_size) {
+    avail_frames = pcm->buffer_size;
+  }
+  if (pcm->debug_avail_logs < 5u) {
+    ++pcm->debug_avail_logs;
+    LogAlsaDebug("[fex-alsa] snd_pcm_avail #%u pcm=%p avail=%lu buf=%lu used=%u free=%u\n",
+                 pcm->debug_avail_logs, static_cast<void*>(pcm),
+                 static_cast<unsigned long>(avail_frames),
+                 static_cast<unsigned long>(pcm->buffer_size), used, free_bytes);
+  }
+  return static_cast<snd_pcm_sframes_t>(avail_frames);
 }
 
 snd_pcm_sframes_t snd_pcm_avail_update(snd_pcm_t* pcm) {

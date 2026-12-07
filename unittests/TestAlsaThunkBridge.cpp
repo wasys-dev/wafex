@@ -95,7 +95,8 @@ void TestSetParamsAndWriteiS16LE() {
 
   snd_pcm_sframes_t delay = 0;
   assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 1000);
-  assert(snd_pcm_avail_update(pcm) == static_cast<snd_pcm_sframes_t>((65536u - 4000u) / 4u));
+  // Clamped to configured buffer_size (48000 * 50ms = 2400 frames < (65536 - 4000) / 4).
+  assert(snd_pcm_avail_update(pcm) == 2400);
 
   assert(snd_pcm_pause(pcm, 1) == 0 && mock.pause_calls == 1 && mock.last_paused == 1u);
   assert(snd_pcm_state(pcm) == SND_PCM_STATE_PAUSED);
@@ -349,7 +350,8 @@ void TestMono44100AudioProbeWriteAndDrain() {
 
   snd_pcm_sframes_t delay = -1;
   assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 4410);
-  assert(snd_pcm_avail_update(pcm) == static_cast<snd_pcm_sframes_t>((65536u - 8820u) / 2u));
+  // Clamped to configured buffer_size (16384 frames < (65536 - 8820) / 2 = 28358).
+  assert(snd_pcm_avail_update(pcm) == 16384);
   assert(snd_pcm_drain(pcm) == 0);
   assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
   assert(snd_pcm_close(pcm) == 0);
@@ -480,6 +482,14 @@ void TestRingBoundsAndNullGuards() {
       static_cast<snd_pcm_uframes_t>(std::numeric_limits<snd_pcm_sframes_t>::max()) + 1u;
   assert(snd_pcm_readi(pcm2, buf, bad_read_frames) == -EINVAL);
   assert(snd_pcm_close(pcm2) == 0);
+
+  // 1-ch S16_LE (2 bytes/frame) with 64 KiB ring must still clamp avail <= buffer_size (16384).
+  snd_pcm_t* pcm_mono = nullptr;
+  assert(snd_pcm_open(&pcm_mono, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(snd_pcm_set_params(pcm_mono, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, 44100, 1, 50000) == 0);
+  const snd_pcm_sframes_t mono_avail = snd_pcm_avail_update(pcm_mono);
+  assert(mono_avail >= 0 && static_cast<snd_pcm_uframes_t>(mono_avail) <= 16384u);
+  assert(snd_pcm_close(pcm_mono) == 0);
 }
 
 } // namespace
