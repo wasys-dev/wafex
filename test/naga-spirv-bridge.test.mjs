@@ -1383,3 +1383,26 @@ test("NagaSpirvBridge compiles compute push_constant shader, sanitizes splat NaN
   assert.equal(loaded.get("h3"), "wgsl3");
   await cache.close();
 });
+
+test("sanitizeNonFiniteBitcastWgsl rewrites overflowed decimal f32::MAX literals to 0x1.fffffep+127f", () => {
+  const input =
+    "fn main() -> vec4<f32> {\n" +
+    "  let pos_max = 340282350000000000000000000000000000000f;\n" +
+    "  let neg_max = -340282350000000000000000000000000000000f;\n" +
+    "  let sci_max = 3.4028235e+38f;\n" +
+    "  let dec_max = 340282350000000000000000000000000000000.0;\n" +
+    "  let below_max = 340282330000000000000000000000000000000f;\n" +
+    "  return vec4<f32>(pos_max + neg_max, sci_max, dec_max, below_max);\n" +
+    "}\n";
+  const out = sanitizeNonFiniteBitcastWgsl(input);
+  assert.match(out, /let pos_max = 0x1\.fffffep\+127f;/);
+  assert.match(out, /let neg_max = -0x1\.fffffep\+127f;/);
+  assert.match(out, /let sci_max = 0x1\.fffffep\+127f;/);
+  assert.match(out, /let dec_max = 0x1\.fffffep\+127f;/);
+  assert.match(out, /let below_max = 340282330000000000000000000000000000000f;/);
+
+  const infInput = "fn inf_test() -> f32 { return 1.0e+39f; }\n";
+  const infOut = sanitizeNonFiniteBitcastWgsl(infInput);
+  assert.match(infOut, /fn _fex_bitcast_u32_f32\(/);
+  assert.match(infOut, /return _fex_bitcast_u32_f32\(0x7f800000u\);/);
+});

@@ -866,6 +866,10 @@ const WGSL_DIAGNOSTIC_DERIV_DIRECTIVE = "diagnostic(off, derivative_uniformity);
 const WGSL_DIAGNOSTIC_DERIV_RE = /\bdiagnostic\s*\(\s*off\s*,\s*derivative_uniformity\s*\)/;
 const WGSL_DERIVATIVE_CALL_RE =
   /\b(?:textureSample(?:Bias|Compare)?|dpdx(?:Coarse|Fine)?|dpdy(?:Coarse|Fine)?|fwidth(?:Coarse|Fine)?)\s*\(/;
+const WGSL_F32_MAX = 3.4028234663852886e38;
+const WGSL_LARGE_F32_LITERAL_DETECT_RE =
+  /(?<![\w.])(?:\d{38,}(?:\.\d*)?f|\d{38,}\.\d*|\d+(?:\.\d*)?[eE][+]?(?:3[89]|[4-9]\d|\d{3,})f?|\.\d+[eE][+]?(?:3[89]|[4-9]\d|\d{3,})f?)(?![\w.])/;
+const WGSL_LARGE_F32_LITERAL_RE = new RegExp(WGSL_LARGE_F32_LITERAL_DETECT_RE.source, "g");
 
 const WGSL_TINT_HELPERS = [
   [
@@ -907,6 +911,9 @@ function parseWgslIntLiteralToU32(lit) {
  * equivalents:
  * - Scalar/vector `bitcast<f32|vecN<f32>>(...)` with NaN/Inf bit patterns
  * - Constant division/modulo by zero (`0.0 / 0.0`, `0u / 0u`, `0 / 0`, etc.)
+ * - Overflowed decimal `f32::MAX` literals (`34028235...f` / `3.4028235e+38f`)
+ *   rewritten to exact WGSL hex-float `0x1.fffffep+127f` (or runtime
+ *   `_fex_bitcast_u32_f32(0x7f800000u)` when past `f32` infinity threshold)
  * - `diagnostic(off, derivative_uniformity);` when `textureSample`/derivatives
  *   are used (e.g. DXVK pixel shaders with non-uniform control flow / discard).
  *
@@ -919,14 +926,32 @@ export function sanitizeNonFiniteBitcastWgsl(wgsl) {
   }
   const hasBitcast = wgsl.includes("bitcast<");
   const hasDivOrRem = wgsl.includes("/") || wgsl.includes("%");
+  const hasLargeF32Literal = WGSL_LARGE_F32_LITERAL_DETECT_RE.test(wgsl);
   const needsDerivDiag =
     WGSL_DERIVATIVE_CALL_RE.test(wgsl) && !WGSL_DIAGNOSTIC_DERIV_RE.test(wgsl);
-  if (!hasBitcast && !hasDivOrRem && !needsDerivDiag) {
+  if (!hasBitcast && !hasDivOrRem && !hasLargeF32Literal && !needsDerivDiag) {
     return wgsl;
   }
 
   let rewritten = wgsl;
   let changed = false;
+
+  if (hasLargeF32Literal) {
+    rewritten = rewritten.replace(WGSL_LARGE_F32_LITERAL_RE, (full) => {
+      const hasSuffix = full.endsWith("f");
+      const raw = hasSuffix ? full.slice(0, -1) : full;
+      const num = Number(raw);
+      if (!(num >= WGSL_F32_MAX)) {
+        return full;
+      }
+      changed = true;
+      const rounded = Math.fround(num);
+      if (Number.isFinite(rounded)) {
+        return "0x1.fffffep+127f";
+      }
+      return "_fex_bitcast_u32_f32(0x7f800000u)";
+    });
+  }
 
   if (hasBitcast) {
     rewritten = rewritten.replace(
