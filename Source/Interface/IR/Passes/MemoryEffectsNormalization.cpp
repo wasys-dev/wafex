@@ -128,6 +128,7 @@ void NormalizeWasmMemoryEffects(IR::IREmitter* IREmit) {
       RestoredWriteCursor = Replacement;
     }
     IREmit->Remove(Node);
+    CurrentIR = IREmit->ViewIR();
   }
 
   for (const IR::Ref Node : VectorElementLoadNodes) {
@@ -146,6 +147,7 @@ void NormalizeWasmMemoryEffects(IR::IREmitter* IREmit) {
       RestoredWriteCursor = Replacement;
     }
     IREmit->Remove(Node);
+    CurrentIR = IREmit->ViewIR();
   }
 
   for (const IR::Ref Node : VectorBroadcastLoadNodes) {
@@ -163,6 +165,7 @@ void NormalizeWasmMemoryEffects(IR::IREmitter* IREmit) {
       RestoredWriteCursor = Replacement;
     }
     IREmit->Remove(Node);
+    CurrentIR = IREmit->ViewIR();
   }
 
   IREmit->SetWriteCursor(RestoredWriteCursor);

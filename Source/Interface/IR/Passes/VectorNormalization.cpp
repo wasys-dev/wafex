@@ -110,6 +110,10 @@ namespace {
       const IR::OrderedNodeWrapper Vector = Extract->Vector;
       const uint8_t Index = Extract->Index;
 
+      if (Vector.IsInvalid()) {
+        ERROR_AND_DIE_FMT("Wasm vector extraction received an invalid vector operand");
+      }
+
       IR::OpSize VectorSize;
       IR::Ref VectorNode = nullptr;
       if (Vector.IsImmediate()) {
@@ -144,6 +148,7 @@ namespace {
         RestoredWriteCursor = Replacement;
       }
       IREmit->Remove(Node);
+      CurrentIR = IREmit->ViewIR();
     }
 
     IREmit->SetWriteCursor(RestoredWriteCursor);
@@ -176,7 +181,9 @@ void NormalizeWasmVectors(IR::IREmitter* IREmit) {
 
   IR::Ref RestoredWriteCursor = IREmit->GetWriteCursor();
   for (const IR::Ref Node : ShiftRightNodes) {
-    NormalizeSignControl(IREmit, CurrentIR, Node, RestoredWriteCursor);
+    if (NormalizeSignControl(IREmit, CurrentIR, Node, RestoredWriteCursor)) {
+      CurrentIR = IREmit->ViewIR();
+    }
   }
   IREmit->SetWriteCursor(RestoredWriteCursor);
 }
