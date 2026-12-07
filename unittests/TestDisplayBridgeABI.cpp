@@ -79,6 +79,44 @@ int main() {
   assert(fex_disp_event_ring_available(&Ring) == 0);
   assert(fex_disp_event_ring_pop(&Ring, &Out) == 0);
 
+  // Oversized capacity must clamp to FEX_DISP_EVENT_RING_CAPACITY, and corrupted
+  // ring->capacity (> FEX_DISP_EVENT_RING_CAPACITY or 0) must be rejected safely.
+  {
+    FexDispEventRing GuardRing {};
+    fex_disp_event_ring_init(&GuardRing, FEX_DISP_EVENT_RING_CAPACITY + 17u);
+    assert(GuardRing.capacity == FEX_DISP_EVENT_RING_CAPACITY);
+
+    FexDispEvent Ev {};
+    Ev.type = FEX_DISP_EVENT_KEY_DOWN;
+    Ev.key_or_button = 77;
+    GuardRing.capacity = FEX_DISP_EVENT_RING_CAPACITY + 1u;
+    assert(fex_disp_event_ring_available(&GuardRing) == 0);
+    assert(fex_disp_event_ring_push(&GuardRing, &Ev) == 0);
+    assert(fex_disp_event_ring_pop(&GuardRing, &Out) == 0);
+
+    GuardRing.capacity = 0u;
+    assert(fex_disp_event_ring_available(&GuardRing) == 0);
+    assert(fex_disp_event_ring_push(&GuardRing, &Ev) == 0);
+    assert(fex_disp_event_ring_pop(&GuardRing, &Out) == 0);
+
+    // uint32_t wraparound across 0xFFFFFFFF -> 0 with power-of-two capacity.
+    fex_disp_event_ring_init(&GuardRing, 4u);
+    GuardRing.head = 0xFFFFFFFEu;
+    GuardRing.tail = 0xFFFFFFFEu;
+    for (uint32_t i = 0; i < 4; ++i) {
+      Ev.key_or_button = static_cast<int32_t>(100 + i);
+      assert(fex_disp_event_ring_push(&GuardRing, &Ev) == 1);
+    }
+    assert(GuardRing.tail == 2u);
+    assert(fex_disp_event_ring_available(&GuardRing) == 4u);
+    for (uint32_t i = 0; i < 4; ++i) {
+      assert(fex_disp_event_ring_pop(&GuardRing, &Out) == 1);
+      assert(Out.key_or_button == static_cast<int32_t>(100 + i));
+    }
+    assert(GuardRing.head == 2u);
+    assert(fex_disp_event_ring_available(&GuardRing) == 0u);
+  }
+
   const char* sample = "clip-abi-utf8";
   assert(fex_disp_clipboard_set(
              static_cast<uint64_t>(reinterpret_cast<uintptr_t>(sample)),

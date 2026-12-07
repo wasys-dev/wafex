@@ -49,6 +49,12 @@ FEX_AUDIO_STATIC_ASSERT(offsetof(FexAudioRingHeader, capacity_bytes) == 8,
                         "capacity_bytes offset must be 8");
 FEX_AUDIO_STATIC_ASSERT(offsetof(FexAudioRingHeader, frame_bytes) == 12,
                         "frame_bytes offset must be 12");
+FEX_AUDIO_STATIC_ASSERT(offsetof(FexAudioRingHeader, sample_rate) == 16,
+                        "sample_rate offset must be 16");
+FEX_AUDIO_STATIC_ASSERT(offsetof(FexAudioRingHeader, channels) == 20,
+                        "channels offset must be 20");
+FEX_AUDIO_STATIC_ASSERT(offsetof(FexAudioRingHeader, format) == 24,
+                        "format offset must be 24");
 FEX_AUDIO_STATIC_ASSERT(offsetof(FexAudioRingHeader, underrun_count) == 28,
                         "underrun_count offset must be 28");
 
