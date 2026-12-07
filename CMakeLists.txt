@@ -743,17 +743,19 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
   elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
     set(_FEX_CFB_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm")
   else()
-    set(_FEX_CFB_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm")
+    set(_FEX_CFB_WASM_DIR "")
   endif()
 
-  add_executable(TestConditionalFlagBranch unittests/TestConditionalFlagBranch.cpp)
-  target_include_directories(TestConditionalFlagBranch PRIVATE
-    ${_FEX_CFB_WASM_DIR}/FEXCore/include
-    ${_FEX_CFB_WASM_DIR}/External/fmt/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/Source
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(TestConditionalFlagBranch PRIVATE FEXWasmCodeEmitter)
-  add_test(NAME ConditionalFlagBranch COMMAND TestConditionalFlagBranch)
+  if(_FEX_CFB_WASM_DIR)
+    add_executable(TestConditionalFlagBranch unittests/TestConditionalFlagBranch.cpp)
+    target_include_directories(TestConditionalFlagBranch PRIVATE
+      ${_FEX_CFB_WASM_DIR}/FEXCore/include
+      ${_FEX_CFB_WASM_DIR}/External/fmt/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/Source
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(TestConditionalFlagBranch PRIVATE FEXWasmCodeEmitter)
+    add_test(NAME ConditionalFlagBranch COMMAND TestConditionalFlagBranch)
+  endif()
 
   add_executable(TestGuestNumaIoctl
     unittests/TestGuestNumaIoctl.cpp
@@ -915,67 +917,74 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
     ${CMAKE_CURRENT_SOURCE_DIR}/Source)
   add_test(NAME SignalQueueDefer COMMAND TestSignalQueueDefer)
 
+  set(_FEX_WASM_DIR "")
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+    set(_FEX_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
+    set(_FEX_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm")
+  endif()
+
+  if(_FEX_WASM_DIR)
     add_executable(TestX87Scale unittests/TestX87Scale.cpp)
     target_include_directories(TestX87Scale PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87Scale COMMAND TestX87Scale)
 
     add_executable(TestX87PremExtract unittests/TestX87PremExtract.cpp)
     target_include_directories(TestX87PremExtract PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87PremExtract COMMAND TestX87PremExtract)
 
     add_executable(TestX87Trig unittests/TestX87Trig.cpp)
     target_include_directories(TestX87Trig PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87Trig COMMAND TestX87Trig)
 
     add_executable(TestX87UnaryEdge unittests/TestX87UnaryEdge.cpp)
     target_include_directories(TestX87UnaryEdge PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87UnaryEdge COMMAND TestX87UnaryEdge)
 
     add_executable(TestX87BinaryEdge unittests/TestX87BinaryEdge.cpp)
     target_include_directories(TestX87BinaryEdge PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87BinaryEdge COMMAND TestX87BinaryEdge)
 
     add_executable(TestX87CompareSqrt unittests/TestX87CompareSqrt.cpp)
     target_include_directories(TestX87CompareSqrt PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87CompareSqrt COMMAND TestX87CompareSqrt)
 
     add_executable(TestX87IntegerEdge unittests/TestX87IntegerEdge.cpp)
     target_include_directories(TestX87IntegerEdge PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME X87IntegerEdge COMMAND TestX87IntegerEdge)
 
     add_executable(TestSIMDControl unittests/TestSIMDControl.cpp)
     target_include_directories(TestSIMDControl PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME SIMDControl COMMAND TestSIMDControl)
@@ -984,19 +993,13 @@ if(BUILD_TESTS AND FEX_WASM_STANDALONE)
       unittests/TestGuiBridgeSyscall.cpp
       Source/Interface/HLE/GuestDisplayGpuBridge.cpp)
     target_include_directories(TestGuiBridgeSyscall PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/External/fmt/include
+      ${_FEX_WASM_DIR}/FEXCore/include
+      ${_FEX_WASM_DIR}/External/fmt/include
       ${CMAKE_CURRENT_SOURCE_DIR}/Source
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME GuiBridgeSyscall COMMAND TestGuiBridgeSyscall)
   endif()
 
-  set(_FEX_WASM_DIR "")
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
-    set(_FEX_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../FEX-wasm")
-  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm/FEXCore/include/FEXCore/Core/CoreState.h")
-    set(_FEX_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../FEX-wasm")
-  endif()
   if(_FEX_WASM_DIR)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wine_seh_compat/FEXCore/Config/ConfigValues.inl"
       "OPT_BASE(bool, General, IS64BIT_MODE, Is64BitMode, false)\n"
