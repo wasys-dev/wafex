@@ -306,11 +306,13 @@ export function createPersistentCodeCache({
 } = {}) {
   const canUseCompileScratch = compileModule === DEFAULT_COMPILE_MODULE;
   let compileScratchBuf = null;
+  let compileScratchU8 = null;
   function copyToCompileScratch(src, off, len) {
     if (!compileScratchBuf || compileScratchBuf.byteLength < len) {
       compileScratchBuf = new ArrayBuffer(Math.max(65536, len));
+      compileScratchU8 = new Uint8Array(compileScratchBuf);
     }
-    const dst = new Uint8Array(compileScratchBuf, 0, len);
+    const dst = len === compileScratchU8.byteLength ? compileScratchU8 : compileScratchU8.subarray(0, len);
     dst.set(off === 0 && len === src.byteLength ? src : src.subarray(off, off + len));
     return dst;
   }
@@ -639,6 +641,7 @@ export function createPersistentCodeCache({
     }
     const u8 = new Uint8Array(sab);
     const dv = new DataView(sab);
+    const u32 = new Uint32Array(sab, 0, u8.byteLength >>> 2);
     if (u8.byteLength < 16 || dv.getUint32(0, true) !== 0x46455843 || dv.getUint32(4, true) !== 1) {
       hydrateDebug.skipReason = "bad_header";
       return;
@@ -652,19 +655,9 @@ export function createPersistentCodeCache({
     }
     const isShared = typeof SharedArrayBuffer === "function" && sab instanceof SharedArrayBuffer;
     const decoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
-    const sharedDecodeScratch = isShared && decoder ? new Uint8Array(128) : null;
-    const sharedDecodeViews = sharedDecodeScratch
-      ? Array.from({ length: 129 }, (_, n) => sharedDecodeScratch.subarray(0, n))
-      : null;
     const decodeAscii = (start, len) => {
       if (len === 0) return "";
       if (decoder && !isShared) return decoder.decode(u8.subarray(start, start + len));
-      if (sharedDecodeScratch && len <= 128) {
-        for (let i = 0; i < len; i++) {
-          sharedDecodeScratch[i] = u8[start + i];
-        }
-        return decoder.decode(sharedDecodeViews[len]);
-      }
       let s = "";
       for (let i = 0; i < len; i++) {
         const c = u8[start + i];
@@ -693,9 +686,17 @@ export function createPersistentCodeCache({
         hydrateDebug.skipReason = "closed";
         break;
       }
-      const hashLen = dv.getUint32(off, true);
-      const abiLen = dv.getUint32(off + 4, true);
-      const bytesLen = dv.getUint32(off + 8, true);
+      let hashLen, abiLen, bytesLen;
+      if (u32) {
+        const wOff = off >>> 2;
+        hashLen = u32[wOff];
+        abiLen = u32[wOff + 1];
+        bytesLen = u32[wOff + 2];
+      } else {
+        hashLen = dv.getUint32(off, true);
+        abiLen = dv.getUint32(off + 4, true);
+        bytesLen = dv.getUint32(off + 8, true);
+      }
       off += 12;
       if (off + hashLen + abiLen + bytesLen > u8.byteLength) {
         hydrateDebug.skipReason = "truncated";
@@ -1641,6 +1642,7 @@ export function createPersistentCodeCache({
     }
     if (dropped > 0) {
       compileScratchBuf = null;
+      compileScratchU8 = null;
     }
     return dropped;
   }
@@ -1845,6 +1847,7 @@ export function createPersistentCodeCache({
     cachedU32Buf = null;
     cachedU32View = null;
     compileScratchBuf = null;
+    compileScratchU8 = null;
     lastKey = null;
     lastEntry = null;
     lastLen = -1;
