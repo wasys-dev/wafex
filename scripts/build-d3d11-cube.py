@@ -172,22 +172,27 @@ def main() -> None:
             ]
             subprocess.run(compile_cmd, check=True)
 
-            link_cmd = [
-                lld_link,
-                "/Brepro",
-                f"/subsystem:{args.subsystem}",
-                "/entry:mainCRTStartup",
-                "/nodefaultlib",
-                "/stack:0x400000,0x40000",
-                f"/out:{out_path}",
-                str(obj_path),
-                str(k32_lib),
-                str(u32_lib),
-            ]
-            subprocess.run(link_cmd, check=True)
-
-        out_bytes = out_path.read_bytes()
-        verify_pe64_header(out_bytes, expected_subsystem=subsystem_code)
+            tmp_out = out_path.with_name(f".{out_path.name}.tmp.{os.getpid()}")
+            try:
+                link_cmd = [
+                    lld_link,
+                    "/Brepro",
+                    f"/subsystem:{args.subsystem}",
+                    "/entry:mainCRTStartup",
+                    "/nodefaultlib",
+                    "/stack:0x400000,0x40000",
+                    f"/out:{tmp_out}",
+                    str(obj_path),
+                    str(k32_lib),
+                    str(u32_lib),
+                ]
+                subprocess.run(link_cmd, check=True)
+                out_bytes = tmp_out.read_bytes()
+                verify_pe64_header(out_bytes, expected_subsystem=subsystem_code)
+                os.replace(tmp_out, out_path)
+            except BaseException:
+                tmp_out.unlink(missing_ok=True)
+                raise
 
     if manifest_path is not None:
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
