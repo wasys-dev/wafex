@@ -71,7 +71,8 @@ typedef struct { uint32_t sType; const void *pNext; VkFlags srcAccessMask; VkFla
 typedef struct { uint32_t sType; const void *pNext; uint32_t waitSemaphoreCount; const uint64_t *pWaitSemaphores; const VkFlags *pWaitDstStageMask; uint32_t commandBufferCount; const VkCommandBuffer *pCommandBuffers; uint32_t signalSemaphoreCount; const uint64_t *pSignalSemaphores; } VkSubmitInfo;
 
 static uint32_t find_mem_type(const VkPhysicalDeviceMemoryProperties *props, uint32_t bits, VkFlags req) {
-  for (uint32_t i = 0; i < props->memoryTypeCount; ++i) {
+  uint32_t count = props->memoryTypeCount <= 32u ? props->memoryTypeCount : 32u;
+  for (uint32_t i = 0; i < count; ++i) {
     if ((bits & (1u << i)) && (props->memoryTypes[i].propertyFlags & req) == req) {
       return i;
     }
@@ -235,5 +236,6 @@ int main(void) {
   p_vkFreeMemory(dev, im_mem, NULL);
   p_vkDestroyDevice(dev, NULL);
   p_vkDestroyInstance(inst, NULL);
+  dlclose(lib);
   return 0;
 }

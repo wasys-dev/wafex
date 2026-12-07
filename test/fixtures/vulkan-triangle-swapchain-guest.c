@@ -226,13 +226,13 @@ static void die_rc(const char *what, VkResult rc) {
   exit(1);
 }
 
-static PFN_vkVoidFunction need_proc(PFN_vkGetInstanceProcAddr gipa, VkInstance inst, const char *name) {
+static void *need_proc(PFN_vkGetInstanceProcAddr gipa, VkInstance inst, const char *name) {
   PFN_vkVoidFunction fn = gipa(inst, name);
   if (!fn) {
     fprintf(stderr, "VK_TRIANGLE_MISSING_PROC %s\n", name);
     exit(1);
   }
-  return fn;
+  return (void *)fn;
 }
 
 int main(void) {
@@ -313,7 +313,8 @@ int main(void) {
   uint32_t img_cnt = 4;
   VkImage imgs[4] = {0};
   rc = pGetScImages(dev, sc, &img_cnt, imgs);
-  if (rc != VK_SUCCESS || img_cnt == 0) die_rc("vkGetSwapchainImagesKHR", rc);
+  if ((rc != VK_SUCCESS && rc != 5 /* VK_INCOMPLETE */) || img_cnt == 0) die_rc("vkGetSwapchainImagesKHR", rc);
+  if (img_cnt > 4) img_cnt = 4;
   printf("VK_TRIANGLE_SWAPCHAIN_OK\n");
   fflush(stdout);
 
