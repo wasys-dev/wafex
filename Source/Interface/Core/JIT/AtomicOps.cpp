@@ -121,14 +121,11 @@ void LoweringContext::Op_Atomic(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   }
 
   EmitGuestMemoryAtomic(*this, IROp->Size, Operation);
-  Function.LocalSet(WasmMemoryResultLocal);
-  Function.LocalGet(WasmMemoryResultLocal);
-  if (Width < 64) {
-    Function.I64Const(static_cast<int64_t>(Mask));
-    Function.I64And();
-  }
   if (IROp->Size == IR::OpSize::i32Bit) {
     NormalizeIntegerTop(Function, IROp->Size);
+  } else if (Width < 32) {
+    Function.I64Const(static_cast<int64_t>(Mask));
+    Function.I64And();
   }
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
 }
