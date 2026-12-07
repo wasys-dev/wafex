@@ -674,6 +674,23 @@ def flush_stage_lines_to_log(
     return written
 
 
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.tmp.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
 def round_png_path(capture_png: Path, round_num: int) -> Path:
     suffix = capture_png.suffix or ".png"
     return capture_png.with_name(f"{capture_png.stem}.round{round_num}{suffix}")
@@ -683,8 +700,7 @@ def save_round_png_from_entry(r_entry: dict[str, object], capture_png: Path, rou
     data_url = r_entry.get("canvas_png_data_url")
     if isinstance(data_url, str) and data_url.startswith("data:image/png;base64,"):
         dest = round_png_path(capture_png, round_num)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
+        _atomic_write_bytes(dest, base64.b64decode(data_url.split(",", 1)[1]))
         return dest
     return None
 
@@ -2250,8 +2266,7 @@ def write_json_summary(path: Path | None, summary: dict[str, object]) -> None:
         return
     if path.exists() and path.is_dir():
         raise ValueError(f"--json-out points to a directory: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_text(path, json.dumps(summary, indent=2) + "\n")
 
 
 WOW64_DRAW_RUNTIME_MODES = frozenset({"d3d9-draw", "d3d11-draw"})
@@ -3786,7 +3801,7 @@ def capture_canvas_png_from_page(page: object, dest_path: Path) -> bool:
         elif isinstance(res, str):
             data_url = res
         if data_url.startswith("data:image/png;base64,"):
-            dest_path.write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
+            _atomic_write_bytes(dest_path, base64.b64decode(data_url.split(",", 1)[1]))
             return True
         canvas_loc = page.locator(selector)
         if canvas_loc.is_visible():
@@ -4783,8 +4798,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         try:
             if args.log_path is not None:
-                args.log_path.parent.mkdir(parents=True, exist_ok=True)
-                args.log_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+                _atomic_write_text(args.log_path, json.dumps(summary, indent=2) + "\n")
             write_json_summary(args.json_out, summary)
         except (OSError, ValueError) as exc:
             print(f"run-chrome-dxvk-acceptance: {exc}", file=sys.stderr)
