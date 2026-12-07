@@ -155,18 +155,28 @@ static GLuint fexfn_impl_libGL_fex_glCreateProgram(void) { return ::fex_glCreate
 static void fexfn_impl_libGL_fex_glAttachShader(GLuint p, GLuint s) { ::fex_glAttachShader(p, s); }
 static void fexfn_impl_libGL_fex_glLinkProgram(GLuint p) { ::fex_glLinkProgram(p); }
 static void fexfn_impl_libGL_fex_glUseProgram(GLuint p) { ::fex_glUseProgram(p); }
-static void fexfn_impl_libGL_fex_glGenBuffers(GLsizei n, GLuint* b) {
-  if (n <= 0 || !b ||
+static void GenResourceIds(void (*fn)(GLsizei, GLuint*), GLsizei n, GLuint* out) {
+  if (n <= 0 || !out ||
       static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
     return;
   }
-  auto local_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
-  if (!local_ids) {
-    return;
+  GLuint stack_ids[16];
+  HostBuf<GLuint> heap_ids;
+  GLuint* ids = stack_ids;
+  if (static_cast<size_t>(n) > std::size(stack_ids)) {
+    heap_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
+    ids = heap_ids.get();
+    if (!ids) {
+      return;
+    }
   }
-  ::fex_glGenBuffers(n, local_ids.get());
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(b), local_ids.get(),
+  fn(n, ids);
+  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(out), ids,
                                 static_cast<size_t>(n) * sizeof(GLuint));
+}
+
+static void fexfn_impl_libGL_fex_glGenBuffers(GLsizei n, GLuint* b) {
+  GenResourceIds(&::fex_glGenBuffers, n, b);
 }
 static void fexfn_impl_libGL_fex_glBindBuffer(GLenum t, GLuint b) { ::fex_glBindBuffer(t, b); }
 static void fexfn_impl_libGL_fex_glBufferData(GLenum t, GLsizeiptr sz, const void* d, GLenum u) {
@@ -177,27 +187,23 @@ static void fexfn_impl_libGL_fex_glBufferData(GLenum t, GLsizeiptr sz, const voi
     ::fex_glBufferData(t, sz, nullptr, u);
     return;
   }
-  auto local_data = AllocHostBuf<uint8_t>(static_cast<size_t>(sz));
-  if (!local_data ||
-      !FEXWasmReadThunkArguments(local_data.get(), reinterpret_cast<uint64_t>(d),
+  uint8_t stack_data[4096];
+  HostBuf<uint8_t> heap_data;
+  uint8_t* data_ptr = stack_data;
+  if (static_cast<size_t>(sz) > sizeof(stack_data)) {
+    heap_data = AllocHostBuf<uint8_t>(static_cast<size_t>(sz));
+    data_ptr = heap_data.get();
+  }
+  if (!data_ptr ||
+      !FEXWasmReadThunkArguments(data_ptr, reinterpret_cast<uint64_t>(d),
                                  static_cast<size_t>(sz))) {
     return;
   }
-  ::fex_glBufferData(t, sz, local_data.get(), u);
+  ::fex_glBufferData(t, sz, data_ptr, u);
 }
 static void fexfn_impl_libGL_fex_glVertexAttribPointer(GLuint i, GLint sz, GLenum t, GLboolean norm, GLsizei st, const void* p) { ::fex_glVertexAttribPointer(i, sz, t, norm, st, p); }
 static void fexfn_impl_libGL_fex_glGenTextures(GLsizei n, GLuint* t) {
-  if (n <= 0 || !t ||
-      static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
-    return;
-  }
-  auto local_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
-  if (!local_ids) {
-    return;
-  }
-  ::fex_glGenTextures(n, local_ids.get());
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(t), local_ids.get(),
-                                static_cast<size_t>(n) * sizeof(GLuint));
+  GenResourceIds(&::fex_glGenTextures, n, t);
 }
 static void fexfn_impl_libGL_fex_glBindTexture(GLenum t, GLuint tex) { ::fex_glBindTexture(t, tex); }
 static void fexfn_impl_libGL_fex_glTexImage2D(GLenum t, GLint lvl, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum fmt, GLenum tp, const void* px) {
@@ -212,11 +218,17 @@ static void fexfn_impl_libGL_fex_glTexImage2D(GLenum t, GLint lvl, GLint ifmt, G
     return;
   }
   const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
-  auto local_px = AllocHostBuf<uint8_t>(bytes);
-  if (!local_px || !FEXWasmReadThunkArguments(local_px.get(), reinterpret_cast<uint64_t>(px), bytes)) {
+  uint8_t stack_px[4096];
+  HostBuf<uint8_t> heap_px;
+  uint8_t* px_ptr = stack_px;
+  if (bytes > sizeof(stack_px)) {
+    heap_px = AllocHostBuf<uint8_t>(bytes);
+    px_ptr = heap_px.get();
+  }
+  if (!px_ptr || !FEXWasmReadThunkArguments(px_ptr, reinterpret_cast<uint64_t>(px), bytes)) {
     return;
   }
-  ::fex_glTexImage2D(t, lvl, ifmt, w, h, b, fmt, tp, local_px.get());
+  ::fex_glTexImage2D(t, lvl, ifmt, w, h, b, fmt, tp, px_ptr);
 }
 static void fexfn_impl_libGL_fex_glDrawArrays(GLenum m, GLint f, GLsizei c) {
   fex::gpu::SetClientArrayReader(&ReadGuestClientArray);
@@ -327,17 +339,7 @@ static void fexfn_impl_libGL_fex_glTexParameteri(GLenum target, GLenum pname, GL
 }
 
 static void fexfn_impl_libGL_fex_glGenVertexArrays(GLsizei n, GLuint* arrays) {
-  if (n <= 0 || !arrays ||
-      static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
-    return;
-  }
-  auto local_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
-  if (!local_ids) {
-    return;
-  }
-  ::fex_glGenVertexArrays(n, local_ids.get());
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(arrays), local_ids.get(),
-                                static_cast<size_t>(n) * sizeof(GLuint));
+  GenResourceIds(&::fex_glGenVertexArrays, n, arrays);
 }
 
 static void fexfn_impl_libGL_fex_glBindVertexArray(GLuint array) {
@@ -356,15 +358,21 @@ static int fexfn_impl_libGL_FEXWasmGLCopyString(GLenum name, uint64_t dst_guest_
   const char* str = reinterpret_cast<const char*>(::fex_glGetString(name));
   const size_t len = str ? std::strlen(str) : 0;
   const size_t copy_len = len < static_cast<size_t>(capacity - 1) ? len : static_cast<size_t>(capacity - 1);
-  auto buf = AllocHostBuf<char>(copy_len + 1);
-  if (!buf) {
+  char stack_buf[512];
+  HostBuf<char> heap_buf;
+  char* dst_buf = stack_buf;
+  if (copy_len + 1 > sizeof(stack_buf)) {
+    heap_buf = AllocHostBuf<char>(copy_len + 1);
+    dst_buf = heap_buf.get();
+  }
+  if (!dst_buf) {
     return -1;
   }
   if (copy_len > 0) {
-    std::memcpy(buf.get(), str, copy_len);
+    std::memcpy(dst_buf, str, copy_len);
   }
-  buf[copy_len] = '\0';
-  return FEXWasmWriteThunkResult(dst_guest_addr, buf.get(), copy_len + 1) ? static_cast<int>(copy_len) : -1;
+  dst_buf[copy_len] = '\0';
+  return FEXWasmWriteThunkResult(dst_guest_addr, dst_buf, copy_len + 1) ? static_cast<int>(copy_len) : -1;
 }
 
 static void fexfn_impl_libGL_fex_glGetIntegerv(GLenum pname, GLint* data) {
@@ -417,17 +425,7 @@ static void fexfn_impl_libGL_fex_glGetProgramiv(GLuint program, GLenum pname, GL
 }
 
 static void fexfn_impl_libGL_fex_glGenFramebuffers(GLsizei n, GLuint* framebuffers) {
-  if (n <= 0 || !framebuffers ||
-      static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
-    return;
-  }
-  auto buf = AllocHostBuf<GLuint>(static_cast<size_t>(n));
-  if (!buf) {
-    return;
-  }
-  ::fex_glGenFramebuffers(n, buf.get());
-  (void)FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(framebuffers), buf.get(),
-                                static_cast<size_t>(n) * sizeof(GLuint));
+  GenResourceIds(&::fex_glGenFramebuffers, n, framebuffers);
 }
 
 static void fexfn_impl_libGL_fex_glBindFramebuffer(GLenum target, GLuint framebuffer) {
@@ -449,12 +447,18 @@ static void DeleteResourceIds(void (*fn)(GLsizei, const GLuint*), GLsizei n, con
       static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() / sizeof(GLuint)) {
     return;
   }
-  auto buf = AllocHostBuf<GLuint>(static_cast<size_t>(n));
-  if (!buf || !FEXWasmReadThunkArguments(buf.get(), reinterpret_cast<uint64_t>(ids),
-                                         static_cast<size_t>(n) * sizeof(GLuint))) {
+  GLuint stack_ids[16];
+  HostBuf<GLuint> heap_ids;
+  GLuint* dst_ids = stack_ids;
+  if (static_cast<size_t>(n) > std::size(stack_ids)) {
+    heap_ids = AllocHostBuf<GLuint>(static_cast<size_t>(n));
+    dst_ids = heap_ids.get();
+  }
+  if (!dst_ids || !FEXWasmReadThunkArguments(dst_ids, reinterpret_cast<uint64_t>(ids),
+                                             static_cast<size_t>(n) * sizeof(GLuint))) {
     return;
   }
-  fn(n, buf.get());
+  fn(n, dst_ids);
 }
 
 static void fexfn_impl_libGL_fex_glDeleteFramebuffers(GLsizei n, const GLuint* framebuffers) {
@@ -483,11 +487,17 @@ static void fexfn_impl_libGL_fex_glTexSubImage2D(GLenum target, GLint level, GLi
     ::fex_glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, nullptr);
     return;
   }
-  auto buf = AllocHostBuf<uint8_t>(bytes);
-  if (!buf || !FEXWasmReadThunkArguments(buf.get(), reinterpret_cast<uint64_t>(pixels), bytes)) {
+  uint8_t stack_buf[4096];
+  HostBuf<uint8_t> heap_buf;
+  uint8_t* dst_buf = stack_buf;
+  if (bytes > sizeof(stack_buf)) {
+    heap_buf = AllocHostBuf<uint8_t>(bytes);
+    dst_buf = heap_buf.get();
+  }
+  if (!dst_buf || !FEXWasmReadThunkArguments(dst_buf, reinterpret_cast<uint64_t>(pixels), bytes)) {
     return;
   }
-  ::fex_glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, buf.get());
+  ::fex_glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, dst_buf);
 }
 
 static void fexfn_impl_libGL_fex_glDeleteBuffers(GLsizei n, const GLuint* buffers) {

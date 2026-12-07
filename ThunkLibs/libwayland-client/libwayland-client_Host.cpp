@@ -212,12 +212,18 @@ static int fexfn_impl_libwayland_client_FEXWasmWaylandUploadSurfacePixels(
     return -1;
   }
   const size_t total_bytes = static_cast<size_t>(height) * static_cast<size_t>(stride);
-  auto local_pixels = AllocHostBuf<uint8_t>(total_bytes);
-  if (!local_pixels ||
-      !FEXWasmReadThunkArguments(local_pixels.get(), src_pixels_guest_addr, total_bytes)) {
+  uint8_t stack_pixels[4096];
+  HostBuf<uint8_t> heap_pixels;
+  uint8_t* dst_pixels = stack_pixels;
+  if (total_bytes > sizeof(stack_pixels)) {
+    heap_pixels = AllocHostBuf<uint8_t>(total_bytes);
+    dst_pixels = heap_pixels.get();
+  }
+  if (!dst_pixels ||
+      !FEXWasmReadThunkArguments(dst_pixels, src_pixels_guest_addr, total_bytes)) {
     return -1;
   }
-  return fex::wl::SetSurfaceAttachedPixels(surface, local_pixels.get(), width, height, stride,
+  return fex::wl::SetSurfaceAttachedPixels(surface, dst_pixels, width, height, stride,
                                            format);
 }
 
@@ -308,15 +314,21 @@ static void fexfn_impl_libwayland_client_fex_wl_clipboard_set_text(
     return;
   }
   const uint32_t clamped = len > 65536u ? 65536u : len;
-  auto buf = AllocHostBuf<char>(clamped + 1u);
-  if (!buf) {
+  char stack_buf[1024];
+  HostBuf<char> heap_buf;
+  char* dst_buf = stack_buf;
+  if (clamped + 1u > sizeof(stack_buf)) {
+    heap_buf = AllocHostBuf<char>(clamped + 1u);
+    dst_buf = heap_buf.get();
+  }
+  if (!dst_buf) {
     return;
   }
-  if (!FEXWasmReadThunkArguments(buf.get(), reinterpret_cast<uint64_t>(text), clamped)) {
+  if (!FEXWasmReadThunkArguments(dst_buf, reinterpret_cast<uint64_t>(text), clamped)) {
     return;
   }
-  buf[clamped] = '\0';
-  ::fex_wl_clipboard_set_text(buf.get(), clamped);
+  dst_buf[clamped] = '\0';
+  ::fex_wl_clipboard_set_text(dst_buf, clamped);
 }
 static uint32_t fexfn_impl_libwayland_client_fex_wl_clipboard_get_text(
     char* out_buf, uint32_t max_len) {
@@ -324,13 +336,19 @@ static uint32_t fexfn_impl_libwayland_client_fex_wl_clipboard_get_text(
     return ::fex_wl_clipboard_get_text(nullptr, 0);
   }
   const uint32_t clamped = max_len > 65536u ? 65536u : max_len;
-  auto buf = AllocHostBuf<char>(clamped);
-  if (!buf) {
+  char stack_buf[1024];
+  HostBuf<char> heap_buf;
+  char* dst_buf = stack_buf;
+  if (clamped > sizeof(stack_buf)) {
+    heap_buf = AllocHostBuf<char>(clamped);
+    dst_buf = heap_buf.get();
+  }
+  if (!dst_buf) {
     return 0;
   }
-  const uint32_t total_len = ::fex_wl_clipboard_get_text(buf.get(), clamped);
+  const uint32_t total_len = ::fex_wl_clipboard_get_text(dst_buf, clamped);
   const uint32_t write_len = total_len < (clamped - 1u) ? (total_len + 1u) : clamped;
-  if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(out_buf), buf.get(), write_len)) {
+  if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(out_buf), dst_buf, write_len)) {
     return 0;
   }
   return total_len;
