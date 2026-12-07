@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -155,6 +156,10 @@ struct _snd_pcm {
   bool logged_first_write = false;
   uint32_t debug_write_logs = 0;
   uint32_t debug_avail_logs = 0;
+  uint64_t written_frames = 0;
+  uint64_t consumed_frames = 0;
+  uint64_t clock_anchor_ns = 0;
+  bool clock_running = false;
   std::mutex io_mutex;
 };
 
@@ -164,16 +169,98 @@ struct _snd_ctl {
 
 namespace {
 
+uint64_t MonotonicNowNs() noexcept {
+  struct timespec ts{};
+  if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0) {
+    return 0;
+  }
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+void ResetVirtualClockLocked(snd_pcm_t* pcm) noexcept {
+  if (!pcm) return;
+  pcm->written_frames = 0;
+  pcm->consumed_frames = 0;
+  pcm->clock_anchor_ns = 0;
+  pcm->clock_running = false;
+}
+
+void AdvanceVirtualClockLocked(snd_pcm_t* pcm) noexcept {
+  if (!pcm || !pcm->clock_running || pcm->state != SND_PCM_STATE_RUNNING || pcm->rate == 0) {
+    return;
+  }
+  const uint64_t now_ns = MonotonicNowNs();
+  if (now_ns == 0 || pcm->clock_anchor_ns == 0 || now_ns <= pcm->clock_anchor_ns) {
+    return;
+  }
+  const uint64_t elapsed_ns = now_ns - pcm->clock_anchor_ns;
+  const uint64_t played =
+      static_cast<uint64_t>((static_cast<__uint128_t>(elapsed_ns) * pcm->rate) / 1000000000ull);
+  if (played == 0) {
+    return;
+  }
+  const uint64_t queued =
+      (pcm->written_frames > pcm->consumed_frames) ? (pcm->written_frames - pcm->consumed_frames) : 0ull;
+  if (played >= queued) {
+    pcm->consumed_frames = pcm->written_frames;
+    pcm->clock_anchor_ns = now_ns;
+  } else {
+    pcm->consumed_frames += played;
+    pcm->clock_anchor_ns +=
+        static_cast<uint64_t>((static_cast<__uint128_t>(played) * 1000000000ull) / pcm->rate);
+  }
+}
+
+uint64_t QueuedFramesLocked(snd_pcm_t* pcm) noexcept {
+  if (!pcm) return 0;
+  AdvanceVirtualClockLocked(pcm);
+  uint64_t clock_queued =
+      (pcm->written_frames > pcm->consumed_frames) ? (pcm->written_frames - pcm->consumed_frames) : 0ull;
+  uint64_t ring_queued = 0;
+  if (pcm->ring_storage) {
+    const auto* hdr = reinterpret_cast<const FexAudioRingHeader*>(pcm->ring_storage.get());
+    if (hdr->frame_bytes > 0) {
+      const uint32_t used = hdr->write_pos - hdr->read_pos;
+      ring_queued = static_cast<uint64_t>(used / hdr->frame_bytes);
+      const uint64_t max_ring_frames = static_cast<uint64_t>(pcm->ring_capacity / hdr->frame_bytes);
+      if (clock_queued > max_ring_frames) {
+        clock_queued = max_ring_frames;
+      }
+    }
+  }
+  return std::max(clock_queued, ring_queued);
+}
+
+snd_pcm_uframes_t AvailFramesLocked(snd_pcm_t* pcm) noexcept {
+  if (!pcm) return 0;
+  if (!pcm->ring_storage) return pcm->buffer_size;
+  const auto* hdr = reinterpret_cast<const FexAudioRingHeader*>(pcm->ring_storage.get());
+  const uint64_t queued = QueuedFramesLocked(pcm);
+  const snd_pcm_uframes_t ring_cap_frames =
+      (hdr->frame_bytes > 0) ? static_cast<snd_pcm_uframes_t>(pcm->ring_capacity / hdr->frame_bytes) : 0ul;
+  const snd_pcm_uframes_t buf_cap = (pcm->buffer_size > 0) ? pcm->buffer_size : ring_cap_frames;
+  snd_pcm_uframes_t avail_frames =
+      (queued < buf_cap) ? static_cast<snd_pcm_uframes_t>(buf_cap - queued) : 0ul;
+  const uint32_t used = hdr->write_pos - hdr->read_pos;
+  const uint32_t free_bytes = (used < pcm->ring_capacity) ? (pcm->ring_capacity - used) : 0u;
+  const snd_pcm_uframes_t ring_free_frames =
+      (hdr->frame_bytes > 0) ? static_cast<snd_pcm_uframes_t>(free_bytes / hdr->frame_bytes) : 0ul;
+  avail_frames = std::min(avail_frames, ring_free_frames);
+  return avail_frames;
+}
+
 void ClosePcmStream(snd_pcm_t* pcm) {
   if (pcm && pcm->stream_handle > 0) {
     (void)fex_audio_stream_close(pcm->stream_handle);
     pcm->stream_handle = 0;
   }
+  ResetVirtualClockLocked(pcm);
 }
 
 bool EnsurePcmStreamOpen(snd_pcm_t* pcm) {
   if (!pcm || pcm->channels == 0 || pcm->channels > 1024u || pcm->rate == 0) return false;
   if (pcm->stream_handle > 0) return true;
+  ResetVirtualClockLocked(pcm);
   uint32_t sample_bytes = 2u;
   const uint32_t fex_fmt = FormatToFexAudio(pcm->format, &sample_bytes);
   pcm->ring_capacity = 65536u;
@@ -277,6 +364,11 @@ int snd_pcm_prepare(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
   std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   if (!EnsurePcmStreamOpen(pcm)) return -EIO;
+  ResetVirtualClockLocked(pcm);
+  if (pcm->ring_storage) {
+    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
+    hdr->read_pos = hdr->write_pos;
+  }
   pcm->state = SND_PCM_STATE_PREPARED;
   return 0;
 }
@@ -286,6 +378,10 @@ int snd_pcm_start(snd_pcm_t* pcm) {
   std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   if (!EnsurePcmStreamOpen(pcm)) return -EIO;
   pcm->state = SND_PCM_STATE_RUNNING;
+  if (!pcm->clock_running) {
+    pcm->clock_running = true;
+    pcm->clock_anchor_ns = MonotonicNowNs();
+  }
   return 0;
 }
 
@@ -296,6 +392,7 @@ int snd_pcm_drop(snd_pcm_t* pcm) {
     auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
     hdr->read_pos = hdr->write_pos;
   }
+  ResetVirtualClockLocked(pcm);
   pcm->state = SND_PCM_STATE_PREPARED;
   return 0;
 }
@@ -303,6 +400,11 @@ int snd_pcm_drop(snd_pcm_t* pcm) {
 int snd_pcm_drain(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
   std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
+  if (pcm->ring_storage) {
+    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
+    hdr->read_pos = hdr->write_pos;
+  }
+  ResetVirtualClockLocked(pcm);
   pcm->state = SND_PCM_STATE_PREPARED;
   return 0;
 }
@@ -310,7 +412,15 @@ int snd_pcm_drain(snd_pcm_t* pcm) {
 int snd_pcm_pause(snd_pcm_t* pcm, int enable) {
   if (!pcm) return -EINVAL;
   std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
-  pcm->state = enable ? SND_PCM_STATE_PAUSED : SND_PCM_STATE_RUNNING;
+  if (enable) {
+    AdvanceVirtualClockLocked(pcm);
+    pcm->clock_running = false;
+    pcm->state = SND_PCM_STATE_PAUSED;
+  } else {
+    pcm->state = SND_PCM_STATE_RUNNING;
+    pcm->clock_running = true;
+    pcm->clock_anchor_ns = MonotonicNowNs();
+  }
   if (pcm->stream_handle > 0) {
     (void)fex_audio_stream_pause(pcm->stream_handle, enable ? 1u : 0u);
   }
@@ -743,22 +853,24 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
                  pcm->debug_write_logs, static_cast<void*>(pcm), pcm->stream_handle,
                  static_cast<unsigned long>(write_frames), total_bytes, notify_rc);
   }
+  if (!pcm->clock_running) {
+    pcm->clock_running = true;
+    pcm->clock_anchor_ns = MonotonicNowNs();
+  } else {
+    AdvanceVirtualClockLocked(pcm);
+  }
+  pcm->written_frames += static_cast<uint64_t>(write_frames);
   return static_cast<snd_pcm_sframes_t>(write_frames);
 }
 
 snd_pcm_sframes_t snd_pcm_avail(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
   std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
-  if (!pcm->ring_storage) return static_cast<snd_pcm_sframes_t>(pcm->buffer_size);
-  const auto* hdr = reinterpret_cast<const FexAudioRingHeader*>(pcm->ring_storage.get());
-  const uint32_t used = hdr->write_pos - hdr->read_pos;
-  const uint32_t free_bytes = (used < pcm->ring_capacity) ? (pcm->ring_capacity - used) : 0u;
-  snd_pcm_uframes_t avail_frames =
-      static_cast<snd_pcm_uframes_t>(hdr->frame_bytes > 0 ? free_bytes / hdr->frame_bytes : 0u);
-  if (pcm->buffer_size > 0 && avail_frames > pcm->buffer_size) {
-    avail_frames = pcm->buffer_size;
-  }
-  if (pcm->debug_avail_logs < 5u) {
+  const snd_pcm_uframes_t avail_frames = AvailFramesLocked(pcm);
+  if (pcm->debug_avail_logs < 5u && pcm->ring_storage) {
+    const auto* hdr = reinterpret_cast<const FexAudioRingHeader*>(pcm->ring_storage.get());
+    const uint32_t used = hdr->write_pos - hdr->read_pos;
+    const uint32_t free_bytes = (used < pcm->ring_capacity) ? (pcm->ring_capacity - used) : 0u;
     ++pcm->debug_avail_logs;
     LogAlsaDebug("[fex-alsa] snd_pcm_avail #%u pcm=%p avail=%lu buf=%lu used=%u free=%u\n",
                  pcm->debug_avail_logs, static_cast<void*>(pcm),
@@ -779,15 +891,49 @@ int snd_pcm_delay(snd_pcm_t* pcm, snd_pcm_sframes_t* delayp) {
     *delayp = 0;
     return 0;
   }
-  const auto* hdr = reinterpret_cast<const FexAudioRingHeader*>(pcm->ring_storage.get());
-  const uint32_t used = hdr->write_pos - hdr->read_pos;
-  *delayp = static_cast<snd_pcm_sframes_t>(hdr->frame_bytes > 0 ? used / hdr->frame_bytes : 0u);
+  *delayp = static_cast<snd_pcm_sframes_t>(QueuedFramesLocked(pcm));
   return 0;
 }
 
 int snd_pcm_wait(snd_pcm_t* pcm, int timeout) {
-  (void)timeout;
-  return pcm ? 1 : -EINVAL;
+  if (!pcm) return -EINVAL;
+  const uint64_t deadline_ns =
+      (timeout > 0) ? (MonotonicNowNs() + static_cast<uint64_t>(timeout) * 1000000ull) : 0ull;
+
+  std::unique_lock<std::mutex> io_lock(pcm->io_mutex);
+  while (true) {
+    const snd_pcm_uframes_t cap = (pcm->buffer_size > 0) ? pcm->buffer_size : 1ul;
+    const snd_pcm_uframes_t needed = std::max<snd_pcm_uframes_t>(1ul, std::min(pcm->avail_min, cap));
+    const snd_pcm_uframes_t avail = AvailFramesLocked(pcm);
+    if (avail >= needed) {
+      return 1;
+    }
+    if (timeout == 0) {
+      return 0;
+    }
+    if (!pcm->clock_running || pcm->rate == 0) {
+      return 1;
+    }
+    uint64_t wait_ns =
+        (static_cast<uint64_t>(needed - avail) * 1000000000ull + pcm->rate - 1ull) / pcm->rate;
+    if (timeout > 0) {
+      const uint64_t now_ns = MonotonicNowNs();
+      if (now_ns >= deadline_ns) {
+        return 0;
+      }
+      wait_ns = std::min(wait_ns, deadline_ns - now_ns);
+    }
+    wait_ns = std::min<uint64_t>(wait_ns, 50000000ull);
+    if (wait_ns == 0) {
+      wait_ns = 1000000ull;
+    }
+    io_lock.unlock();
+    struct timespec req{};
+    req.tv_sec = static_cast<time_t>(wait_ns / 1000000000ull);
+    req.tv_nsec = static_cast<long>(wait_ns % 1000000000ull);
+    ::nanosleep(&req, nullptr);
+    io_lock.lock();
+  }
 }
 
 ssize_t snd_pcm_frames_to_bytes(snd_pcm_t* pcm, snd_pcm_sframes_t frames) {

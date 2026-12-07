@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -96,9 +97,9 @@ void TestSetParamsAndWriteiS16LE() {
   assert(hdr->write_pos == 4000u && mock.notify_calls == 1);
 
   snd_pcm_sframes_t delay = 0;
-  assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 1000);
-  // Clamped to configured buffer_size (48000 * 50ms = 2400 frames < (65536 - 4000) / 4).
-  assert(snd_pcm_avail_update(pcm) == 2400);
+  assert(snd_pcm_delay(pcm, &delay) == 0 && delay >= 900 && delay <= 1000);
+  const snd_pcm_sframes_t avail = snd_pcm_avail_update(pcm);
+  assert(avail >= 1400 && avail <= 1500);
 
   assert(snd_pcm_pause(pcm, 1) == 0 && mock.pause_calls == 1 && mock.last_paused == 1u);
   assert(snd_pcm_state(pcm) == SND_PCM_STATE_PAUSED);
@@ -351,9 +352,9 @@ void TestMono44100AudioProbeWriteAndDrain() {
   assert(mock.notify_calls == 1);
 
   snd_pcm_sframes_t delay = -1;
-  assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 4410);
-  // Clamped to configured buffer_size (16384 frames < (65536 - 8820) / 2 = 28358).
-  assert(snd_pcm_avail_update(pcm) == 16384);
+  assert(snd_pcm_delay(pcm, &delay) == 0 && delay >= 4300 && delay <= 4410);
+  const snd_pcm_sframes_t avail = snd_pcm_avail_update(pcm);
+  assert(avail >= 11974 && avail <= 12100);
   assert(snd_pcm_drain(pcm) == 0);
   assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
   assert(snd_pcm_close(pcm) == 0);
@@ -544,6 +545,93 @@ void TestConcurrentWriteiAvailDelayAndHwParams() {
   assert(snd_pcm_close(pcm) == 0);
 }
 
+void TestRealtimeClockPacingWhenHostConsumesRingImmediately() {
+  fex::alsa::ResetBridgeStateForTesting();
+  struct ImmediateConsumeMock : MockAlsaAudio {
+  } mock{};
+
+  auto notify_cb = [](int32_t handle, uint32_t bytes_written, void* userdata) -> int32_t {
+    (void)handle;
+    (void)bytes_written;
+    auto* st = static_cast<ImmediateConsumeMock*>(userdata);
+    ++st->notify_calls;
+    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(st->ring_ptr));
+    hdr->read_pos = hdr->write_pos;
+    return 0;
+  };
+
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = notify_cb,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0 && pcm != nullptr);
+  snd_pcm_hw_params_t* hw = nullptr;
+  assert(snd_pcm_hw_params_malloc(&hw) == 0);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+  assert(snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) == 0);
+  assert(snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE) == 0);
+  assert(snd_pcm_hw_params_set_channels(pcm, hw, 2) == 0);
+  unsigned int rate = 44100;
+  int dir = 0;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, &dir) == 0);
+  snd_pcm_uframes_t buf_sz = 4410;
+  snd_pcm_uframes_t per_sz = 441;
+  assert(snd_pcm_hw_params_set_buffer_size_near(pcm, hw, &buf_sz) == 0);
+  assert(snd_pcm_hw_params_set_period_size_near(pcm, hw, &per_sz, &dir) == 0);
+  assert(snd_pcm_hw_params(pcm, hw) == 0);
+  snd_pcm_hw_params_free(hw);
+
+  snd_pcm_sw_params_t* sw = nullptr;
+  assert(snd_pcm_sw_params_malloc(&sw) == 0);
+  assert(snd_pcm_sw_params_current(pcm, sw) == 0);
+  assert(snd_pcm_sw_params_set_avail_min(pcm, sw, 441) == 0);
+  assert(snd_pcm_sw_params(pcm, pcm ? sw : nullptr) == 0);
+  snd_pcm_sw_params_free(sw);
+
+  std::vector<int16_t> full_buf(4410 * 2, 0x1000);
+  assert(snd_pcm_writei(pcm, full_buf.data(), 4410) == 4410);
+
+  snd_pcm_sframes_t delay0 = -1;
+  assert(snd_pcm_delay(pcm, &delay0) == 0 && delay0 > 3500);
+  const snd_pcm_sframes_t avail0 = snd_pcm_avail_update(pcm);
+  assert(avail0 >= 0 && avail0 < 900);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  snd_pcm_sframes_t delay1 = -1;
+  assert(snd_pcm_delay(pcm, &delay1) == 0);
+  const snd_pcm_sframes_t avail1 = snd_pcm_avail_update(pcm);
+  assert(delay1 < delay0 - 400 && delay1 > 1000);
+  assert(avail1 > avail0 + 400);
+
+  assert(snd_pcm_pause(pcm, 1) == 0);
+  snd_pcm_sframes_t delay_paused = -1;
+  assert(snd_pcm_delay(pcm, &delay_paused) == 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  snd_pcm_sframes_t delay_paused_after = -1;
+  assert(snd_pcm_delay(pcm, &delay_paused_after) == 0 && delay_paused_after == delay_paused);
+
+  assert(snd_pcm_pause(pcm, 0) == 0);
+  const snd_pcm_sframes_t avail_before_refill = snd_pcm_avail_update(pcm);
+  if (avail_before_refill > 0) {
+    assert(snd_pcm_writei(pcm, full_buf.data(), static_cast<snd_pcm_uframes_t>(avail_before_refill)) ==
+           avail_before_refill);
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  const int wait_rc = snd_pcm_wait(pcm, 100);
+  const auto elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  assert(wait_rc == 1);
+  assert(elapsed_ms >= 4);
+
+  assert(snd_pcm_close(pcm) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -558,5 +646,6 @@ int main() {
   TestCrossWorkerEbadfReopenPreservesRingAndRetries();
   TestRingBoundsAndNullGuards();
   TestConcurrentWriteiAvailDelayAndHwParams();
+  TestRealtimeClockPacingWhenHostConsumesRingImmediately();
   return 0;
 }
