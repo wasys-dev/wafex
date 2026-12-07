@@ -2264,3 +2264,10 @@ test("build-private-code-arena-runtime.py clears gpuServiceWorker.onmessage and 
   assert.match(buildSrc, /gpuServiceWorker\.onmessage = null;/);
   assert.match(buildSrc, /void mainWgslCache\.close\(\)\.catch\(\(\) => \{\}\);/);
 });
+
+test("patch_compiled_index_js caches modMap.__cachedEntries across hydrate requests and invalidates on module share", async () => {
+  const buildSrc = fs.readFileSync(BUILD_SCRIPT, "utf8");
+  assert.match(buildSrc, /modMap\.__cachedEntries \?\? \(modMap\.__cachedEntries = Array\.from\(modMap\.entries\(\)\)\)/);
+  assert.match(buildSrc, /modMap\.__cachedEntries = null;/);
+  assert.match(buildSrc, /60 \* 1024 \* 1024/);
+});

@@ -2246,6 +2246,7 @@ def patch_compiled_index_js(index_text):
                                         }
                                         if (globalThis.__fexCodeCacheHostCompiledModules) {
                                             for (const modMap of globalThis.__fexCodeCacheHostCompiledModules.values()) {
+                                                if (modMap) modMap.__cachedEntries = null;
                                                 modMap?.__hits?.clear();
                                                 modMap?.clear();
                                             }
@@ -2353,6 +2354,7 @@ def patch_compiled_index_js(index_text):
                                         globalThis.__fexCodeCacheHostPacked?.delete(dbName);
                                         const clearModMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
                                         if (clearModMap) {
+                                            clearModMap.__cachedEntries = null;
                                             clearModMap.__hits?.clear();
                                             clearModMap.clear();
                                         }
@@ -2508,7 +2510,7 @@ def patch_compiled_index_js(index_text):
                                                     || (packed.dirtyOps >= 512 && packed.count < 2048)
                                                     || ((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)
                                                     || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) >= 256 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
-                                                    || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
+                                                    || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 60 * 1024 * 1024)
                                                     || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && (packed.count < 4096 || packed.dirtyOps >= 4096))
                                                     || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
                                                 let didRebuild = false;
@@ -2680,7 +2682,7 @@ def patch_compiled_index_js(index_text):
                                                     }
                                                     const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
                                                     const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
-                                                        ? Array.from(modMap.entries())
+                                                        ? (modMap.__cachedEntries ?? (modMap.__cachedEntries = Array.from(modMap.entries())))
                                                         : null;
                                                     const payload = { sharedBuffer: packed.sharedBuffer, count: packed.count };
                                                     try {
@@ -2709,7 +2711,7 @@ def patch_compiled_index_js(index_text):
                                                     }
                                                     const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
                                                     const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
-                                                        ? Array.from(modMap.entries())
+                                                        ? (modMap.__cachedEntries ?? (modMap.__cachedEntries = Array.from(modMap.entries())))
                                                         : null;
                                                     const payload = deltaRows ? { sharedBuffer: packed.sharedBuffer, count: packed.count, deltaRows } : { sharedBuffer: packed.sharedBuffer, count: packed.count };
                                                     try {
@@ -2794,6 +2796,7 @@ def patch_compiled_index_js(index_text):
                                         }
                                         if (globalThis.__fexCodeCacheHostCompiledModules) {
                                             for (const modMap of globalThis.__fexCodeCacheHostCompiledModules.values()) {
+                                                if (modMap) modMap.__cachedEntries = null;
                                                 modMap?.__hits?.clear();
                                                 modMap?.clear();
                                             }
@@ -2841,7 +2844,7 @@ def patch_compiled_index_js(index_text):
                                             || (fastPacked.dirtyOps >= 512 && fastPacked.count < 2048)
                                             || ((mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 1024)
                                             || (fastPacked.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) >= 256 && (mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096)
-                                            || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 48 * 1024 * 1024)
+                                            || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 60 * 1024 * 1024)
                                             || (message.rehydrate === true && fastPacked.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && (fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096))
                                             || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
                                         if (!needRebuild) {
@@ -2860,7 +2863,7 @@ def patch_compiled_index_js(index_text):
                                             }
                                             const modMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
                                             const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
-                                                ? Array.from(modMap.entries())
+                                                ? (modMap.__cachedEntries ?? (modMap.__cachedEntries = Array.from(modMap.entries())))
                                                 : null;
                                             const payload = deltaRows ? { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count, deltaRows } : { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count };
                                             try {
@@ -3082,6 +3085,7 @@ def patch_compiled_index_js(index_text):
                                                                         }
                                                                     }
                                                                     modMap.set(key, mod);
+                                                                    modMap.__cachedEntries = null;
                                                                     if (!modMap.__hits)
                                                                         modMap.__hits = new Map();
                                                                     modMap.__hits.set(key, Math.max(modMap.__hits.get(key) || 0, hitScore, 2));
@@ -3231,6 +3235,7 @@ def patch_compiled_index_js(index_text):
                                     }
                                 }
                                 modMap.set(hash, mod);
+                                modMap.__cachedEntries = null;
                             };
                             if (Array.isArray(message.modules)) {
                                 for (let i = 0; i < message.modules.length; i++) {
