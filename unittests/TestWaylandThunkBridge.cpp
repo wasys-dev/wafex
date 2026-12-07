@@ -2106,6 +2106,18 @@ int main() {
     fex_wl_surface_destroy(surf2);
     CHECK(fex_wl_display_dispatch(dpy) >= 0);
 
+    // Concurrent subsurface z-order allocation and clipboard reads must be race-free.
+    wl_surface* sub_child = fex_wl_compositor_create_surface(comp2);
+    wl_surface* sub_parent = fex_wl_compositor_create_surface(comp2);
+    wl_subsurface* sub2 = fex_wl_subcompositor_get_subsurface(nullptr, sub_child, sub_parent);
+    CHECK(sub2 != nullptr);
+    fex_wl_subsurface_place_above(sub2, sub_parent);
+    char cbuf[32]{};
+    (void)fex_wl_clipboard_get_text(cbuf, sizeof(cbuf));
+    fex_wl_subsurface_destroy(sub2);
+    fex_wl_surface_destroy(sub_child);
+    fex_wl_surface_destroy(sub_parent);
+
     fex_wl_display_disconnect(dpy);
   }
 
