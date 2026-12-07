@@ -47,6 +47,7 @@ static const struct runner_profile k_profiles[] = {
   {"audio-probe", "C:\\windows\\system32\\audio_probe.exe", "C:\\windows\\system32\\audio-probe.exe", "AUDIO_PROBE_OK", "AUDIO_PROBE_OK"},
   {"startup-split", "C:\\windows\\system32\\pe_noop.exe", NULL, "STARTUP_SPLIT_OK", "STARTUP_SPLIT_OK"},
   {"vulkan-readback", "/usr/local/bin/vulkan-readback-guest", NULL, "VK_READBACK_COHERENT_OK", "VK_READBACK_COHERENT_OK"},
+  {"custom-app", NULL, NULL, NULL, NULL},
 };
 
 static const struct runner_profile* resolve_runner_profile(void) {
@@ -322,6 +323,79 @@ static void dump_oom_diagnostics(void) {
     }
     close(kfd);
   }
+}
+
+static int read_trimmed_file(const char* path, char* buf, size_t buf_sz) {
+  if (!path || !buf || buf_sz == 0) return 0;
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return 0;
+  ssize_t n = read(fd, buf, buf_sz - 1);
+  close(fd);
+  if (n <= 0) {
+    buf[0] = '\0';
+    return 0;
+  }
+  buf[n] = '\0';
+  while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' ||
+                   buf[n - 1] == ' ' || buf[n - 1] == '\t')) {
+    buf[--n] = '\0';
+  }
+  return buf[0] != '\0';
+}
+
+static void apply_custom_env_file(const char* path) {
+  FILE* fp = fopen(path, "r");
+  if (!fp) return;
+  char line[2048];
+  while (fgets(line, sizeof(line), fp)) {
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+      line[--len] = '\0';
+    }
+    if (len == 0) continue;
+    char* eq = strchr(line, '=');
+    if (!eq || eq == line) continue;
+    *eq = '\0';
+    setenv(line, eq + 1, 1);
+  }
+  fclose(fp);
+}
+
+static void exec_wine_pe_custom(const char* pe_path, const char* args_file, int allow_direct) {
+  const char* wineprefix = getenv("WINEPREFIX");
+  char ready_path[512];
+  if (!wineprefix || !*wineprefix) wineprefix = "/tmp/wineprefix";
+  snprintf(ready_path, sizeof(ready_path), "%s/.fex-x11-ready", wineprefix);
+  const int use_direct = allow_direct &&
+                         !env_flag_enabled("DXVK_KEEP_WINE_X11_RUN") &&
+                         access("/usr/lib/wine/wine64", X_OK) == 0 &&
+                         access(ready_path, F_OK) == 0;
+  const char* bin = use_direct ? "/usr/lib/wine/wine64" : "/usr/local/bin/wine-x11-run";
+  const char* argv0 = use_direct ? "wine64" : "wine-x11-run";
+
+  enum { MAX_CUSTOM_ARGS = 64 };
+  static char arg_storage[MAX_CUSTOM_ARGS][1024];
+  char* argv[MAX_CUSTOM_ARGS + 3];
+  int argc = 0;
+  argv[argc++] = (char*)argv0;
+  argv[argc++] = (char*)pe_path;
+
+  FILE* fp = args_file ? fopen(args_file, "r") : NULL;
+  if (fp) {
+    while (argc < MAX_CUSTOM_ARGS + 2 && fgets(arg_storage[argc - 2], sizeof(arg_storage[0]), fp)) {
+      char* s = arg_storage[argc - 2];
+      size_t len = strlen(s);
+      while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r')) {
+        s[--len] = '\0';
+      }
+      if (len == 0) continue;
+      argv[argc++] = s;
+    }
+    fclose(fp);
+  }
+  argv[argc] = NULL;
+  execv(bin, argv);
+  _exit(127);
 }
 
 static void exec_wine_pe(const char* pe_path, const char* arg1, int allow_direct) {
@@ -1164,9 +1238,19 @@ int main(void) {
   }
   g_swapchain_marker = profile->swapchain_marker;
   g_done_marker = profile->done_marker;
-  const char* target_pe = select_existing_pe(profile);
+  static char custom_pe_buf[1024];
+  const char* target_pe = NULL;
+  if (strcmp(profile->name, "custom-app") == 0) {
+    if (!read_trimmed_file("/etc/dxvk-runner-custom-pe", custom_pe_buf, sizeof(custom_pe_buf))) {
+      log_line("DXVK_RUNNER_FAIL reason=missing-custom-pe");
+      return 125;
+    }
+    target_pe = custom_pe_buf;
+  } else {
+    target_pe = select_existing_pe(profile);
+  }
   log_line("DXVK_RUNNER_START mode=dxvk profile=%s pe=%s marker=%s",
-           profile->name, target_pe, g_done_marker);
+           profile->name, target_pe, g_done_marker ? g_done_marker : "none");
 
   if (strcmp(profile->name, "vulkan-readback") == 0) {
     if (access(target_pe, X_OK) != 0) {
@@ -1260,6 +1344,8 @@ int main(void) {
       app_timeout_sec = 2100;
     } else if (strcmp(profile->name, "startup-split") == 0 && app_timeout_sec < 1200) {
       app_timeout_sec = 1200;
+    } else if (strcmp(profile->name, "custom-app") == 0) {
+      app_timeout_sec = 300;
     }
     app_timeout_sec = parse_timeout_sec_from_file("/etc/dxvk-runner-timeout", app_timeout_sec);
   }
@@ -1272,10 +1358,10 @@ int main(void) {
   setenv("WINEESYNC", "0", 0);
   setenv("WINEDLLOVERRIDES",
          file_contains_str("/usr/local/bin/wine-x11-run", "conhost.exe=")
-             ? "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
+             ? "d3d8,d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
                "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,"
                "winebrowser.exe,wineboot.exe,conhost.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe="
-             : "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
+             : "d3d8,d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
                "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,"
                "winebrowser.exe,wineboot.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe=",
          0);
@@ -1936,7 +2022,19 @@ int main(void) {
     const int wow64_direct = !debug_mode &&
                              !has_caller_winedebug &&
                              !file_contains_str("/usr/local/bin/wine-x11-run", "if [ \"$WINEDEBUG\" = \"-all\" ]");
-    exec_wine_pe(target_pe, NULL, env_flag_enabled("DXVK_DIRECT_WINE_LAUNCH") || wow64_direct);
+    const int allow_direct = env_flag_enabled("DXVK_DIRECT_WINE_LAUNCH") || wow64_direct;
+    if (strcmp(profile->name, "custom-app") == 0) {
+      apply_custom_env_file("/etc/dxvk-runner-custom-env");
+      char custom_cwd[1024];
+      if (read_trimmed_file("/etc/dxvk-runner-custom-cwd", custom_cwd, sizeof(custom_cwd))) {
+        if (chdir(custom_cwd) != 0) {
+          perror("chdir custom-cwd");
+          _exit(127);
+        }
+      }
+      exec_wine_pe_custom(target_pe, "/etc/dxvk-runner-custom-args", allow_direct);
+    }
+    exec_wine_pe(target_pe, NULL, allow_direct);
   }
   close(app_pipe[1]);
   if (app_pid < 0) {
@@ -2096,7 +2194,7 @@ int main(void) {
   close_pipe_reader(&exp_reader);
   close_pipe_reader(&xw_reader);
   close_pipe_reader(&ws_reader);
-  if (app_exited && app_status == 0 && g_saw_present_frames_ok) {
+  if (app_exited && app_status == 0 && (g_saw_present_frames_ok || (g_done_marker == NULL && !g_app_fail_marker[0]))) {
   runner_pass:
     log_line("DXVK_RUNNER_PASS");
     fputs("DXVK_RUNNER_PASS\n", stdout);

@@ -931,7 +931,7 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             )
             script_text = cat_res.stdout
             self.assertIn(
-                'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d9,d3d10core,d3d11,dxgi=n}"',
+                'export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-d3d8,d3d9,d3d10core,d3d11,dxgi=n}"',
                 script_text,
             )
             self.assertIn("export WINEDEBUG='+loaddll,+seh'", script_text)
@@ -947,7 +947,7 @@ class PrepareAcceptanceVariantTests(unittest.TestCase):
             # 1) Default wow64_probe.exe invocation (WINEDEBUG=-all, WINEDLLOVERRIDES unset)
             env1 = {"PATH": "/usr/bin:/bin", "WINEPREFIX": str(td_p / "missing-prefix")}
             r1 = subprocess.run(["/bin/sh", str(stub_path), "C:\\windows\\system32\\wow64_probe.exe"], env=env1, check=True, capture_output=True, text=True)
-            self.assertIn("WINEDLLOVERRIDES=d3d9,d3d10core,d3d11,dxgi=n", r1.stdout)
+            self.assertIn("WINEDLLOVERRIDES=d3d8,d3d9,d3d10core,d3d11,dxgi=n", r1.stdout)
             self.assertIn("WINEDEBUG=+loaddll,+seh", r1.stdout)
 
             # 2) explorer.exe invocation preserves WINEDEBUG=-all,trace+explorer and caller WINEDLLOVERRIDES
