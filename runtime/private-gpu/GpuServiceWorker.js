@@ -69,6 +69,7 @@ let bridgeEpoch = 0;
 let shuttingDown = false;
 let shutdownPromise = null;
 let activeWebgpuCtx = null;
+let activeEffectiveCanvasCtx = null;
 let activeWgpuCanvas = null;
 let activeGlCanvas = null;
 const attachedPorts = new Set();
@@ -408,6 +409,7 @@ async function ensureInitialized() {
             },
           }
         : webgpuCtx;
+      activeEffectiveCanvasCtx = effectiveCanvasCtx;
       const runSwiftshaderReadback = async ({ texObj, w, h, detailStr, epoch }) => {
         try {
           const liveTex = swiftshaderOffscreenTex?._raw ? swiftshaderOffscreenTex : texObj;
@@ -610,8 +612,14 @@ async function ensureInitialized() {
         initPromise = null;
         if (!gpuBridge) {
           try {
-            activeWebgpuCtx?.unconfigure?.();
+            activeEffectiveCanvasCtx?.unconfigure?.();
           } catch {}
+          if (activeWebgpuCtx && activeWebgpuCtx !== activeEffectiveCanvasCtx) {
+            try {
+              activeWebgpuCtx.unconfigure?.();
+            } catch {}
+          }
+          activeEffectiveCanvasCtx = null;
           activeWebgpuCtx = null;
           if (activeWgpuCanvas) {
             try {
@@ -888,8 +896,14 @@ function cleanupActiveBridge() {
   initPromise = null;
   bridgeEpoch++;
   try {
-    activeWebgpuCtx?.unconfigure?.();
+    activeEffectiveCanvasCtx?.unconfigure?.();
   } catch {}
+  if (activeWebgpuCtx && activeWebgpuCtx !== activeEffectiveCanvasCtx) {
+    try {
+      activeWebgpuCtx.unconfigure?.();
+    } catch {}
+  }
+  activeEffectiveCanvasCtx = null;
   activeWebgpuCtx = null;
   if (activeWgpuCanvas) {
     try {
