@@ -210,6 +210,12 @@ def prepare_wasm64_server_overlay(wine_src: Path, build_dir: Path, wasm_server_d
         "_Static_assert(sizeof(struct flock) == 32, \"wasm64 struct flock size\");\n"
         "_Static_assert(offsetof(struct flock, l_start) == 8 && offsetof(struct flock, l_len) == 16 && offsetof(struct flock, l_pid) == 24, \"wasm64 struct flock layout\");\n"
         "_Static_assert(sizeof(struct timespec) == 16 && offsetof(struct timespec, tv_nsec) == 8, \"wasm64 struct timespec layout\");\n"
+        "#ifndef CLOCK_MONOTONIC\n"
+        "#error \"wasm64 sysroot must define CLOCK_MONOTONIC\"\n"
+        "#endif\n"
+        "#ifndef CLOCK_MONOTONIC_RAW\n"
+        "#error \"wasm64 sysroot must define CLOCK_MONOTONIC_RAW\"\n"
+        "#endif\n"
         "_Static_assert(sizeof(struct pollfd) == 8 && offsetof(struct pollfd, events) == 4 && offsetof(struct pollfd, revents) == 6, \"wasm64 struct pollfd layout\");\n"
         "_Static_assert(sizeof(struct iovec) == 16 && offsetof(struct iovec, iov_len) == 8, \"wasm64 struct iovec layout\");\n"
         "_Static_assert(sizeof(struct timeval) == 16 && offsetof(struct timeval, tv_usec) == 8, \"wasm64 struct timeval layout\");\n"
@@ -585,6 +591,8 @@ def main():
                     "--without-freetype",
                     "--without-mingw",
                     "ac_cv_func_epoll_create=yes",
+                    "ac_cv_func_clock_gettime=yes",
+                    "ac_cv_search_clock_gettime=none required",
                     f"CC={probe['compiler']}",
                     f"CFLAGS=-O2 -D_GNU_SOURCE -include {compat_header}",
                 ],

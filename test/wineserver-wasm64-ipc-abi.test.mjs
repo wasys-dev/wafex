@@ -97,6 +97,8 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
     assert.match(compatCheck, /offsetof\(struct stat, st_size\) == 56/);
     assert.match(compatCheck, /sizeof\(struct statfs\) == 120/);
     assert.match(compatCheck, /sizeof\(sigset_t\) == 128/);
+    assert.match(compatCheck, /#ifndef CLOCK_MONOTONIC\s+#error/);
+    assert.match(compatCheck, /#ifndef CLOCK_MONOTONIC_RAW\s+#error/);
     assert.match(compatCheck, /if \(name == _SC_PAGESIZE\) return 4096L;/);
     assert.match(compatCheck, /#define sysconf\(name\) fex_wasm64_wineserver_sysconf\(name\)/);
     assert.match(compatCheck, /fex_wasm64_wineserver_mmap/);
@@ -131,6 +133,8 @@ test("build-l2-wineserver-wasm64.py enforces unpacked 16-byte epoll_event and LP
     );
     const stage2Args = fs.readFileSync(path.join(buildDir, "wasm64-server/configure_args.log"), "utf8");
     assert.match(stage2Args, /\bac_cv_func_epoll_create=yes\b/);
+    assert.match(stage2Args, /\bac_cv_func_clock_gettime=yes\b/);
+    assert.match(stage2Args, /\bac_cv_search_clock_gettime=none required\b/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
