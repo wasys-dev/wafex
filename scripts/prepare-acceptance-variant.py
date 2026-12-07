@@ -1529,7 +1529,7 @@ def main() -> None:
             raise ValueError("--interactive requires --profile d3d11-scene")
 
     removals_raw = [normalize_ext4_path(p) for p in args.remove]
-    if (negative_mode or args.input_probe_external or args.bcn or args.bc3 or args.profile in ("audio-probe", "wow64-probe", "d3d11-triangle", "d3d11-scene", "d3d9-cube", "d3d11-minigame")) and args.profile in PROFILE_STALE_HYPHEN_PES:
+    if (negative_mode or args.input_probe_external or args.bcn or args.bc3 or args.profile in ("audio-probe", "wow64-probe", "d3d9-triangle", "d3d11-triangle", "d3d11-scene", "d3d9-cube", "d3d11-minigame")) and args.profile in PROFILE_STALE_HYPHEN_PES:
         removals_raw.append(PROFILE_STALE_HYPHEN_PES[args.profile])
     removals = list(dict.fromkeys(removals_raw))
 
@@ -1674,10 +1674,10 @@ def main() -> None:
             profile_extra_args.append("--dynamic-vb")
         if args.interactive:
             profile_extra_args.append("--interactive")
-        if args.app_subsystem != "console" and args.profile in ("d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame"):
+        if args.app_subsystem != "console" and args.profile in ("d3d9-triangle", "d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame"):
             profile_extra_args.extend(["--subsystem", args.app_subsystem])
         if (
-            args.profile in ("d3d11-triangle", "d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame", "vulkan-readback")
+            args.profile in ("d3d9-triangle", "d3d11-triangle", "d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame", "vulkan-readback")
             and (
                 args.dry_run
                 or args.dynamic_vb
@@ -2229,7 +2229,7 @@ def main() -> None:
         "startupSplitUser32Mode": args.startup_split_user32_mode if args.profile == "startup-split" else None,
         "appSubsystem": (
             args.app_subsystem
-            if args.profile in ("d3d9-cube", "d3d11-cube", "d3d11-scene", "d3d11-minigame", "audio-probe", "wow64-probe")
+            if args.profile in ("d3d9-triangle", "d3d9-cube", "d3d11-cube", "d3d11-scene", "d3d11-minigame", "audio-probe", "wow64-probe")
             else None
         ),
         "builtInputProbeManifest": built_input_probe_manifest,
