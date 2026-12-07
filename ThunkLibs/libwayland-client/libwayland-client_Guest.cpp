@@ -13,6 +13,7 @@ $end_info$
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -540,6 +541,10 @@ void* fex_wl_shm_pool_get_data(wl_shm_pool* pool) {
 
 wl_buffer* fex_wl_shm_pool_create_buffer(wl_shm_pool* pool, int32_t offset, int32_t width,
                                          int32_t height, int32_t stride, uint32_t format) {
+  if (!pool || offset < 0 || width <= 0 || height <= 0 || stride <= 0 ||
+      static_cast<uint64_t>(stride) < static_cast<uint64_t>(width) * 4u) {
+    return nullptr;
+  }
   wl_buffer* buf =
       fexfn_pack_fex_wl_shm_pool_create_buffer(pool, offset, width, height, stride, format);
   if (!buf) {
@@ -665,10 +670,14 @@ void fex_wl_surface_commit(wl_surface* surface) {
             }
           }
         }
-        const size_t needed = static_cast<size_t>(buf->offset) +
-                              static_cast<size_t>(buf->height) * static_cast<size_t>(buf->stride);
-        if (needed <= pool->size) {
-          if (buf->format == 1u && buf->width > 0 && buf->stride >= buf->width * 4) {
+        const size_t off = static_cast<size_t>(buf->offset);
+        const size_t h = static_cast<size_t>(buf->height);
+        const size_t s = static_cast<size_t>(buf->stride);
+        if (s > 0 && h <= (std::numeric_limits<size_t>::max)() / s) {
+          const size_t byte_size = h * s;
+          if (off <= pool->size && byte_size <= pool->size - off) {
+            if (buf->format == 1u && buf->width > 0 &&
+                static_cast<uint64_t>(buf->stride) >= static_cast<uint64_t>(buf->width) * 4u) {
             for (int32_t row = 0; row < buf->height; ++row) {
               auto* row_px = reinterpret_cast<uint32_t*>(
                   pool->pixels + static_cast<size_t>(buf->offset) +
@@ -678,11 +687,12 @@ void fex_wl_surface_commit(wl_surface* surface) {
               }
             }
           }
-          src_addr = reinterpret_cast<uint64_t>(pool->pixels + buf->offset);
-          w = buf->width;
-          h = buf->height;
-          stride = buf->stride;
-          format = buf->format;
+            src_addr = reinterpret_cast<uint64_t>(pool->pixels + buf->offset);
+            w = buf->width;
+            h = buf->height;
+            stride = buf->stride;
+            format = buf->format;
+          }
         }
       }
     }
