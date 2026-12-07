@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import tempfile
 import shutil
 import subprocess
 
@@ -49,6 +50,19 @@ TEST_LIBRARY_OBJECT_REL = Path(
     "ThunkLibs/HostLibs/CMakeFiles/fex_thunk_test.dir/"
     "__/libfex_thunk_test/lib.cpp.o"
 )
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.tmp.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def sha256(path: Path) -> str:
@@ -255,7 +269,7 @@ def link_test_library_reference(
         "scalar_export": "GetDoubledValue" if export_kinds.get("GetDoubledValue") == 0 else None,
     }
     report_path = output_dir / "test-library-link-report.json"
-    report_path.write_text(json.dumps(report, indent=2) + "\n")
+    _atomic_write_text(report_path, json.dumps(report, indent=2) + "\n")
 
     print(f"legacy test-library link exit: {link_result.returncode}")
     print(f"test-library object sha256: {report['input_object_sha256']}")
@@ -661,7 +675,7 @@ def main() -> int:
         "got_mem_imports": got_mem_imports,
         "got_mem_imports_sha256": got_mem_imports_sha256,
     }
-    report_path.write_text(json.dumps(report, indent=2) + "\n")
+    _atomic_write_text(report_path, json.dumps(report, indent=2) + "\n")
 
     print(f"diagnostic reference link exit: {link_result.returncode}")
     print(f"Host.cpp.o sha256: {report['host_object_sha256']}")

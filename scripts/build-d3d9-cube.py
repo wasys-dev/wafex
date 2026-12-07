@@ -131,7 +131,10 @@ def main() -> None:
         lld_link = find_tool("lld-link", ("lld-link",), ("/usr/bin/lld-link",), env_var="LLD_LINK")
         dlltool = find_tool("llvm-dlltool", ("llvm-dlltool", "llvm-dlltool-18", "llvm-dlltool-22"), env_var="LLVM_DLLTOOL")
 
-        with tempfile.TemporaryDirectory(prefix="d3d9-cube-") as tmp:
+        env_tmpdir = (os.environ.get("TMPDIR") or "").strip()
+        if env_tmpdir:
+            pathlib.Path(env_tmpdir).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="d3d9-cube-", dir=env_tmpdir or None) as tmp:
             tmp_dir = pathlib.Path(tmp)
             k32_def = tmp_dir / "kernel32.def"
             u32_def = tmp_dir / "user32.def"
@@ -212,7 +215,16 @@ def main() -> None:
             "textureSize": [64, 64],
             "depthFormat": "D3DFMT_D24S8",
         }
-        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        manifest_payload = json.dumps(manifest, indent=2) + "\n"
+        fd, tmp_m_name = tempfile.mkstemp(prefix=f".{manifest_path.name}.tmp.", dir=manifest_path.parent)
+        tmp_manifest = pathlib.Path(tmp_m_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(manifest_payload)
+            os.replace(tmp_manifest, manifest_path)
+        except BaseException:
+            tmp_manifest.unlink(missing_ok=True)
+            raise
 
 
 if __name__ == "__main__":

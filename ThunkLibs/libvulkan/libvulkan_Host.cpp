@@ -295,43 +295,50 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueuePresentKHR(VkQueue a, const VkPr
   if (!FEXWasmReadThunkArguments(&local_pi, reinterpret_cast<uint64_t>(b), sizeof(local_pi))) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  VkSwapchainKHR stack_scs[4];
+  uint32_t stack_indices[4];
+  VkResult stack_results[4];
   HostBuf<VkSwapchainKHR> local_scs;
   HostBuf<uint32_t> local_indices;
   HostBuf<VkResult> local_results;
+  VkResult* results_ptr = nullptr;
   const uint64_t guest_results_addr = reinterpret_cast<uint64_t>(local_pi.pResults);
   if (local_pi.swapchainCount > 0) {
     if (local_pi.pSwapchains) {
-      local_scs = AllocHostBuf<VkSwapchainKHR>(local_pi.swapchainCount);
-      if (!local_scs ||
-          !FEXWasmReadThunkArguments(local_scs.get(), reinterpret_cast<uint64_t>(local_pi.pSwapchains),
-                                     local_pi.swapchainCount * sizeof(VkSwapchainKHR))) {
+      const VkSwapchainKHR* scs_ptr =
+          ReadGuestArray(local_pi.pSwapchains, local_pi.swapchainCount, stack_scs, local_scs);
+      if (!scs_ptr) {
         return VK_ERROR_INITIALIZATION_FAILED;
       }
-      local_pi.pSwapchains = local_scs.get();
+      local_pi.pSwapchains = scs_ptr;
     }
     if (local_pi.pImageIndices) {
-      local_indices = AllocHostBuf<uint32_t>(local_pi.swapchainCount);
-      if (!local_indices ||
-          !FEXWasmReadThunkArguments(local_indices.get(), reinterpret_cast<uint64_t>(local_pi.pImageIndices),
-                                     local_pi.swapchainCount * sizeof(uint32_t))) {
+      const uint32_t* idx_ptr =
+          ReadGuestArray(local_pi.pImageIndices, local_pi.swapchainCount, stack_indices, local_indices);
+      if (!idx_ptr) {
         return VK_ERROR_INITIALIZATION_FAILED;
       }
-      local_pi.pImageIndices = local_indices.get();
+      local_pi.pImageIndices = idx_ptr;
     }
     if (guest_results_addr != 0) {
-      local_results = AllocHostBuf<VkResult>(local_pi.swapchainCount);
-      if (!local_results) {
-        return VK_ERROR_OUT_OF_HOST_MEMORY;
+      if (local_pi.swapchainCount <= std::size(stack_results)) {
+        results_ptr = stack_results;
+      } else {
+        local_results = AllocHostBuf<VkResult>(local_pi.swapchainCount);
+        if (!local_results) {
+          return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        results_ptr = local_results.get();
       }
       for (uint32_t i = 0; i < local_pi.swapchainCount; ++i) {
-        local_results[i] = VK_ERROR_INITIALIZATION_FAILED;
+        results_ptr[i] = VK_ERROR_INITIALIZATION_FAILED;
       }
-      local_pi.pResults = local_results.get();
+      local_pi.pResults = results_ptr;
     }
   }
   const VkResult rc = ::fex_vkQueuePresentKHR(a, &local_pi);
-  if (guest_results_addr != 0 && local_results) {
-    (void)FEXWasmWriteThunkResult(guest_results_addr, local_results.get(),
+  if (guest_results_addr != 0 && results_ptr) {
+    (void)FEXWasmWriteThunkResult(guest_results_addr, results_ptr,
                                   local_pi.swapchainCount * sizeof(VkResult));
   }
   return rc;
@@ -1770,26 +1777,26 @@ static void fexfn_impl_libvulkan_fex_vkCmdSetViewport(VkCommandBuffer a, uint32_
   if (!d || c == 0) {
     return;
   }
-  auto local_vps = AllocHostBuf<VkViewport>(c);
-  if (!local_vps ||
-      !FEXWasmReadThunkArguments(local_vps.get(), reinterpret_cast<uint64_t>(d),
-                                 static_cast<size_t>(c) * sizeof(VkViewport))) {
+  VkViewport stack_vps[8];
+  HostBuf<VkViewport> heap_vps;
+  const VkViewport* vps_ptr = ReadGuestArray(d, c, stack_vps, heap_vps);
+  if (!vps_ptr) {
     return;
   }
-  ::fex_vkCmdSetViewport(a, b, c, local_vps.get());
+  ::fex_vkCmdSetViewport(a, b, c, vps_ptr);
 }
 
 static void fexfn_impl_libvulkan_fex_vkCmdSetScissor(VkCommandBuffer a, uint32_t b, uint32_t c, const VkRect2D* d) {
   if (!d || c == 0) {
     return;
   }
-  auto local_sc = AllocHostBuf<VkRect2D>(c);
-  if (!local_sc ||
-      !FEXWasmReadThunkArguments(local_sc.get(), reinterpret_cast<uint64_t>(d),
-                                 static_cast<size_t>(c) * sizeof(VkRect2D))) {
+  VkRect2D stack_sc[8];
+  HostBuf<VkRect2D> heap_sc;
+  const VkRect2D* sc_ptr = ReadGuestArray(d, c, stack_sc, heap_sc);
+  if (!sc_ptr) {
     return;
   }
-  ::fex_vkCmdSetScissor(a, b, c, local_sc.get());
+  ::fex_vkCmdSetScissor(a, b, c, sc_ptr);
 }
 
 static void fexfn_impl_libvulkan_fex_vkCmdPipelineBarrier(VkCommandBuffer a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, const void* f, uint32_t g, const void* h, uint32_t i, const VkImageMemoryBarrier* j) {
@@ -2036,13 +2043,13 @@ static void fexfn_impl_libvulkan_fex_vkFreeCommandBuffers(VkDevice a, VkCommandP
   if (!d || c == 0) {
     return;
   }
-  auto local_cbs = AllocHostBuf<VkCommandBuffer>(c);
-  if (!local_cbs ||
-      !FEXWasmReadThunkArguments(local_cbs.get(), reinterpret_cast<uint64_t>(d),
-                                 static_cast<size_t>(c) * sizeof(VkCommandBuffer))) {
+  VkCommandBuffer stack_cbs[16];
+  HostBuf<VkCommandBuffer> heap_cbs;
+  const VkCommandBuffer* cbs_ptr = ReadGuestArray(d, c, stack_cbs, heap_cbs);
+  if (!cbs_ptr) {
     return;
   }
-  ::fex_vkFreeCommandBuffers(a, b, c, local_cbs.get());
+  ::fex_vkFreeCommandBuffers(a, b, c, cbs_ptr);
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkResetCommandBuffer(VkCommandBuffer a, VkFlags b) {

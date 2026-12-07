@@ -85,6 +85,22 @@ export function splitCombinedImageSamplers(spvBytes) {
     }
   }
 
+  let hasSampledImage = false;
+  for (let scan = 5; scan < wordCountTotal; ) {
+    const wc = words[scan] >>> 16;
+    if (wc === 0 || scan + wc > wordCountTotal) {
+      return spv;
+    }
+    if ((words[scan] & 0xffff) === OP_TYPE_SAMPLED_IMAGE) {
+      hasSampledImage = true;
+      break;
+    }
+    scan += wc;
+  }
+  if (!hasSampledImage) {
+    return spv;
+  }
+
   let samplerTypeId = 0;
   let samplerPtrTypeId = 0;
   const sampledImageTypes = new Map(); // sampledImageTypeId -> imageTypeId
@@ -449,11 +465,11 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
   let hasIsHelperInvocation = false;
   let boolTypeId = 0;
   let constFalseId = 0;
-  const ptrTypes = new Map();
-  const privatePtrByPointee = new Map();
-  const unsupportedBuiltinDecorated = new Set();
-  const demotedVars = new Map();
-  const accessChainRewrites = new Map();
+  let ptrTypes = null;
+  let privatePtrByPointee = null;
+  let unsupportedBuiltinDecorated = null;
+  let demotedVars = null;
+  let accessChainRewrites = null;
 
   let idx = 5;
   while (idx < wordCountTotal) {
@@ -500,13 +516,16 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       boolTypeId = words[idx + 1];
     } else if (op === OP_CONSTANT_FALSE && wc >= 3 && boolTypeId && words[idx + 1] === boolTypeId) {
       constFalseId = words[idx + 2];
-    } else if (op === OP_TYPE_POINTER && wc >= 4) {
+    } else if (op === OP_TYPE_POINTER && wc >= 4 && unsupportedBuiltinDecorated !== null) {
       const id = words[idx + 1];
       const sc = words[idx + 2];
       const pointee = words[idx + 3];
-      ptrTypes.set(id, { sc, pointee });
-      if (sc === SC_PRIVATE && !privatePtrByPointee.has(pointee)) {
-        privatePtrByPointee.set(pointee, id);
+      (ptrTypes ??= new Map()).set(id, { sc, pointee });
+      if (sc === SC_PRIVATE) {
+        privatePtrByPointee ??= new Map();
+        if (!privatePtrByPointee.has(pointee)) {
+          privatePtrByPointee.set(pointee, id);
+        }
       }
     } else if (
       op === OP_DECORATE &&
@@ -514,27 +533,29 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       words[idx + 2] === DEC_BUILTIN &&
       UNSUPPORTED_WGSL_BUILTINS.has(words[idx + 3])
     ) {
-      unsupportedBuiltinDecorated.add(words[idx + 1]);
+      (unsupportedBuiltinDecorated ??= new Set()).add(words[idx + 1]);
     } else if (
       op === OP_VARIABLE &&
       wc >= 4 &&
+      unsupportedBuiltinDecorated !== null &&
       (words[idx + 3] === SC_OUTPUT || words[idx + 3] === SC_INPUT) &&
       unsupportedBuiltinDecorated.has(words[idx + 2])
     ) {
       const ptrId = words[idx + 1];
       const varId = words[idx + 2];
-      const pointee = ptrTypes.get(ptrId)?.pointee;
+      const pointee = ptrTypes?.get(ptrId)?.pointee;
       if (pointee !== undefined) {
-        demotedVars.set(varId, { pointee, privatePtrId: 0, needsEmitPtr: false });
+        (demotedVars ??= new Map()).set(varId, { pointee, privatePtrId: 0, needsEmitPtr: false });
       }
     } else if (
       (op === OP_ACCESS_CHAIN || op === OP_IN_BOUNDS_ACCESS_CHAIN) &&
       wc >= 4 &&
-      (demotedVars.has(words[idx + 3]) || accessChainRewrites.has(words[idx + 3]))
+      ((demotedVars !== null && demotedVars.has(words[idx + 3])) ||
+        (accessChainRewrites !== null && accessChainRewrites.has(words[idx + 3])))
     ) {
-      const elemPointee = ptrTypes.get(words[idx + 1])?.pointee;
+      const elemPointee = ptrTypes?.get(words[idx + 1])?.pointee;
       if (elemPointee !== undefined) {
-        accessChainRewrites.set(words[idx + 2], {
+        (accessChainRewrites ??= new Map()).set(words[idx + 2], {
           pointee: elemPointee,
           privatePtrId: 0,
           needsEmitPtr: false,
@@ -544,7 +565,8 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     idx += wc;
   }
 
-  if (!hasDemote && !hasDrawParameters && !hasBlendSrcZero && demotedVars.size === 0) {
+  const hasDemotedVars = demotedVars !== null && demotedVars.size > 0;
+  if (!hasDemote && !hasDrawParameters && !hasBlendSrcZero && !hasDemotedVars) {
     return spv;
   }
 
@@ -556,6 +578,7 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
   }
   const pendingPrivPtrs = [];
   const assignPrivatePtr = (info) => {
+    privatePtrByPointee ??= new Map();
     let privPtr = privatePtrByPointee.get(info.pointee);
     if (!privPtr) {
       privPtr = nextId++;
@@ -565,8 +588,8 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     }
     info.privatePtrId = privPtr;
   };
-  for (const info of demotedVars.values()) assignPrivatePtr(info);
-  for (const info of accessChainRewrites.values()) assignPrivatePtr(info);
+  if (demotedVars) for (const info of demotedVars.values()) assignPrivatePtr(info);
+  if (accessChainRewrites) for (const info of accessChainRewrites.values()) assignPrivatePtr(info);
 
   const emittedPrivPtrs = new Set();
   let flushedPendingPrivPtrs = false;
@@ -647,12 +670,12 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       continue;
     }
 
-    if (op === OP_DECORATE && wc >= 2 && demotedVars.has(words[idx + 1])) {
+    if (op === OP_DECORATE && wc >= 2 && hasDemotedVars && demotedVars.has(words[idx + 1])) {
       idx += wc;
       continue;
     }
 
-    if (op === OP_ENTRY_POINT && wc >= 4 && demotedVars.size > 0) {
+    if (op === OP_ENTRY_POINT && wc >= 4 && hasDemotedVars) {
       let nameEnd = idx + 3;
       while (nameEnd < idx + wc) {
         const w = words[nameEnd++];
@@ -676,7 +699,7 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
       continue;
     }
 
-    if (op === OP_VARIABLE && wc >= 4 && demotedVars.has(words[idx + 2])) {
+    if (op === OP_VARIABLE && wc >= 4 && hasDemotedVars && demotedVars.has(words[idx + 2])) {
       const varId = words[idx + 2];
       const info = demotedVars.get(varId);
       if (info.needsEmitPtr && !emittedPrivPtrs.has(info.pointee)) {
@@ -701,6 +724,7 @@ export function sanitizeSpirvForWebGpu(spvBytes) {
     if (
       (op === OP_ACCESS_CHAIN || op === OP_IN_BOUNDS_ACCESS_CHAIN) &&
       wc >= 4 &&
+      accessChainRewrites !== null &&
       accessChainRewrites.has(words[idx + 2])
     ) {
       const info = accessChainRewrites.get(words[idx + 2]);

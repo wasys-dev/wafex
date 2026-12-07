@@ -4787,6 +4787,47 @@ VkResult fex_vkQueueSubmit2(VkQueue queue, uint32_t submitCount, const VkSubmitI
   if (!pSubmits) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  if (submitCount == 1u &&
+      pSubmits[0].commandBufferInfoCount <= 8u &&
+      pSubmits[0].waitSemaphoreInfoCount <= 8u &&
+      pSubmits[0].signalSemaphoreInfoCount <= 8u) {
+    const auto& s2 = pSubmits[0];
+    VkCommandBuffer cbs[8]{};
+    VkSemaphore wait_sems[8]{};
+    uint64_t wait_vals[8]{};
+    VkSemaphore sig_sems[8]{};
+    uint64_t sig_vals[8]{};
+    for (uint32_t c = 0; c < s2.commandBufferInfoCount; ++c) {
+      cbs[c] = s2.pCommandBufferInfos ? s2.pCommandBufferInfos[c].commandBuffer : nullptr;
+    }
+    for (uint32_t w = 0; w < s2.waitSemaphoreInfoCount; ++w) {
+      wait_sems[w] = s2.pWaitSemaphoreInfos ? s2.pWaitSemaphoreInfos[w].semaphore : nullptr;
+      wait_vals[w] = s2.pWaitSemaphoreInfos ? s2.pWaitSemaphoreInfos[w].value : 0ull;
+    }
+    for (uint32_t g = 0; g < s2.signalSemaphoreInfoCount; ++g) {
+      sig_sems[g] = s2.pSignalSemaphoreInfos ? s2.pSignalSemaphoreInfos[g].semaphore : nullptr;
+      sig_vals[g] = s2.pSignalSemaphoreInfos ? s2.pSignalSemaphoreInfos[g].value : 0ull;
+    }
+    VkTimelineSemaphoreSubmitInfo ts_info{};
+    ts_info.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+    ts_info.pNext = nullptr;
+    ts_info.waitSemaphoreValueCount = s2.waitSemaphoreInfoCount;
+    ts_info.pWaitSemaphoreValues = s2.waitSemaphoreInfoCount > 0u ? wait_vals : nullptr;
+    ts_info.signalSemaphoreValueCount = s2.signalSemaphoreInfoCount;
+    ts_info.pSignalSemaphoreValues = s2.signalSemaphoreInfoCount > 0u ? sig_vals : nullptr;
+
+    VkSubmitInfo sub{};
+    sub.sType = 4u; // VK_STRUCTURE_TYPE_SUBMIT_INFO
+    sub.pNext = &ts_info;
+    sub.waitSemaphoreCount = s2.waitSemaphoreInfoCount;
+    sub.pWaitSemaphores = s2.waitSemaphoreInfoCount > 0u ? wait_sems : nullptr;
+    sub.pWaitDstStageMask = nullptr;
+    sub.commandBufferCount = s2.commandBufferInfoCount;
+    sub.pCommandBuffers = s2.commandBufferInfoCount > 0u ? cbs : nullptr;
+    sub.signalSemaphoreCount = s2.signalSemaphoreInfoCount;
+    sub.pSignalSemaphores = s2.signalSemaphoreInfoCount > 0u ? sig_sems : nullptr;
+    return fex_vkQueueSubmit(queue, 1u, &sub, fence);
+  }
   std::vector<VkSubmitInfo> subs(submitCount);
   std::vector<VkTimelineSemaphoreSubmitInfo> ts_infos(submitCount);
   std::vector<std::vector<VkCommandBuffer>> cbs(submitCount);

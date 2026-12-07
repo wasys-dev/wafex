@@ -51,10 +51,10 @@ void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR,
     const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
     if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
       const auto* Constant = IR.GetOp<IR::IROp_InlineConstant>(Value);
-      Function.I64Const(Constant->Constant);
-      if (Header->Size == IR::OpSize::i32Bit) {
-        NormalizeIntegerTop(Function, Header->Size);
-      }
+      const int64_t Imm = Header->Size == IR::OpSize::i32Bit
+        ? static_cast<int64_t>(static_cast<uint32_t>(Constant->Constant))
+        : Constant->Constant;
+      Function.I64Const(Imm);
       return;
     }
     if (Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
@@ -66,9 +66,6 @@ void EmitValue(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR,
         Require(Header->Size == IR::OpSize::i64Bit, "Wasm64 only lowers 64-bit entrypoint offsets");
       }
       Function.I64Const(std::bit_cast<int64_t>(Target));
-      if (Header->Size == IR::OpSize::i32Bit) {
-        NormalizeIntegerTop(Function, Header->Size);
-      }
       return;
     }
   }
