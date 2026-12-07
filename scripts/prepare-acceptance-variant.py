@@ -752,8 +752,10 @@ def ensure_ext4_capacity(image_path: Path, required_bytes: int, required_inodes:
         return
     stats = inspect_ext4_free_space(image_path)
     free_inside = int(stats["freeBytesInsideImage"])
-    free_inodes = int(stats["freeInodes"])
-    if free_inside >= required_bytes and free_inodes >= required_inodes:
+    has_free_inodes = "freeInodes" in stats and stats["freeInodes"] is not None
+    free_inodes = int(stats["freeInodes"]) if has_free_inodes else 0
+    inodes_ok = (required_inodes <= 0) if not has_free_inodes else (free_inodes >= required_inodes)
+    if free_inside >= required_bytes and inodes_ok:
         return
     resize2fs = shutil.which("resize2fs") or "/usr/sbin/resize2fs"
     e2fsck = shutil.which("e2fsck") or "/usr/sbin/e2fsck"
