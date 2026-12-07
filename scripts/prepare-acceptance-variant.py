@@ -1938,6 +1938,8 @@ def main() -> None:
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "spoolsv.exe", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "iexplore.exe", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "tabtip.exe", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "mscoree", "")
+                    updated_reg = set_user_reg_value(updated_reg, "[Software\\\\Wine\\\\DllOverrides]", "mshtml", "")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "FontSmoothing", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "DragFullWindows", "0")
                     updated_reg = set_user_reg_value(updated_reg, "[Control Panel\\\\Desktop]", "MenuShowDelay", "0")

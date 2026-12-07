@@ -309,7 +309,9 @@ export function createPersistentCodeCache({
   let compileScratchU8 = null;
   function copyToCompileScratch(src, off, len) {
     if (!compileScratchBuf || compileScratchBuf.byteLength < len) {
-      compileScratchBuf = new ArrayBuffer(Math.max(65536, len));
+      let nextCap = compileScratchBuf ? compileScratchBuf.byteLength : 65536;
+      while (nextCap < len) nextCap *= 2;
+      compileScratchBuf = new ArrayBuffer(nextCap);
       compileScratchU8 = new Uint8Array(compileScratchBuf);
     }
     const dst = len === compileScratchU8.byteLength ? compileScratchU8 : compileScratchU8.subarray(0, len);
