@@ -871,6 +871,47 @@ void TestGL1CleanupAndShaderProgramCleanup() {
   fex::gpu::DestroyGpuContext(ctx);
 }
 
+void TestEglQueryAndSwapEdgeCases() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  EGLDisplay dpy = fex_eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  assert(dpy != EGL_NO_DISPLAY);
+  EGLint val = 0;
+  assert(fex_eglChooseConfig(dpy, nullptr, nullptr, 0, &val) == EGL_FALSE);
+  assert(fex_eglInitialize(dpy, nullptr, nullptr) == EGL_TRUE);
+  assert(fex_eglBindAPI(EGL_OPENGL_ES_API) == EGL_TRUE);
+  assert(fex_eglBindAPI(0x9999u) == EGL_FALSE);
+
+  EGLConfig cfg = nullptr;
+  EGLint ncfg = 0;
+  assert(fex_eglChooseConfig(dpy, nullptr, &cfg, 1, &ncfg) == EGL_TRUE && ncfg == 1);
+  assert(fex_eglGetConfigAttrib(dpy, cfg, EGL_BUFFER_SIZE, &val) == EGL_TRUE && val == 32);
+
+  EGLSurface pix = fex_eglCreatePixmapSurface(dpy, cfg, 0x1234u, nullptr);
+  assert(pix != EGL_NO_SURFACE);
+  assert(fex_eglQuerySurface(dpy, pix, EGL_WIDTH, &val) == EGL_TRUE && val == 300);
+  assert(fex_eglQuerySurface(dpy, pix, EGL_HEIGHT, &val) == EGL_TRUE && val == 300);
+  assert(fex_eglSwapBuffers(dpy, pix) == EGL_FALSE);
+
+  EGLContext ctx = fex_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, nullptr);
+  assert(ctx != EGL_NO_CONTEXT);
+  assert(fex_eglQueryContext(dpy, ctx, EGL_CONTEXT_CLIENT_VERSION, &val) == EGL_TRUE && val == 2);
+  assert(fex_eglMakeCurrent(dpy, pix, pix, ctx) == EGL_TRUE);
+  assert(fex_eglSwapBuffers(dpy, pix) == EGL_TRUE);
+
+  assert(fex_eglDestroyContext(dpy, ctx) == EGL_TRUE);
+  assert(fex_eglDestroySurface(dpy, pix) == EGL_TRUE);
+  assert(fex_eglTerminate(dpy) == EGL_TRUE);
+}
+
 } // namespace
 
 int main() {
@@ -885,5 +926,6 @@ int main() {
   TestOverflowAndBoundsGuards();
   TestEGLInitializeTerminateAndCurrentContextCleanup();
   TestGL1CleanupAndShaderProgramCleanup();
+  TestEglQueryAndSwapEdgeCases();
   return 0;
 }
