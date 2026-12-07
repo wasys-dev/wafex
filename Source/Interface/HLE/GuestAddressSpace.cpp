@@ -533,6 +533,8 @@ int WasmGuestAddressSpace::Mutate(Mutator&& Mutation) noexcept {
         }
         Retired = std::move(State);
         State = std::move(Published);
+        PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);
+        HasSharedFileMappingsMirror.store(State->HasSharedFileMappings, std::memory_order_release);
         SnapshotSeq.fetch_add(1, std::memory_order_release);
         FEXWasmBumpGuestMemoryEpoch();
       }
@@ -1464,6 +1466,8 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
   Prepared.OwnerIdentity = 0;
   RetiredSnapshot = std::move(State);
   State = std::move(Published);
+  PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);
+  HasSharedFileMappingsMirror.store(State->HasSharedFileMappings, std::memory_order_release);
   SnapshotSeq.fetch_add(1, std::memory_order_release);
   FEXWasmBumpGuestMemoryEpoch();
   return 0;

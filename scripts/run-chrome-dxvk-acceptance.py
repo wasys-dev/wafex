@@ -2372,6 +2372,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--gpu-trace", action="store_true", help="Append &gpuTrace=1 to runner URL")
     parser.add_argument(
+        "--diag-stop-after-presents",
+        type=int,
+        default=0,
+        help="Append &stopAfterPresents=N to runner URL when > 0 to stop each round cleanly after N presents",
+    )
+    parser.add_argument(
         "--chrome-low-mem",
         action="store_true",
         help="Enable memory-bounded Chrome/V8 flags (2 GiB JS heap, renderer-process-limit=1, round-end pressure GC)",
@@ -2567,9 +2573,11 @@ def build_runner_url(port: int, args: argparse.Namespace) -> str:
     else:
         disk_q = ""
     gpu_trace_q = "&gpuTrace=1" if getattr(args, "gpu_trace", False) else ""
+    stop_presents = int(getattr(args, "diag_stop_after_presents", 0) or 0)
+    stop_presents_q = f"&stopAfterPresents={stop_presents}" if stop_presents > 0 else ""
     return (
         f"http://127.0.0.1:{port}/"
-        f"?cpus=4&rounds={args.rounds}&runtimeSeconds={args.runtime_seconds}&display=1&gpu=1{disk_q}{gpu_trace_q}"
+        f"?cpus=4&rounds={args.rounds}&runtimeSeconds={args.runtime_seconds}&display=1&gpu=1{disk_q}{gpu_trace_q}{stop_presents_q}"
     )
 
 

@@ -104,8 +104,12 @@ void WasmGuestSharedFileChunk::MarkDirtyRange(std::uint64_t FileOffset, std::uin
       const std::uint64_t ByteBegin = Cursor - PageFileOffset;
       const std::uint64_t ByteEnd = DirtyEnd - PageFileOffset;
       if (ByteBegin < ByteEnd && ByteEnd <= GuestPageSize) {
+        const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
         SetBitmapRange(Page.DirtyBytes, ByteBegin, ByteEnd);
         BumpGeneration(Page.DirtyGeneration);
+        if (!WasDirty) {
+          DirtyPageCount.fetch_add(1, std::memory_order_release);
+        }
       }
     }
     Cursor = DirtyEnd;
@@ -131,16 +135,23 @@ bool WasmGuestSharedFileChunk::SnapshotDirtyRange(std::uint64_t PageFileOffset, 
       BackingOffset > std::numeric_limits<std::uintptr_t>::max() - Backing->HostBase()) {
     return false;
   }
-  Snapshot = {};
+  if (!AnyBitmapBits(Page.DirtyBytes)) {
+    return false;
+  }
+  std::array<std::uint64_t, DirtyWordCount> RequestedDirtyBytes {};
+  SetBitmapRange(RequestedDirtyBytes, ByteOffset, ByteOffset + Length);
+  for (std::size_t Word = 0; Word < DirtyWordCount; ++Word) {
+    RequestedDirtyBytes[Word] &= Page.DirtyBytes[Word];
+  }
+  if (!AnyBitmapBits(RequestedDirtyBytes)) {
+    return false;
+  }
   Snapshot.Generation = Page.DirtyGeneration;
+  Snapshot.DirtyBytes = RequestedDirtyBytes;
   auto* PageBytes = reinterpret_cast<const std::byte*>(static_cast<std::uintptr_t>(Backing->HostBase() +
       (PageFileOffset - BaseFileOffset)));
   std::memcpy(Snapshot.Bytes.data(), PageBytes, GuestPageSize);
-  SetBitmapRange(Snapshot.DirtyBytes, ByteOffset, ByteOffset + Length);
-  for (std::size_t Word = 0; Word < DirtyWordCount; ++Word) {
-    Snapshot.DirtyBytes[Word] &= Page.DirtyBytes[Word];
-  }
-  return AnyBitmapBits(Snapshot.DirtyBytes);
+  return true;
 }
 
 void WasmGuestSharedFileChunk::CompleteDirtyWriteback(std::uint64_t PageFileOffset, const DirtyPageSnapshot& Snapshot,
@@ -160,6 +171,7 @@ void WasmGuestSharedFileChunk::CompleteDirtyWriteback(std::uint64_t PageFileOffs
   if (!Page.Initialized) {
     return;
   }
+  const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
   if (Page.DirtyGeneration != Snapshot.Generation || Snapshot.Generation == DirtyGenerationMax) {
     // A concurrent guest or host update may have changed the backing while
     // this snapshot was in flight. Keep every snapshotted dirty byte pending;
@@ -167,12 +179,22 @@ void WasmGuestSharedFileChunk::CompleteDirtyWriteback(std::uint64_t PageFileOffs
     for (std::size_t Word = 0; Word < DirtyWordCount; ++Word) {
       Page.DirtyBytes[Word] |= Snapshot.DirtyBytes[Word];
     }
+    if (!WasDirty && AnyBitmapBits(Page.DirtyBytes)) {
+      DirtyPageCount.fetch_add(1, std::memory_order_release);
+    }
     return;
   }
   std::array<std::uint64_t, DirtyWordCount> WrittenBits {};
   SetBitmapRange(WrittenBits, ByteOffset, ByteOffset + WrittenLength);
   for (std::size_t Word = 0; Word < DirtyWordCount; ++Word) {
     Page.DirtyBytes[Word] &= ~(Snapshot.DirtyBytes[Word] & WrittenBits[Word]);
+  }
+  UpdateDirtyPageCountOnClearLocked(WasDirty, Page);
+}
+
+void WasmGuestSharedFileChunk::UpdateDirtyPageCountOnClearLocked(bool WasDirty, const PageState& Page) noexcept {
+  if (WasDirty && !AnyBitmapBits(Page.DirtyBytes)) {
+    DirtyPageCount.fetch_sub(1, std::memory_order_release);
   }
 }
 
@@ -444,8 +466,10 @@ void WasmGuestSharedFileBacking::UpdateInitializedBytes(
       auto* Destination = reinterpret_cast<std::byte*>(static_cast<std::uintptr_t>(Chunk->Backing->HostBase() + PageDelta +
                                                                                   (CopyBegin - PageFileOffset)));
       std::memcpy(Destination, Source, CopyLength);
+      const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
       ClearBitmapRange(Page.DirtyBytes, CopyBegin - PageFileOffset, CopyEnd - PageFileOffset);
       BumpGeneration(Page.DirtyGeneration);
+      Chunk->UpdateDirtyPageCountOnClearLocked(WasDirty, Page);
     }
   }
 }
@@ -573,8 +597,10 @@ void WasmGuestSharedFileBacking::ZeroInitializedRange(
       auto* Destination = reinterpret_cast<void*>(static_cast<std::uintptr_t>(HostPageAddress + PageByteOffset));
       std::memset(Destination, 0, static_cast<std::size_t>(ZeroEnd - ZeroBegin));
       auto& Page = Chunk->Pages[PageIndex];
+      const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
       ClearBitmapRange(Page.DirtyBytes, ZeroBegin - PageFileOffset, ZeroEnd - PageFileOffset);
       BumpGeneration(Page.DirtyGeneration);
+      Chunk->UpdateDirtyPageCountOnClearLocked(WasDirty, Page);
     }
   }
 }
@@ -615,9 +641,11 @@ void WasmGuestSharedFileBacking::ResetInitializedPages(
       }
       auto* PageBytes = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Chunk->Backing->HostBase() + PageDelta));
       std::memset(PageBytes, 0, static_cast<std::size_t>(GuestPageSize));
+      const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
       Page.Initialized = false;
       Page.DirtyBytes.fill(0);
       BumpGeneration(Page.DirtyGeneration);
+      Chunk->UpdateDirtyPageCountOnClearLocked(WasDirty, Page);
       Page.WritableFileSource.reset();
     }
   }
@@ -663,9 +691,11 @@ void WasmGuestSharedFileBacking::ResetPreparedFileGrowth(std::uint64_t Device, s
       }
       auto* PageBytes = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Chunk->Backing->HostBase() + PageDelta));
       std::memset(PageBytes, 0, static_cast<std::size_t>(GuestPageSize));
+      const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
       Page.Initialized = false;
       Page.DirtyBytes.fill(0);
       BumpGeneration(Page.DirtyGeneration);
+      Chunk->UpdateDirtyPageCountOnClearLocked(WasDirty, Page);
       Page.WritableFileSource.reset();
     }
   }
@@ -695,16 +725,20 @@ void WasmGuestSharedFileBacking::CommitFileSizeChange(
           // The page is now beyond EOF even if no current VMA references it.
           // Clear its bytes and make the next mapping reload it as a zero page.
           std::memset(PageBytes, 0, GuestPageSize);
+          const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
           Page.Initialized = false;
           Page.DirtyBytes.fill(0);
           BumpGeneration(Page.DirtyGeneration);
+          Chunk->UpdateDirtyPageCountOnClearLocked(WasDirty, Page);
           Page.WritableFileSource.reset();
         } else if ((NewSize & (GuestPageSize - 1)) != 0 &&
                    FilePageOffset == (NewSize & ~(GuestPageSize - 1)) && Page.Initialized) {
           const std::uint64_t TailOffset = NewSize - FilePageOffset;
           std::memset(PageBytes + TailOffset, 0, static_cast<std::size_t>(GuestPageSize - TailOffset));
+          const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
           ClearBitmapRange(Page.DirtyBytes, TailOffset, GuestPageSize);
           BumpGeneration(Page.DirtyGeneration);
+          Chunk->UpdateDirtyPageCountOnClearLocked(WasDirty, Page);
         }
         continue;
       }
@@ -723,8 +757,10 @@ void WasmGuestSharedFileBacking::CommitFileSizeChange(
       if (Page.Initialized && ZeroBegin < ZeroEnd) {
         const std::uint64_t PageOffset = ZeroBegin - FilePageOffset;
         std::memset(PageBytes + PageOffset, 0, static_cast<std::size_t>(ZeroEnd - ZeroBegin));
+        const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
         ClearBitmapRange(Page.DirtyBytes, PageOffset, ZeroEnd - FilePageOffset);
         BumpGeneration(Page.DirtyGeneration);
+        Chunk->UpdateDirtyPageCountOnClearLocked(WasDirty, Page);
       }
     }
   }

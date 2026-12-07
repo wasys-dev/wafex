@@ -734,9 +734,8 @@ bool MayHaveSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame) noexcept {
   if (Frame == nullptr || Frame->WasmAddressSpace == nullptr) {
     return false;
   }
-  FEXCore::CPU::WasmGuestMemoryGuard Guard;
-  return Frame->WasmAddressSpace->PermissionsEnabledLocked(Guard) &&
-         Frame->WasmAddressSpace->HasSharedFileMappingsLocked(Guard);
+  return Frame->WasmAddressSpace->PermissionsEnabledFast() &&
+         Frame->WasmAddressSpace->HasSharedFileMappingsFast();
 #else
   static_cast<void>(Frame);
   return false;

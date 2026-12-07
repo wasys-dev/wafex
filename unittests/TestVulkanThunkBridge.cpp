@@ -58,6 +58,7 @@ struct DecodedVkCmd {
   uint32_t w1 = 0;
   uint64_t u64_2 = 0;
   uint64_t u64_3 = 0;
+  std::vector<uint8_t> raw;
 };
 
 struct MockVkGpuState {
@@ -128,7 +129,8 @@ int32_t MockSubmit(int32_t ctx_handle, uint32_t write_offset, uint32_t flags, vo
       if (pkt.size_bytes >= 32u) {
         std::memcpy(&cmd.u64_3, data + r + 24u, sizeof(uint64_t));
       }
-      st->decoded.push_back(cmd);
+      cmd.raw.assign(data + r, data + r + pkt.size_bytes);
+      st->decoded.push_back(std::move(cmd));
     }
     r = (r + pkt.size_bytes) % cap;
   }
@@ -860,6 +862,7 @@ int main() {
   bool saw_blit_linear = false;
   uint32_t mrt_rp_count = 0u;
   bool saw_mrt_load_depth = false;
+  bool saw_dyn_rendering = false;
   uint32_t end_rp_count = 0u;
   for (const auto& c : mock.decoded) {
     if (c.type == FEX_GPU_VK_CMD_BIND_BIND_GROUP && c.w1 < 4u) {
@@ -876,14 +879,19 @@ int main() {
         saw_mrt_load_depth = true;
       }
     }
+    if (c.type == FEX_GPU_VK_CMD_BEGIN_RENDERING && c.w0 == 2u &&
+        (c.flags & 2u) != 0u) {
+      saw_dyn_rendering = true;
+    }
     if (c.type == FEX_GPU_VK_CMD_END_RENDER_PASS) {
       ++end_rp_count;
     }
   }
   CHECK(seen_sets_mask == 0xFu);
   CHECK(saw_blit_linear);
-  CHECK(mrt_rp_count == 2u);
+  CHECK(mrt_rp_count == 1u);
   CHECK(saw_mrt_load_depth);
+  CHECK(saw_dyn_rendering);
   CHECK(end_rp_count == 2u);
 
   const char* vkcube_inst_procs[] = {
@@ -3223,8 +3231,7 @@ int main() {
 
     bool saw_mrt_depth = false;
     for (const auto& c : mock.decoded) {
-      if (c.type == FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT &&
-          (c.flags & FEX_GPU_VK_RENDER_PASS_MRT_FLAG_HAS_DEPTH) != 0u) {
+      if (c.type == FEX_GPU_VK_CMD_BEGIN_RENDERING && (c.flags & 2u) != 0u) {
         saw_mrt_depth = true;
       }
     }
@@ -4145,6 +4152,7 @@ int main() {
       CHECK(c.type != FEX_GPU_VK_CMD_BIND_PIPELINE &&
             c.type != FEX_GPU_VK_CMD_BEGIN_RENDER_PASS &&
             c.type != FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT &&
+            c.type != FEX_GPU_VK_CMD_BEGIN_RENDERING &&
             c.type != FEX_GPU_VK_CMD_BIND_BIND_GROUP &&
             c.type != FEX_GPU_VK_CMD_SET_VIEWPORT &&
             c.type != FEX_GPU_VK_CMD_SET_SCISSOR &&
@@ -4850,6 +4858,304 @@ int main() {
     fex_vkDestroyCommandPool(dev, pool, nullptr);
     fex_vkDestroyBuffer(dev, vb1, nullptr);
     fex_vkDestroyBuffer(dev, vb0, nullptr);
+    fex_vkDestroyDevice(dev, nullptr);
+    fex_vkDestroyInstance(inst, nullptr);
+  }
+
+  // 64B GraphicsPipeline state packing, 0x136 BeginRendering, and replay_records pruning/coalescing.
+  {
+    fex::vk::ResetVulkanBridgeForTesting();
+    MockVkGpuState mock{};
+    FexGpuHostDispatch dispatch{
+        .context_create = &MockCreate,
+        .context_destroy = &MockDestroy,
+        .submit = &MockSubmit,
+        .userdata = &mock,
+    };
+    fex_gpu_set_host_dispatch(&dispatch);
+
+    VkInstance inst = nullptr;
+    CHECK(fex_vkCreateInstance(nullptr, nullptr, &inst) == VK_SUCCESS);
+    uint32_t pd_cnt = 1u;
+    VkPhysicalDevice phys = nullptr;
+    CHECK(fex_vkEnumeratePhysicalDevices(inst, &pd_cnt, &phys) == VK_SUCCESS);
+    VkDevice dev = nullptr;
+    CHECK(fex_vkCreateDevice(phys, nullptr, nullptr, &dev) == VK_SUCCESS);
+    VkQueue q = nullptr;
+    fex_vkGetDeviceQueue(dev, 0u, 0u, &q);
+
+    // 1. 64B FexGpuVkCmdCreateGraphicsPipeline packing.
+    const uint32_t spv_words[4] = {0x07230203u, 0x00010000u, 0u, 1u};
+    VkShaderModuleCreateInfo smci{0, nullptr, 0, sizeof(spv_words), spv_words};
+    VkShaderModule vs = nullptr;
+    VkShaderModule fs = nullptr;
+    CHECK(fex_vkCreateShaderModule(dev, &smci, nullptr, &vs) == VK_SUCCESS);
+    CHECK(fex_vkCreateShaderModule(dev, &smci, nullptr, &fs) == VK_SUCCESS);
+
+    VkDescriptorSetLayoutBinding dslb{0u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1u, 0x10u, nullptr};
+    VkDescriptorSetLayoutCreateInfo dslci{0, nullptr, 0, 1u, &dslb};
+    VkDescriptorSetLayout dsl = nullptr;
+    CHECK(fex_vkCreateDescriptorSetLayout(dev, &dslci, nullptr, &dsl) == VK_SUCCESS);
+
+    VkPipelineLayoutCreateInfo plci{0, nullptr, 0, 1u, &dsl, 0u, nullptr};
+    VkPipelineLayout pl = nullptr;
+    CHECK(fex_vkCreatePipelineLayout(dev, &plci, nullptr, &pl) == VK_SUCCESS);
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].stage = 0x01u;
+    stages[0].module = vs;
+    stages[1].stage = 0x10u;
+    stages[1].module = fs;
+
+    VkPipelineColorBlendAttachmentState cb_att{};
+    cb_att.blendEnable = 1u;
+    cb_att.srcColorBlendFactor = 6u;
+    cb_att.dstColorBlendFactor = 7u;
+    cb_att.colorBlendOp = 0u;
+    cb_att.srcAlphaBlendFactor = 1u;
+    cb_att.dstAlphaBlendFactor = 0u;
+    cb_att.alphaBlendOp = 2u;
+    cb_att.colorWriteMask = 0xFu;
+
+    VkPipelineColorBlendStateCreateInfo cb{};
+    cb.attachmentCount = 1u;
+    cb.pAttachments = &cb_att;
+
+    VkPipelineDepthStencilStateCreateInfo ds{};
+    ds.depthTestEnable = 1u;
+    ds.depthWriteEnable = 1u;
+    ds.depthCompareOp = 4u;
+    ds.stencilTestEnable = 1u;
+    ds.front = {1u, 2u, 3u, 7u, 0xAAu, 0x55u, 0u};
+    ds.back = {4u, 5u, 6u, 2u, 0xFFu, 0xFFu, 0u};
+
+    VkPipelineInputAssemblyStateCreateInfo ia{};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; // 4
+
+    struct LocalMultisampleState {
+      uint32_t sType;
+      const void* pNext;
+      VkFlags flags;
+      uint32_t rasterizationSamples;
+      VkBool32 sampleShadingEnable;
+      float minSampleShading;
+      const uint32_t* pSampleMask;
+      VkBool32 alphaToCoverageEnable;
+      VkBool32 alphaToOneEnable;
+    } ms{};
+    ms.rasterizationSamples = 4u;
+    ms.alphaToCoverageEnable = 1u;
+
+    VkGraphicsPipelineCreateInfo gpci{};
+    gpci.stageCount = 2u;
+    gpci.pStages = stages;
+    gpci.pInputAssemblyState = &ia;
+    gpci.pMultisampleState = &ms;
+    gpci.pDepthStencilState = &ds;
+    gpci.pColorBlendState = &cb;
+    gpci.layout = pl;
+
+    VkPipeline pipe = nullptr;
+    CHECK(fex_vkCreateGraphicsPipelines(dev, nullptr, 1u, &gpci, nullptr, &pipe) == VK_SUCCESS);
+
+    VkCommandPool pool = nullptr;
+    VkCommandPoolCreateInfo cpci{};
+    CHECK(fex_vkCreateCommandPool(dev, &cpci, nullptr, &pool) == VK_SUCCESS);
+    VkCommandBuffer cmd = nullptr;
+    VkCommandBufferAllocateInfo cbai{0, nullptr, pool, 0u, 1u};
+    CHECK(fex_vkAllocateCommandBuffers(dev, &cbai, &cmd) == VK_SUCCESS);
+
+    // 2. 0x136 FEX_GPU_VK_CMD_BEGIN_RENDERING with depth loadOp & depth_clear.
+    VkImageCreateInfo ici{0, nullptr, 0, 1u, 37u, {64u, 64u, 1u}, 1u, 1u, 1u, 0u, 0x14u, 0u};
+    VkImage color_img = nullptr;
+    VkImage depth_img = nullptr;
+    CHECK(fex_vkCreateImage(dev, &ici, nullptr, &color_img) == VK_SUCCESS);
+    ici.format = 126u;
+    ici.usage = 0x20u;
+    CHECK(fex_vkCreateImage(dev, &ici, nullptr, &depth_img) == VK_SUCCESS);
+
+    VkImageViewCreateInfo ivci{0, nullptr, 0, color_img, 1u, 37u, {}, {1u, 0u, 1u, 0u, 1u}};
+    VkImageView color_view = nullptr;
+    VkImageView depth_view = nullptr;
+    CHECK(fex_vkCreateImageView(dev, &ivci, nullptr, &color_view) == VK_SUCCESS);
+    ivci.image = depth_img;
+    ivci.format = 126u;
+    ivci.subresourceRange.aspectMask = 2u;
+    CHECK(fex_vkCreateImageView(dev, &ivci, nullptr, &depth_view) == VK_SUCCESS);
+
+    VkCommandBufferBeginInfo cbbi{};
+    CHECK(fex_vkBeginCommandBuffer(cmd, &cbbi) == VK_SUCCESS);
+    VkRenderingAttachmentInfo color_att{};
+    color_att.imageView = color_view;
+    color_att.loadOp = 0u;  // LOAD
+    color_att.storeOp = 1u; // DONT_CARE
+    color_att.clearValue.color.float32[0] = 0.5f;
+    VkRenderingAttachmentInfo depth_att{};
+    depth_att.imageView = depth_view;
+    depth_att.loadOp = 0u;  // LOAD
+    depth_att.storeOp = 1u; // DONT_CARE
+    depth_att.clearValue.depthStencil.depth = 0.25f;
+    VkRenderingInfo ri{0, nullptr, 0u, {{0, 0}, {64u, 64u}}, 1u, 0u, 1u, &color_att, &depth_att, nullptr};
+    fex_vkCmdBeginRendering(cmd, &ri);
+    fex_vkCmdEndRendering(cmd);
+
+    VkRenderingInfo ri_nodepth{0, nullptr, 0u, {{0, 0}, {32u, 32u}}, 1u, 0u, 1u, &color_att, nullptr, nullptr};
+    fex_vkCmdBeginRendering(cmd, &ri_nodepth);
+    fex_vkCmdEndRendering(cmd);
+
+    CHECK(fex_vkEndCommandBuffer(cmd) == VK_SUCCESS);
+    VkSubmitInfo sub{0, nullptr, 0, nullptr, nullptr, 1u, &cmd, 0, nullptr};
+    CHECK(fex_vkQueueSubmit(q, 1u, &sub, nullptr) == VK_SUCCESS);
+
+    bool saw_pipe64 = false;
+    uint32_t begin_rendering_count = 0u;
+    bool saw_br_depth = false;
+    bool saw_br_nodepth = false;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE) {
+        CHECK(c.size_bytes == sizeof(FexGpuVkCmdCreateGraphicsPipeline));
+        CHECK(sizeof(FexGpuVkCmdCreateGraphicsPipeline) == 64u);
+        FexGpuVkCmdCreateGraphicsPipeline pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        const uint32_t expected_blend =
+            6u | (7u << 5u) | (0u << 10u) | (1u << 13u) | (0u << 18u) | (2u << 23u) |
+            (0xFu << 26u) | (1u << 30u) | (1u << 31u);
+        const uint32_t expected_ds =
+            1u | (4u << 1u) | (1u << 4u) | (1u << 5u) | (0xAAu << 8u) | (0x55u << 16u);
+        const uint32_t expected_sf = 1u | (2u << 4u) | (3u << 8u) | (7u << 12u);
+        const uint32_t expected_sb = 4u | (5u << 4u) | (6u << 8u) | (2u << 12u);
+        const uint32_t expected_rms =
+            (static_cast<uint32_t>(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP) & 0xFFu) |
+            (4u << 8u) | (1u << 16u) | (1u << 17u);
+        CHECK(pkt.blend_state == expected_blend);
+        CHECK(pkt.depth_stencil_state == expected_ds);
+        CHECK(pkt.stencil_front == expected_sf);
+        CHECK(pkt.stencil_back == expected_sb);
+        CHECK(pkt.raster_ms_state == expected_rms);
+        CHECK(pkt.reserved == 0u);
+        CHECK((c.flags & 1u) != 0u);
+        CHECK(((c.flags >> 1u) & 3u) == 1u);
+        saw_pipe64 = true;
+      } else if (c.type == FEX_GPU_VK_CMD_BEGIN_RENDERING) {
+        CHECK(c.size_bytes == sizeof(FexGpuVkCmdBeginRendering));
+        CHECK(sizeof(FexGpuVkCmdBeginRendering) == 64u);
+        FexGpuVkCmdBeginRendering pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        if (begin_rendering_count == 0u) {
+          CHECK(c.flags == (1u | 2u | 4u | 8u | 16u));
+          CHECK(pkt.depth_image_id != 0u);
+          CHECK(pkt.depth_clear == 0.25f);
+          CHECK(pkt.color_count == 1u);
+          saw_br_depth = true;
+        } else if (begin_rendering_count == 1u) {
+          CHECK((c.flags & 2u) == 0u);
+          CHECK(pkt.depth_image_id == 0u);
+          CHECK(pkt.depth_clear == 1.0f);
+          saw_br_nodepth = true;
+        }
+        ++begin_rendering_count;
+      }
+    }
+    CHECK(saw_pipe64);
+    CHECK(begin_rendering_count == 2u);
+    CHECK(saw_br_depth);
+    CHECK(saw_br_nodepth);
+
+    // 3. replay_records pruning on destroy and coalescing on CREATE_BIND_GROUP.
+    VkBufferCreateInfo bci{0, nullptr, 0, 256u, 0x10u, 0, 0, nullptr};
+    VkBuffer buf_dead = nullptr;
+    VkBuffer buf_live1 = nullptr;
+    VkBuffer buf_live2 = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf_dead) == VK_SUCCESS);
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf_live1) == VK_SUCCESS);
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf_live2) == VK_SUCCESS);
+
+    VkSamplerCreateInfo sci{};
+    VkSampler smp_dead = nullptr;
+    CHECK(fex_vkCreateSampler(dev, &sci, nullptr, &smp_dead) == VK_SUCCESS);
+
+    VkDescriptorPoolSize dps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4u};
+    VkDescriptorPoolCreateInfo dpci{0, nullptr, 0u, 2u, 1u, &dps};
+    VkDescriptorPool dpool = nullptr;
+    CHECK(fex_vkCreateDescriptorPool(dev, &dpci, nullptr, &dpool) == VK_SUCCESS);
+    VkDescriptorSetAllocateInfo dsai{0, nullptr, dpool, 1u, &dsl};
+    VkDescriptorSet dset = nullptr;
+    CHECK(fex_vkAllocateDescriptorSets(dev, &dsai, &dset) == VK_SUCCESS);
+
+    VkDescriptorBufferInfo dbi1{buf_live1, 0u, 128u};
+    VkWriteDescriptorSet wds1{0, nullptr, dset, 0u, 0u, 1u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                              nullptr, &dbi1, nullptr};
+    fex_vkUpdateDescriptorSets(dev, 1u, &wds1, 0u, nullptr);
+
+    VkDescriptorBufferInfo dbi2{buf_live2, 64u, 192u};
+    VkWriteDescriptorSet wds2{0, nullptr, dset, 0u, 0u, 1u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                              nullptr, &dbi2, nullptr};
+    fex_vkUpdateDescriptorSets(dev, 1u, &wds2, 0u, nullptr);
+
+    // Flush pending commands before pruning so we only observe replay after -9.
+    CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+
+    // Destroy resources; their create records should be pruned from replay_records.
+    fex_vkDestroyBuffer(dev, buf_dead, nullptr);
+    fex_vkDestroyImageView(dev, depth_view, nullptr);
+    fex_vkDestroyImage(dev, depth_img, nullptr);
+    fex_vkDestroySampler(dev, smp_dead, nullptr);
+    fex_vkDestroyShaderModule(dev, fs, nullptr);
+    fex_vkDestroyPipeline(dev, pipe, nullptr);
+
+    mock.decoded.clear();
+    mock.fail_next_submit_ebadf = 1;
+    CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+
+    uint32_t replayed_bg_count = 0u;
+    uint32_t replayed_sampler_count = 0u;
+    uint32_t replayed_gfx_pipe_count = 0u;
+    uint32_t replayed_shader_count = 0u;
+    uint32_t replayed_img_count = 0u;
+    uint32_t replayed_view_count = 0u;
+    uint32_t replayed_buf_count = 0u;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP) {
+        ++replayed_bg_count;
+        FexGpuVkCmdCreateBindGroup bg{};
+        std::memcpy(&bg, c.raw.data(), sizeof(bg));
+        CHECK(bg.binding == 0u);
+        CHECK(bg.offset == 64u);
+        CHECK(bg.range == 192u);
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_SAMPLER) {
+        ++replayed_sampler_count;
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE) {
+        ++replayed_gfx_pipe_count;
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_SHADER_MODULE) {
+        ++replayed_shader_count;
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE ||
+                 c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_EXT) {
+        ++replayed_img_count;
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW ||
+                 c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT) {
+        ++replayed_view_count;
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_BUFFER) {
+        ++replayed_buf_count;
+      }
+    }
+    CHECK(replayed_bg_count == 1u);
+    CHECK(replayed_sampler_count == 0u);
+    CHECK(replayed_gfx_pipe_count == 0u);
+    CHECK(replayed_shader_count == 1u); // only vs remains
+    CHECK(replayed_img_count == 1u);    // only color_img remains
+    CHECK(replayed_view_count == 1u);   // only color_view remains
+    CHECK(replayed_buf_count == 2u);    // only buf_live1 and buf_live2 remain
+
+    fex_vkDestroyBuffer(dev, buf_live2, nullptr);
+    fex_vkDestroyBuffer(dev, buf_live1, nullptr);
+    fex_vkDestroyImageView(dev, color_view, nullptr);
+    fex_vkDestroyImage(dev, color_img, nullptr);
+    fex_vkDestroyShaderModule(dev, vs, nullptr);
+    fex_vkDestroyDescriptorPool(dev, dpool, nullptr);
+    fex_vkDestroyPipelineLayout(dev, pl, nullptr);
+    fex_vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
+    fex_vkFreeCommandBuffers(dev, pool, 1u, &cmd);
+    fex_vkDestroyCommandPool(dev, pool, nullptr);
     fex_vkDestroyDevice(dev, nullptr);
     fex_vkDestroyInstance(inst, nullptr);
   }

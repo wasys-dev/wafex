@@ -458,12 +458,14 @@ int main() {
     const auto RefreshPos = SyncSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt(");
     CHECK(RefreshPos != std::string::npos);
     const auto RefreshBody = SyncSrc.substr(RefreshPos);
-    const auto GuardPos = RefreshBody.find("HasSharedFileMappingsLocked(Guard)");
+    const auto GuardPos = RefreshBody.find("HasSharedFileMappingsFast()");
     const auto ClockPos = RefreshBody.find("::clock_gettime(CLOCK_MONOTONIC");
     CHECK(GuardPos != std::string::npos && ClockPos != std::string::npos && GuardPos < ClockPos);
     CHECK(RefreshBody.find("MonotonicNow") != std::string::npos);
     CHECK(SyncSrc.find("(IsExecutable && Mapping.Length > SmallShmRefreshThreshold)") != std::string::npos);
     CHECK(SyncSrc.find("if (IsExecutable && FileStatus.st_nlink != 0)") != std::string::npos);
+    CHECK(SyncSrc.find("if (!Chunk->HasDirtyPages())") != std::string::npos);
+    CHECK(SyncSrc.find("thread_local std::vector<std::byte> ReadBuffer;") != std::string::npos);
 
     const std::string TimeSrc = ReadFile("Source/Interface/HLE/GuestTime.cpp");
     CHECK(TimeSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, 4'000'000ULL, MonotonicNow)") != std::string::npos);
@@ -516,6 +518,103 @@ int main() {
 
     CHECK(BackingSrc.find("if (FD < 0) {\n    errno = EBADF;\n    return std::nullopt;\n  }") != std::string::npos);
     CHECK(BackingSrc.find("errno = Error != 0 ? Error : ENOMEM;") != std::string::npos);
+  }
+
+  // Regression tests for DirtyPageCount, SnapshotDirtyRange clean-page no-op,
+  // and small executable unlinked shared mapping refresh.
+  {
+    const int DirtyTestFD = ::memfd_create("fex-dirty-count-test", MFD_CLOEXEC);
+    CHECK(DirtyTestFD >= 0);
+    struct ScopedFD {
+      int FD {-1};
+      ~ScopedFD() {
+        if (FD >= 0) {
+          ::close(FD);
+        }
+      }
+    } DirtyTestFDGuard {DirtyTestFD};
+    CHECK(::ftruncate(DirtyTestFD, 4096) == 0);
+
+    auto Info = WasmGuestBacking::OpenFileSource(DirtyTestFD, true, true);
+    CHECK(Info.has_value());
+
+    WasmGuestAddressSpace Space;
+    CHECK(!Space.PermissionsEnabledFast());
+    CHECK(!Space.HasSharedFileMappingsFast());
+
+    auto Page = Space.GetSharedFileBacking().AcquirePage(Info->FileSource, 0, 4096);
+    CHECK(Page.has_value());
+    CHECK(!Page->Owner->HasDirtyPages());
+    CHECK(Page->Owner->GetDirtyPageCount() == 0);
+
+    // Clean-page SnapshotDirtyRange must return false without touching Snapshot.Bytes.
+    WasmGuestSharedFileChunk::DirtyPageSnapshot CleanSnap {};
+    CleanSnap.Bytes.fill(std::byte {0xA5});
+    {
+      WasmGuestMemoryGuard Guard;
+      CHECK(!Page->Owner->SnapshotDirtyRange(0, 0, 4096, CleanSnap));
+    }
+    CHECK(CleanSnap.Bytes[0] == std::byte {0xA5});
+    CHECK(CleanSnap.Bytes[4095] == std::byte {0xA5});
+
+    // Marking dirty increments DirtyPageCount once per page; clean sub-range still skips memcpy.
+    auto* HostPtr = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(Page->HostAddress + 512));
+    *HostPtr = 0x12345678u;
+    {
+      WasmGuestMemoryGuard Guard;
+      Page->Owner->MarkDirtyRange(512, sizeof(uint32_t));
+      Page->Owner->MarkDirtyRange(516, sizeof(uint32_t));
+    }
+    CHECK(Page->Owner->HasDirtyPages());
+    CHECK(Page->Owner->GetDirtyPageCount() == 1);
+
+    {
+      WasmGuestMemoryGuard Guard;
+      CHECK(!Page->Owner->SnapshotDirtyRange(0, 0, 64, CleanSnap));
+    }
+    CHECK(CleanSnap.Bytes[0] == std::byte {0xA5});
+
+    WasmGuestSharedFileChunk::DirtyPageSnapshot DirtySnap {};
+    {
+      WasmGuestMemoryGuard Guard;
+      CHECK(Page->Owner->SnapshotDirtyRange(0, 512, 8, DirtySnap));
+      Page->Owner->CompleteDirtyWriteback(0, DirtySnap, 512, 8);
+    }
+    CHECK(!Page->Owner->HasDirtyPages());
+    CHECK(Page->Owner->GetDirtyPageCount() == 0);
+
+    // Small executable unlinked shared mapping (st_nlink == 0, <= 64 KiB) publishes
+    // lock-free mirrors and refreshes clean bytes live via MergeInitializedBytesPreservingDirty.
+    WasmGuestAddressSpace::Mapping ExecMap {
+      .Base = 0x7ffd0000ULL,
+      .Length = 4096,
+      .Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Execute,
+      .BackingBase = Page->HostAddress,
+      .BackingOwner = Page->Owner,
+      .Shared = true,
+      .FileSource = Info->FileSource,
+      .FileOffset = 0,
+      .SharedFileChunk = Page->Owner,
+    };
+    WasmGuestAddressSpace::PreparedMappings Prep;
+    CHECK(Space.PrepareMappings({&ExecMap, 1}, Prep) == 0);
+    CHECK(Space.PublishMappings(std::move(Prep)) == 0);
+    CHECK(Space.PermissionsEnabledFast());
+    CHECK(Space.HasSharedFileMappingsFast());
+
+    const uint32_t UpdatedCodeWord = 0x909090C3u;
+    CHECK(::pwrite(DirtyTestFD, &UpdatedCodeWord, sizeof(UpdatedCodeWord), 0) == sizeof(UpdatedCodeWord));
+    std::array<std::byte, 4> ReadBack {};
+    CHECK(::pread(DirtyTestFD, ReadBack.data(), ReadBack.size(), 0) == sizeof(UpdatedCodeWord));
+    std::vector<std::shared_ptr<WasmGuestSharedFileChunk>> Chunks;
+    CHECK(Space.GetSharedFileBacking().CollectFileChunks(Info->FileSource->GetDevice(), Info->FileSource->GetInode(), Chunks) == 0);
+    {
+      WasmGuestMemoryGuard Guard;
+      Space.GetSharedFileBacking().MergeInitializedBytesPreservingDirty(Chunks, 0, ReadBack);
+    }
+    uint32_t ObservedCodeWord = 0;
+    std::memcpy(&ObservedCodeWord, reinterpret_cast<const void*>(static_cast<uintptr_t>(Page->HostAddress)), sizeof(ObservedCodeWord));
+    CHECK(ObservedCodeWord == UpdatedCodeWord);
   }
 
   return 0;

@@ -2365,7 +2365,11 @@ test("VulkanWebGPUExecutor handles MSAA/cross-format VK_CMD_RESOLVE_IMAGE, negat
   assert.deepEqual(viewports[1], { x: 0, y: 0, w: 128, h: 64, minD: 0, maxD: 1 });
   assert.deepEqual(scissors[1], { x: 0, y: 10, w: 128, h: 54 });
   const colorPassPipe = createdPipelines[createdPipelines.length - 1];
-  assert.equal(colorPassPipe.depthStencil, undefined);
+  assert.deepEqual(colorPassPipe.depthStencil, {
+    format: "depth24plus",
+    depthWriteEnabled: false,
+    depthCompare: "always",
+  });
 });
 
 test("VulkanWebGPUExecutor guards zero/unpipelined VK_CMD_DISPATCH, aligns VK_CMD_COPY_BUFFER, and clamps VK_CMD_COPY_IMAGE_TO_BUFFER", () => {
@@ -10789,5 +10793,332 @@ test("VulkanWebGPUExecutor unpacks 16-bit packed (A4R4G4B4, R5G6B5, A1R5G5B5, B4
   );
   assert.deepEqual([...writeTex[1].data], [0, 255, 0, 255]);
   assert.deepEqual([...writeTex[2].data], [255, 0, 0, 255]);
+  ex.destroy();
+});
+
+test("decodeVulkanCommand 64B VK_CREATE_GRAPHICS_PIPELINE unpacks blend, depth/stencil, topology, and MSAA", () => {
+  const buf = new ArrayBuffer(64);
+  const dv = new DataView(buf);
+  dv.setUint32(0, FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, true);
+  dv.setUint32(4, 64, true);
+  dv.setUint32(8, 77, true); // pipelineId
+  dv.setUint32(12, 5, true); // layoutId
+  dv.setUint32(16, 1, true); // vsModuleId
+  dv.setUint32(20, 2, true); // fsModuleId
+  dv.setUint32(24, 24, true); // vertexStride
+  dv.setUint32(28, 0x1, true); // attribMask
+  dv.setUint32(32, 1, true); // depthEnable
+  dv.setUint32(36, 2, true); // cullMode=back
+
+  // blendState: bit 31=1 (blendEnable), bit 30=1 (hasBlendState), writeMask=0xf,
+  // srcColor=1 (one), dstColor=1 (one), colorOp=0 (add),
+  // srcAlpha=1 (one), dstAlpha=1 (one), alphaOp=0 (add)
+  const blendState =
+    ((1 << 31) |
+      (1 << 30) |
+      (0xf << 26) |
+      (0 << 23) |
+      (1 << 18) |
+      (1 << 13) |
+      (0 << 10) |
+      (1 << 5) |
+      1) >>>
+    0;
+  dv.setUint32(40, blendState, true);
+
+  // dsState: bit 5=1 (hasDsState), depthWriteEnable=0, depthCompareOp=6 (greater-equal),
+  // stencilTestEnable=1, stencilReadMask=0xaa, stencilWriteMask=0x55
+  const dsState = ((0x55 << 16) | (0xaa << 8) | (1 << 5) | (1 << 4) | (6 << 1) | 0) >>> 0;
+  dv.setUint32(44, dsState, true);
+  // stencilFront: failOp=1(zero), passOp=2(replace), depthFailOp=3(increment-clamp), compareOp=7(always)
+  dv.setUint32(48, (7 << 12) | (3 << 8) | (2 << 4) | 1, true);
+  // stencilBack: failOp=0(keep), passOp=4(decrement-clamp), depthFailOp=5(invert), compareOp=2(equal)
+  dv.setUint32(52, (2 << 12) | (5 << 8) | (4 << 4) | 0, true);
+
+  // rms: bit 17=1 (hasTopology), bit 16=1 (alphaToCoverageEnable), sampleCount=4, topology=0 (point-list)
+  const rms = ((1 << 17) | (1 << 16) | (4 << 8) | 0) >>> 0;
+  dv.setUint32(56, rms, true);
+
+  // Pass pFlags with topoBits=1 (triangle-strip) to verify cmd.topology takes precedence
+  const pFlags = 1 << 1;
+  const cmd = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pFlags, 64, new Uint8Array(0), () => new Uint8Array(0));
+  assert.equal(cmd.blendEnable, 1);
+  assert.equal(cmd.srcColorBlendFactor, 1);
+  assert.equal(cmd.dstColorBlendFactor, 1);
+  assert.equal(cmd.colorBlendOp, 0);
+  assert.equal(cmd.srcAlphaBlendFactor, 1);
+  assert.equal(cmd.dstAlphaBlendFactor, 1);
+  assert.equal(cmd.alphaBlendOp, 0);
+  assert.equal(cmd.colorWriteMask, 0xf);
+  assert.equal(cmd.depthWriteEnable, 0);
+  assert.equal(cmd.depthCompareOp, 6);
+  assert.equal(cmd.stencilTestEnable, 1);
+  assert.equal(cmd.stencilReadMask, 0xaa);
+  assert.equal(cmd.stencilWriteMask, 0x55);
+  assert.deepEqual(cmd.stencilFront, { failOp: 1, passOp: 2, depthFailOp: 3, compareOp: 7 });
+  assert.deepEqual(cmd.stencilBack, { failOp: 0, passOp: 4, depthFailOp: 5, compareOp: 2 });
+  assert.equal(cmd.topology, 0);
+  assert.equal(cmd.sampleCount, 4);
+  assert.equal(cmd.alphaToCoverageEnable, true);
+
+  // Execute decoded command + a line-strip variant and inspect generated GPURenderPipelineDescriptor
+  const createdPipelines = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createRenderPipeline: (desc) => {
+      createdPipelines.push(desc);
+      return { getBindGroupLayout: () => ({}) };
+    },
+    createCommandEncoder: () => ({ finish: () => ({}) }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+  const ex = createVulkanWebGPUExecutor({ device: fakeDevice });
+  const vsWgsl = new TextEncoder().encode("// WGSL\n@vertex fn main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }\n");
+  const fsWgsl = new TextEncoder().encode("// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n");
+
+  // Also decode a line-strip (topology=2) pipeline
+  dv.setUint32(8, 78, true);
+  dv.setUint32(56, ((1 << 17) | 2) >>> 0, true);
+  const cmdLineStrip = decodeVulkanCommand(dv, 0, FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pFlags, 64, new Uint8Array(0), () => new Uint8Array(0));
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    cmd,
+    cmdLineStrip,
+  ]);
+
+  assert.equal(createdPipelines.length, 2);
+  const p0 = createdPipelines[0];
+  assert.deepEqual(p0.fragment.targets[0].blend, {
+    color: { srcFactor: "one", dstFactor: "one", operation: "add" },
+    alpha: { srcFactor: "one", dstFactor: "one", operation: "add" },
+  });
+  assert.equal(p0.depthStencil.depthWriteEnabled, false);
+  assert.equal(p0.depthStencil.depthCompare, "greater-equal");
+  assert.equal(p0.depthStencil.stencilReadMask, 0xaa);
+  assert.equal(p0.depthStencil.stencilWriteMask, 0x55);
+  assert.deepEqual(p0.depthStencil.stencilFront, {
+    compare: "always",
+    failOp: "zero",
+    depthFailOp: "increment-clamp",
+    passOp: "replace",
+  });
+  assert.deepEqual(p0.depthStencil.stencilBack, {
+    compare: "equal",
+    failOp: "keep",
+    depthFailOp: "invert",
+    passOp: "decrement-clamp",
+  });
+  assert.equal(p0.primitive.topology, "point-list");
+  assert.equal(p0.multisample.count, 4);
+  assert.equal(p0.multisample.alphaToCoverageEnabled, true);
+  assert.equal(createdPipelines[1].primitive.topology, "line-strip");
+  ex.destroy();
+});
+
+test("resolveDynamicGraphicsPipeline matches depthStencil attachment on depth=true and depth=false passes", () => {
+  const createdPipelines = [];
+  const passPipelines = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy() {} }),
+    createRenderPipeline: (desc) => {
+      const p = { desc, getBindGroupLayout: () => ({}) };
+      createdPipelines.push(desc);
+      return p;
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: (p) => passPipelines.push(p.desc),
+        setViewport() {},
+        setScissorRect() {},
+        draw() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+  const ex = createVulkanWebGPUExecutor({ device: fakeDevice });
+  const vsWgsl = new TextEncoder().encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n");
+  const fsWgsl = new TextEncoder().encode("// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n");
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 10, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 44, usage: 0x10, flags: 0 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 100, imageId: 10, baseMip: 0, mipCount: 1, baseLayer: 0, layerCount: 1, aspect: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 11, width: 64, height: 64, depthOrLayers: 1, mipLevels: 1, imageType: 1, vkFormat: 126, usage: 0x20, flags: 0 }, // D32_SFLOAT
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 101, imageId: 11, baseMip: 0, mipCount: 1, baseLayer: 0, layerCount: 1, aspect: 2 },
+    // Pipeline 1: depthEnable=0 (2D UI draw)
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2, depthEnable: 0 },
+    // Pipeline 2: depthEnable=1 (3D draw)
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 2, vsModuleId: 1, fsModuleId: 2, depthEnable: 1 },
+
+    // 1) depth=true pass: 2D UI draw (depthEnable=0) MUST keep depthStencil matching depth32float with depthWriteEnabled=false, depthCompare="always"
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, width: 64, height: 64, colorImageId: 100, depthImageId: 101, flags: 0x08, loadOp: 1, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    // 2) depth=true pass: 3D pipeline with dynamic depthTestEnable=false MUST also keep depthStencil with depthWriteEnabled=false, depthCompare="always"
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 3, value0: 0, value1: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 2 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+
+    // 3) depth=false pass: even with dynamic depthTestEnable=true, depthWriteEnable=true, depthCompare=less, depthStencil MUST be undefined
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDERING, width: 64, height: 64, colorImageId: 100, depthImageId: 0, flags: 0, loadOp: 1, clearR: 0, clearG: 0, clearB: 0, clearA: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 3, value0: 1, value1: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 4, value0: 1, value1: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE, stateKind: 5, value0: 1, value1: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDERING },
+  ]);
+
+  assert.equal(passPipelines.length, 3);
+  assert.deepEqual(passPipelines[0].depthStencil, {
+    format: "depth32float",
+    depthWriteEnabled: false,
+    depthCompare: "always",
+  });
+  assert.deepEqual(passPipelines[1].depthStencil, {
+    format: "depth32float",
+    depthWriteEnabled: false,
+    depthCompare: "always",
+  });
+  assert.equal(passPipelines[2].depthStencil, undefined);
+  ex.destroy();
+});
+
+test("unpackEmulatedVkFormatToRgba8 LUT matches reference across all 10 16-bit formats (aligned & unaligned)", () => {
+  const expand4 = (v) => (v << 4) | v;
+  const expand5 = (v) => (v << 3) | (v >>> 2);
+  const expand6 = (v) => (v << 2) | (v >>> 4);
+  const refPixel = (vkFormat, p) => {
+    let r = 0, g = 0, b = 0, a = 255;
+    switch (vkFormat) {
+      case 2: r = expand4((p >>> 12) & 0xf); g = expand4((p >>> 8) & 0xf); b = expand4((p >>> 4) & 0xf); a = expand4(p & 0xf); break;
+      case 3: b = expand4((p >>> 12) & 0xf); g = expand4((p >>> 8) & 0xf); r = expand4((p >>> 4) & 0xf); a = expand4(p & 0xf); break;
+      case 1000340000: a = expand4((p >>> 12) & 0xf); r = expand4((p >>> 8) & 0xf); g = expand4((p >>> 4) & 0xf); b = expand4(p & 0xf); break;
+      case 1000340001: a = expand4((p >>> 12) & 0xf); b = expand4((p >>> 8) & 0xf); g = expand4((p >>> 4) & 0xf); r = expand4(p & 0xf); break;
+      case 4: r = expand5((p >>> 11) & 0x1f); g = expand6((p >>> 5) & 0x3f); b = expand5(p & 0x1f); break;
+      case 5: b = expand5((p >>> 11) & 0x1f); g = expand6((p >>> 5) & 0x3f); r = expand5(p & 0x1f); break;
+      case 6: r = expand5((p >>> 11) & 0x1f); g = expand5((p >>> 6) & 0x1f); b = expand5((p >>> 1) & 0x1f); a = (p & 1) !== 0 ? 255 : 0; break;
+      case 7: b = expand5((p >>> 11) & 0x1f); g = expand5((p >>> 6) & 0x1f); r = expand5((p >>> 1) & 0x1f); a = (p & 1) !== 0 ? 255 : 0; break;
+      case 8: a = (p & 0x8000) !== 0 ? 255 : 0; r = expand5((p >>> 10) & 0x1f); g = expand5((p >>> 5) & 0x1f); b = expand5(p & 0x1f); break;
+      case 1000470000: a = (p & 0x8000) !== 0 ? 255 : 0; b = expand5((p >>> 10) & 0x1f); g = expand5((p >>> 5) & 0x1f); r = expand5(p & 0x1f); break;
+    }
+    return [r, g, b, a];
+  };
+  const samples = [0x0000, 0xffff, 0x1234, 0xabcd, 0x8000, 0x0001];
+  const src = new Uint8Array(samples.length * 2);
+  const sdv = new DataView(src.buffer);
+  samples.forEach((v, i) => sdv.setUint16(i * 2, v, true));
+
+  const formats = [2, 3, 4, 5, 6, 7, 8, 1000340000, 1000340001, 1000470000];
+  for (const fmt of formats) {
+    const expected = samples.flatMap((v) => refPixel(fmt, v));
+    const alignedDst = new Uint8Array(samples.length * 4);
+    unpackEmulatedVkFormatToRgba8(fmt, src, 0, samples.length * 2, samples.length, 1, alignedDst, 0);
+    assert.deepEqual([...alignedDst], expected, `aligned mismatch for fmt=${fmt}`);
+
+    const unalignedDst = new Uint8Array(samples.length * 4 + 3);
+    unpackEmulatedVkFormatToRgba8(fmt, src, 0, samples.length * 2, samples.length, 1, unalignedDst, 1);
+    assert.deepEqual([...unalignedDst.subarray(1, 1 + samples.length * 4)], expected, `unaligned mismatch for fmt=${fmt}`);
+  }
+});
+
+test("dynamicStateEpoch O(1) cache reuses pipeline across repeated draws and invalidates on state change", () => {
+  let createCount = 0;
+  const boundPipelines = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createShaderModule: () => ({}),
+    createRenderPipeline: (desc) => {
+      createCount++;
+      return { id: createCount, desc, getBindGroupLayout: () => ({}) };
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline: (p) => boundPipelines.push(p.id),
+        setViewport() {},
+        setScissorRect() {},
+        draw() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+  const ex = createVulkanWebGPUExecutor({ device: fakeDevice });
+  const vsWgsl = new TextEncoder().encode("// WGSL\n@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }\n");
+  const fsWgsl = new TextEncoder().encode("// WGSL\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n");
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 1, dispHandle: 1, width: 64, height: 64, format: 44 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 1, code: vsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_SHADER_MODULE, moduleId: 2, code: fsWgsl },
+    { type: FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, pipelineId: 1, vsModuleId: 1, fsModuleId: 2, depthEnable: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, framebufferId: 0, width: 64, height: 64, flags: 0, loadOp: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_CULL_MODE, value: 2 }, // triggers variant creation (pipeline id 2)
+    { type: FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, bindPoint: 0, pipelineId: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    // Repeated draw with same dynamicStateEpoch -> O(1) hit
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    // Change dynamic state -> epoch increments, creates new variant (pipeline id 3)
+    { type: FexGpuVulkanOpcode.VK_CMD_SET_CULL_MODE, value: 1 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+    { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
+  ]);
+
+  assert.equal(createCount, 3);
+  assert.deepEqual(boundPipelines, [2, 3]);
+  ex.destroy();
+});
+
+test("VK_UPLOAD_STAGING skips bufferShadow on pure VB/IB/UBO/indirect buffers without TRANSFER_SRC", () => {
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createBuffer: (desc) => ({ size: desc.size, destroy() {} }),
+    createCommandEncoder: () => ({ finish: () => ({}) }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+  const ex = createVulkanWebGPUExecutor({ device: fakeDevice });
+  const payload = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 16, usage: 0x80 }, // VERTEX
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 16, usage: 0x40 }, // INDEX
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 3, sizeBytes: 16, usage: 0x10 }, // UNIFORM
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 4, sizeBytes: 16, usage: 0x100 }, // INDIRECT
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 5, sizeBytes: 16, usage: 0x81 }, // VERTEX | TRANSFER_SRC
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 6, sizeBytes: 16, usage: 0x01 }, // TRANSFER_SRC
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 7, sizeBytes: 16, usage: 0x04 }, // legacy/generic
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 8, sizeBytes: 16, usage: 0 }, // default
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((id) => ({
+      type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING,
+      bufferId: id,
+      dstOffset: 0,
+      data: payload,
+    })),
+  ]);
+
+  assert.equal(ex.state.bufferShadow.has(1), false);
+  assert.equal(ex.state.bufferShadow.has(2), false);
+  assert.equal(ex.state.bufferShadow.has(3), false);
+  assert.equal(ex.state.bufferShadow.has(4), false);
+  assert.equal(ex.state.bufferShadow.has(5), true);
+  assert.equal(ex.state.bufferShadow.has(6), true);
+  assert.equal(ex.state.bufferShadow.has(7), true);
+  assert.equal(ex.state.bufferShadow.has(8), true);
   ex.destroy();
 });

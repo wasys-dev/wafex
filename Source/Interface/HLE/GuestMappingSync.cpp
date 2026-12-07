@@ -127,8 +127,13 @@ std::uint64_t WriteBackSharedMappingRange(const FEXCore::CPU::WasmGuestAddressSp
   }
 
   const auto& Chunk = Mapping.SharedFileChunk;
+  if (!Chunk->HasDirtyPages()) {
+    return 0;
+  }
 
   std::shared_ptr<const FEXCore::CPU::WasmGuestFileSource> FlushSource;
+  int CachedStatFD = -1;
+  std::uint64_t CachedFileSize = 0;
   std::uint64_t Completed {};
   while (Completed < Length) {
     if (GuestStart < Mapping.Base || GuestStart > std::numeric_limits<std::uint64_t>::max() - Completed ||
@@ -147,15 +152,20 @@ std::uint64_t WriteBackSharedMappingRange(const FEXCore::CPU::WasmGuestAddressSp
       continue;
     }
 
-    struct stat FileStatus {};
-    errno = 0;
-    if (::fstat(WriteSource->GetFileDescriptor(), &FileStatus) != 0) {
-      return HostErrorResult();
+    const int WriteFD = WriteSource->GetFileDescriptor();
+    if (WriteFD != CachedStatFD) {
+      struct stat FileStatus {};
+      errno = 0;
+      if (::fstat(WriteFD, &FileStatus) != 0) {
+        return HostErrorResult();
+      }
+      if (FileStatus.st_size < 0) {
+        return ErrorResult(EIO);
+      }
+      CachedStatFD = WriteFD;
+      CachedFileSize = static_cast<std::uint64_t>(FileStatus.st_size);
     }
-    if (FileStatus.st_size < 0) {
-      return ErrorResult(EIO);
-    }
-    const std::uint64_t FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
+    const std::uint64_t FileSize = CachedFileSize;
     if (CurrentFileOffset >= FileSize) {
       Completed += PageLength;
       continue;
@@ -554,14 +564,7 @@ void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) no
   }
 
   auto& AddressSpace = *Frame->WasmAddressSpace;
-  bool PermissionsEnabled = false;
-  bool HasSharedFileMappings = false;
-  {
-    FEXCore::CPU::WasmGuestMemoryGuard Guard;
-    PermissionsEnabled = AddressSpace.PermissionsEnabledLocked(Guard);
-    HasSharedFileMappings = AddressSpace.HasSharedFileMappingsLocked(Guard);
-  }
-  if (!PermissionsEnabled || !HasSharedFileMappings) {
+  if (!AddressSpace.PermissionsEnabledFast() || !AddressSpace.HasSharedFileMappingsFast()) {
     return;
   }
 
@@ -600,14 +603,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   }
 
   auto& AddressSpace = *Frame->WasmAddressSpace;
-  bool PermissionsEnabled = false;
-  bool HasSharedFileMappings = false;
-  {
-    FEXCore::CPU::WasmGuestMemoryGuard Guard;
-    PermissionsEnabled = AddressSpace.PermissionsEnabledLocked(Guard);
-    HasSharedFileMappings = AddressSpace.HasSharedFileMappingsLocked(Guard);
-  }
-  if (!PermissionsEnabled || !HasSharedFileMappings) {
+  if (!AddressSpace.PermissionsEnabledFast() || !AddressSpace.HasSharedFileMappingsFast()) {
     return;
   }
 
@@ -618,7 +614,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
     return;
   }
 
-  std::vector<std::byte> ReadBuffer;
+  thread_local std::vector<std::byte> ReadBuffer;
   std::vector<std::pair<SharedMappingStatKey, SharedMappingStatSnapshot>> ObservedStats;
   std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> FileChunks;
   constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
@@ -731,12 +727,7 @@ void FEXWasmRefreshSmallSharedMappingsIfDueAt(FEXCore::Core::CpuStateFrame* Fram
   if (Frame == nullptr || Frame->WasmAddressSpace == nullptr) {
     return;
   }
-  bool HasSharedFileMappings {};
-  {
-    FEXCore::CPU::WasmGuestMemoryGuard Guard;
-    HasSharedFileMappings = Frame->WasmAddressSpace->HasSharedFileMappingsLocked(Guard);
-  }
-  if (!HasSharedFileMappings) {
+  if (!Frame->WasmAddressSpace->HasSharedFileMappingsFast()) {
     return;
   }
   if (MinIntervalNs > 0) {

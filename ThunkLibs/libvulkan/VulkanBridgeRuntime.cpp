@@ -160,6 +160,7 @@ struct VkDevice_T {
   std::condition_variable fence_wait_cv;
   std::atomic<bool> destroying{false};
   std::atomic<uint32_t> active_fence_waiters{0};
+  std::atomic<uint32_t> gpu_written_count{0};
   std::vector<uint8_t> ring_storage;
   std::vector<uint8_t> staging_storage;
   uint32_t staging_offset = 0;
@@ -350,8 +351,27 @@ struct VkDevice_T {
     if (!replaying) {
       const auto* chdr = static_cast<const FexGpuCmdHeader*>(packet);
       if (IsReplayCommandType(chdr->type)) {
-        ReplayRecord rec;
         const auto* bytes = static_cast<const uint8_t*>(packet);
+        if (chdr->type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP &&
+            size_bytes >= sizeof(FexGpuVkCmdCreateBindGroup)) {
+          const auto* bg = static_cast<const FexGpuVkCmdCreateBindGroup*>(packet);
+          for (auto& existing : replay_records) {
+            if (existing.packet.size() >= sizeof(FexGpuVkCmdCreateBindGroup)) {
+              const auto* ehdr =
+                  reinterpret_cast<const FexGpuCmdHeader*>(existing.packet.data());
+              if (ehdr->type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP) {
+                const auto* ebg =
+                    reinterpret_cast<const FexGpuVkCmdCreateBindGroup*>(existing.packet.data());
+                if (ebg->bind_group_id == bg->bind_group_id && ebg->binding == bg->binding) {
+                  existing.packet.assign(bytes, bytes + size_bytes);
+                  existing.staging_data.clear();
+                  return true;
+                }
+              }
+            }
+          }
+        }
+        ReplayRecord rec;
         rec.packet.assign(bytes, bytes + size_bytes);
         if (chdr->type == FEX_GPU_VK_CMD_CREATE_SHADER_MODULE &&
             size_bytes >= sizeof(FexGpuVkCmdCreateShaderModule)) {
@@ -404,6 +424,43 @@ struct VkDevice_T {
     staging_offset += aligned;
     return off;
   }
+
+  void IncrementGpuWrittenCount() noexcept {
+    gpu_written_count.fetch_add(1u, std::memory_order_release);
+  }
+
+  void DecrementGpuWrittenCount() noexcept {
+    uint32_t cur = gpu_written_count.load(std::memory_order_relaxed);
+    while (cur > 0u &&
+           !gpu_written_count.compare_exchange_weak(cur, cur - 1u, std::memory_order_acq_rel,
+                                                    std::memory_order_relaxed)) {
+    }
+  }
+
+  void PruneReplayRecords(uint32_t resource_id, uint16_t type0, uint16_t type1 = 0u,
+                          uint16_t type2 = 0u) {
+    if (resource_id == 0u) {
+      return;
+    }
+    std::lock_guard<std::recursive_mutex> lk(mu);
+    replay_records.erase(
+        std::remove_if(replay_records.begin(), replay_records.end(),
+                       [&](const ReplayRecord& rec) {
+                         if (rec.packet.size() < sizeof(FexGpuCmdHeader) + sizeof(uint32_t)) {
+                           return false;
+                         }
+                         const auto* hdr =
+                             reinterpret_cast<const FexGpuCmdHeader*>(rec.packet.data());
+                         if (hdr->type != type0 && hdr->type != type1 && hdr->type != type2) {
+                           return false;
+                         }
+                         uint32_t id_val = 0u;
+                         std::memcpy(&id_val, rec.packet.data() + sizeof(FexGpuCmdHeader),
+                                     sizeof(uint32_t));
+                         return id_val == resource_id;
+                       }),
+        replay_records.end());
+  }
 };
 
 struct VkSwapchainKHR_T {
@@ -454,29 +511,46 @@ struct VkBuffer_T {
   uint64_t gpu_write_begin = UINT64_MAX;
   uint64_t gpu_write_end = 0;
 
-  void MarkGpuWrittenRange(VkDeviceSize off, VkDeviceSize len) noexcept {
+  bool MarkGpuWrittenRange(VkDeviceSize off, VkDeviceSize len) noexcept {
     if (size == 0u || off >= size || len == 0u) {
-      return;
+      return false;
     }
     const uint64_t avail = static_cast<uint64_t>(size - off);
     const uint64_t clamped =
         (len == VK_WHOLE_SIZE || static_cast<uint64_t>(len) > avail) ? avail : static_cast<uint64_t>(len);
     if (clamped == 0u) {
-      return;
+      return false;
     }
     const uint64_t lo = static_cast<uint64_t>(off);
     const uint64_t hi = lo + clamped;
+    const bool was_written = gpu_written;
     gpu_written = true;
     gpu_write_begin = std::min(gpu_write_begin, lo);
     gpu_write_end = std::max(gpu_write_end, hi);
+    return !was_written;
   }
 
-  void ClearGpuWritten() noexcept {
+  bool ClearGpuWritten() noexcept {
+    const bool was_written = gpu_written;
     gpu_written = false;
     gpu_write_begin = UINT64_MAX;
     gpu_write_end = 0u;
+    return was_written;
   }
 };
+
+inline void MarkBufferGpuWritten(VkDevice_T* dev, VkBuffer_T* buf, VkDeviceSize off,
+                                 VkDeviceSize len) noexcept {
+  if (buf && buf->MarkGpuWrittenRange(off, len) && dev) {
+    dev->IncrementGpuWrittenCount();
+  }
+}
+
+inline void ClearBufferGpuWritten(VkDevice_T* dev, VkBuffer_T* buf) noexcept {
+  if (buf && buf->ClearGpuWritten() && dev) {
+    dev->DecrementGpuWrittenCount();
+  }
+}
 
 // Demand-paged zero-initialized buffer for large VkDeviceMemory allocations
 // so multi-megabyte DXVK heaps do not eagerly fault untouched guest pages.
@@ -936,7 +1010,7 @@ VkResult fex_vkCreateDevice(VkPhysicalDevice physicalDevice, const VkDeviceCreat
   dev->default_queue.device = dev;
 
   constexpr uint32_t kRingDataBytes = 512u * 1024u;
-  constexpr uint32_t kStagingBytes = 8u * 1024u * 1024u;
+  constexpr uint32_t kStagingBytes = 16u * 1024u * 1024u;
   dev->ring_storage.assign(sizeof(FexGpuCmdRingHeader) + kRingDataBytes, 0u);
   dev->staging_storage.assign(kStagingBytes, 0u);
 
@@ -1225,6 +1299,7 @@ void fex_vkDestroyShaderModule(VkDevice device, VkShaderModule shaderModule,
     return;
   }
   if (device) {
+    device->PruneReplayRecords(shaderModule->id, FEX_GPU_VK_CMD_CREATE_SHADER_MODULE);
     FexGpuVkCmdDestroyShaderModule pkt{};
     pkt.shader_id = shaderModule->id;
     pkt.device_id = device->id;
@@ -1342,7 +1417,7 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
                        : std::min<uint64_t>(static_cast<uint64_t>(buf->size), buf->gpu_write_end);
     if (read_hi <= read_lo) {
       if (!force_readback) {
-        buf->ClearGpuWritten();
+        ClearBufferGpuWritten(device, buf);
       }
       continue;
     }
@@ -1371,7 +1446,7 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
       binding.uploaded_nonzero = true;
     }
     if (!force_readback && start <= range_start && end >= range_end) {
-      buf->ClearGpuWritten();
+      ClearBufferGpuWritten(device, buf);
     }
   }
   VkImage img = memory->bound_image;
@@ -1418,7 +1493,10 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
               FexVkReadbackSyncRange{memory, start, end - start});
         }
         if (!force_readback && start <= memory->bound_image_offset && end >= img_end) {
-          img->gpu_written = false;
+          if (img->gpu_written) {
+            img->gpu_written = false;
+            device->DecrementGpuWrittenCount();
+          }
         }
       }
     }
@@ -1426,7 +1504,8 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
 }
 
 void SyncDeviceCoherentReadbacks(VkDevice device) {
-  if (!device || device->ctx_handle <= 0) {
+  if (!device || device->ctx_handle <= 0 ||
+      device->gpu_written_count.load(std::memory_order_acquire) == 0u) {
     return;
   }
   std::lock_guard<std::recursive_mutex> lk(device->mu);
@@ -1853,8 +1932,8 @@ void fex_vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCount,
       for (uint32_t d = 0; d < count; ++d) {
         if ((flags & FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_BUFFER) != 0u &&
             w.pBufferInfo[d].buffer) {
-          w.pBufferInfo[d].buffer->MarkGpuWrittenRange(w.pBufferInfo[d].offset,
-                                                       w.pBufferInfo[d].range);
+          MarkBufferGpuWritten(device, w.pBufferInfo[d].buffer, w.pBufferInfo[d].offset,
+                               w.pBufferInfo[d].range);
         }
         FexGpuVkCmdCreateBindGroup pkt{};
         pkt.bind_group_id = w.dstSet->id;
@@ -2093,6 +2172,19 @@ VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
           break;
         }
       }
+      if (cb->attachmentCount > 0u && cb->pAttachments) {
+        const auto& att = cb->pAttachments[0];
+        pkt.blend_state =
+            (att.srcColorBlendFactor & 0x1Fu) |
+            ((att.dstColorBlendFactor & 0x1Fu) << 5u) |
+            ((att.colorBlendOp & 0x7u) << 10u) |
+            ((att.srcAlphaBlendFactor & 0x1Fu) << 13u) |
+            ((att.dstAlphaBlendFactor & 0x1Fu) << 18u) |
+            ((att.alphaBlendOp & 0x7u) << 23u) |
+            ((att.colorWriteMask & 0xFu) << 26u) |
+            (1u << 30u) |
+            ((att.blendEnable ? 1u : 0u) << 31u);
+      }
     }
     if (const auto* ia = pCreateInfos[i].pInputAssemblyState) {
       uint16_t topo_bits = 0u;
@@ -2102,9 +2194,43 @@ VkResult fex_vkCreateGraphicsPipelines(VkDevice device, void* pipelineCache,
         topo_bits = 2u;
       }
       pipe_flags |= static_cast<uint16_t>(topo_bits << 1u);
+      pkt.raster_ms_state |= (ia->topology & 0xFFu) | (1u << 17u);
+    }
+    if (pCreateInfos[i].pMultisampleState) {
+      struct FexVkMultisampleStateCreateInfo {
+        uint32_t sType;
+        const void* pNext;
+        VkFlags flags;
+        uint32_t rasterizationSamples;
+        VkBool32 sampleShadingEnable;
+        float minSampleShading;
+        const uint32_t* pSampleMask;
+        VkBool32 alphaToCoverageEnable;
+        VkBool32 alphaToOneEnable;
+      };
+      const auto* ms =
+          static_cast<const FexVkMultisampleStateCreateInfo*>(pCreateInfos[i].pMultisampleState);
+      pkt.raster_ms_state |=
+          ((ms->rasterizationSamples & 0xFFu) << 8u) |
+          ((ms->alphaToCoverageEnable ? 1u : 0u) << 16u);
     }
     if (const auto* ds = pCreateInfos[i].pDepthStencilState) {
       pkt.depth_enable = ds->depthTestEnable ? 1u : 0u;
+      pkt.depth_stencil_state =
+          (ds->depthWriteEnable ? 1u : 0u) |
+          ((ds->depthCompareOp & 0x7u) << 1u) |
+          ((ds->stencilTestEnable ? 1u : 0u) << 4u) |
+          (1u << 5u) |
+          ((ds->front.compareMask & 0xFFu) << 8u) |
+          ((ds->front.writeMask & 0xFFu) << 16u);
+      auto pack_stencil = [](const VkStencilOpState& s) -> uint32_t {
+        return (s.failOp & 0xFu) |
+               ((s.passOp & 0xFu) << 4u) |
+               ((s.depthFailOp & 0xFu) << 8u) |
+               ((s.compareOp & 0xFu) << 12u);
+      };
+      pkt.stencil_front = pack_stencil(ds->front);
+      pkt.stencil_back = pack_stencil(ds->back);
     }
     if (const auto* rs = pCreateInfos[i].pRasterizationState) {
       if ((rs->cullMode & VK_CULL_MODE_BACK_BIT) != 0u) {
@@ -2500,13 +2626,14 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
       for (const auto& w : cb->recorded_buffer_writes) {
         auto it = dev->buffers_by_id.find(w.buffer_id);
         if (it != dev->buffers_by_id.end() && it->second) {
-          it->second->MarkGpuWrittenRange(w.offset, w.size);
+          MarkBufferGpuWritten(dev, it->second, w.offset, w.size);
         }
       }
       for (uint32_t img_id : cb->recorded_image_writes) {
         auto it = dev->images_by_id.find(img_id);
-        if (it != dev->images_by_id.end() && it->second) {
+        if (it != dev->images_by_id.end() && it->second && !it->second->gpu_written) {
           it->second->gpu_written = true;
+          dev->IncrementGpuWrittenCount();
         }
       }
     }
@@ -3323,7 +3450,13 @@ void fex_vkDestroyImage(VkDevice device, VkImage image, const void* pAllocator) 
   if (device) {
     lk = std::unique_lock<std::recursive_mutex>(device->mu);
     if (image) {
+      if (image->gpu_written) {
+        image->gpu_written = false;
+        device->DecrementGpuWrittenCount();
+      }
       device->images_by_id.erase(image->id);
+      device->PruneReplayRecords(image->id, FEX_GPU_VK_CMD_CREATE_IMAGE,
+                                 FEX_GPU_VK_CMD_CREATE_IMAGE_EXT);
     }
   }
   if (image && image->bound_memory && image->bound_memory->bound_image == image) {
@@ -3411,8 +3544,11 @@ VkResult fex_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo* pCr
 }
 
 void fex_vkDestroyImageView(VkDevice device, VkImageView imageView, const void* pAllocator) {
-  (void)device;
   (void)pAllocator;
+  if (device && imageView) {
+    device->PruneReplayRecords(imageView->id, FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW,
+                               FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT);
+  }
   delete imageView;
 }
 
@@ -3441,8 +3577,10 @@ VkResult fex_vkCreateSampler(VkDevice device, const VkSamplerCreateInfo* pCreate
 }
 
 void fex_vkDestroySampler(VkDevice device, VkSampler sampler, const void* pAllocator) {
-  (void)device;
   (void)pAllocator;
+  if (device && sampler) {
+    device->PruneReplayRecords(sampler->id, FEX_GPU_VK_CMD_CREATE_SAMPLER);
+  }
   delete sampler;
 }
 
@@ -4072,8 +4210,12 @@ void fex_vkDestroyPipelineCache(VkDevice device, VkPipelineCache pipelineCache,
 }
 
 void fex_vkDestroyPipeline(VkDevice device, VkPipeline pipeline, const void* pAllocator) {
-  (void)device;
   (void)pAllocator;
+  if (device && pipeline) {
+    device->PruneReplayRecords(pipeline->id, FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE,
+                               FEX_GPU_VK_CMD_CREATE_COMPUTE_PIPELINE,
+                               FEX_GPU_VK_CMD_SET_VERTEX_LAYOUT);
+  }
   delete pipeline;
 }
 
@@ -4100,7 +4242,9 @@ void fex_vkDestroyBuffer(VkDevice device, VkBuffer buffer, const void* pAllocato
   std::unique_lock<std::recursive_mutex> lk;
   if (device && buffer) {
     lk = std::unique_lock<std::recursive_mutex>(device->mu);
+    ClearBufferGpuWritten(device, buffer);
     device->buffers_by_id.erase(buffer->id);
+    device->PruneReplayRecords(buffer->id, FEX_GPU_VK_CMD_CREATE_BUFFER);
   }
   if (buffer && buffer->bound_memory) {
     auto* mem = buffer->bound_memory;
@@ -4537,61 +4681,52 @@ void fex_vkCmdBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInf
   const uint32_t color_count = std::min<uint32_t>(pRenderingInfo->colorAttachmentCount, 4u);
   const bool load_color =
       (color_count > 0u && pRenderingInfo->pColorAttachments &&
-       pRenderingInfo->pColorAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);
+       pRenderingInfo->pColorAttachments[0].loadOp == 0u);
   const uint32_t depth_image_id =
       (pRenderingInfo->pDepthAttachment && pRenderingInfo->pDepthAttachment->imageView &&
        pRenderingInfo->pDepthAttachment->imageView->image)
           ? pRenderingInfo->pDepthAttachment->imageView->image->id
           : 0u;
-  if (color_count > 1u || depth_image_id != 0u) {
-    FexGpuVkCmdBeginRenderPassMrt pkt{};
-    pkt.color_count = color_count;
+  FexGpuVkCmdBeginRendering pkt{};
+  pkt.color_count = color_count;
+  if (pRenderingInfo->pColorAttachments) {
     for (uint32_t i = 0; i < color_count; ++i) {
       const auto& att = pRenderingInfo->pColorAttachments[i];
       pkt.color_image_ids[i] =
           (att.imageView && att.imageView->image) ? att.imageView->image->id : 0u;
     }
-    pkt.depth_image_id = depth_image_id;
-    pkt.width = pRenderingInfo->renderArea.extent.width;
-    pkt.height = pRenderingInfo->renderArea.extent.height;
-    if (pRenderingInfo->pColorAttachments) {
+    if (color_count > 0u) {
       const auto& c = pRenderingInfo->pColorAttachments[0].clearValue.color.float32;
       pkt.clear_r = c[0];
       pkt.clear_g = c[1];
       pkt.clear_b = c[2];
       pkt.clear_a = c[3];
     }
-    uint16_t flags = 0u;
-    if (load_color) {
-      flags |= FEX_GPU_VK_RENDER_PASS_MRT_FLAG_LOAD_COLOR;
-    }
-    if (depth_image_id != 0u) {
-      flags |= FEX_GPU_VK_RENDER_PASS_MRT_FLAG_HAS_DEPTH;
-    }
-    commandBuffer->Record(FEX_GPU_VK_CMD_BEGIN_RENDER_PASS_MRT, pkt, flags);
-    return;
   }
-
-  FexGpuVkCmdBeginRenderPass pkt{};
+  pkt.depth_image_id = depth_image_id;
   pkt.width = pRenderingInfo->renderArea.extent.width;
   pkt.height = pRenderingInfo->renderArea.extent.height;
+  pkt.depth_clear = pRenderingInfo->pDepthAttachment
+                        ? pRenderingInfo->pDepthAttachment->clearValue.depthStencil.depth
+                        : 1.0f;
   uint16_t flags = 0u;
-  if (color_count > 0u && pRenderingInfo->pColorAttachments) {
-    const auto& att = pRenderingInfo->pColorAttachments[0];
-    if (att.imageView && att.imageView->image && att.imageView->image->id != 0u) {
-      pkt.framebuffer_id = att.imageView->image->id;
-      flags |= FEX_GPU_VK_RENDER_PASS_FLAG_OFFSCREEN;
-    }
-    const auto& c = att.clearValue.color.float32;
-    pkt.clear_r = c[0];
-    pkt.clear_g = c[1];
-    pkt.clear_b = c[2];
-    pkt.clear_a = c[3];
-  }
   if (load_color) {
-    flags |= FEX_GPU_VK_RENDER_PASS_FLAG_LOAD_COLOR;
+    flags |= 1u;
   }
-  commandBuffer->Record(FEX_GPU_VK_CMD_BEGIN_RENDER_PASS, pkt, flags);
+  if (depth_image_id != 0u) {
+    flags |= 2u;
+  }
+  if (pRenderingInfo->pDepthAttachment && pRenderingInfo->pDepthAttachment->loadOp == 0u) {
+    flags |= 4u;
+  }
+  if (color_count > 0u && pRenderingInfo->pColorAttachments &&
+      pRenderingInfo->pColorAttachments[0].storeOp == 1u) {
+    flags |= 8u;
+  }
+  if (pRenderingInfo->pDepthAttachment && pRenderingInfo->pDepthAttachment->storeOp == 1u) {
+    flags |= 16u;
+  }
+  commandBuffer->Record(FEX_GPU_VK_CMD_BEGIN_RENDERING, pkt, flags);
 }
 
 void fex_vkCmdEndRendering(VkCommandBuffer commandBuffer) {
@@ -5461,7 +5596,7 @@ void fex_vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, ui
     commandBuffer->deferred_staging.push_back(std::move(patch));
     return;
   }
-  dstBuffer->MarkGpuWrittenRange(dstOffset, dataSize);
+  MarkBufferGpuWritten(dev, dstBuffer, dstOffset, dataSize);
   const uint32_t staging_off = dev->AllocStaging(pData, bytes);
   if (staging_off == UINT32_MAX) {
     return;

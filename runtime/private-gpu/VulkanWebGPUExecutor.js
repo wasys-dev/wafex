@@ -370,6 +370,88 @@ export function isEmulatedPackedVkFormat(vkFormat) {
   return Boolean(VK_EMULATED_PACKED_TEXEL_BYTES[vkFormat]);
 }
 
+const PACK16_LUT_CACHE = new Map();
+
+function getPack16Lut(vkFormat) {
+  let lut = PACK16_LUT_CACHE.get(vkFormat);
+  if (lut) return lut;
+  lut = new Uint32Array(65536);
+  const expand4 = (v) => (v << 4) | v;
+  const expand5 = (v) => (v << 3) | (v >>> 2);
+  const expand6 = (v) => (v << 2) | (v >>> 4);
+  for (let p = 0; p < 65536; p++) {
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let a = 255;
+    switch (vkFormat) {
+      case 2: // R4G4B4A4_UNORM_PACK16
+        r = expand4((p >>> 12) & 0xf);
+        g = expand4((p >>> 8) & 0xf);
+        b = expand4((p >>> 4) & 0xf);
+        a = expand4(p & 0xf);
+        break;
+      case 3: // B4G4R4A4_UNORM_PACK16
+        b = expand4((p >>> 12) & 0xf);
+        g = expand4((p >>> 8) & 0xf);
+        r = expand4((p >>> 4) & 0xf);
+        a = expand4(p & 0xf);
+        break;
+      case 1000340000: // A4R4G4B4_UNORM_PACK16
+        a = expand4((p >>> 12) & 0xf);
+        r = expand4((p >>> 8) & 0xf);
+        g = expand4((p >>> 4) & 0xf);
+        b = expand4(p & 0xf);
+        break;
+      case 1000340001: // A4B4G4R4_UNORM_PACK16
+        a = expand4((p >>> 12) & 0xf);
+        b = expand4((p >>> 8) & 0xf);
+        g = expand4((p >>> 4) & 0xf);
+        r = expand4(p & 0xf);
+        break;
+      case 4: // R5G6B5_UNORM_PACK16
+        r = expand5((p >>> 11) & 0x1f);
+        g = expand6((p >>> 5) & 0x3f);
+        b = expand5(p & 0x1f);
+        break;
+      case 5: // B5G6R5_UNORM_PACK16
+        b = expand5((p >>> 11) & 0x1f);
+        g = expand6((p >>> 5) & 0x3f);
+        r = expand5(p & 0x1f);
+        break;
+      case 6: // R5G5B5A1_UNORM_PACK16
+        r = expand5((p >>> 11) & 0x1f);
+        g = expand5((p >>> 6) & 0x1f);
+        b = expand5((p >>> 1) & 0x1f);
+        a = (p & 1) !== 0 ? 255 : 0;
+        break;
+      case 7: // B5G5R5A1_UNORM_PACK16
+        b = expand5((p >>> 11) & 0x1f);
+        g = expand5((p >>> 6) & 0x1f);
+        r = expand5((p >>> 1) & 0x1f);
+        a = (p & 1) !== 0 ? 255 : 0;
+        break;
+      case 8: // A1R5G5B5_UNORM_PACK16
+        a = (p & 0x8000) !== 0 ? 255 : 0;
+        r = expand5((p >>> 10) & 0x1f);
+        g = expand5((p >>> 5) & 0x1f);
+        b = expand5(p & 0x1f);
+        break;
+      case 1000470000: // A1B5G5R5_UNORM_PACK16_KHR
+        a = (p & 0x8000) !== 0 ? 255 : 0;
+        b = expand5((p >>> 10) & 0x1f);
+        g = expand5((p >>> 5) & 0x1f);
+        r = expand5(p & 0x1f);
+        break;
+      default:
+        break;
+    }
+    lut[p] = (r | (g << 8) | (b << 16) | (a << 24)) >>> 0;
+  }
+  PACK16_LUT_CACHE.set(vkFormat, lut);
+  return lut;
+}
+
 export function unpackEmulatedVkFormatToRgba8(
   vkFormat,
   src,
@@ -381,9 +463,6 @@ export function unpackEmulatedVkFormatToRgba8(
   dstOffset = 0,
 ) {
   const srcLen = src.byteLength;
-  const expand4 = (v) => (v << 4) | v;
-  const expand5 = (v) => (v << 3) | (v >>> 2);
-  const expand6 = (v) => (v << 2) | (v >>> 4);
   if (vkFormat === 1000470001) {
     for (let y = 0; y < height; y++) {
       const rowSrc = srcOffset + y * srcBpr;
@@ -399,82 +478,43 @@ export function unpackEmulatedVkFormatToRgba8(
     }
     return;
   }
+  const lut = getPack16Lut(vkFormat);
+  const totalPixels = height * width;
+  const alignedDst =
+    ((dst.byteOffset + dstOffset) & 3) === 0 &&
+    dst.byteLength - dstOffset >= totalPixels * 4;
+  if (alignedDst) {
+    const dstU32 = new Uint32Array(dst.buffer, dst.byteOffset + dstOffset, totalPixels);
+    let dstIdx = 0;
+    for (let y = 0; y < height; y++) {
+      const rowSrc = srcOffset + y * srcBpr;
+      if (rowSrc >= 0 && rowSrc + width * 2 <= srcLen) {
+        let s = rowSrc;
+        for (let x = 0; x < width; x++) {
+          dstU32[dstIdx++] = lut[src[s] | (src[s + 1] << 8)];
+          s += 2;
+        }
+      } else {
+        for (let x = 0; x < width; x++) {
+          const s = rowSrc + x * 2;
+          const p = s >= 0 && s + 1 < srcLen ? (src[s] | (src[s + 1] << 8)) : 0;
+          dstU32[dstIdx++] = lut[p];
+        }
+      }
+    }
+    return;
+  }
   for (let y = 0; y < height; y++) {
     const rowSrc = srcOffset + y * srcBpr;
     let rowDst = dstOffset + y * width * 4;
     for (let x = 0; x < width; x++) {
       const s = rowSrc + x * 2;
       const p = s >= 0 && s + 1 < srcLen ? (src[s] | (src[s + 1] << 8)) : 0;
-      let r = 0;
-      let g = 0;
-      let b = 0;
-      let a = 255;
-      switch (vkFormat) {
-        case 2: // R4G4B4A4_UNORM_PACK16
-          r = expand4((p >>> 12) & 0xf);
-          g = expand4((p >>> 8) & 0xf);
-          b = expand4((p >>> 4) & 0xf);
-          a = expand4(p & 0xf);
-          break;
-        case 3: // B4G4R4A4_UNORM_PACK16
-          b = expand4((p >>> 12) & 0xf);
-          g = expand4((p >>> 8) & 0xf);
-          r = expand4((p >>> 4) & 0xf);
-          a = expand4(p & 0xf);
-          break;
-        case 1000340000: // A4R4G4B4_UNORM_PACK16
-          a = expand4((p >>> 12) & 0xf);
-          r = expand4((p >>> 8) & 0xf);
-          g = expand4((p >>> 4) & 0xf);
-          b = expand4(p & 0xf);
-          break;
-        case 1000340001: // A4B4G4R4_UNORM_PACK16
-          a = expand4((p >>> 12) & 0xf);
-          b = expand4((p >>> 8) & 0xf);
-          g = expand4((p >>> 4) & 0xf);
-          r = expand4(p & 0xf);
-          break;
-        case 4: // R5G6B5_UNORM_PACK16
-          r = expand5((p >>> 11) & 0x1f);
-          g = expand6((p >>> 5) & 0x3f);
-          b = expand5(p & 0x1f);
-          break;
-        case 5: // B5G6R5_UNORM_PACK16
-          b = expand5((p >>> 11) & 0x1f);
-          g = expand6((p >>> 5) & 0x3f);
-          r = expand5(p & 0x1f);
-          break;
-        case 6: // R5G5B5A1_UNORM_PACK16
-          r = expand5((p >>> 11) & 0x1f);
-          g = expand5((p >>> 6) & 0x1f);
-          b = expand5((p >>> 1) & 0x1f);
-          a = (p & 1) !== 0 ? 255 : 0;
-          break;
-        case 7: // B5G5R5A1_UNORM_PACK16
-          b = expand5((p >>> 11) & 0x1f);
-          g = expand5((p >>> 6) & 0x1f);
-          r = expand5((p >>> 1) & 0x1f);
-          a = (p & 1) !== 0 ? 255 : 0;
-          break;
-        case 8: // A1R5G5B5_UNORM_PACK16
-          a = (p & 0x8000) !== 0 ? 255 : 0;
-          r = expand5((p >>> 10) & 0x1f);
-          g = expand5((p >>> 5) & 0x1f);
-          b = expand5(p & 0x1f);
-          break;
-        case 1000470000: // A1B5G5R5_UNORM_PACK16_KHR
-          a = (p & 0x8000) !== 0 ? 255 : 0;
-          b = expand5((p >>> 10) & 0x1f);
-          g = expand5((p >>> 5) & 0x1f);
-          r = expand5(p & 0x1f);
-          break;
-        default:
-          break;
-      }
-      dst[rowDst] = r;
-      dst[rowDst + 1] = g;
-      dst[rowDst + 2] = b;
-      dst[rowDst + 3] = a;
+      const packed = lut[p];
+      dst[rowDst] = packed & 0xff;
+      dst[rowDst + 1] = (packed >>> 8) & 0xff;
+      dst[rowDst + 2] = (packed >>> 16) & 0xff;
+      dst[rowDst + 3] = (packed >>> 24) & 0xff;
       rowDst += 4;
     }
   }
@@ -789,7 +829,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
       };
     case FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE:
       if (sizeBytes >= 40) {
-        return {
+        const cmd = {
           type,
           flags,
           pipelineId: view.getUint32(offset + 8, true),
@@ -801,6 +841,47 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
           depthEnable: view.getUint32(offset + 32, true),
           cullMode: view.getUint32(offset + 36, true),
         };
+        if (sizeBytes >= 64) {
+          const blendState = view.getUint32(offset + 40, true);
+          if ((blendState & (1 << 30)) !== 0) {
+            cmd.blendEnable = (blendState >>> 31) & 1;
+            cmd.srcColorBlendFactor = blendState & 0x1f;
+            cmd.dstColorBlendFactor = (blendState >>> 5) & 0x1f;
+            cmd.colorBlendOp = (blendState >>> 10) & 0x7;
+            cmd.srcAlphaBlendFactor = (blendState >>> 13) & 0x1f;
+            cmd.dstAlphaBlendFactor = (blendState >>> 18) & 0x1f;
+            cmd.alphaBlendOp = (blendState >>> 23) & 0x7;
+            cmd.colorWriteMask = (blendState >>> 26) & 0xf;
+          }
+          const dsState = view.getUint32(offset + 44, true);
+          if ((dsState & (1 << 5)) !== 0) {
+            cmd.depthWriteEnable = dsState & 1;
+            cmd.depthCompareOp = (dsState >>> 1) & 0x7;
+            cmd.stencilTestEnable = (dsState >>> 4) & 1;
+            cmd.stencilReadMask = (dsState >>> 8) & 0xff;
+            cmd.stencilWriteMask = (dsState >>> 16) & 0xff;
+            const unpackStencilFace = (w) => ({
+              failOp: w & 0xf,
+              passOp: (w >>> 4) & 0xf,
+              depthFailOp: (w >>> 8) & 0xf,
+              compareOp: (w >>> 12) & 0xf,
+            });
+            cmd.stencilFront = unpackStencilFace(view.getUint32(offset + 48, true));
+            cmd.stencilBack = unpackStencilFace(view.getUint32(offset + 52, true));
+          }
+          const rms = view.getUint32(offset + 56, true);
+          if ((rms & (1 << 17)) !== 0) {
+            cmd.topology = rms & 0xff;
+          }
+          const sc = (rms >>> 8) & 0xff;
+          if (sc > 1) {
+            cmd.sampleCount = sc;
+          }
+          if ((rms & (1 << 16)) !== 0) {
+            cmd.alphaToCoverageEnable = true;
+          }
+        }
+        return cmd;
       }
       return {
         type,
@@ -1624,6 +1705,7 @@ export function createVulkanWebGPUExecutor({
     shaders: new Map(),
     buffers: new Map(),
     bufferSizes: new Map(),
+    bufferVkUsage: new Map(),
     bufferShadow: new Map(),
     images: new Map(),
     imageMeta: new Map(),
@@ -1766,6 +1848,7 @@ export function createVulkanWebGPUExecutor({
     colorWriteMask: null,
     vertexStrides: null,
   };
+  let dynamicStateEpoch = 1;
   const resetDynamicState = () => {
     dynamicState.cullMode = null;
     dynamicState.frontFace = null;
@@ -1778,6 +1861,7 @@ export function createVulkanWebGPUExecutor({
     dynamicState.blendEnable = null;
     dynamicState.colorWriteMask = null;
     dynamicState.vertexStrides?.clear();
+    dynamicStateEpoch++;
     return dynamicState;
   };
   const resetBatchScratch = () => {
@@ -2310,6 +2394,7 @@ export function createVulkanWebGPUExecutor({
     const beginRenderPassSafe = (rpDesc) => {
       resetRenderPassCache();
       activeRenderPassDesc = rpDesc;
+      dynamicStateEpoch++;
       try {
         renderPass = ensureEncoder().beginRenderPass(rpDesc);
         didRecordEncoderWork = true;
@@ -2530,6 +2615,7 @@ export function createVulkanWebGPUExecutor({
       activeRenderPassDepthFormat = null;
       activeGraphicsPipeline = null;
       activeGraphicsPipelineEntry = null;
+      dynamicStateEpoch++;
       resolvePendingQueries();
     };
     const getPushBuffer = (slotIdx, minBytes = 256) => {
@@ -3097,6 +3183,14 @@ export function createVulkanWebGPUExecutor({
     };
     const resolveDynamicGraphicsPipeline = (pass, entry) => {
       if (!pass || !entry || !entry.pipelineDesc) return entry?.pipeline;
+      if (entry._dynEpoch === dynamicStateEpoch && entry._dynPipeline) {
+        const cached = entry._dynPipeline;
+        if (cached !== entry.pipeline) state.stats.pipelineCacheHits++;
+        if (activeGraphicsPipeline !== cached || (pass === renderPass && passLastPipeline !== cached)) {
+          onGraphicsPipelineChanged(pass, entry, cached);
+        }
+        return cached;
+      }
       const needsFormatOverride = Boolean(
         activeRenderPassFormat && entry.colorFormat && activeRenderPassFormat !== entry.colorFormat,
       );
@@ -3132,8 +3226,10 @@ export function createVulkanWebGPUExecutor({
         }
       }
       const passHasDepth = !activeRenderPassDesc || Boolean(activeRenderPassDesc.depthStencilAttachment);
-      const stripDepthForColorPass =
-        !passHasDepth && Boolean(entry.pipelineDesc.depthStencil) && dynamicState.depthTestEnable !== true;
+      const stripDepthForColorPass = !passHasDepth && Boolean(entry.pipelineDesc.depthStencil);
+      const needsDepthAddForPass = Boolean(
+        activeRenderPassDesc?.depthStencilAttachment && !entry.pipelineDesc.depthStencil,
+      );
       const needsDepthFormatOverride = Boolean(
         passHasDepth &&
           activeRenderPassDepthFormat &&
@@ -3154,6 +3250,7 @@ export function createVulkanWebGPUExecutor({
         mrtTargetsMismatch ||
         needsSampleCountOverride ||
         needsDepthFormatOverride ||
+        needsDepthAddForPass ||
         needsStripIndexOverride ||
         hasDynamicStrides ||
         negViewportY ||
@@ -3170,6 +3267,8 @@ export function createVulkanWebGPUExecutor({
         dynamicState.colorWriteMask !== null ||
         Boolean(state.depthBias && entry.pipelineDesc.depthStencil);
       if (!hasOverride) {
+        entry._dynEpoch = dynamicStateEpoch;
+        entry._dynPipeline = entry.pipeline;
         if (activeGraphicsPipeline !== entry.pipeline || (pass === renderPass && passLastPipeline !== entry.pipeline)) {
           onGraphicsPipelineChanged(pass, entry, entry.pipeline);
         }
@@ -3195,7 +3294,7 @@ export function createVulkanWebGPUExecutor({
       const dbKey = state.depthBias
         ? `${state.depthBias.constant}:${state.depthBias.clamp}:${state.depthBias.slope}`
         : "";
-      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${mrtKey}|${scKey}|${needsDepthFormatOverride ? activeRenderPassDepthFormat : ""}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|be:${dynamicState.blendEnable}|wm:${dynamicState.colorWriteMask}|db:${dbKey}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
+      const key = `${needsFormatOverride ? activeRenderPassFormat : ""}|${mrtKey}|${scKey}|${needsDepthFormatOverride || needsDepthAddForPass ? (activeRenderPassDepthFormat || "depth24plus") : ""}|da:${needsDepthAddForPass ? 1 : 0}|${dynamicState.cullMode}|${dynamicState.frontFace}|${dynamicState.topology}|${stripIndexFmt}|${passHasDepth ? dynamicState.depthTestEnable : "nodepth"}|${dynamicState.depthWriteEnable}|${dynamicState.depthCompare}|${dynamicState.stencilTestEnable}|be:${dynamicState.blendEnable}|wm:${dynamicState.colorWriteMask}|db:${dbKey}|vs:${strideKey}|ny:${negViewportY ? 1 : 0}|un:${unnormKey}`;
       let variant = entry.variants.get(key);
       if (variant) {
         state.stats.pipelineCacheHits++;
@@ -3211,34 +3310,54 @@ export function createVulkanWebGPUExecutor({
           delete prim.stripIndexFormat;
         }
         let depthStencil = base.depthStencil ? { ...base.depthStencil } : undefined;
-        if (stripDepthForColorPass || dynamicState.depthTestEnable === false) {
+        if (!passHasDepth) {
           depthStencil = undefined;
-        } else if (
-          dynamicState.depthTestEnable === true ||
-          dynamicState.depthWriteEnable !== null ||
-          dynamicState.depthCompare !== null ||
-          dynamicState.stencilTestEnable !== null ||
-          needsDepthFormatOverride
-        ) {
-          depthStencil = depthStencil || {
-            format: activeRenderPassDepthFormat || "depth24plus",
-            depthWriteEnabled: true,
-            depthCompare: "less-equal",
-          };
-          if (needsDepthFormatOverride) {
-            depthStencil.format = activeRenderPassDepthFormat;
-            if (!depthStencil.format.endsWith("-stencil8") && depthStencil.format !== "stencil8") {
-              delete depthStencil.stencilFront;
-              delete depthStencil.stencilBack;
-              delete depthStencil.stencilReadMask;
-              delete depthStencil.stencilWriteMask;
+        } else {
+          const effDepthTest =
+            dynamicState.depthTestEnable !== null ? dynamicState.depthTestEnable : Boolean(entry.depthEnable);
+          if (!effDepthTest) {
+            const fmt = activeRenderPassDepthFormat || base.depthStencil?.format || "depth24plus";
+            const hasStencilFmt = fmt.endsWith("-stencil8") || fmt === "stencil8";
+            const stencilFields =
+              hasStencilFmt && base.depthStencil && (base.depthStencil.stencilFront || base.depthStencil.stencilBack)
+                ? {
+                    ...(base.depthStencil.stencilFront ? { stencilFront: base.depthStencil.stencilFront } : {}),
+                    ...(base.depthStencil.stencilBack ? { stencilBack: base.depthStencil.stencilBack } : {}),
+                    ...(base.depthStencil.stencilReadMask !== undefined
+                      ? { stencilReadMask: base.depthStencil.stencilReadMask }
+                      : {}),
+                    ...(base.depthStencil.stencilWriteMask !== undefined
+                      ? { stencilWriteMask: base.depthStencil.stencilWriteMask }
+                      : {}),
+                  }
+                : {};
+            depthStencil = {
+              format: fmt,
+              depthWriteEnabled: false,
+              depthCompare: "always",
+              ...stencilFields,
+            };
+          } else {
+            depthStencil = depthStencil || {
+              format: activeRenderPassDepthFormat || "depth24plus",
+              depthWriteEnabled: true,
+              depthCompare: "less-equal",
+            };
+            if (needsDepthFormatOverride) {
+              depthStencil.format = activeRenderPassDepthFormat;
+              if (!depthStencil.format.endsWith("-stencil8") && depthStencil.format !== "stencil8") {
+                delete depthStencil.stencilFront;
+                delete depthStencil.stencilBack;
+                delete depthStencil.stencilReadMask;
+                delete depthStencil.stencilWriteMask;
+              }
             }
-          }
-          if (dynamicState.depthWriteEnable !== null) {
-            depthStencil.depthWriteEnabled = dynamicState.depthWriteEnable;
-          }
-          if (dynamicState.depthCompare !== null) {
-            depthStencil.depthCompare = dynamicState.depthCompare;
+            if (dynamicState.depthWriteEnable !== null) {
+              depthStencil.depthWriteEnabled = dynamicState.depthWriteEnable;
+            }
+            if (dynamicState.depthCompare !== null) {
+              depthStencil.depthCompare = dynamicState.depthCompare;
+            }
           }
         }
         const primTopo = prim.topology || "triangle-list";
@@ -3368,6 +3487,8 @@ export function createVulkanWebGPUExecutor({
         variant = device.createRenderPipeline(variantDesc);
         cacheSetBounded(entry.variants, key, variant, MAX_PIPELINE_VARIANTS);
       }
+      entry._dynEpoch = dynamicStateEpoch;
+      entry._dynPipeline = variant;
       if (activeGraphicsPipeline !== variant || (pass === renderPass && passLastPipeline !== variant)) {
         onGraphicsPipelineChanged(pass, entry, variant);
       }
@@ -3829,6 +3950,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           state.mruBufferId = cmd.bufferId;
           state.mruBuffer = buf;
           state.bufferSizes.set(cmd.bufferId, alignedSize);
+          state.bufferVkUsage.set(cmd.bufferId, vkUsage);
           state.bufferShadow.delete(cmd.bufferId);
           break;
         }
@@ -3839,8 +3961,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const dstOff = Number.isFinite(cmd.dstOffset) ? Math.max(0, Math.trunc(cmd.dstOffset)) : 0;
           const bufLimit = state.bufferSizes.get(cmd.bufferId) || 0;
           const bufSize = Math.max(bufLimit, dstOff + dataLen);
-          let shadow = state.bufferShadow.get(cmd.bufferId);
-          if (dataLen > 0) {
+          const vkUsage = state.bufferVkUsage.get(cmd.bufferId) ?? 0;
+          const skipShadow =
+            !debugTrace &&
+            !globalThis.__fexGpuTrace &&
+            (vkUsage & (0x10 | 0x40 | 0x80 | 0x100)) !== 0 &&
+            (vkUsage & 0x01) === 0;
+          let shadow = skipShadow ? undefined : state.bufferShadow.get(cmd.bufferId);
+          if (dataLen > 0 && !skipShadow) {
             if (bufSize <= 64 * 1024 * 1024) {
               if (!shadow || shadow.byteLength < bufSize) {
                 const grown = new Uint8Array(bufSize);
@@ -4253,6 +4381,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           } else {
             state.unnormalizedSamplers.delete(cmd.samplerId);
           }
+          dynamicStateEpoch++;
           break;
         }
         case FexGpuVulkanOpcode.VK_UPLOAD_IMAGE_STAGING: {
@@ -4763,7 +4892,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const alphaBlend = (pFlags & 1) !== 0;
           const topoBits = (pFlags >>> 1) & 3;
           const topology =
-            topoBits === 1 ? "triangle-strip" : topoBits === 2 ? "line-list" : "triangle-list";
+            cmd.topology !== undefined
+              ? (VK_TOPOLOGIES[cmd.topology] || "triangle-list")
+              : (topoBits === 1 ? "triangle-strip" : topoBits === 2 ? "line-list" : "triangle-list");
           const frontFaceCw = (pFlags & 8) !== 0;
           const targetFormat = getSwapchainFast(state.activeSwapchainId)?.wgpuFormat ?? format;
           const blendOn = Boolean(cmd.blendEnable) || alphaBlend;
@@ -4805,7 +4936,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             ...(blendDesc ? { blend: blendDesc } : {}),
             ...(writeMask !== 0xf ? { writeMask } : {}),
           };
-          const hasPrimitiveOverrides = Boolean(cmd.cullMode || topoBits !== 0 || frontFaceCw);
+          const hasPrimitiveOverrides = Boolean(
+            cmd.cullMode || topoBits !== 0 || cmd.topology !== undefined || frontFaceCw,
+          );
           let targetCount = 1;
           if (typeof fs?.wgsl === "string") {
             const retMatch = fs.wgsl.match(/@fragment[\s\S]*?fn\s+\w+\s*\([\s\S]*?\)\s*->\s*([A-Za-z_]\w*)\s*\{/);
@@ -5409,6 +5542,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           if (!isCompute && renderPass) {
             passBoundDescriptorSets.set(cmd.setIndex, rec);
+            dynamicStateEpoch++;
           }
           const targetPass = isCompute ? computePass : renderPass;
           const targetPipeline = isCompute ? activeComputePipeline : activeGraphicsPipeline;
@@ -5469,6 +5603,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const align = cmd.indexType === 1 ? 4 : 2;
             let offset = Number.isFinite(cmd.offsetBytes) ? Math.max(0, Math.trunc(cmd.offsetBytes)) : 0;
             offset = offset - (offset % align);
+            if (cmdBoundIndexBuffer.buf !== buf || cmdBoundIndexBuffer.indexFormat !== indexFormat) {
+              dynamicStateEpoch++;
+            }
             cmdBoundIndexBuffer.buf = buf;
             cmdBoundIndexBuffer.bufferId = cmd.bufferId;
             cmdBoundIndexBuffer.indexFormat = indexFormat;
@@ -5486,6 +5623,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               }
             }
           } else {
+            if (cmdBoundIndexBuffer.buf !== null) dynamicStateEpoch++;
             cmdBoundIndexBuffer.buf = null;
             cmdBoundIndexBuffer.bufferId = 0;
           }
@@ -5545,10 +5683,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           break;
         case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT:
-        case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT_WITH_COUNT:
+        case FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT_WITH_COUNT: {
           if (cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_VIEWPORT_WITH_COUNT && cmd.count === 0) {
             break;
           }
+          const prevNegY = Boolean(cmdViewport && cmdViewport.height < 0);
           cmdViewportScratch.x = cmd.x;
           cmdViewportScratch.y = cmd.y;
           cmdViewportScratch.width = cmd.width;
@@ -5556,8 +5695,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           cmdViewportScratch.minDepth = cmd.minDepth;
           cmdViewportScratch.maxDepth = cmd.maxDepth;
           cmdViewport = cmdViewportScratch;
+          if (prevNegY !== (cmd.height < 0)) dynamicStateEpoch++;
           if (renderPass) applyViewportToPass(renderPass, cmdViewport);
           break;
+        }
         case FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR:
         case FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR_WITH_COUNT:
           if (cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_SCISSOR_WITH_COUNT && cmd.count === 0) {
@@ -5741,6 +5882,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             default:
               break;
           }
+          dynamicStateEpoch++;
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER: {
@@ -6336,6 +6478,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const clamp = Number.isFinite(cmd.clamp) ? cmd.clamp : 0;
           const slope = Number.isFinite(cmd.slopeFactor) ? cmd.slopeFactor : 0;
           state.depthBias = { constant, clamp, slope };
+          dynamicStateEpoch++;
           if (renderPass && activeGraphicsPipelineEntry) {
             resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
           }
@@ -7148,6 +7291,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.pushConstantBindGroups = new WeakMap();
     state.buffers.clear();
     state.bufferSizes.clear();
+    state.bufferVkUsage.clear();
     state.bufferShadow.clear();
     state.uploadScratch?.destroy?.();
     state.uploadScratch = null;

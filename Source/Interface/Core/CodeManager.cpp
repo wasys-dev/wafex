@@ -72,7 +72,9 @@ BatchModuleCodeManager::BatchModuleCodeManager(Config Config_) : Cfg{Config_} {
                        "table-slot occupancy bound is too large");
     OccupiedTableSlots.resize(static_cast<size_t>(Cfg.MaximumTableSlot) + 1, 0);
   }
-  StartGeneration();
+  if (Cfg.BlocksPerGeneration != 1) {
+    StartGeneration();
+  }
 }
 
 void BatchModuleCodeManager::StartGeneration(std::optional<std::span<const uint32_t>> UsedImports) {
@@ -170,7 +172,7 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
   if (BlocksInGeneration >= Cfg.BlocksPerGeneration && !Flush()) {
     return {};
   }
-  if (Cfg.BlocksPerGeneration == 1 && BlocksInGeneration == 0 && UsedImports.has_value()) {
+  if (Cfg.BlocksPerGeneration == 1 && BlocksInGeneration == 0) {
     StartGeneration(UsedImports);
     if (GenerationExhausted) {
       return {};
@@ -220,7 +222,9 @@ bool BatchModuleCodeManager::DiscardAbandonedGeneration() {
   }
   try {
     ReleasedHandleRanges.reserve(Count + ReservedTombstoneSlots + CurrentHandles.size());
-    StartGeneration();
+    if (Cfg.BlocksPerGeneration != 1) {
+      StartGeneration();
+    }
   } catch (...) {
     return false;
   }
@@ -321,7 +325,9 @@ bool BatchModuleCodeManager::CommitCurrentGeneration() {
     return true;
   }
   ++Generation;
-  StartGeneration();
+  if (Cfg.BlocksPerGeneration != 1) {
+    StartGeneration();
+  }
   return true;
 }
 

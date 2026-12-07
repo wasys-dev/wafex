@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <array>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -26,6 +27,13 @@ public:
     std::array<std::byte, GuestPageSize> Bytes {};
     std::array<std::uint64_t, DirtyWordCount> DirtyBytes {};
   };
+
+  [[nodiscard]] bool HasDirtyPages() const noexcept {
+    return DirtyPageCount.load(std::memory_order_acquire) != 0;
+  }
+  [[nodiscard]] std::uint32_t GetDirtyPageCount() const noexcept {
+    return DirtyPageCount.load(std::memory_order_acquire);
+  }
 
   [[nodiscard]] std::shared_ptr<const WasmGuestFileSource> GetWritableFileSource(std::uint64_t FileOffset) const noexcept;
 
@@ -49,12 +57,14 @@ private:
   };
 
   WasmGuestSharedFileChunk(std::uint64_t BaseFileOffset, std::uint64_t HostPageSize, std::shared_ptr<WasmGuestBacking> Backing);
+  void UpdateDirtyPageCountOnClearLocked(bool WasDirty, const PageState& Page) noexcept;
 
   const std::uint64_t BaseFileOffset;
   const std::uint64_t HostPageSize;
   std::shared_ptr<WasmGuestBacking> Backing;
   mutable std::mutex Mutex;
   std::vector<PageState> Pages;
+  std::atomic<std::uint32_t> DirtyPageCount {0};
 };
 
 // Per-address-space cache for FEX-managed MAP_SHARED regular-file pages.

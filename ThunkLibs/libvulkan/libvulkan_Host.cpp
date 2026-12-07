@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <vector>
 
 #include "thunkgen_host_libvulkan.inl"
 
@@ -598,15 +599,14 @@ static VkResult fexfn_impl_libvulkan_fex_vkUploadMappedRange(VkDevice a, VkDevic
   }
   constexpr VkDeviceSize kChunk = 256ull * 1024ull;
   uint8_t stack_src[4096];
-  HostBuf<uint8_t> heap_src;
   uint8_t* src_buf = stack_src;
   if (d > sizeof(stack_src)) {
     const size_t buf_sz = static_cast<size_t>(std::min(d, kChunk));
-    heap_src = AllocHostBuf<uint8_t>(buf_sz);
-    if (!heap_src) {
-      return VK_ERROR_INITIALIZATION_FAILED;
+    thread_local std::vector<uint8_t> scratch_src;
+    if (scratch_src.size() < buf_sz) {
+      scratch_src.resize(buf_sz);
     }
-    src_buf = heap_src.get();
+    src_buf = scratch_src.data();
   }
   for (VkDeviceSize off = 0; off < d;) {
     const VkDeviceSize chunk = std::min(d - off, kChunk);

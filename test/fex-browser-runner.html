@@ -53,6 +53,8 @@ const runtimeArgument = params.get("runtimeSeconds") ?? "60";
 const runtimeSeconds = Number(runtimeArgument);
 const roundsArgument = params.get("rounds") ?? "2";
 const rounds = Number(roundsArgument);
+const rawStopAfterPresents = Number(params.get("stopAfterPresents") ?? "0");
+const stopAfterPresents = Number.isFinite(rawStopAfterPresents) && rawStopAfterPresents > 0 ? Math.floor(rawStopAfterPresents) : 0;
 const shutdownTimeout = 20_000;
 const maximumDiskBytes = 64 * 1024 * 1024;
 
@@ -236,10 +238,19 @@ async function runRound(kernel, initcpio, round, createDisk) {
   let firstError;
   let passes = 0;
   let stages = 0;
+  let stoppedAfterPresents = false;
   let tail = "";
   let machineClosed = false;
   let roundCanvasPngDataUrl = "";
   let roundGeometryCheck = null;
+  globalThis.__fexOnRoundPresent = (roundPresents, isGpu) => {
+    if (stopAfterPresents <= 0 || stoppedAfterPresents || firstError || passes > 0) return;
+    if (gpuEnabled ? !isGpu : isGpu) return;
+    if (roundPresents >= stopAfterPresents) {
+      stoppedAfterPresents = true;
+      outcome.resolve();
+    }
+  };
 
   function recordError(error) {
     if (firstError) return;
@@ -310,7 +321,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
       .catch(recordError);
     const prematureClose = machine.closed.then(() => {
       machineClosed = true;
-      if (passes !== 1) throw new Error("machine closed before a pass marker");
+      if (passes !== 1 && !stoppedAfterPresents) throw new Error("machine closed before a pass marker");
     });
     await bounded(Promise.race([outcome.promise, prematureClose]), runtimeSeconds * 1000, `${phase} runtime`);
   } catch (error) {
@@ -365,6 +376,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
     machine = null;
     startup = null;
     bootConsole = null;
+    globalThis.__fexOnRoundPresent = null;
     try {
       globalThis.__fexCloseHostCodeCache?.();
     } catch {}
@@ -380,13 +392,14 @@ async function runRound(kernel, initcpio, round, createDisk) {
   const exitMatches = [...roundConsoleText.matchAll(/DXVK_APP_EXIT=(-?\d+)/g)];
   const appExit = exitMatches.length > 0 ? Number(exitMatches[exitMatches.length - 1][1]) : null;
   const endPresents = readCurrentPresentsCount();
-  const roundOk = !firstError && passes === 1 && (expectedStage === null || stages === 1);
+  const roundOk = !firstError && (stoppedAfterPresents || (passes === 1 && (expectedStage === null || stages === 1)));
   globalThis.__fexRounds.push({
     round,
     result: roundOk ? "PASS" : "FAIL",
     app_exit: appExit,
     markers: extractRoundMarkers(roundConsoleText),
     gpu_presents_delta: Math.max(0, endPresents - startPresents),
+    stopped_after_presents: stoppedAfterPresents,
     geometry_check: displayEnabled
       ? (roundGeometryCheck ?? sampleCanvasGeometry())
       : { ok: true, nonZero: 0, nonBg: 0, uniq: 0 },
@@ -399,11 +412,12 @@ async function runRound(kernel, initcpio, round, createDisk) {
   });
 
   if (firstError) throw new Error(`${phase}: ${firstError.message}\n${tail}`, { cause: firstError });
-  if (passes !== 1 || (expectedStage !== null && stages !== 1)) {
+  if (!stoppedAfterPresents && (passes !== 1 || (expectedStage !== null && stages !== 1))) {
     throw new Error(`${phase}: incomplete or duplicate runtime markers\n${tail}`);
   }
   const deviceStatus = createDisk ? `all ${devices.length} devices closed (${diskMode} disk)` : "both devices closed";
-  const message = `${phase}: observed ${pass}; machine.closed and ${deviceStatus}`;
+  const markerNote = stoppedAfterPresents ? `stopped after ${stopAfterPresents} presents` : `observed ${pass}`;
+  const message = `${phase}: ${markerNote}; machine.closed and ${deviceStatus}`;
   progress.textContent += message + "\n";
   console.log(message);
 }
@@ -893,6 +907,7 @@ function setupDisplayBridge(
       }
       presentCount++;
       dispRoundPresents++;
+      globalThis.__fexOnRoundPresent?.(dispRoundPresents, false);
       const nowMs = performance.now();
       if (dispRoundPresents === 1) dispFirstPresentMs = nowMs;
       const fps = formatFps(dispRoundPresents, dispFirstPresentMs, nowMs);
@@ -958,6 +973,7 @@ function setupDisplayBridge(
       }
       gpuPresentCount++;
       gpuRoundPresents++;
+      globalThis.__fexOnRoundPresent?.(gpuRoundPresents, true);
       const nowMs = performance.now();
       if (gpuRoundPresents === 1) gpuFirstPresentMs = nowMs;
       const fps = formatFps(gpuRoundPresents, gpuFirstPresentMs, nowMs);
@@ -1288,8 +1304,8 @@ try {
       if (typeof mod?.createPersistentCodeCache !== "function") return;
       const cache = mod.createPersistentCodeCache({
         dbName: "fex-wasm-code-cache",
-        maxEntries: 40960,
-        maxTotalBytes: 320 * 1024 * 1024,
+        maxEntries: 65536,
+        maxTotalBytes: 512 * 1024 * 1024,
       });
       await cache.ready;
       const hostHydrateStats = globalThis.__fexCodeCacheHostHydrateStats

@@ -65,6 +65,7 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_SET_DEPTH_BIAS = 0x133,
   FEX_GPU_VK_CMD_QUERY_OP = 0x134,
   FEX_GPU_VK_CMD_SET_SPEC_CONSTANTS = 0x135,
+  FEX_GPU_VK_CMD_BEGIN_RENDERING = 0x136,
 };
 
 #define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
@@ -191,6 +192,12 @@ typedef struct FexGpuVkCmdCreateGraphicsPipeline {
   uint32_t attrib_mask;
   uint32_t depth_enable;
   uint32_t cull_mode;
+  uint32_t blend_state;
+  uint32_t depth_stencil_state;
+  uint32_t stencil_front;
+  uint32_t stencil_back;
+  uint32_t raster_ms_state;
+  uint32_t reserved;
 } FexGpuVkCmdCreateGraphicsPipeline;
 
 typedef struct FexGpuVkCmdCreateComputePipeline {
@@ -571,6 +578,21 @@ typedef struct FexGpuVkCmdSetSpecConstants {
   uint32_t data_bytes;
 } FexGpuVkCmdSetSpecConstants;
 
+typedef struct FexGpuVkCmdBeginRendering {
+  FexGpuCmdHeader hdr;
+  uint32_t color_count;
+  uint32_t color_image_ids[4];
+  uint32_t depth_image_id;
+  uint32_t width;
+  uint32_t height;
+  float clear_r;
+  float clear_g;
+  float clear_b;
+  float clear_a;
+  float depth_clear;
+  uint32_t reserved;
+} FexGpuVkCmdBeginRendering;
+
 #ifdef __cplusplus
 #define FEX_VK_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
@@ -584,7 +606,7 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateShaderModule) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateBuffer) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdUploadStaging) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateBindGroup) == 40, "size 40");
-FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateGraphicsPipeline) == 40, "size 40");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateGraphicsPipeline) == 64, "size 64");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateComputePipeline) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBeginRenderPass) == 40, "size 40");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBindPipeline) == 16, "size 16");
@@ -624,6 +646,7 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdResolveImage) == 48, "size 48");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetDepthBias) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdQueryOp) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdSetSpecConstants) == 24, "size 24");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdBeginRendering) == 64, "size 64");
 
 #undef FEX_VK_STATIC_ASSERT
 

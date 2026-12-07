@@ -181,7 +181,7 @@ std::uint64_t FinishWait(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Gues
   if (RawResult < 0 || RawResult > FEX::HLE::EpollInternal::MaxLinuxEpollEvents) {
     return ErrorResult(EIO);
   }
-  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 0);
+  FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
   if (RawResult == 0) {
     return 0;
   }

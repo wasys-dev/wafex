@@ -397,29 +397,51 @@ def ensure_wow64_vulkan_drivers_text(sys_reg_text: str) -> tuple[str, int]:
     return sys_reg_text + addition, 1
 
 
+_WOW64_AUDIO_COM_CLSIDS = (
+    (
+        "{BCDE0395-E52F-467C-8E3D-C4579291692E}",
+        "MMDeviceEnumerator class",
+        "C:\\\\windows\\\\system32\\\\mmdevapi.dll",
+    ),
+    (
+        "{47D4D946-62E8-11CF-93BC-444553540000}",
+        "DirectSound Object",
+        "C:\\\\windows\\\\system32\\\\dsound.dll",
+    ),
+    (
+        "{3901CC3F-84B5-4FA4-BA35-AA8172B8A09B}",
+        "DirectSound 8.0 Object",
+        "C:\\\\windows\\\\system32\\\\dsound.dll",
+    ),
+)
+
+
 def ensure_wow64_mmdevapi_com_reg(reg_text: str) -> tuple[str, bool]:
-    """Ensure Wow6432Node\\CLSID\\{BCDE0395-E52F-467C-8E3D-C4579291692E} points at mmdevapi.dll."""
+    """Ensure Wow6432Node\\CLSID entries for mmdevapi.dll and dsound.dll are registered."""
     lower = reg_text.lower()
-    clsid_key = "[software\\\\classes\\\\wow6432node\\\\clsid\\\\{bcde0395-e52f-467c-8e3d-c4579291692e}]"
-    inproc_key = "[software\\\\classes\\\\wow6432node\\\\clsid\\\\{bcde0395-e52f-467c-8e3d-c4579291692e}\\\\inprocserver32]"
-    if clsid_key in lower and inproc_key in lower:
-        return reg_text, False
     prefix = "" if (not reg_text or reg_text.endswith("\n")) else "\n"
     addition = ""
-    if clsid_key not in lower:
-        addition += (
-            f"{prefix}\n"
-            "[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{BCDE0395-E52F-467C-8E3D-C4579291692E}] 1796568152\n"
-            "@=\"MMDeviceEnumerator class\"\n"
-        )
-        prefix = ""
-    if inproc_key not in lower:
-        addition += (
-            f"{prefix}\n"
-            "[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{BCDE0395-E52F-467C-8E3D-C4579291692E}\\\\InprocServer32] 1796568152\n"
-            "@=\"C:\\\\windows\\\\system32\\\\mmdevapi.dll\"\n"
-            "\"ThreadingModel\"=\"Both\"\n"
-        )
+    for clsid, label, dll_path in _WOW64_AUDIO_COM_CLSIDS:
+        clsid_lower = clsid.lower()
+        clsid_key = f"[software\\\\classes\\\\wow6432node\\\\clsid\\\\{clsid_lower}]"
+        inproc_key = f"[software\\\\classes\\\\wow6432node\\\\clsid\\\\{clsid_lower}\\\\inprocserver32]"
+        if clsid_key not in lower:
+            addition += (
+                f"{prefix}\n"
+                f"[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{clsid}] 1796568152\n"
+                f"@=\"{label}\"\n"
+            )
+            prefix = ""
+        if inproc_key not in lower:
+            addition += (
+                f"{prefix}\n"
+                f"[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{clsid}\\\\InprocServer32] 1796568152\n"
+                f"@=\"{dll_path}\"\n"
+                "\"ThreadingModel\"=\"Both\"\n"
+            )
+            prefix = ""
+    if not addition:
+        return reg_text, False
     return reg_text + addition, True
 
 
@@ -1702,7 +1724,7 @@ def main() -> None:
     minimal_fonts = bool((args.minimal_fonts or args.fast_boot) and not args.no_minimal_fonts)
     disable_conhost = bool(args.disable_conhost or (args.fast_boot and args.profile in FAST_BOOT_DISABLE_CONHOST_PROFILES))
     fast_wine_x11 = bool(args.fast_wine_x11 or args.fast_boot or args.app_winedebug or args.app_trace_spin or disable_conhost or args.dxvk_log_level)
-    audio_alsa = args.profile == "audio-probe"
+    audio_alsa = args.profile in ("audio-probe", "custom-app")
 
     repo_root = Path(__file__).resolve().parent.parent
     wow64_debs: list[Path] = []
@@ -2081,7 +2103,7 @@ def main() -> None:
                         f'export WINEDEBUG="${{WINEDEBUG:--all}}"\nif [ "$WINEDEBUG" = "-all" ]; then\n  export WINEDEBUG=\'{escaped_wd}\'\nfi\n',
                         1,
                     )
-                if audio_alsa:
+                if args.profile == "audio-probe":
                     x11_script = x11_script.replace(
                         'export WINEDEBUG="${WINEDEBUG:--all}"\n',
                         'export WINEDEBUG="${WINEDEBUG:--all}"\n'

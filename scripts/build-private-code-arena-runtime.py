@@ -129,8 +129,8 @@ const get_shared_code_cache = () => {
     try {
       shared_code_cache = createPersistentCodeCache({
         dbName: "fex-wasm-code-cache",
-        maxEntries: 40960,
-        maxTotalBytes: 320 * 1024 * 1024,
+        maxEntries: 65536,
+        maxTotalBytes: 512 * 1024 * 1024,
       });
     } catch {
       return null;
@@ -1235,8 +1235,8 @@ def patch_compiled_worker_js(worker_text):
         and ("let code_cache_publish_count = 0;" not in worker_text or "rehydrateAttempts" in worker_text)
         and "maxTotalBytes" in worker_text
         and "flushSync" in worker_text
-        and "maxEntries: 40960" in worker_text
-        and "maxTotalBytes: 320 * 1024 * 1024" in worker_text
+        and "maxEntries: 65536" in worker_text
+        and "maxTotalBytes: 512 * 1024 * 1024" in worker_text
         and "maxSlots: 32768" in worker_text
         and "maxBytes: 192 * 1024 * 1024" in worker_text
         and "code_cache_put" in worker_text
@@ -1295,8 +1295,8 @@ const get_shared_code_cache = () => {
         try {
             shared_code_cache = createPersistentCodeCache({
                 dbName: "fex-wasm-code-cache",
-                maxEntries: 40960,
-                maxTotalBytes: 320 * 1024 * 1024,
+                maxEntries: 65536,
+                maxTotalBytes: 512 * 1024 * 1024,
                 hydrateFromHost: typeof postMessage === "function" && typeof MessageChannel === "function"
                     ? (info) => new Promise((resolve) => {
                         let ch = null;
@@ -1593,47 +1593,32 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                 1,
             )
 
-    if "maxEntries: 2048," in patched:
-        patched = patched.replace("maxEntries: 2048,", "maxEntries: 40960,", 1)
-    if "maxEntries: 16384," in patched:
-        patched = patched.replace("maxEntries: 16384,", "maxEntries: 40960,", 1)
-    if "maxEntries: 24576," in patched:
-        patched = patched.replace("maxEntries: 24576,", "maxEntries: 40960,", 1)
-    if "maxEntries: 32768," in patched:
-        patched = patched.replace("maxEntries: 32768,", "maxEntries: 40960,", 1)
+    for old_entries in ("maxEntries: 2048,", "maxEntries: 16384,", "maxEntries: 24576,", "maxEntries: 32768,", "maxEntries: 40960,"):
+        if old_entries in patched:
+            patched = patched.replace(old_entries, "maxEntries: 65536,", 1)
 
     if "maxTotalBytes" not in patched:
-        budget_anchor = 'dbName: "fex-wasm-code-cache",\n                maxEntries: 40960,'
+        budget_anchor = 'dbName: "fex-wasm-code-cache",\n                maxEntries: 65536,'
         if budget_anchor in patched:
             patched = patched.replace(
                 budget_anchor,
-                'dbName: "fex-wasm-code-cache",\n                maxEntries: 40960,\n                maxTotalBytes: 320 * 1024 * 1024,',
+                'dbName: "fex-wasm-code-cache",\n                maxEntries: 65536,\n                maxTotalBytes: 512 * 1024 * 1024,',
                 1,
             )
 
-    if "maxTotalBytes: 64 * 1024 * 1024," in patched:
-        patched = patched.replace(
-            "maxTotalBytes: 64 * 1024 * 1024,",
-            "maxTotalBytes: 320 * 1024 * 1024,",
-            1,
-        )
-    if "maxTotalBytes: 192 * 1024 * 1024," in patched:
-        patched = patched.replace(
-            "maxTotalBytes: 192 * 1024 * 1024,",
-            "maxTotalBytes: 320 * 1024 * 1024,",
-            1,
-        )
-    if "maxTotalBytes: 256 * 1024 * 1024," in patched:
-        patched = patched.replace(
-            "maxTotalBytes: 256 * 1024 * 1024,",
-            "maxTotalBytes: 320 * 1024 * 1024,",
-            1,
-        )
+    for old_bytes in (
+        "maxTotalBytes: 64 * 1024 * 1024,",
+        "maxTotalBytes: 192 * 1024 * 1024,",
+        "maxTotalBytes: 256 * 1024 * 1024,",
+        "maxTotalBytes: 320 * 1024 * 1024,",
+    ):
+        if old_bytes in patched:
+            patched = patched.replace(old_bytes, "maxTotalBytes: 512 * 1024 * 1024,", 1)
 
-    if "onPersist" not in patched and "maxTotalBytes: 320 * 1024 * 1024," in patched:
+    if "onPersist" not in patched and "maxTotalBytes: 512 * 1024 * 1024," in patched:
         patched = patched.replace(
-            "maxTotalBytes: 320 * 1024 * 1024,",
-            """maxTotalBytes: 320 * 1024 * 1024,
+            "maxTotalBytes: 512 * 1024 * 1024,",
+            """maxTotalBytes: 512 * 1024 * 1024,
                 onPersist: (batch) => {
                     try {
                         if (typeof postMessage === "function") {
@@ -2228,7 +2213,7 @@ def _upgrade_index_gpu_routing(index_text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 8192" in index_text and "Math.floor(rawMaxMods) : 8192" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "a.len - b.len" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "prevPacked.sharedBuffer = null;" in index_text and "modMap?.__hits?.clear();" in index_text and "mirrorEntry?.rows?.size || 0) >= 256" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text):
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 8192" in index_text and "Math.floor(rawMaxMods) : 8192" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "a.len - b.len" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "prevPacked.sharedBuffer = null;" in index_text and "modMap?.__hits?.clear();" in index_text and "mirrorEntry?.rows?.size || 0) >= 256" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text) and "seen.size < 65536" in index_text and "Math.max(totalBytes, 512 * 1024 * 1024)" in index_text and "merged.length < 65536" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -2351,7 +2336,7 @@ def patch_compiled_index_js(index_text):
                                             }
                                         }
                                         if (!alreadySeen) {
-                                            if (seen.size < 40960) {
+                                            if (seen.size < 65536) {
                                                 seen.add(op.hash);
                                                 newlySeen.push(op.hash);
                                             }
@@ -2573,7 +2558,7 @@ def patch_compiled_index_js(index_text):
                                                         const rawMaxBytes = globalThis.__fexCodeCacheHostPackedMaxBytes;
                                                         const maxByteLength = typeof rawMaxBytes === "number" && Number.isFinite(rawMaxBytes) && rawMaxBytes >= totalBytes
                                                             ? Math.floor(rawMaxBytes)
-                                                            : Math.max(totalBytes, 320 * 1024 * 1024);
+                                                            : Math.max(totalBytes, 512 * 1024 * 1024);
                                                         let sab;
                                                         if (maxByteLength > totalBytes) {
                                                             try {
@@ -3344,7 +3329,7 @@ def patch_compiled_index_js(index_text):
                                             merged.push(mr);
                                         }
                                     }
-                                    for (let i = effectiveBase.length - 1; i >= 0 && merged.length < 40960; i--) {
+                                    for (let i = effectiveBase.length - 1; i >= 0 && merged.length < 65536; i--) {
                                         const br = effectiveBase[i];
                                         if (br?.hash && !seenMerge.has(br.hash)) {
                                             seenMerge.add(br.hash);
@@ -3552,8 +3537,8 @@ def sync_runtime_dir(args):
         updated_manifest = dict(manifest)
         updated_manifest["codeCacheSynced"] = True
         updated_manifest["codeCacheDbName"] = "fex-wasm-code-cache"
-        updated_manifest["codeCacheMaxEntries"] = 40960
-        updated_manifest["codeCacheMaxTotalBytes"] = 320 * 1024 * 1024
+        updated_manifest["codeCacheMaxEntries"] = 65536
+        updated_manifest["codeCacheMaxTotalBytes"] = 512 * 1024 * 1024
         _atomic_write_text(manifest_path, json.dumps(updated_manifest, indent=2) + "\n")
 
     print(
@@ -3734,8 +3719,8 @@ def patch_runtime_dir(args):
             desired_manifest = {
                 "codeCacheSynced": True,
                 "codeCacheDbName": "fex-wasm-code-cache",
-                "codeCacheMaxEntries": 40960,
-                "codeCacheMaxTotalBytes": 320 * 1024 * 1024,
+                "codeCacheMaxEntries": 65536,
+                "codeCacheMaxTotalBytes": 512 * 1024 * 1024,
             }
             if any(manifest.get(k) != v for k, v in desired_manifest.items()):
                 manifest.update(desired_manifest)

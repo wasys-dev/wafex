@@ -230,6 +230,12 @@ public:
   // Enabled by a successful full mapping publication, including an empty map.
   bool PermissionsEnabledLocked(const WasmGuestMemoryGuard& Guard) const noexcept;
   bool HasSharedFileMappingsLocked(const WasmGuestMemoryGuard& Guard) const noexcept;
+  [[nodiscard]] bool PermissionsEnabledFast() const noexcept {
+    return PermissionsEnabledMirror.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] bool HasSharedFileMappingsFast() const noexcept {
+    return HasSharedFileMappingsMirror.load(std::memory_order_acquire);
+  }
   bool HasSharedFileMappingForInodeLocked(uint64_t Device, uint64_t Inode, const WasmGuestMemoryGuard& Guard) const noexcept;
   bool HasRegularFileMappingForInodeLocked(uint64_t Device, uint64_t Inode, const WasmGuestMemoryGuard& Guard) const noexcept;
 
@@ -346,5 +352,7 @@ private:
   mutable std::atomic<uint64_t> LastMappingCacheHits {0};
   std::shared_ptr<WasmGuestSharedFileBacking> SharedFileBacking;
   std::shared_ptr<const Snapshot> State;
+  std::atomic<bool> PermissionsEnabledMirror {false};
+  std::atomic<bool> HasSharedFileMappingsMirror {false};
 };
 } // namespace FEXCore::CPU

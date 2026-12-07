@@ -1002,8 +1002,8 @@ print(json.dumps({
     "hasOnModuleCompiled": "onModuleCompiled:" in w1,
     "hasModuleShare": "code_cache_module_share" in w1,
     "hasSharedSet": "const shared_compiled_modules = new Set();" in w1,
-    "hasMaxEntries40960": "maxEntries: 40960," in w1,
-    "hasMaxTotalBytes320": "maxTotalBytes: 320 * 1024 * 1024," in w1,
+    "hasMaxEntries65536": "maxEntries: 65536," in w1,
+    "hasMaxTotalBytes512": "maxTotalBytes: 512 * 1024 * 1024," in w1,
 }))
 `),
   );
@@ -1015,8 +1015,8 @@ print(json.dumps({
   assert.equal(res.hasOnModuleCompiled, true);
   assert.equal(res.hasModuleShare, true);
   assert.equal(res.hasSharedSet, true);
-  assert.equal(res.hasMaxEntries40960, true);
-  assert.equal(res.hasMaxTotalBytes320, true);
+  assert.equal(res.hasMaxEntries65536, true);
+  assert.equal(res.hasMaxTotalBytes512, true);
 });
 
 test("patch_compiled_index_js avoids packedRebuilds on < 4096 deletes and upgrades already-patched index.js idempotently", async () => {
@@ -1881,11 +1881,11 @@ const active_generated_code_retires = new Set();
     assert.ok(first.copiedFiles.includes(path.join(runtimeSub, "fex-browser-runner.html")));
     assert.ok(first.checkedFiles >= 9);
     const runnerAfter = fs.readFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "utf8");
-    assert.match(runnerAfter, /maxEntries:\s*40960/);
-    assert.match(runnerAfter, /maxTotalBytes:\s*320 \* 1024 \* 1024/);
+    assert.match(runnerAfter, /maxEntries:\s*65536/);
+    assert.match(runnerAfter, /maxTotalBytes:\s*512 \* 1024 \* 1024/);
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(runtimeDir, "private-code-arena-build.json"), "utf8"));
-    assert.equal(manifestAfter.codeCacheMaxEntries, 40960);
-    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 320 * 1024 * 1024);
+    assert.equal(manifestAfter.codeCacheMaxEntries, 65536);
+    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 512 * 1024 * 1024);
 
     const second = JSON.parse(
       execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
@@ -1902,8 +1902,8 @@ const active_generated_code_retires = new Set();
   }
 });
 
-test("--patch-runtime-dir upgrades stale 32768 / 256 MiB worker.js, runner, and manifest to 40960 / 320 MiB idempotently", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "patch-runtime-32k-"));
+test("--patch-runtime-dir upgrades stale 40960 / 320 MiB worker.js, index.js, runner, and manifest to 65536 / 512 MiB idempotently", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "patch-runtime-40k-"));
   try {
     const runtimeDir = path.join(tmpDir, "rt");
     const kernelDist = path.join(runtimeDir, "kernel", "dist");
@@ -1934,18 +1934,18 @@ i_cur, _ = m.patch_compiled_index_js(
     'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }\\n'
 )
 print(json.dumps({
-    "workerStale": w_cur.replace("maxEntries: 40960,", "maxEntries: 32768,").replace("maxTotalBytes: 320 * 1024 * 1024,", "maxTotalBytes: 256 * 1024 * 1024,"),
-    "indexStale": i_cur.replace("(packed.count < 4096 || packed.dirtyOps >= 4096)", "packed.count < 32768").replace("(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)", "fastPacked.count < 32768"),
+    "workerStale": w_cur.replace("maxEntries: 65536,", "maxEntries: 40960,").replace("maxTotalBytes: 512 * 1024 * 1024,", "maxTotalBytes: 320 * 1024 * 1024,"),
+    "indexStale": i_cur.replace("seen.size < 65536", "seen.size < 40960").replace("512 * 1024 * 1024", "320 * 1024 * 1024").replace("merged.length < 65536", "merged.length < 40960"),
 }))
 `),
     );
 
     fs.writeFileSync(path.join(kernelDist, "worker.js"), workerStale, "utf8");
     fs.writeFileSync(path.join(kernelDist, "index.js"), indexStale, "utf8");
-    fs.writeFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "<html>maxEntries: 32768, maxTotalBytes: 256 * 1024 * 1024</html>", "utf8");
+    fs.writeFileSync(path.join(runtimeSub, "fex-browser-runner.html"), "<html>maxEntries: 40960, maxTotalBytes: 320 * 1024 * 1024</html>", "utf8");
     fs.writeFileSync(
       path.join(runtimeDir, "private-code-arena-build.json"),
-      JSON.stringify({ codeCacheSynced: true, codeCacheDbName: "fex-wasm-code-cache", codeCacheMaxEntries: 32768, codeCacheMaxTotalBytes: 256 * 1024 * 1024 }, null, 2) + "\n",
+      JSON.stringify({ codeCacheSynced: true, codeCacheDbName: "fex-wasm-code-cache", codeCacheMaxEntries: 40960, codeCacheMaxTotalBytes: 320 * 1024 * 1024 }, null, 2) + "\n",
       "utf8",
     );
 
@@ -1959,11 +1959,11 @@ print(json.dumps({
     assert.equal(first.manifestUpdated, true);
 
     const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
-    assert.match(workerAfter, /maxEntries:\s*40960/);
-    assert.match(workerAfter, /maxTotalBytes:\s*320 \* 1024 \* 1024/);
+    assert.match(workerAfter, /maxEntries:\s*65536/);
+    assert.match(workerAfter, /maxTotalBytes:\s*512 \* 1024 \* 1024/);
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(runtimeDir, "private-code-arena-build.json"), "utf8"));
-    assert.equal(manifestAfter.codeCacheMaxEntries, 40960);
-    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 320 * 1024 * 1024);
+    assert.equal(manifestAfter.codeCacheMaxEntries, 65536);
+    assert.equal(manifestAfter.codeCacheMaxTotalBytes, 512 * 1024 * 1024);
 
     const second = JSON.parse(
       execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
@@ -2394,7 +2394,7 @@ print(patched)
   g.__fexCloseHostCodeCache?.();
 });
 
-test("patch_compiled_index_js cold-start default 320MiB maxByteLength grows in-place across appends and skips identical-abiKey duplicates", async () => {
+test("patch_compiled_index_js cold-start default 512MiB maxByteLength grows in-place across appends and skips identical-abiKey duplicates", async () => {
   const fnBody = runPython(`
 import importlib.util
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
@@ -2429,7 +2429,7 @@ print(patched)
   await new Promise((r) => setTimeout(r, 15));
   const sab1 = p1[0].sharedBuffer;
   assert.equal(sab1.growable, true);
-  assert.equal(sab1.maxByteLength, 320 * 1024 * 1024);
+  assert.equal(sab1.maxByteLength, 512 * 1024 * 1024);
   assert.equal(p1[0].count, 1);
   assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
   assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 0);
