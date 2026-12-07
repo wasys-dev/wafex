@@ -41,6 +41,9 @@ void NormalizeWasmX87ControlWords(IR::IREmitter* IREmit) {
     // Preserve the low 16 guest bits, clear reserved bits, and set the x87
     // control word's architecturally fixed bit 6 before the context write.
     const auto* Store = CurrentIR.GetOp<IR::IROp_StoreContext>(Node);
+    if (Store->Value.IsInvalid()) {
+      continue;
+    }
     const IR::Ref Value = CurrentIR.GetNode(Store->Value);
 
     IREmit->SetWriteCursorBefore(Node);
@@ -52,6 +55,7 @@ void NormalizeWasmX87ControlWords(IR::IREmitter* IREmit) {
     const IR::Ref RequiredOneBits = IREmit->_InlineConstant(X87ControlWord::RequiredOneBits);
     const IR::Ref Normalized = IREmit->_Or(IR::OpSize::i32Bit, Masked, RequiredOneBits);
     IREmit->ReplaceNodeArgument(Node, IR::IROp_StoreContext::Value_Index, Normalized);
+    CurrentIR = IREmit->ViewIR();
   }
   IREmit->SetWriteCursor(RestoredWriteCursor);
 }

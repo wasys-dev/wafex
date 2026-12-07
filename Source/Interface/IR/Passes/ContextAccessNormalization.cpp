@@ -111,6 +111,9 @@ namespace {
       const IR::OpSize RegisterSize = Header->Size;
       const IR::OpSize ElementSize = Header->ElementSize;
       const IR::OrderedNodeWrapper DstSrc = Load->DstSrc;
+      if (DstSrc.IsInvalid() || !DstSrc.IsPointer()) {
+        RejectContextMemory(MemOp, "DstSrc is not an SSA value");
+      }
       const uint8_t Lane = Load->Index;
       const IR::Ref DstSrcNode = CurrentIR.GetNode(DstSrc);
       const IR::Ref IndexNode = CurrentIR.GetNode(Index);
@@ -214,6 +217,9 @@ namespace {
     const IR::OrderedNodeWrapper FormIndex = Form->Index;
     if (IREmit->WalkFindRegClass(FormIndex) != IR::RegClass::GPR) {
       RejectContextMemory(MemOp, "FormContextAddress index is not a GPR");
+    }
+    if (!IsLoad && (Value.IsInvalid() || !Value.IsPointer())) {
+      RejectContextMemory(MemOp, "store value is not an SSA value");
     }
     if (!IsLoad && IREmit->WalkFindRegClass(Value) != Class) {
       RejectContextMemory(MemOp, "store value register class does not match the memory operation");

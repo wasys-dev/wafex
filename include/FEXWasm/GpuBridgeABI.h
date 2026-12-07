@@ -394,6 +394,14 @@ typedef struct FexGpuCmdGenerateMipmap {
 #endif
 
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdRingHeader) == 32, "FexGpuCmdRingHeader must be 32 bytes");
+FEX_GPU_STATIC_ASSERT(offsetof(FexGpuCmdRingHeader, magic) == 0, "magic offset must be 0");
+FEX_GPU_STATIC_ASSERT(offsetof(FexGpuCmdRingHeader, version) == 4, "version offset must be 4");
+FEX_GPU_STATIC_ASSERT(offsetof(FexGpuCmdRingHeader, data_offset) == 8, "data_offset offset must be 8");
+FEX_GPU_STATIC_ASSERT(offsetof(FexGpuCmdRingHeader, data_bytes) == 12, "data_bytes offset must be 12");
+FEX_GPU_STATIC_ASSERT(offsetof(FexGpuCmdRingHeader, read_offset) == 16, "read_offset offset must be 16");
+FEX_GPU_STATIC_ASSERT(offsetof(FexGpuCmdRingHeader, write_offset) == 20, "write_offset offset must be 20");
+FEX_GPU_STATIC_ASSERT(offsetof(FexGpuCmdRingHeader, submit_seq) == 24, "submit_seq offset must be 24");
+FEX_GPU_STATIC_ASSERT(offsetof(FexGpuCmdRingHeader, reserved) == 28, "reserved offset must be 28");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdHeader) == 8, "FexGpuCmdHeader must be 8 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdViewport) == 24, "FexGpuCmdViewport must be 24 bytes");
 FEX_GPU_STATIC_ASSERT(sizeof(FexGpuCmdClearColor) == 24, "FexGpuCmdClearColor must be 24 bytes");

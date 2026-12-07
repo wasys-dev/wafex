@@ -46,7 +46,13 @@ typedef struct FexWlEventRing {
 #endif
 
 FEX_WL_STATIC_ASSERT(sizeof(FexWlEvent) == 32, "FexWlEvent must be 32 bytes");
+FEX_WL_STATIC_ASSERT(offsetof(FexWlEventRing, head) == 0, "head offset must be 0");
+FEX_WL_STATIC_ASSERT(offsetof(FexWlEventRing, tail) == 4, "tail offset must be 4");
+FEX_WL_STATIC_ASSERT(offsetof(FexWlEventRing, capacity) == 8, "capacity offset must be 8");
+FEX_WL_STATIC_ASSERT(offsetof(FexWlEventRing, reserved) == 12, "reserved offset must be 12");
 FEX_WL_STATIC_ASSERT(offsetof(FexWlEventRing, events) == 16, "events must start at offset 16");
+FEX_WL_STATIC_ASSERT(sizeof(FexWlEventRing) == 16 + FEX_WL_EVENT_RING_CAPACITY * 32,
+                     "FexWlEventRing size mismatch");
 
 #undef FEX_WL_STATIC_ASSERT
 

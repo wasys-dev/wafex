@@ -96,44 +96,63 @@ static inline void fex_disp_event_ring_init(FexDispEventRing* ring, uint32_t cap
   }
   ring->head = 0u;
   ring->tail = 0u;
-  ring->capacity = capacity ? capacity : FEX_DISP_EVENT_RING_CAPACITY;
+  ring->capacity = (capacity == 0u || capacity > FEX_DISP_EVENT_RING_CAPACITY)
+                       ? FEX_DISP_EVENT_RING_CAPACITY
+                       : capacity;
   ring->reserved = 0u;
 }
 
 static inline uint32_t fex_disp_event_ring_available(const FexDispEventRing* ring) {
+  uint32_t cap;
   uint32_t head;
   uint32_t tail;
-  if (!ring || ring->capacity == 0u) {
+  uint32_t avail;
+  if (!ring) {
+    return 0u;
+  }
+  cap = __atomic_load_n(&ring->capacity, __ATOMIC_RELAXED);
+  if (cap == 0u || cap > FEX_DISP_EVENT_RING_CAPACITY) {
     return 0u;
   }
   head = __atomic_load_n(&ring->head, __ATOMIC_RELAXED);
   tail = __atomic_load_n(&ring->tail, __ATOMIC_ACQUIRE);
-  return tail - head;
+  avail = tail - head;
+  return avail > cap ? cap : avail;
 }
 
 static inline int fex_disp_event_ring_push(FexDispEventRing* ring, const FexDispEvent* ev) {
+  uint32_t cap;
   uint32_t head;
   uint32_t tail;
   uint32_t slot;
-  if (!ring || !ev || ring->capacity == 0u) {
+  if (!ring || !ev) {
+    return 0;
+  }
+  cap = __atomic_load_n(&ring->capacity, __ATOMIC_RELAXED);
+  if (cap == 0u || cap > FEX_DISP_EVENT_RING_CAPACITY) {
     return 0;
   }
   head = __atomic_load_n(&ring->head, __ATOMIC_ACQUIRE);
   tail = __atomic_load_n(&ring->tail, __ATOMIC_RELAXED);
-  if ((tail - head) >= ring->capacity) {
+  if ((tail - head) >= cap) {
     return 0;
   }
-  slot = tail % ring->capacity;
+  slot = tail % cap;
   ring->events[slot] = *ev;
   __atomic_store_n(&ring->tail, tail + 1u, __ATOMIC_RELEASE);
   return 1;
 }
 
 static inline int fex_disp_event_ring_pop(FexDispEventRing* ring, FexDispEvent* out_ev) {
+  uint32_t cap;
   uint32_t head;
   uint32_t tail;
   uint32_t slot;
-  if (!ring || !out_ev || ring->capacity == 0u) {
+  if (!ring || !out_ev) {
+    return 0;
+  }
+  cap = __atomic_load_n(&ring->capacity, __ATOMIC_RELAXED);
+  if (cap == 0u || cap > FEX_DISP_EVENT_RING_CAPACITY) {
     return 0;
   }
   head = __atomic_load_n(&ring->head, __ATOMIC_RELAXED);
@@ -141,7 +160,7 @@ static inline int fex_disp_event_ring_pop(FexDispEventRing* ring, FexDispEvent* 
   if (head == tail) {
     return 0;
   }
-  slot = head % ring->capacity;
+  slot = head % cap;
   *out_ev = ring->events[slot];
   __atomic_store_n(&ring->head, head + 1u, __ATOMIC_RELEASE);
   return 1;
