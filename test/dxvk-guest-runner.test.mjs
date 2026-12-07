@@ -786,3 +786,13 @@ test("dxvk-guest-runner.c uses O(1) has_wineserver_socket_fast and adaptive 5ms-
   assert.notEqual(wsLoopIdx, -1);
   assert.ok(preStatIdx < wsLoopIdx, "expected_server_dir stat must precede while (!ws_ready)");
 });
+
+test("dxvk-guest-runner.c matches custom-app PE basename, logs wchan in WOW64-CHILD, and inspects timeout diag dirs", () => {
+  const src = fs.readFileSync(GUEST_RUNNER_C, "utf8");
+  assert.match(src, /set_custom_app_match_from_pe\(target_pe\);/);
+  assert.match(src, /strcasestr_ascii\(comm, g_custom_app_match\)/);
+  assert.match(src, /\/proc\/%d\/task\/%s\/wchan/);
+  assert.match(src, /\[WOW64-CHILD t=%ds\] pid=%d tid=%d st=%c comm=%s stime=%llu d_stime=%llu wchan=%s/);
+  assert.match(src, /dump_custom_app_diag_dirs\(\);/);
+  assert.match(src, /\[CUSTOM-DIAG-DIR\] dir=%s entry=%s/);
+});

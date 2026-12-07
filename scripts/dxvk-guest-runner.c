@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,6 +22,8 @@ static int g_saw_present_frames_ok = 0;
 static const char* g_swapchain_marker = "DXVK_SWAPCHAIN_CALL";
 static const char* g_done_marker = "DXVK_PRESENT_FRAMES_OK";
 static char g_app_fail_marker[64] = "";
+static char g_custom_app_match[64] = {0};
+static char g_custom_app_cwd[1024] = {0};
 static int g_saw_split_noop_entry = 0;
 static int g_saw_split_win_entry = 0;
 static int g_saw_split_win_createwin = 0;
@@ -864,6 +867,54 @@ static void dump_watchdog_stall_state(int elapsed, pid_t app_pid, pid_t exp_pid,
   closedir(pd);
 }
 
+static int strcasestr_ascii(const char* hay, const char* needle) {
+  if (!hay || !needle || !*needle) return 0;
+  for (const char* p = hay; *p; ++p) {
+    const char* h = p;
+    const char* n = needle;
+    while (*h && *n && tolower((unsigned char)*h) == tolower((unsigned char)*n)) {
+      ++h;
+      ++n;
+    }
+    if (*n == '\0') return 1;
+  }
+  return 0;
+}
+
+static void set_custom_app_match_from_pe(const char* pe_path) {
+  g_custom_app_match[0] = '\0';
+  if (!pe_path || !*pe_path) return;
+  const char* base = pe_path;
+  for (const char* p = pe_path; *p; ++p) {
+    if (*p == '\\' || *p == '/') base = p + 1;
+  }
+  if (!*base) return;
+  size_t i = 0;
+  for (; i < sizeof(g_custom_app_match) - 1 && base[i] != '\0'; ++i) {
+    g_custom_app_match[i] = base[i];
+  }
+  g_custom_app_match[i] = '\0';
+}
+
+static void dump_custom_app_diag_dirs(void) {
+  if (g_custom_app_cwd[0] == '\0') return;
+  static const char* const k_subdirs[] = {"Errors", "Logs"};
+  for (size_t i = 0; i < sizeof(k_subdirs) / sizeof(k_subdirs[0]); ++i) {
+    char dir_path[1100];
+    snprintf(dir_path, sizeof(dir_path), "%s/%s", g_custom_app_cwd, k_subdirs[i]);
+    DIR* d = opendir(dir_path);
+    if (!d) continue;
+    struct dirent* e;
+    int count = 0;
+    while ((e = readdir(d)) != NULL) {
+      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+      log_line("[CUSTOM-DIAG-DIR] dir=%s entry=%s", k_subdirs[i], e->d_name);
+      if (++count >= 16) break;
+    }
+    closedir(d);
+  }
+}
+
 static void dump_wow64_child_tids(int elapsed, pid_t app_pid) {
   static struct {
     int pid;
@@ -900,7 +951,12 @@ static void dump_wow64_child_tids(int elapsed, pid_t app_pid) {
         if (cmd[i] == '\0') cmd[i] = ' ';
       }
     }
-    if (!strstr(comm, "wow64_probe") && !strstr(cmd, "wow64_probe.exe")) continue;
+    int matched = (strstr(comm, "wow64_probe") != NULL || strstr(cmd, "wow64_probe.exe") != NULL);
+    if (!matched && g_custom_app_match[0] != '\0') {
+      matched = (strcasestr_ascii(comm, g_custom_app_match) ||
+                 strcasestr_ascii(cmd, g_custom_app_match));
+    }
+    if (!matched) continue;
 
     char tp[320];
     snprintf(tp, sizeof(tp), "/proc/%d/task", pid);
@@ -910,12 +966,29 @@ static void dump_wow64_child_tids(int elapsed, pid_t app_pid) {
     while ((te = readdir(td)) != NULL) {
       if (te->d_name[0] < '0' || te->d_name[0] > '9') continue;
       int tid = atoi(te->d_name);
-      char tsp[360], tcomm[64];
+      char tsp[360], tcomm[64], twp[360], twchan[64];
       char tst = '?';
       int tppid = 0;
       unsigned long long tstime = 0;
       snprintf(tsp, sizeof(tsp), "/proc/%d/task/%s/stat", pid, te->d_name);
       if (!read_proc_stat_fields_ex(tsp, &tst, &tppid, tcomm, sizeof(tcomm), NULL, &tstime, NULL, 0)) continue;
+
+      twchan[0] = '-';
+      twchan[1] = '\0';
+      snprintf(twp, sizeof(twp), "/proc/%d/task/%s/wchan", pid, te->d_name);
+      int wfd = open(twp, O_RDONLY);
+      if (wfd >= 0) {
+        ssize_t wn = read(wfd, twchan, sizeof(twchan) - 1);
+        close(wfd);
+        if (wn > 0) {
+          twchan[wn] = '\0';
+          while (wn > 0 && (twchan[wn - 1] == '\n' || twchan[wn - 1] == '\r')) twchan[--wn] = '\0';
+          if (twchan[0] == '\0') {
+            twchan[0] = '-';
+            twchan[1] = '\0';
+          }
+        }
+      }
 
       unsigned long long d_stime = 0;
       int found = 0;
@@ -933,8 +1006,8 @@ static void dump_wow64_child_tids(int elapsed, pid_t app_pid) {
         prev_wow64[prev_wow64_count].stime = tstime;
         prev_wow64_count++;
       }
-      log_line("[WOW64-CHILD t=%ds] pid=%d tid=%d st=%c comm=%s stime=%llu d_stime=%llu",
-               elapsed, pid, tid, tst, tcomm[0] ? tcomm : "-", tstime, d_stime);
+      log_line("[WOW64-CHILD t=%ds] pid=%d tid=%d st=%c comm=%s stime=%llu d_stime=%llu wchan=%s",
+               elapsed, pid, tid, tst, tcomm[0] ? tcomm : "-", tstime, d_stime, twchan);
     }
     closedir(td);
   }
@@ -1246,6 +1319,8 @@ int main(void) {
       return 125;
     }
     target_pe = custom_pe_buf;
+    set_custom_app_match_from_pe(target_pe);
+    (void)read_trimmed_file("/etc/dxvk-runner-custom-cwd", g_custom_app_cwd, sizeof(g_custom_app_cwd));
   } else {
     target_pe = select_existing_pe(profile);
   }
@@ -2163,6 +2238,7 @@ int main(void) {
     if (elapsed >= app_timeout_sec) {
       log_line("DXVK_RUNNER_TIMEOUT elapsed=%ds timeout_s=%d", elapsed, app_timeout_sec);
       dump_oom_diagnostics();
+      dump_custom_app_diag_dirs();
       kill(app_pid, SIGTERM);
       usleep(200000);
       if (waitpid(app_pid, &st, WNOHANG) == 0) {
