@@ -3,11 +3,13 @@
 #include "../../include/FEXWasm/AudioBridgeABI.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -88,8 +90,8 @@ int32_t fex_audio_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t 
     return dispatch.stream_open(sample_rate, channels, format, ring_guest_ptr, capacity_bytes,
                                 dispatch.userdata);
   }
-  static int32_t next_handle = 1;
-  return next_handle++;
+  static std::atomic<int32_t> next_handle{1};
+  return next_handle.fetch_add(1, std::memory_order_relaxed);
 }
 
 __attribute__((weak))
@@ -748,10 +750,15 @@ int snd_pcm_wait(snd_pcm_t* pcm, int timeout) {
 }
 
 ssize_t snd_pcm_frames_to_bytes(snd_pcm_t* pcm, snd_pcm_sframes_t frames) {
-  if (!pcm) return -EINVAL;
+  if (!pcm || frames < 0 || pcm->channels == 0) return -EINVAL;
   uint32_t sample_bytes = 2u;
   (void)FormatToFexAudio(pcm->format, &sample_bytes);
-  return static_cast<ssize_t>(frames) * static_cast<ssize_t>(pcm->channels * sample_bytes);
+  const ssize_t frame_bytes = static_cast<ssize_t>(pcm->channels) * static_cast<ssize_t>(sample_bytes);
+  if (frame_bytes <= 0) return -EINVAL;
+  if (static_cast<ssize_t>(frames) > std::numeric_limits<ssize_t>::max() / frame_bytes) {
+    return -EINVAL;
+  }
+  return static_cast<ssize_t>(frames) * frame_bytes;
 }
 
 snd_pcm_sframes_t snd_pcm_bytes_to_frames(snd_pcm_t* pcm, ssize_t bytes) {
@@ -800,7 +807,11 @@ const char* snd_strerror(int errnum) {
 snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t* pcm, void* buffer, snd_pcm_uframes_t size) {
   if (!pcm || (!buffer && size > 0)) return -EINVAL;
   if (size == 0) return 0;
+  if (size > static_cast<snd_pcm_uframes_t>(std::numeric_limits<snd_pcm_sframes_t>::max())) {
+    return -EINVAL;
+  }
   const ssize_t bytes = snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
+  if (bytes < 0) return bytes;
   if (bytes > 0) {
     const uint8_t fill = (pcm->format == SND_PCM_FORMAT_U8) ? 0x80u : 0x00u;
     std::memset(buffer, fill, static_cast<size_t>(bytes));

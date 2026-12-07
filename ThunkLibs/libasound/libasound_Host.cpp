@@ -25,7 +25,7 @@ using HostBuf = std::unique_ptr<T[], FreeDeleter>;
 
 template <typename T>
 HostBuf<T> AllocHostBuf(size_t count) noexcept {
-  if (count == 0) return {};
+  if (count == 0 || count > (std::numeric_limits<size_t>::max() / sizeof(T))) return {};
   return HostBuf<T>{static_cast<T*>(std::calloc(count, sizeof(T)))};
 }
 
