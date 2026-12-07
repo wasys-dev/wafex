@@ -426,6 +426,7 @@ export function translateSpirvToWgsl(bytes, _info) {
   };
 
   let curFn = null;
+  let hasAtomicOps = false;
   let pos = 5;
   while (pos < words.length) {
     const header = words[pos];
@@ -629,6 +630,9 @@ export function translateSpirvToWgsl(bytes, _info) {
         break;
       default:
         if (curFn) {
+          if (op === OP.ATOMIC_STORE || (op >= OP.ATOMIC_LOAD && op <= OP.ATOMIC_XOR)) {
+            hasAtomicOps = true;
+          }
           curFn.insts.push({ op, words: words.subarray(pos + 1, nextPos) });
         }
         break;
@@ -771,39 +775,42 @@ export function translateSpirvToWgsl(bytes, _info) {
   const atomicAccessChainIds = new Set();
   const atomicVarIds = new Set();
   const atomicStructMembers = new Map();
-  for (const fn of functions) {
-    const fnChains = new Map();
-    for (const inst of fn.insts) {
-      const iw = inst.words;
-      if (inst.op === OP.ACCESS_CHAIN || inst.op === OP.IN_BOUNDS_ACCESS_CHAIN) {
-        fnChains.set(iw[1], { baseId: iw[2], idxId: iw[3] });
-      } else if (
-        inst.op === OP.ATOMIC_STORE ||
-        (inst.op >= OP.ATOMIC_LOAD && inst.op <= OP.ATOMIC_XOR)
-      ) {
-        const ptrId = inst.op === OP.ATOMIC_STORE ? iw[0] : iw[2];
-        atomicAccessChainIds.add(ptrId);
-        let cur = ptrId;
-        const visited = new Set();
-        while (fnChains.has(cur) && !visited.has(cur)) {
-          visited.add(cur);
-          const ch = fnChains.get(cur);
-          const v = vars.get(ch.baseId);
-          if (v) {
-            const pt = types.get(types.get(v.ptrTypeId)?.pointee);
-            if (pt?.kind === "struct") {
-              const idxConst = constants.get(ch.idxId);
-              const mIdx = idxConst ? (idxConst.rawWords[0] >>> 0) : 0;
-              const sid = types.get(v.ptrTypeId).pointee;
-              if (!atomicStructMembers.has(sid)) atomicStructMembers.set(sid, new Set());
-              atomicStructMembers.get(sid).add(mIdx);
-            } else {
-              atomicVarIds.add(v.id);
+  if (hasAtomicOps) {
+    const visited = new Set();
+    for (const fn of functions) {
+      const fnChains = new Map();
+      for (const inst of fn.insts) {
+        const iw = inst.words;
+        if (inst.op === OP.ACCESS_CHAIN || inst.op === OP.IN_BOUNDS_ACCESS_CHAIN) {
+          fnChains.set(iw[1], { baseId: iw[2], idxId: iw[3] });
+        } else if (
+          inst.op === OP.ATOMIC_STORE ||
+          (inst.op >= OP.ATOMIC_LOAD && inst.op <= OP.ATOMIC_XOR)
+        ) {
+          const ptrId = inst.op === OP.ATOMIC_STORE ? iw[0] : iw[2];
+          atomicAccessChainIds.add(ptrId);
+          let cur = ptrId;
+          visited.clear();
+          while (fnChains.has(cur) && !visited.has(cur)) {
+            visited.add(cur);
+            const ch = fnChains.get(cur);
+            const v = vars.get(ch.baseId);
+            if (v) {
+              const pt = types.get(types.get(v.ptrTypeId)?.pointee);
+              if (pt?.kind === "struct") {
+                const idxConst = constants.get(ch.idxId);
+                const mIdx = idxConst ? (idxConst.rawWords[0] >>> 0) : 0;
+                const sid = types.get(v.ptrTypeId).pointee;
+                if (!atomicStructMembers.has(sid)) atomicStructMembers.set(sid, new Set());
+                atomicStructMembers.get(sid).add(mIdx);
+              } else {
+                atomicVarIds.add(v.id);
+              }
             }
+            cur = ch.baseId;
           }
-          cur = ch.baseId;
+          if (vars.has(cur)) atomicVarIds.add(cur);
         }
-        if (vars.has(cur)) atomicVarIds.add(cur);
       }
     }
   }
@@ -1745,7 +1752,6 @@ export function translateSpirvToWgsl(bytes, _info) {
   const wgsl = lines.join("\n") + "\n";
   const newEntry = {
     wgsl,
-    bytes: cachedBytes,
     words,
   };
   if (wgslLruCache.has(cacheKey)) wgslLruCache.delete(cacheKey);
