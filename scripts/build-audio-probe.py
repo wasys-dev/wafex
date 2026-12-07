@@ -145,6 +145,7 @@ def main() -> None:
             ]
             subprocess.run(compile_cmd, check=True)
 
+            staged_out = tmp_dir / "audio_probe.exe"
             link_cmd = [
                 lld_link,
                 "/Brepro",
@@ -152,15 +153,25 @@ def main() -> None:
                 "/entry:mainCRTStartup",
                 "/nodefaultlib",
                 "/stack:0x200000,0x20000",
-                f"/out:{out_path}",
+                f"/out:{staged_out}",
                 str(obj_path),
                 str(k32_lib),
                 str(winmm_lib),
             ]
             subprocess.run(link_cmd, check=True)
 
-        out_bytes = out_path.read_bytes()
-        verify_pe64_header(out_bytes, expected_subsystem=expected_subsystem)
+            out_bytes = staged_out.read_bytes()
+            verify_pe64_header(out_bytes, expected_subsystem=expected_subsystem)
+
+        fd, tmp_out_name = tempfile.mkstemp(prefix=".audio-probe-", dir=out_path.parent)
+        tmp_out = pathlib.Path(tmp_out_name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(out_bytes)
+            os.replace(tmp_out, out_path)
+        except BaseException:
+            tmp_out.unlink(missing_ok=True)
+            raise
 
     if manifest_path is not None:
         manifest_path.parent.mkdir(parents=True, exist_ok=True)

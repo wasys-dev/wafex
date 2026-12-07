@@ -138,6 +138,7 @@ def main() -> None:
             k32_lib = tmp_dir / "kernel32.lib"
             u32_lib = tmp_dir / "user32.lib"
             obj_path = tmp_dir / "d3d9-cube.obj"
+            tmp_exe = tmp_dir / "d3d9-cube.exe"
 
             k32_def.write_text(KERNEL32_DEF, encoding="utf-8")
             u32_def.write_text(USER32_DEF, encoding="utf-8")
@@ -171,15 +172,16 @@ def main() -> None:
                 "/entry:mainCRTStartup",
                 "/nodefaultlib",
                 "/stack:0x400000,0x40000",
-                f"/out:{out_path}",
+                f"/out:{tmp_exe}",
                 str(obj_path),
                 str(k32_lib),
                 str(u32_lib),
             ]
             subprocess.run(link_cmd, check=True)
+            out_bytes = tmp_exe.read_bytes()
 
-        out_bytes = out_path.read_bytes()
         verify_pe64_header(out_bytes, expected_subsystem=subsystem_code)
+        out_path.write_bytes(out_bytes)
 
     if manifest_path is not None:
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
