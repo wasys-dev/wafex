@@ -122,12 +122,27 @@ int main() {
     assert(errno == EOVERFLOW);
   }
 
-  // Short read (EOF before p_filesz) -> EIO.
+  // Short read (EOF before p_filesz) -> EIO, and p_offset overflow -> EOVERFLOW.
   {
     const Elf64_Phdr PastEOF = MakeLoadHeader(0x400000, 0x1000, 0x2000, 0x2000, PF_R);
     errno = 0;
     assert(!PrepareWasmFixedELFImage(FD, std::span<const Elf64_Phdr> {&PastEOF, 1}, 0));
     assert(errno == EIO);
+
+    const uint64_t MaxOffPlus1 = static_cast<uint64_t>(std::numeric_limits<off_t>::max()) + 1ULL;
+    const Elf64_Phdr BadOffset = MakeLoadHeader(0x400000, MaxOffPlus1 & ~uint64_t {0xFFF}, 16, 16, PF_R);
+    errno = 0;
+    assert(!PrepareWasmFixedELFImage(FD, std::span<const Elf64_Phdr> {&BadOffset, 1}, 0));
+    assert(errno == EOVERFLOW);
+  }
+
+  // Segment with p_flags == 0 and p_align == 0 loads with Protection == 0.
+  {
+    const Elf64_Phdr NoPerm = MakeLoadHeader(0x400000, 0, 0, 0x1000, 0, 0);
+    const auto Image = PrepareWasmFixedELFImage(FD, std::span<const Elf64_Phdr> {&NoPerm, 1}, 0);
+    assert(Image.has_value());
+    assert(Image->Mappings.size() == 1);
+    assert(Image->Mappings[0].Protection == 0);
   }
 
   // Valid multi-segment ELF image with LoadBias and non-page-aligned BrkReserve.

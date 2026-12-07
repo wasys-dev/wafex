@@ -46,6 +46,15 @@ int main() {
   // Shared backing file (simulating KUSER_SHARED_DATA / memfd shared across two FEX processes).
   const int SharedFD = ::memfd_create("fex-kuser-shared-ipc", MFD_CLOEXEC);
   CHECK(SharedFD >= 0);
+  struct ScopedFD {
+    int FD {-1};
+    ~ScopedFD() {
+      if (FD >= 0) {
+        ::close(FD);
+      }
+    }
+  };
+  ScopedFD SharedFDGuard {SharedFD};
   CHECK(::ftruncate(SharedFD, 4096) == 0);
 
   struct stat St {};
@@ -228,6 +237,20 @@ int main() {
   char TempPath[] = "/tmp/fex-shared-ipc-test-XXXXXX";
   const int TempFD = ::mkstemp(TempPath);
   CHECK(TempFD >= 0);
+  struct ScopedTempFile {
+    int FD {-1};
+    const char* Path {nullptr};
+    bool Unlinked {false};
+    ~ScopedTempFile() {
+      if (!Unlinked && Path != nullptr) {
+        ::unlink(Path);
+      }
+      if (FD >= 0) {
+        ::close(FD);
+      }
+    }
+  };
+  ScopedTempFile TempFileGuard {TempFD, TempPath, false};
   constexpr uint64_t LargeSize = 131072;
   CHECK(::ftruncate(TempFD, static_cast<off_t>(LargeSize)) == 0);
   auto TempInfo = WasmGuestBacking::OpenFileSource(TempFD, true, false);
@@ -277,7 +300,8 @@ int main() {
   CHECK(!ShouldRefreshMapping(LargeMap, TempSt));
 
   // 5) Unlinked file (st_nlink == 0) always refreshes and is not cached, and clean SnapshotDirtyRange returns false.
-  ::unlink(TempPath);
+  CHECK(::unlink(TempPath) == 0);
+  TempFileGuard.Unlinked = true;
   CHECK(::fstat(TempFD, &TempSt) == 0);
   CHECK(TempSt.st_nlink == 0);
   CHECK(ShouldRefreshMapping(LargeMap, TempSt));
@@ -369,6 +393,16 @@ int main() {
     CHECK(!WasmGuestSharedAnonymousSource::Create(AnonBacking, Base + 4096, 8192));
     auto ValidAnon = WasmGuestSharedAnonymousSource::Create(AnonBacking, Base + 4096, 4096);
     CHECK(ValidAnon != nullptr && ValidAnon->HostBase() == Base + 4096 && ValidAnon->Size() == 4096);
+
+    errno = 0;
+    CHECK(!WasmGuestBacking::OpenFileSource(-1, true, true).has_value());
+    CHECK(errno == EBADF);
+
+    errno = 0;
+    CHECK(!ProcA.GetSharedFileBacking().AcquirePage({}, 0, 4096).has_value());
+    CHECK(errno == EINVAL);
+
+    CHECK(ProcA.GetSharedFileBacking().AcquirePage(SourceA, 0, 0).has_value());
 
     errno = 0;
     CHECK(!ProcA.GetSharedFileBacking().AcquirePage(SourceA, 1, 4096).has_value());
@@ -482,6 +516,5 @@ int main() {
     CHECK(BackingSrc.find("errno = Error != 0 ? Error : ENOMEM;") != std::string::npos);
   }
 
-  ::close(TempFD);
   return 0;
 }
