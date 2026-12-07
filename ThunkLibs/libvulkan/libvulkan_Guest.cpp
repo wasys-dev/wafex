@@ -65,11 +65,13 @@ VkDeviceSize LookupAllocSizeLocked(VkDeviceMemory memory) {
 
 bool VkDebugEnabled() {
   static int enabled = -1;
-  if (enabled < 0) {
+  int val = __atomic_load_n(&enabled, __ATOMIC_ACQUIRE);
+  if (val < 0) {
     const char* v = getenv("FEX_VK_DEBUG");
-    enabled = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
+    val = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
+    __atomic_store_n(&enabled, val, __ATOMIC_RELEASE);
   }
-  return enabled != 0;
+  return val != 0;
 }
 
 void FlushAllGuestMaps() {

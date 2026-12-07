@@ -239,6 +239,19 @@ static VkResult fexfn_impl_libvulkan_fex_vkCreateDevice(VkPhysicalDevice a, cons
 }
 
 static void fexfn_impl_libvulkan_fex_vkDestroyDevice(VkDevice a, const void* b) {
+  {
+    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+    HostGuestMapEntry** prev = &g_host_guest_maps;
+    while (*prev) {
+      if ((*prev)->device == a) {
+        HostGuestMapEntry* dead = *prev;
+        *prev = dead->next;
+        std::free(dead);
+        continue;
+      }
+      prev = &(*prev)->next;
+    }
+  }
   ::fex_vkDestroyDevice(a, b);
 }
 

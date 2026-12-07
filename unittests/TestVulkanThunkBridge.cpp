@@ -4533,5 +4533,54 @@ int main() {
     CHECK(std::memcmp(guest.data(), shadow.data(), kPartialTotal) == 0);
   }
 
+  // Wave 357: Concurrent resource creation/destruction & memory unbind safety
+  {
+    fex::vk::ResetVulkanBridgeForTesting();
+    VkInstance conc_inst = nullptr;
+    CHECK(fex_vkCreateInstance(nullptr, nullptr, &conc_inst) == VK_SUCCESS);
+    uint32_t pd_cnt = 1u;
+    VkPhysicalDevice conc_phys = nullptr;
+    CHECK(fex_vkEnumeratePhysicalDevices(conc_inst, &pd_cnt, &conc_phys) == VK_SUCCESS);
+    VkDevice conc_dev = nullptr;
+    CHECK(fex_vkCreateDevice(conc_phys, nullptr, nullptr, &conc_dev) == VK_SUCCESS);
+
+    VkMemoryAllocateInfo mai{};
+    mai.allocationSize = 65536u;
+    VkDeviceMemory shared_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(conc_dev, &mai, nullptr, &shared_mem) == VK_SUCCESS);
+
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+      workers.emplace_back([&]() {
+        for (int i = 0; i < 40; ++i) {
+          VkFenceCreateInfo fci{};
+          VkFence fence = nullptr;
+          CHECK(fex_vkCreateFence(conc_dev, &fci, nullptr, &fence) == VK_SUCCESS);
+          fex_vkDestroyFence(conc_dev, fence, nullptr);
+
+          VkSemaphoreCreateInfo sci{};
+          VkSemaphore sem = nullptr;
+          CHECK(fex_vkCreateSemaphore(conc_dev, &sci, nullptr, &sem) == VK_SUCCESS);
+          fex_vkDestroySemaphore(conc_dev, sem, nullptr);
+
+          VkBufferCreateInfo bci{};
+          bci.size = 256u;
+          bci.usage = 0x1u;
+          VkBuffer buf = nullptr;
+          CHECK(fex_vkCreateBuffer(conc_dev, &bci, nullptr, &buf) == VK_SUCCESS);
+          CHECK(fex_vkBindBufferMemory(conc_dev, buf, shared_mem, 0u) == VK_SUCCESS);
+          fex_vkDestroyBuffer(conc_dev, buf, nullptr);
+        }
+      });
+    }
+    for (auto& w : workers) {
+      w.join();
+    }
+
+    fex_vkFreeMemory(conc_dev, shared_mem, nullptr);
+    fex_vkDestroyDevice(conc_dev, nullptr);
+    fex_vkDestroyInstance(conc_inst, nullptr);
+  }
+
   return 0;
 }

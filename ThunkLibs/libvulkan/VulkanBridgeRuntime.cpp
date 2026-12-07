@@ -28,12 +28,14 @@ constexpr uint32_t AlignUp8(uint32_t v) noexcept {
 }
 
 bool HostVkDebugEnabled() {
-  static int enabled = -1;
-  if (enabled < 0) {
+  static std::atomic<int> enabled{-1};
+  int val = enabled.load(std::memory_order_acquire);
+  if (val < 0) {
     const char* v = std::getenv("FEX_VK_DEBUG");
-    enabled = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
+    val = (v && v[0] == '1' && v[1] == '\0') ? 1 : 0;
+    enabled.store(val, std::memory_order_release);
   }
-  return enabled != 0;
+  return val != 0;
 }
 
 void WriteHostVkDebug(const char* buf, int n, size_t cap) {
@@ -95,8 +97,8 @@ int32_t fex_gpu_context_create(int32_t disp_handle, uint64_t cmd_ring_ptr,
     return dispatch.context_create(disp_handle, cmd_ring_ptr, cmd_ring_bytes,
                                    staging_ptr, staging_bytes, dispatch.userdata);
   }
-  static int32_t next_ctx = 1;
-  return next_ctx++;
+  static std::atomic<int32_t> next_ctx{1};
+  return next_ctx.fetch_add(1, std::memory_order_relaxed);
 }
 
 __attribute__((weak))
@@ -161,7 +163,7 @@ struct VkDevice_T {
   std::vector<uint8_t> ring_storage;
   std::vector<uint8_t> staging_storage;
   uint32_t staging_offset = 0;
-  uint32_t next_resource_id = 1;
+  std::atomic<uint32_t> next_resource_id{1};
   bool submitted_once = false;
   bool replaying = false;
   std::vector<ReplayRecord> replay_records;
@@ -1452,15 +1454,18 @@ VkResult fex_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize of
     *ppData = memory->data.data() + offset;
     return VK_SUCCESS;
   }
-  memory->mapped = true;
-  memory->has_written_data = true;
   if (device) {
     std::lock_guard<std::recursive_mutex> lk(device->mu);
+    memory->mapped = true;
+    memory->has_written_data = true;
     if (std::find(device->mapped_memories.begin(), device->mapped_memories.end(), memory) ==
         device->mapped_memories.end()) {
       device->mapped_memories.push_back(memory);
     }
     SyncMemoryReadbackRange(device, memory, offset, size);
+  } else {
+    memory->mapped = true;
+    memory->has_written_data = true;
   }
   *ppData = memory->data.data() + offset;
   return VK_SUCCESS;
@@ -1471,8 +1476,8 @@ void fex_vkUnmapMemory(VkDevice device, VkDeviceMemory memory) {
     std::lock_guard<std::recursive_mutex> lk(device->mu);
     auto& mm = device->mapped_memories;
     mm.erase(std::remove(mm.begin(), mm.end(), memory), mm.end());
-  }
-  if (memory) {
+    memory->mapped = false;
+  } else if (memory) {
     memory->mapped = false;
   }
 }
@@ -3318,6 +3323,7 @@ void fex_vkDestroyImage(VkDevice device, VkImage image, const void* pAllocator) 
     image->bound_memory->bound_image = nullptr;
     image->bound_memory->bound_image_offset = 0u;
   }
+  lk.unlock();
   delete image;
 }
 
@@ -4059,8 +4065,9 @@ void fex_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const 
 
 void fex_vkDestroyBuffer(VkDevice device, VkBuffer buffer, const void* pAllocator) {
   (void)pAllocator;
+  std::unique_lock<std::recursive_mutex> lk;
   if (device && buffer) {
-    std::lock_guard<std::recursive_mutex> lk(device->mu);
+    lk = std::unique_lock<std::recursive_mutex>(device->mu);
     device->buffers_by_id.erase(buffer->id);
   }
   if (buffer && buffer->bound_memory) {
@@ -4075,6 +4082,9 @@ void fex_vkDestroyBuffer(VkDevice device, VkBuffer buffer, const void* pAllocato
       mem->bound_buffer = list.empty() ? nullptr : list.front().buffer;
       mem->bound_offset = list.empty() ? 0u : list.front().offset;
     }
+  }
+  if (lk.owns_lock()) {
+    lk.unlock();
   }
   delete buffer;
 }
