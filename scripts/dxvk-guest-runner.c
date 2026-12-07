@@ -1274,10 +1274,10 @@ int main(void) {
          file_contains_str("/usr/local/bin/wine-x11-run", "conhost.exe=")
              ? "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
                "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,"
-               "wineboot.exe,conhost.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe="
+               "winebrowser.exe,wineboot.exe,conhost.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe="
              : "d3d9,d3d10core,d3d11,dxgi=n;mscoree,mshtml,winebus.sys,wineusb.sys,mountmgr.sys,"
                "winedevice.exe,services.exe,plugplay.exe,rpcss.exe,svchost.exe,winemenubuilder.exe,"
-               "wineboot.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe=",
+               "winebrowser.exe,wineboot.exe,spoolsv.exe,iexplore.exe,tabtip.exe,winedbg.exe=",
          0);
   setenv("WINEDLLPATH", "/usr/lib/x86_64-linux-gnu/wine:/usr/lib/i386-linux-gnu/wine:/usr/lib/wine", 0);
   if (access("/etc/fonts/fonts.conf", R_OK) == 0) {

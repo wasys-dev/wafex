@@ -127,8 +127,14 @@ def stage_thunks(rootfs: Path, host_thunks, guest_thunks, preserve_real_x11: boo
 
 
 def _build_graphics_driver_reg_sh(driver: str) -> str:
+    ready_guard = ' && [ ! -f "$WINEPREFIX/.fex-x11-ready" ]' if driver == "x11" else ""
+    ready_tail = (
+        '  : > "$WINEPREFIX/.fex-x11-ready" 2>/dev/null || true\n'
+        if driver == "x11"
+        else '  rm -f "$WINEPREFIX/.fex-x11-ready" 2>/dev/null || true\n'
+    )
     return (
-        'if [ -n "${WINEPREFIX:-}" ] && [ -f "$WINEPREFIX/user.reg" ]; then\n'
+        f'if [ -n "${{WINEPREFIX:-}}" ]{ready_guard} && [ -f "$WINEPREFIX/user.reg" ]; then\n'
         f'  if command -v grep >/dev/null 2>&1 && grep -qx \'"Graphics"="{driver}"\' "$WINEPREFIX/user.reg" 2>/dev/null; then\n'
         "    :\n"
         "  elif command -v awk >/dev/null 2>&1; then\n"
@@ -170,7 +176,8 @@ def _build_graphics_driver_reg_sh(driver: str) -> str:
         "  else\n"
         f'    printf \'\\n[Software\\\\\\\\Wine\\\\\\\\Drivers]\\n"Graphics"="%s"\\n\' \'{driver}\' >> "$WINEPREFIX/user.reg"\n'
         "  fi\n"
-        "fi\n"
+        + ready_tail
+        + "fi\n"
     )
 
 
@@ -1521,7 +1528,16 @@ def main():
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
     manifest_out.parent.mkdir(parents=True, exist_ok=True)
-    manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    manifest_payload = json.dumps(manifest, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{manifest_out.name}.tmp.", dir=str(manifest_out.parent))
+    tmp_manifest = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(manifest_payload)
+        os.replace(tmp_manifest, manifest_out)
+    except BaseException:
+        tmp_manifest.unlink(missing_ok=True)
+        raise
     print(json.dumps(manifest))
 
 
