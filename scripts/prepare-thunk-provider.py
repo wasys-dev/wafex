@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 WASM_V1_HEADER = b"\0asm\x01\0\0\0"
@@ -140,39 +141,52 @@ def main(argv: list[str] | None = None) -> int:
 
         args.stub_output.parent.mkdir(parents=True, exist_ok=True)
         args.allow_output.parent.mkdir(parents=True, exist_ok=True)
-        stub_result = subprocess.run(
-            [str(tool), str(provider), "-o", str(args.stub_output)],
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        if stub_result.returncode:
-            raise ProviderFormatError(
-                "SDK import stub generation failed: "
-                + (stub_result.stderr.strip() or stub_result.stdout.strip())
-            )
-        stub_bytes = args.stub_output.read_bytes()
-        if not stub_bytes.startswith(b"#STUB\n"):
-            raise ProviderFormatError("SDK tool did not produce a standard LLD #STUB file")
+        stub_fd, tmp_stub_name = tempfile.mkstemp(prefix=".stub-", dir=args.stub_output.parent)
+        os.close(stub_fd)
+        allow_fd, tmp_allow_name = tempfile.mkstemp(prefix=".allow-", dir=args.allow_output.parent)
+        os.close(allow_fd)
+        tmp_stub = Path(tmp_stub_name)
+        tmp_allow = Path(tmp_allow_name)
         try:
-            stub_lines = stub_bytes.decode("utf-8", errors="strict").splitlines()
-        except UnicodeDecodeError as error:
-            raise ProviderFormatError("LLD #STUB output is not valid UTF-8") from error
-        stub_exports = stub_lines[1:]
-        if len(stub_exports) != len(set(stub_exports)):
-            raise ProviderFormatError("LLD #STUB output contains duplicate exports")
-        if set(stub_exports) != provider_function_exports:
-            missing = sorted(provider_function_exports - set(stub_exports))
-            extra = sorted(set(stub_exports) - provider_function_exports)
-            detail = []
-            if missing:
-                detail.append("missing provider functions: " + ", ".join(missing[:8]))
-            if extra:
-                detail.append("not provider functions: " + ", ".join(extra[:8]))
-            raise ProviderFormatError("LLD #STUB exports do not match provider exports (" + "; ".join(detail) + ")")
+            stub_result = subprocess.run(
+                [str(tool), str(provider), "-o", str(tmp_stub)],
+                check=False,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            if stub_result.returncode:
+                raise ProviderFormatError(
+                    "SDK import stub generation failed: "
+                    + (stub_result.stderr.strip() or stub_result.stdout.strip())
+                )
+            stub_bytes = tmp_stub.read_bytes()
+            if not stub_bytes.startswith(b"#STUB\n"):
+                raise ProviderFormatError("SDK tool did not produce a standard LLD #STUB file")
+            try:
+                stub_lines = stub_bytes.decode("utf-8", errors="strict").splitlines()
+            except UnicodeDecodeError as error:
+                raise ProviderFormatError("LLD #STUB output is not valid UTF-8") from error
+            stub_exports = stub_lines[1:]
+            if len(stub_exports) != len(set(stub_exports)):
+                raise ProviderFormatError("LLD #STUB output contains duplicate exports")
+            if set(stub_exports) != provider_function_exports:
+                missing = sorted(provider_function_exports - set(stub_exports))
+                extra = sorted(set(stub_exports) - provider_function_exports)
+                detail = []
+                if missing:
+                    detail.append("missing provider functions: " + ", ".join(missing[:8]))
+                if extra:
+                    detail.append("not provider functions: " + ", ".join(extra[:8]))
+                raise ProviderFormatError("LLD #STUB exports do not match provider exports (" + "; ".join(detail) + ")")
 
-        args.allow_output.write_text("".join(f"{symbol}\n" for symbol in args.data_import), encoding="utf-8")
+            tmp_allow.write_text("".join(f"{symbol}\n" for symbol in args.data_import), encoding="utf-8")
+            os.replace(tmp_stub, args.stub_output)
+            os.replace(tmp_allow, args.allow_output)
+        except BaseException:
+            tmp_stub.unlink(missing_ok=True)
+            tmp_allow.unlink(missing_ok=True)
+            raise
         print(
             f"prepared provider imports: {len(stub_exports)} functions, "
             f"{len(args.data_import)} explicitly authorized globals"

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -469,6 +470,16 @@ void TestRingBoundsAndNullGuards() {
   assert(snd_pcm_info_malloc(nullptr) == -EINVAL);
   assert(snd_pcm_format_set_silence(SND_PCM_FORMAT_S16_LE, nullptr, 4) == -EINVAL);
   assert(snd_pcm_format_set_silence(SND_PCM_FORMAT_S16_LE, nullptr, 0) == 0);
+
+  // Negative/overflow snd_pcm_frames_to_bytes and oversized snd_pcm_readi guards.
+  snd_pcm_t* pcm2 = nullptr;
+  assert(snd_pcm_open(&pcm2, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(snd_pcm_frames_to_bytes(pcm2, -1) == -EINVAL);
+  assert(snd_pcm_frames_to_bytes(pcm2, std::numeric_limits<snd_pcm_sframes_t>::max()) == -EINVAL);
+  const snd_pcm_uframes_t bad_read_frames =
+      static_cast<snd_pcm_uframes_t>(std::numeric_limits<snd_pcm_sframes_t>::max()) + 1u;
+  assert(snd_pcm_readi(pcm2, buf, bad_read_frames) == -EINVAL);
+  assert(snd_pcm_close(pcm2) == 0);
 }
 
 } // namespace

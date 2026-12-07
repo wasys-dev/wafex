@@ -4400,6 +4400,39 @@ int main() {
     fex_vkDestroyFramebuffer(dev16, fb16, nullptr);
     fex_vkDestroyImageView(dev16, iv16, nullptr);
     fex_vkDestroyImage(dev16, img16, nullptr);
+
+    // Wave 347: image/memory bidirectional unbind prevents UAF regardless of destroy order.
+    {
+      VkImageCreateInfo ici_uaf{};
+      ici_uaf.extent = {4u, 4u, 1u};
+      ici_uaf.mipLevels = 1u;
+      ici_uaf.arrayLayers = 1u;
+      ici_uaf.format = 37u;
+      VkImage img_uaf1 = nullptr;
+      VkImage img_uaf2 = nullptr;
+      CHECK(fex_vkCreateImage(dev16, &ici_uaf, nullptr, &img_uaf1) == VK_SUCCESS);
+      CHECK(fex_vkCreateImage(dev16, &ici_uaf, nullptr, &img_uaf2) == VK_SUCCESS);
+
+      VkMemoryAllocateInfo mai_uaf{0, nullptr, 4096u, 0u};
+      VkDeviceMemory mem_uaf1 = nullptr;
+      VkDeviceMemory mem_uaf2 = nullptr;
+      CHECK(fex_vkAllocateMemory(dev16, &mai_uaf, nullptr, &mem_uaf1) == VK_SUCCESS);
+      CHECK(fex_vkAllocateMemory(dev16, &mai_uaf, nullptr, &mem_uaf2) == VK_SUCCESS);
+
+      CHECK(fex_vkBindImageMemory(dev16, img_uaf1, mem_uaf1, 0u) == VK_SUCCESS);
+      CHECK(fex_vkBindImageMemory(dev16, img_uaf2, mem_uaf2, 0u) == VK_SUCCESS);
+
+      // Case 1: destroy image before freeing memory, then upload to memory.
+      fex_vkDestroyImage(dev16, img_uaf1, nullptr);
+      uint8_t upload_bytes[16]{1u, 2u, 3u, 4u};
+      CHECK(fex_vkUploadMappedRange(dev16, mem_uaf1, 0u, sizeof(upload_bytes), upload_bytes) == VK_SUCCESS);
+      fex_vkFreeMemory(dev16, mem_uaf1, nullptr);
+
+      // Case 2: free memory before destroying image.
+      fex_vkFreeMemory(dev16, mem_uaf2, nullptr);
+      fex_vkDestroyImage(dev16, img_uaf2, nullptr);
+    }
+
     fex_vkDestroyRenderPass(dev16, rp16, nullptr);
     fex_vkDestroyPipelineLayout(dev16, pl16, nullptr);
     fex_vkDestroyDescriptorSetLayout(dev16, dsl16, nullptr);

@@ -642,11 +642,25 @@ void TestBoundsOverflowAndNullGuards() {
   assert(SDL_UpdateTexture(nullptr, nullptr, px, 32) == -1);
   assert(SDL_UpdateTexture(tex, nullptr, nullptr, 32) == -1);
   assert(SDL_UpdateTexture(tex, nullptr, px, 0) == -1);
+  assert(SDL_UpdateTexture(tex, nullptr, px, 4) == -1); // undersized pitch (< 8 * 4)
+  void* locked_px = nullptr;
+  int locked_pitch = 0;
+  SDL_Rect oob_lock_x{8, 0, 1, 1};
+  SDL_Rect oob_lock_y{0, 8, 1, 1};
+  assert(SDL_LockTexture(tex, &oob_lock_x, &locked_px, &locked_pitch) == -1);
+  assert(SDL_LockTexture(tex, &oob_lock_y, &locked_px, &locked_pitch) == -1);
   SDL_Rect bad_rect{0x7FFFFFFE, 0, 4, 4};
   assert(SDL_UpdateTexture(tex, &bad_rect, px, 32) == -1);
   SDL_Rect oob_src{0x7FFFFFF0, 0, 32, 4};
   assert(SDL_RenderCopy(ren, tex, &oob_src, nullptr) == -1);
   SDL_DestroyTexture(tex);
+
+  SDL_Texture* yuv_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, 0, 8, 8);
+  assert(yuv_tex != nullptr);
+  uint8_t y_plane[64]{}, u_plane[16]{}, v_plane[16]{};
+  assert(SDL_UpdateYUVTexture(yuv_tex, &oob_src, y_plane, 8, u_plane, 4, v_plane, 4) == -1);
+  assert(SDL_UpdateYUVTexture(yuv_tex, nullptr, y_plane, 4, u_plane, 4, v_plane, 4) == -1);
+  SDL_DestroyTexture(yuv_tex);
 
   assert(SDL_CreateRGBSurface(0, 0, 8, 32, 0, 0, 0, 0) == nullptr);
   assert(SDL_CreateRGBSurface(0, 0x20000000, 1, 32, 0, 0, 0, 0) == nullptr);
