@@ -795,6 +795,82 @@ void TestEGLInitializeTerminateAndCurrentContextCleanup() {
   assert(fex_eglTerminate(dpy) == EGL_TRUE);
 }
 
+void TestGL1CleanupAndShaderProgramCleanup() {
+  fex::gpu::ResetGpuBridgeForTesting();
+  MockGpuState mock{};
+  FexGpuHostDispatch dispatch{
+      .context_create = &MockCreate,
+      .context_destroy = &MockDestroy,
+      .submit = &MockSubmit,
+      .userdata = &mock,
+  };
+  fex_gpu_set_host_dispatch(&dispatch);
+
+  auto* ctx = fex::gpu::CreateGpuContext(16);
+  assert(ctx != nullptr);
+  fex::gpu::MakeGpuContextCurrent(ctx);
+
+  // 1. Immediate mode glBegin/glEnd must delete its temporary VBO.
+  fex_glBegin(GL_TRIANGLES);
+  fex_glVertex3f(0.0f, 0.0f, 0.0f);
+  fex_glVertex3f(1.0f, 0.0f, 0.0f);
+  fex_glVertex3f(0.0f, 1.0f, 0.0f);
+  fex_glEnd();
+  fex_glFlush();
+
+  bool saw_delete_vbo = false;
+  for (const auto& pkt : mock.decoded) {
+    if (pkt.type == FEX_GPU_CMD_DELETE_RESOURCE && pkt.arg0 == 1u && pkt.arg1 != 0u) {
+      saw_delete_vbo = true;
+    }
+  }
+  assert(saw_delete_vbo);
+
+  // 2. Display list glDeleteLists must delete its cached VBO.
+  mock.decoded.clear();
+  const GLuint list = fex_glGenLists(1);
+  assert(list != 0);
+  fex_glNewList(list, 0x1300u /* GL_COMPILE */);
+  fex_glBegin(GL_TRIANGLES);
+  fex_glVertex3f(0.0f, 0.0f, 0.0f);
+  fex_glVertex3f(1.0f, 0.0f, 0.0f);
+  fex_glVertex3f(0.0f, 1.0f, 0.0f);
+  fex_glEnd();
+  fex_glEndList();
+  fex_glCallList(list);
+  fex_glDeleteLists(list, 1);
+  fex_glFlush();
+
+  bool saw_list_delete_vbo = false;
+  for (const auto& pkt : mock.decoded) {
+    if (pkt.type == FEX_GPU_CMD_DELETE_RESOURCE && pkt.arg0 == 1u && pkt.arg1 != 0u) {
+      saw_list_delete_vbo = true;
+    }
+  }
+  assert(saw_list_delete_vbo);
+
+  // 3. Shader and program deletion emit resource deletes cleanly.
+  mock.decoded.clear();
+  const GLuint vs = fex_glCreateShader(GL_VERTEX_SHADER);
+  const GLuint prog = fex_glCreateProgram();
+  fex_glAttachShader(prog, vs);
+  fex_glDeleteShader(vs);
+  fex_glDeleteProgram(prog);
+  fex_glFlush();
+
+  bool saw_del_shader = false;
+  bool saw_del_prog = false;
+  for (const auto& pkt : mock.decoded) {
+    if (pkt.type == FEX_GPU_CMD_DELETE_RESOURCE) {
+      if (pkt.arg0 == 3u && pkt.arg1 == vs) saw_del_shader = true;
+      if (pkt.arg0 == 4u && pkt.arg1 == prog) saw_del_prog = true;
+    }
+  }
+  assert(saw_del_shader && saw_del_prog);
+
+  fex::gpu::DestroyGpuContext(ctx);
+}
+
 } // namespace
 
 int main() {
@@ -808,5 +884,6 @@ int main() {
   TestClientIndexStagingAndGLES3InstancedMipmap();
   TestOverflowAndBoundsGuards();
   TestEGLInitializeTerminateAndCurrentContextCleanup();
+  TestGL1CleanupAndShaderProgramCleanup();
   return 0;
 }
