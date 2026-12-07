@@ -623,8 +623,9 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> FileChunks;
   constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
   for (const auto& Mapping : Mappings) {
+    const bool IsExecutable = (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Execute) != 0;
     if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || !Mapping.SharedFileChunk ||
-        (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Execute) != 0 ||
+        (IsExecutable && Mapping.Length > SmallShmRefreshThreshold) ||
         Mapping.Length == 0 || Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset) {
       continue;
     }
@@ -634,6 +635,9 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
     }
     struct stat FileStatus {};
     if (::fstat(SourceFD, &FileStatus) != 0 || FileStatus.st_size <= 0) {
+      continue;
+    }
+    if (IsExecutable && FileStatus.st_nlink != 0) {
       continue;
     }
     const bool AlwaysRefresh = Mapping.Length <= SmallShmRefreshThreshold || FileStatus.st_nlink == 0;

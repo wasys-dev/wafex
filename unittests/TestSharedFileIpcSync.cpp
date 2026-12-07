@@ -462,6 +462,8 @@ int main() {
     const auto ClockPos = RefreshBody.find("::clock_gettime(CLOCK_MONOTONIC");
     CHECK(GuardPos != std::string::npos && ClockPos != std::string::npos && GuardPos < ClockPos);
     CHECK(RefreshBody.find("MonotonicNow") != std::string::npos);
+    CHECK(SyncSrc.find("(IsExecutable && Mapping.Length > SmallShmRefreshThreshold)") != std::string::npos);
+    CHECK(SyncSrc.find("if (IsExecutable && FileStatus.st_nlink != 0)") != std::string::npos);
 
     const std::string TimeSrc = ReadFile("Source/Interface/HLE/GuestTime.cpp");
     CHECK(TimeSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, 4'000'000ULL, MonotonicNow)") != std::string::npos);
