@@ -123,8 +123,19 @@ if [[ -z "$zlib_archive" ]]; then
   mkdir -p -- "$(dirname -- "$zlib_archive")"
   if [[ ! -f "$zlib_archive" ]]; then
     command -v curl >/dev/null || { printf 'curl is required to fetch the pinned zlib source\n' >&2; exit 2; }
-    curl --fail --silent --show-error --location \
-      -H 'Accept: application/octet-stream' "$zlib_asset_url" -o "$zlib_archive"
+    tmp_zlib_archive="$(mktemp -- "$(dirname -- "$zlib_archive")/.zlib-1.3.1.tar.gz.XXXXXX")"
+    if ! curl --fail --silent --show-error --location \
+      -H 'Accept: application/octet-stream' "$zlib_asset_url" -o "$tmp_zlib_archive"; then
+      rm -f -- "$tmp_zlib_archive"
+      exit 1
+    fi
+    tmp_archive_hash="$(sha256sum "$tmp_zlib_archive" | awk '{print $1}')"
+    if [[ $tmp_archive_hash != "$zlib_archive_sha256" ]]; then
+      rm -f -- "$tmp_zlib_archive"
+      printf 'zlib 1.3.1 release archive hash mismatch: %s\n' "$tmp_archive_hash" >&2
+      exit 2
+    fi
+    mv -f -- "$tmp_zlib_archive" "$zlib_archive"
   fi
 fi
 zlib_archive="$(realpath -e -- "$zlib_archive")"
