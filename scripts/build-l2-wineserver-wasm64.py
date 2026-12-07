@@ -634,7 +634,13 @@ def main():
     if args.output_json is not None:
         out_path = args.output_json.resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        tmp_json = out_path.with_name(f".{out_path.name}.tmp.{os.getpid()}")
+        try:
+            tmp_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp_json, out_path)
+        except BaseException:
+            tmp_json.unlink(missing_ok=True)
+            raise
 
     print(json.dumps(report))
     if (args.dry_run and not probe["ready"]) or build_failed:
