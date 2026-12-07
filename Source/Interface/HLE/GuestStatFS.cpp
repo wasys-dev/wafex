@@ -119,10 +119,10 @@ LinuxX64StatFS ConvertStatFS(const struct statfs& Host) noexcept {
 }
 
 std::uint64_t CopyStatFSToGuest(std::uint64_t GuestOutput, const struct statfs& Host) noexcept {
-  const LinuxX64StatFS Guest = ConvertStatFS(Host);
-  if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(Guest)) {
+  if (GuestOutput == 0 || GuestOutput > UINTPTR_MAX - sizeof(LinuxX64StatFS)) {
     return ErrorResult(EFAULT);
   }
+  const LinuxX64StatFS Guest = ConvertStatFS(Host);
   const int CopyError = FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestOutput)), &Guest, sizeof(Guest));
   return CopyError == 0 ? 0 : ErrorResult(CopyError);
 }
