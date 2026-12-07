@@ -185,7 +185,8 @@ void TestWow64Compat32ModeAndIRCompile() {
     CHECK(TidIn.is_open());
     const std::string TidSrc((std::istreambuf_iterator<char>(TidIn)), std::istreambuf_iterator<char>());
     CHECK(TidSrc.find("bool TryPrepareWasmThreadExit(") != std::string::npos);
-    CHECK(TidSrc.find("ThreadObject->SignalInfo.AltStackPtr != nullptr") != std::string::npos);
+    CHECK(TidSrc.find("WasmExiting.store(true, std::memory_order_release)") != std::string::npos);
+    CHECK(TidSrc.find("_SyscallHandler->UninstallTLSState") == std::string::npos);
     CHECK(TidSrc.find("FEXCore::CPU::FEXWasmUntrackActiveThread();") != std::string::npos);
 
     std::ifstream CtxRtIn(RepoRoot + "Source/Interface/Context/ContextRuntime.cpp");
