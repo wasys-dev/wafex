@@ -416,9 +416,8 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.I64Const(ValueBytes);
     Function.I64Sub();
     NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal2);
+    Function.LocalTee(WasmScratchLocal2);
 
-    Function.LocalGet(WasmScratchLocal2);
     Function.LocalGet(WasmScratchLocal0);
     EmitGuestMemoryStore(*this, Push->ValueSize);
 
@@ -446,11 +445,10 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.I64Const(2 * ValueBytes);
     Function.I64Sub();
     NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmArithmeticResultLocal);
+    Function.LocalTee(WasmArithmeticResultLocal);
 
     // The earlier push writes first at the higher address; the later push is
     // then stored at the final stack pointer.
-    Function.LocalGet(WasmArithmeticResultLocal);
     Function.I64Const(ValueBytes);
     Function.I64Add();
     NormalizeIntegerTop(Function, IROp->Size);
@@ -475,9 +473,8 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
 
     EmitValue(Function, IR, Pop->InoutAddr, GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal0);
+    Function.LocalTee(WasmScratchLocal0);
 
-    Function.LocalGet(WasmScratchLocal0);
     EmitGuestMemoryLoad(*this, Pop->Size);
     Function.LocalSet(WasmScratchLocal1);
 
@@ -500,9 +497,8 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
 
     EmitValue(Function, IR, Pop->InoutAddr, GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal0);
+    Function.LocalTee(WasmScratchLocal0);
 
-    Function.LocalGet(WasmScratchLocal0);
     EmitGuestMemoryLoad(*this, Pop->Size);
     Function.LocalSet(WasmScratchLocal1);
 

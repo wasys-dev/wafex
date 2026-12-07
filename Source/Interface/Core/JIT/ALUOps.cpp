@@ -173,7 +173,6 @@ void LoweringContext::Op_LoadConditionFlags(IR::Ref CodeNode, const IR::IROp_Hea
   Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load packed NZCV state");
   Function.I64Const(0xf000'0000);
   Function.I64And();
-  NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
