@@ -2240,6 +2240,7 @@ def patch_compiled_index_js(index_text):
                                                     pEntry.sharedBuffer = null;
                                                     pEntry.deltaHashes?.clear();
                                                     pEntry.deletedHashes?.clear();
+                                                    pEntry.packedHashes?.clear();
                                                 }
                                             }
                                             globalThis.__fexCodeCacheHostPacked.clear();
@@ -2350,6 +2351,7 @@ def patch_compiled_index_js(index_text):
                                             clearPacked.sharedBuffer = null;
                                             clearPacked.deltaHashes?.clear();
                                             clearPacked.deletedHashes?.clear();
+                                            clearPacked.packedHashes?.clear();
                                         }
                                         globalThis.__fexCodeCacheHostPacked?.delete(dbName);
                                         const clearModMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
@@ -2527,6 +2529,7 @@ def patch_compiled_index_js(index_text):
                                                         const validHashes = new Array(n);
                                                         const validAbis = new Array(n);
                                                         const validBytes = new Array(n);
+                                                        const packedHashes = new Set();
                                                         let totalBytes = 16;
                                                         let validCount = 0;
                                                         for (let i = 0; i < n; i++) {
@@ -2535,6 +2538,7 @@ def patch_compiled_index_js(index_text):
                                                             if (!r?.hash || !rb)
                                                                 continue;
                                                             const hs = typeof r.hash === "string" ? r.hash : String(r.hash);
+                                                            packedHashes.add(hs);
                                                             const hb = isAscii(hs) ? hs : (enc ? enc.encode(hs) : hs);
                                                             const hLen = typeof hb === "string" ? hb.length : hb.byteLength;
                                                             const as = r.abiKey ? (typeof r.abiKey === "string" ? r.abiKey : String(r.abiKey)) : "";
@@ -2606,8 +2610,99 @@ def patch_compiled_index_js(index_text):
                                                         validHashes.length = 0;
                                                         validAbis.length = 0;
                                                         validBytes.length = 0;
-                                                        return { sharedBuffer: sab, maxByteLength: sab.maxByteLength ?? totalBytes, count: validCount, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set(), deletedHashes: new Set() };
+                                                        return { sharedBuffer: sab, maxByteLength: sab.maxByteLength ?? totalBytes, count: validCount, writeOffset: totalBytes, packedHashes, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set(), deletedHashes: new Set() };
                                                     };
+                                                    let appendedInPlace = false;
+                                                    if (
+                                                        !hasRows
+                                                        && !packed?.forceRebuild
+                                                        && packed?.sharedBuffer?.growable === true
+                                                        && typeof packed.sharedBuffer.grow === "function"
+                                                        && (!packed.deletedHashes || packed.deletedHashes.size === 0)
+                                                        && mirrorEntry
+                                                        && mirrorEntry.rows.size > 0
+                                                        && packed.packedHashes
+                                                        && Number.isSafeInteger(packed.writeOffset)
+                                                    ) {
+                                                        const enc = typeof TextEncoder === "function" ? new TextEncoder() : null;
+                                                        const isAscii = (s) => {
+                                                            for (let j = 0; j < s.length; j++) {
+                                                                if (s.charCodeAt(j) >= 0x80) return false;
+                                                            }
+                                                            return true;
+                                                        };
+                                                        let canAppend = true;
+                                                        let appendBytes = 0;
+                                                        const appendRows = [];
+                                                        for (const [mh, mr] of mirrorEntry.rows) {
+                                                            const rb = mr?.bytes instanceof Uint8Array ? mr.bytes : mr?.bytes instanceof ArrayBuffer ? new Uint8Array(mr.bytes) : null;
+                                                            if (!mh || !rb || rb.byteLength === 0)
+                                                                continue;
+                                                            const hs = typeof mh === "string" ? mh : String(mh);
+                                                            if (packed.packedHashes.has(hs)) {
+                                                                canAppend = false;
+                                                                break;
+                                                            }
+                                                            const hb = isAscii(hs) ? hs : (enc ? enc.encode(hs) : hs);
+                                                            const hLen = typeof hb === "string" ? hb.length : hb.byteLength;
+                                                            const as = mr.abiKey ? (typeof mr.abiKey === "string" ? mr.abiKey : String(mr.abiKey)) : "";
+                                                            const ab = as ? (isAscii(as) ? as : (enc ? enc.encode(as) : as)) : "";
+                                                            const abLen = typeof ab === "string" ? ab.length : ab.byteLength;
+                                                            const recBytes = (12 + hLen + abLen + rb.byteLength + 3) & ~3;
+                                                            appendRows.push({ hs, hb, hLen, ab, abLen, rb });
+                                                            appendBytes += recBytes;
+                                                        }
+                                                        if (canAppend && appendRows.length > 0 && packed.writeOffset + appendBytes <= packed.maxByteLength) {
+                                                            const pSab = packed.sharedBuffer;
+                                                            const newTotalBytes = packed.writeOffset + appendBytes;
+                                                            pSab.grow(newTotalBytes);
+                                                            const pU8 = new Uint8Array(pSab);
+                                                            const pDv = new DataView(pSab);
+                                                            let off = packed.writeOffset;
+                                                            for (let i = 0; i < appendRows.length; i++) {
+                                                                const item = appendRows[i];
+                                                                pDv.setUint32(off, item.hLen, true);
+                                                                pDv.setUint32(off + 4, item.abLen, true);
+                                                                pDv.setUint32(off + 8, item.rb.byteLength, true);
+                                                                off += 12;
+                                                                if (typeof item.hb === "string") {
+                                                                    for (let j = 0; j < item.hLen; j++) pU8[off + j] = item.hb.charCodeAt(j) & 0x7f;
+                                                                }
+                                                                else {
+                                                                    pU8.set(item.hb, off);
+                                                                }
+                                                                off += item.hLen;
+                                                                if (item.abLen > 0) {
+                                                                    if (typeof item.ab === "string") {
+                                                                        for (let j = 0; j < item.abLen; j++) pU8[off + j] = item.ab.charCodeAt(j) & 0x7f;
+                                                                    }
+                                                                    else {
+                                                                        pU8.set(item.ab, off);
+                                                                    }
+                                                                    off += item.abLen;
+                                                                }
+                                                                pU8.set(item.rb, off);
+                                                                off += item.rb.byteLength;
+                                                                off = (off + 3) & ~3;
+                                                                packed.packedHashes.add(item.hs);
+                                                            }
+                                                            const newCount = packed.count + appendRows.length;
+                                                            pDv.setUint32(8, newCount, true);
+                                                            packed.count = newCount;
+                                                            packed.writeOffset = off;
+                                                            packed.builtAtMs = nowMs;
+                                                            packed.dirtyOps = 0;
+                                                            packed.forceRebuild = false;
+                                                            packed.deltaHashes?.clear();
+                                                            mirrorEntry.rows.clear();
+                                                            mirrorEntry.totalBytes = 0;
+                                                            hStats.packedAppends = (hStats.packedAppends || 0) + 1;
+                                                            hStats.lastRowCount = packed.count;
+                                                            didRebuild = true;
+                                                            appendedInPlace = true;
+                                                        }
+                                                    }
+                                                    if (!appendedInPlace) {
                                                     let rowsToPack = rows;
                                                     let mergedMap = null;
                                                     if (!hasRows && packed?.sharedBuffer && mirrorEntry && mirrorEntry.rows.size > 0) {
@@ -2665,6 +2760,7 @@ def patch_compiled_index_js(index_text):
                                                         prevPacked.sharedBuffer = null;
                                                         prevPacked.deltaHashes?.clear();
                                                         prevPacked.deletedHashes?.clear();
+                                                        prevPacked.packedHashes?.clear();
                                                     }
                                                     hStats.packedRebuilds = (hStats.packedRebuilds || 0) + 1;
                                                     hStats.lastRowCount = packed.count;
@@ -2672,6 +2768,7 @@ def patch_compiled_index_js(index_text):
                                                     if (mirrorEntry && mirrorEntry.rows.size > 0) {
                                                         mirrorEntry.rows.clear();
                                                         mirrorEntry.totalBytes = 0;
+                                                    }
                                                     }
                                                     const curHp = globalThis.__fexCodeCacheHostHydratePromises?.get(dbName);
                                                     if (curHp && !curHp.__fexPackedBacked) {
@@ -2766,6 +2863,7 @@ def patch_compiled_index_js(index_text):
                                         lastRowCount: 0,
                                         lastHydrateMs: 0,
                                         packedRebuilds: 0,
+                                        packedAppends: 0,
                                     };
                                 }
                                 if (!globalThis.__fexCodeCacheHostMirror) {
@@ -2790,6 +2888,7 @@ def patch_compiled_index_js(index_text):
                                                     pEntry.sharedBuffer = null;
                                                     pEntry.deltaHashes?.clear();
                                                     pEntry.deletedHashes?.clear();
+                                                    pEntry.packedHashes?.clear();
                                                 }
                                             }
                                             globalThis.__fexCodeCacheHostPacked.clear();
@@ -3113,6 +3212,40 @@ def patch_compiled_index_js(index_text):
                                     let effectiveBase = baseRows;
                                     if ((!Array.isArray(effectiveBase) || effectiveBase.length === 0) && hydratePromise.__fexPackedBacked) {
                                         const curPacked = globalThis.__fexCodeCacheHostPacked?.get(dbName);
+                                        let skipUnpackForAppend = false;
+                                        if (
+                                            !curPacked?.forceRebuild
+                                            && curPacked?.sharedBuffer?.growable === true
+                                            && typeof curPacked.sharedBuffer.grow === "function"
+                                            && (!curPacked.deletedHashes || curPacked.deletedHashes.size === 0)
+                                            && mirrorEntry
+                                            && mirrorEntry.rows.size > 0
+                                            && curPacked.packedHashes
+                                            && Number.isSafeInteger(curPacked.writeOffset)
+                                        ) {
+                                            let appendEst = 0;
+                                            let noOverwrite = true;
+                                            for (const [mh, mr] of mirrorEntry.rows) {
+                                                const rbLen = mr?.bytes?.byteLength || 0;
+                                                if (!mh || rbLen === 0) continue;
+                                                const hs = typeof mh === "string" ? mh : String(mh);
+                                                if (curPacked.packedHashes.has(hs)) {
+                                                    noOverwrite = false;
+                                                    break;
+                                                }
+                                                const asLen = mr.abiKey ? String(mr.abiKey).length * 3 : 0;
+                                                appendEst += (12 + hs.length * 3 + asLen + rbLen + 3) & ~3;
+                                            }
+                                            if (noOverwrite && curPacked.writeOffset + appendEst <= curPacked.maxByteLength) {
+                                                skipUnpackForAppend = true;
+                                            }
+                                        }
+                                        if (skipUnpackForAppend) {
+                                            respond([], mirrorEntry);
+                                            effectiveBase = null;
+                                            baseRows = null;
+                                            return;
+                                        }
                                         if (curPacked?.sharedBuffer && curPacked.count > 0) {
                                             const sab = curPacked.sharedBuffer;
                                             const u8 = new Uint8Array(sab);

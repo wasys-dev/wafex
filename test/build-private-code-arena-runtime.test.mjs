@@ -2271,3 +2271,118 @@ test("patch_compiled_index_js caches modMap.__cachedEntries across hydrate reque
   assert.match(buildSrc, /modMap\.__cachedEntries = null;/);
   assert.match(buildSrc, /60 \* 1024 \* 1024/);
 });
+
+test("patch_compiled_index_js appends in-place via SharedArrayBuffer.grow and falls back on overwrite or maxByteLength overflow", async () => {
+  const fnBody = runPython(`
+import importlib.util
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
+patched, _ = m.patch_compiled_index_js(stub)
+print(patched)
+`);
+
+  const g = {
+    __fexCodeCacheHostHydratePromises: new Map(),
+    __fexCodeCacheHostHydrateStats: { requests: 0, sharedHits: 0, idbReads: 0, ttlEvictions: 0, packedRebuilds: 0, packedAppends: 0 },
+    __fexCodeCacheHostMirror: new Map(),
+    __fexCodeCacheHostPacked: new Map(),
+    __fexCodeCacheHostPackedDirtyThreshold: 2,
+    __fexCodeCacheHostPackedMaxBytes: 4096,
+  };
+
+  const dispatch = new Function(
+    "globalThis",
+    "indexedDB",
+    "return async (message) => { " + fnBody + " };",
+  )(g, { open: () => ({}) });
+
+  const wasm0 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const wasm1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x01]);
+  const wasm2 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x02]);
+  const wasm3 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x03]);
+  g.__fexCodeCacheHostHydratePromises.set("db-grow", Promise.resolve([
+    { hash: "h0", abiKey: "abi", bytes: wasm0 },
+    { hash: "h1", abiKey: "abi", bytes: wasm1 },
+  ]));
+
+  const posted1 = [];
+  await dispatch({ type: "code_cache_hydrate_req", dbName: "db-grow", supportsPacked: true, port: { postMessage: (msg) => posted1.push(msg) } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(posted1.length, 1);
+  const sab1 = posted1[0].sharedBuffer;
+  assert.equal(sab1.growable, true);
+  assert.equal(posted1[0].count, 2);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 0);
+
+  // Add 2 new delta entries (>= dirtyThreshold=2) -> must append in-place on the SAME SharedArrayBuffer!
+  const mirror = g.__fexCodeCacheHostMirror.get("db-grow") ?? { rows: new Map(), totalBytes: 0 };
+  g.__fexCodeCacheHostMirror.set("db-grow", mirror);
+  const packed = g.__fexCodeCacheHostPacked.get("db-grow");
+  mirror.rows.set("h2", { hash: "h2", abiKey: "abi", bytes: wasm2 });
+  mirror.rows.set("h3", { hash: "h3", abiKey: "abi", bytes: wasm3 });
+  mirror.totalBytes += wasm2.byteLength + wasm3.byteLength;
+  packed.deltaHashes.add("h2");
+  packed.deltaHashes.add("h3");
+  packed.dirtyOps += 2;
+
+  const posted2 = [];
+  await dispatch({ type: "code_cache_hydrate_req", dbName: "db-grow", supportsPacked: true, port: { postMessage: (msg) => posted2.push(msg) } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(posted2.length, 1);
+  assert.equal(posted2[0].sharedBuffer, sab1, "in-place growable append must reuse same SharedArrayBuffer");
+  assert.equal(posted2[0].count, 4);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 1);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(mirror.rows.size, 0);
+
+  // Verify PersistentCodeCache hydrates all 4 entries (original + appended) cleanly
+  const { createPersistentCodeCache } = await import("../Source/Interface/Utils/PersistentCodeCache.mjs");
+  const cache = createPersistentCodeCache({
+    abiKey: "abi",
+    hydrateFromHost: async () => posted2[0],
+    compileModule: (b) => ({ byteLength: b.byteLength, tail: b[7] }),
+  });
+  await cache.ready;
+  assert.equal(cache.getStats().hydratedEntries, 4);
+  assert.equal(cache.get("h0").tail, 0);
+  assert.equal(cache.get("h3").tail, 3);
+  await cache.close();
+
+  // Overwrite of existing hash h1 must fall back to full unpack+repack (packedRebuilds = 2)
+  mirror.rows.set("h1", { hash: "h1", abiKey: "abi", bytes: wasm3 });
+  mirror.rows.set("h4", { hash: "h4", abiKey: "abi", bytes: wasm0 });
+  mirror.totalBytes += wasm3.byteLength + wasm0.byteLength;
+  packed.deltaHashes.add("h1");
+  packed.deltaHashes.add("h4");
+  packed.dirtyOps += 2;
+
+  const posted3 = [];
+  await dispatch({ type: "code_cache_hydrate_req", dbName: "db-grow", supportsPacked: true, port: { postMessage: (msg) => posted3.push(msg) } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.notEqual(posted3[0].sharedBuffer, sab1);
+  assert.equal(posted3[0].count, 5);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 2);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 1);
+
+  // Exceeding maxByteLength (4096) must fall back to full unpack+repack (packedRebuilds = 3)
+  const packed2 = g.__fexCodeCacheHostPacked.get("db-grow");
+  const bigBytes = new Uint8Array(4096);
+  bigBytes.set(wasm0);
+  mirror.rows.set("h5", { hash: "h5", abiKey: "abi", bytes: bigBytes });
+  mirror.rows.set("h6", { hash: "h6", abiKey: "abi", bytes: wasm1 });
+  mirror.totalBytes += bigBytes.byteLength + wasm1.byteLength;
+  packed2.deltaHashes.add("h5");
+  packed2.deltaHashes.add("h6");
+  packed2.dirtyOps += 2;
+
+  const posted4 = [];
+  await dispatch({ type: "code_cache_hydrate_req", dbName: "db-grow", supportsPacked: true, port: { postMessage: (msg) => posted4.push(msg) } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.notEqual(posted4[0].sharedBuffer, posted3[0].sharedBuffer);
+  assert.equal(posted4[0].count, 7);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedRebuilds, 3);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 1);
+  g.__fexCloseHostCodeCache?.();
+});
