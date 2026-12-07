@@ -53,6 +53,18 @@ void TestFPControlAndMXCSR() {
 
   // Unchanged MXCSR/FCW preserves SavedControl.
   assert(RestoreExecutionFPControl(DefaultCtrl, Saved, Saved) == DefaultCtrl);
+
+  // Unchanged MXCSR with changed FCW rounding mode updates rounding bits while preserving DAZ.
+  FEXCore::Core::CPUState FcwRestored {};
+  FcwRestored.mxcsr = Saved.mxcsr;
+  Saved.FCW = 0x037fu;
+  FcwRestored.FCW = 0x0b7fu; // RC=2 (bits 11:10 -> 0x0800)
+  const uint32_t WithDaz = FPControlValid | 0u | FPControlDAZ;
+  assert(RestoreExecutionFPControl(WithDaz, Saved, FcwRestored) == (FPControlValid | 2u | FPControlDAZ));
+  // When SavedControl lacks FPControlValid, falls back to Saved.mxcsr.
+  Saved.mxcsr = 0x0040u; // DAZ=1
+  FcwRestored.mxcsr = 0x0040u;
+  assert(RestoreExecutionFPControl(0u, Saved, FcwRestored) == (FPControlValid | 2u | FPControlDAZ));
 }
 
 void TestBitCountAndCRC32() {

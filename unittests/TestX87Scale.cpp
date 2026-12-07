@@ -110,5 +110,27 @@ int main() {
   assert(Frame.State.flags[FEXCore::X86State::X87FLAG_UE_LOC] == 1);
   assert(Frame.State.flags[FEXCore::X86State::X87FLAG_ES_LOC] == 1);
 
+  // 9. Unsupported encoding raises IE; (+/-0) * 2^(-Inf) -> (+/-0) without IE;
+  //    (+Inf) * 2^(+Inf) -> (+Inf) without IE; |Scale| < 1.0 (0.5) leaves Value unchanged.
+  ResetFlags(Frame);
+  auto R9 = ScaleExt80(&Frame, 0x037E, {0, 0x3fff, 1}, ScaleTwo, MockMul);
+  assert(R9.Exponent == InfinityExponent && (R9.Significand & (IntegerBit >> 1)) != 0);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 1 &&
+         Frame.State.flags[FEXCore::X86State::X87FLAG_ES_LOC] == 1);
+
+  ResetFlags(Frame);
+  auto R10a = ScaleExt80(&Frame, 0x037E, NegZero, NegInf, MockMul);
+  assert(R10a.Sign == 1 && R10a.Exponent == 0 && R10a.Significand == 0);
+  auto R10b = ScaleExt80(&Frame, 0x037E, PosInf, PosInf, MockMul);
+  assert(R10b.Sign == 0 && R10b.Exponent == InfinityExponent && R10b.Significand == IntegerBit);
+  assert(Frame.State.flags[FEXCore::X86State::X87FLAG_IE_LOC] == 0);
+
+  ResetFlags(Frame);
+  MulCalled = false;
+  const Ext80Value Half {0, 0x3ffe, IntegerBit};
+  const Ext80Value Three {0, 0x4000, UINT64_C(0xc000000000000000)};
+  auto R11 = ScaleExt80(&Frame, 0x037F, Three, Half, MockMul);
+  assert(!MulCalled && R11.Sign == 0 && R11.Exponent == Three.Exponent && R11.Significand == Three.Significand);
+
   return 0;
 }

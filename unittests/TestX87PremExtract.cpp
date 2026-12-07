@@ -146,6 +146,31 @@ void TestRemainder() {
   ResetState(State, 0x037D);
   EvalX87RemainderValue(State, State.FCW, {2, 0}, {1, 0}, false);
   assert(State.flags[X87FLAG_DE_LOC] == 1 && State.flags[X87FLAG_ES_LOC] == 1 && State.flags[X87FLAG_B_LOC] == 1);
+
+  // 7. QNaN propagates without IE; SNaN quiets and raises IE + ES/B when unmasked;
+  //    Unsupported operand raises IE; -0.0 / +Inf returns -0.0 with C2=0 and Q=0.
+  ResetState(State, 0x037E);
+  const X87ExtractValue QNaN {IntegerBit | QuietBit | 7u, MaxExponent};
+  auto RemQNaN = EvalX87RemainderValue(State, State.FCW, QNaN, One, false);
+  assert(RemQNaN.SignExponent == MaxExponent && RemQNaN.Significand == QNaN.Significand);
+  assert(State.flags[X87FLAG_IE_LOC] == 0 && State.flags[X87FLAG_ES_LOC] == 0);
+
+  ResetState(State, 0x037E);
+  const X87ExtractValue SNaN {IntegerBit | 5u, MaxExponent};
+  auto RemSNaN = EvalX87RemainderValue(State, State.FCW, One, SNaN, true);
+  assert(RemSNaN.SignExponent == MaxExponent && RemSNaN.Significand == (SNaN.Significand | QuietBit));
+  assert(State.flags[X87FLAG_IE_LOC] == 1 && State.flags[X87FLAG_ES_LOC] == 1 && State.flags[X87FLAG_B_LOC] == 1);
+
+  ResetState(State, 0x037E);
+  auto RemUnsup = EvalX87RemainderValue(State, State.FCW, {1, Bias}, One, false);
+  assert(RemUnsup.SignExponent == (SignBit | MaxExponent) && RemUnsup.Significand == (IntegerBit | QuietBit));
+  assert(State.flags[X87FLAG_IE_LOC] == 1 && State.flags[X87FLAG_ES_LOC] == 1);
+
+  ResetState(State, 0x037F);
+  auto RemZero = EvalX87RemainderValue(State, State.FCW, {0, SignBit}, {IntegerBit, MaxExponent}, false);
+  assert(RemZero.SignExponent == SignBit && RemZero.Significand == 0);
+  assert(State.flags[X87FLAG_IE_LOC] == 0 && State.flags[X87FLAG_C2_LOC] == 0 &&
+         State.flags[X87FLAG_C0_LOC] == 0 && State.flags[X87FLAG_C3_LOC] == 0 && State.flags[X87FLAG_C1_LOC] == 0);
 }
 } // namespace
 

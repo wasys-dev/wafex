@@ -132,6 +132,15 @@ void TestCompare() {
   assert(CheckComparePreconditions(&Frame, 0x037F, false, Ext80CompareClass::Ordered, Ext80CompareClass::QuietNaN, Unordered));
   assert(Unordered && Frame.State.flags[X87FLAG_IE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0 &&
          Frame.State.flags[X87FLAG_B_LOC] == 0);
+
+  // 7. Ordered vs Ordered -> returns false, Unordered=false, IE=0; masked DM denormal sets DE without ES/B.
+  ResetFlags(Frame);
+  assert(!CheckComparePreconditions(&Frame, 0x037E, false, Ext80CompareClass::Ordered, Ext80CompareClass::Ordered, Unordered));
+  assert(!Unordered && Frame.State.flags[X87FLAG_IE_LOC] == 0 && Frame.State.flags[X87FLAG_ES_LOC] == 0);
+
+  RecordCompareDenormalIfOrdered(&Frame, 0x037F, false, Ext80CompareClass::Ordered, Ext80CompareClass::Denormal);
+  assert(Frame.State.flags[X87FLAG_DE_LOC] == 1 && Frame.State.flags[X87FLAG_ES_LOC] == 0 &&
+         Frame.State.flags[X87FLAG_B_LOC] == 0);
 }
 } // namespace
 
