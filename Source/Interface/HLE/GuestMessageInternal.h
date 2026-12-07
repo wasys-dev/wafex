@@ -131,10 +131,12 @@ struct PreparedReceiveMessage {
   std::array<iovec, FEX::HLE::kGuestIOVectorStackCount> StackHostIOVs {};
   std::array<std::byte, 512> StackPayload {};
   std::array<std::byte, 64> StackControl {};
+  std::array<std::byte, 64> StackGuestControl {};
   GuestIOVectorEntry* EntriesPtr {};
   iovec* HostIOVsPtr {};
   std::byte* PayloadPtr {};
   std::byte* ControlPtr {};
+  std::byte* GuestControlPtr {};
   std::byte DummyPayload {};
   std::uint64_t GuestMsghdrAddress {};
   std::int32_t GuestNameCapacity {};
