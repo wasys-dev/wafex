@@ -1150,11 +1150,11 @@ export function createDisplayImports({
         const g = srcBytes[s + 1];
         const b = srcBytes[s + 2];
         const a = srcBytes[s + 3];
-        if (surface.format === FexDispPixelFormat.ARGB8888) {
+        if (surface.format === FexDispPixelFormat.ARGB8888 || surface.format === FexDispPixelFormat.XRGB8888) {
           dst[d] = b;
           dst[d + 1] = g;
           dst[d + 2] = r;
-          dst[d + 3] = a;
+          dst[d + 3] = surface.format === FexDispPixelFormat.XRGB8888 ? 0xff : a;
         } else {
           // FexDispPixelFormat.RGBA8888: bytes [a, b, g, r]
           dst[d] = a;

@@ -77,3 +77,22 @@ test("MultiWindowCompositor rejects overflowing surface sizes without leaking co
   compositor.destroy();
   assert.equal(compositor.getWindowCount(), 0);
 });
+
+test("DisplayImports writeSurfaceRgba handles unaligned XRGB8888 without swapping to RGBA8888", () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const presents = [];
+  const disp = createDisplayImports({
+    memory,
+    onPresent: (ev) => presents.push(ev),
+  });
+  const api = disp.imports.fex_disp_v1;
+  // Use unaligned shmGuestPtr (2n) so writeSurfaceRgba hits the byte-by-byte fallback.
+  const handle = api.surface_create(2, 1, FexDispPixelFormat.XRGB8888, 2n, 8);
+  assert.ok(handle > 0);
+  const rgba = new Uint8Array([10, 20, 30, 0, 40, 50, 60, 128]);
+  assert.equal(disp.writeSurfaceRgba(handle, rgba), 0);
+  assert.equal(api.surface_present(handle, 0, 0, 2, 1, FexDispPresentFlags.FULL), 0);
+  assert.equal(presents.length, 1);
+  assert.deepEqual(Array.from(presents[0].pixels), [10, 20, 30, 255, 40, 50, 60, 255]);
+  disp.retire();
+});
