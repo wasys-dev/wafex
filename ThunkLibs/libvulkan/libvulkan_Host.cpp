@@ -859,16 +859,30 @@ static VkResult fexfn_impl_libvulkan_fex_vkCreateGraphicsPipelines(VkDevice a, v
     ++spec_idx;
     return true;
   };
+  struct FexVkHostMultisampleStateCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    uint32_t flags;
+    uint32_t rasterizationSamples;
+    uint32_t sampleShadingEnable;
+    float minSampleShading;
+    const uint32_t* pSampleMask;
+    uint32_t alphaToCoverageEnable;
+    uint32_t alphaToOneEnable;
+  };
+  static_assert(sizeof(FexVkHostMultisampleStateCreateInfo) == 48,
+                "FexVkHostMultisampleStateCreateInfo ABI mismatch");
   auto vi_storage = std::make_unique<HostBuf<VkPipelineVertexInputStateCreateInfo>[]>(c);
   auto vb_storage = std::make_unique<HostBuf<VkVertexInputBindingDescription>[]>(c);
   auto va_storage = std::make_unique<HostBuf<VkVertexInputAttributeDescription>[]>(c);
   auto rs_storage = std::make_unique<HostBuf<VkPipelineRasterizationStateCreateInfo>[]>(c);
   auto ds_storage = std::make_unique<HostBuf<VkPipelineDepthStencilStateCreateInfo>[]>(c);
   auto ia_storage = std::make_unique<HostBuf<VkPipelineInputAssemblyStateCreateInfo>[]>(c);
+  auto ms_storage = std::make_unique<HostBuf<FexVkHostMultisampleStateCreateInfo>[]>(c);
   auto cb_storage = std::make_unique<HostBuf<VkPipelineColorBlendStateCreateInfo>[]>(c);
   auto cba_storage = std::make_unique<HostBuf<VkPipelineColorBlendAttachmentState>[]>(c);
   if (!stage_storage || !vi_storage || !vb_storage || !va_storage || !rs_storage || !ds_storage ||
-      !ia_storage || !cb_storage || !cba_storage) {
+      !ia_storage || !ms_storage || !cb_storage || !cba_storage) {
     return VK_ERROR_OUT_OF_HOST_MEMORY;
   }
   for (uint32_t i = 0; i < c; ++i) {
@@ -947,6 +961,19 @@ static VkResult fexfn_impl_libvulkan_fex_vkCreateGraphicsPipelines(VkDevice a, v
         return VK_ERROR_INITIALIZATION_FAILED;
       }
       local_cis[i].pInputAssemblyState = ia_storage[i].get();
+    }
+    if (local_cis[i].pMultisampleState) {
+      ms_storage[i] = AllocHostBuf<FexVkHostMultisampleStateCreateInfo>(1);
+      if (!ms_storage[i] ||
+          !FEXWasmReadThunkArguments(ms_storage[i].get(),
+                                     reinterpret_cast<uint64_t>(local_cis[i].pMultisampleState),
+                                     sizeof(FexVkHostMultisampleStateCreateInfo))) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+      }
+      auto* ms = ms_storage[i].get();
+      ms->pNext = nullptr;
+      ms->pSampleMask = nullptr;
+      local_cis[i].pMultisampleState = ms;
     }
     if (local_cis[i].pColorBlendState) {
       cb_storage[i] = AllocHostBuf<VkPipelineColorBlendStateCreateInfo>(1);
