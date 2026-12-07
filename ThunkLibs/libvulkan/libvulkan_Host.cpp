@@ -238,20 +238,12 @@ static VkResult fexfn_impl_libvulkan_fex_vkCreateDevice(VkPhysicalDevice a, cons
   return rc;
 }
 
+namespace {
+void RemoveHostGuestMapsForDevice(VkDevice dev);
+} // namespace
+
 static void fexfn_impl_libvulkan_fex_vkDestroyDevice(VkDevice a, const void* b) {
-  {
-    std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
-    HostGuestMapEntry** prev = &g_host_guest_maps;
-    while (*prev) {
-      if ((*prev)->device == a) {
-        HostGuestMapEntry* dead = *prev;
-        *prev = dead->next;
-        std::free(dead);
-        continue;
-      }
-      prev = &(*prev)->next;
-    }
-  }
+  RemoveHostGuestMapsForDevice(a);
   ::fex_vkDestroyDevice(a, b);
 }
 
@@ -432,6 +424,23 @@ void RemoveHostGuestMap(VkDeviceMemory mem) {
   HostGuestMapEntry** prev = &g_host_guest_maps;
   while (*prev) {
     if ((*prev)->memory == mem) {
+      HostGuestMapEntry* dead = *prev;
+      *prev = dead->next;
+      std::free(dead);
+      continue;
+    }
+    prev = &(*prev)->next;
+  }
+}
+
+void RemoveHostGuestMapsForDevice(VkDevice dev) {
+  if (!dev) {
+    return;
+  }
+  std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+  HostGuestMapEntry** prev = &g_host_guest_maps;
+  while (*prev) {
+    if ((*prev)->device == dev) {
       HostGuestMapEntry* dead = *prev;
       *prev = dead->next;
       std::free(dead);
