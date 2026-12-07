@@ -671,10 +671,10 @@ void fex_wl_surface_commit(wl_surface* surface) {
           }
         }
         const size_t off = static_cast<size_t>(buf->offset);
-        const size_t h = static_cast<size_t>(buf->height);
-        const size_t s = static_cast<size_t>(buf->stride);
-        if (s > 0 && h <= (std::numeric_limits<size_t>::max)() / s) {
-          const size_t byte_size = h * s;
+        const size_t buf_h = static_cast<size_t>(buf->height);
+        const size_t buf_s = static_cast<size_t>(buf->stride);
+        if (buf_s > 0 && buf_h <= (std::numeric_limits<size_t>::max)() / buf_s) {
+          const size_t byte_size = buf_h * buf_s;
           if (off <= pool->size && byte_size <= pool->size - off) {
             if (buf->format == 1u && buf->width > 0 &&
                 static_cast<uint64_t>(buf->stride) >= static_cast<uint64_t>(buf->width) * 4u) {
