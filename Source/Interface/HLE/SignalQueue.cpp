@@ -326,7 +326,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   const auto OldDisposition = OldAction.handler;
   const bool ForceDefaultForSynchronousFault =
     !Async && (GuestMasked || GuestDisposition == SIG_IGN || GuestDisposition == SIG_DFL);
-  if ((Signal == SIGSEGV || Signal == SIGBUS || Signal == SIGILL) && IsGuestFaultTraceEnabled()) {
+  if (__builtin_expect((Signal == SIGSEGV || Signal == SIGBUS || Signal == SIGILL) && IsGuestFaultTraceEnabled(), 0)) {
     const auto& State = Thread->Thread->CurrentFrame->State;
     char Buf[512];
     const int Len = std::snprintf(
@@ -366,7 +366,7 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   }
 
   auto TerminateWithDefaultDisposition = [&] {
-    if (IsGuestFaultTraceEnabled()) {
+    if (__builtin_expect(IsGuestFaultTraceEnabled(), 0)) {
       const auto& State = Thread->Thread->CurrentFrame->State;
       char Buf[512];
       const int Len = std::snprintf(
@@ -461,7 +461,7 @@ void SignalDelegator::DrainWasmDeferredSignals(ThreadStateObject* Thread) {
   }
 
   auto& Deferred = Thread->SignalInfo.DeferredSignalFrames;
-  if (Deferred.empty() || Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0) {
+  if (__builtin_expect(Deferred.empty(), 1) || Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0) {
     return;
   }
 

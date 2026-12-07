@@ -401,18 +401,20 @@ bool IsGuestFaultTraceEnabled() noexcept {
   return Enabled;
 }
 
-void TraceGuestSegvSend(const FEXCore::Core::CpuStateFrame* Frame, int32_t Signal, int32_t SiCode,
-                        uint64_t SiAddr, long Target0, long Target1, bool HasTid) noexcept {
-  if (Signal != X86SigSEGV || !IsGuestFaultTraceEnabled()) {
+void TraceGuestSegvSend(const FEXCore::Core::CpuStateFrame* Frame, const X86SigInfoWire& Info,
+                        long Target0, long Target1, bool HasTid) noexcept {
+  if (__builtin_expect(Info.Signo != X86SigSEGV || !IsGuestFaultTraceEnabled(), 1)) {
     return;
   }
+  uint64_t SiAddr = 0;
+  std::memcpy(&SiAddr, Info.Fields.data(), sizeof(SiAddr));
   char Buf[512];
   const int Len = std::snprintf(
     Buf, sizeof(Buf),
     "[fex-sigsend] tid=%ld sig=%d async=1 si_code=%d si_addr=0x%llx target_pid=%ld target_tid=%ld rip=0x%llx rsp=0x%llx\n",
     static_cast<long>(::syscall(SYS_gettid)),
-    Signal,
-    SiCode,
+    Info.Signo,
+    Info.Code,
     static_cast<unsigned long long>(SiAddr),
     Target0,
     HasTid ? Target1 : -1L,
@@ -438,9 +440,7 @@ uint64_t CopyAndSend(FEXCore::Core::CpuStateFrame* Frame, long SyscallNumber, co
     return ErrorResult(EFAULT);
   }
 
-  uint64_t SiAddr = 0;
-  std::memcpy(&SiAddr, Info.Fields.data(), sizeof(SiAddr));
-  TraceGuestSegvSend(Frame, Info.Signo, Info.Code, SiAddr, Arguments[0],
+  TraceGuestSegvSend(Frame, Info, Arguments[0],
                      ArgumentCount == 3 ? Arguments[1] : -1L, ArgumentCount == 3);
 
   long Result {};
