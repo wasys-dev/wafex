@@ -11,8 +11,6 @@
 namespace FEXCore::CPU::Wasm64 {
 namespace {
   constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
-  constexpr uint64_t MXCSRInvalidFlag = UINT64_C(1) << 0;
-  constexpr uint64_t MXCSRDenormalFlag = UINT64_C(1) << 1;
   constexpr uint32_t F16ToF32Direction = static_cast<uint32_t>(FEXCore::CPU::WasmSSEHalfDirection::F16ToF32);
 
   uint32_t VectorFloatWidenHighDestinationLocal(IR::Ref CodeNode) {

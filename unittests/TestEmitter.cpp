@@ -1561,6 +1561,15 @@ int main() {
     const uint32_t FnIdx = MB.AddFunction(Ty);
     assert(!MB.SetCodeBody(FnIdx, WasmFunctionBody {nullptr, 4}));
     assert(MB.SetCodeBody(FnIdx, WasmFunctionBody {nullptr, 0}));
+
+    // Invalid SIMD lane / shuffle / over-aligned memory access error paths emit nothing and return false.
+    const std::array<uint8_t, 16> BadShuffle = {
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 32,
+    };
+    assert(!F.I8x16Shuffle(BadShuffle));
+    assert(!F.I8x16ExtractLaneU(16));
+    assert(!F.I64x2ReplaceLane(2));
+    assert(!F.I64Load(0, 4));
   }
   printf("TestEmitter: all pass\n");
   return 0;
