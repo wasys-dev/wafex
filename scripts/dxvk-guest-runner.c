@@ -1335,8 +1335,6 @@ int main(void) {
   const int debug_mode = env_flag_enabled("DXVK_RUNNER_DEBUG") || env_flag_enabled("DXVK_GUEST_RUNNER_DEBUG");
   const int trace_spin_mode =
       (debug_mode || env_flag_enabled("FEX_WASM_TRACE_SPIN") || access("/etc/fex-trace-spin", F_OK) == 0);
-  const char* caller_winedebug = getenv("WINEDEBUG");
-  const int has_caller_winedebug = (caller_winedebug && *caller_winedebug && strcmp(caller_winedebug, "-all") != 0);
   const int base_timeout_sec = parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 960);
   int app_timeout_sec = base_timeout_sec;
   if (!getenv("DXVK_GUEST_RUNNER_TIMEOUT_MS")) {
@@ -2019,12 +2017,16 @@ int main(void) {
     setenv("DXVK_CONFIG", "dxvk.enableStateCache = False; dxvk.numCompilerThreads = 1", 0);
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 0);
     setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
+    if (strcmp(profile->name, "custom-app") == 0) {
+      apply_custom_env_file("/etc/dxvk-runner-custom-env");
+    }
+    const char* eff_winedebug = getenv("WINEDEBUG");
+    const int has_eff_winedebug = (eff_winedebug && *eff_winedebug && strcmp(eff_winedebug, "-all") != 0);
     const int wow64_direct = !debug_mode &&
-                             !has_caller_winedebug &&
+                             !has_eff_winedebug &&
                              !file_contains_str("/usr/local/bin/wine-x11-run", "if [ \"$WINEDEBUG\" = \"-all\" ]");
     const int allow_direct = env_flag_enabled("DXVK_DIRECT_WINE_LAUNCH") || wow64_direct;
     if (strcmp(profile->name, "custom-app") == 0) {
-      apply_custom_env_file("/etc/dxvk-runner-custom-env");
       char custom_cwd[1024];
       if (read_trimmed_file("/etc/dxvk-runner-custom-cwd", custom_cwd, sizeof(custom_cwd))) {
         if (chdir(custom_cwd) != 0) {
@@ -2087,7 +2089,10 @@ int main(void) {
       if (strcmp(profile->name, "wow64-probe") == 0) {
         dump_wow64_child_tids(elapsed, app_pid);
       }
-      if (main_found && mdstime == 0) {
+      if (strcmp(profile->name, "custom-app") == 0 && elapsed > 0 && (elapsed % 60) == 0) {
+        dump_watchdog_stall_state(elapsed, app_pid, exp_pid, ws_pid);
+        app_stall_watchdog_dumped = 1;
+      } else if (main_found && mdstime == 0) {
         app_zero_d_stime_streak++;
         if (app_zero_d_stime_streak >= 2 && !app_stall_watchdog_dumped) {
           dump_watchdog_stall_state(elapsed, app_pid, exp_pid, ws_pid);

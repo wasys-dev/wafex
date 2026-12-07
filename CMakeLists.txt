@@ -362,7 +362,7 @@ function(fex_wasm_configure_runtime_sources Target)
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/Core/Dispatcher/Dispatcher.cpp"
       TARGET_DIRECTORY ${Target}
       APPEND PROPERTY COMPILE_DEFINITIONS
-        FEX_WASM_PRIVATE_CODE_ARENA=1 FEX_WASM_PRIVATE_CODE_ARENA_SLOTS=16384)
+        FEX_WASM_PRIVATE_CODE_ARENA=1 FEX_WASM_PRIVATE_CODE_ARENA_SLOTS=32768)
   endif()
   set_source_files_properties(
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Source/Interface/HLE/GuestAddressSpace.cpp"

@@ -202,8 +202,8 @@ const stop_worker = () => {
         generatedCode = createGeneratedCodeImports({{
           memory: context.memory,
           helpers,
-          maxSlots: 16384,
-          maxBytes: 128 * 1024 * 1024,
+          maxSlots: 32768,
+          maxBytes: 192 * 1024 * 1024,
           maxArenas: 4,
           codeCache: get_shared_code_cache(),
         }});
@@ -1237,6 +1237,8 @@ def patch_compiled_worker_js(worker_text):
         and "flushSync" in worker_text
         and "maxEntries: 40960" in worker_text
         and "maxTotalBytes: 320 * 1024 * 1024" in worker_text
+        and "maxSlots: 32768" in worker_text
+        and "maxBytes: 192 * 1024 * 1024" in worker_text
         and "code_cache_put" in worker_text
         and 'postMessage({ type: "code_cache_put", batch }, transfer)' in worker_text
         and "await_shared_code_cache_ready" in worker_text
@@ -1559,13 +1561,17 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
             """                generatedCode = createGeneratedCodeImports({
                     memory: context.memory,
                     helpers,
-                    maxSlots: 16384,
-                    maxBytes: 128 * 1024 * 1024,
+                    maxSlots: 32768,
+                    maxBytes: 192 * 1024 * 1024,
                     maxArenas: 4,
                     codeCache: get_shared_code_cache(),
                 });""",
             1,
         )
+    if "maxSlots: 16384," in patched:
+        patched = patched.replace("maxSlots: 16384,", "maxSlots: 32768,", 1)
+    if "maxBytes: 128 * 1024 * 1024," in patched:
+        patched = patched.replace("maxBytes: 128 * 1024 * 1024,", "maxBytes: 192 * 1024 * 1024,", 1)
 
     if "onPublishError" not in patched:
         publish_err_anchor = """                    codeCache: get_shared_code_cache(),

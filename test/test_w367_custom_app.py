@@ -173,6 +173,22 @@ class Wave367CustomAppRunnerTests(unittest.TestCase):
         self.assertIn("&disk=opfs&opfsName=", url_opfs)
         self.assertEqual(ACCEPT_MOD.PROFILE_REQUIRED_MARKERS["custom-app"], [])
 
+    def test_ensure_wow64_mmdevapi_com_reg_is_idempotent(self):
+        updated, changed = PREP_MOD.ensure_wow64_mmdevapi_com_reg("WINE REGISTRY Version 2\n")
+        self.assertTrue(changed)
+        self.assertIn(
+            "[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{BCDE0395-E52F-467C-8E3D-C4579291692E}]",
+            updated,
+        )
+        self.assertIn(
+            "[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{BCDE0395-E52F-467C-8E3D-C4579291692E}\\\\InprocServer32]",
+            updated,
+        )
+        self.assertIn('"ThreadingModel"="Both"', updated)
+        updated2, changed2 = PREP_MOD.ensure_wow64_mmdevapi_com_reg(updated)
+        self.assertFalse(changed2)
+        self.assertEqual(updated2, updated)
+
 
 if __name__ == "__main__":
     unittest.main()

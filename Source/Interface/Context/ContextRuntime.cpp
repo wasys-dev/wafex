@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -116,8 +117,16 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     if (MaxInst == 0) {
       MaxInst = Config.MaxInstPerBlock;
     }
-    // Large cold Wasm blocks caused Python and Perl startup to time out.
-    constexpr uint64_t WasmMaxInstructionsPerBlock = 64;
+    static const uint64_t WasmMaxInstructionsPerBlock = []() -> uint64_t {
+      if (const char* Env = std::getenv("FEX_WASM_MAX_INST_PER_BLOCK"); Env && *Env) {
+        char* End = nullptr;
+        const unsigned long long Parsed = std::strtoull(Env, &End, 10);
+        if (End != Env && *End == '\0' && Parsed >= 1 && Parsed <= 512) {
+          return static_cast<uint64_t>(Parsed);
+        }
+      }
+      return 128;
+    }();
     MaxInst = std::min(MaxInst, WasmMaxInstructionsPerBlock);
   }
   std::shared_ptr<WasmThreadRuntime> Runtime;

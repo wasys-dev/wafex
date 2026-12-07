@@ -397,6 +397,32 @@ def ensure_wow64_vulkan_drivers_text(sys_reg_text: str) -> tuple[str, int]:
     return sys_reg_text + addition, 1
 
 
+def ensure_wow64_mmdevapi_com_reg(reg_text: str) -> tuple[str, bool]:
+    """Ensure Wow6432Node\\CLSID\\{BCDE0395-E52F-467C-8E3D-C4579291692E} points at mmdevapi.dll."""
+    lower = reg_text.lower()
+    clsid_key = "[software\\\\classes\\\\wow6432node\\\\clsid\\\\{bcde0395-e52f-467c-8e3d-c4579291692e}]"
+    inproc_key = "[software\\\\classes\\\\wow6432node\\\\clsid\\\\{bcde0395-e52f-467c-8e3d-c4579291692e}\\\\inprocserver32]"
+    if clsid_key in lower and inproc_key in lower:
+        return reg_text, False
+    prefix = "" if (not reg_text or reg_text.endswith("\n")) else "\n"
+    addition = ""
+    if clsid_key not in lower:
+        addition += (
+            f"{prefix}\n"
+            "[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{BCDE0395-E52F-467C-8E3D-C4579291692E}] 1796568152\n"
+            "@=\"MMDeviceEnumerator class\"\n"
+        )
+        prefix = ""
+    if inproc_key not in lower:
+        addition += (
+            f"{prefix}\n"
+            "[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{BCDE0395-E52F-467C-8E3D-C4579291692E}\\\\InprocServer32] 1796568152\n"
+            "@=\"C:\\\\windows\\\\system32\\\\mmdevapi.dll\"\n"
+            "\"ThreadingModel\"=\"Both\"\n"
+        )
+    return reg_text + addition, True
+
+
 def disable_heavy_autostart_services_text(sys_reg_text: str) -> tuple[str, int]:
     """Set Start=4 for heavy Wine autostart services and strip winemenubuilder autorun."""
     lines = sys_reg_text.splitlines()
@@ -2243,6 +2269,9 @@ def main() -> None:
                 if include_wow64:
                     updated_sys, vk_changed = ensure_wow64_vulkan_drivers_text(updated_sys)
                     sys_changed += vk_changed
+                    updated_sys, mm_changed = ensure_wow64_mmdevapi_com_reg(updated_sys)
+                    if mm_changed:
+                        sys_changed += 1
                 if sys_changed > 0:
                     sys_host.write_text(updated_sys, encoding="utf-8")
                     verified_entries.append(

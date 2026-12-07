@@ -20,7 +20,7 @@ public:
   struct Config {
     uint64_t MaximumMemoryPages = 0;
     uint32_t MaximumSlots = 0;
-    size_t MaximumModuleBytes = 128 * 1024 * 1024;
+    size_t MaximumModuleBytes = 192 * 1024 * 1024;
   };
 
   explicit GeneratedCodeTransport(Config Config_);

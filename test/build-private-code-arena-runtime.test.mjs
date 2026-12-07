@@ -2254,6 +2254,13 @@ const active_generated_code_retires = new Set();
     const waylandDst = fs.readFileSync(path.join(mirroredRuntime, "private-wayland", "WaylandCompositor.js"));
     const waylandSrc = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-wayland/WaylandCompositor.js"));
     assert.equal(waylandDst.equals(waylandSrc), true);
+    const workerPatchedText = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
+    assert.match(workerPatchedText, /maxSlots:\s*32768,/);
+    assert.match(workerPatchedText, /maxBytes:\s*192 \* 1024 \* 1024,/);
+    const patchOut2 = JSON.parse(
+      execFileSync("python3", [BUILD_SCRIPT, "--patch-runtime-dir", runtimeDir], { encoding: "utf8" }),
+    );
+    assert.equal(patchOut2.workerPatched, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

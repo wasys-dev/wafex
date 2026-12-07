@@ -3,7 +3,8 @@
 export const MAX_HTTP_COW_DISK_BYTES = 8 * 1024 * 1024 * 1024;
 const DEFAULT_SECTOR_SIZE = 512;
 const DEFAULT_PAGE_SIZE = 65536;
-const DEFAULT_MAX_CLEAN_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MAX_CLEAN_BYTES = 128 * 1024 * 1024;
+const READAHEAD_MAX_PAGES = 4;
 
 function toUint8Array(value, label) {
   if (value instanceof Uint8Array) return value;
@@ -100,6 +101,8 @@ export function createHttpCowBlockDevice(options = {}) {
   let flushes = 0;
   let bytesRead = 0;
   let bytesWritten = 0;
+  let lastMissPageIndex = -2;
+  let seqMissStreak = 0;
 
   function pageByteLength(pageIndex) {
     const start = pageIndex * pageSize;
@@ -130,40 +133,75 @@ export function createHttpCowBlockDevice(options = {}) {
     evictCleanIfNeeded();
   }
 
-  function fetchPage(pageIndex) {
+  function fetchPage(pageIndex, maxPages = 1) {
     const pending = inFlight.get(pageIndex);
     if (pending) {
       coalescedFetches += 1;
       return pending;
     }
     const pageStart = pageIndex * pageSize;
-    const expectedLen = pageByteLength(pageIndex);
-    const promise = (async () => {
+    let runPages = 1;
+    let totalExpectedLen = pageByteLength(pageIndex);
+    const totalPages = Math.ceil(capacity / pageSize);
+    while (runPages < maxPages && pageIndex + runPages < totalPages) {
+      const nextIdx = pageIndex + runPages;
+      if (
+        inFlight.has(nextIdx) ||
+        cleanPages.has(nextIdx) ||
+        dirtyPages.has(nextIdx) ||
+        zeroPages.has(nextIdx)
+      ) {
+        break;
+      }
+      totalExpectedLen += pageByteLength(nextIdx);
+      runPages += 1;
+    }
+    const batchPromise = (async () => {
       fetches += 1;
-      const raw = await fetchChunk(pageStart, expectedLen);
+      const raw = await fetchChunk(pageStart, totalExpectedLen);
       const chunk = toUint8Array(raw, "fetchChunk result");
-      if (chunk.byteLength < expectedLen) {
+      if (chunk.byteLength < totalExpectedLen) {
         throw new Error(
-          `HttpCowBlockDevice short chunk at ${pageStart}: got ${chunk.byteLength} of ${expectedLen} bytes`,
+          `HttpCowBlockDevice short chunk at ${pageStart}: got ${chunk.byteLength} of ${totalExpectedLen} bytes`,
         );
       }
-      fetchedBytes += expectedLen;
-      const page =
-        chunk.byteLength === expectedLen &&
-        chunk.byteOffset === 0 &&
-        chunk.buffer.byteLength === expectedLen
-          ? chunk
-          : chunk.slice(0, expectedLen);
-      putCleanPage(pageIndex, page);
-      return page;
-    })();
-    inFlight.set(pageIndex, promise);
-    promise.finally(() => {
-      if (inFlight.get(pageIndex) === promise) {
-        inFlight.delete(pageIndex);
+      fetchedBytes += totalExpectedLen;
+      let offsetInChunk = 0;
+      let firstPageBytes = null;
+      for (let i = 0; i < runPages; i++) {
+        const idx = pageIndex + i;
+        const expectedLen = pageByteLength(idx);
+        const slice =
+          runPages === 1 &&
+          chunk.byteLength === expectedLen &&
+          chunk.byteOffset === 0 &&
+          chunk.buffer.byteLength === expectedLen
+            ? chunk
+            : chunk.slice(offsetInChunk, offsetInChunk + expectedLen);
+        putCleanPage(idx, slice);
+        if (i === 0) firstPageBytes = slice;
+        offsetInChunk += expectedLen;
       }
-    });
-    return promise;
+      return firstPageBytes;
+    })();
+    for (let i = 0; i < runPages; i++) {
+      const idx = pageIndex + i;
+      const pagePromise =
+        i === 0
+          ? batchPromise
+          : batchPromise.then(() => {
+              const cached = cleanPages.get(idx);
+              if (cached !== undefined) return cached;
+              return dirtyPages.get(idx);
+            });
+      inFlight.set(idx, pagePromise);
+      pagePromise.finally(() => {
+        if (inFlight.get(idx) === pagePromise) {
+          inFlight.delete(idx);
+        }
+      });
+    }
+    return batchPromise;
   }
 
   async function getWritableDirtyPage(pageIndex) {
@@ -246,7 +284,17 @@ export function createHttpCowBlockDevice(options = {}) {
             cacheHits += 1;
           } else {
             cacheMisses += 1;
-            const fetched = await fetchPage(p);
+            if (p === lastMissPageIndex + 1) {
+              seqMissStreak += 1;
+            } else {
+              seqMissStreak = 1;
+            }
+            lastMissPageIndex = p;
+            const raPages =
+              seqMissStreak >= 2 && maxCleanBytes >= pageSize * READAHEAD_MAX_PAGES
+                ? READAHEAD_MAX_PAGES
+                : 1;
+            const fetched = await fetchPage(p, raPages);
             if (closed) {
               throw new Error("HttpCowBlockDevice is closed");
             }

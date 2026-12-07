@@ -192,3 +192,57 @@ test("fex-browser-runner.html wires diskMode === http-cow with HttpCowBlockDevic
   assert.match(html, /\/kernel\/dist\/private-display\/HttpCowBlockDevice\.js/);
   assert.match(html, /createHttpCowBlockDevice/);
 });
+
+test("HttpCowBlockDevice coalesces sequential read-ahead while preserving CoW dirty precedence", async () => {
+  const pageSize = 4096;
+  const numPages = 8;
+  const capacity = pageSize * numPages;
+  const backing = new Uint8Array(capacity);
+  for (let p = 0; p < numPages; p++) {
+    backing.fill(0x20 + p, p * pageSize, (p + 1) * pageSize);
+  }
+  const fetchRequests = [];
+  const dev = createHttpCowBlockDevice({
+    capacity,
+    pageSize,
+    maxCleanBytes: pageSize * 8,
+    fetchChunk: async (offset, length) => {
+      fetchRequests.push([offset, length]);
+      return backing.slice(offset, offset + length);
+    },
+  });
+
+  // Dirty page 4 ahead of time to verify read-ahead stops before dirty pages and preserves CoW data
+  await dev.write(4 * pageSize, new Uint8Array(pageSize).fill(0x99));
+  fetchRequests.length = 0;
+
+  const buf = new Uint8Array(512);
+  // Page 0: single-page fetch (seqMissStreak = 1)
+  await dev.read(0 * pageSize, buf);
+  assert.equal(buf[0], 0x20);
+  // Page 1: triggers read-ahead of pages 1..3 (stops before dirty page 4!)
+  await dev.read(1 * pageSize, buf);
+  assert.equal(buf[0], 0x21);
+  await dev.read(2 * pageSize, buf);
+  assert.equal(buf[0], 0x22);
+  await dev.read(3 * pageSize, buf);
+  assert.equal(buf[0], 0x23);
+  await dev.read(4 * pageSize, buf);
+  assert.equal(buf[0], 0x99);
+  assert.deepEqual(fetchRequests, [
+    [0, pageSize],
+    [pageSize, 3 * pageSize],
+  ]);
+
+  // Continue sequential streaming at pages 5, 6, 7
+  await dev.read(5 * pageSize, buf);
+  assert.equal(buf[0], 0x25);
+  await dev.read(6 * pageSize, buf);
+  assert.equal(buf[0], 0x26);
+  await dev.read(7 * pageSize, buf);
+  assert.equal(buf[0], 0x27);
+  // Page 6 coalesced 6..7 in a single 2-page fetch
+  assert.equal(fetchRequests.length, 4);
+  assert.deepEqual(fetchRequests[3], [6 * pageSize, 2 * pageSize]);
+  await dev.close();
+});
