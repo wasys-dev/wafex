@@ -84,7 +84,7 @@ class D3D9TriangleAutoBuildTests(unittest.TestCase):
             def _fake_write_and_verify(img_path, src_path, dst_path, mode):
                 return {"ext4Path": dst_path, "mode": mode, "size": Path(src_path).stat().st_size}
 
-            for extra_cli, expected_sub in (([], None), (["--app-subsystem", "windows"], "windows")):
+            for extra_cli, expected_sub in (([], None), (["--app-subsystem", "windows"], "gui")):
                 argv_auto = [
                     "prepare-acceptance-variant.py",
                     "--base",

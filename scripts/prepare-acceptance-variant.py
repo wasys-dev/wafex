@@ -1675,7 +1675,8 @@ def main() -> None:
         if args.interactive:
             profile_extra_args.append("--interactive")
         if args.app_subsystem != "console" and args.profile in ("d3d9-triangle", "d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame"):
-            profile_extra_args.extend(["--subsystem", args.app_subsystem])
+            sub_arg = "gui" if (args.profile == "d3d9-triangle" and args.app_subsystem == "windows") else args.app_subsystem
+            profile_extra_args.extend(["--subsystem", sub_arg])
         if (
             args.profile in ("d3d9-triangle", "d3d11-triangle", "d3d11-scene", "d3d9-cube", "d3d11-cube", "d3d11-minigame", "vulkan-readback")
             and (

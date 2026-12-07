@@ -3904,7 +3904,7 @@ test("prepare-acceptance-variant.py --app-subsystem forwards --subsystem to cube
       assert.equal(summary[manifestKey].subsystem, "WINDOWS_GUI");
     }
 
-    // 2. Non-applicable profile records appSubsystem: null
+    // 2. d3d9-triangle forwards --app-subsystem windows as gui; non-applicable profile records appSubsystem: null
     const triDryOut = path.join(tmpDir, "d3d9-tri-dry.ext4");
     const triSummary = JSON.parse(
       execFileSync(
@@ -3913,7 +3913,18 @@ test("prepare-acceptance-variant.py --app-subsystem forwards --subsystem to cube
         { encoding: "utf8" },
       ),
     );
-    assert.equal(triSummary.appSubsystem, null);
+    assert.equal(triSummary.appSubsystem, "windows");
+    assert.equal(triSummary.builtProfileManifest.subsystem, "gui");
+
+    const vkDryOut = path.join(tmpDir, "vk-dry.ext4");
+    const vkSummary = JSON.parse(
+      execFileSync(
+        "python3",
+        [PREPARE_SCRIPT, "--base", baseImg, "--output", vkDryOut, "--profile", "vulkan-readback", "--app-subsystem", "windows", "--dry-run"],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.equal(vkSummary.appSubsystem, null);
 
     // 3. Real build for d3d11-cube and audio-probe produces PE32+ subsystem 2 (WINDOWS_GUI)
     const d11Out = path.join(tmpDir, "d3d11-cube-gui.ext4");
