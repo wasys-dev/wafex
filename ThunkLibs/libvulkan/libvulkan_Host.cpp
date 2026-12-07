@@ -1372,6 +1372,8 @@ static VkResult fexfn_impl_libvulkan_fex_vkQueueSubmit(VkQueue a, uint32_t b, co
           break;
         }
         next_ptr = hdr.pNext;
+      }
+    }
   return ::fex_vkQueueSubmit(a, b, local_subs ? local_subs.get() : nullptr, d);
 }
 
