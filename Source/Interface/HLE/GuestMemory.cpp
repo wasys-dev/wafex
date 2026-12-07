@@ -54,8 +54,11 @@ namespace {
   }
 
   void ClearFault(FEXCore::Core::CpuStateFrame* Frame) noexcept {
-    Frame->SynchronousFaultData = {};
-    Frame->WasmMemoryFaultAddress = 0;
+    if (__builtin_expect(Frame->SynchronousFaultData.FaultToTopAndGeneratedException ||
+                         Frame->WasmMemoryFaultAddress != 0, 0)) {
+      Frame->SynchronousFaultData = {};
+      Frame->WasmMemoryFaultAddress = 0;
+    }
   }
 
   bool IsValidWidth(uint32_t Width, bool Vector) noexcept {

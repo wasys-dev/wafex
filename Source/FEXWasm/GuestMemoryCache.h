@@ -12,7 +12,7 @@ namespace FEXCore::CPU {
 inline constexpr uint64_t WasmMemoryPageShift = 12;
 inline constexpr uint64_t WasmMemoryPageSize = uint64_t {1} << WasmMemoryPageShift;
 inline constexpr uint64_t WasmMemoryPageMask = WasmMemoryPageSize - 1;
-inline constexpr size_t WasmMemoryPageCacheSize = 1024;
+inline constexpr size_t WasmMemoryPageCacheSize = 4096;
 static_assert((WasmMemoryPageCacheSize & (WasmMemoryPageCacheSize - 1)) == 0,
               "WasmMemoryPageCacheSize must be a power of two");
 
@@ -22,42 +22,79 @@ inline std::atomic<uint32_t> GlobalWasmActiveThreadCount {0};
 struct WasmGuestMemoryRWSpinLock {
   static constexpr uint32_t WriterActiveBit = 1u << 31;
   static constexpr uint32_t WriterWaitingBit = 1u << 30;
-  static constexpr uint32_t ReaderCountMask = (1u << 30) - 1;
+  static constexpr size_t NumReaderStripes = 16;
+  static_assert((NumReaderStripes & (NumReaderStripes - 1)) == 0,
+                "NumReaderStripes must be a power of two");
 
-  alignas(64) std::atomic<uint32_t> State {0};
+  struct alignas(64) ReaderStripe {
+    std::atomic<uint32_t> Readers {0};
+  };
 
-  void LockRead() noexcept {
+  alignas(64) std::atomic<uint32_t> WriterState {0};
+  std::array<ReaderStripe, NumReaderStripes> ReaderStripes {};
+
+  static size_t ThreadStripeIndex() noexcept {
+    thread_local uint8_t Anchor = 0;
+    const uintptr_t Addr = reinterpret_cast<uintptr_t>(&Anchor);
+    return static_cast<size_t>((Addr >> 6) ^ (Addr >> 13)) & (NumReaderStripes - 1);
+  }
+
+  size_t LockRead() noexcept {
+    const size_t Stripe = ThreadStripeIndex();
+    LockRead(Stripe);
+    return Stripe;
+  }
+
+  void LockRead(size_t Stripe) noexcept {
     for (;;) {
-      uint32_t Expected = State.load(std::memory_order_relaxed);
-      if ((Expected & (WriterActiveBit | WriterWaitingBit)) == 0) {
-        if (State.compare_exchange_weak(Expected, Expected + 1, std::memory_order_acquire, std::memory_order_relaxed)) {
-          return;
-        }
+      while ((WriterState.load(std::memory_order_acquire) & (WriterActiveBit | WriterWaitingBit)) != 0) {
       }
+      ReaderStripes[Stripe].Readers.fetch_add(1, std::memory_order_seq_cst);
+      if ((WriterState.load(std::memory_order_seq_cst) & (WriterActiveBit | WriterWaitingBit)) == 0) {
+        return;
+      }
+      ReaderStripes[Stripe].Readers.fetch_sub(1, std::memory_order_release);
     }
   }
 
   void UnlockRead() noexcept {
-    State.fetch_sub(1, std::memory_order_release);
+    UnlockRead(ThreadStripeIndex());
+  }
+
+  void UnlockRead(size_t Stripe) noexcept {
+    ReaderStripes[Stripe].Readers.fetch_sub(1, std::memory_order_release);
   }
 
   void LockWrite() noexcept {
     for (;;) {
-      uint32_t Expected = State.load(std::memory_order_relaxed);
+      uint32_t Expected = WriterState.load(std::memory_order_relaxed);
       if ((Expected & WriterActiveBit) == 0) {
-        if ((Expected & ReaderCountMask) == 0) {
-          if (State.compare_exchange_weak(Expected, WriterActiveBit, std::memory_order_acquire, std::memory_order_relaxed)) {
-            return;
-          }
-        } else if ((Expected & WriterWaitingBit) == 0) {
-          State.compare_exchange_weak(Expected, Expected | WriterWaitingBit, std::memory_order_relaxed, std::memory_order_relaxed);
+        if (WriterState.compare_exchange_weak(Expected, WriterActiveBit | WriterWaitingBit,
+                                              std::memory_order_seq_cst, std::memory_order_relaxed)) {
+          break;
         }
+      }
+    }
+    for (size_t i = 0; i < NumReaderStripes; ++i) {
+      while (ReaderStripes[i].Readers.load(std::memory_order_acquire) != 0) {
       }
     }
   }
 
   void UnlockWrite() noexcept {
-    State.fetch_and(~(WriterActiveBit | WriterWaitingBit), std::memory_order_release);
+    WriterState.store(0, std::memory_order_release);
+  }
+
+  bool IsIdle() const noexcept {
+    if (WriterState.load(std::memory_order_acquire) != 0) {
+      return false;
+    }
+    for (size_t i = 0; i < NumReaderStripes; ++i) {
+      if (ReaderStripes[i].Readers.load(std::memory_order_acquire) != 0) {
+        return false;
+      }
+    }
+    return true;
   }
 };
 
@@ -67,18 +104,19 @@ class WasmGuestMemoryReadGuard final {
 public:
   explicit WasmGuestMemoryReadGuard(bool MultiThreaded) noexcept : Locked(MultiThreaded) {
     if (Locked) {
-      GlobalGuestMemoryRWLock.LockRead();
+      Stripe = GlobalGuestMemoryRWLock.LockRead();
     }
   }
   ~WasmGuestMemoryReadGuard() {
     if (Locked) {
-      GlobalGuestMemoryRWLock.UnlockRead();
+      GlobalGuestMemoryRWLock.UnlockRead(Stripe);
     }
   }
   WasmGuestMemoryReadGuard(const WasmGuestMemoryReadGuard&) = delete;
   WasmGuestMemoryReadGuard& operator=(const WasmGuestMemoryReadGuard&) = delete;
 
 private:
+  size_t Stripe {0};
   bool Locked;
 };
 
@@ -113,6 +151,7 @@ struct WasmMemoryPageCache {
   uint64_t MicroTlbHits {};
   WasmMemoryPageCacheEntry LastEntry0 {};
   WasmMemoryPageCacheEntry LastEntry1 {};
+  WasmMemoryPageCacheEntry LastEntry2 {};
   std::array<WasmMemoryPageCacheEntry, WasmMemoryPageCacheSize> Entries {};
 
   static constexpr size_t Index(uint64_t GuestPage) noexcept {
@@ -123,6 +162,7 @@ struct WasmMemoryPageCache {
     Entries.fill({});
     LastEntry0 = {};
     LastEntry1 = {};
+    LastEntry2 = {};
     LocalEpoch = 0;
     BoundIdentity = 0;
     MicroTlbHits = 0;
@@ -134,6 +174,7 @@ struct WasmMemoryPageCache {
       Entries.fill({});
       LastEntry0 = {};
       LastEntry1 = {};
+      LastEntry2 = {};
       LocalEpoch = Epoch;
       BoundIdentity = Identity;
       return;
@@ -141,6 +182,7 @@ struct WasmMemoryPageCache {
     if (LocalEpoch != Epoch) {
       LastEntry0 = {};
       LastEntry1 = {};
+      LastEntry2 = {};
       LocalEpoch = Epoch;
     }
   }
@@ -167,9 +209,19 @@ struct WasmMemoryPageCache {
       std::swap(LastEntry0, LastEntry1);
       return LastEntry0.HostPage + PageOffset;
     }
+    if (LastEntry2.GuestPage == GuestPage &&
+        (LastEntry2.Perms & RequiredPerm) == RequiredPerm) {
+      ++MicroTlbHits;
+      const auto Hit = LastEntry2;
+      LastEntry2 = LastEntry1;
+      LastEntry1 = LastEntry0;
+      LastEntry0 = Hit;
+      return LastEntry0.HostPage + PageOffset;
+    }
     const auto& Entry = Entries[Index(GuestPage)];
     if (Entry.EntryEpoch == static_cast<uint32_t>(LocalEpoch) &&
         Entry.GuestPage == GuestPage && (Entry.Perms & RequiredPerm) == RequiredPerm) {
+      LastEntry2 = LastEntry1;
       LastEntry1 = LastEntry0;
       LastEntry0 = Entry;
       return Entry.HostPage + PageOffset;
@@ -186,7 +238,12 @@ struct WasmMemoryPageCache {
     const WasmMemoryPageCacheEntry Entry {GuestPage, HostPage, Perms, static_cast<uint32_t>(Epoch)};
     Entries[Index(GuestPage)] = Entry;
     if (LastEntry0.GuestPage != GuestPage) {
-      LastEntry1 = LastEntry0;
+      if (LastEntry1.GuestPage == GuestPage) {
+        LastEntry1 = LastEntry0;
+      } else {
+        LastEntry2 = LastEntry1;
+        LastEntry1 = LastEntry0;
+      }
     }
     LastEntry0 = Entry;
   }

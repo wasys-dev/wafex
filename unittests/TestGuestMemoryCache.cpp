@@ -58,8 +58,8 @@ int main() {
   FEXWasmBumpGuestMemoryEpoch();
   assert(Cache.Lookup(GuestPage + 0x20, 16, 2, Id2, GlobalGuestMemoryEpoch.load(), 1) == 0);
 
-  // Verify 1024-entry cache size.
-  static_assert(WasmMemoryPageCacheSize == 1024);
+  // Verify 4096-entry cache size.
+  static_assert(WasmMemoryPageCacheSize == 4096);
 
   // Multi-threaded concurrency stress test: 4 reader threads + 1 writer thread.
   GlobalWasmActiveThreadCount.store(5, std::memory_order_release);
@@ -108,7 +108,63 @@ int main() {
   }
   assert(TotalHits.load() > 0);
   assert(StaleHits.load() == 0);
-  assert(GlobalGuestMemoryRWLock.State.load() == 0);
+  assert(GlobalGuestMemoryRWLock.IsIdle());
+
+  // 3-entry micro-TLB: alternating 3 hot pages should hit in micro-TLB without falling back to Entries.
+  Cache.Clear();
+  const uint64_t P1 = 0x50000;
+  const uint64_t P2 = 0x60000;
+  const uint64_t P3 = 0x70000;
+  Cache.Insert(P1, 0xA0000, 1, Id1, 1);
+  Cache.Insert(P2, 0xB0000, 1, Id1, 1);
+  Cache.Insert(P3, 0xC0000, 1, Id1, 1);
+  const uint64_t Before3WayHits = Cache.MicroTlbHits;
+  assert(Cache.Lookup(P1 + 0x10, 4, 1, Id1, 1) == 0xA0010);
+  assert(Cache.Lookup(P2 + 0x20, 4, 1, Id1, 1) == 0xB0020);
+  assert(Cache.Lookup(P3 + 0x30, 4, 1, Id1, 1) == 0xC0030);
+  assert(Cache.MicroTlbHits == Before3WayHits + 3);
+
+  // Striped RWSpinLock stress test: 4 concurrent readers + 2 concurrent writers.
+  {
+    std::atomic<bool> StopStress {false};
+    std::atomic<uint64_t> SharedSeq {0};
+    std::atomic<uint64_t> Violations {0};
+    std::vector<std::thread> StressThreads;
+    for (int t = 0; t < 4; ++t) {
+      StressThreads.emplace_back([&]() {
+        while (!StopStress.load(std::memory_order_relaxed)) {
+          WasmGuestMemoryReadGuard Guard(true);
+          const uint64_t V1 = SharedSeq.load(std::memory_order_relaxed);
+          if ((V1 & 1ULL) != 0) {
+            Violations.fetch_add(1, std::memory_order_relaxed);
+          }
+          const uint64_t V2 = SharedSeq.load(std::memory_order_relaxed);
+          if (V1 != V2) {
+            Violations.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
+      });
+    }
+    for (int w = 0; w < 2; ++w) {
+      StressThreads.emplace_back([&]() {
+        for (int iter = 0; iter < 500; ++iter) {
+          GlobalGuestMemoryRWLock.LockWrite();
+          SharedSeq.fetch_add(1, std::memory_order_relaxed);
+          SharedSeq.fetch_add(1, std::memory_order_relaxed);
+          GlobalGuestMemoryRWLock.UnlockWrite();
+        }
+      });
+    }
+    // Wait for writers (last 2 threads), then stop readers.
+    StressThreads[4].join();
+    StressThreads[5].join();
+    StopStress.store(true, std::memory_order_release);
+    for (int t = 0; t < 4; ++t) {
+      StressThreads[t].join();
+    }
+    assert(Violations.load() == 0);
+    assert(GlobalGuestMemoryRWLock.IsIdle());
+  }
 
   // Micro-TLB hit verification and micro-benchmark for repeated same-page & alternating 2-page accesses.
   Cache.Clear();
