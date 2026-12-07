@@ -733,6 +733,46 @@ function benchAudioPcmRingThroughput() {
   };
 }
 
+function benchAudioPcmRingWrapThroughput() {
+  const memory = new WebAssembly.Memory({ initial: 4 });
+  const ringOffset = 4096;
+  const capacityBytes = 8192;
+  const chunkBytes = 3072; // non-divisor of 8192 -> frequent wraparound
+  let totalSamples = 0;
+  const audio = createAudioImports({
+    memory,
+    onPcmChunk: (chunk) => {
+      totalSamples += chunk.samples.length;
+    },
+  });
+  const api = audio.imports.fex_audio_v1;
+  const handle = api.stream_open(48000, 2, FexAudioFormat.S16LE, BigInt(ringOffset), capacityBytes);
+  const hdr = new DataView(memory.buffer, ringOffset, 32);
+  const ringData = new Int16Array(memory.buffer, ringOffset + 32, capacityBytes / 2);
+  for (let i = 0; i < ringData.length; i++) {
+    ringData[i] = (i & 0x3fff) - 8192;
+  }
+  const iterations = 1000;
+  let writePos = 0;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    writePos = (writePos + chunkBytes) >>> 0;
+    hdr.setUint32(0, writePos, true);
+    api.stream_write_notify(handle, chunkBytes);
+  }
+  const durationMs = Math.max(0.001, performance.now() - t0);
+  audio.retire();
+  const totalMiB = (iterations * chunkBytes) / (1024 * 1024);
+  return {
+    metric: "audio_pcm_ring_wrap_throughput",
+    unit: "MiB/s",
+    value: totalMiB / (durationMs / 1000),
+    iterations,
+    durationMs,
+    details: { chunkBytes, capacityBytes, totalSamples },
+  };
+}
+
 async function benchPersistentCodeCacheSabHydrate() {
   const rowCount = 2000;
   const abiKey = "bench-abi-v1";
@@ -842,6 +882,7 @@ async function main() {
     display_swizzle_throughput: await sampleMedian(benchDisplaySwizzleThroughput, args.samples),
     gpu_submit_batch_latency: await sampleMedian(benchGpuSubmitBatchLatency, args.samples),
     audio_pcm_ring_throughput: await sampleMedian(benchAudioPcmRingThroughput, args.samples),
+    audio_pcm_ring_wrap_throughput: await sampleMedian(benchAudioPcmRingWrapThroughput, args.samples),
     persistent_code_cache_sab_hydrate: await sampleMedian(benchPersistentCodeCacheSabHydrate, args.samples),
     software_rasterizer_throughput: await sampleMedian(benchSoftwareRasterizerThroughput, args.samples),
   };
