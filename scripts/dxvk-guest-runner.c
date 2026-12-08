@@ -346,7 +346,11 @@ static int read_trimmed_file(const char* path, char* buf, size_t buf_sz) {
   return buf[0] != '\0';
 }
 
-static void apply_custom_env_file(const char* path) {
+static int is_standard_locale_env_name(const char* name) {
+  return strcmp(name, "LANG") == 0 || strcmp(name, "LANGUAGE") == 0 || strncmp(name, "LC_", 3) == 0;
+}
+
+static void apply_custom_env_file(const char* path, int locale_only) {
   FILE* fp = fopen(path, "r");
   if (!fp) return;
   char line[2048];
@@ -359,7 +363,9 @@ static void apply_custom_env_file(const char* path) {
     char* eq = strchr(line, '=');
     if (!eq || eq == line) continue;
     *eq = '\0';
-    setenv(line, eq + 1, 1);
+    if (!locale_only || is_standard_locale_env_name(line)) {
+      setenv(line, eq + 1, 1);
+    }
   }
   fclose(fp);
 }
@@ -1452,6 +1458,10 @@ int main(void) {
   setenv("WINELOADER", access("/usr/lib/wine/wine64", X_OK) == 0 ? "/usr/lib/wine/wine64" : "/usr/bin/wine64", 0);
   setenv("FEX_USE_WASM64_WINESERVER", "0", 1);
   setenv("FEX_WL_DEBUG", debug_mode ? "1" : "0", 1);
+  if (strcmp(profile->name, "custom-app") == 0) {
+    /* Wine services and explorer need the same locale before their first launch. */
+    apply_custom_env_file("/etc/dxvk-runner-custom-env", 1);
+  }
 
   int xw_pipe[2];
   if (pipe2(xw_pipe, O_NONBLOCK) != 0) {
@@ -2093,7 +2103,7 @@ int main(void) {
     setenv("DXVK_CONFIG_FILE", "/etc/dxvk.conf", 0);
     setenv("WINEDEBUG", debug_mode ? "err+all,warn+vulkan" : "-all", 1);
     if (strcmp(profile->name, "custom-app") == 0) {
-      apply_custom_env_file("/etc/dxvk-runner-custom-env");
+      apply_custom_env_file("/etc/dxvk-runner-custom-env", 0);
     }
     const char* eff_winedebug = getenv("WINEDEBUG");
     const int has_eff_winedebug = (eff_winedebug && *eff_winedebug && strcmp(eff_winedebug, "-all") != 0);
