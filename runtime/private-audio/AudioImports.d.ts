@@ -82,6 +82,12 @@ export interface AudioImportsStats {
   queuedFrames?: number;
   underruns?: number;
   underrunFrames?: number;
+  pcmChunksReceived?: number;
+  pcmFramesReceived?: number;
+  framesRendered?: number;
+  workletNonSilentFrames?: number;
+  framesDropped?: number;
+  audioContextState?: string;
 }
 
 export function createAudioImports(options: {

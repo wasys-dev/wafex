@@ -534,7 +534,12 @@ function setupDisplayBridge(
   const seenWindowHandles = new Set();
   const audioPlayer =
     typeof createWebAudioPlayer === "function" ? createWebAudioPlayer() : null;
+  const resumeAudioOnGesture = (event) => {
+    if (event.isTrusted) void audioPlayer.resume?.();
+  };
   if (audioPlayer) {
+    window.addEventListener("pointerdown", resumeAudioOnGesture);
+    window.addEventListener("keydown", resumeAudioOnGesture);
     const audioDiag = {
       openCalls: 0,
       openFail: 0,
@@ -838,6 +843,8 @@ function setupDisplayBridge(
       seenWindowHandles.clear();
     }
     if (final && audioPlayer) {
+      window.removeEventListener("pointerdown", resumeAudioOnGesture);
+      window.removeEventListener("keydown", resumeAudioOnGesture);
       try {
         audioPlayer.close?.();
       } catch {}

@@ -2,15 +2,23 @@
 // Queued-frame delay tracking, underrun accounting, and clean stop-drain reset
 // adapted from MIT-licensed pithings/unkernel (js/core/sound-ring.ts); see THIRD_PARTY_NOTICES.md.
 
+// Keep only a bounded recent window when the context/worklet cannot consume PCM.
+const MAX_PENDING_WORKLET_CHUNKS = 64;
+
 const WORKLET_PROCESSOR_SOURCE = `
 class FexPcmWorkletProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.queue = [];
     this.queueChannels = [];
+    this.queueSampleRates = [];
     this.queueHandles = [];
     this.queueHead = 0;
+    this.maxQueuedChunks = 64; // Keep in sync with the host-side pending queue limit.
+    // Fractional source-frame position for the current chunk. Remainders are
+    // kept by stream handle so adjacent chunks resample continuously.
     this.readIndex = 0;
+    this.streamPhase = new Map();
     this.paused = false;
     this.pausedHandles = new Set();
     this.queuedFrames = 0;
@@ -19,16 +27,33 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
     this.hasReceivedPcm = false;
     this.inUnderrun = false;
     this.processCalls = 0;
+    this.renderedFrames = 0;
+    this.nonSilentFrames = 0;
+    this.droppedFrames = 0;
+    this.receivedChunks = 0;
+    this.receivedFrames = 0;
     this.statsMsg = {
       type: "stats",
       queuedFrames: 0,
+      queuedChunks: 0,
       underruns: 0,
       underrunFrames: 0,
+      renderedFrames: 0,
+      nonSilentFrames: 0,
+      droppedFrames: 0,
+      receivedChunks: 0,
+      receivedFrames: 0,
     };
     const postStats = () => {
       this.statsMsg.queuedFrames = this.queuedFrames;
+      this.statsMsg.queuedChunks = this.queue.length - this.queueHead;
       this.statsMsg.underruns = this.underruns;
       this.statsMsg.underrunFrames = this.underrunFrames;
+      this.statsMsg.renderedFrames = this.renderedFrames;
+      this.statsMsg.nonSilentFrames = this.nonSilentFrames;
+      this.statsMsg.droppedFrames = this.droppedFrames;
+      this.statsMsg.receivedChunks = this.receivedChunks;
+      this.statsMsg.receivedFrames = this.receivedFrames;
       this.port.postMessage?.(this.statsMsg);
     };
     this.postStats = postStats;
@@ -38,10 +63,21 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
       if (msg.type === "pcm" && msg.samples) {
         const ch = msg.channels > 0 ? (msg.channels | 0) : 2;
         const frames = ch === 2 ? (msg.samples.length >>> 1) : ch === 1 ? msg.samples.length : Math.floor(msg.samples.length / ch);
+        if (frames <= 0) return;
+        this.receivedChunks += 1;
+        this.receivedFrames += frames;
+        while (this.queue.length - this.queueHead >= this.maxQueuedChunks) {
+          this.dropHeadChunk();
+        }
+        const wasEmpty = this.queueHead >= this.queue.length;
         this.queue.push(msg.samples);
         this.queueChannels.push(ch);
+        this.queueSampleRates.push(msg.sampleRate > 0 ? msg.sampleRate : (globalThis.sampleRate || 48000));
         this.queueHandles.push(msg.handle ?? 0);
         this.queuedFrames += frames;
+        if (wasEmpty) {
+          this.readIndex = this.streamPhase.get(msg.handle ?? 0) || 0;
+        }
         this.hasReceivedPcm = true;
         this.inUnderrun = false;
       } else if (msg.type === "pause") {
@@ -49,49 +85,29 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
           this.paused = Boolean(msg.paused);
         } else if (msg.paused) {
           this.pausedHandles.add(msg.handle);
+          this.dropHandleQueue(msg.handle);
         } else {
           this.pausedHandles.delete(msg.handle);
         }
         this.inUnderrun = false;
+        this.postStats();
       } else if (msg.type === "clear") {
         if (msg.handle === undefined) {
+          this.droppedFrames += this.queuedFrames;
           this.queue.length = 0;
           this.queueChannels.length = 0;
+          this.queueSampleRates.length = 0;
           this.queueHandles.length = 0;
           this.queueHead = 0;
           this.readIndex = 0;
+          this.streamPhase.clear();
           this.queuedFrames = 0;
           this.pausedHandles.clear();
           this.hasReceivedPcm = false;
         } else {
           const targetHandle = msg.handle;
           this.pausedHandles.delete(targetHandle);
-          if (this.queueHead < this.queueHandles.length && this.queueHandles[this.queueHead] === targetHandle) {
-            this.readIndex = 0;
-          }
-          let writeIdx = 0;
-          let remainingFrames = 0;
-          for (let i = this.queueHead; i < this.queue.length; i += 1) {
-            if (this.queueHandles[i] === targetHandle) continue;
-            const s = this.queue[i];
-            const c = this.queueChannels[i] || 2;
-            const h = this.queueHandles[i];
-            this.queue[writeIdx] = s;
-            this.queueChannels[writeIdx] = c;
-            this.queueHandles[writeIdx] = h;
-            const totalSamples = writeIdx === 0 && i === this.queueHead ? (s.length - this.readIndex) : s.length;
-            remainingFrames += c === 2 ? (totalSamples >>> 1) : c === 1 ? totalSamples : Math.floor(totalSamples / c);
-            writeIdx += 1;
-          }
-          this.queue.length = writeIdx;
-          this.queueChannels.length = writeIdx;
-          this.queueHandles.length = writeIdx;
-          this.queueHead = 0;
-          this.queuedFrames = remainingFrames;
-          if (writeIdx === 0) {
-            this.readIndex = 0;
-            this.hasReceivedPcm = false;
-          }
+          this.dropHandleQueue(targetHandle);
         }
         this.inUnderrun = false;
         this.postStats();
@@ -100,11 +116,109 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
       }
     };
   }
+  compactQueue() {
+    if (this.queueHead < 32 || this.queueHead * 2 < this.queue.length) return;
+    const rem = this.queue.length - this.queueHead;
+    this.queue.copyWithin(0, this.queueHead);
+    this.queueChannels.copyWithin(0, this.queueHead);
+    this.queueSampleRates.copyWithin(0, this.queueHead);
+    this.queueHandles.copyWithin(0, this.queueHead);
+    this.queue.length = rem;
+    this.queueChannels.length = rem;
+    this.queueSampleRates.length = rem;
+    this.queueHandles.length = rem;
+    this.queueHead = 0;
+  }
+  dropHeadChunk() {
+    if (this.queueHead >= this.queue.length) return;
+    const chunk = this.queue[this.queueHead];
+    const channels = this.queueChannels[this.queueHead] || 2;
+    const frames = Math.floor(chunk.length / channels);
+    const handle = this.queueHandles[this.queueHead];
+    const consumed = Math.floor(this.readIndex);
+    const remaining = Math.max(0, frames - Math.min(frames, consumed));
+    this.queuedFrames = Math.max(0, this.queuedFrames - remaining);
+    this.droppedFrames += remaining;
+    this.streamPhase.delete(handle);
+    this.queue[this.queueHead] = null;
+    this.queueHead += 1;
+    if (this.queueHead >= this.queue.length) {
+      this.queue.length = 0;
+      this.queueChannels.length = 0;
+      this.queueSampleRates.length = 0;
+      this.queueHandles.length = 0;
+      this.queueHead = 0;
+      this.readIndex = 0;
+    } else {
+      this.readIndex = this.streamPhase.get(this.queueHandles[this.queueHead]) || 0;
+      this.compactQueue();
+    }
+  }
+  dropHandleQueue(handle) {
+    const currentHandle = this.queueHead < this.queue.length ? this.queueHandles[this.queueHead] : undefined;
+    this.streamPhase.delete(handle);
+    let writeIdx = 0;
+    let remainingFrames = 0;
+    let droppedFrames = 0;
+    for (let i = this.queueHead; i < this.queue.length; i += 1) {
+      const chunk = this.queue[i];
+      const channels = this.queueChannels[i] || 2;
+      const frames = Math.floor(chunk.length / channels);
+      const consumed = i === this.queueHead ? Math.floor(this.readIndex) : 0;
+      const remaining = Math.max(0, frames - Math.min(frames, consumed));
+      if (this.queueHandles[i] === handle) {
+        droppedFrames += remaining;
+        continue;
+      }
+      this.queue[writeIdx] = chunk;
+      this.queueChannels[writeIdx] = channels;
+      this.queueSampleRates[writeIdx] = this.queueSampleRates[i];
+      this.queueHandles[writeIdx] = this.queueHandles[i];
+      remainingFrames += remaining;
+      writeIdx += 1;
+    }
+    this.queue.length = writeIdx;
+    this.queueChannels.length = writeIdx;
+    this.queueSampleRates.length = writeIdx;
+    this.queueHandles.length = writeIdx;
+    this.queueHead = 0;
+    this.queuedFrames = remainingFrames;
+    this.droppedFrames += droppedFrames;
+    if (writeIdx === 0) {
+      this.readIndex = 0;
+      this.hasReceivedPcm = false;
+    } else if (currentHandle === handle) {
+      this.readIndex = this.streamPhase.get(this.queueHandles[0]) || 0;
+    }
+  }
+  advanceChunk(handle, phase) {
+    this.streamPhase.set(handle, phase);
+    this.queue[this.queueHead] = null;
+    this.queueHead += 1;
+    if (this.queueHead >= this.queue.length) {
+      this.queue.length = 0;
+      this.queueChannels.length = 0;
+      this.queueSampleRates.length = 0;
+      this.queueHandles.length = 0;
+      this.queueHead = 0;
+      this.readIndex = 0;
+      return;
+    }
+    const nextHandle = this.queueHandles[this.queueHead];
+    if (nextHandle === handle) {
+      this.readIndex = phase;
+      this.streamPhase.delete(handle);
+    } else {
+      this.readIndex = this.streamPhase.get(nextHandle) || 0;
+    }
+    this.compactQueue();
+  }
   process(inputs, outputs) {
     const out = outputs[0];
     if (!out || out.length === 0) return true;
     const chCount = out.length;
     const frameCount = out[0].length;
+    const outputRate = globalThis.sampleRate || 48000;
     if (
       this.paused ||
       (this.pausedHandles.size > 0 &&
@@ -119,39 +233,55 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
     for (let f = 0; f < frameCount; f += 1) {
       let sampleL = 0;
       let sampleR = 0;
-      if (this.queueHead < this.queue.length) {
-        this.inUnderrun = false;
+      let hasPcm = false;
+      while (this.queueHead < this.queue.length) {
         const cur = this.queue[this.queueHead];
         const srcCh = this.queueChannels[this.queueHead] || 2;
-        if (srcCh === 1) {
-          sampleL = cur[this.readIndex] || 0;
-          sampleR = sampleL;
-          this.readIndex += 1;
-        } else {
-          sampleL = cur[this.readIndex] || 0;
-          sampleR = cur[this.readIndex + 1] !== undefined ? cur[this.readIndex + 1] : sampleL;
-          this.readIndex += srcCh;
+        const srcFrames = Math.floor(cur.length / srcCh);
+        const handle = this.queueHandles[this.queueHead];
+        if (this.readIndex >= srcFrames) {
+          this.queuedFrames = Math.max(0, this.queuedFrames - srcFrames);
+          const phase = this.readIndex - srcFrames;
+          this.advanceChunk(handle, phase);
+          if (this.queueHead === 0 && this.queue.length === 0) break;
+          continue;
         }
-        if (this.queuedFrames > 0) this.queuedFrames -= 1;
-        if (this.readIndex >= cur.length) {
-          this.queue[this.queueHead] = null;
-          this.queueHead += 1;
-          this.readIndex = 0;
-          if (this.queueHead >= this.queue.length) {
-            this.queue.length = 0;
-            this.queueChannels.length = 0;
-            this.queueHandles.length = 0;
-            this.queueHead = 0;
-          } else if (this.queueHead >= 32 && this.queueHead * 2 >= this.queue.length) {
-            const rem = this.queue.length - this.queueHead;
-            this.queue.copyWithin(0, this.queueHead);
-            this.queueChannels.copyWithin(0, this.queueHead);
-            this.queueHandles.copyWithin(0, this.queueHead);
-            this.queue.length = rem;
-            this.queueChannels.length = rem;
-            this.queueHandles.length = rem;
-            this.queueHead = 0;
-          }
+
+        const frame0 = Math.floor(this.readIndex);
+        const fraction = this.readIndex - frame0;
+        const frame1 = Math.min(frame0 + 1, srcFrames - 1);
+        const sample0 = frame0 * srcCh;
+        let sample1 = frame1 * srcCh;
+        let nextSamples = cur;
+        if (frame0 + 1 >= srcFrames && this.queueHead + 1 < this.queue.length &&
+            this.queueHandles[this.queueHead + 1] === handle &&
+            this.queueChannels[this.queueHead + 1] === srcCh) {
+          nextSamples = this.queue[this.queueHead + 1];
+          sample1 = 0;
+        }
+        const left0 = cur[sample0] || 0;
+        const right0 = srcCh === 1 ? left0 : (cur[sample0 + 1] || 0);
+        const left1 = nextSamples[sample1] || 0;
+        const right1 = srcCh === 1 ? left1 : (nextSamples[sample1 + 1] || 0);
+        sampleL = left0 + (left1 - left0) * fraction;
+        sampleR = right0 + (right1 - right0) * fraction;
+        const oldWholeFrame = Math.floor(this.readIndex);
+        this.readIndex += (this.queueSampleRates[this.queueHead] || outputRate) / outputRate;
+        const newWholeFrame = Math.min(srcFrames, Math.floor(this.readIndex));
+        if (newWholeFrame > oldWholeFrame) {
+          this.queuedFrames = Math.max(0, this.queuedFrames - (newWholeFrame - oldWholeFrame));
+        }
+        this.inUnderrun = false;
+        hasPcm = true;
+        if (this.readIndex >= srcFrames) {
+          this.advanceChunk(handle, this.readIndex - srcFrames);
+        }
+        break;
+      }
+      if (hasPcm) {
+        this.renderedFrames += 1;
+        if ((Number.isFinite(sampleL) && sampleL !== 0) || (Number.isFinite(sampleR) && sampleR !== 0)) {
+          this.nonSilentFrames += 1;
         }
       } else if (this.hasReceivedPcm) {
         if (!this.inUnderrun) {
@@ -205,7 +335,6 @@ export function createWebAudioPlayer(options = {}) {
   let workletBlobUrl = null;
   let backend = "headless";
   let nextStartTime = 0;
-  const MAX_PENDING_WORKLET_CHUNKS = 64;
   const pendingWorkletChunks = [];
 
   if (typeof Ctor === "function") {
@@ -242,40 +371,27 @@ export function createWebAudioPlayer(options = {}) {
               workletNode.port.onmessage = (ev) => {
                 const msg = ev?.data;
                 if (!msg || msg.type !== "stats") return;
-                if (typeof msg.queuedFrames === "number") workletQueuedFrames = Math.max(0, msg.queuedFrames | 0);
-                if (typeof msg.underruns === "number") workletUnderruns = Math.max(0, msg.underruns | 0);
-                if (typeof msg.underrunFrames === "number") workletUnderrunFrames = Math.max(0, msg.underrunFrames | 0);
+                if (typeof msg.queuedFrames === "number") workletReportedQueuedFrames = Math.max(0, Math.floor(msg.queuedFrames));
+                if (typeof msg.queuedChunks === "number") workletReportedQueuedChunks = Math.max(0, Math.floor(msg.queuedChunks));
+                if (typeof msg.receivedFrames === "number") workletReceivedFrames = Math.max(workletReceivedFrames, Math.floor(msg.receivedFrames));
+                if (typeof msg.receivedChunks === "number") workletReceivedChunks = Math.max(workletReceivedChunks, Math.floor(msg.receivedChunks));
+                if (typeof msg.underruns === "number") workletUnderruns = Math.max(0, Math.floor(msg.underruns));
+                if (typeof msg.underrunFrames === "number") workletUnderrunFrames = Math.max(0, Math.floor(msg.underrunFrames));
+                if (typeof msg.renderedFrames === "number") workletRenderedFrames = Math.max(0, Math.floor(msg.renderedFrames));
+                if (typeof msg.nonSilentFrames === "number") workletNonSilentFrames = Math.max(0, Math.floor(msg.nonSilentFrames));
+                if (typeof msg.droppedFrames === "number") workletDroppedFrames = Math.max(0, Math.floor(msg.droppedFrames));
+                if (isAudioContextRunning()) flushPendingChunks();
               };
             }
             workletReady = true;
-            for (let i = 0; i < pendingWorkletChunks.length; i += 1) {
-              const c = pendingWorkletChunks[i];
-              const s = streams.get(c.handle);
-              if (!s || s.paused) continue;
-              postWorkletPcm(c.handle, c.sampleRate, c.channels, c.samples);
-              framesPlayed += c.frames;
-              s.framesPlayed += c.frames;
-              workletQueuedFrames += c.frames;
-            }
-            pendingWorkletChunks.length = 0;
-            pendingWorkletFrames = 0;
+            flushPendingChunks();
           })
           .catch(() => {
             if (!closed) {
               backend = ctx && typeof ctx.createBuffer === "function" ? "buffersource" : "headless";
-              if (backend === "buffersource" && ctx && ctx.state !== "closed") {
-                for (let i = 0; i < pendingWorkletChunks.length; i += 1) {
-                  const c = pendingWorkletChunks[i];
-                  const s = streams.get(c.handle);
-                  if (!s || s.paused) continue;
-                  scheduleBufferSource(c.samples, c.sampleRate, c.channels, c.frames);
-                  framesPlayed += c.frames;
-                  s.framesPlayed += c.frames;
-                }
-              }
+              if (backend === "headless") dropPendingChunks();
+              else flushPendingChunks();
             }
-            pendingWorkletChunks.length = 0;
-            pendingWorkletFrames = 0;
           })
           .finally(() => {
             if (workletBlobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
@@ -303,19 +419,111 @@ export function createWebAudioPlayer(options = {}) {
   let framesEnqueued = 0;
   let framesPlayed = 0;
   let pendingWorkletFrames = 0;
-  let workletQueuedFrames = 0;
+  let workletReportedQueuedFrames = 0;
+  let workletSubmittedFrames = 0;
+  let workletReceivedFrames = 0;
+  let workletReportedQueuedChunks = 0;
+  let workletSubmittedChunks = 0;
+  let workletReceivedChunks = 0;
   let workletUnderruns = 0;
   let workletUnderrunFrames = 0;
+  let workletRenderedFrames = 0;
+  let workletNonSilentFrames = 0;
+  let workletDroppedFrames = 0;
+  let framesDropped = 0;
+  let framesRendered = 0;
+  const bufferSources = new Map();
   let lastSampleRate = 48000;
   let peakRms = 0;
   let lastRms = 0;
   let closed = false;
   let resumePromise = null;
+  let backgroundResumeAttempted = false;
+  let lastContextState = ctx ? ctx.state : undefined;
+  let contextStateHandler = null;
 
   function emitState(ev) {
     if (typeof onStateChange === "function") {
-      onStateChange(ev);
+      try {
+        onStateChange(ev);
+      } catch {
+        // Telemetry/listener failures must not interrupt PCM delivery or teardown.
+      }
     }
+  }
+
+  function isAudioContextRunning(targetCtx = ctx) {
+    return Boolean(targetCtx) && (targetCtx.state === undefined || targetCtx.state === "running");
+  }
+
+  function getWorkletQueuedFrames() {
+    return workletReportedQueuedFrames + Math.max(0, workletSubmittedFrames - workletReceivedFrames);
+  }
+
+  function getWorkletQueuedChunks() {
+    return workletReportedQueuedChunks + Math.max(0, workletSubmittedChunks - workletReceivedChunks);
+  }
+
+  function resetWorkletQueueEstimate() {
+    workletReportedQueuedFrames = 0;
+    workletReportedQueuedChunks = 0;
+    workletReceivedFrames = workletSubmittedFrames;
+    workletReceivedChunks = workletSubmittedChunks;
+  }
+
+  if (ctx && typeof ctx.addEventListener === "function") {
+    contextStateHandler = () => {
+      const wasNotRunning = lastContextState !== "running";
+      lastContextState = ctx ? ctx.state : "closed";
+      if (isAudioContextRunning()) {
+        backgroundResumeAttempted = false;
+        flushPendingChunks(wasNotRunning);
+      } else if (ctx && ctx.state === "suspended") {
+        backgroundResumeAttempted = false;
+      }
+      emitState({ type: "contextstate", state: ctx ? ctx.state : "closed", backend });
+    };
+    ctx.addEventListener("statechange", contextStateHandler);
+  }
+
+  function resume() {
+    if (closed || !ctx || typeof ctx.resume !== "function") return Promise.resolve(false);
+    if (isAudioContextRunning()) {
+      flushPendingChunks();
+      return Promise.resolve(true);
+    }
+
+    backgroundResumeAttempted = true;
+    const targetCtx = ctx;
+    let pending;
+    try {
+      // Call resume before returning so callers can invoke this synchronously
+      // from a browser user-activation handler. This explicit entrypoint also
+      // retries even if a background resume request is still pending.
+      pending = Promise.resolve(targetCtx.resume())
+        .then(() => {
+          const running = targetCtx === ctx && isAudioContextRunning(targetCtx);
+          if (running) {
+            lastContextState = targetCtx.state;
+            backgroundResumeAttempted = false;
+            flushPendingChunks(true);
+          }
+          return running;
+        })
+        .catch(() => false)
+        .finally(() => {
+          if (resumePromise === pending) resumePromise = null;
+        });
+    } catch {
+      return Promise.resolve(false);
+    }
+    resumePromise = pending;
+    return resumePromise;
+  }
+
+  function resumeInBackground() {
+    if (!ctx || ctx.state !== "suspended" || resumePromise || backgroundResumeAttempted) return;
+    void resume();
   }
 
   function ensureStream(handle, sampleRate, channels) {
@@ -345,9 +553,51 @@ export function createWebAudioPlayer(options = {}) {
     return s;
   }
 
-  function scheduleBufferSource(samples, sampleRate, channels, frames) {
+  function removeBufferSource(record) {
+    if (record.removed) return;
+    record.removed = true;
+    const sources = bufferSources.get(record.handle);
+    if (sources) {
+      sources.delete(record);
+      if (sources.size === 0) bufferSources.delete(record.handle);
+    }
+    try {
+      record.source.onended = null;
+      record.source.disconnect();
+    } catch {
+      // Source may already have been disconnected by the browser.
+    }
+  }
+
+  function stopBufferSources(handle) {
+    const sources = bufferSources.get(handle);
+    if (!sources) return;
+    for (const record of Array.from(sources)) {
+      record.cancelled = true;
+      const now = ctx && typeof ctx.currentTime === "number" ? ctx.currentTime : record.startAt;
+      framesDropped += Math.ceil(Math.max(0, Math.min(record.frames, (record.endAt - now) * record.sampleRate)));
+      try {
+        record.source.stop();
+      } catch {
+        // An ended or not-yet-started source may reject stop().
+      }
+      removeBufferSource(record);
+    }
+    rebaseBufferSourceClock();
+  }
+
+  function rebaseBufferSourceClock() {
+    const now = ctx && typeof ctx.currentTime === "number" ? ctx.currentTime : 0;
+    let tailTime = now;
+    for (const sources of bufferSources.values()) {
+      for (const record of sources) tailTime = Math.max(tailTime, record.endAt);
+    }
+    nextStartTime = tailTime;
+  }
+
+  function scheduleBufferSource(handle, samples, sampleRate, channels, frames) {
     if (!ctx || typeof ctx.createBuffer !== "function") {
-      return;
+      return false;
     }
     const buf = ctx.createBuffer(channels, frames, sampleRate);
     if (channels === 1) {
@@ -381,22 +631,130 @@ export function createWebAudioPlayer(options = {}) {
     }
     const now = typeof ctx.currentTime === "number" ? ctx.currentTime : 0;
     const startAt = Math.max(now, nextStartTime);
-    src.start(startAt);
-    nextStartTime = startAt + frames / sampleRate;
+    const record = {
+      handle,
+      source: src,
+      frames,
+      sampleRate,
+      startAt,
+      endAt: startAt + frames / sampleRate,
+      cancelled: false,
+      removed: false,
+    };
+    let sources = bufferSources.get(handle);
+    if (!sources) {
+      sources = new Set();
+      bufferSources.set(handle, sources);
+    }
+    sources.add(record);
+    src.onended = () => {
+      if (!record.cancelled && !closed) {
+        const outputRate = ctx && Number.isFinite(ctx.sampleRate) ? ctx.sampleRate : sampleRate;
+        framesRendered += Math.round(frames * outputRate / sampleRate);
+      }
+      removeBufferSource(record);
+    };
+    try {
+      src.start(startAt);
+    } catch (err) {
+      record.cancelled = true;
+      removeBufferSource(record);
+      throw err;
+    }
+    nextStartTime = record.endAt;
+    return true;
   }
 
   function postWorkletPcm(handle, sampleRate, channels, f32) {
-    if (!workletNode || !workletNode.port) return;
+    if (!workletNode || !workletNode.port) return false;
     workletPcmMsg.handle = handle;
     workletPcmMsg.sampleRate = sampleRate;
     workletPcmMsg.channels = channels;
     workletPcmMsg.samples = f32;
     try {
       workletNode.port.postMessage(workletPcmMsg);
+      workletSubmittedChunks += 1;
+      workletSubmittedFrames += Math.floor(f32.length / channels);
+      return true;
     } catch {
       // ignore closed/detached port
+      return false;
     } finally {
       workletPcmMsg.samples = null;
+    }
+  }
+
+  function queuePendingChunk(handle, sampleRate, channels, f32, frames, copySamples) {
+    // Keep the newest PCM window during suspension or asynchronous worklet startup.
+    while (pendingWorkletChunks.length >= MAX_PENDING_WORKLET_CHUNKS) {
+      const dropped = pendingWorkletChunks.shift();
+      if (dropped) {
+        pendingWorkletFrames = Math.max(0, pendingWorkletFrames - dropped.frames);
+        framesDropped += dropped.frames;
+      }
+    }
+    pendingWorkletChunks.push({
+      handle,
+      sampleRate,
+      channels,
+      samples: copySamples ? new Float32Array(f32) : f32,
+      frames,
+    });
+    pendingWorkletFrames += frames;
+  }
+
+  function dropPendingChunks(handle) {
+    for (let i = pendingWorkletChunks.length - 1; i >= 0; i -= 1) {
+      const chunk = pendingWorkletChunks[i];
+      if (handle !== undefined && chunk.handle !== handle) continue;
+      pendingWorkletFrames = Math.max(0, pendingWorkletFrames - chunk.frames);
+      framesDropped += chunk.frames;
+      pendingWorkletChunks.splice(i, 1);
+    }
+  }
+
+  function flushPendingChunks(replaceQueued = false) {
+    if (closed || !isAudioContextRunning()) return;
+    if (backend === "audioworklet" && (!workletReady || !workletNode || !workletNode.port)) return;
+    if (replaceQueued && backend === "audioworklet" && getWorkletQueuedChunks() > 0 && pendingWorkletChunks.length > 0) {
+      const handlesToReplace = new Set();
+      for (const chunk of pendingWorkletChunks) {
+        const stream = streams.get(chunk.handle);
+        if (stream && !stream.paused) handlesToReplace.add(chunk.handle);
+      }
+      for (const handle of handlesToReplace) {
+        try {
+          workletNode.port.postMessage({ type: "clear", handle });
+        } catch {
+          // PCM messages below still remain bounded if the worklet port has closed.
+        }
+      }
+    }
+    while (pendingWorkletChunks.length > 0) {
+      if (backend === "audioworklet" && getWorkletQueuedChunks() >= MAX_PENDING_WORKLET_CHUNKS) break;
+      const chunk = pendingWorkletChunks.shift();
+      pendingWorkletFrames = Math.max(0, pendingWorkletFrames - chunk.frames);
+      const stream = streams.get(chunk.handle);
+      if (!stream || stream.paused) {
+        framesDropped += chunk.frames;
+        continue;
+      }
+      if (backend === "audioworklet") {
+        if (!postWorkletPcm(chunk.handle, chunk.sampleRate, chunk.channels, chunk.samples)) {
+          framesDropped += chunk.frames;
+          continue;
+        }
+      } else if (backend === "buffersource") {
+        if (!scheduleBufferSource(chunk.handle, chunk.samples, chunk.sampleRate, chunk.channels, chunk.frames)) {
+          framesDropped += chunk.frames;
+          continue;
+        }
+      } else {
+        framesDropped += chunk.frames;
+        continue;
+      }
+      framesPlayed += chunk.frames;
+      stream.framesPlayed += chunk.frames;
     }
   }
 
@@ -405,7 +763,7 @@ export function createWebAudioPlayer(options = {}) {
       closed ||
       !samples ||
       samples.length === 0 ||
-      !Number.isFinite(channels) ||
+      !Number.isInteger(channels) ||
       channels <= 0 ||
       !Number.isFinite(sampleRate) ||
       sampleRate <= 0
@@ -434,46 +792,39 @@ export function createWebAudioPlayer(options = {}) {
     lastSampleRate = sampleRate;
 
     if (!stream.paused) {
-      if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function" && !resumePromise) {
-        const targetCtx = ctx;
-        try {
-          resumePromise = Promise.resolve(targetCtx.resume())
-            .catch(() => {})
-            .finally(() => {
-              resumePromise = null;
-            });
-        } catch {
-          resumePromise = null;
-        }
-      }
+      if (ctx && ctx.state === "suspended") resumeInBackground();
       if (backend === "audioworklet") {
-        if (workletReady && workletNode && workletNode.port) {
-          postWorkletPcm(handle, sampleRate, channels, f32);
+        if (ctx && ctx.state !== "closed" && isAudioContextRunning() && workletReady && workletNode && workletNode.port &&
+            getWorkletQueuedChunks() < MAX_PENDING_WORKLET_CHUNKS) {
+          if (!postWorkletPcm(handle, sampleRate, channels, f32)) {
+            framesDropped += frames;
+            return frames;
+          }
           framesPlayed += frames;
           stream.framesPlayed += frames;
-          workletQueuedFrames += frames;
         } else {
-          if (pendingWorkletChunks.length >= MAX_PENDING_WORKLET_CHUNKS) {
-            const dropped = pendingWorkletChunks.shift();
-            if (dropped) pendingWorkletFrames = Math.max(0, pendingWorkletFrames - dropped.frames);
-          }
-          pendingWorkletChunks.push({
-            handle,
-            sampleRate,
-            channels,
-            samples: isInputF32 ? new Float32Array(f32) : f32,
-            frames,
-          });
-          pendingWorkletFrames += frames;
+          if (ctx && ctx.state === "closed") framesDropped += frames;
+          else queuePendingChunk(handle, sampleRate, channels, f32, frames, isInputF32);
         }
       } else if (backend === "buffersource" && ctx && ctx.state !== "closed") {
-        scheduleBufferSource(f32, sampleRate, channels, frames);
-        framesPlayed += frames;
-        stream.framesPlayed += frames;
+        if (isAudioContextRunning()) {
+          if (scheduleBufferSource(handle, f32, sampleRate, channels, frames)) {
+            framesPlayed += frames;
+            stream.framesPlayed += frames;
+          } else {
+            framesDropped += frames;
+          }
+        } else {
+          queuePendingChunk(handle, sampleRate, channels, f32, frames, isInputF32);
+        }
+      } else if (backend === "buffersource") {
+        framesDropped += frames;
       } else {
         framesPlayed += frames;
         stream.framesPlayed += frames;
       }
+    } else {
+      framesDropped += frames;
     }
 
     return frames;
@@ -486,6 +837,10 @@ export function createWebAudioPlayer(options = {}) {
       return false;
     }
     stream.paused = Boolean(paused);
+    if (stream.paused) {
+      stopBufferSources(handle);
+      dropPendingChunks(handle);
+    }
     if (workletReady && workletNode && workletNode.port) {
       try {
         workletNode.port.postMessage({ type: "pause", handle, paused: stream.paused });
@@ -500,18 +855,12 @@ export function createWebAudioPlayer(options = {}) {
   function closeStreamInternal(handle, skipWorkletClear) {
     const existed = streams.delete(handle);
     if (existed) {
-      if (pendingWorkletChunks.length > 0) {
-        for (let i = pendingWorkletChunks.length - 1; i >= 0; i -= 1) {
-          if (pendingWorkletChunks[i].handle === handle) {
-            pendingWorkletFrames = Math.max(0, pendingWorkletFrames - pendingWorkletChunks[i].frames);
-            pendingWorkletChunks.splice(i, 1);
-          }
-        }
-      }
+      stopBufferSources(handle);
+      dropPendingChunks(handle);
       if (streams.size === 0) {
         nextStartTime = 0;
         pendingWorkletFrames = 0;
-        workletQueuedFrames = 0;
+        resetWorkletQueueEstimate();
       }
       if (handle === lastStreamHandle) {
         lastStreamHandle = -1;
@@ -536,11 +885,11 @@ export function createWebAudioPlayer(options = {}) {
   function getQueuedFrames() {
     if (closed) return 0;
     if (backend === "audioworklet") {
-      return workletReady ? workletQueuedFrames : pendingWorkletFrames;
+      return getWorkletQueuedFrames() + pendingWorkletFrames;
     }
     if (backend === "buffersource" && ctx && typeof ctx.currentTime === "number") {
       const remSec = Math.max(0, nextStartTime - ctx.currentTime);
-      return Math.round(remSec * lastSampleRate);
+      return pendingWorkletFrames + Math.round(remSec * lastSampleRate);
     }
     return 0;
   }
@@ -550,7 +899,15 @@ export function createWebAudioPlayer(options = {}) {
       streams: streams.size,
       chunksReceived,
       framesEnqueued,
+      pcmChunksReceived: chunksReceived,
+      pcmFramesReceived: framesEnqueued,
+      // Legacy compatibility: framesPlayed means submitted to the backend,
+      // not confirmed as rendered by the audio thread/device.
       framesPlayed,
+      framesRendered: backend === "audioworklet" ? workletRenderedFrames : framesRendered,
+      workletNonSilentFrames,
+      framesDropped: framesDropped + workletDroppedFrames,
+      audioContextState: ctx ? (ctx.state || "unknown") : "unavailable",
       queuedFrames: getQueuedFrames(),
       underruns: workletUnderruns,
       underrunFrames: workletUnderrunFrames,
@@ -563,9 +920,10 @@ export function createWebAudioPlayer(options = {}) {
   function close() {
     if (closed) return;
     closed = true;
+    dropPendingChunks();
     pendingWorkletChunks.length = 0;
     pendingWorkletFrames = 0;
-    workletQueuedFrames = 0;
+    resetWorkletQueueEstimate();
     for (const handle of streams.keys()) {
       closeStreamInternal(handle, true);
     }
@@ -598,9 +956,14 @@ export function createWebAudioPlayer(options = {}) {
       URL.revokeObjectURL(workletBlobUrl);
       workletBlobUrl = null;
     }
+    for (const handle of Array.from(bufferSources.keys())) stopBufferSources(handle);
     nextStartTime = 0;
     if (ctx) {
       const targetCtx = ctx;
+      if (contextStateHandler && typeof targetCtx.removeEventListener === "function") {
+        targetCtx.removeEventListener("statechange", contextStateHandler);
+      }
+      contextStateHandler = null;
       ctx = null;
       if (targetCtx.state !== "closed" && typeof targetCtx.close === "function") {
         try {
@@ -614,6 +977,7 @@ export function createWebAudioPlayer(options = {}) {
 
   return {
     enqueuePcm,
+    resume,
     setPaused,
     closeStream,
     getStats,

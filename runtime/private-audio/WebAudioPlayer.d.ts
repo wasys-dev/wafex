@@ -13,7 +13,17 @@ export interface WebAudioPlayerStats {
   streams: number;
   chunksReceived: number;
   framesEnqueued: number;
+  pcmChunksReceived: number;
+  pcmFramesReceived: number;
+  /** Legacy counter for frames submitted to the backend, not confirmed playback. */
   framesPlayed: number;
+  /** AudioContext output frames rendered from queued PCM by the selected backend. */
+  framesRendered: number;
+  /** Non-zero frames rendered by AudioWorklet, or zero for other backends. */
+  workletNonSilentFrames: number;
+  /** Input frames discarded to bound or clear a delayed stream queue. */
+  framesDropped: number;
+  audioContextState: string;
   queuedFrames: number;
   underruns: number;
   underrunFrames: number;
@@ -23,16 +33,19 @@ export interface WebAudioPlayerStats {
 }
 
 export interface WebAudioPlayerStateEvent {
-  type: "open" | "pause" | "close";
-  handle: number;
+  type: "open" | "pause" | "close" | "contextstate";
+  handle?: number;
   sampleRate?: number;
   channels?: number;
   paused?: boolean;
+  state?: string;
   backend: WebAudioBackend;
 }
 
 export interface WebAudioPlayer {
   enqueuePcm(chunk: WebAudioPcmChunk): number;
+  /** Call directly from a user-activation handler to start a suspended context. */
+  resume(): Promise<boolean>;
   setPaused(handle: number, paused: boolean): boolean;
   closeStream(handle: number): boolean;
   getStats(): WebAudioPlayerStats;
@@ -42,4 +55,5 @@ export interface WebAudioPlayer {
 export function createWebAudioPlayer(options?: {
   audioContextCtor?: new () => unknown;
   onStateChange?: (event: WebAudioPlayerStateEvent) => void;
+  enableRmsTelemetry?: boolean;
 }): WebAudioPlayer;

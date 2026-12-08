@@ -932,7 +932,18 @@ test("AudioImports unaligned DataView fallback wraps uint32 2^32 across non-pow2
 
 test("AudioImports forwards WebAudioPlayer queuedFrames and underruns via getStats() and defers u8View", () => {
   const memory = new WebAssembly.Memory({ initial: 2 });
-  let mockPlayerStats = { streams: 1, queuedFrames: 1024, underruns: 2, underrunFrames: 256 };
+  let mockPlayerStats = {
+    streams: 1,
+    queuedFrames: 1024,
+    underruns: 2,
+    underrunFrames: 256,
+    pcmChunksReceived: 4,
+    pcmFramesReceived: 2048,
+    framesRendered: 1536,
+    workletNonSilentFrames: 1500,
+    framesDropped: 10,
+    audioContextState: "running",
+  };
   const audio = createAudioImports({
     memory,
     player: { getStats: () => mockPlayerStats },
@@ -955,6 +966,12 @@ test("AudioImports forwards WebAudioPlayer queuedFrames and underruns via getSta
     queuedFrames: 1024,
     underruns: 2,
     underrunFrames: 256,
+    pcmChunksReceived: 4,
+    pcmFramesReceived: 2048,
+    framesRendered: 1536,
+    workletNonSilentFrames: 1500,
+    framesDropped: 10,
+    audioContextState: "running",
   });
 
   mockPlayerStats = { streams: 0, queuedFrames: 0, underruns: 2, underrunFrames: 256 };

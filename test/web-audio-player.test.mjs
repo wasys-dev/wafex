@@ -57,6 +57,7 @@ test("WebAudioPlayer headless fallback and invalid channel/sampleRate/samples gu
   assert.equal(player.enqueuePcm({ handle: 1, sampleRate: -48000, channels: 2, samples: [0.5, 0.5] }), 0);
   assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 0, samples: [0.5, 0.5] }), 0);
   assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: -2, samples: [0.5, 0.5] }), 0);
+  assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 1.5, samples: [0.5, 0.5] }), 0);
   assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: [] }), 0);
   assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 4, samples: [0.1, 0.2, 0.3] }), 0);
   assert.equal(player.getStats().chunksReceived, 0);
@@ -74,6 +75,15 @@ test("WebAudioPlayer headless fallback and invalid channel/sampleRate/samples gu
   player.close();
   throwingPlayer.close();
   incompletePlayer.close();
+});
+
+test("WebAudioPlayer isolates stream delivery from throwing state listeners", () => {
+  const player = createWebAudioPlayer({ onStateChange: () => { throw new Error("listener failure"); } });
+  assert.equal(player.enqueuePcm({ handle: 7, sampleRate: 48000, channels: 1, samples: new Float32Array([0.25]) }), 1);
+  assert.equal(player.getStats().streams, 1);
+  assert.equal(player.closeStream(7), true);
+  assert.equal(player.getStats().streams, 0);
+  player.close();
 });
 
 test("WebAudioPlayer buffersource handles mono/stereo/quad deinterleaving, partial frames, and suspended resume", () => {
@@ -132,6 +142,107 @@ test("WebAudioPlayer buffersource handles mono/stereo/quad deinterleaving, parti
   player.close();
   assert.equal(closed, 1);
   assert.equal(player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: [0, 0] }), 0);
+});
+
+test("WebAudioPlayer exposes a synchronous gesture resume and tracks BufferSource completion/cleanup", async () => {
+  let resumeCalls = 0;
+  let stopped = 0;
+  let disconnected = 0;
+  const sources = [];
+  class MockAudioContext {
+    constructor() {
+      this.state = "suspended";
+      this.currentTime = 0;
+      this.destination = {};
+    }
+    resume() {
+      resumeCalls += 1;
+      this.state = "running";
+      return Promise.resolve();
+    }
+    createBuffer(channels, frames) {
+      return { getChannelData: () => new Float32Array(frames), numberOfChannels: channels };
+    }
+    createBufferSource() {
+      const source = {
+        buffer: null,
+        connect() {},
+        start(startAt) { source.startAt = startAt; },
+        stop() { stopped += 1; },
+        disconnect() { disconnected += 1; },
+      };
+      sources.push(source);
+      return source;
+    }
+    close() {
+      this.state = "closed";
+      return Promise.resolve();
+    }
+  }
+
+  const player = createWebAudioPlayer({ audioContextCtor: MockAudioContext });
+  assert.equal(player.getStats().audioContextState, "suspended");
+  const resumePromise = player.resume();
+  // resume() invokes AudioContext.resume() before returning to preserve user activation.
+  assert.equal(resumeCalls, 1);
+  assert.equal(await resumePromise, true);
+  assert.equal(await player.resume(), true);
+  assert.equal(resumeCalls, 1);
+
+  player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.1, 0.2]) });
+  player.enqueuePcm({ handle: 2, sampleRate: 48000, channels: 1, samples: new Float32Array([0.3, 0.4]) });
+  assert.equal(sources.length, 2);
+  assert.equal(sources[0].startAt, 0);
+  assert.ok(sources[1].startAt > sources[0].startAt);
+  assert.equal(player.getStats().framesPlayed, 4);
+  assert.equal(player.getStats().framesRendered, 0);
+
+  sources[0].onended();
+  assert.equal(player.getStats().framesRendered, 2);
+  assert.equal(player.closeStream(2), true);
+  assert.equal(stopped, 1);
+  assert.equal(disconnected, 2); // natural end plus explicit cancellation
+  player.close();
+});
+
+test("WebAudioPlayer explicit gesture resume retries even while a background resume promise is pending", async () => {
+  const resumeResolvers = [];
+  let resumeCalls = 0;
+  let ctxRef = null;
+  class PendingResumeContext {
+    constructor() {
+      this.state = "suspended";
+      this.currentTime = 0;
+      this.destination = {};
+      ctxRef = this;
+    }
+    resume() {
+      resumeCalls += 1;
+      return new Promise((resolve) => resumeResolvers.push(resolve));
+    }
+    createBuffer(channels, frames) {
+      return { getChannelData: () => new Float32Array(frames), numberOfChannels: channels };
+    }
+    createBufferSource() {
+      return { buffer: null, connect() {}, start() {}, stop() {}, disconnect() {} };
+    }
+    close() { this.state = "closed"; return Promise.resolve(); }
+  }
+
+  const player = createWebAudioPlayer({ audioContextCtor: PendingResumeContext });
+  player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.5]) });
+  assert.equal(resumeCalls, 1); // best-effort background resume
+  assert.equal(player.getStats().framesPlayed, 0); // retained in the bounded host queue
+  assert.equal(player.getStats().queuedFrames, 1);
+
+  const gestureResume = player.resume();
+  assert.equal(resumeCalls, 2); // must call native resume again in the trusted stack
+  ctxRef.state = "running";
+  for (const resolve of resumeResolvers) resolve();
+  assert.equal(await gestureResume, true);
+  assert.equal(player.getStats().framesPlayed, 1);
+  assert.equal(player.getStats().queuedFrames, 1);
+  player.close();
 });
 
 test("WebAudioPlayer pause/resume, closeStream, and idempotent teardown", () => {
@@ -585,6 +696,152 @@ test("WebAudioPlayer pendingWorkletChunks enforces 64-chunk cap, closeStream pur
   }
 });
 
+test("WebAudioPlayer bounds suspended PCM before MessagePort and resumes with the newest buffered audio", async () => {
+  const origNode = globalThis.AudioWorkletNode;
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+  const posted = [];
+  const workletPorts = [];
+  const resumeResolvers = [];
+  let resumeCalls = 0;
+  let ctxRef = null;
+  globalThis.AudioWorkletNode = class {
+    constructor() {
+      this.port = {
+        onmessage: null,
+        postMessage(message) {
+          posted.push({ ...message, samples: message.samples ? new Float32Array(message.samples) : null });
+        },
+        close() {},
+      };
+      workletPorts.push(this.port);
+    }
+    connect() {}
+    disconnect() {}
+  };
+  URL.createObjectURL = () => "blob:bounded-suspended-queue";
+  URL.revokeObjectURL = () => {};
+
+  class SuspendedWorkletContext {
+    constructor() {
+      this.state = "suspended";
+      this.currentTime = 0;
+      this.destination = {};
+      this.audioWorklet = { addModule: () => Promise.resolve() };
+      this.stateListeners = new Set();
+      ctxRef = this;
+    }
+    addEventListener(_type, listener) { this.stateListeners.add(listener); }
+    removeEventListener(_type, listener) { this.stateListeners.delete(listener); }
+    dispatchStateChange() {
+      for (const listener of this.stateListeners) listener();
+    }
+    resume() {
+      resumeCalls += 1;
+      return new Promise((resolve) => resumeResolvers.push(resolve));
+    }
+    close() { this.state = "closed"; return Promise.resolve(); }
+  }
+
+  const hadSampleRate = Object.hasOwn(globalThis, "sampleRate");
+  const previousSampleRate = globalThis.sampleRate;
+  globalThis.sampleRate = 48000;
+  try {
+    const player = createWebAudioPlayer({ audioContextCtor: SuspendedWorkletContext });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    for (let i = 0; i < 100; i += 1) {
+      player.enqueuePcm({
+        handle: 1,
+        sampleRate: 48000,
+        channels: 1,
+        samples: new Float32Array([i / 100]),
+      });
+    }
+    assert.equal(resumeCalls, 1);
+    assert.equal(posted.length, 0); // suspended context never accumulates a MessagePort backlog
+    assert.equal(player.getStats().pcmFramesReceived, 100);
+    assert.equal(player.getStats().framesPlayed, 0);
+    assert.equal(player.getStats().queuedFrames, 64);
+    assert.equal(player.getStats().framesDropped, 36);
+
+    const gestureResume = player.resume();
+    assert.equal(resumeCalls, 2); // explicit gesture retries native resume
+    ctxRef.state = "running";
+    ctxRef.dispatchStateChange();
+    for (const resolve of resumeResolvers) resolve();
+    assert.equal(await gestureResume, true);
+    assert.equal(posted.length, 64);
+    assert.ok(Math.abs(posted[0].samples[0] - 0.36) < 1e-6);
+    assert.ok(Math.abs(posted[63].samples[0] - 0.99) < 1e-6);
+    assert.equal(player.getStats().framesPlayed, 64);
+
+    // The worklet's own queue also caps defensively and renders the newest retained frame first.
+    const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+    const match = source.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
+    let ProcessorCtor = null;
+    class BaseProcessor {
+      constructor() { this.port = { onmessage: null, postMessage() {} }; }
+    }
+    new Function("AudioWorkletProcessor", "registerProcessor", `${match[1]}; return FexPcmWorkletProcessor;`)(
+      BaseProcessor,
+      (_name, ctor) => { ProcessorCtor = ctor; },
+    );
+    const processor = new ProcessorCtor();
+    for (let i = 0; i < 100; i += 1) {
+      processor.port.onmessage({ data: {
+        type: "pcm", handle: 1, sampleRate: 48000, channels: 1,
+        samples: new Float32Array([i / 100]),
+      } });
+    }
+    assert.equal(processor.queue.length - processor.queueHead, 64);
+    assert.equal(processor.queuedFrames, 64);
+    assert.equal(processor.droppedFrames, 36);
+    const outL = new Float32Array(1);
+    const outR = new Float32Array(1);
+    processor.process([], [[outL, outR]]);
+    assert.ok(Math.abs(outL[0] - 0.36) < 1e-6);
+
+    // If the worklet stops acknowledging PCM while the context says running,
+    // keep the MessagePort at 64 outstanding chunks and bound the host queue too.
+    for (let i = 100; i < 200; i += 1) {
+      player.enqueuePcm({
+        handle: 1,
+        sampleRate: 48000,
+        channels: 1,
+        samples: new Float32Array([i / 100]),
+      });
+    }
+    assert.equal(posted.length, 64);
+    assert.equal(player.getStats().queuedFrames, 128);
+    assert.equal(player.getStats().framesDropped, 72);
+
+    workletPorts[0].onmessage({ data: {
+      type: "stats",
+      queuedFrames: 32,
+      queuedChunks: 32,
+      receivedFrames: 64,
+      receivedChunks: 64,
+      underruns: 0,
+      underrunFrames: 0,
+      renderedFrames: 0,
+      nonSilentFrames: 0,
+      droppedFrames: 0,
+    } });
+    assert.equal(posted.length, 96); // refill only the 32 acknowledged slots
+    assert.equal(player.getStats().queuedFrames, 96);
+
+    player.close();
+  } finally {
+    if (hadSampleRate) globalThis.sampleRate = previousSampleRate;
+    else delete globalThis.sampleRate;
+    if (origNode === undefined) delete globalThis.AudioWorkletNode;
+    else globalThis.AudioWorkletNode = origNode;
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
+});
+
 test("FexPcmWorkletProcessor duplicates mono (channels=1) samples to L/R without 2x stride skip", () => {
   const src = fs.readFileSync(
     path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"),
@@ -611,13 +868,114 @@ test("FexPcmWorkletProcessor duplicates mono (channels=1) samples to L/R without
 
   const proc = new Ctor();
   const mono = new Float32Array([0.125, -0.25, 0.5, -0.75]);
-  proc.port.onmessage({ data: { type: "pcm", handle: 1, sampleRate: 44100, channels: 1, samples: mono } });
+  proc.port.onmessage({ data: { type: "pcm", handle: 1, sampleRate: 48000, channels: 1, samples: mono } });
 
   const outL = new Float32Array(4);
   const outR = new Float32Array(4);
   assert.equal(proc.process([], [[outL, outR]]), true);
   assert.deepEqual(Array.from(outL), [0.125, -0.25, 0.5, -0.75]);
   assert.deepEqual(Array.from(outR), [0.125, -0.25, 0.5, -0.75]);
+});
+
+test("FexPcmWorkletProcessor resamples 44.1 kHz continuously across chunks and reports rendered signal", () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
+  assert.ok(m, "WORKLET_PROCESSOR_SOURCE should exist");
+
+  const hadSampleRate = Object.hasOwn(globalThis, "sampleRate");
+  const previousSampleRate = globalThis.sampleRate;
+  globalThis.sampleRate = 48000;
+  try {
+    let Ctor = null;
+    class MockAudioWorkletProcessor {
+      constructor() {
+        this.port = { onmessage: null, postMessage() {} };
+      }
+    }
+    new Function("AudioWorkletProcessor", "registerProcessor", `${m[1]}; return FexPcmWorkletProcessor;`)(
+      MockAudioWorkletProcessor,
+      (_name, ctor) => { Ctor = ctor; },
+    );
+    const proc = new Ctor();
+    proc.port.onmessage({ data: {
+      type: "pcm", handle: 9, sampleRate: 44100, channels: 1,
+      samples: new Float32Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+    } });
+    proc.port.onmessage({ data: {
+      type: "pcm", handle: 9, sampleRate: 44100, channels: 1,
+      samples: new Float32Array([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]),
+    } });
+
+    const outL = new Float32Array(11);
+    const outR = new Float32Array(11);
+    proc.process([], [[outL, outR]]);
+    assert.ok(Math.abs(outL[10] - 9.1875) < 1e-5);
+    assert.equal(outR[10], outL[10]);
+    assert.equal(proc.queuedFrames, 10);
+    assert.equal(proc.renderedFrames, 11);
+    assert.equal(proc.nonSilentFrames, 10);
+
+    const nextL = new Float32Array(1);
+    const nextR = new Float32Array(1);
+    proc.process([], [[nextL, nextR]]);
+    assert.ok(Math.abs(nextL[0] - 10.10625) < 1e-4);
+    assert.equal(nextR[0], nextL[0]);
+  } finally {
+    if (hadSampleRate) globalThis.sampleRate = previousSampleRate;
+    else delete globalThis.sampleRate;
+  }
+});
+
+test("FexPcmWorkletProcessor drops a paused stream's stale queue and resets phase on clear", () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
+  assert.ok(m);
+  const hadSampleRate = Object.hasOwn(globalThis, "sampleRate");
+  const previousSampleRate = globalThis.sampleRate;
+  globalThis.sampleRate = 48000;
+  try {
+    let Ctor = null;
+    class BaseProc {
+      constructor() { this.port = { onmessage: null, postMessage() {} }; }
+    }
+    new Function("AudioWorkletProcessor", "registerProcessor", `${m[1]}; return FexPcmWorkletProcessor;`)(
+      BaseProc,
+      (_name, ctor) => { Ctor = ctor; },
+    );
+    const proc = new Ctor();
+    proc.port.onmessage({ data: {
+      type: "pcm", handle: 5, sampleRate: 44100, channels: 1,
+      samples: new Float32Array([1]),
+    } });
+    const first = [[new Float32Array(1), new Float32Array(1)]];
+    proc.process([], first);
+    assert.equal(proc.readIndex, 0.91875);
+
+    proc.port.onmessage({ data: { type: "pause", handle: 5, paused: true } });
+    assert.equal(proc.queuedFrames, 0);
+    assert.equal(proc.droppedFrames, 1);
+    assert.equal(proc.streamPhase.has(5), false);
+    const paused = [[new Float32Array(1), new Float32Array(1)]];
+    proc.process([], paused);
+    assert.equal(proc.readIndex, 0);
+    proc.port.onmessage({ data: { type: "pause", handle: 5, paused: false } });
+    const resumed = [[new Float32Array(1), new Float32Array(1)]];
+    proc.process([], resumed);
+    assert.equal(resumed[0][0][0], 0);
+
+    proc.port.onmessage({ data: { type: "clear", handle: 5 } });
+    assert.equal(proc.streamPhase.has(5), false);
+    proc.port.onmessage({ data: {
+      type: "pcm", handle: 5, sampleRate: 44100, channels: 1,
+      samples: new Float32Array([0.25, 0.75]),
+    } });
+    const afterClose = [[new Float32Array(1), new Float32Array(1)]];
+    proc.process([], afterClose);
+    assert.equal(afterClose[0][0][0], 0.25);
+  } finally {
+    if (hadSampleRate) globalThis.sampleRate = previousSampleRate;
+    else delete globalThis.sampleRate;
+  }
 });
 
 test("WebAudioPlayer tracks queuedFrames, underruns, and resets queued state on closeStream", () => {
@@ -702,7 +1060,7 @@ test("FexPcmWorkletProcessor isolates clear(handle) per stream and WebAudioPlaye
   player.close();
 });
 
-test("FexPcmWorkletProcessor resets hasReceivedPcm on clear and honors per-handle pause/resume without underruns", () => {
+test("FexPcmWorkletProcessor does not replay stale queued PCM after per-handle pause/resume", () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   let Ctor = null;
@@ -726,14 +1084,18 @@ test("FexPcmWorkletProcessor resets hasReceivedPcm on clear and honors per-handl
   const outR = new Float32Array(2);
   proc.process([], [[outL, outR]]);
   assert.deepEqual(Array.from(outL), [0, 0]);
-  assert.equal(proc.queuedFrames, 2);
+  assert.equal(proc.queuedFrames, 0);
+  assert.equal(proc.droppedFrames, 2);
   assert.equal(proc.underruns, 0);
 
-  // Resume handle 1 -> plays queued frames
+  // Resume handle 1 -> only later PCM can play.
   proc.port.onmessage({ data: { type: "pause", handle: 1, paused: false } });
   proc.process([], [[outL, outR]]);
-  assert.ok(Math.abs(outL[0] - 0.4) < 1e-6);
-  assert.equal(proc.queuedFrames, 0);
+  assert.deepEqual(Array.from(outL), [0, 0]);
+  proc.port.onmessage({ data: { type: "pcm", handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.2, 0.3]) } });
+  proc.process([], [[outL, outR]]);
+  assert.ok(Math.abs(outL[0] - 0.2) < 1e-6);
+  assert.ok(Math.abs(outL[1] - 0.3) < 1e-6);
 
   // Clear handle 1 (last stream) resets hasReceivedPcm so subsequent idle process() does NOT count phantom underruns
   proc.port.onmessage({ data: { type: "clear", handle: 1 } });

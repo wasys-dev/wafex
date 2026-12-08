@@ -774,6 +774,12 @@ export function createAudioImports(options) {
         if (typeof pStats.queuedFrames === "number") out.queuedFrames = pStats.queuedFrames;
         if (typeof pStats.underruns === "number") out.underruns = pStats.underruns;
         if (typeof pStats.underrunFrames === "number") out.underrunFrames = pStats.underrunFrames;
+        if (typeof pStats.pcmChunksReceived === "number") out.pcmChunksReceived = pStats.pcmChunksReceived;
+        if (typeof pStats.pcmFramesReceived === "number") out.pcmFramesReceived = pStats.pcmFramesReceived;
+        if (typeof pStats.framesRendered === "number") out.framesRendered = pStats.framesRendered;
+        if (typeof pStats.workletNonSilentFrames === "number") out.workletNonSilentFrames = pStats.workletNonSilentFrames;
+        if (typeof pStats.framesDropped === "number") out.framesDropped = pStats.framesDropped;
+        if (typeof pStats.audioContextState === "string") out.audioContextState = pStats.audioContextState;
       }
       return out;
     },
