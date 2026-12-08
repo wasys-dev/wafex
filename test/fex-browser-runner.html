@@ -313,7 +313,6 @@ async function runRound(kernel, initcpio, round, createDisk) {
       if (++passes !== 1 || (expectedStage !== null && stages !== 1)) {
         recordError(new Error("unexpected pass marker or missing preceding stage"));
       } else {
-        if (!stopCause) stopCause = "application-exit";
         outcome.resolve();
       }
     }
@@ -421,6 +420,8 @@ async function runRound(kernel, initcpio, round, createDisk) {
       : (message.includes("timed out")
         ? "timeout"
         : (appExit !== null ? "application-exit" : "runner-error"));
+  } else if (!stopCause && passes === 1) {
+    stopCause = appExit !== null ? "application-exit" : "pass-marker";
   }
   const roundOk = !firstError && (stoppedAfterPresents || (passes === 1 && (expectedStage === null || stages === 1)));
   globalThis.__fexRounds.push({
