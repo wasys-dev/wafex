@@ -82,14 +82,14 @@ void TestSetParamsAndWriteiS16LE() {
   assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0 && pcm != nullptr);
   assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 50000) == 0);
   assert(mock.open_calls == 1 && mock.last_sample_rate == 48000 && mock.last_channels == 2 &&
-         mock.last_format == FEX_AUDIO_FORMAT_S16LE && mock.capacity == 65536u);
+         mock.last_format == FEX_AUDIO_FORMAT_S16LE && mock.capacity == 131072u);
   assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
   assert(snd_pcm_frames_to_bytes(pcm, 10) == 40);
   assert(snd_pcm_bytes_to_frames(pcm, 40) == 10);
   assert(snd_pcm_format_physical_width(SND_PCM_FORMAT_S16_LE) == 16);
 
   auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(mock.ring_ptr));
-  assert(hdr != nullptr && hdr->capacity_bytes == 65536u && hdr->frame_bytes == 4u);
+  assert(hdr != nullptr && hdr->capacity_bytes == 131072u && hdr->frame_bytes == 4u);
 
   std::vector<int16_t> samples(1000 * 2, 0x1234);
   assert(snd_pcm_writei(pcm, samples.data(), 1000) == 1000);
@@ -148,19 +148,19 @@ void TestHwParamsAndFloatLEWraparound() {
   auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(mock.ring_ptr));
   assert(hdr->frame_bytes == 8u);
 
-  // Write 7500 frames (60000 bytes), advance read_pos, then write 1000 frames (8000 bytes) to wrap.
-  std::vector<float> f1(7500 * 2, 0.25f);
-  assert(snd_pcm_writei(pcm, f1.data(), 7500) == 7500);
-  assert(hdr->write_pos == 60000u);
-  hdr->read_pos = 60000u;
+  // Write 16000 frames (128000 bytes), advance read_pos, then write 1000 frames (8000 bytes) to wrap 131072.
+  std::vector<float> f1(16000 * 2, 0.25f);
+  assert(snd_pcm_writei(pcm, f1.data(), 16000) == 16000);
+  assert(hdr->write_pos == 128000u);
+  hdr->read_pos = 128000u;
 
   std::vector<float> f2(1000 * 2, -0.5f);
   assert(snd_pcm_writei(pcm, f2.data(), 1000) == 1000);
-  assert(hdr->write_pos == 68000u);
+  assert(hdr->write_pos == 136000u);
 
   const uint8_t* ring_data = reinterpret_cast<const uint8_t*>(hdr) + FEX_AUDIO_RING_HEADER_BYTES;
   float first_val = 0.0f, wrapped_val = 0.0f;
-  std::memcpy(&first_val, ring_data + 60000, sizeof(float));
+  std::memcpy(&first_val, ring_data + 128000, sizeof(float));
   std::memcpy(&wrapped_val, ring_data + 0, sizeof(float));
   assert(first_val == -0.5f && wrapped_val == -0.5f);
 
@@ -244,15 +244,15 @@ void TestOversizedWriteiClampsToRingCapacityAndDrains() {
   assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
   assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 50000) == 0);
 
-  // 2ch S16_LE = 4 bytes/frame -> 65536 / 4 = 16384 max frames per ring capacity.
-  const snd_pcm_uframes_t oversized_frames = 20000;
+  // 2ch S16_LE = 4 bytes/frame -> 131072 / 4 = 32768 max frames per ring capacity.
+  const snd_pcm_uframes_t oversized_frames = 40000;
   std::vector<int16_t> samples(oversized_frames * 2, 123);
   const snd_pcm_sframes_t written = snd_pcm_writei(pcm, samples.data(), oversized_frames);
-  assert(written == 16384);
+  assert(written == 32768);
   assert(snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING);
   assert(snd_pcm_avail_update(pcm) == 0);
   snd_pcm_sframes_t delay = -1;
-  assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 16384);
+  assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 32768);
   assert(snd_pcm_drain(pcm) == 0);
   assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
   assert(snd_pcm_close(pcm) == 0);
@@ -302,7 +302,7 @@ void TestAvailClampedToBufferSizeAndRecover() {
 
   snd_pcm_t* pcm = nullptr;
   assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
-  // Request small buffer_size (1024 frames) while ring_capacity is 65536 bytes (16384 frames).
+  // Request small buffer_size (1024 frames) while ring_capacity is 131072 bytes (32768 frames).
   snd_pcm_hw_params_t hw{};
   assert(snd_pcm_hw_params_any(pcm, &hw) == 0);
   snd_pcm_uframes_t buf_frames = 1024;
@@ -753,26 +753,107 @@ void TestFloatLEStereoDefaultBufferClampsToRingCapacityAndPaces() {
   unsigned int rate = 22050u;
   int dir = 0;
   assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, &dir) == 0);
-  // Leave default buffer_size = 16384 (> 8192 frames for 8 B/frame in 65536 B ring).
+  // Request oversized buffer_size = 32768 (> 16384 frames for 8 B/frame in 131072 B ring).
+  snd_pcm_uframes_t req_buf = 32768u;
+  assert(snd_pcm_hw_params_set_buffer_size_near(pcm, hw, &req_buf) == 0 && req_buf == 16384u);
   assert(snd_pcm_hw_params(pcm, hw) == 0);
 
   snd_pcm_uframes_t buf_sz = 0, per_sz = 0;
-  assert(snd_pcm_hw_params_get_buffer_size(hw, &buf_sz) == 0 && buf_sz == 8192u);
-  assert(snd_pcm_hw_params_get_period_size(hw, &per_sz, nullptr) == 0 && per_sz <= 4096u);
+  assert(snd_pcm_hw_params_get_buffer_size(hw, &buf_sz) == 0 && buf_sz == 16384u);
+  assert(snd_pcm_hw_params_get_period_size(hw, &per_sz, nullptr) == 0 && per_sz <= 8192u);
   snd_pcm_hw_params_free(hw);
 
-  std::vector<float> buf(4096 * 2, 0.1f);
-  assert(snd_pcm_writei(pcm, buf.data(), 4096) == 4096);
+  std::vector<float> buf(8192 * 2, 0.1f);
+  assert(snd_pcm_writei(pcm, buf.data(), 8192) == 8192);
   const snd_pcm_sframes_t avail_half = snd_pcm_avail_update(pcm);
-  assert(avail_half >= 4000 && avail_half < 4500);
+  assert(avail_half >= 8000 && avail_half < 8500);
 
-  assert(snd_pcm_writei(pcm, buf.data(), 4096) == 4096);
+  assert(snd_pcm_writei(pcm, buf.data(), 8192) == 8192);
   const snd_pcm_sframes_t avail_full = snd_pcm_avail_update(pcm);
   assert(avail_full >= 0 && avail_full < 500);
   snd_pcm_sframes_t delay_full = -1;
-  assert(snd_pcm_delay(pcm, &delay_full) == 0 && delay_full > 7500);
+  assert(snd_pcm_delay(pcm, &delay_full) == 0 && delay_full > 15500);
 
   assert(snd_pcm_close(pcm) == 0);
+}
+
+void TestSetPeriodsNearPreservesPeriodSizeAndClampsBufferTime() {
+  setenv("FEX_ALSA_MIN_PERIOD_US", "20000", 1);
+  fex::alsa::ResetBridgeStateForTesting();
+  MockAlsaAudio mock{};
+  FexAudioHostDispatch dispatch{
+      .stream_open = &MockOpen,
+      .stream_write_notify = &MockNotify,
+      .stream_pause = &MockPause,
+      .stream_close = &MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  snd_pcm_hw_params_t* hw = nullptr;
+  assert(snd_pcm_hw_params_malloc(&hw) == 0);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+  assert(snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_FLOAT_LE) == 0);
+  assert(snd_pcm_hw_params_set_channels(pcm, hw, 2) == 0);
+  unsigned int rate = 44100u;
+  int dir = 0;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, &dir) == 0);
+
+  // 1. set_period_size_near raises small period_size to min_period_frames (44100 * 20000 / 1e6 = 882) with dir=1.
+  snd_pcm_uframes_t req_period = 256u;
+  dir = 0;
+  assert(snd_pcm_hw_params_set_period_size_near(pcm, hw, &req_period, &dir) == 0);
+  assert(req_period == 882u && dir == 1);
+
+  // 2. set_periods_near preserves period_size (882) and updates buffer_size = 882 * 4 = 3528.
+  unsigned int periods = 4u;
+  dir = 99;
+  assert(snd_pcm_hw_params_set_periods_near(pcm, hw, &periods, &dir) == 0);
+  assert(periods == 4u && dir == 0);
+  snd_pcm_uframes_t got_per = 0, got_buf = 0;
+  assert(snd_pcm_hw_params_get_period_size(hw, &got_per, nullptr) == 0 && got_per == 882u);
+  assert(snd_pcm_hw_params_get_buffer_size(hw, &got_buf) == 0 && got_buf == 3528u);
+
+  // 3. set_periods_near clamps target_buf to MaxRingFramesForParams (131072 / 8 = 16384) and updates *val.
+  req_period = 2048u;
+  assert(snd_pcm_hw_params_set_period_size_near(pcm, hw, &req_period, &dir) == 0);
+  assert(req_period == 2048u);
+  periods = 16u;
+  dir = 0;
+  assert(snd_pcm_hw_params_set_periods_near(pcm, hw, &periods, &dir) == 0);
+  assert(periods == 8u && dir == -1);
+  assert(snd_pcm_hw_params_get_period_size(hw, &got_per, nullptr) == 0 && got_per == 2048u);
+  assert(snd_pcm_hw_params_get_buffer_size(hw, &got_buf) == 0 && got_buf == 16384u);
+
+  // 4. set_buffer_time_near clamps frames to MaxRingFramesForParams (16384) and updates *val/*dir.
+  unsigned int buf_time_us = 1000000u; // 44100 frames > 16384 max frames
+  dir = 0;
+  assert(snd_pcm_hw_params_set_buffer_time_near(pcm, hw, &buf_time_us, &dir) == 0);
+  assert(dir == -1 && buf_time_us < 1000000u);
+  assert(snd_pcm_hw_params_get_buffer_size(hw, &got_buf) == 0 && got_buf == 16384u);
+
+  // 5. snd_pcm_hw_params enforces min_period_frames (882) when period_size is smaller, clamped to buffer_size / 2.
+  snd_pcm_uframes_t small_buf = 1200u;
+  assert(snd_pcm_hw_params_set_buffer_size_near(pcm, hw, &small_buf) == 0);
+  // Force a small period_size directly to test snd_pcm_hw_params enforcement.
+  hw->period_size = 100u;
+  assert(snd_pcm_hw_params(pcm, hw) == 0);
+  assert(mock.capacity == 131072u);
+  assert(snd_pcm_hw_params_get_period_size(hw, &got_per, nullptr) == 0 && got_per == 600u);
+
+  // 6. Larger buffer allows full min_period_frames (882).
+  snd_pcm_uframes_t med_buf = 4096u;
+  assert(snd_pcm_hw_params_set_buffer_size_near(pcm, hw, &med_buf) == 0);
+  hw->period_size = 100u;
+  assert(snd_pcm_hw_params(pcm, hw) == 0);
+  assert(snd_pcm_hw_params_get_period_size(hw, &got_per, nullptr) == 0 && got_per == 882u);
+
+  snd_pcm_hw_params_free(hw);
+  assert(snd_pcm_close(pcm) == 0);
+  unsetenv("FEX_ALSA_MIN_PERIOD_US");
+  fex::alsa::ResetBridgeStateForTesting();
 }
 
 } // namespace
@@ -792,5 +873,6 @@ int main() {
   TestRealtimeClockPacingWhenHostConsumesRingImmediately();
   TestEnvRateChannelAndMinPeriodClamping();
   TestFloatLEStereoDefaultBufferClampsToRingCapacityAndPaces();
+  TestSetPeriodsNearPreservesPeriodSizeAndClampsBufferTime();
   return 0;
 }

@@ -193,7 +193,7 @@ struct _snd_pcm {
   snd_pcm_uframes_t avail_min = 1;
   int32_t stream_handle = 0;
   std::unique_ptr<uint8_t[]> ring_storage;
-  uint32_t ring_capacity = 65536u;
+  uint32_t ring_capacity = 131072u;
   bool logged_first_write = false;
   uint32_t debug_write_logs = 0;
   uint32_t debug_avail_logs = 0;
@@ -254,6 +254,13 @@ void AdvanceVirtualClockLocked(snd_pcm_t* pcm) noexcept {
     pcm->clock_anchor_ns +=
         static_cast<uint64_t>((static_cast<__uint128_t>(played) * 1000000000ull) / pcm->rate);
   }
+}
+
+snd_pcm_uframes_t MinPeriodFramesForRate(unsigned int rate) noexcept {
+  const unsigned int min_period_us = GetMinPeriodUs();
+  if (min_period_us == 0u || rate == 0u) return 0ul;
+  return static_cast<snd_pcm_uframes_t>(
+      (static_cast<uint64_t>(rate) * min_period_us) / 1000000ull);
 }
 
 snd_pcm_uframes_t MaxRingFramesForParams(snd_pcm_format_t format, unsigned int channels,
@@ -321,7 +328,7 @@ bool EnsurePcmStreamOpen(snd_pcm_t* pcm) {
   ResetVirtualClockLocked(pcm);
   uint32_t sample_bytes = 2u;
   const uint32_t fex_fmt = FormatToFexAudio(pcm->format, &sample_bytes);
-  pcm->ring_capacity = 65536u;
+  pcm->ring_capacity = 131072u;
   pcm->ring_storage = std::make_unique<uint8_t[]>(FEX_AUDIO_RING_HEADER_BYTES + pcm->ring_capacity);
   std::memset(pcm->ring_storage.get(), 0, FEX_AUDIO_RING_HEADER_BYTES + pcm->ring_capacity);
   auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
@@ -598,7 +605,7 @@ int snd_pcm_hw_params_set_rate_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params,
 int snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val) {
   if (!params || !val || *val == 0) return -EINVAL;
   snd_pcm_uframes_t clamped = *val;
-  const uint32_t ring_cap = pcm ? pcm->ring_capacity : 65536u;
+  const uint32_t ring_cap = pcm ? pcm->ring_capacity : 131072u;
   const snd_pcm_uframes_t max_ring_frames = MaxRingFramesForParams(params->format, params->channels, ring_cap);
   if (max_ring_frames > 0 && clamped > max_ring_frames) {
     clamped = max_ring_frames;
@@ -615,18 +622,36 @@ int snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* 
 int snd_pcm_hw_params_set_period_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val, int* dir) {
   (void)pcm;
   if (!params || !val || *val == 0) return -EINVAL;
+  const snd_pcm_uframes_t min_period_frames = MinPeriodFramesForRate(params->rate);
+  bool raised = false;
+  if (min_period_frames > 0 && *val < min_period_frames) {
+    *val = min_period_frames;
+    raised = true;
+  }
   params->period_size = *val;
-  if (dir) *dir = 0;
+  if (dir) *dir = raised ? 1 : 0;
   return 0;
 }
 
 int snd_pcm_hw_params_set_buffer_time_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
-  (void)pcm;
   if (!params || !val) return -EINVAL;
-  const snd_pcm_uframes_t frames = static_cast<snd_pcm_uframes_t>(
+  snd_pcm_uframes_t frames = static_cast<snd_pcm_uframes_t>(
       (static_cast<uint64_t>(params->rate) * (*val)) / 1000000ull);
+  const uint32_t ring_cap = pcm ? pcm->ring_capacity : 131072u;
+  const snd_pcm_uframes_t max_ring_frames =
+      MaxRingFramesForParams(params->format, params->channels, ring_cap);
+  bool clamped = false;
+  if (max_ring_frames > 0 && frames > max_ring_frames) {
+    frames = max_ring_frames;
+    clamped = true;
+    if (params->rate > 0) {
+      const uint64_t clamped_us = (static_cast<uint64_t>(frames) * 1000000ull) / params->rate;
+      *val = static_cast<unsigned int>(
+          std::min<uint64_t>(clamped_us, std::numeric_limits<unsigned int>::max()));
+    }
+  }
   if (frames > 0) params->buffer_size = frames;
-  if (dir) *dir = 0;
+  if (dir) *dir = clamped ? -1 : 0;
   return 0;
 }
 
@@ -699,10 +724,39 @@ int snd_pcm_hw_params_get_rate_max(const snd_pcm_hw_params_t* params, unsigned i
 }
 
 int snd_pcm_hw_params_set_periods_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir) {
-  (void)pcm;
   if (!params || !val || *val == 0) return -EINVAL;
-  params->period_size = std::max<snd_pcm_uframes_t>(128u, params->buffer_size / *val);
-  if (dir) *dir = 0;
+  const snd_pcm_uframes_t min_period_frames = MinPeriodFramesForRate(params->rate);
+  if (params->period_size > 0) {
+    if (min_period_frames > 0 && params->period_size < min_period_frames) {
+      params->period_size = min_period_frames;
+    }
+    const uint64_t target_buf_64 =
+        static_cast<uint64_t>(params->period_size) * static_cast<uint64_t>(*val);
+    const uint32_t ring_cap = pcm ? pcm->ring_capacity : 131072u;
+    const snd_pcm_uframes_t max_ring_frames =
+        MaxRingFramesForParams(params->format, params->channels, ring_cap);
+    snd_pcm_uframes_t target_buf = static_cast<snd_pcm_uframes_t>(
+        std::min<uint64_t>(target_buf_64, std::numeric_limits<snd_pcm_uframes_t>::max()));
+    if (max_ring_frames > 0 && target_buf > max_ring_frames) {
+      target_buf = max_ring_frames;
+    }
+    params->buffer_size = target_buf;
+    const unsigned int orig_periods = *val;
+    const unsigned int computed_periods = static_cast<unsigned int>(std::min<uint64_t>(
+        std::numeric_limits<unsigned int>::max(), target_buf / params->period_size));
+    *val = std::max(2u, computed_periods);
+    if (dir) {
+      if (*val < orig_periods) *dir = -1;
+      else if (*val > orig_periods) *dir = 1;
+      else *dir = 0;
+    }
+  } else {
+    params->period_size = std::max<snd_pcm_uframes_t>(128u, params->buffer_size / *val);
+    if (min_period_frames > 0 && params->period_size < min_period_frames) {
+      params->period_size = min_period_frames;
+    }
+    if (dir) *dir = 0;
+  }
   return 0;
 }
 
@@ -746,6 +800,11 @@ int snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
   pcm->buffer_size = params->buffer_size;
   pcm->period_size = params->period_size;
   if (pcm->buffer_size > 0) {
+    const snd_pcm_uframes_t min_period_frames = MinPeriodFramesForRate(pcm->rate);
+    if (min_period_frames > 0 && pcm->period_size < min_period_frames) {
+      pcm->period_size = min_period_frames;
+      params->period_size = min_period_frames;
+    }
     const snd_pcm_uframes_t max_period = std::max<snd_pcm_uframes_t>(64ul, pcm->buffer_size / 2ul);
     if (pcm->period_size > max_period) {
       pcm->period_size = max_period;
@@ -898,7 +957,7 @@ int snd_ctl_pcm_info(snd_ctl_t* ctl, snd_pcm_info_t* info) {
 snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_uframes_t size) {
   if (!pcm || !buffer) return -EINVAL;
   if (size == 0) return 0;
-  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
+  std::unique_lock<std::mutex> io_lock(pcm->io_mutex);
   if (!EnsurePcmStreamOpen(pcm)) return -EIO;
   pcm->state = SND_PCM_STATE_RUNNING;
 
@@ -923,31 +982,6 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
     remaining -= chunk;
   }
   hdr->write_pos += total_bytes;
-  int32_t notify_rc = fex_audio_stream_write_notify(pcm->stream_handle, total_bytes);
-  if (notify_rc == -EBADF) {
-    const int32_t old_handle = pcm->stream_handle;
-    const uint32_t saved_r = hdr->read_pos;
-    const uint32_t saved_w = hdr->write_pos;
-    const int32_t new_handle = fex_audio_stream_open(
-        hdr->sample_rate, hdr->channels, hdr->format,
-        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pcm->ring_storage.get())),
-        pcm->ring_capacity);
-    if (new_handle > 0) {
-      pcm->stream_handle = new_handle;
-    }
-    hdr->read_pos = saved_r;
-    hdr->write_pos = saved_w;
-    notify_rc = fex_audio_stream_write_notify(pcm->stream_handle, total_bytes);
-    LogAlsaDebug("[fex-alsa] writei reopen old=%d new=%d retry_rc=%d\n",
-                 old_handle, new_handle, notify_rc);
-  }
-  if (!pcm->logged_first_write || pcm->debug_write_logs < 5u) {
-    pcm->logged_first_write = true;
-    ++pcm->debug_write_logs;
-    LogAlsaDebug("[fex-alsa] snd_pcm_writei #%u pcm=%p stream_handle=%d frames=%lu bytes=%u notify_rc=%d\n",
-                 pcm->debug_write_logs, static_cast<void*>(pcm), pcm->stream_handle,
-                 static_cast<unsigned long>(write_frames), total_bytes, notify_rc);
-  }
   if (!pcm->clock_running) {
     pcm->clock_running = true;
     pcm->clock_anchor_ns = MonotonicNowNs();
@@ -979,6 +1013,47 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
       pcm->stat_writei_frames = 0;
       pcm->stat_last_log_ns = now_ns;
     }
+  }
+  bool should_log = false;
+  uint32_t log_seq = 0;
+  if (!pcm->logged_first_write || pcm->debug_write_logs < 5u) {
+    pcm->logged_first_write = true;
+    log_seq = ++pcm->debug_write_logs;
+    should_log = true;
+  }
+  int32_t notify_handle = pcm->stream_handle;
+  io_lock.unlock();
+
+  int32_t notify_rc = fex_audio_stream_write_notify(notify_handle, total_bytes);
+  if (notify_rc == -EBADF) {
+    io_lock.lock();
+    if (pcm->ring_storage && pcm->stream_handle == notify_handle) {
+      auto* reopen_hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
+      const int32_t old_handle = pcm->stream_handle;
+      const uint32_t saved_r = reopen_hdr->read_pos;
+      const uint32_t saved_w = reopen_hdr->write_pos;
+      const int32_t new_handle = fex_audio_stream_open(
+          reopen_hdr->sample_rate, reopen_hdr->channels, reopen_hdr->format,
+          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pcm->ring_storage.get())),
+          pcm->ring_capacity);
+      if (new_handle > 0) {
+        pcm->stream_handle = new_handle;
+      }
+      reopen_hdr->read_pos = saved_r;
+      reopen_hdr->write_pos = saved_w;
+      notify_handle = pcm->stream_handle;
+      io_lock.unlock();
+      notify_rc = fex_audio_stream_write_notify(notify_handle, total_bytes);
+      LogAlsaDebug("[fex-alsa] writei reopen old=%d new=%d retry_rc=%d\n",
+                   old_handle, new_handle, notify_rc);
+    } else {
+      io_lock.unlock();
+    }
+  }
+  if (should_log) {
+    LogAlsaDebug("[fex-alsa] snd_pcm_writei #%u pcm=%p stream_handle=%d frames=%lu bytes=%u notify_rc=%d\n",
+                 log_seq, static_cast<void*>(pcm), notify_handle,
+                 static_cast<unsigned long>(write_frames), total_bytes, notify_rc);
   }
   return static_cast<snd_pcm_sframes_t>(write_frames);
 }

@@ -42,3 +42,12 @@ FEXWasmRecordThunkWriteFault(uint64_t GuestAddress) noexcept;
 extern "C" FEX_DEFAULT_VISIBILITY [[nodiscard]] bool
 FEXWasmValidateThunkResultRange(uint64_t GuestBase, std::size_t ResultOffset, std::size_t Size,
                                 uint64_t* ResultAddress) noexcept;
+
+using FEXWasmDirtySpanCallback = void (*)(std::size_t Offset, std::size_t Size, void* UserData);
+
+// Diffs guest memory [GuestAddress, GuestAddress + Size) in 4KB pages directly
+// against HostBase while holding the guest memory guard once. Clean pages are
+// never copied; dirty 4KB runs are copied into HostBase and reported via Callback.
+extern "C" FEX_DEFAULT_VISIBILITY [[nodiscard]] bool
+FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::size_t Size,
+                                   FEXWasmDirtySpanCallback Callback, void* UserData) noexcept;

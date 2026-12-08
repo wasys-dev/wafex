@@ -168,6 +168,7 @@ struct VkDevice_T {
   bool submitted_once = false;
   bool replaying = false;
   std::vector<ReplayRecord> replay_records;
+  std::unordered_map<uint32_t, std::vector<FexGpuVkCmdCreateBindGroup>> bind_group_replay;
   std::vector<VkDeviceMemory_T*> mapped_memories;
   std::unordered_map<uint32_t, VkBuffer_T*> buffers_by_id;
   std::unordered_map<uint32_t, VkImage_T*> images_by_id;
@@ -230,11 +231,12 @@ struct VkDevice_T {
             const int n = std::snprintf(
                 buf, sizeof(buf),
                 "[fex-vk-host] vkSubmit rebind #%u dev=%u old_ctx=%d new_ctx=%d replay=%zu\n",
-                idx + 1u, id, old_ctx, new_ctx, replay_records.size());
+                idx + 1u, id, old_ctx, new_ctx,
+                replay_records.size() + bind_group_replay.size());
             WriteHostVkDebug(buf, n, sizeof(buf));
           }
         }
-        if (submitted_once && !replay_records.empty()) {
+        if (submitted_once && (!replay_records.empty() || !bind_group_replay.empty())) {
           const uint32_t cap = hdr->data_bytes;
           std::vector<uint8_t> saved_ring;
           if (hdr->write_offset >= hdr->read_offset) {
@@ -276,6 +278,12 @@ struct VkDevice_T {
               }
             }
             (void)EnqueueRaw(pkt.data(), static_cast<uint32_t>(pkt.size()));
+          }
+          for (const auto& [bg_id, entries] : bind_group_replay) {
+            (void)bg_id;
+            for (const auto& bg_pkt : entries) {
+              (void)EnqueueRaw(&bg_pkt, static_cast<uint32_t>(sizeof(bg_pkt)));
+            }
           }
           replaying = false;
           if (hdr->write_offset != 0u) {
@@ -354,22 +362,21 @@ struct VkDevice_T {
         const auto* bytes = static_cast<const uint8_t*>(packet);
         if (chdr->type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP &&
             size_bytes >= sizeof(FexGpuVkCmdCreateBindGroup)) {
-          const auto* bg = static_cast<const FexGpuVkCmdCreateBindGroup*>(packet);
-          for (auto& existing : replay_records) {
-            if (existing.packet.size() >= sizeof(FexGpuVkCmdCreateBindGroup)) {
-              const auto* ehdr =
-                  reinterpret_cast<const FexGpuCmdHeader*>(existing.packet.data());
-              if (ehdr->type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP) {
-                const auto* ebg =
-                    reinterpret_cast<const FexGpuVkCmdCreateBindGroup*>(existing.packet.data());
-                if (ebg->bind_group_id == bg->bind_group_id && ebg->binding == bg->binding) {
-                  existing.packet.assign(bytes, bytes + size_bytes);
-                  existing.staging_data.clear();
-                  return true;
-                }
-              }
+          FexGpuVkCmdCreateBindGroup bg_copy{};
+          std::memcpy(&bg_copy, packet, sizeof(bg_copy));
+          auto& entries = bind_group_replay[bg_copy.bind_group_id];
+          bool replaced = false;
+          for (auto& existing : entries) {
+            if (existing.binding == bg_copy.binding) {
+              existing = bg_copy;
+              replaced = true;
+              break;
             }
           }
+          if (!replaced) {
+            entries.push_back(bg_copy);
+          }
+          return true;
         }
         ReplayRecord rec;
         rec.packet.assign(bytes, bytes + size_bytes);
@@ -483,6 +490,7 @@ struct VkImage_T {
   VkDeviceMemory bound_memory = nullptr;
   VkDeviceSize bound_offset = 0;
   bool gpu_written = false;
+  bool counted_gpu_written = false;
   uint32_t readback_buffer_id = 0;
 };
 
@@ -508,6 +516,7 @@ struct VkBuffer_T {
   VkDeviceMemory bound_memory = nullptr;
   VkDeviceSize bound_offset = 0;
   bool gpu_written = false;
+  bool counted_gpu_written = false;
   uint64_t gpu_write_begin = UINT64_MAX;
   uint64_t gpu_write_end = 0;
 
@@ -540,17 +549,8 @@ struct VkBuffer_T {
 };
 
 inline void MarkBufferGpuWritten(VkDevice_T* dev, VkBuffer_T* buf, VkDeviceSize off,
-                                 VkDeviceSize len) noexcept {
-  if (buf && buf->MarkGpuWrittenRange(off, len) && dev) {
-    dev->IncrementGpuWrittenCount();
-  }
-}
-
-inline void ClearBufferGpuWritten(VkDevice_T* dev, VkBuffer_T* buf) noexcept {
-  if (buf && buf->ClearGpuWritten() && dev) {
-    dev->DecrementGpuWrittenCount();
-  }
-}
+                                 VkDeviceSize len) noexcept;
+inline void ClearBufferGpuWritten(VkDevice_T* dev, VkBuffer_T* buf) noexcept;
 
 // Demand-paged zero-initialized buffer for large VkDeviceMemory allocations
 // so multi-megabyte DXVK heaps do not eagerly fault untouched guest pages.
@@ -611,6 +611,23 @@ struct VkDeviceMemory_T {
   VkImage bound_image = nullptr;
   VkDeviceSize bound_image_offset = 0;
 };
+
+inline void MarkBufferGpuWritten(VkDevice_T* dev, VkBuffer_T* buf, VkDeviceSize off,
+                                 VkDeviceSize len) noexcept {
+  if (buf && buf->MarkGpuWrittenRange(off, len) && dev) {
+    if (!buf->counted_gpu_written && buf->bound_memory && buf->bound_memory->mapped) {
+      buf->counted_gpu_written = true;
+      dev->IncrementGpuWrittenCount();
+    }
+  }
+}
+
+inline void ClearBufferGpuWritten(VkDevice_T* dev, VkBuffer_T* buf) noexcept {
+  if (buf && buf->ClearGpuWritten() && dev && buf->counted_gpu_written) {
+    buf->counted_gpu_written = false;
+    dev->DecrementGpuWrittenCount();
+  }
+}
 
 struct VkPipelineCache_T {
   uint32_t id = 0;
@@ -684,6 +701,7 @@ struct VkSamplerYcbcrConversion_T {
 
 struct VkDescriptorPool_T {
   uint32_t id = 0;
+  std::vector<VkDescriptorSet> allocated_sets;
 };
 
 struct VkDescriptorSet_T {
@@ -1495,7 +1513,10 @@ void SyncMemoryReadbackRange(VkDevice device, VkDeviceMemory memory,
         if (!force_readback && start <= memory->bound_image_offset && end >= img_end) {
           if (img->gpu_written) {
             img->gpu_written = false;
-            device->DecrementGpuWrittenCount();
+            if (img->counted_gpu_written) {
+              img->counted_gpu_written = false;
+              device->DecrementGpuWrittenCount();
+            }
           }
         }
       }
@@ -1544,6 +1565,17 @@ VkResult fex_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize of
       device->mapped_memories.push_back(memory);
     }
     SyncMemoryReadbackRange(device, memory, offset, size);
+    for (const auto& binding : memory->bound_buffers) {
+      if (binding.buffer && binding.buffer->gpu_written && !binding.buffer->counted_gpu_written) {
+        binding.buffer->counted_gpu_written = true;
+        device->IncrementGpuWrittenCount();
+      }
+    }
+    if (memory->bound_image && memory->bound_image->gpu_written &&
+        !memory->bound_image->counted_gpu_written) {
+      memory->bound_image->counted_gpu_written = true;
+      device->IncrementGpuWrittenCount();
+    }
   } else {
     memory->mapped = true;
     memory->has_written_data = true;
@@ -1555,6 +1587,16 @@ VkResult fex_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize of
 void fex_vkUnmapMemory(VkDevice device, VkDeviceMemory memory) {
   if (device && memory) {
     std::lock_guard<std::recursive_mutex> lk(device->mu);
+    for (const auto& binding : memory->bound_buffers) {
+      if (binding.buffer && binding.buffer->counted_gpu_written) {
+        binding.buffer->counted_gpu_written = false;
+        device->DecrementGpuWrittenCount();
+      }
+    }
+    if (memory->bound_image && memory->bound_image->counted_gpu_written) {
+      memory->bound_image->counted_gpu_written = false;
+      device->DecrementGpuWrittenCount();
+    }
     auto& mm = device->mapped_memories;
     mm.erase(std::remove(mm.begin(), mm.end(), memory), mm.end());
     memory->mapped = false;
@@ -1778,6 +1820,53 @@ VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDevic
   return memory->bound_image ? EnqueueImageUploadChunked(device, memory, offset, sz) : VK_SUCCESS;
 }
 
+bool fex_vkMemoryHasBindings(VkDevice device, VkDeviceMemory memory) {
+  if (!memory) {
+    return false;
+  }
+  std::unique_lock<std::recursive_mutex> lk;
+  if (device) {
+    lk = std::unique_lock<std::recursive_mutex>(device->mu);
+  }
+  return !memory->bound_buffers.empty() || memory->bound_image != nullptr;
+}
+
+VkResult fex_vkUploadMappedRangeAlreadyDiffed(VkDevice device, VkDeviceMemory memory,
+                                              VkDeviceSize offset, VkDeviceSize size) {
+  if (!device || !memory || offset > memory->data.size()) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  std::lock_guard<std::recursive_mutex> lk(device->mu);
+  const VkDeviceSize avail = memory->data.size() - offset;
+  const VkDeviceSize sz = (size == VK_WHOLE_SIZE) ? avail : std::min(avail, size);
+  if (sz == 0 || (memory->bound_buffers.empty() && !memory->bound_image)) {
+    return VK_SUCCESS;
+  }
+  memory->has_written_data = true;
+  const VkDeviceSize mem_end = offset + sz;
+  for (auto& binding : memory->bound_buffers) {
+    if (!binding.buffer || binding.buffer->size == 0 || binding.offset >= memory->data.size()) {
+      continue;
+    }
+    const VkDeviceSize buf_avail = static_cast<VkDeviceSize>(memory->data.size()) - binding.offset;
+    const VkDeviceSize buf_end =
+        (binding.buffer->size > buf_avail)
+            ? static_cast<VkDeviceSize>(memory->data.size())
+            : (binding.offset + binding.buffer->size);
+    const VkDeviceSize start = std::max(offset, binding.offset);
+    const VkDeviceSize end = std::min(mem_end, buf_end);
+    if (end > start) {
+      const VkResult rc = EnqueueBufferSliceChunked(device, binding.buffer, memory, start, end,
+                                                    binding.offset);
+      if (rc != VK_SUCCESS) {
+        return rc;
+      }
+      binding.uploaded_nonzero = true;
+    }
+  }
+  return memory->bound_image ? EnqueueImageUploadChunked(device, memory, offset, sz) : VK_SUCCESS;
+}
+
 VkResult fex_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory,
                                 VkDeviceSize memoryOffset) {
   if (HostVkDebugEnabled()) {
@@ -1877,10 +1966,31 @@ VkResult fex_vkCreateDescriptorPool(VkDevice device,
   return VK_SUCCESS;
 }
 
+namespace {
+void FreeDescriptorPoolSets(VkDevice device, VkDescriptorPool descriptorPool) {
+  if (!descriptorPool) {
+    return;
+  }
+  std::unique_lock<std::recursive_mutex> lk;
+  if (device) {
+    lk = std::unique_lock<std::recursive_mutex>(device->mu);
+  }
+  for (VkDescriptorSet ds : descriptorPool->allocated_sets) {
+    if (ds) {
+      if (device) {
+        device->bind_group_replay.erase(ds->id);
+      }
+      delete ds;
+    }
+  }
+  descriptorPool->allocated_sets.clear();
+}
+} // namespace
+
 void fex_vkDestroyDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool,
                                  const void* pAllocator) {
-  (void)device;
   (void)pAllocator;
+  FreeDescriptorPoolSets(device, descriptorPool);
   delete descriptorPool;
 }
 
@@ -1900,6 +2010,9 @@ VkResult fex_vkAllocateDescriptorSets(VkDevice device,
     ds->layout_id = (pAllocateInfo->pSetLayouts && pAllocateInfo->pSetLayouts[i])
                         ? pAllocateInfo->pSetLayouts[i]->id
                         : 0u;
+    if (pAllocateInfo->descriptorPool) {
+      pAllocateInfo->descriptorPool->allocated_sets.push_back(ds);
+    }
     pDescriptorSets[i] = ds;
   }
   return VK_SUCCESS;
@@ -2631,9 +2744,13 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
       }
       for (uint32_t img_id : cb->recorded_image_writes) {
         auto it = dev->images_by_id.find(img_id);
-        if (it != dev->images_by_id.end() && it->second && !it->second->gpu_written) {
+        if (it != dev->images_by_id.end() && it->second) {
           it->second->gpu_written = true;
-          dev->IncrementGpuWrittenCount();
+          if (!it->second->counted_gpu_written && it->second->bound_memory &&
+              it->second->bound_memory->mapped) {
+            it->second->counted_gpu_written = true;
+            dev->IncrementGpuWrittenCount();
+          }
         }
       }
     }
@@ -3452,7 +3569,10 @@ void fex_vkDestroyImage(VkDevice device, VkImage image, const void* pAllocator) 
     if (image) {
       if (image->gpu_written) {
         image->gpu_written = false;
-        device->DecrementGpuWrittenCount();
+        if (image->counted_gpu_written) {
+          image->counted_gpu_written = false;
+          device->DecrementGpuWrittenCount();
+        }
       }
       device->images_by_id.erase(image->id);
       device->PruneReplayRecords(image->id, FEX_GPU_VK_CMD_CREATE_IMAGE,
@@ -4890,6 +5010,9 @@ void fex_vkUpdateDescriptorSetWithTemplate(VkDevice device, VkDescriptorSet desc
     return;
   }
   const auto* base = static_cast<const uint8_t*>(pData);
+  constexpr uint32_t kBatchCap = 32u;
+  VkWriteDescriptorSet writes[kBatchCap]{};
+  uint32_t write_count = 0u;
   for (const auto& e : descriptorUpdateTemplate->entries) {
     const uint32_t count = e.descriptorCount ? e.descriptorCount : 1u;
     const uint32_t dt = e.descriptorType;
@@ -4899,7 +5022,8 @@ void fex_vkUpdateDescriptorSetWithTemplate(VkDevice device, VkDescriptorSet desc
                          dt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
     for (uint32_t d = 0u; d < count; ++d) {
       const uint8_t* ptr = base + e.offset + static_cast<size_t>(d) * e.stride;
-      VkWriteDescriptorSet w{};
+      VkWriteDescriptorSet& w = writes[write_count++];
+      w = VkWriteDescriptorSet{};
       w.dstSet = descriptorSet;
       w.dstBinding = e.dstBinding;
       w.dstArrayElement = e.dstArrayElement + d;
@@ -4910,8 +5034,14 @@ void fex_vkUpdateDescriptorSetWithTemplate(VkDevice device, VkDescriptorSet desc
       } else {
         w.pImageInfo = reinterpret_cast<const VkDescriptorImageInfo*>(ptr);
       }
-      fex_vkUpdateDescriptorSets(device, 1u, &w, 0u, nullptr);
+      if (write_count == kBatchCap) {
+        fex_vkUpdateDescriptorSets(device, write_count, writes, 0u, nullptr);
+        write_count = 0u;
+      }
     }
+  }
+  if (write_count > 0u) {
+    fex_vkUpdateDescriptorSets(device, write_count, writes, 0u, nullptr);
   }
 }
 
@@ -5583,9 +5713,14 @@ void fex_vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, ui
   pkt.buffer_id = dstBuffer->id;
   pkt.dst_offset = static_cast<uint32_t>(dstOffset);
   pkt.size_bytes = bytes;
+  if (dstBuffer->bound_memory && dstBuffer->bound_memory->mapped) {
+    const VkDeviceSize mem_off = dstBuffer->bound_offset + dstOffset;
+    if (mem_off <= dstBuffer->bound_memory->data.size() &&
+        dataSize <= dstBuffer->bound_memory->data.size() - mem_off) {
+      std::memcpy(dstBuffer->bound_memory->data.data() + mem_off, pData, bytes);
+    }
+  }
   if (commandBuffer->recording) {
-    commandBuffer->recorded_buffer_writes.push_back(
-        VkCommandBuffer_T::PendingBufferGpuWrite{dstBuffer->id, dstOffset, dataSize});
     pkt.staging_offset = 0u;
     const size_t rec_off = commandBuffer->Record(FEX_GPU_VK_CMD_UPLOAD_STAGING, pkt);
     VkCommandBuffer_T::DeferredStagingPatch patch;
@@ -5596,7 +5731,6 @@ void fex_vkCmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, ui
     commandBuffer->deferred_staging.push_back(std::move(patch));
     return;
   }
-  MarkBufferGpuWritten(dev, dstBuffer, dstOffset, dataSize);
   const uint32_t staging_off = dev->AllocStaging(pData, bytes);
   if (staging_off == UINT32_MAX) {
     return;
@@ -5907,9 +6041,8 @@ VkResult fex_vkGetFenceStatus(VkDevice device, VkFence fence) {
 
 VkResult fex_vkResetDescriptorPool(VkDevice device, VkDescriptorPool descriptorPool,
                                    VkFlags flags) {
-  (void)device;
-  (void)descriptorPool;
   (void)flags;
+  FreeDescriptorPoolSets(device, descriptorPool);
   return VK_SUCCESS;
 }
 

@@ -143,7 +143,7 @@ function bytesEqual(a, b, aWords = null, aOff = 0, aLen = a ? a.byteLength : 0) 
 export function createWasmModuleGcNudger({
   nudgeThreshold = 64,
   initialNudgeBytes = 64 * 1024 * 1024,
-  maxNudgeBytes = 512 * 1024 * 1024,
+  maxNudgeBytes = 128 * 1024 * 1024,
   patienceMs = 5000,
   maxPatienceMs = 60_000,
   now = () => (typeof performance?.now === "function" ? performance.now() : Date.now()),
@@ -259,6 +259,13 @@ export function createWasmModuleGcNudger({
     maybeNudge();
   }
 
+  function onReleaseBatch(count) {
+    const n = Math.floor(count);
+    if (!(n > 0)) return;
+    released += n;
+    maybeNudge();
+  }
+
   function getStats() {
     return {
       released,
@@ -273,6 +280,7 @@ export function createWasmModuleGcNudger({
     track,
     onCompile,
     onRelease,
+    onReleaseBatch,
     maybeNudge,
     forceNudge: () => maybeNudge(true),
     getStats,
@@ -299,7 +307,7 @@ export function createPersistentCodeCache({
   hydrateFromHost = null,
   compileModule = DEFAULT_COMPILE_MODULE,
   gcNudger = null,
-  idleModuleEvictMs = 300_000,
+  idleModuleEvictMs = 1_800_000,
   idleMinResidentModules = undefined,
   rehydrateStaleMs = 35_000,
   now = null,
@@ -402,7 +410,7 @@ export function createPersistentCodeCache({
     typeof idleMinResidentModules === "number" && Number.isFinite(idleMinResidentModules) && idleMinResidentModules >= 0
       ? Math.floor(idleMinResidentModules)
       : idleEvictThresholdMs >= 60_000
-        ? 8192
+        ? 32768
         : 0;
   let sampledNowMs = idleEvictThresholdMs > 0 ? nowMs() : 0;
   let lastIdleSweepMs = sampledNowMs;
@@ -657,14 +665,20 @@ export function createPersistentCodeCache({
     }
     const isShared = typeof SharedArrayBuffer === "function" && sab instanceof SharedArrayBuffer;
     const decoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
+    const decodeScratch = decoder && isShared ? new Uint8Array(256) : null;
     const decodeAscii = (start, len) => {
       if (len === 0) return "";
       if (decoder && !isShared) return decoder.decode(u8.subarray(start, start + len));
+      if (decoder && isShared) {
+        if (len <= decodeScratch.byteLength) {
+          decodeScratch.set(u8.subarray(start, start + len));
+          return decoder.decode(decodeScratch.subarray(0, len));
+        }
+        return decoder.decode(u8.slice(start, start + len));
+      }
       let s = "";
       for (let i = 0; i < len; i++) {
-        const c = u8[start + i];
-        if (c >= 0x80 && decoder) return decoder.decode(u8.slice(start, start + len));
-        s += String.fromCharCode(c);
+        s += String.fromCharCode(u8[start + i]);
       }
       return s;
     };
@@ -1605,7 +1619,7 @@ export function createPersistentCodeCache({
     return mod;
   }
 
-  function evictIdleModules(nowTime = nowMs(), idleMs = idleEvictThresholdMs, protectHot = false, minResident = 0) {
+  function evictIdleModules(nowTime = nowMs(), idleMs = idleEvictThresholdMs, protectHot = false, minResident = 0, maxDrops = 512) {
     if (closed || !(idleMs > 0)) return 0;
     let residentCount = 0;
     if (minResident > 0) {
@@ -1614,8 +1628,12 @@ export function createPersistentCodeCache({
       }
       if (residentCount <= minResident) return 0;
     }
+    const dropCap = typeof maxDrops === "number" && Number.isFinite(maxDrops) && maxDrops > 0 ? Math.floor(maxDrops) : Infinity;
     let dropped = 0;
     for (const entry of mem.values()) {
+      if (dropped >= dropCap) {
+        break;
+      }
       if (minResident > 0 && residentCount <= minResident) {
         break;
       }
@@ -1639,10 +1657,16 @@ export function createPersistentCodeCache({
         idleModuleDrops += 1;
         dropped += 1;
         if (minResident > 0) residentCount -= 1;
-        nudger.onRelease();
       }
     }
     if (dropped > 0) {
+      if (typeof nudger.onReleaseBatch === "function") {
+        nudger.onReleaseBatch(dropped);
+      } else {
+        for (let i = 0; i < dropped; i++) {
+          nudger.onRelease();
+        }
+      }
       compileScratchBuf = null;
       compileScratchU8 = null;
     }

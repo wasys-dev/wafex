@@ -103,8 +103,9 @@ namespace {
   }
 
 #if defined(ARCHITECTURE_wasm64)
+  template<typename GuardT>
   void PopulateFastPathPageLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address,
-                                  const WasmGuestMemoryGuard& Guard) noexcept {
+                                  const GuardT& Guard) noexcept {
     if (Frame->WasmAddressSpace == nullptr) {
       return;
     }
@@ -154,7 +155,8 @@ namespace {
     Frame->WasmMemoryFaultAddress = Address;
   }
 
-  bool CheckGuestMemoryAccess(FEXCore::Core::CpuStateFrame* Frame, const WasmGuestMemoryGuard& Guard, uint64_t Address, uint32_t Width,
+  template<typename GuardT>
+  bool CheckGuestMemoryAccess(FEXCore::Core::CpuStateFrame* Frame, const GuardT& Guard, uint64_t Address, uint32_t Width,
                               bool IsWrite, std::array<uint8_t*, 16>& BytePointers, uint8_t** Contiguous = nullptr,
                               std::array<uint8_t, 16>* ReadScratch = nullptr, AuxiliaryWriteSpans* AuxiliaryWrites = nullptr,
                               uint32_t* AuxiliaryWriteCount = nullptr, bool MarkCow = true) noexcept {
@@ -274,8 +276,10 @@ namespace {
         TranslatedBytes += static_cast<uint32_t>(Translation.Length);
         GuestCursor += Translation.Length;
       }
-      if (IsWrite && MarkCow) {
-        AddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
+      if constexpr (std::is_same_v<GuardT, WasmGuestMemoryGuard>) {
+        if (IsWrite && MarkCow) {
+          AddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
+        }
       }
       return true;
     }
@@ -421,7 +425,7 @@ namespace {
     return true;
   }
   [[gnu::noinline]] uint64_t FEXWasmMemoryLoadSlow(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) noexcept {
-    WasmGuestMemoryGuard Guard;
+    WasmGuestMemoryReadGuard Guard;
     std::array<uint8_t*, 16> BytePointers;
     std::array<uint8_t, 16> ReadScratch;
     uint8_t* Contiguous = nullptr;
@@ -485,7 +489,7 @@ namespace {
 
   [[gnu::noinline]] WasmGuestMemoryVector FEXWasmMemoryLoadVectorSlow(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
                                                                       uint32_t Width) noexcept {
-    WasmGuestMemoryGuard Guard;
+    WasmGuestMemoryReadGuard Guard;
     std::array<uint8_t*, 16> BytePointers {};
     std::array<uint8_t, 16> ReadScratch;
     uint8_t* Contiguous = nullptr;
@@ -650,6 +654,44 @@ FEXWasmMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore:
   FEXWasmMemoryStoreVectorSlow(Address, Value, Frame, Width);
 }
 
+#if defined(ARCHITECTURE_wasm64)
+  template<typename T>
+  uint64_t ExecuteFastPathAtomic(uint64_t HostAddress, uint64_t Value, uint64_t Expected, uint32_t Operation) noexcept {
+    auto* Ptr = reinterpret_cast<T*>(static_cast<uintptr_t>(HostAddress));
+    switch (static_cast<WasmGuestAtomicOperation>(Operation)) {
+    case WasmGuestAtomicOperation::CompareExchange: {
+      T ExpectedVal = static_cast<T>(Expected);
+      __atomic_compare_exchange_n(Ptr, &ExpectedVal, static_cast<T>(Value), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+      return static_cast<uint64_t>(ExpectedVal);
+    }
+    case WasmGuestAtomicOperation::Swap:
+      return static_cast<uint64_t>(__atomic_exchange_n(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
+    case WasmGuestAtomicOperation::Add:
+      return static_cast<uint64_t>(__atomic_fetch_add(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
+    case WasmGuestAtomicOperation::Subtract:
+      return static_cast<uint64_t>(__atomic_fetch_sub(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
+    case WasmGuestAtomicOperation::And:
+      return static_cast<uint64_t>(__atomic_fetch_and(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
+    case WasmGuestAtomicOperation::Clear:
+      return static_cast<uint64_t>(__atomic_fetch_and(Ptr, static_cast<T>(~static_cast<T>(Value)), __ATOMIC_SEQ_CST));
+    case WasmGuestAtomicOperation::Or:
+      return static_cast<uint64_t>(__atomic_fetch_or(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
+    case WasmGuestAtomicOperation::Xor:
+      return static_cast<uint64_t>(__atomic_fetch_xor(Ptr, static_cast<T>(Value), __ATOMIC_SEQ_CST));
+    case WasmGuestAtomicOperation::Negate: {
+      T Old = __atomic_load_n(Ptr, __ATOMIC_RELAXED);
+      for (;;) {
+        const T New = static_cast<T>(T {0} - Old);
+        if (__atomic_compare_exchange_n(Ptr, &Old, New, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+          return static_cast<uint64_t>(Old);
+        }
+      }
+    }
+    }
+    __builtin_unreachable();
+  }
+#endif
+
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address, uint64_t Value, uint64_t Expected,
                                                                FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, uint32_t Operation) {
   RequireFrame(Frame);
@@ -657,6 +699,21 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address,
   if (!IsValidWidth(Width, false) || !IsValidAtomicOperation(Operation)) {
     __builtin_trap();
   }
+
+#if defined(ARCHITECTURE_wasm64)
+  if (std::endian::native == std::endian::little && (Address & (Width - 1)) == 0) {
+    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
+    if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
+        __builtin_expect(FastHostAddr != 0 && (FastHostAddr & (Width - 1)) == 0, 1)) {
+      switch (Width) {
+      case 1: return ExecuteFastPathAtomic<uint8_t>(FastHostAddr, Value, Expected, Operation);
+      case 2: return ExecuteFastPathAtomic<uint16_t>(FastHostAddr, Value, Expected, Operation);
+      case 4: return ExecuteFastPathAtomic<uint32_t>(FastHostAddr, Value, Expected, Operation);
+      case 8: return ExecuteFastPathAtomic<uint64_t>(FastHostAddr, Value, Expected, Operation);
+      }
+    }
+  }
+#endif
 
   WasmGuestMemoryGuard Guard;
   std::array<uint8_t*, 16> BytePointers {};

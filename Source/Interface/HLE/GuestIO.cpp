@@ -507,7 +507,8 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
   bool BorrowedStableFD = false;
   FEX::HLE::GuestReadFileClassification Classification {};
   const std::uint64_t SyncResult = FEX::HLE::FEXWasmPreparePreadInputSync(
-    Frame, FEX::HLE::_SyscallHandler, Descriptor, Offset, static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD, &Classification);
+    Frame, FEX::HLE::_SyscallHandler, Descriptor, Offset, static_cast<std::uint64_t>(Amount), StableFD, BorrowedStableFD, &Classification,
+    &FileInfo);
   if (SyncResult != 0) {
     return SyncResult;
   }
@@ -540,8 +541,13 @@ uint64_t GuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
     return ErrorResult(EIO);
   }
 
-  std::size_t Copied = 0;
   const std::size_t ResultSize = static_cast<std::size_t>(Result);
+  if (ResultSize > 0 && Address != 0 && Address <= UINTPTR_MAX && ResultSize <= UINTPTR_MAX - Address &&
+      FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(Address)), Buffer, ResultSize) == 0) {
+    return static_cast<uint64_t>(ResultSize);
+  }
+
+  std::size_t Copied = 0;
   while (Copied < ResultSize) {
     if (Address > UINT64_MAX - Copied) {
       return Copied == 0 ? ErrorResult(EFAULT) : static_cast<uint64_t>(Copied);

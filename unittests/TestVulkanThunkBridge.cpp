@@ -1319,7 +1319,12 @@ int main() {
 
   CHECK(fex_vkMergePipelineCaches(dev, pc, 0u, nullptr) == VK_SUCCESS);
   CHECK(fex_vkGetFenceStatus(dev, fence) == 1 /* VK_NOT_READY */);
-  CHECK(fex_vkResetDescriptorPool(dev, dpool, 0u) == VK_SUCCESS);
+  {
+    VkDescriptorPool dpool_reset = nullptr;
+    CHECK(fex_vkCreateDescriptorPool(dev, &dpci, nullptr, &dpool_reset) == VK_SUCCESS);
+    CHECK(fex_vkResetDescriptorPool(dev, dpool_reset, 0u) == VK_SUCCESS);
+    fex_vkDestroyDescriptorPool(dev, dpool_reset, nullptr);
+  }
 
   VkPhysicalDeviceExternalSemaphoreInfo ext_sem_in{0, nullptr, 1u};
   VkExternalSemaphoreProperties ext_sem_out{123u, nullptr, 0xFFu, 0xFFu, 0xFFu};
@@ -5236,6 +5241,186 @@ int main() {
     fex_vkUnmapMemory(dev, mem);
     fex_vkFreeMemory(dev, mem, nullptr);
     fex_vkDestroyBuffer(dev, buf, nullptr);
+    fex_vkDestroyDevice(dev, nullptr);
+    fex_vkDestroyInstance(inst, nullptr);
+  }
+
+  // Test: vkResetDescriptorPool prunes bind_group_replay & vkUpdateDescriptorSetWithTemplate batches
+  {
+    MockVkGpuState mock{};
+    FexGpuHostDispatch dispatch{
+        .context_create = &MockCreate,
+        .context_destroy = &MockDestroy,
+        .submit = &MockSubmit,
+        .userdata = &mock,
+    };
+    fex_gpu_set_host_dispatch(&dispatch);
+    VkApplicationInfo app{};
+    app.apiVersion = VK_MAKE_API_VERSION(0, 1, 2, 0);
+    VkInstanceCreateInfo ici{};
+    ici.pApplicationInfo = &app;
+    VkInstance inst = nullptr;
+    CHECK(fex_vkCreateInstance(&ici, nullptr, &inst) == VK_SUCCESS);
+    uint32_t phys_count = 1u;
+    VkPhysicalDevice phys = nullptr;
+    CHECK(fex_vkEnumeratePhysicalDevices(inst, &phys_count, &phys) == VK_SUCCESS);
+    VkDeviceCreateInfo dci{};
+    VkDevice dev = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev) == VK_SUCCESS);
+    VkQueue q = nullptr;
+    fex_vkGetDeviceQueue(dev, 0u, 0u, &q);
+
+    VkBufferCreateInfo bci{};
+    bci.size = 256u;
+    bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+    VkBuffer ubo = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &ubo) == VK_SUCCESS);
+
+    VkDescriptorSetLayoutBinding dsl_binding{};
+    dsl_binding.binding = 0u;
+    dsl_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    dsl_binding.descriptorCount = 1u;
+    VkDescriptorSetLayoutCreateInfo dslci{};
+    dslci.bindingCount = 1u;
+    dslci.pBindings = &dsl_binding;
+    VkDescriptorSetLayout dsl = nullptr;
+    CHECK(fex_vkCreateDescriptorSetLayout(dev, &dslci, nullptr, &dsl) == VK_SUCCESS);
+
+    VkDescriptorPoolSize pool_sz{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4u};
+    VkDescriptorPoolCreateInfo dpci{};
+    dpci.maxSets = 4u;
+    dpci.poolSizeCount = 1u;
+    dpci.pPoolSizes = &pool_sz;
+    VkDescriptorPool pool = nullptr;
+    CHECK(fex_vkCreateDescriptorPool(dev, &dpci, nullptr, &pool) == VK_SUCCESS);
+
+    VkDescriptorSetAllocateInfo dsai{};
+    dsai.descriptorPool = pool;
+    dsai.descriptorSetCount = 1u;
+    dsai.pSetLayouts = &dsl;
+    VkDescriptorSet ds = nullptr;
+    CHECK(fex_vkAllocateDescriptorSets(dev, &dsai, &ds) == VK_SUCCESS && ds != nullptr);
+
+    VkDescriptorBufferInfo dbi{ubo, 0u, 256u};
+    VkWriteDescriptorSet wds{};
+    wds.dstSet = ds;
+    wds.dstBinding = 0u;
+    wds.descriptorCount = 1u;
+    wds.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    wds.pBufferInfo = &dbi;
+    fex_vkUpdateDescriptorSets(dev, 1u, &wds, 0u, nullptr);
+    CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+
+    // Resetting the pool must prune the descriptor set from bind_group_replay.
+    CHECK(fex_vkResetDescriptorPool(dev, pool, 0u) == VK_SUCCESS);
+    mock.decoded.clear();
+    mock.fail_next_submit_ebadf = 1;
+    CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+    uint32_t replayed_bg = 0u;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP) {
+        ++replayed_bg;
+      }
+    }
+    CHECK(replayed_bg == 0u);
+
+    fex_vkDestroyDescriptorPool(dev, pool, nullptr);
+    fex_vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
+    fex_vkDestroyBuffer(dev, ubo, nullptr);
+    fex_vkDestroyDevice(dev, nullptr);
+    fex_vkDestroyInstance(inst, nullptr);
+  }
+
+  // Test: vkCmdUpdateBuffer does not trigger buffer_readback and updates mapped memory directly
+  {
+    MockVkGpuState mock{};
+    FexGpuHostDispatch dispatch{
+        .context_create = &MockCreate,
+        .context_destroy = &MockDestroy,
+        .submit = &MockSubmit,
+        .userdata = &mock,
+    };
+    fex_gpu_set_host_dispatch(&dispatch);
+    VkApplicationInfo app{};
+    app.apiVersion = VK_MAKE_API_VERSION(0, 1, 2, 0);
+    VkInstanceCreateInfo ici{};
+    ici.pApplicationInfo = &app;
+    VkInstance inst = nullptr;
+    CHECK(fex_vkCreateInstance(&ici, nullptr, &inst) == VK_SUCCESS);
+    uint32_t phys_count = 1u;
+    VkPhysicalDevice phys = nullptr;
+    CHECK(fex_vkEnumeratePhysicalDevices(inst, &phys_count, &phys) == VK_SUCCESS);
+    VkDeviceCreateInfo dci{};
+    VkDevice dev = nullptr;
+    CHECK(fex_vkCreateDevice(phys, &dci, nullptr, &dev) == VK_SUCCESS);
+    VkQueue q = nullptr;
+    fex_vkGetDeviceQueue(dev, 0u, 0u, &q);
+
+    VkMemoryAllocateInfo mai{};
+    mai.allocationSize = 4096u;
+    VkDeviceMemory mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &mai, nullptr, &mem) == VK_SUCCESS);
+    CHECK(!fex_vkMemoryHasBindings(dev, mem));
+
+    VkBufferCreateInfo bci{};
+    bci.size = 256u;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VkBuffer buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &bci, nullptr, &buf) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, buf, mem, 0u) == VK_SUCCESS);
+    CHECK(fex_vkMemoryHasBindings(dev, mem));
+
+    void* mapped = nullptr;
+    CHECK(fex_vkMapMemory(dev, mem, 0u, 4096u, 0u, &mapped) == VK_SUCCESS);
+    std::memset(mapped, 0, 4096u);
+
+    VkCommandPoolCreateInfo cpci{};
+    VkCommandPool cp = nullptr;
+    CHECK(fex_vkCreateCommandPool(dev, &cpci, nullptr, &cp) == VK_SUCCESS);
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.commandPool = cp;
+    cbai.commandBufferCount = 1u;
+    VkCommandBuffer cb = nullptr;
+    CHECK(fex_vkAllocateCommandBuffers(dev, &cbai, &cb) == VK_SUCCESS);
+    VkCommandBufferBeginInfo cbbi{};
+    CHECK(fex_vkBeginCommandBuffer(cb, &cbbi) == VK_SUCCESS);
+    const uint32_t upd_val = 0x12345678u;
+    fex_vkCmdUpdateBuffer(cb, buf, 16u, sizeof(upd_val), &upd_val);
+    CHECK(fex_vkEndCommandBuffer(cb) == VK_SUCCESS);
+
+    VkFenceCreateInfo fci{};
+    VkFence fence = nullptr;
+    CHECK(fex_vkCreateFence(dev, &fci, nullptr, &fence) == VK_SUCCESS);
+    g_readback_mock = ReadbackMockState{};
+    VkSubmitInfo si{};
+    si.commandBufferCount = 1u;
+    si.pCommandBuffers = &cb;
+    CHECK(fex_vkQueueSubmit(q, 1u, &si, fence) == VK_SUCCESS);
+    CHECK(fex_vkWaitForFences(dev, 1u, &fence, VK_TRUE, 0ull) == VK_SUCCESS);
+    CHECK(fex_vkQueueWaitIdle(q) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 0u);
+    uint32_t read_back = 0u;
+    std::memcpy(&read_back, static_cast<const uint8_t*>(mapped) + 16u, sizeof(read_back));
+    CHECK(read_back == upd_val);
+
+    // Test fex_vkUploadMappedRangeAlreadyDiffed uploads directly without re-diffing.
+    mock.decoded.clear();
+    static_cast<uint8_t*>(mapped)[0] = 0x7Fu;
+    CHECK(fex_vkUploadMappedRangeAlreadyDiffed(dev, mem, 0u, 64u) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+    uint32_t already_diffed_uploads = 0u;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_UPLOAD_STAGING) {
+        ++already_diffed_uploads;
+      }
+    }
+    CHECK(already_diffed_uploads == 1u);
+
+    fex_vkDestroyFence(dev, fence, nullptr);
+    fex_vkDestroyCommandPool(dev, cp, nullptr);
+    fex_vkUnmapMemory(dev, mem);
+    fex_vkDestroyBuffer(dev, buf, nullptr);
+    fex_vkFreeMemory(dev, mem, nullptr);
     fex_vkDestroyDevice(dev, nullptr);
     fex_vkDestroyInstance(inst, nullptr);
   }

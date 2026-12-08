@@ -1739,6 +1739,8 @@ export function createVulkanWebGPUExecutor({
     depthBias: null,
     readbackScratch: null,
     readbackScratchSize: 0,
+    mapReadScratch: null,
+    mapReadScratchSize: 0,
     depthTexture: null,
     depthTextureView: null,
     depthWidth: 0,
@@ -2179,6 +2181,7 @@ export function createVulkanWebGPUExecutor({
     let activeComputePipeline = null;
     let activeComputePipelineEntry = null;
     let pushSlotIndex = 0;
+    let pushSlotDirty = false;
     let didDrawSincePush = false;
     let didRecordEncoderWork = false;
     let shadowPushData = state.shadowPushData;
@@ -2251,6 +2254,7 @@ export function createVulkanWebGPUExecutor({
         activeRenderPassDepthFormat = null;
         invalidateFrameSwapchain();
         pushSlotIndex = 0;
+        pushSlotDirty = false;
         didDrawSincePush = false;
         state.didDrawSincePush = false;
         shadowPushLen = 0;
@@ -2479,7 +2483,19 @@ export function createVulkanWebGPUExecutor({
       state.lastDrawError = msg;
       console.error("[vulkan-webgpu] draw failed:", err);
     };
+    const flushPendingPushConstants = () => {
+      if (!pushSlotDirty) return;
+      pushSlotDirty = false;
+      const alignedWriteLen = (shadowPushLen + 3) & ~3;
+      if (alignedWriteLen > 0) {
+        const buf = getPushBuffer(pushSlotIndex, alignedWriteLen);
+        if (buf) {
+          device.queue.writeBuffer(buf, 0, shadowPushData.subarray(0, alignedWriteLen));
+        }
+      }
+    };
     const prepareDraw = () => {
+      flushPendingPushConstants();
       resolveDynamicGraphicsPipeline(renderPass, activeGraphicsPipelineEntry);
       const reqSlots = activeGraphicsPipelineEntry?.requiredVertexSlots;
       if (reqSlots && reqSlots.length > 0 && typeof renderPass.setVertexBuffer === "function") {
@@ -2501,7 +2517,7 @@ export function createVulkanWebGPUExecutor({
       }
     };
     const finishDraw = () => {
-      if (debugTrace || globalThis.__fexGpuTrace) {
+      if ((debugTrace || globalThis.__fexGpuTrace) && state.stats.swapchainPresents < 5 && state.traceLines < 200) {
         logGpuTrace(
           `draw pipe=${activeGraphicsPipelineEntry?.pipelineId ?? "?"} pushLen=${shadowPushLen} sets=${[...passBoundDescriptorSets.keys()].join(",")} vbs=${[...passLastVertexBuffers.keys()].join(",")} vp=${cmdViewport ? `${Math.round(cmdViewport.x)},${Math.round(cmdViewport.y)},${Math.round(cmdViewport.width)},${Math.round(cmdViewport.height)}` : "none"} negY=${Boolean(cmdViewport && cmdViewport.height < 0)}`,
         );
@@ -2622,6 +2638,7 @@ export function createVulkanWebGPUExecutor({
       const needed = Math.max(256, ((minBytes + 255) & ~255));
       let slot = state.pushConstantSlots[slotIdx];
       if (!slot || slot.size < needed) {
+        const hadExistingSlot = Boolean(slot);
         slot?.buffer?.destroy?.();
         const buffer = device.createBuffer({
           size: needed,
@@ -2629,7 +2646,9 @@ export function createVulkanWebGPUExecutor({
         });
         slot = { buffer, size: needed };
         state.pushConstantSlots[slotIdx] = slot;
-        state.pushConstantBindGroups = new WeakMap();
+        if (hadExistingSlot) {
+          state.pushConstantBindGroups = new WeakMap();
+        }
         if (slotIdx === 0) {
           state.pushConstantBuffer = buffer;
           state.pushConstantSize = needed;
@@ -2923,13 +2942,11 @@ export function createVulkanWebGPUExecutor({
           return;
         }
         const bgHasRttConflict = () => {
-          if (activeRenderPassImageIds.length === 0 || !(bg.entriesByBinding instanceof Map)) {
+          if (activeRenderPassImageIds.length === 0 || !bg.texImageIds) {
             return false;
           }
-          for (const e of bg.entriesByBinding.values()) {
-            if (e?.kind !== "textureView") continue;
-            const imgId = state.imageViewMeta.get(e.viewId)?.imageId ?? e.viewId;
-            if (activeRenderPassImageIds.includes(imgId)) {
+          for (let i = 0; i < bg.texImageIds.length; i++) {
+            if (activeRenderPassImageIds.includes(bg.texImageIds[i])) {
               return true;
             }
           }
@@ -3082,9 +3099,9 @@ export function createVulkanWebGPUExecutor({
           Number.isFinite(dynamicOffset) && dynamicOffset >= 0
             ? (Math.floor(dynamicOffset) >>> 0)
             : 0;
-        let align = 4;
-        let maxDyn = Infinity;
-        if (bg.entriesByBinding instanceof Map) {
+        let align = bg.dynAlign ?? 4;
+        let maxDyn = bg.dynMaxOffset ?? Infinity;
+        if (bg.dynAlign === undefined && bg.entriesByBinding instanceof Map) {
           for (const e of bg.entriesByBinding.values()) {
             if (e?.kind !== "buffer") continue;
             const limitAlign = e.isStorage
@@ -3965,8 +3982,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const skipShadow =
             !debugTrace &&
             !globalThis.__fexGpuTrace &&
-            (vkUsage & (0x10 | 0x40 | 0x80 | 0x100)) !== 0 &&
-            (vkUsage & 0x01) === 0;
+            (vkUsage & (0x10 | 0x20 | 0x40 | 0x80)) !== 0;
           let shadow = skipShadow ? undefined : state.bufferShadow.get(cmd.bufferId);
           if (dataLen > 0 && !skipShadow) {
             if (bufSize <= 64 * 1024 * 1024) {
@@ -4755,12 +4771,39 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
               range: cmd.range ?? 0,
             });
           }
-          if (changed && !isNew) {
-            bg.layoutId = cmd.layoutId;
-            bg.gpuBindGroups = new WeakMap();
-            bg.lastPipeline = null;
-            bg.lastSetIndex = -1;
-            bg.lastGpuBindGroup = null;
+          if (changed) {
+            if (!isNew) {
+              bg.layoutId = cmd.layoutId;
+              bg.gpuBindGroups = new WeakMap();
+              bg.lastPipeline = null;
+              bg.lastSetIndex = -1;
+              bg.lastGpuBindGroup = null;
+            }
+            let texIds = null;
+            let align = 4;
+            let maxDyn = Infinity;
+            for (const e of bg.entriesByBinding.values()) {
+              if (e?.kind === "textureView") {
+                const imgId = state.imageViewMeta.get(e.viewId)?.imageId ?? e.viewId;
+                if (!texIds) texIds = [imgId];
+                else texIds.push(imgId);
+              } else if (e?.kind === "buffer") {
+                const limitAlign = e.isStorage
+                  ? device.limits?.minStorageBufferOffsetAlignment
+                  : device.limits?.minUniformBufferOffsetAlignment;
+                if (Number.isFinite(limitAlign) && limitAlign > align) align = limitAlign;
+                const bufSize = state.bufferSizes.get(e.bufferId) || 0;
+                if (bufSize > 0) {
+                  const baseOff = Math.max(0, e.offset || 0);
+                  const reqSize = e.range > 0 && e.range !== 0xffffffff ? e.range : 4;
+                  const avail = Math.max(0, bufSize - baseOff - reqSize);
+                  if (avail < maxDyn) maxDyn = avail;
+                }
+              }
+            }
+            bg.texImageIds = texIds;
+            bg.dynAlign = align;
+            bg.dynMaxOffset = maxDyn;
           }
           break;
         }
@@ -5542,7 +5585,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           }
           if (!isCompute && renderPass) {
             passBoundDescriptorSets.set(cmd.setIndex, rec);
-            dynamicStateEpoch++;
+            if (state.unnormalizedSamplers.size > 0) {
+              dynamicStateEpoch++;
+            }
           }
           const targetPass = isCompute ? computePass : renderPass;
           const targetPipeline = isCompute ? activeComputePipeline : activeGraphicsPipeline;
@@ -5603,7 +5648,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const align = cmd.indexType === 1 ? 4 : 2;
             let offset = Number.isFinite(cmd.offsetBytes) ? Math.max(0, Math.trunc(cmd.offsetBytes)) : 0;
             offset = offset - (offset % align);
-            if (cmdBoundIndexBuffer.buf !== buf || cmdBoundIndexBuffer.indexFormat !== indexFormat) {
+            if (cmdBoundIndexBuffer.indexFormat !== indexFormat) {
               dynamicStateEpoch++;
             }
             cmdBoundIndexBuffer.buf = buf;
@@ -5727,6 +5772,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const gz = Math.min(maxWg, Math.trunc(cmd.groupZ));
             if (gx > 0 && gy > 0 && gz > 0) {
               const pass = ensureCompute();
+              flushPendingPushConstants();
               if (typeof pass.dispatchWorkgroups === "function") {
                 pass.dispatchWorkgroups(gx, gy, gz);
               }
@@ -5798,6 +5844,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const bufSize = state.bufferSizes.get(cmd.bufferId) || buf.size || 0;
             if (bufSize === 0 || bufSize >= baseOff + 12) {
               const pass = ensureCompute();
+              flushPendingPushConstants();
               if (typeof pass.dispatchWorkgroupsIndirect === "function") {
                 pass.dispatchWorkgroupsIndirect(buf, baseOff);
               }
@@ -5842,47 +5889,99 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             cmd.type === FexGpuVulkanOpcode.VK_CMD_SET_EXTENDED_DYNAMIC_STATE
               ? cmd.value0
               : (cmd.value ?? cmd.value0 ?? 0);
+          let dynChanged = false;
           switch (stateKind) {
-            case 0:
-              dynamicState.cullMode =
-                val0 === 1 ? "front" : val0 === 2 ? "back" : "none";
+            case 0: {
+              const nextVal = val0 === 1 ? "front" : val0 === 2 ? "back" : "none";
+              if (dynamicState.cullMode !== nextVal) {
+                dynamicState.cullMode = nextVal;
+                dynChanged = true;
+              }
               break;
-            case 1:
-              dynamicState.frontFace = val0 === 1 ? "cw" : "ccw";
+            }
+            case 1: {
+              const nextVal = val0 === 1 ? "cw" : "ccw";
+              if (dynamicState.frontFace !== nextVal) {
+                dynamicState.frontFace = nextVal;
+                dynChanged = true;
+              }
               break;
-            case 2:
-              dynamicState.topology = TOPOLOGIES[val0] || "triangle-list";
+            }
+            case 2: {
+              const nextVal = TOPOLOGIES[val0] || "triangle-list";
+              if (dynamicState.topology !== nextVal) {
+                dynamicState.topology = nextVal;
+                dynChanged = true;
+              }
               break;
-            case 3:
-              dynamicState.depthTestEnable = Boolean(val0);
+            }
+            case 3: {
+              const nextVal = Boolean(val0);
+              if (dynamicState.depthTestEnable !== nextVal) {
+                dynamicState.depthTestEnable = nextVal;
+                dynChanged = true;
+              }
               break;
-            case 4:
-              dynamicState.depthWriteEnable = Boolean(val0);
+            }
+            case 4: {
+              const nextVal = Boolean(val0);
+              if (dynamicState.depthWriteEnable !== nextVal) {
+                dynamicState.depthWriteEnable = nextVal;
+                dynChanged = true;
+              }
               break;
-            case 5:
-              dynamicState.depthCompare = COMPARE_OPS[val0] || "less-equal";
+            }
+            case 5: {
+              const nextVal = COMPARE_OPS[val0] || "less-equal";
+              if (dynamicState.depthCompare !== nextVal) {
+                dynamicState.depthCompare = nextVal;
+                dynChanged = true;
+              }
               break;
-            case 6:
-              dynamicState.stencilTestEnable = Boolean(val0);
+            }
+            case 6: {
+              const nextVal = Boolean(val0);
+              if (dynamicState.stencilTestEnable !== nextVal) {
+                dynamicState.stencilTestEnable = nextVal;
+                dynChanged = true;
+              }
               break;
+            }
             case 7:
               if (Number.isFinite(val0) && val0 >= 0 && val0 < 8) {
                 if (!dynamicState.vertexStrides) dynamicState.vertexStrides = new Map();
                 const maxStride = device.limits?.maxVertexBufferArrayStride || 2048;
                 const rawStride = Number.isFinite(cmd.value1) ? ((cmd.value1 >>> 0) & ~3) : 0;
-                dynamicState.vertexStrides.set(Math.floor(val0), Math.min(maxStride, rawStride));
+                const nextSlot = Math.floor(val0);
+                const nextStride = Math.min(maxStride, rawStride);
+                if (dynamicState.vertexStrides.get(nextSlot) !== nextStride) {
+                  dynamicState.vertexStrides.set(nextSlot, nextStride);
+                  dynChanged = true;
+                }
               }
               break;
-            case 8:
-              dynamicState.blendEnable = Boolean(val0);
+            case 8: {
+              const nextVal = Boolean(val0);
+              if (dynamicState.blendEnable !== nextVal) {
+                dynamicState.blendEnable = nextVal;
+                dynChanged = true;
+              }
               break;
-            case 9:
-              dynamicState.colorWriteMask = val0 & 0xf;
+            }
+            case 9: {
+              const nextVal = val0 & 0xf;
+              if (dynamicState.colorWriteMask !== nextVal) {
+                dynamicState.colorWriteMask = nextVal;
+                dynChanged = true;
+              }
               break;
+            }
             default:
               break;
           }
-          dynamicStateEpoch++;
+          if (dynChanged) {
+            dynamicStateEpoch++;
+          }
           break;
         }
         case FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER: {
@@ -6909,7 +7008,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const alignedWriteLen = (shadowPushLen + 3) & ~3;
           const buf = getPushBuffer(pushSlotIndex, alignedWriteLen || alignedEnd);
           if (buf && alignedWriteLen > 0) {
-            device.queue.writeBuffer(buf, 0, shadowPushData.subarray(0, alignedWriteLen));
+            pushSlotDirty = true;
           }
           if (renderPass && activeGraphicsPipelineEntry) {
             bindPushConstantsIfNeeded(renderPass, activeGraphicsPipelineEntry);
@@ -7299,6 +7398,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     state.readbackScratch?.destroy?.();
     state.readbackScratch = null;
     state.readbackScratchSize = 0;
+    state.mapReadScratch?.destroy?.();
+    state.mapReadScratch = null;
+    state.mapReadScratchSize = 0;
     state.images.clear();
     state.imageMeta.clear();
     state.imageViews.clear();
@@ -7401,10 +7503,27 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     if (copySize <= 0) return EMPTY_U8;
     const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
     const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;
-    const staging = device.createBuffer({
-      size: copySize,
-      usage: MAP_READ | COPY_DST,
-    });
+    const usePersistent = !state.readbackBusy;
+    if (usePersistent) state.readbackBusy = true;
+    let staging = null;
+    if (usePersistent) {
+      staging = state.mapReadScratch;
+      if (!staging || (state.mapReadScratchSize || 0) < copySize) {
+        staging?.destroy?.();
+        const allocSize = Math.max(copySize, 4096);
+        staging = device.createBuffer({
+          size: allocSize,
+          usage: MAP_READ | COPY_DST,
+        });
+        state.mapReadScratch = staging;
+        state.mapReadScratchSize = allocSize;
+      }
+    } else {
+      staging = device.createBuffer({
+        size: copySize,
+        usage: MAP_READ | COPY_DST,
+      });
+    }
     const enc = device.createCommandEncoder();
     enc.copyBufferToBuffer(srcBuf, alignedOffset, staging, 0, copySize);
     device.queue.submit([enc.finish()]);
@@ -7417,9 +7536,13 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       try {
         staging.unmap();
       } catch {}
-      try {
-        staging.destroy();
-      } catch {}
+      if (usePersistent) {
+        state.readbackBusy = false;
+      } else {
+        try {
+          staging.destroy();
+        } catch {}
+      }
     }
   }
 

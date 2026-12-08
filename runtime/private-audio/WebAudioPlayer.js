@@ -173,23 +173,26 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
 registerProcessor("fex-pcm-worklet", FexPcmWorkletProcessor);
 `;
 
-function computeRms(samples) {
+function computeRms(samples, full = false) {
   if (!samples || samples.length === 0) {
     return 0;
   }
+  const step = full ? 1 : Math.max(1, samples.length >> 6);
   let sumSq = 0;
-  for (let i = 0; i < samples.length; i += 1) {
+  let count = 0;
+  for (let i = 0; i < samples.length; i += step) {
     const v = samples[i];
     if (Number.isFinite(v)) {
       sumSq += v * v;
     }
+    count += 1;
   }
-  const rms = Math.sqrt(sumSq / samples.length);
+  const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
   return Number.isFinite(rms) ? rms : 0;
 }
 
 export function createWebAudioPlayer(options = {}) {
-  const { audioContextCtor, onStateChange } = options;
+  const { audioContextCtor, onStateChange, enableRmsTelemetry = false } = options;
   const Ctor =
     audioContextCtor ||
     (typeof globalThis !== "undefined"
@@ -418,7 +421,10 @@ export function createWebAudioPlayer(options = {}) {
     }
 
     const stream = ensureStream(handle, sampleRate, channels);
-    lastRms = computeRms(f32);
+    const fullRms = Boolean(
+      enableRmsTelemetry || (typeof globalThis !== "undefined" && globalThis.__fexAudioRmsTelemetry),
+    );
+    lastRms = computeRms(f32, fullRms);
     if (lastRms > peakRms) {
       peakRms = lastRms;
     }

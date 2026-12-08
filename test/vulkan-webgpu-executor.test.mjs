@@ -53,6 +53,7 @@ test("VulkanWebGPUExecutor handles repeated swapchain presents, clear values, an
         return {
           setPipeline: () => {},
           setBindGroup: () => {},
+          draw: () => {},
           end: () => {},
         };
       },
@@ -3492,9 +3493,9 @@ test("VulkanWebGPUExecutor clamps VK_CMD_DISPATCH workgroups, handles 3D VK_CMD_
     // 3D texture with depth=8, mipLevels=2 -> clearing all mips/layers must only create 2 "3d" views (not 16 "2d" views)
     { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_EXT, imageId: 20, width: 8, height: 8, depthOrLayers: 8, vkFormat: 37, usage: 0x04, mipLevels: 2, imageType: 2, samples: 1, flags: 0 },
     { type: FexGpuVulkanOpcode.VK_CMD_CLEAR_COLOR_IMAGE, imageId: 20, baseMipLevel: -1, levelCount: 0xffffffff, baseArrayLayer: 3, layerCount: 0xffffffff, r: 1, g: 0, b: 0, a: 1 },
-    // Copy buffer with unaligned offsets (6 -> 4, 2 -> 0)
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 30, sizeBytes: 16, usage: 0x20 },
-    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 31, sizeBytes: 16, usage: 0x20 },
+    // Copy buffer with unaligned offsets (6 -> 4, 2 -> 0) on transfer/staging buffers
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 30, sizeBytes: 16, usage: 0x01 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 31, sizeBytes: 16, usage: 0x02 },
     { type: FexGpuVulkanOpcode.VK_UPLOAD_STAGING, bufferId: 30, dstOffset: 0, data: new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) },
     { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 30, dstBufferId: 31, srcOffset: 6, dstOffset: 2, sizeBytes: 4 },
   ]);
@@ -6880,6 +6881,7 @@ test("VulkanWebGPUExecutor guards DRAW_INDIRECT/DRAW_INDEXED_INDIRECT stride/off
       beginRenderPass: () => ({
         setPipeline: () => {},
         setIndexBuffer: () => {},
+        draw: () => {},
         drawIndirect: (buf, off) => drawIndirectCalls.push(off),
         drawIndexedIndirect: (buf, off) => drawIndexedIndirectCalls.push(off),
         end: () => {},
@@ -6906,9 +6908,11 @@ test("VulkanWebGPUExecutor guards DRAW_INDIRECT/DRAW_INDEXED_INDIRECT stride/off
     { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDIRECT, bufferId: 1, offset: 10, stride: 22, drawCount: 10 },
     // Indexed indirect with stride=0 (defaults to 20) & offset=6 (aligned to 4): floor((128-4-20)/20)+1 = 6 draws
     { type: FexGpuVulkanOpcode.VK_CMD_DRAW_INDEXED_INDIRECT, bufferId: 1, offset: 6, stride: 0, drawCount: 10 },
-    // Unaligned 6B push constants -> writeBuffer must receive 4B-aligned 8B write; large dstOffset (>256B) grows shadowPushData without TypeError
+    // Unaligned 6B push constants -> writeBuffer must receive 4B-aligned 8B write on draw; large dstOffset (>256B) grows shadowPushData without TypeError
     { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 0, dataBytes: 6, data: new Uint8Array([1, 2, 3, 4, 5, 6]) },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
     { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 510, dataBytes: 5, data: new Uint8Array([7, 8, 9, 10, 11]) },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
     { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
     { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
   ]);
@@ -8133,6 +8137,7 @@ test("VulkanWebGPUExecutor sanitizes BEGIN_RENDER_PASS clearValues, clamps PUSH_
         return {
           setPipeline: () => {},
           setBindGroup: () => {},
+          draw: () => {},
           end: () => {},
         };
       },
@@ -8159,6 +8164,7 @@ test("VulkanWebGPUExecutor sanitizes BEGIN_RENDER_PASS clearValues, clamps PUSH_
     { type: FexGpuVulkanOpcode.VK_CMD_SET_DEPTH_BIAS, constantFactor: NaN, clamp: Infinity, slopeFactor: 2.5 },
     // NaN / Infinity clearColor in VK_CMD_BEGIN_RENDER_PASS -> sanitized to 0
     { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, swapchainId: 1, flags: 0, loadOp: 1, r: NaN, g: Infinity, b: -Infinity, a: 0.75, width: 64, height: 64 },
+    { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
     { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
     { type: FexGpuVulkanOpcode.VK_QUEUE_SUBMIT },
   ]);
@@ -9656,7 +9662,10 @@ test("VulkanWebGPUExecutor preserves >2GiB IB offsets, avoids copyNonShared allo
   const pushPayload = new OrigU8(16).fill(0xab);
   try {
     ex.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, width: 16, height: 16, colorImageId: 1, clearColor: [0, 0, 0, 1] },
       { type: FexGpuVulkanOpcode.VK_CMD_PUSH_CONSTANTS, dstOffset: 0, data: pushPayload },
+      { type: FexGpuVulkanOpcode.VK_CMD_DRAW, vertexCount: 3, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+      { type: FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS },
     ]);
   } finally {
     globalThis.Uint8Array = OrigU8;
@@ -10158,10 +10167,12 @@ test("VulkanWebGPUExecutor readBuffer copies GPU buffer via staging buffer and r
   const stagingBytes = new Uint8Array([11, 22, 33, 44]);
   let stagingUnmapped = false;
   let stagingDestroyed = false;
+  let stagingCreated = 0;
   const mockDev = {
     createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy: () => {} }),
     createBuffer: (desc) => {
       if ((desc.usage & 0x0001) !== 0) {
+        stagingCreated++;
         return {
           ...desc,
           mapAsync: async () => {},
@@ -10201,14 +10212,16 @@ test("VulkanWebGPUExecutor readBuffer copies GPU buffer via staging buffer and r
   assert.equal(copyBufCalls[0].size, 4);
   assert.deepEqual(Array.from(bytes), [11, 22, 33, 44]);
   assert.equal(stagingUnmapped, true);
-  assert.equal(stagingDestroyed, true);
+  assert.equal(stagingDestroyed, false);
   const unaligned = await ex.readBuffer(10, 5n, 2);
+  assert.equal(stagingCreated, 1);
   assert.equal(copyBufCalls.length, 2);
   assert.equal(copyBufCalls[1].srcOff, 4);
   assert.equal(copyBufCalls[1].size, 4);
   assert.deepEqual(Array.from(unaligned), [22, 33]);
   assert.equal(await ex.readBuffer(999, 0, 4), null);
   ex.destroy();
+  assert.equal(stagingDestroyed, true);
 });
 
 test("VulkanWebGPUExecutor invokes onTrace on BEGIN_RENDERING, CLEAR_COLOR_IMAGE, DRAW, and QUEUE_PRESENT", () => {
@@ -11115,10 +11128,69 @@ test("VK_UPLOAD_STAGING skips bufferShadow on pure VB/IB/UBO/indirect buffers wi
   assert.equal(ex.state.bufferShadow.has(1), false);
   assert.equal(ex.state.bufferShadow.has(2), false);
   assert.equal(ex.state.bufferShadow.has(3), false);
-  assert.equal(ex.state.bufferShadow.has(4), false);
-  assert.equal(ex.state.bufferShadow.has(5), true);
+  assert.equal(ex.state.bufferShadow.has(4), true);
+  assert.equal(ex.state.bufferShadow.has(5), false);
   assert.equal(ex.state.bufferShadow.has(6), true);
   assert.equal(ex.state.bufferShadow.has(7), true);
   assert.equal(ex.state.bufferShadow.has(8), true);
+  ex.destroy();
+});
+
+test("readBuffer uses dedicated mapReadScratch (MAP_READ|COPY_DST) without colliding with copyImageToBuffer readbackScratch", async () => {
+  const created = [];
+  const fakeDevice = {
+    features: new Set(),
+    limits: {},
+    createBuffer: (desc) => {
+      const buf = {
+        size: desc.size,
+        usage: desc.usage,
+        destroyed: false,
+        mapAsync: async (mode) => {
+          assert.equal(mode, 1);
+          assert.equal((desc.usage & 0x0001) !== 0, true, "buffer must include MAP_READ");
+          assert.equal((desc.usage & 0x0008) !== 0, true, "buffer must include COPY_DST");
+        },
+        getMappedRange: (_off, len) => new ArrayBuffer(len),
+        unmap() {},
+        destroy() {
+          this.destroyed = true;
+        },
+      };
+      created.push(buf);
+      return buf;
+    },
+    createTexture: (desc) => ({ ...desc, width: desc.size[0], height: desc.size[1], createView: () => ({}), destroy() {} }),
+    createCommandEncoder: () => ({
+      copyTextureToBuffer() {},
+      copyBufferToBuffer() {},
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, submit() {} },
+  };
+
+  const ex = createVulkanWebGPUExecutor({ device: fakeDevice });
+  ex.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 16, height: 16, depth: 1, format: 37, mipLevels: 1, arrayLayers: 1, samples: 1, usage: 0x1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 4096, usage: 0x02 },
+    // Unaligned width/row triggers state.readbackScratch with COPY_DST|COPY_SRC (0x0008|0x0004)
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE_TO_BUFFER,
+      srcImageId: 1,
+      dstBufferId: 2,
+      dstOffset: 0,
+      width: 1,
+      height: 1,
+      bytesPerRow: 4,
+      mipLevel: 0,
+      arrayLayer: 0,
+    },
+  ]);
+
+  assert.ok(ex.state.readbackScratch);
+  const out = await ex.readBuffer(2, 0, 16);
+  assert.equal(out.byteLength, 16);
+  assert.ok(ex.state.mapReadScratch);
+  assert.notEqual(ex.state.mapReadScratch, ex.state.readbackScratch);
   ex.destroy();
 });

@@ -102,6 +102,8 @@ inline WasmGuestMemoryRWSpinLock GlobalGuestMemoryRWLock {};
 
 class WasmGuestMemoryReadGuard final {
 public:
+  WasmGuestMemoryReadGuard() noexcept
+    : Stripe(GlobalGuestMemoryRWLock.LockRead()), Locked(true) {}
   explicit WasmGuestMemoryReadGuard(bool MultiThreaded) noexcept : Locked(MultiThreaded) {
     if (Locked) {
       Stripe = GlobalGuestMemoryRWLock.LockRead();

@@ -1572,12 +1572,17 @@ test("PersistentCodeCache default 180s idleModuleEvictMs and 2048 resident floor
   await cache.close();
 });
 
-test("PersistentCodeCache default 300s idleModuleEvictMs and 8192 resident floor retain warm modules across 250s-310s sweeps", async () => {
-  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, tag & 0xff, (tag >> 8) & 0xff]);
+test("PersistentCodeCache default 1800s idleModuleEvictMs, 32768 resident floor, and 512 sweep cap retain warm modules", async () => {
+  const makeMod = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, tag & 0xff, (tag >> 8) & 0xff, (tag >> 16) & 0xff]);
   let fakeNow = 1000;
+  const nudges = [];
   const cache = createPersistentCodeCache({
-    maxEntries: 16384,
+    maxEntries: 65536,
     compileModule: (bytes) => ({ len: bytes.byteLength }),
+    gcNudger: createWasmModuleGcNudger({
+      now: () => fakeNow,
+      nudgeFn: (bytes) => nudges.push(bytes),
+    }),
     now: () => fakeNow,
   });
   await cache.ready;
@@ -1589,8 +1594,8 @@ test("PersistentCodeCache default 300s idleModuleEvictMs and 8192 resident floor
   const firstMod = makeMod(1);
   cache.getOrCompile(firstMod);
 
-  // Advance 250s (past old 180s default, within new 300s default) and compile 100 modules.
-  fakeNow += 250_000;
+  // Advance 350s (within new 1800s default) and compile 100 modules -> 0 drops.
+  fakeNow += 350_000;
   for (let i = 10; i < 110; i++) {
     cache.getOrCompile(makeMod(i));
   }
@@ -1598,22 +1603,25 @@ test("PersistentCodeCache default 300s idleModuleEvictMs and 8192 resident floor
   cache.getOrCompile(firstMod);
   assert.equal(cache.getStats().lazyMaterializations, 0);
 
-  // Advance past 300s with 4096 resident modules: still within 8192 resident floor -> 0 idle drops.
-  fakeNow += 310_000;
-  for (let i = 110; i < 4096; i++) {
+  // Advance past 1800s with 8500 resident modules: still within 32768 resident floor -> 0 idle drops.
+  fakeNow += 1_810_000;
+  for (let i = 110; i < 8500; i++) {
     cache.getOrCompile(makeMod(i));
   }
   assert.equal(cache.getStats().gcStats.idleModuleDrops, 0);
 
-  // Populate past 8192 resident modules and advance another 310s: excess cold modules above 8192 are dropped.
-  for (let i = 4096; i < 8300; i++) {
+  // Populate past 32768 resident modules (33400 total -> 632 excess) and advance 1810s:
+  // a single sweep caps drops at 512 and nudges GC once via onReleaseBatch.
+  for (let i = 8500; i < 33400; i++) {
     cache.getOrCompile(makeMod(i));
   }
-  fakeNow += 310_000;
-  for (let i = 8300; i < 8400; i++) {
+  fakeNow += 1_810_000;
+  const nudgesBefore = nudges.length;
+  for (let i = 33400; i < 33464; i++) {
     cache.getOrCompile(makeMod(i));
   }
-  assert.ok(cache.getStats().gcStats.idleModuleDrops > 0);
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 512);
+  assert.equal(nudges.length - nudgesBefore, 1);
 
   await cache.close();
 });
@@ -1922,6 +1930,8 @@ test("PersistentCodeCache Round 2 warm start at 26000 entries hydrates with 0 ev
   const cache = createPersistentCodeCache({
     compileModule: (bytes) => ({ len: bytes.byteLength }),
     hydrateFromHost: async () => ({ sharedBuffer: sab, count: N }),
+    idleModuleEvictMs: 300_000,
+    idleMinResidentModules: 8192,
     now: () => fakeNow,
   });
   await cache.ready;
@@ -2391,6 +2401,8 @@ test("PersistentCodeCache gcIdleModules drops only cold modules above 8192 floor
   const cache = createPersistentCodeCache({
     compileModule: (bytes) => ({ compiled: true, len: bytes.byteLength }),
     hydrateFromHost: async () => ({ compiledModules }),
+    idleModuleEvictMs: 300_000,
+    idleMinResidentModules: 8192,
     now: () => fakeNow,
   });
   await cache.ready;
@@ -2462,6 +2474,8 @@ test("PersistentCodeCache 65536 / 512 MiB hydrates 40500 packed entries, tracks 
     maxTotalBytes: 512 * 1024 * 1024,
     compileModule: (bytes) => ({ len: bytes.byteLength }),
     hydrateFromHost: async () => ({ sharedBuffer: sab, count: N }),
+    idleModuleEvictMs: 300_000,
+    idleMinResidentModules: 8192,
     now: () => fakeNow,
   });
   await cache.ready;
@@ -2698,6 +2712,8 @@ test("PersistentCodeCache precompileTopCandidates, hydrateCompiledModules, 8192 
     maxTotalBytes: 320 * 1024 * 1024,
     compileModule: (bytes) => ({ compiled: true, len: bytes.byteLength }),
     hydrateFromHost: async () => ({ deltaRows: lazyRows, compiledModules }),
+    idleModuleEvictMs: 300_000,
+    idleMinResidentModules: 8192,
     now: () => fakeNow,
   });
   await cache.ready;
@@ -2712,6 +2728,11 @@ test("PersistentCodeCache precompileTopCandidates, hydrateCompiledModules, 8192 
     cache.getOrCompile(makeMod(50000 + i));
   }
   fakeNow += 350_000;
+  for (let i = 0; i < 64; i++) {
+    cache.getOrCompile(sharedBytes[0]);
+  }
+  assert.equal(cache.getStats().gcStats.idleModuleDrops, 512);
+  fakeNow += 15_000;
   for (let i = 0; i < 64; i++) {
     cache.getOrCompile(sharedBytes[0]);
   }
@@ -3024,6 +3045,8 @@ test("PersistentCodeCache never drops below 8192 idleResidentFloor and releases 
       maxTotalBytes: 320 * 1024 * 1024,
       compileModule: (bytes) => ({ round, len: bytes.byteLength }),
       hydrateFromHost: async () => ({ sharedBuffer: sab, count: N }),
+      idleModuleEvictMs: 300_000,
+      idleMinResidentModules: 8192,
       now: () => fakeNow,
     });
     await cache.ready;

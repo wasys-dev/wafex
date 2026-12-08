@@ -109,7 +109,21 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
   GuestRIP = FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, Config.Is64BitMode, GuestRIP);
   SyscallHandler->PreCompile();
   auto Lock = GuardSignalDeferringSection<std::shared_lock>(CodeInvalidationMutex, Thread);
-  auto& Manager = GetWasmCodeManager(Thread);
+  if (!Thread->CurrentFrame->WasmAddressSpace) {
+    Thread->CurrentFrame->WasmAddressSpace = &GetWasmAddressSpace();
+  }
+  std::shared_ptr<WasmThreadRuntime> Runtime;
+  {
+    std::scoped_lock lk {CodeBufferListLock};
+    auto It = WasmRuntimes.find(Thread);
+    if (It == WasmRuntimes.end() || !It->second) {
+      Runtime = std::make_shared<WasmThreadRuntime>();
+      WasmRuntimes[Thread] = Runtime;
+    } else {
+      Runtime = It->second;
+    }
+  }
+  auto& Manager = Runtime->Manager;
   const bool SingleStep = Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] != 0;
   if (SingleStep) {
     MaxInst = 1;
@@ -128,11 +142,6 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       return 64;
     }();
     MaxInst = std::min(MaxInst, WasmMaxInstructionsPerBlock);
-  }
-  std::shared_ptr<WasmThreadRuntime> Runtime;
-  {
-    std::scoped_lock lk {CodeBufferListLock};
-    Runtime = WasmRuntimes.at(Thread);
   }
   const bool Is64BitCode = FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, Config.Is64BitMode);
   const uint64_t CacheKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);

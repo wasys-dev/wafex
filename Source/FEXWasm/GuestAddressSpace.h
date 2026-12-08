@@ -13,6 +13,7 @@
 
 namespace FEXCore::CPU {
 class WasmGuestFileSource;
+class WasmGuestMemoryReadGuard;
 class WasmGuestPrivateFileState;
 class WasmGuestSharedAnonymousSource;
 class WasmGuestSharedFileBacking;
@@ -75,6 +76,9 @@ public:
     // Non-null only when HostAddress is an auxiliary byte offset rather than
     // a primary-memory pointer returned by an auxiliary-aware translation.
     const WasmGuestAuxiliaryReadBacking* AuxiliaryReadBacking {};
+    // True when a write to this span requires COW, shared-file dirty tracking,
+    // or auxiliary backing handling under WasmGuestMemoryGuard.
+    bool RequiresWriteTracking {};
   };
 
   struct Mapping {
@@ -229,24 +233,37 @@ public:
 
   // Enabled by a successful full mapping publication, including an empty map.
   bool PermissionsEnabledLocked(const WasmGuestMemoryGuard& Guard) const noexcept;
+  bool PermissionsEnabledLocked(const WasmGuestMemoryReadGuard& Guard) const noexcept;
   bool HasSharedFileMappingsLocked(const WasmGuestMemoryGuard& Guard) const noexcept;
+  bool HasSharedFileMappingsLocked(const WasmGuestMemoryReadGuard& Guard) const noexcept;
   [[nodiscard]] bool PermissionsEnabledFast() const noexcept {
     return PermissionsEnabledMirror.load(std::memory_order_acquire);
   }
   [[nodiscard]] bool HasSharedFileMappingsFast() const noexcept {
     return HasSharedFileMappingsMirror.load(std::memory_order_acquire);
   }
+  [[nodiscard]] bool HasDirtySharedFileChunksFast() const noexcept {
+    return DirtySharedFileChunkCount.load(std::memory_order_acquire) != 0;
+  }
+  [[nodiscard]] bool HasWritableAuxiliaryBackingsFast() const noexcept {
+    return HasWritableAuxiliaryBackingsMirror.load(std::memory_order_acquire);
+  }
+  void DecrementDirtySharedFileChunkCountLocked(const WasmGuestMemoryGuard& Guard) noexcept;
+  void ResetDirtySharedFileChunkCountLocked(const WasmGuestMemoryGuard& Guard) noexcept;
   bool HasSharedFileMappingForInodeLocked(uint64_t Device, uint64_t Inode, const WasmGuestMemoryGuard& Guard) const noexcept;
+  bool HasSharedFileMappingForInodeLocked(uint64_t Device, uint64_t Inode, const WasmGuestMemoryReadGuard& Guard) const noexcept;
   bool HasRegularFileMappingForInodeLocked(uint64_t Device, uint64_t Inode, const WasmGuestMemoryGuard& Guard) const noexcept;
 
   // Caller must hold Guard for the full duration. This method does not copy
   // the shared snapshot, allocate, yield, or make system calls.
   CheckResult CheckLocked(uint64_t Address, uint64_t Length, uint32_t RequiredProtection, const WasmGuestMemoryGuard& Guard) const noexcept;
+  CheckResult CheckLocked(uint64_t Address, uint64_t Length, uint32_t RequiredProtection, const WasmGuestMemoryReadGuard& Guard) const noexcept;
 
   // Validates one naturally aligned 32-bit futex word for read access and
   // returns its sharing mode plus stable file/backing metadata. The source
   // offset corresponds to Address. Caller holds Guard.
   FutexMappingResult CheckFutexMappingLocked(uint64_t Address, const WasmGuestMemoryGuard& Guard) const noexcept;
+  FutexMappingResult CheckFutexMappingLocked(uint64_t Address, const WasmGuestMemoryReadGuard& Guard) const noexcept;
 
   // Returns true if any other guest virtual address currently maps any byte
   // of the translated host range. Caller holds Guard. This is used by the
@@ -259,16 +276,22 @@ public:
   // returns only the contiguous backing span within the current region.
   TranslationResult TranslateLocked(uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection,
                                     const WasmGuestMemoryGuard& Guard) const noexcept;
+  TranslationResult TranslateLocked(uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection,
+                                    const WasmGuestMemoryReadGuard& Guard) const noexcept;
   // Returns a contiguous readable backing span. Primary mappings return a
   // primary-memory pointer; auxiliary mappings return a byte offset paired
   // with the typed backing owner. Caller holds Guard.
   TranslationResult TranslateReadLocked(uint64_t GuestAddress, uint64_t RequestedLength,
                                         const WasmGuestMemoryGuard& Guard) const noexcept;
+  TranslationResult TranslateReadLocked(uint64_t GuestAddress, uint64_t RequestedLength,
+                                        const WasmGuestMemoryReadGuard& Guard) const noexcept;
   // Returns a contiguous writable backing span. Auxiliary translations are
   // permitted only for writable shared backings; HostAddress is then an
   // auxiliary byte offset paired with the typed backing owner.
   TranslationResult TranslateWriteLocked(uint64_t GuestAddress, uint64_t RequestedLength,
                                          const WasmGuestMemoryGuard& Guard) const noexcept;
+  TranslationResult TranslateWriteLocked(uint64_t GuestAddress, uint64_t RequestedLength,
+                                         const WasmGuestMemoryReadGuard& Guard) const noexcept;
 
   // Marks pages that have passed a real write access under Guard. This is
   // write-fault state, not a content comparison; callers must not use it for
@@ -284,10 +307,9 @@ public:
     uint32_t Perms {};
   };
   std::optional<FastPathPageInfo> TryGetFastPathPageLocked(uint64_t GuestPage, const WasmGuestMemoryGuard& Guard) const noexcept;
+  std::optional<FastPathPageInfo> TryGetFastPathPageLocked(uint64_t GuestPage, const WasmGuestMemoryReadGuard& Guard) const noexcept;
 
-  [[nodiscard]] uint64_t GetLastMappingCacheHits() const noexcept {
-    return LastMappingCacheHits.load(std::memory_order_relaxed);
-  }
+  [[nodiscard]] uint64_t GetLastMappingCacheHits() const noexcept;
 
 private:
   struct Region {
@@ -315,11 +337,14 @@ private:
 
   struct Snapshot {
     std::map<uint64_t, Region> Regions;
+    std::vector<Mapping> SharedFileMappings;
     bool PermissionsEnabled {};
     bool HasSharedFileMappings {};
+    bool HasWritableAuxiliaryBackings {};
   };
 
   static void MergeAdjacent(Snapshot& State) noexcept;
+  static void RebuildSharedFileMappings(Snapshot& State);
   int CaptureMappingsImpl(std::vector<Mapping>& Output, bool* PermissionsEnabled, bool SharedFilesOnly) const noexcept;
   static int MapSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint64_t HostBase, uint32_t Protection, uint32_t MaximumProtection,
                          bool Replace, const std::shared_ptr<void>& BackingOwner, bool BusError = false, bool Shared = false,
@@ -335,8 +360,10 @@ private:
   static int ProtectSnapshot(Snapshot& State, uint64_t Base, uint64_t End, uint32_t Protection);
   static bool IsFullyMapped(const Snapshot& State, uint64_t Base, uint64_t End) noexcept;
   TranslationResult TranslateLockedInternal(uint64_t GuestAddress, uint64_t RequestedLength,
-                                            uint32_t RequiredProtection, bool AllowAuxiliaryBacking,
-                                            const WasmGuestMemoryGuard& Guard) const noexcept;
+                                            uint32_t RequiredProtection, bool AllowAuxiliaryBacking) const noexcept;
+  CheckResult CheckLockedInternal(uint64_t Address, uint64_t Length, uint32_t RequiredProtection) const noexcept;
+  FutexMappingResult CheckFutexMappingLockedInternal(uint64_t Address) const noexcept;
+  std::optional<FastPathPageInfo> TryGetFastPathPageLockedInternal(uint64_t GuestPage) const noexcept;
 
   template<typename Mutator>
   int Mutate(Mutator&& Mutation) noexcept;
@@ -346,13 +373,14 @@ private:
                                      uint64_t OldRoundedEOF, uint64_t MaximumRoundedEOF) const noexcept;
 
   // Published snapshots are immutable. State is read or replaced only while
-  // holding WasmGuestMemoryGuard; CheckLocked only reads through that guard.
+  // holding WasmGuestMemoryGuard (or read-locked under WasmGuestMemoryReadGuard).
   uint64_t Identity {};
   std::atomic<uint64_t> SnapshotSeq {1};
-  mutable std::atomic<uint64_t> LastMappingCacheHits {0};
   std::shared_ptr<WasmGuestSharedFileBacking> SharedFileBacking;
   std::shared_ptr<const Snapshot> State;
   std::atomic<bool> PermissionsEnabledMirror {false};
   std::atomic<bool> HasSharedFileMappingsMirror {false};
+  std::atomic<bool> HasWritableAuxiliaryBackingsMirror {false};
+  std::atomic<uint64_t> DirtySharedFileChunkCount {0};
 };
 } // namespace FEXCore::CPU

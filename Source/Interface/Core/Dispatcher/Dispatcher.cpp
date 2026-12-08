@@ -348,43 +348,61 @@ namespace {
           ++ProbeReports;
         }
       }
-      auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP);
-      if (!Handle.has_value()) {
-        uint8_t GuestBytes[16] {};
-        uint64_t FaultAddr = 0;
-        const bool ReadOk = FEXWasmReadGuestInstructionBytes(Thread, CurrentRIP, GuestBytes, sizeof(GuestBytes), &FaultAddr);
-        char FailBuf[256];
-        int FailLen = std::snprintf(
-          FailBuf, sizeof(FailBuf),
-          "[fex-compile-fail] tid=%ld rip=0x%llx prev_rip=0x%llx cs_idx=0x%x is64=%u bytes=",
-          GetSpinTraceTid(),
-          static_cast<unsigned long long>(CurrentRIP),
-          static_cast<unsigned long long>(PrevRIP),
-          static_cast<unsigned>(Frame->State.cs_idx),
-          FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode) ? 1u : 0u);
-        if (FailLen > 0 && static_cast<size_t>(FailLen) < sizeof(FailBuf)) {
-          if (!ReadOk) {
-            const int N = std::snprintf(FailBuf + FailLen, sizeof(FailBuf) - static_cast<size_t>(FailLen),
-                                        "<fault@0x%llx>\n", static_cast<unsigned long long>(FaultAddr));
-            if (N > 0) FailLen = static_cast<int>(std::min<size_t>(static_cast<size_t>(FailLen) + static_cast<size_t>(N), sizeof(FailBuf) - 1));
-          } else {
-            for (size_t i = 0; i < sizeof(GuestBytes) && static_cast<size_t>(FailLen) + 4 < sizeof(FailBuf); ++i) {
+      uint64_t ResolvedSlot = 0;
+      const bool SingleStep = Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] != 0;
+      const uint64_t CacheKey = SingleStep ? 0 : FEX::HLE::FEXWasmCodeCacheKey(Frame, CTX->Config.Is64BitMode, CurrentRIP);
+      if (!SingleStep) {
+        const uint64_t Epoch = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+        ResolvedSlot = ThreadWasmTailCache.Lookup(CacheKey, Epoch);
+      }
+      if (ResolvedSlot == 0) {
+        const uint64_t EpochBefore = SingleStep ? 0 : GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+        auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP);
+        if (!Handle.has_value()) {
+          uint8_t GuestBytes[16] {};
+          uint64_t FaultAddr = 0;
+          const bool ReadOk = FEXWasmReadGuestInstructionBytes(Thread, CurrentRIP, GuestBytes, sizeof(GuestBytes), &FaultAddr);
+          char FailBuf[256];
+          int FailLen = std::snprintf(
+            FailBuf, sizeof(FailBuf),
+            "[fex-compile-fail] tid=%ld rip=0x%llx prev_rip=0x%llx cs_idx=0x%x is64=%u bytes=",
+            GetSpinTraceTid(),
+            static_cast<unsigned long long>(CurrentRIP),
+            static_cast<unsigned long long>(PrevRIP),
+            static_cast<unsigned>(Frame->State.cs_idx),
+            FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode) ? 1u : 0u);
+          if (FailLen > 0 && static_cast<size_t>(FailLen) < sizeof(FailBuf)) {
+            if (!ReadOk) {
               const int N = std::snprintf(FailBuf + FailLen, sizeof(FailBuf) - static_cast<size_t>(FailLen),
-                                          "%02x", GuestBytes[i]);
-              if (N > 0) FailLen += N;
+                                          "<fault@0x%llx>\n", static_cast<unsigned long long>(FaultAddr));
+              if (N > 0) FailLen = static_cast<int>(std::min<size_t>(static_cast<size_t>(FailLen) + static_cast<size_t>(N), sizeof(FailBuf) - 1));
+            } else {
+              for (size_t i = 0; i < sizeof(GuestBytes) && static_cast<size_t>(FailLen) + 4 < sizeof(FailBuf); ++i) {
+                const int N = std::snprintf(FailBuf + FailLen, sizeof(FailBuf) - static_cast<size_t>(FailLen),
+                                            "%02x", GuestBytes[i]);
+                if (N > 0) FailLen += N;
+              }
+              if (static_cast<size_t>(FailLen) + 1 < sizeof(FailBuf)) {
+                FailBuf[FailLen++] = '\n';
+              }
             }
-            if (static_cast<size_t>(FailLen) + 1 < sizeof(FailBuf)) {
-              FailBuf[FailLen++] = '\n';
-            }
+            WriteSpinTraceLine(FailBuf, FailLen);
           }
-          WriteSpinTraceLine(FailBuf, FailLen);
+          ERROR_AND_DIE_FMT("Wasm backend cannot compile block at {:#x}", Frame->State.rip);
         }
-        ERROR_AND_DIE_FMT("Wasm backend cannot compile block at {:#x}", Frame->State.rip);
+        auto Slot = Manager.ResolveFunction(*Handle);
+        if (!Slot.has_value() || *Slot == 0) {
+          ERROR_AND_DIE_FMT("Wasm block has no callable table entry");
+        }
+        ResolvedSlot = *Slot;
+        if (!SingleStep) {
+          const uint64_t EpochAfter = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+          ThreadWasmTailCache.Insert(CacheKey, ResolvedSlot, EpochBefore, EpochAfter);
+        }
       }
-      auto Slot = Manager.ResolveFunction(*Handle);
-      if (!Slot.has_value() || *Slot == 0) {
-        ERROR_AND_DIE_FMT("Wasm block has no callable table entry");
-      }
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+      Transport->MarkUsed(ResolvedSlot);
+#endif
 
       const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
       Frame->CooperativeDispatchBudget = (TraceSpin && ProbeBlocksLeft > 0) ? 1u : WasmDispatchBudget;
@@ -395,11 +413,11 @@ namespace {
 #endif
         TailDispatchScope Scope {Mode == DispatchMode::Normal ? Normal : TailDispatchState {}};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
-        return Transport->Invoke(*Slot, reinterpret_cast<uint64_t>(Frame));
+        return Transport->Invoke(ResolvedSlot, reinterpret_cast<uint64_t>(Frame));
 #else
         // A Wasm C++ function pointer is a canonical table index. Only the
         // transport's resolved slot crosses this boundary, never a CodeHandle ID.
-        auto Entry = reinterpret_cast<BlockEntry>(static_cast<uintptr_t>(*Slot));
+        auto Entry = reinterpret_cast<BlockEntry>(static_cast<uintptr_t>(ResolvedSlot));
         return Entry(Frame);
 #endif
       }();

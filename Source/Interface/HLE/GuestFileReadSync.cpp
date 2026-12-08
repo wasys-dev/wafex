@@ -4,6 +4,7 @@
 #include "FEXWasm/AuxiliaryFileMappingScope.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/GuestIOBounce.h"
 #include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/PrivateFileMapping.h"
@@ -130,7 +131,8 @@ std::uint64_t FlushManagedFileSession(const WasmAuxiliaryFileMappingSession& Ses
 
 std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
                                               bool WholeFile, std::int64_t Offset, std::uint64_t Count, int& StableFD,
-                                              bool& Borrowed, GuestReadFileClassification* Classification) noexcept {
+                                              bool& Borrowed, GuestReadFileClassification* Classification,
+                                              const struct stat* PreStatus = nullptr) noexcept {
   StableFD = -1;
   Borrowed = false;
   if (Classification != nullptr) {
@@ -141,13 +143,8 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
     return 0;
   }
 
-  bool PermissionsEnabled {};
-  bool HasSharedFileMappings {};
-  {
-    FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
-    PermissionsEnabled = Frame->WasmAddressSpace->PermissionsEnabledLocked(MemoryGuard);
-    HasSharedFileMappings = PermissionsEnabled && Frame->WasmAddressSpace->HasSharedFileMappingsLocked(MemoryGuard);
-  }
+  const bool PermissionsEnabled = Frame->WasmAddressSpace->PermissionsEnabledFast();
+  const bool HasSharedFileMappings = PermissionsEnabled && Frame->WasmAddressSpace->HasSharedFileMappingsFast();
   if (!PermissionsEnabled) {
     return 0;
   }
@@ -162,23 +159,27 @@ std::uint64_t PrepareRegularFileReadInputSync(FEXCore::Core::CpuStateFrame* Fram
     // Fast-path: pipes, sockets, character devices, FIFOs, and regular files
     // whose (st_dev, st_ino) do not match any shared file mapping or writable
     // managed session never need F_DUPFD_CLOEXEC / F_GETFL / CaptureMappings.
-    struct stat PreStatus {};
-    if (::fstat(FD, &PreStatus) == 0) {
-      bool SkipSync = !S_ISREG(PreStatus.st_mode);
+    struct stat LocalStatus {};
+    const struct stat* StatusPtr = PreStatus;
+    if (StatusPtr == nullptr && ::fstat(FD, &LocalStatus) == 0) {
+      StatusPtr = &LocalStatus;
+    }
+    if (StatusPtr != nullptr) {
+      bool SkipSync = !S_ISREG(StatusPtr->st_mode);
       if (!SkipSync) {
         bool HasMatchingInode {};
         {
-          FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+          FEXCore::CPU::WasmGuestMemoryReadGuard MemoryGuard;
           HasMatchingInode = Frame->WasmAddressSpace->HasSharedFileMappingForInodeLocked(
-            static_cast<std::uint64_t>(PreStatus.st_dev), static_cast<std::uint64_t>(PreStatus.st_ino), MemoryGuard);
+            static_cast<std::uint64_t>(StatusPtr->st_dev), static_cast<std::uint64_t>(StatusPtr->st_ino), MemoryGuard);
         }
-        SkipSync = !HasMatchingInode && MatchingWritableManagedFileSession(PreStatus) == nullptr;
+        SkipSync = !HasMatchingInode && MatchingWritableManagedFileSession(*StatusPtr) == nullptr;
       }
       if (SkipSync) {
         if (Classification != nullptr) {
           Classification->HasMode = true;
-          Classification->Mode = PreStatus.st_mode;
-          if (!FEX::HLE::ShouldProbeDirectIOForMode(PreStatus.st_mode)) {
+          Classification->Mode = StatusPtr->st_mode;
+          if (!FEX::HLE::ShouldProbeDirectIOForMode(StatusPtr->st_mode)) {
             Classification->HasDirectIO = true;
             Classification->IsDirectIO = false;
           }
@@ -326,8 +327,8 @@ std::uint64_t FEXWasmPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Fr
 
 std::uint64_t FEXWasmPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
                                            std::int64_t Offset, std::uint64_t Count, int& StableFD, bool& Borrowed,
-                                           GuestReadFileClassification* Classification) noexcept {
-  return PrepareRegularFileReadInputSync(Frame, Handler, FD, false, Offset, Count, StableFD, Borrowed, Classification);
+                                           GuestReadFileClassification* Classification, const struct stat* PreStatus) noexcept {
+  return PrepareRegularFileReadInputSync(Frame, Handler, FD, false, Offset, Count, StableFD, Borrowed, Classification, PreStatus);
 }
 
 std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t OutFD,
@@ -339,12 +340,7 @@ std::uint64_t FEXWasmPrepareSendfileInputSync(FEXCore::Core::CpuStateFrame* Fram
     return 0;
   }
 
-  bool PermissionsEnabled {};
-  {
-    FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
-    PermissionsEnabled = Frame->WasmAddressSpace->PermissionsEnabledLocked(MemoryGuard);
-  }
-  if (!PermissionsEnabled) {
+  if (!Frame->WasmAddressSpace->PermissionsEnabledFast()) {
     return 0;
   }
 
@@ -473,12 +469,7 @@ std::uint64_t FEXWasmPrepareSpliceInputSync(FEXCore::Core::CpuStateFrame* Frame,
     return 0;
   }
 
-  bool PermissionsEnabled {};
-  {
-    FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
-    PermissionsEnabled = Frame->WasmAddressSpace->PermissionsEnabledLocked(MemoryGuard);
-  }
-  if (!PermissionsEnabled) {
+  if (!Frame->WasmAddressSpace->PermissionsEnabledFast()) {
     return 0;
   }
 

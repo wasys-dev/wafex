@@ -6,6 +6,7 @@
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestFutexValidation.h"
 #include "FEXWasm/GuestMappingSync.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
 
@@ -497,8 +498,9 @@ uint64_t WakeWaitersLocked(const FutexKey& Key, uint32_t Count, uint32_t Bitset)
   return WokenCount;
 }
 
+template<typename GuardT>
 int GetFutexWordPointerLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, bool SharedMode,
-                              const FEXCore::CPU::WasmGuestMemoryGuard& MemoryGuard, uint32_t RequiredProtection, uint32_t*& HostAddress) noexcept {
+                              const GuardT& MemoryGuard, uint32_t RequiredProtection, uint32_t*& HostAddress) noexcept {
 #if defined(ARCHITECTURE_wasm64)
   auto* AddressSpace = Frame->WasmAddressSpace;
   if (AddressSpace == nullptr) {
@@ -541,8 +543,9 @@ int GetFutexWordPointerLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Gues
 #endif
 }
 
+template<typename GuardT>
 int ReadFutexWordLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestAddress, bool SharedMode, uint32_t& Value,
-                        const FEXCore::CPU::WasmGuestMemoryGuard& MemoryGuard) noexcept {
+                        const GuardT& MemoryGuard) noexcept {
   uint32_t* HostAddress {};
   const int Error =
     GetFutexWordPointerLocked(Frame, GuestAddress, SharedMode, MemoryGuard, FEXCore::CPU::WasmGuestAddressSpace::Read, HostAddress);
@@ -1175,7 +1178,7 @@ uint64_t RunWaitPrepared(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSp
   if (!SharedMode) {
     // Fast-fail contended private FUTEX_WAIT (-EAGAIN) without acquiring
     // FutexQueueMutex or bouncing ActiveFutexWaiters across threads.
-    FEXCore::CPU::WasmGuestMemoryGuard MemoryGuard;
+    FEXCore::CPU::WasmGuestMemoryReadGuard MemoryGuard;
     uint32_t GuestValue {};
     const int ReadError = ReadFutexWordLocked(Frame, GuestAddress, false, GuestValue, MemoryGuard);
     if (ReadError != 0) {

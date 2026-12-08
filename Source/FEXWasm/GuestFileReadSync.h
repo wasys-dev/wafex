@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <sys/types.h>
 
+struct stat;
+
 namespace FEXCore::Core {
 struct CpuStateFrame;
 }
@@ -46,7 +48,8 @@ std::uint64_t FEXWasmPrepareRegularFileReadSync(FEXCore::Core::CpuStateFrame* Fr
 // caller owns and must close a nonnegative StableFD only when Borrowed is false.
 std::uint64_t FEXWasmPreparePreadInputSync(FEXCore::Core::CpuStateFrame* Frame, SyscallHandler* Handler, std::int32_t FD,
                                            std::int64_t Offset, std::uint64_t Count, int& StableFD, bool& Borrowed,
-                                           GuestReadFileClassification* Classification = nullptr) noexcept;
+                                           GuestReadFileClassification* Classification = nullptr,
+                                           const struct stat* PreStatus = nullptr) noexcept;
 
 // Prepare a sendfile operation whose input may have guest-dirty shared file
 // mappings. On success, StableInFD is either a stable duplicate, a borrowed

@@ -508,6 +508,26 @@ int WasmGuestAddressSpace::ProtectSnapshot(Snapshot& State, uint64_t Base, uint6
   return 0;
 }
 
+void WasmGuestAddressSpace::RebuildSharedFileMappings(Snapshot& State) {
+  State.SharedFileMappings.clear();
+  State.HasWritableAuxiliaryBackings = false;
+  for (const auto& [Base, Region] : State.Regions) {
+    if (!Region.Shared || Region.BusError || !Region.FileSource) {
+      continue;
+    }
+    const uint64_t Length = Region.End - Base;
+    State.SharedFileMappings.push_back(
+      {Base, Length, Region.Protection, Region.LazyUnbacked ? std::nullopt : std::optional<uint64_t> {Region.HostBase}, Region.BackingOwner,
+       Region.BusError, Region.MaximumProtection, Region.Shared, Region.FileSource, Region.FileOffset, Region.PrivateFileState,
+       Region.PrivateFileImageOffset, Region.SharedFileChunk, Region.GrowDown, Region.SharedAnonymousSource, Region.SharedAnonymousOffset,
+       Region.WipeOnFork, Region.DontFork, Region.AuxiliaryReadBacking, Region.LazyUnbacked});
+    if ((Region.Protection & Write) != 0 && Region.AuxiliaryReadBacking && Region.AuxiliaryReadBacking->IsWritable()) {
+      State.HasWritableAuxiliaryBackings = true;
+    }
+  }
+  State.HasSharedFileMappings = !State.SharedFileMappings.empty();
+}
+
 template<typename Mutator>
 int WasmGuestAddressSpace::Mutate(Mutator&& Mutation) noexcept {
   try {
@@ -523,6 +543,7 @@ int WasmGuestAddressSpace::Mutate(Mutator&& Mutation) noexcept {
       if (Result != 0) {
         return Result;
       }
+      RebuildSharedFileMappings(*Updated);
 
       std::shared_ptr<const Snapshot> Published = std::move(Updated);
       std::shared_ptr<const Snapshot> Retired;
@@ -535,6 +556,7 @@ int WasmGuestAddressSpace::Mutate(Mutator&& Mutation) noexcept {
         State = std::move(Published);
         PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);
         HasSharedFileMappingsMirror.store(State->HasSharedFileMappings, std::memory_order_release);
+        HasWritableAuxiliaryBackingsMirror.store(State->HasWritableAuxiliaryBackings, std::memory_order_release);
         SnapshotSeq.fetch_add(1, std::memory_order_release);
         FEXWasmBumpGuestMemoryEpoch();
       }
@@ -841,6 +863,7 @@ int WasmGuestAddressSpace::PrepareForkExclusions(std::vector<ForkExcludedRange>&
         return -EINVAL;
       }
 
+      RebuildSharedFileMappings(*Child);
       Candidate.Owner = this;
       Candidate.OwnerIdentity = Identity;
       Candidate.State = std::move(Child);
@@ -971,6 +994,8 @@ int WasmGuestAddressSpace::PrepareOverlayMappings(std::span<const Mapping> BaseM
       }
     }
 
+    RebuildSharedFileMappings(*Updated);
+
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
     NewPrepared.OwnerIdentity = Identity;
@@ -1089,6 +1114,7 @@ int WasmGuestAddressSpace::PrepareCurrentOverlaysInternal(std::span<const Mappin
         return -ENOMEM;
       }
       GrowthStorage->RetiredOwners.reserve(Updated->Regions.size() + SpareCount);
+      Updated->SharedFileMappings.reserve(Updated->Regions.size() + SpareCount);
 
       std::map<uint64_t, Region> SpareMap;
       for (std::size_t Index = 0; Index < SpareCount; ++Index) {
@@ -1096,6 +1122,7 @@ int WasmGuestAddressSpace::PrepareCurrentOverlaysInternal(std::span<const Mappin
         GrowthStorage->SpareNodes.push_back(SpareMap.extract(NodeIt));
       }
     }
+    RebuildSharedFileMappings(*Updated);
 
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
@@ -1229,33 +1256,33 @@ void WasmGuestAddressSpace::FinalizePreparedFileGrowth(PreparedMappings& Prepare
       std::abort();
     }
   }
+  RebuildSharedFileMappings(*Prepared.State);
 }
 
 int WasmGuestAddressSpace::CaptureMappingsImpl(std::vector<Mapping>& Output, bool* PermissionsEnabled, bool SharedFilesOnly) const noexcept {
   std::shared_ptr<const Snapshot> Current;
   bool CapturedPermissionsEnabled {};
   {
-    WasmGuestMemoryGuard Guard;
+    WasmGuestMemoryReadGuard Guard;
     Current = State;
     CapturedPermissionsEnabled = Current->PermissionsEnabled;
   }
 
   try {
-    if (SharedFilesOnly && !Current->HasSharedFileMappings) {
-      Output.clear();
+    if (SharedFilesOnly) {
+      if (!Current->HasSharedFileMappings) {
+        Output.clear();
+      } else {
+        Output = Current->SharedFileMappings;
+      }
       if (PermissionsEnabled != nullptr) {
         *PermissionsEnabled = CapturedPermissionsEnabled;
       }
       return 0;
     }
     std::vector<Mapping> Captured;
-    if (!SharedFilesOnly) {
-      Captured.reserve(Current->Regions.size());
-    }
+    Captured.reserve(Current->Regions.size());
     for (const auto& [Base, Region] : Current->Regions) {
-      if (SharedFilesOnly && (!Region.Shared || Region.BusError || !Region.FileSource)) {
-        continue;
-      }
       const uint64_t Length = Region.End - Base;
       Captured.push_back(
         {Base, Length, Region.Protection, Region.LazyUnbacked ? std::nullopt : std::optional<uint64_t> {Region.HostBase}, Region.BackingOwner,
@@ -1304,6 +1331,7 @@ int WasmGuestAddressSpace::PrepareProtect(uint64_t Base, uint64_t Length, uint32
     if (ProtectResult != 0) {
       return ProtectResult;
     }
+    RebuildSharedFileMappings(*Updated);
 
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
@@ -1340,6 +1368,7 @@ int WasmGuestAddressSpace::PrepareBootstrapProtect(uint64_t Base, uint64_t Lengt
     if (ProtectResult != 0) {
       return ProtectResult;
     }
+    RebuildSharedFileMappings(*Updated);
 
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
@@ -1386,6 +1415,7 @@ int WasmGuestAddressSpace::PrepareMapBacking(uint64_t GuestBase, uint64_t HostBa
     if (MapResult != 0) {
       return MapResult;
     }
+    RebuildSharedFileMappings(*Updated);
 
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
@@ -1427,6 +1457,7 @@ int WasmGuestAddressSpace::PrepareUnmap(uint64_t Base, uint64_t Length, Prepared
     if (UnmapResult != 0) {
       return UnmapResult;
     }
+    RebuildSharedFileMappings(*Updated);
 
     PreparedMappings NewPrepared;
     NewPrepared.Owner = this;
@@ -1468,6 +1499,7 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
   State = std::move(Published);
   PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);
   HasSharedFileMappingsMirror.store(State->HasSharedFileMappings, std::memory_order_release);
+  HasWritableAuxiliaryBackingsMirror.store(State->HasWritableAuxiliaryBackings, std::memory_order_release);
   SnapshotSeq.fetch_add(1, std::memory_order_release);
   FEXWasmBumpGuestMemoryEpoch();
   return 0;
@@ -1488,9 +1520,38 @@ bool WasmGuestAddressSpace::PermissionsEnabledLocked(const WasmGuestMemoryGuard&
   return State->PermissionsEnabled;
 }
 
+bool WasmGuestAddressSpace::PermissionsEnabledLocked(const WasmGuestMemoryReadGuard& Guard) const noexcept {
+  (void)Guard;
+  return State->PermissionsEnabled;
+}
+
 bool WasmGuestAddressSpace::HasSharedFileMappingsLocked(const WasmGuestMemoryGuard& Guard) const noexcept {
   (void)Guard;
   return State->HasSharedFileMappings;
+}
+
+bool WasmGuestAddressSpace::HasSharedFileMappingsLocked(const WasmGuestMemoryReadGuard& Guard) const noexcept {
+  (void)Guard;
+  return State->HasSharedFileMappings;
+}
+
+void WasmGuestAddressSpace::DecrementDirtySharedFileChunkCountLocked(const WasmGuestMemoryGuard& Guard) noexcept {
+  (void)Guard;
+  uint64_t Current = DirtySharedFileChunkCount.load(std::memory_order_relaxed);
+  while (Current > 0 && !DirtySharedFileChunkCount.compare_exchange_weak(Current, Current - 1, std::memory_order_release,
+                                                                         std::memory_order_relaxed)) {
+  }
+}
+
+void WasmGuestAddressSpace::ResetDirtySharedFileChunkCountLocked(const WasmGuestMemoryGuard& Guard) noexcept {
+  (void)Guard;
+  uint64_t DirtyCount = 0;
+  for (const auto& Mapping : State->SharedFileMappings) {
+    if (Mapping.SharedFileChunk && Mapping.SharedFileChunk->HasDirtyPages()) {
+      ++DirtyCount;
+    }
+  }
+  DirtySharedFileChunkCount.store(DirtyCount, std::memory_order_release);
 }
 
 bool WasmGuestAddressSpace::HasSharedFileMappingForInodeLocked(uint64_t Device, uint64_t Inode,
@@ -1499,10 +1560,22 @@ bool WasmGuestAddressSpace::HasSharedFileMappingForInodeLocked(uint64_t Device, 
   if (!State->HasSharedFileMappings) {
     return false;
   }
-  for (const auto& [Base, Region] : State->Regions) {
-    (void)Base;
-    if (Region.Shared && !Region.BusError && Region.FileSource &&
-        Region.FileSource->GetDevice() == Device && Region.FileSource->GetInode() == Inode) {
+  for (const auto& Mapping : State->SharedFileMappings) {
+    if (Mapping.FileSource && Mapping.FileSource->GetDevice() == Device && Mapping.FileSource->GetInode() == Inode) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool WasmGuestAddressSpace::HasSharedFileMappingForInodeLocked(uint64_t Device, uint64_t Inode,
+                                                               const WasmGuestMemoryReadGuard& Guard) const noexcept {
+  (void)Guard;
+  if (!State->HasSharedFileMappings) {
+    return false;
+  }
+  for (const auto& Mapping : State->SharedFileMappings) {
+    if (Mapping.FileSource && Mapping.FileSource->GetDevice() == Device && Mapping.FileSource->GetInode() == Inode) {
       return true;
     }
   }
@@ -1538,6 +1611,7 @@ struct LastMappingCacheEntry {
 };
 
 inline thread_local std::array<LastMappingCacheEntry, 2> g_LastMappingCache {};
+inline thread_local uint64_t g_LastMappingCacheHits {0};
 
 const LastMappingCacheEntry* FindCachedMapping(uint64_t Identity, uint64_t Seq, uint64_t Addr, uint64_t End,
                                                bool RequireNoAux = false) noexcept {
@@ -1583,9 +1657,24 @@ void RecordCachedMapping(uint64_t Identity, uint64_t Seq, uint64_t Base, const R
 
 } // namespace
 
+uint64_t WasmGuestAddressSpace::GetLastMappingCacheHits() const noexcept {
+  return g_LastMappingCacheHits;
+}
+
 WasmGuestAddressSpace::CheckResult WasmGuestAddressSpace::CheckLocked(uint64_t Address, uint64_t Length, uint32_t RequiredProtection,
                                                                       const WasmGuestMemoryGuard& Guard) const noexcept {
   (void)Guard;
+  return CheckLockedInternal(Address, Length, RequiredProtection);
+}
+
+WasmGuestAddressSpace::CheckResult WasmGuestAddressSpace::CheckLocked(uint64_t Address, uint64_t Length, uint32_t RequiredProtection,
+                                                                      const WasmGuestMemoryReadGuard& Guard) const noexcept {
+  (void)Guard;
+  return CheckLockedInternal(Address, Length, RequiredProtection);
+}
+
+WasmGuestAddressSpace::CheckResult WasmGuestAddressSpace::CheckLockedInternal(uint64_t Address, uint64_t Length,
+                                                                              uint32_t RequiredProtection) const noexcept {
   if (Length == 0) {
     return {CheckKind::None, Address};
   }
@@ -1595,7 +1684,7 @@ WasmGuestAddressSpace::CheckResult WasmGuestAddressSpace::CheckLocked(uint64_t A
   const uint64_t CurSeq = SnapshotSeq.load(std::memory_order_relaxed);
   if (!Overflows) {
     if (const auto* Cached = FindCachedMapping(Identity, CurSeq, Address, End)) {
-      LastMappingCacheHits.fetch_add(1, std::memory_order_relaxed);
+      ++g_LastMappingCacheHits;
       if (!HasEffectiveProtection(Cached->Protection, RequiredProtection)) {
         return {CheckKind::Protection, Address, Cached->Protection};
       }
@@ -1702,7 +1791,11 @@ void WasmGuestAddressSpace::MarkSharedFileWriteLocked(uint64_t Address, uint64_t
     const uint64_t SpanLength = std::min(End, Region.End) - Cursor;
     if (Region.Shared && !Region.BusError && Region.SharedFileChunk &&
         RegionOffset <= std::numeric_limits<uint64_t>::max() - Region.FileOffset) {
+      const bool WasDirty = Region.SharedFileChunk->HasDirtyPages();
       Region.SharedFileChunk->MarkDirtyRange(Region.FileOffset + RegionOffset, SpanLength);
+      if (!WasDirty && Region.SharedFileChunk->HasDirtyPages()) {
+        DirtySharedFileChunkCount.fetch_add(1, std::memory_order_release);
+      }
     }
 
     Cursor += SpanLength;
@@ -1712,8 +1805,20 @@ void WasmGuestAddressSpace::MarkSharedFileWriteLocked(uint64_t Address, uint64_t
 
 WasmGuestAddressSpace::FutexMappingResult
 WasmGuestAddressSpace::CheckFutexMappingLocked(uint64_t Address, const WasmGuestMemoryGuard& Guard) const noexcept {
+  (void)Guard;
+  return CheckFutexMappingLockedInternal(Address);
+}
+
+WasmGuestAddressSpace::FutexMappingResult
+WasmGuestAddressSpace::CheckFutexMappingLocked(uint64_t Address, const WasmGuestMemoryReadGuard& Guard) const noexcept {
+  (void)Guard;
+  return CheckFutexMappingLockedInternal(Address);
+}
+
+WasmGuestAddressSpace::FutexMappingResult
+WasmGuestAddressSpace::CheckFutexMappingLockedInternal(uint64_t Address) const noexcept {
   constexpr uint64_t FutexWordSize = sizeof(uint32_t);
-  const CheckResult Check = CheckLocked(Address, FutexWordSize, Read, Guard);
+  const CheckResult Check = CheckLockedInternal(Address, FutexWordSize, Read);
   if (Check.Kind != CheckKind::None) {
     return {Check.Kind, Check.Address, false};
   }
@@ -1797,30 +1902,49 @@ bool WasmGuestAddressSpace::HasOtherFutexAliasLocked(uint64_t GuestAddress, uint
 
 WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLocked(
   uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection, const WasmGuestMemoryGuard& Guard) const noexcept {
-  return TranslateLockedInternal(GuestAddress, RequestedLength, RequiredProtection, false, Guard);
+  (void)Guard;
+  return TranslateLockedInternal(GuestAddress, RequestedLength, RequiredProtection, false);
+}
+
+WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLocked(
+  uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection, const WasmGuestMemoryReadGuard& Guard) const noexcept {
+  (void)Guard;
+  return TranslateLockedInternal(GuestAddress, RequestedLength, RequiredProtection, false);
 }
 
 WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateReadLocked(
   uint64_t GuestAddress, uint64_t RequestedLength, const WasmGuestMemoryGuard& Guard) const noexcept {
-  return TranslateLockedInternal(GuestAddress, RequestedLength, Read, true, Guard);
+  (void)Guard;
+  return TranslateLockedInternal(GuestAddress, RequestedLength, Read, true);
+}
+
+WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateReadLocked(
+  uint64_t GuestAddress, uint64_t RequestedLength, const WasmGuestMemoryReadGuard& Guard) const noexcept {
+  (void)Guard;
+  return TranslateLockedInternal(GuestAddress, RequestedLength, Read, true);
 }
 
 WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateWriteLocked(
   uint64_t GuestAddress, uint64_t RequestedLength, const WasmGuestMemoryGuard& Guard) const noexcept {
-  return TranslateLockedInternal(GuestAddress, RequestedLength, Write, true, Guard);
+  (void)Guard;
+  return TranslateLockedInternal(GuestAddress, RequestedLength, Write, true);
+}
+
+WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateWriteLocked(
+  uint64_t GuestAddress, uint64_t RequestedLength, const WasmGuestMemoryReadGuard& Guard) const noexcept {
+  (void)Guard;
+  return TranslateLockedInternal(GuestAddress, RequestedLength, Write, true);
 }
 
 WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLockedInternal(
-  uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection, bool AllowAuxiliaryBacking,
-  const WasmGuestMemoryGuard& Guard) const noexcept {
-  (void)Guard;
+  uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection, bool AllowAuxiliaryBacking) const noexcept {
   if (RequestedLength == 0) {
     return {CheckKind::None, GuestAddress, GuestAddress, 0};
   }
 
   const uint64_t CurSeq = SnapshotSeq.load(std::memory_order_relaxed);
   if (const auto* Cached = FindCachedMapping(Identity, CurSeq, GuestAddress, GuestAddress + 1, true)) {
-    LastMappingCacheHits.fetch_add(1, std::memory_order_relaxed);
+    ++g_LastMappingCacheHits;
     if (!HasEffectiveProtection(Cached->Protection, RequiredProtection) ||
         Cached->LazyUnbacked) {
       return {CheckKind::Protection, GuestAddress, 0, 0, Cached->Protection};
@@ -1830,7 +1954,8 @@ WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLockedI
     }
     const uint64_t HostAddress = Cached->HostBase + (GuestAddress - Cached->Base);
     const uint64_t Available = Cached->End - GuestAddress;
-    return {CheckKind::None, GuestAddress, HostAddress, std::min(RequestedLength, Available), 0, nullptr};
+    const bool RequiresWriteTracking = (Cached->FastPathPerms & Write) == 0;
+    return {CheckKind::None, GuestAddress, HostAddress, std::min(RequestedLength, Available), 0, nullptr, RequiresWriteTracking};
   }
 
   const auto& Regions = State->Regions;
@@ -1867,20 +1992,33 @@ WasmGuestAddressSpace::TranslationResult WasmGuestAddressSpace::TranslateLockedI
 
   const uint64_t HostAddress = R.HostBase + (GuestAddress - RegionIt->first);
   const uint64_t Available = R.End - GuestAddress;
+  const bool RequiresWriteTracking =
+    static_cast<bool>(R.PrivateFileState) || static_cast<bool>(R.SharedFileChunk) || static_cast<bool>(R.AuxiliaryReadBacking);
   return {CheckKind::None, GuestAddress, HostAddress, std::min(RequestedLength, Available), 0,
-          R.AuxiliaryReadBacking.get()};
+          R.AuxiliaryReadBacking.get(), RequiresWriteTracking};
 }
 
 std::optional<WasmGuestAddressSpace::FastPathPageInfo> WasmGuestAddressSpace::TryGetFastPathPageLocked(
   uint64_t GuestPage, const WasmGuestMemoryGuard& Guard) const noexcept {
   (void)Guard;
+  return TryGetFastPathPageLockedInternal(GuestPage);
+}
+
+std::optional<WasmGuestAddressSpace::FastPathPageInfo> WasmGuestAddressSpace::TryGetFastPathPageLocked(
+  uint64_t GuestPage, const WasmGuestMemoryReadGuard& Guard) const noexcept {
+  (void)Guard;
+  return TryGetFastPathPageLockedInternal(GuestPage);
+}
+
+std::optional<WasmGuestAddressSpace::FastPathPageInfo> WasmGuestAddressSpace::TryGetFastPathPageLockedInternal(
+  uint64_t GuestPage) const noexcept {
   if (!State->PermissionsEnabled || GuestPage > std::numeric_limits<uint64_t>::max() - WasmMemoryPageSize) {
     return std::nullopt;
   }
   const uint64_t PageEnd = GuestPage + WasmMemoryPageSize;
   const uint64_t CurSeq = SnapshotSeq.load(std::memory_order_relaxed);
   if (const auto* Cached = FindCachedMapping(Identity, CurSeq, GuestPage, PageEnd)) {
-    LastMappingCacheHits.fetch_add(1, std::memory_order_relaxed);
+    ++g_LastMappingCacheHits;
     if (Cached->FastPathPerms == 0) {
       return std::nullopt;
     }

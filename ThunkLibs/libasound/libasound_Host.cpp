@@ -52,7 +52,7 @@ using HostBuf = std::unique_ptr<T[], FreeDeleter>;
 template <typename T>
 HostBuf<T> AllocHostBuf(size_t count) noexcept {
   if (count == 0 || count > (std::numeric_limits<size_t>::max() / sizeof(T))) return {};
-  return HostBuf<T>{static_cast<T*>(std::calloc(count, sizeof(T)))};
+  return HostBuf<T>{static_cast<T*>(std::malloc(count * sizeof(T)))};
 }
 
 template <typename T>
@@ -312,7 +312,7 @@ static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, con
   const ssize_t total_bytes = ::snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
   if (total_bytes < 0) return total_bytes;
   if (total_bytes == 0) return 0;
-  uint8_t stack_buf[4096];
+  uint8_t stack_buf[16384];
   HostBuf<uint8_t> heap_buf;
   uint8_t* ptr = stack_buf;
   if (static_cast<size_t>(total_bytes) > sizeof(stack_buf)) {
@@ -478,7 +478,7 @@ static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_readi(snd_pcm_t* pcm, void
   const ssize_t total_bytes = ::snd_pcm_frames_to_bytes(pcm, static_cast<snd_pcm_sframes_t>(size));
   if (total_bytes < 0) return total_bytes;
   if (total_bytes == 0) return 0;
-  uint8_t stack_buf[4096];
+  uint8_t stack_buf[16384];
   HostBuf<uint8_t> heap_buf;
   uint8_t* ptr = stack_buf;
   if (static_cast<size_t>(total_bytes) > sizeof(stack_buf)) {

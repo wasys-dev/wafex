@@ -473,43 +473,27 @@ void SyncHostGuestMapRange(const HostGuestMapSnapshot& entry, VkDeviceSize rel_o
       entry.size == 0 || rel_off >= entry.size || rel_size == 0) {
     return;
   }
+  if (!::fex_vkMemoryHasBindings(entry.device, entry.memory)) {
+    return;
+  }
   const VkDeviceSize avail = entry.size - rel_off;
   const VkDeviceSize sync_size =
       (rel_size == VK_WHOLE_SIZE || rel_size > avail) ? avail : rel_size;
-  constexpr VkDeviceSize kChunkBytes = 65536ull;
-  constexpr VkDeviceSize kPageBytes = 4096ull;
-  alignas(16) uint8_t chunk[65536];
-  const auto* host_base = static_cast<const uint8_t*>(entry.host_ptr);
-  for (VkDeviceSize pos = rel_off; pos < rel_off + sync_size;) {
-    const VkDeviceSize chunk_len = std::min<VkDeviceSize>(rel_off + sync_size - pos, kChunkBytes);
-    if (!FEXWasmReadThunkArguments(chunk, entry.guest_ptr + pos, static_cast<size_t>(chunk_len))) {
-      break;
-    }
-    VkDeviceSize run_start = 0;
-    VkDeviceSize run_len = 0;
-    for (VkDeviceSize page_off = 0; page_off < chunk_len; page_off += kPageBytes) {
-      const VkDeviceSize page_len = std::min<VkDeviceSize>(chunk_len - page_off, kPageBytes);
-      const bool dirty = std::memcmp(chunk + page_off, host_base + pos + page_off,
-                                     static_cast<size_t>(page_len)) != 0;
-      if (dirty) {
-        if (run_len == 0) {
-          run_start = page_off;
-        }
-        run_len += page_len;
-      } else if (run_len > 0) {
-        (void)::fex_vkUploadMappedRange(entry.device, entry.memory,
-                                        entry.offset + pos + run_start, run_len,
-                                        chunk + run_start);
-        run_len = 0;
-      }
-    }
-    if (run_len > 0) {
-      (void)::fex_vkUploadMappedRange(entry.device, entry.memory,
-                                      entry.offset + pos + run_start, run_len,
-                                      chunk + run_start);
-    }
-    pos += chunk_len;
-  }
+  struct DiffUploadCtx {
+    const HostGuestMapSnapshot* entry;
+    VkDeviceSize rel_off;
+  } ctx{&entry, rel_off};
+  auto* host_dst = static_cast<uint8_t*>(entry.host_ptr) + rel_off;
+  (void)FEXWasmDiffAndCopyGuestMappedRange(
+      entry.guest_ptr + rel_off, host_dst, static_cast<size_t>(sync_size),
+      +[](std::size_t run_off, std::size_t run_len, void* user) {
+        const auto* c = static_cast<const DiffUploadCtx*>(user);
+        (void)::fex_vkUploadMappedRangeAlreadyDiffed(
+            c->entry->device, c->entry->memory,
+            c->entry->offset + c->rel_off + static_cast<VkDeviceSize>(run_off),
+            static_cast<VkDeviceSize>(run_len));
+      },
+      &ctx);
 }
 
 void SyncAllHostGuestMaps() {
@@ -550,10 +534,10 @@ void SyncAllHostGuestMaps() {
   }
 }
 
-void SyncHostGuestMapByMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
+bool SyncHostGuestMapByMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
                               VkDeviceSize size) {
   if (!device || !memory || size == 0) {
-    return;
+    return false;
   }
   HostGuestMapSnapshot snap{};
   bool found = false;
@@ -570,7 +554,7 @@ void SyncHostGuestMapByMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSi
     }
   }
   if (!found) {
-    return;
+    return false;
   }
   const VkDeviceSize entry_end = snap.offset + snap.size;
   const VkDeviceSize range_end =
@@ -579,10 +563,10 @@ void SyncHostGuestMapByMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSi
           : (offset + size);
   const VkDeviceSize clip_start = std::max(snap.offset, offset);
   const VkDeviceSize clip_end = std::min(entry_end, range_end);
-  if (clip_end <= clip_start) {
-    return;
+  if (clip_end > clip_start) {
+    SyncHostGuestMapRange(snap, clip_start - snap.offset, clip_end - clip_start);
   }
-  SyncHostGuestMapRange(snap, clip_start - snap.offset, clip_end - clip_start);
+  return true;
 }
 
 void SyncHostGuestMapsForDevice(VkDevice dev) {
@@ -706,20 +690,36 @@ static VkResult fexfn_impl_libvulkan_fex_vkFlushMappedMemoryRanges(VkDevice a, u
   if (b > 0 && !c) {
     return VK_ERROR_INITIALIZATION_FAILED;
   }
+  if (b == 0) {
+    return ::fex_vkFlushMappedMemoryRanges(a, 0, nullptr);
+  }
   VkMappedMemoryRange stack_ranges[16];
   HostBuf<VkMappedMemoryRange> heap_ranges;
-  const VkMappedMemoryRange* ranges_ptr = nullptr;
-  if (b > 0) {
-    ranges_ptr = ReadGuestArray(c, b, stack_ranges, heap_ranges);
-    if (!ranges_ptr) {
-      return VK_ERROR_INITIALIZATION_FAILED;
+  const VkMappedMemoryRange* ranges_ptr = ReadGuestArray(c, b, stack_ranges, heap_ranges);
+  if (!ranges_ptr) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkMappedMemoryRange stack_unsynced[16];
+  HostBuf<VkMappedMemoryRange> heap_unsynced;
+  VkMappedMemoryRange* unsynced_ptr = stack_unsynced;
+  if (b > 16) {
+    heap_unsynced = AllocHostBuf<VkMappedMemoryRange>(b);
+    if (!heap_unsynced) {
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
-    for (uint32_t i = 0; i < b; ++i) {
-      const VkMappedMemoryRange& r = ranges_ptr[i];
-      SyncHostGuestMapByMemory(a, r.memory, r.offset, r.size);
+    unsynced_ptr = heap_unsynced.get();
+  }
+  uint32_t unsynced_count = 0;
+  for (uint32_t i = 0; i < b; ++i) {
+    const VkMappedMemoryRange& r = ranges_ptr[i];
+    if (!SyncHostGuestMapByMemory(a, r.memory, r.offset, r.size)) {
+      unsynced_ptr[unsynced_count++] = r;
     }
   }
-  return ::fex_vkFlushMappedMemoryRanges(a, b, ranges_ptr);
+  if (unsynced_count == 0) {
+    return VK_SUCCESS;
+  }
+  return ::fex_vkFlushMappedMemoryRanges(a, unsynced_count, unsynced_ptr);
 }
 
 static VkResult fexfn_impl_libvulkan_fex_vkUploadMappedRange(VkDevice a, VkDeviceMemory b, VkDeviceSize c, VkDeviceSize d, const void* e) {

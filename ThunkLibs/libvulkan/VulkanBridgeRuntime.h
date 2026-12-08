@@ -1761,6 +1761,8 @@ VkResult fex_vkMapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize of
 void fex_vkUnmapMemory(VkDevice device, VkDeviceMemory memory);
 VkResult fex_vkFlushMappedMemoryRanges(VkDevice device, uint32_t memoryRangeCount, const VkMappedMemoryRange* pMemoryRanges);
 VkResult fex_vkUploadMappedRange(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset, VkDeviceSize size, const void* srcData);
+VkResult fex_vkUploadMappedRangeAlreadyDiffed(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset, VkDeviceSize size);
+bool fex_vkMemoryHasBindings(VkDevice device, VkDeviceMemory memory);
 VkResult fex_vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize memoryOffset);
 
 VkResult fex_vkCreateDescriptorSetLayout(VkDevice device, const VkDescriptorSetLayoutCreateInfo* pCreateInfo, const void* pAllocator, VkDescriptorSetLayout* pSetLayout);

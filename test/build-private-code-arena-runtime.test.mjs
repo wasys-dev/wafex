@@ -301,7 +301,7 @@ print(w1)
   assert.equal(hydratedCalls.length, 0);
 });
 
-test("patch_compiled_worker_js onModuleCompiled posts code_cache_module_share, deduplicates, and catches clone errors", () => {
+test("patch_compiled_worker_js onModuleCompiled batches code_cache_module_share, deduplicates, and catches clone errors", async () => {
   const patchedWorker = runPython(`
 import importlib.util
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
@@ -333,9 +333,9 @@ print(w1)
     "createPersistentCodeCache",
     "postMessage",
     "MessageChannel",
-    `${block}\nreturn get_shared_code_cache();`,
+    `${block}\nreturn { cache: get_shared_code_cache(), flush: flush_shared_compiled_modules };`,
   );
-  fn(
+  const { flush } = fn(
     (opts) => {
       capturedOpts = opts;
       return {};
@@ -354,29 +354,33 @@ print(w1)
 
   assert.equal(typeof capturedOpts.onModuleCompiled, "function");
 
-  // 1. Valid compile -> posts code_cache_module_share
+  // 1. Valid compile -> queues and flushes via timer as batched code_cache_module_share
   capturedOpts.onModuleCompiled("hash-a", "mod-a");
+  // 2. Duplicate hash -> deduplicated
+  capturedOpts.onModuleCompiled("hash-a", "mod-a");
+  // 3. Invalid inputs -> ignored
+  capturedOpts.onModuleCompiled("", "mod-b");
+  capturedOpts.onModuleCompiled("hash-b", null);
+  await new Promise((r) => setTimeout(r, 45));
   assert.equal(posted.length, 1);
   assert.deepEqual(posted[0], {
     type: "code_cache_module_share",
     dbName: "fex-wasm-code-cache",
-    hash: "hash-a",
-    module: "mod-a",
+    modules: [["hash-a", "mod-a"]],
   });
 
-  // 2. Duplicate hash -> deduplicated
-  capturedOpts.onModuleCompiled("hash-a", "mod-a");
-  assert.equal(posted.length, 1);
+  // 4. 64th item triggers immediate batch flush without waiting for timer
+  for (let i = 0; i < 64; i++) {
+    capturedOpts.onModuleCompiled(`batch-${i}`, `mod-${i}`);
+  }
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1].modules.length, 64);
 
-  // 3. Invalid inputs -> ignored
-  capturedOpts.onModuleCompiled("", "mod-b");
-  capturedOpts.onModuleCompiled("hash-b", null);
-  assert.equal(posted.length, 1);
-
-  // 4. postMessage throws DataCloneError -> swallowed cleanly
+  // 5. postMessage throws DataCloneError -> swallowed cleanly on flush
   shouldThrow = true;
   assert.doesNotThrow(() => {
     capturedOpts.onModuleCompiled("hash-c", "mod-c");
+    flush();
   });
 });
 
@@ -497,12 +501,12 @@ print(json.dumps({"indexPatched": idx_p, "workerPatched": w_p}))
   assert.ok(mod1 instanceof WebAssembly.Module);
   await cache1.flush();
 
-  // Wait a tick for async host code_cache_put / code_cache_module_share handling
-  await new Promise((r) => setTimeout(r, 20));
+  // Wait for async host code_cache_put / batched 32ms code_cache_module_share handling
+  await new Promise((r) => setTimeout(r, 50));
   if (!hostGlobals.__fexCodeCacheHostCompiledModules?.get("fex-wasm-code-cache")?.size) {
     assert.ok(w1.seenHashes.length >= 1);
     w1.getOpts().onModuleCompiled(w1.seenHashes[0], mod1);
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 50));
   }
 
   // Worker 2 hydrates from host and receives the compiled WebAssembly.Module
@@ -1031,7 +1035,7 @@ p_cur, _ = m.patch_compiled_index_js(stub)
 p_old = (
     p_cur.replace("rawDirtyThresh : 16384", "rawDirtyThresh : 8192")
     .replace("Math.floor(rawMaxPre) : 8192", "Math.floor(rawMaxPre) : 1024")
-    .replace("Math.floor(rawMaxMods) : 8192", "Math.floor(rawMaxMods) : 2048")
+    .replace("Math.floor(rawMaxMods) : 16384", "Math.floor(rawMaxMods) : 2048")
     .replace("deletedHashes?.size || 0) >= 8192", "deletedHashes?.size || 0) >= 4096")
 )
 p1, ch1 = m.patch_compiled_index_js(p_old)
@@ -1044,7 +1048,7 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
   assert.equal(upg.same12, true);
   assert.ok(upg.p1.includes("rawDirtyThresh : 16384"));
   assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 8192"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 8192"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 16384"));
   assert.ok(upg.p1.includes("deletedHashes?.size || 0) >= 8192"));
 
   // Simulate Wave 291/292 already-patched index.js with packed.count < 32768 -> upgrades idempotently
@@ -1076,7 +1080,7 @@ print(json.dumps({
   assert.equal(upg32k.hasPackedGate, true);
   assert.equal(upg32k.hasFastPackedGate, true);
 
-  // Simulate Wave 301-303 already-patched index.js with 12288 precompile/mod caps -> downgrades idempotently to 8192
+  // Simulate Wave 301-303 already-patched index.js with 12288 precompile/mod caps -> upgrades idempotently to 8192/16384
   const upg12k = JSON.parse(
     runPython(`
 import importlib.util, json
@@ -1086,7 +1090,7 @@ stub = 'switch (message.type) {\\n                        case "code_cache_stats
 p_cur, _ = m.patch_compiled_index_js(stub)
 p_old = (
     p_cur.replace("Math.floor(rawMaxPre) : 8192", "Math.floor(rawMaxPre) : 12288")
-    .replace("Math.floor(rawMaxMods) : 8192", "Math.floor(rawMaxMods) : 12288")
+    .replace("Math.floor(rawMaxMods) : 16384", "Math.floor(rawMaxMods) : 12288")
 )
 p1, ch1 = m.patch_compiled_index_js(p_old)
 p2, ch2 = m.patch_compiled_index_js(p1)
@@ -1095,7 +1099,7 @@ print(json.dumps({
     "ch2": ch2,
     "same12": p1 == p2,
     "has8kPre": "Math.floor(rawMaxPre) : 8192" in p1,
-    "has8kMods": "Math.floor(rawMaxMods) : 8192" in p1,
+    "has16kMods": "Math.floor(rawMaxMods) : 16384" in p1,
     "has12k": "12288" in p1,
 }))
 `),
@@ -1104,10 +1108,10 @@ print(json.dumps({
   assert.equal(upg12k.ch2, false);
   assert.equal(upg12k.same12, true);
   assert.equal(upg12k.has8kPre, true);
-  assert.equal(upg12k.has8kMods, true);
+  assert.equal(upg12k.has16kMods, true);
   assert.equal(upg12k.has12k, false);
 
-  // Simulate Wave 305 already-patched index.js with b.len - a.len -> upgrades idempotently to a.len - b.len
+  // Simulate older already-patched index.js with a.len - b.len on hits===0 -> upgrades idempotently to b.len - a.len
   const upgPreRank = JSON.parse(
     runPython(`
 import importlib.util, json
@@ -1115,23 +1119,21 @@ spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
 p_cur, _ = m.patch_compiled_index_js(stub)
-p_old = p_cur.replace("if (a.len !== b.len) return a.len - b.len;", "if (b.len !== a.len) return b.len - a.len;")
+p_old = p_cur.replace("if (b.len !== a.len) return b.len - a.len;", "if (a.len !== b.len) return a.len - b.len;")
 p1, ch1 = m.patch_compiled_index_js(p_old)
 p2, ch2 = m.patch_compiled_index_js(p1)
 print(json.dumps({
     "ch1": ch1,
     "ch2": ch2,
     "same12": p1 == p2,
-    "hasSmallerTie": "a.len - b.len" in p1,
-    "hasOldLargerTie": "b.len - a.len" in p1,
+    "hasLargerCold": "b.len - a.len" in p1,
 }))
 `),
   );
   assert.equal(upgPreRank.ch1, true);
   assert.equal(upgPreRank.ch2, false);
   assert.equal(upgPreRank.same12, true);
-  assert.equal(upgPreRank.hasSmallerTie, true);
-  assert.equal(upgPreRank.hasOldLargerTie, false);
+  assert.equal(upgPreRank.hasLargerCold, true);
 
   // Simulate Wave 308 already-patched index.js without prevPacked.sharedBuffer = null -> upgrades idempotently
   const upgPrevPacked = JSON.parse(
