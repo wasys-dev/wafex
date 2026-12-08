@@ -11,6 +11,14 @@
 #include <utility>
 #include <vector>
 
+#if defined(ARCHITECTURE_wasm64) && __has_include(<FEXCore/Utils/SpinWaitLock.h>)
+#  include <FEXCore/Utils/SpinWaitLock.h>
+#  define FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE 2
+#elif defined(ARCHITECTURE_wasm64) || defined(__wasm64__) || defined(__wasm__)
+#  include <thread>
+#  define FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE 1
+#endif
+
 namespace FEXCore::CPU {
 
 inline constexpr uint64_t WasmMemoryPageShift = 12;
@@ -35,6 +43,19 @@ inline void ClearFlatWritePagesRange(std::atomic<uint64_t>* WritePages, uint64_t
   for (uint64_t p = First; p < Last; ++p) {
     WritePages[p].store(0, std::memory_order_release);
   }
+}
+
+inline void GuestMemoryYieldAfterPolls([[maybe_unused]] uint32_t& Polls) noexcept {
+#if defined(FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE)
+#  if FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE == 2
+  FEXCore::Utils::SpinWaitLock::YieldAfterPolls(Polls);
+#  else
+  if (++Polls == 64) {
+    Polls = 0;
+    std::this_thread::yield();
+  }
+#  endif
+#endif
 }
 
 struct WasmGuestMemoryRWSpinLock {
@@ -64,14 +85,17 @@ struct WasmGuestMemoryRWSpinLock {
   }
 
   void LockRead(size_t Stripe) noexcept {
+    uint32_t Polls {};
     for (;;) {
       while ((WriterState.load(std::memory_order_acquire) & (WriterActiveBit | WriterWaitingBit)) != 0) {
+        GuestMemoryYieldAfterPolls(Polls);
       }
       ReaderStripes[Stripe].Readers.fetch_add(1, std::memory_order_seq_cst);
       if ((WriterState.load(std::memory_order_seq_cst) & (WriterActiveBit | WriterWaitingBit)) == 0) {
         return;
       }
       ReaderStripes[Stripe].Readers.fetch_sub(1, std::memory_order_release);
+      GuestMemoryYieldAfterPolls(Polls);
     }
   }
 
@@ -84,6 +108,7 @@ struct WasmGuestMemoryRWSpinLock {
   }
 
   void LockWrite() noexcept {
+    uint32_t Polls {};
     for (;;) {
       uint32_t Expected = WriterState.load(std::memory_order_relaxed);
       if ((Expected & WriterActiveBit) == 0) {
@@ -92,9 +117,11 @@ struct WasmGuestMemoryRWSpinLock {
           break;
         }
       }
+      GuestMemoryYieldAfterPolls(Polls);
     }
     for (size_t i = 0; i < NumReaderStripes; ++i) {
       while (ReaderStripes[i].Readers.load(std::memory_order_acquire) != 0) {
+        GuestMemoryYieldAfterPolls(Polls);
       }
     }
   }
@@ -215,7 +242,9 @@ struct TrackedDirtyRangeLock {
   std::atomic_flag Flag = ATOMIC_FLAG_INIT;
 
   void Lock() noexcept {
+    uint32_t Polls {};
     while (Flag.test_and_set(std::memory_order_acquire)) {
+      GuestMemoryYieldAfterPolls(Polls);
     }
   }
 
@@ -223,6 +252,8 @@ struct TrackedDirtyRangeLock {
     Flag.clear(std::memory_order_release);
   }
 };
+
+#undef FEXWASM_GUEST_MEMORY_SPIN_WAIT_MODE
 
 struct TrackedDirtyRangeGuard {
   TrackedDirtyRangeLock& LockRef;
