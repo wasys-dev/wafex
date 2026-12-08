@@ -21,7 +21,7 @@ export interface WebAudioPlayerStats {
   framesRendered: number;
   /** Non-zero frames rendered by AudioWorklet, or zero for other backends. */
   workletNonSilentFrames: number;
-  /** Input frames discarded to bound or clear a delayed stream queue. */
+  /** Input frames discarded by queue limits or explicit close/clear operations. */
   framesDropped: number;
   audioContextState: string;
   queuedFrames: number;
@@ -46,7 +46,9 @@ export interface WebAudioPlayer {
   enqueuePcm(chunk: WebAudioPcmChunk): number;
   /** Call directly from a user-activation handler to start a suspended context. */
   resume(): Promise<boolean>;
+  /** Freeze this stream's remaining queued frames; unpausing resumes from its saved sample position. */
   setPaused(handle: number, paused: boolean): boolean;
+  /** Close a stream and discard its remaining queued audio. */
   closeStream(handle: number): boolean;
   getStats(): WebAudioPlayerStats;
   close(): void;

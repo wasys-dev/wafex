@@ -10,8 +10,10 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 function makeMockBuffersourceCtor({ suspended = false, onResume, onClose } = {}) {
   const scheduled = [];
+  let activeContext = null;
   class MockAudioContext {
     constructor() {
+      activeContext = this;
       this.state = suspended ? "suspended" : "running";
       this.currentTime = 2.0;
       this.destination = {};
@@ -29,14 +31,24 @@ function makeMockBuffersourceCtor({ suspended = false, onResume, onClose } = {})
       const src = {
         buffer: null,
         connect: () => {},
-        start: (t) =>
-          scheduled.push({
+        disconnect: () => {},
+        stop: () => {
+          if (src.scheduledRecord) src.scheduledRecord.stopped = true;
+        },
+        start: (t, offset = 0, duration = null) => {
+          src.scheduledRecord = {
             startAt: t,
+            offsetSeconds: offset,
+            durationSeconds: duration,
             channels: src.buffer.channels,
             length: src.buffer.length,
             sampleRate: src.buffer.sampleRate,
             chData: src.buffer.chData,
-          }),
+            source: src,
+            stopped: false,
+          };
+          scheduled.push(src.scheduledRecord);
+        },
       };
       return src;
     }
@@ -45,7 +57,7 @@ function makeMockBuffersourceCtor({ suspended = false, onResume, onClose } = {})
       return Promise.resolve();
     }
   }
-  return { MockAudioContext, scheduled };
+  return { MockAudioContext, scheduled, get context() { return activeContext; } };
 }
 
 test("WebAudioPlayer headless fallback and invalid channel/sampleRate/samples guards", () => {
@@ -273,8 +285,8 @@ test("WebAudioPlayer pause/resume, closeStream, and idempotent teardown", () => 
     player.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: new Float32Array([0.25, -0.25]) }),
     1,
   );
-  assert.equal(player.getStats().framesPlayed, 2);
-  assert.equal(scheduled.length, 2);
+  assert.equal(player.getStats().framesPlayed, 3);
+  assert.equal(scheduled.length, 4); // original tail and paused write resume before the new chunk
 
   assert.equal(player.closeStream(1), true);
   assert.equal(player.closeStream(1), false);
@@ -286,6 +298,59 @@ test("WebAudioPlayer pause/resume, closeStream, and idempotent teardown", () => 
   player.close();
   assert.equal(player.getStats().streams, 0);
   assert.equal(events.filter((e) => e.type === "close").length, 2);
+});
+
+test("WebAudioPlayer BufferSource pause keeps only the unplayed offset and leaves other handles scheduled", () => {
+  const mock = makeMockBuffersourceCtor();
+  const { MockAudioContext, scheduled } = mock;
+  const player = createWebAudioPlayer({ audioContextCtor: MockAudioContext });
+  const handleOneWave = new Float32Array([0.1, 0.2, 0.3, 0.4]);
+  player.enqueuePcm({ handle: 1, sampleRate: 4, channels: 1, samples: handleOneWave });
+  player.enqueuePcm({ handle: 2, sampleRate: 4, channels: 1, samples: new Float32Array([0.8, 0.9]) });
+  assert.equal(scheduled.length, 2);
+
+  mock.context.currentTime = 2.5; // half of handle 1's one-second source has played
+  assert.equal(player.setPaused(1, true), true);
+  assert.equal(scheduled[0].stopped, true);
+  assert.equal(scheduled[1].stopped, false); // handle 2 keeps its scheduled window
+  assert.equal(player.getStats().framesDropped, 0);
+  assert.equal(player.getStats().framesRendered, 2);
+
+  assert.equal(player.setPaused(1, false), true);
+  assert.equal(scheduled.length, 3);
+  const resumed = scheduled[2];
+  assert.equal(resumed.startAt, 3.5); // after the still-running handle 2 source
+  assert.equal(resumed.offsetSeconds, 0.5);
+  assert.equal(resumed.durationSeconds, 0.5);
+  assert.deepEqual(Array.from(resumed.chData[0]).slice(2), [0.30000001192092896, 0.4000000059604645]);
+  assert.equal(player.getStats().framesDropped, 0);
+  player.close();
+});
+
+test("WebAudioPlayer keeps BufferSource pause queues bounded and drains them as capacity returns", () => {
+  const mock = makeMockBuffersourceCtor();
+  const { MockAudioContext, scheduled } = mock;
+  const player = createWebAudioPlayer({ audioContextCtor: MockAudioContext });
+  for (let i = 0; i < 64; i += 1) {
+    player.enqueuePcm({ handle: 9, sampleRate: 48000, channels: 1, samples: new Float32Array([i / 100]) });
+  }
+  player.enqueuePcm({ handle: 9, sampleRate: 48000, channels: 1, samples: new Float32Array([0.9]) });
+  assert.equal(scheduled.length, 64);
+  assert.equal(player.getStats().framesDropped, 1);
+
+  assert.equal(player.setPaused(9, true), true);
+  for (let i = 0; i < 65; i += 1) {
+    player.enqueuePcm({ handle: 9, sampleRate: 48000, channels: 1, samples: new Float32Array([0.5 + i / 1000]) });
+  }
+  assert.equal(player.getStats().framesDropped, 2); // reject newest write at the bounded pending-queue limit
+  assert.equal(player.setPaused(9, false), true);
+  assert.equal(scheduled.length, 128); // 64 retained sources resumed; 64 new frames remain host-queued
+
+  mock.context.currentTime = scheduled[64].startAt + scheduled[64].durationSeconds;
+  scheduled[64].source.onended();
+  assert.equal(scheduled.length, 129); // completion frees a slot for the next queued paused write
+  assert.equal(player.getStats().framesDropped, 2);
+  player.close();
 });
 
 test("WebAudioPlayer audioworklet backend, processor queue compaction, underrun/overrun, and teardown", async () => {
@@ -637,7 +702,7 @@ test("WebAudioPlayer queues initial PCM chunks during async addModule and flushe
   }
 });
 
-test("WebAudioPlayer pendingWorkletChunks enforces 64-chunk cap, closeStream purge, and paused skip", async () => {
+test("WebAudioPlayer pendingWorkletChunks enforces its cap while retaining paused audio until resume", async () => {
   const origNode = globalThis.AudioWorkletNode;
   const origCreateUrl = URL.createObjectURL;
   const origRevokeUrl = URL.revokeObjectURL;
@@ -676,16 +741,25 @@ test("WebAudioPlayer pendingWorkletChunks enforces 64-chunk cap, closeStream pur
       p.enqueuePcm({ handle: 1, sampleRate: 48000, channels: 2, samples: chunk });
     }
     p.enqueuePcm({ handle: 2, sampleRate: 48000, channels: 2, samples: chunk });
+    p.enqueuePcm({ handle: 2, sampleRate: 48000, channels: 2, samples: chunk });
+    p.enqueuePcm({ handle: 3, sampleRate: 48000, channels: 2, samples: chunk });
     p.enqueuePcm({ handle: 3, sampleRate: 48000, channels: 2, samples: chunk });
     assert.equal(p.closeStream(2), true);
+    const droppedBeforePause = p.getStats().framesDropped;
     assert.equal(p.setPaused(3, true), true);
+    assert.equal(p.getStats().framesDropped, droppedBeforePause);
 
     resolveAdd();
     await Promise.resolve();
     await Promise.resolve();
 
-    // Only the 62 remaining stream-1 chunks in the 64-entry ring are flushed (stream 2 closed, stream 3 paused)
-    assert.equal(posted.length, 62);
+    // All 60 surviving stream-1 chunks flush; the 2 paused stream-3 chunks remain queued.
+    assert.equal(posted.filter((message) => message.type === "pcm").length, 60);
+    assert.equal(p.getStats().framesPlayed, 60);
+    assert.equal(p.getStats().queuedFrames, 62); // 60 submitted plus 2 preserved for paused handle 3
+    assert.equal(p.setPaused(3, false), true);
+    assert.equal(posted.filter((message) => message.type === "pcm").length, 62);
+    assert.deepEqual(posted.filter((message) => message.type === "pcm").slice(-2).map((message) => message.handle), [3, 3]);
     assert.equal(p.getStats().framesPlayed, 62);
     p.close();
   } finally {
@@ -926,7 +1000,7 @@ test("FexPcmWorkletProcessor resamples 44.1 kHz continuously across chunks and r
   }
 });
 
-test("FexPcmWorkletProcessor drops a paused stream's stale queue and resets phase on clear", () => {
+test("FexPcmWorkletProcessor freezes a stream's phase while another stream continues", () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   assert.ok(m);
@@ -945,23 +1019,36 @@ test("FexPcmWorkletProcessor drops a paused stream's stale queue and resets phas
     const proc = new Ctor();
     proc.port.onmessage({ data: {
       type: "pcm", handle: 5, sampleRate: 44100, channels: 1,
-      samples: new Float32Array([1]),
+      samples: new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]),
     } });
     const first = [[new Float32Array(1), new Float32Array(1)]];
     proc.process([], first);
-    assert.equal(proc.readIndex, 0.91875);
+    assert.ok(Math.abs(first[0][0][0] - 0.1) < 1e-6);
+    assert.ok(Math.abs(proc.readIndex - 0.91875) < 1e-8);
 
     proc.port.onmessage({ data: { type: "pause", handle: 5, paused: true } });
-    assert.equal(proc.queuedFrames, 0);
-    assert.equal(proc.droppedFrames, 1);
-    assert.equal(proc.streamPhase.has(5), false);
-    const paused = [[new Float32Array(1), new Float32Array(1)]];
-    proc.process([], paused);
-    assert.equal(proc.readIndex, 0);
+    assert.equal(proc.queuedFrames, 7);
+    assert.equal(proc.droppedFrames, 0);
+    assert.equal(proc.streamPhase.get(5), 0.91875);
+    proc.port.onmessage({ data: {
+      type: "pcm", handle: 6, sampleRate: 48000, channels: 1,
+      samples: new Float32Array([0.8, 0.9]),
+    } });
+    const otherStream = [[new Float32Array(2), new Float32Array(2)]];
+    proc.process([], otherStream);
+    assert.ok(Math.abs(otherStream[0][0][0] - 0.8) < 1e-6);
+    assert.ok(Math.abs(otherStream[0][0][1] - 0.9) < 1e-6);
+    assert.equal(proc.queuedFrames, 7);
+    assert.equal(proc.underruns, 0);
+
     proc.port.onmessage({ data: { type: "pause", handle: 5, paused: false } });
-    const resumed = [[new Float32Array(1), new Float32Array(1)]];
+    const resumed = [[new Float32Array(7), new Float32Array(7)]];
     proc.process([], resumed);
-    assert.equal(resumed[0][0][0], 0);
+    const expected = [0.191875, 0.28375, 0.375625, 0.4675, 0.559375, 0.65125, 0.7];
+    for (let i = 0; i < expected.length; i += 1) {
+      assert.ok(Math.abs(resumed[0][0][i] - expected[i]) < 1e-5, `resumed frame ${i} continues the saved phase`);
+    }
+    assert.equal(proc.queuedFrames, 0);
 
     proc.port.onmessage({ data: { type: "clear", handle: 5 } });
     assert.equal(proc.streamPhase.has(5), false);
@@ -1060,7 +1147,7 @@ test("FexPcmWorkletProcessor isolates clear(handle) per stream and WebAudioPlaye
   player.close();
 });
 
-test("FexPcmWorkletProcessor does not replay stale queued PCM after per-handle pause/resume", () => {
+test("FexPcmWorkletProcessor bounds paused queues without evicting committed samples", () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
   let Ctor = null;
@@ -1077,27 +1164,29 @@ test("FexPcmWorkletProcessor does not replay stale queued PCM after per-handle p
     },
   );
   const proc = new Ctor();
-  proc.port.onmessage({ data: { type: "pcm", handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.4, 0.6]) } });
+  for (let i = 0; i < 64; i += 1) {
+    proc.port.onmessage({ data: {
+      type: "pcm", handle: 1, sampleRate: 48000, channels: 1,
+      samples: new Float32Array([(i + 1) / 100]),
+    } });
+  }
   proc.port.onmessage({ data: { type: "pause", handle: 1, paused: true } });
+  assert.equal(proc.getQueuedChunkCount(), 64);
+  proc.port.onmessage({ data: {
+    type: "pcm", handle: 2, sampleRate: 48000, channels: 1,
+    samples: new Float32Array([0.99]),
+  } });
+  assert.equal(proc.getQueuedChunkCount(), 64);
+  assert.equal(proc.queuedFrames, 64);
+  assert.equal(proc.droppedFrames, 1); // new write rejected; paused queue stays intact
 
-  const outL = new Float32Array(2);
-  const outR = new Float32Array(2);
-  proc.process([], [[outL, outR]]);
-  assert.deepEqual(Array.from(outL), [0, 0]);
-  assert.equal(proc.queuedFrames, 0);
-  assert.equal(proc.droppedFrames, 2);
-  assert.equal(proc.underruns, 0);
-
-  // Resume handle 1 -> only later PCM can play.
   proc.port.onmessage({ data: { type: "pause", handle: 1, paused: false } });
+  const outL = new Float32Array(64);
+  const outR = new Float32Array(64);
   proc.process([], [[outL, outR]]);
-  assert.deepEqual(Array.from(outL), [0, 0]);
-  proc.port.onmessage({ data: { type: "pcm", handle: 1, sampleRate: 48000, channels: 1, samples: new Float32Array([0.2, 0.3]) } });
-  proc.process([], [[outL, outR]]);
-  assert.ok(Math.abs(outL[0] - 0.2) < 1e-6);
-  assert.ok(Math.abs(outL[1] - 0.3) < 1e-6);
-
-  // Clear handle 1 (last stream) resets hasReceivedPcm so subsequent idle process() does NOT count phantom underruns
+  assert.ok(Math.abs(outL[0] - 0.01) < 1e-6);
+  assert.ok(Math.abs(outL[63] - 0.64) < 1e-6);
+  assert.equal(proc.queuedFrames, 0);
   proc.port.onmessage({ data: { type: "clear", handle: 1 } });
   proc.process([], [[outL, outR]]);
   assert.equal(proc.underruns, 0);
