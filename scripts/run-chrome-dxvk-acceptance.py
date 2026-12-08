@@ -1230,6 +1230,163 @@ def _evaluate_single_round(
                         gf.append(f"{prefix}pixel_check dimensions {pw}x{ph} < 64x64 (cursor canvas rejected)")
 
 
+def _diagnostic_fps_window(r: dict[str, object], requested_frames: int, actual_frames: int | None) -> dict[str, object] | None:
+    """Return an FPS sample captured by this round only."""
+    samples = r.get("gpu_fps_samples")
+    if not isinstance(samples, list):
+        return None
+    eligible = [
+        sample for sample in samples
+        if isinstance(sample, dict)
+        and isinstance(sample.get("present"), int)
+        and not isinstance(sample.get("present"), bool)
+        and sample["present"] <= (actual_frames if actual_frames is not None else requested_frames)
+    ]
+    if not eligible:
+        return None
+    sample = max(eligible, key=lambda item: item["present"])
+    return {
+        "present": sample["present"],
+        "window_start_present": sample.get("windowStartPresent"),
+        "window_frames": sample.get("windowFrames"),
+        "interval_ms": sample.get("intervalMs"),
+        "avg_frame_ms": sample.get("avgFrameMs"),
+        "steady_fps": sample.get("steadyFps"),
+    }
+
+
+def _benchmark_check(state: dict[str, bool], issues: list[str], condition: bool,
+                     message: str, *, missing: bool = False) -> None:
+    if not condition:
+        issues.append(message)
+        state["incomplete" if missing else "failed"] = True
+
+
+def evaluate_diagnostic_frame_benchmark(
+    payload: dict[str, object], requested_frames: int, expected_rounds: int | None
+) -> dict[str, object]:
+    """Evaluate frame-stop evidence separately from strict app acceptance."""
+    state = {"failed": False, "incomplete": False}
+    issues: list[str] = []
+    rounds = payload.get("rounds")
+    rounds = rounds if isinstance(rounds, list) else []
+    round_target = expected_rounds if expected_rounds is not None else len(rounds)
+
+    _benchmark_check(state, issues, len(rounds) == round_target, f"expected {round_target} rounds, got {len(rounds)}")
+    _benchmark_check(state, issues, round_target > 0, "no per-round frame evidence")
+    for key, label in (("timed_out", "timeout"), ("stalled", "stall")):
+        if key not in payload:
+            _benchmark_check(state, issues, False, f"run {label} evidence is missing", missing=True)
+        else:
+            _benchmark_check(state, issues, payload.get(key) is False, f"run {label} detected")
+    result = payload.get("result")
+    if isinstance(result, str) and result.startswith("FAIL"):
+        _benchmark_check(state, issues, False, "runner result is FAIL")
+    elif result != "DIAG_STOP":
+        _benchmark_check(state, issues, False, "runner did not report DIAG_STOP", missing=True)
+    if payload.get("profile_mismatch"):
+        _benchmark_check(state, issues, False, "runner profile mismatch")
+    errors = payload.get("page_errors")
+    _benchmark_check(state, issues, isinstance(errors, list), "run page-error evidence is missing", missing=True)
+    if isinstance(errors, list) and errors:
+        _benchmark_check(state, issues, False, f"run page errors: {len(errors)}")
+
+    benchmark_rounds: list[dict[str, object]] = []
+    for index, raw in enumerate(rounds):
+        number = index + 1
+        entry = raw if isinstance(raw, dict) else {}
+        round_state = {"failed": False, "incomplete": False}
+        round_issues: list[str] = []
+        _benchmark_check(round_state, round_issues, isinstance(raw, dict), "round entry is not an object")
+
+        actual = entry.get("actual_frames")
+        actual = actual if isinstance(actual, int) and not isinstance(actual, bool) and actual >= 0 else None
+        for key, expected in (
+            ("round", number), ("actual_frames", requested_frames),
+            ("stop_after_presents", requested_frames), ("stop_trigger_presents", requested_frames),
+        ):
+            if key not in entry or (key == "actual_frames" and actual is None):
+                _benchmark_check(round_state, round_issues, False, f"{key} evidence is missing", missing=True)
+            else:
+                got = actual if key == "actual_frames" else entry.get(key)
+                _benchmark_check(round_state, round_issues, got == expected,
+                                 f"{key} is {got!r}, expected {expected}")
+
+        if "stop_cause" not in entry or "stopped_after_presents" not in entry:
+            _benchmark_check(round_state, round_issues, False, "stop cause evidence is missing", missing=True)
+        else:
+            _benchmark_check(round_state, round_issues,
+                             entry.get("stop_cause") == "diagnostic-presents" and entry.get("stopped_after_presents") is True,
+                             f"stop cause is {entry.get('stop_cause')!r}, expected diagnostic-presents")
+        if "app_exit" not in entry:
+            _benchmark_check(round_state, round_issues, False, "application-exit evidence is missing", missing=True)
+        elif entry.get("app_exit") is not None:
+            _benchmark_check(round_state, round_issues, False, f"application exited with code {entry.get('app_exit')!r}")
+
+        for key, label in (("timed_out", "timeout"), ("stalled", "stall")):
+            if key not in entry:
+                _benchmark_check(round_state, round_issues, False, f"round {label} evidence is missing", missing=True)
+            elif entry.get(key) is True:
+                detail = f" at {actual}/{requested_frames} frames" if key == "timed_out" else ""
+                _benchmark_check(round_state, round_issues, False, f"round {label}{detail}")
+        result = entry.get("result")
+        if result == "FAIL":
+            _benchmark_check(round_state, round_issues, False, "runner round result is FAIL")
+        elif result != "DIAGNOSTIC_STOP":
+            _benchmark_check(round_state, round_issues, False, "runner round result is missing", missing=True)
+
+        errors = entry.get("page_errors")
+        _benchmark_check(round_state, round_issues, isinstance(errors, list), "round page-error evidence is missing", missing=True)
+        if isinstance(errors, list) and errors:
+            _benchmark_check(round_state, round_issues, False, f"round page errors: {len(errors)}")
+        for key, label in (("machine_closed", "machine"), ("devices_closed", "devices")):
+            if key not in entry:
+                _benchmark_check(round_state, round_issues, False, f"{label}-close evidence is missing", missing=True)
+            else:
+                _benchmark_check(round_state, round_issues, entry.get(key) is True, f"{label} did not close cleanly")
+        device_count = entry.get("devices_count")
+        _benchmark_check(round_state, round_issues,
+                         isinstance(device_count, int) and not isinstance(device_count, bool) and device_count > 0,
+                         "attached-device count is missing or invalid", missing=True)
+
+        fps = _diagnostic_fps_window(entry, requested_frames, actual)
+        if fps is None:
+            _benchmark_check(round_state, round_issues, False, "per-round frame interval/FPS sample is missing", missing=True)
+        elif fps.get("present") == requested_frames:
+            window_frames, interval = fps.get("window_frames"), fps.get("interval_ms")
+            measured = (
+                isinstance(window_frames, int) and not isinstance(window_frames, bool) and window_frames > 0
+                and isinstance(interval, (int, float)) and not isinstance(interval, bool) and interval > 0
+            )
+            _benchmark_check(round_state, round_issues, measured,
+                             "no measurable interval (a one-frame stop has no interval)", missing=True)
+        elif actual == requested_frames:
+            _benchmark_check(round_state, round_issues, False, "FPS sample misses the requested frame", missing=True)
+
+        round_status = "FAIL" if round_state["failed"] else ("INCOMPLETE" if round_state["incomplete"] else "PASS")
+        state["failed"] |= round_state["failed"]
+        state["incomplete"] |= round_state["incomplete"]
+        issues.extend(f"round {number}: {message}" for message in round_issues)
+        machine_closed, devices_closed = entry.get("machine_closed") is True, entry.get("devices_closed") is True
+        benchmark_rounds.append({
+            "round": number, "status": round_status, "requested_frames": requested_frames,
+            "requested_stop_cause": "diagnostic-presents", "stop_cause": entry.get("stop_cause"),
+            "stop_trigger_presents": entry.get("stop_trigger_presents"), "actual_frames": actual,
+            "app_exit": entry.get("app_exit"), "machine_closed": machine_closed,
+            "devices_closed": devices_closed, "devices_count": device_count,
+            "clean_close": machine_closed and devices_closed, "timed_out": entry.get("timed_out") is True,
+            "page_errors_count": len(errors) if isinstance(errors, list) else None,
+            "fps_window": fps, "issues": round_issues,
+        })
+
+    status = "FAIL" if state["failed"] else ("INCOMPLETE" if state["incomplete"] else "PASS")
+    return {
+        "name": "diagnostic-frame-stop", "status": status,
+        "requested_frames_per_round": requested_frames, "expected_rounds": round_target,
+        "rounds_count": len(rounds), "rounds": benchmark_rounds, "issues": issues,
+    }
+
+
 def evaluate_acceptance(
     payload: dict[str, object],
     required_markers: list[str],
@@ -1247,6 +1404,7 @@ def evaluate_acceptance(
     chrome_low_mem: bool = False,
     input_probe_external: bool = False,
     interactive: bool = False,
+    diagnostic_stop_after_presents: int = 0,
 ) -> tuple[bool, list[str], dict[str, object]]:
     eff_wow64_mode = wow64_mode or (payload.get("wow64_mode") if isinstance(payload.get("wow64_mode"), str) else None)
     is_wow64_draw = profile == "wow64-probe" and eff_wow64_mode in ("d3d9-draw", "d3d11-draw")
@@ -1767,6 +1925,12 @@ def evaluate_acceptance(
         summary["input_status"] = input_status_str
     if input_summary is not None:
         summary["input_summary"] = input_summary
+    if diagnostic_stop_after_presents > 0 and mode == "diag":
+        summary["benchmark_outcome"] = evaluate_diagnostic_frame_benchmark(
+            payload,
+            diagnostic_stop_after_presents,
+            expected_rounds,
+        )
     startup_combined_text = "\n".join(
         [
             str(payload.get("console_text") or ""),
@@ -1930,6 +2094,46 @@ def evaluate_acceptance(
 
 def _fmt_cell(val: object, default: str = "-") -> str:
     return default if val is None else str(val)
+
+
+def _format_benchmark_table(outcome: object) -> list[str]:
+    if not isinstance(outcome, dict):
+        return []
+    lines = [
+        "",
+        f"benchmark_outcome: {outcome.get('name')} status={outcome.get('status')} "
+        f"requested_frames={outcome.get('requested_frames_per_round')} rounds={outcome.get('rounds_count')}/{outcome.get('expected_rounds')}",
+    ]
+    rounds = outcome.get("rounds")
+    if not isinstance(rounds, list) or not rounds:
+        lines.append("(no benchmark round entries)")
+    else:
+        for entry in rounds:
+            if not isinstance(entry, dict):
+                continue
+            frames = f"{_fmt_cell(entry.get('actual_frames'))}/{_fmt_cell(entry.get('requested_frames'))}"
+            fps = entry.get("fps_window")
+            window = "-"
+            if isinstance(fps, dict):
+                interval = fps.get("interval_ms")
+                fps_value = fps.get("steady_fps")
+                frames_in_window = fps.get("window_frames")
+                window = f"{_fmt_cell(frames_in_window)}f"
+                if isinstance(interval, (int, float)) and not isinstance(interval, bool):
+                    window += f"/{interval:g}ms"
+                if isinstance(fps_value, (int, float)) and not isinstance(fps_value, bool):
+                    window += f"/{fps_value:g}fps"
+            lines.append(
+                f"round {entry.get('round')}: {entry.get('status')} frames={frames} "
+                f"requested_stop={entry.get('requested_stop_cause')} stop={_fmt_cell(entry.get('stop_cause'))} "
+                f"trigger={_fmt_cell(entry.get('stop_trigger_presents'))} window={window} "
+                f"devices={_fmt_cell(entry.get('devices_count'))} "
+                f"clean_close={'yes' if entry.get('clean_close') is True else 'no'}"
+            )
+    issues = outcome.get("issues")
+    if isinstance(issues, list) and issues:
+        lines.append("benchmark issues: " + "; ".join(str(issue) for issue in issues))
+    return lines
 
 
 def _fmt_bool_status(val: object) -> str:
@@ -2193,6 +2397,7 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
         lines = [header, "(no per-round entries)"]
         if failures:
             lines.append("failures: " + "; ".join(str(f) for f in failures))
+        lines.extend(_format_benchmark_table(summary.get("benchmark_outcome")))
         return "\n".join(lines)
 
     cols = ("round", "result", "exit", "presents", "closed", "geom", "pixel", "nonBg", "bbox")
@@ -2232,6 +2437,7 @@ def format_acceptance_table(summary: dict[str, object]) -> str:
     lines = [header, fmt_row(cols), sep, *(fmt_row(row) for row in rows)]
     if failures:
         lines.append("failures: " + "; ".join(str(f) for f in failures))
+    lines.extend(_format_benchmark_table(summary.get("benchmark_outcome")))
     return "\n".join(lines)
 
 
@@ -2375,7 +2581,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--diag-stop-after-presents",
         type=int,
         default=0,
-        help="Append &stopAfterPresents=N to runner URL when > 0 to stop each round cleanly after N presents",
+        help="Run an explicitly requested diagnostic frame stop after N presents per round; acceptance remains strict",
     )
     parser.add_argument(
         "--chrome-low-mem",
@@ -4640,7 +4846,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     )
                     if profile_mismatch_error is not None:
                         break
-                    if res.startswith(("PASS", "FAIL")):
+                    if res.startswith(("PASS", "FAIL", "DIAG_STOP")):
                         break
                     if time.time() - start >= max_wait:
                         timed_out = True
@@ -4852,6 +5058,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
         chrome_low_mem=args.chrome_low_mem,
         input_probe_external=args.input_probe_external,
         interactive=args.interactive,
+        diagnostic_stop_after_presents=args.diag_stop_after_presents,
     )
     write_json_summary(args.json_out, summary)
     print("DXVK_CANVAS:", json.dumps({k: st[k] for k in ("nonZero", "sum", "uniq", "hash", "presents")}), flush=True)
@@ -4881,6 +5088,10 @@ def main(argv: list[str] | None = None) -> int:
     rounds_explicit = any(a == "--rounds" or a.startswith("--rounds=") for a in raw_argv)
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.diag_stop_after_presents < 0:
+        parser.error("--diag-stop-after-presents must be non-negative")
+    if args.diag_stop_after_presents > 0 and args.mode != "diag":
+        parser.error("--diag-stop-after-presents requires --mode diag")
     if args.interactive and args.profile != "d3d11-scene":
         parser.error("--interactive requires --profile d3d11-scene")
     if args.wow64_mode and args.profile != "wow64-probe":
@@ -4928,6 +5139,7 @@ def main(argv: list[str] | None = None) -> int:
             chrome_low_mem=args.chrome_low_mem,
             input_probe_external=args.input_probe_external,
             interactive=args.interactive,
+            diagnostic_stop_after_presents=args.diag_stop_after_presents,
         )
         try:
             if args.log_path is not None:

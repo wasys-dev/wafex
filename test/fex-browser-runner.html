@@ -239,17 +239,28 @@ async function runRound(kernel, initcpio, round, createDisk) {
   let passes = 0;
   let stages = 0;
   let stoppedAfterPresents = false;
+  let stopTriggerPresents = null;
+  let stopCause = null;
+  let appExit = null;
+  let roundStalled = false;
   let tail = "";
   let machineClosed = false;
+  let devicesClosed = false;
+  const gpuFpsSamples = [];
   let roundCanvasPngDataUrl = "";
   let roundGeometryCheck = null;
   globalThis.__fexOnRoundPresent = (roundPresents, isGpu) => {
-    if (stopAfterPresents <= 0 || stoppedAfterPresents || firstError || passes > 0) return;
+    if (stopAfterPresents <= 0 || stoppedAfterPresents || firstError || passes > 0 || appExit !== null) return;
     if (gpuEnabled ? !isGpu : isGpu) return;
     if (roundPresents >= stopAfterPresents) {
       stoppedAfterPresents = true;
+      stopTriggerPresents = roundPresents;
+      stopCause = "diagnostic-presents";
       outcome.resolve();
     }
+  };
+  globalThis.__fexOnRoundGpuFpsSample = (sample) => {
+    if (sample && typeof sample === "object") gpuFpsSamples.push({ ...sample });
   };
 
   function recordError(error) {
@@ -290,6 +301,11 @@ async function runRound(kernel, initcpio, round, createDisk) {
       recordError(new Error(line));
     }
     if (!userConsole) return;
+    const exitMatch = line.match(/\bDXVK_APP_EXIT=(-?\d+)\b/);
+    if (exitMatch) {
+      appExit = Number(exitMatch[1]);
+    }
+    if (line.includes("DXVK_RUNNER_STALL_EARLY_EXIT") || line.includes("DXVK_RUNNER_TIMEOUT")) roundStalled = true;
     if (line === expectedStage) {
       if (++stages === 1) console.log(`${phase}: ${line}`);
     }
@@ -297,6 +313,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
       if (++passes !== 1 || (expectedStage !== null && stages !== 1)) {
         recordError(new Error("unexpected pass marker or missing preceding stage"));
       } else {
+        if (!stopCause) stopCause = "application-exit";
         outcome.resolve();
       }
     }
@@ -306,11 +323,13 @@ async function runRound(kernel, initcpio, round, createDisk) {
     kernel.consoleDevice(null, consoleSink((line) => observe(line, true), recordError)),
     kernel.entropyDevice(),
   ];
+  let attachedDeviceCount = devices.length;
   let startup;
   let machine;
   let bootConsole;
   try {
     if (createDisk) devices.push(await createDisk(round));
+    attachedDeviceCount = devices.length;
     if (devices.some((device) => typeof device.closed?.then !== "function")) {
       throw new Error("runtime device closure is unavailable");
     }
@@ -362,10 +381,13 @@ async function runRound(kernel, initcpio, round, createDisk) {
     }
     try {
       const results = await bounded(Promise.allSettled(closing), shutdownTimeout, `${phase} shutdown`);
+      devicesClosed = devices.every((device) => typeof device.closed?.then === "function") &&
+        results.slice(0, devices.length).length === devices.length &&
+        results.slice(0, devices.length).every((value) => value.status === "fulfilled");
       for (const value of results) {
         if (value.status === "rejected") recordError(value.reason);
       }
-      if (machine && closing.includes(machine.closed)) {
+      if (machine && typeof machine.closed?.then === "function" && closing.includes(machine.closed)) {
         const mcRes = results[devices.length];
         if (mcRes && mcRes.status === "fulfilled") machineClosed = true;
       }
@@ -377,6 +399,7 @@ async function runRound(kernel, initcpio, round, createDisk) {
     startup = null;
     bootConsole = null;
     globalThis.__fexOnRoundPresent = null;
+    globalThis.__fexOnRoundGpuFpsSample = null;
     try {
       globalThis.__fexCloseHostCodeCache?.();
     } catch {}
@@ -389,24 +412,38 @@ async function runRound(kernel, initcpio, round, createDisk) {
   const roundPageErrors = Array.isArray(globalThis.__fexRoundPageErrors)
     ? globalThis.__fexRoundPageErrors.slice(startPageErrIdx)
     : [];
-  const exitMatches = [...roundConsoleText.matchAll(/DXVK_APP_EXIT=(-?\d+)/g)];
-  const appExit = exitMatches.length > 0 ? Number(exitMatches[exitMatches.length - 1][1]) : null;
   const endPresents = readCurrentPresentsCount();
+  const actualFrames = Math.max(0, endPresents - startPresents);
+  if (!stopCause && firstError) {
+    const message = String(firstError.message);
+    stopCause = message.includes(`${phase} runtime timed out`)
+      ? "runtime-timeout"
+      : (message.includes("timed out")
+        ? "timeout"
+        : (appExit !== null ? "application-exit" : "runner-error"));
+  }
   const roundOk = !firstError && (stoppedAfterPresents || (passes === 1 && (expectedStage === null || stages === 1)));
   globalThis.__fexRounds.push({
     round,
-    result: roundOk ? "PASS" : "FAIL",
+    result: stoppedAfterPresents && roundOk ? "DIAGNOSTIC_STOP" : (roundOk ? "PASS" : "FAIL"),
     app_exit: appExit,
     markers: extractRoundMarkers(roundConsoleText),
-    gpu_presents_delta: Math.max(0, endPresents - startPresents),
+    gpu_presents_delta: actualFrames,
+    actual_frames: actualFrames,
+    stop_after_presents: stopAfterPresents > 0 ? stopAfterPresents : null,
+    stop_trigger_presents: stopTriggerPresents,
+    stop_cause: stopCause || (appExit !== null ? "application-exit" : "incomplete"),
     stopped_after_presents: stoppedAfterPresents,
+    gpu_fps_samples: gpuFpsSamples,
+    devices_count: attachedDeviceCount,
     geometry_check: displayEnabled
       ? (roundGeometryCheck ?? sampleCanvasGeometry())
       : { ok: true, nonZero: 0, nonBg: 0, uniq: 0 },
     canvas_png_data_url: roundCanvasPngDataUrl,
     machine_closed: machineClosed,
+    devices_closed: devicesClosed,
     timed_out: Boolean(firstError && String(firstError.message).includes("timed out")),
-    stalled: roundConsoleText.includes("DXVK_RUNNER_STALL_EARLY_EXIT"),
+    stalled: roundStalled,
     page_errors: roundPageErrors,
     console_text: roundConsoleText,
   });
@@ -415,8 +452,10 @@ async function runRound(kernel, initcpio, round, createDisk) {
   if (!stoppedAfterPresents && (passes !== 1 || (expectedStage !== null && stages !== 1))) {
     throw new Error(`${phase}: incomplete or duplicate runtime markers\n${tail}`);
   }
-  const deviceStatus = createDisk ? `all ${devices.length} devices closed (${diskMode} disk)` : "both devices closed";
-  const markerNote = stoppedAfterPresents ? `stopped after ${stopAfterPresents} presents` : `observed ${pass}`;
+  const deviceStatus = devicesClosed
+    ? `all ${attachedDeviceCount} devices closed${createDisk ? ` (${diskMode} disk)` : ""}`
+    : `device closure failed (${attachedDeviceCount} attached)`;
+  const markerNote = stoppedAfterPresents ? `diagnostic stop after ${stopAfterPresents} presents` : `observed ${pass}`;
   const message = `${phase}: ${markerNote}; machine.closed and ${deviceStatus}`;
   progress.textContent += message + "\n";
   console.log(message);
@@ -1017,7 +1056,17 @@ function setupDisplayBridge(
         const frames = hasSteady ? gpuRoundPresents - 5 : Math.max(0, gpuRoundPresents - 1);
         const steadyFps = frames > 0 && dt > 0 ? Number(((frames * 1000) / dt).toFixed(1)) : 0;
         const avgFrameMs = frames > 0 && dt > 0 ? Number((dt / frames).toFixed(2)) : 0;
-        console.log("[fex-gpu-fps]", JSON.stringify({ present: gpuRoundPresents, steadyFps, avgFrameMs }));
+        const windowStartPresent = hasSteady ? 5 : 1;
+        const sample = {
+          present: gpuRoundPresents,
+          steadyFps,
+          avgFrameMs,
+          intervalMs: dt,
+          windowStartPresent,
+          windowFrames: frames,
+        };
+        globalThis.__fexOnRoundGpuFpsSample?.(sample);
+        console.log("[fex-gpu-fps]", JSON.stringify(sample));
       }
       globalThis.__fexOnRoundPresent?.(gpuRoundPresents, true);
       const fps = formatFps(gpuRoundPresents, gpuFirstPresentMs, nowMs);
@@ -1378,7 +1427,9 @@ try {
   }
   globalThis.__fexCloseHostCodeCache?.();
   globalThis.__fexCleanupRoundResources?.({ final: true });
-  result.textContent = "PASS";
+  result.textContent = globalThis.__fexRounds.some((round) => round?.stopped_after_presents)
+    ? "DIAG_STOP"
+    : "PASS";
 } catch (error) {
   result.textContent = "FAIL: " + (error.stack ?? error);
   console.error(error);

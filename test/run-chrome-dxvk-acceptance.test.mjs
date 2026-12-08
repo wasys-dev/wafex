@@ -1367,6 +1367,156 @@ test("run-chrome-dxvk-acceptance.py extracts DXVK_TIMING into summary.timing for
   }
 });
 
+test("diagnostic frame-stop benchmark reports 60+60 separately from a 60+16 timeout", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-frame-benchmark-"));
+  const evalJson = path.join(dir, "eval.json");
+  const fpsSample = (present) => ({
+    present,
+    windowStartPresent: present > 5 ? 5 : 1,
+    windowFrames: Math.max(0, present > 5 ? present - 5 : present - 1),
+    intervalMs: present > 1 ? 1000 : 0,
+    avgFrameMs: present > 1 ? 20 : 0,
+    steadyFps: present > 1 ? 50 : 0,
+  });
+  const round = (n, frames = 60) => ({
+    round: n,
+    result: "DIAGNOSTIC_STOP",
+    app_exit: null,
+    gpu_presents_delta: frames,
+    actual_frames: frames,
+    stop_after_presents: 60,
+    stop_trigger_presents: 60,
+    stop_cause: "diagnostic-presents",
+    stopped_after_presents: true,
+    gpu_fps_samples: [fpsSample(frames)],
+    machine_closed: true,
+    devices_closed: true,
+    devices_count: 2,
+    timed_out: false,
+    stalled: false,
+    page_errors: [],
+    console_text: "",
+  });
+  const runEval = (payload, mode = "diag", rounds = 2, requestedFrames = 60) => {
+    fs.writeFileSync(evalJson, JSON.stringify(payload), "utf8");
+    return spawnSync(
+      "python3",
+      [ACCEPTANCE_PY, "--self-test-eval", evalJson, "--profile", "d3d11-probe", "--mode", mode,
+        "--diag-stop-after-presents", String(requestedFrames), "--rounds", String(rounds)],
+      { encoding: "utf8" },
+    );
+  };
+
+  try {
+    const complete = {
+      result: "DIAG_STOP",
+      timed_out: false,
+      stalled: false,
+      page_errors: [],
+      rounds: [round(1), round(2)],
+    };
+    const completeRes = runEval(complete);
+    assert.equal(completeRes.status, 1, "strict app acceptance must remain failed without app exit=0");
+    const completeSummary = JSON.parse(completeRes.stdout);
+    assert.equal(completeSummary.ok, false);
+    assert.equal(completeSummary.app_exit, null);
+    assert.equal(completeSummary.benchmark_outcome.status, "PASS");
+    assert.deepEqual(completeSummary.benchmark_outcome.rounds.map((r) => r.actual_frames), [60, 60]);
+    assert.equal(completeSummary.benchmark_outcome.rounds[0].fps_window.window_frames, 55);
+    assert.equal(completeSummary.benchmark_outcome.rounds[1].clean_close, true);
+    assert.equal(completeSummary.benchmark_outcome.rounds[0].devices_count, 2);
+    const tableRes = spawnSync("python3", ["-c", `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("acceptance", ${JSON.stringify(ACCEPTANCE_PY)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(module.format_acceptance_table(json.load(sys.stdin)))
+`], { input: JSON.stringify(completeSummary), encoding: "utf8" });
+    assert.equal(tableRes.status, 0);
+    assert.match(tableRes.stdout, /benchmark_outcome: diagnostic-frame-stop status=PASS/);
+
+    const timeoutRound = {
+      ...round(2, 16),
+      result: "FAIL",
+      stop_trigger_presents: null,
+      stop_cause: "runtime-timeout",
+      stopped_after_presents: false,
+      timed_out: true,
+      gpu_fps_samples: [fpsSample(15)],
+    };
+    const timeoutRes = runEval({
+      ...complete,
+      result: "FAIL: Round 2 runtime timed out",
+      rounds: [round(1), timeoutRound],
+    });
+    assert.equal(timeoutRes.status, 1);
+    const timeoutSummary = JSON.parse(timeoutRes.stdout);
+    assert.equal(timeoutSummary.ok, false);
+    assert.equal(timeoutSummary.benchmark_outcome.status, "FAIL");
+    assert.ok(timeoutSummary.benchmark_outcome.issues.includes("runner result is FAIL"));
+    assert.equal(timeoutSummary.benchmark_outcome.rounds[0].status, "PASS");
+    assert.equal(timeoutSummary.benchmark_outcome.rounds[1].actual_frames, 16);
+    assert.equal(timeoutSummary.benchmark_outcome.rounds[1].stop_cause, "runtime-timeout");
+    assert.match(timeoutSummary.benchmark_outcome.issues.join(" "), /round timeout at 16\/60 frames/);
+    assert.equal(timeoutSummary.benchmark_outcome.rounds[1].fps_window.present, 15);
+
+    const closeFailure = runEval({
+      ...complete,
+      result: "FAIL: Round 2 device shutdown failed",
+      rounds: [round(1), { ...round(2), result: "FAIL", devices_closed: false }],
+    });
+    const closeFailureSummary = JSON.parse(closeFailure.stdout);
+    assert.equal(closeFailureSummary.benchmark_outcome.status, "FAIL");
+    assert.equal(closeFailureSummary.benchmark_outcome.rounds[1].clean_close, false);
+
+    const pageError = runEval({ ...complete, page_errors: ["uncaught error"] });
+    const pageErrorSummary = JSON.parse(pageError.stdout);
+    assert.equal(pageErrorSummary.benchmark_outcome.status, "FAIL");
+    assert.match(pageErrorSummary.benchmark_outcome.issues.join(" "), /run page errors: 1/);
+
+    const naturalExit = runEval({
+      result: "PASS",
+      timed_out: false,
+      stalled: false,
+      page_errors: [],
+      rounds: [{
+        ...round(1, 16),
+        result: "PASS",
+        app_exit: 0,
+        stop_trigger_presents: null,
+        stop_cause: "application-exit",
+        stopped_after_presents: false,
+        gpu_fps_samples: [fpsSample(15)],
+      }],
+    }, "diag", 1);
+    const naturalExitSummary = JSON.parse(naturalExit.stdout);
+    assert.equal(naturalExitSummary.benchmark_outcome.status, "FAIL");
+    assert.equal(naturalExitSummary.benchmark_outcome.rounds[0].stop_cause, "application-exit");
+
+    const droppedRound = runEval({ ...complete, rounds: [round(1)] });
+    const droppedSummary = JSON.parse(droppedRound.stdout);
+    assert.equal(droppedSummary.benchmark_outcome.status, "FAIL");
+    assert.match(droppedSummary.benchmark_outcome.issues.join(" "), /expected 2 rounds, got 1/);
+
+    const oneFrame = runEval({
+      result: "DIAG_STOP",
+      timed_out: false,
+      stalled: false,
+      page_errors: [],
+      rounds: [{ ...round(1, 1), stop_after_presents: 1, stop_trigger_presents: 1, gpu_fps_samples: [fpsSample(1)] }],
+    }, "diag", 1, 1);
+    const oneFrameSummary = JSON.parse(oneFrame.stdout);
+    assert.equal(oneFrameSummary.benchmark_outcome.rounds[0].actual_frames, 1);
+    assert.equal(oneFrameSummary.benchmark_outcome.status, "INCOMPLETE");
+
+    const acceptMode = runEval(complete, "accept", 2);
+    assert.equal(acceptMode.status, 2);
+    assert.match(acceptMode.stderr, /requires --mode diag/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("run-chrome-dxvk-acceptance.py --self-test-eval d3d11-cube positive & --expect-negative no-draw (colorsOk/presentColors/DX11_CUBE_*_OK)", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx11-cube-pos-neg-"));
   try {
