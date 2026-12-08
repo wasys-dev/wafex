@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestMemoryCache.h"
+#include "FEXWasm/FrameProfile.h"
 
 #include <atomic>
 #include <cassert>
@@ -12,6 +13,44 @@
 
 int main() {
   using namespace FEXCore::CPU;
+
+  // Memory-helper path counts partition entries and retain real sample denominators.
+  {
+    WasmThreadFrameProfile Profile {};
+    for (uint64_t Index = 0; Index < FEXWasmMemoryHelperSampleEvery - 1; ++Index) {
+      const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+      assert(!Sample.Sampled);
+      FEXWasmBeginMemoryHelperSlowPath(Sample);
+      FEXWasmFinishMemoryHelperSlowPath(Sample);
+    }
+
+    const auto FastSample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+    assert(FastSample.Sampled);
+    FEXWasmRecordMemoryHelperFastReturn(FastSample);
+
+    for (uint64_t Index = 0; Index < FEXWasmMemoryHelperSampleEvery - 1; ++Index) {
+      const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+      assert(!Sample.Sampled);
+      FEXWasmBeginMemoryHelperSlowPath(Sample);
+      FEXWasmFinishMemoryHelperSlowPath(Sample);
+    }
+
+    const auto SlowSample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+    assert(SlowSample.Sampled);
+    FEXWasmBeginMemoryHelperSlowPath(SlowSample);
+    FEXWasmFinishMemoryHelperSlowPath(SlowSample);
+
+    const auto& ScalarLoad = Profile.MemoryHelpers[static_cast<std::size_t>(WasmMemoryHelperKind::ScalarLoad)];
+    assert(ScalarLoad.EntryCount == 2 * FEXWasmMemoryHelperSampleEvery);
+    assert(ScalarLoad.FastReturnCount == 1);
+    assert(ScalarLoad.SlowPathCount == ScalarLoad.EntryCount - ScalarLoad.FastReturnCount);
+    assert(ScalarLoad.FastPathSampleCount == 1);
+    assert(ScalarLoad.SlowPathSampleCount == 1);
+
+    // Sampling uses an independent cursor for each operation kind.
+    const auto VectorSample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::VectorLoad);
+    assert(!VectorSample.Sampled);
+  }
 
   GlobalGuestMemoryEpoch.store(1, std::memory_order_release);
   GlobalWasmActiveThreadCount.store(1, std::memory_order_release);

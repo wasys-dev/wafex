@@ -1,12 +1,33 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <time.h>
 
 namespace FEXCore::CPU {
+
+enum class WasmMemoryHelperKind : uint8_t {
+  ScalarLoad,
+  VectorLoad,
+  ScalarStore,
+  VectorStore,
+  Count,
+};
+
+struct WasmMemoryHelperProfile {
+  uint64_t SampleSequence {};
+  uint64_t EntryCount {};
+  uint64_t FastReturnCount {};
+  uint64_t SlowPathCount {};
+  uint64_t FastPathElapsedNs {};
+  uint64_t FastPathSampleCount {};
+  uint64_t SlowPathElapsedNs {};
+  uint64_t SlowPathSampleCount {};
+};
 
 struct WasmThreadFrameProfile {
   uint64_t WindowStartNs {};
@@ -29,6 +50,7 @@ struct WasmThreadFrameProfile {
   uint64_t SysGuiCount {};
   uint64_t SysOtherCount {};
   uint64_t FaultCount {};
+  std::array<WasmMemoryHelperProfile, static_cast<std::size_t>(WasmMemoryHelperKind::Count)> MemoryHelpers {};
   uint32_t ReportsEmitted {};
 };
 
@@ -50,6 +72,44 @@ inline uint64_t FEXWasmMonotonicNs() noexcept {
   struct timespec TS {};
   clock_gettime(CLOCK_MONOTONIC, &TS);
   return static_cast<uint64_t>(TS.tv_sec) * 1'000'000'000ULL + static_cast<uint64_t>(TS.tv_nsec);
+}
+
+inline constexpr uint64_t FEXWasmMemoryHelperSampleEvery = 1024;
+
+struct WasmMemoryHelperSample {
+  WasmThreadFrameProfile* Profile {};
+  WasmMemoryHelperKind Kind {};
+  uint64_t StartNs {};
+  bool Sampled {};
+};
+
+inline WasmMemoryHelperSample FEXWasmBeginMemoryHelperProfile(WasmThreadFrameProfile& Profile,
+                                                              WasmMemoryHelperKind Kind) noexcept {
+  auto& Helper = Profile.MemoryHelpers[static_cast<std::size_t>(Kind)];
+  ++Helper.EntryCount;
+  const bool Sampled = (++Helper.SampleSequence % FEXWasmMemoryHelperSampleEvery) == 0;
+  return {&Profile, Kind, Sampled ? FEXWasmMonotonicNs() : 0, Sampled};
+}
+
+inline void FEXWasmRecordMemoryHelperFastReturn(const WasmMemoryHelperSample& Sample) noexcept {
+  auto& Helper = Sample.Profile->MemoryHelpers[static_cast<std::size_t>(Sample.Kind)];
+  ++Helper.FastReturnCount;
+  if (Sample.Sampled) {
+    Helper.FastPathElapsedNs += FEXWasmMonotonicNs() - Sample.StartNs;
+    ++Helper.FastPathSampleCount;
+  }
+}
+
+inline void FEXWasmBeginMemoryHelperSlowPath(const WasmMemoryHelperSample& Sample) noexcept {
+  ++Sample.Profile->MemoryHelpers[static_cast<std::size_t>(Sample.Kind)].SlowPathCount;
+}
+
+inline void FEXWasmFinishMemoryHelperSlowPath(const WasmMemoryHelperSample& Sample) noexcept {
+  if (Sample.Sampled) {
+    auto& Helper = Sample.Profile->MemoryHelpers[static_cast<std::size_t>(Sample.Kind)];
+    Helper.SlowPathElapsedNs += FEXWasmMonotonicNs() - Sample.StartNs;
+    ++Helper.SlowPathSampleCount;
+  }
 }
 
 } // namespace FEXCore::CPU

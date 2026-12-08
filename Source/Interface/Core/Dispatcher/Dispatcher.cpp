@@ -32,6 +32,8 @@
 #include <FEXCore/Utils/SignalScopeGuards.h>
 
 #include <atomic>
+#include <array>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -227,6 +229,15 @@ namespace {
     }
   }
 
+  template<std::size_t BufferSize>
+  void WriteFrameProfileLine(const char (&Buf)[BufferSize], int Len) noexcept {
+    if (Len <= 0 || static_cast<std::size_t>(Len) >= BufferSize) {
+      return;
+    }
+    const auto Ignored = ::write(STDERR_FILENO, Buf, static_cast<std::size_t>(Len));
+    (void)Ignored;
+  }
+
   void MaybeFlushFrameProfile(WasmThreadFrameProfile& Prof, uint64_t NowNs) noexcept {
     if (Prof.WindowStartNs == 0) {
       Prof.WindowStartNs = NowNs;
@@ -237,11 +248,13 @@ namespace {
       return;
     }
     ++Prof.ReportsEmitted;
-    char Buf[512];
+    const uint32_t WindowNum = Prof.ReportsEmitted;
+    char Buf[1024];
     const int Len = std::snprintf(
       Buf, sizeof(Buf),
-      "[fex-prof] tid=%ld wall_ms=%llu jit_ms=%llu thunk=%llu/%llu comp=%llu/%llu poll_ms=%llu futex=%llu/%llu ipc=%llu/%llu gui=%llu/%llu other=%llu/%llu iters=%llu tail_n=%llu mload_n=%llu mstore_n=%llu fault_n=%llu\n",
+      "[fex-prof] tid=%ld window_n=%u wall_ms=%llu jit_ms=%llu thunk=%llu/%llu comp=%llu/%llu poll_ms=%llu futex=%llu/%llu ipc=%llu/%llu gui=%llu/%llu other=%llu/%llu iters=%llu tail_n=%llu mload_n=%llu mstore_n=%llu fault_n=%llu\n",
       GetSpinTraceTid(),
+      WindowNum,
       static_cast<unsigned long long>(WallNs / 1'000'000ULL),
       static_cast<unsigned long long>(Prof.JitNs / 1'000'000ULL),
       static_cast<unsigned long long>(Prof.ThunkNs / 1'000'000ULL),
@@ -262,10 +275,42 @@ namespace {
       static_cast<unsigned long long>(Prof.MemSlowLoadCount),
       static_cast<unsigned long long>(Prof.MemSlowStoreCount),
       static_cast<unsigned long long>(Prof.FaultCount));
-    WriteSpinTraceLine(Buf, Len);
+    WriteFrameProfileLine(Buf, Len);
+    static constexpr const char* MemoryHelperNames[] = {
+      "scalar_load", "vector_load", "scalar_store", "vector_store",
+    };
+    for (uint32_t Index = 0; Index < static_cast<uint32_t>(WasmMemoryHelperKind::Count); ++Index) {
+      const auto& Helper = Prof.MemoryHelpers[Index];
+      if (Helper.EntryCount == 0) {
+        continue;
+      }
+      char MemBuf[512];
+      const int MemLen = std::snprintf(
+        MemBuf, sizeof(MemBuf),
+        "[fex-prof-mem] tid=%ld window_n=%u sample_every_n=%llu op=%s entry_n=%llu fast_return_n=%llu slow_path_n=%llu fast_sample_n=%llu fast_sample_ns_sum=%llu slow_sample_n=%llu slow_sample_ns_sum=%llu\n",
+        GetSpinTraceTid(),
+        WindowNum,
+        static_cast<unsigned long long>(FEXWasmMemoryHelperSampleEvery),
+        MemoryHelperNames[Index],
+        static_cast<unsigned long long>(Helper.EntryCount),
+        static_cast<unsigned long long>(Helper.FastReturnCount),
+        static_cast<unsigned long long>(Helper.SlowPathCount),
+        static_cast<unsigned long long>(Helper.FastPathSampleCount),
+        static_cast<unsigned long long>(Helper.FastPathElapsedNs),
+        static_cast<unsigned long long>(Helper.SlowPathSampleCount),
+        static_cast<unsigned long long>(Helper.SlowPathElapsedNs));
+      WriteFrameProfileLine(MemBuf, MemLen);
+    }
+    std::array<uint64_t, static_cast<std::size_t>(WasmMemoryHelperKind::Count)> MemoryHelperSampleSequences {};
+    for (uint32_t Index = 0; Index < static_cast<uint32_t>(WasmMemoryHelperKind::Count); ++Index) {
+      MemoryHelperSampleSequences[Index] = Prof.MemoryHelpers[Index].SampleSequence;
+    }
     const uint32_t SavedReports = Prof.ReportsEmitted;
     Prof = {};
     Prof.ReportsEmitted = SavedReports;
+    for (uint32_t Index = 0; Index < static_cast<uint32_t>(WasmMemoryHelperKind::Count); ++Index) {
+      Prof.MemoryHelpers[Index].SampleSequence = MemoryHelperSampleSequences[Index];
+    }
     Prof.WindowStartNs = NowNs;
   }
 

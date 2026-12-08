@@ -654,6 +654,177 @@ namespace {
       Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
     }
   }
+
+  template<bool Profiled>
+  [[gnu::always_inline]] inline uint64_t FEXWasmMemoryLoadImpl(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
+                                                               uint32_t Width,
+                                                               [[maybe_unused]] const WasmMemoryHelperSample& Sample) noexcept {
+    RequireFrame(Frame);
+    ClearFault(Frame);
+    if (__builtin_expect(!IsValidWidth(Width, false), 0)) {
+      __builtin_trap();
+    }
+
+#if defined(ARCHITECTURE_wasm64)
+    if (std::endian::native == std::endian::little && __builtin_expect(Frame->WasmAddressSpace != nullptr, 1)) {
+      const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+      if (__builtin_expect((Seq1 & 1ULL) == 0, 1)) {
+        const uint64_t FastHostAddr = ThreadGuestMemoryPageCache.Lookup(
+          Address, Width, WasmGuestAddressSpace::Read, Frame->WasmAddressSpace->GetIdentity(), Seq1,
+          GlobalWasmActiveThreadCount.load(std::memory_order_acquire));
+        if (__builtin_expect(FastHostAddr != 0, 1)) {
+          const uint64_t Value = ReadContiguousScalar(GuestBytes(FastHostAddr), Width);
+          std::atomic_signal_fence(std::memory_order_acquire);
+          if (__builtin_expect(GlobalGuestMemorySeq.load(std::memory_order_acquire) == Seq1, 1)) {
+            if constexpr (Profiled) {
+              FEXWasmRecordMemoryHelperFastReturn(Sample);
+            }
+            return Value;
+          }
+        }
+      }
+    }
+#endif
+
+    if constexpr (Profiled) {
+      FEXWasmBeginMemoryHelperSlowPath(Sample);
+    }
+    const uint64_t Value = FEXWasmMemoryLoadSlow(Address, Frame, Width);
+    if constexpr (Profiled) {
+      FEXWasmFinishMemoryHelperSlowPath(Sample);
+    }
+    return Value;
+  }
+
+  template<bool Profiled>
+  [[gnu::always_inline]] inline bool AccessWasmGuestIntegerStoreImpl(
+    uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, bool Write,
+    [[maybe_unused]] const WasmMemoryHelperSample& Sample) {
+    RequireFrame(Frame);
+    ClearFault(Frame);
+    if (__builtin_expect(!IsValidWidth(Width, false), 0)) {
+      __builtin_trap();
+    }
+
+#if defined(ARCHITECTURE_wasm64)
+    if (Write && std::endian::native == std::endian::little) {
+      bool FastReturn = false;
+      {
+        WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
+        if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
+            __builtin_expect(FastHostAddr != 0, 1)) {
+          WriteContiguousScalar(GuestBytes(FastHostAddr), Value, Width);
+          if constexpr (Profiled) {
+            FastReturn = true;
+          } else {
+            return true;
+          }
+        }
+      }
+      if constexpr (Profiled) {
+        if (FastReturn) {
+          FEXWasmRecordMemoryHelperFastReturn(Sample);
+          return true;
+        }
+      }
+    }
+#endif
+
+    if constexpr (Profiled) {
+      FEXWasmBeginMemoryHelperSlowPath(Sample);
+    }
+    const bool Result = AccessWasmGuestIntegerStoreSlow(Address, Value, Frame, Width, Write);
+    if constexpr (Profiled) {
+      FEXWasmFinishMemoryHelperSlowPath(Sample);
+    }
+    return Result;
+  }
+
+  template<bool Profiled>
+  [[gnu::always_inline]] inline WasmGuestMemoryVector FEXWasmMemoryLoadVectorImpl(
+    uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width,
+    [[maybe_unused]] const WasmMemoryHelperSample& Sample) noexcept {
+    RequireFrame(Frame);
+    ClearFault(Frame);
+    if (__builtin_expect(!IsValidWidth(Width, true), 0)) {
+      __builtin_trap();
+    }
+
+#if defined(ARCHITECTURE_wasm64)
+    if (std::endian::native == std::endian::little && __builtin_expect(Frame->WasmAddressSpace != nullptr, 1)) {
+      const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+      if (__builtin_expect((Seq1 & 1ULL) == 0, 1)) {
+        const uint64_t FastHostAddr = ThreadGuestMemoryPageCache.Lookup(
+          Address, Width, WasmGuestAddressSpace::Read, Frame->WasmAddressSpace->GetIdentity(), Seq1,
+          GlobalWasmActiveThreadCount.load(std::memory_order_acquire));
+        if (__builtin_expect(FastHostAddr != 0, 1)) {
+          std::array<uint8_t, 16> Bytes {};
+          std::memcpy(Bytes.data(), GuestBytes(FastHostAddr), Width);
+          std::atomic_signal_fence(std::memory_order_acquire);
+          if (__builtin_expect(GlobalGuestMemorySeq.load(std::memory_order_acquire) == Seq1, 1)) {
+            if constexpr (Profiled) {
+              FEXWasmRecordMemoryHelperFastReturn(Sample);
+            }
+            return std::bit_cast<WasmGuestMemoryVector>(Bytes);
+          }
+        }
+      }
+    }
+#endif
+
+    if constexpr (Profiled) {
+      FEXWasmBeginMemoryHelperSlowPath(Sample);
+    }
+    const WasmGuestMemoryVector Value = FEXWasmMemoryLoadVectorSlow(Address, Frame, Width);
+    if constexpr (Profiled) {
+      FEXWasmFinishMemoryHelperSlowPath(Sample);
+    }
+    return Value;
+  }
+
+  template<bool Profiled>
+  [[gnu::always_inline]] inline void FEXWasmMemoryStoreVectorImpl(
+    uint64_t Address, WasmGuestMemoryVector Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width,
+    [[maybe_unused]] const WasmMemoryHelperSample& Sample) {
+    RequireFrame(Frame);
+    ClearFault(Frame);
+    if (__builtin_expect(!IsValidWidth(Width, true), 0)) {
+      __builtin_trap();
+    }
+
+#if defined(ARCHITECTURE_wasm64)
+    if (std::endian::native == std::endian::little) {
+      bool FastReturn = false;
+      {
+        WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
+        if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
+            __builtin_expect(FastHostAddr != 0, 1)) {
+          const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
+          std::memcpy(GuestBytes(FastHostAddr), Bytes.data(), Width);
+          if constexpr (Profiled) {
+            FastReturn = true;
+          } else {
+            return;
+          }
+        }
+      }
+      if constexpr (Profiled) {
+        if (FastReturn) {
+          FEXWasmRecordMemoryHelperFastReturn(Sample);
+          return;
+        }
+      }
+    }
+#endif
+
+    if constexpr (Profiled) {
+      FEXWasmBeginMemoryHelperSlowPath(Sample);
+    }
+    FEXWasmMemoryStoreVectorSlow(Address, Value, Frame, Width);
+    if constexpr (Profiled) {
+      FEXWasmFinishMemoryHelperSlowPath(Sample);
+    }
+  }
 } // namespace
 
 WasmGuestMemoryGuard::WasmGuestMemoryGuard() noexcept {
@@ -681,60 +852,26 @@ WasmMemoryPageCache* FEXWasmGetThreadGuestMemoryPageCache() noexcept {
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
   if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
-    ++FEXWasmGetThreadFrameProfile().MemSlowLoadCount;
+    auto& Profile = FEXWasmGetThreadFrameProfile();
+    ++Profile.MemSlowLoadCount;
+    const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarLoad);
+    return FEXWasmMemoryLoadImpl<true>(Address, Frame, Width, Sample);
   }
-  RequireFrame(Frame);
-  ClearFault(Frame);
-  if (__builtin_expect(!IsValidWidth(Width, false), 0)) {
-    __builtin_trap();
-  }
-
-#if defined(ARCHITECTURE_wasm64)
-  if (std::endian::native == std::endian::little && __builtin_expect(Frame->WasmAddressSpace != nullptr, 1)) {
-    const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
-    if (__builtin_expect((Seq1 & 1ULL) == 0, 1)) {
-      const uint64_t FastHostAddr = ThreadGuestMemoryPageCache.Lookup(
-        Address, Width, WasmGuestAddressSpace::Read, Frame->WasmAddressSpace->GetIdentity(), Seq1,
-        GlobalWasmActiveThreadCount.load(std::memory_order_acquire));
-      if (__builtin_expect(FastHostAddr != 0, 1)) {
-        const uint64_t Value = ReadContiguousScalar(GuestBytes(FastHostAddr), Width);
-        std::atomic_signal_fence(std::memory_order_acquire);
-        if (__builtin_expect(GlobalGuestMemorySeq.load(std::memory_order_acquire) == Seq1, 1)) {
-          return Value;
-        }
-      }
-    }
-  }
-#endif
-
-  return FEXWasmMemoryLoadSlow(Address, Frame, Width);
+  return FEXWasmMemoryLoadImpl<false>(Address, Frame, Width, {});
 }
 
-bool FEXCore::CPU::AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width,
-                                              bool Write) {
-  RequireFrame(Frame);
-  ClearFault(Frame);
-  if (__builtin_expect(!IsValidWidth(Width, false), 0)) {
-    __builtin_trap();
-  }
-
-#if defined(ARCHITECTURE_wasm64)
-  if (Write && std::endian::native == std::endian::little) {
-    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
-    if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
-        __builtin_expect(FastHostAddr != 0, 1)) {
-      WriteContiguousScalar(GuestBytes(FastHostAddr), Value, Width);
-      return true;
-    }
-  }
-#endif
-
-  return AccessWasmGuestIntegerStoreSlow(Address, Value, Frame, Width, Write);
+bool AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width,
+                                 bool Write) {
+  return AccessWasmGuestIntegerStoreImpl<false>(Address, Value, Frame, Width, Write, {});
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
   if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
-    ++FEXWasmGetThreadFrameProfile().MemSlowStoreCount;
+    auto& Profile = FEXWasmGetThreadFrameProfile();
+    ++Profile.MemSlowStoreCount;
+    const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::ScalarStore);
+    AccessWasmGuestIntegerStoreImpl<true>(Address, Value, Frame, Width, true, Sample);
+    return;
   }
   AccessWasmGuestIntegerStore(Address, Value, Frame, Width, true);
 }
@@ -742,60 +879,24 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint
 extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryLoadVector(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
                                                                                 uint32_t Width) {
   if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
-    ++FEXWasmGetThreadFrameProfile().MemSlowLoadCount;
+    auto& Profile = FEXWasmGetThreadFrameProfile();
+    ++Profile.MemSlowLoadCount;
+    const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::VectorLoad);
+    return FEXWasmMemoryLoadVectorImpl<true>(Address, Frame, Width, Sample);
   }
-  RequireFrame(Frame);
-  ClearFault(Frame);
-  if (__builtin_expect(!IsValidWidth(Width, true), 0)) {
-    __builtin_trap();
-  }
-
-#if defined(ARCHITECTURE_wasm64)
-  if (std::endian::native == std::endian::little && __builtin_expect(Frame->WasmAddressSpace != nullptr, 1)) {
-    const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
-    if (__builtin_expect((Seq1 & 1ULL) == 0, 1)) {
-      const uint64_t FastHostAddr = ThreadGuestMemoryPageCache.Lookup(
-        Address, Width, WasmGuestAddressSpace::Read, Frame->WasmAddressSpace->GetIdentity(), Seq1,
-        GlobalWasmActiveThreadCount.load(std::memory_order_acquire));
-      if (__builtin_expect(FastHostAddr != 0, 1)) {
-        std::array<uint8_t, 16> Bytes {};
-        std::memcpy(Bytes.data(), GuestBytes(FastHostAddr), Width);
-        std::atomic_signal_fence(std::memory_order_acquire);
-        if (__builtin_expect(GlobalGuestMemorySeq.load(std::memory_order_acquire) == Seq1, 1)) {
-          return std::bit_cast<WasmGuestMemoryVector>(Bytes);
-        }
-      }
-    }
-  }
-#endif
-
-  return FEXWasmMemoryLoadVectorSlow(Address, Frame, Width);
+  return FEXWasmMemoryLoadVectorImpl<false>(Address, Frame, Width, {});
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void
 FEXWasmMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
   if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
-    ++FEXWasmGetThreadFrameProfile().MemSlowStoreCount;
+    auto& Profile = FEXWasmGetThreadFrameProfile();
+    ++Profile.MemSlowStoreCount;
+    const auto Sample = FEXWasmBeginMemoryHelperProfile(Profile, WasmMemoryHelperKind::VectorStore);
+    FEXWasmMemoryStoreVectorImpl<true>(Address, Value, Frame, Width, Sample);
+    return;
   }
-  RequireFrame(Frame);
-  ClearFault(Frame);
-  if (__builtin_expect(!IsValidWidth(Width, true), 0)) {
-    __builtin_trap();
-  }
-
-#if defined(ARCHITECTURE_wasm64)
-  if (std::endian::native == std::endian::little) {
-    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
-    if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
-        __builtin_expect(FastHostAddr != 0, 1)) {
-      const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
-      std::memcpy(GuestBytes(FastHostAddr), Bytes.data(), Width);
-      return;
-    }
-  }
-#endif
-
-  FEXWasmMemoryStoreVectorSlow(Address, Value, Frame, Width);
+  FEXWasmMemoryStoreVectorImpl<false>(Address, Value, Frame, Width, {});
 }
 
 #if defined(ARCHITECTURE_wasm64)
