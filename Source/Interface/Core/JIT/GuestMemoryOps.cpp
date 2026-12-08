@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -106,6 +107,16 @@ void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemory
 
 void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Width = VectorSizeBytes(Size);
+  if (Width < 16 && Context.FastMem != nullptr && Context.SystemImports != nullptr &&
+      Context.SystemImports->MemoryLoad.has_value()) {
+    EmitGuestMemoryLoad(Context, Size, {});
+    Context.Function.LocalSet(WasmMemoryResultLocal);
+    Context.Function.V128Const(std::array<uint8_t, 16> {});
+    Context.Function.LocalGet(WasmMemoryResultLocal);
+    Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not zero-extend a narrow guest vector load");
+    return;
+  }
+
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryLoadVector, "guest vector load");
 
   Context.Function.LocalGet(WasmStateParameter);
@@ -120,6 +131,13 @@ void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
 
 void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Width = VectorSizeBytes(Size);
+  if (Width < 16 && Context.FastMem != nullptr && Context.SystemImports != nullptr &&
+      Context.SystemImports->MemoryStore.has_value()) {
+    Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract a narrow guest vector store value");
+    EmitGuestMemoryStore(Context, Size, {});
+    return;
+  }
+
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryStoreVector, "guest vector store");
 
   Context.Function.LocalGet(WasmStateParameter);
