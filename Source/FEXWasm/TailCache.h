@@ -9,7 +9,7 @@
 
 namespace FEXCore::CPU {
 
-inline constexpr size_t WasmTailCacheSize = 4096;
+inline constexpr size_t WasmTailCacheSize = 65536;
 static_assert((WasmTailCacheSize & (WasmTailCacheSize - 1)) == 0,
               "WasmTailCacheSize must be a power of two");
 

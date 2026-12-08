@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/Dispatcher.h"
 #include "FEXWasm/FlattenedSignal.h"
+#include "FEXWasm/FrameProfile.h"
 #if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
 #include "FEXWasm/GuestDisplayGpuBridge.h"
 #endif
@@ -158,6 +159,116 @@ namespace {
            static_cast<uint64_t>(Ts.tv_nsec) / 1000000ull;
   }
 
+  void ClassifyAndRecordProfileSyscall(WasmThreadFrameProfile& Prof, bool Is64BitMode, uint64_t SysNum,
+                                       uint64_t ElapsedNs) noexcept {
+    if (Is64BitMode) {
+      switch (SysNum) {
+      case 202: // futex
+      case 449: // futex_waitv
+      case 24:  // sched_yield
+      case 35:  // nanosleep
+      case 230: // clock_nanosleep
+        Prof.SysFutexNs += ElapsedNs;
+        ++Prof.SysFutexCount;
+        return;
+      case 0:   // read
+      case 1:   // write
+      case 7:   // poll
+      case 19:  // readv
+      case 20:  // writev
+      case 23:  // select
+      case 44:  // sendto
+      case 45:  // recvfrom
+      case 46:  // sendmsg
+      case 47:  // recvmsg
+      case 232: // epoll_wait
+      case 270: // pselect6
+      case 271: // ppoll
+      case 281: // epoll_pwait
+        Prof.SysIpcNs += ElapsedNs;
+        ++Prof.SysIpcCount;
+        return;
+      default:
+        Prof.SysOtherNs += ElapsedNs;
+        ++Prof.SysOtherCount;
+        return;
+      }
+    } else {
+      switch (SysNum) {
+      case 240: // futex
+      case 422: // futex_time64
+      case 449: // futex_waitv
+      case 158: // sched_yield
+      case 162: // nanosleep
+      case 265: // clock_nanosleep
+      case 407: // clock_nanosleep_time64
+        Prof.SysFutexNs += ElapsedNs;
+        ++Prof.SysFutexCount;
+        return;
+      case 3:   // read
+      case 4:   // write
+      case 102: // socketcall
+      case 142: // _newselect
+      case 145: // readv
+      case 146: // writev
+      case 168: // poll
+      case 256: // epoll_wait
+      case 308: // pselect6
+      case 309: // ppoll
+      case 319: // epoll_pwait
+        Prof.SysIpcNs += ElapsedNs;
+        ++Prof.SysIpcCount;
+        return;
+      default:
+        Prof.SysOtherNs += ElapsedNs;
+        ++Prof.SysOtherCount;
+        return;
+      }
+    }
+  }
+
+  void MaybeFlushFrameProfile(WasmThreadFrameProfile& Prof, uint64_t NowNs) noexcept {
+    if (Prof.WindowStartNs == 0) {
+      Prof.WindowStartNs = NowNs;
+      return;
+    }
+    const uint64_t WallNs = NowNs >= Prof.WindowStartNs ? (NowNs - Prof.WindowStartNs) : 0ULL;
+    if (WallNs < 3'000'000'000ULL || Prof.ReportsEmitted >= 150u) {
+      return;
+    }
+    ++Prof.ReportsEmitted;
+    char Buf[512];
+    const int Len = std::snprintf(
+      Buf, sizeof(Buf),
+      "[fex-prof] tid=%ld wall_ms=%llu jit_ms=%llu thunk=%llu/%llu comp=%llu/%llu poll_ms=%llu futex=%llu/%llu ipc=%llu/%llu gui=%llu/%llu other=%llu/%llu iters=%llu tail_n=%llu mload_n=%llu mstore_n=%llu fault_n=%llu\n",
+      GetSpinTraceTid(),
+      static_cast<unsigned long long>(WallNs / 1'000'000ULL),
+      static_cast<unsigned long long>(Prof.JitNs / 1'000'000ULL),
+      static_cast<unsigned long long>(Prof.ThunkNs / 1'000'000ULL),
+      static_cast<unsigned long long>(Prof.ThunkCount),
+      static_cast<unsigned long long>(Prof.CompileNs / 1'000'000ULL),
+      static_cast<unsigned long long>(Prof.CompileCount),
+      static_cast<unsigned long long>(Prof.PollNs / 1'000'000ULL),
+      static_cast<unsigned long long>(Prof.SysFutexNs / 1'000'000ULL),
+      static_cast<unsigned long long>(Prof.SysFutexCount),
+      static_cast<unsigned long long>(Prof.SysIpcNs / 1'000'000ULL),
+      static_cast<unsigned long long>(Prof.SysIpcCount),
+      static_cast<unsigned long long>(Prof.SysGuiNs / 1'000'000ULL),
+      static_cast<unsigned long long>(Prof.SysGuiCount),
+      static_cast<unsigned long long>(Prof.SysOtherNs / 1'000'000ULL),
+      static_cast<unsigned long long>(Prof.SysOtherCount),
+      static_cast<unsigned long long>(Prof.DispIters),
+      static_cast<unsigned long long>(Prof.TailSlowCount),
+      static_cast<unsigned long long>(Prof.MemSlowLoadCount),
+      static_cast<unsigned long long>(Prof.MemSlowStoreCount),
+      static_cast<unsigned long long>(Prof.FaultCount));
+    WriteSpinTraceLine(Buf, Len);
+    const uint32_t SavedReports = Prof.ReportsEmitted;
+    Prof = {};
+    Prof.ReportsEmitted = SavedReports;
+    Prof.WindowStartNs = NowNs;
+  }
+
   uint64_t RunDispatchLoop(Context::ContextImpl* CTX, Core::CpuStateFrame* Frame, DispatchMode Mode) {
     if (!CTX || !Frame || !Frame->Thread) {
       ERROR_AND_DIE_FMT("Wasm dispatcher requires a valid context, frame, and thread");
@@ -183,6 +294,7 @@ namespace {
     using BlockEntry = uint64_t (*)(Core::CpuStateFrame*);
 #endif
     const bool TraceSpin = IsWasmSpinTraceEnabled();
+    const bool ProfEnabled = FEXWasmFrameProfileEnabled();
     uint64_t BlocksSinceSyscall = 0;
     uint64_t SyscallCount = 0;
     uint64_t StepCount = 0;
@@ -362,7 +474,13 @@ namespace {
       }
       if (ResolvedSlot == 0) {
         const uint64_t EpochBefore = SingleStep ? 0 : GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
+        const uint64_t CompStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
         auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP);
+        if (ProfEnabled) {
+          auto& Prof = FEXWasmGetThreadFrameProfile();
+          Prof.CompileNs += FEXWasmMonotonicNs() - CompStartNs;
+          ++Prof.CompileCount;
+        }
         if (!Handle.has_value()) {
           uint8_t GuestBytes[16] {};
           uint64_t FaultAddr = 0;
@@ -500,6 +618,8 @@ namespace {
         WasmFastPathPointersScope(const WasmFastPathPointersScope&) = delete;
         WasmFastPathPointersScope& operator=(const WasmFastPathPointersScope&) = delete;
       };
+      const uint64_t JitStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
+      const uint64_t ThunkNsBefore = ProfEnabled ? FEXWasmGetThreadFrameProfile().ThunkNs : 0;
       const uint64_t Reason = [&] {
         TailDispatchState Normal {Frame, &Manager};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
@@ -517,8 +637,18 @@ namespace {
         return Entry(Frame);
 #endif
       }();
+      if (ProfEnabled) {
+        auto& Prof = FEXWasmGetThreadFrameProfile();
+        const uint64_t JitElapsed = FEXWasmMonotonicNs() - JitStartNs;
+        const uint64_t ThunkDelta = Prof.ThunkNs >= ThunkNsBefore ? (Prof.ThunkNs - ThunkNsBefore) : 0;
+        Prof.JitNs += JitElapsed >= ThunkDelta ? (JitElapsed - ThunkDelta) : 0;
+        ++Prof.DispIters;
+      }
 
       if (Reason == static_cast<uint64_t>(WasmExitReason::GuestFault)) {
+        if (ProfEnabled) {
+          ++FEXWasmGetThreadFrameProfile().FaultCount;
+        }
         static const bool TraceFaults = IsWasmEnvFlagEnabled("FEX_TRACE_GUEST_FAULTS");
         if (TraceFaults) {
           const auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
@@ -543,7 +673,11 @@ namespace {
 
       // This is the materialized guest-state boundary: the Wasm block has
       // returned, so Linux may inspect/poll the user execution context now.
+      const uint64_t PollStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
       const int32_t PollResult = FEXWasmUserPoll();
+      if (ProfEnabled) {
+        FEXWasmGetThreadFrameProfile().PollNs += FEXWasmMonotonicNs() - PollStartNs;
+      }
       if (PollResult != 0) {
         ERROR_AND_DIE_FMT("Wasm user execution poll failed with status {}", PollResult);
       }
@@ -784,7 +918,14 @@ namespace {
         };
 
 #if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
+        const uint64_t SysStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
         if (FEX::HLE::TryHandleGuiBridgeSyscall(Frame)) {
+          if (ProfEnabled) {
+            auto& Prof = FEXWasmGetThreadFrameProfile();
+            Prof.SysGuiNs += FEXWasmMonotonicNs() - SysStartNs;
+            ++Prof.SysGuiCount;
+            MaybeFlushFrameProfile(Prof, FEXWasmMonotonicNs());
+          }
           auto& RIP = Frame->State.rip;
           if (Is64BitMode) {
             RIP += 2;
@@ -793,9 +934,22 @@ namespace {
           }
         } else {
           InvokeSyscallWithTrace();
+          if (ProfEnabled) {
+            auto& Prof = FEXWasmGetThreadFrameProfile();
+            const uint64_t NowNs = FEXWasmMonotonicNs();
+            ClassifyAndRecordProfileSyscall(Prof, Is64BitMode, SyscallNumber, NowNs - SysStartNs);
+            MaybeFlushFrameProfile(Prof, NowNs);
+          }
         }
 #else
+        const uint64_t SysStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
         InvokeSyscallWithTrace();
+        if (ProfEnabled) {
+          auto& Prof = FEXWasmGetThreadFrameProfile();
+          const uint64_t NowNs = FEXWasmMonotonicNs();
+          ClassifyAndRecordProfileSyscall(Prof, Is64BitMode, SyscallNumber, NowNs - SysStartNs);
+          MaybeFlushFrameProfile(Prof, NowNs);
+        }
 #endif
 
         if (Mode == DispatchMode::Normal && DeferredWasmSignalExit.Active &&
@@ -812,6 +966,12 @@ namespace {
           CTX->SyscallHandler->HandleSyscall(Frame);
         }
       } else if (Reason == static_cast<uint64_t>(WasmExitReason::Continue)) {
+        if (ProfEnabled) {
+          auto& Prof = FEXWasmGetThreadFrameProfile();
+          if ((Prof.DispIters & 63u) == 0) {
+            MaybeFlushFrameProfile(Prof, FEXWasmMonotonicNs());
+          }
+        }
         if (TraceSpin) {
           ++BlocksSinceSyscall;
           if ((BlocksSinceSyscall == 20000 || BlocksSinceSyscall == 200000 ||
@@ -871,6 +1031,9 @@ namespace {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuStateFrame* Frame) {
+  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
+    ++FEXWasmGetThreadFrameProfile().TailSlowCount;
+  }
   // ActiveTailDispatch.Frame is non-null only inside Normal RunDispatchLoop
   // (where Frame, Thread, CTX, Manager, Transport, and CurrentWasmGuestFrame
   // are already validated).

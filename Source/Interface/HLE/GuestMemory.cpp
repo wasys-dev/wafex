@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/FrameProfile.h"
 #include "FEXWasm/GuestMemoryCache.h"
 #if defined(ARCHITECTURE_wasm64)
 #include "FEXWasm/GuestAddressSpace.h"
@@ -131,22 +132,29 @@ namespace {
     ThreadGuestMemoryPageCache.Insert(GuestPage, Info->HostPage, Info->Perms, Frame->WasmAddressSpace->GetIdentity(),
                                       Seq, RequiredPerm);
     if (GuestPage < (uint64_t {1} << 32)) {
-      uint32_t FlatPerms = Info->Perms;
-      if (RequiredPerm == 1 &&
-          __builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0, 0) &&
-          IsTrackedGuestPageClean(GuestPage)) {
-        FlatPerms &= ~uint32_t {2};
-      }
       const size_t PageIdx = static_cast<size_t>(GuestPage >> WasmMemoryPageShift);
-      if ((FlatPerms & WasmGuestAddressSpace::Read) != 0) {
-        if (auto* RP = Frame->WasmAddressSpace->GetFlatReadPagesFast()) {
-          RP[PageIdx].store(Info->HostPage, std::memory_order_release);
+      auto StoreFlatEntries = [&](uint32_t FlatPerms) noexcept {
+        if ((FlatPerms & WasmGuestAddressSpace::Read) != 0) {
+          if (auto* RP = Frame->WasmAddressSpace->GetFlatReadPagesFast()) {
+            RP[PageIdx].store(Info->HostPage, std::memory_order_release);
+          }
         }
-      }
-      if ((FlatPerms & WasmGuestAddressSpace::Write) != 0) {
-        if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
-          WP[PageIdx].store(Info->HostPage, std::memory_order_release);
+        if ((FlatPerms & WasmGuestAddressSpace::Write) != 0) {
+          if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
+            WP[PageIdx].store(Info->HostPage, std::memory_order_release);
+          }
         }
+      };
+      if (__builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0, 0)) {
+        TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
+        uint32_t FlatPerms = Info->Perms;
+        bool IsClean = false;
+        if (IsGuestPageTrackedLocked(GuestPage, &IsClean) && (RequiredPerm == 1 || IsClean)) {
+          FlatPerms &= ~uint32_t {2};
+        }
+        StoreFlatEntries(FlatPerms);
+      } else {
+        StoreFlatEntries(Info->Perms);
       }
     }
   }
@@ -664,6 +672,7 @@ void FEXWasmClearGuestMemoryPageCache() noexcept {
 
 WasmMemoryPageCache* FEXWasmGetThreadGuestMemoryPageCache() noexcept {
 #if defined(ARCHITECTURE_wasm64)
+  ThreadGuestMemoryPageCache.EnsureRegistered();
   return &ThreadGuestMemoryPageCache;
 #else
   return nullptr;
@@ -671,6 +680,9 @@ WasmMemoryPageCache* FEXWasmGetThreadGuestMemoryPageCache() noexcept {
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
+    ++FEXWasmGetThreadFrameProfile().MemSlowLoadCount;
+  }
   RequireFrame(Frame);
   ClearFault(Frame);
   if (__builtin_expect(!IsValidWidth(Width, false), 0)) {
@@ -721,11 +733,17 @@ bool FEXCore::CPU::AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value,
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmMemoryStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
+    ++FEXWasmGetThreadFrameProfile().MemSlowStoreCount;
+  }
   AccessWasmGuestIntegerStore(Address, Value, Frame, Width, true);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryLoadVector(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
                                                                                 uint32_t Width) {
+  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
+    ++FEXWasmGetThreadFrameProfile().MemSlowLoadCount;
+  }
   RequireFrame(Frame);
   ClearFault(Frame);
   if (__builtin_expect(!IsValidWidth(Width, true), 0)) {
@@ -756,6 +774,9 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryLoadVector(
 
 extern "C" FEX_DEFAULT_VISIBILITY void
 FEXWasmMemoryStoreVector(uint64_t Address, WasmGuestMemoryVector Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
+  if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {
+    ++FEXWasmGetThreadFrameProfile().MemSlowStoreCount;
+  }
   RequireFrame(Frame);
   ClearFault(Frame);
   if (__builtin_expect(!IsValidWidth(Width, true), 0)) {

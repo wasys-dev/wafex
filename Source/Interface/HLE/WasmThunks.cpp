@@ -4,6 +4,7 @@
 
 #include "FEXWasm/CallbackABI.h"
 #include "FEXWasm/CallbackPacket.h"
+#include "FEXWasm/FrameProfile.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/ThunkArguments.h"
@@ -176,6 +177,8 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmThunk(FEXCore::Core::CpuStateFrame
 
   Frame->SynchronousFaultData = {};
   Frame->WasmMemoryFaultAddress = 0;
+  const bool ProfEnabled = FEXCore::CPU::FEXWasmFrameProfileEnabled();
+  const uint64_t ThunkStartNs = ProfEnabled ? FEXCore::CPU::FEXWasmMonotonicNs() : 0;
   try {
     if (!FEXCore::CPU::WasmThunkDetail::LookupAndInvoke(*Handler, Args, Hash0, Hash1, Hash2, Hash3)) {
       ERROR_AND_DIE_FMT("Wasm thunk lookup failed");
@@ -184,5 +187,10 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmThunk(FEXCore::Core::CpuStateFrame
     if (!Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
       ERROR_AND_DIE_FMT("Wasm callback packet fault marker had no materialized guest fault");
     }
+  }
+  if (ProfEnabled) {
+    auto& Prof = FEXCore::CPU::FEXWasmGetThreadFrameProfile();
+    Prof.ThunkNs += FEXCore::CPU::FEXWasmMonotonicNs() - ThunkStartNs;
+    ++Prof.ThunkCount;
   }
 }

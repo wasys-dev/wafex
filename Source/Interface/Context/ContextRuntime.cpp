@@ -135,13 +135,15 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       if (const char* Env = std::getenv("FEX_WASM_MAX_INST_PER_BLOCK"); Env && *Env) {
         char* End = nullptr;
         const unsigned long long Parsed = std::strtoull(Env, &End, 10);
-        if (End != Env && *End == '\0' && Parsed >= 1 && Parsed <= 512) {
+        if (End != Env && *End == '\0' && Parsed >= 1 && Parsed <= 65536) {
           return static_cast<uint64_t>(Parsed);
         }
       }
-      return 192;
+      return 0;
     }();
-    MaxInst = std::min(MaxInst, WasmMaxInstructionsPerBlock);
+    if (WasmMaxInstructionsPerBlock != 0) {
+      MaxInst = std::min(MaxInst, WasmMaxInstructionsPerBlock);
+    }
   }
   const bool Is64BitCode = FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, Config.Is64BitMode);
   const uint64_t CacheKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);

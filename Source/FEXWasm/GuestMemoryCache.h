@@ -16,7 +16,7 @@ namespace FEXCore::CPU {
 inline constexpr uint64_t WasmMemoryPageShift = 12;
 inline constexpr uint64_t WasmMemoryPageSize = uint64_t {1} << WasmMemoryPageShift;
 inline constexpr uint64_t WasmMemoryPageMask = WasmMemoryPageSize - 1;
-inline constexpr size_t WasmMemoryPageCacheSize = 4096;
+inline constexpr size_t WasmMemoryPageCacheSize = 16384;
 static_assert((WasmMemoryPageCacheSize & (WasmMemoryPageCacheSize - 1)) == 0,
               "WasmMemoryPageCacheSize must be a power of two");
 
@@ -211,6 +211,51 @@ struct TrackedDirtyRangeGuard {
 inline TrackedDirtyRangeLock GlobalTrackedDirtyRangeLock {};
 inline std::array<TrackedDirtyRangeSlot, MaxTrackedDirtyRanges> GlobalTrackedDirtyRanges {};
 
+struct WasmMemoryPageCache;
+inline constexpr size_t MaxRegisteredPageCaches = 128;
+inline std::array<WasmMemoryPageCache*, MaxRegisteredPageCaches> GlobalRegisteredPageCaches {};
+
+inline void RegisterPageCacheLocked(WasmMemoryPageCache* Cache) noexcept {
+  for (auto*& Slot : GlobalRegisteredPageCaches) {
+    if (Slot == Cache) {
+      return;
+    }
+  }
+  for (auto*& Slot : GlobalRegisteredPageCaches) {
+    if (Slot == nullptr) {
+      Slot = Cache;
+      return;
+    }
+  }
+}
+
+inline void UnregisterPageCacheLocked(WasmMemoryPageCache* Cache) noexcept {
+  for (auto*& Slot : GlobalRegisteredPageCaches) {
+    if (Slot == Cache) {
+      Slot = nullptr;
+      return;
+    }
+  }
+}
+
+inline bool IsGuestPageTrackedLocked(uint64_t GuestPage, bool* OutIsClean = nullptr) noexcept {
+  for (const auto& Slot : GlobalTrackedDirtyRanges) {
+    if (Slot.DirtyPages != nullptr && GuestPage >= Slot.GuestStart && GuestPage < Slot.GuestEnd) {
+      if (OutIsClean != nullptr) {
+        const uint64_t PageIdx = (GuestPage - Slot.GuestStart) >> WasmMemoryPageShift;
+        *OutIsClean = (Slot.DirtyPages[PageIdx].load(std::memory_order_relaxed) == 0);
+      }
+      return true;
+    }
+  }
+  if (OutIsClean != nullptr) {
+    *OutIsClean = false;
+  }
+  return false;
+}
+
+inline void RevokeWriteForPageAllCachesLocked(uint64_t GuestPage) noexcept;
+
 inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
   if (Size == 0 || Size > std::numeric_limits<uint64_t>::max() - GuestBase) {
     return;
@@ -259,8 +304,14 @@ inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
         return;
       }
     }
+    ClearActiveFlatWritePagesRange(GuestStart, GuestEnd);
+    if (NumPages <= WasmMemoryPageCacheSize) {
+      for (uint64_t p = 0; p < NumPages; ++p) {
+        RevokeWriteForPageAllCachesLocked(GuestStart + (p << WasmMemoryPageShift));
+      }
+      return;
+    }
   }
-  ClearActiveFlatWritePagesRange(GuestStart, GuestEnd);
   FEXWasmBumpGuestMemoryEpoch();
 }
 
@@ -353,12 +404,7 @@ inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Si
         const uint8_t Dirty = Slot.DirtyPages[FirstPage + i].load(std::memory_order_acquire);
         OutDirty[static_cast<size_t>(i)] = Dirty;
         if (Dirty != 0) {
-          if (auto* WP = GlobalActiveFlatWritePages.load(std::memory_order_acquire)) {
-            const uint64_t PageIdx = (Slot.GuestStart >> WasmMemoryPageShift) + FirstPage + i;
-            if (PageIdx < (uint64_t {1} << 20)) {
-              WP[PageIdx].store(0, std::memory_order_release);
-            }
-          }
+          RevokeWriteForPageAllCachesLocked(Slot.GuestStart + ((FirstPage + i) << WasmMemoryPageShift));
           Slot.DirtyPages[FirstPage + i].store(0, std::memory_order_release);
           OutAnyDirty = true;
         }
@@ -382,10 +428,52 @@ struct WasmMemoryPageCache {
   uint64_t LocalEpoch {};
   uint64_t BoundIdentity {};
   uint64_t MicroTlbHits {};
+  bool Registered {};
   WasmMemoryPageCacheEntry LastEntry0 {};
   WasmMemoryPageCacheEntry LastEntry1 {};
   WasmMemoryPageCacheEntry LastEntry2 {};
   std::array<WasmMemoryPageCacheEntry, WasmMemoryPageCacheSize> Entries {};
+
+  constexpr WasmMemoryPageCache() noexcept = default;
+
+  ~WasmMemoryPageCache() {
+    if (Registered) {
+      TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
+      UnregisterPageCacheLocked(this);
+      Registered = false;
+    }
+  }
+
+  void EnsureRegistered() noexcept {
+    if (__builtin_expect(!Registered, 0)) {
+      TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
+      if (!Registered) {
+        RegisterPageCacheLocked(this);
+        Registered = true;
+      }
+    }
+  }
+
+  WasmMemoryPageCache(const WasmMemoryPageCache&) = delete;
+  WasmMemoryPageCache& operator=(const WasmMemoryPageCache&) = delete;
+  WasmMemoryPageCache(WasmMemoryPageCache&&) = delete;
+  WasmMemoryPageCache& operator=(WasmMemoryPageCache&&) = delete;
+
+  void RevokeWriteForPage(uint64_t GuestPage) noexcept {
+    auto& Entry = Entries[Index(GuestPage)];
+    if (__atomic_load_n(&Entry.GuestPage, __ATOMIC_RELAXED) == GuestPage) {
+      __atomic_fetch_and(&Entry.Perms, ~uint32_t {2}, __ATOMIC_RELEASE);
+    }
+    if (LastEntry0.GuestPage == GuestPage) {
+      __atomic_fetch_and(&LastEntry0.Perms, ~uint32_t {2}, __ATOMIC_RELEASE);
+    }
+    if (LastEntry1.GuestPage == GuestPage) {
+      __atomic_fetch_and(&LastEntry1.Perms, ~uint32_t {2}, __ATOMIC_RELEASE);
+    }
+    if (LastEntry2.GuestPage == GuestPage) {
+      __atomic_fetch_and(&LastEntry2.Perms, ~uint32_t {2}, __ATOMIC_RELEASE);
+    }
+  }
 
   static constexpr size_t Index(uint64_t GuestPage) noexcept {
     return static_cast<size_t>((GuestPage >> WasmMemoryPageShift) & (WasmMemoryPageCacheSize - 1));
@@ -468,27 +556,50 @@ struct WasmMemoryPageCache {
     if (GuestPage == 0 || (GuestPage & WasmMemoryPageMask) != 0 || HostPage == 0 || Perms == 0 || AddressSpaceIdentity == 0) {
       return;
     }
-    if (RequiredPerm == 1 &&
-        __builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0, 0) &&
-        IsTrackedGuestPageClean(GuestPage)) {
-      Perms &= ~uint32_t {2};
-      if (Perms == 0) {
+    EnsureRegistered();
+    auto CommitEntry = [&](uint32_t FinalPerms) noexcept {
+      Sync(Epoch, AddressSpaceIdentity);
+      const WasmMemoryPageCacheEntry Entry {GuestPage, HostPage, FinalPerms, static_cast<uint32_t>(Epoch)};
+      Entries[Index(GuestPage)] = Entry;
+      if (LastEntry0.GuestPage != GuestPage) {
+        if (LastEntry1.GuestPage == GuestPage) {
+          LastEntry1 = LastEntry0;
+        } else {
+          LastEntry2 = LastEntry1;
+          LastEntry1 = LastEntry0;
+        }
+      }
+      LastEntry0 = Entry;
+    };
+    if (__builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0, 0)) {
+      TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
+      bool IsClean = false;
+      if (IsGuestPageTrackedLocked(GuestPage, &IsClean)) {
+        if (RequiredPerm == 1 || IsClean) {
+          Perms &= ~uint32_t {2};
+          if (Perms == 0) {
+            return;
+          }
+        }
+        CommitEntry(Perms);
         return;
       }
     }
-    Sync(Epoch, AddressSpaceIdentity);
-    const WasmMemoryPageCacheEntry Entry {GuestPage, HostPage, Perms, static_cast<uint32_t>(Epoch)};
-    Entries[Index(GuestPage)] = Entry;
-    if (LastEntry0.GuestPage != GuestPage) {
-      if (LastEntry1.GuestPage == GuestPage) {
-        LastEntry1 = LastEntry0;
-      } else {
-        LastEntry2 = LastEntry1;
-        LastEntry1 = LastEntry0;
-      }
-    }
-    LastEntry0 = Entry;
+    CommitEntry(Perms);
   }
 };
+
+inline void RevokeWriteForPageAllCachesLocked(uint64_t GuestPage) noexcept {
+  if (GuestPage < (uint64_t {1} << 32)) {
+    if (auto* WP = GlobalActiveFlatWritePages.load(std::memory_order_acquire)) {
+      WP[GuestPage >> WasmMemoryPageShift].store(0, std::memory_order_release);
+    }
+  }
+  for (auto* Cache : GlobalRegisteredPageCaches) {
+    if (Cache != nullptr) {
+      Cache->RevokeWriteForPage(GuestPage);
+    }
+  }
+}
 
 } // namespace FEXCore::CPU

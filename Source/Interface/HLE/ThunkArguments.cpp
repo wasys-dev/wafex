@@ -442,7 +442,6 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
           }
         }
         FlushRun();
-        FEXCore::CPU::FEXWasmBumpGuestMemoryEpoch();
         return true;
       }
     }
@@ -481,7 +480,6 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
       }
     }
     FlushRun();
-    FEXCore::CPU::FEXWasmBumpGuestMemoryEpoch();
     return true;
   }
 

@@ -58,8 +58,8 @@ int main() {
   FEXWasmBumpGuestMemoryEpoch();
   assert(Cache.Lookup(GuestPage + 0x20, 16, 2, Id2, GlobalGuestMemoryEpoch.load(), 1) == 0);
 
-  // Verify 4096-entry cache size.
-  static_assert(WasmMemoryPageCacheSize == 4096);
+  // Verify 16384-entry cache size.
+  static_assert(WasmMemoryPageCacheSize == 16384);
 
   // Multi-threaded concurrency stress test: 4 reader threads + 1 writer thread.
   GlobalWasmActiveThreadCount.store(5, std::memory_order_release);
@@ -451,6 +451,46 @@ int main() {
 
     UntrackGuestDirtyRange(Base, 0x2000);
     GlobalActiveFlatWritePages.store(nullptr, std::memory_order_release);
+  }
+
+  // Verify selective dirty-write revocation on registered WasmMemoryPageCache leaves read Perms,
+  // unrelated writable pages, and GlobalGuestMemoryEpoch/GlobalGuestMemorySeq intact.
+  {
+    WasmMemoryPageCache SelectiveCache {};
+    constexpr uint64_t TrackedPage = 0x400000ULL;
+    constexpr uint64_t UnrelatedPage = 0x500000ULL;
+    constexpr uint64_t HostA = 0x10000000ULL;
+    constexpr uint64_t HostB = 0x20000000ULL;
+    constexpr uint64_t AddrId = 99;
+    const uint64_t EpochBefore = GlobalGuestMemoryEpoch.load(std::memory_order_acquire);
+    const uint64_t SeqBefore = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+
+    SelectiveCache.Insert(TrackedPage, HostA, 3, AddrId, SeqBefore, 2);
+    SelectiveCache.Insert(UnrelatedPage, HostB, 3, AddrId, SeqBefore, 2);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostA + 8);
+    assert(SelectiveCache.Lookup(UnrelatedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostB + 8);
+
+    TrackGuestDirtyRange(TrackedPage, 0x1000);
+    assert(GlobalGuestMemoryEpoch.load(std::memory_order_acquire) == EpochBefore);
+    assert(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqBefore);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 1, AddrId, SeqBefore, 1) == HostA + 8);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqBefore, 1) == 0);
+    assert(SelectiveCache.Lookup(UnrelatedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostB + 8);
+
+    SelectiveCache.Insert(TrackedPage, HostA, 3, AddrId, SeqBefore, 2);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostA + 8);
+
+    std::vector<uint8_t> Dirty;
+    bool AnyDirty = false;
+    assert(SnapshotAndClearTrackedDirtyRange(TrackedPage, 0x1000, Dirty, AnyDirty));
+    assert(AnyDirty);
+    assert(GlobalGuestMemoryEpoch.load(std::memory_order_acquire) == EpochBefore);
+    assert(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqBefore);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 1, AddrId, SeqBefore, 1) == HostA + 8);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqBefore, 1) == 0);
+    assert(SelectiveCache.Lookup(UnrelatedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostB + 8);
+
+    UntrackGuestDirtyRange(TrackedPage, 0x1000);
   }
 
   return 0;
