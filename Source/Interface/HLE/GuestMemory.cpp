@@ -130,6 +130,25 @@ namespace {
     }
     ThreadGuestMemoryPageCache.Insert(GuestPage, Info->HostPage, Info->Perms, Frame->WasmAddressSpace->GetIdentity(),
                                       Seq, RequiredPerm);
+    if (GuestPage < (uint64_t {1} << 32)) {
+      uint32_t FlatPerms = Info->Perms;
+      if (RequiredPerm == 1 &&
+          __builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0, 0) &&
+          IsTrackedGuestPageClean(GuestPage)) {
+        FlatPerms &= ~uint32_t {2};
+      }
+      const size_t PageIdx = static_cast<size_t>(GuestPage >> WasmMemoryPageShift);
+      if ((FlatPerms & WasmGuestAddressSpace::Read) != 0) {
+        if (auto* RP = Frame->WasmAddressSpace->GetFlatReadPagesFast()) {
+          RP[PageIdx].store(Info->HostPage, std::memory_order_release);
+        }
+      }
+      if ((FlatPerms & WasmGuestAddressSpace::Write) != 0) {
+        if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
+          WP[PageIdx].store(Info->HostPage, std::memory_order_release);
+        }
+      }
+    }
   }
 #endif
 

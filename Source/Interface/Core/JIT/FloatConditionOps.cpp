@@ -9,7 +9,6 @@
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
   constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
   constexpr uint32_t MXCSRDAZBit = 6;
   constexpr uint32_t MXCSRIEBit = 0;
@@ -236,7 +235,6 @@ namespace {
     // and 0011 (unordered), stored in bits 31..28 of the existing CPUState
     // compatibility field. SSE exception handling runs before this store so
     // an unmasked #XM leaves the prior compare flags intact.
-    Function.LocalGet(WasmStateParameter);
     if (SameOperand) {
       // For x == x: Less=0, C=not-less=1; Unordered=(x != x), Equal=!Unordered.
       EmitScalarFloatValue(Function, WasmScratchLocal0, ElementBytes);
@@ -297,7 +295,8 @@ namespace {
       Function.I64Shl();
       Function.I64Or();
     }
-    Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store FCmp NZCV state");
+    Function.I32WrapI64();
+    Function.LocalSet(WasmNZCVLocal);
   }
 
   void EmitPackedFlagBit(CodeEmitter::FunctionEmitter& Function, uint32_t SourceLocal, uint32_t Bit) {
@@ -310,14 +309,13 @@ namespace {
 
   void EmitAXFlag(LoweringContext& Context) {
     auto& Function = Context.Function;
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load FCmp NZCV state for AXFlag");
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I64ExtendI32U();
     Function.LocalSet(WasmScratchLocal0);
 
     // AXFlag converts the FCMP compatibility word while leaving raw x86 flag
     // locals untouched. The PF predicate is computed before this conversion.
     // N'=0, Z'=Z|V, C'=C&~V, V'=0.
-    Function.LocalGet(WasmStateParameter);
     EmitPackedFlagBit(Function, WasmScratchLocal0, 30);
     EmitPackedFlagBit(Function, WasmScratchLocal0, 28);
     Function.I64Or();
@@ -332,7 +330,8 @@ namespace {
     Function.I64Const(29);
     Function.I64Shl();
     Function.I64Or();
-    Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store AXFlag-compatible state");
+    Function.I32WrapI64();
+    Function.LocalSet(WasmNZCVLocal);
   }
 } // namespace
 

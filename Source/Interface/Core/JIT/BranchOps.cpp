@@ -45,7 +45,6 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
     return;
   }
 
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
   const auto EmitI32BitFromTop = [&](uint32_t Shift, bool Invert = false) {
     Function.I32Const(static_cast<int32_t>(Shift));
     Function.I32ShrU();
@@ -59,7 +58,6 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
     }
   };
 
-  Function.LocalGet(WasmStateParameter);
   switch (Condition) {
   case IR::CondClass::EQ:
   case IR::CondClass::NEQ:
@@ -69,7 +67,7 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
   case IR::CondClass::PL:
   case IR::CondClass::VS:
   case IR::CondClass::VC: {
-    Require(Function.I32Load(NZCVOffset), "Wasm64 could not load NZCV for conditional select");
+    Function.LocalGet(WasmNZCVLocal);
     const uint32_t Shift = (Condition == IR::CondClass::EQ || Condition == IR::CondClass::NEQ) ? 30
                          : (Condition == IR::CondClass::UGE || Condition == IR::CondClass::ULT) ? 29
                          : (Condition == IR::CondClass::MI || Condition == IR::CondClass::PL) ? 31
@@ -82,7 +80,8 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
   default: break;
   }
 
-  Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for conditional select");
+  Function.LocalGet(WasmNZCVLocal);
+  Function.I64ExtendI32U();
   Function.LocalSet(WasmScratchLocal0);
   const auto EmitBitFromTop = [&](uint32_t Shift, bool Invert = false) {
     Function.I64Const(Shift);

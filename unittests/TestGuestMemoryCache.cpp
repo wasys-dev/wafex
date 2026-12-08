@@ -417,6 +417,40 @@ int main() {
     assert(DispatcherSrc.find("WasmFastPathPointersScope") != std::string::npos);
     assert(DispatcherSrc.find("PrevEnterEC") != std::string::npos);
     assert(DispatcherSrc.find("GlobalGuestMemorySeq") != std::string::npos);
+    assert(DispatcherSrc.find("GetOrCreateFlatReadPages") != std::string::npos);
+    assert(DispatcherSrc.find("GetOrCreateFlatWritePages") != std::string::npos);
+
+    const std::string IRCompilerSrc = ReadFileStr(Root + "Source/Interface/Core/JIT/IRCompiler.cpp");
+    assert(IRCompilerSrc.find("WasmNZCVLocal") != std::string::npos);
+    assert(IRCompilerSrc.find("FlatReadPtrOffset") != std::string::npos);
+    assert(IRCompilerSrc.find("FlatWritePtrOffset") != std::string::npos);
+  }
+
+  // Verify 32-bit FlatWritePages dirty-range clearing on TrackGuestDirtyRange and SnapshotAndClearTrackedDirtyRange.
+  {
+    auto FlatWP = std::make_unique<std::atomic<uint64_t>[]>(1u << 20);
+    constexpr uint64_t Base = 0x200000ULL;
+    const size_t Page0 = static_cast<size_t>(Base >> 12);
+    const size_t Page1 = Page0 + 1;
+    FlatWP[Page0].store(0xABCD0000ULL, std::memory_order_relaxed);
+    FlatWP[Page1].store(0xABCE0000ULL, std::memory_order_relaxed);
+    GlobalActiveFlatWritePages.store(FlatWP.get(), std::memory_order_release);
+
+    TrackGuestDirtyRange(Base, 0x2000);
+    assert(FlatWP[Page0].load(std::memory_order_acquire) == 0);
+    assert(FlatWP[Page1].load(std::memory_order_acquire) == 0);
+
+    FlatWP[Page0].store(0xABCD0000ULL, std::memory_order_relaxed);
+    FlatWP[Page1].store(0xABCE0000ULL, std::memory_order_relaxed);
+    std::vector<uint8_t> Dirty;
+    bool AnyDirty = false;
+    assert(SnapshotAndClearTrackedDirtyRange(Base, 0x1000, Dirty, AnyDirty));
+    assert(AnyDirty);
+    assert(FlatWP[Page0].load(std::memory_order_acquire) == 0);
+    assert(FlatWP[Page1].load(std::memory_order_acquire) == 0xABCE0000ULL);
+
+    UntrackGuestDirtyRange(Base, 0x2000);
+    GlobalActiveFlatWritePages.store(nullptr, std::memory_order_release);
   }
 
   return 0;

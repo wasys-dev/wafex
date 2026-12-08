@@ -168,6 +168,7 @@ namespace Wasm64 {
   constexpr uint32_t WasmMemFastValLocal = WasmMemFastAddrLocal + 1;
   constexpr uint32_t WasmMemFastPtrLocal = WasmMemFastAddrLocal + 2;
   constexpr uint32_t WasmMemFastVecLocal = WasmMemFastAddrLocal + 3;
+  constexpr uint32_t WasmNZCVLocal = WasmMemFastAddrLocal + 4;
 
 
   uint32_t LocalForRegister(IR::PhysicalRegister Register);
@@ -199,10 +200,11 @@ namespace Wasm64 {
     uint32_t GPRMask = 0;
     bool PF = false;
     bool AF = false;
+    bool NZCV = false;
     uint32_t XMMMask = 0;
 
     static constexpr GuestRegisterMask All() {
-      return {0xFFFFu, true, true, 0xFFFFu};
+      return {0xFFFFu, true, true, true, 0xFFFFu};
     }
   };
 

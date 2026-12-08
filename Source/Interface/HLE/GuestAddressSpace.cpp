@@ -217,6 +217,68 @@ WasmGuestAddressSpace::WasmGuestAddressSpace()
   , SharedFileBacking {std::make_shared<WasmGuestSharedFileBacking>()}
   , State {std::make_shared<Snapshot>()} {}
 
+WasmGuestAddressSpace::~WasmGuestAddressSpace() {
+  auto* RP = FlatReadPages.exchange(nullptr, std::memory_order_acq_rel);
+  auto* WP = FlatWritePages.exchange(nullptr, std::memory_order_acq_rel);
+  if (WP != nullptr) {
+    auto* Expected = WP;
+    GlobalActiveFlatWritePages.compare_exchange_strong(Expected, nullptr, std::memory_order_acq_rel, std::memory_order_relaxed);
+  }
+  delete[] RP;
+  delete[] WP;
+}
+
+namespace {
+std::atomic<uint64_t>* GetOrCreateFlatPageTable(std::atomic<std::atomic<uint64_t>*>& Slot, size_t Count) noexcept {
+  if (auto* Existing = Slot.load(std::memory_order_acquire)) {
+    return Existing;
+  }
+  auto* Allocated = new (std::nothrow) std::atomic<uint64_t>[Count] {};
+  if (Allocated == nullptr) {
+    return nullptr;
+  }
+  std::atomic<uint64_t>* Expected = nullptr;
+  if (Slot.compare_exchange_strong(Expected, Allocated, std::memory_order_release, std::memory_order_acquire)) {
+    return Allocated;
+  }
+  delete[] Allocated;
+  return Expected;
+}
+} // namespace
+
+std::atomic<uint64_t>* WasmGuestAddressSpace::GetOrCreateFlatReadPages() const noexcept {
+  return GetOrCreateFlatPageTable(FlatReadPages, Flat32PageCount);
+}
+
+std::atomic<uint64_t>* WasmGuestAddressSpace::GetOrCreateFlatWritePages() const noexcept {
+  return GetOrCreateFlatPageTable(FlatWritePages, Flat32PageCount);
+}
+
+void WasmGuestAddressSpace::InvalidateFlat32RangeLocked(uint64_t Base, uint64_t End) noexcept {
+  constexpr uint64_t Flat32Limit = uint64_t {1} << 32;
+  if (Base >= Flat32Limit || End <= Base) {
+    return;
+  }
+  auto* RP = FlatReadPages.load(std::memory_order_acquire);
+  auto* WP = FlatWritePages.load(std::memory_order_acquire);
+  if (RP == nullptr && WP == nullptr) {
+    return;
+  }
+  const uint64_t ClampedEnd = std::min(End, Flat32Limit);
+  const size_t First = static_cast<size_t>(Base >> WasmMemoryPageShift);
+  const size_t Last = static_cast<size_t>(std::min<uint64_t>((ClampedEnd + WasmMemoryPageMask) >> WasmMemoryPageShift, Flat32PageCount));
+  if (RP != nullptr) {
+    for (size_t p = First; p < Last; ++p) {
+      RP[p].store(0, std::memory_order_relaxed);
+    }
+  }
+  if (WP != nullptr) {
+    for (size_t p = First; p < Last; ++p) {
+      WP[p].store(0, std::memory_order_relaxed);
+    }
+  }
+}
+
 WasmGuestSharedFileBacking& WasmGuestAddressSpace::GetSharedFileBacking() noexcept {
   return *SharedFileBacking;
 }
@@ -529,7 +591,7 @@ void WasmGuestAddressSpace::RebuildSharedFileMappings(Snapshot& State) {
 }
 
 template<typename Mutator>
-int WasmGuestAddressSpace::Mutate(Mutator&& Mutation) noexcept {
+int WasmGuestAddressSpace::Mutate(Mutator&& Mutation, uint64_t InvalidateBase, uint64_t InvalidateEnd) noexcept {
   try {
     for (;;) {
       std::shared_ptr<const Snapshot> Previous;
@@ -553,6 +615,7 @@ int WasmGuestAddressSpace::Mutate(Mutator&& Mutation) noexcept {
           continue;
         }
         WasmGuestMemorySeqWriteScope SeqScope;
+        InvalidateFlat32RangeLocked(InvalidateBase, InvalidateEnd);
         Retired = std::move(State);
         State = std::move(Published);
         PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);
@@ -592,7 +655,7 @@ int WasmGuestAddressSpace::MapBacking(uint64_t GuestBase, uint64_t HostBase, uin
   return Mutate([=](Snapshot& Updated) {
     return MapSnapshot(Updated, GuestBase, End, HostBase, Protection, MaximumProtection, Replace, BackingOwner, false, Shared, {}, 0, {}, 0,
                        {}, false, SharedAnonymousSource, SharedAnonymousOffset, false, false, {}, false);
-  });
+  }, GuestBase, End);
 }
 
 int WasmGuestAddressSpace::Unmap(uint64_t Base, uint64_t Length) noexcept {
@@ -601,7 +664,7 @@ int WasmGuestAddressSpace::Unmap(uint64_t Base, uint64_t Length) noexcept {
     return -EINVAL;
   }
 
-  return Mutate([=](Snapshot& Updated) { return UnmapSnapshot(Updated, Base, End); });
+  return Mutate([=](Snapshot& Updated) { return UnmapSnapshot(Updated, Base, End); }, Base, End);
 }
 
 int WasmGuestAddressSpace::Protect(uint64_t Base, uint64_t Length, uint32_t Protection) noexcept {
@@ -610,7 +673,7 @@ int WasmGuestAddressSpace::Protect(uint64_t Base, uint64_t Length, uint32_t Prot
     return -EINVAL;
   }
 
-  return Mutate([=](Snapshot& Updated) { return ProtectSnapshot(Updated, Base, End, Protection); });
+  return Mutate([=](Snapshot& Updated) { return ProtectSnapshot(Updated, Base, End, Protection); }, Base, End);
 }
 
 int WasmGuestAddressSpace::SetWipeOnFork(uint64_t Base, uint64_t Length, bool Wipe) noexcept {
@@ -1497,6 +1560,7 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
   Prepared.Owner = nullptr;
   Prepared.OwnerIdentity = 0;
   WasmGuestMemorySeqWriteScope SeqScope;
+  InvalidateFlat32RangeLocked(0, uint64_t {1} << 32);
   RetiredSnapshot = std::move(State);
   State = std::move(Published);
   PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);

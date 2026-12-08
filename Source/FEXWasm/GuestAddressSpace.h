@@ -153,8 +153,10 @@ public:
     std::shared_ptr<PreparedGrowthStorage> GrowthStorage;
   };
 
+  static constexpr size_t Flat32PageCount = size_t {1} << 20;
+
   WasmGuestAddressSpace();
-  ~WasmGuestAddressSpace() = default;
+  ~WasmGuestAddressSpace();
 
   WasmGuestAddressSpace(const WasmGuestAddressSpace&) = delete;
   WasmGuestAddressSpace& operator=(const WasmGuestAddressSpace&) = delete;
@@ -309,6 +311,16 @@ public:
   std::optional<FastPathPageInfo> TryGetFastPathPageLocked(uint64_t GuestPage, const WasmGuestMemoryGuard& Guard) const noexcept;
   std::optional<FastPathPageInfo> TryGetFastPathPageLocked(uint64_t GuestPage, const WasmGuestMemoryReadGuard& Guard) const noexcept;
 
+  std::atomic<uint64_t>* GetOrCreateFlatReadPages() const noexcept;
+  std::atomic<uint64_t>* GetOrCreateFlatWritePages() const noexcept;
+  [[nodiscard]] std::atomic<uint64_t>* GetFlatReadPagesFast() const noexcept {
+    return FlatReadPages.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] std::atomic<uint64_t>* GetFlatWritePagesFast() const noexcept {
+    return FlatWritePages.load(std::memory_order_acquire);
+  }
+  void InvalidateFlat32RangeLocked(uint64_t Base, uint64_t End) noexcept;
+
   [[nodiscard]] uint64_t GetLastMappingCacheHits() const noexcept;
 
 private:
@@ -366,7 +378,7 @@ private:
   std::optional<FastPathPageInfo> TryGetFastPathPageLockedInternal(uint64_t GuestPage) const noexcept;
 
   template<typename Mutator>
-  int Mutate(Mutator&& Mutation) noexcept;
+  int Mutate(Mutator&& Mutation, uint64_t InvalidateBase = 0, uint64_t InvalidateEnd = uint64_t {1} << 32) noexcept;
 
   int PrepareCurrentOverlaysInternal(std::span<const Mapping> Overlays, bool EnablePermissions,
                                      PreparedMappings& Prepared, bool FileGrowth, uint64_t Device, uint64_t Inode,
@@ -382,5 +394,7 @@ private:
   std::atomic<bool> HasSharedFileMappingsMirror {false};
   std::atomic<bool> HasWritableAuxiliaryBackingsMirror {false};
   std::atomic<uint64_t> DirtySharedFileChunkCount {0};
+  mutable std::atomic<std::atomic<uint64_t>*> FlatReadPages {nullptr};
+  mutable std::atomic<std::atomic<uint64_t>*> FlatWritePages {nullptr};
 };
 } // namespace FEXCore::CPU

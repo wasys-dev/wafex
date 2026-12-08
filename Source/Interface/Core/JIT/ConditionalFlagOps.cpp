@@ -41,8 +41,6 @@ void EmitConditionalFlags(LoweringContext& Context, IR::Ref CodeNode, const IR::
     FalseNZCV = Op->FalseNZCV;
   }
 
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-
   // Consume the old packed flags before either branch writes the new state.
   EmitNZCVCondition(Context.Function, Condition);
   Context.Function.If();
@@ -56,14 +54,13 @@ void EmitConditionalFlags(LoweringContext& Context, IR::Ref CodeNode, const IR::
     EmitMaskedOperand(Context, Src2, Width, RightLocal);
   }
 
-  Context.Function.LocalGet(WasmStateParameter);
   EmitAddSubNZCV(Context.Function, Width, Subtract, WasmScratchLocal0, RightLocal, WasmArithmeticResultLocal);
-  Require(Context.Function.I64Store32(NZCVOffset), "Wasm64 could not store conditional arithmetic NZCV");
+  Context.Function.I32WrapI64();
+  Context.Function.LocalSet(WasmNZCVLocal);
 
   Context.Function.Else();
-  Context.Function.LocalGet(WasmStateParameter);
-  Context.Function.I64Const(static_cast<int64_t>(static_cast<uint32_t>(FalseNZCV & 0xF) << 28));
-  Require(Context.Function.I64Store32(NZCVOffset), "Wasm64 could not store fallback conditional NZCV");
+  Context.Function.I32Const(static_cast<int32_t>(static_cast<uint32_t>(FalseNZCV & 0xF) << 28));
+  Context.Function.LocalSet(WasmNZCVLocal);
   Context.Function.End();
 }
 } // namespace FEXCore::CPU::Wasm64

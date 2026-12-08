@@ -15,8 +15,6 @@ constexpr uint32_t PackedNZMask = PackedNMask | PackedZMask;
 constexpr uint32_t PackedVBit = 28;
 constexpr uint32_t PackedCBit = 29;
 
-constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-
 uint32_t RequireFlagWidth(IR::OpSize Size, const char* Operation) {
   switch (Size) {
   case IR::OpSize::i8Bit: return 8;
@@ -202,14 +200,13 @@ void EmitVariableShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR
     Context.Function.If();
   }
 
-  Context.Function.LocalGet(WasmStateParameter);
   EmitShiftFlagsNZ(Context.Function, Width);
   EmitShiftFlagsCarry(Context.Function, Width, Op->Shift, Op->InvertCF, ConstCount);
   Context.Function.I64Or();
   if (Op->Shift == IR::ShiftType::ASR) {
     // Native ASR flag lowering does not write OF.
-    Context.Function.LocalGet(WasmStateParameter);
-    Require(Context.Function.I64Load32U(NZCVOffset), "Wasm64 could not load packed NZCV for ShiftFlags");
+    Context.Function.LocalGet(WasmNZCVLocal);
+    Context.Function.I64ExtendI32U();
     Context.Function.I64Const(PackedVMask);
     Context.Function.I64And();
     Context.Function.I64Or();
@@ -217,7 +214,8 @@ void EmitVariableShiftFlags(LoweringContext& Context, IR::Ref CodeNode, const IR
     EmitShiftFlagsOverflow(Context.Function, Width);
     Context.Function.I64Or();
   }
-  Require(Context.Function.I64Store32(NZCVOffset), "Wasm64 could not store packed NZCV for ShiftFlags");
+  Context.Function.I32WrapI64();
+  Context.Function.LocalSet(WasmNZCVLocal);
   if (!ConstCount) {
     Context.Function.End();
   }
@@ -245,9 +243,8 @@ void EmitRotateFlags(LoweringContext& Context, IR::Ref CodeNode) {
     Context.Function.I32WrapI64();
     Context.Function.If();
   }
-  Context.Function.LocalGet(WasmStateParameter);
-  Context.Function.LocalGet(WasmStateParameter);
-  Require(Context.Function.I64Load32U(NZCVOffset), "Wasm64 could not load packed NZCV for RotateFlags");
+  Context.Function.LocalGet(WasmNZCVLocal);
+  Context.Function.I64ExtendI32U();
   Context.Function.I64Const(PackedNZMask);
   Context.Function.I64And();
 
@@ -274,7 +271,8 @@ void EmitRotateFlags(LoweringContext& Context, IR::Ref CodeNode) {
   Context.Function.I64Xor();
   EmitExtractBitToPackedFlag(Context.Function, 0, PackedVBit);
   Context.Function.I64Or();
-  Require(Context.Function.I64Store32(NZCVOffset), "Wasm64 could not store packed NZCV for RotateFlags");
+  Context.Function.I32WrapI64();
+  Context.Function.LocalSet(WasmNZCVLocal);
   if (!ConstCount) {
     Context.Function.End();
   }

@@ -422,6 +422,8 @@ namespace {
         uint64_t PrevMonoBackpatcherWrite {0};
         uint64_t PrevThreadPauseHandlerSpillSRA {0};
         uint64_t PrevDispatcherLoopTopFillSRA {0};
+        uint64_t PrevThreadStopHandlerSpillSRA {0};
+        uint64_t PrevThreadDispatchSyscallHandler {0};
         WasmFastPathPointersScope(Core::CpuStateFrame* F, DispatchMode Mode, bool SingleStep, bool ProcessIs64Bit) noexcept
           : Frame(F)
           , PrevEnterEC(F->Pointers.DispatcherLoopTopEnterEC)
@@ -432,7 +434,9 @@ namespace {
           , PrevL2Pointer(F->Pointers.L2Pointer)
           , PrevMonoBackpatcherWrite(F->Pointers.MonoBackpatcherWrite)
           , PrevThreadPauseHandlerSpillSRA(F->Pointers.ThreadPauseHandlerSpillSRA)
-          , PrevDispatcherLoopTopFillSRA(F->Pointers.DispatcherLoopTopFillSRA) {
+          , PrevDispatcherLoopTopFillSRA(F->Pointers.DispatcherLoopTopFillSRA)
+          , PrevThreadStopHandlerSpillSRA(F->Pointers.ThreadStopHandlerSpillSRA)
+          , PrevThreadDispatchSyscallHandler(F->Pointers.ThreadDispatchSyscallHandler) {
 #if defined(ARCHITECTURE_wasm64)
           if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->PermissionsEnabledFast()) {
             if (auto* PageCache = FEXWasmGetThreadGuestMemoryPageCache()) {
@@ -446,6 +450,19 @@ namespace {
               Frame->Pointers.ExitFunctionEC = reinterpret_cast<uint64_t>(&GlobalWasmActiveThreadCount);
               Frame->Pointers.DispatcherLoopTop = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.ReaderStripes[StripeIdx].Readers);
               Frame->Pointers.ExitFunctionLinker = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.WriterState);
+            }
+            const bool EnableFlat32 = !ProcessIs64Bit || !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true);
+            if (EnableFlat32) {
+              auto* ReadPages = Frame->WasmAddressSpace->GetOrCreateFlatReadPages();
+              auto* WritePages = Frame->WasmAddressSpace->GetOrCreateFlatWritePages();
+              if (WritePages != nullptr) {
+                GlobalActiveFlatWritePages.store(WritePages, std::memory_order_release);
+              }
+              Frame->Pointers.ThreadStopHandlerSpillSRA = reinterpret_cast<uint64_t>(ReadPages);
+              Frame->Pointers.ThreadDispatchSyscallHandler = reinterpret_cast<uint64_t>(WritePages);
+            } else {
+              Frame->Pointers.ThreadStopHandlerSpillSRA = 0;
+              Frame->Pointers.ThreadDispatchSyscallHandler = 0;
             }
           }
 #endif
@@ -477,6 +494,8 @@ namespace {
           Frame->Pointers.MonoBackpatcherWrite = PrevMonoBackpatcherWrite;
           Frame->Pointers.ThreadPauseHandlerSpillSRA = PrevThreadPauseHandlerSpillSRA;
           Frame->Pointers.DispatcherLoopTopFillSRA = PrevDispatcherLoopTopFillSRA;
+          Frame->Pointers.ThreadStopHandlerSpillSRA = PrevThreadStopHandlerSpillSRA;
+          Frame->Pointers.ThreadDispatchSyscallHandler = PrevThreadDispatchSyscallHandler;
         }
         WasmFastPathPointersScope(const WasmFastPathPointersScope&) = delete;
         WasmFastPathPointersScope& operator=(const WasmFastPathPointersScope&) = delete;

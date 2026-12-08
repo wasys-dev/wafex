@@ -166,11 +166,10 @@ void LoweringContext::Op_StoreFlag(IR::Ref CodeNode, const IR::IROp_Header* IROp
 }
 
 void LoweringContext::Op_LoadConditionFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
   (void)RequireIntegerBitWidth(IROp->Size);
   Require(IROp->Size == IR::OpSize::i32Bit, "Wasm64 LoadNZCV must produce an i32 value");
-  Function.LocalGet(WasmStateParameter);
-  Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load packed NZCV state");
+  Function.LocalGet(WasmNZCVLocal);
+  Function.I64ExtendI32U();
   Function.I64Const(0xf000'0000);
   Function.I64And();
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
@@ -178,13 +177,12 @@ void LoweringContext::Op_LoadConditionFlags(IR::Ref CodeNode, const IR::IROp_Hea
 }
 
 void LoweringContext::Op_StoreConditionFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
   const auto* Store = IR.GetOp<IR::IROp_StoreNZCV>(CodeNode);
-  Function.LocalGet(WasmStateParameter);
   EmitValue(Function, IR, Store->Value, GuestEntry);
   Function.I64Const(0xf000'0000);
   Function.I64And();
-  Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store packed NZCV state");
+  Function.I32WrapI64();
+  Function.LocalSet(WasmNZCVLocal);
   return;
 }
 
@@ -556,11 +554,8 @@ void LoweringContext::Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IR
 
   // The helper leaves packed flags on the stack and preserves both input
   // locals. Src2 is dead after this op, so use its local to stage flags.
-  Function.LocalSet(WasmScratchLocal1);
-  Function.LocalGet(WasmStateParameter);
-  Function.LocalGet(WasmScratchLocal1);
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-  Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store packed add/sub NZCV state");
+  Function.I32WrapI64();
+  Function.LocalSet(WasmNZCVLocal);
   if (HasResult) {
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));

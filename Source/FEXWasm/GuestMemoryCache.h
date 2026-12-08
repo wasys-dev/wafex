@@ -24,6 +24,23 @@ inline std::atomic<uint64_t> GlobalGuestMemoryEpoch {1};
 inline std::atomic<uint64_t> GlobalGuestMemorySeq {2};
 inline std::atomic<uint32_t> GlobalWasmActiveThreadCount {0};
 inline std::atomic<uint32_t> ActiveTrackedDirtyRangeCount {0};
+inline std::atomic<std::atomic<uint64_t>*> GlobalActiveFlatWritePages {nullptr};
+
+inline void ClearActiveFlatWritePagesRange(uint64_t GuestStart, uint64_t GuestEnd) noexcept {
+  constexpr uint64_t Flat32Limit = uint64_t {1} << 32;
+  if (GuestStart >= Flat32Limit || GuestEnd <= GuestStart) {
+    return;
+  }
+  auto* WP = GlobalActiveFlatWritePages.load(std::memory_order_acquire);
+  if (WP == nullptr) {
+    return;
+  }
+  const uint64_t First = GuestStart >> WasmMemoryPageShift;
+  const uint64_t Last = std::min<uint64_t>(GuestEnd, Flat32Limit) >> WasmMemoryPageShift;
+  for (uint64_t p = First; p < Last; ++p) {
+    WP[p].store(0, std::memory_order_release);
+  }
+}
 
 struct WasmGuestMemoryRWSpinLock {
   static constexpr uint32_t WriterActiveBit = 1u << 31;
@@ -243,6 +260,7 @@ inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
       }
     }
   }
+  ClearActiveFlatWritePagesRange(GuestStart, GuestEnd);
   FEXWasmBumpGuestMemoryEpoch();
 }
 
@@ -335,6 +353,12 @@ inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Si
         const uint8_t Dirty = Slot.DirtyPages[FirstPage + i].load(std::memory_order_acquire);
         OutDirty[static_cast<size_t>(i)] = Dirty;
         if (Dirty != 0) {
+          if (auto* WP = GlobalActiveFlatWritePages.load(std::memory_order_acquire)) {
+            const uint64_t PageIdx = (Slot.GuestStart >> WasmMemoryPageShift) + FirstPage + i;
+            if (PageIdx < (uint64_t {1} << 20)) {
+              WP[PageIdx].store(0, std::memory_order_release);
+            }
+          }
           Slot.DirtyPages[FirstPage + i].store(0, std::memory_order_release);
           OutAnyDirty = true;
         }

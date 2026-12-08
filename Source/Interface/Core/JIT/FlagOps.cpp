@@ -6,11 +6,9 @@
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-
   void EmitFrameCarry(CodeEmitter::FunctionEmitter& Function) {
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load packed NZCV for carry arithmetic");
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I64ExtendI32U();
     Function.I64Const(1u << 29);
     Function.I64And();
     Function.I64Const(29);
@@ -150,17 +148,16 @@ void EmitCmpPairZ(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Hea
   Context.Function.I64And();
   Context.Function.LocalSet(WasmScratchLocal0);
 
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-  Context.Function.LocalGet(WasmStateParameter);
-  Context.Function.LocalGet(WasmStateParameter);
-  Require(Context.Function.I64Load32U(NZCVOffset), "Wasm64 could not load packed NZCV for CmpPairZ");
+  Context.Function.LocalGet(WasmNZCVLocal);
+  Context.Function.I64ExtendI32U();
   Context.Function.I64Const(0xbfff'ffff);
   Context.Function.I64And();
   Context.Function.LocalGet(WasmScratchLocal0);
   Context.Function.I64Const(30);
   Context.Function.I64Shl();
   Context.Function.I64Or();
-  Require(Context.Function.I64Store32(NZCVOffset), "Wasm64 could not store packed NZCV for CmpPairZ");
+  Context.Function.I32WrapI64();
+  Context.Function.LocalSet(WasmNZCVLocal);
 }
 
 void LoweringContext::Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -213,12 +210,8 @@ void LoweringContext::Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* I
   Function.I64Const(30);
   Function.I64Shl();
   Function.I64Or();
-  Function.LocalSet(WasmScratchLocal2);
-
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-  Function.LocalGet(WasmStateParameter);
-  Function.LocalGet(WasmScratchLocal2);
-  Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store packed NZCV for AndWithFlags");
+  Function.I32WrapI64();
+  Function.LocalSet(WasmNZCVLocal);
 
   Function.LocalGet(WasmArithmeticResultLocal);
   const IR::PhysicalRegister Destination(CodeNode);
@@ -228,14 +221,10 @@ void LoweringContext::Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* I
 
 void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   if (IROp->Op == IR::IROps::OP_CARRYINVERT) {
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for CarryInvert");
-    Function.I64Const(1u << 29);
-    Function.I64Xor();
-    Function.LocalSet(WasmArithmeticResultLocal);
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store NZCV for CarryInvert");
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(static_cast<int32_t>(1u << 29));
+    Function.I32Xor();
+    Function.LocalSet(WasmNZCVLocal);
     return;
   }
 
@@ -366,10 +355,8 @@ void LoweringContext::Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header
   if (WriteNZCV) {
     EmitPackedCarryArithmeticFlags(Function, Width, Subtract, ZeroRight, WasmScratchLocal0, WasmScratchLocal1, WasmScratchLocal2,
                                    WasmArithmeticResultLocal);
-    Function.LocalSet(WasmScratchLocal2);
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmScratchLocal2);
-    Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store carry arithmetic NZCV");
+    Function.I32WrapI64();
+    Function.LocalSet(WasmNZCVLocal);
   }
 
   if (HasResult) {
@@ -406,8 +393,6 @@ void LoweringContext::Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp
     Src2 = Op->Src2;
   }
 
-  Function.LocalGet(WasmStateParameter);
-
   EmitValue(Function, IR, Src1, GuestEntry);
   EmitValue(Function, IR, Src2, GuestEntry);
   Function.I64And();
@@ -442,7 +427,8 @@ void LoweringContext::Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp
     Function.I64Shl();
   }
 
-  Require(Function.I64Store32(NZCVOffset), "Wasm64 could not store TestNZ/TestZ NZCV");
+  Function.I32WrapI64();
+  Function.LocalSet(WasmNZCVLocal);
   return;
 }
 

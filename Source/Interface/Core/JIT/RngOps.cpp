@@ -39,14 +39,13 @@ void EmitRandom(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Heade
 
   // RDRAND sets only the Z bit in packed NZCV. The x86 dispatcher consumes
   // that bit to derive CF, then handles PF/AF separately.
-  constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
-  Context.Function.LocalGet(WasmStateParameter);
   Context.Function.LocalGet(WasmSystemVectorLocal);
   Require(Context.Function.I64x2ExtractLane(1), "Wasm64 could not extract RDRAND validity lane");
   Context.Function.I64Eqz();
   Context.Function.I64ExtendI32U();
   Context.Function.I64Const(30);
   Context.Function.I64Shl();
-  Require(Context.Function.I64Store32(NZCVOffset), "Wasm64 could not store RDRAND validity in packed NZCV");
+  Context.Function.I32WrapI64();
+  Context.Function.LocalSet(WasmNZCVLocal);
 }
 } // namespace FEXCore::CPU::Wasm64
