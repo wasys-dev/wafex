@@ -4631,6 +4631,7 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
                     time.sleep(0.25)
             if browser is None:
                 raise RuntimeError("Timed out connecting to Chrome over CDP")
+            print(f"CHROME_CDP_PORT: {cdp_port}", flush=True)
             print("CHROME_VERSION:", browser.version, flush=True)
             ctx = (
                 browser.contexts[0]
