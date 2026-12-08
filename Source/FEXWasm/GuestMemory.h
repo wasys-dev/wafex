@@ -37,6 +37,7 @@ public:
 // Validate a guest write, optionally committing its bytes. False records the
 // ordinary write fault. Validation and a requested write share one guard.
 bool AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, bool Write);
+void MarkFrameDirtyRange(Core::CpuStateFrame* Frame, uint64_t Address, uint64_t Size) noexcept;
 void FEXWasmClearGuestMemoryPageCache() noexcept;
 WasmMemoryPageCache* FEXWasmGetThreadGuestMemoryPageCache() noexcept;
 } // namespace FEXCore::CPU

@@ -173,7 +173,6 @@ bool CopyToGuest(uint64_t GuestAddress, const void* Local, std::size_t Size) noe
     return false;
   }
   if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Local, Size) == 0) {
-    FEXCore::CPU::MarkGuestDirtyRange(GuestAddress, Size);
     return true;
   }
 
@@ -276,18 +275,46 @@ FEXWasmValidateThunkResultRange(uint64_t GuestBase, std::size_t ResultOffset, st
 
 extern "C" FEX_DEFAULT_VISIBILITY void
 FEXWasmTrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
-  FEXCore::CPU::TrackGuestDirtyRange(GuestBase, Size);
+  auto* AddressSpace = GetFrame()->WasmAddressSpace;
+  const uint64_t Identity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
+  FEXCore::CPU::TrackGuestDirtyRange(GuestBase, Size, Identity, [AddressSpace]() noexcept {
+    return AddressSpace != nullptr ? AddressSpace->GetFlatWritePagesFast() : nullptr;
+  });
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void
 FEXWasmUntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
-  FEXCore::CPU::UntrackGuestDirtyRange(GuestBase, Size);
+  auto* AddressSpace = GetFrame()->WasmAddressSpace;
+  const uint64_t Identity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
+  FEXCore::CPU::UntrackGuestDirtyRange(GuestBase, Size, Identity);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void
 FEXWasmMarkGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
-  FEXCore::CPU::MarkGuestDirtyRange(GuestBase, Size);
+  auto* AddressSpace = GetFrame()->WasmAddressSpace;
+  const uint64_t Identity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
+  FEXCore::CPU::MarkGuestDirtyRange(GuestBase, Size, Identity);
 }
+
+namespace {
+struct TrackedDirtySnapshotRollback final {
+  uint64_t GuestAddress;
+  uint64_t Size;
+  uint64_t AddressSpaceIdentity;
+  const std::vector<uint8_t>& DirtyPages;
+  bool Armed {true};
+
+  ~TrackedDirtySnapshotRollback() {
+    if (Armed) {
+      FEXCore::CPU::RestoreTrackedDirtyRange(GuestAddress, Size, AddressSpaceIdentity, DirtyPages);
+    }
+  }
+
+  void Commit() noexcept {
+    Armed = false;
+  }
+};
+} // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY bool
 FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::size_t Size,
@@ -335,10 +362,14 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
 
   std::vector<uint8_t> TrackedDirtyPages;
   bool TrackedAnyDirty = false;
-  if (FEXCore::CPU::SnapshotAndClearTrackedDirtyRange(GuestAddress, Size64, TrackedDirtyPages, TrackedAnyDirty)) {
+  WasmGuestAddressSpace* AddressSpace = Frame->WasmAddressSpace;
+  const uint64_t AddressSpaceIdentity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
+  if (FEXCore::CPU::SnapshotAndClearTrackedDirtyRange(
+        GuestAddress, Size64, AddressSpaceIdentity, TrackedDirtyPages, TrackedAnyDirty)) {
     if (!TrackedAnyDirty) {
       return true;
     }
+    TrackedDirtySnapshotRollback Rollback {GuestAddress, Size64, AddressSpaceIdentity, TrackedDirtyPages};
 
     const uint64_t AlignedBase = GuestAddress & ~FEXCore::CPU::WasmMemoryPageMask;
     auto IsSliceDirty = [&](uint64_t SliceStart, std::size_t SliceLen) noexcept -> bool {
@@ -442,6 +473,7 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
           }
         }
         FlushRun();
+        Rollback.Commit();
         return true;
       }
     }
@@ -480,6 +512,7 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
       }
     }
     FlushRun();
+    Rollback.Commit();
     return true;
   }
 

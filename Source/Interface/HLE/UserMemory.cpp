@@ -252,6 +252,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
           return EFAULT;
         }
         std::memcpy(Dest, Src, Size);
+        FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress, Size);
         return 0;
       }
       if (!RequiresWriteTracking) {
@@ -271,6 +272,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
           std::memcpy(Backing, HostSource + Copied, SpanSize);
           Copied += Translation.Length;
         }
+        FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress, Size);
         return 0;
       }
     }
@@ -328,6 +330,9 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
             }
           } else if (IsWrite && Translation.AuxiliaryReadBacking) {
             const auto SourceSpan = std::as_bytes(std::span<const uint8_t> {HostSource + Copied, SpanSize});
+            // The backing write may fail after a partial commit. Mark while
+            // the writer guard is held so snapshots cannot consume it early.
+            FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress + Copied, SpanSize);
             if (Translation.AuxiliaryReadBacking->Write(Translation.HostAddress, SourceSpan) != 0) {
               return EFAULT;
             }
@@ -335,6 +340,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
             auto* Backing = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
             std::memcpy(Backing, HostSource + Copied, SpanSize);
             AddressSpace->MarkSharedFileWriteLocked(GuestAddress + Copied, Translation.Length, Guard);
+            FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress + Copied, SpanSize);
           } else {
             auto* Backing = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
             std::memcpy(HostDestination + Copied, Backing, SpanSize);
@@ -349,6 +355,7 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
           return EFAULT;
         }
         std::memcpy(Dest, Src, Size);
+        FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress, Size);
         return 0;
       }
     }

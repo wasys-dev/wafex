@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
 #include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/FrameProfile.h"
 
@@ -7,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -350,10 +355,12 @@ int main() {
     constexpr uint64_t TrackBase = 0x400000ULL;
     constexpr uint64_t TrackSize = 4 * WasmMemoryPageSize;
     const uint64_t EpochBefore = GlobalGuestMemoryEpoch.load();
+    const uint64_t SeqBeforeTrack = GlobalGuestMemorySeq.load();
 
     TrackGuestDirtyRange(TrackBase, TrackSize);
     assert(ActiveTrackedDirtyRangeCount.load() == 1);
-    assert(GlobalGuestMemoryEpoch.load() > EpochBefore);
+    assert(GlobalGuestMemoryEpoch.load() == EpochBefore);
+    assert(GlobalGuestMemorySeq.load() == SeqBeforeTrack + 2);
 
     // Initially all tracked pages are dirty (1) so first submit uploads everything.
     std::vector<uint8_t> DirtySnapshot;
@@ -378,12 +385,13 @@ int main() {
     assert(Cache.Lookup(TrackBase + 0x10, 4, 1 /* Read */, Id1, CurEpoch) == 0x800010ULL);
     assert(Cache.Lookup(TrackBase + 0x10, 4, 2 /* Write */, Id1, CurEpoch) == 0);
 
-    // Marking page 1 dirty and inserting on Write keeps Write permission.
+    // Tracked pages remain non-writable in the page cache even while dirty.
     MarkGuestDirtyRange(TrackBase + WasmMemoryPageSize + 0x20, 4);
     assert(IsTrackedGuestPageClean(TrackBase));
     assert(!IsTrackedGuestPageClean(TrackBase + WasmMemoryPageSize));
     Cache.Insert(TrackBase + WasmMemoryPageSize, 0x801000ULL, 3 /* Read | Write */, Id1, CurEpoch, 2 /* Write */);
-    assert(Cache.Lookup(TrackBase + WasmMemoryPageSize + 0x20, 4, 2 /* Write */, Id1, CurEpoch) == 0x801020ULL);
+    assert(Cache.Lookup(TrackBase + WasmMemoryPageSize + 0x20, 4, 1 /* Read */, Id1, CurEpoch) == 0x801020ULL);
+    assert(Cache.Lookup(TrackBase + WasmMemoryPageSize + 0x20, 4, 2 /* Write */, Id1, CurEpoch) == 0);
 
     assert(SnapshotAndClearTrackedDirtyRange(TrackBase, TrackSize, DirtySnapshot, AnyDirty));
     assert(AnyDirty);
@@ -446,7 +454,9 @@ int main() {
     assert(GuestMemSrc.find("GlobalGuestMemorySeq.fetch_add") == std::string::npos);
     assert(GuestMemSrc.find("FEXWasmMemoryBulkSet") != std::string::npos);
     assert(GuestMemSrc.find("FEXWasmMemoryBulkCopy") != std::string::npos);
-    assert(GuestMemSrc.find("MarkGuestDirtyRange(CurDst, ChunkBytes);") != std::string::npos);
+    assert(GuestMemSrc.find("MarkFrameDirtyRange") != std::string::npos ||
+           GuestMemSrc.find("MarkGuestDirtyRange") != std::string::npos);
+    assert(GuestMemSrc.find("CurDst, ChunkBytes") != std::string::npos);
     assert(GuestMemSrc.find("OverlapForward") != std::string::npos);
 
     const std::string AddressSpaceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAddressSpace.cpp");
@@ -465,35 +475,38 @@ int main() {
     assert(IRCompilerSrc.find("FlatWritePtrOffset") != std::string::npos);
   }
 
-  // Verify 32-bit FlatWritePages dirty-range clearing on TrackGuestDirtyRange and SnapshotAndClearTrackedDirtyRange.
+  // Track invalidates the owner address space's flat write table under writer synchronization.
   {
     auto FlatWP = std::make_unique<std::atomic<uint64_t>[]>(1u << 20);
     constexpr uint64_t Base = 0x200000ULL;
+    constexpr uint64_t AddressSpaceIdentity = 33;
     const size_t Page0 = static_cast<size_t>(Base >> 12);
     const size_t Page1 = Page0 + 1;
+    const uint64_t SeqBefore = GlobalGuestMemorySeq.load(std::memory_order_acquire);
     FlatWP[Page0].store(0xABCD0000ULL, std::memory_order_relaxed);
     FlatWP[Page1].store(0xABCE0000ULL, std::memory_order_relaxed);
-    GlobalActiveFlatWritePages.store(FlatWP.get(), std::memory_order_release);
 
-    TrackGuestDirtyRange(Base, 0x2000);
+    TrackGuestDirtyRange(Base, 0x2000, AddressSpaceIdentity, [&]() noexcept { return FlatWP.get(); });
+    assert(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqBefore + 2);
     assert(FlatWP[Page0].load(std::memory_order_acquire) == 0);
     assert(FlatWP[Page1].load(std::memory_order_acquire) == 0);
 
     FlatWP[Page0].store(0xABCD0000ULL, std::memory_order_relaxed);
     FlatWP[Page1].store(0xABCE0000ULL, std::memory_order_relaxed);
-    std::vector<uint8_t> Dirty;
-    bool AnyDirty = false;
-    assert(SnapshotAndClearTrackedDirtyRange(Base, 0x1000, Dirty, AnyDirty));
-    assert(AnyDirty);
+    const uint64_t SeqBeforeDuplicate = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    TrackGuestDirtyRange(Base, 0x2000, AddressSpaceIdentity, [&]() noexcept { return FlatWP.get(); });
+    assert(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqBeforeDuplicate);
     assert(FlatWP[Page0].load(std::memory_order_acquire) == 0);
-    assert(FlatWP[Page1].load(std::memory_order_acquire) == 0xABCE0000ULL);
+    assert(FlatWP[Page1].load(std::memory_order_acquire) == 0);
 
-    UntrackGuestDirtyRange(Base, 0x2000);
-    GlobalActiveFlatWritePages.store(nullptr, std::memory_order_release);
+    UntrackGuestDirtyRange(Base, 0x2000, AddressSpaceIdentity);
+    assert(ActiveTrackedDirtyRangeCount.load() == 1);
+    UntrackGuestDirtyRange(Base, 0x2000, AddressSpaceIdentity);
+    assert(ActiveTrackedDirtyRangeCount.load() == 0);
   }
 
-  // Verify selective dirty-write revocation on registered WasmMemoryPageCache leaves read Perms,
-  // unrelated writable pages, and GlobalGuestMemoryEpoch/GlobalGuestMemorySeq intact.
+  // A new observer invalidates owner-local cache entries through the global
+  // cache epoch, then tracked pages refill read-only while unrelated mappings refill writable.
   {
     WasmMemoryPageCache SelectiveCache {};
     constexpr uint64_t TrackedPage = 0x400000ULL;
@@ -509,27 +522,194 @@ int main() {
     assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostA + 8);
     assert(SelectiveCache.Lookup(UnrelatedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostB + 8);
 
-    TrackGuestDirtyRange(TrackedPage, 0x1000);
+    TrackGuestDirtyRange(TrackedPage, 0x1000, AddrId);
     assert(GlobalGuestMemoryEpoch.load(std::memory_order_acquire) == EpochBefore);
-    assert(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqBefore);
-    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 1, AddrId, SeqBefore, 1) == HostA + 8);
-    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqBefore, 1) == 0);
-    assert(SelectiveCache.Lookup(UnrelatedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostB + 8);
+    const uint64_t SeqAfterTrack = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    assert(SeqAfterTrack == SeqBefore + 2);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqAfterTrack, 1) == 0);
+    assert(SelectiveCache.Lookup(UnrelatedPage + 8, 8, 2, AddrId, SeqAfterTrack, 1) == 0);
 
-    SelectiveCache.Insert(TrackedPage, HostA, 3, AddrId, SeqBefore, 2);
-    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostA + 8);
+    SelectiveCache.Insert(TrackedPage, HostA, 3, AddrId, SeqAfterTrack, 2);
+    SelectiveCache.Insert(UnrelatedPage, HostB, 3, AddrId, SeqAfterTrack, 2);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 1, AddrId, SeqAfterTrack, 1) == HostA + 8);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqAfterTrack, 1) == 0);
+    assert(SelectiveCache.Lookup(UnrelatedPage + 8, 8, 2, AddrId, SeqAfterTrack, 1) == HostB + 8);
 
     std::vector<uint8_t> Dirty;
     bool AnyDirty = false;
-    assert(SnapshotAndClearTrackedDirtyRange(TrackedPage, 0x1000, Dirty, AnyDirty));
+    assert(SnapshotAndClearTrackedDirtyRange(TrackedPage, 0x1000, AddrId, Dirty, AnyDirty));
     assert(AnyDirty);
     assert(GlobalGuestMemoryEpoch.load(std::memory_order_acquire) == EpochBefore);
-    assert(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqBefore);
-    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 1, AddrId, SeqBefore, 1) == HostA + 8);
-    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqBefore, 1) == 0);
-    assert(SelectiveCache.Lookup(UnrelatedPage + 8, 8, 2, AddrId, SeqBefore, 1) == HostB + 8);
+    assert(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqAfterTrack);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 1, AddrId, SeqAfterTrack, 1) == HostA + 8);
+    assert(SelectiveCache.Lookup(TrackedPage + 8, 8, 2, AddrId, SeqAfterTrack, 1) == 0);
+    assert(SelectiveCache.Lookup(UnrelatedPage + 8, 8, 2, AddrId, SeqAfterTrack, 1) == HostB + 8);
 
-    UntrackGuestDirtyRange(TrackedPage, 0x1000);
+    UntrackGuestDirtyRange(TrackedPage, 0x1000, AddrId);
+  }
+
+  // Distinct byte observers that share one page keep independent dirty state.
+  {
+    constexpr uint64_t Page = 0x610000ULL;
+    constexpr uint64_t AddressSpaceIdentity = 404;
+    constexpr uint64_t RangeA = Page + 8;
+    constexpr uint64_t SizeA = 16;
+    constexpr uint64_t RangeB = Page + 80;
+    constexpr uint64_t SizeB = 24;
+    TrackGuestDirtyRange(RangeA, SizeA, AddressSpaceIdentity);
+    TrackGuestDirtyRange(RangeB, SizeB, AddressSpaceIdentity);
+
+    std::vector<uint8_t> Dirty;
+    bool AnyDirty = false;
+    assert(SnapshotAndClearTrackedDirtyRange(RangeA, SizeA, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty && Dirty.size() == 1 && Dirty[0] == 1);
+    assert(SnapshotAndClearTrackedDirtyRange(RangeB, SizeB, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty && Dirty.size() == 1 && Dirty[0] == 1);
+
+    MarkGuestDirtyRange(RangeA, SizeA, AddressSpaceIdentity);
+    MarkGuestDirtyRange(RangeB, SizeB, AddressSpaceIdentity);
+    assert(SnapshotAndClearTrackedDirtyRange(RangeA, SizeA, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty && Dirty[0] == 1);
+    assert(!IsTrackedGuestPageClean(Page, AddressSpaceIdentity));
+    assert(SnapshotAndClearTrackedDirtyRange(RangeB, SizeB, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty && Dirty[0] == 1);
+    assert(IsTrackedGuestPageClean(Page, AddressSpaceIdentity));
+
+    MarkGuestDirtyRange(RangeA, SizeA, AddressSpaceIdentity);
+    assert(!SnapshotAndClearTrackedDirtyRange(RangeA + 1, SizeA - 2, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(!IsTrackedGuestPageClean(Page, AddressSpaceIdentity));
+    assert(SnapshotAndClearTrackedDirtyRange(RangeA, SizeA, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty && Dirty[0] == 1);
+
+    // Duplicate exact observers are ambiguous without a host-buffer token, so
+    // neither consumes the shared dirty state until one observer unregisters.
+    TrackGuestDirtyRange(RangeA, SizeA, AddressSpaceIdentity);
+    assert(!SnapshotAndClearTrackedDirtyRange(RangeA, SizeA, AddressSpaceIdentity, Dirty, AnyDirty));
+    UntrackGuestDirtyRange(RangeA, SizeA, AddressSpaceIdentity);
+    assert(SnapshotAndClearTrackedDirtyRange(RangeA, SizeA, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty && Dirty[0] == 1);
+
+    UntrackGuestDirtyRange(RangeA, SizeA, AddressSpaceIdentity);
+    UntrackGuestDirtyRange(RangeB, SizeB, AddressSpaceIdentity);
+  }
+
+  // If a query overlaps a second observer with different bounds, it falls back
+  // to byte comparison without consuming either observer's dirty bit.
+  {
+    constexpr uint64_t Page = 0x620000ULL;
+    constexpr uint64_t AddressSpaceIdentity = 405;
+    constexpr uint64_t LargerRange = Page + 8;
+    constexpr uint64_t LargerSize = 64;
+    constexpr uint64_t SmallerRange = Page + 24;
+    constexpr uint64_t SmallerSize = 8;
+    TrackGuestDirtyRange(LargerRange, LargerSize, AddressSpaceIdentity);
+    TrackGuestDirtyRange(SmallerRange, SmallerSize, AddressSpaceIdentity);
+    MarkGuestDirtyRange(LargerRange, LargerSize, AddressSpaceIdentity);
+    std::vector<uint8_t> Dirty;
+    bool AnyDirty = false;
+    assert(!SnapshotAndClearTrackedDirtyRange(LargerRange, LargerSize, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(!IsTrackedGuestPageClean(Page, AddressSpaceIdentity));
+    UntrackGuestDirtyRange(LargerRange, LargerSize, AddressSpaceIdentity);
+    UntrackGuestDirtyRange(SmallerRange, SmallerSize, AddressSpaceIdentity);
+  }
+
+  // A writer snapshot waits for an in-flight checked write and its dirty mark.
+  {
+    constexpr uint64_t Page = 0x630000ULL;
+    constexpr uint64_t AddressSpaceIdentity = 406;
+    TrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
+    std::vector<uint8_t> Dirty;
+    bool AnyDirty = false;
+    assert(SnapshotAndClearTrackedDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty);
+
+    std::atomic<bool> StoreEntered {false};
+    std::atomic<bool> AllowStore {false};
+    std::atomic<bool> SnapshotDone {false};
+    std::atomic<uint32_t> StoredValue {0};
+    std::thread StoreOwner([&]() {
+      WasmGuestMemoryReadGuard ReadGuard(true);
+      StoreEntered.store(true, std::memory_order_release);
+      while (!AllowStore.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      StoredValue.store(0xA5, std::memory_order_release);
+      MarkGuestDirtyRange(Page + 16, sizeof(uint32_t), AddressSpaceIdentity);
+    });
+    while (!StoreEntered.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+
+    std::vector<uint8_t> ConcurrentDirty;
+    bool ConcurrentAnyDirty = false;
+    std::thread SnapshotOwner([&]() {
+      assert(SnapshotAndClearTrackedDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity,
+                                               ConcurrentDirty, ConcurrentAnyDirty));
+      SnapshotDone.store(true, std::memory_order_release);
+    });
+    while ((GlobalGuestMemoryRWLock.WriterState.load(std::memory_order_acquire) &
+            WasmGuestMemoryRWSpinLock::WriterWaitingBit) == 0) {
+      std::this_thread::yield();
+    }
+    assert(!SnapshotDone.load(std::memory_order_acquire));
+    AllowStore.store(true, std::memory_order_release);
+    StoreOwner.join();
+    SnapshotOwner.join();
+    assert(StoredValue.load(std::memory_order_acquire) == 0xA5);
+    assert(ConcurrentAnyDirty && ConcurrentDirty.size() == 1 && ConcurrentDirty[0] == 1);
+    assert(GlobalGuestMemoryRWLock.IsIdle());
+    UntrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
+  }
+
+  // On downstream read failure, consumed bits can be restored for retry.
+  {
+    constexpr uint64_t Page = 0x640000ULL;
+    constexpr uint64_t AddressSpaceIdentity = 407;
+    TrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
+    std::vector<uint8_t> Dirty;
+    bool AnyDirty = false;
+    assert(SnapshotAndClearTrackedDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity, Dirty, AnyDirty));
+    MarkGuestDirtyRange(Page + 8, 1, AddressSpaceIdentity);
+    assert(SnapshotAndClearTrackedDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty && Dirty[0] == 1);
+    RestoreTrackedDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity, Dirty);
+    assert(!IsTrackedGuestPageClean(Page, AddressSpaceIdentity));
+    assert(SnapshotAndClearTrackedDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity, Dirty, AnyDirty));
+    assert(AnyDirty && Dirty[0] == 1);
+    UntrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
+  }
+
+  // Cache entries stay owner-local; Track invalidates them through the shared
+  // epoch without dereferencing a cache owned by another thread.
+  {
+    constexpr uint64_t Page = 0x650000ULL;
+    constexpr uint64_t HostPage = 0x780000ULL;
+    constexpr uint64_t AddressSpaceIdentity = 408;
+    std::atomic<bool> Ready {false};
+    std::atomic<bool> Continue {false};
+    std::atomic<bool> OwnerObservedMiss {false};
+    std::thread CacheOwner([&]() {
+      WasmMemoryPageCache OwnerCache {};
+      const uint64_t BeforeTrack = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+      OwnerCache.Insert(Page, HostPage, 3, AddressSpaceIdentity, BeforeTrack, 2);
+      Ready.store(true, std::memory_order_release);
+      while (!Continue.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      const uint64_t CurrentSeq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+      const bool Miss = OwnerCache.Lookup(Page + 8, 8, 2, AddressSpaceIdentity, CurrentSeq) == 0;
+      OwnerCache.Insert(Page, HostPage, 3, AddressSpaceIdentity, CurrentSeq, 2);
+      OwnerObservedMiss.store(Miss && OwnerCache.Lookup(Page + 8, 8, 2, AddressSpaceIdentity, CurrentSeq) == 0,
+                              std::memory_order_release);
+    });
+    while (!Ready.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    TrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
+    Continue.store(true, std::memory_order_release);
+    CacheOwner.join();
+    assert(OwnerObservedMiss.load(std::memory_order_acquire));
+    UntrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
   }
 
   return 0;

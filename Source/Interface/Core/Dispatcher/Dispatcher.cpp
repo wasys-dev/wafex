@@ -618,9 +618,6 @@ namespace {
             if (EnableFlat32) {
               auto* ReadPages = Frame->WasmAddressSpace->GetOrCreateFlatReadPages();
               auto* WritePages = Frame->WasmAddressSpace->GetOrCreateFlatWritePages();
-              if (WritePages != nullptr) {
-                GlobalActiveFlatWritePages.store(WritePages, std::memory_order_release);
-              }
               Frame->Pointers.ThreadStopHandlerSpillSRA = reinterpret_cast<uint64_t>(ReadPages);
               Frame->Pointers.ThreadDispatchSyscallHandler = reinterpret_cast<uint64_t>(WritePages);
             } else {

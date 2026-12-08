@@ -19,6 +19,18 @@
 #include <span>
 
 namespace FEXCore::CPU {
+void MarkFrameDirtyRange(Core::CpuStateFrame* Frame, uint64_t Address, uint64_t Size) noexcept {
+  uint64_t Identity {};
+#if defined(ARCHITECTURE_wasm64)
+  if (Frame && Frame->WasmAddressSpace) {
+    Identity = Frame->WasmAddressSpace->GetIdentity();
+  }
+#else
+  (void)Frame;
+#endif
+  MarkGuestDirtyRange(Address, Size, Identity);
+}
+
 namespace {
 #if defined(ARCHITECTURE_wasm64)
   constinit thread_local WasmMemoryPageCache ThreadGuestMemoryPageCache {};
@@ -148,9 +160,8 @@ namespace {
       if (__builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0, 0)) {
         TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
         uint32_t FlatPerms = Info->Perms;
-        bool IsClean = false;
-        if (IsGuestPageTrackedLocked(GuestPage, &IsClean) && (RequiredPerm == 1 || IsClean)) {
-          FlatPerms &= ~uint32_t {2};
+        if (IsGuestPageTrackedLocked(Frame->WasmAddressSpace->GetIdentity(), GuestPage)) {
+          FlatPerms &= ~uint32_t {WasmGuestAddressSpace::Write};
         }
         StoreFlatEntries(FlatPerms);
       } else {
@@ -357,6 +368,9 @@ namespace {
     for (uint32_t Index = 0; Index < SpanCount; ++Index) {
       const auto& Span = Spans[Index];
       const auto BytesToWrite = std::as_bytes(std::span<const uint8_t> {Bytes.data() + Span.GuestOffset, Span.Length});
+      // The backing may have committed a prefix even when Write reports an error.
+      // Record the validated attempt while the caller's WasmGuestMemoryGuard is held.
+      MarkFrameDirtyRange(Frame, GuestAddress + Span.GuestOffset, Span.Length);
       if (Span.Backing->Write(Span.Offset, BytesToWrite) != 0) {
         RecordBusError(Frame, GuestAddress + Span.GuestOffset, true);
         return false;
@@ -506,7 +520,7 @@ namespace {
               *BytePointers[Index] = static_cast<uint8_t>(Value >> (Index * 8));
             }
           }
-          MarkGuestDirtyRange(Address, Width);
+          MarkFrameDirtyRange(Frame, Address, Width);
 #if defined(ARCHITECTURE_wasm64)
           if (Contiguous) {
             PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
@@ -552,7 +566,7 @@ namespace {
         }
       }
     }
-    MarkGuestDirtyRange(Address, Width);
+    MarkFrameDirtyRange(Frame, Address, Width);
     if (Frame->WasmAddressSpace != nullptr) {
       Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
     }
@@ -602,7 +616,7 @@ namespace {
           const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
           if (Contiguous != nullptr) {
             std::memcpy(Contiguous, Bytes.data(), Width);
-            MarkGuestDirtyRange(Address, Width);
+            MarkFrameDirtyRange(Frame, Address, Width);
 #if defined(ARCHITECTURE_wasm64)
             PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
 #endif
@@ -610,7 +624,7 @@ namespace {
             for (uint32_t Index = 0; Index < Width; ++Index) {
               *BytePointers[Index] = Bytes[Index];
             }
-            MarkGuestDirtyRange(Address, Width);
+            MarkFrameDirtyRange(Frame, Address, Width);
           }
           return;
         }
@@ -638,7 +652,7 @@ namespace {
     }
     if (Contiguous != nullptr && AuxiliaryWriteCount == 0) {
       std::memcpy(Contiguous, Bytes.data(), Width);
-      MarkGuestDirtyRange(Address, Width);
+      MarkFrameDirtyRange(Frame, Address, Width);
 #if defined(ARCHITECTURE_wasm64)
       PopulateFastPathPageLocked(Frame, Address, Guard, WasmGuestAddressSpace::Write);
 #endif
@@ -648,7 +662,7 @@ namespace {
           *BytePointers[Index] = Bytes[Index];
         }
       }
-      MarkGuestDirtyRange(Address, Width);
+      MarkFrameDirtyRange(Frame, Address, Width);
     }
     if (Frame->WasmAddressSpace != nullptr) {
       Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
@@ -843,7 +857,6 @@ void FEXWasmClearGuestMemoryPageCache() noexcept {
 
 WasmMemoryPageCache* FEXWasmGetThreadGuestMemoryPageCache() noexcept {
 #if defined(ARCHITECTURE_wasm64)
-  ThreadGuestMemoryPageCache.EnsureRegistered();
   return &ThreadGuestMemoryPageCache;
 #else
   return nullptr;
@@ -1007,7 +1020,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address,
   if (ShouldWriteAtomic(Old, Expected, Width, Operation)) {
     const uint64_t NewValue = ApplyAtomicOperation(Old, Value, Expected, Width, Operation);
     WriteLittleEndian(BytePointers, NewValue, Width);
-    MarkGuestDirtyRange(Address, Width);
+    MarkFrameDirtyRange(Frame, Address, Width);
     if (Frame->WasmAddressSpace != nullptr) {
       Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
     }
@@ -1038,7 +1051,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryCAS128(
     for (uint32_t Index = 0; Index < 16; ++Index) {
       *BytePointers[Index] = DesiredBytes[Index];
     }
-    MarkGuestDirtyRange(Address, 16);
+    MarkFrameDirtyRange(Frame, Address, 16);
     if (Frame->WasmAddressSpace != nullptr) {
       Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, 16, Guard);
     }
@@ -1099,7 +1112,7 @@ FEXWasmMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t 
               WriteContiguousScalar(DstBytes + i * ElemWidth, Value, ElemWidth);
             }
           }
-          MarkGuestDirtyRange(CurDst, ChunkBytes);
+          MarkFrameDirtyRange(Frame, CurDst, ChunkBytes);
           CurDst += ChunkBytes;
           Remaining -= ChunkElems;
           continue;
@@ -1177,7 +1190,7 @@ FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32
         if (__builtin_expect(FastSrcHost != 0 && FastDstHost != 0, 1)) {
           const uint64_t ChunkBytes = ChunkElems * ElemWidth;
           std::memcpy(GuestBytes(FastDstHost), GuestBytes(FastSrcHost), static_cast<size_t>(ChunkBytes));
-          MarkGuestDirtyRange(CurDst, ChunkBytes);
+          MarkFrameDirtyRange(Frame, CurDst, ChunkBytes);
           CurSrc += ChunkBytes;
           CurDst += ChunkBytes;
           Remaining -= ChunkElems;

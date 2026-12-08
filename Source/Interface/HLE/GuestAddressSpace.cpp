@@ -220,10 +220,6 @@ WasmGuestAddressSpace::WasmGuestAddressSpace()
 WasmGuestAddressSpace::~WasmGuestAddressSpace() {
   auto* RP = FlatReadPages.exchange(nullptr, std::memory_order_acq_rel);
   auto* WP = FlatWritePages.exchange(nullptr, std::memory_order_acq_rel);
-  if (WP != nullptr) {
-    auto* Expected = WP;
-    GlobalActiveFlatWritePages.compare_exchange_strong(Expected, nullptr, std::memory_order_acq_rel, std::memory_order_relaxed);
-  }
   delete[] RP;
   delete[] WP;
 }

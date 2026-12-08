@@ -44,6 +44,7 @@ std::size_t LinearMemoryBytesAvailable(uint64_t Address) noexcept {
   const uint64_t Available = FirstPageBytes + (RemainingPages << WasmPageShift);
   return Available > std::numeric_limits<std::size_t>::max() ? std::numeric_limits<std::size_t>::max() : static_cast<std::size_t>(Available);
 }
+
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Dest, const void* Src, std::size_t Size) {
@@ -96,6 +97,9 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
               return Size - Copied;
             }
             const auto SourceSpan = std::as_bytes(std::span<const uint8_t> {HostSource + Copied, SpanSize});
+            // Write may commit a prefix before returning an error, so dirty the
+            // entire validated span before attempting it while Guard is held.
+            FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress + Copied, Translation.Length);
             if (Translation.AuxiliaryReadBacking->Write(Translation.HostAddress, SourceSpan) != 0) {
               return Size - Copied;
             }
@@ -114,6 +118,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
           auto* Backing = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Translation.HostAddress));
           AddressSpace->MarkPrivateFileCowLocked(GuestAddress + Copied, static_cast<uint64_t>(CopySize), Guard);
           std::memcpy(Backing, HostSource + Copied, CopySize);
+          FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress + Copied, static_cast<uint64_t>(CopySize));
           AddressSpace->MarkSharedFileWriteLocked(GuestAddress + Copied, static_cast<uint64_t>(CopySize), Guard);
           Copied += CopySize;
           if (CopySize != SpanSize) {
@@ -129,6 +134,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
         const std::size_t CopySize = std::min(Size, LinearMemoryBytesAvailable(GuestAddress));
         if (CopySize != 0) {
           std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, CopySize);
+          FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress, static_cast<uint64_t>(CopySize));
         }
         return Size - CopySize;
       }
@@ -147,6 +153,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
   const std::size_t CopySize = std::min(Size, LinearMemoryBytesAvailable(GuestAddress));
   if (CopySize != 0) {
     std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(GuestAddress)), HostSource, CopySize);
+    FEXCore::CPU::MarkFrameDirtyRange(nullptr, GuestAddress, static_cast<uint64_t>(CopySize));
   }
   return Size - CopySize;
 #endif
