@@ -328,14 +328,6 @@ def build_wine_x11_run_script(
             'export FEX_TRACE_GUEST_FAULTS="${FEX_TRACE_GUEST_FAULTS:-1}"\n',
             1,
         )
-    elif profile == "custom-app":
-        x11_script = x11_script.replace(
-            'export WINEDEBUG="${WINEDEBUG:--all}"\n',
-            'export WINEDEBUG="${WINEDEBUG:--all}"\n'
-            'export FEX_ALSA_MAX_RATE="${FEX_ALSA_MAX_RATE:-44100}"\n'
-            'export FEX_ALSA_MIN_PERIOD_US="${FEX_ALSA_MIN_PERIOD_US:-20000}"\n',
-            1,
-        )
     if app_trace_spin:
         x11_script = x11_script.replace(
             'export WINEDEBUG="${WINEDEBUG:--all}"\n',

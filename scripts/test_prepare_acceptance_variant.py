@@ -20,10 +20,10 @@ class PrepareAcceptanceVariantTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.mod = load_prepare_acceptance_variant()
 
-    def test_custom_app_exports_alsa_perf_defaults(self) -> None:
+    def test_custom_app_inherits_alsa_configuration(self) -> None:
         script = self.mod.build_wine_x11_run_script(profile="custom-app")
-        self.assertIn('export FEX_ALSA_MAX_RATE="${FEX_ALSA_MAX_RATE:-44100}"', script)
-        self.assertIn('export FEX_ALSA_MIN_PERIOD_US="${FEX_ALSA_MIN_PERIOD_US:-20000}"', script)
+        self.assertNotIn("FEX_ALSA_MAX_RATE", script)
+        self.assertNotIn("FEX_ALSA_MIN_PERIOD_US", script)
         self.assertNotIn("FEX_ALSA_DEBUG", script)
 
     def test_audio_probe_keeps_default_alsa_rate_and_period(self) -> None:
