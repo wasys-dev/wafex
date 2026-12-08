@@ -363,6 +363,63 @@ ssize_t FramesToBytesLocked(const snd_pcm_t* pcm, snd_pcm_sframes_t frames) noex
   return static_cast<ssize_t>(frames) * frame_bytes;
 }
 
+// The caller enters and returns with io_lock unlocked. Reopen on a stale handle
+// while preserving the shared ring cursors, then retry the same notification.
+int32_t NotifyPcmStream(snd_pcm_t* pcm, std::unique_lock<std::mutex>& io_lock,
+                        int32_t& notify_handle, uint32_t bytes_written) {
+  int32_t notify_rc = fex_audio_stream_write_notify(notify_handle, bytes_written);
+  if (notify_rc != -EBADF) return notify_rc;
+
+  io_lock.lock();
+  if (pcm->ring_storage && pcm->stream_handle == notify_handle) {
+    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
+    const int32_t old_handle = pcm->stream_handle;
+    const uint32_t saved_r = hdr->read_pos;
+    const uint32_t saved_w = hdr->write_pos;
+    const int32_t new_handle = fex_audio_stream_open(
+        hdr->sample_rate, hdr->channels, hdr->format,
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pcm->ring_storage.get())),
+        pcm->ring_capacity);
+    if (new_handle > 0) {
+      pcm->stream_handle = new_handle;
+    }
+    hdr->read_pos = saved_r;
+    hdr->write_pos = saved_w;
+    notify_handle = pcm->stream_handle;
+    io_lock.unlock();
+    notify_rc = fex_audio_stream_write_notify(notify_handle, bytes_written);
+    LogAlsaDebug("[fex-alsa] stream notify reopen old=%d new=%d retry_rc=%d\n",
+                 old_handle, new_handle, notify_rc);
+  } else {
+    io_lock.unlock();
+  }
+  return notify_rc;
+}
+
+// Called with io_lock held; returns with it held. The sleep is period-based,
+// bounded, and interruptible so waiters do not spin while the consumer runs.
+int WaitForPcmConsumerPeriod(snd_pcm_t* pcm, std::unique_lock<std::mutex>& io_lock) {
+  const uint32_t rate = pcm->rate;
+  const snd_pcm_uframes_t period = pcm->period_size;
+  uint64_t wait_ns = (period > 0 && rate > 0)
+      ? (static_cast<uint64_t>(period) * 1000000000ull) / rate
+      : 1000000ull;
+  wait_ns = std::clamp<uint64_t>(wait_ns, 1000000ull, 50000000ull);
+  io_lock.unlock();
+  const struct timespec req{
+      .tv_sec = static_cast<time_t>(wait_ns / 1000000000ull),
+      .tv_nsec = static_cast<long>(wait_ns % 1000000000ull),
+  };
+  const int sleep_rc = ::nanosleep(&req, nullptr);
+  const int sleep_error = errno;
+  io_lock.lock();
+  return sleep_rc == 0 ? 0 : -sleep_error;
+}
+
+bool RingReadCursorReached(uint32_t read_pos, uint32_t target_write_pos) noexcept {
+  return static_cast<uint32_t>(read_pos - target_write_pos) < 0x80000000u;
+}
+
 } // namespace
 
 namespace fex::alsa {
@@ -470,28 +527,94 @@ int snd_pcm_drop(snd_pcm_t* pcm) {
 int snd_pcm_drain(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
   std::unique_lock<std::mutex> io_lock(pcm->io_mutex);
-  if (pcm->ring_storage) {
-    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
-    const uint32_t pending = hdr->write_pos - hdr->read_pos;
-    const int32_t notify_handle = pcm->stream_handle;
-    if (pending > 0 && notify_handle > 0) {
-      io_lock.unlock();
-      (void)fex_audio_stream_write_notify(notify_handle, pending);
-      io_lock.lock();
+  if (!pcm->ring_storage) {
+    ResetVirtualClockLocked(pcm);
+    pcm->state = SND_PCM_STATE_PREPARED;
+    return 0;
+  }
+  if (pcm->state == SND_PCM_STATE_PAUSED) {
+    io_lock.unlock();
+    const int resume_rc = snd_pcm_pause(pcm, 0);
+    if (resume_rc < 0) return resume_rc;
+    io_lock.lock();
+  }
+
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
+  uint32_t target_write_pos = hdr->write_pos;
+  uint64_t target_written_frames = pcm->written_frames;
+  int32_t notify_handle = pcm->stream_handle;
+  bool pending_notified = false;
+
+  for (;;) {
+    if (!pcm->ring_storage) return -EIO;
+    hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
+    AdvanceVirtualClockLocked(pcm);
+
+    // A concurrent writer extends the drain boundary. Drain the additional data
+    // as well instead of resetting its clock state as if it had played.
+    if (pcm->written_frames > target_written_frames || hdr->write_pos != target_write_pos) {
+      target_written_frames = pcm->written_frames;
+      target_write_pos = hdr->write_pos;
+      pending_notified = false;
     }
-    if (pcm->ring_storage) {
+
+    const bool ring_drained = RingReadCursorReached(hdr->read_pos, target_write_pos);
+    const bool clock_drained = pcm->consumed_frames >= target_written_frames;
+    if (ring_drained && clock_drained) {
+      ResetVirtualClockLocked(pcm);
+      pcm->state = SND_PCM_STATE_PREPARED;
+      return 0;
+    }
+
+    if (pcm->written_frames < target_written_frames) {
+      // A concurrent drop/prepare explicitly reset the playback clock. Do not
+      // turn that discard into a successful drain of the older target.
+      return -EPIPE;
+    }
+
+    if (!ring_drained && !pending_notified) {
+      if (pcm->stream_handle <= 0) return -EIO;
+      notify_handle = pcm->stream_handle;
+      io_lock.unlock();
+      // The ring data was already committed by writei; use a zero-byte kick.
+      const int32_t notify_rc = NotifyPcmStream(pcm, io_lock, notify_handle, 0);
+      if (notify_rc < 0) return notify_rc;
+      pending_notified = true;
+      io_lock.lock();
+      continue;
+    }
+
+    if ((pcm->mode & SND_PCM_NONBLOCK) != 0) return -EAGAIN;
+
+    const int wait_rc = WaitForPcmConsumerPeriod(pcm, io_lock);
+    if (wait_rc < 0) {
       hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
-      hdr->read_pos = hdr->write_pos;
+      AdvanceVirtualClockLocked(pcm);
+      const bool interrupted_ring_drained =
+          RingReadCursorReached(hdr->read_pos, target_write_pos);
+      const bool interrupted_clock_drained =
+          pcm->consumed_frames >= target_written_frames;
+      if (!interrupted_ring_drained || !interrupted_clock_drained) return wait_rc;
     }
   }
-  ResetVirtualClockLocked(pcm);
-  pcm->state = SND_PCM_STATE_PREPARED;
-  return 0;
 }
 
 int snd_pcm_pause(snd_pcm_t* pcm, int enable) {
   if (!pcm) return -EINVAL;
-  std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
+  std::unique_lock<std::mutex> io_lock(pcm->io_mutex);
+  if (enable) {
+    AdvanceVirtualClockLocked(pcm);
+  }
+
+  const int32_t pause_handle = pcm->stream_handle;
+  io_lock.unlock();
+  const int pause_rc = pause_handle > 0
+      ? fex_audio_stream_pause(pause_handle, enable ? 1u : 0u)
+      : 0;
+  if (pause_rc < 0) return pause_rc;
+
+  io_lock.lock();
+  if (pcm->stream_handle != pause_handle) return -EBADF;
   if (enable) {
     AdvanceVirtualClockLocked(pcm);
     pcm->clock_running = false;
@@ -500,9 +623,6 @@ int snd_pcm_pause(snd_pcm_t* pcm, int enable) {
     pcm->state = SND_PCM_STATE_RUNNING;
     pcm->clock_running = true;
     pcm->clock_anchor_ns = MonotonicNowNs();
-  }
-  if (pcm->stream_handle > 0) {
-    (void)fex_audio_stream_pause(pcm->stream_handle, enable ? 1u : 0u);
   }
   return 0;
 }
@@ -985,53 +1105,6 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
   if (hdr->frame_bytes == 0 || hdr->frame_bytes > cap) return -EINVAL;
 
   int32_t notify_handle = pcm->stream_handle;
-  auto notify_with_reopen = [&](uint32_t bytes_written) {
-    int32_t notify_rc = fex_audio_stream_write_notify(notify_handle, bytes_written);
-    if (notify_rc != -EBADF) return notify_rc;
-
-    io_lock.lock();
-    if (pcm->ring_storage && pcm->stream_handle == notify_handle) {
-      auto* reopen_hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
-      const int32_t old_handle = pcm->stream_handle;
-      const uint32_t saved_r = reopen_hdr->read_pos;
-      const uint32_t saved_w = reopen_hdr->write_pos;
-      const int32_t new_handle = fex_audio_stream_open(
-          reopen_hdr->sample_rate, reopen_hdr->channels, reopen_hdr->format,
-          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pcm->ring_storage.get())),
-          pcm->ring_capacity);
-      if (new_handle > 0) {
-        pcm->stream_handle = new_handle;
-      }
-      reopen_hdr->read_pos = saved_r;
-      reopen_hdr->write_pos = saved_w;
-      notify_handle = pcm->stream_handle;
-      io_lock.unlock();
-      notify_rc = fex_audio_stream_write_notify(notify_handle, bytes_written);
-      LogAlsaDebug("[fex-alsa] writei reopen old=%d new=%d retry_rc=%d\n",
-                   old_handle, new_handle, notify_rc);
-    } else {
-      io_lock.unlock();
-    }
-    return notify_rc;
-  };
-  auto wait_for_consumer_period = [&] {
-    const uint32_t rate = pcm->rate;
-    const snd_pcm_uframes_t period = pcm->period_size;
-    uint64_t wait_ns = (period > 0 && rate > 0)
-        ? (static_cast<uint64_t>(period) * 1000000000ull) / rate
-        : 1000000ull;
-    wait_ns = std::clamp<uint64_t>(wait_ns, 1000000ull, 50000000ull);
-    io_lock.unlock();
-    const struct timespec req{
-        .tv_sec = static_cast<time_t>(wait_ns / 1000000000ull),
-        .tv_nsec = static_cast<long>(wait_ns % 1000000000ull),
-    };
-    const int sleep_rc = ::nanosleep(&req, nullptr);
-    const int sleep_error = errno;
-    io_lock.lock();
-    return sleep_rc == 0 ? 0 : -sleep_error;
-  };
-
   bool pending_notified = false;
   for (;;) {
     hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
@@ -1044,7 +1117,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
       notify_handle = pcm->stream_handle;
       io_lock.unlock();
       // This is a consumer kick, not another write: bytes_written is an increment.
-      const int32_t notify_rc = notify_with_reopen(0);
+      const int32_t notify_rc = NotifyPcmStream(pcm, io_lock, notify_handle, 0);
       if (notify_rc < 0) return notify_rc;
       pending_notified = true;
       io_lock.lock();
@@ -1055,7 +1128,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
 
     // For an asynchronous consumer, wait outside io_mutex and check the actual
     // shared read cursor again. A period-sized sleep bounds polling without a busy loop.
-    const int wait_rc = wait_for_consumer_period();
+    const int wait_rc = WaitForPcmConsumerPeriod(pcm, io_lock);
     if (wait_rc < 0) {
       hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
       const uint32_t interrupted_used = hdr->write_pos - hdr->read_pos;
@@ -1141,7 +1214,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
 
   int32_t notify_rc = 0;
   if (need_notify) {
-    notify_rc = notify_with_reopen(total_bytes);
+    notify_rc = NotifyPcmStream(pcm, io_lock, notify_handle, total_bytes);
   }
   if (should_log) {
     LogAlsaDebug("[fex-alsa] snd_pcm_writei #%u pcm=%p stream_handle=%d frames=%lu bytes=%u notify_rc=%d\n",

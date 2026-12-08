@@ -52,9 +52,12 @@ int32_t MockOpen(uint32_t sample_rate, uint32_t channels, uint32_t format,
 
 int32_t MockNotify(int32_t handle, uint32_t bytes_written, void* userdata) {
   (void)handle;
-  (void)bytes_written;
   auto* st = static_cast<MockAlsaAudio*>(userdata);
   ++st->notify_calls;
+  if (bytes_written == 0 && st->ring_ptr != 0) {
+    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(st->ring_ptr));
+    hdr->read_pos = hdr->write_pos;
+  }
   return 0;
 }
 
@@ -111,6 +114,7 @@ void TestSetParamsAndWriteiS16LE() {
   assert(snd_pcm_pause(pcm, 1) == 0 && mock.pause_calls == 1 && mock.last_paused == 1u);
   assert(snd_pcm_state(pcm) == SND_PCM_STATE_PAUSED);
   assert(snd_pcm_drain(pcm) == 0 && snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
+  assert(mock.pause_calls == 2 && mock.last_paused == 0u);
   assert(snd_pcm_close(pcm) == 0 && mock.close_calls == 1);
 }
 
@@ -552,6 +556,234 @@ void TestBlockingWriteiReturnsEintrWithoutConsumerProgress() {
   assert(result == -EINTR);
   assert(write_pos_after == full_write_pos);
   assert(mock.notify_calls == 2);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
+void TestDrainPreservesPendingDataOnNotifyError() {
+  fex::alsa::ResetBridgeStateForTesting();
+  struct FailingDrainMock : MockAlsaAudio {
+    uint32_t drain_kick_bytes = UINT32_MAX;
+  } mock;
+
+  auto notify_cb = [](int32_t handle, uint32_t bytes_written, void* userdata) -> int32_t {
+    (void)handle;
+    auto* st = static_cast<FailingDrainMock*>(userdata);
+    ++st->notify_calls;
+    if (st->notify_calls == 1) return 0;
+    st->drain_kick_bytes = bytes_written;
+    return -EIO;
+  };
+
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = notify_cb,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0);
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 50000) == 0);
+  int16_t samples[128]{};
+  assert(snd_pcm_writei(pcm, samples, 64) == 64);
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(mock.ring_ptr));
+  const uint32_t write_pos = hdr->write_pos;
+
+  assert(snd_pcm_drain(pcm) == -EIO);
+  assert(hdr->read_pos == 0u);
+  assert(hdr->write_pos == write_pos);
+  assert(mock.notify_calls == 2);
+  assert(mock.drain_kick_bytes == 0u);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
+void TestPausedDrainPropagatesResumeFailureWithoutDiscarding() {
+  fex::alsa::ResetBridgeStateForTesting();
+  struct ResumeFailureMock : MockAlsaAudio {
+    uint32_t last_pause = UINT32_MAX;
+    snd_pcm_t* pcm = nullptr;
+    snd_pcm_state_t state_during_resume = SND_PCM_STATE_DISCONNECTED;
+  } mock;
+
+  auto pause_cb = [](int32_t handle, uint32_t paused, void* userdata) -> int32_t {
+    (void)handle;
+    auto* st = static_cast<ResumeFailureMock*>(userdata);
+    ++st->pause_calls;
+    st->last_pause = paused;
+    if (paused == 0 && st->pcm) st->state_during_resume = snd_pcm_state(st->pcm);
+    return paused == 0 ? -EIO : 0;
+  };
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = MockNotify,
+      .stream_pause = pause_cb,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  mock.pcm = pcm;
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 50000) == 0);
+  int16_t samples[128]{};
+  assert(snd_pcm_writei(pcm, samples, 64) == 64);
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(mock.ring_ptr));
+  const uint32_t write_pos = hdr->write_pos;
+  assert(snd_pcm_pause(pcm, 1) == 0);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_PAUSED);
+
+  assert(snd_pcm_drain(pcm) == -EIO);
+  assert(mock.pause_calls == 2 && mock.last_pause == 0u);
+  assert(mock.state_during_resume == SND_PCM_STATE_PAUSED);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_PAUSED);
+  assert(hdr->read_pos == 0u && hdr->write_pos == write_pos);
+  assert(snd_pcm_drop(pcm) == 0);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
+void TestDrainWaitsForConsumerCursorAndPlaybackClock() {
+  fex::alsa::ResetBridgeStateForTesting();
+  struct PartialConsumerMock : MockAlsaAudio {
+    uint32_t notify_bytes[3]{};
+  } mock;
+
+  auto notify_cb = [](int32_t handle, uint32_t bytes_written, void* userdata) -> int32_t {
+    (void)handle;
+    auto* st = static_cast<PartialConsumerMock*>(userdata);
+    const int call = ++st->notify_calls;
+    if (call <= 3) st->notify_bytes[call - 1] = bytes_written;
+    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(st->ring_ptr));
+    if (call == 1) {
+      hdr->read_pos += bytes_written / 2u;
+    } else if (call == 2) {
+      hdr->read_pos += 12000u;
+    } else if (call == 3) {
+      hdr->read_pos = hdr->write_pos;
+    }
+    return 0;
+  };
+
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = notify_cb,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0);
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 50000) == 0);
+  constexpr snd_pcm_uframes_t Frames = 24000; // 500 ms at 48 kHz
+  std::vector<int16_t> samples(Frames * 2u, 0x1234);
+  assert(snd_pcm_writei(pcm, samples.data(), Frames) == static_cast<snd_pcm_sframes_t>(Frames));
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(mock.ring_ptr));
+  assert(hdr->write_pos == Frames * 4u);
+  assert(hdr->read_pos == Frames * 2u);
+
+  // The first kick consumes only part of the ring. Drain must report EAGAIN
+  // without moving the cursor or claiming the remaining bytes were consumed.
+  assert(snd_pcm_drain(pcm) == -EAGAIN);
+  assert(hdr->read_pos == Frames * 2u + 12000u);
+  assert(hdr->write_pos == Frames * 4u);
+
+  // A second kick reaches the write cursor, but the started playback clock still
+  // has frames queued. The nonblocking drain must wait for that estimate too.
+  assert(snd_pcm_drain(pcm) == -EAGAIN);
+  assert(hdr->read_pos == hdr->write_pos);
+  assert(mock.notify_calls == 3);
+  assert(mock.notify_bytes[0] == Frames * 4u);
+  assert(mock.notify_bytes[1] == 0u && mock.notify_bytes[2] == 0u);
+  snd_pcm_sframes_t delay = 0;
+  assert(snd_pcm_delay(pcm, &delay) == 0 && delay > 0);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(550));
+  assert(snd_pcm_drain(pcm) == 0);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_PREPARED);
+  assert(snd_pcm_delay(pcm, &delay) == 0 && delay == 0);
+  assert(hdr->read_pos == hdr->write_pos);
+  assert(mock.notify_calls == 3);
+  assert(snd_pcm_close(pcm) == 0);
+}
+
+void TestBlockingDrainReturnsEintrWithoutDiscardingData() {
+  fex::alsa::ResetBridgeStateForTesting();
+  struct StalledConsumerMock : MockAlsaAudio {
+    std::mutex mutex;
+    std::condition_variable cv;
+  } mock;
+
+  auto notify_cb = [](int32_t handle, uint32_t bytes_written, void* userdata) -> int32_t {
+    (void)handle;
+    (void)bytes_written;
+    auto* st = static_cast<StalledConsumerMock*>(userdata);
+    {
+      std::lock_guard<std::mutex> lock(st->mutex);
+      ++st->notify_calls;
+    }
+    st->cv.notify_all();
+    return 0;
+  };
+
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = notify_cb,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  struct sigaction action {};
+  struct sigaction old_action {};
+  action.sa_handler = &NoopSignalHandler;
+  sigemptyset(&action.sa_mask);
+  assert(sigaction(SIGUSR1, &action, &old_action) == 0);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  assert(snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 50000) == 0);
+  constexpr snd_pcm_uframes_t Frames = 8192;
+  std::vector<int16_t> samples(Frames * 2u, 0x1234);
+  assert(snd_pcm_writei(pcm, samples.data(), Frames) == static_cast<snd_pcm_sframes_t>(Frames));
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(mock.ring_ptr));
+  const uint32_t write_pos = hdr->write_pos;
+
+  std::atomic<int> drain_result{INT32_MIN};
+  std::thread drainer([&] {
+    drain_result.store(snd_pcm_drain(pcm), std::memory_order_release);
+  });
+  {
+    std::unique_lock<std::mutex> lock(mock.mutex);
+    (void)mock.cv.wait_for(lock, std::chrono::seconds(2), [&] {
+      return mock.notify_calls >= 2;
+    });
+  }
+
+  for (int attempt = 0; attempt < 1000 && drain_result.load(std::memory_order_acquire) == INT32_MIN; ++attempt) {
+    (void)pthread_kill(drainer.native_handle(), SIGUSR1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if (drain_result.load(std::memory_order_acquire) == INT32_MIN) {
+    // Bound the test if the host does not deliver the interrupt as expected.
+    hdr->read_pos = hdr->write_pos;
+  }
+  drainer.join();
+  const int result = drain_result.load(std::memory_order_acquire);
+  const uint32_t read_pos = hdr->read_pos;
+  const uint32_t final_write_pos = hdr->write_pos;
+  assert(sigaction(SIGUSR1, &old_action, nullptr) == 0);
+
+  assert(result == -EINTR);
+  assert(read_pos == 0u);
+  assert(final_write_pos == write_pos);
+  assert(snd_pcm_state(pcm) == SND_PCM_STATE_RUNNING);
   assert(snd_pcm_close(pcm) == 0);
 }
 
@@ -1235,6 +1467,10 @@ int main() {
   TestBlockingWriteiNotifiesAndWaitsForRingSpace();
   TestBlockingWriteiPropagatesNotifyErrorWithoutCommitting();
   TestBlockingWriteiReturnsEintrWithoutConsumerProgress();
+  TestDrainPreservesPendingDataOnNotifyError();
+  TestPausedDrainPropagatesResumeFailureWithoutDiscarding();
+  TestDrainWaitsForConsumerCursorAndPlaybackClock();
+  TestBlockingDrainReturnsEintrWithoutDiscardingData();
   TestPodStructSizesAndGuestValueCopyMarshaling();
   TestAvailClampedToBufferSizeAndRecover();
   TestMono44100AudioProbeWriteAndDrain();
