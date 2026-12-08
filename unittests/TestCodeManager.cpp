@@ -800,6 +800,55 @@ void TestAbandonedFlushAndDeferredSlotReuseInvariants() {
   assert(Manager.ResolveFunction(H6) == 3ULL);
 }
 
+void TestInternalHelpersAndCallPatching() {
+  struct State {
+    std::vector<uint8_t> ModuleBytes;
+    size_t FunctionCount = 0;
+  } St;
+
+  BatchModuleCodeManager::Config Config;
+  Config.BlocksPerGeneration = 1;
+  Config.MaximumMemoryPages = 65536;
+  Config.UserData = &St;
+  Config.Commit = [](void *UserData, uint32_t, uint8_t const *Bytes, size_t Size,
+                     uint64_t *Slots, size_t Count) -> bool {
+    auto &S = *static_cast<State *>(UserData);
+    S.ModuleBytes.assign(Bytes, Bytes + Size);
+    S.FunctionCount = Count;
+    if (Count > 0) {
+      Slots[0] = 42;
+    }
+    return true;
+  };
+  BatchModuleCodeManager Manager{Config};
+
+  // Emit main block function calling internal helper index 1 (0 imports, 1 exported func, 1 helper).
+  CodeEmitter::FunctionEmitter MainFn{{CodeEmitter::ValType::I64}, {}};
+  MainFn.LocalGet(0);
+  const size_t PatchOff = MainFn.CallPlaceholder1Byte();
+  assert(MainFn.PatchCall1Byte(PatchOff, 1));
+  MainFn.Return();
+  const auto MainBody = MainFn.Finish();
+
+  CodeEmitter::FunctionEmitter HelperFn{{CodeEmitter::ValType::I64}, {}};
+  HelperFn.LocalGet(0);
+  HelperFn.I64Const(1);
+  HelperFn.I64Add();
+  HelperFn.Return();
+  const auto HelperBody = HelperFn.Finish();
+
+  CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
+  WasmInternalHelper Helper{BlockType, HelperBody};
+  const CodeHandle Handle = Manager.CreateFunction(MainBody, BlockType, nullptr, std::nullopt,
+                                                   std::span<const WasmInternalHelper>{&Helper, 1});
+  assert(Handle.Valid());
+  assert(Manager.ResolveFunction(Handle) == 42ULL);
+  assert(St.FunctionCount == 1);
+  assert(St.ModuleBytes.size() > 8);
+  assert(St.ModuleBytes[0] == 0x00 && St.ModuleBytes[1] == 0x61 &&
+         St.ModuleBytes[2] == 0x73 && St.ModuleBytes[3] == 0x6D);
+}
+
 } // namespace
 
 int main(int Argc, char **Argv) {
@@ -817,6 +866,7 @@ int main(int Argc, char **Argv) {
   TestPerModuleUsedImportsSubsetAndEmpty();
   TestResolveFunctionHotPathStates();
   TestAbandonedFlushAndDeferredSlotReuseInvariants();
+  TestInternalHelpersAndCallPatching();
 
   // Optional binary output lets the private Node probe execute the actual
   // CodeManager module without making ordinary unit-test runs write files.

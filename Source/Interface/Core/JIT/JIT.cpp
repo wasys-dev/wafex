@@ -47,6 +47,8 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
       .MemoryStoreVector = Manager.FindFunctionImport("env", "FEXWasmMemoryStoreVector"),
       .MemoryAtomic = Manager.FindFunctionImport("env", "FEXWasmMemoryAtomic"),
       .MemoryCAS128 = Manager.FindFunctionImport("env", "FEXWasmMemoryCAS128"),
+      .MemoryBulkSet = Manager.FindFunctionImport("env", "FEXWasmMemoryBulkSet"),
+      .MemoryBulkCopy = Manager.FindFunctionImport("env", "FEXWasmMemoryBulkCopy"),
       .ValidateCodeBytes = Manager.FindFunctionImport("env", "FEXWasmValidateCodeBytes"),
       .CPUID = Manager.FindFunctionImport("env", "FEXWasmCPUID"),
       .XGetBV = Manager.FindFunctionImport("env", "FEXWasmXGetBV"),
@@ -81,8 +83,14 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
     CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, CachedSystemImports, GuestAddressSize);
   static const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
   const CodeEmitter::WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
+  fextl::vector<WasmInternalHelper> InternalHelpers;
+  InternalHelpers.reserve(Compilation.InternalHelpers.size());
+  for (const auto& Helper : Compilation.InternalHelpers) {
+    InternalHelpers.push_back({Helper.Type, {Helper.Body.data(), Helper.Body.size()}});
+  }
   const CodeHandle Handle = Manager.CreateFunction(
-    Body, BlockType, nullptr, std::span<const uint32_t>{Compilation.UsedImports});
+    Body, BlockType, nullptr, std::span<const uint32_t>{Compilation.UsedImports},
+    std::span<const WasmInternalHelper>{InternalHelpers});
   const bool Flushed = Handle.Valid() && Manager.Flush();
   const auto Slot = Flushed ? Manager.ResolveFunction(Handle) : std::nullopt;
   if (!Slot.has_value()) {

@@ -357,5 +357,67 @@ int main() {
     assert(ActiveTrackedDirtyRangeCount.load() == 0);
   }
 
+  // GlobalGuestMemorySeq seqlock parity & WasmGuestMemorySeqWriteScope / FEXWasmBumpGuestMemoryEpoch invariance.
+  {
+    const uint64_t Seq0 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    assert((Seq0 & 1ULL) == 0);
+    FEXWasmBumpGuestMemoryEpoch();
+    const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    assert((Seq1 & 1ULL) == 0);
+    assert(Seq1 == Seq0 + 2);
+    {
+      WasmGuestMemorySeqWriteScope SeqScope;
+      const uint64_t Odd = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+      assert((Odd & 1ULL) == 1);
+      assert(Odd == Seq1 + 1);
+      FEXWasmBumpGuestMemoryEpoch();
+      const uint64_t OddAfterBump = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+      assert((OddAfterBump & 1ULL) == 1);
+      assert(OddAfterBump == Odd + 2);
+    }
+    const uint64_t EvenAfterScope = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    assert((EvenAfterScope & 1ULL) == 0);
+    assert(EvenAfterScope == Seq1 + 4);
+  }
+
+  // Verify GuestMemory, GuestAddressSpace, and Dispatcher wiring for lock-free seqlock, saved/restored pointers, and bulk set/copy.
+  {
+    std::string TestFile(__FILE__);
+    const std::size_t Pos = TestFile.rfind("unittests/");
+    assert(Pos != std::string::npos);
+    const std::string Root = TestFile.substr(0, Pos);
+    const auto ReadFileStr = [](const std::string& Path) {
+      FILE* FP = std::fopen(Path.c_str(), "rb");
+      assert(FP != nullptr);
+      std::string Out;
+      char Buf[4096];
+      while (std::size_t N = std::fread(Buf, 1, sizeof(Buf), FP)) {
+        Out.append(Buf, N);
+      }
+      std::fclose(FP);
+      return Out;
+    };
+
+    const std::string GuestMemHdr = ReadFileStr(Root + "Source/FEXWasm/GuestMemory.h");
+    assert(GuestMemHdr.find("FEXWasmGetThreadGuestMemoryPageCache") != std::string::npos);
+    assert(GuestMemHdr.find("FEXWasmMemoryBulkSet") != std::string::npos);
+    assert(GuestMemHdr.find("FEXWasmMemoryBulkCopy") != std::string::npos);
+
+    const std::string GuestMemSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestMemory.cpp");
+    assert(GuestMemSrc.find("GlobalGuestMemorySeq.fetch_add") == std::string::npos);
+    assert(GuestMemSrc.find("FEXWasmMemoryBulkSet") != std::string::npos);
+    assert(GuestMemSrc.find("FEXWasmMemoryBulkCopy") != std::string::npos);
+    assert(GuestMemSrc.find("MarkGuestDirtyRange(CurDst, ChunkBytes);") != std::string::npos);
+    assert(GuestMemSrc.find("OverlapForward") != std::string::npos);
+
+    const std::string AddressSpaceSrc = ReadFileStr(Root + "Source/Interface/HLE/GuestAddressSpace.cpp");
+    assert(AddressSpaceSrc.find("WasmGuestMemorySeqWriteScope") != std::string::npos);
+
+    const std::string DispatcherSrc = ReadFileStr(Root + "Source/Interface/Core/Dispatcher/Dispatcher.cpp");
+    assert(DispatcherSrc.find("WasmFastPathPointersScope") != std::string::npos);
+    assert(DispatcherSrc.find("PrevEnterEC") != std::string::npos);
+    assert(DispatcherSrc.find("GlobalGuestMemorySeq") != std::string::npos);
+  }
+
   return 0;
 }

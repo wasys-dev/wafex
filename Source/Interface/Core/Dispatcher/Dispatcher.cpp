@@ -4,7 +4,11 @@
 #if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
 #include "FEXWasm/GuestDisplayGpuBridge.h"
 #endif
+#if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/GuestAddressSpace.h"
+#endif
 #include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestProcMaps.h"
 #include "FEXWasm/GuestThreadSegments.h"
@@ -407,6 +411,76 @@ namespace {
 
       const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
       Frame->CooperativeDispatchBudget = (TraceSpin && ProbeBlocksLeft > 0) ? 1u : WasmDispatchBudget;
+      struct WasmFastPathPointersScope final {
+        Core::CpuStateFrame* Frame;
+        uint64_t PrevEnterEC {0};
+        uint64_t PrevEnterECFillSRA {0};
+        uint64_t PrevExitFunctionEC {0};
+        uint64_t PrevDispatcherLoopTop {0};
+        uint64_t PrevExitFunctionLinker {0};
+        uint64_t PrevL2Pointer {0};
+        uint64_t PrevMonoBackpatcherWrite {0};
+        uint64_t PrevThreadPauseHandlerSpillSRA {0};
+        uint64_t PrevDispatcherLoopTopFillSRA {0};
+        WasmFastPathPointersScope(Core::CpuStateFrame* F, DispatchMode Mode, bool SingleStep, bool ProcessIs64Bit) noexcept
+          : Frame(F)
+          , PrevEnterEC(F->Pointers.DispatcherLoopTopEnterEC)
+          , PrevEnterECFillSRA(F->Pointers.DispatcherLoopTopEnterECFillSRA)
+          , PrevExitFunctionEC(F->Pointers.ExitFunctionEC)
+          , PrevDispatcherLoopTop(F->Pointers.DispatcherLoopTop)
+          , PrevExitFunctionLinker(F->Pointers.ExitFunctionLinker)
+          , PrevL2Pointer(F->Pointers.L2Pointer)
+          , PrevMonoBackpatcherWrite(F->Pointers.MonoBackpatcherWrite)
+          , PrevThreadPauseHandlerSpillSRA(F->Pointers.ThreadPauseHandlerSpillSRA)
+          , PrevDispatcherLoopTopFillSRA(F->Pointers.DispatcherLoopTopFillSRA) {
+#if defined(ARCHITECTURE_wasm64)
+          if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->PermissionsEnabledFast()) {
+            if (auto* PageCache = FEXWasmGetThreadGuestMemoryPageCache()) {
+              const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+              if ((Seq & 1ULL) == 0) {
+                PageCache->Sync(Seq, Frame->WasmAddressSpace->GetIdentity());
+              }
+              const size_t StripeIdx = WasmGuestMemoryRWSpinLock::ThreadStripeIndex();
+              Frame->Pointers.DispatcherLoopTopEnterEC = reinterpret_cast<uint64_t>(PageCache);
+              Frame->Pointers.DispatcherLoopTopEnterECFillSRA = reinterpret_cast<uint64_t>(&GlobalGuestMemorySeq);
+              Frame->Pointers.ExitFunctionEC = reinterpret_cast<uint64_t>(&GlobalWasmActiveThreadCount);
+              Frame->Pointers.DispatcherLoopTop = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.ReaderStripes[StripeIdx].Readers);
+              Frame->Pointers.ExitFunctionLinker = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.WriterState);
+            }
+          }
+#endif
+          if (Mode == DispatchMode::Normal && !SingleStep &&
+              Frame->WasmSyscallDepth == 0 && Frame->WasmSignalHandlerDepth == 0 &&
+              Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] == 0) {
+            ThreadWasmTailCache.Sync(GlobalWasmTailCacheEpoch.load(std::memory_order_acquire));
+            Frame->Pointers.L2Pointer = reinterpret_cast<uint64_t>(&ThreadWasmTailCache);
+            Frame->Pointers.MonoBackpatcherWrite = reinterpret_cast<uint64_t>(&GlobalWasmTailCacheEpoch);
+            Frame->Pointers.ThreadPauseHandlerSpillSRA =
+              (ProcessIs64Bit && !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true))
+                ? FEX::HLE::FEXWasmCompat32CacheTag
+                : 0ULL;
+            Frame->Pointers.DispatcherLoopTopFillSRA = static_cast<uint64_t>(Frame->State.cs_idx);
+          } else {
+            Frame->Pointers.L2Pointer = 0;
+            Frame->Pointers.MonoBackpatcherWrite = 0;
+            Frame->Pointers.ThreadPauseHandlerSpillSRA = 0;
+            Frame->Pointers.DispatcherLoopTopFillSRA = 0;
+          }
+        }
+        ~WasmFastPathPointersScope() {
+          Frame->Pointers.DispatcherLoopTopEnterEC = PrevEnterEC;
+          Frame->Pointers.DispatcherLoopTopEnterECFillSRA = PrevEnterECFillSRA;
+          Frame->Pointers.ExitFunctionEC = PrevExitFunctionEC;
+          Frame->Pointers.DispatcherLoopTop = PrevDispatcherLoopTop;
+          Frame->Pointers.ExitFunctionLinker = PrevExitFunctionLinker;
+          Frame->Pointers.L2Pointer = PrevL2Pointer;
+          Frame->Pointers.MonoBackpatcherWrite = PrevMonoBackpatcherWrite;
+          Frame->Pointers.ThreadPauseHandlerSpillSRA = PrevThreadPauseHandlerSpillSRA;
+          Frame->Pointers.DispatcherLoopTopFillSRA = PrevDispatcherLoopTopFillSRA;
+        }
+        WasmFastPathPointersScope(const WasmFastPathPointersScope&) = delete;
+        WasmFastPathPointersScope& operator=(const WasmFastPathPointersScope&) = delete;
+      };
       const uint64_t Reason = [&] {
         TailDispatchState Normal {Frame, &Manager};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
@@ -414,6 +488,7 @@ namespace {
 #endif
         Normal.ProcessIs64Bit = CTX->Config.Is64BitMode;
         TailDispatchScope Scope {Mode == DispatchMode::Normal ? Normal : TailDispatchState {}};
+        WasmFastPathPointersScope FastPathPointersScope {Frame, Mode, SingleStep, CTX->Config.Is64BitMode};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
         return Transport->Invoke(ResolvedSlot, reinterpret_cast<uint64_t>(Frame));
 #else

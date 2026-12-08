@@ -427,13 +427,7 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     }
 
     EmitValue(Function, IR, Src1, GuestEntry);
-    if (Width == 32) {
-      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
-    }
     EmitValue(Function, IR, Src2, GuestEntry);
-    if (Width == 32) {
-      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
-    }
     Function.I64Mul();
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(DestLocal);
@@ -483,11 +477,11 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     if (IsSigned) {
       Function.I64Const(32);
       Function.I64ShrS();
+      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     } else {
       Function.I64Const(32);
       Function.I64ShrU();
     }
-    NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     return;
   }
@@ -720,10 +714,11 @@ void LoweringContext::Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   Require(BitShift < BitWidth, "Wasm64 fused OR shift is outside the selected bit width");
 
   EmitValue(Function, IR, Src1, GuestEntry);
-  NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(WasmScratchLocal0);
   EmitValue(Function, IR, Src2, GuestEntry);
-  NormalizeIntegerTop(Function, IROp->Size);
+  if (IROp->Op == IR::IROps::OP_ORLSHR && BitShift != 0) {
+    NormalizeIntegerTop(Function, IROp->Size);
+  }
 
   if (IROp->Op == IR::IROps::OP_ORLSHL) {
     if (BitShift != 0) {
@@ -741,17 +736,14 @@ void LoweringContext::Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     Function.I64Const(-1);
     Function.I64Xor();
   } else {
-    // Wasm rotates i64 values at 64 bits, so implement ROR32 explicitly.
-    Function.LocalSet(WasmScratchLocal1);
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Const(BitShift);
-    Function.I64ShrU();
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Const((32 - BitShift) & 31);
-    Function.I64Shl();
-    Function.I64Or();
-    Function.I64Const(-1);
-    Function.I64Xor();
+    Function.I32WrapI64();
+    if (BitShift != 0) {
+      Function.I32Const(BitShift);
+      Function.I32Rotr();
+    }
+    Function.I32Const(-1);
+    Function.I32Xor();
+    Function.I64ExtendI32U();
   }
   Function.LocalGet(WasmScratchLocal0);
   Function.I64Or();
@@ -784,17 +776,27 @@ void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
     return;
   }
-  EmitValue(Function, IR, Src1, GuestEntry);
-  if (IROp->Op == IR::IROps::OP_LSHR && BitWidth == 32) {
-    NormalizeIntegerTop(Function, IROp->Size);
-  } else if (IROp->Op == IR::IROps::OP_ASHR && BitWidth == 32) {
-    // I32 values are zero-extended in locals; sign-extend the operand
-    // before using the Wasm i64 arithmetic shift.
-    Function.I64Const(32);
-    Function.I64Shl();
-    Function.I64Const(32);
-    Function.I64ShrS();
+  if (BitWidth == 32) {
+    EmitValue(Function, IR, Src1, GuestEntry);
+    Function.I32WrapI64();
+    if (TryGetIntegerConstant(IR, Src2, ConstShift)) {
+      Function.I32Const(static_cast<int32_t>(ConstShift & 31));
+    } else {
+      EmitValue(Function, IR, Src2, GuestEntry);
+      Function.I32WrapI64();
+    }
+    if (IROp->Op == IR::IROps::OP_LSHL) {
+      Function.I32Shl();
+    } else if (IROp->Op == IR::IROps::OP_LSHR) {
+      Function.I32ShrU();
+    } else {
+      Function.I32ShrS();
+    }
+    Function.I64ExtendI32U();
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
   }
+  EmitValue(Function, IR, Src1, GuestEntry);
   EmitShiftCount(Function, IR, Src2, BitWidth, GuestEntry);
   if (IROp->Op == IR::IROps::OP_LSHL) {
     Function.I64Shl();
@@ -803,7 +805,6 @@ void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   } else {
     Function.I64ShrS();
   }
-  NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
@@ -811,32 +812,29 @@ void LoweringContext::Op_Shift(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
 void LoweringContext::Op_Rotate(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
   const auto* Rotate = IR.GetOp<IR::IROp_Ror>(CodeNode);
+  uint64_t ConstRot = 0;
+  if (TryGetIntegerConstant(IR, Rotate->Src2, ConstRot) && (ConstRot & (BitWidth - 1)) == 0) {
+    EmitValue(Function, IR, Rotate->Src1, GuestEntry);
+    NormalizeIntegerTop(Function, IROp->Size);
+    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    return;
+  }
   if (BitWidth == 64) {
     EmitValue(Function, IR, Rotate->Src1, GuestEntry);
     EmitValue(Function, IR, Rotate->Src2, GuestEntry);
     Function.I64Rotr();
   } else {
     EmitValue(Function, IR, Rotate->Src1, GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
-    Function.LocalSet(WasmScratchLocal0);
-    EmitValue(Function, IR, Rotate->Src2, GuestEntry);
-    Function.I64Const(31);
-    Function.I64And();
-    Function.LocalSet(WasmScratchLocal1);
-
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64ShrU();
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(32);
-    Function.LocalGet(WasmScratchLocal1);
-    Function.I64Sub();
-    Function.I64Const(31);
-    Function.I64And();
-    Function.I64Shl();
-    Function.I64Or();
+    Function.I32WrapI64();
+    if (TryGetIntegerConstant(IR, Rotate->Src2, ConstRot)) {
+      Function.I32Const(static_cast<int32_t>(ConstRot & 31));
+    } else {
+      EmitValue(Function, IR, Rotate->Src2, GuestEntry);
+      Function.I32WrapI64();
+    }
+    Function.I32Rotr();
+    Function.I64ExtendI32U();
   }
-  NormalizeIntegerTop(Function, IROp->Size);
   Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
   return;
 }
@@ -877,10 +875,8 @@ void LoweringContext::Op_InsertBits(IR::Ref CodeNode, const IR::IROp_Header* IRO
     const uint64_t FieldMask = LowBitsMask(Width);
     const uint64_t InsertMask = FieldMask << DestinationLSB;
     EmitValue(Function, IR, Dest, GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalSet(WasmScratchLocal0);
     EmitValue(Function, IR, Src, GuestEntry);
-    NormalizeIntegerTop(Function, IROp->Size);
     if (SourceLSB != 0) {
       Function.I64Const(SourceLSB);
       Function.I64ShrU();
@@ -934,7 +930,6 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
   }
 
   EmitValue(Function, IR, Src, GuestEntry);
-  NormalizeIntegerTop(Function, IROp->Size);
   if (LSB != 0) {
     Function.I64Const(LSB);
     Function.I64ShrU();

@@ -145,7 +145,8 @@ CodeHandle
 BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
                                        CodeEmitter::FunctionType Type,
                                        JITEnvironment *Env,
-                                       std::optional<std::span<const uint32_t>> UsedImports) {
+                                       std::optional<std::span<const uint32_t>> UsedImports,
+                                       std::span<const WasmInternalHelper> InternalHelpers) {
   // Captured environments are not encoded in this module format yet.
   if (Env != nullptr) {
     LOGMAN_MSG_A_FMT(
@@ -187,6 +188,24 @@ BatchModuleCodeManager::CreateFunction(WasmFunctionBody Body,
     LOGMAN_MSG_A_FMT("CodeManager failed to emit a function definition");
     GenerationExhausted = true;
     return {};
+  }
+  if (!InternalHelpers.empty()) {
+    LOGMAN_THROW_A_FMT(Cfg.BlocksPerGeneration == 1,
+                       "BatchModuleCodeManager internal helpers require BlocksPerGeneration == 1");
+    for (const auto& Helper : InternalHelpers) {
+      if (Helper.Body.Data == nullptr || Helper.Body.Size == 0) {
+        LOGMAN_MSG_A_FMT("CodeManager received an empty internal helper body");
+        GenerationExhausted = true;
+        return {};
+      }
+      const uint32_t HelperTypeIndex = Builder.GetOrAddType(Helper.Type);
+      const uint32_t HelperFuncIndex = Builder.AddFunction(HelperTypeIndex);
+      if (!Builder.SetCodeBody(HelperFuncIndex, Helper.Body)) {
+        LOGMAN_MSG_A_FMT("CodeManager failed to emit an internal helper body");
+        GenerationExhausted = true;
+        return {};
+      }
+    }
   }
 
   CodeHandle Handle = CodeHandle::FromId(NextHandleId++);

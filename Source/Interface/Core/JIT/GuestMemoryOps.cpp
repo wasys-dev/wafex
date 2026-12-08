@@ -56,19 +56,28 @@ void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, 
 
 } // namespace
 
-void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState) {
-  EmitMemoryFaultCheck(Context, MaterializeGuestState, nullptr);
+void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, GuestMemoryFaultEmitter EmitFaultState) {
+  EmitMemoryFaultCheck(Context, MaterializeGuestState, EmitFaultState);
 }
 
 void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState) {
   const uint32_t Width = ScalarSize(Size);
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryLoad, "guest scalar load");
 
-  // The address is already on the stack. Append (Frame, byte width) to match
-  // FEXWasmMemoryLoad(address, frame, width).
+  // The address is already on the stack.
   Context.Function.LocalGet(WasmStateParameter);
-  Context.Function.I32Const(static_cast<int32_t>(Width));
-  Context.CallImport(Import);
+  WasmFastMemKind Kind = WasmFastMemKind::Load64;
+  switch (Width) {
+  case 1: Kind = WasmFastMemKind::Load8; break;
+  case 2: Kind = WasmFastMemKind::Load16; break;
+  case 4: Kind = WasmFastMemKind::Load32; break;
+  case 8: Kind = WasmFastMemKind::Load64; break;
+  default: Require(false, "Wasm64 unsupported scalar load width {}", Width); break;
+  }
+  if (!Context.EmitFastMemCall(Kind, Import)) {
+    Context.Function.I32Const(static_cast<int32_t>(Width));
+    Context.CallImport(Import);
+  }
   Context.Function.LocalSet(WasmMemoryResultLocal);
   EmitMemoryFaultCheck(Context, true, EmitFaultState);
   Context.Function.LocalGet(WasmMemoryResultLocal);
@@ -78,11 +87,20 @@ void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemory
   const uint32_t Width = ScalarSize(Size);
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryStore, "guest scalar store");
 
-  // The address and value are already on the stack. Append (Frame, byte width)
-  // to match FEXWasmMemoryStore(address, value, frame, width).
+  // The address and value are already on the stack.
   Context.Function.LocalGet(WasmStateParameter);
-  Context.Function.I32Const(static_cast<int32_t>(Width));
-  Context.CallImport(Import);
+  WasmFastMemKind Kind = WasmFastMemKind::Store64;
+  switch (Width) {
+  case 1: Kind = WasmFastMemKind::Store8; break;
+  case 2: Kind = WasmFastMemKind::Store16; break;
+  case 4: Kind = WasmFastMemKind::Store32; break;
+  case 8: Kind = WasmFastMemKind::Store64; break;
+  default: Require(false, "Wasm64 unsupported scalar store width {}", Width); break;
+  }
+  if (!Context.EmitFastMemCall(Kind, Import)) {
+    Context.Function.I32Const(static_cast<int32_t>(Width));
+    Context.CallImport(Import);
+  }
   EmitMemoryFaultCheck(Context, true, EmitFaultState);
 }
 
@@ -91,8 +109,10 @@ void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryLoadVector, "guest vector load");
 
   Context.Function.LocalGet(WasmStateParameter);
-  Context.Function.I32Const(static_cast<int32_t>(Width));
-  Context.CallImport(Import);
+  if (Width != 16 || !Context.EmitFastMemCall(WasmFastMemKind::Load128, Import)) {
+    Context.Function.I32Const(static_cast<int32_t>(Width));
+    Context.CallImport(Import);
+  }
   Context.Function.LocalSet(WasmMemoryVectorLocal);
   EmitGuestMemoryFaultCheck(Context);
   Context.Function.LocalGet(WasmMemoryVectorLocal);
@@ -103,8 +123,10 @@ void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryStoreVector, "guest vector store");
 
   Context.Function.LocalGet(WasmStateParameter);
-  Context.Function.I32Const(static_cast<int32_t>(Width));
-  Context.CallImport(Import);
+  if (Width != 16 || !Context.EmitFastMemCall(WasmFastMemKind::Store128, Import)) {
+    Context.Function.I32Const(static_cast<int32_t>(Width));
+    Context.CallImport(Import);
+  }
   EmitGuestMemoryFaultCheck(Context);
 }
 

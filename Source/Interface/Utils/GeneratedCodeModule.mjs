@@ -232,21 +232,25 @@ export function inspectGeneratedCode(bytes, functionCount) {
         case 2:
           importedFunctions = readImports(section);
           break;
-        case 3:
-          if (section.count() !== functionCount) invalid("definition count mismatch");
-          for (let i = 0; i < functionCount; i++) {
+        case 3: {
+          const defCount = section.count();
+          if (defCount < functionCount) invalid("definition count mismatch");
+          for (let i = 0; i < defCount; i++) {
             const typeIdx = section.u32();
-            const isBlockType = hasTypes
-              ? typeof blockTypes === "number"
-                ? typeIdx < 31 && (blockTypes & (1 << typeIdx)) !== 0
-                : typeIdx < 31
-                  ? (blockTypes.blockTypeMask & (1 << typeIdx)) !== 0
-                  : Boolean(blockTypes.extraBlockTypes?.has(typeIdx))
-              : false;
-            if (!isBlockType) invalid("expected the (i64) -> i64 block ABI");
+            if (i < functionCount) {
+              const isBlockType = hasTypes
+                ? typeof blockTypes === "number"
+                  ? typeIdx < 31 && (blockTypes & (1 << typeIdx)) !== 0
+                  : typeIdx < 31
+                    ? (blockTypes.blockTypeMask & (1 << typeIdx)) !== 0
+                    : Boolean(blockTypes.extraBlockTypes?.has(typeIdx))
+                : false;
+              if (!isBlockType) invalid("expected the (i64) -> i64 block ABI");
+            }
           }
           definitions = true;
           break;
+        }
         case 7:
           if (importedFunctions === undefined || section.count() !== functionCount) {
             invalid("export count or imports mismatch");

@@ -552,13 +552,14 @@ int WasmGuestAddressSpace::Mutate(Mutator&& Mutation) noexcept {
         if (State != Previous) {
           continue;
         }
+        WasmGuestMemorySeqWriteScope SeqScope;
         Retired = std::move(State);
         State = std::move(Published);
         PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);
         HasSharedFileMappingsMirror.store(State->HasSharedFileMappings, std::memory_order_release);
         HasWritableAuxiliaryBackingsMirror.store(State->HasWritableAuxiliaryBackings, std::memory_order_release);
         SnapshotSeq.fetch_add(1, std::memory_order_release);
-        FEXWasmBumpGuestMemoryEpoch();
+        GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
       }
       // Retired and Previous release their map snapshots only after the guard
       // has left scope. No allocator or map destructor runs under the guard.
@@ -1495,13 +1496,14 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
   std::shared_ptr<const Snapshot> Published = std::move(Prepared.State);
   Prepared.Owner = nullptr;
   Prepared.OwnerIdentity = 0;
+  WasmGuestMemorySeqWriteScope SeqScope;
   RetiredSnapshot = std::move(State);
   State = std::move(Published);
   PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);
   HasSharedFileMappingsMirror.store(State->HasSharedFileMappings, std::memory_order_release);
   HasWritableAuxiliaryBackingsMirror.store(State->HasWritableAuxiliaryBackings, std::memory_order_release);
   SnapshotSeq.fetch_add(1, std::memory_order_release);
-  FEXWasmBumpGuestMemoryEpoch();
+  GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
   return 0;
 }
 

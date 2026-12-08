@@ -27,9 +27,12 @@ namespace {
     if (__builtin_expect(Frame->WasmAddressSpace == nullptr, 0)) {
       return 0;
     }
+    const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    if (__builtin_expect((Seq & 1ULL) != 0, 0)) {
+      return 0;
+    }
     return ThreadGuestMemoryPageCache.Lookup(
-      Address, Width, RequiredPerm, Frame->WasmAddressSpace->GetIdentity(),
-      GlobalGuestMemoryEpoch.load(std::memory_order_acquire),
+      Address, Width, RequiredPerm, Frame->WasmAddressSpace->GetIdentity(), Seq,
       GlobalWasmActiveThreadCount.load(std::memory_order_acquire));
   }
 #endif
@@ -121,8 +124,12 @@ namespace {
     if (!IsValidRange(Info->HostPage, static_cast<uint32_t>(WasmMemoryPageSize), FaultAddr)) {
       return;
     }
+    const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    if ((Seq & 1ULL) != 0) {
+      return;
+    }
     ThreadGuestMemoryPageCache.Insert(GuestPage, Info->HostPage, Info->Perms, Frame->WasmAddressSpace->GetIdentity(),
-                                      GlobalGuestMemoryEpoch.load(std::memory_order_acquire), RequiredPerm);
+                                      Seq, RequiredPerm);
   }
 #endif
 
@@ -636,6 +643,14 @@ void FEXWasmClearGuestMemoryPageCache() noexcept {
 #endif
 }
 
+WasmMemoryPageCache* FEXWasmGetThreadGuestMemoryPageCache() noexcept {
+#if defined(ARCHITECTURE_wasm64)
+  return &ThreadGuestMemoryPageCache;
+#else
+  return nullptr;
+#endif
+}
+
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) {
   RequireFrame(Frame);
   ClearFault(Frame);
@@ -644,11 +659,19 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryLoad(uint64_t Address, F
   }
 
 #if defined(ARCHITECTURE_wasm64)
-  if (std::endian::native == std::endian::little) {
-    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
-    if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Read);
-        __builtin_expect(FastHostAddr != 0, 1)) {
-      return ReadContiguousScalar(GuestBytes(FastHostAddr), Width);
+  if (std::endian::native == std::endian::little && __builtin_expect(Frame->WasmAddressSpace != nullptr, 1)) {
+    const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    if (__builtin_expect((Seq1 & 1ULL) == 0, 1)) {
+      const uint64_t FastHostAddr = ThreadGuestMemoryPageCache.Lookup(
+        Address, Width, WasmGuestAddressSpace::Read, Frame->WasmAddressSpace->GetIdentity(), Seq1,
+        GlobalWasmActiveThreadCount.load(std::memory_order_acquire));
+      if (__builtin_expect(FastHostAddr != 0, 1)) {
+        const uint64_t Value = ReadContiguousScalar(GuestBytes(FastHostAddr), Width);
+        std::atomic_signal_fence(std::memory_order_acquire);
+        if (__builtin_expect(GlobalGuestMemorySeq.load(std::memory_order_acquire) == Seq1, 1)) {
+          return Value;
+        }
+      }
     }
   }
 #endif
@@ -691,13 +714,20 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryLoadVector(
   }
 
 #if defined(ARCHITECTURE_wasm64)
-  if (std::endian::native == std::endian::little) {
-    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
-    if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Read);
-        __builtin_expect(FastHostAddr != 0, 1)) {
-      std::array<uint8_t, 16> Bytes {};
-      std::memcpy(Bytes.data(), GuestBytes(FastHostAddr), Width);
-      return std::bit_cast<WasmGuestMemoryVector>(Bytes);
+  if (std::endian::native == std::endian::little && __builtin_expect(Frame->WasmAddressSpace != nullptr, 1)) {
+    const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    if (__builtin_expect((Seq1 & 1ULL) == 0, 1)) {
+      const uint64_t FastHostAddr = ThreadGuestMemoryPageCache.Lookup(
+        Address, Width, WasmGuestAddressSpace::Read, Frame->WasmAddressSpace->GetIdentity(), Seq1,
+        GlobalWasmActiveThreadCount.load(std::memory_order_acquire));
+      if (__builtin_expect(FastHostAddr != 0, 1)) {
+        std::array<uint8_t, 16> Bytes {};
+        std::memcpy(Bytes.data(), GuestBytes(FastHostAddr), Width);
+        std::atomic_signal_fence(std::memory_order_acquire);
+        if (__builtin_expect(GlobalGuestMemorySeq.load(std::memory_order_acquire) == Seq1, 1)) {
+          return std::bit_cast<WasmGuestMemoryVector>(Bytes);
+        }
+      }
     }
   }
 #endif
@@ -873,6 +903,163 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryCAS128(
     }
   }
   return std::bit_cast<WasmGuestMemoryVector>(Old);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept {
+  RequireFrame(Frame);
+  ClearFault(Frame);
+  if (__builtin_expect(!IsValidWidth(ElemWidth, false), 0)) {
+    __builtin_trap();
+  }
+  if (Count == 0) {
+    return 0;
+  }
+
+  const uint8_t FirstByte = static_cast<uint8_t>(Value & 0xFFu);
+  bool UniformBytes = (ElemWidth == 1);
+  if (!UniformBytes) {
+    uint64_t Pattern = FirstByte;
+    for (uint32_t Byte = 1; Byte < ElemWidth; ++Byte) {
+      Pattern |= (static_cast<uint64_t>(FirstByte) << (Byte * 8));
+    }
+    UniformBytes = ((Value & WidthMask(ElemWidth)) == Pattern);
+  }
+
+  uint64_t Remaining = Count;
+  uint64_t CurDst = DstAddr;
+  while (Remaining > 0) {
+#if defined(ARCHITECTURE_wasm64)
+    if (std::endian::native == std::endian::little && Frame->WasmAddressSpace != nullptr) {
+      WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
+      const uint64_t PageOff = CurDst & WasmMemoryPageMask;
+      const uint64_t MaxElemsOnPage = (WasmMemoryPageSize - PageOff) / ElemWidth;
+      if (MaxElemsOnPage > 0) {
+        const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+        const uint64_t Identity = Frame->WasmAddressSpace->GetIdentity();
+        const uint64_t FastHostAddr = ((Seq & 1ULL) == 0)
+          ? ThreadGuestMemoryPageCache.Lookup(CurDst, ElemWidth, WasmGuestAddressSpace::Write, Identity, Seq)
+          : 0;
+        if (__builtin_expect(FastHostAddr != 0, 1)) {
+          const uint64_t ChunkElems = std::min(Remaining, MaxElemsOnPage);
+          const uint64_t ChunkBytes = ChunkElems * ElemWidth;
+          uint8_t* DstBytes = GuestBytes(FastHostAddr);
+          if (UniformBytes) {
+            std::memset(DstBytes, FirstByte, static_cast<size_t>(ChunkBytes));
+          } else {
+            uint64_t i = 0;
+            for (; i + 4 <= ChunkElems; i += 4) {
+              WriteContiguousScalar(DstBytes + (i + 0) * ElemWidth, Value, ElemWidth);
+              WriteContiguousScalar(DstBytes + (i + 1) * ElemWidth, Value, ElemWidth);
+              WriteContiguousScalar(DstBytes + (i + 2) * ElemWidth, Value, ElemWidth);
+              WriteContiguousScalar(DstBytes + (i + 3) * ElemWidth, Value, ElemWidth);
+            }
+            for (; i < ChunkElems; ++i) {
+              WriteContiguousScalar(DstBytes + i * ElemWidth, Value, ElemWidth);
+            }
+          }
+          MarkGuestDirtyRange(CurDst, ChunkBytes);
+          CurDst += ChunkBytes;
+          Remaining -= ChunkElems;
+          continue;
+        }
+      }
+    }
+#endif
+
+    AccessWasmGuestIntegerStore(CurDst, Value, Frame, ElemWidth, true);
+    if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+      return Remaining;
+    }
+    CurDst += ElemWidth;
+    --Remaining;
+  }
+
+  return 0;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept {
+  RequireFrame(Frame);
+  ClearFault(Frame);
+  if (__builtin_expect(!IsValidWidth(ElemWidth, false), 0)) {
+    __builtin_trap();
+  }
+  if (Count == 0) {
+    return 0;
+  }
+
+  const bool HasTotalBytes = Count <= (std::numeric_limits<uint64_t>::max() / ElemWidth);
+  const uint64_t TotalBytes = HasTotalBytes ? (Count * ElemWidth) : 0;
+  const bool OverlapForward =
+    DstAddr > SrcAddr &&
+    (!HasTotalBytes || (SrcAddr > std::numeric_limits<uint64_t>::max() - TotalBytes) || DstAddr < SrcAddr + TotalBytes);
+
+  uint64_t Remaining = Count;
+  uint64_t CurDst = DstAddr;
+  uint64_t CurSrc = SrcAddr;
+
+  if (OverlapForward) {
+    while (Remaining > 0) {
+      const uint64_t Val = FEXWasmMemoryLoad(CurSrc, Frame, ElemWidth);
+      if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+        return Remaining;
+      }
+      AccessWasmGuestIntegerStore(CurDst, Val, Frame, ElemWidth, true);
+      if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+        return Remaining;
+      }
+      CurSrc += ElemWidth;
+      CurDst += ElemWidth;
+      --Remaining;
+    }
+    return 0;
+  }
+
+  while (Remaining > 0) {
+#if defined(ARCHITECTURE_wasm64)
+    if (std::endian::native == std::endian::little && Frame->WasmAddressSpace != nullptr) {
+      WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
+      const uint64_t SrcOff = CurSrc & WasmMemoryPageMask;
+      const uint64_t DstOff = CurDst & WasmMemoryPageMask;
+      const uint64_t MaxPageBytes = std::min(WasmMemoryPageSize - SrcOff, WasmMemoryPageSize - DstOff);
+      const uint64_t ChunkElems = std::min(Remaining, MaxPageBytes / ElemWidth);
+      if (ChunkElems > 0) {
+        const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+        const uint64_t Identity = Frame->WasmAddressSpace->GetIdentity();
+        const uint64_t FastSrcHost = ((Seq & 1ULL) == 0)
+          ? ThreadGuestMemoryPageCache.Lookup(CurSrc, ElemWidth, WasmGuestAddressSpace::Read, Identity, Seq)
+          : 0;
+        const uint64_t FastDstHost = (FastSrcHost != 0)
+          ? ThreadGuestMemoryPageCache.Lookup(CurDst, ElemWidth, WasmGuestAddressSpace::Write, Identity, Seq)
+          : 0;
+        if (__builtin_expect(FastSrcHost != 0 && FastDstHost != 0, 1)) {
+          const uint64_t ChunkBytes = ChunkElems * ElemWidth;
+          std::memcpy(GuestBytes(FastDstHost), GuestBytes(FastSrcHost), static_cast<size_t>(ChunkBytes));
+          MarkGuestDirtyRange(CurDst, ChunkBytes);
+          CurSrc += ChunkBytes;
+          CurDst += ChunkBytes;
+          Remaining -= ChunkElems;
+          continue;
+        }
+      }
+    }
+#endif
+
+    const uint64_t Val = FEXWasmMemoryLoad(CurSrc, Frame, ElemWidth);
+    if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+      return Remaining;
+    }
+    AccessWasmGuestIntegerStore(CurDst, Val, Frame, ElemWidth, true);
+    if (Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+      return Remaining;
+    }
+    CurSrc += ElemWidth;
+    CurDst += ElemWidth;
+    --Remaining;
+  }
+
+  return 0;
 }
 
 } // namespace FEXCore::CPU

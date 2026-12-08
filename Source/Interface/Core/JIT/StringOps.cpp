@@ -162,6 +162,101 @@ namespace {
     }
   }
 
+  void EmitBulkStrideCountCheck(CodeEmitter::FunctionEmitter& Function, uint32_t CountLocal) {
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Const(0);
+    Function.I64GtS();
+    Function.LocalGet(CountLocal);
+    Function.I64Const(4);
+    Function.I64GeU();
+    Function.I32And();
+    Function.If();
+  }
+
+  void EmitBulkSetFastPath(LoweringContext& Context, uint32_t DstLocal, IR::OrderedNodeWrapper Prefix, bool IsAddr32,
+                           uint32_t CountLocal, uint32_t ValLocal, uint32_t ElementSize,
+                           GuestMemoryFaultEmitter EmitProgress) {
+    if (!Context.SystemImports || !Context.SystemImports->MemoryBulkSet) {
+      return;
+    }
+    auto& Function = Context.Function;
+    EmitBulkStrideCountCheck(Function, CountLocal);
+
+    if (IsAddr32) {
+      EmitRepAddress32(Context, DstLocal, Prefix);
+    } else {
+      Function.LocalGet(DstLocal);
+    }
+    Function.LocalGet(ValLocal);
+    Function.LocalGet(CountLocal);
+    Function.I32Const(static_cast<int32_t>(ElementSize));
+    Function.LocalGet(WasmStateParameter);
+    Context.CallImport(*Context.SystemImports->MemoryBulkSet);
+    Function.LocalSet(WasmMemFastAddrLocal); // NewRemaining
+
+    Function.LocalGet(CountLocal);
+    Function.LocalGet(WasmMemFastAddrLocal);
+    Function.I64Sub();
+    Function.I64Const(static_cast<int64_t>(ElementSize));
+    Function.I64Mul();
+    Function.LocalGet(DstLocal);
+    Function.I64Add();
+    if (IsAddr32) {
+      NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+    }
+    Function.LocalSet(DstLocal);
+
+    Function.LocalGet(WasmMemFastAddrLocal);
+    Function.LocalSet(CountLocal);
+    EmitGuestMemoryFaultCheck(Context, true, EmitProgress);
+    Function.End();
+  }
+
+  void EmitBulkCopyFastPath(LoweringContext& Context, uint32_t DstLocal, IR::OrderedNodeWrapper DstPrefix,
+                            uint32_t SrcLocal, IR::OrderedNodeWrapper SrcPrefix, bool IsAddr32,
+                            uint32_t CountLocal, uint32_t ElementSize, GuestMemoryFaultEmitter EmitProgress) {
+    if (!Context.SystemImports || !Context.SystemImports->MemoryBulkCopy) {
+      return;
+    }
+    auto& Function = Context.Function;
+    EmitBulkStrideCountCheck(Function, CountLocal);
+
+    if (IsAddr32) {
+      EmitRepAddress32(Context, DstLocal, DstPrefix);
+      EmitRepAddress32(Context, SrcLocal, SrcPrefix);
+    } else {
+      Function.LocalGet(DstLocal);
+      Function.LocalGet(SrcLocal);
+    }
+    Function.LocalGet(CountLocal);
+    Function.I32Const(static_cast<int32_t>(ElementSize));
+    Function.LocalGet(WasmStateParameter);
+    Context.CallImport(*Context.SystemImports->MemoryBulkCopy);
+    Function.LocalSet(WasmMemFastAddrLocal); // NewRemaining
+
+    Function.LocalGet(CountLocal);
+    Function.LocalGet(WasmMemFastAddrLocal);
+    Function.I64Sub();
+    Function.I64Const(static_cast<int64_t>(ElementSize));
+    Function.I64Mul();
+    Function.LocalSet(WasmMemFastValLocal); // CompletedBytes
+
+    for (const uint32_t PtrLocal : {DstLocal, SrcLocal}) {
+      Function.LocalGet(PtrLocal);
+      Function.LocalGet(WasmMemFastValLocal);
+      Function.I64Add();
+      if (IsAddr32) {
+        NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+      }
+      Function.LocalSet(PtrLocal);
+    }
+
+    Function.LocalGet(WasmMemFastAddrLocal);
+    Function.LocalSet(CountLocal);
+    EmitGuestMemoryFaultCheck(Context, true, EmitProgress);
+    Function.End();
+  }
+
 } // namespace
 
 void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -194,10 +289,13 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     Function.LocalSet(WasmScratchLocal2);
     EmitStringStride(Function, IR, Set->Direction, ElementSize, GuestEntry, WasmArithmeticResultLocal);
 
+    const auto EmitProgress = HasPrefix ? EmitRepStosProgress<true> : EmitRepStosProgress<false>;
+    EmitBulkSetFastPath(*this, WasmScratchLocal0, IR::OrderedNodeWrapper{}, false, WasmScratchLocal1,
+                        WasmScratchLocal2, ElementSize, EmitProgress);
+
     EmitLoopBodyStart(Function, WasmScratchLocal1);
     Function.LocalGet(WasmScratchLocal0);
     Function.LocalGet(WasmScratchLocal2);
-    const auto EmitProgress = HasPrefix ? EmitRepStosProgress<true> : EmitRepStosProgress<false>;
     EmitGuestMemoryStore(*this, Set->Size, EmitProgress);
 
     Function.LocalGet(WasmScratchLocal0);
@@ -218,7 +316,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
   case IR::IROps::OP_MEMCPY: {
     const auto* Copy = IR.GetOp<IR::IROp_MemCpy>(CodeNode);
     Require(Copy != nullptr, "Wasm64 MemCpy lowering missing payload");
-    (void)ScalarSize(Copy->Size);
+    const uint32_t ElementSize = ScalarSize(Copy->Size);
     const uint32_t DstOutputLocal = StringOutputLocal(IR, Copy->OutDstAddress, "memcpy destination address");
     const uint32_t SrcOutputLocal = StringOutputLocal(IR, Copy->OutSrcAddress, "memcpy source address");
     Require(DstOutputLocal != SrcOutputLocal, "Wasm64 memcpy destination and source outputs alias");
@@ -230,7 +328,10 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     EmitValue(Function, IR, Copy->Length, GuestEntry);
     NormalizeIntegerTop(Function, GuestAddressSize);
     Function.LocalSet(WasmScratchLocal2);
-    EmitStringStride(Function, IR, Copy->Direction, ScalarSize(Copy->Size), GuestEntry, WasmArithmeticResultLocal);
+    EmitStringStride(Function, IR, Copy->Direction, ElementSize, GuestEntry, WasmArithmeticResultLocal);
+
+    EmitBulkCopyFastPath(*this, WasmScratchLocal0, IR::OrderedNodeWrapper{}, WasmScratchLocal1,
+                         IR::OrderedNodeWrapper{}, false, WasmScratchLocal2, ElementSize, EmitRepMovsProgress);
 
     EmitLoopBodyStart(Function, WasmScratchLocal2);
     Function.LocalGet(WasmScratchLocal1);
@@ -259,6 +360,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
   case IR::IROps::OP_WASMREPMEMSET32: {
     const auto* Set = IR.GetOp<IR::IROp_WasmRepMemSet32>(CodeNode);
     Require(Set != nullptr, "Wasm64 WasmRepMemSet32 lowering missing payload");
+    const uint32_t ElementSize = ScalarSize(Set->Size);
     const uint32_t ResultLocal = LocalForRegister(IR::PhysicalRegister(CodeNode));
     EmitValue(Function, IR, Set->Addr, GuestEntry);
     NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
@@ -268,7 +370,10 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     Function.LocalSet(WasmScratchLocal1);
     EmitValue(Function, IR, Set->Value, GuestEntry);
     Function.LocalSet(WasmScratchLocal2);
-    EmitStringStride(Function, IR, Set->Direction, ScalarSize(Set->Size), GuestEntry, WasmArithmeticResultLocal);
+    EmitStringStride(Function, IR, Set->Direction, ElementSize, GuestEntry, WasmArithmeticResultLocal);
+
+    EmitBulkSetFastPath(*this, WasmScratchLocal0, Set->Prefix, true, WasmScratchLocal1, WasmScratchLocal2,
+                        ElementSize, EmitRepProgress32<false>);
 
     EmitLoopBodyStart(Function, WasmScratchLocal1);
     EmitRepAddress32(*this, WasmScratchLocal0, Set->Prefix);
@@ -284,6 +389,7 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
   case IR::IROps::OP_WASMREPMEMCPY32: {
     const auto* Copy = IR.GetOp<IR::IROp_WasmRepMemCpy32>(CodeNode);
     Require(Copy != nullptr, "Wasm64 WasmRepMemCpy32 lowering missing payload");
+    const uint32_t ElementSize = ScalarSize(Copy->Size);
     const uint32_t DstOutputLocal = StringOutputLocal(IR, Copy->OutDstAddress, "addr32 REP MOVS destination offset");
     const uint32_t SrcOutputLocal = StringOutputLocal(IR, Copy->OutSrcAddress, "addr32 REP MOVS source offset");
     Require(DstOutputLocal != SrcOutputLocal, "Wasm64 addr32 REP MOVS destination and source outputs alias");
@@ -297,7 +403,10 @@ void LoweringContext::Op_StringMemory(IR::Ref CodeNode, const IR::IROp_Header* I
     EmitValue(Function, IR, Copy->Length, GuestEntry);
     NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     Function.LocalSet(WasmScratchLocal2);
-    EmitStringStride(Function, IR, Copy->Direction, ScalarSize(Copy->Size), GuestEntry, WasmArithmeticResultLocal);
+    EmitStringStride(Function, IR, Copy->Direction, ElementSize, GuestEntry, WasmArithmeticResultLocal);
+
+    EmitBulkCopyFastPath(*this, WasmScratchLocal0, Copy->DstPrefix, WasmScratchLocal1, Copy->SrcPrefix, true,
+                         WasmScratchLocal2, ElementSize, EmitRepProgress32<true>);
 
     EmitLoopBodyStart(Function, WasmScratchLocal2);
     EmitRepAddress32(*this, WasmScratchLocal1, Copy->SrcPrefix);

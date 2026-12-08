@@ -32,6 +32,11 @@ namespace FEXCore::CPU {
  */
 using WasmFunctionBody = CodeEmitter::WasmFunctionBody;
 
+struct WasmInternalHelper {
+  CodeEmitter::FunctionType Type;
+  WasmFunctionBody Body;
+};
+
 /**
  * @brief Reserved environment interface for future captured functions.
  *
@@ -74,7 +79,8 @@ public:
   virtual CodeHandle CreateFunction(WasmFunctionBody Body,
                                     CodeEmitter::FunctionType Type,
                                     JITEnvironment *Env,
-                                    std::optional<std::span<const uint32_t>> UsedImports = std::nullopt) = 0;
+                                    std::optional<std::span<const uint32_t>> UsedImports = std::nullopt,
+                                    std::span<const WasmInternalHelper> InternalHelpers = {}) = 0;
   virtual void DestroyFunction(CodeHandle Handle) = 0;
   /** Same logical invalidation as individual calls; implementations may batch
    * structural retirement work while preserving callback ordering. */
@@ -163,7 +169,8 @@ public:
   CodeHandle CreateFunction(WasmFunctionBody Body,
                             CodeEmitter::FunctionType Type,
                             JITEnvironment *Env,
-                            std::optional<std::span<const uint32_t>> UsedImports = std::nullopt) override;
+                            std::optional<std::span<const uint32_t>> UsedImports = std::nullopt,
+                            std::span<const WasmInternalHelper> InternalHelpers = {}) override;
   void DestroyFunction(CodeHandle Handle) override;
   void DestroyFunctions(std::span<const CodeHandle> Handles) override;
   std::optional<uint64_t> ResolveFunction(CodeHandle Handle) const override;

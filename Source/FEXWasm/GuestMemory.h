@@ -10,6 +10,7 @@ struct CpuStateFrame;
 }
 
 namespace FEXCore::CPU {
+struct WasmMemoryPageCache;
 using WasmGuestMemoryVector = uint32_t __attribute__((vector_size(16)));
 
 enum class WasmGuestAtomicOperation : uint32_t {
@@ -37,6 +38,7 @@ public:
 // ordinary write fault. Validation and a requested write share one guard.
 bool AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, bool Write);
 void FEXWasmClearGuestMemoryPageCache() noexcept;
+WasmMemoryPageCache* FEXWasmGetThreadGuestMemoryPageCache() noexcept;
 } // namespace FEXCore::CPU
 
 // These leaf helpers perform no allocation, syscall, polling, or user callback.
@@ -54,3 +56,7 @@ FEXWasmMemoryAtomic(uint64_t Address, uint64_t Value, uint64_t Expected, FEXCore
 extern "C" FEX_DEFAULT_VISIBILITY FEXCore::CPU::WasmGuestMemoryVector
 FEXWasmMemoryCAS128(uint64_t Address, FEXCore::CPU::WasmGuestMemoryVector Expected, FEXCore::CPU::WasmGuestMemoryVector Desired,
                     FEXCore::Core::CpuStateFrame* Frame);
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t
+FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept;

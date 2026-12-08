@@ -137,6 +137,10 @@ if(ARCHITECTURE_wasm64)
     "-Wl,--export=FEXWasmMemoryAtomic"
     "-Wl,--undefined=FEXWasmMemoryCAS128"
     "-Wl,--export=FEXWasmMemoryCAS128"
+    "-Wl,--undefined=FEXWasmMemoryBulkSet"
+    "-Wl,--export=FEXWasmMemoryBulkSet"
+    "-Wl,--undefined=FEXWasmMemoryBulkCopy"
+    "-Wl,--export=FEXWasmMemoryBulkCopy"
   )
 endif()
 

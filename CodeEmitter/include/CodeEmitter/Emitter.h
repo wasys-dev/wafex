@@ -1243,6 +1243,20 @@ public:
     Body.Emit8(Wasm::Call);
     Body.EmitULEB128(FuncIndex);
   }
+  size_t CallPlaceholder1Byte() {
+    ResetPeepholeTrackers();
+    Body.Emit8(Wasm::Call);
+    const size_t Offset = Body.Size();
+    Body.Emit8(0);
+    return Offset;
+  }
+  bool PatchCall1Byte(size_t Offset, uint8_t FuncIndex) {
+    if (FuncIndex >= 128 || Offset >= Body.Size()) {
+      return false;
+    }
+    Body.PatchByte(Offset, FuncIndex);
+    return true;
+  }
 
   /**
    * @brief Terminates the body and hands out the bare WasmFunctionBody.

@@ -1334,6 +1334,7 @@ def patch_compiled_worker_js(worker_text):
         and ("createAudioImports({" not in worker_text or "sharedRegistrySab" in worker_text)
         and ("listen_endpoint(endpoint" not in worker_text or "fex_audio_registry_sab" in worker_text)
         and ("gpuRpcImports" not in worker_text or ("buffer_readback" in worker_text and ("createGpuImports" not in worker_text or "asyncSubmit" in worker_text)))
+        and ("FEXWasmMemoryCAS128" not in worker_text or "FEXWasmMemoryBulkSet" in worker_text)
         and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
     ):
         return worker_text, False
@@ -2371,6 +2372,12 @@ const await_shared_code_cache_ready = async (mod) => {
                         },""",
             patched,
             count=1,
+        )
+    if "FEXWasmMemoryCAS128" in patched and "FEXWasmMemoryBulkSet" not in patched:
+        patched = patched.replace(
+            '"FEXWasmMemoryCAS128",',
+            '"FEXWasmMemoryBulkCopy", "FEXWasmMemoryBulkSet", "FEXWasmMemoryCAS128",',
+            1,
         )
     return patched, patched != worker_text
 
@@ -3953,6 +3960,15 @@ def patch_runtime_dir(args):
                     dst_file.write_bytes(src_bytes)
                     copied_files.append(str(dst_file))
                 check_targets.append(dst_file)
+
+    arena_dist = kernel_dist / "private-code-arena"
+    if arena_dist.is_dir():
+        mod_dst = arena_dist / "GeneratedCodeModule.js"
+        mod_bytes = render_arena_module("GeneratedCodeModule").encode("utf-8")
+        if not mod_dst.is_file() or mod_dst.read_bytes() != mod_bytes:
+            mod_dst.write_bytes(mod_bytes)
+            copied_files.append(str(mod_dst))
+        check_targets.append(mod_dst)
 
     runner_src = PROJECT / "test" / "fex-browser-runner.html"
     runtime_sub = resolved / "runtime"

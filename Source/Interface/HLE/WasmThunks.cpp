@@ -5,6 +5,7 @@
 #include "FEXWasm/CallbackABI.h"
 #include "FEXWasm/CallbackPacket.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/ThunkArguments.h"
 #include "Interface/Context/Context.h"
 

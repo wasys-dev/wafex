@@ -21,6 +21,7 @@ static_assert((WasmMemoryPageCacheSize & (WasmMemoryPageCacheSize - 1)) == 0,
               "WasmMemoryPageCacheSize must be a power of two");
 
 inline std::atomic<uint64_t> GlobalGuestMemoryEpoch {1};
+inline std::atomic<uint64_t> GlobalGuestMemorySeq {2};
 inline std::atomic<uint32_t> GlobalWasmActiveThreadCount {0};
 inline std::atomic<uint32_t> ActiveTrackedDirtyRangeCount {0};
 
@@ -109,11 +110,8 @@ class WasmGuestMemoryReadGuard final {
 public:
   WasmGuestMemoryReadGuard() noexcept
     : Stripe(GlobalGuestMemoryRWLock.LockRead()), Locked(true) {}
-  explicit WasmGuestMemoryReadGuard(bool MultiThreaded) noexcept : Locked(MultiThreaded) {
-    if (Locked) {
-      Stripe = GlobalGuestMemoryRWLock.LockRead();
-    }
-  }
+  explicit WasmGuestMemoryReadGuard(bool MultiThreaded) noexcept
+    : Stripe(MultiThreaded ? GlobalGuestMemoryRWLock.LockRead() : 0), Locked(MultiThreaded) {}
   ~WasmGuestMemoryReadGuard() {
     if (Locked) {
       GlobalGuestMemoryRWLock.UnlockRead(Stripe);
@@ -129,7 +127,20 @@ private:
 
 inline void FEXWasmBumpGuestMemoryEpoch() noexcept {
   GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
+  GlobalGuestMemorySeq.fetch_add(2, std::memory_order_acq_rel);
 }
+
+class WasmGuestMemorySeqWriteScope final {
+public:
+  WasmGuestMemorySeqWriteScope() noexcept {
+    GlobalGuestMemorySeq.fetch_add(1, std::memory_order_acq_rel);
+  }
+  ~WasmGuestMemorySeqWriteScope() {
+    GlobalGuestMemorySeq.fetch_add(1, std::memory_order_release);
+  }
+  WasmGuestMemorySeqWriteScope(const WasmGuestMemorySeqWriteScope&) = delete;
+  WasmGuestMemorySeqWriteScope& operator=(const WasmGuestMemorySeqWriteScope&) = delete;
+};
 
 inline void FEXWasmTrackActiveThread() noexcept {
   GlobalWasmActiveThreadCount.fetch_add(1, std::memory_order_acq_rel);

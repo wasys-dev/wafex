@@ -4,7 +4,7 @@
 namespace FEXCore::CPU {
 void AddWasmRuntimeImports(BatchModuleCodeManager::Config& Config) {
   using CodeEmitter::ValType;
-  Config.FunctionImports.reserve(Config.FunctionImports.size() + 28);
+  Config.FunctionImports.reserve(Config.FunctionImports.size() + 30);
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmResolveTailTarget"},
                                     {{ValType::I64}, {ValType::I64}}});
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmValidateCodeBytes"},
@@ -21,6 +21,10 @@ void AddWasmRuntimeImports(BatchModuleCodeManager::Config& Config) {
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I32, ValType::I32}, {ValType::I64}}});
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryCAS128"},
                                     {{ValType::I64, ValType::V128, ValType::V128, ValType::I64}, {ValType::V128}}});
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryBulkSet"},
+                                    {{ValType::I64, ValType::I64, ValType::I64, ValType::I32, ValType::I64}, {ValType::I64}}});
+  Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryBulkCopy"},
+                                    {{ValType::I64, ValType::I64, ValType::I64, ValType::I32, ValType::I64}, {ValType::I64}}});
   for (const char* Name : {"FEXWasmSSEFloat32", "FEXWasmSSEFloat64"}) {
     Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {Name},
                                       {{ValType::I64, ValType::I32, ValType::I64, ValType::I64}, {ValType::V128}}});

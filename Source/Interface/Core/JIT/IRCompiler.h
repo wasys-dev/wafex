@@ -26,11 +26,31 @@ inline constexpr uint32_t Wasm64FixedGPRCount = 18;
 inline constexpr uint32_t Wasm64AllocatedFPRCount = 31;
 inline constexpr uint32_t Wasm64FixedFPRCount = 16;
 
+enum class WasmFastMemKind : uint8_t {
+  Load8,
+  Load16,
+  Load32,
+  Load64,
+  Load128,
+  Store8,
+  Store16,
+  Store32,
+  Store64,
+  Store128,
+  Count,
+};
+
+struct WasmCompiledInternalHelper {
+  CodeEmitter::FunctionType Type;
+  fextl::vector<uint8_t> Body;
+};
+
 struct Wasm64IRCompileResult {
   fextl::vector<uint8_t> FunctionBody;
   uint64_t GuestEntry {};
   fextl::vector<uint64_t> GuestEntries;
   fextl::vector<uint32_t> UsedImports;
+  fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
 };
 
 struct WasmImportTracker {
@@ -71,6 +91,8 @@ struct WasmSystemImports {
   std::optional<uint32_t> MemoryStoreVector;
   std::optional<uint32_t> MemoryAtomic;
   std::optional<uint32_t> MemoryCAS128;
+  std::optional<uint32_t> MemoryBulkSet;
+  std::optional<uint32_t> MemoryBulkCopy;
   std::optional<uint32_t> ValidateCodeBytes;
   std::optional<uint32_t> CPUID;
   std::optional<uint32_t> XGetBV;
@@ -140,6 +162,12 @@ namespace Wasm64 {
   constexpr uint32_t WasmFPRHighLocalBase = WasmSecondaryVectorLocal + 1;
   constexpr uint32_t WasmFixedFPRHighLocalBase = WasmFPRHighLocalBase + WasmFPRLocalCount;
   constexpr uint32_t WasmFPRHighLocalCount = WasmFPRLocalCount + Wasm64FixedFPRCount;
+  // Dedicated inline fast-path locals for Micro-TLB and bulk string helpers
+  // (placed after WasmFPRHighLocalCount so all existing local indices stay unchanged).
+  constexpr uint32_t WasmMemFastAddrLocal = WasmFPRHighLocalBase + WasmFPRHighLocalCount;
+  constexpr uint32_t WasmMemFastValLocal = WasmMemFastAddrLocal + 1;
+  constexpr uint32_t WasmMemFastPtrLocal = WasmMemFastAddrLocal + 2;
+  constexpr uint32_t WasmMemFastVecLocal = WasmMemFastAddrLocal + 3;
 
 
   uint32_t LocalForRegister(IR::PhysicalRegister Register);
@@ -192,6 +220,36 @@ namespace Wasm64 {
   using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;
   uint64_t SpillLocalKey(uint32_t Slot, IR::RegClass Class);
 
+  struct WasmFastMemTracker {
+    struct HelperSpec {
+      WasmFastMemKind Kind;
+      uint32_t FallbackLocalImport;
+    };
+    struct CallReloc {
+      size_t PatchOffset;
+      uint8_t HelperSlot;
+    };
+
+    std::array<int8_t, static_cast<size_t>(WasmFastMemKind::Count)> Slots;
+    fextl::vector<HelperSpec> Specs;
+    fextl::vector<CallReloc> Relocs;
+
+    WasmFastMemTracker() {
+      Slots.fill(-1);
+    }
+
+    uint8_t Register(WasmFastMemKind Kind, uint32_t FallbackLocalImport) {
+      const size_t Idx = static_cast<size_t>(Kind);
+      if (Slots[Idx] >= 0) {
+        return static_cast<uint8_t>(Slots[Idx]);
+      }
+      const uint8_t Slot = static_cast<uint8_t>(Specs.size());
+      Slots[Idx] = static_cast<int8_t>(Slot);
+      Specs.push_back({Kind, FallbackLocalImport});
+      return Slot;
+    }
+  };
+
   // One lowering session retains locals and CPU state across its IR blocks.
   struct LoweringContext {
     CodeEmitter::FunctionEmitter& Function;
@@ -210,9 +268,22 @@ namespace Wasm64 {
     IR::OpSize GuestAddressSize = IR::OpSize::i64Bit;
     GuestRegisterMask UsedRegisters = GuestRegisterMask::All();
     WasmImportTracker* ImportTracker = nullptr;
+    WasmFastMemTracker* FastMem = nullptr;
 
     void CallImport(uint32_t GlobalIndex) const {
       Function.Call(ImportTracker != nullptr ? ImportTracker->Map(GlobalIndex) : GlobalIndex);
+    }
+
+    bool EmitFastMemCall(WasmFastMemKind Kind, uint32_t FallbackGlobalImport) const {
+      if (FastMem == nullptr) {
+        return false;
+      }
+      const uint32_t LocalImport =
+        ImportTracker != nullptr ? ImportTracker->Map(FallbackGlobalImport) : FallbackGlobalImport;
+      const uint8_t Slot = FastMem->Register(Kind, LocalImport);
+      const size_t PatchOffset = Function.CallPlaceholder1Byte();
+      FastMem->Relocs.push_back({PatchOffset, Slot});
+      return true;
     }
 
     uint32_t GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const;
@@ -325,7 +396,7 @@ namespace Wasm64 {
   void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemoryFaultEmitter EmitFaultState = nullptr);
   void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size);
   void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size);
-  void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState = true);
+  void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState = true, GuestMemoryFaultEmitter EmitFaultState = nullptr);
   void EmitSegmentDescriptor(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitTelemetrySetValue(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   // Atomic operands are address, value, expected. CAS128 operands are address, expected, desired.
