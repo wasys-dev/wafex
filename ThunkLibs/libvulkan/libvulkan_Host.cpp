@@ -428,16 +428,32 @@ std::mutex g_host_guest_map_mutex;
 HostGuestMapEntry* g_host_guest_maps = nullptr;
 
 void RemoveHostGuestMap(VkDeviceMemory mem) {
-  std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
-  HostGuestMapEntry** prev = &g_host_guest_maps;
-  while (*prev) {
-    if ((*prev)->memory == mem) {
-      HostGuestMapEntry* dead = *prev;
-      *prev = dead->next;
-      std::free(dead);
-      continue;
+  while (true) {
+    uint64_t guest_ptr = 0;
+    VkDeviceSize size = 0;
+    {
+      std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+      HostGuestMapEntry** prev = &g_host_guest_maps;
+      bool removed = false;
+      while (*prev) {
+        if ((*prev)->memory == mem) {
+          HostGuestMapEntry* dead = *prev;
+          *prev = dead->next;
+          guest_ptr = dead->guest_ptr;
+          size = dead->size;
+          std::free(dead);
+          removed = true;
+          break;
+        }
+        prev = &(*prev)->next;
+      }
+      if (!removed) {
+        break;
+      }
     }
-    prev = &(*prev)->next;
+    if (guest_ptr != 0 && size > 0) {
+      FEXWasmUntrackGuestDirtyRange(guest_ptr, static_cast<uint64_t>(size));
+    }
   }
 }
 
@@ -445,16 +461,32 @@ void RemoveHostGuestMapsForDevice(VkDevice dev) {
   if (!dev) {
     return;
   }
-  std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
-  HostGuestMapEntry** prev = &g_host_guest_maps;
-  while (*prev) {
-    if ((*prev)->device == dev) {
-      HostGuestMapEntry* dead = *prev;
-      *prev = dead->next;
-      std::free(dead);
-      continue;
+  while (true) {
+    uint64_t guest_ptr = 0;
+    VkDeviceSize size = 0;
+    {
+      std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
+      HostGuestMapEntry** prev = &g_host_guest_maps;
+      bool removed = false;
+      while (*prev) {
+        if ((*prev)->device == dev) {
+          HostGuestMapEntry* dead = *prev;
+          *prev = dead->next;
+          guest_ptr = dead->guest_ptr;
+          size = dead->size;
+          std::free(dead);
+          removed = true;
+          break;
+        }
+        prev = &(*prev)->next;
+      }
+      if (!removed) {
+        break;
+      }
     }
-    prev = &(*prev)->next;
+    if (guest_ptr != 0 && size > 0) {
+      FEXWasmUntrackGuestDirtyRange(guest_ptr, static_cast<uint64_t>(size));
+    }
   }
 }
 
@@ -644,17 +676,23 @@ static VkResult fexfn_impl_libvulkan_fex_vkMapMemory(VkDevice a, VkDeviceMemory 
     return VK_SUCCESS;
   }
   if (guest_ptr != 0 && local_ptr != nullptr && d > 0 && d != VK_WHOLE_SIZE) {
+    uint64_t old_guest_ptr = 0;
+    VkDeviceSize old_size = 0;
+    bool registered = false;
     {
       std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
       bool updated = false;
       for (HostGuestMapEntry* entry = g_host_guest_maps; entry != nullptr; entry = entry->next) {
         if (entry->memory == b) {
+          old_guest_ptr = entry->guest_ptr;
+          old_size = entry->size;
           entry->device = a;
           entry->guest_ptr = guest_ptr;
           entry->offset = c;
           entry->size = d;
           entry->host_ptr = local_ptr;
           updated = true;
+          registered = true;
           break;
         }
       }
@@ -669,10 +707,18 @@ static VkResult fexfn_impl_libvulkan_fex_vkMapMemory(VkDevice a, VkDeviceMemory 
           node->host_ptr = local_ptr;
           node->next = g_host_guest_maps;
           g_host_guest_maps = node;
+          registered = true;
         }
       }
     }
     (void)FEXWasmWriteThunkResult(guest_ptr, local_ptr, static_cast<size_t>(d));
+    if (old_guest_ptr != 0 && old_size > 0 &&
+        (old_guest_ptr != guest_ptr || old_size != d)) {
+      FEXWasmUntrackGuestDirtyRange(old_guest_ptr, static_cast<uint64_t>(old_size));
+    }
+    if (registered && (old_guest_ptr != guest_ptr || old_size != d)) {
+      FEXWasmTrackGuestDirtyRange(guest_ptr, static_cast<uint64_t>(d));
+    }
   }
   if (!FEXWasmWriteThunkResult(reinterpret_cast<uint64_t>(f), &local_ptr, sizeof(local_ptr))) {
     return VK_ERROR_INITIALIZATION_FAILED;

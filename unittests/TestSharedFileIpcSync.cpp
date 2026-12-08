@@ -468,12 +468,11 @@ int main() {
     CHECK(SyncSrc.find("thread_local std::vector<std::byte> ReadBuffer;") != std::string::npos);
 
     const std::string TimeSrc = ReadFile("Source/Interface/HLE/GuestTime.cpp");
-    CHECK(TimeSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt(Frame, 4'000'000ULL, MonotonicNow)") != std::string::npos);
-    CHECK(TimeSrc.find("CLOCK_MONOTONIC_COARSE") != std::string::npos);
+    CHECK(TimeSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt") == std::string::npos);
     const auto Gettime32Pos = TimeSrc.find("FEXWasmGuestClockGettime32(");
     CHECK(Gettime32Pos != std::string::npos);
     const auto Gettime32Body = TimeSrc.substr(Gettime32Pos, 512);
-    CHECK(Gettime32Body.find("RefreshSharedMappingsForClock(Frame, Clock, HostTime)") != std::string::npos);
+    CHECK(Gettime32Body.find("RefreshSharedMappingsForClock") == std::string::npos);
 
     const std::string MutSrc = ReadFile("Source/Interface/HLE/GuestFileMutation.cpp");
     CHECK(MutSrc.find("if (S_ISREG(InitialFileStatus.st_mode) && !IsPathDescriptor)") != std::string::npos);

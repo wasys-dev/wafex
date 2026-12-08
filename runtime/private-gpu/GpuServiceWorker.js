@@ -684,6 +684,8 @@ function getCtrlView(sab) {
   return view;
 }
 
+const GPU_CTRL_INFLIGHT_IDX = 2;
+
 function notifyCtrl(ctrl, rc) {
   Atomics.store(ctrl, 1, rc | 0);
   Atomics.store(ctrl, 0, 1);
@@ -712,6 +714,24 @@ function handleRpc(bridge, req, port) {
     const fns = gpuFns ?? bridge.imports.fex_gpu_v1;
     switch (req.op) {
       case "submit":
+        if (req.asyncSubmit) {
+          try {
+            if (Array.isArray(req.commands) && typeof bridge?.executeDecodedBatch === "function") {
+              bridge.executeDecodedBatch(req.ctxHandle, req.commands, req.flags);
+            } else {
+              fns.submit(req.ctxHandle, req.writeOffset, req.flags);
+            }
+          } catch (err) {
+            console.warn("[fex-gpu-service] async submit error:", err);
+            postGpuError(`async submit error: ${err?.message || String(err)}`, uncapturedErrorCount);
+          } finally {
+            if (ctrl.length > GPU_CTRL_INFLIGHT_IDX) {
+              Atomics.sub(ctrl, GPU_CTRL_INFLIGHT_IDX, 1);
+              Atomics.notify(ctrl, GPU_CTRL_INFLIGHT_IDX, 1);
+            }
+          }
+          return;
+        }
         rc = fns.submit(req.ctxHandle, req.writeOffset, req.flags);
         break;
       case "buffer_readback": {
@@ -987,7 +1007,15 @@ self.onmessage = async (event) => {
       if (!ev.data) return;
       if (shuttingDown || !gpuBridge) {
         if (isValidCtrlBuffer(ev.data.ctrl)) {
-          notifyCtrl(getCtrlView(ev.data.ctrl), -19);
+          const c = getCtrlView(ev.data.ctrl);
+          if (ev.data.asyncSubmit) {
+            if (c.length > GPU_CTRL_INFLIGHT_IDX) {
+              Atomics.sub(c, GPU_CTRL_INFLIGHT_IDX, 1);
+              Atomics.notify(c, GPU_CTRL_INFLIGHT_IDX, 1);
+            }
+          } else {
+            notifyCtrl(c, -19);
+          }
         }
         return;
       }

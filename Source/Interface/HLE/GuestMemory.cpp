@@ -105,7 +105,7 @@ namespace {
 #if defined(ARCHITECTURE_wasm64)
   template<typename GuardT>
   void PopulateFastPathPageLocked(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address,
-                                  const GuardT& Guard) noexcept {
+                                  const GuardT& Guard, uint32_t RequiredPerm) noexcept {
     if (Frame->WasmAddressSpace == nullptr) {
       return;
     }
@@ -122,7 +122,7 @@ namespace {
       return;
     }
     ThreadGuestMemoryPageCache.Insert(GuestPage, Info->HostPage, Info->Perms, Frame->WasmAddressSpace->GetIdentity(),
-                                      GlobalGuestMemoryEpoch.load(std::memory_order_acquire));
+                                      GlobalGuestMemoryEpoch.load(std::memory_order_acquire), RequiredPerm);
   }
 #endif
 
@@ -159,9 +159,13 @@ namespace {
   bool CheckGuestMemoryAccess(FEXCore::Core::CpuStateFrame* Frame, const GuardT& Guard, uint64_t Address, uint32_t Width,
                               bool IsWrite, std::array<uint8_t*, 16>& BytePointers, uint8_t** Contiguous = nullptr,
                               std::array<uint8_t, 16>* ReadScratch = nullptr, AuxiliaryWriteSpans* AuxiliaryWrites = nullptr,
-                              uint32_t* AuxiliaryWriteCount = nullptr, bool MarkCow = true) noexcept {
+                              uint32_t* AuxiliaryWriteCount = nullptr, bool MarkCow = true,
+                              bool* RequiresWriteTracking = nullptr) noexcept {
     if (AuxiliaryWriteCount != nullptr) {
       *AuxiliaryWriteCount = 0;
+    }
+    if (RequiresWriteTracking != nullptr) {
+      *RequiresWriteTracking = false;
     }
 #if defined(ARCHITECTURE_wasm64)
     if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
@@ -215,6 +219,9 @@ namespace {
 
         if (Translation.AuxiliaryReadBacking != nullptr) {
           if (IsWrite) {
+            if (RequiresWriteTracking != nullptr) {
+              *RequiresWriteTracking = true;
+            }
             if (AuxiliaryWrites == nullptr || AuxiliaryWriteCount == nullptr ||
                 !Translation.AuxiliaryReadBacking->IsWritable() ||
                 !Translation.AuxiliaryReadBacking->Contains(Translation.HostAddress, Translation.Length) ||
@@ -266,6 +273,9 @@ namespace {
         }
 
         auto* HostBytes = GuestBytes(Translation.HostAddress);
+        if (IsWrite && Translation.RequiresWriteTracking && RequiresWriteTracking != nullptr) {
+          *RequiresWriteTracking = true;
+        }
         if (Contiguous && TranslatedBytes == 0 && Translation.Length == Width) {
           *Contiguous = HostBytes;
         } else {
@@ -435,7 +445,7 @@ namespace {
     }
 #if defined(ARCHITECTURE_wasm64)
     if (Contiguous != nullptr) {
-      PopulateFastPathPageLocked(Frame, Address, Guard);
+      PopulateFastPathPageLocked(Frame, Address, Guard, WasmGuestAddressSpace::Read);
     }
 #endif
     return Contiguous ? ReadContiguousScalar(Contiguous, Width) : ReadLittleEndian(BytePointers, Width);
@@ -443,6 +453,38 @@ namespace {
 
   [[gnu::noinline]] bool AccessWasmGuestIntegerStoreSlow(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame,
                                                          uint32_t Width, bool Write) noexcept {
+    {
+      WasmGuestMemoryReadGuard ReadGuard;
+      std::array<uint8_t*, 16> BytePointers;
+      uint8_t* Contiguous = nullptr;
+      auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
+      bool RequiresWriteTracking = false;
+      if (CheckGuestMemoryAccess(Frame, ReadGuard, Address, Width, true, BytePointers, ContiguousResult, nullptr, nullptr,
+                                 nullptr, false, &RequiresWriteTracking)) {
+        if (!RequiresWriteTracking) {
+          if (!Write) {
+            return true;
+          }
+          if (Contiguous) {
+            WriteContiguousScalar(Contiguous, Value, Width);
+          } else {
+            for (uint32_t Index = 0; Index < Width; ++Index) {
+              *BytePointers[Index] = static_cast<uint8_t>(Value >> (Index * 8));
+            }
+          }
+          MarkGuestDirtyRange(Address, Width);
+#if defined(ARCHITECTURE_wasm64)
+          if (Contiguous) {
+            PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
+          }
+#endif
+          return true;
+        }
+      } else {
+        ClearFault(Frame);
+      }
+    }
+
     WasmGuestMemoryGuard Guard;
     std::array<uint8_t*, 16> BytePointers;
     AuxiliaryWriteSpans AuxiliaryWrites {};
@@ -476,12 +518,13 @@ namespace {
         }
       }
     }
+    MarkGuestDirtyRange(Address, Width);
     if (Frame->WasmAddressSpace != nullptr) {
       Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
     }
 #if defined(ARCHITECTURE_wasm64)
     if (Contiguous && AuxiliaryWriteCount == 0) {
-      PopulateFastPathPageLocked(Frame, Address, Guard);
+      PopulateFastPathPageLocked(Frame, Address, Guard, WasmGuestAddressSpace::Write);
     }
 #endif
     return true;
@@ -501,7 +544,7 @@ namespace {
     if (Contiguous != nullptr) {
       std::memcpy(Bytes.data(), Contiguous, Width);
 #if defined(ARCHITECTURE_wasm64)
-      PopulateFastPathPageLocked(Frame, Address, Guard);
+      PopulateFastPathPageLocked(Frame, Address, Guard, WasmGuestAddressSpace::Read);
 #endif
     } else {
       for (uint32_t Index = 0; Index < Width; ++Index) {
@@ -513,6 +556,35 @@ namespace {
 
   [[gnu::noinline]] void FEXWasmMemoryStoreVectorSlow(uint64_t Address, WasmGuestMemoryVector Value,
                                                       FEXCore::Core::CpuStateFrame* Frame, uint32_t Width) noexcept {
+    {
+      WasmGuestMemoryReadGuard ReadGuard;
+      std::array<uint8_t*, 16> BytePointers {};
+      uint8_t* Contiguous = nullptr;
+      auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
+      bool RequiresWriteTracking = false;
+      if (CheckGuestMemoryAccess(Frame, ReadGuard, Address, Width, true, BytePointers, ContiguousResult, nullptr, nullptr,
+                                 nullptr, false, &RequiresWriteTracking)) {
+        if (!RequiresWriteTracking) {
+          const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
+          if (Contiguous != nullptr) {
+            std::memcpy(Contiguous, Bytes.data(), Width);
+            MarkGuestDirtyRange(Address, Width);
+#if defined(ARCHITECTURE_wasm64)
+            PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
+#endif
+          } else {
+            for (uint32_t Index = 0; Index < Width; ++Index) {
+              *BytePointers[Index] = Bytes[Index];
+            }
+            MarkGuestDirtyRange(Address, Width);
+          }
+          return;
+        }
+      } else {
+        ClearFault(Frame);
+      }
+    }
+
     WasmGuestMemoryGuard Guard;
     std::array<uint8_t*, 16> BytePointers {};
     AuxiliaryWriteSpans AuxiliaryWrites {};
@@ -532,8 +604,9 @@ namespace {
     }
     if (Contiguous != nullptr && AuxiliaryWriteCount == 0) {
       std::memcpy(Contiguous, Bytes.data(), Width);
+      MarkGuestDirtyRange(Address, Width);
 #if defined(ARCHITECTURE_wasm64)
-      PopulateFastPathPageLocked(Frame, Address, Guard);
+      PopulateFastPathPageLocked(Frame, Address, Guard, WasmGuestAddressSpace::Write);
 #endif
     } else {
       for (uint32_t Index = 0; Index < Width; ++Index) {
@@ -541,6 +614,7 @@ namespace {
           *BytePointers[Index] = Bytes[Index];
         }
       }
+      MarkGuestDirtyRange(Address, Width);
     }
     if (Frame->WasmAddressSpace != nullptr) {
       Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
@@ -762,6 +836,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address,
   if (ShouldWriteAtomic(Old, Expected, Width, Operation)) {
     const uint64_t NewValue = ApplyAtomicOperation(Old, Value, Expected, Width, Operation);
     WriteLittleEndian(BytePointers, NewValue, Width);
+    MarkGuestDirtyRange(Address, Width);
     if (Frame->WasmAddressSpace != nullptr) {
       Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
     }
@@ -792,6 +867,7 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryCAS128(
     for (uint32_t Index = 0; Index < 16; ++Index) {
       *BytePointers[Index] = DesiredBytes[Index];
     }
+    MarkGuestDirtyRange(Address, 16);
     if (Frame->WasmAddressSpace != nullptr) {
       Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, 16, Guard);
     }

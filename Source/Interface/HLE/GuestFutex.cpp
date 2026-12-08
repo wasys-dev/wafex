@@ -1251,7 +1251,7 @@ uint64_t RunWaitPrepared(FEXCore::Core::CpuStateFrame* Frame, uint64_t AddressSp
   for (;;) {
     const long WaitResult = CallHostFutex(&Group.HostWord, HostOperation, 0, TimeoutPointer, FUTEX_BITSET_MATCH_ANY);
     if (SharedMode) {
-      FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
+      FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
     }
     auto QueueGuard = FEXCore::GuardSignalDeferringSectionWithFallback(FutexQueueMutex, Frame->Thread);
     if (Group.SelectedIndex != std::numeric_limits<uint32_t>::max()) {
@@ -1901,7 +1901,7 @@ RunWaitv(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestWaiters, uint32_t Co
   for (;;) {
     const long WaitResult = CallHostFutex(&Group.HostWord, HostOperation, 0, TimeoutPointer, FUTEX_BITSET_MATCH_ANY);
     if (HasSharedEntry) {
-      FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
+      FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
     }
     auto QueueGuard = FEXCore::GuardSignalDeferringSectionWithFallback(FutexQueueMutex, Frame->Thread);
     if (Group.SelectedIndex != std::numeric_limits<uint32_t>::max()) {

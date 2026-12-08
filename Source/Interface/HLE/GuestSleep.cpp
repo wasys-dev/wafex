@@ -97,7 +97,7 @@ FEXWasmGuestNanosleep(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRe
   const int Result = ::nanosleep(&Request, GuestRemaining == 0 ? nullptr : &Remaining);
   const int Error = Result == 0 ? 0 : (errno != 0 ? errno : EIO);
   if (Result == 0 || Error == EINTR) {
-    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
   }
   if (Result == 0) {
     return 0;
@@ -132,7 +132,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep(
   timespec Remaining {};
   const int Error = ::clock_nanosleep(static_cast<clockid_t>(Clock), Flags, &Request, Absolute || GuestRemaining == 0 ? nullptr : &Remaining);
   if (Error == 0 || Error == EINTR) {
-    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
   }
   if (Error == EINTR && !Absolute && GuestRemaining != 0) {
     const int RemainingCopyError = CopyTimespecToGuest(GuestRemaining, &Remaining);
@@ -165,7 +165,7 @@ FEXWasmGuestNanosleep32(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Guest
   const int Result = ::nanosleep(&Request, GuestRemaining == 0 ? nullptr : &Remaining);
   const int Error = Result == 0 ? 0 : (errno != 0 ? errno : EIO);
   if (Result == 0 || Error == EINTR) {
-    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
   }
   if (Result == 0) {
     return 0;
@@ -202,7 +202,7 @@ extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmGuestClockNanosleep32(
   timespec Remaining {};
   const int Error = ::clock_nanosleep(static_cast<clockid_t>(Clock), Flags, &Request, Absolute || GuestRemaining == 0 ? nullptr : &Remaining);
   if (Error == 0 || Error == EINTR) {
-    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 1'000'000ULL);
+    FEXWasmRefreshSmallSharedMappingsIfDue(Frame, 32'000'000ULL);
   }
   if (Error == EINTR && !Absolute && GuestRemaining != 0) {
     const LinuxX86Timespec32 GuestRemaining32 = ToGuestTimespec(Remaining);

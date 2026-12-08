@@ -727,6 +727,7 @@ struct VkCommandBuffer_T {
     uint32_t buffer_id = 0;
     VkDeviceSize offset = 0;
     VkDeviceSize size = 0;
+    bool require_mapped = false;
   };
 
   VkDevice device = nullptr;
@@ -2739,7 +2740,10 @@ VkResult fex_vkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitIn
       for (const auto& w : cb->recorded_buffer_writes) {
         auto it = dev->buffers_by_id.find(w.buffer_id);
         if (it != dev->buffers_by_id.end() && it->second) {
-          MarkBufferGpuWritten(dev, it->second, w.offset, w.size);
+          if (!w.require_mapped ||
+              (it->second->bound_memory && it->second->bound_memory->mapped)) {
+            MarkBufferGpuWritten(dev, it->second, w.offset, w.size);
+          }
         }
       }
       for (uint32_t img_id : cb->recorded_image_writes) {
@@ -4696,6 +4700,12 @@ void fex_vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBu
       regionCount == 0u || !pRegions) {
     return;
   }
+  static constexpr VkFlags kNonReadbackBufferUsageMask =
+      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+  const bool track_readback =
+      (dstBuffer->usage & kNonReadbackBufferUsageMask) == 0u &&
+      (dstBuffer->usage == 0u || (dstBuffer->usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT) != 0u);
   for (uint32_t i = 0; i < regionCount; ++i) {
     const auto& r = pRegions[i];
     if (r.size == 0u ||
@@ -4703,8 +4713,10 @@ void fex_vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBu
         r.dstOffset > std::numeric_limits<uint64_t>::max() - r.size) {
       continue;
     }
-    commandBuffer->recorded_buffer_writes.push_back(
-        VkCommandBuffer_T::PendingBufferGpuWrite{dstBuffer->id, r.dstOffset, r.size});
+    if (track_readback) {
+      commandBuffer->recorded_buffer_writes.push_back(
+          VkCommandBuffer_T::PendingBufferGpuWrite{dstBuffer->id, r.dstOffset, r.size, true});
+    }
     FexGpuVkCmdCopyBuffer pkt{};
     pkt.src_buffer_id = srcBuffer->id;
     pkt.dst_buffer_id = dstBuffer->id;

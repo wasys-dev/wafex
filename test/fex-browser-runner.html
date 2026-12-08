@@ -578,7 +578,7 @@ function setupDisplayBridge(
 
   const ensureCtx2d = () => {
     if (!ctx && !presenter) {
-      ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
     }
     return ctx;
   };
@@ -762,6 +762,9 @@ function setupDisplayBridge(
   let gpuPresentCount = 0;
   let gpuRoundPresents = 0;
   let gpuFirstPresentMs = 0;
+  let gpuFifthPresentMs = 0;
+  let gpuSampleCanvas = null;
+  let gpuSampleCtx = null;
   let gpuErrorCount = 0;
   let gpuBackendLabel = "";
   let gpuCompilerLabel = "";
@@ -818,6 +821,9 @@ function setupDisplayBridge(
     dispFirstPresentMs = 0;
     gpuRoundPresents = 0;
     gpuFirstPresentMs = 0;
+    gpuFifthPresentMs = 0;
+    gpuSampleCanvas = null;
+    gpuSampleCtx = null;
     gpuErrorCount = 0;
     globalThis.__fexCleanupRoundResources?.({ final: false });
   };
@@ -937,6 +943,9 @@ function setupDisplayBridge(
       const cacheTag = msg.wgslCache ? ` cache=${msg.wgslCache}(${msg.wgslCacheEntries ?? 0})` : "";
       gpuRoundPresents = 0;
       gpuFirstPresentMs = 0;
+      gpuFifthPresentMs = 0;
+      gpuSampleCanvas = null;
+      gpuSampleCtx = null;
       updateGpuStatus(`${cacheTag} presents=${gpuPresentCount}`);
       onWorkerGpuBackend?.({ backend: msg.backend, detail: msg.detail });
     } else if (msg.type === "gpu_frame_bitmap") {
@@ -948,34 +957,69 @@ function setupDisplayBridge(
       try {
         c2d?.clearRect(0, 0, canvas.width, canvas.height);
         c2d?.drawImage(msg.bitmap, 0, 0);
-        if (c2d && gpuRoundPresents < 5 && canvas.width > 0 && canvas.height > 0) {
+        if (gpuRoundPresents < 5 && canvas.width > 0 && canvas.height > 0 && msg.bitmap) {
           try {
-            const imgData = c2d.getImageData(0, 0, canvas.width, canvas.height);
-            const px = imgData.data;
-            let nonZero = 0;
-            for (let i = 0; i < px.length; i += 4) {
-              if (px[i] !== 0 || px[i + 1] !== 0 || px[i + 2] !== 0 || px[i + 3] !== 0) {
-                nonZero++;
-              }
+            if (!gpuSampleCanvas && typeof document?.createElement === "function") {
+              gpuSampleCanvas = document.createElement("canvas");
+              gpuSampleCtx =
+                gpuSampleCanvas.getContext("2d", { willReadFrequently: true }) ||
+                gpuSampleCanvas.getContext("2d");
             }
-            const cx = Math.floor(canvas.width / 2);
-            const cy = Math.floor(canvas.height / 2);
-            const ci = (cy * canvas.width + cx) * 4;
-            const centerRgba = [px[ci] ?? 0, px[ci + 1] ?? 0, px[ci + 2] ?? 0, px[ci + 3] ?? 0];
-            console.log(
-              "[fex-gpu-present-px]",
-              JSON.stringify({ present: gpuRoundPresents + 1, w: canvas.width, h: canvas.height, nonZero, centerRgba }),
-            );
+            if (gpuSampleCanvas && gpuSampleCtx) {
+              if (gpuSampleCanvas.width !== canvas.width) gpuSampleCanvas.width = canvas.width;
+              if (gpuSampleCanvas.height !== canvas.height) gpuSampleCanvas.height = canvas.height;
+              gpuSampleCtx.clearRect(0, 0, gpuSampleCanvas.width, gpuSampleCanvas.height);
+              gpuSampleCtx.drawImage(msg.bitmap, 0, 0);
+              const imgData = gpuSampleCtx.getImageData(0, 0, gpuSampleCanvas.width, gpuSampleCanvas.height);
+              const px = imgData.data;
+              let nonZero = 0;
+              for (let i = 0; i < px.length; i += 4) {
+                if (px[i] !== 0 || px[i + 1] !== 0 || px[i + 2] !== 0 || px[i + 3] !== 0) {
+                  nonZero++;
+                }
+              }
+              const cx = Math.floor(gpuSampleCanvas.width / 2);
+              const cy = Math.floor(gpuSampleCanvas.height / 2);
+              const ci = (cy * gpuSampleCanvas.width + cx) * 4;
+              const centerRgba = [px[ci] ?? 0, px[ci + 1] ?? 0, px[ci + 2] ?? 0, px[ci + 3] ?? 0];
+              console.log(
+                "[fex-gpu-present-px]",
+                JSON.stringify({ present: gpuRoundPresents + 1, w: gpuSampleCanvas.width, h: gpuSampleCanvas.height, nonZero, centerRgba }),
+              );
+            }
           } catch {}
+          if (gpuRoundPresents + 1 >= 5) {
+            gpuSampleCanvas = null;
+            gpuSampleCtx = null;
+          }
         }
       } finally {
         msg.bitmap?.close?.();
       }
       gpuPresentCount++;
       gpuRoundPresents++;
-      globalThis.__fexOnRoundPresent?.(gpuRoundPresents, true);
       const nowMs = performance.now();
       if (gpuRoundPresents === 1) gpuFirstPresentMs = nowMs;
+      if (gpuRoundPresents === 5) gpuFifthPresentMs = nowMs;
+      if (
+        gpuRoundPresents === 5 ||
+        gpuRoundPresents === 15 ||
+        gpuRoundPresents === 30 ||
+        gpuRoundPresents === 60 ||
+        (stopAfterPresents > 0 && gpuRoundPresents === stopAfterPresents)
+      ) {
+        const hasSteady = gpuRoundPresents > 5 && gpuFifthPresentMs > 0 && nowMs > gpuFifthPresentMs;
+        const dt = hasSteady
+          ? nowMs - gpuFifthPresentMs
+          : gpuRoundPresents > 1 && gpuFirstPresentMs > 0 && nowMs > gpuFirstPresentMs
+            ? nowMs - gpuFirstPresentMs
+            : 0;
+        const frames = hasSteady ? gpuRoundPresents - 5 : Math.max(0, gpuRoundPresents - 1);
+        const steadyFps = frames > 0 && dt > 0 ? Number(((frames * 1000) / dt).toFixed(1)) : 0;
+        const avgFrameMs = frames > 0 && dt > 0 ? Number((dt / frames).toFixed(2)) : 0;
+        console.log("[fex-gpu-fps]", JSON.stringify({ present: gpuRoundPresents, steadyFps, avgFrameMs }));
+      }
+      globalThis.__fexOnRoundPresent?.(gpuRoundPresents, true);
       const fps = formatFps(gpuRoundPresents, gpuFirstPresentMs, nowMs);
       if (!gpuBackendLabel && msg.backend) {
         gpuBackendLabel = `${msg.backend}:${msg.detail || ""}`;

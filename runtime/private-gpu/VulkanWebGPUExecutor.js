@@ -1707,6 +1707,7 @@ export function createVulkanWebGPUExecutor({
     bufferSizes: new Map(),
     bufferVkUsage: new Map(),
     bufferShadow: new Map(),
+    encoderReadBuffers: new Set(),
     images: new Map(),
     imageMeta: new Map(),
     imageViews: new Map(),
@@ -2274,7 +2275,17 @@ export function createVulkanWebGPUExecutor({
         cmdStencilReference = null;
         state.depthBias = null;
         activeRenderPassImageIds = [];
+        state.encoderReadBuffers.clear();
         resetDynamicState();
+      }
+    };
+    const markBindGroupReadBuffers = (bg) => {
+      const entries = bg?.entriesByBinding;
+      if (!(entries instanceof Map)) return;
+      for (const e of entries.values()) {
+        if (e?.kind === "buffer" && e.bufferId) {
+          state.encoderReadBuffers.add(e.bufferId);
+        }
       }
     };
     const logGpuTrace = (msg) => {
@@ -2514,6 +2525,12 @@ export function createVulkanWebGPUExecutor({
             }
           }
         }
+      }
+      for (const rec of passLastVertexBuffers.values()) {
+        if (rec?.bufferId) state.encoderReadBuffers.add(rec.bufferId);
+      }
+      for (const rec of cmdBoundDescriptorSets.values()) {
+        markBindGroupReadBuffers(rec?.bg);
       }
     };
     const finishDraw = () => {
@@ -3982,6 +3999,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           const skipShadow =
             !debugTrace &&
             !globalThis.__fexGpuTrace &&
+            (vkUsage & 0x01) === 0 &&
             (vkUsage & (0x10 | 0x20 | 0x40 | 0x80)) !== 0;
           let shadow = skipShadow ? undefined : state.bufferShadow.get(cmd.bufferId);
           if (dataLen > 0 && !skipShadow) {
@@ -3999,7 +4017,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
           }
           if (buf && dataLen > 0 && (bufLimit <= 0 || dstOff < bufLimit)) {
-            if (didRecordEncoderWork) {
+            if (didRecordEncoderWork && state.encoderReadBuffers.has(cmd.bufferId)) {
               flushEncoder();
             }
             const uploadBytes = bufLimit > 0 ? Math.min(dataLen, bufLimit - dstOff) : dataLen;
@@ -4657,6 +4675,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                   );
                 }
                 didRecordEncoderWork = true;
+                if (cmd.bufferId) state.encoderReadBuffers.add(cmd.bufferId);
                 markImageWritten(cmd.imageId);
               }
             }
@@ -5714,6 +5733,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             try {
               prepareDraw();
               syncPassIndexBuffer(renderPass);
+              if (cmdBoundIndexBuffer.bufferId) {
+                state.encoderReadBuffers.add(cmdBoundIndexBuffer.bufferId);
+              }
               renderPass.drawIndexed(
                 cmd.indexCount >>> 0,
                 cmd.instanceCount >>> 0,
@@ -5773,6 +5795,9 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             if (gx > 0 && gy > 0 && gz > 0) {
               const pass = ensureCompute();
               flushPendingPushConstants();
+              for (const rec of computeBoundDescriptorSets.values()) {
+                markBindGroupReadBuffers(rec?.bg);
+              }
               if (typeof pass.dispatchWorkgroups === "function") {
                 pass.dispatchWorkgroups(gx, gy, gz);
               }
@@ -5797,6 +5822,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             const count = Math.min(reqCount, maxDraws);
             if (count > 0) {
               runDrawSafe(() => {
+                state.encoderReadBuffers.add(cmd.bufferId);
                 for (let i = 0; i < count; i++) {
                   renderPass.drawIndirect(buf, baseOff + i * stride);
                 }
@@ -5828,6 +5854,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             if (count > 0) {
               runDrawSafe(() => {
                 syncPassIndexBuffer(renderPass);
+                if (cmdBoundIndexBuffer.bufferId) {
+                  state.encoderReadBuffers.add(cmdBoundIndexBuffer.bufferId);
+                }
+                state.encoderReadBuffers.add(cmd.bufferId);
                 for (let i = 0; i < count; i++) {
                   renderPass.drawIndexedIndirect(buf, baseOff + i * stride);
                 }
@@ -5845,6 +5875,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             if (bufSize === 0 || bufSize >= baseOff + 12) {
               const pass = ensureCompute();
               flushPendingPushConstants();
+              state.encoderReadBuffers.add(cmd.bufferId);
+              for (const rec of computeBoundDescriptorSets.values()) {
+                markBindGroupReadBuffers(rec?.bg);
+              }
               if (typeof pass.dispatchWorkgroupsIndirect === "function") {
                 pass.dispatchWorkgroupsIndirect(buf, baseOff);
               }
@@ -7042,6 +7076,8 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 copySize,
               );
               didRecordEncoderWork = true;
+              state.encoderReadBuffers.add(cmd.srcBufferId);
+              state.encoderReadBuffers.add(cmd.dstBufferId);
             }
             const srcShadow = state.bufferShadow.get(cmd.srcBufferId);
             if (srcShadow && rawSrcOff + cmd.sizeBytes <= srcShadow.byteLength) {

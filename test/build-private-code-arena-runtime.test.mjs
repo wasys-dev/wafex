@@ -2500,3 +2500,28 @@ print(patched)
   assert.equal(g.__fexCodeCacheHostHydrateStats.packedAppends, 2);
   g.__fexCloseHostCodeCache?.();
 });
+
+test("zero-readback 2D canvas, steady-state FPS logging, and async FEX_GPU_SUBMIT_NONE backpressure wiring", async () => {
+  const runnerHtml = fs.readFileSync(RUNNER_HTML, "utf8");
+  const presenterJs = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-display/GpuDisplayPresenter.js"), "utf8");
+  const builderPy = fs.readFileSync(BUILD_SCRIPT, "utf8");
+  const gpuWorkerJs = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-gpu/GpuServiceWorker.js"), "utf8");
+
+  // 1. Display 2D contexts must not use willReadFrequently: true on primary canvas
+  assert.match(presenterJs, /canvas\.getContext\("2d",\s*\{\s*alpha:\s*false\s*\}\)/);
+  assert.doesNotMatch(presenterJs, /willReadFrequently:\s*true/);
+  assert.match(runnerHtml, /ctx\s*=\s*canvas\.getContext\("2d",\s*\{\s*alpha:\s*false\s*\}\)/);
+  assert.match(runnerHtml, /gpuSampleCanvas\.getContext\("2d",\s*\{\s*willReadFrequently:\s*true\s*\}\)/);
+  assert.match(runnerHtml, /\[fex-gpu-fps\]/);
+  assert.match(runnerHtml, /gpuRoundPresents\s*===\s*5\s*\|\|\s*gpuRoundPresents\s*===\s*15\s*\|\|\s*gpuRoundPresents\s*===\s*30\s*\|\|\s*gpuRoundPresents\s*===\s*60/);
+
+  // 2. Async FEX_GPU_SUBMIT_NONE wiring in builder and GpuServiceWorker
+  assert.match(builderPy, /GPU_CTRL_INFLIGHT_IDX\s*=\s*2/);
+  assert.match(builderPy, /GPU_MAX_INFLIGHT_ASYNC_SUBMITS\s*=\s*4/);
+  assert.match(builderPy, /asyncSubmit:\s*true/);
+  assert.match(builderPy, /Atomics\.wait\(ctrlI32,\s*GPU_CTRL_INFLIGHT_IDX/);
+  assert.match(gpuWorkerJs, /GPU_CTRL_INFLIGHT_IDX\s*=\s*2/);
+  assert.match(gpuWorkerJs, /req\.asyncSubmit/);
+  assert.match(gpuWorkerJs, /Atomics\.sub\(ctrl,\s*GPU_CTRL_INFLIGHT_IDX,\s*1\)/);
+  assert.match(gpuWorkerJs, /Atomics\.notify\(ctrl,\s*GPU_CTRL_INFLIGHT_IDX,\s*1\)/);
+});

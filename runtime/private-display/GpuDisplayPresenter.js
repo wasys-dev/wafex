@@ -116,7 +116,7 @@ export function createGpuDisplayPresenter(options = {}) {
 
   if (!gl) {
     ctx2d =
-      canvas.getContext("2d", { willReadFrequently: true }) || canvas.getContext("2d");
+      canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
     if (ctx2d) {
       backend = "canvas2d";
     }

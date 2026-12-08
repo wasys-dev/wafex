@@ -965,6 +965,22 @@ const retire_active_gpus = () => {
           const ch = new MessageChannel();
           const ctrlSab = new SharedArrayBuffer(16);
           const ctrlI32 = new Int32Array(ctrlSab);
+          const GPU_CTRL_INFLIGHT_IDX = 2;
+          const GPU_MAX_INFLIGHT_ASYNC_SUBMITS = 4;
+          const localCtxMap = new Map<number, number>();
+          let capturedAsyncCommands: Array<Record<string, unknown>> | null = null;
+          const captureBridge = createGpuImports({{
+            memory: context.memory,
+            backend: {{
+              kind: "capture",
+              detail: "async-submit-capture",
+              createContext() {{}},
+              destroyContext() {{}},
+              executeBatch(_ctx: unknown, commands: Array<Record<string, unknown>>) {{
+                capturedAsyncCommands = commands;
+              }},
+            }},
+          }});
           postMessage({{ type: "gpu_rpc_attach", port: ch.port2 }}, [ch.port2]);
           const callGpuRpc = (req: Record<string, unknown>): number => {{
             Atomics.store(ctrlI32, 0, 0);
@@ -977,6 +993,8 @@ const retire_active_gpus = () => {
             return Atomics.load(ctrlI32, 1);
           }};
           active_gpu_retires.add(() => {{
+            localCtxMap.clear();
+            captureBridge.retire();
             try {{
               ch.port1.close();
             }} catch {{}}
@@ -988,8 +1006,8 @@ const retire_active_gpus = () => {
               cmdRingBytes: number,
               stagingPtr: bigint,
               stagingBytes: number,
-            ) =>
-              callGpuRpc({{
+            ) => {{
+              const rc = callGpuRpc({{
                 op: "context_create",
                 memory: context.memory,
                 dispHandle,
@@ -997,10 +1015,59 @@ const retire_active_gpus = () => {
                 cmdRingBytes,
                 stagingPtr,
                 stagingBytes,
-              }}),
-            context_destroy: (ctxHandle: number) => callGpuRpc({{ op: "context_destroy", ctxHandle }}),
-            submit: (ctxHandle: number, writeOffset: number, flags: number) =>
-              callGpuRpc({{ op: "submit", ctxHandle, writeOffset, flags }}),
+              }});
+              if (rc > 0) {{
+                const localHandle = captureBridge.imports.{GPU_NAMESPACE}.context_create(
+                  dispHandle,
+                  cmdRingPtr,
+                  cmdRingBytes,
+                  stagingPtr,
+                  stagingBytes,
+                );
+                if (localHandle > 0) {{
+                  localCtxMap.set(rc, localHandle);
+                }}
+              }}
+              return rc;
+            }},
+            context_destroy: (ctxHandle: number) => {{
+              const localHandle = localCtxMap.get(ctxHandle);
+              if (localHandle !== undefined) {{
+                localCtxMap.delete(ctxHandle);
+                captureBridge.imports.{GPU_NAMESPACE}.context_destroy(localHandle);
+              }}
+              return callGpuRpc({{ op: "context_destroy", ctxHandle }});
+            }},
+            submit: (ctxHandle: number, writeOffset: number, flags: number) => {{
+              if ((flags >>> 0) === 0) {{
+                const localHandle = localCtxMap.get(ctxHandle);
+                if (localHandle !== undefined) {{
+                  capturedAsyncCommands = null;
+                  const localRc = captureBridge.imports.{GPU_NAMESPACE}.submit(localHandle, writeOffset, 0);
+                  if (localRc !== 0) return localRc;
+                  const commands = capturedAsyncCommands;
+                  capturedAsyncCommands = null;
+                  if (!commands || commands.length === 0) return 0;
+                  let inflight = Atomics.load(ctrlI32, GPU_CTRL_INFLIGHT_IDX);
+                  while (inflight >= GPU_MAX_INFLIGHT_ASYNC_SUBMITS) {{
+                    Atomics.wait(ctrlI32, GPU_CTRL_INFLIGHT_IDX, inflight, 30000);
+                    inflight = Atomics.load(ctrlI32, GPU_CTRL_INFLIGHT_IDX);
+                  }}
+                  Atomics.add(ctrlI32, GPU_CTRL_INFLIGHT_IDX, 1);
+                  ch.port1.postMessage({{
+                    op: "submit",
+                    asyncSubmit: true,
+                    ctxHandle,
+                    writeOffset,
+                    flags: 0,
+                    commands,
+                    ctrl: ctrlSab,
+                  }});
+                  return 0;
+                }}
+              }}
+              return callGpuRpc({{ op: "submit", ctxHandle, writeOffset, flags }});
+            }},
             buffer_readback: (
               ctxHandle: number,
               bufferId: number,
@@ -1266,7 +1333,7 @@ def patch_compiled_worker_js(worker_text):
         and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
         and ("createAudioImports({" not in worker_text or "sharedRegistrySab" in worker_text)
         and ("listen_endpoint(endpoint" not in worker_text or "fex_audio_registry_sab" in worker_text)
-        and ("gpuRpcImports" not in worker_text or "buffer_readback" in worker_text)
+        and ("gpuRpcImports" not in worker_text or ("buffer_readback" in worker_text and ("createGpuImports" not in worker_text or "asyncSubmit" in worker_text)))
         and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
     ):
         return worker_text, False
@@ -2210,6 +2277,98 @@ const await_shared_code_cache_ready = async (mod) => {
         patched = re.sub(
             r'(submit:\s*\([^)]*\)\s*=>\s*gpuImports\(\)\.submit\([^)]*\),)',
             r'\1\n                buffer_readback: (ctxHandle, bufferId, offset, dstPtr, sizeBytes) => gpuImports().buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes),',
+            patched,
+            count=1,
+        )
+    if "gpuRpcImports" in patched and "createGpuImports" in patched and "asyncSubmit" not in patched:
+        patched = re.sub(
+            r"(const ctrlI32 = new Int32Array\(ctrlSab\);)",
+            r"""\1
+                    const GPU_CTRL_INFLIGHT_IDX = 2;
+                    const GPU_MAX_INFLIGHT_ASYNC_SUBMITS = 4;
+                    const localCtxMap = new Map();
+                    let capturedAsyncCommands = null;
+                    const captureBridge = createGpuImports({
+                        memory: context.memory,
+                        backend: {
+                            kind: "capture",
+                            detail: "async-submit-capture",
+                            createContext() {},
+                            destroyContext() {},
+                            executeBatch(_ctx, commands) {
+                                capturedAsyncCommands = commands;
+                            },
+                        },
+                    });""",
+            patched,
+            count=1,
+        )
+        patched = re.sub(
+            r"(active_gpu_retires\.add\(\(\) => \{\s*\n)",
+            r"\1                        localCtxMap.clear();\n                        captureBridge.retire();\n",
+            patched,
+            count=1,
+        )
+        patched = re.sub(
+            r"context_create:\s*\(dispHandle,\s*cmdRingPtr,\s*cmdRingBytes,\s*stagingPtr,\s*stagingBytes\)\s*=>\s*callGpuRpc\(\{([\s\S]*?)\}\),",
+            r"""context_create: (dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes) => {
+                            const rc = callGpuRpc({\1});
+                            if (rc > 0) {
+                                const localHandle = captureBridge.imports.fex_gpu_v1.context_create(dispHandle, cmdRingPtr, cmdRingBytes, stagingPtr, stagingBytes);
+                                if (localHandle > 0) {
+                                    localCtxMap.set(rc, localHandle);
+                                }
+                            }
+                            return rc;
+                        },""",
+            patched,
+            count=1,
+        )
+        patched = re.sub(
+            r'context_destroy:\s*\(ctxHandle\)\s*=>\s*callGpuRpc\(\{\s*op:\s*"context_destroy",\s*ctxHandle\s*\}\),',
+            r"""context_destroy: (ctxHandle) => {
+                            const localHandle = localCtxMap.get(ctxHandle);
+                            if (localHandle !== undefined) {
+                                localCtxMap.delete(ctxHandle);
+                                captureBridge.imports.fex_gpu_v1.context_destroy(localHandle);
+                            }
+                            return callGpuRpc({ op: "context_destroy", ctxHandle });
+                        },""",
+            patched,
+            count=1,
+        )
+        patched = re.sub(
+            r'submit:\s*\(ctxHandle,\s*writeOffset,\s*flags\)\s*=>\s*callGpuRpc\(\{\s*op:\s*"submit",\s*ctxHandle,\s*writeOffset,\s*flags\s*\}\),',
+            r"""submit: (ctxHandle, writeOffset, flags) => {
+                            if ((flags >>> 0) === 0) {
+                                const localHandle = localCtxMap.get(ctxHandle);
+                                if (localHandle !== undefined) {
+                                    capturedAsyncCommands = null;
+                                    const localRc = captureBridge.imports.fex_gpu_v1.submit(localHandle, writeOffset, 0);
+                                    if (localRc !== 0) return localRc;
+                                    const commands = capturedAsyncCommands;
+                                    capturedAsyncCommands = null;
+                                    if (!commands || commands.length === 0) return 0;
+                                    let inflight = Atomics.load(ctrlI32, GPU_CTRL_INFLIGHT_IDX);
+                                    while (inflight >= GPU_MAX_INFLIGHT_ASYNC_SUBMITS) {
+                                        Atomics.wait(ctrlI32, GPU_CTRL_INFLIGHT_IDX, inflight, 30000);
+                                        inflight = Atomics.load(ctrlI32, GPU_CTRL_INFLIGHT_IDX);
+                                    }
+                                    Atomics.add(ctrlI32, GPU_CTRL_INFLIGHT_IDX, 1);
+                                    ch.port1.postMessage({
+                                        op: "submit",
+                                        asyncSubmit: true,
+                                        ctxHandle,
+                                        writeOffset,
+                                        flags: 0,
+                                        commands,
+                                        ctrl: ctrlSab,
+                                    });
+                                    return 0;
+                                }
+                            }
+                            return callGpuRpc({ op: "submit", ctxHandle, writeOffset, flags });
+                        },""",
             patched,
             count=1,
         )

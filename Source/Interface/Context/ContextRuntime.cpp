@@ -139,7 +139,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
           return static_cast<uint64_t>(Parsed);
         }
       }
-      return 64;
+      return 192;
     }();
     MaxInst = std::min(MaxInst, WasmMaxInstructionsPerBlock);
   }

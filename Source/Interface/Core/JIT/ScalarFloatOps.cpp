@@ -3,6 +3,7 @@
 #include "FEXWasm/SSEFloat.h"
 #include "SSEExceptionOps.h"
 
+#include <cstddef>
 #include <string_view>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -108,6 +109,73 @@ namespace {
     }
   }
 
+  constexpr uint32_t MXCSROffset = offsetof(FEXCore::Core::CpuStateFrame, State.mxcsr);
+
+  void EmitCheckDefaultMXCSR(CodeEmitter::FunctionEmitter& Function) {
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar float fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
+
+  void EmitScalarFloatLaneValue(CodeEmitter::FunctionEmitter& Function, bool IsF32) {
+    if (IsF32) {
+      Require(Function.I32x4ExtractLane(0), "Wasm64 could not extract scalar f32 operand");
+      Function.F32ReinterpretI32();
+    } else {
+      Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar f64 operand");
+      Function.F64ReinterpretI64();
+    }
+  }
+
+  void EmitInsertScalarFloatResult(CodeEmitter::FunctionEmitter& Function, bool IsF32) {
+    if (IsF32) {
+      Function.I32ReinterpretF32();
+      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert native scalar f32 result");
+    } else {
+      Function.I64ReinterpretF64();
+      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert native scalar f64 result");
+    }
+  }
+
+  void EmitNativeScalarFloatBinaryOp(CodeEmitter::FunctionEmitter& Function, IR::IROps Opcode, bool IsF32) {
+    switch (Opcode) {
+    case IR::IROps::OP_VFADDSCALARINSERT:
+      if (IsF32) {
+        Function.F32Add();
+      } else {
+        Function.F64Add();
+      }
+      return;
+    case IR::IROps::OP_VFSUBSCALARINSERT:
+      if (IsF32) {
+        Function.F32Sub();
+      } else {
+        Function.F64Sub();
+      }
+      return;
+    case IR::IROps::OP_VFMULSCALARINSERT:
+      if (IsF32) {
+        Function.F32Mul();
+      } else {
+        Function.F64Mul();
+      }
+      return;
+    case IR::IROps::OP_VFDIVSCALARINSERT:
+      if (IsF32) {
+        Function.F32Div();
+      } else {
+        Function.F64Div();
+      }
+      return;
+    default:
+      Require(false, "Wasm64 scalar float arithmetic has unexpected opcode {}", static_cast<uint32_t>(Opcode));
+      return;
+    }
+  }
+
   void EmitScalarFloatBinary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
                              IR::OrderedNodeWrapper Vector2, bool ZeroUpperBits, IR::IROps Opcode) {
     (void)ZeroUpperBits; // A 128-bit Wasm value has no upper XMM/YMM half to clear.
@@ -125,6 +193,23 @@ namespace {
       Function.LocalSet(WasmSystemVectorLocal);
     }
 
+    EmitCheckDefaultMXCSR(Function);
+    Function.If();
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+      EmitScalarFloatLaneValue(Function, IsF32);
+      if (SameOperand) {
+        Function.LocalGet(WasmSystemVectorLocal);
+      } else {
+        EmitFPRValue(Function, Context.IR, Vector2);
+      }
+      EmitScalarFloatLaneValue(Function, IsF32);
+      EmitNativeScalarFloatBinaryOp(Function, Opcode, IsF32);
+      EmitInsertScalarFloatResult(Function, IsF32);
+      Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+    }
+    Function.Else();
     EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, Operation, DeadResult, [&]() {
       if (!DeadResult) {
         Function.LocalGet(WasmSystemVectorLocal);
@@ -144,6 +229,7 @@ namespace {
         }
       }
     });
+    Function.End();
   }
 
   void EmitScalarFloatSqrt(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
@@ -162,6 +248,25 @@ namespace {
       Function.LocalSet(WasmSystemVectorLocal);
     }
 
+    EmitCheckDefaultMXCSR(Function);
+    Function.If();
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      if (SameOperand) {
+        Function.LocalGet(WasmSystemVectorLocal);
+      } else {
+        EmitFPRValue(Function, Context.IR, Vector2);
+      }
+      EmitScalarFloatLaneValue(Function, IsF32);
+      if (IsF32) {
+        Function.F32Sqrt();
+      } else {
+        Function.F64Sqrt();
+      }
+      EmitInsertScalarFloatResult(Function, IsF32);
+      Function.LocalSet(ScalarFloatDestinationLocal(CodeNode));
+    }
+    Function.Else();
     EmitScalarFloatCallAndInsert(Context, CodeNode, IsF32, Import, WasmSSEOperation::SquareRoot, DeadResult, [&]() {
       if (!DeadResult && SameOperand) {
         Function.LocalGet(WasmSystemVectorLocal);
@@ -171,6 +276,7 @@ namespace {
       }
       Function.I64Const(0);
     });
+    Function.End();
   }
 
   void EmitScalarFloatConvert(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp,

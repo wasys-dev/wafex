@@ -5425,5 +5425,127 @@ int main() {
     fex_vkDestroyInstance(inst, nullptr);
   }
 
+  // Wave 390: vkCmdCopyBuffer only marks gpu_written on host-mapped readback buffers (not vertex/index/uniform or unmapped).
+  {
+    MockVkGpuState mock{};
+    FexGpuHostDispatch dispatch{
+        .context_create = &MockCreate,
+        .context_destroy = &MockDestroy,
+        .submit = &MockSubmit,
+        .userdata = &mock,
+    };
+    fex_gpu_set_host_dispatch(&dispatch);
+    g_readback_mock = ReadbackMockState{};
+    g_readback_mock.fill_byte = 0x5Au;
+    g_readback_mock.return_byte_count = true;
+
+    VkInstance inst = nullptr;
+    CHECK(fex_vkCreateInstance(nullptr, nullptr, &inst) == VK_SUCCESS && inst != nullptr);
+    VkPhysicalDevice phys_rb = nullptr;
+    uint32_t phys_cnt = 1u;
+    CHECK(fex_vkEnumeratePhysicalDevices(inst, &phys_cnt, &phys_rb) == VK_SUCCESS && phys_rb != nullptr);
+    VkDevice dev = nullptr;
+    VkDeviceCreateInfo dci_rb{};
+    CHECK(fex_vkCreateDevice(phys_rb, &dci_rb, nullptr, &dev) == VK_SUCCESS && dev != nullptr);
+    VkQueue q = nullptr;
+    fex_vkGetDeviceQueue(dev, 0u, 0u, &q);
+    CHECK(q != nullptr);
+
+    VkBufferCreateInfo src_bci{};
+    src_bci.size = 256u;
+    src_bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    VkBuffer src_buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &src_bci, nullptr, &src_buf) == VK_SUCCESS);
+
+    // Vertex buffer (even if bound to mapped memory) must NOT be marked gpu_written by vkCmdCopyBuffer.
+    VkBufferCreateInfo vb_bci{};
+    vb_bci.size = 256u;
+    vb_bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    VkBuffer vb_buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &vb_bci, nullptr, &vb_buf) == VK_SUCCESS);
+    VkMemoryAllocateInfo vb_mai{};
+    vb_mai.allocationSize = 256u;
+    VkDeviceMemory vb_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &vb_mai, nullptr, &vb_mem) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, vb_buf, vb_mem, 0u) == VK_SUCCESS);
+    void* vb_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev, vb_mem, 0u, 256u, 0u, &vb_ptr) == VK_SUCCESS);
+
+    // Unmapped transfer-dst buffer must NOT trigger readback either.
+    VkBufferCreateInfo dev_bci{};
+    dev_bci.size = 256u;
+    dev_bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkBuffer dev_buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &dev_bci, nullptr, &dev_buf) == VK_SUCCESS);
+    VkDeviceMemory dev_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &vb_mai, nullptr, &dev_mem) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, dev_buf, dev_mem, 0u) == VK_SUCCESS);
+
+    // Host-mapped readback buffer (TRANSFER_DST, mapped) MUST trigger readback.
+    VkBufferCreateInfo rb_bci{};
+    rb_bci.size = 256u;
+    rb_bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkBuffer rb_buf = nullptr;
+    CHECK(fex_vkCreateBuffer(dev, &rb_bci, nullptr, &rb_buf) == VK_SUCCESS);
+    VkDeviceMemory rb_mem = nullptr;
+    CHECK(fex_vkAllocateMemory(dev, &vb_mai, nullptr, &rb_mem) == VK_SUCCESS);
+    CHECK(fex_vkBindBufferMemory(dev, rb_buf, rb_mem, 0u) == VK_SUCCESS);
+    void* rb_ptr = nullptr;
+    CHECK(fex_vkMapMemory(dev, rb_mem, 0u, 256u, 0u, &rb_ptr) == VK_SUCCESS);
+
+    VkCommandPool cp = nullptr;
+    VkCommandPoolCreateInfo cpci{};
+    CHECK(fex_vkCreateCommandPool(dev, &cpci, nullptr, &cp) == VK_SUCCESS);
+    VkCommandBuffer cb = nullptr;
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.commandPool = cp;
+    cbai.commandBufferCount = 1u;
+    CHECK(fex_vkAllocateCommandBuffers(dev, &cbai, &cb) == VK_SUCCESS);
+    VkFenceCreateInfo fci_rb{};
+    fci_rb.flags = 1u;
+    VkFence fence = nullptr;
+    CHECK(fex_vkCreateFence(dev, &fci_rb, nullptr, &fence) == VK_SUCCESS);
+
+    VkCommandBufferBeginInfo cbbi{};
+    CHECK(fex_vkBeginCommandBuffer(cb, &cbbi) == VK_SUCCESS);
+    VkBufferCopy bc{};
+    bc.size = 64u;
+    fex_vkCmdCopyBuffer(cb, src_buf, vb_buf, 1u, &bc);
+    fex_vkCmdCopyBuffer(cb, src_buf, dev_buf, 1u, &bc);
+    CHECK(fex_vkEndCommandBuffer(cb) == VK_SUCCESS);
+
+    VkSubmitInfo si{};
+    si.commandBufferCount = 1u;
+    si.pCommandBuffers = &cb;
+    CHECK(fex_vkQueueSubmit(q, 1u, &si, fence) == VK_SUCCESS);
+    CHECK(fex_vkWaitForFences(dev, 1u, &fence, VK_TRUE, 0ull) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 0u);
+
+    CHECK(fex_vkBeginCommandBuffer(cb, &cbbi) == VK_SUCCESS);
+    fex_vkCmdCopyBuffer(cb, src_buf, rb_buf, 1u, &bc);
+    CHECK(fex_vkEndCommandBuffer(cb) == VK_SUCCESS);
+    CHECK(fex_vkQueueSubmit(q, 1u, &si, fence) == VK_SUCCESS);
+    CHECK(fex_vkWaitForFences(dev, 1u, &fence, VK_TRUE, 0ull) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 1u);
+    CHECK(g_readback_mock.last_size == 64u);
+    CHECK(static_cast<const uint8_t*>(rb_ptr)[0] == 0x5Au);
+    CHECK(fex_vkQueueWaitIdle(q) == VK_SUCCESS);
+    CHECK(g_readback_mock.calls == 1u);
+
+    fex_vkDestroyFence(dev, fence, nullptr);
+    fex_vkDestroyCommandPool(dev, cp, nullptr);
+    fex_vkUnmapMemory(dev, rb_mem);
+    fex_vkDestroyBuffer(dev, rb_buf, nullptr);
+    fex_vkFreeMemory(dev, rb_mem, nullptr);
+    fex_vkDestroyBuffer(dev, dev_buf, nullptr);
+    fex_vkFreeMemory(dev, dev_mem, nullptr);
+    fex_vkUnmapMemory(dev, vb_mem);
+    fex_vkDestroyBuffer(dev, vb_buf, nullptr);
+    fex_vkFreeMemory(dev, vb_mem, nullptr);
+    fex_vkDestroyBuffer(dev, src_buf, nullptr);
+    fex_vkDestroyDevice(dev, nullptr);
+    fex_vkDestroyInstance(inst, nullptr);
+  }
+
   return 0;
 }

@@ -18,6 +18,7 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include <vector>
 
 #if !defined(ARCHITECTURE_wasm64)
 #error "ThunkArguments is only used by the wasm64 runtime"
@@ -172,6 +173,7 @@ bool CopyToGuest(uint64_t GuestAddress, const void* Local, std::size_t Size) noe
     return false;
   }
   if (FEXWasmCopyToUser(reinterpret_cast<void*>(static_cast<uintptr_t>(GuestAddress)), Local, Size) == 0) {
+    FEXCore::CPU::MarkGuestDirtyRange(GuestAddress, Size);
     return true;
   }
 
@@ -272,6 +274,21 @@ FEXWasmValidateThunkResultRange(uint64_t GuestBase, std::size_t ResultOffset, st
   return true;
 }
 
+extern "C" FEX_DEFAULT_VISIBILITY void
+FEXWasmTrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
+  FEXCore::CPU::TrackGuestDirtyRange(GuestBase, Size);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void
+FEXWasmUntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
+  FEXCore::CPU::UntrackGuestDirtyRange(GuestBase, Size);
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY void
+FEXWasmMarkGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
+  FEXCore::CPU::MarkGuestDirtyRange(GuestBase, Size);
+}
+
 extern "C" FEX_DEFAULT_VISIBILITY bool
 FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::size_t Size,
                                    FEXWasmDirtySpanCallback Callback, void* UserData) noexcept {
@@ -315,6 +332,158 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
       }
     }
   };
+
+  std::vector<uint8_t> TrackedDirtyPages;
+  bool TrackedAnyDirty = false;
+  if (FEXCore::CPU::SnapshotAndClearTrackedDirtyRange(GuestAddress, Size64, TrackedDirtyPages, TrackedAnyDirty)) {
+    if (!TrackedAnyDirty) {
+      return true;
+    }
+
+    const uint64_t AlignedBase = GuestAddress & ~FEXCore::CPU::WasmMemoryPageMask;
+    auto IsSliceDirty = [&](uint64_t SliceStart, std::size_t SliceLen) noexcept -> bool {
+      const std::size_t FirstIdx = static_cast<std::size_t>((SliceStart - AlignedBase) >> FEXCore::CPU::WasmMemoryPageShift);
+      const std::size_t LastIdx =
+        static_cast<std::size_t>(((SliceStart + SliceLen - 1) - AlignedBase) >> FEXCore::CPU::WasmMemoryPageShift);
+      for (std::size_t Idx = FirstIdx; Idx <= LastIdx; ++Idx) {
+        if (TrackedDirtyPages[Idx] != 0) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    {
+      FEXCore::CPU::WasmGuestMemoryReadGuard Guard;
+      if (WasmGuestAddressSpace* AddressSpace = Frame->WasmAddressSpace;
+          AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
+        const auto Check = AddressSpace->CheckLocked(GuestAddress, Size64, WasmGuestAddressSpace::Read, Guard);
+        if (Check.Kind != WasmGuestAddressSpace::CheckKind::None) {
+          RecordGuestPageFault(Frame,
+                               {Check.Address, Check.Kind == WasmGuestAddressSpace::CheckKind::Protection,
+                                Check.Kind == WasmGuestAddressSpace::CheckKind::BusError},
+                               false);
+          return false;
+        }
+
+        for (std::size_t Off = 0; Off < Size; Off += kPageBytes) {
+          const std::size_t PageLen = std::min(Size - Off, kPageBytes);
+          const uint64_t PageAddr = GuestAddress + Off;
+          if (!IsSliceDirty(PageAddr, PageLen)) {
+            FlushRun();
+            continue;
+          }
+
+          std::size_t SubOff = 0;
+          while (SubOff < PageLen) {
+            const uint64_t Cursor = PageAddr + SubOff;
+            const uint64_t Remaining = PageLen - SubOff;
+            const auto Translation = AddressSpace->TranslateReadLocked(Cursor, Remaining, Guard);
+            if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
+                Translation.Length > Remaining || Translation.Length > SIZE_MAX) {
+              FlushRun();
+              RecordGuestPageFault(
+                  Frame,
+                  {Translation.Kind == WasmGuestAddressSpace::CheckKind::None ? Cursor : Translation.Address,
+                   Translation.Kind == WasmGuestAddressSpace::CheckKind::Protection,
+                   Translation.Kind == WasmGuestAddressSpace::CheckKind::BusError},
+                  false);
+              return false;
+            }
+
+            const std::size_t SpanLen = static_cast<std::size_t>(Translation.Length);
+            const std::size_t Pos = Off + SubOff;
+            if (Translation.AuxiliaryReadBacking) {
+              alignas(16) uint8_t AuxPage[kPageBytes];
+              auto DstSpan = std::span<std::byte> {reinterpret_cast<std::byte*>(AuxPage), SpanLen};
+              if (Translation.AuxiliaryReadBacking->Read(Translation.HostAddress, DstSpan) != 0) {
+                FlushRun();
+                RecordGuestPageFault(Frame, {Cursor, false, true}, false);
+                return false;
+              }
+              if (std::memcmp(AuxPage, HostBytes + Pos, SpanLen) != 0) {
+                std::memcpy(HostBytes + Pos, AuxPage, SpanLen);
+                if (RunLen == 0) {
+                  RunStart = Pos;
+                }
+                RunLen += SpanLen;
+              } else {
+                FlushRun();
+              }
+            } else {
+              if (Translation.HostAddress > UINTPTR_MAX) {
+                FlushRun();
+                RecordGuestPageFault(Frame, {Cursor, false}, false);
+                return false;
+              }
+              const auto* Backing = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
+              if (FEXWasmValidateUserRange(Backing, SpanLen) != 0) {
+                FlushRun();
+                uint64_t InvalidOffset = 0;
+                const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+                if (Translation.HostAddress != 0 && (Translation.HostAddress >> WasmPageShift) < PageCount &&
+                    PageCount <= (std::numeric_limits<uint64_t>::max() >> WasmPageShift)) {
+                  InvalidOffset = (PageCount << WasmPageShift) - Translation.HostAddress;
+                }
+                RecordGuestPageFault(Frame, {Cursor + InvalidOffset, false}, false);
+                return false;
+              }
+              if (std::memcmp(Backing, HostBytes + Pos, SpanLen) != 0) {
+                std::memcpy(HostBytes + Pos, Backing, SpanLen);
+                if (RunLen == 0) {
+                  RunStart = Pos;
+                }
+                RunLen += SpanLen;
+              } else {
+                FlushRun();
+              }
+            }
+            SubOff += SpanLen;
+          }
+        }
+        FlushRun();
+        FEXCore::CPU::FEXWasmBumpGuestMemoryEpoch();
+        return true;
+      }
+    }
+
+    if (GuestAddress == 0) {
+      RecordGuestPageFault(Frame, {GuestAddress, false}, false);
+      return false;
+    }
+    const uint64_t LastByte = End - 1;
+    const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+    if ((LastByte >> WasmPageShift) >= PageCount) {
+      uint64_t FaultAddress = GuestAddress;
+      if ((GuestAddress >> WasmPageShift) < PageCount &&
+          PageCount <= (std::numeric_limits<uint64_t>::max() >> WasmPageShift)) {
+        FaultAddress = PageCount << WasmPageShift;
+      }
+      RecordGuestPageFault(Frame, {FaultAddress, false}, false);
+      return false;
+    }
+
+    const auto* Backing = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(GuestAddress));
+    for (std::size_t Off = 0; Off < Size; Off += kPageBytes) {
+      const std::size_t PageLen = std::min(Size - Off, kPageBytes);
+      if (!IsSliceDirty(GuestAddress + Off, PageLen)) {
+        FlushRun();
+        continue;
+      }
+      if (std::memcmp(Backing + Off, HostBytes + Off, PageLen) != 0) {
+        std::memcpy(HostBytes + Off, Backing + Off, PageLen);
+        if (RunLen == 0) {
+          RunStart = Off;
+        }
+        RunLen += PageLen;
+      } else {
+        FlushRun();
+      }
+    }
+    FlushRun();
+    FEXCore::CPU::FEXWasmBumpGuestMemoryEpoch();
+    return true;
+  }
 
   FEXCore::CPU::WasmGuestMemoryReadGuard Guard;
   if (WasmGuestAddressSpace* AddressSpace = Frame->WasmAddressSpace;

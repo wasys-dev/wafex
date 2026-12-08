@@ -51,3 +51,13 @@ using FEXWasmDirtySpanCallback = void (*)(std::size_t Offset, std::size_t Size, 
 extern "C" FEX_DEFAULT_VISIBILITY [[nodiscard]] bool
 FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::size_t Size,
                                    FEXWasmDirtySpanCallback Callback, void* UserData) noexcept;
+
+// Tracks a host-mapped guest range for per-4KB-page dirty tracking.
+extern "C" FEX_DEFAULT_VISIBILITY void
+FEXWasmTrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept;
+
+extern "C" FEX_DEFAULT_VISIBILITY void
+FEXWasmUntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept;
+
+extern "C" FEX_DEFAULT_VISIBILITY void
+FEXWasmMarkGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept;

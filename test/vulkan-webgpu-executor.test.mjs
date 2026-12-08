@@ -7225,7 +7225,7 @@ test("VulkanWebGPUExecutor handles d3d11-scene --bc3 --dynamic-vb multi-frame al
   assert.equal(copyBufToTexCalls[0].src.bytesPerRow, 256);
   assert.equal(writeBufCalls.length, 2); // Frame 1 + Frame 2 dynamic VB writeBuffer
   assert.equal(drawIndexedCalls.length, 4);
-  assert.equal(submitCalls, 3); // 1 flush before Frame 1 dynamic VB writeBuffer + Frame 1 & 2 submits
+  assert.equal(submitCalls, 2); // Frame 1 & 2 submits (non-conflicting dynamic VB upload skips mid-frame flush)
   ex.destroy();
 });
 
@@ -11129,7 +11129,7 @@ test("VK_UPLOAD_STAGING skips bufferShadow on pure VB/IB/UBO/indirect buffers wi
   assert.equal(ex.state.bufferShadow.has(2), false);
   assert.equal(ex.state.bufferShadow.has(3), false);
   assert.equal(ex.state.bufferShadow.has(4), true);
-  assert.equal(ex.state.bufferShadow.has(5), false);
+  assert.equal(ex.state.bufferShadow.has(5), true); // TRANSFER_SRC keeps shadow even when combined with VERTEX
   assert.equal(ex.state.bufferShadow.has(6), true);
   assert.equal(ex.state.bufferShadow.has(7), true);
   assert.equal(ex.state.bufferShadow.has(8), true);

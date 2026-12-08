@@ -380,7 +380,7 @@ void TestTwoChunkWriteAndDebugEnv() {
   std::vector<int16_t> chunk(4410, 8000);
   assert(snd_pcm_writei(pcm, chunk.data(), 4410) == 4410);
   assert(snd_pcm_writei(pcm, chunk.data(), 4410) == 4410);
-  assert(mock.notify_calls == 2);
+  assert(mock.notify_calls == 1);
   assert(snd_pcm_close(pcm) == 0);
 }
 
@@ -856,6 +856,77 @@ void TestSetPeriodsNearPreservesPeriodSizeAndClampsBufferTime() {
   fex::alsa::ResetBridgeStateForTesting();
 }
 
+void TestStereoDefaultAvailMinFloorAndWriteiNotifySkip() {
+  unsetenv("FEX_ALSA_MAX_CHANNELS");
+  fex::alsa::ResetBridgeStateForTesting();
+  MockAlsaAudio mock{};
+  FexAudioHostDispatch dispatch{
+      .stream_open = &MockOpen,
+      .stream_write_notify = &MockNotify,
+      .stream_pause = &MockPause,
+      .stream_close = &MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0 && pcm != nullptr);
+  snd_pcm_hw_params_t* hw = nullptr;
+  assert(snd_pcm_hw_params_malloc(&hw) == 0);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+
+  unsigned int max_ch = 0;
+  assert(snd_pcm_hw_params_get_channels_max(hw, &max_ch) == 0 && max_ch == 2u);
+
+  assert(snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) == 0);
+  assert(snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE) == 0);
+  assert(snd_pcm_hw_params_set_channels(pcm, hw, 2) == 0);
+  unsigned int rate = 44100;
+  int dir = 0;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, &dir) == 0);
+  snd_pcm_uframes_t buf_sz = 4096;
+  snd_pcm_uframes_t per_sz = 512;
+  assert(snd_pcm_hw_params_set_buffer_size_near(pcm, hw, &buf_sz) == 0);
+  assert(snd_pcm_hw_params_set_period_size_near(pcm, hw, &per_sz, &dir) == 0);
+  assert(snd_pcm_hw_params(pcm, hw) == 0);
+  snd_pcm_hw_params_free(hw);
+
+  // avail_min=1 must be floored to period_size (512).
+  snd_pcm_sw_params_t* sw = nullptr;
+  assert(snd_pcm_sw_params_malloc(&sw) == 0);
+  assert(snd_pcm_sw_params_current(pcm, sw) == 0);
+  assert(snd_pcm_sw_params_set_avail_min(pcm, sw, 1) == 0);
+  assert(snd_pcm_sw_params(pcm, sw) == 0);
+  assert(snd_pcm_sw_params_current(pcm, sw) == 0);
+  assert(sw->avail_min == 512u);
+  snd_pcm_sw_params_free(sw);
+
+  auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(mock.ring_ptr));
+  assert(hdr != nullptr);
+
+  // 1. Stream start notifies.
+  std::vector<int16_t> frames1536(1536 * 2, 0x1111);
+  assert(snd_pcm_writei(pcm, frames1536.data(), 1536) == 1536);
+  assert(mock.notify_calls == 1);
+
+  // 2. Running stream with buffered_frames (1536) > 2 * period_size (1024) skips redundant notify.
+  std::vector<int16_t> frames512(512 * 2, 0x2222);
+  assert(snd_pcm_writei(pcm, frames512.data(), 512) == 512);
+  assert(mock.notify_calls == 1);
+
+  // 3. Underrun recovery notifies even when buffered_frames > 2 * period_size.
+  hdr->underrun_count = 1u;
+  assert(snd_pcm_writei(pcm, frames512.data(), 512) == 512);
+  assert(mock.notify_calls == 2);
+
+  // 4. Drain notifies for pending bytes.
+  assert(snd_pcm_drain(pcm) == 0);
+  assert(mock.notify_calls == 3);
+
+  assert(snd_pcm_close(pcm) == 0);
+  fex::alsa::ResetBridgeStateForTesting();
+}
+
 } // namespace
 
 int main() {
@@ -874,5 +945,6 @@ int main() {
   TestEnvRateChannelAndMinPeriodClamping();
   TestFloatLEStereoDefaultBufferClampsToRingCapacityAndPaces();
   TestSetPeriodsNearPreservesPeriodSizeAndClampsBufferTime();
+  TestStereoDefaultAvailMinFloorAndWriteiNotifySkip();
   return 0;
 }

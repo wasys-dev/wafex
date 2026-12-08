@@ -82,6 +82,7 @@ namespace {
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
     GeneratedCodeTransport* Transport {};
 #endif
+    bool ProcessIs64Bit {};
   };
 
   constinit thread_local TailDispatchState ActiveTailDispatch {};
@@ -411,6 +412,7 @@ namespace {
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
         Normal.Transport = Transport.get();
 #endif
+        Normal.ProcessIs64Bit = CTX->Config.Is64BitMode;
         TailDispatchScope Scope {Mode == DispatchMode::Normal ? Normal : TailDispatchState {}};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
         return Transport->Invoke(ResolvedSlot, reinterpret_cast<uint64_t>(Frame));
@@ -775,24 +777,21 @@ namespace {
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuStateFrame* Frame) {
-  if (!Frame || !Frame->Thread || !Frame->Thread->CTX || !Frame->Thread->LookupCache ||
-      !ActiveTailDispatch.Manager ||
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
-      !ActiveTailDispatch.Transport ||
-#endif
-      Frame != ActiveTailDispatch.Frame || Frame != GetCurrentWasmGuestFrame() ||
-      Frame->CooperativeDispatchBudget == 0 || Frame->WasmSyscallDepth || Frame->WasmSignalHandlerDepth ||
-      Frame->State.flags[X86State::RFLAG_TF_RAW_LOC]) {
+  // ActiveTailDispatch.Frame is non-null only inside Normal RunDispatchLoop
+  // (where Frame, Thread, CTX, Manager, Transport, and CurrentWasmGuestFrame
+  // are already validated).
+  if (__builtin_expect(!Frame || Frame != ActiveTailDispatch.Frame ||
+                       Frame->CooperativeDispatchBudget == 0 ||
+                       (Frame->WasmSyscallDepth | Frame->WasmSignalHandlerDepth |
+                        Frame->State.flags[X86State::RFLAG_TF_RAW_LOC]) != 0, 0)) {
     return 0;
   }
 
-  auto* Thread = Frame->Thread;
-  const bool ProcessIs64Bit = static_cast<const Context::ContextImpl*>(Thread->CTX)->Config.Is64BitMode;
+  const bool ProcessIs64Bit = ActiveTailDispatch.ProcessIs64Bit;
   const uint64_t RIP = FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, ProcessIs64Bit, Frame->State.rip);
   // Tag WoW64 compat32 (CS=0x23) keys with bit 63 so blocks can use the tail
   // cache without aliasing 64-bit blocks at identical low-4GB RIPs.
   const uint64_t CacheKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, ProcessIs64Bit, RIP);
-  const auto RestoreGeneration = Frame->WasmSignalRestoreGeneration;
   const uint64_t EpochBefore = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
   if (const uint64_t CachedSlot = ThreadWasmTailCache.Lookup(CacheKey, EpochBefore); CachedSlot != 0) {
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
@@ -801,6 +800,11 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
     return CachedSlot;
   }
 
+  auto* Thread = Frame->Thread;
+  if (!Thread || !Thread->CTX || !Thread->LookupCache || !ActiveTailDispatch.Manager) {
+    return 0;
+  }
+  const auto RestoreGeneration = Frame->WasmSignalRestoreGeneration;
   uint64_t Slot {};
   {
     auto Lock = GuardSignalDeferringSection<std::shared_lock>(Thread->CTX->GetCodeInvalidationMutex(), Thread);

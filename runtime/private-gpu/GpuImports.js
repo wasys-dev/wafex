@@ -2077,6 +2077,23 @@ export function createGpuImports({
     return 0;
   }
 
+  function executeDecodedBatch(ctxHandle, commands, flags) {
+    if (retired) return -EBADF;
+    const id = ctxHandle | 0;
+    const ctx = getContextFast(id);
+    if (!ctx) return -EBADF;
+    const uFlags = flags >>> 0;
+    if ((commands && commands.length > 0) || uFlags !== FexGpuSubmitFlags.NONE) {
+      try {
+        activeBackend.executeBatch(ctx, commands ?? EMPTY_COMMANDS, uFlags);
+      } catch (err) {
+        console.warn("[fex-gpu-imports] executeBatch failed:", err?.message || String(err));
+        return -EINVAL;
+      }
+    }
+    return 0;
+  }
+
   function buffer_readback(ctxHandle, bufferId, offset, dstPtr, sizeBytes) {
     if (retired) return -EBADF;
     const id = ctxHandle | 0;
@@ -2202,6 +2219,7 @@ export function createGpuImports({
     },
     backend: activeBackend,
     backendInfo,
+    executeDecodedBatch,
     retire,
     close: retire,
   };

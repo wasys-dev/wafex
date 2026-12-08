@@ -305,5 +305,57 @@ int main() {
     assert(SharedAnonSrc.find("ObjectSize > std::numeric_limits<std::uint64_t>::max() - ObjectHostBase") != std::string::npos);
   }
 
+  // Tracked dirty-page bitset and WasmMemoryPageCache write-permission masking.
+  {
+    assert(ActiveTrackedDirtyRangeCount.load() == 0);
+    constexpr uint64_t TrackBase = 0x400000ULL;
+    constexpr uint64_t TrackSize = 4 * WasmMemoryPageSize;
+    const uint64_t EpochBefore = GlobalGuestMemoryEpoch.load();
+
+    TrackGuestDirtyRange(TrackBase, TrackSize);
+    assert(ActiveTrackedDirtyRangeCount.load() == 1);
+    assert(GlobalGuestMemoryEpoch.load() > EpochBefore);
+
+    // Initially all tracked pages are dirty (1) so first submit uploads everything.
+    std::vector<uint8_t> DirtySnapshot;
+    bool AnyDirty = false;
+    assert(SnapshotAndClearTrackedDirtyRange(TrackBase, TrackSize, DirtySnapshot, AnyDirty));
+    assert(AnyDirty);
+    assert(DirtySnapshot.size() == 4);
+    for (uint8_t V : DirtySnapshot) {
+      assert(V == 1);
+    }
+
+    // After clearing, all pages are clean (0).
+    assert(IsTrackedGuestPageClean(TrackBase));
+    assert(IsTrackedGuestPageClean(TrackBase + WasmMemoryPageSize));
+    assert(SnapshotAndClearTrackedDirtyRange(TrackBase, TrackSize, DirtySnapshot, AnyDirty));
+    assert(!AnyDirty);
+
+    // Read-path Insert on a clean tracked page masks off Write (2), leaving Read (1).
+    Cache.Clear();
+    const uint64_t CurEpoch = GlobalGuestMemoryEpoch.load();
+    Cache.Insert(TrackBase, 0x800000ULL, 3 /* Read | Write */, Id1, CurEpoch, 1 /* Read */);
+    assert(Cache.Lookup(TrackBase + 0x10, 4, 1 /* Read */, Id1, CurEpoch) == 0x800010ULL);
+    assert(Cache.Lookup(TrackBase + 0x10, 4, 2 /* Write */, Id1, CurEpoch) == 0);
+
+    // Marking page 1 dirty and inserting on Write keeps Write permission.
+    MarkGuestDirtyRange(TrackBase + WasmMemoryPageSize + 0x20, 4);
+    assert(IsTrackedGuestPageClean(TrackBase));
+    assert(!IsTrackedGuestPageClean(TrackBase + WasmMemoryPageSize));
+    Cache.Insert(TrackBase + WasmMemoryPageSize, 0x801000ULL, 3 /* Read | Write */, Id1, CurEpoch, 2 /* Write */);
+    assert(Cache.Lookup(TrackBase + WasmMemoryPageSize + 0x20, 4, 2 /* Write */, Id1, CurEpoch) == 0x801020ULL);
+
+    assert(SnapshotAndClearTrackedDirtyRange(TrackBase, TrackSize, DirtySnapshot, AnyDirty));
+    assert(AnyDirty);
+    assert(DirtySnapshot[0] == 0);
+    assert(DirtySnapshot[1] == 1);
+    assert(DirtySnapshot[2] == 0);
+    assert(DirtySnapshot[3] == 0);
+
+    UntrackGuestDirtyRange(TrackBase, TrackSize);
+    assert(ActiveTrackedDirtyRangeCount.load() == 0);
+  }
+
   return 0;
 }
