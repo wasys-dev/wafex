@@ -466,6 +466,8 @@ function setupDisplayBridge(
   createGpuDisplayPresenter,
   createMultiWindowCompositor,
   createWebAudioPlayer,
+  registerSharedInputRingFn,
+  pushEventToSharedRingFn,
   onWorkerGpuBackend,
 ) {
   const container = document.querySelector("#display-container");
@@ -480,35 +482,8 @@ function setupDisplayBridge(
   let presenter = null;
   const activeInputRings = new Set();
   const activeInputRingTags = new Map();
-  let nextInputRingTag = 1;
   const registerInputRing = (ring) => {
-    if (!ring || activeInputRings.has(ring)) return false;
-    if (
-      typeof SharedArrayBuffer !== "undefined" &&
-      ring instanceof SharedArrayBuffer &&
-      ring.byteLength >= 16
-    ) {
-      const rw = new Int32Array(ring);
-      for (const existing of activeInputRings) {
-        if (!(existing instanceof SharedArrayBuffer) || existing.byteLength !== ring.byteLength) {
-          continue;
-        }
-        let tag = activeInputRingTags.get(existing) ?? 0;
-        if (!tag) {
-          tag = (0x52490000 | (nextInputRingTag++ & 0xffff)) | 0;
-          Atomics.store(new Int32Array(existing), 3, tag);
-          activeInputRingTags.set(existing, tag);
-        }
-        if (Atomics.load(rw, 3) === tag) {
-          return false;
-        }
-      }
-      const tag = (0x52490000 | (nextInputRingTag++ & 0xffff)) | 0;
-      Atomics.store(rw, 3, tag);
-      activeInputRingTags.set(ring, tag);
-    }
-    activeInputRings.add(ring);
-    return true;
+    return registerSharedInputRingFn?.(activeInputRings, ring, activeInputRingTags) ?? false;
   };
   let inputEventCount = 0;
   let inputKeyCount = 0;
@@ -667,29 +642,10 @@ function setupDisplayBridge(
   }
 
   function pushToSharedRing(event) {
-    if (activeInputRings.size === 0) return;
+    if (activeInputRings.size === 0 || typeof pushEventToSharedRingFn !== "function") return;
+    const ringEvent = { ...event, timestampMs: Math.round(performance.now()) >>> 0 };
     for (const ring of activeInputRings) {
-      if (!ring) continue;
-      const words = new Int32Array(ring);
-      const view = new DataView(ring);
-      const capacity = words[2] >>> 0;
-      if (!capacity) continue;
-      const useAtomics = typeof SharedArrayBuffer !== "undefined" && ring instanceof SharedArrayBuffer;
-      const head = (useAtomics ? Atomics.load(words, 0) : words[0]) >>> 0;
-      const tail = (useAtomics ? Atomics.load(words, 1) : words[1]) >>> 0;
-      if (((tail - head) >>> 0) >= capacity) continue;
-      const off = 16 + ((tail % capacity) >>> 0) * 32;
-      view.setUint32(off + 0, event.type >>> 0, true);
-      view.setUint32(off + 4, (Math.round(performance.now()) >>> 0), true);
-      view.setInt32(off + 8, (event.keyOrButton ?? 0) | 0, true);
-      view.setUint32(off + 12, (event.modifiers ?? 0) >>> 0, true);
-      view.setInt32(off + 16, (event.x ?? 0) | 0, true);
-      view.setInt32(off + 20, (event.y ?? 0) | 0, true);
-      view.setInt32(off + 24, (event.dx ?? 0) | 0, true);
-      view.setInt32(off + 28, (event.dy ?? 0) | 0, true);
-      if (useAtomics) Atomics.store(words, 1, ((tail + 1) >>> 0) | 0);
-      else words[1] = ((tail + 1) >>> 0) | 0;
-      window.__fexInputPushCount++;
+      if (pushEventToSharedRingFn(ring, ringEvent)) window.__fexInputPushCount++;
     }
   }
 
@@ -720,6 +676,9 @@ function setupDisplayBridge(
   };
 
   const attachCanvasInputListeners = (el, getTargetCanvas) => {
+    el.addEventListener("contextmenu", (ev) => {
+      if (getTargetCanvas(ev)) ev.preventDefault();
+    });
     el.addEventListener("mousemove", (ev) => {
       const target = getTargetCanvas(ev);
       if (!target) return;
@@ -1095,6 +1054,18 @@ function setupDisplayBridge(
 let createGpuDisplayPresenterFn = null;
 let createMultiWindowCompositorFn = null;
 let createWebAudioPlayerFn = null;
+let registerSharedInputRingFn = null;
+let pushEventToSharedRingFn = null;
+if (displayEnabled || params.get("gpu") === "1" || params.get("audio") === "1") {
+  try {
+    ({
+      registerSharedInputRing: registerSharedInputRingFn,
+      pushEventToSharedRing: pushEventToSharedRingFn,
+    } = await import("/kernel/dist/private-display/DisplayImports.js"));
+  } catch (err) {
+    console.warn("[fex-input] shared input helpers unavailable", err);
+  }
+}
 if (displayEnabled && params.get("gpu") !== "1") {
   try {
     ({ createGpuDisplayPresenter: createGpuDisplayPresenterFn } = await import(
@@ -1247,6 +1218,8 @@ if (displayEnabled || gpuEnabled || audioEnabled) {
     createGpuDisplayPresenterFn,
     createMultiWindowCompositorFn,
     createWebAudioPlayerFn,
+    registerSharedInputRingFn,
+    pushEventToSharedRingFn,
     updateWorkerGpuEnv,
   );
 }

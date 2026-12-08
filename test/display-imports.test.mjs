@@ -554,6 +554,7 @@ test("display_init carries sharedInputRing and fex-browser-runner registers it i
   );
 
   const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
+  assert.match(runnerHtml, /registerSharedInputRing:\s*registerSharedInputRingFn/);
   assert.match(
     runnerHtml,
     /if\s*\(msg\.type === "display_init"\)\s*\{\s*if\s*\(msg\.sharedInputRing\)\s*\{\s*registerInputRing\(msg\.sharedInputRing\);/,
@@ -1552,7 +1553,7 @@ test("fex-browser-runner clears activeInputRings, activeClipboardBuffer, and hos
   );
   assert.match(
     runnerHtml,
-    /globalThis\.__fexResetRoundFps = \(\) => \{[\s\S]{0,200}?globalThis\.__fexCleanupRoundResources\?\.\(\{ final: false \}\);/,
+    /globalThis\.__fexResetRoundFps = \(\) => \{\n(?:    [^\n]*\n)*?    globalThis\.__fexCleanupRoundResources\?\.\(\{ final: false \}\);/,
   );
   assert.match(
     runnerHtml,
@@ -1712,11 +1713,21 @@ test("registerSharedInputRing and fex-browser-runner deduplicate aliased SharedA
   assert.equal(api.poll_events(0, BigInt(guestRingPtr), 64), 1);
 
   const runnerHtml = fs.readFileSync(new URL("../test/fex-browser-runner.html", import.meta.url), "utf8");
-  assert.match(runnerHtml, /const registerInputRing = \(ring\) => \{/);
+  assert.match(runnerHtml, /registerSharedInputRing:\s*registerSharedInputRingFn/);
+  assert.match(runnerHtml, /pushEventToSharedRing:\s*pushEventToSharedRingFn/);
+  assert.match(
+    runnerHtml,
+    /const registerInputRing = \(ring\) => \{\s*return registerSharedInputRingFn\?\.\(activeInputRings, ring, activeInputRingTags\) \?\? false;/,
+  );
   assert.match(runnerHtml, /msg\.type === "display_init"[\s\S]{0,120}?registerInputRing\(msg\.sharedInputRing\)/);
   assert.match(runnerHtml, /msg\.type === "disp_surface_create"[\s\S]{0,600}?registerInputRing\(msg\.sharedInputRing\)/);
   assert.match(runnerHtml, /msg\.type === "gpu_backend_info"[\s\S]{0,120}?registerInputRing\(msg\.sharedInputRing\)/);
   assert.match(runnerHtml, /activeInputRings\.clear\(\);\s*activeInputRingTags\.clear\(\);/);
+  const runnerPush = runnerHtml.match(/function pushToSharedRing\(event\) \{([\s\S]*?)\n  \}\n\n  function emitInputEvent/);
+  assert.ok(runnerPush, "runner shared-ring push function exists");
+  assert.match(runnerPush[1], /pushEventToSharedRingFn\(ring, ringEvent\)/);
+  assert.match(runnerPush[1], /if\s*\(pushEventToSharedRingFn\(ring, ringEvent\)\)\s*window\.__fexInputPushCount\+\+/);
+  assert.doesNotMatch(runnerPush[1], /new\s+(?:Int32Array|DataView)\s*\(/);
 
   disp.retire();
 });
