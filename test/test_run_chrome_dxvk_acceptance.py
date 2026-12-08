@@ -4,6 +4,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "run-chrome-dxvk-acceptance.py"
@@ -14,6 +16,30 @@ SPEC.loader.exec_module(MOD)
 
 
 class RunChromeDxvkAcceptanceTests(unittest.TestCase):
+    def test_custom_app_runtime_limits_are_consistent_for_guest_page_and_driver(self) -> None:
+        parser = MOD.build_parser()
+        html = (SCRIPT_PATH.parent.parent / "test" / "fex-browser-runner.html").read_text(encoding="utf-8")
+        self.assertIn('const maximumRuntimeSeconds = runtimeProfile === "custom-app" ? 86400 : 2400;', html)
+        self.assertIn("runtimeSeconds > maximumRuntimeSeconds", html)
+
+        for seconds in (2350, 3600):
+            args = parser.parse_args(["--profile", "custom-app", "--runtime-seconds", str(seconds)])
+            self.assertEqual(args.runtime_seconds, seconds)
+            self.assertEqual(MOD.max_runtime_seconds_for_profile(args.profile), 86400)
+            url = MOD.build_runner_url(8080, args)
+            self.assertIn(f"runtimeSeconds={seconds}", url)
+            self.assertIn("profile=custom-app", url)
+
+        self.assertEqual(parser.parse_args(["--profile", "custom-app"]).runtime_seconds, 1500)
+        self.assertEqual(parser.parse_args(["--profile", "d3d11-scene"]).runtime_seconds, 1500)
+        for argv in (
+            ["--profile", "custom-app", "--runtime-seconds", "86401"],
+            ["--profile", "d3d11-scene", "--runtime-seconds", "2401"],
+        ):
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+                parser.parse_args(argv)
+            self.assertEqual(error.exception.code, 2)
+
     def test_audio_probe_self_test_eval_parses_open_diag_whdr_wait_ms_code_cache_and_host_mem(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)

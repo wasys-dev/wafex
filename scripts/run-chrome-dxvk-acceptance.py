@@ -2485,6 +2485,12 @@ def write_json_summary(path: Path | None, summary: dict[str, object]) -> None:
 
 WOW64_DRAW_RUNTIME_MODES = frozenset({"d3d9-draw", "d3d11-draw"})
 WOW64_LONG_RUNTIME_MODES = frozenset({"d3d9", "d3d11"})
+CUSTOM_APP_MAX_RUNTIME_SECONDS = 86400
+DEFAULT_MAX_RUNTIME_SECONDS = 2400
+
+
+def max_runtime_seconds_for_profile(profile: str | None) -> int:
+    return CUSTOM_APP_MAX_RUNTIME_SECONDS if profile == "custom-app" else DEFAULT_MAX_RUNTIME_SECONDS
 
 
 class _AcceptanceArgParser(argparse.ArgumentParser):
@@ -2506,6 +2512,9 @@ class _AcceptanceArgParser(argparse.ArgumentParser):
                     ns.runtime_seconds = 1500
             else:
                 ns.runtime_seconds = 1500
+        max_runtime = max_runtime_seconds_for_profile(getattr(ns, "profile", None))
+        if ns.runtime_seconds < 1 or ns.runtime_seconds > max_runtime:
+            self.error(f"--runtime-seconds must be in 1..{max_runtime} for profile {ns.profile}")
         return ns
 
 
@@ -2521,7 +2530,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--runtime-seconds",
         type=int,
         default=None,
-        help="Guest runtimeSeconds budget (default: 2400 for wow64-probe d3d11-draw, 2100 for d3d9-draw, 1800 for d3d9/d3d11, 300 for vulkan-readback, 1500 otherwise)",
+        help="Guest runtimeSeconds budget (default: 2400 for wow64-probe d3d11-draw, 2100 for d3d9-draw, 1800 for d3d9/d3d11, 300 for vulkan-readback, 1500 otherwise; maximum 86400 for custom-app and 2400 otherwise)",
     )
     parser.add_argument(
         "--require-marker",
@@ -2781,9 +2790,11 @@ def build_runner_url(port: int, args: argparse.Namespace) -> str:
     gpu_trace_q = "&gpuTrace=1" if getattr(args, "gpu_trace", False) else ""
     stop_presents = int(getattr(args, "diag_stop_after_presents", 0) or 0)
     stop_presents_q = f"&stopAfterPresents={stop_presents}" if stop_presents > 0 else ""
+    profile = getattr(args, "profile", None)
+    profile_q = f"&profile={profile}" if profile else ""
     return (
         f"http://127.0.0.1:{port}/"
-        f"?cpus=4&rounds={args.rounds}&runtimeSeconds={args.runtime_seconds}&display=1&gpu=1{disk_q}{gpu_trace_q}{stop_presents_q}"
+        f"?cpus=4&rounds={args.rounds}&runtimeSeconds={args.runtime_seconds}&display=1&gpu=1{profile_q}{disk_q}{gpu_trace_q}{stop_presents_q}"
     )
 
 
@@ -4719,6 +4730,10 @@ def run_chrome_live(args: argparse.Namespace, required_markers: list[str]) -> in
             page.goto(url, wait_until="domcontentloaded")
             start = time.time()
             max_wait = args.runtime_seconds * args.rounds + 60
+            if args.profile == "custom-app":
+                # Each round can spend bootTimeout and shutdownTimeout outside
+                # its runtimeSeconds window. Keep the host watchdog beyond both.
+                max_wait += args.rounds * (60 + 20) + 60
             try:
                 while True:
                     done_count = page.evaluate(
@@ -5168,8 +5183,9 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"run-chrome-dxvk-acceptance: {exc}", file=sys.stderr)
         return 2
-    if args.runtime_seconds < 1 or args.runtime_seconds > 2400:
-        print("run-chrome-dxvk-acceptance: --runtime-seconds must be in 1..2400", file=sys.stderr)
+    max_runtime = max_runtime_seconds_for_profile(args.profile)
+    if args.runtime_seconds < 1 or args.runtime_seconds > max_runtime:
+        print(f"run-chrome-dxvk-acceptance: --runtime-seconds must be in 1..{max_runtime} for profile {args.profile}", file=sys.stderr)
         return 2
 
     return run_chrome_live(args, required_markers)

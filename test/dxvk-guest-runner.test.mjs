@@ -114,10 +114,43 @@ test("dxvk-guest-runner.c handles DXVK_GUEST_RUNNER_TIMEOUT_MS, DXVK_GUEST_RUNNE
   assert.match(src, /env_flag_enabled\("DXVK_GUEST_RUNNER_DEBUG"\)/);
   assert.match(src, /parse_timeout_sec_from_ms_env\("DXVK_GUEST_RUNNER_TIMEOUT_MS",\s*960\)/);
   assert.match(src, /strcmp\(profile->name,\s*"wow64-probe"\)\s*==\s*0\)\s*\{\s*app_timeout_sec\s*=\s*2100;/);
-  assert.match(src, /parse_timeout_sec_from_file\("\/etc\/dxvk-runner-timeout",\s*app_timeout_sec\)/);
+  assert.match(src, /parse_timeout_sec_from_file\(\s*"\/etc\/dxvk-runner-timeout",\s*app_timeout_sec,\s*timeout_file_max_sec_for_profile\(profile\)\)/);
   assert.match(src, /elapsed >= app_timeout_sec/);
   assert.match(src, /WIFSIGNALED\(st\)/);
   assert.match(src, /if \(app_status < 0\) return 128 \+ \(-app_status\);/);
+});
+
+test("custom-app guest timeout files preserve 2350/3600 seconds while other profiles keep the 1800-second cap", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dxvk-runner-timeout-"));
+  const harness = path.join(dir, "timeout-check.c");
+  const binary = path.join(dir, "timeout-check");
+  const timeoutFile = path.join(dir, "timeout");
+  try {
+    fs.writeFileSync(
+      harness,
+      `#define main dxvk_guest_runner_entry\n#include ${JSON.stringify(GUEST_RUNNER_C)}\n#undef main\n` +
+        "int main(int argc, char** argv) {\n" +
+        "  if (argc != 3) return 2;\n" +
+        "  setenv(\"DXVK_RUNNER_PROFILE\", argv[2], 1);\n" +
+        "  const struct runner_profile* profile = resolve_runner_profile();\n" +
+        "  if (!profile) return 3;\n" +
+        "  printf(\"%d\\n\", parse_timeout_sec_from_file(argv[1], 300, timeout_file_max_sec_for_profile(profile)));\n" +
+        "  return 0;\n" +
+        "}\n",
+      "utf8",
+    );
+    execFileSync("gcc", ["-O2", "-Wall", "-Wextra", "-Werror", harness, "-o", binary], { stdio: "pipe" });
+    for (const seconds of [2350, 3600]) {
+      fs.writeFileSync(timeoutFile, `${seconds}\n`, "utf8");
+      const custom = execFileSync(binary, [timeoutFile, "custom-app"], { encoding: "utf8" }).trim();
+      assert.equal(Number(custom), seconds);
+    }
+    fs.writeFileSync(timeoutFile, "3600\n", "utf8");
+    const standard = execFileSync(binary, [timeoutFile, "d3d11-probe"], { encoding: "utf8" }).trim();
+    assert.equal(Number(standard), 1800);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("dxvk-guest-runner.c pre-launches wineserver64 with -f -p and waits for wineserver socket readiness", () => {

@@ -51,6 +51,8 @@ window.__fexReadConsoleTail = () =>
 const bootTimeout = 60_000;
 const runtimeArgument = params.get("runtimeSeconds") ?? "60";
 const runtimeSeconds = Number(runtimeArgument);
+const runtimeProfile = params.get("profile") ?? "";
+const maximumRuntimeSeconds = runtimeProfile === "custom-app" ? 86400 : 2400;
 const roundsArgument = params.get("rounds") ?? "2";
 const rounds = Number(roundsArgument);
 const rawStopAfterPresents = Number(params.get("stopAfterPresents") ?? "0");
@@ -1243,8 +1245,8 @@ try {
     throw new Error("disk mode must be snapshot, data-ext4, opfs, or http-cow");
   }
   if (!/^[0-9]+$/.test(runtimeArgument) || !Number.isInteger(runtimeSeconds) ||
-      runtimeSeconds < 1 || runtimeSeconds > 2400) {
-    throw new Error("runtimeSeconds must be a decimal integer from 1 through 2400");
+      runtimeSeconds < 1 || runtimeSeconds > maximumRuntimeSeconds) {
+    throw new Error(`runtimeSeconds must be a decimal integer from 1 through ${maximumRuntimeSeconds}`);
   }
   if (roundsArgument !== "1" && roundsArgument !== "2") {
     throw new Error("rounds must be 1 or 2");

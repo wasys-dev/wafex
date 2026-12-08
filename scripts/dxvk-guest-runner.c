@@ -147,7 +147,7 @@ static int parse_timeout_sec_from_ms_env(const char* name, int default_sec) {
   return (int)sec;
 }
 
-static int parse_timeout_sec_from_file(const char* path, int default_sec) {
+static int parse_timeout_sec_from_file(const char* path, int default_sec, int max_sec) {
   FILE* fp = fopen(path, "r");
   if (!fp) return default_sec;
   char buf[64];
@@ -162,8 +162,12 @@ static int parse_timeout_sec_from_file(const char* path, int default_sec) {
   while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
   if (*end != '\0') return default_sec;
   if (val < 60) val = 60;
-  if (val > 1800) val = 1800;
+  if (val > max_sec) val = max_sec;
   return (int)val;
+}
+
+static int timeout_file_max_sec_for_profile(const struct runner_profile* profile) {
+  return profile && strcmp(profile->name, "custom-app") == 0 ? 86400 : 1800;
 }
 
 static void apply_dxvk_log_level_from_file(const char* path) {
@@ -1340,7 +1344,7 @@ int main(void) {
     }
     const int rb_timeout_sec = getenv("DXVK_GUEST_RUNNER_TIMEOUT_MS")
         ? parse_timeout_sec_from_ms_env("DXVK_GUEST_RUNNER_TIMEOUT_MS", 120)
-        : parse_timeout_sec_from_file("/etc/dxvk-runner-timeout", 120);
+        : parse_timeout_sec_from_file("/etc/dxvk-runner-timeout", 120, 1800);
     int rb_pipe[2];
     if (pipe2(rb_pipe, O_NONBLOCK) != 0) {
       perror("pipe2 vulkan-readback");
@@ -1426,7 +1430,8 @@ int main(void) {
     } else if (strcmp(profile->name, "custom-app") == 0) {
       app_timeout_sec = 300;
     }
-    app_timeout_sec = parse_timeout_sec_from_file("/etc/dxvk-runner-timeout", app_timeout_sec);
+    app_timeout_sec = parse_timeout_sec_from_file(
+        "/etc/dxvk-runner-timeout", app_timeout_sec, timeout_file_max_sec_for_profile(profile));
   }
   setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
   setenv("HOME", "/root", 1);
