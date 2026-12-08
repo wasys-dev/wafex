@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "FEXWasm/MemorySignalDeferral.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -85,6 +87,7 @@ struct WasmGuestMemoryRWSpinLock {
   }
 
   void LockRead(size_t Stripe) noexcept {
+    GuestMemorySignalDeferralDetail::Begin();
     uint32_t Polls {};
     for (;;) {
       while ((WriterState.load(std::memory_order_acquire) & (WriterActiveBit | WriterWaitingBit)) != 0) {
@@ -105,9 +108,11 @@ struct WasmGuestMemoryRWSpinLock {
 
   void UnlockRead(size_t Stripe) noexcept {
     ReaderStripes[Stripe].Readers.fetch_sub(1, std::memory_order_release);
+    GuestMemorySignalDeferralDetail::End();
   }
 
   void LockWrite() noexcept {
+    GuestMemorySignalDeferralDetail::Begin();
     uint32_t Polls {};
     for (;;) {
       uint32_t Expected = WriterState.load(std::memory_order_relaxed);
@@ -128,6 +133,7 @@ struct WasmGuestMemoryRWSpinLock {
 
   void UnlockWrite() noexcept {
     WriterState.store(0, std::memory_order_release);
+    GuestMemorySignalDeferralDetail::End();
   }
 
   bool IsIdle() const noexcept {
@@ -242,6 +248,7 @@ struct TrackedDirtyRangeLock {
   std::atomic_flag Flag = ATOMIC_FLAG_INIT;
 
   void Lock() noexcept {
+    GuestMemorySignalDeferralDetail::Begin();
     uint32_t Polls {};
     while (Flag.test_and_set(std::memory_order_acquire)) {
       GuestMemoryYieldAfterPolls(Polls);
@@ -250,6 +257,7 @@ struct TrackedDirtyRangeLock {
 
   void Unlock() noexcept {
     Flag.clear(std::memory_order_release);
+    GuestMemorySignalDeferralDetail::End();
   }
 };
 

@@ -2,6 +2,7 @@
 #include "LinuxSyscalls/SignalDelegator.h"
 #include "LinuxSyscalls/Syscalls.h"
 #include "LinuxSyscalls/ThreadManager.h"
+#include "FEXWasm/MemorySignalDeferral.h"
 #include "FEXWasm/SignalActionLock.h"
 #include "FEXWasm/SignalMaskCache.h"
 #include "FEXWasm/SignalSyscall.h"
@@ -256,7 +257,8 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
   // that guest siginfo value.
   const bool Async = GeneratedSynchronousFault ? false : IsWasmAsyncSignal(Info, Signal);
   const bool GuestMasked = (Thread->SignalInfo.CurrentSignalMask.Val & Bit) != 0;
-  const bool MustDefer = Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0;
+  const bool MustDefer = Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0 ||
+                         (Async && FEXCore::CPU::GuestMemoryDefersAsyncSignals());
   bool DeferInProgressSyscall = false;
   if (Async && HasKernelFrame && !MustDefer && !GuestMasked &&
       Thread->Thread->CurrentFrame->WasmSyscallDepth != 0) {
@@ -280,7 +282,8 @@ void SignalDelegator::DispatchWasmGuestSignal(ThreadStateObject* Thread, int Sig
     ResetToDefault = Handler.WasmResetToDefault;
     const auto Disposition = GuestAction.sigaction_handler.handler;
     const bool DeliverUserHandler = Disposition != SIG_DFL && Disposition != SIG_IGN &&
-      !(!Async && GuestMasked) && !(Async && (MustDefer || DeferInProgressSyscall || GuestMasked)) &&
+      !(!Async && GuestMasked) &&
+      !(Async && (MustDefer || DeferInProgressSyscall || GuestMasked)) &&
       Handler.GuestHandler;
     if (DeliverUserHandler && (GuestAction.sa_flags & SA_RESETHAND)) {
       Handler.GuestAction.sigaction_handler.handler = SIG_DFL;
@@ -461,7 +464,8 @@ void SignalDelegator::DrainWasmDeferredSignals(ThreadStateObject* Thread) {
   }
 
   auto& Deferred = Thread->SignalInfo.DeferredSignalFrames;
-  if (__builtin_expect(Deferred.empty(), 1) || Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0) {
+  if (__builtin_expect(Deferred.empty(), 1) || FEXCore::CPU::GuestMemoryDefersAsyncSignals() ||
+      Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() != 0) {
     return;
   }
 
@@ -474,7 +478,8 @@ void SignalDelegator::DrainWasmDeferredSignals(ThreadStateObject* Thread) {
     }
   }
 
-  while (Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() == 0) {
+  while (Thread->Thread->CurrentFrame->State.DeferredSignalRefCount.Load() == 0 &&
+         !FEXCore::CPU::GuestMemoryDefersAsyncSignals()) {
     size_t Selected = Deferred.size();
     for (size_t Index = Deferred.size(); Index != 0; --Index) {
       const auto& Candidate = Deferred[Index - 1];
