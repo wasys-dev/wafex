@@ -201,6 +201,10 @@ struct _snd_pcm {
   uint64_t consumed_frames = 0;
   uint64_t clock_anchor_ns = 0;
   bool clock_running = false;
+  uint64_t stat_avail_calls = 0;
+  uint64_t stat_writei_calls = 0;
+  uint64_t stat_writei_frames = 0;
+  uint64_t stat_last_log_ns = 0;
   std::mutex io_mutex;
 };
 
@@ -582,6 +586,10 @@ int snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* 
   (void)pcm;
   if (!params || !val || *val == 0) return -EINVAL;
   params->buffer_size = *val;
+  const snd_pcm_uframes_t max_period = std::max<snd_pcm_uframes_t>(64ul, params->buffer_size / 2ul);
+  if (params->period_size > max_period) {
+    params->period_size = max_period;
+  }
   return 0;
 }
 
@@ -713,6 +721,13 @@ int snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
   pcm->rate = params->rate;
   pcm->buffer_size = params->buffer_size;
   pcm->period_size = params->period_size;
+  if (pcm->buffer_size > 0) {
+    const snd_pcm_uframes_t max_period = std::max<snd_pcm_uframes_t>(64ul, pcm->buffer_size / 2ul);
+    if (pcm->period_size > max_period) {
+      pcm->period_size = max_period;
+      params->period_size = max_period;
+    }
+  }
   const bool opened = EnsurePcmStreamOpen(pcm);
   const int rc = opened ? 0 : -EIO;
   if (opened) {
@@ -916,6 +931,31 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
     AdvanceVirtualClockLocked(pcm);
   }
   pcm->written_frames += static_cast<uint64_t>(write_frames);
+  if (AlsaDebugEnabled()) {
+    ++pcm->stat_writei_calls;
+    pcm->stat_writei_frames += static_cast<uint64_t>(write_frames);
+    const uint64_t now_ns = MonotonicNowNs();
+    if (pcm->stat_last_log_ns == 0) {
+      pcm->stat_last_log_ns = now_ns;
+    } else if (now_ns > pcm->stat_last_log_ns && (now_ns - pcm->stat_last_log_ns) >= 10000000000ull) {
+      const snd_pcm_uframes_t cur_avail = AvailFramesLocked(pcm);
+      const uint64_t cur_delay = QueuedFramesLocked(pcm);
+      LogAlsaDebug("[fex-alsa-stat] avail_calls=%llu writei_calls=%llu writei_frames=%llu rate=%u ch=%u buf=%lu per=%lu avail=%lu delay=%lld state=%d\n",
+                   static_cast<unsigned long long>(pcm->stat_avail_calls),
+                   static_cast<unsigned long long>(pcm->stat_writei_calls),
+                   static_cast<unsigned long long>(pcm->stat_writei_frames),
+                   pcm->rate, pcm->channels,
+                   static_cast<unsigned long>(pcm->buffer_size),
+                   static_cast<unsigned long>(pcm->period_size),
+                   static_cast<unsigned long>(cur_avail),
+                   static_cast<long long>(cur_delay),
+                   static_cast<int>(pcm->state));
+      pcm->stat_avail_calls = 0;
+      pcm->stat_writei_calls = 0;
+      pcm->stat_writei_frames = 0;
+      pcm->stat_last_log_ns = now_ns;
+    }
+  }
   return static_cast<snd_pcm_sframes_t>(write_frames);
 }
 
@@ -923,6 +963,29 @@ snd_pcm_sframes_t snd_pcm_avail(snd_pcm_t* pcm) {
   if (!pcm) return -EINVAL;
   std::lock_guard<std::mutex> io_lock(pcm->io_mutex);
   const snd_pcm_uframes_t avail_frames = AvailFramesLocked(pcm);
+  if (AlsaDebugEnabled()) {
+    ++pcm->stat_avail_calls;
+    const uint64_t now_ns = MonotonicNowNs();
+    if (pcm->stat_last_log_ns == 0) {
+      pcm->stat_last_log_ns = now_ns;
+    } else if (now_ns > pcm->stat_last_log_ns && (now_ns - pcm->stat_last_log_ns) >= 10000000000ull) {
+      const uint64_t cur_delay = QueuedFramesLocked(pcm);
+      LogAlsaDebug("[fex-alsa-stat] avail_calls=%llu writei_calls=%llu writei_frames=%llu rate=%u ch=%u buf=%lu per=%lu avail=%lu delay=%lld state=%d\n",
+                   static_cast<unsigned long long>(pcm->stat_avail_calls),
+                   static_cast<unsigned long long>(pcm->stat_writei_calls),
+                   static_cast<unsigned long long>(pcm->stat_writei_frames),
+                   pcm->rate, pcm->channels,
+                   static_cast<unsigned long>(pcm->buffer_size),
+                   static_cast<unsigned long>(pcm->period_size),
+                   static_cast<unsigned long>(avail_frames),
+                   static_cast<long long>(cur_delay),
+                   static_cast<int>(pcm->state));
+      pcm->stat_avail_calls = 0;
+      pcm->stat_writei_calls = 0;
+      pcm->stat_writei_frames = 0;
+      pcm->stat_last_log_ns = now_ns;
+    }
+  }
   if (pcm->debug_avail_logs < 5u && pcm->ring_storage) {
     const auto* hdr = reinterpret_cast<const FexAudioRingHeader*>(pcm->ring_storage.get());
     const uint32_t used = hdr->write_pos - hdr->read_pos;

@@ -690,6 +690,14 @@ void TestEnvRateChannelAndMinPeriodClamping() {
   assert(snd_pcm_hw_params_get_period_size(hw, &period_frames, nullptr) == 0);
   assert(period_frames == 1102u);
 
+  // When set_periods_near is followed by a smaller set_buffer_size_near, period_size must clamp <= buffer_size / 2.
+  unsigned int periods = 4u;
+  assert(snd_pcm_hw_params_set_periods_near(pcm, hw, &periods, nullptr) == 0);
+  snd_pcm_uframes_t small_buf = 882u;
+  assert(snd_pcm_hw_params_set_buffer_size_near(pcm, hw, &small_buf) == 0);
+  assert(snd_pcm_hw_params_get_period_size(hw, &period_frames, nullptr) == 0);
+  assert(period_frames <= small_buf / 2u);
+
   snd_pcm_hw_params_free(hw);
   assert(snd_pcm_close(pcm) == 0);
 
