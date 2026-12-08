@@ -256,6 +256,15 @@ void AdvanceVirtualClockLocked(snd_pcm_t* pcm) noexcept {
   }
 }
 
+snd_pcm_uframes_t MaxRingFramesForParams(snd_pcm_format_t format, unsigned int channels,
+                                         uint32_t ring_capacity) noexcept {
+  if (channels == 0 || ring_capacity == 0) return 0;
+  uint32_t sample_bytes = 2u;
+  (void)FormatToFexAudio(format, &sample_bytes);
+  const uint32_t frame_bytes = channels * sample_bytes;
+  return frame_bytes > 0 ? static_cast<snd_pcm_uframes_t>(ring_capacity / frame_bytes) : 0ul;
+}
+
 uint64_t QueuedFramesLocked(snd_pcm_t* pcm) noexcept {
   if (!pcm) return 0;
   AdvanceVirtualClockLocked(pcm);
@@ -268,8 +277,9 @@ uint64_t QueuedFramesLocked(snd_pcm_t* pcm) noexcept {
       const uint32_t used = hdr->write_pos - hdr->read_pos;
       ring_queued = static_cast<uint64_t>(used / hdr->frame_bytes);
       const uint64_t max_ring_frames = static_cast<uint64_t>(pcm->ring_capacity / hdr->frame_bytes);
-      if (clock_queued > max_ring_frames) {
-        clock_queued = max_ring_frames;
+      const uint64_t cap_frames = std::max<uint64_t>(pcm->buffer_size, max_ring_frames);
+      if (clock_queued > cap_frames) {
+        clock_queued = cap_frames;
       }
     }
   }
@@ -283,7 +293,10 @@ snd_pcm_uframes_t AvailFramesLocked(snd_pcm_t* pcm) noexcept {
   const uint64_t queued = QueuedFramesLocked(pcm);
   const snd_pcm_uframes_t ring_cap_frames =
       (hdr->frame_bytes > 0) ? static_cast<snd_pcm_uframes_t>(pcm->ring_capacity / hdr->frame_bytes) : 0ul;
-  const snd_pcm_uframes_t buf_cap = (pcm->buffer_size > 0) ? pcm->buffer_size : ring_cap_frames;
+  const snd_pcm_uframes_t buf_cap =
+      (pcm->buffer_size > 0 && ring_cap_frames > 0)
+          ? std::min(pcm->buffer_size, ring_cap_frames)
+          : (pcm->buffer_size > 0 ? pcm->buffer_size : ring_cap_frames);
   snd_pcm_uframes_t avail_frames =
       (queued < buf_cap) ? static_cast<snd_pcm_uframes_t>(buf_cap - queued) : 0ul;
   const uint32_t used = hdr->write_pos - hdr->read_pos;
@@ -583,9 +596,15 @@ int snd_pcm_hw_params_set_rate_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params,
 }
 
 int snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val) {
-  (void)pcm;
   if (!params || !val || *val == 0) return -EINVAL;
-  params->buffer_size = *val;
+  snd_pcm_uframes_t clamped = *val;
+  const uint32_t ring_cap = pcm ? pcm->ring_capacity : 65536u;
+  const snd_pcm_uframes_t max_ring_frames = MaxRingFramesForParams(params->format, params->channels, ring_cap);
+  if (max_ring_frames > 0 && clamped > max_ring_frames) {
+    clamped = max_ring_frames;
+  }
+  *val = clamped;
+  params->buffer_size = clamped;
   const snd_pcm_uframes_t max_period = std::max<snd_pcm_uframes_t>(64ul, params->buffer_size / 2ul);
   if (params->period_size > max_period) {
     params->period_size = max_period;
@@ -719,6 +738,11 @@ int snd_pcm_hw_params(snd_pcm_t* pcm, snd_pcm_hw_params_t* params) {
   pcm->format = params->format;
   pcm->channels = params->channels;
   pcm->rate = params->rate;
+  const snd_pcm_uframes_t max_ring_frames =
+      MaxRingFramesForParams(params->format, params->channels, pcm->ring_capacity);
+  if (max_ring_frames > 0 && params->buffer_size > max_ring_frames) {
+    params->buffer_size = max_ring_frames;
+  }
   pcm->buffer_size = params->buffer_size;
   pcm->period_size = params->period_size;
   if (pcm->buffer_size > 0) {

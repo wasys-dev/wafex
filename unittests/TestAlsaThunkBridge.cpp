@@ -718,6 +718,63 @@ void TestEnvRateChannelAndMinPeriodClamping() {
   assert(snd_pcm_close(pcm) == 0);
 }
 
+void TestFloatLEStereoDefaultBufferClampsToRingCapacityAndPaces() {
+  fex::alsa::ResetBridgeStateForTesting();
+  struct ImmediateConsumeMock : MockAlsaAudio {
+  } mock{};
+
+  auto notify_cb = [](int32_t handle, uint32_t bytes_written, void* userdata) -> int32_t {
+    (void)handle;
+    (void)bytes_written;
+    auto* st = static_cast<ImmediateConsumeMock*>(userdata);
+    ++st->notify_calls;
+    auto* hdr = reinterpret_cast<FexAudioRingHeader*>(static_cast<uintptr_t>(st->ring_ptr));
+    hdr->read_pos = hdr->write_pos;
+    return 0;
+  };
+
+  FexAudioHostDispatch dispatch{
+      .stream_open = MockOpen,
+      .stream_write_notify = notify_cb,
+      .stream_pause = MockPause,
+      .stream_close = MockClose,
+      .userdata = &mock,
+  };
+  fex_audio_set_host_dispatch(&dispatch);
+
+  snd_pcm_t* pcm = nullptr;
+  assert(snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) == 0);
+  snd_pcm_hw_params_t* hw = nullptr;
+  assert(snd_pcm_hw_params_malloc(&hw) == 0);
+  assert(snd_pcm_hw_params_any(pcm, hw) == 0);
+  assert(snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) == 0);
+  assert(snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_FLOAT_LE) == 0);
+  assert(snd_pcm_hw_params_set_channels(pcm, hw, 2) == 0);
+  unsigned int rate = 22050u;
+  int dir = 0;
+  assert(snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, &dir) == 0);
+  // Leave default buffer_size = 16384 (> 8192 frames for 8 B/frame in 65536 B ring).
+  assert(snd_pcm_hw_params(pcm, hw) == 0);
+
+  snd_pcm_uframes_t buf_sz = 0, per_sz = 0;
+  assert(snd_pcm_hw_params_get_buffer_size(hw, &buf_sz) == 0 && buf_sz == 8192u);
+  assert(snd_pcm_hw_params_get_period_size(hw, &per_sz, nullptr) == 0 && per_sz <= 4096u);
+  snd_pcm_hw_params_free(hw);
+
+  std::vector<float> buf(4096 * 2, 0.1f);
+  assert(snd_pcm_writei(pcm, buf.data(), 4096) == 4096);
+  const snd_pcm_sframes_t avail_half = snd_pcm_avail_update(pcm);
+  assert(avail_half >= 4000 && avail_half < 4500);
+
+  assert(snd_pcm_writei(pcm, buf.data(), 4096) == 4096);
+  const snd_pcm_sframes_t avail_full = snd_pcm_avail_update(pcm);
+  assert(avail_full >= 0 && avail_full < 500);
+  snd_pcm_sframes_t delay_full = -1;
+  assert(snd_pcm_delay(pcm, &delay_full) == 0 && delay_full > 7500);
+
+  assert(snd_pcm_close(pcm) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -734,5 +791,6 @@ int main() {
   TestConcurrentWriteiAvailDelayAndHwParams();
   TestRealtimeClockPacingWhenHostConsumesRingImmediately();
   TestEnvRateChannelAndMinPeriodClamping();
+  TestFloatLEStereoDefaultBufferClampsToRingCapacityAndPaces();
   return 0;
 }
