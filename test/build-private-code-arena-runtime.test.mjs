@@ -1034,8 +1034,8 @@ stub = 'switch (message.type) {\\n                        case "code_cache_stats
 p_cur, _ = m.patch_compiled_index_js(stub)
 p_old = (
     p_cur.replace("rawDirtyThresh : 16384", "rawDirtyThresh : 8192")
-    .replace("Math.floor(rawMaxPre) : 8192", "Math.floor(rawMaxPre) : 1024")
-    .replace("Math.floor(rawMaxMods) : 16384", "Math.floor(rawMaxMods) : 2048")
+    .replace("Math.floor(rawMaxPre) : 2048", "Math.floor(rawMaxPre) : 1024")
+    .replace("Math.floor(rawMaxMods) : 8192", "Math.floor(rawMaxMods) : 2048")
     .replace("deletedHashes?.size || 0) >= 8192", "deletedHashes?.size || 0) >= 4096")
 )
 p1, ch1 = m.patch_compiled_index_js(p_old)
@@ -1047,8 +1047,8 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
   assert.equal(upg.ch2, false);
   assert.equal(upg.same12, true);
   assert.ok(upg.p1.includes("rawDirtyThresh : 16384"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 8192"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 16384"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 2048"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 8192"));
   assert.ok(upg.p1.includes("deletedHashes?.size || 0) >= 8192"));
 
   // Simulate Wave 291/292 already-patched index.js with packed.count < 32768 -> upgrades idempotently
@@ -1080,7 +1080,7 @@ print(json.dumps({
   assert.equal(upg32k.hasPackedGate, true);
   assert.equal(upg32k.hasFastPackedGate, true);
 
-  // Simulate Wave 301-303 already-patched index.js with 12288 precompile/mod caps -> upgrades idempotently to 8192/16384
+  // Simulate Wave 301-303 already-patched index.js with 12288 precompile/mod caps -> upgrades idempotently to 2048/8192
   const upg12k = JSON.parse(
     runPython(`
 import importlib.util, json
@@ -1089,8 +1089,8 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
 p_cur, _ = m.patch_compiled_index_js(stub)
 p_old = (
-    p_cur.replace("Math.floor(rawMaxPre) : 8192", "Math.floor(rawMaxPre) : 12288")
-    .replace("Math.floor(rawMaxMods) : 16384", "Math.floor(rawMaxMods) : 12288")
+    p_cur.replace("Math.floor(rawMaxPre) : 2048", "Math.floor(rawMaxPre) : 12288")
+    .replace("Math.floor(rawMaxMods) : 8192", "Math.floor(rawMaxMods) : 12288")
 )
 p1, ch1 = m.patch_compiled_index_js(p_old)
 p2, ch2 = m.patch_compiled_index_js(p1)
@@ -1098,8 +1098,8 @@ print(json.dumps({
     "ch1": ch1,
     "ch2": ch2,
     "same12": p1 == p2,
-    "has8kPre": "Math.floor(rawMaxPre) : 8192" in p1,
-    "has16kMods": "Math.floor(rawMaxMods) : 16384" in p1,
+    "has2kPre": "Math.floor(rawMaxPre) : 2048" in p1,
+    "has8kMods": "Math.floor(rawMaxMods) : 8192" in p1,
     "has12k": "12288" in p1,
 }))
 `),
@@ -1107,11 +1107,11 @@ print(json.dumps({
   assert.equal(upg12k.ch1, true);
   assert.equal(upg12k.ch2, false);
   assert.equal(upg12k.same12, true);
-  assert.equal(upg12k.has8kPre, true);
-  assert.equal(upg12k.has16kMods, true);
+  assert.equal(upg12k.has2kPre, true);
+  assert.equal(upg12k.has8kMods, true);
   assert.equal(upg12k.has12k, false);
 
-  // Simulate older already-patched index.js with a.len - b.len on hits===0 -> upgrades idempotently to b.len - a.len
+  // Simulate older already-patched index.js with b.len - a.len -> upgrades idempotently to a.len - b.len
   const upgPreRank = JSON.parse(
     runPython(`
 import importlib.util, json
@@ -1119,21 +1119,23 @@ spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
 p_cur, _ = m.patch_compiled_index_js(stub)
-p_old = p_cur.replace("if (b.len !== a.len) return b.len - a.len;", "if (a.len !== b.len) return a.len - b.len;")
+p_old = p_cur.replace("if (a.len !== b.len) return a.len - b.len;", "if (b.len !== a.len) return b.len - a.len;")
 p1, ch1 = m.patch_compiled_index_js(p_old)
 p2, ch2 = m.patch_compiled_index_js(p1)
 print(json.dumps({
     "ch1": ch1,
     "ch2": ch2,
     "same12": p1 == p2,
-    "hasLargerCold": "b.len - a.len" in p1,
+    "hasSmallerCold": "a.len - b.len" in p1,
+    "skipsWarmPrecompile": "existingModMap.size >= 1024" in p1,
 }))
 `),
   );
   assert.equal(upgPreRank.ch1, true);
   assert.equal(upgPreRank.ch2, false);
   assert.equal(upgPreRank.same12, true);
-  assert.equal(upgPreRank.hasLargerCold, true);
+  assert.equal(upgPreRank.hasSmallerCold, true);
+  assert.equal(upgPreRank.skipsWarmPrecompile, true);
 
   // Simulate Wave 308 already-patched index.js without prevPacked.sharedBuffer = null -> upgrades idempotently
   const upgPrevPacked = JSON.parse(

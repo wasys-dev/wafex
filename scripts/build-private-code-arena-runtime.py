@@ -1260,7 +1260,7 @@ def patch_compiled_worker_js(worker_text):
         and "setTimeout(cleanup, 35000)" in worker_text
         and "rehydrate: true, knownCount: Number.isFinite(st?.hydratedEntries)" in worker_text
         and "flush_shared_compiled_modules" in worker_text
-        and "shared_compiled_modules.size >= 16384" in worker_text
+        and "shared_compiled_modules.size >= 6144" in worker_text
         and "shared_compiled_modules.size >= 4096" not in worker_text
         and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
         and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
@@ -1384,7 +1384,7 @@ const get_shared_code_cache = () => {
                     try {
                         if (!hash || !module || shared_compiled_modules.has(hash))
                             return;
-                        if (shared_compiled_modules.size >= 16384) {
+                        if (shared_compiled_modules.size >= 6144) {
                             const oldest = shared_compiled_modules.values().next().value;
                             if (oldest !== undefined)
                                 shared_compiled_modules.delete(oldest);
@@ -1899,7 +1899,7 @@ const flush_shared_compiled_modules = () => {
                     try {
                         if (!hash || !module || shared_compiled_modules.has(hash))
                             return;
-                        if (shared_compiled_modules.size >= 16384) {
+                        if (shared_compiled_modules.size >= 6144) {
                             const oldest = shared_compiled_modules.values().next().value;
                             if (oldest !== undefined)
                                 shared_compiled_modules.delete(oldest);
@@ -1949,9 +1949,9 @@ const flush_shared_compiled_modules = () => {
             1,
         )
     if "shared_compiled_modules.size >= 4096" in patched:
-        patched = patched.replace("shared_compiled_modules.size >= 4096", "shared_compiled_modules.size >= 16384")
-    if "shared_compiled_modules.size >= 6144" in patched:
-        patched = patched.replace("shared_compiled_modules.size >= 6144", "shared_compiled_modules.size >= 16384")
+        patched = patched.replace("shared_compiled_modules.size >= 4096", "shared_compiled_modules.size >= 6144")
+    if "shared_compiled_modules.size >= 16384" in patched:
+        patched = patched.replace("shared_compiled_modules.size >= 16384", "shared_compiled_modules.size >= 6144")
     old_single_post = 'postMessage({ type: "code_cache_module_share", dbName: "fex-wasm-code-cache", hash, module });'
     new_batch_post = """shared_module_share_queue.push([hash, module]);
                         if (shared_module_share_queue.length >= 64) {
@@ -2306,7 +2306,7 @@ def _upgrade_index_gpu_routing(index_text):
 
 
 def patch_compiled_index_js(index_text):
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 8192" in index_text and "Math.floor(rawMaxMods) : 16384" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "b.len - a.len" in index_text and "i += 2" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "prevPacked.sharedBuffer = null;" in index_text and "modMap?.__hits?.clear();" in index_text and "mirrorEntry?.rows?.size || 0) >= 256" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text) and "seen.size < 65536" in index_text and "Math.max(totalBytes, 512 * 1024 * 1024)" in index_text and "merged.length < 65536" in index_text:
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 2048" in index_text and "Math.floor(rawMaxMods) : 8192" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "a.len - b.len" in index_text and "existingModMap.size >= 1024" in index_text and "i += 2" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "prevPacked.sharedBuffer = null;" in index_text and "modMap?.__hits?.clear();" in index_text and "mirrorEntry?.rows?.size || 0) >= 256" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text) and "seen.size < 65536" in index_text and "Math.max(totalBytes, 512 * 1024 * 1024)" in index_text and "merged.length < 65536" in index_text:
         return index_text, False
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
@@ -3218,10 +3218,11 @@ def patch_compiled_index_js(index_text):
                                         hTimers?.set(dbName, timer);
                                         if (!hydratePromise.__fexPrecompileStarted && typeof WebAssembly?.compile === "function" && rows.length > 0) {
                                             hydratePromise.__fexPrecompileStarted = true;
+                                            const existingModMap = globalThis.__fexCodeCacheHostCompiledModules?.get(dbName);
                                             const rawMaxPre = globalThis.__fexCodeCacheHostPrecompileMax;
-                                            const maxPre = typeof rawMaxPre === "number" && Number.isFinite(rawMaxPre) && rawMaxPre >= 0 ? Math.floor(rawMaxPre) : 8192;
+                                            const maxPre = typeof rawMaxPre === "number" && Number.isFinite(rawMaxPre) && rawMaxPre >= 0 ? Math.floor(rawMaxPre) : 2048;
                                             const gen = globalThis.__fexCodeCacheHostPrecompileGen || 0;
-                                            if (maxPre > 0) {
+                                            if (maxPre > 0 && !(existingModMap && existingModMap.size >= 1024)) {
                                                 const ranked = [];
                                                 for (let idx = 0; idx < rows.length; idx++) {
                                                     const r = rows[idx];
@@ -3231,19 +3232,14 @@ def patch_compiled_index_js(index_text):
                                                     if (len < 8)
                                                         continue;
                                                     const hitScore = Number.isFinite(r.hits) ? r.hits : (Number.isFinite(r.hitCount) ? r.hitCount : 0);
+                                                    if (hitScore <= 0 && len > 16384)
+                                                        continue;
                                                     ranked.push({ r, hits: hitScore > 0 ? hitScore : 0, len, idx });
                                                 }
                                                 rows = null;
                                                 ranked.sort((a, b) => {
                                                     if (b.hits !== a.hits) return b.hits - a.hits;
-                                                    if (a.hits === 0) {
-                                                        const aNonStub = a.len >= 512 ? 1 : 0;
-                                                        const bNonStub = b.len >= 512 ? 1 : 0;
-                                                        if (bNonStub !== aNonStub) return bNonStub - aNonStub;
-                                                        if (b.len !== a.len) return b.len - a.len;
-                                                    } else if (a.len !== b.len) {
-                                                        return a.len - b.len;
-                                                    }
+                                                    if (a.len !== b.len) return a.len - b.len;
                                                     const ah = String(a.r.hash || "");
                                                     const bh = String(b.r.hash || "");
                                                     if (ah !== bh) return ah < bh ? -1 : 1;
@@ -3262,13 +3258,14 @@ def patch_compiled_index_js(index_text):
                                                         globalThis.__fexCodeCacheHostCompiledModules.set(dbName, modMap);
                                                     }
                                                     const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
-                                                    const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 16384;
+                                                    const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 8192;
                                                     for (let i = 0; i < ranked.length; i += 2) {
-                                                        if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen) {
+                                                        if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen || modMap.size >= maxMods) {
                                                             ranked.length = 0;
                                                             return;
                                                         }
                                                         const batchPromises = [];
+                                                        let addedInBatch = false;
                                                         for (let j = i; j < i + 2 && j < ranked.length; j++) {
                                                             const rowItem = ranked[j];
                                                             const r = rowItem?.r;
@@ -3293,16 +3290,9 @@ def patch_compiled_index_js(index_text):
                                                             const compilePromise = WebAssembly.compile(src).then((mod) => {
                                                                 if ((globalThis.__fexCodeCacheHostPrecompileGen || 0) !== gen)
                                                                     return;
-                                                                if (!modMap.has(key)) {
-                                                                    if (modMap.size >= maxMods) {
-                                                                        const oldest = modMap.keys().next().value;
-                                                                        if (oldest !== undefined) {
-                                                                            modMap.delete(oldest);
-                                                                            modMap.__hits?.delete(oldest);
-                                                                        }
-                                                                    }
+                                                                if (!modMap.has(key) && modMap.size < maxMods) {
                                                                     modMap.set(key, mod);
-                                                                    modMap.__cachedEntries = null;
+                                                                    addedInBatch = true;
                                                                     if (!modMap.__hits)
                                                                         modMap.__hits = new Map();
                                                                     modMap.__hits.set(key, Math.max(modMap.__hits.get(key) || 0, hitScore, 2));
@@ -3314,6 +3304,8 @@ def patch_compiled_index_js(index_text):
                                                         }
                                                         if (batchPromises.length > 0) {
                                                             await Promise.all(batchPromises);
+                                                            if (addedInBatch)
+                                                                modMap.__cachedEntries = null;
                                                             if (i + 2 < ranked.length && typeof setTimeout === "function") {
                                                                 await new Promise((r) => setTimeout(r, 0));
                                                             }
@@ -3464,7 +3456,7 @@ def patch_compiled_index_js(index_text):
                                 modMap.__hits = new Map();
                             const modHits = modMap.__hits;
                             const rawMaxMods = globalThis.__fexCodeCacheHostMaxCompiledModules;
-                            const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 16384;
+                            const maxMods = typeof rawMaxMods === "number" && Number.isFinite(rawMaxMods) && rawMaxMods >= 1 ? Math.floor(rawMaxMods) : 8192;
                             const recordMod = (hash, mod) => {
                                 if (!hash || !(mod instanceof WebAssembly.Module))
                                     return;
