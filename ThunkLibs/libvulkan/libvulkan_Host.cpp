@@ -9,7 +9,6 @@
 #include <limits>
 #include <memory>
 #include <new>
-#include <vector>
 
 #include "thunkgen_host_libvulkan.inl"
 
@@ -515,33 +514,39 @@ void SyncHostGuestMapRange(const HostGuestMapSnapshot& entry, VkDeviceSize rel_o
 
 void SyncAllHostGuestMaps() {
   HostGuestMapSnapshot stack_maps[32];
-  size_t stack_count = 0;
-  std::vector<HostGuestMapSnapshot> heap_maps;
+  size_t total_count = 0;
+  HostBuf<HostGuestMapSnapshot> heap_maps;
   {
     std::lock_guard<std::mutex> lk(g_host_guest_map_mutex);
     for (HostGuestMapEntry* it = g_host_guest_maps; it != nullptr; it = it->next) {
       if (it->device && it->memory && it->guest_ptr != 0 && it->host_ptr && it->size > 0) {
-        HostGuestMapSnapshot snap{it->device, it->memory, it->guest_ptr,
-                                  it->offset, it->size, it->host_ptr};
-        if (heap_maps.empty() && stack_count < 32) {
-          stack_maps[stack_count++] = snap;
-        } else {
-          if (heap_maps.empty()) {
-            heap_maps.assign(stack_maps, stack_maps + stack_count);
-          }
-          heap_maps.push_back(snap);
+        if (total_count < 32) {
+          stack_maps[total_count] = HostGuestMapSnapshot{
+              it->device, it->memory, it->guest_ptr, it->offset, it->size, it->host_ptr};
         }
+        ++total_count;
+      }
+    }
+    if (total_count > 32) {
+      heap_maps = AllocHostBuf<HostGuestMapSnapshot>(total_count);
+      if (heap_maps) {
+        size_t idx = 0;
+        for (HostGuestMapEntry* it = g_host_guest_maps; it != nullptr && idx < total_count;
+             it = it->next) {
+          if (it->device && it->memory && it->guest_ptr != 0 && it->host_ptr && it->size > 0) {
+            heap_maps[idx++] = HostGuestMapSnapshot{
+                it->device, it->memory, it->guest_ptr, it->offset, it->size, it->host_ptr};
+          }
+        }
+        total_count = idx;
+      } else {
+        total_count = 32;
       }
     }
   }
-  if (!heap_maps.empty()) {
-    for (const auto& snap : heap_maps) {
-      SyncHostGuestMapRange(snap, 0, snap.size);
-    }
-  } else {
-    for (size_t i = 0; i < stack_count; ++i) {
-      SyncHostGuestMapRange(stack_maps[i], 0, stack_maps[i].size);
-    }
+  const HostGuestMapSnapshot* snaps = heap_maps ? heap_maps.get() : stack_maps;
+  for (size_t i = 0; i < total_count; ++i) {
+    SyncHostGuestMapRange(snaps[i], 0, snaps[i].size);
   }
 }
 
