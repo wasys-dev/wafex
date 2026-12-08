@@ -13,7 +13,8 @@
 
 namespace FEXCore::CPU {
 namespace {
-  constexpr uint32_t WasmPageShift = 16;
+  constexpr uint32_t GuestPageShift = 12; // Linux x86 guest mapping granularity.
+  constexpr uint32_t WasmPageShift = 16; // WebAssembly linear-memory page size.
 
   bool IsInLinearMemory(uint64_t Address, uint64_t Length, uint64_t PageCount, uint64_t& FirstInvalidOffset) noexcept {
     FirstInvalidOffset = 0;
@@ -70,12 +71,9 @@ bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread
     }
 
     const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
-    uint64_t CurrentGuestAddress = GuestAddress;
-    uint64_t Remaining = RequestedLength;
-
-    // Validate every translated host span before modifying the caller's buffer.
-    while (Remaining != 0) {
-      const auto Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Execute, Guard);
+    auto* Destination = static_cast<uint8_t*>(HostDestination);
+    const auto ValidateTranslation = [&](const auto& Translation, uint64_t CurrentGuestAddress,
+                                         uint64_t Remaining) noexcept {
       if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
           Translation.Length > Remaining) {
         *FaultAddress = Translation.Kind == WasmGuestAddressSpace::CheckKind::None ? CurrentGuestAddress : Translation.Address;
@@ -87,17 +85,42 @@ bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread
         SetFaultAddress(CurrentGuestAddress, InvalidOffset, FaultAddress);
         return false;
       }
+      return true;
+    };
 
+    // CheckLocked above validates execute permission for the entire guest
+    // range before any destination byte is written. Reuse the first translated
+    // span for the common single-region fetch instead of translating it again.
+    uint64_t CurrentGuestAddress = GuestAddress;
+    uint64_t Remaining = RequestedLength;
+    auto Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Execute, Guard);
+    if (!ValidateTranslation(Translation, CurrentGuestAddress, Remaining)) {
+      return false;
+    }
+    const bool WithinGuestPage =
+      (GuestAddress >> GuestPageShift) == ((GuestAddress + RequestedLength - 1) >> GuestPageShift);
+    if (Translation.Length == RequestedLength && WithinGuestPage) {
+      std::memcpy(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(Translation.HostAddress)), Length);
+      return true;
+    }
+
+    // Keep the existing preflight/copy behavior for multiple translated spans.
+    CurrentGuestAddress += Translation.Length;
+    Remaining -= Translation.Length;
+    while (Remaining != 0) {
+      Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Execute, Guard);
+      if (!ValidateTranslation(Translation, CurrentGuestAddress, Remaining)) {
+        return false;
+      }
       CurrentGuestAddress += Translation.Length;
       Remaining -= Translation.Length;
     }
 
-    auto* Destination = static_cast<uint8_t*>(HostDestination);
     CurrentGuestAddress = GuestAddress;
     Remaining = RequestedLength;
     size_t Copied = 0;
     while (Remaining != 0) {
-      const auto Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Execute, Guard);
+      Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Execute, Guard);
       std::memcpy(Destination + Copied, reinterpret_cast<const void*>(static_cast<uintptr_t>(Translation.HostAddress)),
                   static_cast<size_t>(Translation.Length));
       CurrentGuestAddress += Translation.Length;

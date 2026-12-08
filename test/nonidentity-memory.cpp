@@ -160,6 +160,26 @@ int main() {
   REQUIRE((std::bit_cast<std::array<uint8_t, 16>>(FEXWasmMemoryLoadVector(GuestPointer(64), Frame, 16)) == CASDesired),
           31, "compare-exchange-128 mismatch modified memory");
 
+  Print("stage:instruction-fetch-single-span\n", sizeof("stage:instruction-fetch-single-span\n") - 1);
+  std::array<uint8_t, 16> SingleSpanBytes {};
+  std::array<uint8_t, 16> SingleSpanOutput {};
+  for (uint32_t Index = 0; Index < SingleSpanBytes.size(); ++Index) {
+    SingleSpanBytes[Index] = static_cast<uint8_t>(0x90 + Index);
+  }
+  constexpr uint64_t SingleSpanOffset = 128;
+  std::memcpy(Backing.data() + SingleSpanOffset, SingleSpanBytes.data(), SingleSpanBytes.size());
+  uint64_t SingleSpanFaultAddress {};
+  SingleSpanOutput.fill(0x5a);
+  REQUIRE(FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, GuestPointer(SingleSpanOffset), SingleSpanOutput.data(), 1,
+                                                         &SingleSpanFaultAddress),
+          52, "single-byte instruction fetch failed");
+  REQUIRE(SingleSpanOutput[0] == SingleSpanBytes[0] && SingleSpanOutput[1] == 0x5a, 53,
+          "single-byte instruction fetch copied the wrong width");
+  REQUIRE(FEXCore::CPU::FEXWasmReadGuestInstructionBytes(Thread, GuestPointer(SingleSpanOffset), SingleSpanOutput.data(),
+                                                         SingleSpanOutput.size(), &SingleSpanFaultAddress),
+          54, "single-span instruction fetch failed");
+  REQUIRE(SingleSpanOutput == SingleSpanBytes, 55, "single-span instruction fetch returned wrong bytes");
+
   Print("stage:instruction-fetch-cross-span\n", sizeof("stage:instruction-fetch-cross-span\n") - 1);
   std::array<uint8_t, 12> InstructionBytes {};
   std::array<uint8_t, 12> FetchOutput {};

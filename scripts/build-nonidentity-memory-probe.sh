@@ -104,6 +104,8 @@ sources = [
     prototype / "test/nonidentity-memory.cpp",
     prototype / "Source/Interface/HLE/GuestMemory.cpp",
     prototype / "Source/Interface/HLE/GuestAddressSpace.cpp",
+    prototype / "Source/Interface/HLE/GuestBacking.cpp",
+    prototype / "Source/Interface/HLE/SharedFileBacking.cpp",
     prototype / "Source/Interface/HLE/UserMemory.cpp",
     prototype / "Source/Interface/HLE/InstructionFetch.cpp",
     prototype / "Source/Interface/HLE/GuestExecutionScope.cpp",
