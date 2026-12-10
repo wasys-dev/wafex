@@ -338,8 +338,24 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
   auto* HostBytes = static_cast<uint8_t*>(HostBase);
 
   constexpr std::size_t kPageBytes = 4096;
+  static thread_local std::vector<std::pair<std::size_t, std::size_t>> PendingRuns;
+  PendingRuns.clear();
   std::size_t RunStart = 0;
   std::size_t RunLen = 0;
+  auto QueueRun = [&]() noexcept {
+    if (RunLen > 0) {
+      PendingRuns.emplace_back(RunStart, RunLen);
+      RunLen = 0;
+    }
+  };
+  auto DispatchRuns = [&]() noexcept {
+    if (Callback) {
+      for (const auto& [Off, Len] : PendingRuns) {
+        Callback(Off, Len, UserData);
+      }
+    }
+    PendingRuns.clear();
+  };
   auto FlushRun = [&]() noexcept {
     if (RunLen > 0) {
       if (Callback) {
@@ -364,7 +380,8 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
     }
   };
 
-  std::vector<uint8_t> TrackedDirtyPages;
+  static thread_local std::vector<uint8_t> TrackedDirtyPages;
+  TrackedDirtyPages.clear();
   bool TrackedAnyDirty = false;
   WasmGuestAddressSpace* AddressSpace = Frame->WasmAddressSpace;
   const uint64_t AddressSpaceIdentity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
@@ -394,10 +411,12 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
       return false;
     };
 
+    bool HandledWithPermissions = false;
     {
       FEXCore::CPU::WasmGuestMemoryReadGuard Guard;
       if (WasmGuestAddressSpace* AddressSpace = Frame->WasmAddressSpace;
           AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
+        HandledWithPermissions = true;
         const auto Check = AddressSpace->CheckLocked(GuestAddress, Size64, WasmGuestAddressSpace::Read, Guard);
         if (Check.Kind != WasmGuestAddressSpace::CheckKind::None) {
           RecordGuestPageFault(Frame,
@@ -407,12 +426,35 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
           return false;
         }
 
+        auto* FlatRP = AddressSpace->GetFlatReadPagesFast();
         for (std::size_t Off = 0; Off < Size; Off += kPageBytes) {
           const std::size_t PageLen = std::min(Size - Off, kPageBytes);
           const uint64_t PageAddr = GuestAddress + Off;
           if (!IsSliceDirty(PageAddr, PageLen)) {
-            FlushRun();
+            QueueRun();
             continue;
+          }
+
+          // O(1) FlatReadPages fast path for aligned 32-bit pages: avoids
+          // per-page VMA lookup and user-range validation on cached pages.
+          if (FlatRP != nullptr && PageAddr >= FEXCore::CPU::WasmMemoryPageSize &&
+              (PageAddr + PageLen) <= (uint64_t {1} << 32) &&
+              ((PageAddr & FEXCore::CPU::WasmMemoryPageMask) + PageLen) <= FEXCore::CPU::WasmMemoryPageSize) {
+            const uint64_t HostPage = FlatRP[PageAddr >> FEXCore::CPU::WasmMemoryPageShift].load(std::memory_order_relaxed);
+            if (HostPage != 0) {
+              const auto* Backing = reinterpret_cast<const uint8_t*>(
+                static_cast<uintptr_t>(HostPage + (PageAddr & FEXCore::CPU::WasmMemoryPageMask)));
+              if (std::memcmp(Backing, HostBytes + Off, PageLen) != 0) {
+                std::memcpy(HostBytes + Off, Backing, PageLen);
+                if (RunLen == 0) {
+                  RunStart = Off;
+                }
+                RunLen += PageLen;
+              } else {
+                QueueRun();
+              }
+              continue;
+            }
           }
 
           std::size_t SubOff = 0;
@@ -422,7 +464,7 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
             const auto Translation = AddressSpace->TranslateReadLocked(Cursor, Remaining, Guard);
             if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
                 Translation.Length > Remaining || Translation.Length > SIZE_MAX) {
-              FlushRun();
+              QueueRun();
               RecordGuestPageFault(
                   Frame,
                   {Translation.Kind == WasmGuestAddressSpace::CheckKind::None ? Cursor : Translation.Address,
@@ -438,7 +480,7 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
               alignas(16) uint8_t AuxPage[kPageBytes];
               auto DstSpan = std::span<std::byte> {reinterpret_cast<std::byte*>(AuxPage), SpanLen};
               if (Translation.AuxiliaryReadBacking->Read(Translation.HostAddress, DstSpan) != 0) {
-                FlushRun();
+                QueueRun();
                 RecordGuestPageFault(Frame, {Cursor, false, true}, false);
                 return false;
               }
@@ -449,17 +491,17 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
                 }
                 RunLen += SpanLen;
               } else {
-                FlushRun();
+                QueueRun();
               }
             } else {
               if (Translation.HostAddress > UINTPTR_MAX) {
-                FlushRun();
+                QueueRun();
                 RecordGuestPageFault(Frame, {Cursor, false}, false);
                 return false;
               }
               const auto* Backing = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Translation.HostAddress));
               if (FEXWasmValidateUserRange(Backing, SpanLen) != 0) {
-                FlushRun();
+                QueueRun();
                 uint64_t InvalidOffset = 0;
                 const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
                 if (Translation.HostAddress != 0 && (Translation.HostAddress >> WasmPageShift) < PageCount &&
@@ -476,16 +518,19 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
                 }
                 RunLen += SpanLen;
               } else {
-                FlushRun();
+                QueueRun();
               }
             }
             SubOff += SpanLen;
           }
         }
-        FlushRun();
-        Rollback.Commit();
-        return true;
+        QueueRun();
       }
+    }
+    if (HandledWithPermissions) {
+      Rollback.Commit();
+      DispatchRuns();
+      return true;
     }
 
     if (GuestAddress == 0) {
