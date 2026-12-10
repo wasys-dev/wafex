@@ -78,6 +78,57 @@ namespace {
 #if defined(ARCHITECTURE_wasm64)
   constinit thread_local WasmMemoryPageCache ThreadGuestMemoryPageCache {};
 
+  struct WasmTrackedWriteSlot {
+    uint64_t GuestPage {};
+    uint64_t HostPage {};
+    uint64_t Identity {};
+    uint64_t Seq {};
+    uint64_t TrackedEpoch {};
+    std::atomic<uint8_t>* DirtyByte {};
+  };
+  constexpr size_t TrackedWriteCacheSize = 8;
+  constinit thread_local std::array<WasmTrackedWriteSlot, TrackedWriteCacheSize> ThreadTrackedWriteCache {};
+
+  uint64_t TryTrackedFastWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, uint32_t Width,
+                               uint64_t Seq, std::atomic<uint8_t>*& OutDirtyByte) noexcept {
+    if (__builtin_expect(Frame->WasmAddressSpace == nullptr ||
+                         ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) == 0, 0)) {
+      return 0;
+    }
+    const uint64_t PageOffset = Address & WasmMemoryPageMask;
+    if (Address < WasmMemoryPageSize || (PageOffset + Width) > WasmMemoryPageSize) {
+      return 0;
+    }
+    const uint64_t GuestPage = Address - PageOffset;
+    const uint64_t Identity = Frame->WasmAddressSpace->GetIdentity();
+    const uint64_t TrackedEpoch = GlobalTrackedDirtyRangeEpoch.load(std::memory_order_relaxed);
+    const auto& Slot = ThreadTrackedWriteCache[(GuestPage >> WasmMemoryPageShift) & (TrackedWriteCacheSize - 1)];
+    if (__builtin_expect(Slot.GuestPage == GuestPage &&
+                         Slot.Seq == Seq &&
+                         Slot.TrackedEpoch == TrackedEpoch &&
+                         Slot.Identity == Identity &&
+                         Slot.DirtyByte != nullptr, 1)) {
+      OutDirtyByte = Slot.DirtyByte;
+      return Slot.HostPage + PageOffset;
+    }
+    return 0;
+  }
+
+  void RecordTrackedWriteSlot(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestPage, uint64_t HostPage,
+                              std::atomic<uint8_t>* DirtyByte) noexcept {
+    if (DirtyByte == nullptr || Frame->WasmAddressSpace == nullptr || GuestPage == 0 || HostPage == 0) {
+      return;
+    }
+    const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_relaxed);
+    if ((Seq & 1ULL) != 0) {
+      return;
+    }
+    const uint64_t Identity = Frame->WasmAddressSpace->GetIdentity();
+    const uint64_t TrackedEpoch = GlobalTrackedDirtyRangeEpoch.load(std::memory_order_relaxed);
+    ThreadTrackedWriteCache[(GuestPage >> WasmMemoryPageShift) & (TrackedWriteCacheSize - 1)] = {
+      GuestPage, HostPage, Identity, Seq, TrackedEpoch, DirtyByte};
+  }
+
   uint64_t TryFastPathAddress(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address, uint32_t Width,
                               uint32_t RequiredPerm) noexcept {
     if (__builtin_expect(Frame->WasmAddressSpace == nullptr, 0)) {
@@ -188,7 +239,7 @@ namespace {
                                       Seq, RequiredPerm);
     if (GuestPage < (uint64_t {1} << 32)) {
       const size_t PageIdx = static_cast<size_t>(GuestPage >> WasmMemoryPageShift);
-      auto StoreFlatEntries = [&](uint32_t FlatPerms) noexcept {
+      auto StoreFlatEntries = [&](uint32_t FlatPerms, bool TagTrackedWrite) noexcept {
         if ((FlatPerms & WasmGuestAddressSpace::Read) != 0) {
           if (auto* RP = Frame->WasmAddressSpace->GetFlatReadPagesFast()) {
             RP[PageIdx].store(Info->HostPage, std::memory_order_release);
@@ -196,19 +247,28 @@ namespace {
         }
         if ((FlatPerms & WasmGuestAddressSpace::Write) != 0) {
           if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
-            WP[PageIdx].store(Info->HostPage, std::memory_order_release);
+            const uint64_t Entry = TagTrackedWrite ? (Info->HostPage | FlatWritePageTrackedBit) : Info->HostPage;
+            WP[PageIdx].store(Entry, std::memory_order_release);
           }
         }
       };
       if (__builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0, 0)) {
         TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
         uint32_t FlatPerms = Info->Perms;
-        if (IsGuestPageTrackedLocked(Frame->WasmAddressSpace->GetIdentity(), GuestPage)) {
-          FlatPerms &= ~uint32_t {WasmGuestAddressSpace::Write};
+        bool TagTrackedWrite = false;
+        const uint64_t Identity = Frame->WasmAddressSpace->GetIdentity();
+        if (IsGuestPageTrackedLocked(Identity, GuestPage)) {
+          if ((FlatPerms & WasmGuestAddressSpace::Write) != 0 &&
+              Frame->WasmAddressSpace->GetFlatDirtyFlagsFast() != nullptr &&
+              CanUseFlatDirtyFlagLocked(Identity, GuestPage)) {
+            TagTrackedWrite = true;
+          } else {
+            FlatPerms &= ~uint32_t {WasmGuestAddressSpace::Write};
+          }
         }
-        StoreFlatEntries(FlatPerms);
+        StoreFlatEntries(FlatPerms, TagTrackedWrite);
       } else {
-        StoreFlatEntries(Info->Perms);
+        StoreFlatEntries(Info->Perms, false);
       }
     }
   }
@@ -563,11 +623,20 @@ namespace {
               *BytePointers[Index] = static_cast<uint8_t>(Value >> (Index * 8));
             }
           }
-          MarkFrameDirtyRange(Frame, Address, Width);
 #if defined(ARCHITECTURE_wasm64)
+          bool WasTracked = false;
+          const uint64_t Identity = Frame->WasmAddressSpace != nullptr ? Frame->WasmAddressSpace->GetIdentity() : 0;
+          std::atomic<uint8_t>* DirtyByte = MarkGuestDirtyRangeUnderReadLock(Address, Width, Identity, WasTracked);
           if (Contiguous) {
+            if (WasTracked && DirtyByte != nullptr &&
+                ((Address & WasmMemoryPageMask) + Width) <= WasmMemoryPageSize) {
+              RecordTrackedWriteSlot(Frame, Address & ~WasmMemoryPageMask,
+                                     reinterpret_cast<uintptr_t>(Contiguous) & ~WasmMemoryPageMask, DirtyByte);
+            }
             PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
           }
+#else
+          MarkFrameDirtyRange(Frame, Address, Width);
 #endif
           return true;
         }
@@ -688,9 +757,18 @@ namespace {
           const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
           if (Contiguous != nullptr) {
             std::memcpy(Contiguous, Bytes.data(), Width);
-            MarkFrameDirtyRange(Frame, Address, Width);
 #if defined(ARCHITECTURE_wasm64)
+            bool WasTracked = false;
+            const uint64_t Identity = Frame->WasmAddressSpace != nullptr ? Frame->WasmAddressSpace->GetIdentity() : 0;
+            std::atomic<uint8_t>* DirtyByte = MarkGuestDirtyRangeUnderReadLock(Address, Width, Identity, WasTracked);
+            if (WasTracked && DirtyByte != nullptr &&
+                ((Address & WasmMemoryPageMask) + Width) <= WasmMemoryPageSize) {
+              RecordTrackedWriteSlot(Frame, Address & ~WasmMemoryPageMask,
+                                     reinterpret_cast<uintptr_t>(Contiguous) & ~WasmMemoryPageMask, DirtyByte);
+            }
             PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
+#else
+            MarkFrameDirtyRange(Frame, Address, Width);
 #endif
           } else {
             for (uint32_t Index = 0; Index < Width; ++Index) {
@@ -834,19 +912,35 @@ namespace {
     if (Write && std::endian::native == std::endian::little) {
       bool FastReturn = false;
       {
-        WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
-        if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
-            __builtin_expect(FastHostAddr != 0, 1)) {
-          WriteContiguousScalar(GuestBytes(FastHostAddr), Value, Width);
-          if (Address < (uint64_t {1} << 32) && Frame->WasmAddressSpace != nullptr) {
-            if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
-              WP[Address >> WasmMemoryPageShift].store(FastHostAddr & ~WasmMemoryPageMask, std::memory_order_release);
+        const bool InJitRead = ThreadJitReaderLockState.Depth != 0;
+        WasmGuestMemoryReadGuard ReadGuard(!InJitRead && GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
+        const uint64_t Seq = GlobalGuestMemorySeq.load(InJitRead ? std::memory_order_relaxed : std::memory_order_acquire);
+        std::atomic<uint8_t>* TrackedDirtyByte = nullptr;
+        if ((Seq & 1ULL) == 0) {
+          if (const uint64_t TrackedHostAddr = TryTrackedFastWrite(Frame, Address, Width, Seq, TrackedDirtyByte);
+              __builtin_expect(TrackedHostAddr != 0, 0)) {
+            WriteContiguousScalar(GuestBytes(TrackedHostAddr), Value, Width);
+            if (__builtin_expect(TrackedDirtyByte->load(std::memory_order_relaxed) == 0, 0)) {
+              TrackedDirtyByte->store(1, std::memory_order_relaxed);
             }
-          }
-          if constexpr (Profiled) {
-            FastReturn = true;
-          } else {
-            return true;
+            if constexpr (Profiled) {
+              FastReturn = true;
+            } else {
+              return true;
+            }
+          } else if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
+                     __builtin_expect(FastHostAddr != 0, 1)) {
+            WriteContiguousScalar(GuestBytes(FastHostAddr), Value, Width);
+            if (Address < (uint64_t {1} << 32) && Frame->WasmAddressSpace != nullptr) {
+              if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
+                WP[Address >> WasmMemoryPageShift].store(FastHostAddr & ~WasmMemoryPageMask, std::memory_order_release);
+              }
+            }
+            if constexpr (Profiled) {
+              FastReturn = true;
+            } else {
+              return true;
+            }
           }
         }
       }
@@ -937,20 +1031,37 @@ namespace {
     if (std::endian::native == std::endian::little) {
       bool FastReturn = false;
       {
-        WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
-        if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
-            __builtin_expect(FastHostAddr != 0, 1)) {
-          const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
-          std::memcpy(GuestBytes(FastHostAddr), Bytes.data(), Width);
-          if (Address < (uint64_t {1} << 32) && Frame->WasmAddressSpace != nullptr) {
-            if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
-              WP[Address >> WasmMemoryPageShift].store(FastHostAddr & ~WasmMemoryPageMask, std::memory_order_release);
+        const bool InJitRead = ThreadJitReaderLockState.Depth != 0;
+        WasmGuestMemoryReadGuard ReadGuard(!InJitRead && GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
+        const uint64_t Seq = GlobalGuestMemorySeq.load(InJitRead ? std::memory_order_relaxed : std::memory_order_acquire);
+        std::atomic<uint8_t>* TrackedDirtyByte = nullptr;
+        if ((Seq & 1ULL) == 0) {
+          if (const uint64_t TrackedHostAddr = TryTrackedFastWrite(Frame, Address, Width, Seq, TrackedDirtyByte);
+              __builtin_expect(TrackedHostAddr != 0, 0)) {
+            const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
+            std::memcpy(GuestBytes(TrackedHostAddr), Bytes.data(), Width);
+            if (__builtin_expect(TrackedDirtyByte->load(std::memory_order_relaxed) == 0, 0)) {
+              TrackedDirtyByte->store(1, std::memory_order_relaxed);
             }
-          }
-          if constexpr (Profiled) {
-            FastReturn = true;
-          } else {
-            return;
+            if constexpr (Profiled) {
+              FastReturn = true;
+            } else {
+              return;
+            }
+          } else if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
+                     __builtin_expect(FastHostAddr != 0, 1)) {
+            const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
+            std::memcpy(GuestBytes(FastHostAddr), Bytes.data(), Width);
+            if (Address < (uint64_t {1} << 32) && Frame->WasmAddressSpace != nullptr) {
+              if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
+                WP[Address >> WasmMemoryPageShift].store(FastHostAddr & ~WasmMemoryPageMask, std::memory_order_release);
+              }
+            }
+            if constexpr (Profiled) {
+              FastReturn = true;
+            } else {
+              return;
+            }
           }
         }
       }
@@ -995,6 +1106,7 @@ WasmGuestMemoryGuard::~WasmGuestMemoryGuard() {
 void FEXWasmClearGuestMemoryPageCache() noexcept {
 #if defined(ARCHITECTURE_wasm64)
   ThreadGuestMemoryPageCache.Clear();
+  ThreadTrackedWriteCache = {};
 #endif
 }
 

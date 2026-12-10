@@ -220,9 +220,11 @@ WasmGuestAddressSpace::WasmGuestAddressSpace()
 WasmGuestAddressSpace::~WasmGuestAddressSpace() {
   auto* RP = FlatReadPages.exchange(nullptr, std::memory_order_acq_rel);
   auto* WP = FlatWritePages.exchange(nullptr, std::memory_order_acq_rel);
+  auto* DF = FlatDirtyFlags.exchange(nullptr, std::memory_order_acq_rel);
   auto* BM = TrackedCodeBitmap32.exchange(nullptr, std::memory_order_acq_rel);
   delete[] RP;
   delete[] WP;
+  delete[] DF;
   delete[] BM;
 }
 
@@ -250,6 +252,22 @@ std::atomic<uint64_t>* WasmGuestAddressSpace::GetOrCreateFlatReadPages() const n
 
 std::atomic<uint64_t>* WasmGuestAddressSpace::GetOrCreateFlatWritePages() const noexcept {
   return GetOrCreateFlatPageTable(FlatWritePages, Flat32PageCount);
+}
+
+std::atomic<uint8_t>* WasmGuestAddressSpace::GetOrCreateFlatDirtyFlags() const noexcept {
+  if (auto* Existing = FlatDirtyFlags.load(std::memory_order_acquire)) {
+    return Existing;
+  }
+  auto* Allocated = new (std::nothrow) std::atomic<uint8_t>[Flat32PageCount] {};
+  if (Allocated == nullptr) {
+    return nullptr;
+  }
+  std::atomic<uint8_t>* Expected = nullptr;
+  if (FlatDirtyFlags.compare_exchange_strong(Expected, Allocated, std::memory_order_release, std::memory_order_acquire)) {
+    return Allocated;
+  }
+  delete[] Allocated;
+  return Expected;
 }
 
 void WasmGuestAddressSpace::InvalidateFlat32RangeLocked(uint64_t Base, uint64_t End) noexcept {

@@ -621,11 +621,14 @@ namespace {
             if (EnableFlat32) {
               auto* ReadPages = Frame->WasmAddressSpace->GetOrCreateFlatReadPages();
               auto* WritePages = Frame->WasmAddressSpace->GetOrCreateFlatWritePages();
+              auto* DirtyFlags = Frame->WasmAddressSpace->GetOrCreateFlatDirtyFlags();
               Frame->Pointers.ThreadStopHandlerSpillSRA = reinterpret_cast<uint64_t>(ReadPages);
               Frame->Pointers.ThreadDispatchSyscallHandler = reinterpret_cast<uint64_t>(WritePages);
+              Frame->Pointers.DispatcherLoopTop = reinterpret_cast<uint64_t>(DirtyFlags);
             } else {
               Frame->Pointers.ThreadStopHandlerSpillSRA = 0;
               Frame->Pointers.ThreadDispatchSyscallHandler = 0;
+              Frame->Pointers.DispatcherLoopTop = 0;
             }
           }
 #endif

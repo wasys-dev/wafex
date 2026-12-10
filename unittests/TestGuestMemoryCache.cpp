@@ -775,5 +775,62 @@ int main() {
     assert(GlobalGuestMemoryRWLock.IsIdle());
   }
 
+  // Bit-0 FlatWritePages + FlatDirtyFlags inline dirty tracking:
+  // SnapshotAndClear consumes FlatDirtyFlags while preserving the tagged
+  // FlatWritePages entry; adding a second observer or untracking flushes
+  // FlatDirtyFlags and clears FlatWritePages.
+  {
+    constexpr uint64_t Base = 0x10000ULL; // page index 16
+    constexpr size_t PageIdx = static_cast<size_t>(Base >> WasmMemoryPageShift);
+    constexpr uint64_t HostPage = 0x500000ULL;
+    constexpr uint64_t AddressSpaceIdentity = 409;
+    std::vector<std::atomic<uint64_t>> WritePages(64);
+    std::vector<std::atomic<uint8_t>> DirtyFlags(64);
+    auto GetWP = [&]() noexcept { return WritePages.data(); };
+    auto GetDF = [&]() noexcept { return DirtyFlags.data(); };
+
+    TrackGuestDirtyRange(Base, 2 * WasmMemoryPageSize, AddressSpaceIdentity, GetWP, GetDF);
+    {
+      TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
+      assert(CanUseFlatDirtyFlagLocked(AddressSpaceIdentity, Base));
+      assert(CanUseFlatDirtyFlagLocked(AddressSpaceIdentity, Base + WasmMemoryPageSize));
+      assert(!CanUseFlatDirtyFlagLocked(AddressSpaceIdentity, Base + 2 * WasmMemoryPageSize));
+    }
+
+    // Drain initial dirty state, then simulate Bit-0 tagged FlatWritePages entry.
+    std::vector<uint8_t> Dirty;
+    bool AnyDirty = false;
+    assert(SnapshotAndClearTrackedDirtyRange(Base, 2 * WasmMemoryPageSize, AddressSpaceIdentity, Dirty, AnyDirty, GetWP, GetDF));
+    assert(AnyDirty && Dirty.size() == 2 && Dirty[0] == 1 && Dirty[1] == 1);
+
+    WritePages[PageIdx].store(HostPage | FlatWritePageTrackedBit, std::memory_order_release);
+    DirtyFlags[PageIdx].store(1, std::memory_order_release);
+
+    assert(SnapshotAndClearTrackedDirtyRange(Base, 2 * WasmMemoryPageSize, AddressSpaceIdentity, Dirty, AnyDirty, GetWP, GetDF));
+    assert(AnyDirty && Dirty.size() == 2 && Dirty[0] == 1 && Dirty[1] == 0);
+    assert(DirtyFlags[PageIdx].load(std::memory_order_acquire) == 0);
+    assert(WritePages[PageIdx].load(std::memory_order_acquire) == (HostPage | FlatWritePageTrackedBit));
+
+    // Clean snapshot sees no dirty pages.
+    assert(SnapshotAndClearTrackedDirtyRange(Base, 2 * WasmMemoryPageSize, AddressSpaceIdentity, Dirty, AnyDirty, GetWP, GetDF));
+    assert(!AnyDirty && Dirty[0] == 0 && Dirty[1] == 0);
+
+    // Inline write followed by overlapping observer flushes dirty bit and clears FlatWritePages.
+    DirtyFlags[PageIdx + 1].store(1, std::memory_order_release);
+    WritePages[PageIdx + 1].store((HostPage + WasmMemoryPageSize) | FlatWritePageTrackedBit, std::memory_order_release);
+    TrackGuestDirtyRange(Base + WasmMemoryPageSize, WasmMemoryPageSize, AddressSpaceIdentity, GetWP, GetDF);
+    assert(DirtyFlags[PageIdx + 1].load(std::memory_order_acquire) == 0);
+    assert(WritePages[PageIdx + 1].load(std::memory_order_acquire) == 0);
+    {
+      TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
+      assert(CanUseFlatDirtyFlagLocked(AddressSpaceIdentity, Base));
+      assert(!CanUseFlatDirtyFlagLocked(AddressSpaceIdentity, Base + WasmMemoryPageSize));
+    }
+
+    UntrackGuestDirtyRange(Base + WasmMemoryPageSize, WasmMemoryPageSize, AddressSpaceIdentity, GetWP, GetDF);
+    UntrackGuestDirtyRange(Base, 2 * WasmMemoryPageSize, AddressSpaceIdentity, GetWP, GetDF);
+    assert(WritePages[PageIdx].load(std::memory_order_acquire) == 0);
+  }
+
   return 0;
 }

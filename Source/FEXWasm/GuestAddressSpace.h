@@ -315,11 +315,15 @@ public:
 
   std::atomic<uint64_t>* GetOrCreateFlatReadPages() const noexcept;
   std::atomic<uint64_t>* GetOrCreateFlatWritePages() const noexcept;
+  std::atomic<uint8_t>* GetOrCreateFlatDirtyFlags() const noexcept;
   [[nodiscard]] std::atomic<uint64_t>* GetFlatReadPagesFast() const noexcept {
     return FlatReadPages.load(std::memory_order_acquire);
   }
   [[nodiscard]] std::atomic<uint64_t>* GetFlatWritePagesFast() const noexcept {
     return FlatWritePages.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] std::atomic<uint8_t>* GetFlatDirtyFlagsFast() const noexcept {
+    return FlatDirtyFlags.load(std::memory_order_acquire);
   }
   void InvalidateFlat32RangeLocked(uint64_t Base, uint64_t End) noexcept;
 
@@ -424,6 +428,7 @@ private:
   std::atomic<uint64_t> DirtySharedFileChunkCount {0};
   mutable std::atomic<std::atomic<uint64_t>*> FlatReadPages {nullptr};
   mutable std::atomic<std::atomic<uint64_t>*> FlatWritePages {nullptr};
+  mutable std::atomic<std::atomic<uint8_t>*> FlatDirtyFlags {nullptr};
 
   static constexpr size_t Flat32BitmapWords = Flat32PageCount / 64;
   std::atomic<uint64_t> CodeWriteGeneration {1};

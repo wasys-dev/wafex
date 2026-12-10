@@ -194,6 +194,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   constexpr uint32_t SeqPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA);
   constexpr uint32_t FlatReadPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadStopHandlerSpillSRA);
   constexpr uint32_t FlatWritePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchSyscallHandler);
+  constexpr uint32_t FlatDirtyFlagsPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop);
 
   auto BranchIfMiss = [](CodeEmitter::FunctionEmitter& Fn, uint32_t Depth, const char* Msg) {
     Fn.If();
@@ -292,11 +293,12 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64}, {}};
     CodeEmitter::FunctionEmitter Fn {
       {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64},
-      {CodeEmitter::ValType::I64}};
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
     constexpr uint32_t Addr = 0;
     constexpr uint32_t Val = 1;
     constexpr uint32_t Frame = 2;
     constexpr uint32_t TableOrHostPage = 3;
+    constexpr uint32_t DirtyFlagAddr = 4;
 
     Require(Fn.Block(), "Wasm64 Flat32 store could not open miss block");
 
@@ -343,6 +345,40 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.LocalTee(TableOrHostPage);
     Fn.I64Eqz();
     BranchIfMiss(Fn, 0, "Wasm64 Flat32 store could not branch on null HostPage");
+
+    // Bit 0 tags a single-observer Vulkan-tracked dirty page: mark FlatDirtyFlags[Addr >> 12] = 1
+    // inline without leaving Wasm, then strip Bit 0 to obtain the 4KB-aligned HostPage.
+    Fn.LocalGet(TableOrHostPage);
+    Fn.I64Const(static_cast<int64_t>(FlatWritePageTrackedBit));
+    Fn.I64And();
+    Fn.I64Eqz();
+    Fn.I32Eqz();
+    Fn.If();
+      Fn.LocalGet(Frame);
+      Require(Fn.I64Load(FlatDirtyFlagsPtrOffset), "Wasm64 Flat32 store could not load FlatDirtyFlagsPtr");
+      Fn.LocalTee(DirtyFlagAddr);
+      Fn.I64Eqz();
+      BranchIfMiss(Fn, 1, "Wasm64 Flat32 store could not branch on null FlatDirtyFlagsPtr");
+
+      Fn.LocalGet(DirtyFlagAddr);
+      Fn.LocalGet(Addr);
+      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageShift));
+      Fn.I64ShrU();
+      Fn.I64Add();
+      Fn.LocalTee(DirtyFlagAddr);
+      Require(Fn.I32Load8U(0, 0), "Wasm64 Flat32 store could not load FlatDirtyFlag byte");
+      Fn.I32Eqz();
+      Fn.If();
+        Fn.LocalGet(DirtyFlagAddr);
+        Fn.I32Const(1);
+        Require(Fn.I32Store8(0, 0), "Wasm64 Flat32 store could not mark FlatDirtyFlag byte");
+      Fn.End();
+
+      Fn.LocalGet(TableOrHostPage);
+      Fn.I64Const(static_cast<int64_t>(~FlatWritePageTrackedBit));
+      Fn.I64And();
+      Fn.LocalSet(TableOrHostPage);
+    Fn.End();
 
     Fn.LocalGet(TableOrHostPage);
     Fn.LocalGet(Addr);

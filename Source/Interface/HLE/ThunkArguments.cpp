@@ -277,16 +277,20 @@ extern "C" FEX_DEFAULT_VISIBILITY void
 FEXWasmTrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
   auto* AddressSpace = GetFrame()->WasmAddressSpace;
   const uint64_t Identity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
-  FEXCore::CPU::TrackGuestDirtyRange(GuestBase, Size, Identity, [AddressSpace]() noexcept {
-    return AddressSpace != nullptr ? AddressSpace->GetFlatWritePagesFast() : nullptr;
-  });
+  FEXCore::CPU::TrackGuestDirtyRange(
+    GuestBase, Size, Identity,
+    [AddressSpace]() noexcept { return AddressSpace != nullptr ? AddressSpace->GetFlatWritePagesFast() : nullptr; },
+    [AddressSpace]() noexcept { return AddressSpace != nullptr ? AddressSpace->GetFlatDirtyFlagsFast() : nullptr; });
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void
 FEXWasmUntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
   auto* AddressSpace = GetFrame()->WasmAddressSpace;
   const uint64_t Identity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
-  FEXCore::CPU::UntrackGuestDirtyRange(GuestBase, Size, Identity);
+  FEXCore::CPU::UntrackGuestDirtyRange(
+    GuestBase, Size, Identity,
+    [AddressSpace]() noexcept { return AddressSpace != nullptr ? AddressSpace->GetFlatWritePagesFast() : nullptr; },
+    [AddressSpace]() noexcept { return AddressSpace != nullptr ? AddressSpace->GetFlatDirtyFlagsFast() : nullptr; });
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY void
@@ -368,6 +372,9 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
         GuestAddress, Size64, AddressSpaceIdentity, TrackedDirtyPages, TrackedAnyDirty,
         [AddressSpace]() noexcept -> std::atomic<uint64_t>* {
           return AddressSpace != nullptr ? AddressSpace->GetFlatWritePagesFast() : nullptr;
+        },
+        [AddressSpace]() noexcept -> std::atomic<uint8_t>* {
+          return AddressSpace != nullptr ? AddressSpace->GetFlatDirtyFlagsFast() : nullptr;
         })) {
     if (!TrackedAnyDirty) {
       return true;

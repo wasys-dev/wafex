@@ -33,6 +33,7 @@ static_assert((WasmMemoryPageCacheSize & (WasmMemoryPageCacheSize - 1)) == 0,
 inline std::atomic<uint64_t> GlobalGuestMemoryEpoch {1};
 inline std::atomic<uint64_t> GlobalGuestMemorySeq {2};
 inline std::atomic<uint32_t> GlobalWasmActiveThreadCount {0};
+inline std::atomic<uint64_t> GlobalTrackedDirtyRangeEpoch {0};
 inline std::atomic<uint32_t> ActiveTrackedDirtyRangeCount {0};
 
 inline void ClearFlatWritePagesRange(std::atomic<uint64_t>* WritePages, uint64_t GuestStart, uint64_t GuestEnd) noexcept {
@@ -378,9 +379,83 @@ inline bool IsGuestPageTrackedLocked(uint64_t GuestPage, bool* OutAnyClean = nul
   return IsGuestPageTrackedLocked(0, GuestPage, OutAnyClean);
 }
 
-template<typename GetFlatWritePages>
+// Low bit of a FlatWritePages entry marks a 32-bit Vulkan-tracked dirty page
+// whose dirty state is recorded inline into FlatDirtyFlags[PageIdx] without
+// trapping out to C++ FEXWasmMemoryStore.
+inline constexpr uint64_t FlatWritePageTrackedBit = 1ULL;
+
+inline void ClearFlatDirtyFlagsRange(std::atomic<uint8_t>* DirtyFlags, uint64_t GuestStart, uint64_t GuestEnd) noexcept {
+  if (DirtyFlags == nullptr || GuestEnd <= GuestStart) {
+    return;
+  }
+  constexpr uint64_t Flat32Limit = uint64_t {1} << 32;
+  if (GuestStart >= Flat32Limit) {
+    return;
+  }
+  const uint64_t ClampedEnd = std::min(GuestEnd, Flat32Limit);
+  const size_t First = static_cast<size_t>(GuestStart >> WasmMemoryPageShift);
+  const size_t Last = static_cast<size_t>(std::min<uint64_t>((ClampedEnd + WasmMemoryPageMask) >> WasmMemoryPageShift, Flat32Limit >> WasmMemoryPageShift));
+  for (size_t p = First; p < Last; ++p) {
+    DirtyFlags[p].store(0, std::memory_order_relaxed);
+  }
+}
+
+inline void FlushFlatDirtyFlagsRangeLocked(std::atomic<uint8_t>* DirtyFlags, uint64_t AddressSpaceIdentity,
+                                           uint64_t GuestStart, uint64_t GuestEnd) noexcept {
+  if (DirtyFlags == nullptr || GuestEnd <= GuestStart) {
+    return;
+  }
+  constexpr uint64_t Flat32Limit = uint64_t {1} << 32;
+  if (GuestStart >= Flat32Limit) {
+    return;
+  }
+  const uint64_t ClampedEnd = std::min(GuestEnd, Flat32Limit);
+  const size_t First = static_cast<size_t>(GuestStart >> WasmMemoryPageShift);
+  const size_t Last = static_cast<size_t>(std::min<uint64_t>((ClampedEnd + WasmMemoryPageMask) >> WasmMemoryPageShift, Flat32Limit >> WasmMemoryPageShift));
+  for (size_t p = First; p < Last; ++p) {
+    if (DirtyFlags[p].load(std::memory_order_acquire) == 0) {
+      continue;
+    }
+    DirtyFlags[p].store(0, std::memory_order_release);
+    const uint64_t GuestPage = static_cast<uint64_t>(p) << WasmMemoryPageShift;
+    for (auto& Slot : GlobalTrackedDirtyRanges) {
+      const bool IdentityMatches = AddressSpaceIdentity == 0 || Slot.AddressSpaceIdentity == 0 ||
+                                   Slot.AddressSpaceIdentity == AddressSpaceIdentity;
+      if (Slot.DirtyPages != nullptr && IdentityMatches && GuestPage >= Slot.GuestStart && GuestPage < Slot.GuestEnd) {
+        Slot.DirtyPages[(GuestPage - Slot.GuestStart) >> WasmMemoryPageShift].store(1, std::memory_order_release);
+      }
+    }
+  }
+}
+
+// Returns true when GuestPage is covered by exactly one single-observer tracked
+// range covering the full page (so Bit-0 FlatWritePages + FlatDirtyFlags can
+// safely track writes inline without C++ fallback).
+inline bool CanUseFlatDirtyFlagLocked(uint64_t AddressSpaceIdentity, uint64_t GuestPage) noexcept {
+  if (GuestPage >= (uint64_t {1} << 32)) {
+    return false;
+  }
+  uint32_t MatchingSlots = 0;
+  bool Eligible = false;
+  for (const auto& Slot : GlobalTrackedDirtyRanges) {
+    const bool IdentityMatches = AddressSpaceIdentity == 0 || Slot.AddressSpaceIdentity == 0 ||
+                                 Slot.AddressSpaceIdentity == AddressSpaceIdentity;
+    if (Slot.DirtyPages != nullptr && IdentityMatches && GuestPage >= Slot.GuestStart && GuestPage < Slot.GuestEnd) {
+      ++MatchingSlots;
+      if (MatchingSlots == 1 && Slot.ObserverCount == 1 &&
+          GuestPage >= Slot.GuestByteStart && (GuestPage + WasmMemoryPageSize) <= Slot.GuestByteEnd) {
+        Eligible = true;
+      } else {
+        return false;
+      }
+    }
+  }
+  return MatchingSlots == 1 && Eligible;
+}
+
+template<typename GetFlatWritePages, typename GetFlatDirtyFlags>
 inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t AddressSpaceIdentity,
-                                 GetFlatWritePages&& GetWritePages) noexcept {
+                                 GetFlatWritePages&& GetWritePages, GetFlatDirtyFlags&& GetDirtyFlags) noexcept {
   uint64_t GuestByteEnd {};
   uint64_t GuestStart {};
   uint64_t GuestEnd {};
@@ -405,6 +480,7 @@ inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t Add
     // that entered before tracking began may not yet have marked the bitset.
     WasmGuestMemoryWriterGuard WriterGuard;
     TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
+    FlushFlatDirtyFlagsRangeLocked(GetDirtyFlags(), AddressSpaceIdentity, GuestStart, GuestEnd);
     for (auto& Slot : GlobalTrackedDirtyRanges) {
       if (Slot.DirtyPages != nullptr && Slot.AddressSpaceIdentity == AddressSpaceIdentity &&
           Slot.GuestByteStart == GuestBase && Slot.GuestByteEnd == GuestByteEnd) {
@@ -440,16 +516,27 @@ inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t Add
   delete[] Pages;
 }
 
+template<typename GetFlatWritePages>
+inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t AddressSpaceIdentity,
+                                 GetFlatWritePages&& GetWritePages) noexcept {
+  TrackGuestDirtyRange(GuestBase, Size, AddressSpaceIdentity, std::forward<GetFlatWritePages>(GetWritePages),
+                       []() noexcept -> std::atomic<uint8_t>* { return nullptr; });
+}
+
 inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size) noexcept {
-  TrackGuestDirtyRange(GuestBase, Size, 0, []() noexcept -> std::atomic<uint64_t>* { return nullptr; });
+  TrackGuestDirtyRange(GuestBase, Size, 0, []() noexcept -> std::atomic<uint64_t>* { return nullptr; },
+                       []() noexcept -> std::atomic<uint8_t>* { return nullptr; });
 }
 
 inline void TrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t AddressSpaceIdentity) noexcept {
   TrackGuestDirtyRange(GuestBase, Size, AddressSpaceIdentity,
-                       []() noexcept -> std::atomic<uint64_t>* { return nullptr; });
+                       []() noexcept -> std::atomic<uint64_t>* { return nullptr; },
+                       []() noexcept -> std::atomic<uint8_t>* { return nullptr; });
 }
 
-inline void UntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t AddressSpaceIdentity = 0) noexcept {
+template<typename GetFlatWritePages, typename GetFlatDirtyFlags>
+inline void UntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t AddressSpaceIdentity,
+                                   GetFlatWritePages&& GetWritePages, GetFlatDirtyFlags&& GetDirtyFlags) noexcept {
   if (Size == 0 || Size > std::numeric_limits<uint64_t>::max() - GuestBase) {
     return;
   }
@@ -462,18 +549,72 @@ inline void UntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t A
     for (auto& Slot : GlobalTrackedDirtyRanges) {
       if (Slot.DirtyPages != nullptr && Slot.AddressSpaceIdentity == AddressSpaceIdentity &&
           Slot.GuestByteStart == GuestBase && Slot.GuestByteEnd == GuestByteEnd) {
+        const uint64_t ClearStart = Slot.GuestStart;
+        const uint64_t ClearEnd = Slot.GuestEnd;
+        FlushFlatDirtyFlagsRangeLocked(GetDirtyFlags(), AddressSpaceIdentity, ClearStart, ClearEnd);
+        ClearFlatWritePagesRange(GetWritePages(), ClearStart, ClearEnd);
         if (Slot.ObserverCount > 1) {
           --Slot.ObserverCount;
         } else {
           ToFree = Slot.DirtyPages;
           Slot = {};
           ActiveTrackedDirtyRangeCount.fetch_sub(1, std::memory_order_release);
+          GlobalTrackedDirtyRangeEpoch.fetch_add(1, std::memory_order_release);
         }
         break;
       }
     }
   }
   delete[] ToFree;
+}
+
+inline void UntrackGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t AddressSpaceIdentity = 0) noexcept {
+  UntrackGuestDirtyRange(GuestBase, Size, AddressSpaceIdentity,
+                         []() noexcept -> std::atomic<uint64_t>* { return nullptr; },
+                         []() noexcept -> std::atomic<uint8_t>* { return nullptr; });
+}
+
+inline std::atomic<uint8_t>* MarkGuestDirtyRangeUnderReadLock(
+  uint64_t GuestBase, uint64_t Size, uint64_t AddressSpaceIdentity, bool& OutWasTracked) noexcept {
+  OutWasTracked = false;
+  if (Size == 0 || __builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) == 0, 1)) {
+    return nullptr;
+  }
+  const uint64_t RangeStart = GuestBase;
+  const uint64_t RangeEnd = (Size > std::numeric_limits<uint64_t>::max() - GuestBase)
+                              ? std::numeric_limits<uint64_t>::max()
+                              : (GuestBase + Size);
+  const bool SinglePage = (RangeStart >> WasmMemoryPageShift) == ((RangeEnd - 1) >> WasmMemoryPageShift);
+  std::atomic<uint8_t>* SingleDirtyByte = nullptr;
+  uint32_t MatchingSlots = 0;
+  // GlobalTrackedDirtyRanges slot array is only mutated under WasmGuestMemoryWriterGuard,
+  // so scanning while holding WasmGuestMemoryReadGuard / JitReadScope is lock-free.
+  for (const auto& Slot : GlobalTrackedDirtyRanges) {
+    const bool IdentityMatches = AddressSpaceIdentity == 0 || Slot.AddressSpaceIdentity == 0 ||
+                                 Slot.AddressSpaceIdentity == AddressSpaceIdentity;
+    if (Slot.DirtyPages == nullptr || !IdentityMatches || RangeStart >= Slot.GuestByteEnd || RangeEnd <= Slot.GuestByteStart) {
+      continue;
+    }
+    OutWasTracked = true;
+    ++MatchingSlots;
+    const uint64_t OverlapStart = std::max(RangeStart, Slot.GuestByteStart);
+    const uint64_t OverlapEnd = std::min(RangeEnd, Slot.GuestByteEnd);
+    const uint64_t FirstPage = (OverlapStart - Slot.GuestStart) >> WasmMemoryPageShift;
+    const uint64_t LastPage = ((OverlapEnd - 1 - Slot.GuestStart) >> WasmMemoryPageShift) + 1;
+    for (uint64_t p = FirstPage; p < LastPage; ++p) {
+      if (Slot.DirtyPages[p].load(std::memory_order_relaxed) == 0) {
+        Slot.DirtyPages[p].store(1, std::memory_order_relaxed);
+      }
+    }
+    if (SinglePage && MatchingSlots == 1 &&
+        (RangeStart & ~WasmMemoryPageMask) >= Slot.GuestByteStart &&
+        ((RangeStart & ~WasmMemoryPageMask) + WasmMemoryPageSize) <= Slot.GuestByteEnd) {
+      SingleDirtyByte = &Slot.DirtyPages[FirstPage];
+    } else {
+      SingleDirtyByte = nullptr;
+    }
+  }
+  return MatchingSlots == 1 ? SingleDirtyByte : nullptr;
 }
 
 inline void MarkGuestDirtyRange(uint64_t GuestBase, uint64_t Size, uint64_t AddressSpaceIdentity = 0) noexcept {
@@ -510,10 +651,11 @@ inline bool IsTrackedGuestPageClean(uint64_t GuestPage, uint64_t AddressSpaceIde
   return IsGuestPageTrackedLocked(AddressSpaceIdentity, GuestPage, nullptr, &AllClean) && AllClean;
 }
 
-template<typename GetFlatWritePages>
+template<typename GetFlatWritePages, typename GetFlatDirtyFlags>
 inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Size, uint64_t AddressSpaceIdentity,
                                               std::vector<uint8_t>& OutDirty, bool& OutAnyDirty,
-                                              GetFlatWritePages&& GetWritePages) noexcept {
+                                              GetFlatWritePages&& GetWritePages,
+                                              GetFlatDirtyFlags&& GetDirtyFlags) noexcept {
   OutAnyDirty = false;
   if (Size == 0 || __builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) == 0, 1) ||
       Size > std::numeric_limits<uint64_t>::max() - GuestAddress) {
@@ -555,26 +697,41 @@ inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Si
   const uint64_t LastPage = ((RangeEnd - 1 - Match->GuestStart) >> WasmMemoryPageShift) + 1;
   const uint64_t PageCount = LastPage - FirstPage;
   auto* WritePages = GetWritePages();
+  auto* DirtyFlags = GetDirtyFlags();
   constexpr uint64_t Flat32Limit = uint64_t {1} << 32;
   OutDirty.resize(static_cast<size_t>(PageCount));
   for (uint64_t i = 0; i < PageCount; ++i) {
-    const uint8_t Dirty = Match->DirtyPages[FirstPage + i].load(std::memory_order_acquire);
+    uint8_t Dirty = Match->DirtyPages[FirstPage + i].load(std::memory_order_acquire);
+    const uint64_t GuestPage = Match->GuestStart + ((FirstPage + i) << WasmMemoryPageShift);
+    if (DirtyFlags != nullptr && GuestPage < Flat32Limit) {
+      const size_t PageIdx = static_cast<size_t>(GuestPage >> WasmMemoryPageShift);
+      if (DirtyFlags[PageIdx].load(std::memory_order_acquire) != 0) {
+        Dirty = 1;
+        DirtyFlags[PageIdx].store(0, std::memory_order_release);
+      }
+    }
     OutDirty[static_cast<size_t>(i)] = Dirty;
     if (Dirty != 0) {
       Match->DirtyPages[FirstPage + i].store(0, std::memory_order_release);
-      if (WritePages != nullptr) {
-        const uint64_t GuestPage = Match->GuestStart + ((FirstPage + i) << WasmMemoryPageShift);
-        if (GuestPage < Flat32Limit) {
-          WritePages[GuestPage >> WasmMemoryPageShift].store(0, std::memory_order_release);
-        }
+      // Pages using Bit-0 FlatWritePages record future writes inline into
+      // FlatDirtyFlags[PageIdx], so keep them populated across frames. Clear
+      // any untagged legacy entry if DirtyFlags is unavailable.
+      if (WritePages != nullptr && DirtyFlags == nullptr && GuestPage < Flat32Limit) {
+        WritePages[GuestPage >> WasmMemoryPageShift].store(0, std::memory_order_release);
       }
       OutAnyDirty = true;
     }
   }
-  // Only clear FlatWritePages for the specific pages that transitioned 1 -> 0;
-  // WasmMemoryPageCache::Insert keeps Write masked on tracked pages so 64-bit
-  // threads never suffer a global epoch invalidation on Vulkan staging flushes.
   return true;
+}
+
+template<typename GetFlatWritePages>
+inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Size, uint64_t AddressSpaceIdentity,
+                                              std::vector<uint8_t>& OutDirty, bool& OutAnyDirty,
+                                              GetFlatWritePages&& GetWritePages) noexcept {
+  return SnapshotAndClearTrackedDirtyRange(GuestAddress, Size, AddressSpaceIdentity, OutDirty, OutAnyDirty,
+                                           std::forward<GetFlatWritePages>(GetWritePages),
+                                           []() noexcept -> std::atomic<uint8_t>* { return nullptr; });
 }
 
 inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Size, uint64_t AddressSpaceIdentity,
