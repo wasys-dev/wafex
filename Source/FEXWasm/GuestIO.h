@@ -15,3 +15,5 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPread(FEXCore::Core::CpuS
                                                              uint64_t Count, int64_t Offset);
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPwrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,
                                                               uint64_t Count, int64_t Offset);
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInvalidateFdModeCache(int FD) noexcept;
+extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearFdModeCache() noexcept;

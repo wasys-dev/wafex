@@ -35,7 +35,24 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(__wasm__) && __SIZEOF_POINTER__ == 8
+extern "C" std::int64_t FEXWasmKernelVfsWriteSeq()
+  __attribute__((import_module("linux_vfs_seq_v1"), import_name("read")));
+#endif
+
 namespace {
+inline std::uint64_t ReadKernelVfsWriteSeq() noexcept {
+#if defined(__wasm__) && __SIZEOF_POINTER__ == 8
+  const std::int64_t Raw = ::FEXWasmKernelVfsWriteSeq();
+  return Raw > 0 ? static_cast<std::uint64_t>(Raw) : 0ULL;
+#else
+  return 0ULL;
+#endif
+}
+
+std::atomic<std::uint64_t> LastRefreshedVfsWriteSeq {0};
+std::atomic<std::uint64_t> LastRefreshedMapIdentity {0};
+std::atomic<std::uint64_t> LastRefreshedSnapshotSeq {0};
 constexpr std::uint64_t GuestPageSize = 4096;
 constexpr std::uint64_t GuestPageMask = GuestPageSize - 1;
 constexpr std::uint32_t ValidFlags = MS_ASYNC | MS_INVALIDATE | MS_SYNC;
@@ -647,16 +664,32 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
     return;
   }
 
+  const std::uint64_t CurrentVfsSeq = ReadKernelVfsWriteSeq();
+  const std::uint64_t CurrentIdentity = AddressSpace.GetIdentity();
+  const std::uint64_t CurrentSnapSeq = AddressSpace.GetSnapshotSeq();
+  if (CurrentVfsSeq != 0 && !SmallOrUnlinkedOnly &&
+      LastRefreshedVfsWriteSeq.load(std::memory_order_acquire) == CurrentVfsSeq &&
+      LastRefreshedMapIdentity.load(std::memory_order_acquire) == CurrentIdentity &&
+      LastRefreshedSnapshotSeq.load(std::memory_order_acquire) == CurrentSnapSeq) {
+    return;
+  }
+
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
-  auto MappingLock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
-  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+  thread_local std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
+  struct MappingsClearGuard {
+    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Vec;
+    ~MappingsClearGuard() noexcept { Vec.clear(); }
+  } ClearGuard {Mappings};
   if (AddressSpace.CaptureSharedFileMappings(Mappings) != 0 || Mappings.empty()) {
     return;
   }
 
   thread_local std::vector<std::byte> ReadBuffer;
-  std::vector<std::pair<SharedMappingStatKey, SharedMappingStatSnapshot>> ObservedStats;
-  std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> FileChunks;
+  thread_local std::vector<std::pair<SharedMappingStatKey, SharedMappingStatSnapshot>> ObservedStats;
+  thread_local std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> FileChunks;
+  thread_local std::vector<SharedMappingStatKey> UnchangedFiles;
+  ObservedStats.clear();
+  UnchangedFiles.clear();
   constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
   bool HaveRealtimeNow = false;
   struct timespec RealtimeNow {};
@@ -665,6 +698,20 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
     if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || !Mapping.SharedFileChunk ||
         (IsExecutable && Mapping.Length > SmallShmRefreshThreshold) ||
         Mapping.Length == 0 || Mapping.Length > std::numeric_limits<std::uint64_t>::max() - Mapping.FileOffset) {
+      continue;
+    }
+    const SharedMappingStatKey FileKey {
+      Mapping.FileSource->GetDevice(),
+      Mapping.FileSource->GetInode(),
+    };
+    bool AlreadyUnchanged = false;
+    for (const auto& Seen : UnchangedFiles) {
+      if (Seen == FileKey) {
+        AlreadyUnchanged = true;
+        break;
+      }
+    }
+    if (AlreadyUnchanged) {
       continue;
     }
     const int SourceFD = Mapping.FileSource->GetFileDescriptor();
@@ -682,27 +729,17 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
     if (SmallOrUnlinkedOnly && !SmallOrUnlinked) {
       continue;
     }
-    bool Settled = FileStatus.st_nlink > 0;
-    if (!Settled) {
-      if (!HaveRealtimeNow) {
-        HaveRealtimeNow = (::clock_gettime(CLOCK_REALTIME, &RealtimeNow) == 0);
-      }
-      if (HaveRealtimeNow) {
-        Settled = IsTimestampPastCoarseWindow(RealtimeNow, FileStatus.st_mtim) &&
-                  IsTimestampPastCoarseWindow(RealtimeNow, FileStatus.st_ctim);
-      }
-    }
     const SharedMappingStatKey StatKey {
       static_cast<std::uint64_t>(FileStatus.st_dev),
       static_cast<std::uint64_t>(FileStatus.st_ino),
     };
-    const SharedMappingStatSnapshot CurrentStat {
+    SharedMappingStatSnapshot CurrentStat {
       static_cast<std::int64_t>(FileStatus.st_mtim.tv_sec),
       static_cast<std::int64_t>(FileStatus.st_mtim.tv_nsec),
       static_cast<std::int64_t>(FileStatus.st_ctim.tv_sec),
       static_cast<std::int64_t>(FileStatus.st_ctim.tv_nsec),
       static_cast<std::int64_t>(FileStatus.st_size),
-      Settled,
+      FileStatus.st_nlink > 0,
     };
     {
       auto& StatCache = GetSharedMappingStatCache();
@@ -710,7 +747,17 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       const auto It = StatCache.Entries.find(StatKey);
       if (It != StatCache.Entries.end() && It->second.MatchesMetadata(CurrentStat) &&
           (FileStatus.st_nlink > 0 || It->second.Settled)) {
+        UnchangedFiles.push_back(FileKey);
         continue;
+      }
+    }
+    if (!CurrentStat.Settled) {
+      if (!HaveRealtimeNow) {
+        HaveRealtimeNow = (::clock_gettime(CLOCK_REALTIME, &RealtimeNow) == 0);
+      }
+      if (HaveRealtimeNow) {
+        CurrentStat.Settled = IsTimestampPastCoarseWindow(RealtimeNow, FileStatus.st_mtim) &&
+                              IsTimestampPastCoarseWindow(RealtimeNow, FileStatus.st_ctim);
       }
     }
     ObservedStats.emplace_back(StatKey, CurrentStat);
@@ -782,6 +829,12 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
     for (const auto& [Key, Snapshot] : ObservedStats) {
       StatCache.Entries[Key] = Snapshot;
     }
+  }
+  FileChunks.clear();
+  if (CurrentVfsSeq != 0 && !SmallOrUnlinkedOnly) {
+    LastRefreshedMapIdentity.store(CurrentIdentity, std::memory_order_release);
+    LastRefreshedSnapshotSeq.store(CurrentSnapSeq, std::memory_order_release);
+    LastRefreshedVfsWriteSeq.store(CurrentVfsSeq, std::memory_order_release);
   }
 }
 

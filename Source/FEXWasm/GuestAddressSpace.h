@@ -332,6 +332,9 @@ public:
     uint64_t Length {};
   };
 
+  [[nodiscard]] uint64_t GetSnapshotSeq() const noexcept {
+    return SnapshotSeq.load(std::memory_order_acquire);
+  }
   [[nodiscard]] uint64_t GetCodeWriteGeneration() const noexcept {
     return CodeWriteGeneration.load(std::memory_order_acquire);
   }

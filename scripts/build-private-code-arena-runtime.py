@@ -297,7 +297,7 @@ def stage_arena(source, output):
   maxBytes: number;
   maxArenas: number;
   codeCache?: unknown;
-  onPublishError?: ((err: unknown, info: { id: number; generation: number; size: bigint; count: number }) => void) | null;
+  onPublishError?: ((err: unknown, info: {{ id: number; generation: number; size: bigint; count: number }}) => void) | null;
 }}): {{
   imports: {{
     {NAMESPACE}: {{

@@ -7,6 +7,7 @@
 #endif
 #if defined(ARCHITECTURE_wasm64)
 #include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestIO.h"
 #endif
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestMemoryCache.h"
@@ -912,7 +913,61 @@ namespace {
           }
 
           const uint64_t SysStartMs = (TraceSpin && SlowSysReports < 20u) ? GetSpinTraceMonotonicMs() : 0;
+#if defined(ARCHITECTURE_wasm64)
+          auto InvalidateFdCacheForSyscall = [&]() noexcept {
+            const uint64_t A0 = Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI : FEXCore::X86State::REG_RBX];
+            const uint64_t A1 = Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RSI : FEXCore::X86State::REG_RCX];
+            if (Is64BitMode) {
+              switch (SyscallNumber) {
+              case 3:   // close
+                FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
+                break;
+              case 33:  // dup2
+              case 292: // dup3
+                FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
+                break;
+              case 436: // close_range
+              case 59:  // execve
+              case 322: // execveat
+                FEXWasmClearFdModeCache();
+                break;
+              case 72:  // fcntl
+                if (A1 == 0 || A1 == 1030) { // F_DUPFD / F_DUPFD_CLOEXEC
+                  FEXWasmClearFdModeCache();
+                }
+                break;
+              default: break;
+              }
+            } else {
+              switch (SyscallNumber) {
+              case 6:   // close
+                FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A0)));
+                break;
+              case 63:  // dup2
+              case 330: // dup3
+                FEXWasmInvalidateFdModeCache(static_cast<int>(static_cast<int32_t>(A1)));
+                break;
+              case 436: // close_range
+              case 11:  // execve
+              case 358: // execveat
+                FEXWasmClearFdModeCache();
+                break;
+              case 55:  // fcntl
+              case 221: // fcntl64
+                if (A1 == 0 || A1 == 1030) { // F_DUPFD / F_DUPFD_CLOEXEC
+                  FEXWasmClearFdModeCache();
+                }
+                break;
+              default: break;
+              }
+            }
+          };
+          InvalidateFdCacheForSyscall();
+#endif
           CTX->SyscallHandler->HandleSyscall(Frame);
+#if defined(ARCHITECTURE_wasm64)
+          InvalidateFdCacheForSyscall();
+#endif
 
           if (TraceSpin && SlowSysReports < 20u) {
             const uint64_t SysElapsedMs = GetSpinTraceMonotonicMs() - SysStartMs;
