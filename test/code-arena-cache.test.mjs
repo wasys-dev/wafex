@@ -4822,7 +4822,7 @@ test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same 
   }
 });
 
-test("non-fex_jit_v1 workers skip code_cache_hydrate_req and supportsPacked shares one SharedArrayBuffer across FEX workers", async () => {
+test("non-code-arena workers skip code_cache_hydrate_req and supportsPacked shares one SharedArrayBuffer across FEX workers", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");
   const path = await import("node:path");
@@ -4876,7 +4876,7 @@ test("non-fex_jit_v1 workers skip code_cache_hydrate_req and supportsPacked shar
     });
 
     const workerAfter = fs.readFileSync(path.join(kernelDist, "worker.js"), "utf8");
-    assert.match(workerAfter, /deferred until fex_jit_v1: void get_shared_code_cache\(\);/);
+    assert.match(workerAfter, /deferred until a code-arena import: void get_shared_code_cache\(\);/);
     assert.match(workerAfter, /const module_requests_code_cache =/);
     assert.match(workerAfter, /if \(!module_requests_code_cache\(mod\)\)\s*return;/);
     assert.match(workerAfter, /supportsPacked:\s*typeof SharedArrayBuffer === "function"/);
@@ -4892,8 +4892,16 @@ test("non-fex_jit_v1 workers skip code_cache_hydrate_req and supportsPacked shar
         ...section(2, vector([[...name("fex_jit_v1"), ...name("create"), 0, 0]])),
       ]),
     );
+    const publicCodeArenaMod = new WebAssembly.Module(
+      Uint8Array.from([
+        0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...section(1, vector([[0x60, 0, 0]])),
+        ...section(2, vector([[...name("wasm_code_arena_v1"), ...name("create"), 0, 0]])),
+      ]),
+    );
     assert.equal(checkMod(nonJitMod), false);
     assert.equal(checkMod(jitMod), true);
+    assert.equal(checkMod(publicCodeArenaMod), true);
     assert.equal(checkMod(null), false);
 
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");

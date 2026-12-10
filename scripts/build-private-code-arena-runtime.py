@@ -14,19 +14,29 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 
 
 PROJECT = Path(__file__).resolve().parents[1]
 NAMESPACE = "fex_jit_v1"
+PUBLIC_NAMESPACE = "wasm_code_arena_v1"
+ARENA_NAMESPACES = (NAMESPACE, PUBLIC_NAMESPACE)
 IMPORTS = ("create", "destroy", "publish", "release", "invoke")
 ARENA_SOURCES = ("PersistentCodeCache", "GeneratedCodeImports", "GeneratedCodeArena", "GeneratedCodeModule")
 OPTIONAL_ARENA_SOURCES = ("SnapshotCodec", "SnapshotStore", "SnapshotManager")
+PUBLIC_ARENA_EXPORTS = (
+    "GeneratedCodeArena",
+    "createGeneratedCodeImports",
+    "createPersistentCodeCache",
+    "inspectGeneratedCode",
+)
 
 
-def active_arena_sources():
-    assets = PROJECT / "Source" / "Interface" / "Utils"
+def active_arena_sources(assets=None):
+    if assets is None:
+        assets = PROJECT / "Source" / "Interface" / "Utils"
     return list(ARENA_SOURCES) + [
         name for name in OPTIONAL_ARENA_SOURCES if os.path.exists(assets / f"{name}.mjs")
     ]
@@ -78,24 +88,163 @@ def export_kernel(distro, revision, stage):
     return stage / "packages" / "kernel"
 
 
+def export_code_arena(distro, revision, stage):
+    """Export the public code-arena package at the same pinned distro revision."""
+    package_dir = "packages/code-arena"
+    directory = subprocess.run(
+        ["git", "-C", str(distro), "ls-tree", "-d", "--name-only", revision, "--", package_dir],
+        capture_output=True,
+        text=True,
+    )
+    if directory.returncode != 0:
+        raise ValueError(
+            f"could not inspect distro revision {revision} for @lowland/code-arena: "
+            f"{directory.stderr.strip()}"
+        )
+    if not directory.stdout.strip():
+        return None
+
+    tracked = subprocess.run(
+        ["git", "-C", str(distro), "ls-tree", "-r", "--name-only", revision, "--", package_dir],
+        capture_output=True,
+        text=True,
+    )
+    if tracked.returncode != 0:
+        raise ValueError(
+            f"could not list @lowland/code-arena files at {revision}: "
+            f"{tracked.stderr.strip()}"
+        )
+    tracked_paths = set(tracked.stdout.splitlines())
+    manifest_path = f"{package_dir}/package.json"
+    if manifest_path not in tracked_paths:
+        raise ValueError(
+            f"distro revision {revision} has packages/code-arena but no package.json"
+        )
+
+    paths = [manifest_path, f"{package_dir}/src"]
+    notice_path = f"{package_dir}/THIRD_PARTY_NOTICES.md"
+    if notice_path in tracked_paths:
+        paths.append(notice_path)
+    with subprocess.Popen(
+        ["git", "-C", str(distro), "archive", "--format=tar", revision, "--", *paths],
+        stdout=subprocess.PIPE,
+    ) as process:
+        with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+            archive.extractall(stage, filter="data")
+        if process.wait() != 0:
+            raise ValueError(f"could not export @lowland/code-arena sources from {revision}")
+
+    package = stage / package_dir
+    if not (package / "package.json").is_file():
+        raise ValueError(
+            f"distro revision {revision} has an incomplete @lowland/code-arena package"
+        )
+    return package
+
+
+def validate_public_arena_package(package):
+    """Validate package exports and required runtime symbols before staging."""
+    package = package.resolve(strict=True)
+    manifest_path = package / "package.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"cannot read @lowland/code-arena package manifest: {error}") from error
+
+    if manifest.get("name") != "@lowland/code-arena" or manifest.get("type") != "module":
+        raise ValueError("distro code-arena package must be @lowland/code-arena with type=module")
+    root_exports = (manifest.get("exports") or {}).get(".")
+    if not isinstance(root_exports, dict):
+        raise ValueError("@lowland/code-arena must export its root entry with types/default fields")
+
+    entries = {}
+    package_root = package.resolve(strict=True)
+    for field in ("types", "default"):
+        relative = root_exports.get(field)
+        if not isinstance(relative, str) or not relative.startswith("./"):
+            raise ValueError(f"@lowland/code-arena root export is missing a relative {field} entry")
+        target = (package_root / relative[2:]).resolve(strict=True)
+        if not target.is_relative_to(package_root) or not target.is_file():
+            raise ValueError(f"@lowland/code-arena {field} export escapes the package or is missing")
+        entries[field] = target
+
+    source = entries["default"].parent
+    declarations = entries["types"].read_text(encoding="utf-8")
+    for name in ARENA_SOURCES:
+        for suffix in (".mjs", ".d.ts"):
+            declaration_path = source / f"{name}.d.ts"
+            if not (source / f"{name}{suffix}").is_file():
+                raise ValueError(f"@lowland/code-arena is missing src/{name}{suffix}")
+            if suffix == ".d.ts":
+                declarations += "\n" + declaration_path.read_text(encoding="utf-8")
+    missing_types = [
+        name
+        for name in PUBLIC_ARENA_EXPORTS
+        if re.search(rf"\b{re.escape(name)}\b", declarations) is None
+    ]
+    if missing_types:
+        raise ValueError(
+            "@lowland/code-arena declarations are missing public exports: "
+            + ", ".join(missing_types)
+        )
+
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("node is required to validate @lowland/code-arena public exports")
+    validation_script = """import { pathToFileURL } from 'node:url';
+const api = await import(pathToFileURL(process.argv[1]).href);
+const required = JSON.parse(process.argv[2]);
+const missing = required.filter((name) => !(name in api));
+if (missing.length) throw new Error(`missing public exports: ${missing.join(', ')}`);
+"""
+    checked = subprocess.run(
+        [
+            node,
+            "--input-type=module",
+            "-e",
+            validation_script,
+            str(entries["default"]),
+            json.dumps(PUBLIC_ARENA_EXPORTS),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if checked.returncode != 0:
+        detail = checked.stderr.strip() or checked.stdout.strip()
+        raise ValueError(f"@lowland/code-arena public export validation failed: {detail}")
+
+    return {"source": source, "version": str(manifest.get("version", ""))}
+
+
 def patch_kernel(source, helpers):
     wasm = source / "wasm.ts"
     anchor = r'  "env\0memory\0memory",'
-    allowed = "\n".join(rf'  "{NAMESPACE}\0{name}\0function",' for name in IMPORTS)
+    allowed = "\n".join(
+        rf'  "{namespace}\0{name}\0function",'
+        for namespace in ARENA_NAMESPACES
+        for name in IMPORTS
+    )
     replace_once(wasm, anchor, f"{anchor}\n{allowed}")
 
     typed = source / "user-functions.ts"
     anchor = "  const code = signatures.flatMap"
+    signatures = "\n".join(
+        f'      ["{namespace}", "{name}", {params}, {result}],'
+        for namespace in ARENA_NAMESPACES
+        for name, params, result in (
+            ("create", "[]", "i"),
+            ("destroy", "[i]", "i"),
+            ("publish", "[i, i, w, w, i]", "w"),
+            ("release", "[i, i]", "i"),
+            ("invoke", "[i, i, i, w]", "w"),
+        )
+    )
     replace_once(
         typed,
         anchor,
         f'''  if (address === "i64") {{
     signatures.push(
-      ["{NAMESPACE}", "create", [], i],
-      ["{NAMESPACE}", "destroy", [i], i],
-      ["{NAMESPACE}", "publish", [i, i, w, w, i], w],
-      ["{NAMESPACE}", "release", [i, i], i],
-      ["{NAMESPACE}", "invoke", [i, i, i, w], w],
+{signatures}
     );
   }}
 {anchor}''',
@@ -105,7 +254,9 @@ def patch_kernel(source, helpers):
         typed,
         anchor,
         f'''{anchor}
-  if (address !== "i64" && functions.some((entry) => entry.module === "{NAMESPACE}"))
+  if (address !== "i64" && functions.some(
+    (entry) => entry.module === "{NAMESPACE}" || entry.module === "{PUBLIC_NAMESPACE}",
+  ))
     return false;''',
     )
 
@@ -117,6 +268,27 @@ def patch_kernel(source, helpers):
         anchor
         + '\nimport { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";'
         + '\nimport { createPersistentCodeCache } from "./private-code-arena/PersistentCodeCache.js";',
+    )
+    replace_once(
+        worker,
+        '  | { type: "worker_exit" };',
+        '  | { type: "code_cache_stats"; stats: unknown }\n'
+        '  | { type: "worker_exit" };',
+    )
+    index = source / "index.ts"
+    anchor = "            default:\n              unreachable(message);"
+    replace_once(
+        index,
+        anchor,
+        """            case "code_cache_stats": {
+              const sinks = globalThis as {
+                __fexCodeCacheSink?: (msg: unknown) => void;
+                __fexDisplaySink?: (msg: unknown) => void;
+              };
+              (sinks.__fexCodeCacheSink ?? sinks.__fexDisplaySink)?.(message);
+              break;
+            }
+""" + anchor,
     )
     anchor = "const stop_worker = () => {\n  try {"
     replace_once(
@@ -208,28 +380,30 @@ const stop_worker = () => {
           codeCache: get_shared_code_cache(),
         }});
       }}
-      return generatedCode.imports.{NAMESPACE};
+      return generatedCode.imports.{PUBLIC_NAMESPACE} ?? generatedCode.imports.{NAMESPACE};
+    }};
+    const generatedCodeHostImports = {{
+      create: () => generatedImports().create(),
+      destroy: (id: number) => generatedImports().destroy(id),
+      publish: (id: number, generation: number, bytes: bigint, size: bigint, count: number) => {{
+        const res = generatedImports().publish(id, generation, bytes, size, count);
+        if ((++code_cache_publish_count & 63) === 0 && shared_code_cache) {{
+          emit_code_cache_stats(shared_code_cache);
+        }}
+        return res;
+      }},
+      release: (id: number, generation: number) => generatedImports().release(id, generation),
+      invoke: (id: number, generation: number, ordinal: number, frame: bigint) =>
+        generatedImports().invoke(id, generation, ordinal, frame),
     }};
     const requestsGeneratedCode = WebAssembly.Module.imports(context.module).some(
-      (entry) => entry.module === "{NAMESPACE}",
+      (entry) => entry.module === "{NAMESPACE}" || entry.module === "{PUBLIC_NAMESPACE}",
     );
     if (requestsGeneratedCode && context.address !== "i64")
       throw new Error("generated code requires a wasm64 process");
 {anchor}      ...(requestsGeneratedCode ? {{
-        {NAMESPACE}: {{
-          create: () => generatedImports().create(),
-          destroy: (id: number) => generatedImports().destroy(id),
-          publish: (id: number, generation: number, bytes: bigint, size: bigint, count: number) => {{
-            const res = generatedImports().publish(id, generation, bytes, size, count);
-            if ((++code_cache_publish_count & 63) === 0 && shared_code_cache) {{
-              emit_code_cache_stats(shared_code_cache);
-            }}
-            return res;
-          }},
-          release: (id: number, generation: number) => generatedImports().release(id, generation),
-          invoke: (id: number, generation: number, ordinal: number, frame: bigint) =>
-            generatedImports().invoke(id, generation, ordinal, frame),
-        }},
+        {NAMESPACE}: generatedCodeHostImports,
+        {PUBLIC_NAMESPACE}: generatedCodeHostImports,
       }} : {{}}),
 ''',
     )
@@ -262,11 +436,20 @@ const stop_worker = () => {
     )
 
 
-def stage_arena(source, output):
+def stage_arena(source, output, public_package=None):
     declarations = source / "private-code-arena"
     declarations.mkdir()
-    (declarations / "PersistentCodeCache.d.ts").write_text(
-        """export function createPersistentCodeCache(options?: {
+    compatibility_assets = PROJECT / "Source" / "Interface" / "Utils"
+    public_info = validate_public_arena_package(public_package) if public_package else None
+    assets = public_info["source"] if public_info else compatibility_assets
+
+    if public_info:
+        for name in ARENA_SOURCES:
+            if name != "GeneratedCodeImports":
+                shutil.copyfile(assets / f"{name}.d.ts", declarations / f"{name}.d.ts")
+    else:
+        (declarations / "PersistentCodeCache.d.ts").write_text(
+            """export function createPersistentCodeCache(options?: {
   dbName?: string;
   abiKey?: string;
   maxEntries?: number;
@@ -287,20 +470,28 @@ def stage_arena(source, output):
   getStats(): Record<string, unknown>;
 };
 """,
-        encoding="utf-8",
-    )
+            encoding="utf-8",
+        )
+
     (declarations / "GeneratedCodeImports.d.ts").write_text(
         f"""export function createGeneratedCodeImports(options: {{
   memory: WebAssembly.Memory;
   helpers: Record<string, Function>;
   maxSlots: number;
   maxBytes: number;
-  maxArenas: number;
+  maxArenas?: number;
   codeCache?: unknown;
   onPublishError?: ((err: unknown, info: {{ id: number; generation: number; size: bigint; count: number }}) => void) | null;
 }}): {{
   imports: {{
     {NAMESPACE}: {{
+      create(): number;
+      destroy(id: number): number;
+      publish(id: number, generation: number, bytes: bigint, size: bigint, count: number): bigint;
+      release(id: number, generation: number): number;
+      invoke(id: number, generation: number, ordinal: number, frame: bigint): bigint;
+    }};
+    {PUBLIC_NAMESPACE}: {{
       create(): number;
       destroy(id: number): number;
       publish(id: number, generation: number, bytes: bigint, size: bigint, count: number): bigint;
@@ -314,14 +505,32 @@ def stage_arena(source, output):
 """,
         encoding="utf-8",
     )
-    assets = PROJECT / "Source" / "Interface" / "Utils"
+
+    module_sources = {name: assets for name in ARENA_SOURCES}
+    module_sources.update(
+        {
+            name: compatibility_assets
+            for name in OPTIONAL_ARENA_SOURCES
+            if (compatibility_assets / f"{name}.mjs").is_file()
+        }
+    )
     output.mkdir(parents=True)
-    for name in active_arena_sources():
-        script = (assets / f"{name}.mjs").read_text(encoding="utf-8")
+    for name, module_assets in module_sources.items():
+        script = (module_assets / f"{name}.mjs").read_text(encoding="utf-8")
         for dependency in (*ARENA_SOURCES, *OPTIONAL_ARENA_SOURCES):
             script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
             script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
         (output / f"{name}.js").write_text(script, encoding="utf-8")
+    notice_source = public_package / "THIRD_PARTY_NOTICES.md" if public_info else None
+    notice_included = bool(notice_source and notice_source.is_file())
+    if notice_included:
+        shutil.copyfile(notice_source, output / "THIRD_PARTY_NOTICES.md")
+    return {
+        "codeArenaSource": "distro-package" if public_info else "private-compat-fallback",
+        "codeArenaVersion": public_info["version"] if public_info else None,
+        "codeArenaExports": list(PUBLIC_ARENA_EXPORTS),
+        "codeArenaThirdPartyNotices": notice_included,
+    }
 
 
 def ensure_dylink_extra_host_functions(source):
@@ -1291,7 +1500,27 @@ def render_arena_module(name):
     return script
 
 
+def runtime_arena_modules(code_arena_dir, manifest):
+    names = active_arena_sources()
+    if manifest.get("codeArenaSource") != "distro-package":
+        return {name: render_arena_module(name) for name in names}
+
+    modules = {}
+    for name in names:
+        staged = code_arena_dir / f"{name}.js"
+        if staged.is_file():
+            modules[name] = staged.read_text(encoding="utf-8")
+        elif name in ARENA_SOURCES:
+            raise ValueError(f"runtime is missing staged public code-arena module: {staged}")
+        else:
+            modules[name] = render_arena_module(name)
+    return modules
+
+
 def patch_compiled_worker_js(worker_text):
+    arena_import_check = (
+        f'.some((e) => e.module === "{NAMESPACE}" || e.module === "{PUBLIC_NAMESPACE}")'
+    )
     if (
         "createPersistentCodeCache" in worker_text
         and "get_shared_code_cache" in worker_text
@@ -1314,6 +1543,7 @@ def patch_compiled_worker_js(worker_text):
         and "setTimeout(() => finish(null), 30000)" in worker_text
         and "let ch = null;" in worker_text
         and "module_requests_code_cache" in worker_text
+        and arena_import_check in worker_text
         and "await_shared_code_cache_ready(init?.module)" not in worker_text
         and "await_shared_code_cache_ready(message?.module)" not in worker_text
         and ("user?.module ?? " in worker_text or "await await_shared_code_cache_ready(" not in worker_text)
@@ -2037,8 +2267,8 @@ const flush_shared_compiled_modules = () => {
     if "await_shared_code_cache_ready" not in patched and "void get_shared_code_cache();" in patched:
         patched = patched.replace(
             "void get_shared_code_cache();",
-            """// deferred until fex_jit_v1: void get_shared_code_cache();
-const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "fex_jit_v1"));
+            """// deferred until a code-arena import: void get_shared_code_cache();
+const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "fex_jit_v1" || e.module === "wasm_code_arena_v1"));
 const await_shared_code_cache_ready = async (mod) => {
     if (!module_requests_code_cache(mod))
         return;
@@ -2062,17 +2292,24 @@ const await_shared_code_cache_ready = async (mod) => {
 };""",
             1,
         )
-    if "\nvoid get_shared_code_cache();" in patched and "deferred until fex_jit_v1" not in patched:
-        patched = patched.replace("\nvoid get_shared_code_cache();", "\n// deferred until fex_jit_v1: void get_shared_code_cache();", 1)
+    if "\nvoid get_shared_code_cache();" in patched and "deferred until a code-arena import" not in patched:
+        patched = patched.replace(
+            "\nvoid get_shared_code_cache();",
+            "\n// deferred until a code-arena import: void get_shared_code_cache();",
+            1,
+        )
     if "module_requests_code_cache" not in patched and "const await_shared_code_cache_ready = async () => {" in patched:
         patched = patched.replace(
             "const await_shared_code_cache_ready = async () => {",
-            """const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "fex_jit_v1"));
+            """const module_requests_code_cache = (mod) => Boolean(mod && typeof WebAssembly?.Module?.imports === "function" && WebAssembly.Module.imports(mod).some((e) => e.module === "fex_jit_v1" || e.module === "wasm_code_arena_v1"));
 const await_shared_code_cache_ready = async (mod) => {
     if (!module_requests_code_cache(mod))
         return;""",
             1,
         )
+    old_arena_check = f'.some((e) => e.module === "{NAMESPACE}")'
+    if old_arena_check in patched:
+        patched = patched.replace(old_arena_check, arena_import_check)
     if "await await_shared_code_cache_ready();" in patched:
         patched = patched.replace(
             "await await_shared_code_cache_ready();\n                start_with_shared_ack({",
@@ -3725,11 +3962,12 @@ def sync_runtime_dir(args):
     if mirrored_arena.is_dir():
         arena_targets.append(mirrored_arena)
 
-    arena_modules = active_arena_sources()
+    arena_contents = runtime_arena_modules(code_arena_dir, manifest)
+    arena_modules = list(arena_contents)
     for target_dir in arena_targets:
         for name in arena_modules:
             dest = target_dir / f"{name}.js"
-            content = render_arena_module(name)
+            content = arena_contents[name]
             if not args.dry_run:
                 dest.write_text(content, encoding="utf-8")
             synced_files.append(str(dest))
@@ -3915,6 +4153,15 @@ def patch_runtime_dir(args):
         if not required.is_file():
             raise ValueError(f"runtime directory missing required file: {required}")
 
+    manifest_path = resolved / "private-code-arena-build.json"
+    manifest = {}
+    if manifest_path.is_file():
+        loaded_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(loaded_manifest, dict):
+            manifest = loaded_manifest
+    arena_dist = kernel_dist / "private-code-arena"
+    arena_contents = runtime_arena_modules(arena_dist, manifest)
+
     patched_index, index_patched = patch_compiled_index_js(index_js.read_text(encoding="utf-8"))
     if index_patched:
         index_js.write_text(patched_index, encoding="utf-8")
@@ -3926,8 +4173,8 @@ def patch_runtime_dir(args):
     copied_files = []
     check_targets = [index_js, worker_js]
 
-    code_cache_content = render_arena_module("PersistentCodeCache")
-    code_cache_targets = [kernel_dist / "private-code-arena" / "PersistentCodeCache.js"]
+    code_cache_content = arena_contents["PersistentCodeCache"]
+    code_cache_targets = [arena_dist / "PersistentCodeCache.js"]
     mirrored_arena = resolved / "runtime" / "private-code-arena"
     if mirrored_arena.is_dir():
         code_cache_targets.append(mirrored_arena / "PersistentCodeCache.js")
@@ -3961,10 +4208,9 @@ def patch_runtime_dir(args):
                     copied_files.append(str(dst_file))
                 check_targets.append(dst_file)
 
-    arena_dist = kernel_dist / "private-code-arena"
     if arena_dist.is_dir():
         mod_dst = arena_dist / "GeneratedCodeModule.js"
-        mod_bytes = render_arena_module("GeneratedCodeModule").encode("utf-8")
+        mod_bytes = arena_contents["GeneratedCodeModule"].encode("utf-8")
         if not mod_dst.is_file() or mod_dst.read_bytes() != mod_bytes:
             mod_dst.write_bytes(mod_bytes)
             copied_files.append(str(mod_dst))
@@ -3981,10 +4227,8 @@ def patch_runtime_dir(args):
             copied_files.append(str(runner_dst))
             runner_synced = True
 
-    manifest_path = resolved / "private-code-arena-build.json"
     manifest_updated = False
     if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if isinstance(manifest, dict):
             desired_manifest = {
                 "codeCacheSynced": True,
@@ -4101,12 +4345,21 @@ def build(args):
     ) as temp:
         stage = Path(temp)
         kernel = export_kernel(distro, args.revision, stage)
+        public_arena = export_code_arena(distro, args.revision, stage)
+        if public_arena is None:
+            print(
+                "warning: selected distro revision has no @lowland/code-arena package; "
+                "using the private compatibility sources",
+                file=sys.stderr,
+            )
         node_modules = kernel / "node_modules"
         (node_modules / "@lowland").mkdir(parents=True)
         (node_modules / "@types").symlink_to(types)
         (node_modules / "@lowland/bytes").symlink_to(bytes_package)
         patch_kernel(kernel / "src", helpers)
-        stage_arena(kernel / "src", kernel / "dist/private-code-arena")
+        arena_manifest = stage_arena(
+            kernel / "src", kernel / "dist/private-code-arena", public_arena
+        )
         if args.enable_display:
             patch_display_kernel(kernel / "src")
             stage_display(kernel / "src", kernel / "dist/private-display")
@@ -4127,7 +4380,14 @@ def build(args):
         ready.mkdir()
         kernel.rename(ready / "kernel")
         (ready / "private-code-arena-build.json").write_text(
-            json.dumps({"distroRevision": args.revision, "helpers": helpers}, indent=2)
+            json.dumps(
+                {
+                    "distroRevision": args.revision,
+                    "helpers": helpers,
+                    **arena_manifest,
+                },
+                indent=2,
+            )
             + "\n",
             encoding="utf-8",
         )
