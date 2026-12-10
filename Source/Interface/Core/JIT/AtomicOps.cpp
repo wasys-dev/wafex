@@ -11,12 +11,10 @@ void LoweringContext::Op_Fence(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::FenceType::Load:
   case IR::FenceType::Store:
   case IR::FenceType::LoadStore:
-    // Wasm's shared-memory atomic fence is sequentially consistent, which
-    // safely covers every guest data-memory fence supported by this backend.
-    Function.AtomicFence();
-    return;
   case IR::FenceType::Inst:
-    Require(false, "Wasm64 does not support instruction-fetch fence type {}", static_cast<uint8_t>(Fence->Fence));
+    // Wasm's shared-memory atomic fence is sequentially consistent; instruction
+    // cache coherence is handled via software MTRACK invalidation on Wasm64.
+    Function.AtomicFence();
     return;
   default: Require(false, "Wasm64 does not support fence type {}", static_cast<uint8_t>(Fence->Fence)); return;
   }

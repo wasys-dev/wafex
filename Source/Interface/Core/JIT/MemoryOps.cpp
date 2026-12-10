@@ -430,7 +430,10 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   case IR::IROps::OP_PUSHTWO: {
     const auto* Push = IR.GetOp<IR::IROp_PushTwo>(CodeNode);
     const uint32_t ValueBytes = ScalarSize(Push->ValueSize);
-    (void)RequireIntegerBitWidth(IROp->Size);
+    // IROp_PushTwo has no DestSize in IR.json, so IROp->Size is uninitialized;
+    // use the active guest address width (64-bit or compat32).
+    const IR::OpSize AddrSize = GuestAddressSize;
+    (void)RequireIntegerBitWidth(AddrSize);
 
     // Post-RA fusion keeps the newer push in Value1 and the earlier push in
     // Value2. Preserve both values before updating their shared stack pointer.
@@ -444,14 +447,14 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.LocalGet(WasmScratchLocal2);
     Function.I64Const(2 * ValueBytes);
     Function.I64Sub();
-    NormalizeIntegerTop(Function, IROp->Size);
+    NormalizeIntegerTop(Function, AddrSize);
     Function.LocalTee(WasmArithmeticResultLocal);
 
     // The earlier push writes first at the higher address; the later push is
     // then stored at the final stack pointer.
     Function.I64Const(ValueBytes);
     Function.I64Add();
-    NormalizeIntegerTop(Function, IROp->Size);
+    NormalizeIntegerTop(Function, AddrSize);
     Function.LocalGet(WasmScratchLocal1);
     EmitGuestMemoryStore(*this, Push->ValueSize);
 
@@ -469,7 +472,6 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     (void)RequireIntegerBitWidth(IROp->Size);
     const uint32_t AddressLocal = StackOutputLocal(IR, Pop->InoutAddr, "pop address");
     const uint32_t ValueLocal = StackOutputLocal(IR, Pop->OutValue, "pop value");
-    Require(AddressLocal != ValueLocal, "Wasm64 pop address and value outputs alias");
 
     EmitValue(Function, IR, Pop->InoutAddr, GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
@@ -478,6 +480,8 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     EmitGuestMemoryLoad(*this, Pop->Size);
     Function.LocalSet(WasmScratchLocal1);
 
+    // Update AddressLocal before ValueLocal so `pop rsp` (ValueLocal == AddressLocal)
+    // leaves the popped value in RSP, matching x86 architectural semantics.
     Function.LocalGet(WasmScratchLocal0);
     EmitStackPointerAdd(Function, ValueBytes);
     NormalizeIntegerTop(Function, IROp->Size);
@@ -493,7 +497,6 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     const uint32_t AddressLocal = StackOutputLocal(IR, Pop->InoutAddr, "pop-two address");
     const uint32_t Value1Local = StackOutputLocal(IR, Pop->OutValue1, "pop-two first value");
     const uint32_t Value2Local = StackOutputLocal(IR, Pop->OutValue2, "pop-two second value");
-    Require(AddressLocal != Value1Local && AddressLocal != Value2Local, "Wasm64 pop-two address aliases a value output");
 
     EmitValue(Function, IR, Pop->InoutAddr, GuestEntry);
     NormalizeIntegerTop(Function, IROp->Size);
@@ -502,12 +505,31 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     EmitGuestMemoryLoad(*this, Pop->Size);
     Function.LocalSet(WasmScratchLocal1);
 
+    if (Value1Local == AddressLocal) {
+      // First pop overwrote RSP, so the second pop reads from the newly loaded RSP.
+      Function.LocalGet(WasmScratchLocal1);
+      NormalizeIntegerTop(Function, IROp->Size);
+      Function.LocalTee(WasmScratchLocal0);
+      EmitGuestMemoryLoad(*this, Pop->Size);
+      Function.LocalSet(WasmScratchLocal2);
+
+      Function.LocalGet(WasmScratchLocal0);
+      EmitStackPointerAdd(Function, ValueBytes);
+      NormalizeIntegerTop(Function, IROp->Size);
+      Function.LocalSet(AddressLocal);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalSet(Value2Local);
+      return;
+    }
+
     Function.LocalGet(WasmScratchLocal0);
     EmitStackPointerAdd(Function, ValueBytes);
     NormalizeIntegerTop(Function, IROp->Size);
     EmitGuestMemoryLoad(*this, Pop->Size);
     Function.LocalSet(WasmScratchLocal2);
 
+    // Write AddressLocal before Value1Local/Value2Local so `pop reg; pop rsp`
+    // and `pop reg; pop reg` preserve exact x86 sequential semantics.
     Function.LocalGet(WasmScratchLocal0);
     EmitStackPointerAdd(Function, 2 * ValueBytes);
     NormalizeIntegerTop(Function, IROp->Size);

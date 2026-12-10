@@ -1980,6 +1980,29 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
   std::shared_ptr<const Snapshot> Published = std::move(Prepared.State);
   Prepared.Owner = nullptr;
   Prepared.OwnerIdentity = 0;
+  auto RangeTouchesExecutable = [](const Snapshot& Snap, uint64_t Base, uint64_t End) noexcept -> bool {
+    if (Base >= End || !Snap.PermissionsEnabled) {
+      return true;
+    }
+    const auto& Regions = Snap.Regions;
+    auto It = Regions.upper_bound(Base);
+    if (It != Regions.begin()) {
+      auto Prev = std::prev(It);
+      if (Prev->second.End > Base) {
+        It = Prev;
+      }
+    }
+    for (; It != Regions.end() && It->first < End; ++It) {
+      if ((It->second.Protection & Execute) != 0) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const bool TouchesCode = (InvBase == 0 && InvEnd == std::numeric_limits<uint64_t>::max()) ||
+                           RangeTouchesExecutable(*State, InvBase, InvEnd) ||
+                           RangeTouchesExecutable(*Published, InvBase, InvEnd) ||
+                           (InvEnd > InvBase && HasTrackedCodePageInRangeLocked(InvBase, InvEnd - InvBase));
   WasmGuestMemorySeqWriteScope SeqScope;
   InvalidateFlat32RangeLocked(InvBase, InvEnd);
   RetiredSnapshot = std::move(State);
@@ -1988,7 +2011,9 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
   HasSharedFileMappingsMirror.store(State->HasSharedFileMappings, std::memory_order_release);
   HasWritableAuxiliaryBackingsMirror.store(State->HasWritableAuxiliaryBackings, std::memory_order_release);
   SnapshotSeq.fetch_add(1, std::memory_order_release);
-  CodeWriteGeneration.fetch_add(1, std::memory_order_acq_rel);
+  if (TouchesCode) {
+    CodeWriteGeneration.fetch_add(1, std::memory_order_acq_rel);
+  }
   GlobalGuestMemoryEpoch.fetch_add(1, std::memory_order_acq_rel);
   return 0;
 }

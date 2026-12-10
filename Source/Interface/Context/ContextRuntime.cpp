@@ -108,7 +108,6 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
   auto* Thread = Frame->Thread;
   GuestRIP = FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, Config.Is64BitMode, GuestRIP);
   SyscallHandler->PreCompile();
-  auto Lock = GuardSignalDeferringSection<std::shared_lock>(CodeInvalidationMutex, Thread);
   if (!Thread->CurrentFrame->WasmAddressSpace) {
     Thread->CurrentFrame->WasmAddressSpace = &GetWasmAddressSpace();
   }
@@ -147,78 +146,6 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
   }
   const bool Is64BitCode = FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, Config.Is64BitMode);
   const uint64_t CacheKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, GuestRIP);
-  if (auto Cached = Thread->LookupCache->FindWasmBlock(Thread, CacheKey)) {
-    if (!Manager.ResolveFunction(*Cached).has_value()) {
-      ERROR_AND_DIE_FMT("Cached Wasm code handle is not callable");
-    }
-    const auto StepBlock = Runtime->SingleStepBlocks.find(CacheKey);
-    const bool IsCachedSingleStep = StepBlock != Runtime->SingleStepBlocks.end() && StepBlock->second == Cached->Id();
-    if (!SingleStep && !IsCachedSingleStep) {
-      return Cached;
-    }
-    if (SingleStep && IsCachedSingleStep) {
-      return Cached;
-    }
-  }
-
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
-  auto Victims = Runtime->Transport.SelectEvictionSlots();
-  if (!Victims.empty()) {
-    std::sort(Victims.begin(), Victims.end());
-    auto& Lookup = *Thread->LookupCache;
-    // The transport selected whole generations at a quiescent point.
-    // Remove their current aliases before surrendering any table slots.
-    {
-      auto LookupLock = Lookup.AcquireWriteLock();
-      fextl::vector<uint64_t> Addresses;
-      fextl::vector<uint64_t> AffectedPageKeys;
-      for (const uint64_t VictimSlot : Victims) {
-        const auto SlotIt = Runtime->SlotReverseIndex.find(VictimSlot);
-        if (SlotIt == Runtime->SlotReverseIndex.end()) {
-          continue;
-        }
-        for (const uint64_t Address : SlotIt->second.Addresses) {
-          const auto MappingIt = Lookup.Shared->BlockList.find(Address);
-          if (MappingIt == Lookup.Shared->BlockList.end() || !MappingIt->second.WasmHandle) {
-            continue;
-          }
-          const auto CurrentSlot = Manager.ResolveFunction(*MappingIt->second.WasmHandle);
-          if (CurrentSlot && *CurrentSlot == VictimSlot) {
-            Addresses.push_back(Address);
-          }
-        }
-        for (const uint64_t CodePage : SlotIt->second.CodePages) {
-          AffectedPageKeys.push_back(CodePage >> 12);
-        }
-        Runtime->SlotReverseIndex.erase(SlotIt);
-      }
-      std::sort(Addresses.begin(), Addresses.end());
-      Addresses.erase(std::unique(Addresses.begin(), Addresses.end()), Addresses.end());
-      for (const auto Address : Addresses) {
-        Lookup.Shared->Erase(Address, LookupLock);
-        Runtime->SingleStepBlocks.erase(Address);
-      }
-      if (!Addresses.empty() && !AffectedPageKeys.empty()) {
-        std::sort(AffectedPageKeys.begin(), AffectedPageKeys.end());
-        AffectedPageKeys.erase(std::unique(AffectedPageKeys.begin(), AffectedPageKeys.end()), AffectedPageKeys.end());
-        auto& CodePages = Lookup.Shared->CodePages;
-        for (const uint64_t PageKey : AffectedPageKeys) {
-          const auto Page = CodePages.find(PageKey);
-          if (Page == CodePages.end()) {
-            continue;
-          }
-          std::erase_if(Page->second, [&](const auto Address) {
-            return std::binary_search(Addresses.begin(), Addresses.end(), Address);
-          });
-          if (Page->second.empty()) {
-            CodePages.erase(Page);
-          }
-        }
-      }
-    }
-    CPU::RetireWasm64Slots(*Thread->CPUBackend, Victims);
-  }
-#endif
 
   const bool UseSoftwareMTrack =
     !HostFeatures.SupportsCodeByteValidation &&
@@ -227,129 +154,206 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
     Frame->WasmAddressSpace != nullptr &&
     Frame->WasmAddressSpace->PermissionsEnabledFast();
 
-  constexpr uint32_t MaxMTrackCompileAttempts = 8;
+  constexpr uint32_t MaxMTrackCompileAttempts = 32;
   for (uint32_t Attempt = 0; Attempt < MaxMTrackCompileAttempts; ++Attempt) {
-    const uint64_t GenBefore = UseSoftwareMTrack ? Frame->WasmAddressSpace->GetCodeWriteGeneration() : 0;
-
-    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
-    auto Result = CompileCode(Thread, GuestRIP, MaxInst);
-    if (Result.CompiledCode.WasmStatus != CPU::WasmArtifactStatus::Ready) {
-      char Buf[192];
-      const int Len = std::snprintf(
-        Buf, sizeof(Buf),
-        "[fex-compile-fail] stage=CompileWasmBlock rip=0x%llx cs_idx=0x%x is64=%u wasm_status=%u\n",
-        static_cast<unsigned long long>(GuestRIP),
-        static_cast<unsigned>(Frame->State.cs_idx),
-        Is64BitCode ? 1u : 0u,
-        static_cast<unsigned>(Result.CompiledCode.WasmStatus));
-      if (Len > 0) {
-        const size_t Clamped = static_cast<size_t>(Len > 191 ? 191 : Len);
-        const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
-        (void)Ignored;
-      }
-      return std::nullopt;
-    }
-    auto Entry = Result.CompiledCode.WasmEntrypoints.find(GuestRIP);
-    if (Entry == Result.CompiledCode.WasmEntrypoints.end() || !Manager.ResolveFunction(Entry->second)) {
-      char Buf[192];
-      const int Len = std::snprintf(
-        Buf, sizeof(Buf),
-        "[fex-compile-fail] stage=CompileWasmBlock rip=0x%llx cs_idx=0x%x is64=%u reason=missing_entrypoint wasm_status=%u\n",
-        static_cast<unsigned long long>(GuestRIP),
-        static_cast<unsigned>(Frame->State.cs_idx),
-        Is64BitCode ? 1u : 0u,
-        static_cast<unsigned>(Result.CompiledCode.WasmStatus));
-      if (Len > 0) {
-        const size_t Clamped = static_cast<size_t>(Len > 191 ? 191 : Len);
-        const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
-        (void)Ignored;
-      }
-      return std::nullopt;
-    }
-
-    fextl::vector<uint64_t> CodePages;
-    const auto* BlockInfo = Result.NeedsAddGuestCodeRanges ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
-    if (BlockInfo != nullptr) {
-      CodePages.assign(BlockInfo->CodePages.begin(), BlockInfo->CodePages.end());
-    }
-
-    if (UseSoftwareMTrack && !CodePages.empty()) {
-      if (!Frame->WasmAddressSpace->MarkCodePagesAndCheckGeneration(CodePages, GenBefore)) {
-        // A concurrent SMC write or mapping change raced with compilation.
-        // Retire the stale compiled code and retry against the updated bytes.
-        fextl::vector<uint64_t> StaleSlots;
-        fextl::vector<CPU::CodeHandle> StaleHandles;
-        for (const auto& [Address, Handle] : Result.CompiledCode.WasmEntrypoints) {
-          (void)Address;
-          if (const auto Slot = Manager.ResolveFunction(Handle)) {
-            StaleSlots.push_back(*Slot);
-          }
-          StaleHandles.push_back(Handle);
+    fextl::vector<uint64_t> RetryInvalidatePages;
+    {
+      auto Lock = GuardSignalDeferringSection<std::shared_lock>(CodeInvalidationMutex, Thread);
+      if (auto Cached = Thread->LookupCache->FindWasmBlock(Thread, CacheKey)) {
+        if (!Manager.ResolveFunction(*Cached).has_value()) {
+          ERROR_AND_DIE_FMT("Cached Wasm code handle is not callable");
         }
+        const auto StepBlock = Runtime->SingleStepBlocks.find(CacheKey);
+        const bool IsCachedSingleStep = StepBlock != Runtime->SingleStepBlocks.end() && StepBlock->second == Cached->Id();
+        if (!SingleStep && !IsCachedSingleStep) {
+          return Cached;
+        }
+        if (SingleStep && IsCachedSingleStep) {
+          return Cached;
+        }
+      }
+
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
-        std::sort(StaleSlots.begin(), StaleSlots.end());
-        StaleSlots.erase(std::unique(StaleSlots.begin(), StaleSlots.end()), StaleSlots.end());
-        if (!StaleSlots.empty()) {
-          CPU::RetireWasm64Slots(*Thread->CPUBackend, StaleSlots);
+      auto Victims = Runtime->Transport.SelectEvictionSlots();
+      if (!Victims.empty()) {
+        std::sort(Victims.begin(), Victims.end());
+        auto& Lookup = *Thread->LookupCache;
+        // The transport selected whole generations at a quiescent point.
+        // Remove their current aliases before surrendering any table slots.
+        {
+          auto LookupLock = Lookup.AcquireWriteLock();
+          fextl::vector<uint64_t> Addresses;
+          fextl::vector<uint64_t> AffectedPageKeys;
+          for (const uint64_t VictimSlot : Victims) {
+            const auto SlotIt = Runtime->SlotReverseIndex.find(VictimSlot);
+            if (SlotIt == Runtime->SlotReverseIndex.end()) {
+              continue;
+            }
+            for (const uint64_t Address : SlotIt->second.Addresses) {
+              const auto MappingIt = Lookup.Shared->BlockList.find(Address);
+              if (MappingIt == Lookup.Shared->BlockList.end() || !MappingIt->second.WasmHandle) {
+                continue;
+              }
+              const auto CurrentSlot = Manager.ResolveFunction(*MappingIt->second.WasmHandle);
+              if (CurrentSlot && *CurrentSlot == VictimSlot) {
+                Addresses.push_back(Address);
+              }
+            }
+            for (const uint64_t CodePage : SlotIt->second.CodePages) {
+              AffectedPageKeys.push_back(CodePage >> 12);
+            }
+            Runtime->SlotReverseIndex.erase(SlotIt);
+          }
+          std::sort(Addresses.begin(), Addresses.end());
+          Addresses.erase(std::unique(Addresses.begin(), Addresses.end()), Addresses.end());
+          for (const auto Address : Addresses) {
+            Lookup.Shared->Erase(Address, LookupLock);
+            Runtime->SingleStepBlocks.erase(Address);
+          }
+          if (!Addresses.empty() && !AffectedPageKeys.empty()) {
+            std::sort(AffectedPageKeys.begin(), AffectedPageKeys.end());
+            AffectedPageKeys.erase(std::unique(AffectedPageKeys.begin(), AffectedPageKeys.end()), AffectedPageKeys.end());
+            auto& CodePages = Lookup.Shared->CodePages;
+            for (const uint64_t PageKey : AffectedPageKeys) {
+              const auto Page = CodePages.find(PageKey);
+              if (Page == CodePages.end()) {
+                continue;
+              }
+              std::erase_if(Page->second, [&](const auto Address) {
+                return std::binary_search(Addresses.begin(), Addresses.end(), Address);
+              });
+              if (Page->second.empty()) {
+                CodePages.erase(Page);
+              }
+            }
+          }
         }
-#else
-        if (!StaleHandles.empty()) {
-          Manager.DestroyFunctions(StaleHandles);
-          (void)Manager.Flush();
-        }
+        CPU::RetireWasm64Slots(*Thread->CPUBackend, Victims);
+      }
 #endif
-        if (Attempt + 1 < MaxMTrackCompileAttempts) {
-          continue;
+
+      const uint64_t GenBefore = UseSoftwareMTrack ? Frame->WasmAddressSpace->GetCodeWriteGeneration() : 0;
+
+      Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
+      auto Result = CompileCode(Thread, GuestRIP, MaxInst);
+      if (Result.CompiledCode.WasmStatus != CPU::WasmArtifactStatus::Ready) {
+        char Buf[192];
+        const int Len = std::snprintf(
+          Buf, sizeof(Buf),
+          "[fex-compile-fail] stage=CompileWasmBlock rip=0x%llx cs_idx=0x%x is64=%u wasm_status=%u\n",
+          static_cast<unsigned long long>(GuestRIP),
+          static_cast<unsigned>(Frame->State.cs_idx),
+          Is64BitCode ? 1u : 0u,
+          static_cast<unsigned>(Result.CompiledCode.WasmStatus));
+        if (Len > 0) {
+          const size_t Clamped = static_cast<size_t>(Len > 191 ? 191 : Len);
+          const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+          (void)Ignored;
         }
         return std::nullopt;
       }
-    }
+      auto Entry = Result.CompiledCode.WasmEntrypoints.find(GuestRIP);
+      if (Entry == Result.CompiledCode.WasmEntrypoints.end() || !Manager.ResolveFunction(Entry->second)) {
+        char Buf[192];
+        const int Len = std::snprintf(
+          Buf, sizeof(Buf),
+          "[fex-compile-fail] stage=CompileWasmBlock rip=0x%llx cs_idx=0x%x is64=%u reason=missing_entrypoint wasm_status=%u\n",
+          static_cast<unsigned long long>(GuestRIP),
+          static_cast<unsigned>(Frame->State.cs_idx),
+          Is64BitCode ? 1u : 0u,
+          static_cast<unsigned>(Result.CompiledCode.WasmStatus));
+        if (Len > 0) {
+          const size_t Clamped = static_cast<size_t>(Len > 191 ? 191 : Len);
+          const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
+          (void)Ignored;
+        }
+        return std::nullopt;
+      }
 
-    if (BlockInfo != nullptr) {
-      fextl::vector<uint64_t> CacheEntryPoints;
-      CacheEntryPoints.reserve(BlockInfo->EntryPoints.size());
-      for (const uint64_t EntryPoint : BlockInfo->EntryPoints) {
-        CacheEntryPoints.push_back(FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, EntryPoint));
+      fextl::vector<uint64_t> CodePages;
+      const auto* BlockInfo = Result.NeedsAddGuestCodeRanges ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
+      if (BlockInfo != nullptr) {
+        CodePages.assign(BlockInfo->CodePages.begin(), BlockInfo->CodePages.end());
       }
-      for (auto CodePage : BlockInfo->CodePages) {
-        (void)Thread->LookupCache->AddBlockExecutableRange(Thread, CacheEntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
-      }
-    }
-    for (const auto& [Address, Handle] : Result.CompiledCode.WasmEntrypoints) {
-      const auto Slot = Manager.ResolveFunction(Handle);
-      if (!Slot.has_value()) {
-        ERROR_AND_DIE_FMT("Unpublished Wasm code entrypoint");
-      }
-      const uint64_t EntryKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, Address);
-      Thread->LookupCache->AddWasmBlockMapping(Thread, EntryKey, CodePages, Handle);
+
+      if (UseSoftwareMTrack && !CodePages.empty()) {
+        if (!Frame->WasmAddressSpace->MarkCodePagesAndCheckGeneration(CodePages, GenBefore)) {
+          // A concurrent SMC write or mapping change raced with compilation.
+          // Retire the stale compiled code and retry against the updated bytes.
+          fextl::vector<uint64_t> StaleSlots;
+          fextl::vector<CPU::CodeHandle> StaleHandles;
+          for (const auto& [Address, Handle] : Result.CompiledCode.WasmEntrypoints) {
+            (void)Address;
+            if (const auto Slot = Manager.ResolveFunction(Handle)) {
+              StaleSlots.push_back(*Slot);
+            }
+            StaleHandles.push_back(Handle);
+          }
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
-      auto& SlotInfo = Runtime->SlotReverseIndex[*Slot];
-      if (SlotInfo.Addresses.empty() && !CodePages.empty()) {
-        SlotInfo.CodePages.assign(CodePages.begin(), CodePages.end());
-      }
-      SlotInfo.Addresses.push_back(EntryKey);
+          std::sort(StaleSlots.begin(), StaleSlots.end());
+          StaleSlots.erase(std::unique(StaleSlots.begin(), StaleSlots.end()), StaleSlots.end());
+          if (!StaleSlots.empty()) {
+            CPU::RetireWasm64Slots(*Thread->CPUBackend, StaleSlots);
+          }
+#else
+          if (!StaleHandles.empty()) {
+            Manager.DestroyFunctions(StaleHandles);
+            (void)Manager.Flush();
+          }
 #endif
-      if (SingleStep) {
-        Runtime->SingleStepBlocks.insert_or_assign(EntryKey, Handle.Id());
-      } else {
-        Runtime->SingleStepBlocks.erase(EntryKey);
-      }
-    }
-
-    if (UseSoftwareMTrack && !CodePages.empty() &&
-        Frame->WasmAddressSpace->GetCodeWriteGeneration() != GenBefore) {
-      // Close the tiny window between MarkCodePagesAndCheckGeneration and LookupCache publication.
-      if (SyscallHandler != nullptr) {
-        for (const uint64_t CodePage : CodePages) {
-          SyscallHandler->InvalidateGuestCodeRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+          if (Attempt + 1 < MaxMTrackCompileAttempts) {
+            continue;
+          }
+          return std::nullopt;
         }
       }
-      if (Attempt + 1 < MaxMTrackCompileAttempts) {
-        continue;
+
+      if (BlockInfo != nullptr) {
+        fextl::vector<uint64_t> CacheEntryPoints;
+        CacheEntryPoints.reserve(BlockInfo->EntryPoints.size());
+        for (const uint64_t EntryPoint : BlockInfo->EntryPoints) {
+          CacheEntryPoints.push_back(FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, EntryPoint));
+        }
+        for (auto CodePage : BlockInfo->CodePages) {
+          (void)Thread->LookupCache->AddBlockExecutableRange(Thread, CacheEntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+        }
       }
-      return std::nullopt;
+      for (const auto& [Address, Handle] : Result.CompiledCode.WasmEntrypoints) {
+        const auto Slot = Manager.ResolveFunction(Handle);
+        if (!Slot.has_value()) {
+          ERROR_AND_DIE_FMT("Unpublished Wasm code entrypoint");
+        }
+        const uint64_t EntryKey = FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, Address);
+        Thread->LookupCache->AddWasmBlockMapping(Thread, EntryKey, CodePages, Handle);
+#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
+        auto& SlotInfo = Runtime->SlotReverseIndex[*Slot];
+        if (SlotInfo.Addresses.empty() && !CodePages.empty()) {
+          SlotInfo.CodePages.assign(CodePages.begin(), CodePages.end());
+        }
+        SlotInfo.Addresses.push_back(EntryKey);
+#endif
+        if (SingleStep) {
+          Runtime->SingleStepBlocks.insert_or_assign(EntryKey, Handle.Id());
+        } else {
+          Runtime->SingleStepBlocks.erase(EntryKey);
+        }
+      }
+
+      if (UseSoftwareMTrack && !CodePages.empty() &&
+          Frame->WasmAddressSpace->GetCodeWriteGeneration() != GenBefore) {
+        // Defer invalidation until after releasing shared_lock(CodeInvalidationMutex)
+        // so InvalidateGuestCodeRange can take unique_lock without self-deadlocking.
+        RetryInvalidatePages = std::move(CodePages);
+      } else {
+        return Entry->second;
+      }
     }
-    return Entry->second;
+
+    if (!RetryInvalidatePages.empty() && SyscallHandler != nullptr) {
+      for (const uint64_t CodePage : RetryInvalidatePages) {
+        SyscallHandler->InvalidateGuestCodeRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+      }
+    }
   }
   return std::nullopt;
 }

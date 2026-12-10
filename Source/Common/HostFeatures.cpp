@@ -29,13 +29,12 @@ void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures) {
   HostFeatures.SupportsVectorBitMask = true;
 #ifdef ARCHITECTURE_wasm64
   FEX_CONFIG_OPT(SMCChecks, SMCCHECKS);
-  FEX_CONFIG_OPT(MonoHacks, MONOHACKS);
   // Under default CONFIG_SMC_MTRACK, WasmGuestAddressSpace write-protects
   // compiled writable code pages (software MTRACK) so we avoid emitting
   // per-instruction FEXWasmValidateCodeBytes checks. Keep byte validation
-  // enabled when CONFIG_SMC_FULL or Mono backpatcher hacks are requested.
-  HostFeatures.SupportsCodeByteValidation =
-    (SMCChecks() == FEXCore::Config::CONFIG_SMC_FULL) || MonoHacks();
+  // enabled only when CONFIG_SMC_FULL is explicitly requested (Linux builds
+  // never activate ARM64EC MonoDetected backpatcher blocks).
+  HostFeatures.SupportsCodeByteValidation = (SMCChecks() == FEXCore::Config::CONFIG_SMC_FULL);
 #else
   HostFeatures.SupportsCodeByteValidation = true;
 #endif
