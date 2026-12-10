@@ -27,12 +27,7 @@ namespace {
     return *Import;
   }
 
-void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, GuestMemoryFaultEmitter EmitFaultState) {
-  constexpr uint32_t FaultFlagOffset = offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData) +
-                                       offsetof(FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct, FaultToTopAndGeneratedException);
-
-  Context.Function.LocalGet(WasmStateParameter);
-  Require(Context.Function.I32Load8U(FaultFlagOffset), "Wasm64 could not read the guest-memory synchronous-fault flag");
+void EmitMemoryFaultIfOnStack(LoweringContext& Context, bool MaterializeGuestState, GuestMemoryFaultEmitter EmitFaultState) {
   Context.Function.If();
 
   // The helper has already recorded the precise signal, trap, and faulting
@@ -55,6 +50,15 @@ void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, 
   Context.Function.End();
 }
 
+void EmitMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, GuestMemoryFaultEmitter EmitFaultState) {
+  constexpr uint32_t FaultFlagOffset = offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData) +
+                                       offsetof(FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct, FaultToTopAndGeneratedException);
+
+  Context.Function.LocalGet(WasmStateParameter);
+  Require(Context.Function.I32Load8U(FaultFlagOffset), "Wasm64 could not read the guest-memory synchronous-fault flag");
+  EmitMemoryFaultIfOnStack(Context, MaterializeGuestState, EmitFaultState);
+}
+
 } // namespace
 
 void EmitGuestMemoryFaultCheck(LoweringContext& Context, bool MaterializeGuestState, GuestMemoryFaultEmitter EmitFaultState) {
@@ -75,10 +79,14 @@ void EmitGuestMemoryLoad(LoweringContext& Context, IR::OpSize Size, GuestMemoryF
   case 8: Kind = WasmFastMemKind::Load64; break;
   default: Require(false, "Wasm64 unsupported scalar load width {}", Width); break;
   }
-  if (!Context.EmitFastMemCall(Kind, Import)) {
-    Context.Function.I32Const(static_cast<int32_t>(Width));
-    Context.CallImport(Import);
+  if (Context.EmitFastMemCall(Kind, Import)) {
+    // FastMem load helpers return (val: i64, fault: i32) with fault=0 on hits,
+    // avoiding both a frame FaultFlag load and a local spill on every guest load.
+    EmitMemoryFaultIfOnStack(Context, true, EmitFaultState);
+    return;
   }
+  Context.Function.I32Const(static_cast<int32_t>(Width));
+  Context.CallImport(Import);
   Context.Function.LocalSet(WasmMemoryResultLocal);
   EmitMemoryFaultCheck(Context, true, EmitFaultState);
   Context.Function.LocalGet(WasmMemoryResultLocal);
@@ -98,10 +106,12 @@ void EmitGuestMemoryStore(LoweringContext& Context, IR::OpSize Size, GuestMemory
   case 8: Kind = WasmFastMemKind::Store64; break;
   default: Require(false, "Wasm64 unsupported scalar store width {}", Width); break;
   }
-  if (!Context.EmitFastMemCall(Kind, Import)) {
-    Context.Function.I32Const(static_cast<int32_t>(Width));
-    Context.CallImport(Import);
+  if (Context.EmitFastMemCall(Kind, Import)) {
+    EmitMemoryFaultIfOnStack(Context, true, EmitFaultState);
+    return;
   }
+  Context.Function.I32Const(static_cast<int32_t>(Width));
+  Context.CallImport(Import);
   EmitMemoryFaultCheck(Context, true, EmitFaultState);
 }
 
@@ -120,10 +130,12 @@ void EmitGuestMemoryVectorLoad(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryLoadVector, "guest vector load");
 
   Context.Function.LocalGet(WasmStateParameter);
-  if (Width != 16 || !Context.EmitFastMemCall(WasmFastMemKind::Load128, Import)) {
-    Context.Function.I32Const(static_cast<int32_t>(Width));
-    Context.CallImport(Import);
+  if (Width == 16 && Context.EmitFastMemCall(WasmFastMemKind::Load128, Import)) {
+    EmitMemoryFaultIfOnStack(Context, true, {});
+    return;
   }
+  Context.Function.I32Const(static_cast<int32_t>(Width));
+  Context.CallImport(Import);
   Context.Function.LocalSet(WasmMemoryVectorLocal);
   EmitGuestMemoryFaultCheck(Context);
   Context.Function.LocalGet(WasmMemoryVectorLocal);
@@ -141,10 +153,12 @@ void EmitGuestMemoryVectorStore(LoweringContext& Context, IR::OpSize Size) {
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryStoreVector, "guest vector store");
 
   Context.Function.LocalGet(WasmStateParameter);
-  if (Width != 16 || !Context.EmitFastMemCall(WasmFastMemKind::Store128, Import)) {
-    Context.Function.I32Const(static_cast<int32_t>(Width));
-    Context.CallImport(Import);
+  if (Width == 16 && Context.EmitFastMemCall(WasmFastMemKind::Store128, Import)) {
+    EmitMemoryFaultIfOnStack(Context, true, {});
+    return;
   }
+  Context.Function.I32Const(static_cast<int32_t>(Width));
+  Context.CallImport(Import);
   EmitGuestMemoryFaultCheck(Context);
 }
 

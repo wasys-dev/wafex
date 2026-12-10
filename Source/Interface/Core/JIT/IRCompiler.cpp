@@ -1091,14 +1091,19 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Require(Fn.BrIf(Depth), Msg);
   };
 
+  constexpr uint32_t FaultFlagOffset = offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData) +
+                                       offsetof(FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct, FaultToTopAndGeneratedException);
+
   // All fast-path pointers are published only while WasmGuestMemoryJitReadScope
   // holds this thread's reader stripe on GlobalGuestMemoryRWLock, so no writer
   // can mutate mappings, Flat32 tables, or dirty/SMC page state concurrently.
   // Neither loads nor stores need per-access atomics or LOCK XADD here.
   if (Is32BitFlat) {
     if (IsLoad) {
-      // (param 0: i64 addr, param 1: i64 frame) -> (result i64 | v128)
-      CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}, {ValType}};
+      // (param 0: i64 addr, param 1: i64 frame) -> (result i64|v128 val, i32 fault)
+      CodeEmitter::FunctionType Type {
+        {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
+        {ValType, CodeEmitter::ValType::I32}};
       CodeEmitter::FunctionEmitter Fn {
         {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
         {CodeEmitter::ValType::I64}};
@@ -1153,6 +1158,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
       case 8: Require(Fn.I64Load(0, 0), "Wasm64 Flat32 load64"); break;
       case 16: Require(Fn.V128Load(0, 0), "Wasm64 Flat32 load128"); break;
       }
+      Fn.I32Const(0);
       Fn.Return();
 
       Fn.End(); // miss
@@ -1161,14 +1167,16 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
       Fn.LocalGet(Frame);
       Fn.I32Const(static_cast<int32_t>(Width));
       Fn.Call(FallbackLocalImport);
+      Fn.LocalGet(Frame);
+      Require(Fn.I32Load8U(FaultFlagOffset), "Wasm64 Flat32 load could not read fault flag");
       Fn.Return();
 
       const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
       return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
     }
 
-    // Flat32 Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame) -> (result void)
-    CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64}, {}};
+    // Flat32 Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame) -> (result i32 fault)
+    CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64}, {CodeEmitter::ValType::I32}};
     CodeEmitter::FunctionEmitter Fn {
       {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64},
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
@@ -1259,6 +1267,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     case 8: Require(Fn.I64Store(0, 0), "Wasm64 Flat32 store64"); break;
     case 16: Require(Fn.V128Store(0, 0), "Wasm64 Flat32 store128"); break;
     }
+    Fn.I32Const(0);
     Fn.Return();
 
     Fn.End(); // miss
@@ -1268,6 +1277,8 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.LocalGet(Frame);
     Fn.I32Const(static_cast<int32_t>(Width));
     Fn.Call(FallbackLocalImport);
+    Fn.LocalGet(Frame);
+    Require(Fn.I32Load8U(FaultFlagOffset), "Wasm64 Flat32 store could not read fault flag");
     Fn.Return();
 
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
@@ -1298,8 +1309,10 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   };
 
   if (IsLoad) {
-    // (param 0: i64 addr, param 1: i64 frame) -> (result i64 | v128)
-    CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}, {ValType}};
+    // (param 0: i64 addr, param 1: i64 frame) -> (result i64|v128 val, i32 fault)
+    CodeEmitter::FunctionType Type {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
+      {ValType, CodeEmitter::ValType::I32}};
     CodeEmitter::FunctionEmitter Fn {
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
@@ -1391,6 +1404,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     case 8: Require(Fn.I64Load(0, 0), "Wasm64 FastMem load64"); break;
     case 16: Require(Fn.V128Load(0, 0), "Wasm64 FastMem load128"); break;
     }
+    Fn.I32Const(0);
     Fn.Return();
 
     Fn.End(); // miss
@@ -1399,14 +1413,16 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.LocalGet(Frame);
     Fn.I32Const(static_cast<int32_t>(Width));
     Fn.Call(FallbackLocalImport);
+    Fn.LocalGet(Frame);
+    Require(Fn.I32Load8U(FaultFlagOffset), "Wasm64 FastMem load could not read fault flag");
     Fn.Return();
 
     const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
     return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
   }
 
-  // 64-bit PageCache Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame) -> (result void)
-  CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64}, {}};
+  // 64-bit PageCache Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame) -> (result i32 fault)
+  CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64}, {CodeEmitter::ValType::I32}};
   CodeEmitter::FunctionEmitter Fn {
     {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64},
     {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
@@ -1499,6 +1515,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   case 8: Require(Fn.I64Store(0, 0), "Wasm64 FastMem store64"); break;
   case 16: Require(Fn.V128Store(0, 0), "Wasm64 FastMem store128"); break;
   }
+  Fn.I32Const(0);
   Fn.Return();
 
   Fn.End(); // miss
@@ -1508,6 +1525,8 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   Fn.LocalGet(Frame);
   Fn.I32Const(static_cast<int32_t>(Width));
   Fn.Call(FallbackLocalImport);
+  Fn.LocalGet(Frame);
+  Require(Fn.I32Load8U(FaultFlagOffset), "Wasm64 FastMem store could not read fault flag");
   Fn.Return();
 
   const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
