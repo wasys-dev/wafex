@@ -840,15 +840,23 @@ struct WasmMemoryPageCache {
     }
     Sync(CurrentEpoch, AddressSpaceIdentity);
     const uint64_t GuestPage = Address - PageOffset;
+    auto PromoteToMainTable = [&](const WasmMemoryPageCacheEntry& Hit) noexcept {
+      auto& Slot = Entries[Index(GuestPage)];
+      if (Slot.GuestPage != GuestPage || Slot.EntryEpoch != static_cast<uint32_t>(LocalEpoch)) {
+        Slot = Hit;
+      }
+    };
     if (__builtin_expect(LastEntry0.GuestPage == GuestPage &&
                          (LastEntry0.Perms & RequiredPerm) == RequiredPerm, 1)) {
       ++MicroTlbHits;
+      PromoteToMainTable(LastEntry0);
       return LastEntry0.HostPage + PageOffset;
     }
     if (LastEntry1.GuestPage == GuestPage &&
         (LastEntry1.Perms & RequiredPerm) == RequiredPerm) {
       ++MicroTlbHits;
       std::swap(LastEntry0, LastEntry1);
+      PromoteToMainTable(LastEntry0);
       return LastEntry0.HostPage + PageOffset;
     }
     if (LastEntry2.GuestPage == GuestPage &&
@@ -858,6 +866,7 @@ struct WasmMemoryPageCache {
       LastEntry2 = LastEntry1;
       LastEntry1 = LastEntry0;
       LastEntry0 = Hit;
+      PromoteToMainTable(LastEntry0);
       return LastEntry0.HostPage + PageOffset;
     }
     const auto& Entry = Entries[Index(GuestPage)];

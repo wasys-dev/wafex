@@ -617,11 +617,14 @@ namespace {
               Frame->Pointers.DispatcherLoopTop = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.ReaderStripes[StripeIdx].Readers);
               Frame->Pointers.ExitFunctionLinker = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.WriterState);
             }
-            const bool EnableFlat32 = !ProcessIs64Bit || !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true);
-            if (EnableFlat32) {
-              auto* ReadPages = Frame->WasmAddressSpace->GetOrCreateFlatReadPages();
-              auto* WritePages = Frame->WasmAddressSpace->GetOrCreateFlatWritePages();
-              auto* DirtyFlags = Frame->WasmAddressSpace->GetOrCreateFlatDirtyFlags();
+            const bool WantFlat32 = !ProcessIs64Bit || !FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true);
+            if (WantFlat32 || Frame->WasmAddressSpace->GetFlatReadPagesFast() != nullptr) {
+              auto* ReadPages = WantFlat32 ? Frame->WasmAddressSpace->GetOrCreateFlatReadPages()
+                                           : Frame->WasmAddressSpace->GetFlatReadPagesFast();
+              auto* WritePages = WantFlat32 ? Frame->WasmAddressSpace->GetOrCreateFlatWritePages()
+                                            : Frame->WasmAddressSpace->GetFlatWritePagesFast();
+              auto* DirtyFlags = WantFlat32 ? Frame->WasmAddressSpace->GetOrCreateFlatDirtyFlags()
+                                            : Frame->WasmAddressSpace->GetFlatDirtyFlagsFast();
               Frame->Pointers.ThreadStopHandlerSpillSRA = reinterpret_cast<uint64_t>(ReadPages);
               Frame->Pointers.ThreadDispatchSyscallHandler = reinterpret_cast<uint64_t>(WritePages);
               Frame->Pointers.DispatcherLoopTop = reinterpret_cast<uint64_t>(DirtyFlags);
@@ -1108,6 +1111,21 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
   }
 
   const bool ProcessIs64Bit = ActiveTailDispatch.ProcessIs64Bit;
+  const bool TargetIs64BitCS = !ProcessIs64Bit || FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true);
+  // Keep inline TailCache CS expectations and Flat32 pointers synchronized across
+  // WoW64 CS=0x33 <-> CS=0x23 transitions so we don't fall out to C++ for the
+  // rest of the 4096-block dispatch slice.
+  if (__builtin_expect(static_cast<uint64_t>(Frame->State.cs_idx) != Frame->Pointers.DispatcherLoopTopFillSRA, 0)) {
+    if (!TargetIs64BitCS && Frame->Pointers.ThreadStopHandlerSpillSRA == 0 &&
+        Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->PermissionsEnabledFast()) {
+      // Return once to the outer dispatcher so Flat32 tables are lazily allocated
+      // outside WasmGuestMemoryJitReadScope.
+      return 0;
+    }
+    Frame->Pointers.DispatcherLoopTopFillSRA = static_cast<uint64_t>(Frame->State.cs_idx);
+    Frame->Pointers.ThreadPauseHandlerSpillSRA =
+      (ProcessIs64Bit && !TargetIs64BitCS) ? FEX::HLE::FEXWasmCompat32CacheTag : 0ULL;
+  }
   const uint64_t RIP = FEX::HLE::FEXWasmNormalizeCodeSegmentRIP(Frame, ProcessIs64Bit, Frame->State.rip);
   // Tag WoW64 compat32 (CS=0x23) keys with bit 63 so blocks can use the tail
   // cache without aliasing 64-bit blocks at identical low-4GB RIPs.

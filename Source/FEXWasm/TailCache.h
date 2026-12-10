@@ -62,16 +62,24 @@ struct WasmTailCache {
       Sync(CurrentEpoch);
       return 0;
     }
+    const uint32_t EntryEpoch = static_cast<uint32_t>(CurrentEpoch);
+    auto PromoteToMainTable = [&](const WasmTailCacheEntry& Hit) noexcept {
+      auto& Slot = Entries[Index(GuestRIP)];
+      if (Slot.GuestRIP != GuestRIP || Slot.Epoch != EntryEpoch) {
+        Slot = Hit;
+      }
+    };
     if (__builtin_expect(LastEntry0.GuestRIP == GuestRIP && LastEntry0.Slot != 0, 1)) {
       ++FastHits;
+      PromoteToMainTable(LastEntry0);
       return LastEntry0.Slot;
     }
     if (LastEntry1.GuestRIP == GuestRIP && LastEntry1.Slot != 0) {
       ++FastHits;
       std::swap(LastEntry0, LastEntry1);
+      PromoteToMainTable(LastEntry0);
       return LastEntry0.Slot;
     }
-    const uint32_t EntryEpoch = static_cast<uint32_t>(CurrentEpoch);
     const auto& Entry = Entries[Index(GuestRIP)];
     if (EntryEpoch != 0 && Entry.Epoch == EntryEpoch && Entry.GuestRIP == GuestRIP && Entry.Slot != 0) {
       LastEntry1 = LastEntry0;
