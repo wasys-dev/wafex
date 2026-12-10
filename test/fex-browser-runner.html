@@ -511,6 +511,7 @@ function setupDisplayBridge(
   const seenWindowHandles = new Set();
   const audioPlayer =
     typeof createWebAudioPlayer === "function" ? createWebAudioPlayer() : null;
+  let finalizeAudioStatus = () => {};
   const resumeAudioOnGesture = (event) => {
     if (event.isTrusted) void audioPlayer.resume?.();
   };
@@ -535,7 +536,14 @@ function setupDisplayBridge(
         audioDiag.lastOpenError = st.lastOpenError;
       }
     };
+    let audioPcmStatusTimer = null;
+    let audioPcmStatusRendered = false;
+    let audioStatusClosed = false;
     const updateAudioStatus = () => {
+      if (audioPcmStatusTimer !== null) {
+        clearTimeout(audioPcmStatusTimer);
+        audioPcmStatusTimer = null;
+      }
       const s = audioPlayer.getStats();
       let text = `audio=${s.backend} streams=${s.streams} chunks=${s.chunksReceived} frames=${s.framesEnqueued} rms=${s.peakRms.toFixed(3)}`;
       if (audioDiag.openCalls > 0 || audioDiag.openFail > 0) {
@@ -545,7 +553,30 @@ function setupDisplayBridge(
         const errTok = String(audioDiag.lastError || audioDiag.lastOpenError).replace(/\s+/g, "_");
         text += ` err=${errTok}`;
       }
-      audioStatus.textContent = text;
+      if (audioStatus.textContent !== text) {
+        audioStatus.textContent = text;
+      }
+    };
+    const updateAudioStatusForPcm = () => {
+      if (audioStatusClosed) return;
+      if (!audioPcmStatusRendered) {
+        audioPcmStatusRendered = true;
+        updateAudioStatus();
+        return;
+      }
+      if (audioPcmStatusTimer !== null) return;
+      // The audio worklet can deliver many PCM messages per second. Render a
+      // fresh PCM status at most once per 150 ms while retaining the latest
+      // player counters. PCM enqueue itself remains synchronous above.
+      audioPcmStatusTimer = setTimeout(() => {
+        audioPcmStatusTimer = null;
+        if (!audioStatusClosed) updateAudioStatus();
+      }, 150);
+    };
+    finalizeAudioStatus = () => {
+      if (audioStatusClosed) return;
+      updateAudioStatus();
+      audioStatusClosed = true;
     };
     globalThis.__fexAudioStats = () => ({
       ...audioPlayer.getStats(),
@@ -562,7 +593,7 @@ function setupDisplayBridge(
           channels: msg.channels,
           samples: new Float32Array(msg.samples),
         });
-        updateAudioStatus();
+        updateAudioStatusForPcm();
       } else if (msg.type === "audio_pause") {
         audioPlayer.setPaused(msg.handle, msg.paused);
         updateAudioStatus();
@@ -804,6 +835,7 @@ function setupDisplayBridge(
       seenWindowHandles.clear();
     }
     if (final && audioPlayer) {
+      finalizeAudioStatus();
       window.removeEventListener("pointerdown", resumeAudioOnGesture);
       window.removeEventListener("keydown", resumeAudioOnGesture);
       try {
