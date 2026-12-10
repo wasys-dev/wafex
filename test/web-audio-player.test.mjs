@@ -1108,6 +1108,112 @@ test("WebAudioPlayer tracks queuedFrames, underruns, and resets queued state on 
   assert.ok(proc.posted.some((p) => p.type === "stats" && p.queuedFrames === 0 && p.underruns === 1));
 });
 
+test("FexPcmWorkletProcessor batches empty quantum remainder and preserves pause/resume accounting", () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
+  const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);
+  assert.ok(m, "WORKLET_PROCESSOR_SOURCE should exist");
+
+  let Ctor = null;
+  class BaseProc {
+    constructor() {
+      this.posted = [];
+      this.port = { onmessage: null, postMessage: (msg) => this.posted.push(msg) };
+    }
+  }
+  new Function("AudioWorkletProcessor", "registerProcessor", `${m[1]}; return FexPcmWorkletProcessor;`)(
+    BaseProc,
+    (_name, ctor) => { Ctor = ctor; },
+  );
+
+  const hadSampleRate = Object.hasOwn(globalThis, "sampleRate");
+  const previousSampleRate = globalThis.sampleRate;
+  globalThis.sampleRate = 48000;
+  try {
+    const proc = new Ctor();
+    const makeOutput = (frames, extra = false) => {
+      const left = new Float32Array(frames).fill(9);
+      const right = new Float32Array(frames).fill(9);
+      const channels = [left, right];
+      if (extra) channels.push(new Float32Array(frames).fill(7));
+      return { channels, left, right };
+    };
+
+    // Silence before the first PCM chunk is not an underrun and is not counted
+    // as rendered PCM. The unused third channel retains the existing behavior.
+    const preStart = makeOutput(3, true);
+    proc.process([], [preStart.channels]);
+    assert.deepEqual(Array.from(preStart.left), [0, 0, 0]);
+    assert.deepEqual(Array.from(preStart.right), [0, 0, 0]);
+    assert.deepEqual(Array.from(preStart.channels[2]), [7, 7, 7]);
+    assert.equal(proc.renderedFrames, 0);
+    assert.equal(proc.underruns, 0);
+    assert.equal(proc.underrunFrames, 0);
+
+    // A partial quantum renders its two PCM frames and batches the remaining
+    // silence into the same underrun-frame total as per-frame processing.
+    proc.port.onmessage({ data: {
+      type: "pcm", handle: 1, sampleRate: 48000, channels: 1,
+      samples: new Float32Array([0.25, 0.5]),
+    } });
+    const partial = makeOutput(5, true);
+    proc.process([], [partial.channels]);
+    assert.deepEqual(Array.from(partial.left), [0.25, 0.5, 0, 0, 0]);
+    assert.deepEqual(Array.from(partial.right), [0.25, 0.5, 0, 0, 0]);
+    assert.deepEqual(Array.from(partial.channels[2]), [7, 7, 7, 7, 7]);
+    assert.equal(proc.queuedFrames, 0);
+    assert.equal(proc.renderedFrames, 2);
+    assert.equal(proc.nonSilentFrames, 2);
+    assert.equal(proc.underruns, 1);
+    assert.equal(proc.underrunFrames, 3);
+
+    // Paused queued data suppresses underrun accounting. New chunks for that
+    // handle remain queued until resume, then render in order before silence.
+    proc.port.onmessage({ data: {
+      type: "pcm", handle: 7, sampleRate: 48000, channels: 1,
+      samples: new Float32Array([0.75, 1]),
+    } });
+    proc.port.onmessage({ data: { type: "pause", handle: 7, paused: true } });
+    const held = makeOutput(3);
+    proc.process([], [held.channels]);
+    assert.deepEqual(Array.from(held.left), [0, 0, 0]);
+    assert.equal(proc.queuedFrames, 2);
+    assert.equal(proc.underruns, 1);
+    assert.equal(proc.underrunFrames, 3);
+
+    proc.port.onmessage({ data: {
+      type: "pcm", handle: 7, sampleRate: 48000, channels: 1,
+      samples: new Float32Array([0.625]),
+    } });
+    proc.port.onmessage({ data: { type: "pause", handle: 7, paused: false } });
+    const resumed = makeOutput(4);
+    proc.process([], [resumed.channels]);
+    assert.deepEqual(Array.from(resumed.left), [0.75, 1, 0.625, 0]);
+    assert.deepEqual(Array.from(resumed.right), [0.75, 1, 0.625, 0]);
+    assert.equal(proc.queuedFrames, 0);
+    assert.equal(proc.renderedFrames, 5);
+    assert.equal(proc.underruns, 2);
+    assert.equal(proc.underrunFrames, 4);
+
+    // Periodic stats still publish on the sixteenth active process call.
+    proc.posted.length = 0;
+    for (let i = 0; i < 12; i += 1) {
+      const empty = makeOutput(1);
+      proc.process([], [empty.channels]);
+      assert.equal(empty.left[0], 0);
+      assert.equal(empty.right[0], 0);
+    }
+    assert.equal(proc.processCalls, 16);
+    assert.equal(proc.posted.length, 1);
+    assert.equal(proc.posted[0].queuedFrames, 0);
+    assert.equal(proc.posted[0].renderedFrames, 5);
+    assert.equal(proc.posted[0].underruns, 2);
+    assert.equal(proc.posted[0].underrunFrames, 16);
+  } finally {
+    if (hadSampleRate) globalThis.sampleRate = previousSampleRate;
+    else delete globalThis.sampleRate;
+  }
+});
+
 test("FexPcmWorkletProcessor isolates clear(handle) per stream and WebAudioPlayer guards NaN RMS + single-clear close", () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-audio/WebAudioPlayer.js"), "utf8");
   const m = src.match(/const WORKLET_PROCESSOR_SOURCE = `([\s\S]*?)`;/);

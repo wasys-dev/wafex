@@ -334,6 +334,22 @@ class FexPcmWorkletProcessor extends AudioWorkletProcessor {
     const out0 = out[0];
     const out1 = chCount >= 2 ? out[1] : null;
     for (let f = 0; f < frameCount; f += 1) {
+      if (this.queueHead >= this.queue.length) {
+        // An empty queue stays empty for the rest of this quantum. Fill the
+        // silence in bulk and account for the same underrun transition/frame
+        // count as the per-frame path.
+        if (out0) out0.fill(0, f);
+        if (out1) out1.fill(0, f);
+        const missingFrames = frameCount - f;
+        if (this.hasReceivedPcm && this.pausedQueues.size === 0) {
+          if (!this.inUnderrun) {
+            this.inUnderrun = true;
+            this.underruns += 1;
+          }
+          this.underrunFrames += missingFrames;
+        }
+        break;
+      }
       let sampleL = 0;
       let sampleR = 0;
       let hasPcm = false;
