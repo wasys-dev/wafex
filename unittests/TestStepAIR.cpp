@@ -447,6 +447,97 @@ void TestCompat32AddressSizeBlock() {
   assert(CountPattern(Res.FunctionBody, {0xa7, 0xad}) >= 2); // UXTW i32.wrap_i64 + i64.extend_i32_u
 }
 
+void TestRepMovsMaterializesDirectionFlag() {
+  SyntheticIR Builder;
+  Builder.InitHeader();
+
+  auto SetReg = [&](FEXCore::IR::OrderedNodeWrapper Wrap, FEXCore::IR::RegClass Class, uint8_t Reg) {
+    auto* Node = Builder.GetNode(Wrap);
+    Node->Reg = FEXCore::IR::PhysicalRegister(Class, Reg).Raw;
+  };
+
+  FEXCore::IR::IROp_CodeBlock* B0 = nullptr;
+  auto B0W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B0);
+  FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+  auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &Begin0);
+  Begin0->EntryPoint = true;
+  Begin0->GuestEntryOffset = 0;
+
+  FEXCore::IR::IROp_LoadRegister* Dst = nullptr;
+  auto DstW = Builder.AppendOp(FEXCore::IR::IROps::OP_LOADREGISTER, FEXCore::IR::OpSize::i32Bit, 0, &Dst);
+  Dst->Reg = FEXCore::X86State::REG_RDI;
+  Dst->Class = FEXCore::IR::RegClass::GPR;
+  SetReg(DstW, FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RDI);
+
+  FEXCore::IR::IROp_LoadRegister* Src = nullptr;
+  auto SrcW = Builder.AppendOp(FEXCore::IR::IROps::OP_LOADREGISTER, FEXCore::IR::OpSize::i32Bit, 0, &Src);
+  Src->Reg = FEXCore::X86State::REG_RSI;
+  Src->Class = FEXCore::IR::RegClass::GPR;
+  SetReg(SrcW, FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RSI);
+
+  FEXCore::IR::IROp_LoadRegister* Len = nullptr;
+  auto LenW = Builder.AppendOp(FEXCore::IR::IROps::OP_LOADREGISTER, FEXCore::IR::OpSize::i32Bit, 0, &Len);
+  Len->Reg = FEXCore::X86State::REG_RCX;
+  Len->Class = FEXCore::IR::RegClass::GPR;
+  SetReg(LenW, FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RCX);
+
+  FEXCore::IR::IROp_InlineConstant* Dir = nullptr;
+  auto DirW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, 0, &Dir);
+  Dir->Constant = static_cast<uint64_t>(-1LL);
+
+  FEXCore::IR::IROp_MemCpy* Copy = nullptr;
+  auto CopyW = Builder.AppendOp(FEXCore::IR::IROps::OP_MEMCPY, FEXCore::IR::OpSize::i32Bit, 4, &Copy);
+  Copy->IsAtomic = false;
+  Copy->Size = FEXCore::IR::OpSize::i32Bit;
+  Copy->Dest = DstW;
+  Copy->Src = SrcW;
+  Copy->Length = LenW;
+  Copy->Direction = DirW;
+  Copy->OutDstAddress = FEXCore::IR::OrderedNodeWrapper::WrapOffset(
+    FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RDI).Raw);
+  Copy->OutSrcAddress = FEXCore::IR::OrderedNodeWrapper::WrapOffset(
+    FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RSI).Raw);
+
+  FEXCore::IR::IROp_InlineEntrypointOffset* NextRIP = nullptr;
+  auto NextRIPW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET, FEXCore::IR::OpSize::i32Bit, 0, &NextRIP);
+  NextRIP->Offset = 0x2;
+
+  FEXCore::IR::IROp_ExitFunction* Exit0 = nullptr;
+  auto Exit0W = Builder.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, 1, &Exit0);
+  Exit0->NewRIP = NextRIPW;
+  Exit0->Hint = FEXCore::IR::BranchHint::None;
+
+  FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+  auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+  End0->BlockHeader = B0W;
+
+  Builder.LinkNext(Begin0W, DstW);
+  Builder.LinkNext(DstW, SrcW);
+  Builder.LinkNext(SrcW, LenW);
+  Builder.LinkNext(LenW, DirW);
+  Builder.LinkNext(DirW, CopyW);
+  Builder.LinkNext(CopyW, NextRIPW);
+  Builder.LinkNext(NextRIPW, Exit0W);
+  Builder.LinkNext(Exit0W, End0W);
+  Builder.LinkBlock(B0W, End0W);
+
+  FEXCore::CPU::WasmSystemImports Imports;
+  Imports.MemoryLoad = 20;
+  Imports.MemoryStore = 30;
+
+  const auto Res = FEXCore::CPU::CompileWasm64IR(
+    Builder.View(1, B0W), 0x2112efb4ULL, false, std::nullopt, Imports, FEXCore::IR::OpSize::i32Bit);
+
+  // i32.store8 align=0 offset=State.flags[RFLAG_DF_RAW_LOC] must appear in
+  // the REP MOVS preemption/fault progress emitter so STD survives preemption.
+  const uint32_t DFOffset = static_cast<uint32_t>(
+    offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC]));
+  std::vector<uint8_t> StoreDF = {0x3a, 0x00};
+  auto EncOff = EncodeULEB128(DFOffset);
+  StoreDF.insert(StoreDF.end(), EncOff.begin(), EncOff.end());
+  assert(CountPattern(Res.FunctionBody, StoreDF) >= 1);
+}
+
 } // namespace
 
 int main(int Argc, char** Argv) {
@@ -460,6 +551,7 @@ int main(int Argc, char** Argv) {
   TestSingleExitBudgetSingleLoadAndShortCircuit();
   TestMultiExitSharedTailExit(Argc >= 2 ? Argv[1] : nullptr);
   TestCompat32AddressSizeBlock();
+  TestRepMovsMaterializesDirectionFlag();
   std::puts("TestStepAIR: all pass");
   return 0;
 }
