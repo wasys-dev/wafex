@@ -72,6 +72,23 @@ namespace {
     Function.End();
   }
 
+  void EmitStoreDirectionFlagFromStride(CodeEmitter::FunctionEmitter& Function) {
+    // STD/CLD stay in the frontend register cache across REP instructions, so
+    // `std; rep movs; cld` may never have flushed DF=-1 to Frame->State before
+    // a cooperative preemption or fault exit at the REP instruction RIP.
+    // Materialize the active DF byte (+1 or -1) from WasmArithmeticResultLocal
+    // so resuming at CurrentGuestRIP continues in the same direction.
+    constexpr uint32_t DFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC]);
+    Function.LocalGet(WasmStateParameter);
+    Function.I32Const(1);
+    Function.I32Const(0xFF);
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Const(0);
+    Function.I64GtS();
+    Function.Select();
+    Require(Function.I32Store8(DFOffset), "Wasm64 could not store pending REP direction flag");
+  }
+
   template<bool HasPrefix>
   void EmitRepStosProgress(LoweringContext& Context) {
     auto& Function = Context.Function;
@@ -90,6 +107,7 @@ namespace {
       Function.I64Sub();
     }
     Require(Function.I64Store(DestinationOffset), "Wasm64 could not store the pending REP STOS destination");
+    EmitStoreDirectionFlagFromStride(Function);
   }
 
   void EmitRepMovsProgress(LoweringContext& Context) {
@@ -124,6 +142,7 @@ namespace {
       NormalizeIntegerTop(Function, Context.GuestAddressSize);
       Require(Function.I64Store(GPROffset + Register * sizeof(uint64_t)), "Wasm64 could not store a pending REP MOVS offset");
     }
+    EmitStoreDirectionFlagFromStride(Function);
   }
 
   void EmitRepAddress32(LoweringContext& Context, uint32_t OffsetLocal, IR::OrderedNodeWrapper Prefix) {
@@ -160,6 +179,7 @@ namespace {
     if constexpr (IsMovs) {
       StorePending(FEXCore::X86State::REG_RSI, WasmScratchLocal1);
     }
+    EmitStoreDirectionFlagFromStride(Function);
   }
 
   void EmitBulkStrideCountCheck(CodeEmitter::FunctionEmitter& Function, uint32_t CountLocal) {
