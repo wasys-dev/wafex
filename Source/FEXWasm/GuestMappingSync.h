@@ -3,6 +3,7 @@
 
 #include <FEXCore/Utils/CompilerDefs.h>
 
+#include <atomic>
 #include <cstdint>
 #include <ctime>
 #include <vector>
@@ -36,30 +37,41 @@ namespace Detail {
 // refresh also satisfies a small-only request at the same tuple; the reverse
 // is never true. Identity, snapshot, and VFS sequence changes invalidate it.
 struct SharedMappingRefreshCompletedTuple final {
-  std::uint64_t AddressSpaceIdentity {};
-  std::uint64_t SnapshotSeq {};
-  std::uint64_t VfsWriteSeq {};
-  bool FullRefreshCompleted {};
+  std::atomic<std::uint64_t> AddressSpaceIdentity {0};
+  std::atomic<std::uint64_t> SnapshotSeq {0};
+  std::atomic<std::uint64_t> VfsWriteSeq {0};
+  std::atomic<bool> FullRefreshCompleted {false};
+  // Writers already hold SharedRefreshDedupMutex. The VFS sequence alone
+  // cannot identify a publication: different address spaces can share it.
+  std::atomic<std::uint64_t> Publication {0};
 
   [[nodiscard]] bool Matches(std::uint64_t Identity, std::uint64_t Snapshot,
                              std::uint64_t Seq, bool SmallOnly) const noexcept {
-    return Seq != 0 && AddressSpaceIdentity == Identity && SnapshotSeq == Snapshot &&
-           VfsWriteSeq == Seq && (SmallOnly || FullRefreshCompleted);
+    const auto Before = Publication.load(std::memory_order_acquire);
+    if (!Seq || (Before & 1)) {
+      return false;
+    }
+    const bool Hit = AddressSpaceIdentity.load(std::memory_order_relaxed) == Identity &&
+                     SnapshotSeq.load(std::memory_order_relaxed) == Snapshot &&
+                     VfsWriteSeq.load(std::memory_order_relaxed) == Seq &&
+                     (SmallOnly || FullRefreshCompleted.load(std::memory_order_relaxed));
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    return Hit && Publication.load(std::memory_order_relaxed) == Before;
   }
 
   void Record(std::uint64_t Identity, std::uint64_t Snapshot, std::uint64_t Seq,
               bool FullRefresh) noexcept {
-    if (Seq == 0) {
+    if (!Seq || Matches(Identity, Snapshot, Seq, !FullRefresh)) {
       return;
     }
-    if (AddressSpaceIdentity != Identity || SnapshotSeq != Snapshot || VfsWriteSeq != Seq) {
-      AddressSpaceIdentity = Identity;
-      SnapshotSeq = Snapshot;
-      VfsWriteSeq = Seq;
-      FullRefreshCompleted = FullRefresh;
-    } else if (FullRefresh) {
-      FullRefreshCompleted = true;
-    }
+    const auto Version = Publication.load(std::memory_order_relaxed);
+    Publication.store(Version + 1, std::memory_order_relaxed);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    AddressSpaceIdentity.store(Identity, std::memory_order_relaxed);
+    SnapshotSeq.store(Snapshot, std::memory_order_relaxed);
+    VfsWriteSeq.store(Seq, std::memory_order_relaxed);
+    FullRefreshCompleted.store(FullRefresh, std::memory_order_relaxed);
+    Publication.store(Version + 2, std::memory_order_release);
   }
 };
 } // namespace Detail
