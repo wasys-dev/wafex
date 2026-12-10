@@ -426,11 +426,13 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   // before emitting ExitFunction. CallReturnAddress and CallReturnBlock only seed native shadow-call
   // stack optimizations; the Wasm dispatcher follows NewRIP from the materialized guest frame.
   // Evaluate and store NewRIP before materializing guest registers or branching to SharedTailExit.
+  // Also keep NewRIP in WasmScratchLocal1 so EmitTailExitSequence avoids reloading State.rip.
   Function.LocalGet(WasmStateParameter);
   EmitValue(Function, IR, Exit->NewRIP, GuestEntry);
   if (!Exit->NewRIP.IsImmediate() && IR.GetOp<IR::IROp_Header>(Exit->NewRIP)->Size == IR::OpSize::i32Bit) {
     NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
   }
+  Function.LocalTee(WasmScratchLocal1);
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
   if (SharedTailExitDepth != 0) {
     const auto Depth = Function.CurrentControlDepth();

@@ -15,10 +15,12 @@ static_assert((WasmTailCacheSize & (WasmTailCacheSize - 1)) == 0,
 
 struct WasmTailCacheEntry {
   uint64_t GuestRIP {};
-  uint64_t Slot {};
+  uint32_t Slot {};
   uint32_t Epoch {};
-  uint32_t Pad {};
 };
+static_assert(sizeof(WasmTailCacheEntry) == 16, "WasmTailCacheEntry must be 16 bytes for shift-indexed inline probe");
+static_assert(offsetof(WasmTailCacheEntry, Slot) == 8 && offsetof(WasmTailCacheEntry, Epoch) == 12,
+              "Slot and Epoch must be packed in the upper 64-bit word");
 
 inline std::atomic<uint64_t> GlobalWasmTailCacheEpoch {1};
 
@@ -96,8 +98,8 @@ struct WasmTailCache {
     }
     Sync(EpochAfter);
     const uint32_t EntryEpoch = static_cast<uint32_t>(EpochAfter);
-    if (Slot != 0 && EntryEpoch != 0) {
-      const WasmTailCacheEntry Entry {GuestRIP, Slot, EntryEpoch, 0};
+    if (Slot != 0 && Slot <= UINT32_MAX && EntryEpoch != 0) {
+      const WasmTailCacheEntry Entry {GuestRIP, static_cast<uint32_t>(Slot), EntryEpoch};
       Entries[Index(GuestRIP)] = Entry;
       if (LastEntry0.GuestRIP != GuestRIP) {
         LastEntry1 = LastEntry0;

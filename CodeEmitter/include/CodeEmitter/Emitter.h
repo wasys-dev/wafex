@@ -1174,6 +1174,15 @@ public:
     Body.EmitULEB128(Depth);
     return true;
   }
+  bool BrIf(uint32_t Depth) {
+    if (Depth > ControlDepth) {
+      return false;
+    }
+    ResetPeepholeTrackers();
+    Body.Emit8(Wasm::BrIf);
+    Body.EmitULEB128(Depth);
+    return true;
+  }
   bool BrTable(std::span<const uint32_t> Depths, uint32_t DefaultDepth) {
     if (Depths.size() > std::numeric_limits<uint32_t>::max() || DefaultDepth > ControlDepth) {
       return false;

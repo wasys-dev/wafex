@@ -195,9 +195,7 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_PE_LOC;
 
   auto BranchIfMiss = [](CodeEmitter::FunctionEmitter& Fn, uint32_t Depth, const char* Msg) {
-    Fn.If();
-    Require(Fn.Br(Depth + 1), Msg);
-    Fn.End();
+    Require(Fn.BrIf(Depth), Msg);
   };
 
   auto EmitPackExt80Return = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t SigLocal, uint32_t SeLocal) {
@@ -1090,9 +1088,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   constexpr uint32_t FlatDirtyFlagsPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop);
 
   auto BranchIfMiss = [](CodeEmitter::FunctionEmitter& Fn, uint32_t Depth, const char* Msg) {
-    Fn.If();
-    Require(Fn.Br(Depth + 1), Msg);
-    Fn.End();
+    Require(Fn.BrIf(Depth), Msg);
   };
 
   // All fast-path pointers are published only while WasmGuestMemoryJitReadScope
@@ -1550,63 +1546,54 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     Function.I32Eqz();
     Function.If();
 
-    // Inline WasmTailCache probe:
+    // Inline WasmTailCache probe (WasmScratchLocal1 already holds NewRIP from Op_ExitFunction):
     //   WasmScratchLocal0 = TailCachePtr (Pointers.L2Pointer), then Slot on hit
-    //   WasmScratchLocal1 = GlobalTailEpochPtr, then CacheKey
-    //   WasmScratchLocal2 = EntryPtr
+    //   WasmScratchLocal1 = NewRIP -> CacheKey
+    //   WasmScratchLocal2 = GlobalTailEpochPtr -> EntryPtr
     Require(Function.Block(), "Wasm64 could not open TailCache miss block");
     constexpr uint32_t TailCachePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.L2Pointer);
     constexpr uint32_t GlobalTailEpochPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.MonoBackpatcherWrite);
     constexpr uint32_t CompatTagOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadPauseHandlerSpillSRA);
     constexpr uint32_t ExpectedCsIdxOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopFillSRA);
     constexpr uint32_t CsIdxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.cs_idx);
-    constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load(TailCachePtrOffset), "Wasm64 could not load TailCache pointer at tail exit");
     Function.LocalTee(WasmScratchLocal0);
     Function.I64Eqz();
-    Function.I32Eqz();
+    Require(Function.BrIf(0), "Wasm64 could not branch on null TailCache pointer");
 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I32Load16U(CsIdxOffset), "Wasm64 could not load cs_idx at tail exit");
     Function.LocalGet(WasmStateParameter);
     Require(Function.I32Load(ExpectedCsIdxOffset), "Wasm64 could not load expected cs_idx at tail exit");
-    Function.I32Eq();
-    Function.I32And();
+    Function.I32Ne();
+    Require(Function.BrIf(0), "Wasm64 could not branch on cs_idx mismatch");
 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
-    Function.LocalTee(WasmScratchLocal1);
+    Function.LocalTee(WasmScratchLocal2);
     Function.I64Eqz();
-    Function.I32Eqz();
-    Function.I32And();
-
-    Function.I32Eqz();
-    Function.If();
-    Require(Function.Br(1), "Wasm64 could not branch on TailCache precondition miss");
-    Function.End();
+    Require(Function.BrIf(0), "Wasm64 could not branch on null global TailCache epoch pointer");
 
     // Check *(u64*)(TailCachePtr + LocalEpoch) == *(u64*)GlobalTailEpochPtr
     Function.LocalGet(WasmScratchLocal0);
     Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load TailCache LocalEpoch");
     Function.LocalTee(WasmForeignGenerationLocal);
-    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalGet(WasmScratchLocal2);
     Require(Function.I64Load(0), "Wasm64 could not load global TailCache epoch");
     Function.I64Ne();
-    Function.If();
-    Require(Function.Br(1), "Wasm64 could not branch on TailCache epoch mismatch");
-    Function.End();
+    Require(Function.BrIf(0), "Wasm64 could not branch on TailCache epoch mismatch");
 
-    // CacheKey = State.rip | Compat32Tag
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load(RipOffset), "Wasm64 could not load RIP at tail exit");
+    // CacheKey = NewRIP | Compat32Tag
+    Function.LocalGet(WasmScratchLocal1);
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load(CompatTagOffset), "Wasm64 could not load compat32 tag at tail exit");
     Function.I64Or();
     Function.LocalTee(WasmScratchLocal1);
 
     // Mixed = CacheKey ^ (CacheKey >> 12) ^ (CacheKey >> 24) ^ (CacheKey >> 52)
+    // EntryPtr = TailCachePtr + offsetof(Entries) + ((Mixed & (Size - 1)) << 4)
     Function.LocalGet(WasmScratchLocal1);
     Function.I64Const(12);
     Function.I64ShrU();
@@ -1621,37 +1608,39 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     Function.I64Xor();
     Function.I64Const(static_cast<int64_t>(WasmTailCacheSize - 1));
     Function.I64And();
-    Function.I64Const(static_cast<int64_t>(sizeof(WasmTailCacheEntry)));
-    Function.I64Mul();
+    Function.I64Const(4);
+    Function.I64Shl();
     Function.LocalGet(WasmScratchLocal0);
     Function.I64Add();
     Function.I64Const(static_cast<int64_t>(offsetof(WasmTailCache, Entries)));
     Function.I64Add();
     Function.LocalTee(WasmScratchLocal2);
 
-    // Check Entry.Epoch == (u32)LocalEpoch && Entry.GuestRIP == CacheKey && Entry.Slot != 0
-    Require(Function.I32Load(offsetof(WasmTailCacheEntry, Epoch)), "Wasm64 could not load TailCache entry epoch");
-    Function.LocalGet(WasmForeignGenerationLocal);
-    Function.I32WrapI64();
-    Function.I32Eq();
-
-    Function.LocalGet(WasmScratchLocal2);
+    // Check Entry.GuestRIP == CacheKey
     Require(Function.I64Load(offsetof(WasmTailCacheEntry, GuestRIP)), "Wasm64 could not load TailCache entry GuestRIP");
     Function.LocalGet(WasmScratchLocal1);
-    Function.I64Eq();
-    Function.I32And();
+    Function.I64Ne();
+    Require(Function.BrIf(0), "Wasm64 could not branch on TailCache GuestRIP miss");
 
+    // Single 64-bit load of packed {u32 Slot (lo), u32 Epoch (hi)}:
+    // Check Epoch == (u32)LocalEpoch && Slot != 0.
     Function.LocalGet(WasmScratchLocal2);
-    Require(Function.I64Load(offsetof(WasmTailCacheEntry, Slot)), "Wasm64 could not load TailCache entry Slot");
+    Require(Function.I64Load(offsetof(WasmTailCacheEntry, Slot)), "Wasm64 could not load TailCache packed Slot/Epoch");
+    Function.LocalTee(WasmScratchLocal0);
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.I32WrapI64();
+    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.I32WrapI64();
+    Function.I32Ne();
+    Require(Function.BrIf(0), "Wasm64 could not branch on TailCache entry epoch miss");
+
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(static_cast<int64_t>(UINT64_C(0xFFFFFFFF)));
+    Function.I64And();
     Function.LocalTee(WasmScratchLocal0);
     Function.I64Eqz();
-    Function.I32Eqz();
-    Function.I32And();
-
-    Function.I32Eqz();
-    Function.If();
-    Require(Function.Br(1), "Wasm64 could not branch on TailCache entry miss");
-    Function.End();
+    Require(Function.BrIf(0), "Wasm64 could not branch on TailCache null slot");
 
     // HIT: decrement CooperativeDispatchBudget and return_call_indirect directly to Slot.
     Function.LocalGet(WasmStateParameter);
@@ -2105,7 +2094,164 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   WasmFastMemTracker FastMem;
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals)};
 
-  EmitRestoreGuestRegisters(Function, UsedRegisters);
+  // Prune dead prologue loads for single-entry functions: any register or flag
+  // unconditionally defined in the entry block before any read and before any
+  // instruction that can fault, branch, or access memory/context does not need
+  // to be loaded from Frame->State at block entry.
+  GuestRegisterMask RestoreRegisters = UsedRegisters;
+  if (GuestEntries.size() == 1) {
+    GuestRegisterMask SeenRead {0u, false, false, false, 0u};
+    GuestRegisterMask DefBeforeUse {0u, false, false, false, 0u};
+    auto IsPurePrologueOp = [](IR::IROps Op) noexcept -> bool {
+      switch (Op) {
+      case IR::IROps::OP_CONSTANT:
+      case IR::IROps::OP_INLINECONSTANT:
+      case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+      case IR::IROps::OP_ENTRYPOINTOFFSET:
+      case IR::IROps::OP_ADD:
+      case IR::IROps::OP_SUB:
+      case IR::IROps::OP_ADDWITHFLAGS:
+      case IR::IROps::OP_SUBWITHFLAGS:
+      case IR::IROps::OP_ADDNZCV:
+      case IR::IROps::OP_SUBNZCV:
+      case IR::IROps::OP_ADDSHIFT:
+      case IR::IROps::OP_SUBSHIFT:
+      case IR::IROps::OP_AND:
+      case IR::IROps::OP_OR:
+      case IR::IROps::OP_XOR:
+      case IR::IROps::OP_ANDN:
+      case IR::IROps::OP_ANDWITHFLAGS:
+      case IR::IROps::OP_TESTNZ:
+      case IR::IROps::OP_TESTZ:
+      case IR::IROps::OP_LSHL:
+      case IR::IROps::OP_LSHR:
+      case IR::IROps::OP_ASHR:
+      case IR::IROps::OP_ROR:
+      case IR::IROps::OP_NEG:
+      case IR::IROps::OP_NOT:
+      case IR::IROps::OP_MUL:
+      case IR::IROps::OP_UMUL:
+      case IR::IROps::OP_BFE:
+      case IR::IROps::OP_SBFE:
+      case IR::IROps::OP_BFI:
+      case IR::IROps::OP_SELECT:
+      case IR::IROps::OP_NZCVSELECT:
+      case IR::IROps::OP_LOADREGISTER:
+      case IR::IROps::OP_STOREREGISTER:
+      case IR::IROps::OP_LOADPF:
+      case IR::IROps::OP_STOREPF:
+      case IR::IROps::OP_LOADAF:
+      case IR::IROps::OP_STOREAF:
+      case IR::IROps::OP_LOADNZCV:
+      case IR::IROps::OP_STORENZCV:
+      case IR::IROps::OP_ADC:
+      case IR::IROps::OP_SBB:
+      case IR::IROps::OP_ADCZERO:
+      case IR::IROps::OP_ADCWITHFLAGS:
+      case IR::IROps::OP_SBBWITHFLAGS:
+      case IR::IROps::OP_ADCZEROWITHFLAGS:
+      case IR::IROps::OP_ADCNZCV:
+      case IR::IROps::OP_SBBNZCV:
+      case IR::IROps::OP_SHIFTFLAGS:
+      case IR::IROps::OP_ROTATEFLAGS:
+      case IR::IROps::OP_RMWHANDLE:
+        return true;
+      default:
+        return false;
+      }
+    };
+    auto MarkDefIfUnread = [&](IR::PhysicalRegister Reg) {
+      if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < GuestGPRCount) {
+        const uint32_t Bit = 1u << Reg.Reg;
+        if ((SeenRead.GPRMask & Bit) == 0) {
+          DefBeforeUse.GPRMask |= Bit;
+        }
+      } else if (Reg.AsRegClass() == IR::RegClass::FPRFixed && Reg.Reg < XMMRegisterCount) {
+        const uint32_t Bit = 1u << Reg.Reg;
+        if ((SeenRead.XMMMask & Bit) == 0) {
+          DefBeforeUse.XMMMask |= Bit;
+        }
+      }
+    };
+    for (auto [CodeNode, IROp] : IR.GetCode(Blocks[EntryBlockIndex].Node)) {
+      if (!IsPurePrologueOp(IROp->Op)) {
+        break;
+      }
+      // First mark all inputs read by this op.
+      const uint8_t NumArgs = IR::GetRAArgs(IROp->Op);
+      for (uint8_t ArgIdx = 0; ArgIdx < NumArgs; ++ArgIdx) {
+        const auto Arg = IROp->Args[ArgIdx];
+        if (Arg.IsInvalid()) continue;
+        if (Arg.IsImmediate()) {
+          MarkPhysicalRegisterInto(SeenRead, IR::PhysicalRegister(Arg));
+        } else {
+          const auto* ArgHeader = IR.GetOp<IR::IROp_Header>(Arg);
+          if (ArgHeader->Op != IR::IROps::OP_INLINECONSTANT && ArgHeader->Op != IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+            MarkPhysicalRegisterInto(SeenRead, IR::PhysicalRegister(IR.GetNode(Arg)));
+          }
+        }
+      }
+      switch (IROp->Op) {
+      case IR::IROps::OP_LOADREGISTER: {
+        const auto* Op = IR.GetOp<IR::IROp_LoadRegister>(CodeNode);
+        if (Op->Class == IR::RegClass::GPR && Op->Reg < GuestGPRCount) {
+          SeenRead.GPRMask |= (1u << Op->Reg);
+        } else if ((Op->Class == IR::RegClass::FPR || Op->Class == IR::RegClass::FPRFixed) && Op->Reg < XMMRegisterCount) {
+          SeenRead.XMMMask |= (1u << Op->Reg);
+        }
+        break;
+      }
+      case IR::IROps::OP_LOADPF: SeenRead.PF = true; break;
+      case IR::IROps::OP_LOADAF: SeenRead.AF = true; break;
+      case IR::IROps::OP_LOADNZCV:
+      case IR::IROps::OP_SELECT:
+      case IR::IROps::OP_NZCVSELECT:
+      case IR::IROps::OP_ADC:
+      case IR::IROps::OP_SBB:
+      case IR::IROps::OP_ADCZERO:
+      case IR::IROps::OP_ADCWITHFLAGS:
+      case IR::IROps::OP_SBBWITHFLAGS:
+      case IR::IROps::OP_ADCZEROWITHFLAGS:
+      case IR::IROps::OP_ADCNZCV:
+      case IR::IROps::OP_SBBNZCV:
+      case IR::IROps::OP_SHIFTFLAGS:
+      case IR::IROps::OP_ROTATEFLAGS:
+        SeenRead.NZCV = true;
+        break;
+      default: break;
+      }
+      // Then mark unconditional definitions that have not yet been read.
+      if (IR::GetHasDest(IROp->Op) || IROp->Op == IR::IROps::OP_STOREREGISTER) {
+        MarkDefIfUnread(IR::PhysicalRegister(CodeNode));
+      }
+      switch (IROp->Op) {
+      case IR::IROps::OP_STOREPF:
+        if (!SeenRead.PF) DefBeforeUse.PF = true;
+        break;
+      case IR::IROps::OP_STOREAF:
+        if (!SeenRead.AF) DefBeforeUse.AF = true;
+        break;
+      case IR::IROps::OP_STORENZCV:
+      case IR::IROps::OP_ADDWITHFLAGS:
+      case IR::IROps::OP_SUBWITHFLAGS:
+      case IR::IROps::OP_ADDNZCV:
+      case IR::IROps::OP_SUBNZCV:
+      case IR::IROps::OP_ANDWITHFLAGS:
+      case IR::IROps::OP_TESTNZ:
+      case IR::IROps::OP_TESTZ:
+        if (!SeenRead.NZCV) DefBeforeUse.NZCV = true;
+        break;
+      default: break;
+      }
+    }
+    RestoreRegisters.GPRMask &= ~DefBeforeUse.GPRMask;
+    RestoreRegisters.XMMMask &= ~DefBeforeUse.XMMMask;
+    if (DefBeforeUse.PF) RestoreRegisters.PF = false;
+    if (DefBeforeUse.AF) RestoreRegisters.AF = false;
+    if (DefBeforeUse.NZCV) RestoreRegisters.NZCV = false;
+  }
+
+  EmitRestoreGuestRegisters(Function, RestoreRegisters);
 
   if (GuestEntries.size() == 1) {
     Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
