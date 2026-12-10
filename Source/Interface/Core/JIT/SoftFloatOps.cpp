@@ -36,19 +36,23 @@ namespace {
     RequireSoftFloatBinaryImport(Context.SystemImports);
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
 
-    // The helper consumes and updates the materialized CPUStateFrame, including
-    // x87 exception state. Save its result before restoring guest register locals.
-    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
-    EmitPublishGuestRIP(Context.Function);
-    EmitBeginForeignCall(Context.Function);
+    const uint32_t Import = *Context.SystemImports->SoftFloatBinary;
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Operation));
     EmitVectorValue(Context.Function, Context.IR, Op->X80Src1, Context.GuestEntry);
     EmitVectorValue(Context.Function, Context.IR, Op->X80Src2, Context.GuestEntry);
-    Context.CallImport(*Context.SystemImports->SoftFloatBinary);
-    Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishPureForeignCall(Context.Function);
-    Context.Function.LocalGet(WasmSystemVectorLocal);
+
+    std::optional<WasmFastMemKind> FastKind;
+    switch (Operation) {
+    case WasmSoftFloatBinary::Add: FastKind = WasmFastMemKind::F80Add; break;
+    case WasmSoftFloatBinary::Subtract: FastKind = WasmFastMemKind::F80Sub; break;
+    case WasmSoftFloatBinary::Multiply: FastKind = WasmFastMemKind::F80Mul; break;
+    case WasmSoftFloatBinary::Divide: FastKind = WasmFastMemKind::F80Div; break;
+    default: break;
+    }
+    if (!FastKind || !Context.EmitFastMemCall(*FastKind, Import)) {
+      Context.CallImport(Import);
+    }
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Name));
   }
 
@@ -62,24 +66,28 @@ namespace {
                              : Context.IR.GetOp<IR::IROp_F80CVTTo>(CodeNode)->X80Src;
 
     WasmSoftFloatConversion Conversion;
+    WasmFastMemKind FastKind;
     switch (SourceSize) {
-    case IR::OpSize::i32Bit: Conversion = IsFLD ? WasmSoftFloatConversion::FLDFromFloat32 : WasmSoftFloatConversion::FromFloat32; break;
-    case IR::OpSize::i64Bit: Conversion = IsFLD ? WasmSoftFloatConversion::FLDFromFloat64 : WasmSoftFloatConversion::FromFloat64; break;
+    case IR::OpSize::i32Bit:
+      Conversion = IsFLD ? WasmSoftFloatConversion::FLDFromFloat32 : WasmSoftFloatConversion::FromFloat32;
+      FastKind = WasmFastMemKind::F80FromF32;
+      break;
+    case IR::OpSize::i64Bit:
+      Conversion = IsFLD ? WasmSoftFloatConversion::FLDFromFloat64 : WasmSoftFloatConversion::FromFloat64;
+      FastKind = WasmFastMemKind::F80FromF64;
+      break;
     default:
       Require(false, "Wasm64 {} supports only f32/f64 sources (got {} bits)", Operation, static_cast<uint8_t>(SourceSize) * 8);
       return;
     }
 
-    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
-    EmitPublishGuestRIP(Context.Function);
-    EmitBeginForeignCall(Context.Function);
+    const uint32_t Import = *Context.SystemImports->SoftFloatConvert;
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Conversion));
     EmitFPRValue(Context.Function, Context.IR, Source);
-    Context.CallImport(*Context.SystemImports->SoftFloatConvert);
-    Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishPureForeignCall(Context.Function);
-    Context.Function.LocalGet(WasmSystemVectorLocal);
+    if (!Context.EmitFastMemCall(FastKind, Import)) {
+      Context.CallImport(Import);
+    }
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Operation));
   }
 
@@ -89,24 +97,28 @@ namespace {
     const auto* Op = Context.IR.GetOp<IR::IROp_F80CVT>(CodeNode);
 
     WasmSoftFloatConversion Conversion;
+    WasmFastMemKind FastKind;
     switch (IROp->Size) {
-    case IR::OpSize::i32Bit: Conversion = WasmSoftFloatConversion::ToFloat32; break;
-    case IR::OpSize::i64Bit: Conversion = WasmSoftFloatConversion::ToFloat64; break;
+    case IR::OpSize::i32Bit:
+      Conversion = WasmSoftFloatConversion::ToFloat32;
+      FastKind = WasmFastMemKind::F80ToF32;
+      break;
+    case IR::OpSize::i64Bit:
+      Conversion = WasmSoftFloatConversion::ToFloat64;
+      FastKind = WasmFastMemKind::F80ToF64;
+      break;
     default:
       Require(false, "Wasm64 {} supports only f32/f64 destinations (got {} bits)", Operation, static_cast<uint8_t>(IROp->Size) * 8);
       return;
     }
 
-    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
-    EmitPublishGuestRIP(Context.Function);
-    EmitBeginForeignCall(Context.Function);
+    const uint32_t Import = *Context.SystemImports->SoftFloatConvert;
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Conversion));
     EmitFPRValue(Context.Function, Context.IR, Op->X80Src);
-    Context.CallImport(*Context.SystemImports->SoftFloatConvert);
-    Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishPureForeignCall(Context.Function);
-    Context.Function.LocalGet(WasmSystemVectorLocal);
+    if (!Context.EmitFastMemCall(FastKind, Import)) {
+      Context.CallImport(Import);
+    }
     Context.Function.LocalSet(FPRDestinationLocal(CodeNode, Operation));
   }
 } // namespace

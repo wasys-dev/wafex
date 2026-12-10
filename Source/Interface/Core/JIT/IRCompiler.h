@@ -37,6 +37,15 @@ enum class WasmFastMemKind : uint8_t {
   Store32,
   Store64,
   Store128,
+  F80FromF32,
+  F80FromF64,
+  F80ToF32,
+  F80ToF64,
+  F80Add,
+  F80Sub,
+  F80Mul,
+  F80Div,
+  F80Cmp,
   Count,
 };
 

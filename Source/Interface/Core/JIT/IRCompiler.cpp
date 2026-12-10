@@ -184,7 +184,900 @@ bool FastMemIsLoad(WasmFastMemKind Kind) {
   return static_cast<uint8_t>(Kind) <= static_cast<uint8_t>(WasmFastMemKind::Load128);
 }
 
+bool IsFastX87Kind(WasmFastMemKind Kind) {
+  return static_cast<uint8_t>(Kind) >= static_cast<uint8_t>(WasmFastMemKind::F80FromF32);
+}
+
+WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t FallbackLocalImport) {
+  constexpr std::array<uint8_t, 16> Zero16 {};
+  constexpr uint32_t FCWOffset = offsetof(FEXCore::Core::CpuStateFrame, State.FCW);
+  constexpr uint32_t PEFlagOffset =
+    offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_PE_LOC;
+
+  auto BranchIfMiss = [](CodeEmitter::FunctionEmitter& Fn, uint32_t Depth, const char* Msg) {
+    Fn.If();
+    Require(Fn.Br(Depth + 1), Msg);
+    Fn.End();
+  };
+
+  auto EmitPackExt80Return = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t SigLocal, uint32_t SeLocal) {
+    Fn.V128Const(Zero16);
+    Fn.LocalGet(SigLocal);
+    Require(Fn.I64x2ReplaceLane(0), "Wasm64 x87 fast helper could not pack significand");
+    Fn.LocalGet(SeLocal);
+    Require(Fn.I64x2ReplaceLane(1), "Wasm64 x87 fast helper could not pack sign/exponent");
+    Fn.Return();
+  };
+
+  auto EmitPackScalar64Return = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t BitsLocal) {
+    Fn.V128Const(Zero16);
+    Fn.LocalGet(BitsLocal);
+    Require(Fn.I64x2ReplaceLane(0), "Wasm64 x87 fast helper could not pack scalar bits");
+    Fn.Return();
+  };
+
+  if (Kind == WasmFastMemKind::F80FromF32) {
+    // (param 0: i64 frame, param 1: i32 op, param 2: v128 val) -> (result v128)
+    CodeEmitter::FunctionType Type {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::V128}};
+    CodeEmitter::FunctionEmitter Fn {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+       CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    constexpr uint32_t Frame = 0, Op = 1, Val = 2;
+    constexpr uint32_t Bits = 3, Exp = 4, Mant = 5;
+    constexpr uint32_t Sig = 6, Se = 7;
+
+    Require(Fn.Block(), "Wasm64 F80FromF32 miss block");
+    Fn.LocalGet(Val);
+    Require(Fn.I32x4ExtractLane(0), "Wasm64 F80FromF32 extract lane 0");
+    Fn.LocalTee(Bits);
+    Fn.I32Const(23);
+    Fn.I32ShrU();
+    Fn.I32Const(0xFF);
+    Fn.I32And();
+    Fn.LocalSet(Exp);
+
+    Fn.LocalGet(Bits);
+    Fn.I32Const(0x7FFFFF);
+    Fn.I32And();
+    Fn.LocalSet(Mant);
+
+    Fn.LocalGet(Exp);
+    Fn.I32Eqz();
+    Fn.If();
+      Fn.LocalGet(Mant);
+      Fn.I32Eqz();
+      Fn.I32Eqz();
+      BranchIfMiss(Fn, 1, "Wasm64 F80FromF32 denormal fallback");
+      Fn.I64Const(0);
+      Fn.LocalSet(Sig);
+      Fn.LocalGet(Bits);
+      Fn.I32Const(31);
+      Fn.I32ShrU();
+      Fn.I32Const(15);
+      Fn.I32Shl();
+      Fn.I64ExtendI32U();
+      Fn.LocalSet(Se);
+      EmitPackExt80Return(Fn, Sig, Se);
+    Fn.End();
+
+    Fn.LocalGet(Exp);
+    Fn.I32Const(0xFF);
+    Fn.I32Eq();
+    BranchIfMiss(Fn, 0, "Wasm64 F80FromF32 inf/nan fallback");
+
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+    Fn.LocalGet(Mant);
+    Fn.I64ExtendI32U();
+    Fn.I64Const(40);
+    Fn.I64Shl();
+    Fn.I64Or();
+    Fn.LocalSet(Sig);
+
+    Fn.LocalGet(Bits);
+    Fn.I32Const(31);
+    Fn.I32ShrU();
+    Fn.I32Const(15);
+    Fn.I32Shl();
+    Fn.LocalGet(Exp);
+    Fn.I32Const(16256);
+    Fn.I32Add();
+    Fn.I32Or();
+    Fn.I64ExtendI32U();
+    Fn.LocalSet(Se);
+    EmitPackExt80Return(Fn, Sig, Se);
+
+    Fn.End(); // miss
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(Op);
+    Fn.LocalGet(Val);
+    Fn.Call(FallbackLocalImport);
+    Fn.Return();
+    const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+  }
+
+  if (Kind == WasmFastMemKind::F80FromF64) {
+    // (param 0: i64 frame, param 1: i32 op, param 2: v128 val) -> (result v128)
+    CodeEmitter::FunctionType Type {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::V128}};
+    CodeEmitter::FunctionEmitter Fn {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+       CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    constexpr uint32_t Frame = 0, Op = 1, Val = 2;
+    constexpr uint32_t Bits = 3, Exp = 4, Mant = 5, Sig = 6, Se = 7;
+
+    Require(Fn.Block(), "Wasm64 F80FromF64 miss block");
+    Fn.LocalGet(Val);
+    Require(Fn.I64x2ExtractLane(0), "Wasm64 F80FromF64 extract lane 0");
+    Fn.LocalTee(Bits);
+    Fn.I64Const(52);
+    Fn.I64ShrU();
+    Fn.I64Const(0x7FF);
+    Fn.I64And();
+    Fn.LocalSet(Exp);
+
+    Fn.LocalGet(Bits);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000FFFFFFFFFFFFF)));
+    Fn.I64And();
+    Fn.LocalSet(Mant);
+
+    Fn.LocalGet(Exp);
+    Fn.I64Eqz();
+    Fn.If();
+      Fn.LocalGet(Mant);
+      Fn.I64Eqz();
+      Fn.I32Eqz();
+      BranchIfMiss(Fn, 1, "Wasm64 F80FromF64 denormal fallback");
+      Fn.I64Const(0);
+      Fn.LocalSet(Sig);
+      Fn.LocalGet(Bits);
+      Fn.I64Const(63);
+      Fn.I64ShrU();
+      Fn.I64Const(15);
+      Fn.I64Shl();
+      Fn.LocalSet(Se);
+      EmitPackExt80Return(Fn, Sig, Se);
+    Fn.End();
+
+    Fn.LocalGet(Exp);
+    Fn.I64Const(0x7FF);
+    Fn.I64Eq();
+    BranchIfMiss(Fn, 0, "Wasm64 F80FromF64 inf/nan fallback");
+
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+    Fn.LocalGet(Mant);
+    Fn.I64Const(11);
+    Fn.I64Shl();
+    Fn.I64Or();
+    Fn.LocalSet(Sig);
+
+    Fn.LocalGet(Bits);
+    Fn.I64Const(63);
+    Fn.I64ShrU();
+    Fn.I64Const(15);
+    Fn.I64Shl();
+    Fn.LocalGet(Exp);
+    Fn.I64Const(15360);
+    Fn.I64Add();
+    Fn.I64Or();
+    Fn.LocalSet(Se);
+    EmitPackExt80Return(Fn, Sig, Se);
+
+    Fn.End(); // miss
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(Op);
+    Fn.LocalGet(Val);
+    Fn.Call(FallbackLocalImport);
+    Fn.Return();
+    const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+  }
+
+  if (Kind == WasmFastMemKind::F80ToF64) {
+    // (param 0: i64 frame, param 1: i32 op, param 2: v128 val) -> (result v128)
+    CodeEmitter::FunctionType Type {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::V128}};
+    CodeEmitter::FunctionEmitter Fn {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    constexpr uint32_t Frame = 0, Op = 1, Val = 2;
+    constexpr uint32_t Sig = 3, Se = 4, Exp = 5, Bits = 6;
+
+    Require(Fn.Block(), "Wasm64 F80ToF64 miss block");
+    Fn.LocalGet(Val);
+    Require(Fn.I64x2ExtractLane(0), "Wasm64 F80ToF64 extract sig");
+    Fn.LocalSet(Sig);
+    Fn.LocalGet(Val);
+    Require(Fn.I64x2ExtractLane(1), "Wasm64 F80ToF64 extract se");
+    Fn.I64Const(0xFFFF);
+    Fn.I64And();
+    Fn.LocalTee(Se);
+    Fn.I64Const(0x7FFF);
+    Fn.I64And();
+    Fn.LocalTee(Exp);
+    Fn.I64Eqz();
+    Fn.If();
+      Fn.LocalGet(Sig);
+      Fn.I64Eqz();
+      Fn.I32Eqz();
+      BranchIfMiss(Fn, 1, "Wasm64 F80ToF64 denormal fallback");
+      Fn.LocalGet(Se);
+      Fn.I64Const(15);
+      Fn.I64ShrU();
+      Fn.I64Const(63);
+      Fn.I64Shl();
+      Fn.LocalSet(Bits);
+      EmitPackScalar64Return(Fn, Bits);
+    Fn.End();
+
+    // Exact 53-bit normal in f64 range: (Sig & 0x80000000000007FF) == 0x8000000000000000 && Exp in [15361, 17406]
+    Fn.LocalGet(Sig);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x80000000000007FF)));
+    Fn.I64And();
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+    Fn.I64Ne();
+
+    Fn.LocalGet(Exp);
+    Fn.I64Const(15361);
+    Fn.I64Sub();
+    Fn.I64Const(2045);
+    Fn.I64GtU();
+    Fn.I32Or();
+    BranchIfMiss(Fn, 0, "Wasm64 F80ToF64 slow fallback");
+
+    Fn.LocalGet(Se);
+    Fn.I64Const(15);
+    Fn.I64ShrU();
+    Fn.I64Const(63);
+    Fn.I64Shl();
+    Fn.LocalGet(Exp);
+    Fn.I64Const(15360);
+    Fn.I64Sub();
+    Fn.I64Const(52);
+    Fn.I64Shl();
+    Fn.I64Or();
+    Fn.LocalGet(Sig);
+    Fn.I64Const(11);
+    Fn.I64ShrU();
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000FFFFFFFFFFFFF)));
+    Fn.I64And();
+    Fn.I64Or();
+    Fn.LocalSet(Bits);
+    EmitPackScalar64Return(Fn, Bits);
+
+    Fn.End(); // miss
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(Op);
+    Fn.LocalGet(Val);
+    Fn.Call(FallbackLocalImport);
+    Fn.Return();
+    const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+  }
+
+  if (Kind == WasmFastMemKind::F80ToF32) {
+    // (param 0: i64 frame, param 1: i32 op, param 2: v128 val) -> (result v128)
+    CodeEmitter::FunctionType Type {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::V128}};
+    CodeEmitter::FunctionEmitter Fn {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    constexpr uint32_t Frame = 0, Op = 1, Val = 2;
+    constexpr uint32_t Sig = 3, Se = 4, Exp = 5, Bits = 6;
+
+    Require(Fn.Block(), "Wasm64 F80ToF32 miss block");
+    Fn.LocalGet(Val);
+    Require(Fn.I64x2ExtractLane(0), "Wasm64 F80ToF32 extract sig");
+    Fn.LocalSet(Sig);
+    Fn.LocalGet(Val);
+    Require(Fn.I64x2ExtractLane(1), "Wasm64 F80ToF32 extract se");
+    Fn.I64Const(0xFFFF);
+    Fn.I64And();
+    Fn.LocalTee(Se);
+    Fn.I64Const(0x7FFF);
+    Fn.I64And();
+    Fn.LocalTee(Exp);
+    Fn.I64Eqz();
+    Fn.If();
+      Fn.LocalGet(Sig);
+      Fn.I64Eqz();
+      Fn.I32Eqz();
+      BranchIfMiss(Fn, 1, "Wasm64 F80ToF32 denormal fallback");
+      Fn.LocalGet(Se);
+      Fn.I64Const(15);
+      Fn.I64ShrU();
+      Fn.I64Const(31);
+      Fn.I64Shl();
+      Fn.LocalSet(Bits);
+      EmitPackScalar64Return(Fn, Bits);
+    Fn.End();
+
+    // Fast path 1: Exact 24-bit normal in f32 range (zero rounding, works for all FCW).
+    Fn.LocalGet(Sig);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x800000FFFFFFFFFF)));
+    Fn.I64And();
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+    Fn.I64Eq();
+    Fn.LocalGet(Exp);
+    Fn.I64Const(16257);
+    Fn.I64Sub();
+    Fn.I64Const(253);
+    Fn.I64LeU();
+    Fn.I32And();
+    Fn.If();
+      Fn.LocalGet(Se);
+      Fn.I64Const(15);
+      Fn.I64ShrU();
+      Fn.I64Const(31);
+      Fn.I64Shl();
+      Fn.LocalGet(Exp);
+      Fn.I64Const(16256);
+      Fn.I64Sub();
+      Fn.I64Const(23);
+      Fn.I64Shl();
+      Fn.I64Or();
+      Fn.LocalGet(Sig);
+      Fn.I64Const(40);
+      Fn.I64ShrU();
+      Fn.I64Const(0x7FFFFF);
+      Fn.I64And();
+      Fn.I64Or();
+      Fn.LocalSet(Bits);
+      EmitPackScalar64Return(Fn, Bits);
+    Fn.End();
+
+    // Fast path 2: Exact 53-bit normal rounded to f32 via f32.demote_f64 when RN + masked + sticky PE set.
+    Fn.LocalGet(Frame);
+    Require(Fn.I32Load8U(PEFlagOffset), "Wasm64 F80ToF32 load PE");
+    Fn.I32Eqz();
+    Fn.LocalGet(Frame);
+    Require(Fn.I32Load16U(FCWOffset), "Wasm64 F80ToF32 load FCW");
+    Fn.I32Const(0x0C3F);
+    Fn.I32And();
+    Fn.I32Const(0x003F);
+    Fn.I32Ne();
+    Fn.I32Or();
+    Fn.LocalGet(Sig);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x80000000000007FF)));
+    Fn.I64And();
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+    Fn.I64Ne();
+    Fn.I32Or();
+    Fn.LocalGet(Exp);
+    Fn.I64Const(16257);
+    Fn.I64Sub();
+    Fn.I64Const(252);
+    Fn.I64GtU();
+    Fn.I32Or();
+    BranchIfMiss(Fn, 0, "Wasm64 F80ToF32 slow fallback");
+
+    Fn.LocalGet(Se);
+    Fn.I64Const(15);
+    Fn.I64ShrU();
+    Fn.I64Const(63);
+    Fn.I64Shl();
+    Fn.LocalGet(Exp);
+    Fn.I64Const(15360);
+    Fn.I64Sub();
+    Fn.I64Const(52);
+    Fn.I64Shl();
+    Fn.I64Or();
+    Fn.LocalGet(Sig);
+    Fn.I64Const(11);
+    Fn.I64ShrU();
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000FFFFFFFFFFFFF)));
+    Fn.I64And();
+    Fn.I64Or();
+    Fn.F64ReinterpretI64();
+    Fn.F32DemoteF64();
+    Fn.I32ReinterpretF32();
+    Fn.I64ExtendI32U();
+    Fn.LocalSet(Bits);
+    EmitPackScalar64Return(Fn, Bits);
+
+    Fn.End(); // miss
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(Op);
+    Fn.LocalGet(Val);
+    Fn.Call(FallbackLocalImport);
+    Fn.Return();
+    const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+  }
+
+  if (Kind == WasmFastMemKind::F80Cmp) {
+    // (param 0: i64 frame, param 1: i32 quiet, param 2: v128 lhs, param 3: v128 rhs) -> (result i64)
+    CodeEmitter::FunctionType Type {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::I64}};
+    CodeEmitter::FunctionEmitter Fn {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128},
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+       CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    constexpr uint32_t Frame = 0, Quiet = 1, Lhs = 2, Rhs = 3;
+    constexpr uint32_t SigA = 4, SeA = 5, ExpA = 6, SigB = 7, SeB = 8, ExpB = 9;
+    constexpr int64_t FlagEq = int64_t {1} << IR::FCMP_FLAG_EQ;
+    constexpr int64_t FlagLt = int64_t {1} << IR::FCMP_FLAG_LT;
+
+    Require(Fn.Block(), "Wasm64 F80Cmp miss block");
+    Fn.LocalGet(Lhs);
+    Require(Fn.I64x2ExtractLane(0), "Wasm64 F80Cmp extract SigA");
+    Fn.LocalSet(SigA);
+    Fn.LocalGet(Lhs);
+    Require(Fn.I64x2ExtractLane(1), "Wasm64 F80Cmp extract SeA");
+    Fn.I64Const(0xFFFF);
+    Fn.I64And();
+    Fn.LocalTee(SeA);
+    Fn.I64Const(0x7FFF);
+    Fn.I64And();
+    Fn.LocalSet(ExpA);
+
+    Fn.LocalGet(Rhs);
+    Require(Fn.I64x2ExtractLane(0), "Wasm64 F80Cmp extract SigB");
+    Fn.LocalSet(SigB);
+    Fn.LocalGet(Rhs);
+    Require(Fn.I64x2ExtractLane(1), "Wasm64 F80Cmp extract SeB");
+    Fn.I64Const(0xFFFF);
+    Fn.I64And();
+    Fn.LocalTee(SeB);
+    Fn.I64Const(0x7FFF);
+    Fn.I64And();
+    Fn.LocalSet(ExpB);
+
+    // Require both operands to be either +-0 (Exp==0 && Sig==0) or normal (1 <= Exp <= 32766 && Sig.bit63==1).
+    auto CheckNormalOrZero = [&](uint32_t ExpL, uint32_t SigL) {
+      Fn.LocalGet(ExpL);
+      Fn.I64Const(0x7FFF);
+      Fn.I64Eq();
+      BranchIfMiss(Fn, 0, "Wasm64 F80Cmp inf/nan fallback");
+      Fn.LocalGet(ExpL);
+      Fn.I64Eqz();
+      Fn.If();
+        Fn.LocalGet(SigL);
+        Fn.I64Eqz();
+        Fn.I32Eqz();
+        BranchIfMiss(Fn, 1, "Wasm64 F80Cmp denormal fallback");
+      Fn.Else();
+        Fn.LocalGet(SigL);
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+        Fn.I64And();
+        Fn.I64Eqz();
+        BranchIfMiss(Fn, 1, "Wasm64 F80Cmp unnormal fallback");
+      Fn.End();
+    };
+    CheckNormalOrZero(ExpA, SigA);
+    CheckNormalOrZero(ExpB, SigB);
+
+    // Both zero -> EQ (+0.0 == -0.0)
+    Fn.LocalGet(ExpA);
+    Fn.LocalGet(ExpB);
+    Fn.I64Or();
+    Fn.I64Eqz();
+    Fn.If();
+      Fn.I64Const(FlagEq);
+      Fn.Return();
+    Fn.End();
+
+    // Canonicalize zero signs to 0: SeA = (ExpA == 0) ? 0 : (SeA >> 15)
+    Fn.LocalGet(ExpA);
+    Fn.I64Eqz();
+    Fn.If();
+      Fn.I64Const(0);
+      Fn.LocalSet(SeA);
+    Fn.Else();
+      Fn.LocalGet(SeA);
+      Fn.I64Const(15);
+      Fn.I64ShrU();
+      Fn.LocalSet(SeA);
+    Fn.End();
+
+    Fn.LocalGet(ExpB);
+    Fn.I64Eqz();
+    Fn.If();
+      Fn.I64Const(0);
+      Fn.LocalSet(SeB);
+    Fn.Else();
+      Fn.LocalGet(SeB);
+      Fn.I64Const(15);
+      Fn.I64ShrU();
+      Fn.LocalSet(SeB);
+    Fn.End();
+
+    // Different signs: A < B iff A is negative (SeA != 0)
+    Fn.LocalGet(SeA);
+    Fn.LocalGet(SeB);
+    Fn.I64Ne();
+    Fn.If();
+      Fn.LocalGet(SeA);
+      Fn.I64Eqz();
+      Fn.If();
+        Fn.I64Const(0);
+        Fn.Return();
+      Fn.Else();
+        Fn.I64Const(FlagLt);
+        Fn.Return();
+      Fn.End();
+    Fn.End();
+
+    // Same sign: check exact equality first
+    Fn.LocalGet(ExpA);
+    Fn.LocalGet(ExpB);
+    Fn.I64Eq();
+    Fn.LocalGet(SigA);
+    Fn.LocalGet(SigB);
+    Fn.I64Eq();
+    Fn.I32And();
+    Fn.If();
+      Fn.I64Const(FlagEq);
+      Fn.Return();
+    Fn.End();
+
+    // magLt = (ExpA < ExpB) || (ExpA == ExpB && SigA < SigB)
+    // Positive (SeA == 0): A < B iff magLt; Negative (SeA != 0): A < B iff !magLt
+    Fn.LocalGet(ExpA);
+    Fn.LocalGet(ExpB);
+    Fn.I64LtU();
+    Fn.LocalGet(ExpA);
+    Fn.LocalGet(ExpB);
+    Fn.I64Eq();
+    Fn.LocalGet(SigA);
+    Fn.LocalGet(SigB);
+    Fn.I64LtU();
+    Fn.I32And();
+    Fn.I32Or();
+    Fn.LocalGet(SeA);
+    Fn.I32WrapI64();
+    Fn.I32Xor();
+    Fn.If();
+      Fn.I64Const(FlagLt);
+      Fn.Return();
+    Fn.End();
+    Fn.I64Const(0);
+    Fn.Return();
+
+    Fn.End(); // miss
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(Quiet);
+    Fn.LocalGet(Lhs);
+    Fn.LocalGet(Rhs);
+    Fn.Call(FallbackLocalImport);
+    Fn.Return();
+    const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+  }
+
+  // Binary arithmetic: F80Add, F80Sub, F80Mul, F80Div
+  // (param 0: i64 frame, param 1: i32 op, param 2: v128 lhs, param 3: v128 rhs) -> (result v128)
+  CodeEmitter::FunctionType Type {
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128},
+    {CodeEmitter::ValType::V128}};
+  CodeEmitter::FunctionEmitter Fn {
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I32, CodeEmitter::ValType::V128, CodeEmitter::ValType::V128},
+    {CodeEmitter::ValType::I32, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+     CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32}};
+  constexpr uint32_t Frame = 0, Op = 1, Lhs = 2, Rhs = 3;
+  constexpr uint32_t FCW = 4;
+  constexpr uint32_t SigA = 5, SeA = 6, ExpA = 7;
+  constexpr uint32_t SigB = 8, SeB = 9, ExpB = 10;
+  constexpr uint32_t BitsA = 11, BitsB = 12, ResBits = 13;
+  constexpr uint32_t Bits32A = 14, Bits32B = 15, ResBits32 = 16;
+
+  Require(Fn.Block(), "Wasm64 F80Bin miss block");
+
+  // Require sticky PE already set + RN rounding + all 6 x87 exceptions masked.
+  Fn.LocalGet(Frame);
+  Require(Fn.I32Load8U(PEFlagOffset), "Wasm64 F80Bin load PE");
+  Fn.I32Eqz();
+  Fn.LocalGet(Frame);
+  Require(Fn.I32Load16U(FCWOffset), "Wasm64 F80Bin load FCW");
+  Fn.LocalTee(FCW);
+  Fn.I32Const(0x0C3F);
+  Fn.I32And();
+  Fn.I32Const(0x003F);
+  Fn.I32Ne();
+  Fn.I32Or();
+  BranchIfMiss(Fn, 0, "Wasm64 F80Bin FCW/PE mismatch");
+
+  Fn.LocalGet(Lhs);
+  Require(Fn.I64x2ExtractLane(0), "Wasm64 F80Bin SigA");
+  Fn.LocalSet(SigA);
+  Fn.LocalGet(Lhs);
+  Require(Fn.I64x2ExtractLane(1), "Wasm64 F80Bin SeA");
+  Fn.I64Const(0xFFFF);
+  Fn.I64And();
+  Fn.LocalTee(SeA);
+  Fn.I64Const(0x7FFF);
+  Fn.I64And();
+  Fn.LocalSet(ExpA);
+
+  Fn.LocalGet(Rhs);
+  Require(Fn.I64x2ExtractLane(0), "Wasm64 F80Bin SigB");
+  Fn.LocalSet(SigB);
+  Fn.LocalGet(Rhs);
+  Require(Fn.I64x2ExtractLane(1), "Wasm64 F80Bin SeB");
+  Fn.I64Const(0xFFFF);
+  Fn.I64And();
+  Fn.LocalTee(SeB);
+  Fn.I64Const(0x7FFF);
+  Fn.I64And();
+  Fn.LocalSet(ExpB);
+
+  if (Kind == WasmFastMemKind::F80Div) {
+    Fn.LocalGet(ExpB);
+    Fn.I64Eqz();
+    BranchIfMiss(Fn, 0, "Wasm64 F80Div zero/denormal divisor fallback");
+  }
+
+  // Extract PC = (FCW >> 8) & 3 into FCW.
+  Fn.LocalGet(FCW);
+  Fn.I32Const(8);
+  Fn.I32ShrU();
+  Fn.I32Const(3);
+  Fn.I32And();
+  Fn.LocalSet(FCW);
+
+  // Case 1: PC == 2 (53-bit double precision — Windows MSVCRT default).
+  Fn.LocalGet(FCW);
+  Fn.I32Const(2);
+  Fn.I32Eq();
+  Fn.If();
+    auto EmitLoadExactF64Bits = [&](uint32_t ExpL, uint32_t SigL, uint32_t SeL, uint32_t OutBitsL) {
+      Fn.LocalGet(ExpL);
+      Fn.I64Eqz();
+      Fn.If();
+        Fn.LocalGet(SigL);
+        Fn.I64Eqz();
+        Fn.I32Eqz();
+        BranchIfMiss(Fn, 2, "Wasm64 F80Bin f64 denormal fallback");
+        Fn.LocalGet(SeL);
+        Fn.I64Const(15);
+        Fn.I64ShrU();
+        Fn.I64Const(63);
+        Fn.I64Shl();
+        Fn.LocalSet(OutBitsL);
+      Fn.Else();
+        Fn.LocalGet(SigL);
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x80000000000007FF)));
+        Fn.I64And();
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+        Fn.I64Ne();
+        Fn.LocalGet(ExpL);
+        Fn.I64Const(15983);
+        Fn.I64Sub();
+        Fn.I64Const(800);
+        Fn.I64GtU();
+        Fn.I32Or();
+        BranchIfMiss(Fn, 2, "Wasm64 F80Bin f64 range/prec fallback");
+        Fn.LocalGet(SeL);
+        Fn.I64Const(15);
+        Fn.I64ShrU();
+        Fn.I64Const(63);
+        Fn.I64Shl();
+        Fn.LocalGet(ExpL);
+        Fn.I64Const(15360);
+        Fn.I64Sub();
+        Fn.I64Const(52);
+        Fn.I64Shl();
+        Fn.I64Or();
+        Fn.LocalGet(SigL);
+        Fn.I64Const(11);
+        Fn.I64ShrU();
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000FFFFFFFFFFFFF)));
+        Fn.I64And();
+        Fn.I64Or();
+        Fn.LocalSet(OutBitsL);
+      Fn.End();
+    };
+    EmitLoadExactF64Bits(ExpA, SigA, SeA, BitsA);
+    EmitLoadExactF64Bits(ExpB, SigB, SeB, BitsB);
+
+    Fn.LocalGet(BitsA);
+    Fn.F64ReinterpretI64();
+    Fn.LocalGet(BitsB);
+    Fn.F64ReinterpretI64();
+    switch (Kind) {
+    case WasmFastMemKind::F80Add: Fn.F64Add(); break;
+    case WasmFastMemKind::F80Sub: Fn.F64Sub(); break;
+    case WasmFastMemKind::F80Mul: Fn.F64Mul(); break;
+    case WasmFastMemKind::F80Div: Fn.F64Div(); break;
+    default: Require(false, "Wasm64 unexpected x87 binary kind"); break;
+    }
+    Fn.I64ReinterpretF64();
+    Fn.LocalTee(ResBits);
+    Fn.I64Const(52);
+    Fn.I64ShrU();
+    Fn.I64Const(0x7FF);
+    Fn.I64And();
+    Fn.LocalSet(ExpA);
+
+    Fn.LocalGet(ResBits);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000FFFFFFFFFFFFF)));
+    Fn.I64And();
+    Fn.LocalSet(SigA);
+
+    Fn.LocalGet(ResBits);
+    Fn.I64Const(63);
+    Fn.I64ShrU();
+    Fn.I64Const(15);
+    Fn.I64Shl();
+    Fn.LocalSet(SeA);
+
+    Fn.LocalGet(ExpA);
+    Fn.I64Eqz();
+    Fn.If();
+      Fn.LocalGet(SigA);
+      Fn.I64Eqz();
+      Fn.I32Eqz();
+      BranchIfMiss(Fn, 2, "Wasm64 F80Bin f64 subnormal result fallback");
+      EmitPackExt80Return(Fn, SigA, SeA);
+    Fn.End();
+
+    Fn.LocalGet(ExpA);
+    Fn.I64Const(0x7FF);
+    Fn.I64Eq();
+    BranchIfMiss(Fn, 1, "Wasm64 F80Bin f64 inf/nan result fallback");
+
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+    Fn.LocalGet(SigA);
+    Fn.I64Const(11);
+    Fn.I64Shl();
+    Fn.I64Or();
+    Fn.LocalSet(SigA);
+
+    Fn.LocalGet(SeA);
+    Fn.LocalGet(ExpA);
+    Fn.I64Const(15360);
+    Fn.I64Add();
+    Fn.I64Or();
+    Fn.LocalSet(SeA);
+    EmitPackExt80Return(Fn, SigA, SeA);
+  Fn.End();
+
+  // Case 2: PC == 0 (24-bit single precision — Direct3D 9 default).
+  Fn.LocalGet(FCW);
+  Fn.I32Eqz();
+  Fn.If();
+    auto EmitLoadExactF32Bits = [&](uint32_t ExpL, uint32_t SigL, uint32_t SeL, uint32_t OutBitsL) {
+      Fn.LocalGet(ExpL);
+      Fn.I64Eqz();
+      Fn.If();
+        Fn.LocalGet(SigL);
+        Fn.I64Eqz();
+        Fn.I32Eqz();
+        BranchIfMiss(Fn, 2, "Wasm64 F80Bin f32 denormal fallback");
+        Fn.LocalGet(SeL);
+        Fn.I64Const(15);
+        Fn.I64ShrU();
+        Fn.I64Const(31);
+        Fn.I64Shl();
+        Fn.I32WrapI64();
+        Fn.LocalSet(OutBitsL);
+      Fn.Else();
+        Fn.LocalGet(SigL);
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x800000FFFFFFFFFF)));
+        Fn.I64And();
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+        Fn.I64Ne();
+        Fn.LocalGet(ExpL);
+        Fn.I64Const(16333);
+        Fn.I64Sub();
+        Fn.I64Const(100);
+        Fn.I64GtU();
+        Fn.I32Or();
+        BranchIfMiss(Fn, 2, "Wasm64 F80Bin f32 range/prec fallback");
+        Fn.LocalGet(SeL);
+        Fn.I64Const(15);
+        Fn.I64ShrU();
+        Fn.I64Const(31);
+        Fn.I64Shl();
+        Fn.LocalGet(ExpL);
+        Fn.I64Const(16256);
+        Fn.I64Sub();
+        Fn.I64Const(23);
+        Fn.I64Shl();
+        Fn.I64Or();
+        Fn.LocalGet(SigL);
+        Fn.I64Const(40);
+        Fn.I64ShrU();
+        Fn.I64Const(0x7FFFFF);
+        Fn.I64And();
+        Fn.I64Or();
+        Fn.I32WrapI64();
+        Fn.LocalSet(OutBitsL);
+      Fn.End();
+    };
+    EmitLoadExactF32Bits(ExpA, SigA, SeA, Bits32A);
+    EmitLoadExactF32Bits(ExpB, SigB, SeB, Bits32B);
+
+    Fn.LocalGet(Bits32A);
+    Fn.F32ReinterpretI32();
+    Fn.LocalGet(Bits32B);
+    Fn.F32ReinterpretI32();
+    switch (Kind) {
+    case WasmFastMemKind::F80Add: Fn.F32Add(); break;
+    case WasmFastMemKind::F80Sub: Fn.F32Sub(); break;
+    case WasmFastMemKind::F80Mul: Fn.F32Mul(); break;
+    case WasmFastMemKind::F80Div: Fn.F32Div(); break;
+    default: Require(false, "Wasm64 unexpected x87 binary kind"); break;
+    }
+    Fn.I32ReinterpretF32();
+    Fn.LocalTee(ResBits32);
+    Fn.I32Const(23);
+    Fn.I32ShrU();
+    Fn.I32Const(0xFF);
+    Fn.I32And();
+    Fn.I64ExtendI32U();
+    Fn.LocalSet(ExpA);
+
+    Fn.LocalGet(ResBits32);
+    Fn.I32Const(0x7FFFFF);
+    Fn.I32And();
+    Fn.I64ExtendI32U();
+    Fn.LocalSet(SigA);
+
+    Fn.LocalGet(ResBits32);
+    Fn.I32Const(31);
+    Fn.I32ShrU();
+    Fn.I32Const(15);
+    Fn.I32Shl();
+    Fn.I64ExtendI32U();
+    Fn.LocalSet(SeA);
+
+    Fn.LocalGet(ExpA);
+    Fn.I64Eqz();
+    Fn.If();
+      Fn.LocalGet(SigA);
+      Fn.I64Eqz();
+      Fn.I32Eqz();
+      BranchIfMiss(Fn, 2, "Wasm64 F80Bin f32 subnormal result fallback");
+      EmitPackExt80Return(Fn, SigA, SeA);
+    Fn.End();
+
+    Fn.LocalGet(ExpA);
+    Fn.I64Const(0xFF);
+    Fn.I64Eq();
+    BranchIfMiss(Fn, 1, "Wasm64 F80Bin f32 inf/nan result fallback");
+
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+    Fn.LocalGet(SigA);
+    Fn.I64Const(40);
+    Fn.I64Shl();
+    Fn.I64Or();
+    Fn.LocalSet(SigA);
+
+    Fn.LocalGet(SeA);
+    Fn.LocalGet(ExpA);
+    Fn.I64Const(16256);
+    Fn.I64Add();
+    Fn.I64Or();
+    Fn.LocalSet(SeA);
+    EmitPackExt80Return(Fn, SigA, SeA);
+  Fn.End();
+
+  Fn.End(); // miss
+  Fn.LocalGet(Frame);
+  Fn.LocalGet(Op);
+  Fn.LocalGet(Lhs);
+  Fn.LocalGet(Rhs);
+  Fn.Call(FallbackLocalImport);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+}
+
 WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t FallbackLocalImport, bool Is32BitFlat) {
+  if (IsFastX87Kind(Kind)) {
+    return BuildFastX87Helper(Kind, FallbackLocalImport);
+  }
   const uint32_t Width = FastMemWidth(Kind);
   const bool IsLoad = FastMemIsLoad(Kind);
   const bool IsVector = (Width == 16);

@@ -27,19 +27,10 @@ namespace {
     RequireSoftFloatUnaryImport(Context.SystemImports);
     const auto* Op = Context.IR.GetOp<OpType>(CodeNode);
 
-    // The helper updates x87 exception state in CpuStateFrame. Save live guest
-    // registers and the instruction RIP before calling it, then preserve its
-    // result while reloading register locals.
-    EmitMaterializeGuestRegisters(Context.Function, Context.UsedRegisters);
-    EmitPublishGuestRIP(Context.Function);
-    EmitBeginForeignCall(Context.Function);
     Context.Function.LocalGet(WasmStateParameter);
     Context.Function.I32Const(static_cast<int32_t>(Operation));
     EmitVectorValue(Context.Function, Context.IR, Op->X80Src, Context.GuestEntry);
     Context.CallImport(*Context.SystemImports->SoftFloatUnary);
-    Context.Function.LocalSet(WasmSystemVectorLocal);
-    EmitFinishPureForeignCall(Context.Function);
-    Context.Function.LocalGet(WasmSystemVectorLocal);
     Context.Function.LocalSet(FPRDestinationLocal(IR::PhysicalRegister {CodeNode}, Name));
   }
 
@@ -53,21 +44,15 @@ namespace {
     Require(SinLocal != CosLocal, "Wasm64 F80SINCOS results require distinct FPRs");
 
     auto& Function = Context.Function;
-    // Preserve the original operand across both helper calls and publish
-    // neither result until both calls pass the signal-generation check.
     EmitVectorValue(Function, Context.IR, Op->X80Src, Context.GuestEntry);
     Function.LocalSet(WasmMemoryVectorLocal);
-    EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
-    EmitPublishGuestRIP(Function);
 
     const auto Call = [&](WasmSoftFloatUnaryOperation Operation, uint32_t ResultLocal) {
-      EmitBeginForeignCall(Function);
       Function.LocalGet(WasmStateParameter);
       Function.I32Const(static_cast<int32_t>(Operation));
       Function.LocalGet(WasmMemoryVectorLocal);
       Context.CallImport(*Context.SystemImports->SoftFloatUnary);
       Function.LocalSet(ResultLocal);
-      EmitFinishPureForeignCall(Function);
     };
     Call(WasmSoftFloatUnaryOperation::Sin, WasmSystemVectorLocal);
     Call(WasmSoftFloatUnaryOperation::Cos, WasmSecondaryVectorLocal);
