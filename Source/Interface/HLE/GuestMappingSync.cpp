@@ -38,6 +38,8 @@
 #if defined(__wasm__) && __SIZEOF_POINTER__ == 8
 extern "C" std::int64_t FEXWasmKernelVfsWriteSeq()
   __attribute__((import_module("linux_vfs_seq_v1"), import_name("read")));
+extern "C" std::int64_t FEXWasmKernelVfsInoDirty(std::int64_t Ino, std::int64_t SinceSeq)
+  __attribute__((import_module("linux_vfs_seq_v1"), import_name("ino_dirty")));
 #endif
 
 namespace {
@@ -47,6 +49,22 @@ inline std::uint64_t ReadKernelVfsWriteSeq() noexcept {
   return Raw > 0 ? static_cast<std::uint64_t>(Raw) : 0ULL;
 #else
   return 0ULL;
+#endif
+}
+
+// Returns 0 if unchanged since SinceSeq, packed (page_count << 32) | page_start
+// if all mutations since SinceSeq fit in one 4 KiB page span, or -1 if full
+// refresh is required (or unavailable on older kernels / host builds).
+inline std::int64_t ReadKernelVfsInoDirty(std::uint64_t Ino, std::uint64_t SinceSeq) noexcept {
+#if defined(__wasm__) && __SIZEOF_POINTER__ == 8
+  if (SinceSeq == 0 || Ino == 0) {
+    return -1;
+  }
+  return ::FEXWasmKernelVfsInoDirty(static_cast<std::int64_t>(Ino), static_cast<std::int64_t>(SinceSeq));
+#else
+  (void)Ino;
+  (void)SinceSeq;
+  return -1;
 #endif
 }
 
@@ -97,6 +115,7 @@ struct SharedMappingStatSnapshot {
   // for linked files; for unlinked tmpfs/shm files, becomes true once observed
   // at least 50 ms after mtime/ctime so any subsequent write must advance mtime).
   bool Settled {true};
+  std::uint64_t LastVfsSeq {0};
 
   [[nodiscard]] bool MatchesMetadata(const SharedMappingStatSnapshot& Other) const noexcept {
     return MtimeSec == Other.MtimeSec && MtimeNsec == Other.MtimeNsec &&
@@ -711,6 +730,10 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   thread_local std::vector<SharedMappingStatKey> UnchangedFiles;
   ObservedStats.clear();
   UnchangedFiles.clear();
+  const bool CanUseInoDirty =
+    EffectiveVfsSeq != 0 &&
+    LastRefreshedMapIdentity.load(std::memory_order_acquire) == CurrentIdentity &&
+    LastRefreshedSnapshotSeq.load(std::memory_order_acquire) == CurrentSnapSeq;
   constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
   bool HaveRealtimeNow = false;
   struct timespec RealtimeNow {};
@@ -735,6 +758,45 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
     if (AlreadyUnchanged) {
       continue;
     }
+
+    // Fast path: ask the kernel wait-free per-inode dirty-span query before
+    // even issuing fstat(). Untouched inodes return 0 in ~5ns; mutated inodes
+    // narrow pread()+memcmp() to only the mutated 4 KiB page span.
+    bool HasDirtySpan = false;
+    std::uint64_t DirtySpanStart = 0;
+    std::uint64_t DirtySpanEnd = std::numeric_limits<std::uint64_t>::max();
+    if (CanUseInoDirty && FileKey.Inode != 0) {
+      std::uint64_t PrevInoSeq = 0;
+      {
+        auto& StatCache = GetSharedMappingStatCache();
+        std::lock_guard<std::mutex> CacheLock {StatCache.Mutex};
+        const auto It = StatCache.Entries.find(FileKey);
+        if (It != StatCache.Entries.end()) {
+          PrevInoSeq = It->second.LastVfsSeq;
+        }
+      }
+      if (PrevInoSeq != 0) {
+        const std::int64_t Span = ReadKernelVfsInoDirty(FileKey.Inode, PrevInoSeq);
+        if (Span == 0) {
+          UnchangedFiles.push_back(FileKey);
+          continue;
+        }
+        if (Span > 0) {
+          const std::uint64_t RawSpan = static_cast<std::uint64_t>(Span);
+          const std::uint64_t StartPage = RawSpan & 0xFFFFFFFFULL;
+          const std::uint64_t PageCount = RawSpan >> 32;
+          if (PageCount != 0) {
+            DirtySpanStart = StartPage << 12;
+            const std::uint64_t ByteCount = PageCount << 12;
+            DirtySpanEnd = (DirtySpanStart <= std::numeric_limits<std::uint64_t>::max() - ByteCount)
+                             ? (DirtySpanStart + ByteCount)
+                             : std::numeric_limits<std::uint64_t>::max();
+            HasDirtySpan = true;
+          }
+        }
+      }
+    }
+
     const int SourceFD = Mapping.FileSource->GetFileDescriptor();
     if (SourceFD < 0) {
       continue;
@@ -761,6 +823,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       static_cast<std::int64_t>(FileStatus.st_ctim.tv_nsec),
       static_cast<std::int64_t>(FileStatus.st_size),
       FileStatus.st_nlink > 0,
+      EffectiveVfsSeq,
     };
     {
       auto& StatCache = GetSharedMappingStatCache();
@@ -768,6 +831,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       const auto It = StatCache.Entries.find(StatKey);
       if (It != StatCache.Entries.end() && It->second.MatchesMetadata(CurrentStat) &&
           (FileStatus.st_nlink > 0 || It->second.Settled)) {
+        It->second.LastVfsSeq = EffectiveVfsSeq;
         UnchangedFiles.push_back(FileKey);
         continue;
       }
@@ -788,6 +852,13 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       continue;
     }
 
+    const std::uint64_t MappingRangeEnd = std::min<std::uint64_t>(FileSize, Mapping.FileOffset + Mapping.Length);
+    const std::uint64_t RangeStart = HasDirtySpan ? std::max<std::uint64_t>(Mapping.FileOffset, DirtySpanStart) : Mapping.FileOffset;
+    const std::uint64_t RangeEnd = HasDirtySpan ? std::min<std::uint64_t>(MappingRangeEnd, DirtySpanEnd) : MappingRangeEnd;
+    if (RangeStart >= RangeEnd) {
+      continue;
+    }
+
     FileChunks.clear();
     if (AddressSpace.GetSharedFileBacking().CollectFileChunks(
           Mapping.FileSource->GetDevice(), Mapping.FileSource->GetInode(), FileChunks) != 0 ||
@@ -795,14 +866,13 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       continue;
     }
 
-    const std::uint64_t RangeEnd = std::min<std::uint64_t>(FileSize, Mapping.FileOffset + Mapping.Length);
     constexpr std::size_t LargeReadBufferBytes = 512 * 1024;
     const std::size_t DesiredBufferBytes =
-      (RangeEnd - Mapping.FileOffset) > 65536 ? LargeReadBufferBytes : std::size_t {65536};
+      (RangeEnd - RangeStart) > 65536 ? LargeReadBufferBytes : std::size_t {65536};
     if (ReadBuffer.size() < DesiredBufferBytes) {
       ReadBuffer.resize(DesiredBufferBytes);
     }
-    std::uint64_t Cursor = Mapping.FileOffset;
+    std::uint64_t Cursor = RangeStart;
     while (Cursor < RangeEnd) {
       const std::size_t ChunkBytes = static_cast<std::size_t>(std::min<std::uint64_t>(ReadBuffer.size(), RangeEnd - Cursor));
       std::size_t TotalRead = 0;
