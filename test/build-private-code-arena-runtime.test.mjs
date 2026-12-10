@@ -60,7 +60,7 @@ print(json.dumps({
   assert.equal(parsed.hasSupportsCompiled, true);
 });
 
-test("patch_compiled_index_js growable SAB packing, compiledModules LRU sharing, and structured-clone fallback", () => {
+test("patch_compiled_index_js growable SAB packing, compiledModules LRU sharing, and structured-clone fallback", async () => {
   const fnBody = runPython(`
 import importlib.util
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
@@ -112,42 +112,57 @@ print(patched)
   const modMap = g.__fexCodeCacheHostCompiledModules.get("db1");
   assert.deepEqual(Array.from(modMap.keys()), ["h2", "h3"]);
 
+  // The production fallback cap is 32768. Fill past it to verify eviction at
+  // the configured size, rather than only at the small test override above.
+  delete g.__fexCodeCacheHostMaxCompiledModules;
+  const actualCapEntries = Array.from({ length: 32769 }, (_, i) => ["cap-" + i, wasmMod]);
+  await dispatch({
+    type: "code_cache_module_share",
+    dbName: "default-cap",
+    modules: actualCapEntries,
+  });
+  const actualCapMap = g.__fexCodeCacheHostCompiledModules.get("default-cap");
+  assert.equal(actualCapMap.size, 32768);
+  assert.equal(actualCapMap.has("cap-0"), false);
+  assert.equal(actualCapMap.has("cap-1"), true);
+  assert.equal(actualCapMap.has("cap-32768"), true);
+  assert.equal(actualCapMap.__hits.size, 32768);
+
   // 2. Hydrate request with supportsCompiledModules + structured-clone success
   const posted = [];
   g.__fexCodeCacheHostHydratePromises.set("db1", Promise.resolve([{ hash: "h1", abiKey: "abi", bytes: wasmBytes }]));
-  return dispatch({
+  await dispatch({
     type: "code_cache_hydrate_req",
     dbName: "db1",
     supportsPacked: true,
     supportsCompiledModules: true,
     port: { postMessage: (msg) => posted.push(msg) },
-  }).then(async () => {
-    // Wait a microtask for hydratePromise.then
-    await new Promise((r) => setTimeout(r, 10));
-    assert.equal(posted.length, 1);
-    assert.ok(posted[0].sharedBuffer instanceof SharedArrayBuffer);
-    assert.equal(posted[0].compiledModules.length, 2);
-    assert.equal(g.__fexCodeCacheHostHydrateStats.compiledModuleShares, 1);
-
-    // 3. Fast-path with structured-clone failure on compiledModules -> falls back cleanly to bytes-only
-    const fallbackPosted = [];
-    await dispatch({
-      type: "code_cache_hydrate_req",
-      dbName: "db1",
-      supportsPacked: true,
-      supportsCompiledModules: true,
-      port: {
-        postMessage: (msg) => {
-          if (msg.compiledModules) throw new Error("DataCloneError");
-          fallbackPosted.push(msg);
-        },
-      },
-    });
-    assert.equal(fallbackPosted.length, 1);
-    assert.equal(fallbackPosted[0].compiledModules, undefined);
-    assert.ok(fallbackPosted[0].sharedBuffer instanceof SharedArrayBuffer);
-    assert.equal(g.__fexCodeCacheHostHydrateStats.compiledModuleFallbacks, 1);
   });
+  // Wait a microtask for hydratePromise.then
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(posted.length, 1);
+  assert.ok(posted[0].sharedBuffer instanceof SharedArrayBuffer);
+  assert.equal(posted[0].compiledModules.length, 2);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.compiledModuleShares, 1);
+
+  // 3. Fast-path with structured-clone failure on compiledModules -> falls back cleanly to bytes-only
+  const fallbackPosted = [];
+  await dispatch({
+    type: "code_cache_hydrate_req",
+    dbName: "db1",
+    supportsPacked: true,
+    supportsCompiledModules: true,
+    port: {
+      postMessage: (msg) => {
+        if (msg.compiledModules) throw new Error("DataCloneError");
+        fallbackPosted.push(msg);
+      },
+    },
+  });
+  assert.equal(fallbackPosted.length, 1);
+  assert.equal(fallbackPosted[0].compiledModules, undefined);
+  assert.ok(fallbackPosted[0].sharedBuffer instanceof SharedArrayBuffer);
+  assert.equal(g.__fexCodeCacheHostHydrateStats.compiledModuleFallbacks, 1);
 });
 
 test("fex-browser-runner.html forwards gcStats in codeCacheStats snapshots", () => {
@@ -163,9 +178,11 @@ test("fex-browser-runner.html #audio-status handles audio_open, audio_error, and
   const block = html.slice(start, end);
 
   const audioStatus = { textContent: "" };
+  let resumeCalls = 0;
   const audioPlayer = {
     enqueuePcm: () => {},
     setPaused: () => {},
+    resume: () => { resumeCalls++; },
     closeStream: () => {},
     getStats: () => ({
       backend: "audioworklet",
@@ -176,7 +193,25 @@ test("fex-browser-runner.html #audio-status handles audio_open, audio_error, and
     }),
   };
   const g = {};
-  new Function("audioPlayer", "audioStatus", "globalThis", block)(audioPlayer, audioStatus, g);
+  const listeners = new Map();
+  const browserWindow = {
+    addEventListener: (type, listener) => listeners.set(type, listener),
+    removeEventListener: (type) => listeners.delete(type),
+  };
+  const resumeAudioOnGesture = (event) => {
+    if (event.isTrusted) void audioPlayer.resume?.();
+  };
+  new Function("audioPlayer", "audioStatus", "globalThis", "window", "resumeAudioOnGesture", block)(
+    audioPlayer,
+    audioStatus,
+    g,
+    browserWindow,
+    resumeAudioOnGesture,
+  );
+  assert.deepEqual(Array.from(listeners.keys()), ["pointerdown", "keydown"]);
+  listeners.get("pointerdown")({ isTrusted: true });
+  listeners.get("keydown")({ isTrusted: false });
+  assert.equal(resumeCalls, 1);
 
   g.__fexAudioSink({ type: "audio_pcm", handle: 1, sampleRate: 48000, channels: 2, samples: new ArrayBuffer(16) });
   assert.equal(audioStatus.textContent, "audio=audioworklet streams=1 chunks=4 frames=1024 rms=0.250");
@@ -1035,7 +1070,7 @@ p_cur, _ = m.patch_compiled_index_js(stub)
 p_old = (
     p_cur.replace("rawDirtyThresh : 16384", "rawDirtyThresh : 8192")
     .replace("Math.floor(rawMaxPre) : 2048", "Math.floor(rawMaxPre) : 1024")
-    .replace("Math.floor(rawMaxMods) : 8192", "Math.floor(rawMaxMods) : 2048")
+    .replace("Math.floor(rawMaxMods) : 32768", "Math.floor(rawMaxMods) : 2048")
     .replace("deletedHashes?.size || 0) >= 8192", "deletedHashes?.size || 0) >= 4096")
 )
 p1, ch1 = m.patch_compiled_index_js(p_old)
@@ -1048,7 +1083,7 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
   assert.equal(upg.same12, true);
   assert.ok(upg.p1.includes("rawDirtyThresh : 16384"));
   assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 2048"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 8192"));
+  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 32768"));
   assert.ok(upg.p1.includes("deletedHashes?.size || 0) >= 8192"));
 
   // Simulate Wave 291/292 already-patched index.js with packed.count < 32768 -> upgrades idempotently
@@ -1080,7 +1115,7 @@ print(json.dumps({
   assert.equal(upg32k.hasPackedGate, true);
   assert.equal(upg32k.hasFastPackedGate, true);
 
-  // Simulate Wave 301-303 already-patched index.js with 12288 precompile/mod caps -> upgrades idempotently to 2048/8192
+  // Simulate Wave 301-303 already-patched index.js with 12288 precompile/mod caps -> upgrades idempotently to 2048/32768
   const upg12k = JSON.parse(
     runPython(`
 import importlib.util, json
@@ -1090,7 +1125,7 @@ stub = 'switch (message.type) {\\n                        case "code_cache_stats
 p_cur, _ = m.patch_compiled_index_js(stub)
 p_old = (
     p_cur.replace("Math.floor(rawMaxPre) : 2048", "Math.floor(rawMaxPre) : 12288")
-    .replace("Math.floor(rawMaxMods) : 8192", "Math.floor(rawMaxMods) : 12288")
+    .replace("Math.floor(rawMaxMods) : 32768", "Math.floor(rawMaxMods) : 12288")
 )
 p1, ch1 = m.patch_compiled_index_js(p_old)
 p2, ch2 = m.patch_compiled_index_js(p1)
@@ -1099,7 +1134,7 @@ print(json.dumps({
     "ch2": ch2,
     "same12": p1 == p2,
     "has2kPre": "Math.floor(rawMaxPre) : 2048" in p1,
-    "has8kMods": "Math.floor(rawMaxMods) : 8192" in p1,
+    "has32kMods": "Math.floor(rawMaxMods) : 32768" in p1,
     "has12k": "12288" in p1,
 }))
 `),
@@ -1108,7 +1143,7 @@ print(json.dumps({
   assert.equal(upg12k.ch2, false);
   assert.equal(upg12k.same12, true);
   assert.equal(upg12k.has2kPre, true);
-  assert.equal(upg12k.has8kMods, true);
+  assert.equal(upg12k.has32kMods, true);
   assert.equal(upg12k.has12k, false);
 
   // Simulate older already-patched index.js with b.len - a.len -> upgrades idempotently to a.len - b.len
