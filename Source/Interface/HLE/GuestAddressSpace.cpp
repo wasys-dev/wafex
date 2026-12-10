@@ -1792,6 +1792,8 @@ int WasmGuestAddressSpace::PrepareProtect(uint64_t Base, uint64_t Length, uint32
     NewPrepared.Owner = this;
     NewPrepared.OwnerIdentity = Identity;
     NewPrepared.State = std::move(Updated);
+    NewPrepared.InvalidateBase = Base;
+    NewPrepared.InvalidateEnd = End;
     Prepared = std::move(NewPrepared);
     return 0;
   } catch (const std::bad_alloc&) {
@@ -1829,6 +1831,8 @@ int WasmGuestAddressSpace::PrepareBootstrapProtect(uint64_t Base, uint64_t Lengt
     NewPrepared.Owner = this;
     NewPrepared.OwnerIdentity = Identity;
     NewPrepared.State = std::move(Updated);
+    NewPrepared.InvalidateBase = Base;
+    NewPrepared.InvalidateEnd = End;
     Prepared = std::move(NewPrepared);
     return 0;
   } catch (const std::bad_alloc&) {
@@ -1876,6 +1880,8 @@ int WasmGuestAddressSpace::PrepareMapBacking(uint64_t GuestBase, uint64_t HostBa
     NewPrepared.Owner = this;
     NewPrepared.OwnerIdentity = Identity;
     NewPrepared.State = std::move(Updated);
+    NewPrepared.InvalidateBase = GuestBase;
+    NewPrepared.InvalidateEnd = End;
     Prepared = std::move(NewPrepared);
     return 0;
   } catch (const std::bad_alloc&) {
@@ -1903,6 +1909,8 @@ int WasmGuestAddressSpace::PrepareUnmap(uint64_t Base, uint64_t Length, Prepared
       NewPrepared.Owner = this;
       NewPrepared.OwnerIdentity = Identity;
       NewPrepared.State = std::const_pointer_cast<Snapshot>(std::move(Previous));
+      NewPrepared.InvalidateBase = Base;
+      NewPrepared.InvalidateEnd = Base;
       Prepared = std::move(NewPrepared);
       return 0;
     }
@@ -1918,6 +1926,8 @@ int WasmGuestAddressSpace::PrepareUnmap(uint64_t Base, uint64_t Length, Prepared
     NewPrepared.Owner = this;
     NewPrepared.OwnerIdentity = Identity;
     NewPrepared.State = std::move(Updated);
+    NewPrepared.InvalidateBase = Base;
+    NewPrepared.InvalidateEnd = End;
     Prepared = std::move(NewPrepared);
     return 0;
   } catch (const std::bad_alloc&) {
@@ -1947,11 +1957,13 @@ int WasmGuestAddressSpace::PublishMappingsLocked(PreparedMappings&& Prepared, st
     return -EINVAL;
   }
 
+  const uint64_t InvBase = Prepared.InvalidateBase;
+  const uint64_t InvEnd = Prepared.InvalidateEnd;
   std::shared_ptr<const Snapshot> Published = std::move(Prepared.State);
   Prepared.Owner = nullptr;
   Prepared.OwnerIdentity = 0;
   WasmGuestMemorySeqWriteScope SeqScope;
-  InvalidateFlat32RangeLocked(0, uint64_t {1} << 32);
+  InvalidateFlat32RangeLocked(InvBase, InvEnd);
   RetiredSnapshot = std::move(State);
   State = std::move(Published);
   PermissionsEnabledMirror.store(State->PermissionsEnabled, std::memory_order_release);

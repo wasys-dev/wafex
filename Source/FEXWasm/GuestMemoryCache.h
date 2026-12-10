@@ -151,6 +151,62 @@ struct WasmGuestMemoryRWSpinLock {
 
 inline WasmGuestMemoryRWSpinLock GlobalGuestMemoryRWLock {};
 
+struct WasmJitReaderLockState {
+  uint32_t Depth {0};
+  size_t Stripe {0};
+};
+
+inline constinit thread_local WasmJitReaderLockState ThreadJitReaderLockState {};
+
+class WasmGuestMemoryJitReadScope final {
+public:
+  WasmGuestMemoryJitReadScope() noexcept {
+    if (ThreadJitReaderLockState.Depth == 0) {
+      Acquired = true;
+      Stripe = GlobalGuestMemoryRWLock.LockRead();
+      ThreadJitReaderLockState.Stripe = Stripe;
+      ThreadJitReaderLockState.Depth = 1;
+    }
+  }
+  ~WasmGuestMemoryJitReadScope() {
+    if (Acquired && ThreadJitReaderLockState.Depth != 0) {
+      ThreadJitReaderLockState.Depth = 0;
+      GlobalGuestMemoryRWLock.UnlockRead(Stripe);
+    }
+  }
+  WasmGuestMemoryJitReadScope(const WasmGuestMemoryJitReadScope&) = delete;
+  WasmGuestMemoryJitReadScope& operator=(const WasmGuestMemoryJitReadScope&) = delete;
+
+private:
+  size_t Stripe {0};
+  bool Acquired {false};
+};
+
+class WasmGuestMemorySuspendJitReadScope final {
+public:
+  WasmGuestMemorySuspendJitReadScope() noexcept {
+    if (__builtin_expect(ThreadJitReaderLockState.Depth != 0, 0)) {
+      Suspended = true;
+      Stripe = ThreadJitReaderLockState.Stripe;
+      ThreadJitReaderLockState.Depth = 0;
+      GlobalGuestMemoryRWLock.UnlockRead(Stripe);
+    }
+  }
+  ~WasmGuestMemorySuspendJitReadScope() {
+    if (__builtin_expect(Suspended, 0)) {
+      GlobalGuestMemoryRWLock.LockRead(Stripe);
+      ThreadJitReaderLockState.Stripe = Stripe;
+      ThreadJitReaderLockState.Depth = 1;
+    }
+  }
+  WasmGuestMemorySuspendJitReadScope(const WasmGuestMemorySuspendJitReadScope&) = delete;
+  WasmGuestMemorySuspendJitReadScope& operator=(const WasmGuestMemorySuspendJitReadScope&) = delete;
+
+private:
+  size_t Stripe {0};
+  bool Suspended {false};
+};
+
 class WasmGuestMemoryWriterGuard final {
 public:
   WasmGuestMemoryWriterGuard() noexcept {
@@ -161,14 +217,21 @@ public:
   }
   WasmGuestMemoryWriterGuard(const WasmGuestMemoryWriterGuard&) = delete;
   WasmGuestMemoryWriterGuard& operator=(const WasmGuestMemoryWriterGuard&) = delete;
+
+private:
+  // Suspend any active JIT reader stripe before acquiring LockWrite(), and
+  // restore it after UnlockWrite() in destructor reverse order.
+  WasmGuestMemorySuspendJitReadScope SuspendJitRead {};
 };
 
 class WasmGuestMemoryReadGuard final {
 public:
   WasmGuestMemoryReadGuard() noexcept
-    : Stripe(GlobalGuestMemoryRWLock.LockRead()), Locked(true) {}
+    : Stripe(ThreadJitReaderLockState.Depth != 0 ? 0 : GlobalGuestMemoryRWLock.LockRead())
+    , Locked(ThreadJitReaderLockState.Depth == 0) {}
   explicit WasmGuestMemoryReadGuard(bool MultiThreaded) noexcept
-    : Stripe(MultiThreaded ? GlobalGuestMemoryRWLock.LockRead() : 0), Locked(MultiThreaded) {}
+    : Stripe((MultiThreaded && ThreadJitReaderLockState.Depth == 0) ? GlobalGuestMemoryRWLock.LockRead() : 0)
+    , Locked(MultiThreaded && ThreadJitReaderLockState.Depth == 0) {}
   ~WasmGuestMemoryReadGuard() {
     if (Locked) {
       GlobalGuestMemoryRWLock.UnlockRead(Stripe);
@@ -283,9 +346,10 @@ inline std::array<TrackedDirtyRangeSlot, MaxTrackedDirtyRanges> GlobalTrackedDir
 
 struct WasmMemoryPageCache;
 inline bool IsGuestPageTrackedLocked(uint64_t AddressSpaceIdentity, uint64_t GuestPage,
-                                    bool* OutIsClean = nullptr) noexcept {
+                                    bool* OutAnyClean = nullptr, bool* OutAllClean = nullptr) noexcept {
   bool Found = false;
   bool AllClean = true;
+  bool AnyClean = false;
   for (const auto& Slot : GlobalTrackedDirtyRanges) {
     const bool IdentityMatches = AddressSpaceIdentity == 0 || Slot.AddressSpaceIdentity == 0 ||
                                  Slot.AddressSpaceIdentity == AddressSpaceIdentity;
@@ -294,19 +358,24 @@ inline bool IsGuestPageTrackedLocked(uint64_t AddressSpaceIdentity, uint64_t Gue
       const uint64_t PageIdx = (GuestPage - Slot.GuestStart) >> WasmMemoryPageShift;
       if (Slot.DirtyPages[PageIdx].load(std::memory_order_relaxed) != 0) {
         AllClean = false;
+      } else {
+        AnyClean = true;
       }
     }
   }
-  if (OutIsClean != nullptr) {
-    *OutIsClean = Found && AllClean;
+  if (OutAnyClean != nullptr) {
+    *OutAnyClean = Found && AnyClean;
+  }
+  if (OutAllClean != nullptr) {
+    *OutAllClean = Found && AllClean;
   }
   return Found;
 }
 
 // Legacy wildcard query used by code that does not have a frame/address-space
 // identity. Cache population should pass its identity explicitly.
-inline bool IsGuestPageTrackedLocked(uint64_t GuestPage, bool* OutIsClean = nullptr) noexcept {
-  return IsGuestPageTrackedLocked(0, GuestPage, OutIsClean);
+inline bool IsGuestPageTrackedLocked(uint64_t GuestPage, bool* OutAnyClean = nullptr) noexcept {
+  return IsGuestPageTrackedLocked(0, GuestPage, OutAnyClean);
 }
 
 template<typename GetFlatWritePages>
@@ -437,12 +506,14 @@ inline bool IsTrackedGuestPageClean(uint64_t GuestPage, uint64_t AddressSpaceIde
     return false;
   }
   TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
-  bool IsClean = false;
-  return IsGuestPageTrackedLocked(AddressSpaceIdentity, GuestPage, &IsClean) && IsClean;
+  bool AllClean = false;
+  return IsGuestPageTrackedLocked(AddressSpaceIdentity, GuestPage, nullptr, &AllClean) && AllClean;
 }
 
+template<typename GetFlatWritePages>
 inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Size, uint64_t AddressSpaceIdentity,
-                                              std::vector<uint8_t>& OutDirty, bool& OutAnyDirty) noexcept {
+                                              std::vector<uint8_t>& OutDirty, bool& OutAnyDirty,
+                                              GetFlatWritePages&& GetWritePages) noexcept {
   OutAnyDirty = false;
   if (Size == 0 || __builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) == 0, 1) ||
       Size > std::numeric_limits<uint64_t>::max() - GuestAddress) {
@@ -483,16 +554,33 @@ inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Si
   const uint64_t FirstPage = (RangeStart - Match->GuestStart) >> WasmMemoryPageShift;
   const uint64_t LastPage = ((RangeEnd - 1 - Match->GuestStart) >> WasmMemoryPageShift) + 1;
   const uint64_t PageCount = LastPage - FirstPage;
+  auto* WritePages = GetWritePages();
+  constexpr uint64_t Flat32Limit = uint64_t {1} << 32;
   OutDirty.resize(static_cast<size_t>(PageCount));
   for (uint64_t i = 0; i < PageCount; ++i) {
     const uint8_t Dirty = Match->DirtyPages[FirstPage + i].load(std::memory_order_acquire);
     OutDirty[static_cast<size_t>(i)] = Dirty;
     if (Dirty != 0) {
       Match->DirtyPages[FirstPage + i].store(0, std::memory_order_release);
+      if (WritePages != nullptr) {
+        const uint64_t GuestPage = Match->GuestStart + ((FirstPage + i) << WasmMemoryPageShift);
+        if (GuestPage < Flat32Limit) {
+          WritePages[GuestPage >> WasmMemoryPageShift].store(0, std::memory_order_release);
+        }
+      }
       OutAnyDirty = true;
     }
   }
+  // Only clear FlatWritePages for the specific pages that transitioned 1 -> 0;
+  // WasmMemoryPageCache::Insert keeps Write masked on tracked pages so 64-bit
+  // threads never suffer a global epoch invalidation on Vulkan staging flushes.
   return true;
+}
+
+inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Size, uint64_t AddressSpaceIdentity,
+                                              std::vector<uint8_t>& OutDirty, bool& OutAnyDirty) noexcept {
+  return SnapshotAndClearTrackedDirtyRange(GuestAddress, Size, AddressSpaceIdentity, OutDirty, OutAnyDirty,
+                                           []() noexcept -> std::atomic<uint64_t>* { return nullptr; });
 }
 
 inline bool SnapshotAndClearTrackedDirtyRange(uint64_t GuestAddress, uint64_t Size, std::vector<uint8_t>& OutDirty,
@@ -551,7 +639,8 @@ struct WasmMemoryPageCache {
   WasmMemoryPageCache& operator=(WasmMemoryPageCache&&) = delete;
 
   static constexpr size_t Index(uint64_t GuestPage) noexcept {
-    return static_cast<size_t>((GuestPage >> WasmMemoryPageShift) & (WasmMemoryPageCacheSize - 1));
+    const uint64_t PageNum = GuestPage >> WasmMemoryPageShift;
+    return static_cast<size_t>((PageNum ^ (PageNum >> 14)) & (WasmMemoryPageCacheSize - 1));
   }
 
   void Clear() noexcept {
@@ -649,8 +738,9 @@ struct WasmMemoryPageCache {
     if (__builtin_expect(ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0, 0)) {
       TrackedDirtyRangeGuard Guard(GlobalTrackedDirtyRangeLock);
       if (IsGuestPageTrackedLocked(AddressSpaceIdentity, GuestPage)) {
-        // Tracked pages always take the checked store path so successful C++
-        // and generated fallback stores publish dirty state under a reader.
+        // Keep 64-bit WasmMemoryPageCache Write masked on tracked dirty pages so
+        // SnapshotAndClearTrackedDirtyRange never needs to bump GlobalGuestMemorySeq
+        // (32-bit FlatWritePages caches dirty writes and revokes selectively per page).
         Perms &= ~uint32_t {2};
         if (Perms == 0) {
           return;

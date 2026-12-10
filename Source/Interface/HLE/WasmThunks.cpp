@@ -5,6 +5,7 @@
 #include "FEXWasm/CallbackABI.h"
 #include "FEXWasm/CallbackPacket.h"
 #include "FEXWasm/FrameProfile.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/GuestExecutionScope.h"
 #include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/ThunkArguments.h"
@@ -159,6 +160,7 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmThunk(FEXCore::Core::CpuStateFrame
     ERROR_AND_DIE_FMT("Wasm thunk called without a CPU state frame");
   }
 
+  FEXCore::CPU::WasmGuestMemorySuspendJitReadScope SuspendJitRead;
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
 
   FEXCore::Core::InternalThreadState* Thread = Frame->Thread;

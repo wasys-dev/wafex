@@ -365,7 +365,10 @@ FEXWasmDiffAndCopyGuestMappedRange(uint64_t GuestAddress, void* HostBase, std::s
   WasmGuestAddressSpace* AddressSpace = Frame->WasmAddressSpace;
   const uint64_t AddressSpaceIdentity = AddressSpace != nullptr ? AddressSpace->GetIdentity() : 0;
   if (FEXCore::CPU::SnapshotAndClearTrackedDirtyRange(
-        GuestAddress, Size64, AddressSpaceIdentity, TrackedDirtyPages, TrackedAnyDirty)) {
+        GuestAddress, Size64, AddressSpaceIdentity, TrackedDirtyPages, TrackedAnyDirty,
+        [AddressSpace]() noexcept -> std::atomic<uint64_t>* {
+          return AddressSpace != nullptr ? AddressSpace->GetFlatWritePagesFast() : nullptr;
+        })) {
     if (!TrackedAnyDirty) {
       return true;
     }

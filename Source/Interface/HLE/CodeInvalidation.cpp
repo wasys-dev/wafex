@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/CodeInvalidation.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/TailCache.h"
 
 #include "Interface/Context/Context.h"
@@ -16,6 +17,7 @@ void FEXWasmInvalidateCodeRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr || Length == 0) {
     return;
   }
+  WasmGuestMemorySuspendJitReadScope SuspendJitRead;
   FEXWasmBumpTailCacheEpoch();
   auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Frame->Thread->CTX);
   if (Context->SyscallHandler != nullptr) {
@@ -39,6 +41,7 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInvalidateCode(FEXCore::Core::CpuS
 
   // Reuse the standard HLE invalidation path so lookup-cache entries and JIT
   // code generations are retired with the same lifetime rules as native FEX.
+  FEXCore::CPU::WasmGuestMemorySuspendJitReadScope SuspendJitRead;
   FEXCore::CPU::FEXWasmBumpTailCacheEpoch();
   FEXCore::Context::ContextImpl::ThreadRemoveCodeEntryFromJit(Frame, Entry);
 }

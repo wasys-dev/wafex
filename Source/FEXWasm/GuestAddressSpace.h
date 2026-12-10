@@ -151,6 +151,8 @@ public:
     uint64_t OwnerIdentity {};
     std::shared_ptr<Snapshot> State;
     std::shared_ptr<PreparedGrowthStorage> GrowthStorage;
+    uint64_t InvalidateBase {0};
+    uint64_t InvalidateEnd {uint64_t {1} << 32};
   };
 
   static constexpr size_t Flat32PageCount = size_t {1} << 20;

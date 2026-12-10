@@ -385,7 +385,9 @@ int main() {
     assert(Cache.Lookup(TrackBase + 0x10, 4, 1 /* Read */, Id1, CurEpoch) == 0x800010ULL);
     assert(Cache.Lookup(TrackBase + 0x10, 4, 2 /* Write */, Id1, CurEpoch) == 0);
 
-    // Tracked pages remain non-writable in the page cache even while dirty.
+    // WasmMemoryPageCache keeps Write masked on tracked pages (so SnapshotAndClear
+    // never needs to bump GlobalGuestMemorySeq), while FlatWritePages caches dirty writes
+    // and revokes only the cleared pages in SnapshotAndClearTrackedDirtyRange.
     MarkGuestDirtyRange(TrackBase + WasmMemoryPageSize + 0x20, 4);
     assert(IsTrackedGuestPageClean(TrackBase));
     assert(!IsTrackedGuestPageClean(TrackBase + WasmMemoryPageSize));
@@ -393,8 +395,18 @@ int main() {
     assert(Cache.Lookup(TrackBase + WasmMemoryPageSize + 0x20, 4, 1 /* Read */, Id1, CurEpoch) == 0x801020ULL);
     assert(Cache.Lookup(TrackBase + WasmMemoryPageSize + 0x20, 4, 2 /* Write */, Id1, CurEpoch) == 0);
 
-    assert(SnapshotAndClearTrackedDirtyRange(TrackBase, TrackSize, DirtySnapshot, AnyDirty));
+    std::array<std::atomic<uint64_t>, 2048> MockFlatWP {};
+    const size_t DirtyIdx = (TrackBase + WasmMemoryPageSize) >> WasmMemoryPageShift;
+    const size_t CleanIdx = TrackBase >> WasmMemoryPageShift;
+    MockFlatWP[DirtyIdx].store(0x801000ULL, std::memory_order_release);
+    MockFlatWP[CleanIdx].store(0x800000ULL, std::memory_order_release);
+    const uint64_t SeqBeforeSnap = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    assert(SnapshotAndClearTrackedDirtyRange(TrackBase, TrackSize, 0, DirtySnapshot, AnyDirty,
+                                             [&]() noexcept { return MockFlatWP.data(); }));
     assert(AnyDirty);
+    assert(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqBeforeSnap);
+    assert(MockFlatWP[DirtyIdx].load(std::memory_order_acquire) == 0);
+    assert(MockFlatWP[CleanIdx].load(std::memory_order_acquire) == 0x800000ULL);
     assert(DirtySnapshot[0] == 0);
     assert(DirtySnapshot[1] == 1);
     assert(DirtySnapshot[2] == 0);
@@ -679,8 +691,8 @@ int main() {
     UntrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
   }
 
-  // Cache entries stay owner-local; Track invalidates them through the shared
-  // epoch without dereferencing a cache owned by another thread.
+  // Cache entries stay owner-local; Track and SnapshotAndClear invalidate them
+  // through the shared epoch without dereferencing another thread's cache.
   {
     constexpr uint64_t Page = 0x650000ULL;
     constexpr uint64_t HostPage = 0x780000ULL;
@@ -706,10 +718,61 @@ int main() {
       std::this_thread::yield();
     }
     TrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
+    std::vector<uint8_t> Cleared;
+    bool AnyDirty = false;
+    assert(SnapshotAndClearTrackedDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity, Cleared, AnyDirty));
+    assert(AnyDirty);
     Continue.store(true, std::memory_order_release);
     CacheOwner.join();
     assert(OwnerObservedMiss.load(std::memory_order_acquire));
     UntrackGuestDirtyRange(Page, WasmMemoryPageSize, AddressSpaceIdentity);
+  }
+
+  // WasmGuestMemoryJitReadScope holds a reader stripe, allows nested ReadGuard
+  // without extra lock traffic, auto-suspends around WriterGuard without
+  // self-deadlock, and excludes concurrent writers on another thread.
+  {
+    assert(GlobalGuestMemoryRWLock.IsIdle());
+    {
+      WasmGuestMemoryJitReadScope JitRead;
+      assert(!GlobalGuestMemoryRWLock.IsIdle());
+      {
+        WasmGuestMemoryReadGuard NestedRead;
+        assert(ThreadJitReaderLockState.Depth == 1);
+      }
+      assert(ThreadJitReaderLockState.Depth == 1);
+      {
+        // Self-acquire of WriterGuard suspends and restores the JIT reader stripe.
+        WasmGuestMemoryWriterGuard Writer;
+        assert(ThreadJitReaderLockState.Depth == 0);
+      }
+      assert(ThreadJitReaderLockState.Depth == 1);
+      assert(!GlobalGuestMemoryRWLock.IsIdle());
+
+      // Concurrent writer on another thread blocks until SuspendJitReadScope releases.
+      std::atomic<bool> WriterStarted {false};
+      std::atomic<bool> WriterEntered {false};
+      std::thread OtherWriter([&]() {
+        WriterStarted.store(true, std::memory_order_release);
+        WasmGuestMemoryWriterGuard Writer;
+        WriterEntered.store(true, std::memory_order_release);
+      });
+      while (!WriterStarted.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      while ((GlobalGuestMemoryRWLock.WriterState.load(std::memory_order_acquire) &
+              WasmGuestMemoryRWSpinLock::WriterWaitingBit) == 0) {
+        std::this_thread::yield();
+      }
+      assert(!WriterEntered.load(std::memory_order_acquire));
+      {
+        WasmGuestMemorySuspendJitReadScope Suspend;
+        OtherWriter.join();
+        assert(WriterEntered.load(std::memory_order_acquire));
+      }
+      assert(ThreadJitReaderLockState.Depth == 1);
+    }
+    assert(GlobalGuestMemoryRWLock.IsIdle());
   }
 
   return 0;

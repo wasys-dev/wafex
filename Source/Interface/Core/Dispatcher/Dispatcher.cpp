@@ -672,6 +672,9 @@ namespace {
 #endif
         Normal.ProcessIs64Bit = CTX->Config.Is64BitMode;
         TailDispatchScope Scope {Mode == DispatchMode::Normal ? Normal : TailDispatchState {}};
+#if defined(ARCHITECTURE_wasm64)
+        WasmGuestMemoryJitReadScope JitReadScope;
+#endif
         WasmFastPathPointersScope FastPathPointersScope {Frame, Mode, SingleStep, CTX->Config.Is64BitMode};
         WasmJitExecutionStateScope JitExecScope {true, SingleStep};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
@@ -1095,6 +1098,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
   // are already validated).
   if (__builtin_expect(!Frame || Frame != ActiveTailDispatch.Frame ||
                        Frame->CooperativeDispatchBudget == 0 ||
+                       GlobalGuestMemoryRWLock.WriterState.load(std::memory_order_relaxed) != 0 ||
                        (Frame->WasmSyscallDepth | Frame->WasmSignalHandlerDepth |
                         Frame->State.flags[X86State::RFLAG_TF_RAW_LOC]) != 0, 0)) {
     return 0;
@@ -1120,6 +1124,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuSta
   const auto RestoreGeneration = Frame->WasmSignalRestoreGeneration;
   uint64_t Slot {};
   {
+    WasmGuestMemorySuspendJitReadScope SuspendJitRead;
     auto Lock = GuardSignalDeferringSection<std::shared_lock>(Thread->CTX->GetCodeInvalidationMutex(), Thread);
     // Invalidation removes entries from this lookup. Generation retirement
     // belongs to the thread owning the active code manager.

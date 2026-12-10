@@ -192,9 +192,6 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
 
   constexpr uint32_t PageCachePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterEC);
   constexpr uint32_t SeqPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA);
-  constexpr uint32_t ActiveThreadsPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionEC);
-  constexpr uint32_t StripePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop);
-  constexpr uint32_t WriterStatePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker);
   constexpr uint32_t FlatReadPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadStopHandlerSpillSRA);
   constexpr uint32_t FlatWritePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchSyscallHandler);
 
@@ -204,19 +201,20 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.End();
   };
 
+  // All fast-path pointers are published only while WasmGuestMemoryJitReadScope
+  // holds this thread's reader stripe on GlobalGuestMemoryRWLock, so no writer
+  // can mutate mappings, Flat32 tables, or dirty/SMC page state concurrently.
+  // Neither loads nor stores need per-access atomics or LOCK XADD here.
   if (Is32BitFlat) {
     if (IsLoad) {
       // (param 0: i64 addr, param 1: i64 frame) -> (result i64 | v128)
       CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}, {ValType}};
       CodeEmitter::FunctionEmitter Fn {
         {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
-        {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, ValType}};
+        {CodeEmitter::ValType::I64}};
       constexpr uint32_t Addr = 0;
       constexpr uint32_t Frame = 1;
       constexpr uint32_t TableOrHostPage = 2;
-      constexpr uint32_t SeqPtr = 3;
-      constexpr uint32_t Seq1 = 4;
-      constexpr uint32_t ResultVal = 5;
 
       Require(Fn.Block(), "Wasm64 Flat32 load could not open miss block");
 
@@ -225,13 +223,6 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
       Fn.LocalTee(TableOrHostPage);
       Fn.I64Eqz();
       Fn.I32Eqz();
-
-      Fn.LocalGet(Frame);
-      Require(Fn.I64Load(SeqPtrOffset), "Wasm64 Flat32 load could not load SeqPtr");
-      Fn.LocalTee(SeqPtr);
-      Fn.I64Eqz();
-      Fn.I32Eqz();
-      Fn.I32And();
 
       Fn.LocalGet(Addr);
       Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
@@ -258,15 +249,6 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
       Fn.I32Eqz();
       BranchIfMiss(Fn, 0, "Wasm64 Flat32 load could not branch on precondition miss");
 
-      Fn.LocalGet(SeqPtr);
-      Require(Fn.I64AtomicLoad(0), "Wasm64 Flat32 load could not atomic-load seq1");
-      Fn.LocalTee(Seq1);
-      Fn.I64Const(1);
-      Fn.I64And();
-      Fn.I64Eqz();
-      Fn.I32Eqz();
-      BranchIfMiss(Fn, 0, "Wasm64 Flat32 load could not branch on odd seq1");
-
       // HostPage = *(u64*)(FlatReadPtr + ((Addr >> 12) << 3))
       Fn.LocalGet(TableOrHostPage);
       Fn.LocalGet(Addr);
@@ -292,16 +274,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
       case 8: Require(Fn.I64Load(0, 0), "Wasm64 Flat32 load64"); break;
       case 16: Require(Fn.V128Load(0, 0), "Wasm64 Flat32 load128"); break;
       }
-      Fn.LocalSet(ResultVal);
-
-      Fn.LocalGet(SeqPtr);
-      Require(Fn.I64AtomicLoad(0), "Wasm64 Flat32 load could not atomic-load seq2");
-      Fn.LocalGet(Seq1);
-      Fn.I64Eq();
-      Fn.If();
-      Fn.LocalGet(ResultVal);
       Fn.Return();
-      Fn.End();
 
       Fn.End(); // miss
 
@@ -319,17 +292,11 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64}, {}};
     CodeEmitter::FunctionEmitter Fn {
       {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64},
-      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
-       CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I32}};
+      {CodeEmitter::ValType::I64}};
     constexpr uint32_t Addr = 0;
     constexpr uint32_t Val = 1;
     constexpr uint32_t Frame = 2;
     constexpr uint32_t TableOrHostPage = 3;
-    constexpr uint32_t SeqPtr = 4;
-    constexpr uint32_t Seq1 = 5;
-    constexpr uint32_t StripePtr = 6;
-    constexpr uint32_t WriterStatePtr = 7;
-    constexpr uint32_t IsMT = 8;
 
     Require(Fn.Block(), "Wasm64 Flat32 store could not open miss block");
 
@@ -338,13 +305,6 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.LocalTee(TableOrHostPage);
     Fn.I64Eqz();
     Fn.I32Eqz();
-
-    Fn.LocalGet(Frame);
-    Require(Fn.I64Load(SeqPtrOffset), "Wasm64 Flat32 store could not load SeqPtr");
-    Fn.LocalTee(SeqPtr);
-    Fn.I64Eqz();
-    Fn.I32Eqz();
-    Fn.I32And();
 
     Fn.LocalGet(Addr);
     Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
@@ -371,108 +331,33 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I32Eqz();
     BranchIfMiss(Fn, 0, "Wasm64 Flat32 store could not branch on precondition miss");
 
-    // IsMT = (ActiveThreadsPtr == 0 || *(u32*)ActiveThreadsPtr > 1) ? 1 : 0
-    Fn.I32Const(1);
-    Fn.LocalSet(IsMT);
-    Fn.LocalGet(Frame);
-    Require(Fn.I64Load(ActiveThreadsPtrOffset), "Wasm64 Flat32 store could not load ActiveThreads pointer");
-    Fn.LocalTee(StripePtr);
+    // HostPage = *(u64*)(FlatWritePtr + ((Addr >> 12) << 3))
+    Fn.LocalGet(TableOrHostPage);
+    Fn.LocalGet(Addr);
+    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageShift));
+    Fn.I64ShrU();
+    Fn.I64Const(3);
+    Fn.I64Shl();
+    Fn.I64Add();
+    Require(Fn.I64Load(0), "Wasm64 Flat32 store could not load HostPage");
+    Fn.LocalTee(TableOrHostPage);
     Fn.I64Eqz();
-    Fn.I32Eqz();
-    Fn.If();
-      Fn.LocalGet(StripePtr);
-      Require(Fn.I32Load(0), "Wasm64 Flat32 store could not load ActiveThreads count");
-      Fn.I32Const(1);
-      Fn.I32LeU();
-      Fn.If();
-        Fn.I32Const(0);
-        Fn.LocalSet(IsMT);
-      Fn.End();
-    Fn.End();
+    BranchIfMiss(Fn, 0, "Wasm64 Flat32 store could not branch on null HostPage");
 
-    Fn.LocalGet(IsMT);
-    Fn.If();
-      Fn.LocalGet(Frame);
-      Require(Fn.I64Load(StripePtrOffset), "Wasm64 Flat32 store could not load Stripe pointer");
-      Fn.LocalTee(StripePtr);
-      Fn.I64Eqz();
-
-      Fn.LocalGet(Frame);
-      Require(Fn.I64Load(WriterStatePtrOffset), "Wasm64 Flat32 store could not load WriterState pointer");
-      Fn.LocalTee(WriterStatePtr);
-      Fn.I64Eqz();
-      Fn.I32Or();
-      BranchIfMiss(Fn, 1, "Wasm64 Flat32 store could not branch on null stripe/writer ptr");
-
-      Fn.LocalGet(StripePtr);
-      Fn.I64Const(1);
-      Require(Fn.I64AtomicRmw32AddU(0), "Wasm64 Flat32 store could not increment read stripe");
-      Fn.Drop();
-    Fn.End();
-
-    Require(Fn.Block(), "Wasm64 Flat32 store could not open unlock_miss block");
-      Fn.LocalGet(IsMT);
-      Fn.If();
-        Fn.LocalGet(WriterStatePtr);
-        Require(Fn.I64AtomicLoad32U(0), "Wasm64 Flat32 store could not load WriterState");
-        Fn.I64Eqz();
-        Fn.I32Eqz();
-        BranchIfMiss(Fn, 1, "Wasm64 Flat32 store could not branch on active writer");
-      Fn.End();
-
-      Fn.LocalGet(SeqPtr);
-      Require(Fn.I64AtomicLoad(0), "Wasm64 Flat32 store could not atomic-load seq1");
-      Fn.LocalTee(Seq1);
-      Fn.I64Const(1);
-      Fn.I64And();
-      Fn.I64Eqz();
-      Fn.I32Eqz();
-      BranchIfMiss(Fn, 0, "Wasm64 Flat32 store could not branch on odd seq1");
-
-      // HostPage = *(u64*)(FlatWritePtr + ((Addr >> 12) << 3))
-      Fn.LocalGet(TableOrHostPage);
-      Fn.LocalGet(Addr);
-      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageShift));
-      Fn.I64ShrU();
-      Fn.I64Const(3);
-      Fn.I64Shl();
-      Fn.I64Add();
-      Require(Fn.I64Load(0), "Wasm64 Flat32 store could not load HostPage");
-      Fn.LocalTee(TableOrHostPage);
-      Fn.I64Eqz();
-      BranchIfMiss(Fn, 0, "Wasm64 Flat32 store could not branch on null HostPage");
-
-      Fn.LocalGet(TableOrHostPage);
-      Fn.LocalGet(Addr);
-      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-      Fn.I64And();
-      Fn.I64Add();
-      Fn.LocalGet(Val);
-      switch (Width) {
-      case 1: Require(Fn.I64Store8(0, 0), "Wasm64 Flat32 store8"); break;
-      case 2: Require(Fn.I64Store16(0, 0), "Wasm64 Flat32 store16"); break;
-      case 4: Require(Fn.I64Store32(0, 0), "Wasm64 Flat32 store32"); break;
-      case 8: Require(Fn.I64Store(0, 0), "Wasm64 Flat32 store64"); break;
-      case 16: Require(Fn.V128Store(0, 0), "Wasm64 Flat32 store128"); break;
-      }
-
-      Fn.LocalGet(IsMT);
-      Fn.If();
-        Fn.LocalGet(StripePtr);
-        Fn.I64Const(1);
-        Require(Fn.I64AtomicRmw32SubU(0), "Wasm64 Flat32 store could not decrement read stripe on hit");
-        Fn.Drop();
-      Fn.End();
-      Fn.Return();
-    Fn.End(); // unlock_miss
-
-    Fn.LocalGet(IsMT);
-    Fn.If();
-      Fn.LocalGet(StripePtr);
-      Fn.I64Const(1);
-      Require(Fn.I64AtomicRmw32SubU(0), "Wasm64 Flat32 store could not decrement read stripe on miss");
-      Fn.Drop();
-    Fn.End();
+    Fn.LocalGet(TableOrHostPage);
+    Fn.LocalGet(Addr);
+    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
+    Fn.I64And();
+    Fn.I64Add();
+    Fn.LocalGet(Val);
+    switch (Width) {
+    case 1: Require(Fn.I64Store8(0, 0), "Wasm64 Flat32 store8"); break;
+    case 2: Require(Fn.I64Store16(0, 0), "Wasm64 Flat32 store16"); break;
+    case 4: Require(Fn.I64Store32(0, 0), "Wasm64 Flat32 store32"); break;
+    case 8: Require(Fn.I64Store(0, 0), "Wasm64 Flat32 store64"); break;
+    case 16: Require(Fn.V128Store(0, 0), "Wasm64 Flat32 store128"); break;
+    }
+    Fn.Return();
 
     Fn.End(); // miss
 
@@ -487,18 +372,40 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
   }
 
+  // 64-bit PageCache fast path (zero atomics under WasmGuestMemoryJitReadScope).
+  auto EmitComputeMixedEntryPtr = [](CodeEmitter::FunctionEmitter& Fn, uint32_t AddrLocal, uint32_t CacheOrEntryLocal,
+                                     uint32_t TempLocal) {
+    // PageNum = Addr >> 12; Index = (PageNum ^ (PageNum >> 14)) & (WasmMemoryPageCacheSize - 1)
+    Fn.LocalGet(CacheOrEntryLocal);
+    Fn.I64Const(static_cast<int64_t>(offsetof(WasmMemoryPageCache, Entries)));
+    Fn.I64Add();
+    Fn.LocalGet(AddrLocal);
+    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageShift));
+    Fn.I64ShrU();
+    Fn.LocalTee(TempLocal);
+    Fn.LocalGet(TempLocal);
+    Fn.I64Const(14);
+    Fn.I64ShrU();
+    Fn.I64Xor();
+    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageCacheSize - 1));
+    Fn.I64And();
+    Fn.I64Const(static_cast<int64_t>(sizeof(WasmMemoryPageCacheEntry)));
+    Fn.I64Mul();
+    Fn.I64Add();
+    Fn.LocalTee(CacheOrEntryLocal);
+  };
+
   if (IsLoad) {
     // (param 0: i64 addr, param 1: i64 frame) -> (result i64 | v128)
     CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}, {ValType}};
     CodeEmitter::FunctionEmitter Fn {
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
-      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, ValType}};
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
     constexpr uint32_t Addr = 0;
     constexpr uint32_t Frame = 1;
     constexpr uint32_t CacheOrEntry = 2;
-    constexpr uint32_t SeqPtr = 3;
+    constexpr uint32_t SeqPtrOrTemp = 3;
     constexpr uint32_t Seq1 = 4;
-    constexpr uint32_t ResultVal = 5;
 
     Require(Fn.Block(), "Wasm64 FastMem load could not open miss block");
 
@@ -510,7 +417,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
 
     Fn.LocalGet(Frame);
     Require(Fn.I64Load(SeqPtrOffset), "Wasm64 FastMem load could not load Seq pointer");
-    Fn.LocalTee(SeqPtr);
+    Fn.LocalTee(SeqPtrOrTemp);
     Fn.I64Eqz();
     Fn.I32Eqz();
     Fn.I32And();
@@ -520,50 +427,31 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64GeU();
     Fn.I32And();
 
-    Fn.LocalGet(Addr);
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-    Fn.I64And();
-    Fn.I64Const(static_cast<int64_t>(Width));
-    Fn.I64Add();
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
-    Fn.I64LeU();
-    Fn.I32And();
+    if (Width > 1) {
+      Fn.LocalGet(Addr);
+      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
+      Fn.I64And();
+      Fn.I64Const(static_cast<int64_t>(Width));
+      Fn.I64Add();
+      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+      Fn.I64LeU();
+      Fn.I32And();
+    }
 
     Fn.I32Eqz();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem load could not branch on precondition miss");
 
-    // seq1 = i64.atomic.load(SeqPtr); check (seq1 & 1) == 0 && PageCache.LocalEpoch == seq1
-    Fn.LocalGet(SeqPtr);
-    Require(Fn.I64AtomicLoad(0), "Wasm64 FastMem load could not atomic-load seq1");
+    // Non-atomic load of GlobalGuestMemorySeq (stable while JIT read scope is held).
+    Fn.LocalGet(SeqPtrOrTemp);
+    Require(Fn.I64Load(0), "Wasm64 FastMem load could not load seq1");
     Fn.LocalTee(Seq1);
-    Fn.I64Const(1);
-    Fn.I64And();
-    Fn.I64Eqz();
-
     Fn.LocalGet(CacheOrEntry);
     Require(Fn.I64Load(offsetof(WasmMemoryPageCache, LocalEpoch)), "Wasm64 FastMem load could not load LocalEpoch");
-    Fn.LocalGet(Seq1);
-    Fn.I64Eq();
-    Fn.I32And();
-
-    Fn.I32Eqz();
+    Fn.I64Ne();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem load could not branch on seq1/epoch mismatch");
 
-    // EntryPtr = PageCachePtr + offsetof(Entries) + (((addr >> 12) & 4095) * sizeof(Entry))
-    Fn.LocalGet(CacheOrEntry);
-    Fn.I64Const(static_cast<int64_t>(offsetof(WasmMemoryPageCache, Entries)));
-    Fn.I64Add();
-    Fn.LocalGet(Addr);
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageShift));
-    Fn.I64ShrU();
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageCacheSize - 1));
-    Fn.I64And();
-    Fn.I64Const(static_cast<int64_t>(sizeof(WasmMemoryPageCacheEntry)));
-    Fn.I64Mul();
-    Fn.I64Add();
-    Fn.LocalTee(CacheOrEntry);
+    EmitComputeMixedEntryPtr(Fn, Addr, CacheOrEntry, SeqPtrOrTemp);
 
-    // Check EntryEpoch == (u32)seq1 && GuestPage == (addr & ~4095) && (Perms & 1) != 0
     Require(Fn.I32Load(offsetof(WasmMemoryPageCacheEntry, EntryEpoch)), "Wasm64 FastMem load could not load EntryEpoch");
     Fn.LocalGet(Seq1);
     Fn.I32WrapI64();
@@ -588,7 +476,6 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I32Eqz();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem load could not branch on entry miss");
 
-    // HostAddr = Entry.HostPage + (addr & 4095)
     Fn.LocalGet(CacheOrEntry);
     Require(Fn.I64Load(offsetof(WasmMemoryPageCacheEntry, HostPage)), "Wasm64 FastMem load could not load HostPage");
     Fn.LocalGet(Addr);
@@ -602,17 +489,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     case 8: Require(Fn.I64Load(0, 0), "Wasm64 FastMem load64"); break;
     case 16: Require(Fn.V128Load(0, 0), "Wasm64 FastMem load128"); break;
     }
-    Fn.LocalSet(ResultVal);
-
-    // Seqlock validation: if (i64.atomic.load(SeqPtr) == seq1) return ResultVal;
-    Fn.LocalGet(SeqPtr);
-    Require(Fn.I64AtomicLoad(0), "Wasm64 FastMem load could not atomic-load seq2");
-    Fn.LocalGet(Seq1);
-    Fn.I64Eq();
-    Fn.If();
-    Fn.LocalGet(ResultVal);
     Fn.Return();
-    Fn.End();
 
     Fn.End(); // miss
 
@@ -626,21 +503,17 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
   }
 
-  // Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame) -> (result void)
+  // 64-bit PageCache Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame) -> (result void)
   CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64}, {}};
   CodeEmitter::FunctionEmitter Fn {
     {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64},
-    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
-     CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I32}};
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
   constexpr uint32_t Addr = 0;
   constexpr uint32_t Val = 1;
   constexpr uint32_t Frame = 2;
   constexpr uint32_t CacheOrEntry = 3;
-  constexpr uint32_t SeqPtr = 4;
+  constexpr uint32_t SeqPtrOrTemp = 4;
   constexpr uint32_t Seq1 = 5;
-  constexpr uint32_t StripePtr = 6;
-  constexpr uint32_t WriterStatePtr = 7;
-  constexpr uint32_t IsMT = 8;
 
   Require(Fn.Block(), "Wasm64 FastMem store could not open miss block");
 
@@ -652,7 +525,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
 
   Fn.LocalGet(Frame);
   Require(Fn.I64Load(SeqPtrOffset), "Wasm64 FastMem store could not load Seq pointer");
-  Fn.LocalTee(SeqPtr);
+  Fn.LocalTee(SeqPtrOrTemp);
   Fn.I64Eqz();
   Fn.I32Eqz();
   Fn.I32And();
@@ -662,153 +535,69 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   Fn.I64GeU();
   Fn.I32And();
 
-  Fn.LocalGet(Addr);
-  Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-  Fn.I64And();
-  Fn.I64Const(static_cast<int64_t>(Width));
-  Fn.I64Add();
-  Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
-  Fn.I64LeU();
-  Fn.I32And();
+  if (Width > 1) {
+    Fn.LocalGet(Addr);
+    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
+    Fn.I64And();
+    Fn.I64Const(static_cast<int64_t>(Width));
+    Fn.I64Add();
+    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+    Fn.I64LeU();
+    Fn.I32And();
+  }
 
   Fn.I32Eqz();
   BranchIfMiss(Fn, 0, "Wasm64 FastMem store could not branch on precondition miss");
 
-  // IsMT = (ActiveThreadsPtr == 0 || *(u32*)ActiveThreadsPtr > 1) ? 1 : 0
-  Fn.I32Const(1);
-  Fn.LocalSet(IsMT);
-  Fn.LocalGet(Frame);
-  Require(Fn.I64Load(ActiveThreadsPtrOffset), "Wasm64 FastMem store could not load ActiveThreads pointer");
-  Fn.LocalTee(StripePtr);
-  Fn.I64Eqz();
+  Fn.LocalGet(SeqPtrOrTemp);
+  Require(Fn.I64Load(0), "Wasm64 FastMem store could not load seq1");
+  Fn.LocalTee(Seq1);
+  Fn.LocalGet(CacheOrEntry);
+  Require(Fn.I64Load(offsetof(WasmMemoryPageCache, LocalEpoch)), "Wasm64 FastMem store could not load LocalEpoch");
+  Fn.I64Ne();
+  BranchIfMiss(Fn, 0, "Wasm64 FastMem store could not branch on seq1/epoch miss");
+
+  EmitComputeMixedEntryPtr(Fn, Addr, CacheOrEntry, SeqPtrOrTemp);
+
+  Require(Fn.I32Load(offsetof(WasmMemoryPageCacheEntry, EntryEpoch)), "Wasm64 FastMem store could not load EntryEpoch");
+  Fn.LocalGet(Seq1);
+  Fn.I32WrapI64();
+  Fn.I32Eq();
+
+  Fn.LocalGet(CacheOrEntry);
+  Require(Fn.I64Load(offsetof(WasmMemoryPageCacheEntry, GuestPage)), "Wasm64 FastMem store could not load GuestPage");
+  Fn.LocalGet(Addr);
+  Fn.I64Const(~static_cast<int64_t>(WasmMemoryPageMask));
+  Fn.I64And();
+  Fn.I64Eq();
+  Fn.I32And();
+
+  Fn.LocalGet(CacheOrEntry);
+  Require(Fn.I32Load(offsetof(WasmMemoryPageCacheEntry, Perms)), "Wasm64 FastMem store could not load Perms");
+  Fn.I32Const(2); // Write
+  Fn.I32And();
   Fn.I32Eqz();
-  Fn.If();
-    Fn.LocalGet(StripePtr);
-    Require(Fn.I32Load(0), "Wasm64 FastMem store could not load ActiveThreads count");
-    Fn.I32Const(1);
-    Fn.I32LeU();
-    Fn.If();
-      Fn.I32Const(0);
-      Fn.LocalSet(IsMT);
-    Fn.End();
-  Fn.End();
+  Fn.I32Eqz();
+  Fn.I32And();
 
-  Fn.LocalGet(IsMT);
-  Fn.If();
-    Fn.LocalGet(Frame);
-    Require(Fn.I64Load(StripePtrOffset), "Wasm64 FastMem store could not load Stripe pointer");
-    Fn.LocalTee(StripePtr);
-    Fn.I64Eqz();
+  Fn.I32Eqz();
+  BranchIfMiss(Fn, 0, "Wasm64 FastMem store could not branch on entry miss");
 
-    Fn.LocalGet(Frame);
-    Require(Fn.I64Load(WriterStatePtrOffset), "Wasm64 FastMem store could not load WriterState pointer");
-    Fn.LocalTee(WriterStatePtr);
-    Fn.I64Eqz();
-    Fn.I32Or();
-    BranchIfMiss(Fn, 1, "Wasm64 FastMem store could not branch on null stripe/writer ptr");
-
-    Fn.LocalGet(StripePtr);
-    Fn.I64Const(1);
-    Require(Fn.I64AtomicRmw32AddU(0), "Wasm64 FastMem store could not increment read stripe");
-    Fn.Drop();
-  Fn.End();
-
-  Require(Fn.Block(), "Wasm64 FastMem store could not open unlock_miss block");
-    Fn.LocalGet(IsMT);
-    Fn.If();
-      Fn.LocalGet(WriterStatePtr);
-      Require(Fn.I64AtomicLoad32U(0), "Wasm64 FastMem store could not load WriterState");
-      Fn.I64Eqz();
-      Fn.I32Eqz();
-      BranchIfMiss(Fn, 1, "Wasm64 FastMem store could not branch on active writer");
-    Fn.End();
-
-    Fn.LocalGet(SeqPtr);
-    Require(Fn.I64AtomicLoad(0), "Wasm64 FastMem store could not atomic-load seq1");
-    Fn.LocalTee(Seq1);
-    Fn.I64Const(1);
-    Fn.I64And();
-    Fn.I64Eqz();
-
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I64Load(offsetof(WasmMemoryPageCache, LocalEpoch)), "Wasm64 FastMem store could not load LocalEpoch");
-    Fn.LocalGet(Seq1);
-    Fn.I64Eq();
-    Fn.I32And();
-
-    Fn.I32Eqz();
-    BranchIfMiss(Fn, 0, "Wasm64 FastMem store could not branch on seq1/epoch miss");
-
-    // Compute EntryPtr into CacheOrEntry
-    Fn.LocalGet(CacheOrEntry);
-    Fn.I64Const(static_cast<int64_t>(offsetof(WasmMemoryPageCache, Entries)));
-    Fn.I64Add();
-    Fn.LocalGet(Addr);
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageShift));
-    Fn.I64ShrU();
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageCacheSize - 1));
-    Fn.I64And();
-    Fn.I64Const(static_cast<int64_t>(sizeof(WasmMemoryPageCacheEntry)));
-    Fn.I64Mul();
-    Fn.I64Add();
-    Fn.LocalTee(CacheOrEntry);
-
-    Require(Fn.I32Load(offsetof(WasmMemoryPageCacheEntry, EntryEpoch)), "Wasm64 FastMem store could not load EntryEpoch");
-    Fn.LocalGet(Seq1);
-    Fn.I32WrapI64();
-    Fn.I32Eq();
-
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I64Load(offsetof(WasmMemoryPageCacheEntry, GuestPage)), "Wasm64 FastMem store could not load GuestPage");
-    Fn.LocalGet(Addr);
-    Fn.I64Const(~static_cast<int64_t>(WasmMemoryPageMask));
-    Fn.I64And();
-    Fn.I64Eq();
-    Fn.I32And();
-
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I32Load(offsetof(WasmMemoryPageCacheEntry, Perms)), "Wasm64 FastMem store could not load Perms");
-    Fn.I32Const(2); // Write
-    Fn.I32And();
-    Fn.I32Eqz();
-    Fn.I32Eqz();
-    Fn.I32And();
-
-    Fn.I32Eqz();
-    BranchIfMiss(Fn, 0, "Wasm64 FastMem store could not branch on entry miss");
-
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I64Load(offsetof(WasmMemoryPageCacheEntry, HostPage)), "Wasm64 FastMem store could not load HostPage");
-    Fn.LocalGet(Addr);
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-    Fn.I64And();
-    Fn.I64Add();
-    Fn.LocalGet(Val);
-    switch (Width) {
-    case 1: Require(Fn.I64Store8(0, 0), "Wasm64 FastMem store8"); break;
-    case 2: Require(Fn.I64Store16(0, 0), "Wasm64 FastMem store16"); break;
-    case 4: Require(Fn.I64Store32(0, 0), "Wasm64 FastMem store32"); break;
-    case 8: Require(Fn.I64Store(0, 0), "Wasm64 FastMem store64"); break;
-    case 16: Require(Fn.V128Store(0, 0), "Wasm64 FastMem store128"); break;
-    }
-
-    Fn.LocalGet(IsMT);
-    Fn.If();
-      Fn.LocalGet(StripePtr);
-      Fn.I64Const(1);
-      Require(Fn.I64AtomicRmw32SubU(0), "Wasm64 FastMem store could not decrement read stripe on hit");
-      Fn.Drop();
-    Fn.End();
-    Fn.Return();
-  Fn.End(); // unlock_miss
-
-  Fn.LocalGet(IsMT);
-  Fn.If();
-    Fn.LocalGet(StripePtr);
-    Fn.I64Const(1);
-    Require(Fn.I64AtomicRmw32SubU(0), "Wasm64 FastMem store could not decrement read stripe on miss");
-    Fn.Drop();
-  Fn.End();
+  Fn.LocalGet(CacheOrEntry);
+  Require(Fn.I64Load(offsetof(WasmMemoryPageCacheEntry, HostPage)), "Wasm64 FastMem store could not load HostPage");
+  Fn.LocalGet(Addr);
+  Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
+  Fn.I64And();
+  Fn.I64Add();
+  Fn.LocalGet(Val);
+  switch (Width) {
+  case 1: Require(Fn.I64Store8(0, 0), "Wasm64 FastMem store8"); break;
+  case 2: Require(Fn.I64Store16(0, 0), "Wasm64 FastMem store16"); break;
+  case 4: Require(Fn.I64Store32(0, 0), "Wasm64 FastMem store32"); break;
+  case 8: Require(Fn.I64Store(0, 0), "Wasm64 FastMem store64"); break;
+  case 16: Require(Fn.V128Store(0, 0), "Wasm64 FastMem store128"); break;
+  }
+  Fn.Return();
 
   Fn.End(); // miss
 
@@ -828,6 +617,23 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
                           const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker) {
   EmitMaterializeGuestRegisters(Function, Mask);
   if (SystemImports && SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
+    // Yield back to the dispatcher immediately if a writer is waiting on
+    // GlobalGuestMemoryRWLock so WasmGuestMemoryJitReadScope releases promptly.
+    constexpr uint32_t WriterStatePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load(WriterStatePtrOffset), "Wasm64 could not load WriterStatePtr at tail exit");
+    Function.LocalTee(WasmScratchLocal0);
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Function.If();
+      Function.LocalGet(WasmScratchLocal0);
+      Require(Function.I32Load(0), "Wasm64 could not load WriterState at tail exit");
+      Function.If();
+        Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+        Function.Return();
+      Function.End();
+    Function.End();
+
     // Skip FEXWasmResolveTailTarget when the cooperative dispatch budget is
     // exhausted; the outer dispatcher will handle signals and re-arm budget.
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);

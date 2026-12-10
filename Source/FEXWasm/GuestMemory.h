@@ -3,6 +3,7 @@
 
 #include <FEXCore/Utils/CompilerDefs.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace FEXCore::Core {
@@ -32,6 +33,10 @@ public:
   ~WasmGuestMemoryGuard();
   WasmGuestMemoryGuard(const WasmGuestMemoryGuard&) = delete;
   WasmGuestMemoryGuard& operator=(const WasmGuestMemoryGuard&) = delete;
+
+private:
+  size_t SuspendedStripe {0};
+  bool SuspendedJitRead {false};
 };
 
 struct WasmJitExecutionState {
