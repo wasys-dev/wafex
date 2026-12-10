@@ -410,6 +410,216 @@ namespace {
     }
   }
 
+  // Bit-exact hardware fast path for x87 register-stack binary ops when RN +
+  // all 6 x87 exceptions masked and PC is 24-bit (float) or 53-bit (double).
+  // Uses exact wider double arithmetic for PC=24 and error-free TwoSum/Dekker
+  // transforms for PC=53 so result bits, sticky PE, and C1 round-up match
+  // SoftFloat-3e bit-for-bit.
+  bool TryFastCommitX87BinaryStack(FEXCore::Core::CPUState& State, uint16_t FCW, uint8_t OpKind,
+                                   unsigned DstSlot, const X80SoftFloat& Left, const X80SoftFloat& Right) noexcept {
+    using namespace FEXCore::X86State;
+    if ((FCW & 0x0C3Fu) != 0x003Fu) {
+      return false;
+    }
+    const unsigned PC = (FCW >> 8) & 3u;
+    if (PC != 0u && PC != 2u) {
+      return false;
+    }
+    const uint16_t ExpA = Left.Top.Exponent;
+    const uint16_t ExpB = Right.Top.Exponent;
+    const uint64_t SigA = Left.Significand;
+    const uint64_t SigB = Right.Significand;
+    if (OpKind == 3 && ExpB == 0) {
+      return false; // zero/denormal divisor
+    }
+
+    auto DekkerSplit = [](double x, double& hi, double& lo) noexcept {
+      // Exact 27+26-bit Veltkamp split for |x| < 2^500 (guaranteed by Exp range).
+      constexpr double Split = 134217729.0; // 2^27 + 1
+      const double c = Split * x;
+      hi = c - (c - x);
+      lo = x - hi;
+    };
+
+    if (PC == 0u) {
+      // 24-bit single precision (Direct3D9 default).
+      auto TryToF32 = [](uint16_t Exp, uint64_t Sig, uint16_t Sign, float& Out) noexcept -> bool {
+        if (Exp == 0) {
+          if (Sig != 0) return false;
+          Out = std::bit_cast<float>(static_cast<uint32_t>(Sign) << 31);
+          return true;
+        }
+        if ((Sig & UINT64_C(0x800000FFFFFFFFFF)) != UINT64_C(0x8000000000000000)) {
+          return false;
+        }
+        if (Exp < 16323 || Exp > 16443) { // [2^-60, 2^60] -> no overflow/underflow
+          return false;
+        }
+        const uint32_t Bits = (static_cast<uint32_t>(Sign) << 31) |
+                              (static_cast<uint32_t>(Exp - 16256) << 23) |
+                              static_cast<uint32_t>((Sig >> 40) & 0x7FFFFFu);
+        Out = std::bit_cast<float>(Bits);
+        return true;
+      };
+      float a = 0.0f, b = 0.0f;
+      if (!TryToF32(ExpA, SigA, Left.Top.Sign, a) || !TryToF32(ExpB, SigB, Right.Top.Sign, b)) {
+        return false;
+      }
+      const double da = static_cast<double>(a);
+      const double db = static_cast<double>(b);
+      float rf = 0.0f;
+      bool Inexact = false;
+      bool RoundedUp = false;
+      switch (OpKind) {
+      case 0: {
+        const double ex = da + db;
+        rf = static_cast<float>(ex);
+        const double rd = static_cast<double>(rf);
+        Inexact = (rd != ex);
+        if (Inexact) RoundedUp = (rd > 0.0) ? (rd > ex) : (rd < ex);
+        break;
+      }
+      case 1: {
+        const double ex = da - db;
+        rf = static_cast<float>(ex);
+        const double rd = static_cast<double>(rf);
+        Inexact = (rd != ex);
+        if (Inexact) RoundedUp = (rd > 0.0) ? (rd > ex) : (rd < ex);
+        break;
+      }
+      case 2: {
+        const double ex = da * db;
+        rf = static_cast<float>(ex);
+        const double rd = static_cast<double>(rf);
+        Inexact = (rd != ex);
+        if (Inexact) RoundedUp = (rd > 0.0) ? (rd > ex) : (rd < ex);
+        break;
+      }
+      case 3: {
+        rf = a / b;
+        const double prod = static_cast<double>(rf) * db;
+        Inexact = (prod != da);
+        if (Inexact) {
+          const double absProd = prod < 0.0 ? -prod : prod;
+          const double absDa = da < 0.0 ? -da : da;
+          RoundedUp = (absProd > absDa);
+        }
+        break;
+      }
+      default: return false;
+      }
+      const uint32_t ResBits = std::bit_cast<uint32_t>(rf);
+      const uint32_t ResExp = (ResBits >> 23) & 0xFFu;
+      const uint32_t ResFrac = ResBits & 0x7FFFFFu;
+      const uint16_t ResSign = static_cast<uint16_t>(ResBits >> 31);
+      if (ResExp == 0) {
+        if (ResFrac != 0) return false; // subnormal fallback
+        WriteSlotExt80(State, DstSlot, X80SoftFloat(ResSign, 0, 0));
+      } else if (ResExp == 0xFFu) {
+        return false;
+      } else {
+        WriteSlotExt80(State, DstSlot, X80SoftFloat(ResSign, static_cast<uint16_t>(ResExp + 16256),
+                                                    UINT64_C(0x8000000000000000) | (static_cast<uint64_t>(ResFrac) << 40)));
+      }
+      if (Inexact) {
+        State.flags[X87FLAG_PE_LOC] = 1;
+        State.flags[X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+      }
+      return true;
+    }
+
+    // PC == 2: 53-bit double precision (Windows MSVCRT default).
+    auto TryToF64 = [](uint16_t Exp, uint64_t Sig, uint16_t Sign, double& Out) noexcept -> bool {
+      if (Exp == 0) {
+        if (Sig != 0) return false;
+        Out = std::bit_cast<double>(static_cast<uint64_t>(Sign) << 63);
+        return true;
+      }
+      if ((Sig & UINT64_C(0x80000000000007FF)) != UINT64_C(0x8000000000000000)) {
+        return false;
+      }
+      if (Exp < 15983 || Exp > 16783) { // [2^-400, 2^400] -> safe for TwoSum/Dekker
+        return false;
+      }
+      const uint64_t Bits = (static_cast<uint64_t>(Sign) << 63) |
+                            (static_cast<uint64_t>(Exp - 15360) << 52) |
+                            ((Sig >> 11) & UINT64_C(0x000FFFFFFFFFFFFF));
+      Out = std::bit_cast<double>(Bits);
+      return true;
+    };
+    double a = 0.0, b = 0.0;
+    if (!TryToF64(ExpA, SigA, Left.Top.Sign, a) || !TryToF64(ExpB, SigB, Right.Top.Sign, b)) {
+      return false;
+    }
+    double r = 0.0;
+    bool Inexact = false;
+    bool RoundedUp = false;
+    switch (OpKind) {
+    case 0: {
+      r = a + b;
+      const double v = r - a;
+      const double err = (a - (r - v)) + (b - v);
+      Inexact = (err != 0.0);
+      if (Inexact) RoundedUp = (r > 0.0) ? (err < 0.0) : (err > 0.0);
+      break;
+    }
+    case 1: {
+      const double nb = -b;
+      r = a + nb;
+      const double v = r - a;
+      const double err = (a - (r - v)) + (nb - v);
+      Inexact = (err != 0.0);
+      if (Inexact) RoundedUp = (r > 0.0) ? (err < 0.0) : (err > 0.0);
+      break;
+    }
+    case 2: {
+      r = a * b;
+      double ah, al, bh, bl;
+      DekkerSplit(a, ah, al);
+      DekkerSplit(b, bh, bl);
+      const double err = (((ah * bh - r) + ah * bl) + al * bh) + al * bl;
+      Inexact = (err != 0.0);
+      if (Inexact) RoundedUp = (r > 0.0) ? (err < 0.0) : (err > 0.0);
+      break;
+    }
+    case 3: {
+      r = a / b;
+      const double p = r * b;
+      double rh, rl, bh, bl;
+      DekkerSplit(r, rh, rl);
+      DekkerSplit(b, bh, bl);
+      const double perr = (((rh * bh - p) + rh * bl) + rl * bh) + rl * bl;
+      // Exact remainder rem = a - (p + perr) = (a - p) - perr.
+      const double diff = (a - p) - perr;
+      Inexact = (diff != 0.0);
+      if (Inexact) {
+        // |r| rounded up iff |r * b| > |a|, i.e. sign(diff) != sign(a) when a != 0.
+        RoundedUp = (a > 0.0) ? (diff < 0.0) : (diff > 0.0);
+      }
+      break;
+    }
+    default: return false;
+    }
+    const uint64_t ResBits = std::bit_cast<uint64_t>(r);
+    const uint64_t ResExp = (ResBits >> 52) & 0x7FFu;
+    const uint64_t ResFrac = ResBits & UINT64_C(0x000FFFFFFFFFFFFF);
+    const uint16_t ResSign = static_cast<uint16_t>(ResBits >> 63);
+    if (ResExp == 0) {
+      if (ResFrac != 0) return false;
+      WriteSlotExt80(State, DstSlot, X80SoftFloat(ResSign, 0, 0));
+    } else if (ResExp == 0x7FFu) {
+      return false;
+    } else {
+      WriteSlotExt80(State, DstSlot, X80SoftFloat(ResSign, static_cast<uint16_t>(ResExp + 15360),
+                                                  UINT64_C(0x8000000000000000) | (ResFrac << 11)));
+    }
+    if (Inexact) {
+      State.flags[X87FLAG_PE_LOC] = 1;
+      State.flags[X87FLAG_C1_LOC] = RoundedUp ? 1 : 0;
+    }
+    return true;
+  }
+
   void CommitX87BinaryStack(GuestFrame* Frame, uint64_t Packed) {
     using namespace FEXCore::X86State;
     auto& State = Frame->State;
@@ -447,6 +657,10 @@ namespace {
 
     const X80SoftFloat Left = ReadSlotExt80(State, Src1Slot);
     const X80SoftFloat Right = ReadSlotExt80(State, Src2Slot);
+    if (TryFastCommitX87BinaryStack(State, FCW, OpKind, DstSlot, Left, Right)) {
+      PopIfRequested();
+      return;
+    }
     if (IsUnsupportedSlot(Left) || IsUnsupportedSlot(Right)) {
       State.flags[X87FLAG_IE_LOC] = 1;
       if ((FCW & 0x0001) == 0) {

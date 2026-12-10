@@ -1567,7 +1567,10 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     // exhausted; the outer dispatcher will handle signals and re-arm budget.
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
     Function.LocalGet(WasmStateParameter);
-    Require(Function.I32Load(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at tail exit");
+    Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at tail exit");
+    Function.LocalTee(WasmArithmeticResultLocal);
+    Function.I64Eqz();
+    Function.I32Eqz();
     Function.If();
 
     // Inline WasmTailCache probe:
@@ -1610,6 +1613,7 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     // Check *(u64*)(TailCachePtr + LocalEpoch) == *(u64*)GlobalTailEpochPtr
     Function.LocalGet(WasmScratchLocal0);
     Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load TailCache LocalEpoch");
+    Function.LocalTee(WasmForeignGenerationLocal);
     Function.LocalGet(WasmScratchLocal1);
     Require(Function.I64Load(0), "Wasm64 could not load global TailCache epoch");
     Function.I64Ne();
@@ -1650,8 +1654,8 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
 
     // Check Entry.Epoch == (u32)LocalEpoch && Entry.GuestRIP == CacheKey && Entry.Slot != 0
     Require(Function.I32Load(offsetof(WasmTailCacheEntry, Epoch)), "Wasm64 could not load TailCache entry epoch");
-    Function.LocalGet(WasmScratchLocal0);
-    Require(Function.I32Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load TailCache LocalEpoch32");
+    Function.LocalGet(WasmForeignGenerationLocal);
+    Function.I32WrapI64();
     Function.I32Eq();
 
     Function.LocalGet(WasmScratchLocal2);
@@ -1674,8 +1678,8 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
 
     // HIT: decrement CooperativeDispatchBudget and return_call_indirect directly to Slot.
     Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I32Load(BudgetOffset), "Wasm64 could not load cooperative dispatch budget for decrement");
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I32WrapI64();
     Function.I32Const(1);
     Function.I32Sub();
     Require(Function.I32Store(BudgetOffset), "Wasm64 could not store decremented cooperative dispatch budget");
