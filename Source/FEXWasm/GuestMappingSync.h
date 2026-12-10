@@ -31,6 +31,39 @@ void FEXWasmRefreshSmallSharedMappingsIfDueAt(FEXCore::Core::CpuStateFrame* Fram
                                              const struct timespec* MonotonicNow) noexcept;
 
 namespace FEX::HLE {
+namespace Detail {
+// Positive per-thread cache of a completed shared-mapping refresh. A full
+// refresh also satisfies a small-only request at the same tuple; the reverse
+// is never true. Identity, snapshot, and VFS sequence changes invalidate it.
+struct SharedMappingRefreshCompletedTuple final {
+  std::uint64_t AddressSpaceIdentity {};
+  std::uint64_t SnapshotSeq {};
+  std::uint64_t VfsWriteSeq {};
+  bool FullRefreshCompleted {};
+
+  [[nodiscard]] bool Matches(std::uint64_t Identity, std::uint64_t Snapshot,
+                             std::uint64_t Seq, bool SmallOnly) const noexcept {
+    return Seq != 0 && AddressSpaceIdentity == Identity && SnapshotSeq == Snapshot &&
+           VfsWriteSeq == Seq && (SmallOnly || FullRefreshCompleted);
+  }
+
+  void Record(std::uint64_t Identity, std::uint64_t Snapshot, std::uint64_t Seq,
+              bool FullRefresh) noexcept {
+    if (Seq == 0) {
+      return;
+    }
+    if (AddressSpaceIdentity != Identity || SnapshotSeq != Snapshot || VfsWriteSeq != Seq) {
+      AddressSpaceIdentity = Identity;
+      SnapshotSeq = Snapshot;
+      VfsWriteSeq = Seq;
+      FullRefreshCompleted = FullRefresh;
+    } else if (FullRefresh) {
+      FullRefreshCompleted = true;
+    }
+  }
+};
+} // namespace Detail
+
 // Flush guest-dirty bytes in mappings matching one regular-file range. The
 // caller serializes VMA/file mutation; this routine never holds the guest
 // memory guard while doing host I/O. Durable controls the final fsync and is

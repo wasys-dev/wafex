@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestBacking.h"
+#include "FEXWasm/GuestMappingSync.h"
 #include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/SharedAnonymousBacking.h"
 #include "FEXWasm/SharedFileBacking.h"
@@ -42,6 +43,31 @@ extern "C" void FEXWasmBumpGuestMemoryEpoch() noexcept {}
 
 int main() {
   using namespace FEXCore::CPU;
+
+  // Exercise the same positive last-completed tuple predicate used on the
+  // refresh hot path: full satisfies small, while small never satisfies full.
+  {
+    FEX::HLE::Detail::SharedMappingRefreshCompletedTuple Completed {};
+    CHECK(!Completed.Matches(1, 10, 20, false));
+    Completed.Record(1, 10, 20, false);
+    CHECK(Completed.Matches(1, 10, 20, true));
+    CHECK(!Completed.Matches(1, 10, 20, false));
+    Completed.Record(1, 10, 20, true);
+    Completed.Record(1, 10, 20, false);
+    CHECK(Completed.Matches(1, 10, 20, false));
+    CHECK(Completed.Matches(1, 10, 20, true));
+
+    Completed.Record(1, 10, 21, false);
+    CHECK(Completed.Matches(1, 10, 21, true));
+    CHECK(!Completed.Matches(1, 10, 21, false));
+    Completed.Record(1, 10, 0, true);
+    CHECK(Completed.Matches(1, 10, 21, true));
+
+    Completed.Record(2, 11, 21, false);
+    CHECK(!Completed.Matches(1, 10, 21, true));
+    CHECK(Completed.Matches(2, 11, 21, true));
+    CHECK(!Completed.Matches(2, 11, 21, false));
+  }
 
   // Shared backing file (simulating KUSER_SHARED_DATA / memfd shared across two FEX processes).
   const int SharedFD = ::memfd_create("fex-kuser-shared-ipc", MFD_CLOEXEC);
@@ -466,6 +492,98 @@ int main() {
     CHECK(SyncSrc.find("if (IsExecutable && FileStatus.st_nlink != 0)") != std::string::npos);
     CHECK(SyncSrc.find("if (!Chunk->HasDirtyPages())") != std::string::npos);
     CHECK(SyncSrc.find("thread_local std::vector<std::byte> ReadBuffer;") != std::string::npos);
+
+    const auto RefreshImplPos = SyncSrc.find("void RefreshSharedFileMappings(");
+    const auto RefreshImplEnd = SyncSrc.find("\nvoid FEXWasmRefreshSharedMappingsAfterIpcRecv(", RefreshImplPos);
+    CHECK(RefreshImplPos != std::string::npos && RefreshImplEnd != std::string::npos && RefreshImplEnd > RefreshImplPos);
+    const auto RefreshImpl = SyncSrc.substr(RefreshImplPos, RefreshImplEnd - RefreshImplPos);
+    const auto DirtyUnchangedPos = RefreshImpl.find("if (Span == 0)");
+    const auto DirtySpanPos = RefreshImpl.find("if (Span > 0)");
+    CHECK(DirtyUnchangedPos != std::string::npos && DirtySpanPos != std::string::npos && DirtyUnchangedPos < DirtySpanPos);
+    CHECK(RefreshImpl.find("MatchesMetadata") == std::string::npos);
+    CHECK(RefreshImpl.find("LastSmallVfsSeq = EffectiveVfsSeq") != std::string::npos);
+    CHECK(RefreshImpl.find("LastVfsSeq = EffectiveVfsSeq") != std::string::npos);
+    CHECK(RefreshImpl.find("It->second.AddressSpaceIdentity == CurrentIdentity") != std::string::npos);
+    CHECK(RefreshImpl.find("It->second.SnapshotSeq == CurrentSnapSeq") != std::string::npos);
+    CHECK(RefreshImpl.find("if (StatKey != FileKey)") != std::string::npos);
+    CHECK(RefreshImpl.find("if (!MappingReadComplete)") != std::string::npos);
+    CHECK(RefreshImpl.find("RefreshIncomplete = true") != std::string::npos);
+    CHECK(RefreshImpl.find("if (!RefreshIncomplete && EffectiveVfsSeq != 0 && !ObservedStats.empty())") != std::string::npos);
+    CHECK(RefreshImpl.find("if (!RefreshIncomplete && EffectiveVfsSeq != 0)") != std::string::npos);
+    const auto DedupLockPos = RefreshImpl.find("RefreshDedupLock = std::unique_lock<std::mutex>(SharedRefreshDedupMutex)");
+    const auto RefreshedCheckPos = RefreshImpl.find("if (IsAlreadyRefreshed(EffectiveVfsSeq))");
+    CHECK(DedupLockPos != std::string::npos && RefreshedCheckPos != std::string::npos && DedupLockPos < RefreshedCheckPos);
+    const auto LocalTupleHitPos = RefreshImpl.find("LastCompletedRefresh.Matches(");
+    CHECK(LocalTupleHitPos != std::string::npos && LocalTupleHitPos < DedupLockPos);
+    CHECK(RefreshImpl.find("LastCompletedRefresh.Record(CurrentIdentity, CurrentSnapSeq, EffectiveVfsSeq, FullRefreshCompleted)") !=
+          std::string::npos);
+    CHECK(RefreshImpl.find("LastCompletedRefresh.Record(CurrentIdentity, CurrentSnapSeq, EffectiveVfsSeq, !SmallOrUnlinkedOnly)") !=
+          std::string::npos);
+    CHECK(RefreshImpl.find("IsAlreadyRefreshed(CurrentVfsSeq)") == std::string::npos);
+    CHECK(RefreshImpl.find("AddressSpace.GetSnapshotSeq() != CurrentSnapSeq") != std::string::npos);
+
+    // Kernel contract: 0 alone means unchanged; packed spans may cover gaps
+    // between disjoint writes; unknown/invalid answers require a full read.
+    struct DirtyPlan {
+      bool Unchanged {};
+      bool Limited {};
+      std::uint64_t Start {};
+      std::uint64_t End {};
+    };
+    const auto PlanDirtySpan = [](std::int64_t Span) {
+      DirtyPlan Plan {};
+      if (Span == 0) {
+        Plan.Unchanged = true;
+      } else if (Span > 0) {
+        const std::uint64_t Raw = static_cast<std::uint64_t>(Span);
+        const std::uint64_t StartPage = Raw & 0xFFFFFFFFULL;
+        const std::uint64_t PageCount = Raw >> 32;
+        if (PageCount != 0) {
+          Plan.Limited = true;
+          Plan.Start = StartPage << 12;
+          Plan.End = Plan.Start + (PageCount << 12);
+        }
+      }
+      return Plan;
+    };
+    CHECK(PlanDirtySpan(0).Unchanged);
+    const auto DisjointWrites = PlanDirtySpan(static_cast<std::int64_t>((10ULL << 32) | 5ULL));
+    CHECK(DisjointWrites.Limited && DisjointWrites.Start == 5 * 4096ULL && DisjointWrites.End == 15 * 4096ULL);
+    CHECK(!PlanDirtySpan(-1).Unchanged && !PlanDirtySpan(-1).Limited);
+    CHECK(!PlanDirtySpan(1).Unchanged && !PlanDirtySpan(1).Limited);
+
+    // Watermarks belong to the map snapshot and refresh scope. A small-only
+    // pass cannot advance the full watermark, and an incomplete read commits neither.
+    struct RefreshWatermarks {
+      std::uint64_t Identity {};
+      std::uint64_t Snapshot {};
+      std::uint64_t FullSeq {};
+      std::uint64_t SmallSeq {};
+    } Watermarks {1, 10, 4, 4};
+    const auto CommitWatermarks = [](RefreshWatermarks& W, std::uint64_t Identity,
+                                     std::uint64_t Snapshot, std::uint64_t CapturedSeq,
+                                     bool SmallOnly, bool Complete) {
+      if (!Complete || CapturedSeq == 0) {
+        return;
+      }
+      if (W.Identity != Identity || W.Snapshot != Snapshot) {
+        W = {Identity, Snapshot, 0, 0};
+      }
+      if (SmallOnly) {
+        W.SmallSeq = CapturedSeq;
+      } else {
+        W.FullSeq = CapturedSeq;
+        W.SmallSeq = CapturedSeq;
+      }
+    };
+    CommitWatermarks(Watermarks, 2, 20, 8, true, true);
+    CHECK(Watermarks.Identity == 2 && Watermarks.Snapshot == 20 && Watermarks.FullSeq == 0 && Watermarks.SmallSeq == 8);
+    CommitWatermarks(Watermarks, 2, 20, 9, false, false);
+    CHECK(Watermarks.FullSeq == 0 && Watermarks.SmallSeq == 8);
+    CommitWatermarks(Watermarks, 2, 20, 9, false, true);
+    CHECK(Watermarks.FullSeq == 9 && Watermarks.SmallSeq == 9);
+    CommitWatermarks(Watermarks, 2, 20, 12, true, true);
+    CHECK(Watermarks.FullSeq == 9 && Watermarks.SmallSeq == 12);
 
     const std::string TimeSrc = ReadFile("Source/Interface/HLE/GuestTime.cpp");
     CHECK(TimeSrc.find("FEXWasmRefreshSmallSharedMappingsIfDueAt") == std::string::npos);
