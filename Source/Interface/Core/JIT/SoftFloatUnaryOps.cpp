@@ -66,7 +66,6 @@ namespace {
 
 void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   switch (IROp->Op) {
-  case IR::IROps::OP_WASMX87EXTRACT:
   case IR::IROps::OP_WASMX87BINARYSTACK: {
     RequireSoftFloatUnaryImport(Context.SystemImports);
     const auto* Bin = Context.IR.GetOp<IR::IROp_WasmX87BinaryStack>(CodeNode);
@@ -76,14 +75,19 @@ void EmitSoftFloatUnary(LoweringContext& Context, IR::Ref CodeNode, const IR::IR
     // X87FLAG_* (none of which are cached in Wasm GPR/XMM/NZCV locals) and
     // never triggers a synchronous fault or signal delivery.
     Context.Function.LocalGet(WasmStateParameter);
-    Context.Function.I32Const(static_cast<int32_t>(WasmSoftFloatUnaryOperation::BinaryStack));
-    Context.Function.V128Const(std::array<uint8_t, 16> {});
     Context.Function.I64Const(Packed);
-    Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not pack the x87 binary stack descriptor");
-    Context.CallImport(*Context.SystemImports->SoftFloatUnary);
-    Context.Function.Drop();
+    if (!Context.EmitFastMemCall(WasmFastMemKind::X87BinaryStack, *Context.SystemImports->SoftFloatUnary)) {
+      Context.Function.Drop();
+      Context.Function.I32Const(static_cast<int32_t>(WasmSoftFloatUnaryOperation::BinaryStack));
+      Context.Function.V128Const(std::array<uint8_t, 16> {});
+      Context.Function.I64Const(Packed);
+      Require(Context.Function.I64x2ReplaceLane(0), "Wasm64 could not pack the x87 binary stack descriptor");
+      Context.CallImport(*Context.SystemImports->SoftFloatUnary);
+      Context.Function.Drop();
+    }
     return;
   }
+  case IR::IROps::OP_WASMX87EXTRACT:
   case IR::IROps::OP_WASMX87REMAINDER:
   case IR::IROps::OP_WASMX87WAIT:
   case IR::IROps::OP_WASMX87INTEGERSTORE:

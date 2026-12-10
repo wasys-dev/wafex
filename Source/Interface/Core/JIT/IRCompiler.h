@@ -46,6 +46,7 @@ enum class WasmFastMemKind : uint8_t {
   F80Mul,
   F80Div,
   F80Cmp,
+  X87BinaryStack,
   Count,
 };
 

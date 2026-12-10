@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "FEXWasm/SoftFloatUnary.h"
 #include "SingleStepOps.h"
 #include "VectorState.h"
 #include "FEXWasm/GuestMemoryCache.h"
@@ -213,6 +214,531 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
     Require(Fn.I64x2ReplaceLane(0), "Wasm64 x87 fast helper could not pack scalar bits");
     Fn.Return();
   };
+
+  if (Kind == WasmFastMemKind::X87BinaryStack) {
+    // Bit-exact inline Wasm fast path for x87 register-stack FADD/FSUB/FMUL/FDIV
+    // when FCW has PC=53, RN, and all 6 exceptions masked ((FCW & 0x0F3F) == 0x023F).
+    // Preserves result bits, sticky PE, C1 round-up, FTW, and TOP bit-for-bit.
+    // (param 0: i64 frame, param 1: i64 packed) -> ()
+    CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}, {}};
+    CodeEmitter::FunctionEmitter Fn {
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
+      {CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+       CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32, CodeEmitter::ValType::I32,
+       CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64,
+       CodeEmitter::ValType::F64, CodeEmitter::ValType::F64, CodeEmitter::ValType::F64, CodeEmitter::ValType::F64,
+       CodeEmitter::ValType::F64, CodeEmitter::ValType::F64, CodeEmitter::ValType::F64, CodeEmitter::ValType::F64,
+       CodeEmitter::ValType::F64, CodeEmitter::ValType::I32}};
+    constexpr uint32_t Frame = 0, Packed = 1;
+    constexpr uint32_t Top = 2, Ftw = 3, OpKind = 4, Src1 = 5, Src2 = 6, Dst = 7, Inexact = 8, RoundedUp = 9;
+    constexpr uint32_t Sig = 10, Se = 11, Exp = 12, PtrOrBits = 13;
+    constexpr uint32_t Fa = 14, Fb = 15, Fr = 16, Fv = 17, Ferr = 18, Fah = 19, Fal = 20, Fbh = 21, Fbl = 22;
+    constexpr uint32_t Pop = 23;
+
+    constexpr uint32_t TopOffset =
+      offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_TOP_LOC;
+    constexpr uint32_t C1Offset =
+      offsetof(FEXCore::Core::CpuStateFrame, State.flags) + FEXCore::X86State::X87FLAG_C1_LOC;
+    constexpr uint32_t FtwOffset = offsetof(FEXCore::Core::CpuStateFrame, State.AbridgedFTW);
+    constexpr uint32_t MmOffset = offsetof(FEXCore::Core::CpuStateFrame, State.mm);
+
+    Require(Fn.Block(), "Wasm64 X87BinaryStack miss block");
+
+    // Require RN (RC=0), PC=53 (PC=2), all 6 exceptions masked (0x3F).
+    Fn.LocalGet(Frame);
+    Require(Fn.I32Load16U(FCWOffset), "Wasm64 X87BinaryStack load FCW");
+    Fn.I32Const(0x0F3F);
+    Fn.I32And();
+    Fn.I32Const(0x023F);
+    Fn.I32Ne();
+    BranchIfMiss(Fn, 0, "Wasm64 X87BinaryStack FCW fallback");
+
+    Fn.LocalGet(Frame);
+    Require(Fn.I32Load8U(TopOffset), "Wasm64 X87BinaryStack load TOP");
+    Fn.I32Const(7);
+    Fn.I32And();
+    Fn.LocalSet(Top);
+
+    Fn.LocalGet(Frame);
+    Require(Fn.I32Load8U(FtwOffset), "Wasm64 X87BinaryStack load FTW");
+    Fn.LocalSet(Ftw);
+
+    Fn.LocalGet(Packed);
+    Fn.I32WrapI64();
+    Fn.I32Const(0xFF);
+    Fn.I32And();
+    Fn.LocalSet(OpKind);
+
+    Fn.LocalGet(Top);
+    Fn.LocalGet(Packed);
+    Fn.I64Const(16);
+    Fn.I64ShrU();
+    Fn.I32WrapI64();
+    Fn.I32Add();
+    Fn.I32Const(7);
+    Fn.I32And();
+    Fn.LocalSet(Src1);
+
+    Fn.LocalGet(Ftw);
+    Fn.LocalGet(Src1);
+    Fn.I32ShrU();
+    Fn.I32Const(1);
+    Fn.I32And();
+    Fn.I32Eqz();
+    BranchIfMiss(Fn, 0, "Wasm64 X87BinaryStack empty src1 fallback");
+
+    Fn.LocalGet(Top);
+    Fn.LocalGet(Packed);
+    Fn.I64Const(24);
+    Fn.I64ShrU();
+    Fn.I32WrapI64();
+    Fn.I32Add();
+    Fn.I32Const(7);
+    Fn.I32And();
+    Fn.LocalSet(Src2);
+
+    Fn.LocalGet(Ftw);
+    Fn.LocalGet(Src2);
+    Fn.I32ShrU();
+    Fn.I32Const(1);
+    Fn.I32And();
+    Fn.I32Eqz();
+    BranchIfMiss(Fn, 0, "Wasm64 X87BinaryStack empty src2 fallback");
+
+    Fn.LocalGet(Top);
+    Fn.LocalGet(Packed);
+    Fn.I64Const(8);
+    Fn.I64ShrU();
+    Fn.I32WrapI64();
+    Fn.I32Add();
+    Fn.I32Const(7);
+    Fn.I32And();
+    Fn.LocalSet(Dst);
+
+    // Helper: load mm[Slot] as exact IEEE-754 f64 in [2^-400, 2^400] or +/-0.0.
+    auto EmitLoadSlotF64 = [&](uint32_t SlotLocal, uint32_t OutF64Local, bool RejectZero) {
+      Fn.LocalGet(Frame);
+      Fn.LocalGet(SlotLocal);
+      Fn.I64ExtendI32U();
+      Fn.I64Const(4);
+      Fn.I64Shl();
+      Fn.I64Add();
+      Fn.LocalTee(PtrOrBits);
+      Require(Fn.I64Load(MmOffset), "Wasm64 X87BinaryStack load mm sig");
+      Fn.LocalSet(Sig);
+
+      Fn.LocalGet(PtrOrBits);
+      Require(Fn.I64Load16U(MmOffset + 8), "Wasm64 X87BinaryStack load mm se");
+      Fn.LocalTee(Se);
+      Fn.I64Const(0x7FFF);
+      Fn.I64And();
+      Fn.LocalTee(Exp);
+      Fn.I64Eqz();
+      Fn.If();
+        if (RejectZero) {
+          BranchIfMiss(Fn, 1, "Wasm64 X87BinaryStack zero divisor fallback");
+        } else {
+          Fn.LocalGet(Sig);
+          Fn.I64Eqz();
+          Fn.I32Eqz();
+          BranchIfMiss(Fn, 1, "Wasm64 X87BinaryStack denormal fallback");
+          Fn.LocalGet(Se);
+          Fn.I64Const(15);
+          Fn.I64ShrU();
+          Fn.I64Const(63);
+          Fn.I64Shl();
+          Fn.F64ReinterpretI64();
+          Fn.LocalSet(OutF64Local);
+        }
+      Fn.Else();
+        // Normal range [15983, 16783] and exact 53-bit significand (integer bit 1, low 11 bits 0).
+        Fn.LocalGet(Exp);
+        Fn.I64Const(15983);
+        Fn.I64LtU();
+        Fn.LocalGet(Exp);
+        Fn.I64Const(16783);
+        Fn.I64GtU();
+        Fn.I32Or();
+        Fn.LocalGet(Sig);
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x80000000000007FF)));
+        Fn.I64And();
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+        Fn.I64Ne();
+        Fn.I32Or();
+        BranchIfMiss(Fn, 1, "Wasm64 X87BinaryStack precision/range fallback");
+
+        Fn.LocalGet(Se);
+        Fn.I64Const(15);
+        Fn.I64ShrU();
+        Fn.I64Const(63);
+        Fn.I64Shl();
+        Fn.LocalGet(Exp);
+        Fn.I64Const(15360);
+        Fn.I64Sub();
+        Fn.I64Const(52);
+        Fn.I64Shl();
+        Fn.I64Or();
+        Fn.LocalGet(Sig);
+        Fn.I64Const(11);
+        Fn.I64ShrU();
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000FFFFFFFFFFFFF)));
+        Fn.I64And();
+        Fn.I64Or();
+        Fn.F64ReinterpretI64();
+        Fn.LocalSet(OutF64Local);
+      Fn.End();
+    };
+
+    auto EmitDekkerSplit = [&](uint32_t X, uint32_t Hi, uint32_t Lo) {
+      // c = 134217729.0 * x; hi = c - (c - x); lo = x - hi;
+      Fn.F64Const(134217729.0);
+      Fn.LocalGet(X);
+      Fn.F64Mul();
+      Fn.LocalTee(Fv);
+      Fn.LocalGet(Fv);
+      Fn.LocalGet(X);
+      Fn.F64Sub();
+      Fn.F64Sub();
+      Fn.LocalTee(Hi);
+      Fn.Drop();
+      Fn.LocalGet(X);
+      Fn.LocalGet(Hi);
+      Fn.F64Sub();
+      Fn.LocalSet(Lo);
+    };
+
+    EmitLoadSlotF64(Src1, Fa, false);
+    EmitLoadSlotF64(Src2, Fb, false);
+    // For div (OpKind == 3), zero divisor falls back to SoftFloat.
+    Fn.LocalGet(OpKind);
+    Fn.I32Const(3);
+    Fn.I32Eq();
+    Fn.LocalGet(Exp);
+    Fn.I64Eqz();
+    Fn.I32And();
+    BranchIfMiss(Fn, 0, "Wasm64 X87BinaryStack zero divisor fallback");
+
+    // Compute Fr, Inexact, RoundedUp per OpKind (0=Add, 1=Sub, 2=Mul, 3=Div).
+    Fn.LocalGet(OpKind);
+    Fn.I32Const(1);
+    Fn.I32LeU();
+    Fn.If();
+      // Add (0) or Sub (1): negate Fb for Sub, then exact TwoSum.
+      Fn.LocalGet(OpKind);
+      Fn.If();
+        Fn.LocalGet(Fb);
+        Fn.I64ReinterpretF64();
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+        Fn.I64Xor();
+        Fn.F64ReinterpretI64();
+        Fn.LocalSet(Fb);
+      Fn.End();
+
+      Fn.LocalGet(Fa);
+      Fn.LocalGet(Fb);
+      Fn.F64Add();
+      Fn.LocalTee(Fr);
+      Fn.LocalGet(Fa);
+      Fn.F64Sub();
+      Fn.LocalSet(Fv);
+      // err = (Fa - (Fr - Fv)) + (Fb - Fv)
+      Fn.LocalGet(Fa);
+      Fn.LocalGet(Fr);
+      Fn.LocalGet(Fv);
+      Fn.F64Sub();
+      Fn.F64Sub();
+      Fn.LocalGet(Fb);
+      Fn.LocalGet(Fv);
+      Fn.F64Sub();
+      Fn.F64Add();
+      Fn.LocalTee(Ferr);
+      Fn.F64Const(0.0);
+      Fn.F64Ne();
+      Fn.LocalTee(Inexact);
+      Fn.If();
+        // RoundedUp = (Fr > 0.0) ? (Ferr < 0.0) : (Ferr > 0.0)
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Lt();
+        Fn.LocalGet(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Gt();
+        Fn.LocalGet(Fr);
+        Fn.F64Const(0.0);
+        Fn.F64Gt();
+        Fn.Select();
+        Fn.LocalSet(RoundedUp);
+      Fn.Else();
+        Fn.I32Const(0);
+        Fn.LocalSet(RoundedUp);
+      Fn.End();
+    Fn.Else();
+      Fn.LocalGet(OpKind);
+      Fn.I32Const(2);
+      Fn.I32Eq();
+      Fn.If();
+        // Mul (2): Fr = Fa * Fb; Dekker exact product error.
+        Fn.LocalGet(Fa);
+        Fn.LocalGet(Fb);
+        Fn.F64Mul();
+        Fn.LocalSet(Fr);
+        EmitDekkerSplit(Fa, Fah, Fal);
+        EmitDekkerSplit(Fb, Fbh, Fbl);
+        // err = (((Fah*Fbh - Fr) + Fah*Fbl) + Fal*Fbh) + Fal*Fbl
+        Fn.LocalGet(Fah);
+        Fn.LocalGet(Fbh);
+        Fn.F64Mul();
+        Fn.LocalGet(Fr);
+        Fn.F64Sub();
+        Fn.LocalGet(Fah);
+        Fn.LocalGet(Fbl);
+        Fn.F64Mul();
+        Fn.F64Add();
+        Fn.LocalGet(Fal);
+        Fn.LocalGet(Fbh);
+        Fn.F64Mul();
+        Fn.F64Add();
+        Fn.LocalGet(Fal);
+        Fn.LocalGet(Fbl);
+        Fn.F64Mul();
+        Fn.F64Add();
+        Fn.LocalTee(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Ne();
+        Fn.LocalTee(Inexact);
+        Fn.If();
+          Fn.LocalGet(Ferr);
+          Fn.F64Const(0.0);
+          Fn.F64Lt();
+          Fn.LocalGet(Ferr);
+          Fn.F64Const(0.0);
+          Fn.F64Gt();
+          Fn.LocalGet(Fr);
+          Fn.F64Const(0.0);
+          Fn.F64Gt();
+          Fn.Select();
+          Fn.LocalSet(RoundedUp);
+        Fn.Else();
+          Fn.I32Const(0);
+          Fn.LocalSet(RoundedUp);
+        Fn.End();
+      Fn.Else();
+        Fn.LocalGet(OpKind);
+        Fn.I32Const(3);
+        Fn.I32Ne();
+        BranchIfMiss(Fn, 2, "Wasm64 X87BinaryStack unknown op fallback");
+        // Div (3): Fr = Fa / Fb; rem = (Fa - Fr*Fb) - dekker_err(Fr, Fb).
+        Fn.LocalGet(Fa);
+        Fn.LocalGet(Fb);
+        Fn.F64Div();
+        Fn.LocalTee(Fr);
+        // Guard |Fr| within safe Dekker split exponent range [0x036, 0x7CA].
+        Fn.I64ReinterpretF64();
+        Fn.I64Const(52);
+        Fn.I64ShrU();
+        Fn.I64Const(0x7FF);
+        Fn.I64And();
+        Fn.LocalTee(Exp);
+        Fn.I64Eqz();
+        Fn.I32Eqz();
+        Fn.If();
+          Fn.LocalGet(Exp);
+          Fn.I64Const(0x036);
+          Fn.I64LtU();
+          Fn.LocalGet(Exp);
+          Fn.I64Const(0x7CA);
+          Fn.I64GtU();
+          Fn.I32Or();
+          BranchIfMiss(Fn, 3, "Wasm64 X87BinaryStack div range fallback");
+        Fn.End();
+
+        EmitDekkerSplit(Fr, Fah, Fal);
+        EmitDekkerSplit(Fb, Fbh, Fbl);
+        // p = Fr * Fb (in Fv); perr = (((Fah*Fbh - p) + Fah*Fbl) + Fal*Fbh) + Fal*Fbl
+        Fn.LocalGet(Fr);
+        Fn.LocalGet(Fb);
+        Fn.F64Mul();
+        Fn.LocalSet(Fv);
+        Fn.LocalGet(Fah);
+        Fn.LocalGet(Fbh);
+        Fn.F64Mul();
+        Fn.LocalGet(Fv);
+        Fn.F64Sub();
+        Fn.LocalGet(Fah);
+        Fn.LocalGet(Fbl);
+        Fn.F64Mul();
+        Fn.F64Add();
+        Fn.LocalGet(Fal);
+        Fn.LocalGet(Fbh);
+        Fn.F64Mul();
+        Fn.F64Add();
+        Fn.LocalGet(Fal);
+        Fn.LocalGet(Fbl);
+        Fn.F64Mul();
+        Fn.F64Add();
+        Fn.LocalSet(Ferr);
+        // diff = (Fa - p) - perr
+        Fn.LocalGet(Fa);
+        Fn.LocalGet(Fv);
+        Fn.F64Sub();
+        Fn.LocalGet(Ferr);
+        Fn.F64Sub();
+        Fn.LocalTee(Ferr);
+        Fn.F64Const(0.0);
+        Fn.F64Ne();
+        Fn.LocalTee(Inexact);
+        Fn.If();
+          // RoundedUp = (Fa > 0.0) ? (diff < 0.0) : (diff > 0.0)
+          Fn.LocalGet(Ferr);
+          Fn.F64Const(0.0);
+          Fn.F64Lt();
+          Fn.LocalGet(Ferr);
+          Fn.F64Const(0.0);
+          Fn.F64Gt();
+          Fn.LocalGet(Fa);
+          Fn.F64Const(0.0);
+          Fn.F64Gt();
+          Fn.Select();
+          Fn.LocalSet(RoundedUp);
+        Fn.Else();
+          Fn.I32Const(0);
+          Fn.LocalSet(RoundedUp);
+        Fn.End();
+      Fn.End();
+    Fn.End();
+
+    // Convert Fr to Ext80 and validate finite non-subnormal.
+    Fn.LocalGet(Fr);
+    Fn.I64ReinterpretF64();
+    Fn.LocalTee(PtrOrBits);
+    Fn.I64Const(52);
+    Fn.I64ShrU();
+    Fn.I64Const(0x7FF);
+    Fn.I64And();
+    Fn.LocalTee(Exp);
+    Fn.I64Const(0x7FF);
+    Fn.I64Eq();
+    BranchIfMiss(Fn, 0, "Wasm64 X87BinaryStack inf/nan result fallback");
+
+    Fn.LocalGet(PtrOrBits);
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x000FFFFFFFFFFFFF)));
+    Fn.I64And();
+    Fn.LocalSet(Sig);
+
+    Fn.LocalGet(PtrOrBits);
+    Fn.I64Const(63);
+    Fn.I64ShrU();
+    Fn.I64Const(15);
+    Fn.I64Shl();
+    Fn.LocalSet(Se);
+
+    Fn.LocalGet(Exp);
+    Fn.I64Eqz();
+    Fn.If();
+      Fn.LocalGet(Sig);
+      Fn.I64Eqz();
+      Fn.I32Eqz();
+      BranchIfMiss(Fn, 1, "Wasm64 X87BinaryStack subnormal result fallback");
+      // Exact +/-0.0: Sig=0, Se=(Sign<<15).
+    Fn.Else();
+      Fn.I64Const(static_cast<int64_t>(UINT64_C(0x8000000000000000)));
+      Fn.LocalGet(Sig);
+      Fn.I64Const(11);
+      Fn.I64Shl();
+      Fn.I64Or();
+      Fn.LocalSet(Sig);
+
+      Fn.LocalGet(Se);
+      Fn.LocalGet(Exp);
+      Fn.I64Const(15360);
+      Fn.I64Add();
+      Fn.I64Or();
+      Fn.LocalSet(Se);
+    Fn.End();
+
+    // Write mm[Dst] = {Sig, Se}.
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(Dst);
+    Fn.I64ExtendI32U();
+    Fn.I64Const(4);
+    Fn.I64Shl();
+    Fn.I64Add();
+    Fn.LocalTee(PtrOrBits);
+    Fn.LocalGet(Sig);
+    Require(Fn.I64Store(MmOffset), "Wasm64 X87BinaryStack store mm sig");
+    Fn.LocalGet(PtrOrBits);
+    Fn.LocalGet(Se);
+    Require(Fn.I64Store(MmOffset + 8), "Wasm64 X87BinaryStack store mm se");
+
+    // Update C1 and sticky PE.
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(RoundedUp);
+    Require(Fn.I32Store8(C1Offset), "Wasm64 X87BinaryStack store C1");
+
+    Fn.LocalGet(Inexact);
+    Fn.If();
+      Fn.LocalGet(Frame);
+      Fn.I32Const(1);
+      Require(Fn.I32Store8(PEFlagOffset), "Wasm64 X87BinaryStack store PE");
+    Fn.End();
+
+    // WriteSlotExt80 marks the destination occupied before the optional pop.
+    Fn.LocalGet(Ftw);
+    Fn.I32Const(1);
+    Fn.LocalGet(Dst);
+    Fn.I32Shl();
+    Fn.I32Or();
+    Fn.LocalSet(Ftw);
+
+    Fn.LocalGet(Packed);
+    Fn.I64Const(32);
+    Fn.I64ShrU();
+    Fn.I32WrapI64();
+    Fn.I32Const(0xFF);
+    Fn.I32And();
+    Fn.LocalSet(Pop);
+
+    Fn.LocalGet(Pop);
+    Fn.If();
+      Fn.LocalGet(Ftw);
+      Fn.I32Const(1);
+      Fn.LocalGet(Top);
+      Fn.I32Shl();
+      Fn.I32Const(-1);
+      Fn.I32Xor();
+      Fn.I32And();
+      Fn.LocalSet(Ftw);
+    Fn.End();
+
+    Fn.LocalGet(Frame);
+    Fn.LocalGet(Ftw);
+    Require(Fn.I32Store8(FtwOffset), "Wasm64 X87BinaryStack store FTW");
+
+    Fn.LocalGet(Pop);
+    Fn.If();
+      Fn.LocalGet(Frame);
+      Fn.LocalGet(Top);
+      Fn.I32Const(1);
+      Fn.I32Add();
+      Fn.I32Const(7);
+      Fn.I32And();
+      Require(Fn.I32Store8(TopOffset), "Wasm64 X87BinaryStack store popped TOP");
+    Fn.End();
+    Fn.Return();
+
+    Fn.End(); // miss
+    Fn.LocalGet(Frame);
+    Fn.I32Const(static_cast<int32_t>(WasmSoftFloatUnaryOperation::BinaryStack));
+    Fn.V128Const(Zero16);
+    Fn.LocalGet(Packed);
+    Require(Fn.I64x2ReplaceLane(0), "Wasm64 X87BinaryStack miss pack");
+    Fn.Call(FallbackLocalImport);
+    Fn.Drop();
+    Fn.Return();
+
+    const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+  }
 
   if (Kind == WasmFastMemKind::F80FromF32) {
     // (param 0: i64 frame, param 1: i32 op, param 2: v128 val) -> (result v128)
