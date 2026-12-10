@@ -50,7 +50,9 @@ inline std::uint64_t ReadKernelVfsWriteSeq() noexcept {
 #endif
 }
 
+std::mutex SharedRefreshDedupMutex {};
 std::atomic<std::uint64_t> LastRefreshedVfsWriteSeq {0};
+std::atomic<std::uint64_t> LastSmallRefreshedVfsWriteSeq {0};
 std::atomic<std::uint64_t> LastRefreshedMapIdentity {0};
 std::atomic<std::uint64_t> LastRefreshedSnapshotSeq {0};
 constexpr std::uint64_t GuestPageSize = 4096;
@@ -667,14 +669,33 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   const std::uint64_t CurrentVfsSeq = ReadKernelVfsWriteSeq();
   const std::uint64_t CurrentIdentity = AddressSpace.GetIdentity();
   const std::uint64_t CurrentSnapSeq = AddressSpace.GetSnapshotSeq();
-  if (CurrentVfsSeq != 0 && !SmallOrUnlinkedOnly &&
-      LastRefreshedVfsWriteSeq.load(std::memory_order_acquire) == CurrentVfsSeq &&
-      LastRefreshedMapIdentity.load(std::memory_order_acquire) == CurrentIdentity &&
-      LastRefreshedSnapshotSeq.load(std::memory_order_acquire) == CurrentSnapSeq) {
+  auto IsAlreadyRefreshed = [&](std::uint64_t VfsSeq) noexcept -> bool {
+    if (VfsSeq == 0 ||
+        LastRefreshedMapIdentity.load(std::memory_order_acquire) != CurrentIdentity ||
+        LastRefreshedSnapshotSeq.load(std::memory_order_acquire) != CurrentSnapSeq) {
+      return false;
+    }
+    if (LastRefreshedVfsWriteSeq.load(std::memory_order_acquire) == VfsSeq) {
+      return true;
+    }
+    return SmallOrUnlinkedOnly && LastSmallRefreshedVfsWriteSeq.load(std::memory_order_acquire) == VfsSeq;
+  };
+  if (IsAlreadyRefreshed(CurrentVfsSeq)) {
     return;
   }
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
+  // Deduplicate concurrent multi-thread refreshes at the same VFS write seq so
+  // 20+ threads do not simultaneously pread+memcmp the same shared file.
+  std::uint64_t EffectiveVfsSeq = CurrentVfsSeq;
+  std::unique_lock<std::mutex> RefreshDedupLock;
+  if (CurrentVfsSeq != 0) {
+    RefreshDedupLock = std::unique_lock<std::mutex>(SharedRefreshDedupMutex);
+    EffectiveVfsSeq = ReadKernelVfsWriteSeq();
+    if (IsAlreadyRefreshed(EffectiveVfsSeq)) {
+      return;
+    }
+  }
   thread_local std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
   struct MappingsClearGuard {
     std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Vec;
@@ -831,10 +852,21 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
     }
   }
   FileChunks.clear();
-  if (CurrentVfsSeq != 0 && !SmallOrUnlinkedOnly) {
-    LastRefreshedMapIdentity.store(CurrentIdentity, std::memory_order_release);
-    LastRefreshedSnapshotSeq.store(CurrentSnapSeq, std::memory_order_release);
-    LastRefreshedVfsWriteSeq.store(CurrentVfsSeq, std::memory_order_release);
+  if (EffectiveVfsSeq != 0) {
+    const std::uint64_t PrevIdentity = LastRefreshedMapIdentity.load(std::memory_order_relaxed);
+    const std::uint64_t PrevSnap = LastRefreshedSnapshotSeq.load(std::memory_order_relaxed);
+    if (PrevIdentity != CurrentIdentity || PrevSnap != CurrentSnapSeq) {
+      LastRefreshedVfsWriteSeq.store(0, std::memory_order_relaxed);
+      LastSmallRefreshedVfsWriteSeq.store(0, std::memory_order_relaxed);
+      LastRefreshedMapIdentity.store(CurrentIdentity, std::memory_order_release);
+      LastRefreshedSnapshotSeq.store(CurrentSnapSeq, std::memory_order_release);
+    }
+    if (SmallOrUnlinkedOnly) {
+      LastSmallRefreshedVfsWriteSeq.store(EffectiveVfsSeq, std::memory_order_release);
+    } else {
+      LastRefreshedVfsWriteSeq.store(EffectiveVfsSeq, std::memory_order_release);
+      LastSmallRefreshedVfsWriteSeq.store(EffectiveVfsSeq, std::memory_order_release);
+    }
   }
 }
 
