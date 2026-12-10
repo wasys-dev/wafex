@@ -74,9 +74,31 @@ struct SharedMappingStatSnapshot {
   std::int64_t CtimeSec {};
   std::int64_t CtimeNsec {};
   std::int64_t Size {};
+  // True once observed past the kernel coarse-clock jiffy window (always true
+  // for linked files; for unlinked tmpfs/shm files, becomes true once observed
+  // at least 50 ms after mtime/ctime so any subsequent write must advance mtime).
+  bool Settled {true};
 
-  bool operator==(const SharedMappingStatSnapshot&) const noexcept = default;
+  [[nodiscard]] bool MatchesMetadata(const SharedMappingStatSnapshot& Other) const noexcept {
+    return MtimeSec == Other.MtimeSec && MtimeNsec == Other.MtimeNsec &&
+           CtimeSec == Other.CtimeSec && CtimeNsec == Other.CtimeNsec &&
+           Size == Other.Size;
+  }
 };
+
+bool IsTimestampPastCoarseWindow(const struct timespec& Now, const struct timespec& Timestamp) noexcept {
+  constexpr std::int64_t CoarseWindowNs = 50'000'000LL; // 50 ms (>= 5x typical Linux coarse jiffy)
+  if (Now.tv_sec < Timestamp.tv_sec) {
+    return false;
+  }
+  const std::int64_t DeltaSec = static_cast<std::int64_t>(Now.tv_sec) - static_cast<std::int64_t>(Timestamp.tv_sec);
+  if (DeltaSec > 1) {
+    return true;
+  }
+  const std::int64_t DeltaNs = DeltaSec * 1'000'000'000LL +
+                               (static_cast<std::int64_t>(Now.tv_nsec) - static_cast<std::int64_t>(Timestamp.tv_nsec));
+  return DeltaNs >= CoarseWindowNs;
+}
 
 struct SharedMappingStatCache {
   std::mutex Mutex;
@@ -636,6 +658,8 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   std::vector<std::pair<SharedMappingStatKey, SharedMappingStatSnapshot>> ObservedStats;
   std::vector<std::shared_ptr<FEXCore::CPU::WasmGuestSharedFileChunk>> FileChunks;
   constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
+  bool HaveRealtimeNow = false;
+  struct timespec RealtimeNow {};
   for (const auto& Mapping : Mappings) {
     const bool IsExecutable = (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Execute) != 0;
     if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource || !Mapping.SharedFileChunk ||
@@ -658,7 +682,16 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
     if (SmallOrUnlinkedOnly && !SmallOrUnlinked) {
       continue;
     }
-    const bool BypassStatCache = FileStatus.st_nlink == 0;
+    bool Settled = FileStatus.st_nlink > 0;
+    if (!Settled) {
+      if (!HaveRealtimeNow) {
+        HaveRealtimeNow = (::clock_gettime(CLOCK_REALTIME, &RealtimeNow) == 0);
+      }
+      if (HaveRealtimeNow) {
+        Settled = IsTimestampPastCoarseWindow(RealtimeNow, FileStatus.st_mtim) &&
+                  IsTimestampPastCoarseWindow(RealtimeNow, FileStatus.st_ctim);
+      }
+    }
     const SharedMappingStatKey StatKey {
       static_cast<std::uint64_t>(FileStatus.st_dev),
       static_cast<std::uint64_t>(FileStatus.st_ino),
@@ -669,18 +702,18 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       static_cast<std::int64_t>(FileStatus.st_ctim.tv_sec),
       static_cast<std::int64_t>(FileStatus.st_ctim.tv_nsec),
       static_cast<std::int64_t>(FileStatus.st_size),
+      Settled,
     };
-    if (!BypassStatCache) {
+    {
       auto& StatCache = GetSharedMappingStatCache();
       std::lock_guard<std::mutex> CacheLock {StatCache.Mutex};
       const auto It = StatCache.Entries.find(StatKey);
-      if (It != StatCache.Entries.end() && It->second == CurrentStat) {
+      if (It != StatCache.Entries.end() && It->second.MatchesMetadata(CurrentStat) &&
+          (FileStatus.st_nlink > 0 || It->second.Settled)) {
         continue;
       }
     }
-    if (FileStatus.st_nlink > 0) {
-      ObservedStats.emplace_back(StatKey, CurrentStat);
-    }
+    ObservedStats.emplace_back(StatKey, CurrentStat);
 
     const std::uint64_t FileSize = static_cast<std::uint64_t>(FileStatus.st_size);
     if (Mapping.FileOffset >= FileSize) {
@@ -694,10 +727,13 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       continue;
     }
 
-    if (ReadBuffer.empty()) {
-      ReadBuffer.resize(65536);
-    }
     const std::uint64_t RangeEnd = std::min<std::uint64_t>(FileSize, Mapping.FileOffset + Mapping.Length);
+    constexpr std::size_t LargeReadBufferBytes = 512 * 1024;
+    const std::size_t DesiredBufferBytes =
+      (RangeEnd - Mapping.FileOffset) > 65536 ? LargeReadBufferBytes : std::size_t {65536};
+    if (ReadBuffer.size() < DesiredBufferBytes) {
+      ReadBuffer.resize(DesiredBufferBytes);
+    }
     std::uint64_t Cursor = Mapping.FileOffset;
     while (Cursor < RangeEnd) {
       const std::size_t ChunkBytes = static_cast<std::size_t>(std::min<std::uint64_t>(ReadBuffer.size(), RangeEnd - Cursor));

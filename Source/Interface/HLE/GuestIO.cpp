@@ -824,6 +824,20 @@ bool MayHaveSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame) noexcept {
   return false;
 #endif
 }
+bool NeedsSharedWriteSyncForIpcSend(FEXCore::Core::CpuStateFrame* Frame) noexcept {
+#if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS
+  if (Frame == nullptr || Frame->WasmAddressSpace == nullptr) {
+    return false;
+  }
+  auto& AddressSpace = *Frame->WasmAddressSpace;
+  return AddressSpace.PermissionsEnabledFast() &&
+         AddressSpace.HasSharedFileMappingsFast() &&
+         (AddressSpace.HasDirtySharedFileChunksFast() || AddressSpace.HasWritableAuxiliaryBackingsFast());
+#else
+  static_cast<void>(Frame);
+  return false;
+#endif
+}
 } // namespace
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
@@ -849,7 +863,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
   struct stat St {};
   const bool HavePreStatus =
-    (Count != 0 && MayHaveSharedFileMappings(Frame)) && (::fstat(static_cast<int>(FD), &St) == 0);
+    (Count != 0 && NeedsSharedWriteSyncForIpcSend(Frame)) && (::fstat(static_cast<int>(FD), &St) == 0);
   if (HavePreStatus && FEX::HLE::IsGuestIpcMode(St.st_mode)) {
     FEXWasmSyncSharedMappingsForIpcSend(Frame);
   }
