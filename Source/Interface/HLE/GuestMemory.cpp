@@ -1215,15 +1215,56 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address,
 
 #if defined(ARCHITECTURE_wasm64)
   if (std::endian::native == std::endian::little && (Address & (Width - 1)) == 0) {
-    WasmGuestMemoryReadGuard ReadGuard(GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
-    if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
-        __builtin_expect(FastHostAddr != 0 && (FastHostAddr & (Width - 1)) == 0, 1)) {
+    const bool InJitRead = ThreadJitReaderLockState.Depth != 0;
+    WasmGuestMemoryReadGuard ReadGuard(!InJitRead && GlobalWasmActiveThreadCount.load(std::memory_order_acquire) > 1);
+    uint64_t FastHostAddr = 0;
+    if (Address < (uint64_t {1} << 32) && Address >= WasmMemoryPageSize &&
+        ((Address & WasmMemoryPageMask) + Width) <= WasmMemoryPageSize &&
+        Frame->WasmAddressSpace != nullptr) {
+      if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
+        const uint64_t Entry = WP[Address >> WasmMemoryPageShift].load(std::memory_order_relaxed);
+        if (Entry != 0 && (Entry & FlatWritePageTrackedBit) == 0) {
+          FastHostAddr = Entry + (Address & WasmMemoryPageMask);
+        }
+      }
+    }
+    if (FastHostAddr == 0) {
+      FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
+    }
+    if (__builtin_expect(FastHostAddr != 0 && (FastHostAddr & (Width - 1)) == 0, 1)) {
       switch (Width) {
       case 1: return ExecuteFastPathAtomic<uint8_t>(FastHostAddr, Value, Expected, Operation);
       case 2: return ExecuteFastPathAtomic<uint16_t>(FastHostAddr, Value, Expected, Operation);
       case 4: return ExecuteFastPathAtomic<uint32_t>(FastHostAddr, Value, Expected, Operation);
       case 8: return ExecuteFastPathAtomic<uint64_t>(FastHostAddr, Value, Expected, Operation);
       }
+    }
+    // Cold miss on an aligned atomic: try resolving under ReadGuard (without
+    // acquiring global LockWrite() / kicking other threads out of JIT) and
+    // populate PageCache / FlatWritePages for subsequent atomics.
+    std::array<uint8_t*, 16> ReadBytePointers {};
+    uint8_t* Contiguous = nullptr;
+    bool RequiresWriteTracking = false;
+    if (CheckGuestMemoryAccess(Frame, ReadGuard, Address, Width, true, ReadBytePointers, &Contiguous, nullptr, nullptr,
+                               nullptr, false, &RequiresWriteTracking)) {
+      if (!RequiresWriteTracking && Contiguous != nullptr &&
+          (reinterpret_cast<uintptr_t>(Contiguous) & (Width - 1)) == 0) {
+        const uint64_t Identity = Frame->WasmAddressSpace != nullptr ? Frame->WasmAddressSpace->GetIdentity() : 0;
+        const uint64_t HostAddr = reinterpret_cast<uintptr_t>(Contiguous);
+        uint64_t Result = 0;
+        switch (Width) {
+        case 1: Result = ExecuteFastPathAtomic<uint8_t>(HostAddr, Value, Expected, Operation); break;
+        case 2: Result = ExecuteFastPathAtomic<uint16_t>(HostAddr, Value, Expected, Operation); break;
+        case 4: Result = ExecuteFastPathAtomic<uint32_t>(HostAddr, Value, Expected, Operation); break;
+        case 8: Result = ExecuteFastPathAtomic<uint64_t>(HostAddr, Value, Expected, Operation); break;
+        }
+        bool WasTracked = false;
+        (void)MarkGuestDirtyRangeUnderReadLock(Address, Width, Identity, WasTracked);
+        PopulateFastPathPageLocked(Frame, Address, ReadGuard, WasmGuestAddressSpace::Write);
+        return Result;
+      }
+    } else {
+      ClearFault(Frame);
     }
   }
 #endif
