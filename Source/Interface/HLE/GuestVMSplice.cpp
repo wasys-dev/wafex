@@ -4,8 +4,10 @@
 #endif
 #include "FEXWasm/GuestVMSplice.h"
 
+#include "FEXWasm/CodeInvalidation.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/SharedFileBacking.h"
 #include "FEXWasm/UserMemory.h"
 #include "LinuxSyscalls/Syscalls.h"
@@ -13,6 +15,7 @@
 #include <FEXCore/Core/CoreState.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <climits>
 #include <cstddef>
@@ -453,6 +456,41 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   // Pinned CONFIG_WASM vmsplice copies source spans into pipe-owned pages, so
   // neither gift nor ordinary transfers retain these backing addresses after return.
 
+  auto InvalidateTrackedCodeIovecs = [&](std::uint64_t WrittenBytes) noexcept {
+    if (!HostWritesGuestMemory || !PermissionsEnabled || WrittenBytes == 0 ||
+        Frame == nullptr || Frame->WasmAddressSpace == nullptr ||
+        Frame->WasmAddressSpace->GetTrackedCodePageCountFast() == 0) {
+      return;
+    }
+    std::uint64_t Remaining = WrittenBytes;
+    for (std::uint32_t Index = 0; Index < Count && Remaining != 0; ++Index) {
+      const std::uint64_t Span = std::min(GuestIovecsPtr[Index].Length, Remaining);
+      if (Span == 0) {
+        continue;
+      }
+      std::array<FEXCore::CPU::WasmGuestAddressSpace::SmcInvalidationRange, 16> SmcRanges {};
+      size_t SmcCount = 0;
+      bool Overflowed = false;
+      {
+        FEXCore::CPU::WasmGuestMemoryGuard Guard;
+        SmcCount = Frame->WasmAddressSpace->ConsumeTrackedCodePagesLocked(
+          GuestIovecsPtr[Index].Base, Span, SmcRanges, Overflowed, Guard);
+      }
+      if (SmcCount != 0) {
+        if (Overflowed) {
+          FEXCore::CPU::FEXWasmInvalidateCodeRange(
+            Frame, GuestIovecsPtr[Index].Base & ~FEXCore::CPU::WasmMemoryPageMask,
+            Span + FEXCore::CPU::WasmMemoryPageSize);
+        } else {
+          for (size_t i = 0; i < SmcCount; ++i) {
+            FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, SmcRanges[i].Base, SmcRanges[i].Length);
+          }
+        }
+      }
+      Remaining -= Span;
+    }
+  };
+
   errno = 0;
   const long Result = RawVmsplice(FD, HostVectors.Vectors, HostVectors.Count, Flags);
   if (Result < 0) {
@@ -463,6 +501,7 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
       // conservatively dirty all valid destination spans actually submitted
       // before our synthetic fault suffix so a later msync cannot lose bytes.
       MarkCapturedSharedFileWrites(Mappings, GuestIovecsPtr, Count, SelectedTotal, RequiredProtection);
+      InvalidateTrackedCodeIovecs(SelectedTotal);
     }
     return ErrorResult(Error);
   }
@@ -471,6 +510,7 @@ std::uint64_t GuestVMSplice(FEXCore::Core::CpuStateFrame* Frame, std::int32_t FD
   }
   if (HostWritesGuestMemory && PermissionsEnabled) {
     MarkCapturedSharedFileWrites(Mappings, GuestIovecsPtr, Count, static_cast<std::uint64_t>(Result), RequiredProtection);
+    InvalidateTrackedCodeIovecs(static_cast<std::uint64_t>(Result));
   }
   return static_cast<std::uint64_t>(Result);
 }

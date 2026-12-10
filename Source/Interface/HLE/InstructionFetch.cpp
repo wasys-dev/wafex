@@ -3,6 +3,7 @@
 
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/GuestMemoryCache.h"
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>
@@ -60,7 +61,7 @@ bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread
   }
 
   const uint64_t RequestedLength = static_cast<uint64_t>(Length);
-  FEXCore::CPU::WasmGuestMemoryGuard Guard;
+  FEXCore::CPU::WasmGuestMemoryReadGuard Guard;
   auto* Frame = Thread->CurrentFrame;
 
   if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {

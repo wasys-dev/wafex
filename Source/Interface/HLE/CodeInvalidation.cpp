@@ -6,9 +6,23 @@
 
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/HLE/SyscallHandler.h>
 #include <FEXCore/Utils/LogManager.h>
 
 static_assert(sizeof(void*) == sizeof(std::uint64_t), "Wasm code invalidation ABI requires 64-bit pointers");
+
+namespace FEXCore::CPU {
+void FEXWasmInvalidateCodeRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Base, std::uint64_t Length) noexcept {
+  if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr || Length == 0) {
+    return;
+  }
+  FEXWasmBumpTailCacheEpoch();
+  auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Frame->Thread->CTX);
+  if (Context->SyscallHandler != nullptr) {
+    Context->SyscallHandler->InvalidateGuestCodeRange(Frame->Thread, Base, Length);
+  }
+}
+} // namespace FEXCore::CPU
 
 extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInvalidateCode(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Entry) {
   if (Frame == nullptr) {

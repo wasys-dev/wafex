@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "Common/HostFeatures.h"
+#ifdef ARCHITECTURE_wasm64
+#include <FEXCore/Config/Config.h>
+#endif
 
 namespace FEX {
 
@@ -24,7 +27,18 @@ FEX::CPUFeatures GetCPUFeaturesFromWasm() {
 
 void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures) {
   HostFeatures.SupportsVectorBitMask = true;
+#ifdef ARCHITECTURE_wasm64
+  FEX_CONFIG_OPT(SMCChecks, SMCCHECKS);
+  FEX_CONFIG_OPT(MonoHacks, MONOHACKS);
+  // Under default CONFIG_SMC_MTRACK, WasmGuestAddressSpace write-protects
+  // compiled writable code pages (software MTRACK) so we avoid emitting
+  // per-instruction FEXWasmValidateCodeBytes checks. Keep byte validation
+  // enabled when CONFIG_SMC_FULL or Mono backpatcher hacks are requested.
+  HostFeatures.SupportsCodeByteValidation =
+    (SMCChecks() == FEXCore::Config::CONFIG_SMC_FULL) || MonoHacks();
+#else
   HostFeatures.SupportsCodeByteValidation = true;
+#endif
   HostFeatures.SupportsX86FloatToGPR = true;
   HostFeatures.SupportsWasmSplitVEX = true;
   HostFeatures.SupportsWasmAddr32Rep = true;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/GuestMemory.h"
+#include "FEXWasm/CodeInvalidation.h"
 #include "FEXWasm/FrameProfile.h"
 #include "FEXWasm/GuestMemoryCache.h"
 #if defined(ARCHITECTURE_wasm64)
@@ -19,6 +20,48 @@
 #include <span>
 
 namespace FEXCore::CPU {
+namespace {
+  constinit thread_local WasmJitExecutionState ThreadJitExecutionState {};
+
+#if defined(ARCHITECTURE_wasm64)
+  void InvalidateSmcRanges(FEXCore::Core::CpuStateFrame* Frame,
+                           const std::array<WasmGuestAddressSpace::SmcInvalidationRange, 8>& Ranges,
+                           size_t Count, bool Overflowed, uint64_t FallbackAddress, uint64_t FallbackLength) noexcept {
+    if (Overflowed) {
+      const uint64_t PageStart = FallbackAddress & ~WasmMemoryPageMask;
+      const uint64_t LastByte = (FallbackLength > 0 && FallbackLength - 1 <= std::numeric_limits<uint64_t>::max() - FallbackAddress)
+                                  ? (FallbackAddress + FallbackLength - 1)
+                                  : std::numeric_limits<uint64_t>::max();
+      const uint64_t PageEnd = (LastByte & ~WasmMemoryPageMask);
+      const uint64_t TotalLen = (PageEnd >= PageStart && PageEnd - PageStart <= std::numeric_limits<uint64_t>::max() - WasmMemoryPageSize)
+                                  ? (PageEnd - PageStart + WasmMemoryPageSize)
+                                  : WasmMemoryPageSize;
+      FEXWasmInvalidateCodeRange(Frame, PageStart, TotalLen);
+      return;
+    }
+    for (size_t i = 0; i < Count; ++i) {
+      FEXWasmInvalidateCodeRange(Frame, Ranges[i].Base, Ranges[i].Length);
+    }
+  }
+
+  bool ShouldRestartOnSmcWrite(const FEXCore::Core::CpuStateFrame* Frame) noexcept {
+    return ThreadJitExecutionState.InJitBlock && !ThreadJitExecutionState.InSingleStep &&
+           Frame != nullptr && Frame->WasmSyscallDepth == 0;
+  }
+
+  void RecordSmcRestart(FEXCore::Core::CpuStateFrame* Frame, uint64_t Address) noexcept {
+    Frame->SynchronousFaultData = {};
+    Frame->SynchronousFaultData.FaultToTopAndGeneratedException = true;
+    Frame->SynchronousFaultData.Signal = 0;
+    Frame->WasmMemoryFaultAddress = Address;
+  }
+#endif
+} // namespace
+
+WasmJitExecutionState& FEXWasmGetThreadJitExecutionState() noexcept {
+  return ThreadJitExecutionState;
+}
+
 void MarkFrameDirtyRange(Core::CpuStateFrame* Frame, uint64_t Address, uint64_t Size) noexcept {
   uint64_t Identity {};
 #if defined(ARCHITECTURE_wasm64)
@@ -533,49 +576,78 @@ namespace {
       }
     }
 
-    WasmGuestMemoryGuard Guard;
-    std::array<uint8_t*, 16> BytePointers;
-    AuxiliaryWriteSpans AuxiliaryWrites {};
-    uint32_t AuxiliaryWriteCount {};
-    uint8_t* Contiguous = nullptr;
-    auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
-    if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, ContiguousResult, nullptr, &AuxiliaryWrites,
-                                &AuxiliaryWriteCount, false)) {
-      return false;
-    }
-    if (!Write) {
-      return true;
-    }
+    bool SmcRestart = false;
+    bool Result = false;
+#if defined(ARCHITECTURE_wasm64)
+    std::array<WasmGuestAddressSpace::SmcInvalidationRange, 8> SmcRanges {};
+    size_t SmcRangeCount = 0;
+    bool SmcOverflowed = false;
+#endif
+    {
+      WasmGuestMemoryGuard Guard;
+      std::array<uint8_t*, 16> BytePointers;
+      AuxiliaryWriteSpans AuxiliaryWrites {};
+      uint32_t AuxiliaryWriteCount {};
+      uint8_t* Contiguous = nullptr;
+      auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
+      if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, ContiguousResult, nullptr, &AuxiliaryWrites,
+                                  &AuxiliaryWriteCount, false)) {
+        return false;
+      }
+      if (!Write) {
+        return true;
+      }
 
-    std::array<uint8_t, 16> Bytes {};
-    for (uint32_t Index = 0; Index < Width; ++Index) {
-      Bytes[Index] = static_cast<uint8_t>(Value >> (Index * 8));
-    }
-    if (!WriteAuxiliarySpans(Frame, Address, AuxiliaryWrites, AuxiliaryWriteCount, Bytes)) {
-      return false;
-    }
-    if (Frame->WasmAddressSpace != nullptr) {
-      Frame->WasmAddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
-    }
-    if (Contiguous && AuxiliaryWriteCount == 0) {
-      WriteContiguousScalar(Contiguous, Value, Width);
-    } else {
-      for (uint32_t Index = 0; Index < Width; ++Index) {
-        if (BytePointers[Index] != nullptr) {
-          *BytePointers[Index] = Bytes[Index];
+#if defined(ARCHITECTURE_wasm64)
+      if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->GetTrackedCodePageCountFast() != 0) {
+        SmcRangeCount = Frame->WasmAddressSpace->ConsumeTrackedCodePagesLocked(Address, Width, SmcRanges, SmcOverflowed, Guard);
+        if (SmcRangeCount != 0 && ShouldRestartOnSmcWrite(Frame)) {
+          SmcRestart = true;
         }
       }
-    }
-    MarkFrameDirtyRange(Frame, Address, Width);
-    if (Frame->WasmAddressSpace != nullptr) {
-      Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
+#endif
+      if (!SmcRestart) {
+        std::array<uint8_t, 16> Bytes {};
+        for (uint32_t Index = 0; Index < Width; ++Index) {
+          Bytes[Index] = static_cast<uint8_t>(Value >> (Index * 8));
+        }
+        if (!WriteAuxiliarySpans(Frame, Address, AuxiliaryWrites, AuxiliaryWriteCount, Bytes)) {
+          return false;
+        }
+        if (Frame->WasmAddressSpace != nullptr) {
+          Frame->WasmAddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
+        }
+        if (Contiguous && AuxiliaryWriteCount == 0) {
+          WriteContiguousScalar(Contiguous, Value, Width);
+        } else {
+          for (uint32_t Index = 0; Index < Width; ++Index) {
+            if (BytePointers[Index] != nullptr) {
+              *BytePointers[Index] = Bytes[Index];
+            }
+          }
+        }
+        MarkFrameDirtyRange(Frame, Address, Width);
+        if (Frame->WasmAddressSpace != nullptr) {
+          Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
+        }
+#if defined(ARCHITECTURE_wasm64)
+        if (Contiguous && AuxiliaryWriteCount == 0) {
+          PopulateFastPathPageLocked(Frame, Address, Guard, WasmGuestAddressSpace::Write);
+        }
+#endif
+        Result = true;
+      }
     }
 #if defined(ARCHITECTURE_wasm64)
-    if (Contiguous && AuxiliaryWriteCount == 0) {
-      PopulateFastPathPageLocked(Frame, Address, Guard, WasmGuestAddressSpace::Write);
+    if (SmcRangeCount != 0) {
+      InvalidateSmcRanges(Frame, SmcRanges, SmcRangeCount, SmcOverflowed, Address, Width);
+    }
+    if (SmcRestart) {
+      RecordSmcRestart(Frame, Address);
+      return false;
     }
 #endif
-    return true;
+    return Result;
   }
 
   [[gnu::noinline]] WasmGuestMemoryVector FEXWasmMemoryLoadVectorSlow(uint64_t Address, FEXCore::Core::CpuStateFrame* Frame,
@@ -633,40 +705,66 @@ namespace {
       }
     }
 
-    WasmGuestMemoryGuard Guard;
-    std::array<uint8_t*, 16> BytePointers {};
-    AuxiliaryWriteSpans AuxiliaryWrites {};
-    uint32_t AuxiliaryWriteCount {};
-    uint8_t* Contiguous = nullptr;
-    auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
-    if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, ContiguousResult, nullptr, &AuxiliaryWrites,
-                                &AuxiliaryWriteCount, false)) {
-      return;
-    }
-    const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
-    if (!WriteAuxiliarySpans(Frame, Address, AuxiliaryWrites, AuxiliaryWriteCount, Bytes)) {
-      return;
-    }
-    if (Frame->WasmAddressSpace != nullptr) {
-      Frame->WasmAddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
-    }
-    if (Contiguous != nullptr && AuxiliaryWriteCount == 0) {
-      std::memcpy(Contiguous, Bytes.data(), Width);
-      MarkFrameDirtyRange(Frame, Address, Width);
+    bool SmcRestart = false;
 #if defined(ARCHITECTURE_wasm64)
-      PopulateFastPathPageLocked(Frame, Address, Guard, WasmGuestAddressSpace::Write);
+    std::array<WasmGuestAddressSpace::SmcInvalidationRange, 8> SmcRanges {};
+    size_t SmcRangeCount = 0;
+    bool SmcOverflowed = false;
 #endif
-    } else {
-      for (uint32_t Index = 0; Index < Width; ++Index) {
-        if (BytePointers[Index] != nullptr) {
-          *BytePointers[Index] = Bytes[Index];
+    {
+      WasmGuestMemoryGuard Guard;
+      std::array<uint8_t*, 16> BytePointers {};
+      AuxiliaryWriteSpans AuxiliaryWrites {};
+      uint32_t AuxiliaryWriteCount {};
+      uint8_t* Contiguous = nullptr;
+      auto** ContiguousResult = std::endian::native == std::endian::little ? &Contiguous : nullptr;
+      if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, ContiguousResult, nullptr, &AuxiliaryWrites,
+                                  &AuxiliaryWriteCount, false)) {
+        return;
+      }
+#if defined(ARCHITECTURE_wasm64)
+      if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->GetTrackedCodePageCountFast() != 0) {
+        SmcRangeCount = Frame->WasmAddressSpace->ConsumeTrackedCodePagesLocked(Address, Width, SmcRanges, SmcOverflowed, Guard);
+        if (SmcRangeCount != 0 && ShouldRestartOnSmcWrite(Frame)) {
+          SmcRestart = true;
         }
       }
-      MarkFrameDirtyRange(Frame, Address, Width);
+#endif
+      if (!SmcRestart) {
+        const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
+        if (!WriteAuxiliarySpans(Frame, Address, AuxiliaryWrites, AuxiliaryWriteCount, Bytes)) {
+          return;
+        }
+        if (Frame->WasmAddressSpace != nullptr) {
+          Frame->WasmAddressSpace->MarkPrivateFileCowLocked(Address, Width, Guard);
+        }
+        if (Contiguous != nullptr && AuxiliaryWriteCount == 0) {
+          std::memcpy(Contiguous, Bytes.data(), Width);
+          MarkFrameDirtyRange(Frame, Address, Width);
+#if defined(ARCHITECTURE_wasm64)
+          PopulateFastPathPageLocked(Frame, Address, Guard, WasmGuestAddressSpace::Write);
+#endif
+        } else {
+          for (uint32_t Index = 0; Index < Width; ++Index) {
+            if (BytePointers[Index] != nullptr) {
+              *BytePointers[Index] = Bytes[Index];
+            }
+          }
+          MarkFrameDirtyRange(Frame, Address, Width);
+        }
+        if (Frame->WasmAddressSpace != nullptr) {
+          Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
+        }
+      }
     }
-    if (Frame->WasmAddressSpace != nullptr) {
-      Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
+#if defined(ARCHITECTURE_wasm64)
+    if (SmcRangeCount != 0) {
+      InvalidateSmcRanges(Frame, SmcRanges, SmcRangeCount, SmcOverflowed, Address, Width);
     }
+    if (SmcRestart) {
+      RecordSmcRestart(Frame, Address);
+    }
+#endif
   }
 
   template<bool Profiled>
@@ -973,59 +1071,99 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmMemoryAtomic(uint64_t Address,
   }
 #endif
 
-  WasmGuestMemoryGuard Guard;
-  std::array<uint8_t*, 16> BytePointers {};
-  AuxiliaryWriteSpans AuxiliaryWrites {};
-  uint32_t AuxiliaryWriteCount {};
-  if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, nullptr, nullptr, &AuxiliaryWrites,
-                              &AuxiliaryWriteCount)) {
-    return 0;
+  uint64_t ReturnOld = 0;
+  bool SmcRestart = false;
+#if defined(ARCHITECTURE_wasm64)
+  std::array<WasmGuestAddressSpace::SmcInvalidationRange, 8> SmcRanges {};
+  size_t SmcRangeCount = 0;
+  bool SmcOverflowed = false;
+#endif
+  {
+    WasmGuestMemoryGuard Guard;
+    std::array<uint8_t*, 16> BytePointers {};
+    AuxiliaryWriteSpans AuxiliaryWrites {};
+    uint32_t AuxiliaryWriteCount {};
+    if (!CheckGuestMemoryAccess(Frame, Guard, Address, Width, true, BytePointers, nullptr, nullptr, &AuxiliaryWrites,
+                                &AuxiliaryWriteCount)) {
+      return 0;
+    }
+#if defined(ARCHITECTURE_wasm64)
+    if (AuxiliaryWriteCount != 0) {
+      const auto& Span = AuxiliaryWrites.front();
+      if (AuxiliaryWriteCount != 1 || Span.Length != Width || Address % Width != 0) {
+        RecordBusError(Frame, Address, true);
+        return 0;
+      }
+
+      if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->GetTrackedCodePageCountFast() != 0) {
+        SmcRangeCount = Frame->WasmAddressSpace->ConsumeTrackedCodePagesLocked(Address, Width, SmcRanges, SmcOverflowed, Guard);
+        if (SmcRangeCount != 0 && ShouldRestartOnSmcWrite(Frame)) {
+          SmcRestart = true;
+        }
+      }
+      if (!SmcRestart) {
+        uint64_t Observed {};
+        if (Operation == static_cast<uint32_t>(WasmGuestAtomicOperation::CompareExchange)) {
+          const uint64_t Mask = WidthMask(Width);
+          if (Span.Backing->CompareExchangeAtomic(Span.Offset, Width, Expected & Mask, Value & Mask, Observed) != 0) {
+            RecordBusError(Frame, Address, true);
+            return 0;
+          }
+          ReturnOld = Observed;
+        } else {
+          if (Span.Backing->LoadAtomic(Span.Offset, Width, Observed) != 0) {
+            RecordBusError(Frame, Address, true);
+            return 0;
+          }
+          for (;;) {
+            const uint64_t Old = Observed;
+            const uint64_t New = ApplyAtomicOperation(Old, Value, Expected, Width, Operation);
+            if (Span.Backing->CompareExchangeAtomic(Span.Offset, Width, Old, New, Observed) != 0) {
+              RecordBusError(Frame, Address, true);
+              return 0;
+            }
+            if (Observed == Old) {
+              ReturnOld = Old;
+              break;
+            }
+          }
+        }
+      }
+    } else
+#endif
+    {
+      const uint64_t Old = ReadLittleEndian(BytePointers, Width);
+      ReturnOld = Old;
+      if (ShouldWriteAtomic(Old, Expected, Width, Operation)) {
+#if defined(ARCHITECTURE_wasm64)
+        if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->GetTrackedCodePageCountFast() != 0) {
+          SmcRangeCount = Frame->WasmAddressSpace->ConsumeTrackedCodePagesLocked(Address, Width, SmcRanges, SmcOverflowed, Guard);
+          if (SmcRangeCount != 0 && ShouldRestartOnSmcWrite(Frame)) {
+            SmcRestart = true;
+          }
+        }
+#endif
+        if (!SmcRestart) {
+          const uint64_t NewValue = ApplyAtomicOperation(Old, Value, Expected, Width, Operation);
+          WriteLittleEndian(BytePointers, NewValue, Width);
+          MarkFrameDirtyRange(Frame, Address, Width);
+          if (Frame->WasmAddressSpace != nullptr) {
+            Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
+          }
+        }
+      }
+    }
   }
 #if defined(ARCHITECTURE_wasm64)
-  if (AuxiliaryWriteCount != 0) {
-    const auto& Span = AuxiliaryWrites.front();
-    if (AuxiliaryWriteCount != 1 || Span.Length != Width || Address % Width != 0) {
-      RecordBusError(Frame, Address, true);
-      return 0;
-    }
-
-    uint64_t Observed {};
-    if (Operation == static_cast<uint32_t>(WasmGuestAtomicOperation::CompareExchange)) {
-      const uint64_t Mask = WidthMask(Width);
-      if (Span.Backing->CompareExchangeAtomic(Span.Offset, Width, Expected & Mask, Value & Mask, Observed) != 0) {
-        RecordBusError(Frame, Address, true);
-        return 0;
-      }
-      return Observed;
-    }
-
-    if (Span.Backing->LoadAtomic(Span.Offset, Width, Observed) != 0) {
-      RecordBusError(Frame, Address, true);
-      return 0;
-    }
-    for (;;) {
-      const uint64_t Old = Observed;
-      const uint64_t New = ApplyAtomicOperation(Old, Value, Expected, Width, Operation);
-      if (Span.Backing->CompareExchangeAtomic(Span.Offset, Width, Old, New, Observed) != 0) {
-        RecordBusError(Frame, Address, true);
-        return 0;
-      }
-      if (Observed == Old) {
-        return Old;
-      }
-    }
+  if (SmcRangeCount != 0) {
+    InvalidateSmcRanges(Frame, SmcRanges, SmcRangeCount, SmcOverflowed, Address, Width);
+  }
+  if (SmcRestart) {
+    RecordSmcRestart(Frame, Address);
+    return 0;
   }
 #endif
-  const uint64_t Old = ReadLittleEndian(BytePointers, Width);
-  if (ShouldWriteAtomic(Old, Expected, Width, Operation)) {
-    const uint64_t NewValue = ApplyAtomicOperation(Old, Value, Expected, Width, Operation);
-    WriteLittleEndian(BytePointers, NewValue, Width);
-    MarkFrameDirtyRange(Frame, Address, Width);
-    if (Frame->WasmAddressSpace != nullptr) {
-      Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, Width, Guard);
-    }
-  }
-  return Old;
+  return ReturnOld;
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryCAS128(
@@ -1036,26 +1174,53 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryCAS128(
     RecordGeneralProtectionFault(Frame);
     return WasmGuestMemoryVector {};
   }
-  WasmGuestMemoryGuard Guard;
-  std::array<uint8_t*, 16> BytePointers {};
-  if (!CheckGuestMemoryAccess(Frame, Guard, Address, 16, true, BytePointers)) {
+  std::array<uint8_t, 16> Old {};
+  bool SmcRestart = false;
+#if defined(ARCHITECTURE_wasm64)
+  std::array<WasmGuestAddressSpace::SmcInvalidationRange, 8> SmcRanges {};
+  size_t SmcRangeCount = 0;
+  bool SmcOverflowed = false;
+#endif
+  {
+    WasmGuestMemoryGuard Guard;
+    std::array<uint8_t*, 16> BytePointers {};
+    if (!CheckGuestMemoryAccess(Frame, Guard, Address, 16, true, BytePointers)) {
+      return WasmGuestMemoryVector {};
+    }
+    std::array<uint8_t, 16> ExpectedBytes = std::bit_cast<std::array<uint8_t, 16>>(Expected);
+    const auto DesiredBytes = std::bit_cast<std::array<uint8_t, 16>>(Desired);
+    for (uint32_t Index = 0; Index < 16; ++Index) {
+      Old[Index] = *BytePointers[Index];
+    }
+    if (EqualBytes(Old.data(), ExpectedBytes.data(), 16)) {
+#if defined(ARCHITECTURE_wasm64)
+      if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->GetTrackedCodePageCountFast() != 0) {
+        SmcRangeCount = Frame->WasmAddressSpace->ConsumeTrackedCodePagesLocked(Address, 16, SmcRanges, SmcOverflowed, Guard);
+        if (SmcRangeCount != 0 && ShouldRestartOnSmcWrite(Frame)) {
+          SmcRestart = true;
+        }
+      }
+#endif
+      if (!SmcRestart) {
+        for (uint32_t Index = 0; Index < 16; ++Index) {
+          *BytePointers[Index] = DesiredBytes[Index];
+        }
+        MarkFrameDirtyRange(Frame, Address, 16);
+        if (Frame->WasmAddressSpace != nullptr) {
+          Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, 16, Guard);
+        }
+      }
+    }
+  }
+#if defined(ARCHITECTURE_wasm64)
+  if (SmcRangeCount != 0) {
+    InvalidateSmcRanges(Frame, SmcRanges, SmcRangeCount, SmcOverflowed, Address, 16);
+  }
+  if (SmcRestart) {
+    RecordSmcRestart(Frame, Address);
     return WasmGuestMemoryVector {};
   }
-  std::array<uint8_t, 16> Old {};
-  std::array<uint8_t, 16> ExpectedBytes = std::bit_cast<std::array<uint8_t, 16>>(Expected);
-  const auto DesiredBytes = std::bit_cast<std::array<uint8_t, 16>>(Desired);
-  for (uint32_t Index = 0; Index < 16; ++Index) {
-    Old[Index] = *BytePointers[Index];
-  }
-  if (EqualBytes(Old.data(), ExpectedBytes.data(), 16)) {
-    for (uint32_t Index = 0; Index < 16; ++Index) {
-      *BytePointers[Index] = DesiredBytes[Index];
-    }
-    MarkFrameDirtyRange(Frame, Address, 16);
-    if (Frame->WasmAddressSpace != nullptr) {
-      Frame->WasmAddressSpace->MarkSharedFileWriteLocked(Address, 16, Guard);
-    }
-  }
+#endif
   return std::bit_cast<WasmGuestMemoryVector>(Old);
 }
 

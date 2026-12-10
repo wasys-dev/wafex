@@ -542,5 +542,149 @@ int main() {
     CHECK(TailRead.Length == 4096ULL);
   }
 
+  // Software MTRACK: R-X zero overhead, RWX 32-bit/64-bit write-protection, generation check, and shared aliases.
+  {
+    using FEXCore::CPU::GlobalGuestMemorySeq;
+    using FEXCore::CPU::WasmGuestMemoryReadGuard;
+    WasmGuestAddressSpace AddressSpace;
+    constexpr uint64_t RxPage = 0x0040'0000ULL;
+    constexpr uint64_t RwxLowPage = 0x0050'0000ULL;
+    constexpr uint64_t RwxHighPage = 0x0000'0002'0000'0000ULL;
+    constexpr uint64_t DataLowPage = 0x0050'1000ULL;
+    constexpr uint64_t SharedExecAlias = 0x0060'0000ULL;
+    constexpr uint64_t SharedWriteAlias = 0x0061'0000ULL;
+
+    std::vector<WasmGuestAddressSpace::Mapping> Mappings {
+      {RxPage, 4096ULL, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Execute, 0x1000'0000ULL},
+      {RwxLowPage, 4096ULL, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write | WasmGuestAddressSpace::Execute, 0x1001'0000ULL},
+      {DataLowPage, 4096ULL, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, 0x1001'1000ULL},
+      {SharedExecAlias, 4096ULL, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Execute, 0x1003'0000ULL, {}, false,
+       WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write | WasmGuestAddressSpace::Execute, true},
+      {SharedWriteAlias, 4096ULL, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write, 0x1003'0000ULL, {}, false,
+       WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write | WasmGuestAddressSpace::Execute, true},
+      {RwxHighPage, 4096ULL, WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write | WasmGuestAddressSpace::Execute, 0x1002'0000ULL},
+    };
+    CHECK(AddressSpace.ReplaceMappings(Mappings) == 0);
+
+    // 1. Read-only R-X page does not trigger tracking or epoch bumps.
+    const uint64_t Gen0 = AddressSpace.GetCodeWriteGeneration();
+    const uint64_t Seq0 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    const uint64_t RxPages[] = {RxPage};
+    CHECK(AddressSpace.MarkCodePagesAndCheckGeneration(RxPages, Gen0));
+    CHECK(AddressSpace.GetTrackedCodePageCountFast() == 0);
+    CHECK(GlobalGuestMemorySeq.load(std::memory_order_acquire) == Seq0);
+
+    // 2. Generation mismatch aborts marking.
+    const uint64_t RwxLowPages[] = {RwxLowPage};
+    CHECK(!AddressSpace.MarkCodePagesAndCheckGeneration(RwxLowPages, Gen0 - 1));
+    CHECK(AddressSpace.GetTrackedCodePageCountFast() == 0);
+
+    // 3. Writable 32-bit RWX page clears FlatWritePages, masks fast-path Write, and forces write tracking.
+    auto* FlatWP = AddressSpace.GetOrCreateFlatWritePages();
+    CHECK(FlatWP != nullptr);
+    FlatWP[RwxLowPage >> 12].store(0x1001'0000ULL, std::memory_order_release);
+    CHECK(AddressSpace.MarkCodePagesAndCheckGeneration(RwxLowPages, Gen0));
+    CHECK(AddressSpace.GetTrackedCodePageCountFast() == 1);
+    CHECK(FlatWP[RwxLowPage >> 12].load(std::memory_order_acquire) == 0);
+    const uint64_t SeqAfterFirstMark = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    CHECK(SeqAfterFirstMark == Seq0 + 2);
+    // Re-marking an already tracked page does not bump epoch again.
+    CHECK(AddressSpace.MarkCodePagesAndCheckGeneration(RwxLowPages, Gen0));
+    CHECK(GlobalGuestMemorySeq.load(std::memory_order_acquire) == SeqAfterFirstMark);
+
+    {
+      WasmGuestMemoryReadGuard ReadGuard;
+      const auto Info = AddressSpace.TryGetFastPathPageLocked(RwxLowPage, ReadGuard);
+      CHECK(Info.has_value());
+      CHECK((Info->Perms & WasmGuestAddressSpace::Read) != 0);
+      CHECK((Info->Perms & WasmGuestAddressSpace::Write) == 0);
+
+      const auto TrWrite = AddressSpace.TranslateWriteLocked(RwxLowPage + 16, 4, ReadGuard);
+      CHECK(TrWrite.Kind == WasmGuestAddressSpace::CheckKind::None);
+      CHECK(TrWrite.RequiresWriteTracking);
+
+      // Adjacent non-code page stays fast-path writable.
+      const auto DataInfo = AddressSpace.TryGetFastPathPageLocked(DataLowPage, ReadGuard);
+      CHECK(DataInfo.has_value());
+      CHECK((DataInfo->Perms & WasmGuestAddressSpace::Write) != 0);
+      const auto TrData = AddressSpace.TranslateWriteLocked(DataLowPage + 16, 4, ReadGuard);
+      CHECK(TrData.Kind == WasmGuestAddressSpace::CheckKind::None);
+      CHECK(!TrData.RequiresWriteTracking);
+
+      // Cross-page write overlapping tracked code page + data page detects the tracked page.
+      CHECK(AddressSpace.HasTrackedCodePageInRangeLocked(RwxLowPage + 4094, 4));
+    }
+
+    // 4. Consuming write clears tracking, bumps CodeWriteGeneration, and restores fast-path Write.
+    {
+      std::array<WasmGuestAddressSpace::SmcInvalidationRange, 8> Ranges {};
+      bool Overflowed = false;
+      WasmGuestMemoryGuard Guard;
+      const size_t Count = AddressSpace.ConsumeTrackedCodePagesLocked(RwxLowPage + 4094, 4, Ranges, Overflowed, Guard);
+      CHECK(!Overflowed);
+      CHECK(Count == 1);
+      CHECK(Ranges[0].Base == RwxLowPage);
+      CHECK(Ranges[0].Length == 4096ULL);
+      CHECK(AddressSpace.GetTrackedCodePageCountFast() == 0);
+      CHECK(AddressSpace.GetCodeWriteGeneration() == Gen0 + 1);
+
+      const auto Info = AddressSpace.TryGetFastPathPageLocked(RwxLowPage, Guard);
+      CHECK(Info.has_value());
+      CHECK((Info->Perms & WasmGuestAddressSpace::Write) != 0);
+      const auto TrWrite = AddressSpace.TranslateWriteLocked(RwxLowPage + 16, 4, Guard);
+      CHECK(!TrWrite.RequiresWriteTracking);
+    }
+
+    // 5. 64-bit (>= 4 GiB) RWX page tracking and consumption.
+    const uint64_t Gen1 = AddressSpace.GetCodeWriteGeneration();
+    const uint64_t RwxHighPages[] = {RwxHighPage};
+    CHECK(AddressSpace.MarkCodePagesAndCheckGeneration(RwxHighPages, Gen1));
+    CHECK(AddressSpace.GetTrackedCodePageCountFast() == 1);
+    {
+      WasmGuestMemoryReadGuard ReadGuard;
+      const auto Info = AddressSpace.TryGetFastPathPageLocked(RwxHighPage, ReadGuard);
+      CHECK(Info.has_value());
+      CHECK((Info->Perms & WasmGuestAddressSpace::Write) == 0);
+      const auto TrWrite = AddressSpace.TranslateWriteLocked(RwxHighPage + 8, 8, ReadGuard);
+      CHECK(TrWrite.RequiresWriteTracking);
+    }
+    {
+      std::array<WasmGuestAddressSpace::SmcInvalidationRange, 8> Ranges {};
+      bool Overflowed = false;
+      WasmGuestMemoryGuard Guard;
+      const size_t Count = AddressSpace.ConsumeTrackedCodePagesLocked(RwxHighPage + 8, 8, Ranges, Overflowed, Guard);
+      CHECK(!Overflowed);
+      CHECK(Count == 1);
+      CHECK(Ranges[0].Base == RwxHighPage);
+      CHECK(AddressSpace.GetTrackedCodePageCountFast() == 0);
+    }
+
+    // 6. Shared R-X alias automatically tracks writable shared mirror and invalidates both on write.
+    const uint64_t Gen2 = AddressSpace.GetCodeWriteGeneration();
+    const uint64_t SharedExecPages[] = {SharedExecAlias};
+    CHECK(AddressSpace.MarkCodePagesAndCheckGeneration(SharedExecPages, Gen2));
+    CHECK(AddressSpace.GetTrackedCodePageCountFast() == 1);
+    {
+      WasmGuestMemoryReadGuard ReadGuard;
+      CHECK(AddressSpace.IsTrackedCodePageLocked(SharedWriteAlias));
+      CHECK(!AddressSpace.IsTrackedCodePageLocked(SharedExecAlias));
+      const auto Info = AddressSpace.TryGetFastPathPageLocked(SharedWriteAlias, ReadGuard);
+      CHECK(Info.has_value());
+      CHECK((Info->Perms & WasmGuestAddressSpace::Write) == 0);
+    }
+    {
+      std::array<WasmGuestAddressSpace::SmcInvalidationRange, 8> Ranges {};
+      bool Overflowed = false;
+      WasmGuestMemoryGuard Guard;
+      const size_t Count = AddressSpace.ConsumeTrackedCodePagesLocked(SharedWriteAlias + 32, 4, Ranges, Overflowed, Guard);
+      CHECK(!Overflowed);
+      CHECK(Count == 2);
+      const bool HasWrite = (Ranges[0].Base == SharedWriteAlias || Ranges[1].Base == SharedWriteAlias);
+      const bool HasExec = (Ranges[0].Base == SharedExecAlias || Ranges[1].Base == SharedExecAlias);
+      CHECK(HasWrite && HasExec);
+      CHECK(AddressSpace.GetTrackedCodePageCountFast() == 0);
+    }
+  }
+
   return 0;
 }

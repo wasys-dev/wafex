@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/UserMemory.h"
+#include "FEXWasm/CodeInvalidation.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #include "FEXWasm/GuestExecutionScope.h"
@@ -281,6 +282,12 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
   for (;;) {
     bool NeedsGrowth = false;
     uint64_t FaultAddress {};
+    bool CopySucceeded = false;
+#if defined(ARCHITECTURE_wasm64)
+    std::array<FEXCore::CPU::WasmGuestAddressSpace::SmcInvalidationRange, 16> SmcRanges {};
+    size_t SmcRangeCount = 0;
+    bool SmcOverflowed = false;
+#endif
     {
       FEXCore::CPU::WasmGuestMemoryGuard Guard;
       bool UsesAddressSpace = false;
@@ -347,7 +354,12 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
           }
           Copied += Translation.Length;
         }
-        return 0;
+#if defined(ARCHITECTURE_wasm64)
+        if (IsWrite && AddressSpace->GetTrackedCodePageCountFast() != 0) {
+          SmcRangeCount = AddressSpace->ConsumeTrackedCodePagesLocked(GuestAddress, TotalSize, SmcRanges, SmcOverflowed, Guard);
+        }
+#endif
+        CopySucceeded = true;
       } else {
         // Without an enabled guest map, user pointers retain the legacy identity
         // mapping and both ranges must lie in Wasm linear memory.
@@ -358,6 +370,22 @@ int CopyUserMemory(void* Dest, const void* Src, std::size_t Size, GuestBufferDir
         FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress, Size);
         return 0;
       }
+    }
+
+    if (CopySucceeded) {
+#if defined(ARCHITECTURE_wasm64)
+      if (SmcRangeCount != 0) {
+        if (SmcOverflowed) {
+          FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, GuestAddress & ~FEXCore::CPU::WasmMemoryPageMask,
+                                                   static_cast<uint64_t>(Size) + FEXCore::CPU::WasmMemoryPageSize);
+        } else {
+          for (size_t i = 0; i < SmcRangeCount; ++i) {
+            FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, SmcRanges[i].Base, SmcRanges[i].Length);
+          }
+        }
+      }
+#endif
+      return 0;
     }
 
 #if defined(ARCHITECTURE_wasm64) && FEX_WASM_SOFTWARE_MAPPINGS

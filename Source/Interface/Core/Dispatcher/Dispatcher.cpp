@@ -367,6 +367,7 @@ namespace {
     uint64_t LargeProtNoneMmapCount = 0;
     uint32_t MmapTraceEmitted = 0;
     bool MmapTraceActive = false;
+    bool ForceSingleStepOnce = false;
     if (TraceSpin && WasmSpinThreadEntryLogs.fetch_add(1, std::memory_order_relaxed) < 24) {
       char Buf[256];
       const int Len = std::snprintf(Buf, sizeof(Buf), "[fex-thr] tid=%ld mode=%u start_rip=0x%llx rsp=0x%llx\n",
@@ -511,7 +512,9 @@ namespace {
         }
       }
       uint64_t ResolvedSlot = 0;
-      const bool SingleStep = Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] != 0;
+      const bool IsSmcSingleStep = ForceSingleStepOnce;
+      ForceSingleStepOnce = false;
+      const bool SingleStep = IsSmcSingleStep || Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] != 0;
       const uint64_t CacheKey = SingleStep ? 0 : FEX::HLE::FEXWasmCodeCacheKey(Frame, CTX->Config.Is64BitMode, CurrentRIP);
       if (!SingleStep) {
         const uint64_t Epoch = GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
@@ -520,7 +523,7 @@ namespace {
       if (ResolvedSlot == 0) {
         const uint64_t EpochBefore = SingleStep ? 0 : GlobalWasmTailCacheEpoch.load(std::memory_order_acquire);
         const uint64_t CompStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
-        auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP);
+        auto Handle = CTX->CompileWasmBlock(Frame, CurrentRIP, IsSmcSingleStep ? 1 : 0);
         if (ProfEnabled) {
           auto& Prof = FEXWasmGetThreadFrameProfile();
           Prof.CompileNs += FEXWasmMonotonicNs() - CompStartNs;
@@ -670,6 +673,7 @@ namespace {
         Normal.ProcessIs64Bit = CTX->Config.Is64BitMode;
         TailDispatchScope Scope {Mode == DispatchMode::Normal ? Normal : TailDispatchState {}};
         WasmFastPathPointersScope FastPathPointersScope {Frame, Mode, SingleStep, CTX->Config.Is64BitMode};
+        WasmJitExecutionStateScope JitExecScope {true, SingleStep};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
         return Transport->Invoke(ResolvedSlot, reinterpret_cast<uint64_t>(Frame));
 #else
@@ -688,6 +692,16 @@ namespace {
       }
 
       if (Reason == static_cast<uint64_t>(WasmExitReason::GuestFault)) {
+        if (Thread->CurrentFrame->SynchronousFaultData.FaultToTopAndGeneratedException &&
+            Thread->CurrentFrame->SynchronousFaultData.Signal == 0) {
+          // Software MTRACK SMC restart: the store targeted a tracked code page
+          // that has now been untracked and invalidated. Re-execute the faulting
+          // store once in single-step mode so it commits cleanly, then resume.
+          Thread->CurrentFrame->SynchronousFaultData = {};
+          Thread->CurrentFrame->WasmMemoryFaultAddress = 0;
+          ForceSingleStepOnce = true;
+          continue;
+        }
         if (ProfEnabled) {
           ++FEXWasmGetThreadFrameProfile().FaultCount;
         }

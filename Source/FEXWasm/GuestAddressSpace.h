@@ -321,6 +321,32 @@ public:
   }
   void InvalidateFlat32RangeLocked(uint64_t Base, uint64_t End) noexcept;
 
+  struct SmcInvalidationRange {
+    uint64_t Base {};
+    uint64_t Length {};
+  };
+
+  [[nodiscard]] uint64_t GetCodeWriteGeneration() const noexcept {
+    return CodeWriteGeneration.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] uint32_t GetTrackedCodePageCountFast() const noexcept {
+    return TrackedCodePageCount.load(std::memory_order_acquire);
+  }
+  // Marks writable code pages (and any writable shared mirrors) for software
+  // MTRACK after verifying CodeWriteGeneration matches ExpectedGeneration.
+  // Performs any storage allocation outside WasmGuestMemoryGuard.
+  bool MarkCodePagesAndCheckGeneration(std::span<const uint64_t> CodePages, uint64_t ExpectedGeneration) noexcept;
+  // Removes any tracked code pages overlapped by [GuestAddress, GuestAddress + Length),
+  // bumps CodeWriteGeneration if any were removed, and writes the guest code ranges
+  // (including executable shared mirrors) that the caller must invalidate AFTER
+  // releasing WasmGuestMemoryGuard.
+  size_t ConsumeTrackedCodePagesLocked(uint64_t GuestAddress, uint64_t Length,
+                                       std::span<SmcInvalidationRange> OutRanges,
+                                       bool& OutOverflowed,
+                                       const WasmGuestMemoryGuard& Guard) noexcept;
+  [[nodiscard]] bool IsTrackedCodePageLocked(uint64_t GuestPage) const noexcept;
+  [[nodiscard]] bool HasTrackedCodePageInRangeLocked(uint64_t GuestAddress, uint64_t Length) const noexcept;
+
   [[nodiscard]] uint64_t GetLastMappingCacheHits() const noexcept;
 
 private:
@@ -396,5 +422,12 @@ private:
   std::atomic<uint64_t> DirtySharedFileChunkCount {0};
   mutable std::atomic<std::atomic<uint64_t>*> FlatReadPages {nullptr};
   mutable std::atomic<std::atomic<uint64_t>*> FlatWritePages {nullptr};
+
+  static constexpr size_t Flat32BitmapWords = Flat32PageCount / 64;
+  std::atomic<uint64_t> CodeWriteGeneration {1};
+  std::atomic<uint32_t> TrackedCodePageCount {0};
+  std::atomic<uint32_t> TrackedHighCodePageCount {0};
+  mutable std::atomic<uint64_t*> TrackedCodeBitmap32 {nullptr};
+  std::vector<uint64_t> TrackedHighCodePages {};
 };
 } // namespace FEXCore::CPU

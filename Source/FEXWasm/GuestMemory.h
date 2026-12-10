@@ -34,6 +34,31 @@ public:
   WasmGuestMemoryGuard& operator=(const WasmGuestMemoryGuard&) = delete;
 };
 
+struct WasmJitExecutionState {
+  bool InJitBlock {false};
+  bool InSingleStep {false};
+};
+
+WasmJitExecutionState& FEXWasmGetThreadJitExecutionState() noexcept;
+
+class WasmJitExecutionStateScope final {
+public:
+  WasmJitExecutionStateScope(bool InJitBlock, bool InSingleStep) noexcept
+    : State(FEXWasmGetThreadJitExecutionState()), Previous(State) {
+    State.InJitBlock = InJitBlock;
+    State.InSingleStep = InSingleStep;
+  }
+  ~WasmJitExecutionStateScope() {
+    State = Previous;
+  }
+  WasmJitExecutionStateScope(const WasmJitExecutionStateScope&) = delete;
+  WasmJitExecutionStateScope& operator=(const WasmJitExecutionStateScope&) = delete;
+
+private:
+  WasmJitExecutionState& State;
+  WasmJitExecutionState Previous;
+};
+
 // Validate a guest write, optionally committing its bytes. False records the
 // ordinary write fault. Validation and a requested write share one guard.
 bool AccessWasmGuestIntegerStore(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame, uint32_t Width, bool Write);

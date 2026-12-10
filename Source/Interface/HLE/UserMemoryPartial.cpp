@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT
 #include "FEXWasm/UserMemory.h"
 
+#include "FEXWasm/CodeInvalidation.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestAuxiliaryReadBacking.h"
 #include "FEXWasm/GuestExecutionScope.h"
+#include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/UserCopyStackGrowth.h"
 #include "FEXWasm/GuestMemory.h"
 
 #include <FEXCore/Core/CoreState.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -73,6 +76,11 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
   for (;;) {
     bool NeedsGrowth = false;
     uint64_t FaultAddress {};
+    bool Done = false;
+    std::array<FEXCore::CPU::WasmGuestAddressSpace::SmcInvalidationRange, 16> SmcRanges {};
+    size_t SmcRangeCount = 0;
+    bool SmcOverflowed = false;
+    const std::size_t CopiedBefore = Copied;
     {
       FEXCore::CPU::WasmGuestMemoryGuard Guard;
       if (Frame && Frame->WasmAddressSpace && Frame->WasmAddressSpace->PermissionsEnabledLocked(Guard)) {
@@ -87,32 +95,37 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
           }
           if (Translation.Kind != FEXCore::CPU::WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
               Translation.Length > Remaining || Translation.Length > std::numeric_limits<std::size_t>::max()) {
-            return Size - Copied;
+            Done = true;
+            break;
           }
 
           const std::size_t SpanSize = static_cast<std::size_t>(Translation.Length);
           if (Translation.AuxiliaryReadBacking != nullptr) {
             if (!Translation.AuxiliaryReadBacking->IsWritable() ||
                 !Translation.AuxiliaryReadBacking->Contains(Translation.HostAddress, Translation.Length)) {
-              return Size - Copied;
+              Done = true;
+              break;
             }
             const auto SourceSpan = std::as_bytes(std::span<const uint8_t> {HostSource + Copied, SpanSize});
             // Write may commit a prefix before returning an error, so dirty the
             // entire validated span before attempting it while Guard is held.
             FEXCore::CPU::MarkFrameDirtyRange(Frame, GuestAddress + Copied, Translation.Length);
             if (Translation.AuxiliaryReadBacking->Write(Translation.HostAddress, SourceSpan) != 0) {
-              return Size - Copied;
+              Done = true;
+              break;
             }
             Copied += SpanSize;
             continue;
           }
 
           if (Translation.HostAddress > std::numeric_limits<std::uintptr_t>::max()) {
-            return Size - Copied;
+            Done = true;
+            break;
           }
           const std::size_t CopySize = std::min(SpanSize, LinearMemoryBytesAvailable(Translation.HostAddress));
           if (CopySize == 0) {
-            return Size - Copied;
+            Done = true;
+            break;
           }
 
           auto* Backing = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Translation.HostAddress));
@@ -122,11 +135,16 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
           AddressSpace->MarkSharedFileWriteLocked(GuestAddress + Copied, static_cast<uint64_t>(CopySize), Guard);
           Copied += CopySize;
           if (CopySize != SpanSize) {
-            return Size - Copied;
+            Done = true;
+            break;
           }
         }
+        if (Copied > CopiedBefore && AddressSpace->GetTrackedCodePageCountFast() != 0) {
+          SmcRangeCount = AddressSpace->ConsumeTrackedCodePagesLocked(
+            GuestAddress + CopiedBefore, static_cast<uint64_t>(Copied - CopiedBefore), SmcRanges, SmcOverflowed, Guard);
+        }
         if (!NeedsGrowth) {
-          return Size - Copied;
+          Done = true;
         }
       } else {
         // Without an enabled software map, guest addresses remain identity
@@ -138,6 +156,20 @@ extern "C" FEX_DEFAULT_VISIBILITY std::size_t FEXWasmCopyToUserPartial(void* Des
         }
         return Size - CopySize;
       }
+    }
+
+    if (SmcRangeCount != 0) {
+      if (SmcOverflowed) {
+        FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, (GuestAddress + CopiedBefore) & ~FEXCore::CPU::WasmMemoryPageMask,
+                                                 static_cast<uint64_t>(Copied - CopiedBefore) + FEXCore::CPU::WasmMemoryPageSize);
+      } else {
+        for (size_t i = 0; i < SmcRangeCount; ++i) {
+          FEXCore::CPU::FEXWasmInvalidateCodeRange(Frame, SmcRanges[i].Base, SmcRanges[i].Length);
+        }
+      }
+    }
+    if (Done) {
+      return Size - Copied;
     }
 
 #if FEX_WASM_SOFTWARE_MAPPINGS
