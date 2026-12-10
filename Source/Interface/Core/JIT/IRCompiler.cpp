@@ -1535,26 +1535,10 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
 } // namespace
 
 void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
-                          const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker) {
+                          const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
+                          bool CheckCsIdx) {
   EmitMaterializeGuestRegisters(Function, Mask);
   if (SystemImports && SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
-    // Yield back to the dispatcher immediately if a writer is waiting on
-    // GlobalGuestMemoryRWLock so WasmGuestMemoryJitReadScope releases promptly.
-    constexpr uint32_t WriterStatePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker);
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load(WriterStatePtrOffset), "Wasm64 could not load WriterStatePtr at tail exit");
-    Function.LocalTee(WasmScratchLocal0);
-    Function.I64Eqz();
-    Function.I32Eqz();
-    Function.If();
-      Function.LocalGet(WasmScratchLocal0);
-      Require(Function.I32Load(0), "Wasm64 could not load WriterState at tail exit");
-      Function.If();
-        Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
-        Function.Return();
-      Function.End();
-    Function.End();
-
     // Skip FEXWasmResolveTailTarget when the cooperative dispatch budget is
     // exhausted; the outer dispatcher will handle signals and re-arm budget.
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
@@ -1564,6 +1548,30 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     Function.I64Eqz();
     Function.I32Eqz();
     Function.If();
+
+    // Poll WriterStatePtr every 64 blocks (~2us) so GlobalGuestMemoryRWLock
+    // writers never wait long while removing 2 loads + 2 branches from 98.4%
+    // of block transitions.
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Const(63);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.If();
+      constexpr uint32_t WriterStatePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker);
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(WriterStatePtrOffset), "Wasm64 could not load WriterStatePtr at tail exit");
+      Function.LocalTee(WasmScratchLocal0);
+      Function.I64Eqz();
+      Function.I32Eqz();
+      Function.If();
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I32Load(0), "Wasm64 could not load WriterState at tail exit");
+        Function.If();
+          Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+          Function.Return();
+        Function.End();
+      Function.End();
+    Function.End();
 
     // Inline WasmTailCache probe (WasmScratchLocal1 already holds NewRIP from Op_ExitFunction):
     //   WasmScratchLocal0 = TailCachePtr (Pointers.L2Pointer), then Slot on hit
@@ -1582,12 +1590,14 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     Function.I64Eqz();
     Require(Function.BrIf(0), "Wasm64 could not branch on null TailCache pointer");
 
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I32Load16U(CsIdxOffset), "Wasm64 could not load cs_idx at tail exit");
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I32Load(ExpectedCsIdxOffset), "Wasm64 could not load expected cs_idx at tail exit");
-    Function.I32Ne();
-    Require(Function.BrIf(0), "Wasm64 could not branch on cs_idx mismatch");
+    if (CheckCsIdx) {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I32Load16U(CsIdxOffset), "Wasm64 could not load cs_idx at tail exit");
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I32Load(ExpectedCsIdxOffset), "Wasm64 could not load expected cs_idx at tail exit");
+      Function.I32Ne();
+      Require(Function.BrIf(0), "Wasm64 could not branch on cs_idx mismatch");
+    }
 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
@@ -1824,10 +1834,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Mask.XMMMask = 0xFFFFu;
     }
   };
+  bool WritesCsIdx = false;
   auto MarkContextOverlap = [&](uint32_t Offset, uint64_t Bytes, bool IsStore) {
     MarkContextOverlapInto(UsedRegisters, Offset, Bytes);
     if (IsStore) {
       MarkContextOverlapInto(DirtyRegisters, Offset, Bytes);
+      constexpr uint64_t CsStart = offsetof(FEXCore::Core::CpuStateFrame, State.cs_idx);
+      if (Offset < CsStart + sizeof(uint16_t) && CsStart < static_cast<uint64_t>(Offset) + Bytes) {
+        WritesCsIdx = true;
+      }
     }
   };
   auto MarkDirtyWrapper = [&](IR::OrderedNodeWrapper Wrapper) {
@@ -2072,12 +2087,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             DirtyRegisters = GuestRegisterMask::All();
           }
         }
+        if (IsStore) {
+          WritesCsIdx = true;
+        }
         break;
       }
       case IR::IROps::OP_CONTEXTCLEAR:
       case IR::IROps::OP_THUNK:
         UsedRegisters = GuestRegisterMask::All();
         DirtyRegisters = GuestRegisterMask::All();
+        WritesCsIdx = true;
         break;
       default: break;
       }
@@ -2364,6 +2383,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SharedTailExitDepth = SharedTailExitDepth;
     Context.DispatchLoopDepth = DispatchLoopDepth;
     Context.GuestAddressSize = GuestAddressSize;
+    Context.WritesCsIdx = WritesCsIdx;
     Context.UsedRegisters = UsedRegisters;
     Context.DirtyRegisters = DirtyRegisters;
     Context.ImportTracker = &ImportTracker;
@@ -2888,7 +2908,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   if (SharedTailExitDepth != 0) {
     Function.End();
-    EmitTailExitSequence(Function, DirtyRegisters, &SystemImports, &ImportTracker);
+    EmitTailExitSequence(Function, DirtyRegisters, &SystemImports, &ImportTracker, WritesCsIdx);
   }
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
   if (!FastMem.Specs.empty()) {

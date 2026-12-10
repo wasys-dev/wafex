@@ -441,7 +441,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     SawTerminator = true;
     return;
   }
-  EmitTailExitSequence(Function, DirtyRegisters, SystemImports, ImportTracker);
+  EmitTailExitSequence(Function, DirtyRegisters, SystemImports, ImportTracker, WritesCsIdx);
   SawTerminator = true;
   return;
 }
