@@ -278,6 +278,7 @@ namespace Wasm64 {
     uint32_t DispatchLoopDepth = 0;
     IR::OpSize GuestAddressSize = IR::OpSize::i64Bit;
     GuestRegisterMask UsedRegisters = GuestRegisterMask::All();
+    GuestRegisterMask DirtyRegisters = GuestRegisterMask::All();
     WasmImportTracker* ImportTracker = nullptr;
     WasmFastMemTracker* FastMem = nullptr;
 

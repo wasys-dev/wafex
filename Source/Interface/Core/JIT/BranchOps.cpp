@@ -327,7 +327,7 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)IROp;
   Require(ThunkImport.has_value(), "Wasm thunk helper is unavailable");
   const auto* Thunk = IR.GetOp<IR::IROp_Thunk>(CodeNode);
-  EmitMaterializeGuestRegisters(Function, UsedRegisters);
+  EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   EmitPublishGuestRIP(Function);
   constexpr uint32_t SignalRestoreGenerationOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
   Function.LocalGet(WasmStateParameter);
@@ -405,7 +405,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
   // register stores before this terminator. Keep that RIP for the HLE
   // dispatcher; it advances it after handling the syscall.
-  EmitMaterializeGuestRegisters(Function, UsedRegisters);
+  EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   Function.I64Const(static_cast<int64_t>(WasmExitReason::Syscall));
   Function.Return();
   SawTerminator = true;
@@ -439,7 +439,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
     SawTerminator = true;
     return;
   }
-  EmitTailExitSequence(Function, UsedRegisters, SystemImports, ImportTracker);
+  EmitTailExitSequence(Function, DirtyRegisters, SystemImports, ImportTracker);
   SawTerminator = true;
   return;
 }

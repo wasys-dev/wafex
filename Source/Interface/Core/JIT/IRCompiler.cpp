@@ -1112,35 +1112,24 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
 
       Require(Fn.Block(), "Wasm64 Flat32 load could not open miss block");
 
+      // FlatReadPages[0] is guaranteed 0, so Addr < 4096 naturally misses on null HostPage.
       Fn.LocalGet(Frame);
       Require(Fn.I64Load(FlatReadPtrOffset), "Wasm64 Flat32 load could not load FlatReadPtr");
       Fn.LocalTee(TableOrHostPage);
       Fn.I64Eqz();
-      Fn.I32Eqz();
+      BranchIfMiss(Fn, 0, "Wasm64 Flat32 load could not branch on null FlatReadPtr");
 
       Fn.LocalGet(Addr);
-      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+      Fn.I64Const(static_cast<int64_t>(UINT64_C(0x100000000)));
       Fn.I64GeU();
-      Fn.I32And();
-
-      Fn.LocalGet(Addr);
-      Fn.I64Const(32);
-      Fn.I64ShrU();
-      Fn.I64Eqz();
-      Fn.I32And();
-
       if (Width > 1) {
         Fn.LocalGet(Addr);
         Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
         Fn.I64And();
-        Fn.I64Const(static_cast<int64_t>(Width));
-        Fn.I64Add();
-        Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
-        Fn.I64LeU();
-        Fn.I32And();
+        Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize - Width));
+        Fn.I64GtU();
+        Fn.I32Or();
       }
-
-      Fn.I32Eqz();
       BranchIfMiss(Fn, 0, "Wasm64 Flat32 load could not branch on precondition miss");
 
       // HostPage = *(u64*)(FlatReadPtr + ((Addr >> 12) << 3))
@@ -1195,35 +1184,24 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
 
     Require(Fn.Block(), "Wasm64 Flat32 store could not open miss block");
 
+    // FlatWritePages[0] is guaranteed 0, so Addr < 4096 naturally misses on null HostPage.
     Fn.LocalGet(Frame);
     Require(Fn.I64Load(FlatWritePtrOffset), "Wasm64 Flat32 store could not load FlatWritePtr");
     Fn.LocalTee(TableOrHostPage);
     Fn.I64Eqz();
-    Fn.I32Eqz();
+    BranchIfMiss(Fn, 0, "Wasm64 Flat32 store could not branch on null FlatWritePtr");
 
     Fn.LocalGet(Addr);
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x100000000)));
     Fn.I64GeU();
-    Fn.I32And();
-
-    Fn.LocalGet(Addr);
-    Fn.I64Const(32);
-    Fn.I64ShrU();
-    Fn.I64Eqz();
-    Fn.I32And();
-
     if (Width > 1) {
       Fn.LocalGet(Addr);
       Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
       Fn.I64And();
-      Fn.I64Const(static_cast<int64_t>(Width));
-      Fn.I64Add();
-      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
-      Fn.I64LeU();
-      Fn.I32And();
+      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize - Width));
+      Fn.I64GtU();
+      Fn.I32Or();
     }
-
-    Fn.I32Eqz();
     BranchIfMiss(Fn, 0, "Wasm64 Flat32 store could not branch on precondition miss");
 
     // HostPage = *(u64*)(FlatWritePtr + ((Addr >> 12) << 3))
@@ -1242,10 +1220,9 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     // Bit 0 tags a single-observer Vulkan-tracked dirty page: mark FlatDirtyFlags[Addr >> 12] = 1
     // inline without leaving Wasm, then strip Bit 0 to obtain the 4KB-aligned HostPage.
     Fn.LocalGet(TableOrHostPage);
-    Fn.I64Const(static_cast<int64_t>(FlatWritePageTrackedBit));
-    Fn.I64And();
-    Fn.I64Eqz();
-    Fn.I32Eqz();
+    Fn.I32WrapI64();
+    Fn.I32Const(static_cast<int32_t>(FlatWritePageTrackedBit));
+    Fn.I32And();
     Fn.If();
       Fn.LocalGet(Frame);
       Require(Fn.I64Load(FlatDirtyFlagsPtrOffset), "Wasm64 Flat32 store could not load FlatDirtyFlagsPtr");
@@ -1789,29 +1766,37 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Locals.push_back(CodeEmitter::ValType::I32);  // WasmNZCVLocal
   SpillLocalMap SpillLocals;
   GuestRegisterMask UsedRegisters {0u, false, false, false, 0u};
-  auto MarkPhysicalRegister = [&](IR::PhysicalRegister Register) {
+  GuestRegisterMask DirtyRegisters {0u, false, false, false, 0u};
+  auto MarkPhysicalRegisterInto = [](GuestRegisterMask& Mask, IR::PhysicalRegister Register) {
     if (Register.AsRegClass() == IR::RegClass::GPRFixed) {
       if (Register.Reg < GuestGPRCount) {
-        UsedRegisters.GPRMask |= (1u << Register.Reg);
+        Mask.GPRMask |= (1u << Register.Reg);
       } else if (Register.Reg == GuestPFRegister) {
-        UsedRegisters.PF = true;
+        Mask.PF = true;
       } else if (Register.Reg == GuestAFRegister) {
-        UsedRegisters.AF = true;
+        Mask.AF = true;
       }
     } else if (Register.AsRegClass() == IR::RegClass::FPRFixed) {
       if (Register.Reg < XMMRegisterCount) {
-        UsedRegisters.XMMMask |= (1u << Register.Reg);
+        Mask.XMMMask |= (1u << Register.Reg);
       }
     }
   };
-  auto MarkContextOverlap = [&](uint32_t Offset, uint64_t Bytes) {
+  auto MarkPhysicalRegister = [&](IR::PhysicalRegister Register) {
+    MarkPhysicalRegisterInto(UsedRegisters, Register);
+  };
+  auto MarkDirtyPhysicalRegister = [&](IR::PhysicalRegister Register) {
+    MarkPhysicalRegisterInto(UsedRegisters, Register);
+    MarkPhysicalRegisterInto(DirtyRegisters, Register);
+  };
+  auto MarkContextOverlapInto = [](GuestRegisterMask& Mask, uint32_t Offset, uint64_t Bytes) {
     const uint64_t Start = Offset;
     const uint64_t End = Start + Bytes;
     constexpr uint64_t GPRStart = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[0]);
     for (uint32_t Register = 0; Register < GuestGPRCount; ++Register) {
       const uint64_t RegStart = GPRStart + Register * sizeof(uint64_t);
       if (Start < RegStart + sizeof(uint64_t) && RegStart < End) {
-        UsedRegisters.GPRMask |= (1u << Register);
+        Mask.GPRMask |= (1u << Register);
       }
     }
     constexpr uint64_t PFStart = offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw);
@@ -1819,26 +1804,60 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     constexpr uint64_t NZCVStart = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
     if ((Start < PFStart + sizeof(uint32_t) && PFStart < End) ||
         (Start < AFStart + sizeof(uint32_t) && AFStart < End)) {
-      UsedRegisters.PF = true;
-      UsedRegisters.AF = true;
+      Mask.PF = true;
+      Mask.AF = true;
     }
     if (Start < NZCVStart + sizeof(uint32_t) && NZCVStart < End) {
-      UsedRegisters.NZCV = true;
+      Mask.NZCV = true;
     }
     constexpr uint64_t XMMStart = offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data);
     constexpr uint64_t XMMEnd = XMMStart + XMMRegisterCount * VectorRegisterBytes;
     if (Start < XMMEnd && XMMStart < End) {
-      UsedRegisters.XMMMask = 0xFFFFu;
+      Mask.XMMMask = 0xFFFFu;
     }
   };
+  auto MarkContextOverlap = [&](uint32_t Offset, uint64_t Bytes, bool IsStore) {
+    MarkContextOverlapInto(UsedRegisters, Offset, Bytes);
+    if (IsStore) {
+      MarkContextOverlapInto(DirtyRegisters, Offset, Bytes);
+    }
+  };
+  auto MarkDirtyWrapper = [&](IR::OrderedNodeWrapper Wrapper) {
+    if (Wrapper.IsInvalid()) {
+      return;
+    }
+    if (Wrapper.IsImmediate()) {
+      MarkDirtyPhysicalRegister(IR::PhysicalRegister(Wrapper));
+    } else {
+      const auto* Header = IR.GetOp<IR::IROp_Header>(Wrapper);
+      if (Header->Op != IR::IROps::OP_INLINECONSTANT && Header->Op != IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+        MarkDirtyPhysicalRegister(IR::PhysicalRegister(IR.GetNode(Wrapper)));
+      }
+    }
+  };
+  fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
   uint32_t ExitFunctionCount = 0;
-  for (const auto& Block : Blocks) {
+  for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
+    const auto& Block = Blocks[BlockIdx];
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
         ++ExitFunctionCount;
+      } else if (IROp->Op == IR::IROps::OP_JUMP) {
+        const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
+        if (auto It = BlockIndexByNode.find(Jump->TargetBlock.ID().Value); It != BlockIndexByNode.end() && It->second <= BlockIdx) {
+          NeedsLoopBudgetCheck[It->second] = true;
+        }
+      } else if (IROp->Op == IR::IROps::OP_CONDJUMP) {
+        const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+        if (auto It = BlockIndexByNode.find(Jump->TrueBlock.ID().Value); It != BlockIndexByNode.end() && It->second <= BlockIdx) {
+          NeedsLoopBudgetCheck[It->second] = true;
+        }
+        if (auto It = BlockIndexByNode.find(Jump->FalseBlock.ID().Value); It != BlockIndexByNode.end() && It->second <= BlockIdx) {
+          NeedsLoopBudgetCheck[It->second] = true;
+        }
       }
       if (IR::GetHasDest(IROp->Op)) {
-        MarkPhysicalRegister(IR::PhysicalRegister(CodeNode));
+        MarkDirtyPhysicalRegister(IR::PhysicalRegister(CodeNode));
       }
       const uint8_t NumArgs = IR::GetRAArgs(IROp->Op);
       for (uint8_t ArgIdx = 0; ArgIdx < NumArgs; ++ArgIdx) {
@@ -1856,6 +1875,74 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
       switch (IROp->Op) {
+      case IR::IROps::OP_PUSHTWO: {
+        const auto* Op = IR.GetOp<IR::IROp_PushTwo>(CodeNode);
+        MarkDirtyWrapper(Op->Addr);
+        break;
+      }
+      case IR::IROps::OP_POP: {
+        const auto* Op = IR.GetOp<IR::IROp_Pop>(CodeNode);
+        MarkDirtyWrapper(Op->InoutAddr);
+        MarkDirtyWrapper(Op->OutValue);
+        break;
+      }
+      case IR::IROps::OP_POPTWO: {
+        const auto* Op = IR.GetOp<IR::IROp_PopTwo>(CodeNode);
+        MarkDirtyWrapper(Op->InoutAddr);
+        MarkDirtyWrapper(Op->OutValue1);
+        MarkDirtyWrapper(Op->OutValue2);
+        break;
+      }
+      case IR::IROps::OP_CASPAIR: {
+        const auto* Op = IR.GetOp<IR::IROp_CASPair>(CodeNode);
+        MarkDirtyWrapper(Op->OutLo);
+        MarkDirtyWrapper(Op->OutHi);
+        break;
+      }
+      case IR::IROps::OP_LOADMEMPAIR: {
+        const auto* Op = IR.GetOp<IR::IROp_LoadMemPair>(CodeNode);
+        MarkDirtyWrapper(Op->OutValue1);
+        MarkDirtyWrapper(Op->OutValue2);
+        break;
+      }
+      case IR::IROps::OP_DIV: {
+        const auto* Op = IR.GetOp<IR::IROp_Div>(CodeNode);
+        MarkDirtyWrapper(Op->OutQuotient);
+        MarkDirtyWrapper(Op->OutRemainder);
+        break;
+      }
+      case IR::IROps::OP_UDIV: {
+        const auto* Op = IR.GetOp<IR::IROp_UDiv>(CodeNode);
+        MarkDirtyWrapper(Op->OutQuotient);
+        MarkDirtyWrapper(Op->OutRemainder);
+        break;
+      }
+      case IR::IROps::OP_CPUID: {
+        const auto* Op = IR.GetOp<IR::IROp_CPUID>(CodeNode);
+        MarkDirtyWrapper(Op->OutEAX);
+        MarkDirtyWrapper(Op->OutEBX);
+        MarkDirtyWrapper(Op->OutECX);
+        MarkDirtyWrapper(Op->OutEDX);
+        break;
+      }
+      case IR::IROps::OP_XGETBV: {
+        const auto* Op = IR.GetOp<IR::IROp_XGetBV>(CodeNode);
+        MarkDirtyWrapper(Op->OutEAX);
+        MarkDirtyWrapper(Op->OutEDX);
+        break;
+      }
+      case IR::IROps::OP_F64SINCOS: {
+        const auto* Op = IR.GetOp<IR::IROp_F64SINCOS>(CodeNode);
+        MarkDirtyWrapper(Op->OutSin);
+        MarkDirtyWrapper(Op->OutCos);
+        break;
+      }
+      case IR::IROps::OP_F80SINCOS: {
+        const auto* Op = IR.GetOp<IR::IROp_F80SINCOS>(CodeNode);
+        MarkDirtyWrapper(Op->OutSin);
+        MarkDirtyWrapper(Op->OutCos);
+        break;
+      }
       case IR::IROps::OP_LOADREGISTER: {
         const auto* Op = IR.GetOp<IR::IROp_LoadRegister>(CodeNode);
         if (Op->Class == IR::RegClass::GPR && Op->Reg < GuestGPRCount) {
@@ -1865,26 +1952,38 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         break;
       }
-      case IR::IROps::OP_LOADPF:
-      case IR::IROps::OP_STOREPF: UsedRegisters.PF = true; break;
-      case IR::IROps::OP_LOADAF:
-      case IR::IROps::OP_STOREAF: UsedRegisters.AF = true; break;
+      case IR::IROps::OP_STOREREGISTER: {
+        MarkDirtyPhysicalRegister(IR::PhysicalRegister(CodeNode));
+        break;
+      }
+      case IR::IROps::OP_LOADPF: UsedRegisters.PF = true; break;
+      case IR::IROps::OP_STOREPF:
+        UsedRegisters.PF = true;
+        DirtyRegisters.PF = true;
+        break;
+      case IR::IROps::OP_LOADAF: UsedRegisters.AF = true; break;
+      case IR::IROps::OP_STOREAF:
+        UsedRegisters.AF = true;
+        DirtyRegisters.AF = true;
+        break;
       case IR::IROps::OP_LOADNZCV:
-      case IR::IROps::OP_STORENZCV:
       case IR::IROps::OP_CONDJUMP:
-      case IR::IROps::OP_CONDADDNZCV:
-      case IR::IROps::OP_CONDSUBNZCV:
       case IR::IROps::OP_SELECT:
       case IR::IROps::OP_NZCVSELECT:
       case IR::IROps::OP_NZCVSELECTINCREMENT:
       case IR::IROps::OP_NZCVSELECTV:
+      case IR::IROps::OP_ADC:
+      case IR::IROps::OP_SBB:
+      case IR::IROps::OP_ADCZERO:
+        UsedRegisters.NZCV = true;
+        break;
+      case IR::IROps::OP_STORENZCV:
+      case IR::IROps::OP_CONDADDNZCV:
+      case IR::IROps::OP_CONDSUBNZCV:
       case IR::IROps::OP_ADDWITHFLAGS:
       case IR::IROps::OP_SUBWITHFLAGS:
       case IR::IROps::OP_ADDNZCV:
       case IR::IROps::OP_SUBNZCV:
-      case IR::IROps::OP_ADC:
-      case IR::IROps::OP_SBB:
-      case IR::IROps::OP_ADCZERO:
       case IR::IROps::OP_ADCWITHFLAGS:
       case IR::IROps::OP_SBBWITHFLAGS:
       case IR::IROps::OP_ADCZEROWITHFLAGS:
@@ -1899,39 +1998,79 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ROTATEFLAGS:
       case IR::IROps::OP_FCMP:
       case IR::IROps::OP_AXFLAG:
-      case IR::IROps::OP_RDRAND: UsedRegisters.NZCV = true; break;
-      case IR::IROps::OP_MEMCPY:
-      case IR::IROps::OP_WASMREPMEMCPY32:
-        UsedRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_RSI) | (1u << FEXCore::X86State::REG_RDI);
+      case IR::IROps::OP_RDRAND:
+        UsedRegisters.NZCV = true;
+        DirtyRegisters.NZCV = true;
         break;
+      case IR::IROps::OP_MEMCPY: {
+        const auto* Op = IR.GetOp<IR::IROp_MemCpy>(CodeNode);
+        MarkDirtyWrapper(Op->OutDstAddress);
+        MarkDirtyWrapper(Op->OutSrcAddress);
+        constexpr uint32_t MemcpyRegs =
+          (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_RSI) | (1u << FEXCore::X86State::REG_RDI);
+        UsedRegisters.GPRMask |= MemcpyRegs;
+        DirtyRegisters.GPRMask |= MemcpyRegs;
+        break;
+      }
+      case IR::IROps::OP_WASMREPMEMCPY32: {
+        const auto* Op = IR.GetOp<IR::IROp_WasmRepMemCpy32>(CodeNode);
+        MarkDirtyWrapper(Op->OutDstAddress);
+        MarkDirtyWrapper(Op->OutSrcAddress);
+        constexpr uint32_t MemcpyRegs =
+          (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_RSI) | (1u << FEXCore::X86State::REG_RDI);
+        UsedRegisters.GPRMask |= MemcpyRegs;
+        DirtyRegisters.GPRMask |= MemcpyRegs;
+        break;
+      }
+      case IR::IROps::OP_MEMSET:
+      case IR::IROps::OP_WASMREPMEMSET32: {
+        constexpr uint32_t MemsetRegs = (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_RDI);
+        UsedRegisters.GPRMask |= MemsetRegs;
+        DirtyRegisters.GPRMask |= MemsetRegs;
+        break;
+      }
       case IR::IROps::OP_LOADCONTEXT:
       case IR::IROps::OP_STORECONTEXT: {
-        const uint32_t Offset = IROp->Op == IR::IROps::OP_LOADCONTEXT
-          ? IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Offset
-          : IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset;
-        MarkContextOverlap(Offset, 32);
+        const bool IsStore = IROp->Op == IR::IROps::OP_STORECONTEXT;
+        const uint32_t Offset = IsStore
+          ? IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset
+          : IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Offset;
+        MarkContextOverlap(Offset, 32, IsStore);
         break;
       }
       case IR::IROps::OP_LOADCONTEXTPAIR:
       case IR::IROps::OP_STORECONTEXTPAIR: {
-        const uint32_t Offset = IROp->Op == IR::IROps::OP_LOADCONTEXTPAIR
-          ? IR.GetOp<IR::IROp_LoadContextPair>(CodeNode)->Offset
-          : IR.GetOp<IR::IROp_StoreContextPair>(CodeNode)->Offset;
-        MarkContextOverlap(Offset, 32);
+        const bool IsStore = IROp->Op == IR::IROps::OP_STORECONTEXTPAIR;
+        if (!IsStore) {
+          const auto* Op = IR.GetOp<IR::IROp_LoadContextPair>(CodeNode);
+          MarkDirtyWrapper(Op->OutValue1);
+          MarkDirtyWrapper(Op->OutValue2);
+        }
+        const uint32_t Offset = IsStore
+          ? IR.GetOp<IR::IROp_StoreContextPair>(CodeNode)->Offset
+          : IR.GetOp<IR::IROp_LoadContextPair>(CodeNode)->Offset;
+        MarkContextOverlap(Offset, 32, IsStore);
         break;
       }
       case IR::IROps::OP_LOADCONTEXTINDEXED:
       case IR::IROps::OP_STORECONTEXTINDEXED: {
-        const uint32_t BaseOffset = IROp->Op == IR::IROps::OP_LOADCONTEXTINDEXED
-          ? IR.GetOp<IR::IROp_LoadContextIndexed>(CodeNode)->BaseOffset
-          : IR.GetOp<IR::IROp_StoreContextIndexed>(CodeNode)->BaseOffset;
+        const bool IsStore = IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED;
+        const uint32_t BaseOffset = IsStore
+          ? IR.GetOp<IR::IROp_StoreContextIndexed>(CodeNode)->BaseOffset
+          : IR.GetOp<IR::IROp_LoadContextIndexed>(CodeNode)->BaseOffset;
         if (BaseOffset < offsetof(FEXCore::Core::CpuStateFrame, State.xmm.sse.data) + XMMRegisterCount * VectorRegisterBytes) {
           UsedRegisters = GuestRegisterMask::All();
+          if (IsStore) {
+            DirtyRegisters = GuestRegisterMask::All();
+          }
         }
         break;
       }
       case IR::IROps::OP_CONTEXTCLEAR:
-      case IR::IROps::OP_THUNK: UsedRegisters = GuestRegisterMask::All(); break;
+      case IR::IROps::OP_THUNK:
+        UsedRegisters = GuestRegisterMask::All();
+        DirtyRegisters = GuestRegisterMask::All();
+        break;
       default: break;
       }
 
@@ -2061,12 +2200,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.DispatchLoopDepth = DispatchLoopDepth;
     Context.GuestAddressSize = GuestAddressSize;
     Context.UsedRegisters = UsedRegisters;
+    Context.DirtyRegisters = DirtyRegisters;
     Context.ImportTracker = &ImportTracker;
     Context.FastMem = &FastMem;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
-      EmitDispatchBudgetCheck(Context, Context.CurrentGuestRIP);
+      if (Block.Header->EntryPoint || NeedsLoopBudgetCheck[BlockIndex]) {
+        EmitDispatchBudgetCheck(Context, Context.CurrentGuestRIP);
+      }
       if (CheckTF && Block.Header->EntryPoint) {
         EmitSingleStepEntryCheck(Context);
       }
@@ -2565,13 +2707,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // non-void block ABI well-typed if the loop structure itself falls through.
   Function.Unreachable();
   Function.End();
-  EmitMaterializeGuestRegisters(Function, UsedRegisters);
+  EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   EmitPublishGuestRIP(Function);
   Function.Return();
   if (SharedInvalidateExitDepth != 0) {
     Function.End();
     Function.LocalSet(WasmScratchLocal0);
-    EmitMaterializeGuestRegisters(Function, UsedRegisters);
+    EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     EmitPublishGuestRIP(Function);
     Function.LocalGet(WasmStateParameter);
     Function.LocalGet(WasmScratchLocal0);
@@ -2581,7 +2723,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   if (SharedTailExitDepth != 0) {
     Function.End();
-    EmitTailExitSequence(Function, UsedRegisters, &SystemImports, &ImportTracker);
+    EmitTailExitSequence(Function, DirtyRegisters, &SystemImports, &ImportTracker);
   }
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
   if (!FastMem.Specs.empty()) {

@@ -237,7 +237,7 @@ namespace {
     }
     ThreadGuestMemoryPageCache.Insert(GuestPage, Info->HostPage, Info->Perms, Frame->WasmAddressSpace->GetIdentity(),
                                       Seq, RequiredPerm);
-    if (GuestPage < (uint64_t {1} << 32)) {
+    if (GuestPage >= WasmMemoryPageSize && GuestPage < (uint64_t {1} << 32)) {
       const size_t PageIdx = static_cast<size_t>(GuestPage >> WasmMemoryPageShift);
       auto StoreFlatEntries = [&](uint32_t FlatPerms, bool TagTrackedWrite) noexcept {
         if ((FlatPerms & WasmGuestAddressSpace::Read) != 0) {
@@ -866,7 +866,7 @@ namespace {
         if (__builtin_expect(FastHostAddr != 0, 1)) {
           const uint64_t Value = ReadContiguousScalar(GuestBytes(FastHostAddr), Width);
           if (HoldsJitRead) {
-            if (Address < (uint64_t {1} << 32)) {
+            if (Address >= WasmMemoryPageSize && Address < (uint64_t {1} << 32)) {
               if (auto* RP = Frame->WasmAddressSpace->GetFlatReadPagesFast()) {
                 RP[Address >> WasmMemoryPageShift].store(FastHostAddr & ~WasmMemoryPageMask, std::memory_order_release);
               }
@@ -931,7 +931,7 @@ namespace {
           } else if (const uint64_t FastHostAddr = TryFastPathAddress(Frame, Address, Width, WasmGuestAddressSpace::Write);
                      __builtin_expect(FastHostAddr != 0, 1)) {
             WriteContiguousScalar(GuestBytes(FastHostAddr), Value, Width);
-            if (Address < (uint64_t {1} << 32) && Frame->WasmAddressSpace != nullptr) {
+            if (Address >= WasmMemoryPageSize && Address < (uint64_t {1} << 32) && Frame->WasmAddressSpace != nullptr) {
               if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
                 WP[Address >> WasmMemoryPageShift].store(FastHostAddr & ~WasmMemoryPageMask, std::memory_order_release);
               }
@@ -985,7 +985,7 @@ namespace {
           std::array<uint8_t, 16> Bytes {};
           std::memcpy(Bytes.data(), GuestBytes(FastHostAddr), Width);
           if (HoldsJitRead) {
-            if (Address < (uint64_t {1} << 32)) {
+            if (Address >= WasmMemoryPageSize && Address < (uint64_t {1} << 32)) {
               if (auto* RP = Frame->WasmAddressSpace->GetFlatReadPagesFast()) {
                 RP[Address >> WasmMemoryPageShift].store(FastHostAddr & ~WasmMemoryPageMask, std::memory_order_release);
               }
@@ -1052,7 +1052,7 @@ namespace {
                      __builtin_expect(FastHostAddr != 0, 1)) {
             const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
             std::memcpy(GuestBytes(FastHostAddr), Bytes.data(), Width);
-            if (Address < (uint64_t {1} << 32) && Frame->WasmAddressSpace != nullptr) {
+            if (Address >= WasmMemoryPageSize && Address < (uint64_t {1} << 32) && Frame->WasmAddressSpace != nullptr) {
               if (auto* WP = Frame->WasmAddressSpace->GetFlatWritePagesFast()) {
                 WP[Address >> WasmMemoryPageShift].store(FastHostAddr & ~WasmMemoryPageMask, std::memory_order_release);
               }
