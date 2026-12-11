@@ -231,8 +231,53 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertTrue(generic_info["genericWorkerImportProviders"])
             self.assertTrue((generic_staged / "WorkerImports.js").is_file())
             provider_wrapper = (generic_staged / "WorkerImportProvider.js").read_text(encoding="utf-8")
-            self.assertIn('"helperNames": ["FEXWasmHelper"]', provider_wrapper)
-            self.assertIn('"dbName": "fex-wasm-code-cache"', provider_wrapper)
+            expected_wrapper = (
+                (ROOT / "runtime/private-code-arena/WorkerImportProvider.mjs")
+                .read_text(encoding="utf-8")
+            )
+            self.assertEqual(provider_wrapper, expected_wrapper)
+            provider_options = (generic_staged / "WorkerImportProviderOptions.js").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn('"helperNames": ["FEXWasmHelper"]', provider_options)
+            self.assertIn('"dbName": "fex-wasm-code-cache"', provider_options)
+            runtime_modules = BUILDER.runtime_arena_modules(
+                generic_staged,
+                {
+                    "codeArenaSource": "distro-package",
+                    "genericWorkerImportProviders": True,
+                    "helpers": ["FEXWasmHelper"],
+                },
+            )
+            self.assertEqual(runtime_modules["WorkerImportProvider"], expected_wrapper)
+            self.assertEqual(runtime_modules["WorkerImportProviderOptions"], provider_options)
+            preserved_modules = BUILDER.runtime_arena_modules(
+                generic_staged,
+                {"codeArenaSource": "distro-package", "genericWorkerImportProviders": True},
+            )
+            self.assertEqual(preserved_modules["WorkerImportProvider"], provider_wrapper)
+            self.assertEqual(preserved_modules["WorkerImportProviderOptions"], provider_options)
+            default_options_provider = (
+                'import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from "./WorkerImports.js";\n'
+                'import options from "./WorkerImportProviderOptions.js";\n'
+                'export const workerImportFunctions = [...publicFunctions, ...publicFunctions.map((signature) => ({ ...signature, module: "fex_jit_v1" }))];\n'
+                'export function createWorkerImportProvider(_options, emit) { return create(options, emit); }\n'
+            )
+            default_options_module = 'export default { "helperNames": ["PinnedHelper"] };\n'
+            (generic_staged / "WorkerImportProvider.js").write_text(
+                default_options_provider, encoding="utf-8"
+            )
+            (generic_staged / "WorkerImportProviderOptions.js").write_text(
+                default_options_module, encoding="utf-8"
+            )
+            default_pair_modules = BUILDER.runtime_arena_modules(
+                generic_staged,
+                {"codeArenaSource": "distro-package", "genericWorkerImportProviders": True},
+            )
+            self.assertEqual(default_pair_modules["WorkerImportProvider"], default_options_provider)
+            self.assertEqual(default_pair_modules["WorkerImportProviderOptions"], default_options_module)
+            (generic_staged / "WorkerImportProvider.js").write_text(provider_wrapper, encoding="utf-8")
+            (generic_staged / "WorkerImportProviderOptions.js").write_text(provider_options, encoding="utf-8")
             cache_host = (generic_staged / "CodeCacheHost.js").read_text(encoding="utf-8")
             self.assertEqual(cache_host, host_source)
             self.assertIn("export function handleCodeCacheHostMessage", cache_host)
@@ -276,7 +321,11 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                         "if (typeof provider.createInstance !== 'function') process.exit(6);"
                         "const core = await import(pathToFileURL(process.argv[1].replace('WorkerImportProvider.js', 'WorkerImports.js')).href);"
                         "if (core.receivedOptions.namespaces.join(',') !== 'wasm_code_arena_v1,fex_jit_v1') process.exit(7);"
-                        "if (core.receivedOptions.codeCache.dbName !== 'fex-wasm-code-cache') process.exit(8);"
+                        "if (core.receivedOptions.helperNames.join(',') !== 'FEXWasmHelper') process.exit(8);"
+                        "if (core.receivedOptions.maxSlots !== 32768 || core.receivedOptions.maxBytes !== 192 * 1024 * 1024) process.exit(9);"
+                        "if (core.receivedOptions.maxArenas !== 4) process.exit(10);"
+                        "if (core.receivedOptions.codeCache.dbName !== 'fex-wasm-code-cache') process.exit(11);"
+                        "if (core.receivedOptions.codeCache.maxEntries !== 65536 || core.receivedOptions.codeCache.maxTotalBytes !== 512 * 1024 * 1024) process.exit(12);"
                     ),
                     str(generic_staged / "WorkerImportProvider.js"),
                 ],
@@ -284,6 +333,28 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(provider_check.returncode, 0, provider_check.stderr)
+
+            legacy_provider = (
+                'import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from "./WorkerImports.js";\n'
+                'export const workerImportFunctions = [...publicFunctions, ...publicFunctions.map((signature) => ({ ...signature, module: "fex_jit_v1" }))];\n'
+                'export function createWorkerImportProvider(_options, emit) {\n'
+                '  return create({"namespaces": ["wasm_code_arena_v1", "fex_jit_v1"], "helperNames": ["PinnedHelper"], "maxSlots": 32768}, emit);\n'
+                '}\n'
+            )
+            (generic_staged / "WorkerImportProvider.js").write_text(legacy_provider, encoding="utf-8")
+            (generic_staged / "WorkerImportProviderOptions.js").unlink()
+            legacy_modules = BUILDER.runtime_arena_modules(
+                generic_staged,
+                {"codeArenaSource": "distro-package", "genericWorkerImportProviders": True},
+            )
+            self.assertEqual(legacy_modules["WorkerImportProvider"], legacy_provider)
+            self.assertNotIn("WorkerImportProviderOptions", legacy_modules)
+            (generic_staged / "WorkerImportProvider.js").write_text(expected_wrapper, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "imports missing options module"):
+                BUILDER.runtime_arena_modules(
+                    generic_staged,
+                    {"codeArenaSource": "distro-package", "genericWorkerImportProviders": True},
+                )
 
             self.assertIsNone(
                 BUILDER.export_code_arena(distro, old_revision, temp / "old-archive")

@@ -474,6 +474,36 @@ def patch_termination_reason_compatibility(source):
         replace_once(index, unknown_reason, "unknown machine termination reason")
 
 
+def worker_import_provider_options(helper_names):
+    return {
+        "namespaces": [PUBLIC_NAMESPACE, NAMESPACE],
+        "helperNames": sorted(set(helper_names)),
+        "maxSlots": 32768,
+        "maxBytes": 192 * 1024 * 1024,
+        "maxArenas": 4,
+        "codeCache": {
+            "dbName": "fex-wasm-code-cache",
+            "maxEntries": 65536,
+            "maxTotalBytes": 512 * 1024 * 1024,
+        },
+    }
+
+
+def worker_import_provider_options_module_source(helper_names):
+    options = worker_import_provider_options(helper_names)
+    return (
+        "// SPDX-License-Identifier: MIT\n"
+        "export function createWorkerImportProviderOptions() {\n"
+        f"  return {json.dumps(options)};\n"
+        "}\n"
+    )
+
+
+def worker_import_provider_module_source():
+    source = PROJECT / "runtime" / "private-code-arena" / "WorkerImportProvider.mjs"
+    return source.read_text(encoding="utf-8")
+
+
 def stage_arena(
     source,
     output,
@@ -573,24 +603,12 @@ def stage_arena(
             script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
         (output / f"{name}.js").write_text(script, encoding="utf-8")
     if generic_worker_imports:
-        provider_options = {
-            "namespaces": [PUBLIC_NAMESPACE, NAMESPACE],
-            "helperNames": sorted(set(helper_names)),
-            "maxSlots": 32768,
-            "maxBytes": 192 * 1024 * 1024,
-            "maxArenas": 4,
-            "codeCache": {
-                "dbName": "fex-wasm-code-cache",
-                "maxEntries": 65536,
-                "maxTotalBytes": 512 * 1024 * 1024,
-            },
-        }
         (output / "WorkerImportProvider.js").write_text(
-            "import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from \"./WorkerImports.js\";\n"
-            f"export const workerImportFunctions = [...publicFunctions, ...publicFunctions.map((signature) => ({{ ...signature, module: {json.dumps(NAMESPACE)} }}))];\n"
-            "export function createWorkerImportProvider(_options, emit) {\n"
-            f"  return create({json.dumps(provider_options)}, emit);\n"
-            "}\n",
+            worker_import_provider_module_source(),
+            encoding="utf-8",
+        )
+        (output / "WorkerImportProviderOptions.js").write_text(
+            worker_import_provider_options_module_source(helper_names),
             encoding="utf-8",
         )
     shutil.copyfile(
@@ -1658,8 +1676,32 @@ def render_arena_module(name):
 
 def runtime_arena_modules(code_arena_dir, manifest):
     names = active_arena_sources()
-    if manifest.get("genericWorkerImportProviders"):
+    generic_worker_imports = bool(manifest.get("genericWorkerImportProviders"))
+    provider_module = None
+    provider_options_module = None
+    if generic_worker_imports:
+        if manifest.get("codeArenaSource") != "distro-package":
+            raise ValueError("generic Worker import providers require a staged public code-arena package")
         names.extend(("WorkerImports", "WorkerImportProvider"))
+        staged_provider = code_arena_dir / "WorkerImportProvider.js"
+        staged_options = code_arena_dir / "WorkerImportProviderOptions.js"
+        helper_names = manifest.get("helpers")
+        if helper_names is not None:
+            provider_module = worker_import_provider_module_source()
+            provider_options_module = worker_import_provider_options_module_source(helper_names)
+        elif staged_provider.is_file():
+            provider_text = staged_provider.read_text(encoding="utf-8")
+            if "./WorkerImportProviderOptions.js" in provider_text and not staged_options.is_file():
+                raise ValueError(
+                    f"staged Worker provider imports missing options module: {staged_options}"
+                )
+            provider_module = provider_text
+            if staged_options.is_file():
+                provider_options_module = staged_options.read_text(encoding="utf-8")
+        if provider_module is None:
+            raise ValueError(
+                "generic Worker provider is missing; preserve the staged provider or rebuild with manifest helpers"
+            )
     if manifest.get("codeArenaSource") != "distro-package":
         modules = {name: render_arena_module(name) for name in names}
         modules["CodeCacheHost"] = code_cache_host_module_source()
@@ -1668,12 +1710,16 @@ def runtime_arena_modules(code_arena_dir, manifest):
     modules = {}
     for name in names:
         staged = code_arena_dir / f"{name}.js"
-        if staged.is_file():
+        if name == "WorkerImportProvider":
+            modules[name] = provider_module
+        elif staged.is_file():
             modules[name] = staged.read_text(encoding="utf-8")
         elif name in ARENA_SOURCES:
             raise ValueError(f"runtime is missing staged public code-arena module: {staged}")
         else:
             modules[name] = render_arena_module(name)
+    if provider_options_module is not None:
+        modules["WorkerImportProviderOptions"] = provider_options_module
     modules["CodeCacheHost"] = code_cache_host_module_source()
     return modules
 
@@ -3228,7 +3274,7 @@ def patch_runtime_dir(args):
             copied_files.append(str(dst))
         check_targets.append(dst)
 
-    for name in ("WorkerImports", "WorkerImportProvider", "CodeCacheHost"):
+    for name in ("WorkerImports", "WorkerImportProvider", "WorkerImportProviderOptions", "CodeCacheHost"):
         content = arena_contents.get(name)
         if content is None:
             continue
