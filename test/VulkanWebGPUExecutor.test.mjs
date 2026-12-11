@@ -71,6 +71,95 @@ function createMockWebGpuDevice() {
   };
 }
 
+test("readBuffer releases failed staging allocations and temporary buffers and maps aligned slices", async () => {
+  const mock = createMockWebGpuDevice();
+  const createdBuffers = [];
+  const copyCalls = [];
+  const mappedRanges = [];
+  let failNextBuffer = true;
+  let failEncoderCall = 3;
+  let encoderCalls = 0;
+  let deferNextMap = false;
+  let resolveDeferredMap = null;
+  let rejectNextMap = false;
+  mock.device.createBuffer = (desc) => {
+    if (failNextBuffer) {
+      failNextBuffer = false;
+      throw new Error("staging allocation failed");
+    }
+    const storage = new ArrayBuffer(desc.size);
+    const bytes = new Uint8Array(storage);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i & 0xff;
+    const buffer = {
+      size: desc.size,
+      destroyed: false,
+      mapAsync() {
+        if (deferNextMap) {
+          deferNextMap = false;
+          return new Promise((resolve) => { resolveDeferredMap = resolve; });
+        }
+        if (rejectNextMap) {
+          rejectNextMap = false;
+          return Promise.reject(new Error("mapAsync rejected"));
+        }
+        return Promise.resolve();
+      },
+      getMappedRange(offset, size) {
+        mappedRanges.push([offset, size]);
+        return storage.slice(offset, offset + size);
+      },
+      unmap() {},
+      destroy() { this.destroyed = true; },
+    };
+    createdBuffers.push(buffer);
+    return buffer;
+  };
+  mock.device.createCommandEncoder = () => {
+    encoderCalls++;
+    if (encoderCalls === failEncoderCall) throw new Error("command encoder failed");
+    return {
+      copyBufferToBuffer(...args) { copyCalls.push(args); },
+      finish() { return {}; },
+    };
+  };
+  const executor = createVulkanWebGPUExecutor({ device: mock.device });
+  executor.state.buffers.set(7, { size: 16 });
+  executor.state.bufferSizes.set(7, 16);
+
+  let oldScratchDestroyed = false;
+  executor.state.mapReadScratch = { destroy() { oldScratchDestroyed = true; } };
+  executor.state.mapReadScratchSize = 2;
+  await assert.rejects(executor.readBuffer(7, 1, 3), /staging allocation failed/);
+  assert.equal(oldScratchDestroyed, true);
+  assert.equal(executor.state.mapReadScratch, null);
+  assert.equal(executor.state.mapReadScratchSize, 0);
+  assert.equal(executor.state.readbackBusy, false);
+
+  const alignedSlice = await executor.readBuffer(7, 1, 3);
+  assert.deepEqual([...alignedSlice], [1, 2, 3]);
+  assert.deepEqual(copyCalls[0].slice(1), [0, createdBuffers[0], 0, 4]);
+  assert.deepEqual(mappedRanges[0], [0, 4]);
+  assert.equal(executor.state.mapReadScratch, createdBuffers[0]);
+
+  deferNextMap = true;
+  const firstRead = executor.readBuffer(7, 0, 4);
+  assert.equal(executor.state.readbackBusy, true);
+  await assert.rejects(executor.readBuffer(7, 0, 4), /command encoder failed/);
+  const temporary = createdBuffers[1];
+  assert.equal(temporary.destroyed, true);
+  assert.equal(executor.state.readbackBusy, true, "the overlapping persistent read still owns the busy flag");
+  resolveDeferredMap();
+  assert.deepEqual([...(await firstRead)], [0, 1, 2, 3]);
+  assert.equal(executor.state.readbackBusy, false);
+
+  rejectNextMap = true;
+  await assert.rejects(executor.readBuffer(7, 0, 4), /mapAsync rejected/);
+  assert.equal(executor.state.readbackBusy, false);
+  assert.deepEqual([...(await executor.readBuffer(7, 0, 4))], [0, 1, 2, 3]);
+  assert.equal(executor.state.readbackBusy, false);
+  executor.destroy();
+});
+
 test("VK_UPLOAD_STAGING skips mid-frame flushEncoder when target buffer was not read in active encoder", () => {
   const mock = createMockWebGpuDevice();
   const canvas = { width: 16, height: 16 };

@@ -7542,42 +7542,44 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     const usePersistent = !state.readbackBusy;
     if (usePersistent) state.readbackBusy = true;
     let staging = null;
-    if (usePersistent) {
-      staging = state.mapReadScratch;
-      if (!staging || (state.mapReadScratchSize || 0) < copySize) {
-        staging?.destroy?.();
-        const allocSize = Math.max(copySize, 4096);
+    try {
+      if (usePersistent) {
+        staging = state.mapReadScratch;
+        if (!staging || (state.mapReadScratchSize || 0) < copySize) {
+          const oldStaging = staging;
+          staging = null;
+          state.mapReadScratch = null;
+          state.mapReadScratchSize = 0;
+          try {
+            oldStaging?.destroy?.();
+          } catch {}
+          const allocSize = Math.max(copySize, 4096);
+          staging = device.createBuffer({
+            size: allocSize,
+            usage: MAP_READ | COPY_DST,
+          });
+          state.mapReadScratch = staging;
+          state.mapReadScratchSize = allocSize;
+        }
+      } else {
         staging = device.createBuffer({
-          size: allocSize,
+          size: copySize,
           usage: MAP_READ | COPY_DST,
         });
-        state.mapReadScratch = staging;
-        state.mapReadScratchSize = allocSize;
       }
-    } else {
-      staging = device.createBuffer({
-        size: copySize,
-        usage: MAP_READ | COPY_DST,
-      });
-    }
-    const enc = device.createCommandEncoder();
-    enc.copyBufferToBuffer(srcBuf, alignedOffset, staging, 0, copySize);
-    device.queue.submit([enc.finish()]);
-    const READ_MODE = typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1;
-    try {
+      const enc = device.createCommandEncoder();
+      enc.copyBufferToBuffer(srcBuf, alignedOffset, staging, 0, copySize);
+      device.queue.submit([enc.finish()]);
+      const READ_MODE = typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1;
       await staging.mapAsync(READ_MODE);
-      const mapped = staging.getMappedRange(delta, reqSize);
-      return new Uint8Array(mapped).slice();
+      const mapped = staging.getMappedRange(0, copySize);
+      return new Uint8Array(mapped, delta, reqSize).slice();
     } finally {
-      try {
-        staging.unmap();
-      } catch {}
+      try { staging?.unmap?.(); } catch {}
       if (usePersistent) {
         state.readbackBusy = false;
       } else {
-        try {
-          staging.destroy();
-        } catch {}
+        try { staging?.destroy?.(); } catch {}
       }
     }
   }
