@@ -468,6 +468,28 @@ struct VkDevice_T {
                        }),
         replay_records.end());
   }
+
+  void PruneBufferBindGroupReplay(uint32_t buffer_id) {
+    if (buffer_id == 0u) return;
+    constexpr uint16_t kImageBindingFlags =
+        FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER |
+        FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLER_ONLY |
+        FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLED_IMAGE_ONLY |
+        FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_IMAGE;
+    for (auto it = bind_group_replay.begin(); it != bind_group_replay.end();) {
+      auto& entries = it->second;
+      entries.erase(std::remove_if(entries.begin(), entries.end(), [=](const auto& entry) {
+                      return (entry.hdr.flags & kImageBindingFlags) == 0u &&
+                             entry.buffer_id == buffer_id;
+                    }),
+                    entries.end());
+      if (entries.empty()) {
+        it = bind_group_replay.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
 };
 
 struct VkSwapchainKHR_T {
@@ -4369,6 +4391,11 @@ void fex_vkDestroyBuffer(VkDevice device, VkBuffer buffer, const void* pAllocato
     ClearBufferGpuWritten(device, buffer);
     device->buffers_by_id.erase(buffer->id);
     device->PruneReplayRecords(buffer->id, FEX_GPU_VK_CMD_CREATE_BUFFER);
+    device->PruneBufferBindGroupReplay(buffer->id);
+    FexGpuVkCmdDestroyBuffer pkt{};
+    pkt.buffer_id = buffer->id;
+    pkt.device_id = device->id;
+    device->Enqueue(FEX_GPU_VK_CMD_DESTROY_BUFFER, pkt);
   }
   if (buffer && buffer->bound_memory) {
     auto* mem = buffer->bound_memory;

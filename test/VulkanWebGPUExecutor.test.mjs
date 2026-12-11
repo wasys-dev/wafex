@@ -5,6 +5,8 @@ import test from "node:test";
 import {
   FexGpuVulkanOpcode,
   createVulkanWebGPUExecutor,
+  decodeVulkanCommand,
+  isVulkanOpcode,
 } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
 
 function createMockWebGpuDevice() {
@@ -157,6 +159,119 @@ test("readBuffer releases failed staging allocations and temporary buffers and m
   assert.equal(executor.state.readbackBusy, false);
   assert.deepEqual([...(await executor.readBuffer(7, 0, 4))], [0, 1, 2, 3]);
   assert.equal(executor.state.readbackBusy, false);
+  executor.destroy();
+});
+
+test("VK_DESTROY_BUFFER flushes ordered work and releases buffer references across reuse cycles", () => {
+  const mock = createMockWebGpuDevice();
+  const events = [];
+  const liveBuffers = new Set();
+  let maxLiveBuffers = 0;
+  mock.device.createBuffer = (desc) => {
+    const buffer = {
+      size: desc.size,
+      destroyed: false,
+      destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        liveBuffers.delete(this);
+        events.push(["destroy", this]);
+      },
+    };
+    liveBuffers.add(buffer);
+    maxLiveBuffers = Math.max(maxLiveBuffers, liveBuffers.size);
+    return buffer;
+  };
+  mock.device.queue.submit = () => events.push(["submit"]);
+  mock.device.createCommandEncoder = () => ({
+    copyBufferToBuffer: () => events.push(["copy"]),
+    finish: () => {
+      events.push(["finish"]);
+      return {};
+    },
+  });
+  const executor = createVulkanWebGPUExecutor({ device: mock.device });
+
+  const destroyPacket = new Uint8Array(16);
+  const packetView = new DataView(destroyPacket.buffer);
+  packetView.setUint16(0, 0x147, true);
+  packetView.setUint32(4, destroyPacket.byteLength, true);
+  packetView.setUint32(8, 1, true);
+  packetView.setUint32(12, 9, true);
+  assert.equal(isVulkanOpcode(0x146), true, "the existing highest Vulkan opcode stays in the range");
+  assert.equal(isVulkanOpcode(0x147), true);
+  const destroy = decodeVulkanCommand(packetView, 0, 0x147, 0, 16, new Uint8Array());
+  assert.deepEqual(destroy, { type: 0x147, flags: 0, bufferId: 1, deviceId: 9 });
+  assert.throws(() => decodeVulkanCommand(packetView, 0, 0x147, 0, 8, new Uint8Array()), /truncated VK_DESTROY_BUFFER/);
+
+  executor.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 1, sizeBytes: 64, usage: 0x80 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 2, sizeBytes: 64, usage: 0x80 },
+  ]);
+  const destroyedBuffer = executor.state.buffers.get(1);
+  const group = {
+    entriesByBinding: new Map([
+      [0, { kind: "buffer", bufferId: 1 }],
+      [1, { kind: "buffer", bufferId: 2 }],
+    ]),
+    gpuBindGroups: new WeakMap(),
+    lastPipeline: {},
+    lastSetIndex: 0,
+    lastGpuBindGroup: {},
+  };
+  const oldGpuBindGroups = group.gpuBindGroups;
+  executor.state.bindGroups.set(10, group);
+  executor.state.bindGroupCache.set("pipeline:0:b:1:0:64", {});
+  executor.state.bindGroupCache.set("pipeline:1:b:2:0:64", {});
+  executor.state.bindGroupCache.set("pipeline:2:b:10:0:64", {});
+  executor.state.bindGroupCache.set("unrelated", {});
+  executor.state.bufferShadow.set(1, new Uint8Array(64));
+  executor.state.softBuffers.set(1, new Uint8Array(64));
+  executor.state.mruBufferId = 1;
+  executor.state.mruBuffer = destroyedBuffer;
+  events.length = 0;
+
+  executor.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 1, dstBufferId: 2, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+    { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 2, dstBufferId: 1, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+    destroy,
+  ]);
+
+  assert.deepEqual(events.map(([name]) => name), ["copy", "copy", "finish", "submit", "destroy"]);
+  assert.equal(events[4][1], destroyedBuffer);
+  assert.equal(executor.state.buffers.has(1), false);
+  assert.equal(executor.state.bufferSizes.has(1), false);
+  assert.equal(executor.state.bufferVkUsage.has(1), false);
+  assert.equal(executor.state.bufferShadow.has(1), false);
+  assert.equal(executor.state.softBuffers.has(1), false);
+  assert.equal(executor.state.encoderReadBuffers.has(1), false);
+  assert.equal(executor.state.mruBuffer, null);
+  assert.equal(group.entriesByBinding.has(0), false);
+  assert.equal(group.entriesByBinding.get(1).bufferId, 2, "other bindings in the group remain intact");
+  assert.notEqual(group.gpuBindGroups, oldGpuBindGroups);
+  assert.equal(group.lastGpuBindGroup, null);
+  assert.equal(executor.state.bindGroupCache.has("pipeline:0:b:1:0:64"), false);
+  assert.equal(executor.state.bindGroupCache.has("pipeline:1:b:2:0:64"), true);
+  assert.equal(executor.state.bindGroupCache.has("pipeline:2:b:10:0:64"), true, "id 1 must not match the id 10 signature");
+  assert.equal(executor.state.bindGroupCache.has("unrelated"), true);
+
+  executor.executeBatch([{ type: FexGpuVulkanOpcode.VK_DESTROY_BUFFER, bufferId: 2, deviceId: 9 }]);
+  assert.equal(liveBuffers.size, 0);
+  assert.equal(executor.state.bindGroupCache.has("pipeline:1:b:2:0:64"), false);
+  assert.equal(executor.state.bindGroupCache.has("pipeline:2:b:10:0:64"), true);
+  assert.equal(executor.state.bindGroupCache.has("unrelated"), true);
+  for (let i = 0; i < 64; i++) {
+    executor.executeBatch([
+      { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 100, sizeBytes: 64, usage: 0x80 },
+      { type: FexGpuVulkanOpcode.VK_CREATE_BUFFER, bufferId: 101, sizeBytes: 64, usage: 0x80 },
+      { type: FexGpuVulkanOpcode.VK_CMD_COPY_BUFFER, srcBufferId: 100, dstBufferId: 101, srcOffset: 0, dstOffset: 0, sizeBytes: 16 },
+      { type: FexGpuVulkanOpcode.VK_DESTROY_BUFFER, bufferId: 100, deviceId: 9 },
+      { type: FexGpuVulkanOpcode.VK_DESTROY_BUFFER, bufferId: 101, deviceId: 9 },
+    ]);
+    assert.equal(liveBuffers.size, 0);
+    assert.equal(executor.state.buffers.size, 0);
+  }
+  assert.equal(maxLiveBuffers, 2);
   executor.destroy();
 });
 

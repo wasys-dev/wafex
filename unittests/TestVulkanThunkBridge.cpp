@@ -5097,8 +5097,25 @@ int main() {
                               nullptr, &dbi2, nullptr};
     fex_vkUpdateDescriptorSets(dev, 1u, &wds2, 0u, nullptr);
 
+    VkDescriptorBufferInfo dbi_dead{buf_dead, 0u, 64u};
+    VkWriteDescriptorSet wds_dead{0, nullptr, dset, 1u, 0u, 1u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                  nullptr, &dbi_dead, nullptr};
+    fex_vkUpdateDescriptorSets(dev, 1u, &wds_dead, 0u, nullptr);
+
     // Flush pending commands before pruning so we only observe replay after -9.
+    const size_t decoded_before_buffer_flush = mock.decoded.size();
     CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
+    uint32_t dead_buffer_id = 0u;
+    uint32_t dead_buffer_device_id = 0u;
+    for (size_t i = decoded_before_buffer_flush; i < mock.decoded.size(); ++i) {
+      const auto& c = mock.decoded[i];
+      if (c.type == FEX_GPU_VK_CMD_CREATE_BUFFER) {
+        dead_buffer_id = c.w0;
+        dead_buffer_device_id = c.w1;
+        break;
+      }
+    }
+    CHECK(dead_buffer_id != 0u && dead_buffer_device_id != 0u);
 
     // Destroy resources; their create records should be pruned from replay_records.
     fex_vkDestroyBuffer(dev, buf_dead, nullptr);
@@ -5119,6 +5136,8 @@ int main() {
     uint32_t replayed_img_count = 0u;
     uint32_t replayed_view_count = 0u;
     uint32_t replayed_buf_count = 0u;
+    bool saw_dead_buffer_destroy = false;
+    bool replayed_dead_buffer = false;
     for (const auto& c : mock.decoded) {
       if (c.type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP) {
         ++replayed_bg_count;
@@ -5141,6 +5160,15 @@ int main() {
         ++replayed_view_count;
       } else if (c.type == FEX_GPU_VK_CMD_CREATE_BUFFER) {
         ++replayed_buf_count;
+        if (c.w0 == dead_buffer_id) replayed_dead_buffer = true;
+      } else if (c.type == FEX_GPU_VK_CMD_DESTROY_BUFFER) {
+        CHECK(c.size_bytes == sizeof(FexGpuVkCmdDestroyBuffer));
+        FexGpuVkCmdDestroyBuffer destroy{};
+        std::memcpy(&destroy, c.raw.data(), sizeof(destroy));
+        if (destroy.buffer_id == dead_buffer_id) {
+          CHECK(destroy.device_id == dead_buffer_device_id);
+          saw_dead_buffer_destroy = true;
+        }
       }
     }
     CHECK(replayed_bg_count == 1u);
@@ -5150,6 +5178,8 @@ int main() {
     CHECK(replayed_img_count == 1u);    // only color_img remains
     CHECK(replayed_view_count == 1u);   // only color_view remains
     CHECK(replayed_buf_count == 2u);    // only buf_live1 and buf_live2 remain
+    CHECK(saw_dead_buffer_destroy);
+    CHECK(!replayed_dead_buffer);
 
     fex_vkDestroyBuffer(dev, buf_live2, nullptr);
     fex_vkDestroyBuffer(dev, buf_live1, nullptr);

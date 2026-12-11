@@ -161,6 +161,7 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_WRITE_TIMESTAMP: 0x144,
   VK_CMD_COPY_QUERY_POOL_RESULTS: 0x145,
   VK_CMD_NEXT_SUBPASS: 0x146,
+  VK_DESTROY_BUFFER: 0x147,
 });
 
 // Vulkan VkFormat -> WebGPU GPUTextureFormat mappings (standard Vulkan/WebGPU tables,
@@ -679,7 +680,7 @@ export function compileSpirvToWgsl(
 }
 
 export function isVulkanOpcode(type) {
-  return type >= 0x100 && type <= 0x13f;
+  return type >= 0x100 && type <= FexGpuVulkanOpcode.VK_DESTROY_BUFFER;
 }
 
 export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView, copyStaging) {
@@ -735,6 +736,14 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         usage: is32 ? view.getUint32(offset + 24, true) : view.getUint32(offset + 16, true),
       };
     }
+    case FexGpuVulkanOpcode.VK_DESTROY_BUFFER:
+      if (sizeBytes < 16) throw new RangeError("truncated VK_DESTROY_BUFFER packet");
+      return {
+        type,
+        flags,
+        bufferId: view.getUint32(offset + 8, true),
+        deviceId: view.getUint32(offset + 12, true),
+      };
     case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
       const is32 = sizeBytes >= 32;
       const stagingOffset = is32 ? view.getUint32(offset + 12, true) : view.getUint32(offset + 16, true);
@@ -1901,6 +1910,52 @@ export function createVulkanWebGPUExecutor({
     }
     return v;
   }
+  function destroyBufferState(bufferId) {
+    const buffer = state.buffers.get(bufferId);
+    try { buffer?.destroy?.(); } catch {}
+    state.buffers.delete(bufferId);
+    state.bufferSizes.delete(bufferId);
+    state.bufferVkUsage.delete(bufferId);
+    state.bufferShadow.delete(bufferId);
+    state.softBuffers.delete(bufferId);
+    state.encoderReadBuffers.delete(bufferId);
+    if (state.mruBufferId === bufferId) {
+      state.mruBufferId = -1;
+      state.mruBuffer = null;
+    }
+    if (state.boundVertexBufferId === bufferId) state.boundVertexBufferId = 0;
+    if (state.boundIndexBufferId === bufferId) {
+      state.boundIndexBufferId = 0;
+      state.boundIndexType = 0;
+      state.boundIndexOffset = 0;
+    }
+
+    let invalidateBindGroups = Boolean(buffer);
+    for (const bg of state.bindGroups.values()) {
+      let changed = false;
+      for (const [binding, entry] of bg?.entriesByBinding || []) {
+        if (entry?.kind === "buffer" && entry.bufferId === bufferId) {
+          bg.entriesByBinding.delete(binding);
+          changed = true;
+        }
+      }
+      if (changed) {
+        bg.gpuBindGroups = new WeakMap();
+        bg.lastPipeline = null;
+        bg.lastSetIndex = -1;
+        bg.lastGpuBindGroup = null;
+        invalidateBindGroups = true;
+      }
+    }
+    if (invalidateBindGroups) {
+      const resourceMarker = `:b:${bufferId}:`;
+      for (const key of state.bindGroupCache.keys()) {
+        if (typeof key === "string" && key.includes(resourceMarker)) {
+          state.bindGroupCache.delete(key);
+        }
+      }
+    }
+  }
   function getPipelineFast(id) {
     if (id === state.mruPipelineId && state.mruPipeline !== null) {
       state.stats.mruPipelineHits++;
@@ -2053,6 +2108,9 @@ export function createVulkanWebGPUExecutor({
         }
         case FexGpuVulkanOpcode.VK_CREATE_BUFFER:
           state.softBuffers.set(cmd.bufferId, new Uint8Array(Math.max(4, cmd.sizeBytes)));
+          break;
+        case FexGpuVulkanOpcode.VK_DESTROY_BUFFER:
+          destroyBufferState(cmd.bufferId);
           break;
         case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
           let buf = state.softBuffers.get(cmd.bufferId);
@@ -3988,6 +4046,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           state.bufferShadow.delete(cmd.bufferId);
           break;
         }
+        case FexGpuVulkanOpcode.VK_DESTROY_BUFFER:
+          flushEncoder();
+          destroyBufferState(cmd.bufferId);
+          break;
         case FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER:
         case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
           const buf = getBufferFast(cmd.bufferId);
