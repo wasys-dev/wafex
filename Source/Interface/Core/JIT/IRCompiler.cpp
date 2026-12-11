@@ -2248,6 +2248,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     IR::Ref Node;
     IR::NodeID NodeID;
     const IR::IROp_CodeBlock* Header;
+    const IR::IROp_Header* SelfLoopBranch {};
   };
   fextl::vector<CompileBlock> Blocks;
   Blocks.reserve(ExpectedBlockCount);
@@ -2387,7 +2388,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
   uint32_t ExitFunctionCount = 0;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
-    const auto& Block = Blocks[BlockIdx];
+    auto& Block = Blocks[BlockIdx];
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
         ++ExitFunctionCount;
@@ -2398,6 +2399,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       } else if (IROp->Op == IR::IROps::OP_CONDJUMP) {
         const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+        if (BlockIdx + 1 < Blocks.size() && (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary)) {
+          const auto TrueID = Jump->TrueBlock.ID().Value;
+          const auto FalseID = Jump->FalseBlock.ID().Value;
+          const auto NextID = Blocks[BlockIdx + 1].NodeID.Value;
+          if ((TrueID == Block.NodeID.Value && FalseID == NextID) || (FalseID == Block.NodeID.Value && TrueID == NextID)) {
+            Block.SelfLoopBranch = IROp;
+          }
+        }
         if (auto It = BlockIndexByNode.find(Jump->TrueBlock.ID().Value); It != BlockIndexByNode.end() && It->second <= BlockIdx) {
           NeedsLoopBudgetCheck[It->second] = true;
         }
@@ -2900,6 +2909,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.If();
     }
 
+    // In the table layout the next body immediately follows this one. Keep
+    // the guest RIP, dispatch budget and entry checks inside the loop.
+    const auto* SelfLoopBranch = UseDispatchTable ? Block.SelfLoopBranch : nullptr;
+    if (SelfLoopBranch) {
+      Function.Loop();
+    }
     LoweringContext Context {Function, IR, GuestEntry, ThunkImport, BlockIndexByNode};
     Context.SpillLocals = &SpillLocals;
     Context.SystemImports = &SystemImports;
@@ -3274,7 +3289,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_LOADDF: Context.Op_LoadDirectionFlag(CodeNode, IROp); break;
       case IR::IROps::OP_THUNK: Context.Op_Thunk(CodeNode, IROp); break;
       case IR::IROps::OP_JUMP: Context.Op_Jump(CodeNode, IROp); break;
-      case IR::IROps::OP_CONDJUMP: Context.Op_CondJump(CodeNode, IROp); break;
+      case IR::IROps::OP_CONDJUMP:
+        if (IROp == SelfLoopBranch) {
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+          EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
+          if (Jump->FalseBlock.ID().Value == Block.NodeID.Value) {
+            Function.I32Eqz();
+          }
+          Require(Function.BrIf(0), "Wasm64 could not branch to the current guest loop header");
+          Context.SawTerminator = true;
+        } else {
+          Context.Op_CondJump(CodeNode, IROp);
+        }
+        break;
       case IR::IROps::OP_SYSCALL: Context.Op_Syscall(CodeNode, IROp); break;
       case IR::IROps::OP_CALLBACKRETURN: EmitCallbackReturn(Context, CodeNode, IROp); break;
       case IR::IROps::OP_COPY: Context.Op_Copy(CodeNode, IROp); break;
@@ -3401,6 +3428,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
 
     Require(Context.SawTerminator, "Wasm64 IR block {} has no supported terminator", Block.Header->ID);
+    if (SelfLoopBranch) {
+      Function.End();
+    }
     if (!UseDispatchTable) {
       Function.End();
     }
