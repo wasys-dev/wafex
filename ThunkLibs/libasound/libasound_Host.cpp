@@ -10,6 +10,7 @@ $end_info$
 #include "FEXWasm/ThunkArguments.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -41,6 +42,23 @@ void LogAlsaHostDebug(const char* fmt, ...) noexcept {
     const ssize_t written = ::write(STDERR_FILENO, buf, len);
     (void)written;
   }
+}
+
+bool ShouldLogWriteiDebug() noexcept {
+  if (!AlsaHostDebugEnabled()) return false;
+
+  // Keep the detailed bridge logs useful without issuing a stderr write for
+  // every PCM period. The runtime's interval summary remains enabled for the
+  // whole diagnostic run.
+  static std::atomic<unsigned> LoggedWriteiCalls {0};
+  unsigned Logged = LoggedWriteiCalls.load(std::memory_order_relaxed);
+  while (Logged < 2) {
+    if (LoggedWriteiCalls.compare_exchange_weak(Logged, Logged + 1,
+                                                 std::memory_order_relaxed)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 struct FreeDeleter {
@@ -325,11 +343,16 @@ static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, con
     return -EFAULT;
   }
   const snd_pcm_sframes_t written = ::snd_pcm_writei(pcm, ptr, size);
-  LogAlsaHostDebug("[fex-alsa-host] snd_pcm_writei post-call written=%ld total_bytes=%zd heap=%d\n",
-                   static_cast<long>(written), total_bytes, heap_buf ? 1 : 0);
+  const bool log_writei = ShouldLogWriteiDebug();
+  if (log_writei) {
+    LogAlsaHostDebug("[fex-alsa-host] snd_pcm_writei post-call written=%ld total_bytes=%zd heap=%d\n",
+                     static_cast<long>(written), total_bytes, heap_buf ? 1 : 0);
+  }
   heap_buf.reset();
-  LogAlsaHostDebug("[fex-alsa-host] snd_pcm_writei post-reset written=%ld\n",
-                   static_cast<long>(written));
+  if (log_writei) {
+    LogAlsaHostDebug("[fex-alsa-host] snd_pcm_writei post-reset written=%ld\n",
+                     static_cast<long>(written));
+  }
   return written;
 }
 
