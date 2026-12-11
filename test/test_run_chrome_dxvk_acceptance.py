@@ -3,7 +3,9 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.client import HTTPConnection
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
@@ -16,6 +18,55 @@ SPEC.loader.exec_module(MOD)
 
 
 class RunChromeDxvkAcceptanceTests(unittest.TestCase):
+    def test_only_versioned_module_responses_are_cacheable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "worker.js").write_bytes(b'import "@lowland/bytes";')
+            (root / "bytes.js").write_bytes(b"export {};")
+            (root / "disk.img").write_bytes(b"disk")
+            (root / "index.html").write_bytes(b'<script type="module">import "/kernel/dist/worker.js?probe=1";</script>')
+            assets = {"/bytes.js": (root / "bytes.js", "application/javascript"),
+                      "/": (root / "index.html", "text/html"),
+                      "/disk.img": (root / "disk.img", "application/octet-stream")}
+            old_url = None
+            for _ in range(2):
+                server = MOD.create_acceptance_http_server(assets, root)
+                thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+                thread.start()
+                def request(path, **headers):
+                    connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    try:
+                        connection.request("GET", path, headers=headers)
+                        response = connection.getresponse()
+                        return response.status, response.headers, response.read()
+                    finally:
+                        connection.close()
+                try:
+                    status, headers, _ = request("/kernel/dist/worker.js?probe=1")
+                    self.assertEqual((status, headers["Cache-Control"]), (307, "no-store"))
+                    url = headers["Location"]
+                    self.assertTrue(url.endswith("/worker.js?probe=1"))
+                    status, headers, body = request("/")
+                    self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+                    self.assertIn(f'import "{url}"'.encode(), body)
+                    status, headers, body = request(url)
+                    self.assertEqual(status, 200)
+                    self.assertIn("immutable", headers["Cache-Control"])
+                    dep_url = body.decode().split('"')[1]
+                    status, headers, body = request(dep_url)
+                    self.assertEqual((status, body), (200, b"export {};"))
+                    self.assertIn("immutable", headers["Cache-Control"])
+                    status, headers, body = request("/disk.img", Range="bytes=1-2")
+                    self.assertEqual((status, headers["Cache-Control"], body), (206, "no-store", b"is"))
+                    if old_url is not None:
+                        status, headers, _ = request(old_url)
+                        self.assertEqual((status, headers["Cache-Control"]), (404, "no-store"))
+                    old_url = url
+                finally:
+                    server.shutdown()
+                    thread.join()
+                    server.server_close()
+
     def test_custom_app_rejects_runtime_gpu_loss_after_successful_presentation(self) -> None:
         payload = {"result": "PASS", "app_exit": 0, "page_errors": [],
                    "gpu_presents": 120, "canvas_non_zero": 100}

@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -4483,6 +4484,17 @@ def create_acceptance_http_server(
     kernel_dist: Path,
 ) -> socketserver.ThreadingMixIn:
     bytes_re = re.compile(rb'(\bfrom\s+|\bimport\s*(?:\(\s*)?)(["\'])@lowland/bytes\2')
+    # Each server serves one staged build. Keep relative Worker imports at
+    # the original URL depth so ../vmlinux.wasm still resolves correctly.
+    build_id = secrets.token_hex(16)
+    module_prefix = f"/kernel/dist-{build_id}/"
+    bytes_url = f"/kernel/bytes-{build_id}.js"
+    # Use canonical specifiers in the page as well as inside the module graph.
+    # An unversioned import that redirects can otherwise get a separate ES
+    # module instance from a relative import of the same dependency.
+    absolute_module = re.compile(rb"""(["'`])/kernel/dist/""")
+    def canonical_modules(body: bytes) -> bytes:
+        return absolute_module.sub(rb"\1" + module_prefix.encode("ascii"), body)
 
     class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         daemon_threads = True
@@ -4502,7 +4514,7 @@ def create_acceptance_http_server(
             self.send_header("Cross-Origin-Opener-Policy", "same-origin")
             self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", getattr(self, "cache_control", "no-store"))
             self.send_header("X-Content-Type-Options", "nosniff")
             super().end_headers()
 
@@ -4515,25 +4527,38 @@ def create_acceptance_http_server(
         def _serve(self, send_body: bool):
             try:
                 route = self.path.partition("?")[0]
+                self.cache_control = "no-store"
                 rewrite = False
-                if route in static_assets:
+                if route == bytes_url and "/bytes.js" in static_assets:
+                    path, ctype = static_assets["/bytes.js"]
+                elif route in static_assets:
                     path, ctype = static_assets[route]
-                elif route.startswith("/kernel/dist/"):
-                    rel = route[len("/kernel/dist/"):]
+                elif route.startswith(("/kernel/dist/", module_prefix)):
+                    versioned = route.startswith(module_prefix)
+                    rel = route[len(module_prefix if versioned else "/kernel/dist/"):]
                     cand = (kernel_dist / rel).resolve()
                     if not cand.is_relative_to(kernel_dist) or not cand.is_file():
                         self.send_error(404)
                         return
                     path, ctype = cand, "application/javascript; charset=utf-8"
                     rewrite = cand.suffix in (".js", ".mjs")
+                    if rewrite and not versioned:
+                        self.send_response(307)
+                        self.send_header("Location", self.path.replace("/kernel/dist/", module_prefix, 1))
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                 else:
                     self.send_error(404)
                     return
                 if not path.is_file():
                     self.send_error(404)
                     return
-                if rewrite:
-                    body = bytes_re.sub(rb"\1\2/bytes.js\2", path.read_bytes())
+                if rewrite or (route in ("/", "/index.html") and ctype.startswith("text/html")):
+                    body = canonical_modules(path.read_bytes())
+                    if rewrite:
+                        body = bytes_re.sub(rb"\1\2" + bytes_url.encode("ascii") + rb"\2", body)
+                        self.cache_control = "private, max-age=86400, immutable"
                     self.send_response(200)
                     self.send_header("Content-Type", ctype)
                     self.send_header("Content-Length", str(len(body)))
@@ -4572,6 +4597,8 @@ def create_acceptance_http_server(
                                 rem -= len(chunk)
                     return
                 self.send_response(200)
+                if route == bytes_url:
+                    self.cache_control = "private, max-age=86400, immutable"
                 self.send_header("Content-Type", ctype)
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(size))
