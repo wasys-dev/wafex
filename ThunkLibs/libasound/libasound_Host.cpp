@@ -17,6 +17,7 @@ $end_info$
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <time.h>
 #include <unistd.h>
 
 #include "thunkgen_host_libasound.inl"
@@ -60,6 +61,52 @@ bool ShouldLogWriteiDebug() noexcept {
   }
   return false;
 }
+
+uint64_t MonotonicNowNs() noexcept {
+  timespec ts{};
+  if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0) {
+    return 0;
+  }
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+class HostWriteiTimingScope {
+public:
+  explicit HostWriteiTimingScope(snd_pcm_t* pcm) noexcept
+    : pcm{AlsaHostDebugEnabled() ? pcm : nullptr} {
+    if (!this->pcm) return;
+    const uint64_t entry_ns = MonotonicNowNs();
+    if (entry_ns == 0) {
+      this->pcm = nullptr;
+      return;
+    }
+    fex_alsa_debug_host_writei_begin(this->pcm, entry_ns);
+    active = true;
+  }
+
+  ~HostWriteiTimingScope() {
+    if (active) {
+      fex_alsa_debug_host_writei_end(pcm, MonotonicNowNs());
+    }
+  }
+
+  HostWriteiTimingScope(const HostWriteiTimingScope&) = delete;
+  HostWriteiTimingScope& operator=(const HostWriteiTimingScope&) = delete;
+
+  bool IsActive() const noexcept {
+    return active;
+  }
+
+  void RecordGuestCopy(uint64_t start_ns, uint64_t end_ns) noexcept {
+    if (active && start_ns != 0 && end_ns >= start_ns) {
+      fex_alsa_debug_host_writei_copy(pcm, end_ns - start_ns);
+    }
+  }
+
+private:
+  snd_pcm_t* pcm {};
+  bool active {};
+};
 
 struct FreeDeleter {
   void operator()(void* p) const noexcept { std::free(p); }
@@ -324,6 +371,7 @@ static int fexfn_impl_libasound_snd_pcm_info(snd_pcm_t* pcm, snd_pcm_info_t* inf
 static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_uframes_t size) {
   if (!pcm || !buffer) return -EINVAL;
   if (size == 0) return 0;
+  HostWriteiTimingScope host_writei_timing{pcm};
   if (size > static_cast<snd_pcm_uframes_t>(std::numeric_limits<snd_pcm_sframes_t>::max())) {
     return -EINVAL;
   }
@@ -338,8 +386,12 @@ static snd_pcm_sframes_t fexfn_impl_libasound_snd_pcm_writei(snd_pcm_t* pcm, con
     if (!heap_buf) return -ENOMEM;
     ptr = heap_buf.get();
   }
-  if (!FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(buffer),
-                                 static_cast<size_t>(total_bytes))) {
+  const uint64_t guest_copy_start_ns = host_writei_timing.IsActive() ? MonotonicNowNs() : 0;
+  const bool copied = FEXWasmReadThunkArguments(ptr, reinterpret_cast<uint64_t>(buffer),
+                                                static_cast<size_t>(total_bytes));
+  const uint64_t guest_copy_end_ns = host_writei_timing.IsActive() ? MonotonicNowNs() : 0;
+  host_writei_timing.RecordGuestCopy(guest_copy_start_ns, guest_copy_end_ns);
+  if (!copied) {
     return -EFAULT;
   }
   const snd_pcm_sframes_t written = ::snd_pcm_writei(pcm, ptr, size);

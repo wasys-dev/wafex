@@ -181,6 +181,11 @@ int snd_ctl_pcm_next_device(snd_ctl_t* ctl, int* device);
 int snd_ctl_pcm_info(snd_ctl_t* ctl, snd_pcm_info_t* info);
 
 snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_uframes_t size);
+// Private, debug-only timing hooks used by the host thunk around its guest
+// buffer copy. The caller must gate these calls on FEX_ALSA_DEBUG.
+void fex_alsa_debug_host_writei_begin(snd_pcm_t* pcm, uint64_t entry_ns) noexcept;
+void fex_alsa_debug_host_writei_copy(snd_pcm_t* pcm, uint64_t duration_ns) noexcept;
+void fex_alsa_debug_host_writei_end(snd_pcm_t* pcm, uint64_t return_ns) noexcept;
 snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t* pcm, void* buffer, snd_pcm_uframes_t size);
 snd_pcm_sframes_t snd_pcm_rewind(snd_pcm_t* pcm, snd_pcm_uframes_t frames);
 

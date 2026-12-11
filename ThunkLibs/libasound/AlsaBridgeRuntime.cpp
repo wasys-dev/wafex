@@ -186,6 +186,8 @@ struct DurationStats {
 };
 
 struct WriteiTimingStats {
+  DurationStats host_entry_gap;
+  DurationStats host_guest_copy;
   DurationStats gap;
   DurationStats runtime_writei;
   DurationStats notify;
@@ -226,6 +228,8 @@ struct _snd_pcm {
   uint64_t stat_last_log_ns = 0;
   std::mutex stat_writei_timing_mutex;
   WriteiTimingStats stat_writei_timing{};
+  uint32_t stat_host_writei_active_calls = 0;
+  uint64_t stat_host_writei_last_return_ns = 0;
   uint32_t stat_writei_active_calls = 0;
   uint64_t stat_writei_last_return_ns = 0;
   std::mutex io_mutex;
@@ -259,6 +263,7 @@ void ResetWriteiTimingBaselineLocked(snd_pcm_t* pcm) noexcept {
   if (!pcm) return;
   std::lock_guard<std::mutex> lock(pcm->stat_writei_timing_mutex);
   pcm->stat_writei_last_return_ns = 0;
+  pcm->stat_host_writei_last_return_ns = 0;
 }
 
 WriteiTimingStats TakeWriteiTimingStats(snd_pcm_t* pcm) noexcept {
@@ -271,7 +276,7 @@ WriteiTimingStats TakeWriteiTimingStats(snd_pcm_t* pcm) noexcept {
 void EmitWriteiDebugStatsLocked(snd_pcm_t* pcm, uint64_t now_ns,
                                 snd_pcm_uframes_t avail, uint64_t delay) noexcept {
   const WriteiTimingStats timing = TakeWriteiTimingStats(pcm);
-  LogAlsaDebug("[fex-alsa-stat] avail_calls=%llu writei_calls=%llu writei_frames=%llu partial=%llu notify_skips=%llu waits=%llu max_gap_us=%llu runtime_gap_n=%llu runtime_gap_us=%llu runtime_gap20=%llu runtime_gap100=%llu runtime_call_n=%llu runtime_call_us=%llu runtime_call20=%llu runtime_call100=%llu notify_n=%llu notify_us=%llu notify20=%llu notify100=%llu rate=%u ch=%u buf=%lu per=%lu avail=%lu delay=%llu state=%d\n",
+  LogAlsaDebug("[fex-alsa-stat] avail_calls=%llu writei_calls=%llu writei_frames=%llu partial=%llu notify_skips=%llu waits=%llu max_gap_us=%llu host_gap_n=%llu host_gap_us=%llu host_gap20=%llu host_gap100=%llu host_copy_n=%llu host_copy_us=%llu host_copy20=%llu host_copy100=%llu runtime_gap_n=%llu runtime_gap_us=%llu runtime_gap20=%llu runtime_gap100=%llu runtime_call_n=%llu runtime_call_us=%llu runtime_call20=%llu runtime_call100=%llu notify_n=%llu notify_us=%llu notify20=%llu notify100=%llu rate=%u ch=%u buf=%lu per=%lu avail=%lu delay=%llu state=%d\n",
                static_cast<unsigned long long>(pcm->stat_avail_calls),
                static_cast<unsigned long long>(pcm->stat_writei_calls),
                static_cast<unsigned long long>(pcm->stat_writei_frames),
@@ -279,6 +284,14 @@ void EmitWriteiDebugStatsLocked(snd_pcm_t* pcm, uint64_t now_ns,
                static_cast<unsigned long long>(pcm->stat_writei_notify_skips),
                static_cast<unsigned long long>(pcm->stat_writei_waits),
                static_cast<unsigned long long>(pcm->stat_writei_max_gap_ns / 1000ull),
+               static_cast<unsigned long long>(timing.host_entry_gap.samples),
+               static_cast<unsigned long long>(timing.host_entry_gap.max_ns / 1000ull),
+               static_cast<unsigned long long>(timing.host_entry_gap.over_20ms),
+               static_cast<unsigned long long>(timing.host_entry_gap.over_100ms),
+               static_cast<unsigned long long>(timing.host_guest_copy.samples),
+               static_cast<unsigned long long>(timing.host_guest_copy.max_ns / 1000ull),
+               static_cast<unsigned long long>(timing.host_guest_copy.over_20ms),
+               static_cast<unsigned long long>(timing.host_guest_copy.over_100ms),
                static_cast<unsigned long long>(timing.gap.samples),
                static_cast<unsigned long long>(timing.gap.max_ns / 1000ull),
                static_cast<unsigned long long>(timing.gap.over_20ms),
@@ -354,6 +367,39 @@ private:
 void RecordWriteiNotifyDuration(snd_pcm_t* pcm, uint64_t duration_ns) noexcept {
   std::lock_guard<std::mutex> lock(pcm->stat_writei_timing_mutex);
   RecordTimingDuration(duration_ns, pcm->stat_writei_timing.notify);
+}
+
+extern "C" void fex_alsa_debug_host_writei_begin(snd_pcm_t* pcm, uint64_t entry_ns) noexcept {
+  if (!pcm || entry_ns == 0 || !AlsaDebugEnabled()) return;
+  std::lock_guard<std::mutex> lock(pcm->stat_writei_timing_mutex);
+  if (pcm->stat_host_writei_active_calls == 0 &&
+      pcm->stat_host_writei_last_return_ns != 0 &&
+      entry_ns > pcm->stat_host_writei_last_return_ns) {
+    RecordTimingDuration(entry_ns - pcm->stat_host_writei_last_return_ns,
+                         pcm->stat_writei_timing.host_entry_gap);
+  }
+  ++pcm->stat_host_writei_active_calls;
+}
+
+extern "C" void fex_alsa_debug_host_writei_copy(snd_pcm_t* pcm, uint64_t duration_ns) noexcept {
+  if (!pcm || !AlsaDebugEnabled()) return;
+  std::lock_guard<std::mutex> lock(pcm->stat_writei_timing_mutex);
+  RecordTimingDuration(duration_ns, pcm->stat_writei_timing.host_guest_copy);
+}
+
+extern "C" void fex_alsa_debug_host_writei_end(snd_pcm_t* pcm, uint64_t return_ns) noexcept {
+  if (!pcm || !AlsaDebugEnabled()) return;
+  std::lock_guard<std::mutex> lock(pcm->stat_writei_timing_mutex);
+  if (return_ns != 0) {
+    pcm->stat_host_writei_last_return_ns = std::max(pcm->stat_host_writei_last_return_ns, return_ns);
+  } else {
+    // The scope still began, so always balance its active count. Discard the
+    // baseline when the clock failed to avoid recording a misleading gap.
+    pcm->stat_host_writei_last_return_ns = 0;
+  }
+  if (pcm->stat_host_writei_active_calls != 0) {
+    --pcm->stat_host_writei_active_calls;
+  }
 }
 
 void ResetVirtualClockLocked(snd_pcm_t* pcm) noexcept {
