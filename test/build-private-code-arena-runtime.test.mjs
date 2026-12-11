@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 import {
   FexDispPixelFormat,
@@ -65,7 +65,7 @@ print(json.dumps({
   assert.equal(parsed.hasSupportsCompiled, true);
 });
 
-test("generic Worker import providers replace private worker.js arena text patching and unwrap host-cache messages", () => {
+test("generic Worker messages stay on the provider callback path", () => {
   const out = runPython(`
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
@@ -82,6 +82,11 @@ switch (message.type) {
 }'''
 i1, index_changed = m.patch_compiled_index_js(index)
 i2, index_changed_again = m.patch_compiled_index_js(i1)
+try:
+  m.patch_compiled_index_js(index.replace("const message = raw;", 'const message = raw?.type === "worker_extension" && raw.provider === "code-arena" ? raw.message : raw;'))
+  legacy_rejected = False
+except ValueError:
+  legacy_rejected = True
 print(json.dumps({
   "workerChanged": changed,
   "workerHasDirectArenaPatch": "createGeneratedCodeImports" in w1 or "createPersistentCodeCache" in w1,
@@ -89,15 +94,17 @@ print(json.dumps({
   "indexChangedAgain": index_changed_again,
   "normalizes": 'raw?.type === "worker_extension" && raw.provider === "code-arena"' in i1,
   "routesCache": 'case "code_cache_put":' in i1,
+  "legacyRejected": legacy_rejected,
 }))
 `);
   const result = JSON.parse(out.trim());
   assert.equal(result.workerChanged, false);
   assert.equal(result.workerHasDirectArenaPatch, false);
-  assert.equal(result.indexChanged, true);
+  assert.equal(result.indexChanged, false);
   assert.equal(result.indexChangedAgain, false);
-  assert.equal(result.normalizes, true);
-  assert.equal(result.routesCache, true);
+  assert.equal(result.normalizes, false);
+  assert.equal(result.routesCache, false);
+  assert.equal(result.legacyRejected, true);
 });
 
 test("generic Worker runtime compatibility setup retains display hooks and narrows old termination messages", () => {
@@ -129,6 +136,68 @@ test("private browser runner opts into the staged public Worker provider", () =>
   const html = fs.readFileSync(RUNNER_HTML, "utf8");
   assert.match(html, /workerImportProviders:\s*\[\s*\{\s*id:\s*"code-arena"/);
   assert.match(html, /private-code-arena\/WorkerImportProvider\.js/);
+  assert.match(html, /onWorkerMessage\(provider, message\)/);
+  assert.match(html, /privateCodeCacheHost\.handleCodeCacheHostMessage\(message, \{ round \}\)/);
+  assert.match(html, /private-code-arena\/CodeCacheHost\.js/);
+  assert.match(html, /globalThis\.__fexCodeCacheSink = \(message, roundNum\)/);
+});
+
+test("private CodeCacheHost routes provider cache messages, transferred ports, and round-scoped stats", async () => {
+  const source = runPython(
+    "import importlib.util\n" +
+    "spec = importlib.util.spec_from_file_location('b', " + JSON.stringify(BUILD_SCRIPT) + ")\n" +
+    "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n" +
+    "print(m.code_cache_host_module_source())\n"
+  );
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "fex-code-cache-host-"));
+  const hostPath = path.join(temp, "CodeCacheHost.mjs");
+  fs.writeFileSync(hostPath, source);
+  const host = await import(pathToFileURL(hostPath).href);
+  const names = ["__fexCodeCacheSink", "__fexCodeCacheHostCompiledModules"];
+  const saved = new Map(names.map((name) => [name, {
+    present: Object.hasOwn(globalThis, name),
+    value: globalThis[name],
+  }]));
+  const stats = [];
+  try {
+    globalThis.__fexCodeCacheSink = (message, round) => stats.push({ message, round });
+    const wasm = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+    assert.equal(host.handleCodeCacheHostMessage({
+      type: "code_cache_module_share",
+      dbName: "adapter-test",
+      hash: "wasm-hash",
+      module: wasm,
+    }, { round: 2 }), true);
+    assert.equal(
+      globalThis.__fexCodeCacheHostCompiledModules.get("adapter-test").get("wasm-hash"),
+      wasm,
+    );
+
+    let response;
+    let closed = false;
+    const transferredPort = {
+      postMessage(message) { response = message; },
+      close() { closed = true; },
+    };
+    assert.equal(host.handleCodeCacheHostMessage({
+      type: "code_cache_hydrate_req",
+      dbName: "adapter-test",
+      port: transferredPort,
+    }, { round: 2 }), true);
+    assert.deepEqual(response, { rows: null });
+    assert.equal(closed, true);
+
+    const statsMessage = { type: "code_cache_stats", stats: { compiled: 17 } };
+    assert.equal(host.handleCodeCacheHostMessage(statsMessage, { round: 2 }), true);
+    assert.deepEqual(stats, [{ message: statsMessage, round: 2 }]);
+    assert.equal(host.handleCodeCacheHostMessage({ type: "unhandled" }), false);
+  } finally {
+    for (const [name, old] of saved) {
+      if (old.present) globalThis[name] = old.value;
+      else delete globalThis[name];
+    }
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 test("patch_compiled_index_js growable SAB packing, compiledModules LRU sharing, and structured-clone fallback", async () => {

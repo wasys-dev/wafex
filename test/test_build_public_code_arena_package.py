@@ -226,6 +226,11 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             provider_wrapper = (generic_staged / "WorkerImportProvider.js").read_text(encoding="utf-8")
             self.assertIn('"helperNames": ["FEXWasmHelper"]', provider_wrapper)
             self.assertIn('"dbName": "fex-wasm-code-cache"', provider_wrapper)
+            cache_host = (generic_staged / "CodeCacheHost.js").read_text(encoding="utf-8")
+            self.assertIn("export function handleCodeCacheHostMessage", cache_host)
+            self.assertIn('case "code_cache_hydrate_req":', cache_host)
+            self.assertIn('case "code_cache_module_share":', cache_host)
+            self.assertIn('case "code_cache_stats":', cache_host)
 
             package_type = temp / "kernel/package.json"
             package_type.write_text('{"type":"module"}\n', encoding="utf-8")

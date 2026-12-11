@@ -198,6 +198,8 @@ function extractRoundMarkers(text) {
 }
 
 let currentCodeCacheRound = 1;
+let privateCodeCacheHost = null;
+let privateCodeCacheHostLoadError = null;
 
 function compactLiveCodeCacheStats(statsArr, roundNum, maxLive = 32) {
   let liveCount = 0;
@@ -342,6 +344,15 @@ async function runRound(kernel, initcpio, round, createDisk) {
         id: "code-arena",
         module: new URL("/kernel/dist/private-code-arena/WorkerImportProvider.js", location.href).href,
       }],
+      onWorkerMessage(provider, message) {
+        if (provider === "code-arena") {
+          if (typeof privateCodeCacheHost?.handleCodeCacheHostMessage !== "function") {
+            throw new Error("private code-cache host adapter unavailable: " +
+              (privateCodeCacheHostLoadError || "module missing"));
+          }
+          privateCodeCacheHost.handleCodeCacheHostMessage(message, { round });
+        }
+      },
     });
     machine = await bounded(startup, bootTimeout, `${phase} boot`);
     bootConsole = machine.bootConsole
@@ -1292,6 +1303,16 @@ try {
     throw new Error("rounds must be 1 or 2");
   }
   const kernel = await bounded(import("/kernel/dist/index.js"), bootTimeout, "kernel module import");
+  try {
+    privateCodeCacheHost = await bounded(
+      import("/kernel/dist/private-code-arena/CodeCacheHost.js"),
+      bootTimeout,
+      "private code-cache host module import",
+    );
+  } catch (error) {
+    // Older pinned runtimes route cache messages inside index.js.
+    privateCodeCacheHostLoadError = String(error);
+  }
   const response = await fetch("/initramfs.cpio", { signal: AbortSignal.timeout(bootTimeout) });
   if (!response.ok) throw new Error(`initramfs fetch failed: HTTP ${response.status}`);
   const archive = new Uint8Array(await response.arrayBuffer());
@@ -1406,6 +1427,19 @@ try {
     };
   }
   globalThis.__fexCodeCacheStats = [];
+  globalThis.__fexCodeCacheSink = (message, roundNum) => {
+    if (message?.type !== "code_cache_stats" || !message.stats) return;
+    if (!Array.isArray(globalThis.__fexCodeCacheStats)) {
+      globalThis.__fexCodeCacheStats = [];
+    }
+    globalThis.__fexCodeCacheStats.push({
+      round: Number.isInteger(roundNum) ? roundNum : currentCodeCacheRound,
+      phase: "live",
+      ...message.stats,
+      ...(message.stats.gcStats ? { gcStats: { ...message.stats.gcStats } } : {}),
+    });
+    compactLiveCodeCacheStats(globalThis.__fexCodeCacheStats, Number.isInteger(roundNum) ? roundNum : currentCodeCacheRound, 32);
+  };
   globalThis.__fexReadRoundCodeCacheStats = (roundNum) =>
     Array.isArray(globalThis.__fexCodeCacheStats)
       ? globalThis.__fexCodeCacheStats.filter((e) => e && e.round === roundNum)

@@ -593,6 +593,10 @@ def stage_arena(
             "}\n",
             encoding="utf-8",
         )
+        (output / "CodeCacheHost.js").write_text(
+            code_cache_host_module_source(),
+            encoding="utf-8",
+        )
     notice_source = public_package / "THIRD_PARTY_NOTICES.md" if public_info else None
     notice_included = bool(notice_source and notice_source.is_file())
     if notice_included:
@@ -1657,7 +1661,10 @@ def runtime_arena_modules(code_arena_dir, manifest):
     if manifest.get("genericWorkerImportProviders"):
         names.extend(("WorkerImports", "WorkerImportProvider"))
     if manifest.get("codeArenaSource") != "distro-package":
-        return {name: render_arena_module(name) for name in names}
+        modules = {name: render_arena_module(name) for name in names}
+        if manifest.get("genericWorkerImportProviders"):
+            modules["CodeCacheHost"] = code_cache_host_module_source()
+        return modules
 
     modules = {}
     for name in names:
@@ -1668,6 +1675,8 @@ def runtime_arena_modules(code_arena_dir, manifest):
             raise ValueError(f"runtime is missing staged public code-arena module: {staged}")
         else:
             modules[name] = render_arena_module(name)
+    if manifest.get("genericWorkerImportProviders"):
+        modules["CodeCacheHost"] = code_cache_host_module_source()
     return modules
 
 
@@ -2883,22 +2892,7 @@ def _upgrade_index_gpu_routing(index_text):
     return patched
 
 
-def patch_compiled_index_js(index_text):
-    generic_worker_runtime = 'case "worker_extension":' in index_text
-    envelope_marker = 'raw?.type === "worker_extension" && raw.provider === "code-arena"'
-    normalized_envelope = False
-    if generic_worker_runtime and envelope_marker not in index_text:
-        message_anchor = "const message = raw;"
-        if index_text.count(message_anchor) != 1:
-            raise ValueError("index.js is missing its unique Worker message normalization anchor")
-        index_text = index_text.replace(
-            message_anchor,
-            'const message = raw?.type === "worker_extension" && raw.provider === "code-arena" ? raw.message : raw;',
-            1,
-        )
-        normalized_envelope = True
-    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 2048" in index_text and "Math.floor(rawMaxMods) : 32768" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "a.len - b.len" in index_text and "existingModMap.size >= 1024" in index_text and "i += 2" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "prevPacked.sharedBuffer = null;" in index_text and "modMap?.__hits?.clear();" in index_text and "mirrorEntry?.rows?.size || 0) >= 256" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text) and "seen.size < 65536" in index_text and "Math.max(totalBytes, 512 * 1024 * 1024)" in index_text and "merged.length < 65536" in index_text:
-        return index_text, normalized_envelope
+def _code_cache_put_case_source():
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
                             if (batch && typeof indexedDB !== "undefined" && typeof indexedDB.open === "function") {
@@ -4091,6 +4085,40 @@ def patch_compiled_index_js(index_text):
                             break;
                         }
 """
+    return code_cache_put_case
+
+
+def _code_cache_stats_case_source(round_scoped=False):
+    sink_call = "sink?.(message, context.round);" if round_scoped else "sink?.(message);"
+    return (
+        """                        case "code_cache_stats": {
+                            const sink = globalThis.__fexCodeCacheSink ?? globalThis.__fexDisplaySink;
+                            """
+        + sink_call
+        + """
+                            break;
+                        }
+"""
+    )
+
+
+def patch_compiled_index_js(index_text):
+    generic_worker_runtime = 'case "worker_extension":' in index_text
+    if generic_worker_runtime:
+        if 'raw?.type === "worker_extension" && raw.provider === "code-arena"' in index_text:
+            raise ValueError(
+                "generic Worker runtime contains a stale private envelope rewrite; rebuild from unpatched distro sources"
+            )
+        # Generic providers already deliver their payload through bootMachine's
+        # onWorkerMessage callback. Keep the main switch free of private cache
+        # routing; the private CodeCacheHost module handles that provider.
+        patched = _upgrade_index_gpu_routing(_upgrade_index_audio_registry(index_text))
+        return patched, patched != index_text
+    normalized_envelope = False
+    if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 2048" in index_text and "Math.floor(rawMaxMods) : 32768" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "a.len - b.len" in index_text and "existingModMap.size >= 1024" in index_text and "i += 2" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "prevPacked.sharedBuffer = null;" in index_text and "modMap?.__hits?.clear();" in index_text and "mirrorEntry?.rows?.size || 0) >= 256" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text) and "seen.size < 65536" in index_text and "Math.max(totalBytes, 512 * 1024 * 1024)" in index_text and "merged.length < 65536" in index_text:
+        return index_text, normalized_envelope
+    code_cache_put_case = _code_cache_put_case_source()
+
     if 'case "code_cache_put":' in index_text:
         old_start = index_text.index('                        case "code_cache_put": {')
         stats_idx = index_text.index('                        case "code_cache_stats": {', old_start)
@@ -4103,15 +4131,26 @@ def patch_compiled_index_js(index_text):
         raise ValueError("index.js missing worker_exit switch case anchor")
     patched = index_text.replace(
         worker_exit_anchor,
-        code_cache_put_case + """                        case "code_cache_stats": {
-                            const sink = globalThis.__fexCodeCacheSink ?? globalThis.__fexDisplaySink;
-                            sink?.(message);
-                            break;
-                        }
-                        case "worker_exit": {""",
+        code_cache_put_case + _code_cache_stats_case_source() + worker_exit_anchor,
         1,
     )
     return _upgrade_index_gpu_routing(_upgrade_index_audio_registry(patched)), True
+
+
+def code_cache_host_module_source():
+    """Render the private provider callback adapter from the shared cache cases."""
+    return (
+        "// SPDX-License-Identifier: MIT\n"
+        "export function handleCodeCacheHostMessage(message, context = {}) {\n"
+        "  if (!message || typeof message.type !== \"string\") return false;\n"
+        "  switch (message.type) {\n"
+        + _code_cache_put_case_source()
+        + _code_cache_stats_case_source(round_scoped=True)
+        + "    default: return false;\n"
+        + "  }\n"
+        + "  return true;\n"
+        + "}\n"
+    )
 
 
 def sync_runtime_dir(args):
@@ -4374,7 +4413,7 @@ def patch_runtime_dir(args):
             copied_files.append(str(dst))
         check_targets.append(dst)
 
-    for name in ("WorkerImports", "WorkerImportProvider"):
+    for name in ("WorkerImports", "WorkerImportProvider", "CodeCacheHost"):
         content = arena_contents.get(name)
         if content is None:
             continue
