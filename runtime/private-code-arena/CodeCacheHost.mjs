@@ -1,4 +1,30 @@
 // SPDX-License-Identifier: MIT
+function invalidatePackedDeltaRows(packed) {
+  if (packed) {
+    packed.deltaRowsCache = undefined;
+    packed.deltaRowsCacheSize = undefined;
+  }
+}
+
+function getPackedDeltaRows(packed, mirrorEntry) {
+  const deltaHashCount = packed.deltaHashes?.size || 0;
+  if (packed.deltaRowsCache !== undefined && packed.deltaRowsCacheSize === deltaHashCount) {
+    return packed.deltaRowsCache;
+  }
+  let rows = null;
+  if (deltaHashCount > 0 && mirrorEntry?.rows?.size > 0) {
+    rows = [];
+    for (const hash of packed.deltaHashes) {
+      const row = mirrorEntry.rows.get(hash);
+      if (row?.bytes && row.bytes.byteLength > 0) rows.push(row);
+    }
+    if (rows.length === 0) rows = null;
+  }
+  packed.deltaRowsCache = rows;
+  packed.deltaRowsCacheSize = deltaHashCount;
+  return rows;
+}
+
 function ensureHostCacheCleanup(host) {
   if (host.__fexCloseHostCodeCache) return;
   host.__fexCloseHostCodeCache = () => {
@@ -15,6 +41,7 @@ function ensureHostCacheCleanup(host) {
       for (const pEntry of host.__fexCodeCacheHostPacked.values()) {
         if (pEntry) {
           pEntry.sharedBuffer = null;
+          invalidatePackedDeltaRows(pEntry);
           pEntry.deltaHashes?.clear();
           pEntry.deletedHashes?.clear();
           pEntry.packedHashes?.clear();
@@ -178,6 +205,9 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                     }
                 }
             }
+            if (rawOps.length > 0) {
+                invalidatePackedDeltaRows(host.__fexCodeCacheHostPacked?.get(dbName));
+            }
             const rollbackSeen = (hashes) => {
                 for (let i = 0; i < hashes.length; i++)
                     seen.delete(hashes[i]);
@@ -187,6 +217,7 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                     const clearPacked = host.__fexCodeCacheHostPacked?.get(dbName);
                     if (clearPacked) {
                         clearPacked.sharedBuffer = null;
+                        invalidatePackedDeltaRows(clearPacked);
                         clearPacked.deltaHashes?.clear();
                         clearPacked.deletedHashes?.clear();
                         clearPacked.packedHashes?.clear();
@@ -443,7 +474,21 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                                     validHashes.length = 0;
                                     validAbis.length = 0;
                                     validBytes.length = 0;
-                                    return { sharedBuffer: sab, maxByteLength: sab.maxByteLength ?? totalBytes, count: validCount, writeOffset: totalBytes, packedHashes, builtAtMs: nowMs, dirtyOps: 0, forceRebuild: false, deltaHashes: new Set(), deletedHashes: new Set() };
+                                    const packedEntry = {
+                                        sharedBuffer: sab,
+                                        maxByteLength: sab.maxByteLength ?? totalBytes,
+                                        count: validCount,
+                                        writeOffset: totalBytes,
+                                        packedHashes,
+                                        builtAtMs: nowMs,
+                                        dirtyOps: 0,
+                                        forceRebuild: false,
+                                        deltaHashes: new Set(),
+                                        deltaRowsCache: undefined,
+                                        deltaRowsCacheSize: undefined,
+                                        deletedHashes: new Set(),
+                                    };
+                                    return packedEntry;
                                 };
                                 let appendedInPlace = false;
                                 if (
@@ -493,6 +538,7 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                                         packed.dirtyOps = 0;
                                         packed.forceRebuild = false;
                                         packed.deltaHashes?.clear();
+                                        invalidatePackedDeltaRows(packed);
                                         mirrorEntry.rows.clear();
                                         mirrorEntry.totalBytes = 0;
                                         hStats.lastRowCount = packed.count;
@@ -541,6 +587,7 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                                         packed.dirtyOps = 0;
                                         packed.forceRebuild = false;
                                         packed.deltaHashes?.clear();
+                                        invalidatePackedDeltaRows(packed);
                                         mirrorEntry.rows.clear();
                                         mirrorEntry.totalBytes = 0;
                                         hStats.packedAppends = (hStats.packedAppends || 0) + 1;
@@ -605,6 +652,7 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                                 host.__fexCodeCacheHostPacked.set(dbName, packed);
                                 if (prevPacked && prevPacked !== packed) {
                                     prevPacked.sharedBuffer = null;
+                                    invalidatePackedDeltaRows(prevPacked);
                                     prevPacked.deltaHashes?.clear();
                                     prevPacked.deletedHashes?.clear();
                                     prevPacked.packedHashes?.clear();
@@ -628,18 +676,7 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                                 sendHydrationReply(host, message, dbName, payload);
                             }
                             if (!didRebuild) {
-                                let deltaRows = null;
-                                if (packed.deltaHashes && packed.deltaHashes.size > 0 && mirrorEntry && mirrorEntry.rows.size > 0) {
-                                    deltaRows = [];
-                                    for (const dh of packed.deltaHashes) {
-                                        const dr = mirrorEntry.rows.get(dh);
-                                        if (dr && dr.bytes && dr.bytes.byteLength > 0) {
-                                            deltaRows.push(dr);
-                                        }
-                                    }
-                                    if (deltaRows.length === 0)
-                                        deltaRows = null;
-                                }
+                                const deltaRows = getPackedDeltaRows(packed, mirrorEntry);
                                 const payload = deltaRows ? { sharedBuffer: packed.sharedBuffer, count: packed.count, deltaRows } : { sharedBuffer: packed.sharedBuffer, count: packed.count };
                                 sendHydrationReply(host, message, dbName, payload);
                             }
@@ -713,18 +750,7 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                         || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
                     if (!needRebuild) {
                         hStats.sharedHits += 1;
-                        let deltaRows = null;
-                        if (fastPacked.deltaHashes && fastPacked.deltaHashes.size > 0 && mirrorEntry && mirrorEntry.rows.size > 0) {
-                            deltaRows = [];
-                            for (const dh of fastPacked.deltaHashes) {
-                                const dr = mirrorEntry.rows.get(dh);
-                                if (dr && dr.bytes && dr.bytes.byteLength > 0) {
-                                    deltaRows.push(dr);
-                                }
-                            }
-                            if (deltaRows.length === 0)
-                                deltaRows = null;
-                        }
+                        const deltaRows = getPackedDeltaRows(fastPacked, mirrorEntry);
                         const payload = deltaRows ? { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count, deltaRows } : { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count };
                         try {
                             sendHydrationReply(host, message, dbName, payload);

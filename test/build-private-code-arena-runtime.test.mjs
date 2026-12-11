@@ -2118,6 +2118,168 @@ test("patch_compiled_index_js handles >= 25000 entries cleanly with 1 packedRebu
   assert.equal(g.__fexCodeCacheHostCompiledModules.size, 0);
 });
 
+test("CodeCacheHost reuses packed deltaRows and invalidates snapshots on writes, deletes, rebuild, and clear", async () => {
+  const dbName = "delta-snapshot";
+  const sampleBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  let rowLookups = 0;
+  class CountingRows extends Map {
+    get(key) {
+      rowLookups += 1;
+      return super.get(key);
+    }
+  }
+  const mirror = { rows: new CountingRows(), totalBytes: 0 };
+  const rows = Array.from({ length: 4 }, (_, i) => ({
+    hash: `base-${i}`,
+    abiKey: "abi",
+    bytes: sampleBytes,
+  }));
+  const hostDatabase = {
+    objectStoreNames: { contains: () => true },
+    transaction: () => ({
+      objectStore: () => ({
+        put() {},
+        delete() {},
+        clear() {},
+        getAll: () => {
+          const request = {};
+          queueMicrotask(() => {
+            request.result = [];
+            request.onsuccess?.();
+          });
+          return request;
+        },
+      }),
+      commit() {},
+    }),
+    close() {},
+  };
+  const indexedDB = {
+    open: () => {
+      const request = {};
+      queueMicrotask(() => {
+        request.result = hostDatabase;
+        request.onsuccess?.();
+      });
+      return request;
+    },
+  };
+  const host = {
+    __fexCodeCacheHostHydratePromises: new Map([[dbName, Promise.resolve(rows)]]),
+    __fexCodeCacheHostHydrateStats: {
+      requests: 0,
+      sharedHits: 0,
+      idbReads: 0,
+      ttlEvictions: 0,
+      packedRebuilds: 0,
+    },
+    __fexCodeCacheHostMirror: new Map([[dbName, mirror]]),
+    __fexCodeCacheHostPacked: new Map(),
+  };
+  const dispatch = createCodeCacheHostDispatcher(host, indexedDB);
+  const hydrate = async () => {
+    const posted = [];
+    await dispatch({
+      type: "code_cache_hydrate_req",
+      dbName,
+      supportsPacked: true,
+      port: { postMessage: (message) => posted.push(message) },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(posted.length, 1);
+    return posted[0];
+  };
+
+  await hydrate();
+  assert.equal(host.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  const deltaCount = 16;
+  await dispatch({
+    type: "code_cache_put",
+    batch: {
+      dbName,
+      ops: Array.from({ length: deltaCount }, (_, i) => ({
+        op: "put",
+        hash: `delta-${i}`,
+        abiKey: "abi",
+        bytes: new Uint8Array(sampleBytes),
+      })),
+    },
+  });
+
+  const firstLookups = rowLookups;
+  const first = await hydrate();
+  assert.equal(first.deltaRows.length, deltaCount);
+  assert.equal(rowLookups - firstLookups, deltaCount);
+  const repeatedRequests = 3;
+  for (let i = 1; i < repeatedRequests; i++) {
+    const repeated = await hydrate();
+    assert.strictEqual(repeated.deltaRows, first.deltaRows);
+  }
+  assert.equal(rowLookups - firstLookups, deltaCount);
+
+  host.__fexCodeCacheHostHydratePromises.delete(dbName);
+  const beforeIdbHydrate = rowLookups;
+  const idbHydrate = await hydrate();
+  assert.strictEqual(idbHydrate.deltaRows, first.deltaRows);
+  assert.equal(rowLookups, beforeIdbHydrate);
+
+  host.__fexCodeCacheHostSeen.delete("delta-0");
+  const updatedBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x7f]);
+  await dispatch({
+    type: "code_cache_put",
+    batch: { dbName, ops: [{ op: "put", hash: "delta-0", abiKey: "abi", bytes: updatedBytes }] },
+  });
+  const beforeUpdateHydrate = rowLookups;
+  const updated = await hydrate();
+  assert.notStrictEqual(updated.deltaRows, first.deltaRows);
+  assert.strictEqual(updated.deltaRows[0].bytes, updatedBytes);
+  assert.equal(rowLookups - beforeUpdateHydrate, deltaCount);
+
+  await dispatch({
+    type: "code_cache_put",
+    batch: { dbName, ops: [{ op: "delete", hash: "delta-0" }] },
+  });
+  const beforeDeleteHydrate = rowLookups;
+  const deleted = await hydrate();
+  assert.notStrictEqual(deleted.deltaRows, updated.deltaRows);
+  assert.equal(deleted.deltaRows.length, deltaCount - 1);
+  assert.equal(deleted.deltaRows.some((row) => row.hash === "delta-0"), false);
+  assert.equal(rowLookups - beforeDeleteHydrate, deltaCount);
+
+  const oldPacked = host.__fexCodeCacheHostPacked.get(dbName);
+  oldPacked.forceRebuild = true;
+  await hydrate();
+  const rebuiltPacked = host.__fexCodeCacheHostPacked.get(dbName);
+  assert.notStrictEqual(rebuiltPacked, oldPacked);
+  assert.equal(oldPacked.sharedBuffer, null);
+  assert.equal(oldPacked.deltaRowsCache, undefined);
+
+  await dispatch({
+    type: "code_cache_put",
+    batch: { dbName, ops: [{ op: "put", hash: "post-rebuild", abiKey: "abi", bytes: sampleBytes }] },
+  });
+  const afterRebuild = await hydrate();
+  assert.equal(afterRebuild.deltaRows.length, 1);
+  assert.equal(rebuiltPacked.deltaRowsCache, afterRebuild.deltaRows);
+
+  await dispatch({ type: "code_cache_put", batch: { dbName, clear: true, ops: [] } });
+  assert.equal(host.__fexCodeCacheHostPacked.has(dbName), false);
+  assert.equal(rebuiltPacked.sharedBuffer, null);
+  assert.equal(rebuiltPacked.deltaRowsCache, undefined);
+  assert.equal(rebuiltPacked.deltaHashes.size, 0);
+  const cleanupPacked = {
+    sharedBuffer: new SharedArrayBuffer(16),
+    deltaRowsCache: afterRebuild.deltaRows,
+    deltaRowsCacheSize: 1,
+    deltaHashes: new Set(["cleanup-row"]),
+  };
+  host.__fexCodeCacheHostPacked.set("cleanup", cleanupPacked);
+  host.__fexCloseHostCodeCache();
+  assert.equal(cleanupPacked.sharedBuffer, null);
+  assert.equal(cleanupPacked.deltaRowsCache, undefined);
+  assert.equal(cleanupPacked.deltaHashes.size, 0);
+});
+
 test("patch_compiled_index_js avoids cold-boot packedRebuilds when mirrorEntry.rows.size < 256", async () => {
 
   const sampleBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
