@@ -290,6 +290,9 @@ def patch_kernel(source, helpers):
             }
 """ + anchor,
     )
+    unknown_reason = "unknown machine termination reason: ${message.reason}"
+    if unknown_reason in index.read_text(encoding="utf-8"):
+        replace_once(index, unknown_reason, "unknown machine termination reason")
     anchor = "const stop_worker = () => {\n  try {"
     replace_once(
         worker,
@@ -718,7 +721,20 @@ const retire_active_displays = () => {
             postMessage({{ type: "disp_surface_destroy", handle: ev.handle }});
           }},
           onPresent(ev) {{
-            const copy = ev.pixels;
+            const pixelBuffer = ev.pixels.buffer;
+            let buffer: ArrayBuffer;
+            if (
+              pixelBuffer instanceof ArrayBuffer &&
+              ev.pixels.byteOffset === 0 &&
+              ev.pixels.byteLength === pixelBuffer.byteLength &&
+              ev.pixels.byteLength > 0
+            ) {{
+              buffer = pixelBuffer;
+            }} else {{
+              const owned = new Uint8Array(ev.pixels.byteLength);
+              owned.set(ev.pixels);
+              buffer = owned.buffer;
+            }}
             postMessage(
               {{
                 type: "disp_surface_present",
@@ -728,9 +744,9 @@ const retire_active_displays = () => {
                 width: ev.width,
                 height: ev.height,
                 flags: ev.flags,
-                pixels: copy.buffer,
+                pixels: buffer,
               }},
-              [copy.buffer],
+              [buffer],
             );
           }},
           onClipboardSet(text) {{
@@ -1118,6 +1134,8 @@ import { createGpuImports } from "./private-gpu/GpuImports.js";''',
         anchor,
         '''  | { type: "gpu_rpc_attach"; port: MessagePort }
   | { type: "gpu_backend_info"; backend: string; detail: string; shaderCompiler?: string; wgslCache?: string; wgslCacheEntries?: number; sharedInputRing?: SharedArrayBuffer | ArrayBuffer }
+  | { type: "gpu_error"; count: number; message: string }
+  | { type: "gpu_trace"; line: string }
   | { type: "wgsl_cache_put"; hash: string; wgsl: string }
   | {
       type: "gpu_frame_bitmap";
@@ -1178,6 +1196,7 @@ const retire_active_gpus = () => {
           const GPU_MAX_INFLIGHT_ASYNC_SUBMITS = 4;
           const localCtxMap = new Map<number, number>();
           let capturedAsyncCommands: Array<Record<string, unknown>> | null = null;
+          const takeCapturedAsyncCommands = () => capturedAsyncCommands;
           const captureBridge = createGpuImports({{
             memory: context.memory,
             backend: {{
@@ -1254,7 +1273,7 @@ const retire_active_gpus = () => {
                   capturedAsyncCommands = null;
                   const localRc = captureBridge.imports.{GPU_NAMESPACE}.submit(localHandle, writeOffset, 0);
                   if (localRc !== 0) return localRc;
-                  const commands = capturedAsyncCommands;
+                  const commands = takeCapturedAsyncCommands();
                   capturedAsyncCommands = null;
                   if (!commands || commands.length === 0) return 0;
                   let inflight = Atomics.load(ctrlI32, GPU_CTRL_INFLIGHT_IDX);

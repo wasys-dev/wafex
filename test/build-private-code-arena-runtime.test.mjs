@@ -7,6 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+import {
+  FexDispPixelFormat,
+  FexDispPresentFlags,
+  createDisplayImports,
+} from "../runtime/private-display/DisplayImports.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-private-code-arena-runtime.py");
@@ -234,6 +239,61 @@ test("fex-browser-runner.html #audio-status handles audio_open, audio_error, and
     openFail: 1,
     lastOpenError: "invalid_ring",
   });
+});
+
+test("builder display present transfers full frames then replaces scratch and copies partial views", () => {
+  const buildSource = fs.readFileSync(BUILD_SCRIPT, "utf8");
+  assert.match(
+    buildSource,
+    /pixelBuffer instanceof ArrayBuffer[\s\S]*?ev\.pixels\.byteOffset === 0[\s\S]*?ev\.pixels\.byteLength === pixelBuffer\.byteLength[\s\S]*?ev\.pixels\.byteLength > 0[\s\S]*?buffer = pixelBuffer[\s\S]*?owned\.set\(ev\.pixels\)[\s\S]*?buffer = owned\.buffer/,
+  );
+
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+  const sourceBuffers = [];
+  const delivered = [];
+  const display = createDisplayImports({
+    memory,
+    onPresent(ev) {
+      // Mirror the generated worker bridge and real MessagePort transfer.
+      const pixelBuffer = ev.pixels.buffer;
+      let buffer;
+      if (
+        pixelBuffer instanceof ArrayBuffer &&
+        ev.pixels.byteOffset === 0 &&
+        ev.pixels.byteLength === pixelBuffer.byteLength &&
+        ev.pixels.byteLength > 0
+      ) {
+        buffer = pixelBuffer;
+      } else {
+        const owned = new Uint8Array(ev.pixels.byteLength);
+        owned.set(ev.pixels);
+        buffer = owned.buffer;
+      }
+      sourceBuffers.push(pixelBuffer);
+      delivered.push(structuredClone({ pixels: buffer }, { transfer: [buffer] }));
+    },
+  });
+  const api = display.imports.fex_disp_v1;
+  const handle = api.surface_create(4, 4, FexDispPixelFormat.ABGR8888, 0n, 16);
+  assert.ok(handle > 0);
+  const guestPixels = new Uint8Array(memory.buffer, 0, 4 * 4 * 4);
+  guestPixels.fill(0x11);
+  guestPixels.set([0x44, 0x55, 0x66, 0x77], (1 * 4 + 1) * 4);
+
+  assert.equal(api.surface_present(handle, 1, 1, 1, 1, FexDispPresentFlags.NONE), 0);
+  assert.equal(delivered[0].pixels.byteLength, 4, "partial subview transfers only its exact pixel length");
+  assert.deepEqual(Array.from(new Uint8Array(delivered[0].pixels)), [0x44, 0x55, 0x66, 0x77]);
+  assert.equal(sourceBuffers[0].byteLength, 4 * 4 * 4, "partial view leaves the reusable backing buffer attached");
+
+  assert.equal(api.surface_present(handle, 0, 0, 4, 4, FexDispPresentFlags.FULL), 0);
+  assert.equal(delivered[1].pixels.byteLength, 4 * 4 * 4);
+  assert.equal(sourceBuffers[1], sourceBuffers[0]);
+  assert.equal(sourceBuffers[1].byteLength, 0, "full-frame transfer detaches the reusable scratch buffer");
+
+  assert.equal(api.surface_present(handle, 0, 0, 4, 4, FexDispPresentFlags.FULL), 0);
+  assert.notEqual(sourceBuffers[2], sourceBuffers[1]);
+  assert.equal(delivered[2].pixels.byteLength, 4 * 4 * 4);
+  assert.equal(sourceBuffers[2].byteLength, 0);
 });
 
 test("patch_compiled_worker_js hydrateFromHost forwards compiledModules and rehydrate opts", async () => {
