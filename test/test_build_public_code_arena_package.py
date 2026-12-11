@@ -192,6 +192,13 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertEqual(staged_info["codeArenaSource"], "distro-package")
             self.assertEqual(staged_info["codeArenaVersion"], "0.1.0-test")
             self.assertIn("inspectGeneratedCode", staged_info["codeArenaExports"])
+            host_source = (ROOT / "runtime/private-code-arena/CodeCacheHost.mjs").read_text(
+                encoding="utf-8"
+            )
+            self.assertEqual(
+                (staged / "CodeCacheHost.js").read_text(encoding="utf-8"),
+                host_source,
+            )
             self.assertIn(
                 'from "./PersistentCodeCache.js"',
                 (staged / "GeneratedCodeImports.js").read_text(encoding="utf-8"),
@@ -227,6 +234,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertIn('"helperNames": ["FEXWasmHelper"]', provider_wrapper)
             self.assertIn('"dbName": "fex-wasm-code-cache"', provider_wrapper)
             cache_host = (generic_staged / "CodeCacheHost.js").read_text(encoding="utf-8")
+            self.assertEqual(cache_host, host_source)
             self.assertIn("export function handleCodeCacheHostMessage", cache_host)
             self.assertIn('case "code_cache_hydrate_req":', cache_host)
             self.assertIn('case "code_cache_module_share":', cache_host)
