@@ -1179,6 +1179,14 @@ function emit_code_cache_stats(cache) {}
 '''
 w1, ch1 = m.patch_compiled_worker_js(w_hoisted)
 w2, ch2 = m.patch_compiled_worker_js(w1)
+anchor = '                                if (d?.sharedBuffer) {'
+legacy_install = '''                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
+                                    shared_code_cache.hydrateCompiledModules(compiledModules);
+                                }
+'''
+assert anchor in w1 and 'shared_code_cache.hydrateCompiledModules(compiledModules)' not in w1
+repaired, changed = m.patch_compiled_worker_js(w1.replace(anchor, legacy_install + anchor, 1))
+assert changed and repaired == w1
 print(json.dumps({
     "ch1": ch1,
     "ch2": ch2,

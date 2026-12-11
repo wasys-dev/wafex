@@ -2284,9 +2284,6 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
         patched = patched.replace(
             'finish(d?.sharedBuffer ? { sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows } : Array.isArray(d?.rows) ? d.rows : null);',
             """const compiledModules = d?.compiledModules ?? null;
-                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
-                                    shared_code_cache.hydrateCompiledModules(compiledModules);
-                                }
                                 if (d?.sharedBuffer) {
                                     finish({ sharedBuffer: d.sharedBuffer, count: d.count, deltaRows: d.deltaRows, compiledModules });
                                 }
@@ -2298,6 +2295,17 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
                                 }""",
             1,
         )
+    # The cache applies compiled modules after the byte rows, for both initial
+    # and incremental hydration. Upgrade workers that also did this in the
+    # transport callback, before the cache checked the reply generation.
+    patched = patched.replace(
+        """                                if (compiledModules && typeof shared_code_cache?.hydrateCompiledModules === "function") {
+                                    shared_code_cache.hydrateCompiledModules(compiledModules);
+                                }
+                                if (d?.sharedBuffer) {""",
+        """                                if (d?.sharedBuffer) {""",
+        1,
+    )
     if 'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);' in patched:
         patched = patched.replace(
             'postMessage({ type: "code_cache_hydrate_req", dbName: "fex-wasm-code-cache", supportsPacked: typeof SharedArrayBuffer === "function", port: ch.port2 }, [ch.port2]);',
