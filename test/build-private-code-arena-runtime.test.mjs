@@ -1231,7 +1231,7 @@ print(json.dumps({"ch1":ch1, "ch2":ch2, "same":p1 == p2, "oldBodyRemoved":"__fex
   assert.equal(upgraded.usesHost, true);
 
   const cacheHostSource = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
-  assert.match(cacheHostSource, /rawDirtyThresh : 16384/);
+  assert.match(cacheHostSource, /rawDirtyThresh\s*:\s*16384/);
   assert.match(cacheHostSource, /Math\.floor\(rawMaxPre\) : 2048/);
   assert.match(cacheHostSource, /Math\.floor\(rawMaxMods\) : 32768/);
   assert.match(cacheHostSource, /deletedHashes\?\.size \|\| 0\) >= 8192/);
@@ -2278,6 +2278,137 @@ test("CodeCacheHost reuses packed deltaRows and invalidates snapshots on writes,
   assert.equal(cleanupPacked.sharedBuffer, null);
   assert.equal(cleanupPacked.deltaRowsCache, undefined);
   assert.equal(cleanupPacked.deltaHashes.size, 0);
+});
+
+test("ordinary Worker hydration packs a large delta once before MessageChannel replies", async () => {
+  const dbName = "ordinary-large-delta";
+  const sampleBytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+  const baseRows = Array.from({ length: 2048 }, (_, i) => ({
+    hash: `base-${i}`,
+    abiKey: "abi",
+    bytes: sampleBytes,
+  }));
+  const host = {
+    __fexCodeCacheHostHydratePromises: new Map([[dbName, Promise.resolve(baseRows)]]),
+    __fexCodeCacheHostHydrateStats: { requests: 0, sharedHits: 0, idbReads: 0, ttlEvictions: 0, packedRebuilds: 0, packedAppends: 0 },
+    __fexCodeCacheHostMirror: new Map([[dbName, { rows: new Map(), totalBytes: 0 }]]),
+    __fexCodeCacheHostPacked: new Map(),
+  };
+  const indexedDB = { open() { throw new Error("seeded hydrate should not open IndexedDB"); } };
+  const decodePackedRows = (sharedBuffer) => {
+    const view = new DataView(sharedBuffer);
+    const rowCount = view.getUint32(8, true);
+    const decoder = new TextDecoder();
+    const rows = new Map();
+    let offset = 16;
+    for (let i = 0; i < rowCount; i++) {
+      const hashLength = view.getUint32(offset, true);
+      const abiLength = view.getUint32(offset + 4, true);
+      const bytesLength = view.getUint32(offset + 8, true);
+      offset += 12;
+      const hash = decoder.decode(new Uint8Array(sharedBuffer, offset, hashLength));
+      offset += hashLength;
+      const abiKey = decoder.decode(new Uint8Array(sharedBuffer, offset, abiLength));
+      offset = (offset + abiLength + bytesLength + 3) & ~3;
+      rows.set(hash, abiKey);
+    }
+    return rows;
+  };
+  const hydrateThroughMessageChannel = async () => {
+    const channel = new MessageChannel();
+    const reply = new Promise((resolve, reject) => {
+      channel.port1.onmessage = ({ data }) => resolve(data);
+      channel.port1.onmessageerror = reject;
+    });
+    try {
+      handleCodeCacheHostMessage({
+        type: "code_cache_hydrate_req",
+        dbName,
+        supportsPacked: true,
+        port: channel.port2,
+      }, { host, indexedDB });
+      return await reply;
+    } finally {
+      channel.port1.close();
+      channel.port2.close();
+    }
+  };
+  const addDeltaRows = (packed, mirror, prefix, start, count) => {
+    for (let i = start; i < start + count; i++) {
+      const hash = `${prefix}-${i}`;
+      const bytes = new Uint8Array(128);
+      bytes.set(sampleBytes);
+      bytes[127] = i & 0xff;
+      mirror.rows.set(hash, { hash, abiKey: "abi", bytes });
+      mirror.totalBytes += bytes.byteLength;
+      packed.deltaHashes.add(hash);
+    }
+  };
+
+  const initial = await hydrateThroughMessageChannel();
+  assert.equal(initial.count, baseRows.length);
+  const packed = host.__fexCodeCacheHostPacked.get(dbName);
+  const mirror = host.__fexCodeCacheHostMirror.get(dbName);
+  const deltaCount = 2048;
+  const smallDeltaCount = 16;
+  for (let i = 0; i < smallDeltaCount; i++) {
+    const hash = `delta-${i}`;
+    const bytes = new Uint8Array(128);
+    mirror.rows.set(hash, { hash, abiKey: "abi", bytes });
+    mirror.totalBytes += bytes.byteLength;
+    packed.deltaHashes.add(hash);
+  }
+  const mirrorOnlyCount = 1024;
+  for (let i = 0; i < mirrorOnlyCount; i++) {
+    const hash = `mirror-only-${i}`;
+    mirror.rows.set(hash, { hash, abiKey: "abi", bytes: sampleBytes });
+    mirror.totalBytes += sampleBytes.byteLength;
+  }
+  packed.dirtyOps = 8192;
+  const smallDeltaReply = await hydrateThroughMessageChannel();
+  assert.equal(smallDeltaReply.deltaRows.length, smallDeltaCount);
+  assert.equal(host.__fexCodeCacheHostHydrateStats.packedAppends, 0);
+  assert.equal(host.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  for (let i = 0; i < mirrorOnlyCount; i++) {
+    const hash = `mirror-only-${i}`;
+    mirror.rows.delete(hash);
+    mirror.totalBytes -= sampleBytes.byteLength;
+  }
+
+  addDeltaRows(packed, mirror, "delta", smallDeltaCount, deltaCount - smallDeltaCount);
+  packed.dirtyOps += deltaCount - smallDeltaCount;
+
+  const replies = [];
+  for (let i = 0; i < 4; i++) replies.push(await hydrateThroughMessageChannel());
+  assert.equal(host.__fexCodeCacheHostHydrateStats.packedAppends, 1);
+  assert.equal(host.__fexCodeCacheHostHydrateStats.packedRebuilds, 1);
+  assert.equal(mirror.rows.size, 0);
+  assert.equal(packed.deltaHashes.size, 0);
+  assert.equal(packed.count, baseRows.length + deltaCount);
+  for (const reply of replies) {
+    assert.equal(reply.count, baseRows.length + deltaCount);
+    assert.equal(reply.deltaRows, undefined);
+    assert.ok(reply.sharedBuffer instanceof SharedArrayBuffer);
+  }
+  let packedRows = decodePackedRows(packed.sharedBuffer);
+  assert.equal(packedRows.size, baseRows.length + deltaCount);
+  assert.equal(packedRows.get(`delta-${deltaCount - 1}`), "abi");
+
+  const growFailurePacked = host.__fexCodeCacheHostPacked.get(dbName);
+  Object.defineProperty(growFailurePacked.sharedBuffer, "grow", {
+    value() { throw new RangeError("simulated SharedArrayBuffer growth failure"); },
+  });
+  addDeltaRows(growFailurePacked, mirror, "grow-fallback", 0, deltaCount);
+  growFailurePacked.dirtyOps = deltaCount;
+  const growFallback = await hydrateThroughMessageChannel();
+  assert.equal(growFallback.deltaRows, undefined);
+  assert.equal(growFallback.count, baseRows.length + deltaCount * 2);
+  assert.equal(host.__fexCodeCacheHostHydrateStats.packedAppends, 1);
+  assert.equal(host.__fexCodeCacheHostHydrateStats.packedRebuilds, 2);
+  assert.notStrictEqual(host.__fexCodeCacheHostPacked.get(dbName), growFailurePacked);
+  packedRows = decodePackedRows(growFallback.sharedBuffer);
+  assert.equal(packedRows.get(`grow-fallback-${deltaCount - 1}`), "abi");
+  host.__fexCloseHostCodeCache();
 });
 
 test("patch_compiled_index_js avoids cold-boot packedRebuilds when mirrorEntry.rows.size < 256", async () => {

@@ -25,6 +25,44 @@ function getPackedDeltaRows(packed, mirrorEntry) {
   return rows;
 }
 
+function shouldRebuildPacked(host, packed, mirrorEntry, message, nowMs) {
+  if (!packed) return true;
+  const mirrorRows = mirrorEntry?.rows?.size || 0;
+  const pendingDeltaRows = packed.deltaHashes?.size || 0;
+  const rawDirtyThresh = host.__fexCodeCacheHostPackedDirtyThreshold;
+  const dirtyThresh = typeof rawDirtyThresh === "number"
+    && Number.isFinite(rawDirtyThresh)
+    && rawDirtyThresh >= 1
+    ? rawDirtyThresh
+    : 16384;
+  const rawRebuildTtl = host.__fexCodeCacheHostPackedRebuildTtlMs;
+  const rebuildTtlMs = typeof rawRebuildTtl === "number"
+    && Number.isFinite(rawRebuildTtl)
+    && rawRebuildTtl >= 0
+    ? rawRebuildTtl
+    : 1800000;
+  return (
+    packed.forceRebuild
+    || packed.dirtyOps >= dirtyThresh
+    || (packed.dirtyOps >= 512 && packed.count < 2048)
+    || (mirrorRows >= 1024 && packed.count < 1024)
+    || (packed.dirtyOps > 0 && mirrorRows >= 256 && mirrorRows > packed.count * 2 && packed.count < 4096)
+    || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 60 * 1024 * 1024)
+    || (message.rehydrate === true && packed.dirtyOps >= 1024 && mirrorRows >= 1024 && (packed.count < 4096 || packed.dirtyOps >= 4096))
+    || (message.rehydrate !== true && packed.count >= 2048 && pendingDeltaRows >= 2048 && mirrorRows >= 1024)
+    || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs)
+  );
+}
+
+function tryGrowPackedBuffer(buffer, byteLength) {
+  try {
+    buffer.grow(byteLength);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function ensureHostCacheCleanup(host) {
   if (host.__fexCloseHostCodeCache) return;
   host.__fexCloseHostCodeCache = () => {
@@ -365,20 +403,8 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                         let packed = host.__fexCodeCacheHostPacked.get(dbName);
                         const hasRows = Array.isArray(rows) && rows.length > 0;
                         if (hasRows || packed?.sharedBuffer) {
-                            const rawDirtyThresh = host.__fexCodeCacheHostPackedDirtyThreshold;
-                            const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 16384;
-                            const rawRebuildTtl = host.__fexCodeCacheHostPackedRebuildTtlMs;
-                            const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
                             const nowMs = Date.now();
-                            const needRebuild = !packed
-                                || packed.forceRebuild
-                                || packed.dirtyOps >= dirtyThresh
-                                || (packed.dirtyOps >= 512 && packed.count < 2048)
-                                || ((mirrorEntry?.rows?.size || 0) >= 1024 && packed.count < 1024)
-                                || (packed.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) >= 256 && (mirrorEntry?.rows?.size || 0) > packed.count * 2 && packed.count < 4096)
-                                || (packed.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 60 * 1024 * 1024)
-                                || (message.rehydrate === true && packed.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && (packed.count < 4096 || packed.dirtyOps >= 4096))
-                                || (packed.dirtyOps > 0 && (nowMs - packed.builtAtMs) >= rebuildTtlMs);
+                            const needRebuild = shouldRebuildPacked(host, packed, mirrorEntry, message, nowMs);
                             let didRebuild = false;
                             if (needRebuild && (hasRows || (packed?.sharedBuffer && mirrorEntry && mirrorEntry.rows.size > 0))) {
                                 const packHostCacheRows = (rowList) => {
@@ -548,52 +574,53 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                                     else if (canAppend && appendRows.length > 0 && packed.writeOffset + appendBytes <= packed.maxByteLength) {
                                         const pSab = packed.sharedBuffer;
                                         const newTotalBytes = packed.writeOffset + appendBytes;
-                                        pSab.grow(newTotalBytes);
-                                        const pU8 = new Uint8Array(pSab);
-                                        const pDv = new DataView(pSab);
-                                        let off = packed.writeOffset;
-                                        for (let i = 0; i < appendRows.length; i++) {
-                                            const item = appendRows[i];
-                                            pDv.setUint32(off, item.hLen, true);
-                                            pDv.setUint32(off + 4, item.abLen, true);
-                                            pDv.setUint32(off + 8, item.rb.byteLength, true);
-                                            off += 12;
-                                            if (typeof item.hb === "string") {
-                                                for (let j = 0; j < item.hLen; j++) pU8[off + j] = item.hb.charCodeAt(j) & 0x7f;
-                                            }
-                                            else {
-                                                pU8.set(item.hb, off);
-                                            }
-                                            off += item.hLen;
-                                            if (item.abLen > 0) {
-                                                if (typeof item.ab === "string") {
-                                                    for (let j = 0; j < item.abLen; j++) pU8[off + j] = item.ab.charCodeAt(j) & 0x7f;
+                                        if (tryGrowPackedBuffer(pSab, newTotalBytes)) {
+                                            const pU8 = new Uint8Array(pSab);
+                                            const pDv = new DataView(pSab);
+                                            let off = packed.writeOffset;
+                                            for (let i = 0; i < appendRows.length; i++) {
+                                                const item = appendRows[i];
+                                                pDv.setUint32(off, item.hLen, true);
+                                                pDv.setUint32(off + 4, item.abLen, true);
+                                                pDv.setUint32(off + 8, item.rb.byteLength, true);
+                                                off += 12;
+                                                if (typeof item.hb === "string") {
+                                                    for (let j = 0; j < item.hLen; j++) pU8[off + j] = item.hb.charCodeAt(j) & 0x7f;
                                                 }
                                                 else {
-                                                    pU8.set(item.ab, off);
+                                                    pU8.set(item.hb, off);
                                                 }
-                                                off += item.abLen;
+                                                off += item.hLen;
+                                                if (item.abLen > 0) {
+                                                    if (typeof item.ab === "string") {
+                                                        for (let j = 0; j < item.abLen; j++) pU8[off + j] = item.ab.charCodeAt(j) & 0x7f;
+                                                    }
+                                                    else {
+                                                        pU8.set(item.ab, off);
+                                                    }
+                                                    off += item.abLen;
+                                                }
+                                                pU8.set(item.rb, off);
+                                                off += item.rb.byteLength;
+                                                off = (off + 3) & ~3;
+                                                packed.packedHashes.set(item.hs, item.as);
                                             }
-                                            pU8.set(item.rb, off);
-                                            off += item.rb.byteLength;
-                                            off = (off + 3) & ~3;
-                                            packed.packedHashes.set(item.hs, item.as);
+                                            const newCount = packed.count + appendRows.length;
+                                            pDv.setUint32(8, newCount, true);
+                                            packed.count = newCount;
+                                            packed.writeOffset = off;
+                                            packed.builtAtMs = nowMs;
+                                            packed.dirtyOps = 0;
+                                            packed.forceRebuild = false;
+                                            packed.deltaHashes?.clear();
+                                            invalidatePackedDeltaRows(packed);
+                                            mirrorEntry.rows.clear();
+                                            mirrorEntry.totalBytes = 0;
+                                            hStats.packedAppends = (hStats.packedAppends || 0) + 1;
+                                            hStats.lastRowCount = packed.count;
+                                            didRebuild = true;
+                                            appendedInPlace = true;
                                         }
-                                        const newCount = packed.count + appendRows.length;
-                                        pDv.setUint32(8, newCount, true);
-                                        packed.count = newCount;
-                                        packed.writeOffset = off;
-                                        packed.builtAtMs = nowMs;
-                                        packed.dirtyOps = 0;
-                                        packed.forceRebuild = false;
-                                        packed.deltaHashes?.clear();
-                                        invalidatePackedDeltaRows(packed);
-                                        mirrorEntry.rows.clear();
-                                        mirrorEntry.totalBytes = 0;
-                                        hStats.packedAppends = (hStats.packedAppends || 0) + 1;
-                                        hStats.lastRowCount = packed.count;
-                                        didRebuild = true;
-                                        appendedInPlace = true;
                                     }
                                 }
                                 if (!appendedInPlace) {
@@ -734,20 +761,9 @@ export function handleCodeCacheHostMessage(message, context = {}) {
             if (hydratePromise && message.supportsPacked === true && typeof SharedArrayBuffer === "function") {
                 const fastPacked = host.__fexCodeCacheHostPacked?.get(dbName);
                 if (fastPacked) {
-                    const rawDirtyThresh = host.__fexCodeCacheHostPackedDirtyThreshold;
-                    const dirtyThresh = typeof rawDirtyThresh === "number" && Number.isFinite(rawDirtyThresh) && rawDirtyThresh >= 1 ? rawDirtyThresh : 16384;
-                    const rawRebuildTtl = host.__fexCodeCacheHostPackedRebuildTtlMs;
-                    const rebuildTtlMs = typeof rawRebuildTtl === "number" && Number.isFinite(rawRebuildTtl) && rawRebuildTtl >= 0 ? rawRebuildTtl : 1800000;
                     const nowMs = Date.now();
                     const mirrorEntry = host.__fexCodeCacheHostMirror?.get(dbName);
-                    const needRebuild = fastPacked.forceRebuild
-                        || fastPacked.dirtyOps >= dirtyThresh
-                        || (fastPacked.dirtyOps >= 512 && fastPacked.count < 2048)
-                        || ((mirrorEntry?.rows?.size || 0) >= 1024 && fastPacked.count < 1024)
-                        || (fastPacked.dirtyOps > 0 && (mirrorEntry?.rows?.size || 0) >= 256 && (mirrorEntry?.rows?.size || 0) > fastPacked.count * 2 && fastPacked.count < 4096)
-                        || (fastPacked.dirtyOps > 0 && (mirrorEntry?.totalBytes || 0) >= 60 * 1024 * 1024)
-                        || (message.rehydrate === true && fastPacked.dirtyOps >= 1024 && (mirrorEntry?.rows?.size || 0) >= 1024 && (fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096))
-                        || (fastPacked.dirtyOps > 0 && (nowMs - fastPacked.builtAtMs) >= rebuildTtlMs);
+                    const needRebuild = shouldRebuildPacked(host, fastPacked, mirrorEntry, message, nowMs);
                     if (!needRebuild) {
                         hStats.sharedHits += 1;
                         const deltaRows = getPackedDeltaRows(fastPacked, mirrorEntry);
