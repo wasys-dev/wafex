@@ -5,13 +5,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 import {
   FexDispPixelFormat,
   FexDispPresentFlags,
   createDisplayImports,
 } from "../runtime/private-display/DisplayImports.js";
+import { handleCodeCacheHostMessage } from "../runtime/private-code-arena/CodeCacheHost.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BUILD_SCRIPT = path.join(REPO_ROOT, "scripts", "build-private-code-arena-runtime.py");
@@ -19,6 +20,12 @@ const RUNNER_HTML = path.join(REPO_ROOT, "test", "fex-browser-runner.html");
 
 function runPython(code) {
   return execFileSync("python3", ["-c", code], { encoding: "utf8" });
+}
+
+function createCodeCacheHostDispatcher(host, indexedDB, round) {
+  const context = { host, round };
+  if (arguments.length >= 2) context.indexedDB = indexedDB;
+  return async (message) => handleCodeCacheHostMessage(message, context);
 }
 
 test("patch_compiled_index_js and patch_compiled_worker_js are idempotent and wire growable SAB + compiledModules", () => {
@@ -30,6 +37,7 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 idx_stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
 p1, ch1 = m.patch_compiled_index_js(idx_stub)
 p2, ch2 = m.patch_compiled_index_js(p1)
+host = m.code_cache_host_module_source()
 
 w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
@@ -47,10 +55,10 @@ w2, wch2 = m.patch_compiled_worker_js(w1)
 print(json.dumps({
     "ch1": ch1, "ch2": ch2,
     "wch1": wch1, "wch2": wch2,
-    "hasMaxByteLength": "maxByteLength" in p1,
-    "hasCompiledModules": "__fexCodeCacheHostCompiledModules" in p1,
-    "hasModuleShare": "code_cache_module_share" in p1,
-    "hasFallback": "compiledModuleFallbacks" in p1,
+    "hasMaxByteLength": "maxByteLength" in host,
+    "hasCompiledModules": "__fexCodeCacheHostCompiledModules" in host,
+    "hasModuleShare": "code_cache_module_share" in host,
+    "hasFallback": "compiledModuleFallbacks" in host,
     "hasSupportsCompiled": "supportsCompiledModules" in w1,
 }));
 `);
@@ -149,68 +157,60 @@ test("private CodeCacheHost routes provider cache messages, transferred ports, a
     "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n" +
     "print(m.code_cache_host_module_source())\n"
   );
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "fex-code-cache-host-"));
-  const hostPath = path.join(temp, "CodeCacheHost.mjs");
-  fs.writeFileSync(hostPath, source);
-  const host = await import(pathToFileURL(hostPath).href);
-  const names = ["__fexCodeCacheSink", "__fexCodeCacheHostCompiledModules"];
-  const saved = new Map(names.map((name) => [name, {
-    present: Object.hasOwn(globalThis, name),
-    value: globalThis[name],
-  }]));
+  assert.equal(source.trim(), fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8").trim());
+  const host = {
+    __fexCodeCacheHostCompiledModules: new Map(),
+  };
   const stats = [];
-  try {
-    globalThis.__fexCodeCacheSink = (message, round) => stats.push({ message, round });
-    const wasm = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
-    assert.equal(host.handleCodeCacheHostMessage({
-      type: "code_cache_module_share",
-      dbName: "adapter-test",
-      hash: "wasm-hash",
-      module: wasm,
-    }, { round: 2 }), true);
-    assert.equal(
-      globalThis.__fexCodeCacheHostCompiledModules.get("adapter-test").get("wasm-hash"),
-      wasm,
-    );
+  let indexedDBReads = 0;
+  Object.defineProperty(host, "indexedDB", {
+    get() {
+      indexedDBReads++;
+      throw new DOMException("IndexedDB is blocked for this origin", "SecurityError");
+    },
+  });
+  host.__fexCodeCacheSink = (message, round) => stats.push({ message, round });
+  const dispatch = createCodeCacheHostDispatcher(host, undefined, 2);
+  assert.equal(await dispatch({ type: "unhandled" }), false);
+  assert.equal(indexedDBReads, 0);
+  const wasm = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+  assert.equal(await dispatch({
+    type: "code_cache_module_share",
+    dbName: "adapter-test",
+    hash: "wasm-hash",
+    module: wasm,
+  }), true);
+  assert.equal(host.__fexCodeCacheHostCompiledModules.get("adapter-test").get("wasm-hash"), wasm);
+  assert.equal(indexedDBReads, 0);
 
-    let response;
-    let closed = false;
-    const transferredPort = {
-      postMessage(message) { response = message; },
-      close() { closed = true; },
-    };
-    assert.equal(host.handleCodeCacheHostMessage({
-      type: "code_cache_hydrate_req",
-      dbName: "adapter-test",
-      port: transferredPort,
-    }, { round: 2 }), true);
-    assert.deepEqual(response, { rows: null });
-    assert.equal(closed, true);
+  let response;
+  let closed = false;
+  const transferredPort = {
+    postMessage(message) { response = message; },
+    close() { closed = true; },
+  };
+  assert.equal(await dispatch({
+    type: "code_cache_hydrate_req",
+    dbName: "adapter-test",
+    port: transferredPort,
+  }), true);
+  assert.deepEqual(response, { rows: null });
+  assert.equal(closed, true);
+  assert.equal(indexedDBReads, 1);
 
-    const statsMessage = { type: "code_cache_stats", stats: { compiled: 17 } };
-    assert.equal(host.handleCodeCacheHostMessage(statsMessage, { round: 2 }), true);
-    assert.deepEqual(stats, [{ message: statsMessage, round: 2 }]);
-    assert.equal(host.handleCodeCacheHostMessage({ type: "unhandled" }), false);
-  } finally {
-    for (const [name, old] of saved) {
-      if (old.present) globalThis[name] = old.value;
-      else delete globalThis[name];
-    }
-    fs.rmSync(temp, { recursive: true, force: true });
-  }
+  assert.equal(await dispatch({
+    type: "code_cache_put",
+    batch: { dbName: "adapter-test", ops: [] },
+  }), true);
+  assert.equal(indexedDBReads, 2);
+
+  const statsMessage = { type: "code_cache_stats", stats: { compiled: 17 } };
+  assert.equal(await dispatch(statsMessage), true);
+  assert.deepEqual(stats, [{ message: statsMessage, round: 2 }]);
+  assert.equal(indexedDBReads, 2);
 });
 
 test("patch_compiled_index_js growable SAB packing, compiledModules LRU sharing, and structured-clone fallback", async () => {
-  const fnBody = runPython(`
-import importlib.util
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-patched, ch = m.patch_compiled_index_js(stub)
-assert ch
-print(patched)
-`);
-
   // Minimal valid 8-byte Wasm module (\0asm + version 1)
   const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const wasmMod = new WebAssembly.Module(wasmBytes);
@@ -239,11 +239,7 @@ print(patched)
     ]),
   };
 
-  const dispatch = new Function(
-    "globalThis",
-    "indexedDB",
-    "return async (message) => { " + fnBody + " };",
-  )(g, { open: () => ({}) });
+  const dispatch = createCodeCacheHostDispatcher(g, { open: () => ({}) });
 
   // 1. Share 3 modules -> bounded LRU of 2 keeps h2, h3
   dispatch({ type: "code_cache_module_share", dbName: "db1", hash: "h1", module: wasmMod });
@@ -615,14 +611,11 @@ print(w1)
 });
 
 test("end-to-end 2-worker host round-trip shares WebAssembly.Module via code_cache_module_share -> code_cache_hydrate_req", async () => {
-  const { indexPatched, workerPatched } = JSON.parse(
+  const { workerPatched } = JSON.parse(
     runPython(`
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-idx_stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-idx_p, ch_i = m.patch_compiled_index_js(idx_stub)
-assert ch_i
 w_stub = '''import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";
 const active_generated_code_retires = new Set();
                 generatedCode = createGeneratedCodeImports({
@@ -635,11 +628,11 @@ const active_generated_code_retires = new Set();
 '''
 w_p, ch_w = m.patch_compiled_worker_js(w_stub)
 assert ch_w
-print(json.dumps({"indexPatched": idx_p, "workerPatched": w_p}))
+print(json.dumps({"workerPatched": w_p}))
 `),
   );
 
-  // Build host dispatcher from patched index.js
+  // Build the host dispatcher from the private runtime source module.
   const hostGlobals = {
     indexedDB: {
       open: () => {
@@ -671,14 +664,7 @@ print(json.dumps({"indexPatched": idx_p, "workerPatched": w_p}))
       },
     },
   };
-  const idxBodyStart = indexPatched.indexOf('case "code_cache_put":');
-  const idxBodyEnd = indexPatched.lastIndexOf("}");
-  const switchBody = indexPatched.slice(idxBodyStart, idxBodyEnd);
-  const dispatchHost = new Function(
-    "globalThis",
-    "indexedDB",
-    `return async (message) => { switch (message.type) { ${switchBody} } };`,
-  )(hostGlobals, hostGlobals.indexedDB);
+  const dispatchHost = createCodeCacheHostDispatcher(hostGlobals, hostGlobals.indexedDB);
 
   // Helper to instantiate a worker's PersistentCodeCache using patched worker.js logic
   const wStart = workerPatched.indexOf("let shared_code_cache;");
@@ -756,17 +742,7 @@ print(json.dumps({"indexPatched": idx_p, "workerPatched": w_p}))
 });
 
 test("patch_compiled_index_js background precompiles top-N IDB rows and aborts cleanly on __fexCloseHostCodeCache", async () => {
-  const indexPatched = runPython(`
-import importlib.util
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-p1, ch1 = m.patch_compiled_index_js(stub)
-assert ch1
-p2, ch2 = m.patch_compiled_index_js(p1)
-assert not ch2
-print(p1)
-`);
+
 
   const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const seedRows = [
@@ -802,15 +778,7 @@ print(p1)
     },
   };
 
-  const switchBody = indexPatched.slice(
-    indexPatched.indexOf('case "code_cache_put":'),
-    indexPatched.lastIndexOf("}"),
-  );
-  const dispatchHost = new Function(
-    "globalThis",
-    "indexedDB",
-    `return async (message) => { switch (message.type) { ${switchBody} } };`,
-  )(hostGlobals, hostGlobals.indexedDB);
+  const dispatchHost = createCodeCacheHostDispatcher(hostGlobals, hostGlobals.indexedDB);
 
   // 1. Trigger hydration -> background precompile compiles top 2 entries ("h-mid", "h-new")
   const posted1 = [];
@@ -1042,17 +1010,7 @@ print(json.dumps({"ch1": ch1, "ch2": ch2, "ch3": ch3, "same12": w1 == w2, "hasOn
 });
 
 test("patch_compiled_index_js prioritizes IDB precompile candidates by hit count then byte size", async () => {
-  const indexPatched = runPython(`
-import importlib.util
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-p1, ch1 = m.patch_compiled_index_js(stub)
-assert ch1
-p2, ch2 = m.patch_compiled_index_js(p1)
-assert not ch2
-print(p1)
-`);
+
 
   const makeSizedWasm = (extraBytes) => {
     const base = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
@@ -1102,15 +1060,7 @@ print(p1)
     },
   };
 
-  const switchBody = indexPatched.slice(
-    indexPatched.indexOf('case "code_cache_put":'),
-    indexPatched.lastIndexOf("}"),
-  );
-  const dispatchHost = new Function(
-    "globalThis",
-    "indexedDB",
-    `return async (message) => { switch (message.type) { ${switchBody} } };`,
-  )(hostGlobals, hostGlobals.indexedDB);
+  const dispatchHost = createCodeCacheHostDispatcher(hostGlobals, hostGlobals.indexedDB);
 
   await dispatchHost({
     type: "code_cache_hydrate_req",
@@ -1142,11 +1092,7 @@ print(p1)
       __fexCodeCacheHostPrecompileMax: 2,
       indexedDB: hostGlobals.indexedDB,
     };
-    const dispatchTie = new Function(
-      "globalThis",
-      "indexedDB",
-      `return async (message) => { switch (message.type) { ${switchBody} } };`,
-    )(tieGlobals, tieGlobals.indexedDB);
+    const dispatchTie = createCodeCacheHostDispatcher(tieGlobals, tieGlobals.indexedDB);
     await dispatchTie({
       type: "code_cache_hydrate_req",
       dbName: "rank-tie-db",
@@ -1253,145 +1199,40 @@ print(json.dumps({
   assert.equal(res.hasMaxTotalBytes512, true);
 });
 
-test("patch_compiled_index_js avoids packedRebuilds on < 4096 deletes and upgrades already-patched index.js idempotently", async () => {
-  const upg = JSON.parse(
-    runPython(`
+test("legacy cache switches migrate to the standalone host module and preserve delete thresholds", async () => {
+  const upgraded = JSON.parse(runPython(`
 import importlib.util, json
 spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-# Simulate an older already-patched index.js with 8192 dirtyThresh / 1024 maxPre / 2048 maxMods / 4096 delete threshold
-p_cur, _ = m.patch_compiled_index_js(stub)
-p_old = (
-    p_cur.replace("rawDirtyThresh : 16384", "rawDirtyThresh : 8192")
-    .replace("Math.floor(rawMaxPre) : 2048", "Math.floor(rawMaxPre) : 1024")
-    .replace("Math.floor(rawMaxMods) : 32768", "Math.floor(rawMaxMods) : 2048")
-    .replace("deletedHashes?.size || 0) >= 8192", "deletedHashes?.size || 0) >= 4096")
-)
-p1, ch1 = m.patch_compiled_index_js(p_old)
+old = '''const message = raw;
+switch (message.type) {
+                        case "code_cache_put": {
+                            globalThis.__fexCodeCacheHostDbs = new Map();
+                        }
+                        case "code_cache_stats": {
+                            break;
+                        }
+                        case "worker_exit": { break; }
+}'''
+p1, ch1 = m.patch_compiled_index_js(old)
 p2, ch2 = m.patch_compiled_index_js(p1)
-print(json.dumps({"ch1": ch1, "ch2": ch2, "same12": p1 == p2, "p1": p1}))
-`),
-  );
-  assert.equal(upg.ch1, true);
-  assert.equal(upg.ch2, false);
-  assert.equal(upg.same12, true);
-  assert.ok(upg.p1.includes("rawDirtyThresh : 16384"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxPre) : 2048"));
-  assert.ok(upg.p1.includes("Math.floor(rawMaxMods) : 32768"));
-  assert.ok(upg.p1.includes("deletedHashes?.size || 0) >= 8192"));
+print(json.dumps({"ch1":ch1, "ch2":ch2, "same":p1 == p2, "oldBodyRemoved":"__fexCodeCacheHostDbs" not in p1, "usesHost":"handleCodeCacheHostMessage(message);" in p1}))
+`));
+  assert.equal(upgraded.ch1, true);
+  assert.equal(upgraded.ch2, false);
+  assert.equal(upgraded.same, true);
+  assert.equal(upgraded.oldBodyRemoved, true);
+  assert.equal(upgraded.usesHost, true);
 
-  // Simulate Wave 291/292 already-patched index.js with packed.count < 32768 -> upgrades idempotently
-  const upg32k = JSON.parse(
-    runPython(`
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-p_cur, _ = m.patch_compiled_index_js(stub)
-p_old = (
-    p_cur.replace("(packed.count < 4096 || packed.dirtyOps >= 4096)", "packed.count < 32768")
-    .replace("(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)", "fastPacked.count < 32768")
-)
-p1, ch1 = m.patch_compiled_index_js(p_old)
-p2, ch2 = m.patch_compiled_index_js(p1)
-print(json.dumps({
-    "ch1": ch1,
-    "ch2": ch2,
-    "same12": p1 == p2,
-    "hasPackedGate": "(packed.count < 4096 || packed.dirtyOps >= 4096)" in p1,
-    "hasFastPackedGate": "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in p1,
-}))
-`),
-  );
-  assert.equal(upg32k.ch1, true);
-  assert.equal(upg32k.ch2, false);
-  assert.equal(upg32k.same12, true);
-  assert.equal(upg32k.hasPackedGate, true);
-  assert.equal(upg32k.hasFastPackedGate, true);
+  const cacheHostSource = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  assert.match(cacheHostSource, /rawDirtyThresh : 16384/);
+  assert.match(cacheHostSource, /Math\.floor\(rawMaxPre\) : 2048/);
+  assert.match(cacheHostSource, /Math\.floor\(rawMaxMods\) : 32768/);
+  assert.match(cacheHostSource, /deletedHashes\?\.size \|\| 0\) >= 8192/);
+  assert.match(cacheHostSource, /packed\.count < 4096/);
+  assert.match(cacheHostSource, /a\.len - b\.len/);
 
-  // Simulate Wave 301-303 already-patched index.js with 12288 precompile/mod caps -> upgrades idempotently to 2048/32768
-  const upg12k = JSON.parse(
-    runPython(`
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-p_cur, _ = m.patch_compiled_index_js(stub)
-p_old = (
-    p_cur.replace("Math.floor(rawMaxPre) : 2048", "Math.floor(rawMaxPre) : 12288")
-    .replace("Math.floor(rawMaxMods) : 32768", "Math.floor(rawMaxMods) : 12288")
-)
-p1, ch1 = m.patch_compiled_index_js(p_old)
-p2, ch2 = m.patch_compiled_index_js(p1)
-print(json.dumps({
-    "ch1": ch1,
-    "ch2": ch2,
-    "same12": p1 == p2,
-    "has2kPre": "Math.floor(rawMaxPre) : 2048" in p1,
-    "has32kMods": "Math.floor(rawMaxMods) : 32768" in p1,
-    "has12k": "12288" in p1,
-}))
-`),
-  );
-  assert.equal(upg12k.ch1, true);
-  assert.equal(upg12k.ch2, false);
-  assert.equal(upg12k.same12, true);
-  assert.equal(upg12k.has2kPre, true);
-  assert.equal(upg12k.has32kMods, true);
-  assert.equal(upg12k.has12k, false);
-
-  // Simulate older already-patched index.js with b.len - a.len -> upgrades idempotently to a.len - b.len
-  const upgPreRank = JSON.parse(
-    runPython(`
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-p_cur, _ = m.patch_compiled_index_js(stub)
-p_old = p_cur.replace("if (a.len !== b.len) return a.len - b.len;", "if (b.len !== a.len) return b.len - a.len;")
-p1, ch1 = m.patch_compiled_index_js(p_old)
-p2, ch2 = m.patch_compiled_index_js(p1)
-print(json.dumps({
-    "ch1": ch1,
-    "ch2": ch2,
-    "same12": p1 == p2,
-    "hasSmallerCold": "a.len - b.len" in p1,
-    "skipsWarmPrecompile": "existingModMap.size >= 1024" in p1,
-}))
-`),
-  );
-  assert.equal(upgPreRank.ch1, true);
-  assert.equal(upgPreRank.ch2, false);
-  assert.equal(upgPreRank.same12, true);
-  assert.equal(upgPreRank.hasSmallerCold, true);
-  assert.equal(upgPreRank.skipsWarmPrecompile, true);
-
-  // Simulate Wave 308 already-patched index.js without prevPacked.sharedBuffer = null -> upgrades idempotently
-  const upgPrevPacked = JSON.parse(
-    runPython(`
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-p_cur, _ = m.patch_compiled_index_js(stub)
-p_old = p_cur.replace("prevPacked.sharedBuffer = null;", "prevPacked.forceRebuild = false;")
-p1, ch1 = m.patch_compiled_index_js(p_old)
-p2, ch2 = m.patch_compiled_index_js(p1)
-print(json.dumps({
-    "ch1": ch1,
-    "ch2": ch2,
-    "same12": p1 == p2,
-    "hasRelease": "prevPacked.sharedBuffer = null;" in p1,
-}))
-`),
-  );
-  assert.equal(upgPrevPacked.ch1, true);
-  assert.equal(upgPrevPacked.ch2, false);
-  assert.equal(upgPrevPacked.same12, true);
-  assert.equal(upgPrevPacked.hasRelease, true);
-
-  // Verify < 4096 deletes do NOT set forceRebuild or trigger packedRebuilds
+  // Verify < 4096 deletes do NOT set forceRebuild or trigger packedRebuilds.
   const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const seedRows = [
     { hash: "k-1", abiKey: "abi1", bytes: wasmBytes },
@@ -1422,14 +1263,8 @@ print(json.dumps({
       },
     },
   };
-  const switchBody = upg.p1.slice(upg.p1.indexOf('case "code_cache_put":'), upg.p1.lastIndexOf("}"));
-  const dispatchHost = new Function(
-    "globalThis",
-    "indexedDB",
-    `return async (message) => { switch (message.type) { ${switchBody} } };`,
-  )(hostGlobals, hostGlobals.indexedDB);
+  const dispatchHost = createCodeCacheHostDispatcher(hostGlobals, hostGlobals.indexedDB);
 
-  // 1. Hydrate once to build packed SAB
   await dispatchHost({
     type: "code_cache_hydrate_req",
     dbName: "del-db",
@@ -1441,7 +1276,6 @@ print(json.dumps({
   const packedEntry = hostGlobals.__fexCodeCacheHostPacked.get("del-db");
   assert.equal(packedEntry.forceRebuild, false);
 
-  // 2. Delete 10 entries (< 4096) -> forceRebuild must remain false and second hydrate must not rebuild
   await dispatchHost({
     type: "code_cache_put",
     batch: {
@@ -1703,77 +1537,23 @@ test("fex-browser-runner.html cleans up host code cache, presenter, compositor, 
   assert.match(html, /globalThis\.__fexCleanupRoundResources\?\.\(\{ final: true \}\);/);
 });
 
-test("patch_compiled_index_js clears ranked precompile array on abort/completion and drops baseRows/effectiveBase after respond", () => {
-  const res = JSON.parse(
-    runPython(`
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = '''switch (message.type) {
-                        case "worker_exit": {
-                            break;
-                        }
-}'''
-i1, ch1 = m.patch_compiled_index_js(stub)
-i2, ch2 = m.patch_compiled_index_js(i1)
-print(json.dumps({
-    "ch1": ch1,
-    "ch2": ch2,
-    "same12": i1 == i2,
-    "rankedClears": i1.count("ranked.length = 0;"),
-    "dropsBaseRows": "baseRows = null;" in i1 and "effectiveBase = null;" in i1,
-}))
-`),
-  );
-  assert.equal(res.ch1, true);
-  assert.equal(res.ch2, false);
-  assert.equal(res.same12, true);
-  assert.equal(res.rankedClears, 2);
-  assert.equal(res.dropsBaseRows, true);
+test("CodeCacheHost clears ranked precompile arrays and releases hydrated rows after respond", () => {
+  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  assert.equal((source.match(/ranked\.length = 0;/g) || []).length, 2);
+  assert.match(source, /baseRows = null;/);
+  assert.match(source, /effectiveBase = null;/);
 });
 
-test("patch_compiled_index_js clears compactSentinel on batch.clear and attaches compiledModules in queued respond", () => {
-  const res = JSON.parse(
-    runPython(`
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = '''switch (message.type) {
-                        case "worker_exit": {
-                            break;
-                        }
-}'''
-i1, _ = m.patch_compiled_index_js(stub)
-print(json.dumps({
-    "clearsHydratePromise": 'globalThis.__fexCodeCacheHostHydratePromises?.delete(dbName);' in i1,
-    "clearsCompiledModules": 'globalThis.__fexCodeCacheHostCompiledModules?.delete(dbName);' in i1,
-    "compiledSharesCount": i1.count('hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;'),
-}))
-`),
-  );
-  assert.equal(res.clearsHydratePromise, true);
-  assert.equal(res.clearsCompiledModules, true);
-  assert.equal(res.compiledSharesCount, 3);
+test("CodeCacheHost clears compactSentinel and returns compiled module shares", () => {
+  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  assert.match(source, /host\.__fexCodeCacheHostHydratePromises\?\.delete\(dbName\)/);
+  assert.match(source, /host\.__fexCodeCacheHostCompiledModules\?\.delete\(dbName\)/);
+  assert.match(source, /hStats\.compiledModuleShares = \(hStats\.compiledModuleShares \|\| 0\) \+ 1/);
 });
 
-test("patch_compiled_index_js __fexCloseHostCodeCache nudges GC after clearing host caches", () => {
-  const res = JSON.parse(
-    runPython(`
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = '''switch (message.type) {
-                        case "worker_exit": {
-                            break;
-                        }
-}'''
-i1, _ = m.patch_compiled_index_js(stub)
-print(json.dumps({
-    "nudgeCount": i1.count("new ArrayBuffer(64 * 1024 * 1024).transfer(0);"),
-}))
-`),
-  );
-  assert.equal(res.nudgeCount, 2);
+test("CodeCacheHost nudges GC after clearing host caches", () => {
+  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  assert.equal((source.match(/new ArrayBuffer\(64 \* 1024 \* 1024\)\.transfer\(0\);/g) || []).length, 2);
 });
 
 test("fex-browser-runner.html forwards msg.stats (including hydrateDebug) in codeCacheStats snapshots", () => {
@@ -1949,30 +1729,10 @@ print(json.dumps({
   assert.equal(res.instanceCount, 2);
 });
 
-test("patch_compiled_index_js rebuilds packed SAB from existing packed + mirrorEntry when compactSentinel is active", () => {
-  const res = JSON.parse(
-    runPython(`
-import importlib.util, json
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = '''                        case "worker_exit": {
-                            break;
-                        }
-'''
-i1, ch1 = m.patch_compiled_index_js(stub)
-i2, ch2 = m.patch_compiled_index_js(i1)
-print(json.dumps({
-    "ch1": ch1,
-    "ch2": ch2,
-    "same": i1 == i2,
-    "hasMergedPack": "hasRows || packed?.sharedBuffer" in i1 and "mergedMap.set(mh, mr)" in i1,
-}))
-`),
-  );
-  assert.equal(res.ch1, true);
-  assert.equal(res.ch2, false);
-  assert.equal(res.same, true);
-  assert.equal(res.hasMergedPack, true);
+test("CodeCacheHost rebuilds packed SAB from existing packed state and mirror rows", () => {
+  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  assert.match(source, /hasRows \|\| packed\?\.sharedBuffer/);
+  assert.match(source, /mergedMap\.set\(mh, mr\)/);
 });
 
 test("patch_compiled_worker_js injects (info) and rehydrate/knownCount into supportsCompiledModules worker.js idempotently", () => {
@@ -2164,12 +1924,19 @@ w_cur, _ = m.patch_compiled_worker_js(
     '                    maxArenas: 4,\\n'
     '                });\\n'
 )
-i_cur, _ = m.patch_compiled_index_js(
-    'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }\\n'
-)
+i_stale = """const message = raw;
+switch (message.type) {
+                        case "code_cache_put": {
+                            globalThis.__fexCodeCacheHostDbs = new Map();
+                        }
+                        case "code_cache_stats": {
+                            break;
+                        }
+                        case "worker_exit": { break; }
+}"""
 print(json.dumps({
     "workerStale": w_cur.replace("maxEntries: 65536,", "maxEntries: 40960,").replace("maxTotalBytes: 512 * 1024 * 1024,", "maxTotalBytes: 320 * 1024 * 1024,"),
-    "indexStale": i_cur.replace("seen.size < 65536", "seen.size < 40960").replace("512 * 1024 * 1024", "320 * 1024 * 1024").replace("merged.length < 65536", "merged.length < 40960"),
+    "indexStale": i_stale,
 }))
 `),
     );
@@ -2214,14 +1981,7 @@ print(json.dumps({
 });
 
 test("patch_compiled_index_js handles >= 25000 entries cleanly with 1 packedRebuild and fast-path sharedHits", async () => {
-  const fnBody = runPython(`
-import importlib.util
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-patched, _ = m.patch_compiled_index_js(stub)
-print(patched)
-`);
+
 
   const g = {
     __fexCodeCacheHostHydratePromises: new Map(),
@@ -2230,11 +1990,7 @@ print(patched)
     __fexCodeCacheHostPacked: new Map(),
   };
 
-  const dispatch = new Function(
-    "globalThis",
-    "indexedDB",
-    "return async (message) => { " + fnBody + " };",
-  )(g, { open: () => ({}) });
+  const dispatch = createCodeCacheHostDispatcher(g, { open: () => ({}) });
 
   const sampleBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const rows = Array.from({ length: 26000 }, (_, i) => ({
@@ -2349,14 +2105,7 @@ print(patched)
 });
 
 test("patch_compiled_index_js avoids cold-boot packedRebuilds when mirrorEntry.rows.size < 256", async () => {
-  const indexPatched = runPython(`
-import importlib.util
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-p1, _ = m.patch_compiled_index_js(stub)
-print(p1)
-`);
+
   const sampleBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const g = {
     indexedDB: {
@@ -2384,15 +2133,7 @@ print(p1)
       },
     },
   };
-  const switchBody = indexPatched.slice(
-    indexPatched.indexOf('case "code_cache_put":'),
-    indexPatched.lastIndexOf("}"),
-  );
-  const dispatch = new Function(
-    "globalThis",
-    "indexedDB",
-    `return async (message) => { switch (message.type) { ${switchBody} } };`,
-  )(g, g.indexedDB);
+  const dispatch = createCodeCacheHostDispatcher(g, g.indexedDB);
 
   // Initial empty IDB hydration -> packed.count === 0, packedRebuilds === 1
   const posted1 = [];
@@ -2506,22 +2247,15 @@ test("build-private-code-arena-runtime.py clears gpuServiceWorker.onmessage and 
   assert.match(buildSrc, /void mainWgslCache\.close\(\)\.catch\(\(\) => \{\}\);/);
 });
 
-test("patch_compiled_index_js caches modMap.__cachedEntries across hydrate requests and invalidates on module share", async () => {
-  const buildSrc = fs.readFileSync(BUILD_SCRIPT, "utf8");
-  assert.match(buildSrc, /modMap\.__cachedEntries \?\? \(modMap\.__cachedEntries = Array\.from\(modMap\.entries\(\)\)\)/);
-  assert.match(buildSrc, /modMap\.__cachedEntries = null;/);
-  assert.match(buildSrc, /60 \* 1024 \* 1024/);
+test("CodeCacheHost caches modMap.__cachedEntries across hydrate requests and invalidates on module share", () => {
+  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  assert.match(source, /modMap\.__cachedEntries \?\? \(modMap\.__cachedEntries = Array\.from\(modMap\.entries\(\)\)\)/);
+  assert.match(source, /modMap\.__cachedEntries = null;/);
+  assert.match(source, /60 \* 1024 \* 1024/);
 });
 
 test("patch_compiled_index_js appends in-place via SharedArrayBuffer.grow and falls back on overwrite or maxByteLength overflow", async () => {
-  const fnBody = runPython(`
-import importlib.util
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-patched, _ = m.patch_compiled_index_js(stub)
-print(patched)
-`);
+
 
   const g = {
     __fexCodeCacheHostHydratePromises: new Map(),
@@ -2532,11 +2266,7 @@ print(patched)
     __fexCodeCacheHostPackedMaxBytes: 4096,
   };
 
-  const dispatch = new Function(
-    "globalThis",
-    "indexedDB",
-    "return async (message) => { " + fnBody + " };",
-  )(g, { open: () => ({}) });
+  const dispatch = createCodeCacheHostDispatcher(g, { open: () => ({}) });
 
   const wasm0 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const wasm1 = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x01]);
@@ -2629,14 +2359,7 @@ print(patched)
 });
 
 test("patch_compiled_index_js cold-start default 512MiB maxByteLength grows in-place across appends and skips identical-abiKey duplicates", async () => {
-  const fnBody = runPython(`
-import importlib.util
-spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-stub = 'switch (message.type) {\\n                        case "code_cache_stats": {\\n                            break;\\n                        }\\n                    }'
-patched, _ = m.patch_compiled_index_js(stub)
-print(patched)
-`);
+
 
   const g = {
     __fexCodeCacheHostHydratePromises: new Map(),
@@ -2646,11 +2369,7 @@ print(patched)
     __fexCodeCacheHostPackedDirtyThreshold: 1,
   };
 
-  const dispatch = new Function(
-    "globalThis",
-    "indexedDB",
-    "return async (message) => { " + fnBody + " };",
-  )(g, { open: () => ({}) });
+  const dispatch = createCodeCacheHostDispatcher(g, { open: () => ({}) });
 
   const makeWasm = (tag) => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, tag]);
   // Cold start with just 1 small row and NO __fexCodeCacheHostPackedMaxBytes override
