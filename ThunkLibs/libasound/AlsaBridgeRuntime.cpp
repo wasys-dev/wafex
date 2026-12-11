@@ -28,7 +28,7 @@ bool AlsaDebugEnabled() noexcept {
 
 void LogAlsaDebug(const char* fmt, ...) noexcept {
   if (!AlsaDebugEnabled()) return;
-  char buf[512];
+  char buf[768];
   va_list ap;
   va_start(ap, fmt);
   const int n = std::vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -178,6 +178,19 @@ int32_t fex_audio_stream_close(int32_t handle) {
 } // extern "C"
 #endif
 
+struct DurationStats {
+  uint64_t samples = 0;
+  uint64_t over_20ms = 0;
+  uint64_t over_100ms = 0;
+  uint64_t max_ns = 0;
+};
+
+struct WriteiTimingStats {
+  DurationStats gap;
+  DurationStats runtime_writei;
+  DurationStats notify;
+};
+
 struct _snd_pcm {
   std::string name;
   snd_pcm_stream_t stream = SND_PCM_STREAM_PLAYBACK;
@@ -211,6 +224,10 @@ struct _snd_pcm {
   uint64_t stat_writei_last_ns = 0;
   uint64_t stat_writei_max_gap_ns = 0;
   uint64_t stat_last_log_ns = 0;
+  std::mutex stat_writei_timing_mutex;
+  WriteiTimingStats stat_writei_timing{};
+  uint32_t stat_writei_active_calls = 0;
+  uint64_t stat_writei_last_return_ns = 0;
   std::mutex io_mutex;
 };
 
@@ -228,6 +245,117 @@ uint64_t MonotonicNowNs() noexcept {
   return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
 }
 
+constexpr uint64_t WriteiSlowThresholdNs = 20'000'000ull;
+constexpr uint64_t WriteiVerySlowThresholdNs = 100'000'000ull;
+
+void RecordTimingDuration(uint64_t duration_ns, DurationStats& stats) noexcept {
+  ++stats.samples;
+  stats.max_ns = std::max(stats.max_ns, duration_ns);
+  if (duration_ns > WriteiSlowThresholdNs) ++stats.over_20ms;
+  if (duration_ns > WriteiVerySlowThresholdNs) ++stats.over_100ms;
+}
+
+void ResetWriteiTimingBaselineLocked(snd_pcm_t* pcm) noexcept {
+  if (!pcm) return;
+  std::lock_guard<std::mutex> lock(pcm->stat_writei_timing_mutex);
+  pcm->stat_writei_last_return_ns = 0;
+}
+
+WriteiTimingStats TakeWriteiTimingStats(snd_pcm_t* pcm) noexcept {
+  std::lock_guard<std::mutex> lock(pcm->stat_writei_timing_mutex);
+  const WriteiTimingStats snapshot = pcm->stat_writei_timing;
+  pcm->stat_writei_timing = {};
+  return snapshot;
+}
+
+void EmitWriteiDebugStatsLocked(snd_pcm_t* pcm, uint64_t now_ns,
+                                snd_pcm_uframes_t avail, uint64_t delay) noexcept {
+  const WriteiTimingStats timing = TakeWriteiTimingStats(pcm);
+  LogAlsaDebug("[fex-alsa-stat] avail_calls=%llu writei_calls=%llu writei_frames=%llu partial=%llu notify_skips=%llu waits=%llu max_gap_us=%llu runtime_gap_n=%llu runtime_gap_us=%llu runtime_gap20=%llu runtime_gap100=%llu runtime_call_n=%llu runtime_call_us=%llu runtime_call20=%llu runtime_call100=%llu notify_n=%llu notify_us=%llu notify20=%llu notify100=%llu rate=%u ch=%u buf=%lu per=%lu avail=%lu delay=%llu state=%d\n",
+               static_cast<unsigned long long>(pcm->stat_avail_calls),
+               static_cast<unsigned long long>(pcm->stat_writei_calls),
+               static_cast<unsigned long long>(pcm->stat_writei_frames),
+               static_cast<unsigned long long>(pcm->stat_writei_partial_calls),
+               static_cast<unsigned long long>(pcm->stat_writei_notify_skips),
+               static_cast<unsigned long long>(pcm->stat_writei_waits),
+               static_cast<unsigned long long>(pcm->stat_writei_max_gap_ns / 1000ull),
+               static_cast<unsigned long long>(timing.gap.samples),
+               static_cast<unsigned long long>(timing.gap.max_ns / 1000ull),
+               static_cast<unsigned long long>(timing.gap.over_20ms),
+               static_cast<unsigned long long>(timing.gap.over_100ms),
+               static_cast<unsigned long long>(timing.runtime_writei.samples),
+               static_cast<unsigned long long>(timing.runtime_writei.max_ns / 1000ull),
+               static_cast<unsigned long long>(timing.runtime_writei.over_20ms),
+               static_cast<unsigned long long>(timing.runtime_writei.over_100ms),
+               static_cast<unsigned long long>(timing.notify.samples),
+               static_cast<unsigned long long>(timing.notify.max_ns / 1000ull),
+               static_cast<unsigned long long>(timing.notify.over_20ms),
+               static_cast<unsigned long long>(timing.notify.over_100ms),
+               pcm->rate, pcm->channels,
+               static_cast<unsigned long>(pcm->buffer_size),
+               static_cast<unsigned long>(pcm->period_size),
+               static_cast<unsigned long>(avail),
+               static_cast<unsigned long long>(delay),
+               static_cast<int>(pcm->state));
+  pcm->stat_avail_calls = 0;
+  pcm->stat_writei_calls = 0;
+  pcm->stat_writei_frames = 0;
+  pcm->stat_writei_partial_calls = 0;
+  pcm->stat_writei_notify_skips = 0;
+  pcm->stat_writei_waits = 0;
+  pcm->stat_writei_max_gap_ns = 0;
+  pcm->stat_last_log_ns = now_ns;
+}
+
+class WriteiTimingScope {
+public:
+  WriteiTimingScope(snd_pcm_t* pcm, bool enabled) noexcept
+    : pcm{enabled ? pcm : nullptr} {
+    if (!this->pcm) return;
+    start_ns = MonotonicNowNs();
+    if (start_ns == 0) {
+      this->pcm = nullptr;
+      return;
+    }
+
+    std::lock_guard<std::mutex> lock(this->pcm->stat_writei_timing_mutex);
+    if (this->pcm->stat_writei_active_calls == 0 &&
+        this->pcm->stat_writei_last_return_ns != 0 &&
+        start_ns > this->pcm->stat_writei_last_return_ns) {
+      const uint64_t gap_ns = start_ns - this->pcm->stat_writei_last_return_ns;
+      RecordTimingDuration(gap_ns, this->pcm->stat_writei_timing.gap);
+    }
+    ++this->pcm->stat_writei_active_calls;
+  }
+
+  ~WriteiTimingScope() {
+    if (!pcm) return;
+    const uint64_t end_ns = MonotonicNowNs();
+    std::lock_guard<std::mutex> lock(pcm->stat_writei_timing_mutex);
+    if (end_ns >= start_ns && end_ns != 0) {
+      RecordTimingDuration(end_ns - start_ns, pcm->stat_writei_timing.runtime_writei);
+      pcm->stat_writei_last_return_ns =
+          std::max(pcm->stat_writei_last_return_ns, end_ns);
+    }
+    if (pcm->stat_writei_active_calls != 0) {
+      // The next entry uses this timestamp only when the active count is zero.
+      --pcm->stat_writei_active_calls;
+    }
+  }
+
+  WriteiTimingScope(const WriteiTimingScope&) = delete;
+  WriteiTimingScope& operator=(const WriteiTimingScope&) = delete;
+
+private:
+  snd_pcm_t* pcm = nullptr;
+  uint64_t start_ns = 0;
+};
+
+void RecordWriteiNotifyDuration(snd_pcm_t* pcm, uint64_t duration_ns) noexcept {
+  std::lock_guard<std::mutex> lock(pcm->stat_writei_timing_mutex);
+  RecordTimingDuration(duration_ns, pcm->stat_writei_timing.notify);
+}
+
 void ResetVirtualClockLocked(snd_pcm_t* pcm) noexcept {
   if (!pcm) return;
   pcm->written_frames = 0;
@@ -235,6 +363,9 @@ void ResetVirtualClockLocked(snd_pcm_t* pcm) noexcept {
   pcm->clock_anchor_ns = 0;
   pcm->clock_running = false;
   pcm->stat_writei_last_ns = 0;
+  if (AlsaDebugEnabled()) {
+    ResetWriteiTimingBaselineLocked(pcm);
+  }
 }
 
 void AdvanceVirtualClockLocked(snd_pcm_t* pcm) noexcept {
@@ -400,6 +531,21 @@ int32_t NotifyPcmStream(snd_pcm_t* pcm, std::unique_lock<std::mutex>& io_lock,
     io_lock.unlock();
   }
   return notify_rc;
+}
+
+int32_t NotifyPcmStreamFromWritei(snd_pcm_t* pcm, std::unique_lock<std::mutex>& io_lock,
+                                  int32_t& notify_handle, uint32_t bytes_written) {
+  if (!AlsaDebugEnabled()) {
+    return NotifyPcmStream(pcm, io_lock, notify_handle, bytes_written);
+  }
+
+  const uint64_t start_ns = MonotonicNowNs();
+  const int32_t rc = NotifyPcmStream(pcm, io_lock, notify_handle, bytes_written);
+  const uint64_t end_ns = MonotonicNowNs();
+  if (start_ns != 0 && end_ns >= start_ns) {
+    RecordWriteiNotifyDuration(pcm, end_ns - start_ns);
+  }
+  return rc;
 }
 
 // Called with io_lock held; returns with it held. The sleep is period-based,
@@ -632,6 +778,9 @@ int snd_pcm_pause(snd_pcm_t* pcm, int enable) {
   }
   // Exclude explicit pause duration from the optional producer-gap sample.
   pcm->stat_writei_last_ns = 0;
+  if (AlsaDebugEnabled()) {
+    ResetWriteiTimingBaselineLocked(pcm);
+  }
   return 0;
 }
 
@@ -1106,6 +1255,7 @@ int snd_ctl_pcm_info(snd_ctl_t* ctl, snd_pcm_info_t* info) {
 snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_uframes_t size) {
   if (!pcm || !buffer) return -EINVAL;
   if (size == 0) return 0;
+  WriteiTimingScope writei_timing{pcm, AlsaDebugEnabled()};
   std::unique_lock<std::mutex> io_lock(pcm->io_mutex);
   if (!EnsurePcmStreamOpen(pcm)) return -EIO;
   auto* hdr = reinterpret_cast<FexAudioRingHeader*>(pcm->ring_storage.get());
@@ -1125,7 +1275,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
       notify_handle = pcm->stream_handle;
       io_lock.unlock();
       // This is a consumer kick, not another write: bytes_written is an increment.
-      const int32_t notify_rc = NotifyPcmStream(pcm, io_lock, notify_handle, 0);
+      const int32_t notify_rc = NotifyPcmStreamFromWritei(pcm, io_lock, notify_handle, 0);
       if (notify_rc < 0) return notify_rc;
       pending_notified = true;
       io_lock.lock();
@@ -1208,28 +1358,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
     } else if (now_ns > pcm->stat_last_log_ns && (now_ns - pcm->stat_last_log_ns) >= 10000000000ull) {
       const snd_pcm_uframes_t cur_avail = AvailFramesLocked(pcm);
       const uint64_t cur_delay = QueuedFramesLocked(pcm);
-      LogAlsaDebug("[fex-alsa-stat] avail_calls=%llu writei_calls=%llu writei_frames=%llu partial=%llu notify_skips=%llu waits=%llu max_gap_us=%llu rate=%u ch=%u buf=%lu per=%lu avail=%lu delay=%lld state=%d\n",
-                   static_cast<unsigned long long>(pcm->stat_avail_calls),
-                   static_cast<unsigned long long>(pcm->stat_writei_calls),
-                   static_cast<unsigned long long>(pcm->stat_writei_frames),
-                   static_cast<unsigned long long>(pcm->stat_writei_partial_calls),
-                   static_cast<unsigned long long>(pcm->stat_writei_notify_skips),
-                   static_cast<unsigned long long>(pcm->stat_writei_waits),
-                   static_cast<unsigned long long>(pcm->stat_writei_max_gap_ns / 1000ull),
-                   pcm->rate, pcm->channels,
-                   static_cast<unsigned long>(pcm->buffer_size),
-                   static_cast<unsigned long>(pcm->period_size),
-                   static_cast<unsigned long>(cur_avail),
-                   static_cast<long long>(cur_delay),
-                   static_cast<int>(pcm->state));
-      pcm->stat_avail_calls = 0;
-      pcm->stat_writei_calls = 0;
-      pcm->stat_writei_frames = 0;
-      pcm->stat_writei_partial_calls = 0;
-      pcm->stat_writei_notify_skips = 0;
-      pcm->stat_writei_waits = 0;
-      pcm->stat_writei_max_gap_ns = 0;
-      pcm->stat_last_log_ns = now_ns;
+      EmitWriteiDebugStatsLocked(pcm, now_ns, cur_avail, cur_delay);
     }
   }
   bool should_log = false;
@@ -1244,7 +1373,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t* pcm, const void* buffer, snd_pcm_ufr
 
   int32_t notify_rc = 0;
   if (need_notify) {
-    notify_rc = NotifyPcmStream(pcm, io_lock, notify_handle, total_bytes);
+    notify_rc = NotifyPcmStreamFromWritei(pcm, io_lock, notify_handle, total_bytes);
   }
   if (should_log) {
     LogAlsaDebug("[fex-alsa] snd_pcm_writei #%u pcm=%p stream_handle=%d frames=%lu bytes=%u notify_rc=%d\n",
@@ -1265,28 +1394,7 @@ snd_pcm_sframes_t snd_pcm_avail(snd_pcm_t* pcm) {
       pcm->stat_last_log_ns = now_ns;
     } else if (now_ns > pcm->stat_last_log_ns && (now_ns - pcm->stat_last_log_ns) >= 10000000000ull) {
       const uint64_t cur_delay = QueuedFramesLocked(pcm);
-      LogAlsaDebug("[fex-alsa-stat] avail_calls=%llu writei_calls=%llu writei_frames=%llu partial=%llu notify_skips=%llu waits=%llu max_gap_us=%llu rate=%u ch=%u buf=%lu per=%lu avail=%lu delay=%lld state=%d\n",
-                   static_cast<unsigned long long>(pcm->stat_avail_calls),
-                   static_cast<unsigned long long>(pcm->stat_writei_calls),
-                   static_cast<unsigned long long>(pcm->stat_writei_frames),
-                   static_cast<unsigned long long>(pcm->stat_writei_partial_calls),
-                   static_cast<unsigned long long>(pcm->stat_writei_notify_skips),
-                   static_cast<unsigned long long>(pcm->stat_writei_waits),
-                   static_cast<unsigned long long>(pcm->stat_writei_max_gap_ns / 1000ull),
-                   pcm->rate, pcm->channels,
-                   static_cast<unsigned long>(pcm->buffer_size),
-                   static_cast<unsigned long>(pcm->period_size),
-                   static_cast<unsigned long>(avail_frames),
-                   static_cast<long long>(cur_delay),
-                   static_cast<int>(pcm->state));
-      pcm->stat_avail_calls = 0;
-      pcm->stat_writei_calls = 0;
-      pcm->stat_writei_frames = 0;
-      pcm->stat_writei_partial_calls = 0;
-      pcm->stat_writei_notify_skips = 0;
-      pcm->stat_writei_waits = 0;
-      pcm->stat_writei_max_gap_ns = 0;
-      pcm->stat_last_log_ns = now_ns;
+      EmitWriteiDebugStatsLocked(pcm, now_ns, avail_frames, cur_delay);
     }
   }
   if (pcm->debug_avail_logs < 5u && pcm->ring_storage) {
