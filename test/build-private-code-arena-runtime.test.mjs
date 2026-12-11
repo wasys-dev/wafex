@@ -208,6 +208,12 @@ test("private CodeCacheHost routes provider cache messages, transferred ports, a
   assert.equal(await dispatch(statsMessage), true);
   assert.deepEqual(stats, [{ message: statsMessage, round: 2 }]);
   assert.equal(indexedDBReads, 2);
+  const modules = host.__fexCodeCacheHostCompiledModules.get("adapter-test");
+  host.__fexCloseHostCodeCache();
+  assert.equal(modules.size, 0);
+  assert.equal(modules.__hits.size, 0);
+  assert.equal(host.__fexCodeCacheHostCompiledModules.size, 0);
+  assert.equal(indexedDBReads, 2);
 });
 
 test("patch_compiled_index_js growable SAB packing, compiledModules LRU sharing, and structured-clone fallback", async () => {
@@ -1551,9 +1557,19 @@ test("CodeCacheHost clears compactSentinel and returns compiled module shares", 
   assert.match(source, /hStats\.compiledModuleShares = \(hStats\.compiledModuleShares \|\| 0\) \+ 1/);
 });
 
-test("CodeCacheHost nudges GC after clearing host caches", () => {
-  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
-  assert.equal((source.match(/new ArrayBuffer\(64 \* 1024 \* 1024\)\.transfer\(0\);/g) || []).length, 2);
+test("CodeCacheHost closes databases before nudging GC on supported engines", (t) => {
+  const events = [];
+  const host = { __fexCodeCacheHostDbs: new Map([["db", { db: { close() { events.push("close"); } } }]]) };
+  const supportsTransfer = typeof ArrayBuffer.prototype.transfer === "function";
+  if (supportsTransfer) {
+    t.mock.method(ArrayBuffer.prototype, "transfer", function (size) {
+      events.push([this.byteLength, size]);
+    });
+  }
+  createCodeCacheHostDispatcher(host)({ type: "code_cache_module_share", modules: [] });
+  host.__fexCloseHostCodeCache();
+  assert.equal(host.__fexCodeCacheHostDbs.size, 0);
+  assert.deepEqual(events, supportsTransfer ? ["close", [64 * 1024 * 1024, 0]] : ["close"]);
 });
 
 test("fex-browser-runner.html forwards msg.stats (including hydrateDebug) in codeCacheStats snapshots", () => {

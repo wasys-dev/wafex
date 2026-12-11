@@ -1,4 +1,62 @@
 // SPDX-License-Identifier: MIT
+function ensureHostCacheCleanup(host) {
+  if (host.__fexCloseHostCodeCache) return;
+  host.__fexCloseHostCodeCache = () => {
+    host.__fexCodeCacheHostPrecompileGen = (host.__fexCodeCacheHostPrecompileGen || 0) + 1;
+    host.__fexCodeCacheHostSeen?.clear();
+    if (host.__fexCodeCacheHostMirror) {
+      for (const mEntry of host.__fexCodeCacheHostMirror.values()) {
+        mEntry?.rows?.clear();
+        if (mEntry) mEntry.totalBytes = 0;
+      }
+      host.__fexCodeCacheHostMirror.clear();
+    }
+    if (host.__fexCodeCacheHostPacked) {
+      for (const pEntry of host.__fexCodeCacheHostPacked.values()) {
+        if (pEntry) {
+          pEntry.sharedBuffer = null;
+          pEntry.deltaHashes?.clear();
+          pEntry.deletedHashes?.clear();
+          pEntry.packedHashes?.clear();
+        }
+      }
+      host.__fexCodeCacheHostPacked.clear();
+    }
+    if (host.__fexCodeCacheHostCompiledModules) {
+      for (const modMap of host.__fexCodeCacheHostCompiledModules.values()) {
+        if (modMap) modMap.__cachedEntries = null;
+        modMap?.__hits?.clear();
+        modMap?.clear();
+      }
+      host.__fexCodeCacheHostCompiledModules.clear();
+    }
+    host.__fexCodeCacheHostHydratePromises?.clear();
+    const hTimers = host.__fexCodeCacheHostHydrateTimers;
+    if (hTimers) {
+      for (const t of hTimers.values()) {
+        clearTimeout(t);
+      }
+      hTimers.clear();
+    }
+    const dbs = host.__fexCodeCacheHostDbs;
+    if (!dbs)
+      return;
+    for (const entry of dbs.values()) {
+      try {
+        entry.db?.close?.();
+      }
+      catch { }
+    }
+    dbs.clear();
+    if (typeof ArrayBuffer === "function" && typeof ArrayBuffer.prototype.transfer === "function") {
+      try {
+        new ArrayBuffer(64 * 1024 * 1024).transfer(0);
+      }
+      catch { }
+    }
+  };
+}
+
 export function handleCodeCacheHostMessage(message, context = {}) {
   const host = context.host ?? globalThis;
   const getIndexedDB = () => {
@@ -23,62 +81,7 @@ export function handleCodeCacheHostMessage(message, context = {}) {
             if (!host.__fexCodeCacheHostMirror) {
                 host.__fexCodeCacheHostMirror = new Map();
             }
-            if (!host.__fexCloseHostCodeCache) {
-                host.__fexCloseHostCodeCache = () => {
-                    host.__fexCodeCacheHostPrecompileGen = (host.__fexCodeCacheHostPrecompileGen || 0) + 1;
-                    host.__fexCodeCacheHostSeen?.clear();
-                    if (host.__fexCodeCacheHostMirror) {
-                        for (const mEntry of host.__fexCodeCacheHostMirror.values()) {
-                            mEntry?.rows?.clear();
-                            if (mEntry) mEntry.totalBytes = 0;
-                        }
-                        host.__fexCodeCacheHostMirror.clear();
-                    }
-                    if (host.__fexCodeCacheHostPacked) {
-                        for (const pEntry of host.__fexCodeCacheHostPacked.values()) {
-                            if (pEntry) {
-                                pEntry.sharedBuffer = null;
-                                pEntry.deltaHashes?.clear();
-                                pEntry.deletedHashes?.clear();
-                                pEntry.packedHashes?.clear();
-                            }
-                        }
-                        host.__fexCodeCacheHostPacked.clear();
-                    }
-                    if (host.__fexCodeCacheHostCompiledModules) {
-                        for (const modMap of host.__fexCodeCacheHostCompiledModules.values()) {
-                            if (modMap) modMap.__cachedEntries = null;
-                            modMap?.__hits?.clear();
-                            modMap?.clear();
-                        }
-                        host.__fexCodeCacheHostCompiledModules.clear();
-                    }
-                    host.__fexCodeCacheHostHydratePromises?.clear();
-                    const hTimers = host.__fexCodeCacheHostHydrateTimers;
-                    if (hTimers) {
-                        for (const t of hTimers.values()) {
-                            clearTimeout(t);
-                        }
-                        hTimers.clear();
-                    }
-                    const dbs = host.__fexCodeCacheHostDbs;
-                    if (!dbs)
-                        return;
-                    for (const entry of dbs.values()) {
-                        try {
-                            entry.db?.close?.();
-                        }
-                        catch { }
-                    }
-                    dbs.clear();
-                    if (typeof ArrayBuffer === "function" && typeof ArrayBuffer.prototype.transfer === "function") {
-                        try {
-                            new ArrayBuffer(64 * 1024 * 1024).transfer(0);
-                        }
-                        catch { }
-                    }
-                };
-            }
+            ensureHostCacheCleanup(host);
             const dbName = batch.dbName || "fex-wasm-code-cache";
             const seen = host.__fexCodeCacheHostSeen;
             const mirrorMap = host.__fexCodeCacheHostMirror;
@@ -686,62 +689,7 @@ export function handleCodeCacheHostMessage(message, context = {}) {
             }
             const hStats = host.__fexCodeCacheHostHydrateStats;
             hStats.requests += 1;
-            if (!host.__fexCloseHostCodeCache) {
-                host.__fexCloseHostCodeCache = () => {
-                    host.__fexCodeCacheHostPrecompileGen = (host.__fexCodeCacheHostPrecompileGen || 0) + 1;
-                    host.__fexCodeCacheHostSeen?.clear();
-                    if (host.__fexCodeCacheHostMirror) {
-                        for (const mEntry of host.__fexCodeCacheHostMirror.values()) {
-                            mEntry?.rows?.clear();
-                            if (mEntry) mEntry.totalBytes = 0;
-                        }
-                        host.__fexCodeCacheHostMirror.clear();
-                    }
-                    if (host.__fexCodeCacheHostPacked) {
-                        for (const pEntry of host.__fexCodeCacheHostPacked.values()) {
-                            if (pEntry) {
-                                pEntry.sharedBuffer = null;
-                                pEntry.deltaHashes?.clear();
-                                pEntry.deletedHashes?.clear();
-                                pEntry.packedHashes?.clear();
-                            }
-                        }
-                        host.__fexCodeCacheHostPacked.clear();
-                    }
-                    if (host.__fexCodeCacheHostCompiledModules) {
-                        for (const modMap of host.__fexCodeCacheHostCompiledModules.values()) {
-                            if (modMap) modMap.__cachedEntries = null;
-                            modMap?.__hits?.clear();
-                            modMap?.clear();
-                        }
-                        host.__fexCodeCacheHostCompiledModules.clear();
-                    }
-                    host.__fexCodeCacheHostHydratePromises?.clear();
-                    const hTimers = host.__fexCodeCacheHostHydrateTimers;
-                    if (hTimers) {
-                        for (const t of hTimers.values()) {
-                            clearTimeout(t);
-                        }
-                        hTimers.clear();
-                    }
-                    const dbs = host.__fexCodeCacheHostDbs;
-                    if (!dbs)
-                        return;
-                    for (const entry of dbs.values()) {
-                        try {
-                            entry.db?.close?.();
-                        }
-                        catch { }
-                    }
-                    dbs.clear();
-                    if (typeof ArrayBuffer === "function" && typeof ArrayBuffer.prototype.transfer === "function") {
-                        try {
-                            new ArrayBuffer(64 * 1024 * 1024).transfer(0);
-                        }
-                        catch { }
-                    }
-                };
-            }
+            ensureHostCacheCleanup(host);
             const hydratePromises = host.__fexCodeCacheHostHydratePromises;
             let hydratePromise = hydratePromises.get(dbName);
             if (hydratePromise && message.supportsPacked === true && typeof SharedArrayBuffer === "function") {
@@ -1147,6 +1095,7 @@ export function handleCodeCacheHostMessage(message, context = {}) {
         break;
     }
     case "code_cache_module_share": {
+        ensureHostCacheCleanup(host);
         const dbName = typeof message.dbName === "string" && message.dbName ? message.dbName : "fex-wasm-code-cache";
         if (!host.__fexCodeCacheHostCompiledModules) {
             host.__fexCodeCacheHostCompiledModules = new Map();
