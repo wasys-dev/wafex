@@ -334,7 +334,15 @@ async function runRound(kernel, initcpio, round, createDisk) {
     if (devices.some((device) => typeof device.closed?.then !== "function")) {
       throw new Error("runtime device closure is unavailable");
     }
-    startup = kernel.bootMachine({ cpus, initcpio, plugins: devices });
+    startup = kernel.bootMachine({
+      cpus,
+      initcpio,
+      plugins: devices,
+      workerImportProviders: [{
+        id: "code-arena",
+        module: new URL("/kernel/dist/private-code-arena/WorkerImportProvider.js", location.href).href,
+      }],
+    });
     machine = await bounded(startup, bootTimeout, `${phase} boot`);
     bootConsole = machine.bootConsole
       .pipeTo(consoleSink((line) => observe(line, false), recordError))

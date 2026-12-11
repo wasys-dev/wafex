@@ -96,6 +96,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                         'export { createGeneratedCodeImports } from "./GeneratedCodeImports.mjs";',
                         'export { createPersistentCodeCache } from "./PersistentCodeCache.mjs";',
                         'export { inspectGeneratedCode } from "./GeneratedCodeModule.mjs";',
+                        'export { createWorkerImportProvider, workerImportFunctions } from "./WorkerImports.mjs";',
                         "",
                     )
                 ),
@@ -106,6 +107,21 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 'export { createGeneratedCodeImports } from "./GeneratedCodeImports.js";\n'
                 'export { inspectGeneratedCode } from "./GeneratedCodeModule.js";\n'
                 'export * from "./PersistentCodeCache.js";\n',
+                encoding="utf-8",
+            )
+            with (source / "index.d.ts").open("a", encoding="utf-8") as index_types:
+                index_types.write(
+                    'export { createWorkerImportProvider, workerImportFunctions } from "./WorkerImports.js";\n'
+                )
+            (source / "WorkerImports.mjs").write_text(
+                "export const workerImportFunctions = [{ module: 'wasm_code_arena_v1', name: 'create', parameters: [], results: [127] }];\n"
+                "export let receivedOptions;\n"
+                "export function createWorkerImportProvider(options) { receivedOptions = options; return { createInstance() { return {}; } }; }\n",
+                encoding="utf-8",
+            )
+            (source / "WorkerImports.d.ts").write_text(
+                "export const workerImportFunctions: readonly unknown[];\n"
+                "export function createWorkerImportProvider(): unknown;\n",
                 encoding="utf-8",
             )
             (source / "GeneratedCodeArena.mjs").write_text(
@@ -167,6 +183,7 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             self.assertIsNotNone(exported_package)
             source_result = BUILDER.validate_public_arena_package(exported_package)
             self.assertEqual(source_result["version"], "0.1.0-test")
+            self.assertTrue(source_result["workerImports"])
 
             kernel_source = temp / "kernel/src"
             staged = temp / "kernel/dist/private-code-arena"
@@ -193,6 +210,23 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 "Fixture notice retained with the published package.\n",
             )
 
+            generic_staged = temp / "generic/kernel/dist/private-code-arena"
+            generic_staged.parent.mkdir(parents=True)
+            generic_source = temp / "generic/kernel/src"
+            generic_source.mkdir(parents=True)
+            generic_info = BUILDER.stage_arena(
+                generic_source,
+                generic_staged,
+                exported_package,
+                helper_names=["FEXWasmHelper"],
+                generic_worker_imports=True,
+            )
+            self.assertTrue(generic_info["genericWorkerImportProviders"])
+            self.assertTrue((generic_staged / "WorkerImports.js").is_file())
+            provider_wrapper = (generic_staged / "WorkerImportProvider.js").read_text(encoding="utf-8")
+            self.assertIn('"helperNames": ["FEXWasmHelper"]', provider_wrapper)
+            self.assertIn('"dbName": "fex-wasm-code-cache"', provider_wrapper)
+
             package_type = temp / "kernel/package.json"
             package_type.write_text('{"type":"module"}\n', encoding="utf-8")
             node_check = subprocess.run(
@@ -212,6 +246,31 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(node_check.returncode, 0, node_check.stderr)
+
+            provider_check = subprocess.run(
+                [
+                    "node",
+                    "--input-type=module",
+                    "-e",
+                    (
+                        'import { pathToFileURL } from "node:url";'
+                        "const mod = await import(pathToFileURL(process.argv[1]).href);"
+                        "if (typeof mod.createWorkerImportProvider !== 'function') process.exit(2);"
+                        "if (!Array.isArray(mod.workerImportFunctions)) process.exit(3);"
+                        "if (mod.workerImportFunctions.length !== 2) process.exit(4);"
+                        "if (!mod.workerImportFunctions.some((f) => f.module === 'fex_jit_v1')) process.exit(5);"
+                        "const provider = mod.createWorkerImportProvider();"
+                        "if (typeof provider.createInstance !== 'function') process.exit(6);"
+                        "const core = await import(pathToFileURL(process.argv[1].replace('WorkerImportProvider.js', 'WorkerImports.js')).href);"
+                        "if (core.receivedOptions.namespaces.join(',') !== 'wasm_code_arena_v1,fex_jit_v1') process.exit(7);"
+                        "if (core.receivedOptions.codeCache.dbName !== 'fex-wasm-code-cache') process.exit(8);"
+                    ),
+                    str(generic_staged / "WorkerImportProvider.js"),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(provider_check.returncode, 0, provider_check.stderr)
 
             self.assertIsNone(
                 BUILDER.export_code_arena(distro, old_revision, temp / "old-archive")
@@ -245,6 +304,26 @@ class PublicCodeArenaPackageTest(unittest.TestCase):
             ).strip()
             with self.assertRaisesRegex(ValueError, "has packages/code-arena but no package.json"):
                 BUILDER.export_code_arena(distro, broken_revision, temp / "broken-archive")
+
+    def test_generic_worker_import_capability_is_required_for_the_provider_route(self):
+        with tempfile.TemporaryDirectory(prefix="worker-import-capability-") as temporary:
+            source = Path(temporary)
+            public_info = {"workerImports": True}
+            (source / "index.ts").write_text(
+                "workerImportProviders?: readonly WorkerImportProviderDescriptor[]\n",
+                encoding="utf-8",
+            )
+            (source / "worker.ts").write_text(
+                'loadWorkerImportProviders; type: "worker_extension"\n',
+                encoding="utf-8",
+            )
+            (source / "dylink_process.ts").write_text(
+                "workerImportHostFunctions?: readonly unknown[]\n",
+                encoding="utf-8",
+            )
+            (source / "worker-imports.ts").write_text("// provider contract\n", encoding="utf-8")
+            self.assertTrue(BUILDER.supports_generic_worker_imports(source, public_info))
+            self.assertFalse(BUILDER.supports_generic_worker_imports(source, {"workerImports": False}))
 
 
 if __name__ == "__main__":

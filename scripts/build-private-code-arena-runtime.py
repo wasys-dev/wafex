@@ -32,6 +32,7 @@ PUBLIC_ARENA_EXPORTS = (
     "createPersistentCodeCache",
     "inspectGeneratedCode",
 )
+PUBLIC_WORKER_IMPORT_EXPORTS = ("createWorkerImportProvider", "workerImportFunctions")
 
 
 def active_arena_sources(assets=None):
@@ -177,9 +178,16 @@ def validate_public_arena_package(package):
                 raise ValueError(f"@lowland/code-arena is missing src/{name}{suffix}")
             if suffix == ".d.ts":
                 declarations += "\n" + declaration_path.read_text(encoding="utf-8")
+    worker_imports_module = source / "WorkerImports.mjs"
+    worker_imports_types = source / "WorkerImports.d.ts"
+    if worker_imports_module.is_file() != worker_imports_types.is_file():
+        raise ValueError("@lowland/code-arena has an incomplete WorkerImports module")
+    has_worker_imports = worker_imports_module.is_file()
+    if has_worker_imports:
+        declarations += "\n" + worker_imports_types.read_text(encoding="utf-8")
     missing_types = [
         name
-        for name in PUBLIC_ARENA_EXPORTS
+        for name in (*PUBLIC_ARENA_EXPORTS, *(PUBLIC_WORKER_IMPORT_EXPORTS if has_worker_imports else ()))
         if re.search(rf"\b{re.escape(name)}\b", declarations) is None
     ]
     if missing_types:
@@ -204,7 +212,7 @@ if (missing.length) throw new Error(`missing public exports: ${missing.join(', '
             "-e",
             validation_script,
             str(entries["default"]),
-            json.dumps(PUBLIC_ARENA_EXPORTS),
+            json.dumps((*PUBLIC_ARENA_EXPORTS, *(PUBLIC_WORKER_IMPORT_EXPORTS if has_worker_imports else ()))),
         ],
         capture_output=True,
         text=True,
@@ -213,7 +221,26 @@ if (missing.length) throw new Error(`missing public exports: ${missing.join(', '
         detail = checked.stderr.strip() or checked.stdout.strip()
         raise ValueError(f"@lowland/code-arena public export validation failed: {detail}")
 
-    return {"source": source, "version": str(manifest.get("version", ""))}
+    return {
+        "source": source,
+        "version": str(manifest.get("version", "")),
+        "workerImports": has_worker_imports,
+    }
+
+
+def supports_generic_worker_imports(kernel_source, public_info):
+    if not public_info or not public_info.get("workerImports"):
+        return False
+    index = (kernel_source / "index.ts").read_text(encoding="utf-8")
+    worker = (kernel_source / "worker.ts").read_text(encoding="utf-8")
+    dylink = (kernel_source / "dylink_process.ts").read_text(encoding="utf-8")
+    return (
+        (kernel_source / "worker-imports.ts").is_file()
+        and "workerImportProviders?: readonly WorkerImportProviderDescriptor[]" in index
+        and "loadWorkerImportProviders" in worker
+        and 'type: "worker_extension"' in worker
+        and "workerImportHostFunctions?" in dylink
+    )
 
 
 def patch_kernel(source, helpers):
@@ -439,7 +466,22 @@ const stop_worker = () => {
     )
 
 
-def stage_arena(source, output, public_package=None):
+def patch_termination_reason_compatibility(source):
+    """Avoid an exhaustive-switch `never` error on supported kernel revisions."""
+    index = source / "index.ts"
+    unknown_reason = "unknown machine termination reason: ${message.reason}"
+    if unknown_reason in index.read_text(encoding="utf-8"):
+        replace_once(index, unknown_reason, "unknown machine termination reason")
+
+
+def stage_arena(
+    source,
+    output,
+    public_package=None,
+    *,
+    helper_names=(),
+    generic_worker_imports=False,
+):
     declarations = source / "private-code-arena"
     declarations.mkdir()
     compatibility_assets = PROJECT / "Source" / "Interface" / "Utils"
@@ -450,6 +492,10 @@ def stage_arena(source, output, public_package=None):
         for name in ARENA_SOURCES:
             if name != "GeneratedCodeImports":
                 shutil.copyfile(assets / f"{name}.d.ts", declarations / f"{name}.d.ts")
+        if generic_worker_imports:
+            if not public_info.get("workerImports"):
+                raise ValueError("generic Worker imports require the public WorkerImports module")
+            shutil.copyfile(assets / "WorkerImports.d.ts", declarations / "WorkerImports.d.ts")
     else:
         (declarations / "PersistentCodeCache.d.ts").write_text(
             """export function createPersistentCodeCache(options?: {
@@ -510,6 +556,8 @@ def stage_arena(source, output, public_package=None):
     )
 
     module_sources = {name: assets for name in ARENA_SOURCES}
+    if generic_worker_imports:
+        module_sources["WorkerImports"] = assets
     module_sources.update(
         {
             name: compatibility_assets
@@ -524,6 +572,27 @@ def stage_arena(source, output, public_package=None):
             script = script.replace(f'"./{dependency}.mjs"', f'"./{dependency}.js"')
             script = script.replace(f"'./{dependency}.mjs'", f"'./{dependency}.js'")
         (output / f"{name}.js").write_text(script, encoding="utf-8")
+    if generic_worker_imports:
+        provider_options = {
+            "namespaces": [PUBLIC_NAMESPACE, NAMESPACE],
+            "helperNames": sorted(set(helper_names)),
+            "maxSlots": 32768,
+            "maxBytes": 192 * 1024 * 1024,
+            "maxArenas": 4,
+            "codeCache": {
+                "dbName": "fex-wasm-code-cache",
+                "maxEntries": 65536,
+                "maxTotalBytes": 512 * 1024 * 1024,
+            },
+        }
+        (output / "WorkerImportProvider.js").write_text(
+            "import { createWorkerImportProvider as create, workerImportFunctions as publicFunctions } from \"./WorkerImports.js\";\n"
+            f"export const workerImportFunctions = [...publicFunctions, ...publicFunctions.map((signature) => ({{ ...signature, module: {json.dumps(NAMESPACE)} }}))];\n"
+            "export function createWorkerImportProvider(_options, emit) {\n"
+            f"  return create({json.dumps(provider_options)}, emit);\n"
+            "}\n",
+            encoding="utf-8",
+        )
     notice_source = public_package / "THIRD_PARTY_NOTICES.md" if public_info else None
     notice_included = bool(notice_source and notice_source.is_file())
     if notice_included:
@@ -532,6 +601,7 @@ def stage_arena(source, output, public_package=None):
         "codeArenaSource": "distro-package" if public_info else "private-compat-fallback",
         "codeArenaVersion": public_info["version"] if public_info else None,
         "codeArenaExports": list(PUBLIC_ARENA_EXPORTS),
+        "genericWorkerImportProviders": bool(generic_worker_imports),
         "codeArenaThirdPartyNotices": notice_included,
     }
 
@@ -539,6 +609,33 @@ def stage_arena(source, output, public_package=None):
 def ensure_dylink_extra_host_functions(source):
     dylink = source / "dylink_process.ts"
     dylink_text = dylink.read_text(encoding="utf-8")
+    if "workerImportHostFunctions?" in dylink_text:
+        worker = source / "worker.ts"
+        worker_text = worker.read_text(encoding="utf-8")
+        if "const extraHostFunctions = new Map" not in worker_text:
+            replace_once(
+                worker,
+                "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {",
+                "    const extraHostFunctions = new Map<string, ReadonlyMap<string, CallableFunction>>();\n"
+                "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {",
+            )
+        worker_text = worker.read_text(encoding="utf-8")
+        if "...(extraHostFunctions.size > 0 ? { extraHostFunctions } : {})," not in worker_text:
+            replace_once(
+                worker,
+                "        userPoll:\n          poll2 && poll_thread ? { checkpoint, threadPointer: poll_thread.global } : undefined,",
+                "        userPoll:\n          poll2 && poll_thread ? { checkpoint, threadPointer: poll_thread.global } : undefined,\n"
+                "        ...(extraHostFunctions.size > 0 ? { extraHostFunctions } : {}),",
+            )
+        worker_text = worker.read_text(encoding="utf-8")
+        if "let getDisplayForGpu:" not in worker_text:
+            replace_once(
+                worker,
+                "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {",
+                "    let getDisplayForGpu: (() => unknown) | undefined;\n"
+                "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {",
+            )
+        return
     if "extraHostFunctions?" in dylink_text:
         return
     dylink.write_text(dylink_text, encoding="utf-8")
@@ -677,7 +774,11 @@ def patch_display_kernel(source):
     }
   | { type: "worker_exit" };''',
     )
-    anchor = "const active_generated_code_retires = new Set<() => void>();"
+    anchor = (
+        "const active_generated_code_retires = new Set<() => void>();"
+        if "const active_generated_code_retires = new Set<() => void>();" in worker.read_text(encoding="utf-8")
+        else "const active_worker_import_retirements = new Set<() => void>();"
+    )
     replace_once(
         worker,
         anchor,
@@ -693,9 +794,17 @@ const retire_active_displays = () => {
 """
         + anchor,
     )
-    anchor = "const stop_worker = () => {\n  try {\n    retire_active_generated_code();"
+    anchor = (
+        "const stop_worker = () => {\n  try {\n    retire_active_generated_code();"
+        if "retire_active_generated_code();" in worker.read_text(encoding="utf-8")
+        else "const stop_worker = () => {\n  try {\n    retire_active_dynamic_worker();"
+    )
     replace_once(worker, anchor, anchor + "\n    retire_active_displays();")
-    anchor = "      worker_exit() {\n        retire_active_generated_code();"
+    anchor = (
+        "      worker_exit() {\n        retire_active_generated_code();"
+        if "retire_active_generated_code();" in worker.read_text(encoding="utf-8")
+        else "      worker_exit() {\n        retire_active_dynamic_worker();"
+    )
     replace_once(worker, anchor, anchor + "\n        retire_active_displays();")
     anchor = "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {"
     replace_once(
@@ -928,7 +1037,11 @@ def patch_audio_kernel(source):
     }
   | { type: "worker_exit" };''',
     )
-    anchor = "const active_generated_code_retires = new Set<() => void>();"
+    anchor = (
+        "const active_generated_code_retires = new Set<() => void>();"
+        if "const active_generated_code_retires = new Set<() => void>();" in worker.read_text(encoding="utf-8")
+        else "const active_worker_import_retirements = new Set<() => void>();"
+    )
     replace_once(
         worker,
         anchor,
@@ -944,9 +1057,17 @@ const retire_active_audios = () => {
 """
         + anchor,
     )
-    anchor = "const stop_worker = () => {\n  try {\n    retire_active_generated_code();"
+    anchor = (
+        "const stop_worker = () => {\n  try {\n    retire_active_generated_code();"
+        if "retire_active_generated_code();" in worker.read_text(encoding="utf-8")
+        else "const stop_worker = () => {\n  try {\n    retire_active_dynamic_worker();"
+    )
     replace_once(worker, anchor, anchor + "\n    retire_active_audios();")
-    anchor = "      worker_exit() {\n        retire_active_generated_code();"
+    anchor = (
+        "      worker_exit() {\n        retire_active_generated_code();"
+        if "retire_active_generated_code();" in worker.read_text(encoding="utf-8")
+        else "      worker_exit() {\n        retire_active_dynamic_worker();"
+    )
     replace_once(worker, anchor, anchor + "\n        retire_active_audios();")
     anchor = "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {"
     replace_once(
@@ -1156,7 +1277,11 @@ import { createGpuImports } from "./private-gpu/GpuImports.js";''',
     }
   | { type: "worker_exit" };''',
     )
-    anchor = "const active_generated_code_retires = new Set<() => void>();"
+    anchor = (
+        "const active_generated_code_retires = new Set<() => void>();"
+        if "const active_generated_code_retires = new Set<() => void>();" in worker.read_text(encoding="utf-8")
+        else "const active_worker_import_retirements = new Set<() => void>();"
+    )
     replace_once(
         worker,
         anchor,
@@ -1172,9 +1297,17 @@ const retire_active_gpus = () => {
 """
         + anchor,
     )
-    anchor = "const stop_worker = () => {\n  try {\n    retire_active_generated_code();"
+    anchor = (
+        "const stop_worker = () => {\n  try {\n    retire_active_generated_code();"
+        if "retire_active_generated_code();" in worker.read_text(encoding="utf-8")
+        else "const stop_worker = () => {\n  try {\n    retire_active_dynamic_worker();"
+    )
     replace_once(worker, anchor, anchor + "\n    retire_active_gpus();")
-    anchor = "      worker_exit() {\n        retire_active_generated_code();"
+    anchor = (
+        "      worker_exit() {\n        retire_active_generated_code();"
+        if "retire_active_generated_code();" in worker.read_text(encoding="utf-8")
+        else "      worker_exit() {\n        retire_active_dynamic_worker();"
+    )
     replace_once(worker, anchor, anchor + "\n        retire_active_gpus();")
     anchor = "    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {"
     replace_once(
@@ -1521,6 +1654,8 @@ def render_arena_module(name):
 
 def runtime_arena_modules(code_arena_dir, manifest):
     names = active_arena_sources()
+    if manifest.get("genericWorkerImportProviders"):
+        names.extend(("WorkerImports", "WorkerImportProvider"))
     if manifest.get("codeArenaSource") != "distro-package":
         return {name: render_arena_module(name) for name in names}
 
@@ -1536,58 +1671,7 @@ def runtime_arena_modules(code_arena_dir, manifest):
     return modules
 
 
-def patch_compiled_worker_js(worker_text):
-    arena_import_check = (
-        f'.some((e) => e.module === "{NAMESPACE}" || e.module === "{PUBLIC_NAMESPACE}")'
-    )
-    if (
-        "createPersistentCodeCache" in worker_text
-        and "get_shared_code_cache" in worker_text
-        and "codeCache: get_shared_code_cache()" in worker_text
-    and "supportsCompiledModules" in worker_text
-        and "emit_code_cache_stats" in worker_text
-        and ("let code_cache_publish_count = 0;" not in worker_text or "code_cache_total_publish_ms" in worker_text)
-        and ("let code_cache_publish_count = 0;" not in worker_text or "rehydrateAttempts" in worker_text)
-        and "maxTotalBytes" in worker_text
-        and "flushSync" in worker_text
-        and "maxEntries: 65536" in worker_text
-        and "maxTotalBytes: 512 * 1024 * 1024" in worker_text
-        and "maxSlots: 32768" in worker_text
-        and "maxBytes: 192 * 1024 * 1024" in worker_text
-        and "code_cache_put" in worker_text
-        and 'postMessage({ type: "code_cache_put", batch }, transfer)' in worker_text
-        and "await_shared_code_cache_ready" in worker_text
-        and "setTimeout(resolve, 25000)" in worker_text
-        and "hydrateFromHost" in worker_text
-        and "setTimeout(() => finish(null), 30000)" in worker_text
-        and "let ch = null;" in worker_text
-        and "module_requests_code_cache" in worker_text
-        and arena_import_check in worker_text
-        and "await_shared_code_cache_ready(init?.module)" not in worker_text
-        and "await_shared_code_cache_ready(message?.module)" not in worker_text
-        and ("user?.module ?? " in worker_text or "await await_shared_code_cache_ready(" not in worker_text)
-        and "supportsPacked" in worker_text
-        and "rehydrate: Boolean(info?.rehydrate)" in worker_text
-        and "knownCount: Number.isFinite(info?.hydratedEntries)" in worker_text
-        and "const compiledModules = d?.compiledModules ?? null;" in worker_text
-        and "onModuleCompiled" in worker_text
-        and "maybe_rehydrate_shared_code_cache" in worker_text
-        and "(hd.modCount || 0) >= 1024" in worker_text
-        and "setTimeout(cleanup, 35000)" in worker_text
-        and "rehydrate: true, knownCount: Number.isFinite(st?.hydratedEntries)" in worker_text
-        and "flush_shared_compiled_modules" in worker_text
-        and "shared_compiled_modules.size >= 6144" in worker_text
-        and "shared_compiled_modules.size >= 4096" not in worker_text
-        and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
-        and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
-        and ("createAudioImports({" not in worker_text or "sharedRegistrySab" in worker_text)
-        and ("listen_endpoint(endpoint" not in worker_text or "fex_audio_registry_sab" in worker_text)
-        and ("gpuRpcImports" not in worker_text or ("buffer_readback" in worker_text and ("createGpuImports" not in worker_text or "asyncSubmit" in worker_text)))
-        and ("FEXWasmMemoryCAS128" not in worker_text or "FEXWasmMemoryBulkSet" in worker_text)
-        and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
-    ):
-        return worker_text, False
-
+def patch_compiled_worker_arena_js(worker_text, arena_import_check):
     patched = worker_text
     import_anchor = 'import { createGeneratedCodeImports } from "./private-code-arena/GeneratedCodeImports.js";'
     if import_anchor not in patched:
@@ -2390,32 +2474,11 @@ const await_shared_code_cache_ready = async (mod) => {
     if "setTimeout(resolve, 2000)" in patched:
         patched = patched.replace("setTimeout(resolve, 2000)", "setTimeout(resolve, 25000)", 1)
 
-    old_audio_chunk = """                    onPcmChunk(chunk) {
-                        const buf = chunk.samples.buffer;"""
-    new_audio_chunk = """                    onPcmChunk(chunk) {
-                        const owned = chunk.samples.slice();
-                        const buf = owned.buffer;"""
-    if old_audio_chunk in patched:
-        patched = patched.replace(old_audio_chunk, new_audio_chunk, 1)
-    elif "onPcmChunk(chunk)" in patched and "chunk.samples.slice()" not in patched:
-        patched = re.sub(
-            r"([ \t]*)onPcmChunk\(chunk\)\s*\{\s*\n([ \t]*)const buf = chunk\.samples\.buffer;",
-            r"\1onPcmChunk(chunk) {\n\2const owned = chunk.samples.slice();\n\2const buf = owned.buffer;",
-            patched,
-            count=1,
-        )
-    if "onStreamClose(ev)" in patched and "onError(ev)" not in patched:
-        patched = re.sub(
-            r'([ \t]*)onStreamClose\(ev\)\s*\{\s*\n([ \t]*)postMessage\(\{\s*type:\s*"audio_close",\s*handle:\s*ev\.handle\s*\}\);\s*\n\1\},',
-            (
-                r'\1onStreamOpen(ev) {\n\2postMessage({ type: "audio_open", handle: ev.handle, sampleRate: ev.sampleRate, channels: ev.channels, format: ev.format, stats: audioBridge?.getStats?.() });\n\1},\n'
-                r'\1onStreamClose(ev) {\n\2postMessage({ type: "audio_close", handle: ev.handle });\n\1},\n'
-                r'\1onError(ev) {\n\2postMessage({ type: "audio_error", op: ev.op, errno: ev.errno, reason: ev.reason });\n\1},'
-            ),
-            patched,
-            count=1,
-        )
 
+    return patched
+
+
+def patch_compiled_worker_code_cache(patched):
     if "await await_shared_code_cache_ready(" not in patched:
         if "message.port.onmessage = ({ data }) => {" in patched:
             patched = patched.replace(
@@ -2495,6 +2558,99 @@ const await_shared_code_cache_ready = async (mod) => {
         }"""
     if old_start_ack_try in patched:
         patched = patched.replace(old_start_ack_try, new_start_ack_try, 1)
+
+    return patched
+
+
+def patch_compiled_worker_js(worker_text):
+    generic_worker_imports = (
+        "loadWorkerImportProviders" in worker_text
+        and "worker_import_providers" in worker_text
+        and 'type: "worker_extension"' in worker_text
+    )
+    arena_import_check = (
+        f'.some((e) => e.module === "{NAMESPACE}" || e.module === "{PUBLIC_NAMESPACE}")'
+    )
+    if (not generic_worker_imports and (
+        "createPersistentCodeCache" in worker_text
+        and "get_shared_code_cache" in worker_text
+        and "codeCache: get_shared_code_cache()" in worker_text
+    and "supportsCompiledModules" in worker_text
+        and "emit_code_cache_stats" in worker_text
+        and ("let code_cache_publish_count = 0;" not in worker_text or "code_cache_total_publish_ms" in worker_text)
+        and ("let code_cache_publish_count = 0;" not in worker_text or "rehydrateAttempts" in worker_text)
+        and "maxTotalBytes" in worker_text
+        and "flushSync" in worker_text
+        and "maxEntries: 65536" in worker_text
+        and "maxTotalBytes: 512 * 1024 * 1024" in worker_text
+        and "maxSlots: 32768" in worker_text
+        and "maxBytes: 192 * 1024 * 1024" in worker_text
+        and "code_cache_put" in worker_text
+        and 'postMessage({ type: "code_cache_put", batch }, transfer)' in worker_text
+        and "await_shared_code_cache_ready" in worker_text
+        and "setTimeout(resolve, 25000)" in worker_text
+        and "hydrateFromHost" in worker_text
+        and "setTimeout(() => finish(null), 30000)" in worker_text
+        and "let ch = null;" in worker_text
+        and "module_requests_code_cache" in worker_text
+        and arena_import_check in worker_text
+        and "await_shared_code_cache_ready(init?.module)" not in worker_text
+        and "await_shared_code_cache_ready(message?.module)" not in worker_text
+        and ("user?.module ?? " in worker_text or "await await_shared_code_cache_ready(" not in worker_text)
+        and "supportsPacked" in worker_text
+        and "rehydrate: Boolean(info?.rehydrate)" in worker_text
+        and "knownCount: Number.isFinite(info?.hydratedEntries)" in worker_text
+        and "const compiledModules = d?.compiledModules ?? null;" in worker_text
+        and "onModuleCompiled" in worker_text
+        and "maybe_rehydrate_shared_code_cache" in worker_text
+        and "(hd.modCount || 0) >= 1024" in worker_text
+        and "setTimeout(cleanup, 35000)" in worker_text
+        and "rehydrate: true, knownCount: Number.isFinite(st?.hydratedEntries)" in worker_text
+        and "flush_shared_compiled_modules" in worker_text
+        and "shared_compiled_modules.size >= 6144" in worker_text
+        and "shared_compiled_modules.size >= 4096" not in worker_text
+        and ("onPcmChunk(chunk)" not in worker_text or "chunk.samples.slice()" in worker_text)
+        and ("onStreamClose(ev)" not in worker_text or "onError(ev)" in worker_text)
+        and ("createAudioImports({" not in worker_text or "sharedRegistrySab" in worker_text)
+        and ("listen_endpoint(endpoint" not in worker_text or "fex_audio_registry_sab" in worker_text)
+        and ("gpuRpcImports" not in worker_text or ("buffer_readback" in worker_text and ("createGpuImports" not in worker_text or "asyncSubmit" in worker_text)))
+        and ("FEXWasmMemoryCAS128" not in worker_text or "FEXWasmMemoryBulkSet" in worker_text)
+        and ("function start_with_shared_ack(init)" not in worker_text or "start(init);\n        retire_active_generated_code();" in worker_text)
+    )):
+        return worker_text, False
+
+    patched = worker_text
+    if not generic_worker_imports:
+        patched = patch_compiled_worker_arena_js(patched, arena_import_check)
+
+    old_audio_chunk = """                    onPcmChunk(chunk) {
+                        const buf = chunk.samples.buffer;"""
+    new_audio_chunk = """                    onPcmChunk(chunk) {
+                        const owned = chunk.samples.slice();
+                        const buf = owned.buffer;"""
+    if old_audio_chunk in patched:
+        patched = patched.replace(old_audio_chunk, new_audio_chunk, 1)
+    elif "onPcmChunk(chunk)" in patched and "chunk.samples.slice()" not in patched:
+        patched = re.sub(
+            r"([ \t]*)onPcmChunk\(chunk\)\s*\{\s*\n([ \t]*)const buf = chunk\.samples\.buffer;",
+            r"\1onPcmChunk(chunk) {\n\2const owned = chunk.samples.slice();\n\2const buf = owned.buffer;",
+            patched,
+            count=1,
+        )
+    if "onStreamClose(ev)" in patched and "onError(ev)" not in patched:
+        patched = re.sub(
+            r'([ \t]*)onStreamClose\(ev\)\s*\{\s*\n([ \t]*)postMessage\(\{\s*type:\s*"audio_close",\s*handle:\s*ev\.handle\s*\}\);\s*\n\1\},',
+            (
+                r'\1onStreamOpen(ev) {\n\2postMessage({ type: "audio_open", handle: ev.handle, sampleRate: ev.sampleRate, channels: ev.channels, format: ev.format, stats: audioBridge?.getStats?.() });\n\1},\n'
+                r'\1onStreamClose(ev) {\n\2postMessage({ type: "audio_close", handle: ev.handle });\n\1},\n'
+                r'\1onError(ev) {\n\2postMessage({ type: "audio_error", op: ev.op, errno: ev.errno, reason: ev.reason });\n\1},'
+            ),
+            patched,
+            count=1,
+        )
+
+    if not generic_worker_imports:
+        patched = patch_compiled_worker_code_cache(patched)
     if "shared_audio_registry_sab" not in patched:
         endpoint_anchor = "const endpoint = platform.worker_endpoint();"
         if endpoint_anchor in patched:
@@ -2728,8 +2884,21 @@ def _upgrade_index_gpu_routing(index_text):
 
 
 def patch_compiled_index_js(index_text):
+    generic_worker_runtime = 'case "worker_extension":' in index_text
+    envelope_marker = 'raw?.type === "worker_extension" && raw.provider === "code-arena"'
+    normalized_envelope = False
+    if generic_worker_runtime and envelope_marker not in index_text:
+        message_anchor = "const message = raw;"
+        if index_text.count(message_anchor) != 1:
+            raise ValueError("index.js is missing its unique Worker message normalization anchor")
+        index_text = index_text.replace(
+            message_anchor,
+            'const message = raw?.type === "worker_extension" && raw.provider === "code-arena" ? raw.message : raw;',
+            1,
+        )
+        normalized_envelope = True
     if 'case "code_cache_stats":' in index_text and "__fexCodeCacheHostDbs" in index_text and "op.bytes = null;" in index_text and "code_cache_hydrate_req" in index_text and "__fexCodeCacheHostHydrateTtlMs" in index_text and "__fexCodeCacheHostHydrateStats" in index_text and "__fexCodeCacheHostMirror" in index_text and "packHostCacheRows" in index_text and "hasRows || packed?.sharedBuffer" in index_text and "__fexCodeCacheHostPackedDirtyThreshold" in index_text and "rawDirtyThresh : 16384" in index_text and "deletedHashes?.size || 0) >= 8192" in index_text and "Math.floor(rawMaxPre) : 2048" in index_text and "Math.floor(rawMaxMods) : 32768" in index_text and "rawRebuildTtl : 1800000" in index_text and "rawTtl : 1800000" in index_text and "__fexCodeCacheHostCompiledModules" in index_text and "modMap.__hits" in index_text and "hitScore, 2" in index_text and "fastPacked.count < 1024" in index_text and "maxByteLength" in index_text and "__fexCodeCacheHostPrecompileGen" in index_text and "precompileMs" in index_text and "b.hits !== a.hits" in index_text and "a.len - b.len" in index_text and "existingModMap.size >= 1024" in index_text and "i += 2" in index_text and "__fexPackedOwnerId" in index_text and "ranked[j] = null;" in index_text and "ranked.length = 0;" in index_text and "prevPacked.sharedBuffer = null;" in index_text and "modMap?.__hits?.clear();" in index_text and "mirrorEntry?.rows?.size || 0) >= 256" in index_text and "message.rehydrate === true" in index_text and "(packed.count < 4096 || packed.dirtyOps >= 4096)" in index_text and "(fastPacked.count < 4096 || fastPacked.dirtyOps >= 4096)" in index_text and ("const workers = new Set();" not in index_text or "fex_audio_registry_sab" in index_text) and ('case "audio_close": {' not in index_text or 'case "audio_open":' in index_text) and ('gpuServiceWorker = new Worker(' not in index_text or 'gpuWorkerUrl.searchParams.set("gpuTrace", "1")' in index_text) and ('message.type === "gpu_frame_bitmap"' not in index_text or 'message.type === "gpu_trace"' in index_text) and ('case "gpu_frame_bitmap": {' not in index_text or 'case "gpu_trace":' in index_text) and "seen.size < 65536" in index_text and "Math.max(totalBytes, 512 * 1024 * 1024)" in index_text and "merged.length < 65536" in index_text:
-        return index_text, False
+        return index_text, normalized_envelope
     code_cache_put_case = """                        case "code_cache_put": {
                             const batch = message.batch;
                             if (batch && typeof indexedDB !== "undefined" && typeof indexedDB.open === "function") {
@@ -4205,6 +4374,21 @@ def patch_runtime_dir(args):
             copied_files.append(str(dst))
         check_targets.append(dst)
 
+    for name in ("WorkerImports", "WorkerImportProvider"):
+        content = arena_contents.get(name)
+        if content is None:
+            continue
+        targets = [arena_dist / f"{name}.js"]
+        if mirrored_arena.is_dir():
+            targets.append(mirrored_arena / f"{name}.js")
+        for dst in targets:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            existing = dst.read_text(encoding="utf-8") if dst.is_file() else None
+            if existing != content:
+                dst.write_text(content, encoding="utf-8")
+                copied_files.append(str(dst))
+            check_targets.append(dst)
+
     for subdir in ("private-display", "private-audio", "private-gpu", "private-wayland"):
         src_dir = PROJECT / "runtime" / subdir
         if not src_dir.is_dir():
@@ -4371,13 +4555,21 @@ def build(args):
                 "using the private compatibility sources",
                 file=sys.stderr,
             )
+        public_info = validate_public_arena_package(public_arena) if public_arena else None
+        generic_worker_imports = supports_generic_worker_imports(kernel / "src", public_info)
         node_modules = kernel / "node_modules"
         (node_modules / "@lowland").mkdir(parents=True)
         (node_modules / "@types").symlink_to(types)
         (node_modules / "@lowland/bytes").symlink_to(bytes_package)
-        patch_kernel(kernel / "src", helpers)
+        if not generic_worker_imports:
+            patch_kernel(kernel / "src", helpers)
+        patch_termination_reason_compatibility(kernel / "src")
         arena_manifest = stage_arena(
-            kernel / "src", kernel / "dist/private-code-arena", public_arena
+            kernel / "src",
+            kernel / "dist/private-code-arena",
+            public_arena,
+            helper_names=helpers,
+            generic_worker_imports=generic_worker_imports,
         )
         if args.enable_display:
             patch_display_kernel(kernel / "src")

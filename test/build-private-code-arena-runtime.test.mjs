@@ -65,6 +65,72 @@ print(json.dumps({
   assert.equal(parsed.hasSupportsCompiled, true);
 });
 
+test("generic Worker import providers replace private worker.js arena text patching and unwrap host-cache messages", () => {
+  const out = runPython(`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+worker = '''import { loadWorkerImportProviders } from "./worker-imports.js";
+const worker_import_providers = init.worker_import_providers;
+postMessage({ type: "worker_extension", provider: "code-arena", message });
+'''
+w1, changed = m.patch_compiled_worker_js(worker)
+index = '''const message = raw;
+switch (message.type) {
+  case "worker_extension": break;
+                        case "worker_exit": { break; }
+}'''
+i1, index_changed = m.patch_compiled_index_js(index)
+i2, index_changed_again = m.patch_compiled_index_js(i1)
+print(json.dumps({
+  "workerChanged": changed,
+  "workerHasDirectArenaPatch": "createGeneratedCodeImports" in w1 or "createPersistentCodeCache" in w1,
+  "indexChanged": index_changed,
+  "indexChangedAgain": index_changed_again,
+  "normalizes": 'raw?.type === "worker_extension" && raw.provider === "code-arena"' in i1,
+  "routesCache": 'case "code_cache_put":' in i1,
+}))
+`);
+  const result = JSON.parse(out.trim());
+  assert.equal(result.workerChanged, false);
+  assert.equal(result.workerHasDirectArenaPatch, false);
+  assert.equal(result.indexChanged, true);
+  assert.equal(result.indexChangedAgain, false);
+  assert.equal(result.normalizes, true);
+  assert.equal(result.routesCache, true);
+});
+
+test("generic Worker runtime compatibility setup retains display hooks and narrows old termination messages", () => {
+  const out = runPython(`
+import importlib.util, json, tempfile
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("b", ${JSON.stringify(BUILD_SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+with tempfile.TemporaryDirectory() as temp:
+    source = Path(temp)
+    (source / "dylink_process.ts").write_text("workerImportHostFunctions?: unknown;\\n")
+    (source / "worker.ts").write_text('''    const create_dynamic_process = (replay?: DylinkWorkerSnapshot) => {\\n        userPoll:\\n          poll2 && poll_thread ? { checkpoint, threadPointer: poll_thread.global } : undefined,\\n''')
+    m.ensure_dylink_extra_host_functions(source)
+    (source / "index.ts").write_text('unknown machine termination reason: \${message.reason}')
+    m.patch_termination_reason_compatibility(source)
+    print(json.dumps({
+      "displayProvider": "let getDisplayForGpu: (() => unknown) | undefined;" in (source / "worker.ts").read_text(),
+      "hostFunctionMap": "extraHostFunctions.size > 0" in (source / "worker.ts").read_text(),
+      "reasonNarrowed": "message.reason" not in (source / "index.ts").read_text(),
+    }))
+`);
+  const result = JSON.parse(out.trim());
+  assert.equal(result.displayProvider, true);
+  assert.equal(result.hostFunctionMap, true);
+  assert.equal(result.reasonNarrowed, true);
+});
+
+test("private browser runner opts into the staged public Worker provider", () => {
+  const html = fs.readFileSync(RUNNER_HTML, "utf8");
+  assert.match(html, /workerImportProviders:\s*\[\s*\{\s*id:\s*"code-arena"/);
+  assert.match(html, /private-code-arena\/WorkerImportProvider\.js/);
+});
+
 test("patch_compiled_index_js growable SAB packing, compiledModules LRU sharing, and structured-clone fallback", async () => {
   const fnBody = runPython(`
 import importlib.util
