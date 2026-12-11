@@ -25,6 +25,36 @@ function writeRingBytes(memory, ringOffset, capacityBytes, payload) {
   header.setUint32(0, (writePos + payload.length) >>> 0, true);
 }
 
+test("PCM conversions read both parts of a wrapped memory64 ring above 4 GiB", (t) => {
+  let memory;
+  try {
+    memory = new WebAssembly.Memory({ address: "i64", initial: 65537n, maximum: 65537n });
+  } catch (error) {
+    if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
+    return t.skip("engine cannot allocate a memory64 above 4 GiB");
+  }
+  const offset = 2 ** 32 + 4096;
+  const cases = [
+    [FexAudioFormat.S16LE, new Int16Array([16384, -8192])],
+    [FexAudioFormat.S32LE, new Int32Array([2 ** 30, -(2 ** 29)])],
+    [FexAudioFormat.F32LE, new Float32Array([0.5, -0.25])],
+  ];
+  for (const [format, pcm] of cases) {
+    const received = [];
+    const bridge = createAudioImports({ memory, onPcmChunk: ({ samples }) => received.push(...samples) });
+    const api = bridge.imports.fex_audio_v1;
+    const handle = api.stream_open(48000, 1, format, BigInt(offset), pcm.byteLength);
+    assert.ok(handle > 0);
+    const header = new DataView(memory.buffer, offset, FEX_AUDIO_RING_HEADER_BYTES);
+    header.setUint32(0, pcm.BYTES_PER_ELEMENT, true);
+    header.setUint32(4, pcm.BYTES_PER_ELEMENT, true);
+    writeRingBytes(memory, offset, pcm.byteLength, new Uint8Array(pcm.buffer));
+    assert.equal(api.stream_write_notify(handle, pcm.byteLength), pcm.byteLength);
+    assert.deepEqual(received, [0.5, -0.25]);
+    bridge.retire();
+  }
+});
+
 test("fex_audio_v1 stream_open, write_notify, wraparound, pause, underrun, and retire", () => {
   assert.equal(FEX_AUDIO_ABI_VERSION, 1);
   assert.equal(FEX_AUDIO_RING_HEADER_BYTES, 32);

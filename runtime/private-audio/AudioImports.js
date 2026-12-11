@@ -302,16 +302,16 @@ export function createAudioImports(options) {
     stream.dataView = null;
     stream.u8View = null;
     stream.i16View =
-      stream.format === FexAudioFormat.S16LE && (buffer.byteLength & 1) === 0
-        ? new Int16Array(buffer)
+      stream.format === FexAudioFormat.S16LE && (stream.dataBase & 1) === 0
+        ? new Int16Array(buffer, stream.dataBase, stream.capacityBytes / 2)
         : null;
     stream.f32View =
-      stream.format === FexAudioFormat.F32LE && (buffer.byteLength & 3) === 0
-        ? new Float32Array(buffer)
+      stream.format === FexAudioFormat.F32LE && (stream.dataBase & 3) === 0
+        ? new Float32Array(buffer, stream.dataBase, stream.capacityBytes / 4)
         : null;
     stream.i32View =
-      stream.format === FexAudioFormat.S32LE && (buffer.byteLength & 3) === 0
-        ? new Int32Array(buffer)
+      stream.format === FexAudioFormat.S32LE && (stream.dataBase & 3) === 0
+        ? new Int32Array(buffer, stream.dataBase, stream.capacityBytes / 4)
         : null;
   }
 
@@ -498,63 +498,56 @@ export function createAudioImports(options) {
       const firstBytes = Math.min(bytesToConsume, stream.capacityBytes - start);
       const secondBytes = bytesToConsume - firstBytes;
       const firstSamples = firstBytes >>> stream.sampleShift;
-      const absFirst = dataBase + start;
-      const absSecond = dataBase;
 
       if (
         stream.format === FexAudioFormat.S16LE &&
         stream.i16View &&
-        (absFirst & 1) === 0 &&
-        (absSecond & 1) === 0
+        (start & 1) === 0
       ) {
         const i16 = stream.i16View;
         const scale = 1 / 32768;
-        let idx = absFirst >>> 1;
+        const idx = start >>> 1;
         for (let i = 0; i < firstSamples; i += 1) {
           samples[i] = i16[idx + i] * scale;
         }
         if (secondBytes > 0) {
           const secondSamples = sampleCount - firstSamples;
-          idx = absSecond >>> 1;
           for (let i = 0; i < secondSamples; i += 1) {
-            samples[firstSamples + i] = i16[idx + i] * scale;
+            samples[firstSamples + i] = i16[i] * scale;
           }
         }
       } else if (
         stream.format === FexAudioFormat.F32LE &&
         stream.f32View &&
-        (absFirst & 3) === 0 &&
-        (absSecond & 3) === 0
+        (start & 3) === 0
       ) {
         const f32 = stream.f32View;
-        let idx = absFirst >>> 2;
-        for (let i = 0; i < firstSamples; i += 1) {
-          samples[i] = f32[idx + i];
-        }
-        if (secondBytes > 0) {
-          const secondSamples = sampleCount - firstSamples;
-          idx = absSecond >>> 2;
-          for (let i = 0; i < secondSamples; i += 1) {
-            samples[firstSamples + i] = f32[idx + i];
+        const idx = start >>> 2;
+        if (firstSamples === f32.length) {
+          samples.set(f32);
+        } else {
+          for (let i = 0; i < firstSamples; i += 1) {
+            samples[i] = f32[idx + i];
+          }
+          for (let i = 0; i < sampleCount - firstSamples; i += 1) {
+            samples[firstSamples + i] = f32[i];
           }
         }
       } else if (
         stream.format === FexAudioFormat.S32LE &&
         stream.i32View &&
-        (absFirst & 3) === 0 &&
-        (absSecond & 3) === 0
+        (start & 3) === 0
       ) {
         const i32 = stream.i32View;
         const scale = 1 / 2147483648;
-        let idx = absFirst >>> 2;
+        const idx = start >>> 2;
         for (let i = 0; i < firstSamples; i += 1) {
           samples[i] = i32[idx + i] * scale;
         }
         if (secondBytes > 0) {
           const secondSamples = sampleCount - firstSamples;
-          idx = absSecond >>> 2;
           for (let i = 0; i < secondSamples; i += 1) {
-            samples[firstSamples + i] = i32[idx + i] * scale;
+            samples[firstSamples + i] = i32[i] * scale;
           }
         }
       } else {
