@@ -5,12 +5,36 @@ import test from "node:test";
 import { GeneratedCodeArena } from "../Source/Interface/Utils/GeneratedCodeArena.mjs";
 import { createGeneratedCodeImports } from "../Source/Interface/Utils/GeneratedCodeImports.mjs";
 import { inspectGeneratedCode } from "../Source/Interface/Utils/GeneratedCodeModule.mjs";
+import { handleCodeCacheHostMessage } from "../runtime/private-code-arena/CodeCacheHost.mjs";
 import {
   createPersistentCodeCache,
   createWasmModuleGcNudger,
   hashWasmBytes,
   selectPrecompileCandidates,
 } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
+
+const codeCacheHostImport = /^import \{ handleCodeCacheHostMessage \} from "\.\/private-code-arena\/CodeCacheHost\.js";\s*$/m;
+
+function createCodeCacheIndexFactory(indexSource) {
+  assert.match(indexSource, codeCacheHostImport, "compiled index imports the standalone cache host");
+  const executableIndex = indexSource.replace(codeCacheHostImport, "");
+  const makeHandler = new Function(
+    "indexedDB",
+    "handleCodeCacheHostMessage",
+    `${executableIndex}\nreturn handle;`,
+  );
+  return (indexedDB) =>
+    makeHandler(indexedDB, (message) =>
+      handleCodeCacheHostMessage(message, { host: globalThis, indexedDB }),
+    );
+}
+
+function readCompiledCodeCacheHost(fs, path, kernelDist, repoRoot) {
+  const source = fs.readFileSync(path.join(repoRoot, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+  const copied = fs.readFileSync(path.join(kernelDist, "private-code-arena/CodeCacheHost.js"), "utf8");
+  assert.equal(copied, source, "runtime build copies the production code-cache host module");
+  return copied;
+}
 
 function uleb(value) {
   const bytes = [];
@@ -2279,10 +2303,13 @@ test("PersistentCodeCache onPersist forwards batches synchronously during sync W
     const patchedIndex = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
     assert.match(patchedIndex, /case "code_cache_put":/);
     assert.match(patchedIndex, /case "code_cache_stats":/);
-    assert.match(patchedIndex, /__fexCodeCacheHostSeen/);
-    assert.match(patchedIndex, /__fexCodeCacheHostDbs/);
-    assert.match(patchedIndex, /__fexCloseHostCodeCache/);
-    assert.match(patchedIndex, /tx\.commit\(\)/);
+    assert.match(patchedIndex, /import \{ handleCodeCacheHostMessage \} from "\.\/private-code-arena\/CodeCacheHost\.js";/);
+    assert.match(patchedIndex, /handleCodeCacheHostMessage\(message\)/);
+    const hostModule = readCompiledCodeCacheHost(fs, path, kernelDist, repoRoot);
+    assert.match(hostModule, /__fexCodeCacheHostSeen/);
+    assert.match(hostModule, /__fexCodeCacheHostDbs/);
+    assert.match(hostModule, /__fexCloseHostCodeCache/);
+    assert.match(hostModule, /tx\.commit\(\)/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -3882,7 +3909,7 @@ test("patched worker upgrades await_shared_code_cache_ready to 25000ms and index
     assert.match(workerAfter, /type:\s*"code_cache_hydrate_req"/);
 
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    const fn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const fn = createCodeCacheIndexFactory(indexAfter);
     let getAllCalls = 0;
     const fakeRows = [{ hash: "h1", abiKey: "", bytes: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) }];
     const fakeIdb = {
@@ -4004,7 +4031,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
       encoding: "utf8",
     });
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const handleFn = createCodeCacheIndexFactory(indexAfter);
     let getAllCalls = 0;
     const fakeIdb = {
       open() {
@@ -4155,7 +4182,7 @@ test("PersistentCodeCache hydrateFromHost evicts excess rows via onPersist and i
       encoding: "utf8",
     });
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const handleFn = createCodeCacheIndexFactory(indexAfter);
     let attempt = 0;
     const fakeIdb = {
       open() {
@@ -4270,7 +4297,7 @@ test("index.js code_cache_hydrate_req clears cached rows after TTL and re-hydrat
       encoding: "utf8",
     });
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const handleFn = createCodeCacheIndexFactory(indexAfter);
     let getAllCalls = 0;
     const fakeIdb = {
       open() {
@@ -4425,7 +4452,7 @@ test("index.js __fexCodeCacheHostHydrateStats tracks requests, idbReads, sharedH
       encoding: "utf8",
     });
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const handleFn = createCodeCacheIndexFactory(indexAfter);
     let call = 0;
     const fakeIdb = {
       open() {
@@ -4735,7 +4762,7 @@ test("index.js __fexCodeCacheHostMirror shares newly put blocks within the same 
       encoding: "utf8",
     });
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const handleFn = createCodeCacheIndexFactory(indexAfter);
     // IDB starts empty and never commits writes in this test (proving mirror works without waiting for IDB commit)
     const fakeIdb = {
       open() {
@@ -4905,7 +4932,7 @@ test("non-code-arena workers skip code_cache_hydrate_req and supportsPacked shar
     assert.equal(checkMod(null), false);
 
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const handleFn = createCodeCacheIndexFactory(indexAfter);
     const mod0 = makeWasm64Module(0n);
     const mod1 = makeWasm64Module(1n);
     const fakeRows = [
@@ -5047,7 +5074,7 @@ test("index.js coalesces packHostCacheRows rebuilds across code_cache_put bursts
     });
 
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const handleFn = createCodeCacheIndexFactory(indexAfter);
     const mod0 = makeWasm64Module(0n);
     const mod1 = makeWasm64Module(1n);
     const mod2 = makeWasm64Module(2n);
@@ -5764,8 +5791,9 @@ test("index.js keeps host hydrate promise and packed SAB alive for 1800000ms wit
       ],
       { input: indexSrc, encoding: "utf8" },
     );
-    assert.match(patchedIndex, /rawTtl : 1800000/);
-    assert.match(patchedIndex, /rawRebuildTtl : 1800000/);
+    const hostModule = fs.readFileSync(path.join(repoRoot, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
+    assert.match(hostModule, /rawTtl\s*:\s*1800000/);
+    assert.match(hostModule, /rawRebuildTtl\s*:\s*1800000/);
 
     const mod0 = makeWasm64Module(0n);
     const mod1 = makeWasm64Module(1n);
@@ -5809,7 +5837,7 @@ test("index.js keeps host hydrate promise and packed SAB alive for 1800000ms wit
         return req;
       },
     };
-    const handle = new Function("indexedDB", `${patchedIndex}\nreturn handle;`)(fakeIdb);
+    const handle = createCodeCacheIndexFactory(patchedIndex)(fakeIdb);
     const sendPackedReq = () =>
       new Promise((resolve) => {
         const port = { postMessage: resolve, close() {} };
@@ -6226,7 +6254,7 @@ test("index.js code_cache_put skips duplicate mirror.rows updates and fast-path 
     });
 
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const handleFn = createCodeCacheIndexFactory(indexAfter);
     const fakeIdb = {
       open() {
         const req = {
@@ -7379,10 +7407,11 @@ test("host mirror caps delta retention at 64 MiB / 16384, compactSentinel avoids
     });
 
     const indexAfter = fs.readFileSync(path.join(kernelDist, "index.js"), "utf8");
-    assert.match(indexAfter, /mirror\.rows\.size > 16384 \|\| \(mirror\.totalBytes > 64 \* 1024 \* 1024/);
-    assert.match(indexAfter, /compactSentinel\.__fexPackedOwnerId = curHp\.__fexHydrateId;/);
-    assert.doesNotMatch(indexAfter, /__fexPackedOwner\s*=/);
-    assert.match(indexAfter, /ranked\[j\] = null;/);
+    const hostModule = readCompiledCodeCacheHost(fs, path, kernelDist, repoRoot);
+    assert.match(hostModule, /mirror\.rows\.size > 16384 \|\| \(mirror\.totalBytes > 64 \* 1024 \* 1024/);
+    assert.match(hostModule, /compactSentinel\.__fexPackedOwnerId = curHp\.__fexHydrateId;/);
+    assert.doesNotMatch(hostModule, /__fexPackedOwner\s*=/);
+    assert.match(hostModule, /ranked\[j\] = null;/);
 
     const dbName = "fex-w217-retention-db";
     const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
@@ -7390,7 +7419,7 @@ test("host mirror caps delta retention at 64 MiB / 16384, compactSentinel avoids
       { hash: "h1", abiKey: "abi", bytes: wasmBytes.slice(), hits: 5 },
       { hash: "h2", abiKey: "abi", bytes: wasmBytes.slice(), hits: 2 },
     ];
-    const handleFn = new Function("indexedDB", `${indexAfter}\nreturn handle;`);
+    const handleFn = createCodeCacheIndexFactory(indexAfter);
     const fakeIdb = {
       open() {
         const req = {
