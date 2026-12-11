@@ -275,6 +275,178 @@ test("VK_DESTROY_BUFFER flushes ordered work and releases buffer references acro
   executor.destroy();
 });
 
+test("VK_DESTROY_IMAGE_VIEW and VK_DESTROY_IMAGE release only owned image state after submitted work", () => {
+  const mock = createMockWebGpuDevice();
+  const events = [];
+  let nextView = 1;
+  mock.device.createTexture = (desc) => {
+    const texture = {
+      width: desc.size[0],
+      height: desc.size[1],
+      dimension: desc.dimension || "2d",
+      format: desc.format,
+      destroyed: false,
+      createView: () => ({ id: nextView++ }),
+      destroy() {
+        if (!this.destroyed) events.push(["destroy-texture", this]);
+        this.destroyed = true;
+      },
+    };
+    return texture;
+  };
+  mock.device.queue.submit = () => events.push(["submit"]);
+  mock.device.createCommandEncoder = () => ({
+    copyTextureToTexture: () => events.push(["copy-image"]),
+    finish: () => {
+      events.push(["finish"]);
+      return {};
+    },
+  });
+  const executor = createVulkanWebGPUExecutor({ device: mock.device });
+  const destroyViewPacket = new Uint8Array(16);
+  const packetView = new DataView(destroyViewPacket.buffer);
+  packetView.setUint16(0, 0x149, true);
+  packetView.setUint32(4, 16, true);
+  packetView.setUint32(8, 101, true);
+  packetView.setUint32(12, 9, true);
+  assert.equal(isVulkanOpcode(0x149), true);
+  assert.deepEqual(
+    decodeVulkanCommand(packetView, 0, 0x149, 0, 16, new Uint8Array()),
+    { type: 0x149, flags: 0, viewId: 101, deviceId: 9 },
+  );
+  assert.throws(
+    () => decodeVulkanCommand(packetView, 0, 0x149, 0, 8, new Uint8Array()),
+    /truncated VK_DESTROY_IMAGE_VIEW/,
+  );
+  const destroyImagePacket = new Uint8Array(16);
+  const destroyImageView = new DataView(destroyImagePacket.buffer);
+  destroyImageView.setUint16(0, 0x148, true);
+  destroyImageView.setUint32(4, 16, true);
+  destroyImageView.setUint32(8, 1, true);
+  destroyImageView.setUint32(12, 9, true);
+  assert.equal(isVulkanOpcode(0x148), true);
+  assert.deepEqual(
+    decodeVulkanCommand(destroyImageView, 0, 0x148, 0, 16, new Uint8Array()),
+    { type: 0x148, flags: 0, imageId: 1, deviceId: 9 },
+  );
+  assert.throws(
+    () => decodeVulkanCommand(destroyImageView, 0, 0x148, 0, 8, new Uint8Array()),
+    /truncated VK_DESTROY_IMAGE/,
+  );
+
+  executor.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 1, width: 4, height: 4, format: 37, usage: 0x14 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE, imageId: 2, width: 4, height: 4, format: 37, usage: 0x14 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 101, imageId: 1, format: 37, aspectMask: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 102, imageId: 1, format: 37, aspectMask: 1 },
+    { type: FexGpuVulkanOpcode.VK_CREATE_IMAGE_VIEW, viewId: 110, imageId: 2, format: 37, aspectMask: 1 },
+  ]);
+  const image1 = executor.state.images.get(1);
+  const image2 = executor.state.images.get(2);
+  const group = {
+    entriesByBinding: new Map([
+      [0, { kind: "textureView", viewId: 101 }],
+      [1, { kind: "storageTextureView", viewId: 102 }],
+      [2, { kind: "textureView", viewId: 110 }],
+      [3, { kind: "textureView", viewId: 1 }],
+    ]),
+    gpuBindGroups: new WeakMap(),
+    lastPipeline: {},
+    lastSetIndex: 0,
+    lastGpuBindGroup: {},
+    texImageIds: [1, 1, 2, 1],
+  };
+  const originalGroupCache = group.gpuBindGroups;
+  executor.state.bindGroups.set(1, group);
+  executor.state.bindGroupCache.set("set|0:v:101|layout", {});
+  executor.state.bindGroupCache.set("set|1:v:102|layout", {});
+  executor.state.bindGroupCache.set("set|2:v:110|layout", {});
+  executor.state.bindGroupCache.set("set|0:v:1010|layout", {});
+  executor.state.bindGroupCache.set("set|0:v:1010|4:v:101|layout", {});
+  executor.state.bindGroupCache.set("set|3:v:1|layout", {});
+  executor.state.bindGroupCache.set("unrelated", {});
+  executor.state.blitBindGroups.set("view-101", { imageId: 1, viewId: 101 });
+  executor.state.blitBindGroups.set("view-102", { imageId: 1, viewId: 102 });
+  executor.state.blitBindGroups.set("view-110", { imageId: 2, viewId: 110 });
+  executor.state.blitBindGroups.set("default-view-1", { imageId: 1, viewId: 0 });
+
+  events.length = 0;
+  executor.executeBatch([
+    {
+      type: FexGpuVulkanOpcode.VK_CMD_COPY_IMAGE,
+      srcImageId: 1,
+      dstImageId: 2,
+      width: 4,
+      height: 4,
+      srcX: 0,
+      srcY: 0,
+      dstX: 0,
+      dstY: 0,
+    },
+    decodeVulkanCommand(packetView, 0, 0x149, 0, 16, new Uint8Array()),
+  ]);
+  assert.deepEqual(events.map(([name]) => name), ["copy-image", "finish", "submit"]);
+  assert.equal(image1.destroyed, false, "destroying a view leaves its source image alive");
+  assert.equal(executor.state.imageViews.has(101), false);
+  assert.equal(executor.state.imageViewMeta.has(101), false);
+  assert.equal(executor.state.imageViews.has(102), true, "other views of the image remain live");
+  assert.equal(executor.state.imageViews.has(110), true, "views on other images remain live");
+  assert.equal(group.entriesByBinding.has(0), false);
+  assert.equal(group.entriesByBinding.get(1).viewId, 102);
+  assert.equal(group.entriesByBinding.get(2).viewId, 110);
+  assert.equal(group.entriesByBinding.get(3).viewId, 1, "default image views remain while their image is alive");
+  assert.notEqual(group.gpuBindGroups, originalGroupCache);
+  assert.deepEqual(group.texImageIds, [1, 2, 1]);
+  assert.equal(executor.state.bindGroupCache.has("set|0:v:101|layout"), false);
+  assert.equal(executor.state.bindGroupCache.has("set|1:v:102|layout"), true);
+  assert.equal(executor.state.bindGroupCache.has("set|2:v:110|layout"), true);
+  assert.equal(executor.state.bindGroupCache.has("set|0:v:1010|layout"), true, "view IDs are matched exactly");
+  assert.equal(executor.state.bindGroupCache.has("set|0:v:1010|4:v:101|layout"), false, "later exact matches are invalidated too");
+  assert.equal(executor.state.bindGroupCache.has("set|3:v:1|layout"), true);
+  assert.equal(executor.state.bindGroupCache.has("unrelated"), true);
+  assert.equal(executor.state.blitBindGroups.has("view-101"), false);
+  assert.equal(executor.state.blitBindGroups.has("view-102"), true);
+  assert.equal(executor.state.blitBindGroups.has("default-view-1"), true);
+
+  events.length = 0;
+  executor.executeBatch([decodeVulkanCommand(destroyImageView, 0, 0x148, 0, 16, new Uint8Array())]);
+  assert.deepEqual(events.map(([name]) => name), ["destroy-texture"]);
+  assert.equal(events[0][1], image1);
+  assert.equal(executor.state.images.has(1), false);
+  assert.equal(executor.state.imageMeta.has(1), false);
+  assert.equal(executor.state.imageViews.has(102), false, "destroying an image releases its remaining views");
+  assert.equal(executor.state.imageViews.has(110), true, "destroying one image preserves other image views");
+  assert.equal(executor.state.bindGroupCache.has("set|1:v:102|layout"), false);
+  assert.equal(executor.state.bindGroupCache.has("set|2:v:110|layout"), true);
+  assert.equal(executor.state.bindGroupCache.has("set|3:v:1|layout"), false, "the image's implicit default view is removed");
+  assert.equal(executor.state.blitBindGroups.has("view-102"), false);
+  assert.equal(executor.state.blitBindGroups.has("view-110"), true);
+  assert.equal(executor.state.blitBindGroups.has("default-view-1"), false);
+  assert.deepEqual(group.texImageIds, [2]);
+  assert.equal(executor.state.images.get(2), image2);
+  assert.equal(image2.destroyed, false);
+
+  executor.executeBatch([
+    { type: FexGpuVulkanOpcode.VK_CREATE_SWAPCHAIN, swapchainId: 700, width: 8, height: 8, format: 44, minImageCount: 2 },
+  ]);
+  const swapchainImage = executor.state.images.get(701);
+  events.length = 0;
+  executor.executeBatch([decodeVulkanCommand(destroyImageView, 0, 0x148, 0, 16, new Uint8Array())]);
+  assert.equal(executor.state.images.get(701), swapchainImage, "swapchain images stay owned by their swapchain");
+  assert.equal(swapchainImage.destroyed, false);
+  assert.deepEqual(events, []);
+
+  const softwareExecutor = createVulkanWebGPUExecutor({ device: null, display: {} });
+  let softwareDestroyed = false;
+  softwareExecutor.state.images.set(99, { destroy() { softwareDestroyed = true; } });
+  softwareExecutor.state.imageMeta.set(99, { width: 1, height: 1 });
+  softwareExecutor.executeBatch([{ type: FexGpuVulkanOpcode.VK_DESTROY_IMAGE, imageId: 99, deviceId: 9 }]);
+  assert.equal(softwareDestroyed, true);
+  assert.equal(softwareExecutor.state.images.has(99), false);
+  softwareExecutor.destroy();
+  executor.destroy();
+});
+
 test("VK_UPLOAD_STAGING skips mid-frame flushEncoder when target buffer was not read in active encoder", () => {
   const mock = createMockWebGpuDevice();
   const canvas = { width: 16, height: 16 };

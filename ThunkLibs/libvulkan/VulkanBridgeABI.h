@@ -67,6 +67,8 @@ enum FexGpuVulkanOpcode {
   FEX_GPU_VK_CMD_SET_SPEC_CONSTANTS = 0x135,
   FEX_GPU_VK_CMD_BEGIN_RENDERING = 0x136,
   FEX_GPU_VK_CMD_DESTROY_BUFFER = 0x147,
+  FEX_GPU_VK_CMD_DESTROY_IMAGE = 0x148,
+  FEX_GPU_VK_CMD_DESTROY_IMAGE_VIEW = 0x149,
 };
 
 #define FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER 1u
@@ -144,6 +146,18 @@ typedef struct FexGpuVkCmdDestroyBuffer {
   uint32_t buffer_id;
   uint32_t device_id;
 } FexGpuVkCmdDestroyBuffer;
+
+typedef struct FexGpuVkCmdDestroyImage {
+  FexGpuCmdHeader hdr;
+  uint32_t image_id;
+  uint32_t device_id;
+} FexGpuVkCmdDestroyImage;
+
+typedef struct FexGpuVkCmdDestroyImageView {
+  FexGpuCmdHeader hdr;
+  uint32_t view_id;
+  uint32_t device_id;
+} FexGpuVkCmdDestroyImageView;
 
 typedef struct FexGpuVkCmdUploadStaging {
   FexGpuCmdHeader hdr;
@@ -612,6 +626,8 @@ FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateSwapchain) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateShaderModule) == 24, "size 24");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateBuffer) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDestroyBuffer) == 16, "size 16");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDestroyImage) == 16, "size 16");
+FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdDestroyImageView) == 16, "size 16");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdUploadStaging) == 32, "size 32");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateBindGroup) == 40, "size 40");
 FEX_VK_STATIC_ASSERT(sizeof(FexGpuVkCmdCreateGraphicsPipeline) == 64, "size 64");

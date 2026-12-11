@@ -162,6 +162,8 @@ export const FexGpuVulkanOpcode = Object.freeze({
   VK_CMD_COPY_QUERY_POOL_RESULTS: 0x145,
   VK_CMD_NEXT_SUBPASS: 0x146,
   VK_DESTROY_BUFFER: 0x147,
+  VK_DESTROY_IMAGE: 0x148,
+  VK_DESTROY_IMAGE_VIEW: 0x149,
 });
 
 // Vulkan VkFormat -> WebGPU GPUTextureFormat mappings (standard Vulkan/WebGPU tables,
@@ -680,7 +682,7 @@ export function compileSpirvToWgsl(
 }
 
 export function isVulkanOpcode(type) {
-  return type >= 0x100 && type <= FexGpuVulkanOpcode.VK_DESTROY_BUFFER;
+  return type >= 0x100 && type <= FexGpuVulkanOpcode.VK_DESTROY_IMAGE_VIEW;
 }
 
 export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView, copyStaging) {
@@ -742,6 +744,22 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         type,
         flags,
         bufferId: view.getUint32(offset + 8, true),
+        deviceId: view.getUint32(offset + 12, true),
+      };
+    case FexGpuVulkanOpcode.VK_DESTROY_IMAGE:
+      if (sizeBytes < 16) throw new RangeError("truncated VK_DESTROY_IMAGE packet");
+      return {
+        type,
+        flags,
+        imageId: view.getUint32(offset + 8, true),
+        deviceId: view.getUint32(offset + 12, true),
+      };
+    case FexGpuVulkanOpcode.VK_DESTROY_IMAGE_VIEW:
+      if (sizeBytes < 16) throw new RangeError("truncated VK_DESTROY_IMAGE_VIEW packet");
+      return {
+        type,
+        flags,
+        viewId: view.getUint32(offset + 8, true),
         deviceId: view.getUint32(offset + 12, true),
       };
     case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
@@ -1956,6 +1974,78 @@ export function createVulkanWebGPUExecutor({
       }
     }
   }
+  function invalidateImageViewBindings(viewId) {
+    for (const bg of state.bindGroups.values()) {
+      let changed = false;
+      for (const [binding, entry] of bg?.entriesByBinding || []) {
+        if (
+          (entry?.kind === "textureView" || entry?.kind === "storageTextureView") &&
+          entry.viewId === viewId
+        ) {
+          bg.entriesByBinding.delete(binding);
+          changed = true;
+        }
+      }
+      if (!changed) continue;
+      bg.gpuBindGroups = new WeakMap();
+      bg.lastPipeline = null;
+      bg.lastSetIndex = -1;
+      bg.lastGpuBindGroup = null;
+      const imageIds = [];
+      for (const entry of bg.entriesByBinding.values()) {
+        if (entry?.kind !== "textureView" && entry?.kind !== "storageTextureView") continue;
+        imageIds.push(state.imageViewMeta.get(entry.viewId)?.imageId ?? entry.viewId);
+      }
+      bg.texImageIds = imageIds.length > 0 ? imageIds : null;
+    }
+
+    const marker = `:v:${viewId}`;
+    for (const key of state.bindGroupCache.keys()) {
+      if (typeof key !== "string") continue;
+      const signature = key.split("@", 1)[0];
+      if (signature.split("|").some((part) => part.endsWith(marker))) {
+        state.bindGroupCache.delete(key);
+      }
+    }
+    for (const [key, cached] of state.blitBindGroups) {
+      if (cached?.viewId === viewId) state.blitBindGroups.delete(key);
+    }
+  }
+  function destroyImageViewState(viewId) {
+    invalidateImageViewBindings(viewId);
+    state.imageViews.delete(viewId);
+    state.imageViewMeta.delete(viewId);
+    if (state.mruImageViewId === viewId) {
+      state.mruImageViewId = -1;
+      state.mruImageView = null;
+    }
+  }
+  function destroyImageState(imageId) {
+    const meta = state.imageMeta.get(imageId);
+    if (
+      meta?.isSwapchainImage ||
+      [...state.swapchains.values()].some((swapchain) => swapchain?.imageIds?.includes(imageId))
+    ) {
+      return;
+    }
+
+    // Descriptor code may use the image ID itself for the texture's default view.
+    invalidateImageViewBindings(imageId);
+    for (const [viewId, viewMeta] of [...state.imageViewMeta]) {
+      if (viewMeta?.imageId === imageId) destroyImageViewState(viewId);
+    }
+    const image = state.images.get(imageId);
+    try { image?.destroy?.(); } catch {}
+    state.images.delete(imageId);
+    state.imageMeta.delete(imageId);
+    if (state.mruImageId === imageId) {
+      state.mruImageId = -1;
+      state.mruImage = null;
+    }
+    for (const [key, cached] of state.blitBindGroups) {
+      if (cached?.imageId === imageId) state.blitBindGroups.delete(key);
+    }
+  }
   function getPipelineFast(id) {
     if (id === state.mruPipelineId && state.mruPipeline !== null) {
       state.stats.mruPipelineHits++;
@@ -2111,6 +2201,12 @@ export function createVulkanWebGPUExecutor({
           break;
         case FexGpuVulkanOpcode.VK_DESTROY_BUFFER:
           destroyBufferState(cmd.bufferId);
+          break;
+        case FexGpuVulkanOpcode.VK_DESTROY_IMAGE_VIEW:
+          destroyImageViewState(cmd.viewId);
+          break;
+        case FexGpuVulkanOpcode.VK_DESTROY_IMAGE:
+          destroyImageState(cmd.imageId);
           break;
         case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {
           let buf = state.softBuffers.get(cmd.bufferId);
@@ -3825,8 +3921,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         state.blitBindGroupLayouts.set(dstFmt, blitBgl);
       }
       const srcView = resolveImageView(srcImageId) ?? srcTex.createView();
+      const srcViewId = state.imageViews.has(srcImageId) ? srcImageId : 0;
       const blitBgKey = `${dstFmt}|${getBglObjId(srcView)}|${smpKey}`;
-      let bg = state.blitBindGroups.get(blitBgKey);
+      const cachedBlitBg = state.blitBindGroups.get(blitBgKey);
+      let bg = cachedBlitBg?.bindGroup ?? cachedBlitBg;
       if (!bg) {
         bg = device.createBindGroup({
           layout: blitBgl,
@@ -3835,7 +3933,12 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             { binding: 1, resource: smp },
           ],
         });
-        cacheSetBounded(state.blitBindGroups, blitBgKey, bg, MAX_BIND_GROUP_CACHE);
+        cacheSetBounded(
+          state.blitBindGroups,
+          blitBgKey,
+          { bindGroup: bg, imageId: srcImageId, viewId: srcViewId },
+          MAX_BIND_GROUP_CACHE,
+        );
       } else {
         state.stats.bindGroupCacheHits++;
       }
@@ -4049,6 +4152,14 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         case FexGpuVulkanOpcode.VK_DESTROY_BUFFER:
           flushEncoder();
           destroyBufferState(cmd.bufferId);
+          break;
+        case FexGpuVulkanOpcode.VK_DESTROY_IMAGE_VIEW:
+          flushEncoder();
+          destroyImageViewState(cmd.viewId);
+          break;
+        case FexGpuVulkanOpcode.VK_DESTROY_IMAGE:
+          flushEncoder();
+          destroyImageState(cmd.imageId);
           break;
         case FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER:
         case FexGpuVulkanOpcode.VK_UPLOAD_STAGING: {

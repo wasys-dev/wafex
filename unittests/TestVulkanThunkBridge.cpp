@@ -3514,6 +3514,7 @@ int main() {
     CHECK(fex_vkGetFenceStatus(dev9, fence) == VK_SUCCESS);
     CHECK(g_readback_mock.calls == 1u);
 
+    const size_t decoded_before_linear_image = mock.decoded.size();
     VkImage linear_img = nullptr;
     CHECK(fex_vkCreateImage(dev9, &ici9, nullptr, &linear_img) == VK_SUCCESS && linear_img != nullptr);
     VkDeviceMemory img_mem = nullptr;
@@ -3542,8 +3543,64 @@ int main() {
     CHECK(static_cast<const uint8_t*>(img_ptr)[0] == 0xEF);
     CHECK(static_cast<const uint8_t*>(img_ptr)[63] == 0xEF);
 
+    const uint32_t image_readback_buffer_id = g_readback_mock.last_buffer_id;
+    CHECK(image_readback_buffer_id != 0u);
+    uint32_t linear_image_id = 0u;
+    uint32_t image_readback_device_id = 0u;
+    for (size_t i = decoded_before_linear_image; i < mock.decoded.size(); ++i) {
+      const auto& c = mock.decoded[i];
+      if (c.type == FEX_GPU_VK_CMD_COPY_IMAGE) {
+        FexGpuVkCmdCopyImage pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        linear_image_id = pkt.dst_image_id;
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_BUFFER && c.w0 == image_readback_buffer_id) {
+        FexGpuVkCmdCreateBuffer pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        image_readback_device_id = pkt.device_id;
+      }
+    }
+    CHECK(linear_image_id != 0u && image_readback_device_id != 0u);
+
     fex_vkUnmapMemory(dev9, img_mem);
+    mock.decoded.clear();
     fex_vkDestroyImage(dev9, linear_img, nullptr);
+    CHECK(fex_vkQueueSubmit(queue9, 0u, nullptr, nullptr) == VK_SUCCESS);
+    size_t destroy_scratch_index = SIZE_MAX;
+    size_t destroy_image_index = SIZE_MAX;
+    for (size_t i = 0; i < mock.decoded.size(); ++i) {
+      const auto& c = mock.decoded[i];
+      if (c.type == FEX_GPU_VK_CMD_DESTROY_BUFFER) {
+        FexGpuVkCmdDestroyBuffer pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        if (pkt.buffer_id == image_readback_buffer_id) {
+          CHECK(pkt.device_id == image_readback_device_id);
+          destroy_scratch_index = i;
+        }
+      } else if (c.type == FEX_GPU_VK_CMD_DESTROY_IMAGE) {
+        FexGpuVkCmdDestroyImage pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        if (pkt.image_id == linear_image_id) {
+          CHECK(pkt.device_id == image_readback_device_id);
+          destroy_image_index = i;
+        }
+      }
+    }
+    CHECK(destroy_scratch_index < destroy_image_index);
+    mock.decoded.clear();
+    mock.fail_next_submit_ebadf = 1;
+    CHECK(fex_vkQueueSubmit(queue9, 0u, nullptr, nullptr) == VK_SUCCESS);
+    bool replayed_image_readback_buffer = false;
+    bool replayed_linear_image = false;
+    for (const auto& c : mock.decoded) {
+      if (c.type == FEX_GPU_VK_CMD_CREATE_BUFFER && c.w0 == image_readback_buffer_id) {
+        replayed_image_readback_buffer = true;
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE) {
+        FexGpuVkCmdCreateImage pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        if (pkt.image_id == linear_image_id) replayed_linear_image = true;
+      }
+    }
+    CHECK(!replayed_image_readback_buffer && !replayed_linear_image);
     fex_vkFreeMemory(dev9, img_mem, nullptr);
 
     fex_vkDestroyCommandPool(dev9, pool2, nullptr);
@@ -4242,6 +4299,8 @@ int main() {
     CHECK(fex_vkQueuePresentKHR(q16, &pi16_null) == VK_ERROR_INITIALIZATION_FAILED &&
           pres_res16 == VK_ERROR_INITIALIZATION_FAILED);
 
+    // Swapchain images remain owned by the swapchain even if a caller passes one to DestroyImage.
+    fex_vkDestroyImage(dev16, sc_img16, nullptr);
     fex_vkDestroySwapchainKHR(dev16, swapchain16, nullptr);
     fex_vkDestroySwapchainKHR(dev16, nullptr, nullptr);
     fex_vkDestroyBuffer(dev16, nullptr, nullptr);
@@ -4972,6 +5031,7 @@ int main() {
 
     // 2. 0x136 FEX_GPU_VK_CMD_BEGIN_RENDERING with depth loadOp & depth_clear.
     VkImageCreateInfo ici{0, nullptr, 0, 1u, 37u, {64u, 64u, 1u}, 1u, 1u, 1u, 0u, 0x14u, 0u};
+    const size_t decoded_before_image_create = mock.decoded.size();
     VkImage color_img = nullptr;
     VkImage depth_img = nullptr;
     CHECK(fex_vkCreateImage(dev, &ici, nullptr, &color_img) == VK_SUCCESS);
@@ -4981,8 +5041,10 @@ int main() {
 
     VkImageViewCreateInfo ivci{0, nullptr, 0, color_img, 1u, 37u, {}, {1u, 0u, 1u, 0u, 1u}};
     VkImageView color_view = nullptr;
+    VkImageView color_view2 = nullptr;
     VkImageView depth_view = nullptr;
     CHECK(fex_vkCreateImageView(dev, &ivci, nullptr, &color_view) == VK_SUCCESS);
+    CHECK(fex_vkCreateImageView(dev, &ivci, nullptr, &color_view2) == VK_SUCCESS);
     ivci.image = depth_img;
     ivci.format = 126u;
     ivci.subresourceRange.aspectMask = 2u;
@@ -5066,6 +5128,39 @@ int main() {
     CHECK(saw_br_depth);
     CHECK(saw_br_nodepth);
 
+    uint32_t color_image_id = 0u;
+    uint32_t depth_image_id = 0u;
+    uint32_t image_device_id = 0u;
+    uint32_t color_view_id = 0u;
+    uint32_t color_view2_id = 0u;
+    uint32_t depth_view_id = 0u;
+    for (size_t i = decoded_before_image_create; i < mock.decoded.size(); ++i) {
+      const auto& c = mock.decoded[i];
+      if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE) {
+        FexGpuVkCmdCreateImage pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        if (pkt.format == 37u && pkt.usage == 0x14u) {
+          color_image_id = pkt.image_id;
+          image_device_id = pkt.device_id;
+        }
+        if (pkt.format == 126u && pkt.usage == 0x20u) {
+          depth_image_id = pkt.image_id;
+          image_device_id = pkt.device_id;
+        }
+      } else if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW) {
+        FexGpuVkCmdCreateImageView pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        if (pkt.image_id == color_image_id) {
+          if (color_view_id == 0u) color_view_id = pkt.view_id;
+          else color_view2_id = pkt.view_id;
+        } else if (pkt.image_id == depth_image_id) {
+          depth_view_id = pkt.view_id;
+        }
+      }
+    }
+    CHECK(color_image_id != 0u && depth_image_id != 0u);
+    CHECK(color_view_id != 0u && color_view2_id != 0u && depth_view_id != 0u);
+
     // 3. replay_records pruning on destroy and coalescing on CREATE_BIND_GROUP.
     VkBufferCreateInfo bci{0, nullptr, 0, 256u, 0x10u, 0, 0, nullptr};
     VkBuffer buf_dead = nullptr;
@@ -5102,6 +5197,17 @@ int main() {
                                   nullptr, &dbi_dead, nullptr};
     fex_vkUpdateDescriptorSets(dev, 1u, &wds_dead, 0u, nullptr);
 
+    VkDescriptorImageInfo live_image_info{nullptr, color_view2, 0u};
+    VkWriteDescriptorSet wds_live_image{0, nullptr, dset, 2u, 0u, 1u,
+                                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                        &live_image_info, nullptr, nullptr};
+    fex_vkUpdateDescriptorSets(dev, 1u, &wds_live_image, 0u, nullptr);
+    VkDescriptorImageInfo dead_image_info{nullptr, depth_view, 0u};
+    VkWriteDescriptorSet wds_dead_image{0, nullptr, dset, 3u, 0u, 1u,
+                                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                        &dead_image_info, nullptr, nullptr};
+    fex_vkUpdateDescriptorSets(dev, 1u, &wds_dead_image, 0u, nullptr);
+
     // Flush pending commands before pruning so we only observe replay after -9.
     const size_t decoded_before_buffer_flush = mock.decoded.size();
     CHECK(fex_vkQueueSubmit(q, 0u, nullptr, nullptr) == VK_SUCCESS);
@@ -5119,6 +5225,7 @@ int main() {
 
     // Destroy resources; their create records should be pruned from replay_records.
     fex_vkDestroyBuffer(dev, buf_dead, nullptr);
+    fex_vkDestroyImageView(dev, color_view, nullptr);
     fex_vkDestroyImageView(dev, depth_view, nullptr);
     fex_vkDestroyImage(dev, depth_img, nullptr);
     fex_vkDestroySampler(dev, smp_dead, nullptr);
@@ -5138,14 +5245,30 @@ int main() {
     uint32_t replayed_buf_count = 0u;
     bool saw_dead_buffer_destroy = false;
     bool replayed_dead_buffer = false;
-    for (const auto& c : mock.decoded) {
+    bool saw_destroy_color_view = false;
+    bool saw_destroy_depth_view = false;
+    bool saw_destroy_depth_image = false;
+    bool replayed_dead_image = false;
+    bool replayed_color_view2 = false;
+    bool replayed_dead_view = false;
+    size_t destroy_color_view_index = SIZE_MAX;
+    size_t destroy_depth_view_index = SIZE_MAX;
+    size_t destroy_depth_image_index = SIZE_MAX;
+    for (size_t command_index = 0; command_index < mock.decoded.size(); ++command_index) {
+      const auto& c = mock.decoded[command_index];
       if (c.type == FEX_GPU_VK_CMD_CREATE_BIND_GROUP) {
         ++replayed_bg_count;
         FexGpuVkCmdCreateBindGroup bg{};
         std::memcpy(&bg, c.raw.data(), sizeof(bg));
-        CHECK(bg.binding == 0u);
-        CHECK(bg.offset == 64u);
-        CHECK(bg.range == 192u);
+        if (bg.binding == 0u) {
+          CHECK(bg.offset == 64u);
+          CHECK(bg.range == 192u);
+        } else if (bg.binding == 2u) {
+          CHECK((bg.hdr.flags & FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER) != 0u);
+          CHECK(bg.buffer_id == color_view2_id);
+        } else {
+          CHECK(false);
+        }
       } else if (c.type == FEX_GPU_VK_CMD_CREATE_SAMPLER) {
         ++replayed_sampler_count;
       } else if (c.type == FEX_GPU_VK_CMD_CREATE_GRAPHICS_PIPELINE) {
@@ -5155,9 +5278,20 @@ int main() {
       } else if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE ||
                  c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_EXT) {
         ++replayed_img_count;
+        uint32_t image_id = c.w0;
+        if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_EXT) {
+          FexGpuVkCmdCreateImageExt pkt{};
+          std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+          image_id = pkt.image_id;
+        }
+        if (image_id == depth_image_id) replayed_dead_image = true;
       } else if (c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW ||
                  c.type == FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT) {
         ++replayed_view_count;
+        FexGpuVkCmdCreateImageView pkt{};
+        std::memcpy(&pkt, c.raw.data(), sizeof(pkt));
+        if (pkt.view_id == color_view2_id) replayed_color_view2 = true;
+        if (pkt.view_id == color_view_id || pkt.view_id == depth_view_id) replayed_dead_view = true;
       } else if (c.type == FEX_GPU_VK_CMD_CREATE_BUFFER) {
         ++replayed_buf_count;
         if (c.w0 == dead_buffer_id) replayed_dead_buffer = true;
@@ -5169,21 +5303,46 @@ int main() {
           CHECK(destroy.device_id == dead_buffer_device_id);
           saw_dead_buffer_destroy = true;
         }
+      } else if (c.type == FEX_GPU_VK_CMD_DESTROY_IMAGE_VIEW) {
+        CHECK(c.size_bytes == sizeof(FexGpuVkCmdDestroyImageView));
+        FexGpuVkCmdDestroyImageView destroy{};
+        std::memcpy(&destroy, c.raw.data(), sizeof(destroy));
+        CHECK(destroy.device_id == image_device_id);
+        if (destroy.view_id == color_view_id) {
+          saw_destroy_color_view = true;
+          destroy_color_view_index = command_index;
+        } else if (destroy.view_id == depth_view_id) {
+          saw_destroy_depth_view = true;
+          destroy_depth_view_index = command_index;
+        }
+      } else if (c.type == FEX_GPU_VK_CMD_DESTROY_IMAGE) {
+        CHECK(c.size_bytes == sizeof(FexGpuVkCmdDestroyImage));
+        FexGpuVkCmdDestroyImage destroy{};
+        std::memcpy(&destroy, c.raw.data(), sizeof(destroy));
+        CHECK(destroy.device_id == image_device_id);
+        if (destroy.image_id == depth_image_id) {
+          saw_destroy_depth_image = true;
+          destroy_depth_image_index = command_index;
+        }
       }
     }
-    CHECK(replayed_bg_count == 1u);
+    CHECK(replayed_bg_count == 2u); // buffer binding 0 and the still-live color image view binding 2
     CHECK(replayed_sampler_count == 0u);
     CHECK(replayed_gfx_pipe_count == 0u);
     CHECK(replayed_shader_count == 1u); // only vs remains
     CHECK(replayed_img_count == 1u);    // only color_img remains
-    CHECK(replayed_view_count == 1u);   // only color_view remains
+    CHECK(replayed_view_count == 1u);   // only color_view2 remains
     CHECK(replayed_buf_count == 2u);    // only buf_live1 and buf_live2 remain
     CHECK(saw_dead_buffer_destroy);
     CHECK(!replayed_dead_buffer);
+    CHECK(saw_destroy_color_view && saw_destroy_depth_view && saw_destroy_depth_image);
+    CHECK(destroy_color_view_index < destroy_depth_view_index);
+    CHECK(destroy_depth_view_index < destroy_depth_image_index);
+    CHECK(!replayed_dead_image && !replayed_dead_view && replayed_color_view2);
 
     fex_vkDestroyBuffer(dev, buf_live2, nullptr);
     fex_vkDestroyBuffer(dev, buf_live1, nullptr);
-    fex_vkDestroyImageView(dev, color_view, nullptr);
+    fex_vkDestroyImageView(dev, color_view2, nullptr);
     fex_vkDestroyImage(dev, color_img, nullptr);
     fex_vkDestroyShaderModule(dev, vs, nullptr);
     fex_vkDestroyDescriptorPool(dev, dpool, nullptr);

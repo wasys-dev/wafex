@@ -490,6 +490,55 @@ struct VkDevice_T {
       }
     }
   }
+
+  void PruneImageViewBindGroupReplay(uint32_t view_id) {
+    if (view_id == 0u) return;
+    constexpr uint16_t kImageBindingFlags =
+        FEX_GPU_VK_BIND_GROUP_FLAG_COMBINED_IMAGE_SAMPLER |
+        FEX_GPU_VK_BIND_GROUP_FLAG_SAMPLED_IMAGE_ONLY |
+        FEX_GPU_VK_BIND_GROUP_FLAG_STORAGE_IMAGE;
+    for (auto it = bind_group_replay.begin(); it != bind_group_replay.end();) {
+      auto& entries = it->second;
+      entries.erase(std::remove_if(entries.begin(), entries.end(), [=](const auto& entry) {
+                      return (entry.hdr.flags & kImageBindingFlags) != 0u &&
+                             entry.buffer_id == view_id;
+                    }),
+                    entries.end());
+      if (entries.empty()) {
+        it = bind_group_replay.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  void PruneReplayImageViews(uint32_t image_id) {
+    if (image_id == 0u) return;
+    std::lock_guard<std::recursive_mutex> lk(mu);
+    std::vector<uint32_t> image_view_ids;
+    replay_records.erase(
+        std::remove_if(replay_records.begin(), replay_records.end(), [&](const ReplayRecord& rec) {
+          if (rec.packet.size() < sizeof(FexGpuCmdHeader) + 2u * sizeof(uint32_t)) return false;
+          const auto* hdr = reinterpret_cast<const FexGpuCmdHeader*>(rec.packet.data());
+          if (hdr->type != FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW &&
+              hdr->type != FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT) {
+            return false;
+          }
+          uint32_t referenced_image_id = 0u;
+          std::memcpy(&referenced_image_id,
+                      rec.packet.data() + sizeof(FexGpuCmdHeader) + sizeof(uint32_t),
+                      sizeof(referenced_image_id));
+          if (referenced_image_id != image_id) return false;
+          uint32_t view_id = 0u;
+          std::memcpy(&view_id, rec.packet.data() + sizeof(FexGpuCmdHeader), sizeof(view_id));
+          image_view_ids.push_back(view_id);
+          return true;
+        }),
+        replay_records.end());
+    for (uint32_t view_id : image_view_ids) {
+      PruneImageViewBindGroupReplay(view_id);
+    }
+  }
 };
 
 struct VkSwapchainKHR_T {
@@ -513,6 +562,7 @@ struct VkImage_T {
   VkDeviceSize bound_offset = 0;
   bool gpu_written = false;
   bool counted_gpu_written = false;
+  bool swapchain_owned = false;
   uint32_t readback_buffer_id = 0;
 };
 
@@ -1148,6 +1198,7 @@ VkResult fex_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKH
   for (uint32_t i = 0; i < sc->image_count; ++i) {
     auto* img = new VkImage_T();
     img->id = device->next_resource_id++;
+    img->swapchain_owned = true;
     img->width = width;
     img->height = height;
     img->format = pCreateInfo->imageFormat;
@@ -3589,9 +3640,18 @@ VkResult fex_vkCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo
 
 void fex_vkDestroyImage(VkDevice device, VkImage image, const void* pAllocator) {
   (void)pAllocator;
-  std::unique_lock<std::recursive_mutex> lk;
+  if (image && image->swapchain_owned) {
+    // Swapchain images are owned and freed by fex_vkDestroySwapchainKHR.
+    return;
+  }
+  auto detach_bound_memory = [image]() {
+    if (image && image->bound_memory && image->bound_memory->bound_image == image) {
+      image->bound_memory->bound_image = nullptr;
+      image->bound_memory->bound_image_offset = 0u;
+    }
+  };
   if (device) {
-    lk = std::unique_lock<std::recursive_mutex>(device->mu);
+    std::lock_guard<std::recursive_mutex> lk(device->mu);
     if (image) {
       if (image->gpu_written) {
         image->gpu_written = false;
@@ -3603,13 +3663,24 @@ void fex_vkDestroyImage(VkDevice device, VkImage image, const void* pAllocator) 
       device->images_by_id.erase(image->id);
       device->PruneReplayRecords(image->id, FEX_GPU_VK_CMD_CREATE_IMAGE,
                                  FEX_GPU_VK_CMD_CREATE_IMAGE_EXT);
+      device->PruneReplayImageViews(image->id);
+      if (image->readback_buffer_id != 0u) {
+        device->PruneReplayRecords(image->readback_buffer_id, FEX_GPU_VK_CMD_CREATE_BUFFER);
+        device->PruneBufferBindGroupReplay(image->readback_buffer_id);
+        FexGpuVkCmdDestroyBuffer buffer_pkt{};
+        buffer_pkt.buffer_id = image->readback_buffer_id;
+        buffer_pkt.device_id = device->id;
+        device->Enqueue(FEX_GPU_VK_CMD_DESTROY_BUFFER, buffer_pkt);
+      }
+      FexGpuVkCmdDestroyImage pkt{};
+      pkt.image_id = image->id;
+      pkt.device_id = device->id;
+      device->Enqueue(FEX_GPU_VK_CMD_DESTROY_IMAGE, pkt);
+      detach_bound_memory();
     }
+  } else {
+    detach_bound_memory();
   }
-  if (image && image->bound_memory && image->bound_memory->bound_image == image) {
-    image->bound_memory->bound_image = nullptr;
-    image->bound_memory->bound_image_offset = 0u;
-  }
-  lk.unlock();
   delete image;
 }
 
@@ -3692,8 +3763,14 @@ VkResult fex_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo* pCr
 void fex_vkDestroyImageView(VkDevice device, VkImageView imageView, const void* pAllocator) {
   (void)pAllocator;
   if (device && imageView) {
+    std::lock_guard<std::recursive_mutex> lk(device->mu);
     device->PruneReplayRecords(imageView->id, FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW,
                                FEX_GPU_VK_CMD_CREATE_IMAGE_VIEW_EXT);
+    device->PruneImageViewBindGroupReplay(imageView->id);
+    FexGpuVkCmdDestroyImageView pkt{};
+    pkt.view_id = imageView->id;
+    pkt.device_id = device->id;
+    device->Enqueue(FEX_GPU_VK_CMD_DESTROY_IMAGE_VIEW, pkt);
   }
   delete imageView;
 }
