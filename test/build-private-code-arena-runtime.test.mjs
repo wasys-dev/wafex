@@ -1550,11 +1550,9 @@ test("CodeCacheHost clears ranked precompile arrays and releases hydrated rows a
   assert.match(source, /effectiveBase = null;/);
 });
 
-test("CodeCacheHost clears compactSentinel and returns compiled module shares", () => {
+test("CodeCacheHost invalidates compacted hydration on clear", () => {
   const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
   assert.match(source, /host\.__fexCodeCacheHostHydratePromises\?\.delete\(dbName\)/);
-  assert.match(source, /host\.__fexCodeCacheHostCompiledModules\?\.delete\(dbName\)/);
-  assert.match(source, /hStats\.compiledModuleShares = \(hStats\.compiledModuleShares \|\| 0\) \+ 1/);
 });
 
 test("CodeCacheHost closes databases before nudging GC on supported engines", (t) => {
@@ -2263,11 +2261,41 @@ test("build-private-code-arena-runtime.py clears gpuServiceWorker.onmessage and 
   assert.match(buildSrc, /void mainWgslCache\.close\(\)\.catch\(\(\) => \{\}\);/);
 });
 
-test("CodeCacheHost caches modMap.__cachedEntries across hydrate requests and invalidates on module share", () => {
-  const source = fs.readFileSync(path.join(REPO_ROOT, "runtime/private-code-arena/CodeCacheHost.mjs"), "utf8");
-  assert.match(source, /modMap\.__cachedEntries \?\? \(modMap\.__cachedEntries = Array\.from\(modMap\.entries\(\)\)\)/);
-  assert.match(source, /modMap\.__cachedEntries = null;/);
-  assert.match(source, /60 \* 1024 \* 1024/);
+test("memory-only workers receive compiled modules and subsequent invalidations", async () => {
+  const host = { __fexCodeCacheHostHydrateStats: {} };
+  const dispatch = message => handleCodeCacheHostMessage(message, { host });
+  const module = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+  const share = hash => dispatch({ type: "code_cache_module_share", hash, module });
+  const hydrate = async () => {
+    const { port1, port2 } = new MessageChannel();
+    const reply = new Promise((resolve, reject) => {
+      port1.onmessage = ({ data }) => resolve(data);
+      port1.onclose = () => reject(new Error("hydration port closed without a reply"));
+    });
+    try {
+      dispatch({ type: "code_cache_hydrate_req", supportsPacked: true, supportsCompiledModules: true, port: port2 });
+      return await reply;
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  };
+  share("first");
+  const received = await hydrate();
+  assert.ok(new WebAssembly.Instance(received.compiledModules[0][1]));
+  const modules = host.__fexCodeCacheHostCompiledModules.get("fex-wasm-code-cache");
+  const cached = modules.__cachedEntries;
+  await hydrate();
+  assert.ok(cached);
+  assert.equal(modules.__cachedEntries, cached);
+  assert.equal(host.__fexCodeCacheHostHydrateStats.compiledModuleShares, 2);
+  share("second");
+  assert.deepEqual((await hydrate()).compiledModules.map(pair => pair[0]), ["first", "second"]);
+  dispatch({ type: "code_cache_put", batch: { ops: [{ op: "delete", hash: "first" }] } });
+  assert.deepEqual((await hydrate()).compiledModules.map(pair => pair[0]), ["second"]);
+  dispatch({ type: "code_cache_put", batch: { clear: true } });
+  assert.deepEqual(await hydrate(), { rows: null });
+  host.__fexCloseHostCodeCache();
 });
 
 test("patch_compiled_index_js appends in-place via SharedArrayBuffer.grow and falls back on overwrite or maxByteLength overflow", async () => {

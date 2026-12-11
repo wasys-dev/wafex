@@ -57,6 +57,24 @@ function ensureHostCacheCleanup(host) {
   };
 }
 
+function sendHydrationReply(host, message, dbName, payload) {
+  const modules = message.supportsCompiledModules === true
+    ? host.__fexCodeCacheHostCompiledModules?.get(dbName)
+    : null;
+  if (modules?.size) {
+    const compiledModules = modules.__cachedEntries ??= Array.from(modules.entries());
+    const stats = host.__fexCodeCacheHostHydrateStats;
+    try {
+      message.port.postMessage({ ...payload, compiledModules });
+      if (stats) stats.compiledModuleShares = (stats.compiledModuleShares || 0) + 1;
+      return;
+    } catch {
+      if (stats) stats.compiledModuleFallbacks = (stats.compiledModuleFallbacks || 0) + 1;
+    }
+  }
+  message.port.postMessage(payload);
+}
+
 export function handleCodeCacheHostMessage(message, context = {}) {
   const host = context.host ?? globalThis;
   const getIndexedDB = () => {
@@ -71,7 +89,24 @@ export function handleCodeCacheHostMessage(message, context = {}) {
     case "code_cache_put": {
         const indexedDB = getIndexedDB();
         const batch = message.batch;
-        if (batch && typeof indexedDB !== "undefined" && typeof indexedDB.open === "function") {
+        if (batch && host.__fexCodeCacheHostCompiledModules?.size) {
+            const dbName = batch.dbName || "fex-wasm-code-cache";
+            const modules = host.__fexCodeCacheHostCompiledModules.get(dbName);
+            if (batch.clear && modules) {
+                modules.__cachedEntries = null;
+                modules.__hits?.clear();
+                modules.clear();
+                host.__fexCodeCacheHostCompiledModules.delete(dbName);
+            } else if (modules && Array.isArray(batch.ops)) {
+                for (const op of batch.ops) {
+                    if (op?.op === "delete" && modules.delete(op.hash)) {
+                        modules.__hits?.delete(op.hash);
+                        modules.__cachedEntries = null;
+                    }
+                }
+            }
+        }
+        if (batch && typeof indexedDB?.open === "function") {
             if (!host.__fexCodeCacheHostSeen) {
                 host.__fexCodeCacheHostSeen = new Set();
             }
@@ -157,13 +192,6 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                         clearPacked.packedHashes?.clear();
                     }
                     host.__fexCodeCacheHostPacked?.delete(dbName);
-                    const clearModMap = host.__fexCodeCacheHostCompiledModules?.get(dbName);
-                    if (clearModMap) {
-                        clearModMap.__cachedEntries = null;
-                        clearModMap.__hits?.clear();
-                        clearModMap.clear();
-                    }
-                    host.__fexCodeCacheHostCompiledModules?.delete(dbName);
                     host.__fexCodeCacheHostHydratePromises?.delete(dbName);
                     const clearTimer = host.__fexCodeCacheHostHydrateTimers?.get(dbName);
                     if (clearTimer !== undefined) {
@@ -296,9 +324,10 @@ export function handleCodeCacheHostMessage(message, context = {}) {
         const port = message.port;
         if (port && typeof port.postMessage === "function") {
             const indexedDB = getIndexedDB();
+            const dbName = message.dbName || "fex-wasm-code-cache";
             const respond = (rows, mirrorEntry) => {
                 try {
-                    if (message.supportsPacked === true && typeof SharedArrayBuffer === "function") {
+                    if (typeof indexedDB?.open === "function" && message.supportsPacked === true && typeof SharedArrayBuffer === "function") {
                         if (!host.__fexCodeCacheHostPacked) {
                             host.__fexCodeCacheHostPacked = new Map();
                         }
@@ -595,21 +624,8 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                                     compactSentinel.__fexPackedOwnerId = curHp.__fexHydrateId;
                                     host.__fexCodeCacheHostHydratePromises.set(dbName, compactSentinel);
                                 }
-                                const modMap = host.__fexCodeCacheHostCompiledModules?.get(dbName);
-                                const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
-                                    ? (modMap.__cachedEntries ?? (modMap.__cachedEntries = Array.from(modMap.entries())))
-                                    : null;
                                 const payload = { sharedBuffer: packed.sharedBuffer, count: packed.count };
-                                try {
-                                    port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
-                                    if (compiledList)
-                                        hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
-                                }
-                                catch {
-                                    if (compiledList)
-                                        hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
-                                    port.postMessage(payload);
-                                }
+                                sendHydrationReply(host, message, dbName, payload);
                             }
                             if (!didRebuild) {
                                 let deltaRows = null;
@@ -624,29 +640,16 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                                     if (deltaRows.length === 0)
                                         deltaRows = null;
                                 }
-                                const modMap = host.__fexCodeCacheHostCompiledModules?.get(dbName);
-                                const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
-                                    ? (modMap.__cachedEntries ?? (modMap.__cachedEntries = Array.from(modMap.entries())))
-                                    : null;
                                 const payload = deltaRows ? { sharedBuffer: packed.sharedBuffer, count: packed.count, deltaRows } : { sharedBuffer: packed.sharedBuffer, count: packed.count };
-                                try {
-                                    port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
-                                    if (compiledList)
-                                        hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
-                                }
-                                catch {
-                                    if (compiledList)
-                                        hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
-                                    port.postMessage(payload);
-                                }
+                                sendHydrationReply(host, message, dbName, payload);
                             }
                         }
                         else {
-                            port.postMessage({ rows });
+                            sendHydrationReply(host, message, dbName, { rows });
                         }
                     }
                     else {
-                        port.postMessage({ rows });
+                        sendHydrationReply(host, message, dbName, { rows });
                     }
                 }
                 catch { }
@@ -657,11 +660,10 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                     catch { }
                 }
             };
-            if (typeof indexedDB === "undefined" || typeof indexedDB.open !== "function") {
+            if (typeof indexedDB?.open !== "function") {
                 respond(null);
                 break;
             }
-            const dbName = message.dbName || "fex-wasm-code-cache";
             if (!host.__fexCodeCacheHostDbs) {
                 host.__fexCodeCacheHostDbs = new Map();
             }
@@ -723,24 +725,13 @@ export function handleCodeCacheHostMessage(message, context = {}) {
                             if (deltaRows.length === 0)
                                 deltaRows = null;
                         }
-                        const modMap = host.__fexCodeCacheHostCompiledModules?.get(dbName);
-                        const compiledList = message.supportsCompiledModules === true && modMap && modMap.size > 0
-                            ? (modMap.__cachedEntries ?? (modMap.__cachedEntries = Array.from(modMap.entries())))
-                            : null;
                         const payload = deltaRows ? { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count, deltaRows } : { sharedBuffer: fastPacked.sharedBuffer, count: fastPacked.count };
                         try {
-                            port.postMessage(compiledList ? { ...payload, compiledModules: compiledList } : payload);
-                            if (compiledList)
-                                hStats.compiledModuleShares = (hStats.compiledModuleShares || 0) + 1;
-                        }
-                        catch {
-                            if (compiledList) {
-                                hStats.compiledModuleFallbacks = (hStats.compiledModuleFallbacks || 0) + 1;
-                                try {
-                                    port.postMessage(payload);
-                                }
-                                catch { }
-                            }
+                            sendHydrationReply(host, message, dbName, payload);
+                        } catch {
+                            // The requesting Worker may have already exited.
+                        } finally {
+                            port.close?.();
                         }
                         break;
                     }
