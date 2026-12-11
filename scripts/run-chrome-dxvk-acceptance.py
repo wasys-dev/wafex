@@ -366,6 +366,16 @@ def extract_gpu_error_lines(text: str, limit: int = 20) -> list[str]:
     return _extract_unique_matching_lines(text, _GPU_ERROR_TOKENS, limit=limit)
 
 
+def first_fatal_gpu_error(text: str) -> str | None:
+    """Keep runtime GPU failures even if earlier validation warnings filled the diagnostic sample."""
+    for line in text.splitlines():
+        if not any(tag in line for tag in ("[fex-gpu-service]", "[fex-gpu-error]", "[fex-webgpu]")):
+            continue
+        if any(marker in line for marker in ("VK_ERROR_OUT_OF_DEVICE_MEMORY", "[Device] is lost", "device.lost (unknown)")):
+            return line.strip()
+    return None
+
+
 _DXVK_WINESERVER_WASM64_RE = re.compile(r"\bDXVK_WINESERVER_WASM64=(0|1)\b")
 
 
@@ -1688,6 +1698,23 @@ def evaluate_acceptance(
             negative_matched = True
     else:
         failures.extend(geom_failures)
+
+    if profile == "custom-app":
+        # Streamed console output, saved round logs and offline summaries can
+        # each be the only surviving evidence of a loss before a clean shutdown.
+        gpu_sources = [top_console_str, top_log_str, top_page_err_str]
+        for entry in rounds if isinstance(rounds, list) else ():
+            if isinstance(entry, dict):
+                gpu_sources.extend(str(entry.get(key) or "") for key in ("console_text", "log_text"))
+                if isinstance(entry.get("gpu_errors"), list):
+                    gpu_sources.extend(str(error) for error in entry["gpu_errors"])
+        if isinstance(payload.get("gpu_errors"), list):
+            gpu_sources.extend(str(error) for error in payload["gpu_errors"])
+        for source in gpu_sources:
+            error = first_fatal_gpu_error(source)
+            if error:
+                failures.append(f"fatal GPU error during application run: {error}")
+                break
 
     audio_status_str, audio_summary = validate_audio_status(payload, profile, mode, failures)
     input_status_str, input_summary = validate_input_status(payload, profile, mode, failures, interactive=eff_interactive)

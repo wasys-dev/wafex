@@ -16,6 +16,22 @@ SPEC.loader.exec_module(MOD)
 
 
 class RunChromeDxvkAcceptanceTests(unittest.TestCase):
+    def test_custom_app_rejects_runtime_gpu_loss_after_successful_presentation(self) -> None:
+        payload = {"result": "PASS", "app_exit": 0, "page_errors": [],
+                   "gpu_presents": 120, "canvas_non_zero": 100}
+        oom = "[fex-gpu-service] uncapturederror: vkAllocateMemory failed with VK_ERROR_OUT_OF_DEVICE_MEMORY"
+        loss = "[fex-gpu-service] buffer_readback error: AbortError: [Device] is lost."
+        for extra, expected in [
+            ({"gpu_errors": [oom]}, False),
+            ({"log_text": "\n".join(f"[fex-gpu-error] warning {i}" for i in range(30)) + "\n" + loss}, False),
+            ({"log_text": "[fex-gpu-error] device.lost (destroyed): explicitly destroyed"}, True),
+        ]:
+            with self.subTest(extra=extra):
+                ok, failures, summary = MOD.evaluate_acceptance(payload | extra, [], profile="custom-app", mode="diag")
+                self.assertEqual(ok, expected, failures)
+                self.assertEqual(summary["ok"], expected)
+                self.assertEqual(any("fatal GPU error" in msg for msg in failures), not expected)
+
     def test_custom_app_runtime_limits_are_consistent_for_guest_page_and_driver(self) -> None:
         parser = MOD.build_parser()
         html = (SCRIPT_PATH.parent.parent / "test" / "fex-browser-runner.html").read_text(encoding="utf-8")
