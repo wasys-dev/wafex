@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "IRCompiler.h"
+#include "FEXWasm/GuestMemoryCache.h"
 
+#include <algorithm>
 #include <optional>
 
 namespace FEXCore::CPU::Wasm64 {
@@ -282,6 +284,166 @@ void LoweringContext::Op_FormContextAddress(IR::Ref CodeNode, const IR::IROp_Hea
   Function.LocalSet(LocalForRegister(Destination));
 }
 
+// Track only page-sized signed displacements. Bounding the scan also
+// bounds the sum of all adjustments well within int32_t.
+static std::optional<int32_t> ReadDisplacement(const IR::IRListView& IR, IR::OrderedNodeWrapper Value) {
+  if (Value.IsInvalid() || Value.IsImmediate()) {
+    return std::nullopt;
+  }
+  const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+  if (Header->Op != IR::OP_INLINECONSTANT || Header->Size != IR::OpSize::i64Bit) {
+    return std::nullopt;
+  }
+  const int64_t Offset = std::bit_cast<int64_t>(IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant);
+  constexpr int64_t Page = WasmMemoryPageSize;
+  if (Offset < -Page || Offset > Page) {
+    return std::nullopt;
+  }
+  return static_cast<int32_t>(Offset);
+}
+
+// Find a run of loads relative to one register at the first load. The
+// allocated IR may use a temporary for each field and advance the base
+// between reads. Only 64-bit constant additions preserve a known address.
+static void BeginReadSpan(LoweringContext& Context, IR::Ref First, IR::OrderedNodeWrapper Addr) {
+  const auto& IR = Context.IR;
+  auto& Span = Context.Span;
+  IR::PhysicalRegister Base {Addr};
+  auto Derived = IR::PhysicalRegister::Invalid();
+  int32_t BaseOffset = 0;
+  int32_t DerivedOffset = 0;
+  uint32_t Count = 0;
+  int32_t Low = 0;
+  int32_t High = 0;
+
+  auto AddressAdd = [&](IR::Ref Node, const IR::IROp_Header* Op) -> const IR::IROp_Add* {
+    if (Op->Op != IR::OP_ADD || Op->Size != IR::OpSize::i64Bit) {
+      return nullptr;
+    }
+    const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
+    return Add->Src1.IsImmediate() ? Add : nullptr;
+  };
+
+  // Recover the original base only when its value is still available.
+  // BeginBlock always precedes the first instruction of an IR block.
+  auto Prev = IR.at(First);
+  --Prev;
+  if (Prev != IR.end()) {
+    const auto [Node, Op] = *Prev;
+    if (const auto* Add = AddressAdd(Node, Op); Add && IR::PhysicalRegister {Node} == Base &&
+        IR::PhysicalRegister {Add->Src1} != Base) {
+      if (const auto Offset = ReadDisplacement(IR, Add->Src2)) {
+        Derived = Base;
+        DerivedOffset = *Offset;
+        Base = IR::PhysicalRegister {Add->Src1};
+      }
+    }
+  }
+
+  auto FieldOffset = [&](const auto* Load) -> std::optional<int32_t> {
+    if (Load->Class != IR::RegClass::GPR || !Load->Addr.IsImmediate()) {
+      return std::nullopt;
+    }
+    const IR::PhysicalRegister Source {Load->Addr};
+    if (Source != Base && (Derived.IsInvalid() || Source != Derived)) {
+      return std::nullopt;
+    }
+    const int32_t Delta = Source == Base ? BaseOffset : DerivedOffset;
+    if (Load->Offset.IsInvalid()) {
+      return Delta;
+    }
+    if (Load->OffsetScale == 1 && Load->OffsetType == IR::MemOffsetType::SXTX) {
+      if (auto Offset = ReadDisplacement(IR, Load->Offset)) {
+        return Delta + *Offset;
+      }
+    }
+    return std::nullopt;
+  };
+
+  // Only local arithmetic and markers may intervene. No other memory
+  // operation, call, branch or suspension of the JIT read lock is allowed.
+  auto It = IR.at(First);
+  for (unsigned Steps = 0; Steps < 48 && It != IR.end() && Count < Span.Offsets.size(); ++Steps, ++It) {
+    const auto [Node, Op] = *It;
+    if (Op->Op == IR::OP_GUESTOPCODE || Op->Op == IR::OP_INLINECONSTANT || Op->Op == IR::OP_INVALIDATEFLAGS) {
+      continue;
+    }
+    const IR::PhysicalRegister Dest {Node};
+    if (Op->Op == IR::OP_ADD || Op->Op == IR::OP_SUB || Op->Op == IR::OP_XOR || Op->Op == IR::OP_AND || Op->Op == IR::OP_OR) {
+      Derived = IR::PhysicalRegister::Invalid();
+      if (const auto* Add = AddressAdd(Node, Op); Add && IR::PhysicalRegister {Add->Src1} == Base) {
+        if (const auto Offset = ReadDisplacement(IR, Add->Src2)) {
+          if (Dest == Base) {
+            BaseOffset += *Offset;
+          } else {
+            Derived = Dest;
+            DerivedOffset = BaseOffset + *Offset;
+          }
+          continue;
+        }
+      }
+      if (Dest == Base) {
+        break;
+      }
+      continue;
+    }
+
+    std::optional<int32_t> Offset;
+    if (Op->Op == IR::OP_WASMLOADMEM) {
+      Offset = FieldOffset(IR.GetOp<IR::IROp_WasmLoadMem>(Node));
+    } else if (Op->Op == IR::OP_WASMLOADMEMTSO) {
+      Offset = FieldOffset(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node));
+    }
+    if (!Offset || Dest.IsInvalid()) {
+      break;
+    }
+    const int32_t End = *Offset + static_cast<int32_t>(ScalarSize(Op->Size));
+    const int32_t NewLow = Count ? std::min(Low, *Offset) : *Offset;
+    const int32_t NewHigh = Count ? std::max(High, End) : End;
+    if (static_cast<uint32_t>(NewHigh - NewLow) > WasmMemoryPageSize) {
+      break;
+    }
+    Low = NewLow;
+    High = NewHigh;
+    Span.Offsets[Count++] = *Offset;
+    // A load may reuse its own address register for the result.
+    Derived = IR::PhysicalRegister::Invalid();
+    if (Dest == Base) {
+      break;
+    }
+  }
+  // Amortize the span probe and the per-field slow arms.
+  if (Count < 3) {
+    return;
+  }
+  Span.Next = 0;
+  Span.Count = Count;
+  for (uint32_t I = 0; I < Count; ++I) {
+    Span.Offsets[I] -= Low;
+  }
+  // Guard the union of the fields, but leave each load in program order.
+  auto& Fn = Context.Function;
+  Fn.LocalGet(LocalForRegister(Base));
+  if (Low) {
+    Fn.I64Const(Low);
+    Fn.I64Add();
+  }
+  Fn.I64Const(WasmMemoryPageSize - static_cast<uint32_t>(High - Low));
+  Fn.LocalGet(WasmStateParameter);
+  Context.FastMem->EmitCall(Fn, WasmFastMemKind::ProbeReadSpan, 0);
+  Fn.LocalSet(WasmMemFastPtrLocal);
+}
+
+static void EmitSpanLoad(CodeEmitter::FunctionEmitter& Fn, uint32_t Offset, IR::OpSize Size) {
+  Fn.LocalGet(WasmMemFastPtrLocal);
+  switch (ScalarSize(Size)) {
+  case 1: Require(Fn.I64Load8U(Offset, 0), "Wasm64 span load8"); break;
+  case 2: Require(Fn.I64Load16U(Offset, 0), "Wasm64 span load16"); break;
+  case 4: Require(Fn.I64Load32U(Offset, 0), "Wasm64 span load32"); break;
+  case 8: Require(Fn.I64Load(Offset, 0), "Wasm64 span load64"); break;
+  }
+}
+
 void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   const bool IsTSO = IROp->Op == IR::IROps::OP_LOADMEMTSO || IROp->Op == IR::IROps::OP_WASMLOADMEMTSO;
   IR::RegClass Class = IR::RegClass::GPR;
@@ -330,6 +492,26 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   }
   Require(Class == IR::RegClass::GPR || Class == IR::RegClass::FPR, "Wasm64 guest load supports only GPR and FPR register classes");
   const std::optional<uint32_t> Destination = MemoryLoadDestinationLocal(CodeNode, Class);
+  if (Span.Next == Span.Count && GuestAddressSize == IR::OpSize::i64Bit && FastMem && Addr.IsImmediate() &&
+      Class == IR::RegClass::GPR && Destination && (IROp->Op == IR::OP_WASMLOADMEM || IROp->Op == IR::OP_WASMLOADMEMTSO)) {
+    BeginReadSpan(*this, CodeNode, Addr);
+  }
+  if (Span.Next < Span.Count) {
+    Require(Class == IR::RegClass::GPR && Destination.has_value(), "Wasm64 read span lost its scalar destination");
+    // Keep loads at their original RIP. A zero result stays zero throughout
+    // the group, even if a miss callback refills the cache or remaps a page.
+    Function.LocalGet(WasmMemFastPtrLocal);
+    Function.I64Eqz();
+    Function.If();
+    EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+    EmitGuestMemoryLoad(*this, IROp->Size);
+    Function.LocalSet(*Destination);
+    Function.Else();
+    EmitSpanLoad(Function, Span.Offsets[Span.Next++], IROp->Size);
+    Function.LocalSet(*Destination);
+    Function.End();
+    return;
+  }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
   if (Class == IR::RegClass::GPR) {
     EmitGuestMemoryLoad(*this, IROp->Size);

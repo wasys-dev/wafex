@@ -1603,8 +1603,10 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   if (IsFastX87Kind(Kind)) {
     return BuildFastX87Helper(Kind, FallbackLocalImport);
   }
-  const uint32_t Width = FastMemWidth(Kind);
-  const bool IsLoad = FastMemIsLoad(Kind);
+  const bool ProbeSpan = Kind == WasmFastMemKind::ProbeReadSpan;
+  Require(!ProbeSpan || !Is32BitFlat, "Wasm64 read spans require the 64-bit page cache");
+  const uint32_t Width = ProbeSpan ? 0 : FastMemWidth(Kind);
+  const bool IsLoad = ProbeSpan || FastMemIsLoad(Kind);
   const bool IsVector = (Width == 16);
   const CodeEmitter::ValType ValType = IsVector ? CodeEmitter::ValType::V128 : CodeEmitter::ValType::I64;
 
@@ -1886,7 +1888,11 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.LocalGet(CacheOrEntry);
     Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage)), "Wasm64 FastMem could not load GuestPage");
     Fn.I64Sub();
-    Fn.I64Const(WasmMemoryPageSize - Width);
+    if (ProbeSpan) {
+      Fn.LocalGet(1); // Last legal starting offset, computed at translation time.
+    } else {
+      Fn.I64Const(WasmMemoryPageSize - Width);
+    }
     Fn.I64GtU();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on page or width mismatch");
 
@@ -1897,6 +1903,22 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64And();
     Fn.I64Add();
   };
+
+  if (ProbeSpan) {
+    // (addr, lastOffset, frame) -> translated address or zero. Never fill the
+    // cache or raise a speculative fault. Misses execute the original loads.
+    using VT = CodeEmitter::ValType;
+    CodeEmitter::FunctionType Type {{VT::I64, VT::I64, VT::I64}, {VT::I64}};
+    CodeEmitter::FunctionEmitter Fn {{VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I64, VT::I64}};
+    Require(Fn.Block(), "Wasm64 read span could not open miss block");
+    EmitPageCacheAddress(Fn, 2);
+    Fn.Return();
+    Fn.End();
+    Fn.I64Const(0);
+    Fn.Return();
+    const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+    return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+  }
 
   if (IsLoad) {
     // (param 0: i64 addr, param 1: i64 frame) -> (result i64|v128 val, i32 fault)

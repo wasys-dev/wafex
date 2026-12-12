@@ -37,6 +37,7 @@ enum class WasmFastMemKind : uint8_t {
   Store32,
   Store64,
   Store128,
+  ProbeReadSpan,
   F80FromF32,
   F80FromF64,
   F80ToF32,
@@ -261,6 +262,11 @@ namespace Wasm64 {
       Specs.push_back({Kind, FallbackLocalImport});
       return Slot;
     }
+
+    void EmitCall(CodeEmitter::FunctionEmitter& Function, WasmFastMemKind Kind, uint32_t FallbackLocalImport) {
+      const uint8_t Slot = Register(Kind, FallbackLocalImport);
+      Relocs.push_back({Function.CallPlaceholder1Byte(), Slot});
+    }
   };
 
   // One lowering session retains locals and CPU state across its IR blocks.
@@ -289,6 +295,13 @@ namespace Wasm64 {
     WasmImportTracker* ImportTracker = nullptr;
     WasmFastMemTracker* FastMem = nullptr;
 
+    // Per-block, in emission order. Only the hit path has a live host address.
+    struct ReadSpan {
+      std::array<int32_t, 8> Offsets {};
+      uint32_t Next {};
+      uint32_t Count {};
+    } Span {};
+
     void CallImport(uint32_t GlobalIndex) const {
       Function.Call(ImportTracker != nullptr ? ImportTracker->Map(GlobalIndex) : GlobalIndex);
     }
@@ -299,9 +312,7 @@ namespace Wasm64 {
       }
       const uint32_t LocalImport =
         ImportTracker != nullptr ? ImportTracker->Map(FallbackGlobalImport) : FallbackGlobalImport;
-      const uint8_t Slot = FastMem->Register(Kind, LocalImport);
-      const size_t PatchOffset = Function.CallPlaceholder1Byte();
-      FastMem->Relocs.push_back({PatchOffset, Slot});
+      FastMem->EmitCall(Function, Kind, LocalImport);
       return true;
     }
 
