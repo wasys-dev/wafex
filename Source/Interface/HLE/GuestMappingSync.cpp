@@ -770,6 +770,15 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       }
     }
 
+    // A bounded kernel dirty span, like an unchanged result, can discharge
+    // a previously verified range before any descriptor I/O. The offset sum
+    // was checked above. Truncations and uncertain records require a full
+    // check, as do all intersections (including a possible partial EOF page).
+    if (HasDirtySpan && (DirtySpanEnd <= Mapping.FileOffset || Mapping.FileOffset + Mapping.Length <= DirtySpanStart)) {
+      Observed.push_back(Index);
+      continue;
+    }
+
     const int SourceFD = Mapping.FileSource->GetFileDescriptor();
     if (SourceFD < 0) {
       RefreshIncomplete = true;
