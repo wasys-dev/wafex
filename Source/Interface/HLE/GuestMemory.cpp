@@ -607,18 +607,50 @@ namespace {
   }
 
 #if defined(ARCHITECTURE_wasm64)
+  // This is only an address prediction. A stale value cannot authorize a
+  // write: TryStoreFileLocked checks the current mapping, host offset,
+  // permissions, COW state and code tracking under the same read guard.
+  struct FileWriteHint {
+    uint64_t GuestPage {};
+    uint64_t HostBase {};
+  };
+  constinit thread_local FileWriteHint ThreadFileWriteHint {};
+
+  bool CommitFileStore(WasmGuestAddressSpace& Space, const WasmGuestMemoryReadGuard& Guard, uint64_t Address,
+                       uint64_t HostAddress, const void* Value, uint32_t Width) noexcept {
+    if (!Space.TryStoreFileLocked(Address, HostAddress, {static_cast<const uint8_t*>(Value), Width}, Guard)) {
+      return false;
+    }
+    bool WasTracked {};
+    (void)MarkGuestDirtyRangeUnderReadLock(Address, Width, Space.GetIdentity(), WasTracked);
+    return true;
+  }
+
+  bool TryHintedFileStore(FEXCore::Core::CpuStateFrame* Frame, const WasmGuestMemoryReadGuard& Guard,
+                          uint64_t Address, const void* Value, uint32_t Width) noexcept {
+    const auto& Hint = ThreadFileWriteHint;
+    const uint64_t Offset = Address - Hint.GuestPage;
+    if (!Hint.HostBase || Offset > WasmMemoryPageSize - Width) {
+      return false;
+    }
+    auto* Space = Frame->WasmAddressSpace;
+    const auto HostAddress = Hint.HostBase + Offset;
+    uint64_t Fault {};
+    return Space && HostAddress >= Hint.HostBase && IsValidRange(HostAddress, Width, Fault) &&
+           CommitFileStore(*Space, Guard, Address, HostAddress, Value, Width);
+  }
+
   // Only ordinary stores with a complete, contiguous translation can avoid
   // dropping the JIT reader and quiescing other threads for file bookkeeping.
   bool TryStoreFile(FEXCore::Core::CpuStateFrame* Frame, const WasmGuestMemoryReadGuard& Guard,
                     uint64_t Address, const uint8_t* Contiguous, const void* Value, uint32_t Width) noexcept {
     auto* Space = Frame->WasmAddressSpace;
-    if (!Contiguous || !Space ||
-        !Space->TryStoreFileLocked(Address, reinterpret_cast<uintptr_t>(Contiguous),
-                                   {static_cast<const uint8_t*>(Value), Width}, Guard)) {
+    const auto HostAddress = reinterpret_cast<uintptr_t>(Contiguous);
+    if (!Contiguous || !Space || !CommitFileStore(*Space, Guard, Address, HostAddress, Value, Width)) {
       return false;
     }
-    bool WasTracked {};
-    (void)MarkGuestDirtyRangeUnderReadLock(Address, Width, Space->GetIdentity(), WasTracked);
+    const auto Offset = Address & WasmMemoryPageMask;
+    ThreadFileWriteHint = {Address - Offset, HostAddress > Offset ? HostAddress - Offset : 0};
     return true;
   }
 
@@ -993,6 +1025,12 @@ namespace {
             } else {
               return true;
             }
+          } else if (TryHintedFileStore(Frame, ReadGuard, Address, &Value, Width)) {
+            if constexpr (Profiled) {
+              FastReturn = true;
+            } else {
+              return true;
+            }
           }
         }
       }
@@ -1109,6 +1147,12 @@ namespace {
                 WP[Address >> WasmMemoryPageShift].store(FastHostAddr & ~WasmMemoryPageMask, std::memory_order_release);
               }
             }
+            if constexpr (Profiled) {
+              FastReturn = true;
+            } else {
+              return;
+            }
+          } else if (TryHintedFileStore(Frame, ReadGuard, Address, &Value, Width)) {
             if constexpr (Profiled) {
               FastReturn = true;
             } else {
