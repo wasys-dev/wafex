@@ -534,33 +534,52 @@ void LoweringContext::Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IR
   default: ERROR_AND_DIE_FMT("unreachable Wasm add/sub flags dispatch");
   }
 
-  EmitValue(Function, IR, Src1, GuestEntry);
-  if (Width < 64) {
-    Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
-    Function.I64And();
+  EmitAddSubFlags(Src1, Src2, Width, !IsAdd,
+                  HasResult ? std::optional {LocalForRegister(IR::PhysicalRegister(CodeNode))} : std::nullopt);
+}
+
+void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNodeWrapper Right, uint32_t Width, bool Subtract,
+                                      std::optional<uint32_t> Destination) {
+  if (Width == 32) {
+    // EmitValue reads only register locals and constants. Keep the i32
+    // result in the dead incoming flags slot while forming the new flags.
+    // Delay the destination write until all source reads, even for x += x.
+    const auto Read = [&](IR::OrderedNodeWrapper Operand) {
+      EmitValue(Function, IR, Operand, GuestEntry);
+      Function.I32WrapI64();
+    };
+    EmitI32AddSubFlags(Function, Subtract, WasmNZCVLocal, [&] { Read(Left); }, [&] { Read(Right); });
+    if (Destination) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I64ExtendI32U();
+      Function.LocalSet(*Destination);
+    }
+    Function.LocalSet(WasmNZCVLocal);
+    return;
   }
-  Function.LocalSet(WasmScratchLocal0);
-  uint32_t Src2Local = WasmScratchLocal0;
-  if (!IsSameOperand(Src1, Src2)) {
-    EmitValue(Function, IR, Src2, GuestEntry);
+
+  const auto Save = [&](IR::OrderedNodeWrapper Operand, uint32_t Local) {
+    EmitValue(Function, IR, Operand, GuestEntry);
     if (Width < 64) {
       Function.I64Const(static_cast<int64_t>(LowBitsMask(Width)));
       Function.I64And();
     }
-    Function.LocalSet(WasmScratchLocal1);
-    Src2Local = WasmScratchLocal1;
+    Function.LocalSet(Local);
+  };
+  uint32_t RightLocal = WasmScratchLocal0;
+  Save(Left, WasmScratchLocal0);
+  if (!IsSameOperand(Left, Right)) {
+    RightLocal = WasmScratchLocal1;
+    Save(Right, RightLocal);
   }
-  Wasm64::EmitAddSubNZCV(Function, Width, !IsAdd, WasmScratchLocal0, Src2Local, WasmArithmeticResultLocal);
 
-  // The helper leaves packed flags on the stack and preserves both input
-  // locals. Src2 is dead after this op, so use its local to stage flags.
+  EmitAddSubNZCV(Function, Width, Subtract, WasmScratchLocal0, RightLocal, WasmArithmeticResultLocal);
   Function.I32WrapI64();
   Function.LocalSet(WasmNZCVLocal);
-  if (HasResult) {
+  if (Destination) {
     Function.LocalGet(WasmArithmeticResultLocal);
-    Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+    Function.LocalSet(*Destination);
   }
-  return;
 }
 
 void LoweringContext::Op_Not(IR::Ref CodeNode, const IR::IROp_Header* IROp) {

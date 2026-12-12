@@ -34,6 +34,36 @@ _start:
   jnc .Lcarry_cleared
   jmp .Lfail
 .Lcarry_cleared:
+  # High garbage must not contribute to a 32-bit operation. Observe both
+  # the flags and the zero-extended register after signed overflow.
+  movabsq $0x123456787fffffff, %rdx
+  addl (%rsp), %edx
+  jno .Lfail
+  jnc .Ladd_no_carry
+  jmp .Lfail
+.Ladd_no_carry:
+  jns .Lfail
+  movl $0x80000000, %eax
+  cmpq %rax, %rdx
+  jne .Lfail
+
+  movabsq $0xabcdef1280000000, %rdx
+  subl (%rsp), %edx
+  jno .Lfail
+  jc .Lfail
+  js .Lfail
+  cmpq $0x7fffffff, %rdx
+  jne .Lfail
+
+  # Same source and destination. Doubling INT_MIN produces zero, carry
+  # and signed overflow together.
+  movl $0x80000000, %edx
+  addl %edx, %edx
+  jnz .Lfail
+  jnc .Lfail
+  jno .Lfail
+  testq %rdx, %rdx
+  jnz .Lfail
 
   movl $1, %eax
   movl $1, %edi

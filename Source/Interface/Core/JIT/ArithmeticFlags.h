@@ -8,6 +8,62 @@
 #include <cstdint>
 
 namespace FEXCore::CPU::Wasm64 {
+// Use Wasm's natural wraparound width. Each reader emits a replayable i32
+// operand independent of Result. Leave the packed condition bits on the stack.
+template<typename EmitLeft, typename EmitRight>
+inline void EmitI32AddSubFlags(CodeEmitter::FunctionEmitter& Function, bool Subtract, uint32_t Result,
+                               EmitLeft Left, EmitRight Right) {
+  Left();
+  Right();
+  if (Subtract) {
+    Function.I32Sub();
+  } else {
+    Function.I32Add();
+  }
+  Function.LocalTee(Result);
+  Function.I32Const(INT32_MIN);
+  Function.I32And();
+
+  Function.LocalGet(Result);
+  Function.I32Eqz();
+  Function.I32Const(30);
+  Function.I32Shl();
+  Function.I32Or();
+
+  // The IR consumes no-borrow for subtraction and carry-out for addition.
+  if (Subtract) {
+    Left();
+    Right();
+    Function.I32GeU();
+  } else {
+    Function.LocalGet(Result);
+    Left();
+    Function.I32LtU();
+  }
+  Function.I32Const(29);
+  Function.I32Shl();
+  Function.I32Or();
+
+  // Overflow requires a result sign change from Left. For subtraction
+  // the operands have opposite signs. For addition both differ from Result.
+  Left();
+  Function.LocalGet(Result);
+  Function.I32Xor();
+  if (Subtract) {
+    Left();
+  } else {
+    Function.LocalGet(Result);
+  }
+  Right();
+  Function.I32Xor();
+  Function.I32And();
+  Function.I32Const(31);
+  Function.I32ShrU();
+  Function.I32Const(28);
+  Function.I32Shl();
+  Function.I32Or();
+}
+
 // Inputs are zero-extended to Width bits before this helper is called. The
 // helper leaves those input locals untouched, writes the truncated arithmetic
 // result to ResultLocal, and leaves the packed NZCV flags on the operand stack.

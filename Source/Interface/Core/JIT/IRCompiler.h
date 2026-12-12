@@ -351,6 +351,8 @@ namespace Wasm64 {
     void Op_Add(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_Sub(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNodeWrapper Right, uint32_t Width, bool Subtract,
+                         std::optional<uint32_t> Destination = std::nullopt);
     void Op_Not(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_Bitwise(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_OrShift(IR::Ref CodeNode, const IR::IROp_Header* IROp);
