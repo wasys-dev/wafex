@@ -1628,6 +1628,21 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   // can mutate mappings, Flat32 tables, or dirty/SMC page state concurrently.
   // Neither loads nor stores need per-access atomics or LOCK XADD here.
   if (Is32BitFlat) {
+    auto EmitAddressMiss = [Width](CodeEmitter::FunctionEmitter& Fn, uint32_t Addr) {
+      Fn.LocalGet(Addr);
+      if (Width == 1) {
+        Fn.I64Const(static_cast<int64_t>(UINT64_C(0x100000000)));
+        Fn.I64GeU();
+      } else {
+        // Discard only the Flat32 page index. High bits still reject addresses
+        // outside 4 GiB, and the page offset checks the full access width.
+        constexpr uint64_t HighAndOffset = UINT64_C(0xffffffff00000000) | WasmMemoryPageMask;
+        Fn.I64Const(std::bit_cast<int64_t>(HighAndOffset));
+        Fn.I64And();
+        Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize - Width));
+        Fn.I64GtU();
+      }
+    };
     if (IsLoad) {
       // (param 0: i64 addr, param 1: i64 frame) -> (result i64|v128 val, i32 fault)
       CodeEmitter::FunctionType Type {
@@ -1649,17 +1664,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
       Fn.I64Eqz();
       BranchIfMiss(Fn, 0, "Wasm64 Flat32 load could not branch on null FlatReadPtr");
 
-      Fn.LocalGet(Addr);
-      Fn.I64Const(static_cast<int64_t>(UINT64_C(0x100000000)));
-      Fn.I64GeU();
-      if (Width > 1) {
-        Fn.LocalGet(Addr);
-        Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-        Fn.I64And();
-        Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize - Width));
-        Fn.I64GtU();
-        Fn.I32Or();
-      }
+      EmitAddressMiss(Fn, Addr);
       BranchIfMiss(Fn, 0, "Wasm64 Flat32 load could not branch on precondition miss");
 
       // HostPage = *(u64*)(FlatReadPtr + ((Addr >> 12) << 3))
@@ -1724,17 +1729,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Eqz();
     BranchIfMiss(Fn, 0, "Wasm64 Flat32 store could not branch on null FlatWritePtr");
 
-    Fn.LocalGet(Addr);
-    Fn.I64Const(static_cast<int64_t>(UINT64_C(0x100000000)));
-    Fn.I64GeU();
-    if (Width > 1) {
-      Fn.LocalGet(Addr);
-      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-      Fn.I64And();
-      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize - Width));
-      Fn.I64GtU();
-      Fn.I32Or();
-    }
+    EmitAddressMiss(Fn, Addr);
     BranchIfMiss(Fn, 0, "Wasm64 Flat32 store could not branch on precondition miss");
 
     // HostPage = *(u64*)(FlatWritePtr + ((Addr >> 12) << 3))
