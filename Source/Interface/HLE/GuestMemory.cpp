@@ -6,10 +6,13 @@
 #if defined(ARCHITECTURE_wasm64)
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestAuxiliaryReadBacking.h"
+#include "FEXWasm/GuestBacking.h"
 #endif
 
 #include <FEXCore/Core/CoreState.h>
+#include <FEXCore/Core/X86Enums.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -673,6 +676,67 @@ namespace {
     bool WasTracked {};
     (void)MarkGuestDirtyRangeUnderReadLock(Dst, Length, Space.GetIdentity(), WasTracked);
     return true;
+  }
+
+  // Fuse only a prefix of a guest loop. Preflight one more iteration than
+  // we commit: that iteration runs in the original IR and reconstructs all
+  // live outputs (including flags) before the next poll or possible fault.
+  template<WasmScalarLoop Mode>
+  uint64_t TryScalarLoopPrefix(uint64_t Dst, uint64_t Input, uint64_t Bytes, FEXCore::Core::CpuStateFrame* Frame) noexcept {
+    constexpr bool Copy = Mode == WasmScalarLoop::CopyDword;
+    constexpr uint32_t Stride = Copy ? 4 : 16;
+    constexpr auto Limit = std::numeric_limits<uint32_t>::max();
+    auto* Space = Frame->WasmAddressSpace;
+    if (!Space || !ThreadJitExecutionState.InJitBlock || ThreadJitExecutionState.InSingleStep ||
+        !ThreadJitReaderLockState.Depth || Frame->State.flags[FEXCore::X86State::RFLAG_TF_RAW_LOC] ||
+        Dst > Limit || (Dst & 3) || Bytes > Limit - Dst || Bytes % Stride ||
+        (Copy && (Input > Limit || (Input & 3) || Bytes > Limit - Input))) {
+      return Bytes;
+    }
+    // The loop header has already charged the iteration that will run in IR.
+    const uint64_t Budget = uint64_t {Frame->CooperativeDispatchBudget} + 1;
+    uint64_t Available = std::min(Bytes, WasmMemoryPageSize - (Dst & WasmMemoryPageMask));
+    if constexpr (Copy) {
+      Available = std::min(Available, WasmMemoryPageSize - (Input & WasmMemoryPageMask));
+    }
+    const auto Iterations = static_cast<uint32_t>(std::min(Available / Stride, Budget));
+    if (Iterations < 4) {
+      return Bytes;
+    }
+
+    WasmGuestMemoryReadGuard Guard;
+    if (!Space->PermissionsEnabledLocked(Guard)) {
+      return Bytes;
+    }
+    const auto Checked = Iterations * Stride;
+    const auto Prefix = Checked - Stride;
+    std::span<const uint8_t> Source {reinterpret_cast<const uint8_t*>(&Input), 4};
+    if constexpr (Copy) {
+      const auto Read = Space->TranslateReadLocked(Input, Checked, Guard);
+      if (!CanUseBulkSpan(Read, Checked) || (Read.HostAddress & 3)) {
+        return Bytes;
+      }
+      Source = {GuestBytes(Read.HostAddress), Prefix};
+    }
+    const auto Write = Space->TranslateLocked(Dst, Checked, WasmGuestAddressSpace::Write, Guard);
+    if (!CanUseBulkSpan(Write, Checked) || (Write.HostAddress & 3)) {
+      return Bytes;
+    }
+    // A sole guest thread can use the page-local REP implementation. Check
+    // translated addresses: two mappings may alias the same file bytes, and
+    // a forward copy can read a word just written by an earlier iteration.
+    const auto SrcHost = reinterpret_cast<uintptr_t>(Source.data());
+    const bool Propagates = Copy && Write.HostAddress > SrcHost && Write.HostAddress - SrcHost < Prefix;
+    const bool Ordered = Propagates || GlobalWasmActiveThreadCount.load(std::memory_order_acquire) != 1;
+    const FileBackingDetail::PageStore Store {Source, Prefix, Ordered};
+    if (Write.RequiresWriteTracking ? !Space->TryStoreFilePageLocked(Dst, Write.HostAddress, Store, Guard)
+                                    : !Store.Commit(Write.HostAddress)) {
+      return Bytes;
+    }
+    bool WasTracked {};
+    (void)MarkGuestDirtyRangeUnderReadLock(Dst, Prefix, Space->GetIdentity(), WasTracked);
+    Frame->CooperativeDispatchBudget -= Iterations - 1;
+    return Bytes - Prefix;
   }
 #endif
 
@@ -1521,6 +1585,11 @@ extern "C" FEX_DEFAULT_VISIBILITY WasmGuestMemoryVector FEXWasmMemoryCAS128(
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
 FEXWasmMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept {
   RequireFrame(Frame);
+#if defined(ARCHITECTURE_wasm64)
+  if (ElemWidth == static_cast<uint32_t>(WasmScalarLoop::FillFourDwords)) {
+    return TryScalarLoopPrefix<WasmScalarLoop::FillFourDwords>(DstAddr, Value, Count, Frame);
+  }
+#endif
   ClearFault(Frame);
   if (__builtin_expect(!IsValidWidth(ElemWidth, false), 0)) {
     __builtin_trap();
@@ -1602,6 +1671,11 @@ FEXWasmMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t
 FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32_t ElemWidth, FEXCore::Core::CpuStateFrame* Frame) noexcept {
   RequireFrame(Frame);
+#if defined(ARCHITECTURE_wasm64)
+  if (ElemWidth == static_cast<uint32_t>(WasmScalarLoop::CopyDword)) {
+    return TryScalarLoopPrefix<WasmScalarLoop::CopyDword>(DstAddr, SrcAddr, Count, Frame);
+  }
+#endif
   ClearFault(Frame);
   if (__builtin_expect(!IsValidWidth(ElemWidth, false), 0)) {
     __builtin_trap();

@@ -12,6 +12,9 @@
 #include <vector>
 
 namespace FEXCore::CPU {
+namespace FileBackingDetail {
+struct PageStore;
+}
 class WasmGuestFileSource;
 class WasmGuestMemoryReadGuard;
 class WasmGuestPrivateFileState;
@@ -313,6 +316,8 @@ public:
   // code invalidation continue to use the exclusive path.
   bool TryStoreFileLocked(uint64_t Address, uint64_t HostAddress, std::span<const uint8_t> Bytes,
                           const WasmGuestMemoryReadGuard& Guard, uint32_t BulkLength = 0) noexcept;
+  bool TryStoreFilePageLocked(uint64_t Address, uint64_t HostAddress, const FileBackingDetail::PageStore& Store,
+                              const WasmGuestMemoryReadGuard& Guard) noexcept;
 
   struct FastPathPageInfo {
     uint64_t HostPage {};

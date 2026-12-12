@@ -35,6 +35,7 @@ inline bool StoreValue(std::uint64_t HostAddress, std::span<const std::uint8_t> 
 struct PageStore {
   std::span<const std::uint8_t> Bytes;
   std::uint32_t BulkLength {};
+  bool OrderedWords {};
 
   std::size_t Size() const noexcept {
     return BulkLength ? BulkLength : Bytes.size();
@@ -43,6 +44,9 @@ struct PageStore {
   bool Commit(std::uint64_t HostAddress) const noexcept {
     if (!BulkLength) {
       return StoreValue(HostAddress, Bytes);
+    }
+    if (OrderedWords) {
+      return CommitWords(HostAddress);
     }
     auto* Dest = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(HostAddress));
     if (Bytes.size() == BulkLength) {
@@ -74,6 +78,33 @@ struct PageStore {
     case 2: Fill.operator()<2>(); break;
     case 4: Fill.operator()<4>(); break;
     case 8: Fill.operator()<8>(); break;
+    }
+    return true;
+  }
+
+private:
+  // A scalar loop is a sequence of separate aligned x86 accesses. Do not
+  // replace it with memory.copy, widen it or reread an earlier fill store.
+  bool CommitWords(std::uint64_t HostAddress) const noexcept {
+    if ((HostAddress | BulkLength) & 3u) {
+      return false;
+    }
+    auto* Dest = reinterpret_cast<std::uint32_t*>(static_cast<std::uintptr_t>(HostAddress));
+    if (Bytes.size() == 4) {
+      std::uint32_t Value;
+      std::memcpy(&Value, Bytes.data(), sizeof(Value));
+      for (std::size_t I = 0; I < BulkLength / 4; ++I) {
+        __atomic_store_n(Dest + I, Value, __ATOMIC_SEQ_CST);
+      }
+      return true;
+    }
+    if (Bytes.size() != BulkLength || (reinterpret_cast<std::uintptr_t>(Bytes.data()) & 3u)) {
+      return false;
+    }
+    const auto* Src = reinterpret_cast<const std::uint32_t*>(Bytes.data());
+    for (std::size_t I = 0; I < BulkLength / 4; ++I) {
+      const auto Value = __atomic_load_n(Src + I, __ATOMIC_SEQ_CST);
+      __atomic_store_n(Dest + I, Value, __ATOMIC_SEQ_CST);
     }
     return true;
   }

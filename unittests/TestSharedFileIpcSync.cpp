@@ -820,6 +820,29 @@ int main() {
       Space.DecrementDirtySharedFileChunkCountLocked(Guard);
       CHECK(!Space.HasDirtySharedFileChunksFast());
     }
+    // A dword loop reads each source word after the preceding store, even
+    // through aliases. A snapshot copy here would leave stale words behind.
+    {
+      WasmGuestMemoryReadGuard Guard;
+      const auto Span = Space.TranslateWriteLocked(Writable.Base, 128, Guard);
+      const auto* Source = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Span.HostAddress));
+      const std::array<uint8_t, 4> Pattern {0x13, 0x57, 0x9b, 0xdf};
+      CHECK(!Space.TryStoreFilePageLocked(Writable.Base + 1, Span.HostAddress + 1, {Pattern, 16, true}, Guard));
+      CHECK(!Page->Owner->HasDirtyPages());
+      CHECK(Space.TryStoreFilePageLocked(Writable.Base, Span.HostAddress, {Pattern, 16, true}, Guard));
+      CHECK(Space.TryStoreFilePageLocked(Writable.Base + 16, Span.HostAddress + 16, {{Source + 12, 64}, 64, true}, Guard));
+      for (unsigned Offset = 0; Offset < 80; Offset += 4) {
+        CHECK(!std::memcmp(Source + Offset, Pattern.data(), 4));
+      }
+    }
+    {
+      WasmGuestMemoryGuard Guard;
+      CHECK(Page->Owner->SnapshotDirtyRange(0, 0, 4096, DirtySnap));
+      CHECK(DirtySnap.DirtyBytes[0] == ~uint64_t {} && DirtySnap.DirtyBytes[1] == 0xffff);
+      Page->Owner->CompleteDirtyWriteback(0, DirtySnap, 0, 80);
+      Space.DecrementDirtySharedFileChunkCountLocked(Guard);
+      CHECK(!Space.HasDirtySharedFileChunksFast());
+    }
     CHECK(Space.MarkCodePagesAndCheckGeneration({&ExecMap.Base, 1}, Space.GetCodeWriteGeneration()));
     CHECK(!Fill(61, 72));
     CHECK(!Store(63, 0x56));

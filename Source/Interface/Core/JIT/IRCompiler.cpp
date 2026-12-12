@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
 #include "FEXWasm/SoftFloatUnary.h"
+#include "ScalarLoopOps.h"
 #include "SingleStepOps.h"
 #include "VectorState.h"
 #include "FEXWasm/GuestAddressSpace.h"
@@ -2882,6 +2883,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       if (CheckTF && Block.Header->EntryPoint) {
         EmitSingleStepEntryCheck(Context);
+      }
+      if (Block.SelfLoopBranch && GuestAddressSize == IR::OpSize::i32Bit) {
+        EmitScalarLoopPrefix(Context, Block.Node);
       }
     }
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {

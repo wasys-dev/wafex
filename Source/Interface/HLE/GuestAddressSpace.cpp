@@ -2285,8 +2285,13 @@ void WasmGuestAddressSpace::MarkPrivateFileCowLocked(uint64_t Address, uint64_t 
 
 bool WasmGuestAddressSpace::TryStoreFileLocked(uint64_t Address, uint64_t HostAddress, std::span<const uint8_t> Bytes,
                                                const WasmGuestMemoryReadGuard& Guard, uint32_t BulkLength) noexcept {
-  const FileBackingDetail::PageStore Store {Bytes, BulkLength};
-  if (!PermissionsEnabledLocked(Guard) || Bytes.empty() || Store.Size() > GuestPageSize - (Address & WasmMemoryPageMask) ||
+  return TryStoreFilePageLocked(Address, HostAddress, {Bytes, BulkLength}, Guard);
+}
+
+bool WasmGuestAddressSpace::TryStoreFilePageLocked(uint64_t Address, uint64_t HostAddress,
+                                                  const FileBackingDetail::PageStore& Store,
+                                                  const WasmGuestMemoryReadGuard& Guard) noexcept {
+  if (!PermissionsEnabledLocked(Guard) || Store.Bytes.empty() || Store.Size() > GuestPageSize - (Address & WasmMemoryPageMask) ||
       Address > std::numeric_limits<uint64_t>::max() - Store.Size()) {
     return false;
   }

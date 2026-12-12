@@ -14,6 +14,14 @@ namespace FEXCore::CPU {
 struct WasmMemoryPageCache;
 using WasmGuestMemoryVector = uint32_t __attribute__((vector_size(16)));
 
+// Private modes of the bulk imports, distinct from REP element widths.
+// Count and the return value are bytes in these modes. A refused prefix
+// leaves the count untouched and does not raise a speculative guest fault.
+enum class WasmScalarLoop : uint32_t {
+  CopyDword = 0x10004,
+  FillFourDwords = 0x10010,
+};
+
 enum class WasmGuestAtomicOperation : uint32_t {
   CompareExchange,
   Swap,

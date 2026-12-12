@@ -328,6 +328,7 @@ target_sources(FEXWasmIRCompiler INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarCompoundOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/SpillOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/StringOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ScalarLoopOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/BranchOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/BranchFolding.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/IR/Passes/VectorNormalization.cpp"
