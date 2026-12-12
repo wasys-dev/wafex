@@ -688,7 +688,7 @@ export function isVulkanOpcode(type) {
 export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView, copyStaging) {
   const sliceStaging =
     typeof copyStaging === "function"
-      ? (off, len) => copyStaging(stagingView, off, len)
+      ? copyStaging
       : (off, len) => stagingView.slice(off, off + len);
   switch (type) {
     case FexGpuVulkanOpcode.VK_CREATE_INSTANCE:
@@ -1505,6 +1505,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         imageBarrierCount: sizeBytes >= 24 ? view.getUint32(offset + 20, true) : 0,
       };
     case FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER: {
+      if (sizeBytes < 32) throw new RangeError("truncated VK_CMD_UPDATE_BUFFER packet");
       const bufferId = view.getUint32(offset + 8, true);
       const dstOffset = Number(view.getBigUint64(offset + 16, true));
       const stagingOffset = view.getUint32(offset + 24, true);
@@ -1517,7 +1518,7 @@ export function decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagin
         flags,
         bufferId,
         dstOffset,
-        data: copyStaging(stagingOffset, dataBytes),
+        data: sliceStaging(stagingOffset, dataBytes),
       };
     }
     case FexGpuVulkanOpcode.VK_CMD_FILL_BUFFER:

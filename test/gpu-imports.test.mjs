@@ -40,6 +40,42 @@ function writeHeader(view, off, type, sizeBytes, flags = 0) {
   view.setUint32(off + 4, sizeBytes, true);
 }
 
+test("Vulkan update and upload packets share a bounded staging reader in the real ring", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+  initRing(memory, 1024, 512);
+  const view = new DataView(memory.buffer, 1024, 512);
+  const staging = new Uint8Array(memory.buffer, 4096, 128);
+  staging.set([1, 2, 3, 4, 5, 6, 7, 8], 16);
+  const batches = [];
+  const gpu = createGpuImports({ memory, onBatch: (batch) => batches.push(batch.commands) });
+  const api = gpu.imports.fex_gpu_v1;
+  const ctx = api.context_create(1, 1024n, 512, 4096n, 128);
+  assert.ok(ctx > 0);
+  writeHeader(view, 32, FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, 32);
+  view.setUint32(40, 17, true);
+  view.setBigUint64(48, 128n, true);
+  view.setUint32(56, 16, true);
+  view.setUint32(60, 4, true);
+  writeHeader(view, 64, FexGpuVulkanOpcode.VK_UPLOAD_STAGING, 32);
+  view.setUint32(72, 17, true);
+  view.setUint32(76, 20, true);
+  view.setBigUint64(80, 132n, true);
+  view.setBigUint64(88, 4n, true);
+  view.setUint32(20, 64, true);
+  assert.equal(api.submit(ctx, 64, 0), 0);
+  staging.fill(0);
+  assert.deepEqual(batches[0].map((cmd) => [cmd.bufferId, cmd.dstOffset, ...cmd.data]), [
+    [17, 128, 1, 2, 3, 4],
+    [17, 132, 5, 6, 7, 8],
+  ]);
+  writeHeader(view, 96, FexGpuVulkanOpcode.VK_CMD_UPDATE_BUFFER, 24);
+  assert.equal(api.submit(ctx, 88, 0), -22);
+  assert.equal(view.getUint32(16, true), 64);
+  assert.equal(batches.length, 1);
+  assert.equal(api.context_destroy(ctx), 0);
+  gpu.retire();
+});
+
 test("batched command packet decode, staging upload, and 1-submit N-draws + swap", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const ringOffset = 1024;

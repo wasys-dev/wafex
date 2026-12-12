@@ -168,8 +168,7 @@ export function copyStagingRange(
   return slab.buffer.subarray(start, start + bytes);
 }
 
-function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab, copyStagingFn, sliceStagingFn) {
-  const sliceStaging = sliceStagingFn ?? ((off, len) => copyStagingRange(slab, stagingView, off, len));
+function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab, sliceStaging) {
   switch (type) {
     case FexGpuOpcode.NOP:
       return { type, flags };
@@ -609,21 +608,13 @@ function decodeCommand(view, offset, type, flags, sizeBytes, stagingView, slab, 
       };
     default:
       if (isVulkanOpcode(type)) {
-        return decodeVulkanCommand(
-          view,
-          offset,
-          type,
-          flags,
-          sizeBytes,
-          stagingView,
-          copyStagingFn ?? ((sv, off, len) => copyStagingRange(slab, sv, off, len)),
-        );
+        return decodeVulkanCommand(view, offset, type, flags, sizeBytes, stagingView, sliceStaging);
       }
       throw new RangeError(`unknown fex_gpu_v1 opcode: ${type}`);
   }
 }
 
-function decodeRingRange(ringView, ringU32, dataOffset, start, end, stagingView, slab, outCommands, copyStagingFn, sliceStagingFn) {
+function decodeRingRange(ringView, ringU32, dataOffset, start, end, stagingView, slab, outCommands, sliceStagingFn) {
   let cursor = start;
   while (cursor < end) {
     if (cursor + FEX_GPU_CMD_HEADER_BYTES > end) {
@@ -651,9 +642,7 @@ function decodeRingRange(ringView, ringU32, dataOffset, start, end, stagingView,
       throw new RangeError("fex_gpu_v1 packet exceeds range");
     }
     if (type !== FexGpuOpcode.NOP) {
-      outCommands.push(
-        decodeCommand(ringView, off, type, flags, sizeBytes, stagingView, slab, copyStagingFn, sliceStagingFn),
-      );
+      outCommands.push(decodeCommand(ringView, off, type, flags, sizeBytes, stagingView, slab, sliceStagingFn));
     }
     cursor += sizeBytes;
   }
@@ -1986,7 +1975,6 @@ export function createGpuImports({
       ctx.ringU32 = null;
       ctx.stagingView = null;
       ctx.memory = null;
-      ctx.copyStagingFn = null;
       ctx.sliceStagingFn = null;
       if (id === lastCtxId) {
         lastCtxId = -1;
@@ -2044,19 +2032,16 @@ export function createGpuImports({
     }
 
     const commands = [];
-    const copyStagingFn =
-      ctx.copyStagingFn ??
-      (ctx.copyStagingFn = (sv, off, len) => copyStagingRange(stagingSlab, sv, off, len, ctx.isSharedBuffer));
     const sliceStagingFn =
       ctx.sliceStagingFn ??
       (ctx.sliceStagingFn = (off, len) => copyStagingRange(stagingSlab, ctx.stagingView, off, len, ctx.isSharedBuffer));
     stagingSlab.cursor = 0;
     try {
       if (wOff >= readOffset) {
-        decodeRingRange(ringView, ringU32, ctx.dataOffset, readOffset, wOff, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
+        decodeRingRange(ringView, ringU32, ctx.dataOffset, readOffset, wOff, stagingView, stagingSlab, commands, sliceStagingFn);
       } else {
-        decodeRingRange(ringView, ringU32, ctx.dataOffset, readOffset, ctx.dataBytes, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
-        decodeRingRange(ringView, ringU32, ctx.dataOffset, 0, wOff, stagingView, stagingSlab, commands, copyStagingFn, sliceStagingFn);
+        decodeRingRange(ringView, ringU32, ctx.dataOffset, readOffset, ctx.dataBytes, stagingView, stagingSlab, commands, sliceStagingFn);
+        decodeRingRange(ringView, ringU32, ctx.dataOffset, 0, wOff, stagingView, stagingSlab, commands, sliceStagingFn);
       }
     } catch (err) {
       stagingSlab.cursor = 0;
@@ -2188,7 +2173,6 @@ export function createGpuImports({
         ctx.ringU32 = null;
         ctx.stagingView = null;
         ctx.memory = null;
-        ctx.copyStagingFn = null;
         ctx.sliceStagingFn = null;
       }
     }
