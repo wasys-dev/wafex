@@ -226,6 +226,7 @@ target_sources(FEXWasmIRCompiler INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ShiftFlagOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/ContextPairOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/MemoryOps.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/FlatSpanOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/GuestMemoryOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/CacheMemoryOps.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Source/Interface/Core/JIT/UnalignedLoadOps.cpp"

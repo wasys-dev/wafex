@@ -286,7 +286,7 @@ void LoweringContext::Op_FormContextAddress(IR::Ref CodeNode, const IR::IROp_Hea
 
 // Track only page-sized signed displacements. Bounding the scan also
 // bounds the sum of all adjustments well within int32_t.
-static std::optional<int32_t> ReadDisplacement(const IR::IRListView& IR, IR::OrderedNodeWrapper Value) {
+std::optional<int32_t> ReadSpanDisplacement(const IR::IRListView& IR, IR::OrderedNodeWrapper Value) {
   if (Value.IsInvalid() || Value.IsImmediate()) {
     return std::nullopt;
   }
@@ -332,7 +332,7 @@ static void BeginReadSpan(LoweringContext& Context, IR::Ref First, IR::OrderedNo
     const auto [Node, Op] = *Prev;
     if (const auto* Add = AddressAdd(Node, Op); Add && IR::PhysicalRegister {Node} == Base &&
         IR::PhysicalRegister {Add->Src1} != Base) {
-      if (const auto Offset = ReadDisplacement(IR, Add->Src2)) {
+      if (const auto Offset = ReadSpanDisplacement(IR, Add->Src2)) {
         Derived = Base;
         DerivedOffset = *Offset;
         Base = IR::PhysicalRegister {Add->Src1};
@@ -353,7 +353,7 @@ static void BeginReadSpan(LoweringContext& Context, IR::Ref First, IR::OrderedNo
       return Delta;
     }
     if (Load->OffsetScale == 1 && Load->OffsetType == IR::MemOffsetType::SXTX) {
-      if (auto Offset = ReadDisplacement(IR, Load->Offset)) {
+      if (auto Offset = ReadSpanDisplacement(IR, Load->Offset)) {
         return Delta + *Offset;
       }
     }
@@ -372,7 +372,7 @@ static void BeginReadSpan(LoweringContext& Context, IR::Ref First, IR::OrderedNo
     if (Op->Op == IR::OP_ADD || Op->Op == IR::OP_SUB || Op->Op == IR::OP_XOR || Op->Op == IR::OP_AND || Op->Op == IR::OP_OR) {
       Derived = IR::PhysicalRegister::Invalid();
       if (const auto* Add = AddressAdd(Node, Op); Add && IR::PhysicalRegister {Add->Src1} == Base) {
-        if (const auto Offset = ReadDisplacement(IR, Add->Src2)) {
+        if (const auto Offset = ReadSpanDisplacement(IR, Add->Src2)) {
           if (Dest == Base) {
             BaseOffset += *Offset;
           } else {
@@ -492,12 +492,16 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   }
   Require(Class == IR::RegClass::GPR || Class == IR::RegClass::FPR, "Wasm64 guest load supports only GPR and FPR register classes");
   const std::optional<uint32_t> Destination = MemoryLoadDestinationLocal(CodeNode, Class);
-  if (Span.Next == Span.Count && GuestAddressSize == IR::OpSize::i64Bit && FastMem && Addr.IsImmediate() &&
+  if (Span.Next == Span.Count && FastMem && Addr.IsImmediate() &&
       Class == IR::RegClass::GPR && Destination && (IROp->Op == IR::OP_WASMLOADMEM || IROp->Op == IR::OP_WASMLOADMEMTSO)) {
-    BeginReadSpan(*this, CodeNode, Addr);
+    if (GuestAddressSize == IR::OpSize::i64Bit) {
+      BeginReadSpan(*this, CodeNode, Addr);
+    } else if (IROp->Size == IR::OpSize::i32Bit && IR::PhysicalRegister {Addr}.AsRegClass() == IR::RegClass::GPRFixed) {
+      BeginFlatSpan(*this, CodeNode);
+    }
   }
   if (Span.Next < Span.Count) {
-    Require(Class == IR::RegClass::GPR && Destination.has_value(), "Wasm64 read span lost its scalar destination");
+    Require(!Span.NextIsStore() && Class == IR::RegClass::GPR && Destination.has_value(), "Wasm64 span lost its scalar load");
     // Keep loads at their original RIP. A zero result stays zero throughout
     // the group, even if a miss callback refills the cache or remaps a page.
     Function.LocalGet(WasmMemFastPtrLocal);
@@ -559,9 +563,23 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     OffsetScale = Store->OffsetScale;
   }
   Require(Class == IR::RegClass::GPR, "Wasm64 only lowers scalar GPR memory stores");
+  const bool InSpan = Span.Next < Span.Count;
+  if (InSpan) {
+    Require(Span.NextIsStore() && IROp->Size == IR::OpSize::i32Bit, "Wasm64 Flat32 span lost its dword store");
+    Function.LocalGet(WasmMemFastPtrLocal);
+    Function.I64Eqz();
+    Function.If();
+  }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
   EmitValue(Function, IR, Value, GuestEntry);
   EmitGuestMemoryStore(*this, IROp->Size);
+  if (InSpan) {
+    Function.Else();
+    Function.LocalGet(WasmMemFastValLocal);
+    EmitValue(Function, IR, Value, GuestEntry);
+    Require(Function.I64Store32(Span.Offsets[Span.Next++], 0), "Wasm64 Flat32 span store32");
+    Function.End();
+  }
   return;
 }
 

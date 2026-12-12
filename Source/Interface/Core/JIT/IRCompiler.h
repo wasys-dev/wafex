@@ -295,11 +295,17 @@ namespace Wasm64 {
     WasmImportTracker* ImportTracker = nullptr;
     WasmFastMemTracker* FastMem = nullptr;
 
-    // Per-block, in emission order. Only the hit path has a live host address.
-    struct ReadSpan {
+    // Per-block, in emission order. A Flat32 group can also contain stores.
+    // The host addresses are valid only on the successful arm of the probe.
+    struct MemorySpan {
       std::array<int32_t, 8> Offsets {};
+      uint32_t WriteMask {};
       uint32_t Next {};
       uint32_t Count {};
+
+      bool NextIsStore() const {
+        return (WriteMask & (1U << Next)) != 0;
+      }
     } Span {};
 
     void CallImport(uint32_t GlobalIndex) const {
@@ -376,6 +382,8 @@ namespace Wasm64 {
   void EmitVectorCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitBitManipulation(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitProcessorInfo(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  std::optional<int32_t> ReadSpanDisplacement(const IR::IRListView& IR, IR::OrderedNodeWrapper Value);
+  void BeginFlatSpan(LoweringContext& Context, IR::Ref First);
   void EmitScalarCompound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitMemoryPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorShuffle(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

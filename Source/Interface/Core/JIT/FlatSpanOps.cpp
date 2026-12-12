@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: MIT
+#include "IRCompiler.h"
+#include "FEXWasm/GuestMemoryCache.h"
+
+#include <algorithm>
+
+namespace FEXCore::CPU::Wasm64 {
+// A Flat32 span can cover an input stream and an independently based output
+// stream. Only reuse their translations. Do not move accesses, snapshot input
+// bytes or assume the two mappings are disjoint.
+namespace {
+  struct FlatRange {
+    unsigned Base {};
+    int32_t Low {};
+    int32_t High {};
+    unsigned Count {};
+
+    bool Extend(unsigned Reg, int32_t Offset) {
+      if (Count && Base != Reg) {
+        return false;
+      }
+      const int32_t Begin = Count ? std::min(Low, Offset) : Offset;
+      const int32_t End = Count ? std::max(High, Offset + 4) : Offset + 4;
+      if (End - Begin > static_cast<int32_t>(WasmMemoryPageSize)) {
+        return false;
+      }
+      Base = Reg;
+      Low = Begin;
+      High = End;
+      ++Count;
+      return true;
+    }
+  };
+
+  // The enclosing block branches to scalar fallback on any miss. A tagged
+  // output must go through the normal dirty tracking path.
+  void ProbeFlatRange(CodeEmitter::FunctionEmitter& Fn, const FlatRange& Range, bool Write) {
+    constexpr auto ReadTable = offsetof(Core::CpuStateFrame, Pointers.ThreadStopHandlerSpillSRA);
+    constexpr auto WriteTable = offsetof(Core::CpuStateFrame, Pointers.ThreadDispatchSyscallHandler);
+    auto Miss = [&] { Require(Fn.BrIf(0), "Wasm64 Flat32 span miss"); };
+    Fn.LocalGet(WasmFixedRegisterLocalBase + Range.Base);
+    if (Range.Low) {
+      Fn.I64Const(Range.Low);
+      Fn.I64Add();
+    }
+    // Keep the high bits so a wrapping group or a 4 GiB overflow misses.
+    Fn.LocalTee(WasmScratchLocal0);
+    Fn.I64Const(std::bit_cast<int64_t>(UINT64_C(0xffffffff00000000) | WasmMemoryPageMask));
+    Fn.I64And();
+    Fn.I64Const(WasmMemoryPageSize - (Range.High - Range.Low));
+    Fn.I64GtU();
+    Miss();
+
+    Fn.LocalGet(WasmStateParameter);
+    Require(Fn.I64Load(Write ? WriteTable : ReadTable), "Wasm64 Flat32 span table");
+    Fn.LocalTee(WasmScratchLocal1);
+    Fn.I64Eqz();
+    Miss();
+    Fn.LocalGet(WasmScratchLocal1);
+    Fn.LocalGet(WasmScratchLocal0);
+    Fn.I64Const(WasmMemoryPageShift);
+    Fn.I64ShrU();
+    Fn.I64Const(3);
+    Fn.I64Shl();
+    Fn.I64Add();
+    Require(Fn.I64Load(0), "Wasm64 Flat32 span host page");
+    Fn.LocalTee(WasmScratchLocal1);
+    Fn.I64Eqz();
+    Miss();
+    if (Write) {
+      Fn.LocalGet(WasmScratchLocal1);
+      Fn.I32WrapI64();
+      Fn.I32Const(FlatWritePageTrackedBit);
+      Fn.I32And();
+      Miss();
+    }
+    Fn.LocalGet(WasmScratchLocal1);
+    Fn.LocalGet(WasmScratchLocal0);
+    Fn.I64Const(WasmMemoryPageMask);
+    Fn.I64And();
+    Fn.I64Add();
+    Fn.LocalSet(Write ? WasmMemFastValLocal : WasmMemFastPtrLocal);
+  }
+} // namespace
+
+void BeginFlatSpan(LoweringContext& Context, IR::Ref First) {
+  const auto& IR = Context.IR;
+  auto& Span = Context.Span;
+  struct Address {
+    int Base {-1};
+    int32_t Offset {};
+  };
+  // Initial architectural values are available at the first access.
+  // A temporary only becomes usable after a proven constant addition.
+  std::array<Address, WasmGPRLocalCount + 8> Values {};
+  auto Binding = [&](IR::PhysicalRegister Reg) -> Address* {
+    if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < 8) {
+      return &Values[Reg.Reg];
+    }
+    if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < WasmGPRLocalCount) {
+      return &Values[8 + Reg.Reg];
+    }
+    return nullptr;
+  };
+  for (int I = 0; I < 8; ++I) {
+    Values[I].Base = I;
+  }
+  FlatRange Reads, Writes;
+  uint32_t WriteMask {};
+  unsigned Count {};
+  auto AddField = [&](const auto* Op, bool Write) {
+    if (Op->Class != IR::RegClass::GPR || !Op->Addr.IsImmediate() || !Op->Offset.IsInvalid()) {
+      return false;
+    }
+    const auto* A = Binding(IR::PhysicalRegister {Op->Addr});
+    if (!A || A->Base < 0 || !(Write ? Writes : Reads).Extend(A->Base, A->Offset)) {
+      return false;
+    }
+    WriteMask |= static_cast<unsigned>(Write) << Count;
+    Span.Offsets[Count++] = A->Offset;
+    return true;
+  };
+
+  // Anything capable of dropping the dispatcher's read scope ends the
+  // group. A failed probe leaves all subsequent operations on the slow
+  // arm, even if their helpers fill or replace a page table entry.
+  auto It = IR.at(First);
+  for (unsigned Step = 0; Step < 96 && It != IR.end() && Count < Span.Offsets.size(); ++Step, ++It) {
+    const auto [Node, Op] = *It;
+    if (Op->Op == IR::OP_GUESTOPCODE || Op->Op == IR::OP_INLINECONSTANT || Op->Op == IR::OP_INVALIDATEFLAGS) {
+      continue;
+    }
+    if (Op->Op == IR::OP_STOREMEM || Op->Op == IR::OP_STOREMEMTSO) {
+      if (Op->Size != IR::OpSize::i32Bit ||
+          !(Op->Op == IR::OP_STOREMEM ? AddField(IR.GetOp<IR::IROp_StoreMem>(Node), true)
+                                      : AddField(IR.GetOp<IR::IROp_StoreMemTSO>(Node), true))) {
+        break;
+      }
+      continue;
+    }
+    auto* Dest = Binding(IR::PhysicalRegister {Node});
+    if (!Dest) {
+      break;
+    }
+    if (Op->Op == IR::OP_WASMLOADMEM || Op->Op == IR::OP_WASMLOADMEMTSO) {
+      if (Op->Size != IR::OpSize::i32Bit ||
+          !(Op->Op == IR::OP_WASMLOADMEM ? AddField(IR.GetOp<IR::IROp_WasmLoadMem>(Node), false)
+                                         : AddField(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node), false))) {
+        break;
+      }
+    } else if (Op->Op == IR::OP_ADD && Op->Size == IR::OpSize::i32Bit) {
+      const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
+      const auto* Base = Add->Src1.IsImmediate() ? Binding(IR::PhysicalRegister {Add->Src1}) : nullptr;
+      if (Base && Base->Base >= 0) {
+        if (const auto Delta = ReadSpanDisplacement(IR, Add->Src2)) {
+          *Dest = {Base->Base, Base->Offset + *Delta};
+          continue;
+        }
+      }
+    } else if (Op->Op != IR::OP_CONSTANT && Op->Op != IR::OP_MUL && Op->Op != IR::OP_ROR &&
+               Op->Op != IR::OP_SUB && Op->Op != IR::OP_XOR && Op->Op != IR::OP_AND && Op->Op != IR::OP_OR) {
+      break;
+    }
+    *Dest = {};
+  }
+  if (Reads.Count < 3 || (Writes.Count && Writes.Count < 2)) {
+    return;
+  }
+  for (unsigned I = 0; I < Count; ++I) {
+    Span.Offsets[I] -= (WriteMask & (1u << I)) ? Writes.Low : Reads.Low;
+  }
+  Span.WriteMask = WriteMask;
+  Span.Count = Count;
+  Span.Next = 0;
+  auto& Fn = Context.Function;
+  // Publish the read pointer last. Its zero value disables both streams.
+  Fn.I64Const(0);
+  Fn.LocalSet(WasmMemFastPtrLocal);
+  Require(Fn.Block(), "Wasm64 Flat32 span guard");
+  if (Writes.Count) {
+    ProbeFlatRange(Fn, Writes, true);
+  }
+  ProbeFlatRange(Fn, Reads, false);
+  Fn.End();
+}
+} // namespace FEXCore::CPU::Wasm64
