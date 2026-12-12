@@ -75,7 +75,6 @@ let activeGlCanvas = null;
 const attachedPorts = new Set();
 const detachedPendingPorts = new WeakSet();
 const portContexts = new Map();
-const portCtrlSabs = new Map();
 const bitmapTransfer = [null];
 const frameBitmapMsg = {
   type: "gpu_frame_bitmap",
@@ -664,11 +663,11 @@ async function ensureInitialized() {
 // Start prewarming immediately on worker startup.
 void ensureInitialized();
 
+// Each MessagePort delivery can wrap the same backing store in a fresh
+// SharedArrayBuffer. Only keep the most recent wrapper strongly reachable.
 let ctrlViewCache = new WeakMap();
 let lastCtrlSab = null;
 let lastCtrlView = null;
-let lastPortCtrlPort = null;
-let lastPortCtrlSab = null;
 
 function getCtrlView(sab) {
   if (sab === lastCtrlSab && lastCtrlView !== null) {
@@ -699,16 +698,6 @@ function isValidCtrlBuffer(ctrl) {
 function handleRpc(bridge, req, port) {
   if (!req || !isValidCtrlBuffer(req.ctrl)) return;
   const ctrl = getCtrlView(req.ctrl);
-  if (port && (port !== lastPortCtrlPort || req.ctrl !== lastPortCtrlSab)) {
-    let sabs = portCtrlSabs.get(port);
-    if (!sabs) {
-      sabs = new Set();
-      portCtrlSabs.set(port, sabs);
-    }
-    sabs.add(req.ctrl);
-    lastPortCtrlPort = port;
-    lastPortCtrlSab = req.ctrl;
-  }
   let rc = -22;
   try {
     const fns = gpuFns ?? bridge.imports.fex_gpu_v1;
@@ -846,15 +835,6 @@ function handleRpc(bridge, req, port) {
             ctxSet.delete(req.ctxHandle);
             if (ctxSet.size === 0) portContexts.delete(port);
           }
-          const sabSet = portCtrlSabs.get(port);
-          if (sabSet) {
-            sabSet.delete(req.ctrl);
-            if (sabSet.size === 0) portCtrlSabs.delete(port);
-          }
-          if (lastPortCtrlPort === port && lastPortCtrlSab === req.ctrl) {
-            lastPortCtrlPort = null;
-            lastPortCtrlSab = null;
-          }
         }
         ctrlViewCache.delete(req.ctrl);
         if (lastCtrlSab === req.ctrl) {
@@ -908,9 +888,6 @@ function cleanupActiveBridge() {
   }
   attachedPorts.clear();
   portContexts.clear();
-  portCtrlSabs.clear();
-  lastPortCtrlPort = null;
-  lastPortCtrlSab = null;
   ctrlViewCache = new WeakMap();
   lastCtrlSab = null;
   lastCtrlView = null;
@@ -1037,21 +1014,8 @@ self.onmessage = async (event) => {
       }
       portContexts.delete(msg.port);
     }
-    const portSabs = portCtrlSabs.get(msg.port);
-    if (portSabs) {
-      for (const sab of portSabs) {
-        ctrlViewCache.delete(sab);
-        if (lastCtrlSab === sab) {
-          lastCtrlSab = null;
-          lastCtrlView = null;
-        }
-      }
-      portCtrlSabs.delete(msg.port);
-    }
-    if (lastPortCtrlPort === msg.port) {
-      lastPortCtrlPort = null;
-      lastPortCtrlSab = null;
-    }
+    lastCtrlSab = null;
+    lastCtrlView = null;
     try {
       msg.port.onmessage = null;
       msg.port.close();
