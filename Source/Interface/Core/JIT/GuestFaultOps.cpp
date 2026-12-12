@@ -11,13 +11,9 @@ namespace FEXCore::CPU::Wasm64 {
 
 void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, bool SetInstructionRIP) {
   auto& Function = Context.Function;
-  EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
 
   const bool IsInstructionFetchFault =
     Fault.TrapNumber == FEXCore::X86State::X86_TRAPNO_PF && (Fault.ErrorRegister & FEXCore::X86State::X86_PF_INSTR) != 0;
-  if (SetInstructionRIP || IsInstructionFetchFault) {
-    EmitPublishGuestRIP(Function);
-  }
   if (IsInstructionFetchFault) {
     // NoExec's instruction address is the faulting RIP, but a fetch can fail
     // after reading bytes from that instruction. Preserve the first unreadable
@@ -41,6 +37,17 @@ void EmitGuestFaultExit(LoweringContext& Context, IR::BreakDefinition Fault, boo
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData), 3), "Wasm64 could not store synchronous guest "
                                                                                               "fault metadata");
 
+  // Only the fault payload depends on this side exit. The shared epilogue
+  // spills dirty registers and publishes the current instruction's RIP.
+  // Breaks which preserve a previously selected RIP must stay local.
+  const bool PublishRIP = SetInstructionRIP || IsInstructionFetchFault;
+  if (PublishRIP && TryEmitSharedColdExit(Context, WasmExitReason::GuestFault)) {
+    return;
+  }
+  EmitMaterializeGuestRegisters(Function, Context.UsedRegisters);
+  if (PublishRIP) {
+    EmitPublishGuestRIP(Function);
+  }
   Function.I64Const(static_cast<int64_t>(WasmExitReason::GuestFault));
   Function.Return();
 }
