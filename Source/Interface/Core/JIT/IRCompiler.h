@@ -278,6 +278,7 @@ namespace Wasm64 {
     const BlockIndexMap& BlockIndexByNode;
     bool SawTerminator = false;
     const SpillLocalMap* SpillLocals = nullptr;
+    uint32_t SHA256LocalBase = 0;
     const WasmSystemImports* SystemImports = nullptr;
     uint64_t CurrentGuestRIP = 0;
     bool PendingGuestRIP = false;

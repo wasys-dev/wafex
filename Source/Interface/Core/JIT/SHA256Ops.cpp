@@ -50,6 +50,93 @@ namespace {
     Function.LocalSet(Local);
   }
 
+  void EmitRoundSigma(CodeEmitter::FunctionEmitter& Function, uint32_t Word, uint8_t R0, uint8_t R1, uint8_t R2) {
+    Function.LocalGet(Word);
+    Function.I32Const(R0);
+    Function.I32Rotr();
+    Function.LocalGet(Word);
+    Function.I32Const(R1);
+    Function.I32Rotr();
+    Function.I32Xor();
+    Function.LocalGet(Word);
+    Function.I32Const(R2);
+    Function.I32Rotr();
+    Function.I32Xor();
+  }
+
+  void EmitSHA256RNDS2(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+    constexpr const char* Operation = "WasmSHA256RNDS2";
+    Require(IROp->Size == IR::OpSize::i128Bit && Context.SHA256LocalBase, "Wasm64 SHA256RNDS2 requires 128-bit state and word locals");
+    const auto* Op = Context.IR.GetOp<IR::IROp_WasmSHA256RNDS2>(CodeNode);
+    ValidateVectorOperand(Context.IR, Op->CDGH, Operation, "destination input");
+    ValidateVectorOperand(Context.IR, Op->ABEF, Operation, "source input");
+    ValidateVectorOperand(Context.IR, Op->WK, Operation, "round keys");
+    auto& Function = Context.Function;
+
+    // In increasing lane order the operands are [H,G,D,C] and [F,E,B,A].
+    // All input vectors, including an aliased XMM0, stay live through both rounds.
+    const uint32_t Base = Context.SHA256LocalBase;
+    constexpr std::array<uint8_t, 4> CDGH {7, 6, 3, 2};
+    constexpr std::array<uint8_t, 4> ABEF {5, 4, 1, 0};
+    for (uint8_t Lane = 0; Lane != 4; ++Lane) {
+      EmitOperandLane(Function, Context.IR, Op->CDGH, Lane, Operation);
+      Function.LocalSet(Base + CDGH[Lane]);
+      EmitOperandLane(Function, Context.IR, Op->ABEF, Lane, Operation);
+      Function.LocalSet(Base + ABEF[Lane]);
+    }
+
+    // Rotate local indices at code generation time. Each round only replaces
+    // D and H, which become the next E and A. All additions wrap at 32 bits.
+    for (uint8_t Round = 0; Round != 2; ++Round) {
+      const auto Word = [=](uint32_t Index) { return Base + ((Index + 8 - Round) & 7); };
+      const auto A = Word(0), B = Word(1), C = Word(2), D = Word(3);
+      const auto E = Word(4), F = Word(5), G = Word(6), H = Word(7);
+
+      Function.LocalGet(H);
+      EmitRoundSigma(Function, E, 6, 11, 25);
+      Function.I32Add();
+      Function.LocalGet(F);
+      Function.LocalGet(G);
+      Function.I32Xor();
+      Function.LocalGet(E);
+      Function.I32And();
+      Function.LocalGet(G);
+      Function.I32Xor(); // Ch(E,F,G)
+      Function.I32Add();
+      EmitOperandLane(Function, Context.IR, Op->WK, Round, Operation);
+      Function.I32Add();
+      Function.LocalTee(H); // T1
+      Function.LocalGet(D);
+      Function.I32Add();
+      Function.LocalSet(D);
+
+      Function.LocalGet(H);
+      EmitRoundSigma(Function, A, 2, 13, 22);
+      Function.I32Add();
+      Function.LocalGet(A);
+      Function.LocalGet(B);
+      Function.I32And();
+      Function.LocalGet(A);
+      Function.LocalGet(B);
+      Function.I32Xor();
+      Function.LocalGet(C);
+      Function.I32And();
+      Function.I32Or(); // Maj(A,B,C)
+      Function.I32Add();
+      Function.LocalSet(H);
+    }
+
+    // After two rotations [F',E',B',A'] occupy the original [D,C,H,G].
+    constexpr std::array<uint8_t, 4> Result {3, 2, 7, 6};
+    Function.LocalGet(Base + Result[0]);
+    Function.I32x4Splat();
+    for (uint8_t Lane = 1; Lane != 4; ++Lane) {
+      Function.LocalGet(Base + Result[Lane]);
+      Require(Function.I32x4ReplaceLane(Lane), "Wasm64 SHA256RNDS2 invalid result lane {}", Lane);
+    }
+    Function.LocalSet(SHA256DestinationLocal(CodeNode));
+  }
+
   void EmitSigma0Operand(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Operand, uint8_t Lane,
                          const char* Operation) {
     EmitOperandLane(Function, IR, Operand, Lane, Operation);
@@ -310,6 +397,7 @@ namespace {
 
 void EmitSHA256(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   switch (IROp->Op) {
+  case IR::IROps::OP_WASMSHA256RNDS2: EmitSHA256RNDS2(Context, CodeNode, IROp); return;
   case IR::IROps::OP_VSHA256U0: EmitSHA256U0(Context, CodeNode, IROp); return;
   case IR::IROps::OP_VSHA256U1: EmitSHA256U1(Context, CodeNode, IROp); return;
   case IR::IROps::OP_VSHA256H: EmitSHA256Rounds<IR::IROp_VSha256H>(Context, CodeNode, IROp, false); return;

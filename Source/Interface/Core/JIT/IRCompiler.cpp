@@ -2225,6 +2225,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
   Locals[WasmNZCVLocal - WasmGPRLocalBase] = ValType::I32;
   SpillLocalMap SpillLocals;
+  uint32_t SHA256LocalBase = 0;
   GuestRegisterMask UsedRegisters {0u, false, false, false, 0u};
   GuestRegisterMask DirtyRegisters {0u, false, false, false, 0u};
   auto MarkPhysicalRegisterInto = [](GuestRegisterMask& Mask, IR::PhysicalRegister Register) {
@@ -2551,6 +2552,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       default: break;
       }
 
+      if (IROp->Op == IR::IROps::OP_WASMSHA256RNDS2 && !SHA256LocalBase) {
+        // Allocate only for functions that use SHA. Spill slots keep their own indices.
+        Require(Locals.size() <= std::numeric_limits<uint32_t>::max() - 8, "Wasm64 SHA local index overflows");
+        SHA256LocalBase = static_cast<uint32_t>(Locals.size()) + 1;
+        Locals.insert(Locals.end(), 8, ValType::I32);
+      }
       uint32_t Slot;
       IR::RegClass Class;
       if (IROp->Op == IR::IROps::OP_SPILLREGISTER) {
@@ -2848,6 +2855,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     LoweringContext Context {Function, IR, GuestEntry, ThunkImport, BlockIndexByNode};
     Context.SpillLocals = &SpillLocals;
+    Context.SHA256LocalBase = SHA256LocalBase;
     Context.SystemImports = &SystemImports;
     Context.CurrentGuestRIP = GuestEntry + Block.Header->GuestEntryOffset;
     Context.SharedColdExitDepth = SharedColdExitDepth;
@@ -3310,6 +3318,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VSHA1SU1: EmitSHA1(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VSHA256U0:
       case IR::IROps::OP_VSHA256U1:
+      case IR::IROps::OP_WASMSHA256RNDS2:
       case IR::IROps::OP_VSHA256H:
       case IR::IROps::OP_VSHA256H2: EmitSHA256(Context, CodeNode, IROp); break;
       case IR::IROps::OP_ANDSHIFT:

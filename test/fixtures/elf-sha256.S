@@ -66,6 +66,17 @@ _start:
   cmpl $0x9b224d58, result_round+12(%rip)
   jne fail
 
+  // The destination can also supply both round keys through implicit XMM0.
+  // Both keys must be consumed before the result overwrites the register.
+  movdqa round_key(%rip), %xmm0
+  movdqa %xmm0, %xmm1
+  sha256rnds2 round_abef(%rip), %xmm1
+  sha256rnds2 %xmm2, %xmm0
+  pcmpeqd %xmm1, %xmm0
+  pmovmskb %xmm0, %eax
+  cmp $0xffff, %eax
+  jne fail
+
   xor %edi, %edi
   jmp exit
 fail:
