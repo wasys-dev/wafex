@@ -426,13 +426,15 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
 }
 
 void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
-  (void)CodeNode;
-  (void)IROp;
+  auto Reason = WasmExitReason::Syscall;
+  if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+    Reason = IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst ? WasmExitReason::DecodedSyscall : WasmExitReason::DecodedInt80;
+  }
   // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
   // register stores before this terminator. Keep that RIP for the HLE
   // dispatcher; it advances it after handling the syscall.
   EmitMaterializeGuestRegisters(Function, DirtyRegisters);
-  Function.I64Const(static_cast<int64_t>(WasmExitReason::Syscall));
+  Function.I64Const(static_cast<int64_t>(Reason));
   Function.Return();
   SawTerminator = true;
   return;

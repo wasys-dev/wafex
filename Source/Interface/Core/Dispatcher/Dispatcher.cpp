@@ -754,11 +754,17 @@ namespace {
         continue;
       }
 
+      // Bind the entry kind to this one materialized exit. A signal can
+      // invalidate it at the poll above or nest another dispatch below.
+      using EntryKind = FEXCore::HLE::SyscallHandler::WasmSyscallEntry;
+      const auto Entry = Reason == static_cast<uint64_t>(WasmExitReason::DecodedSyscall) ? EntryKind::Syscall :
+                         Reason == static_cast<uint64_t>(WasmExitReason::DecodedInt80) ? EntryKind::Int80 : EntryKind::Unknown;
+      const bool IsSyscallExit = Entry != EntryKind::Unknown || Reason == static_cast<uint64_t>(WasmExitReason::Syscall);
       if (TraceSpin) {
         ++StepCount;
         if (Reason == static_cast<uint64_t>(WasmExitReason::Continue)) {
           ++ContinueCount;
-        } else if (Reason == static_cast<uint64_t>(WasmExitReason::Syscall)) {
+        } else if (IsSyscallExit) {
           ++SyscallCount;
         }
         const uint64_t SampleMask = (SampleReports < 15u) ? 255ull : 63ull;
@@ -824,8 +830,11 @@ namespace {
         }
       }
 
-      if (Reason == static_cast<uint64_t>(WasmExitReason::Syscall)) {
+      if (IsSyscallExit) {
         BlocksSinceSyscall = 0;
+        // INT 80h numbers from a long-mode process belong to the i386
+        // table. Never interpret them as native exit, signal or bridge IDs.
+        const bool CompatInt80 = CTX->Config.Is64BitMode && Entry == EntryKind::Int80;
         const bool Is64BitMode =
           FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, CTX->Config.Is64BitMode);
         const uint64_t RawSyscallNumber = Frame->State.gregs[FEXCore::X86State::REG_RAX];
@@ -849,7 +858,7 @@ namespace {
         }
         const bool IsSignalReturnSyscall =
           Is64BitMode ? (SyscallNumber == 15) : (SyscallNumber == 173 || SyscallNumber == 119);
-        if (IsSignalReturnSyscall) {
+        if (!CompatInt80 && IsSignalReturnSyscall) {
           if (Mode == DispatchMode::SignalHandler && Frame->WasmSignalHandlerDepth == SignalHandlerDepth &&
               Frame->WasmSyscallDepth == SyscallDepth) {
             if (Is64BitMode) {
@@ -865,7 +874,7 @@ namespace {
         }
 
         const uint64_t ExitSyscallNumber = Is64BitMode ? 60 : 1;
-        if (SyscallNumber == ExitSyscallNumber) {
+        if (!CompatInt80 && SyscallNumber == ExitSyscallNumber) {
           const uint64_t Status = Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI
                                                                  : FEXCore::X86State::REG_RBX];
           if (Mode == DispatchMode::SignalHandler || Mode == DispatchMode::Callback) {
@@ -915,6 +924,9 @@ namespace {
           const uint64_t SysStartMs = (TraceSpin && SlowSysReports < 20u) ? GetSpinTraceMonotonicMs() : 0;
 #if defined(ARCHITECTURE_wasm64)
           auto InvalidateFdCacheForSyscall = [&]() noexcept {
+            if (CompatInt80) {
+              return;
+            }
             const uint64_t A0 = Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RDI : FEXCore::X86State::REG_RBX];
             const uint64_t A1 = Frame->State.gregs[Is64BitMode ? FEXCore::X86State::REG_RSI : FEXCore::X86State::REG_RCX];
             if (Is64BitMode) {
@@ -964,7 +976,7 @@ namespace {
           };
           InvalidateFdCacheForSyscall();
 #endif
-          CTX->SyscallHandler->HandleSyscall(Frame);
+          CTX->SyscallHandler->HandleWasmSyscall(Frame, Entry);
 #if defined(ARCHITECTURE_wasm64)
           InvalidateFdCacheForSyscall();
 #endif
@@ -1039,7 +1051,7 @@ namespace {
 
 #if defined(FEX_WASM_PRIVATE_GUI_BRIDGE)
         const uint64_t SysStartNs = ProfEnabled ? FEXWasmMonotonicNs() : 0;
-        if (FEX::HLE::TryHandleGuiBridgeSyscall(Frame)) {
+        if (!CompatInt80 && FEX::HLE::TryHandleGuiBridgeSyscall(Frame)) {
           if (ProfEnabled) {
             auto& Prof = FEXWasmGetThreadFrameProfile();
             Prof.SysGuiNs += FEXWasmMonotonicNs() - SysStartNs;

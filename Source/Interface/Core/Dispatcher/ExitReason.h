@@ -12,5 +12,8 @@ enum class WasmExitReason : uint64_t {
   LegacySignalReturn = 4,
   Stop = 5,
   GuestFault = 6,
+  // Unclassified exits retain the original Syscall value for older code.
+  DecodedSyscall = 7,
+  DecodedInt80 = 8,
 };
 } // namespace FEXCore::CPU

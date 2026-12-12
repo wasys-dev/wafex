@@ -303,16 +303,19 @@ FEXWasmTryInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
   if (Insn[0] != 0xCDU || Insn[1] != 0x80U) {
     return false;
   }
+  *OutResult = FEXWasmHandleInt80In64BitSyscall(Frame, GuestRIP);
+  return true;
+}
 
+extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t
+FEXWasmHandleInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t GuestRIP) {
   const std::uint32_t Sys32 = static_cast<std::uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RAX]);
   const std::uint32_t Arg0 = static_cast<std::uint32_t>(Frame->State.gregs[FEXCore::X86State::REG_RBX]);
   switch (Sys32) {
   case 243: // ia32 set_thread_area
-    *OutResult = FEXWasmGuestSetThreadArea32(Frame, Arg0);
-    return true;
+    return FEXWasmGuestSetThreadArea32(Frame, Arg0);
   case 244: // ia32 get_thread_area
-    *OutResult = FEXWasmGuestGetThreadArea32(Frame, Arg0);
-    return true;
+    return FEXWasmGuestGetThreadArea32(Frame, Arg0);
   default: {
     char Buf[128];
     const int Len = std::snprintf(Buf, sizeof(Buf), "[fex-int80-64] unsupported ia32 sys=%u ebx=0x%x rip=0x%llx\n", Sys32, Arg0,
@@ -322,8 +325,7 @@ FEXWasmTryInt80In64BitSyscall(FEXCore::Core::CpuStateFrame* Frame, std::uint64_t
       const auto Ignored = ::write(STDERR_FILENO, Buf, Clamped);
       (void)Ignored;
     }
-    *OutResult = ErrorResult(ENOSYS);
-    return true;
+    return ErrorResult(ENOSYS);
   }
   }
 }

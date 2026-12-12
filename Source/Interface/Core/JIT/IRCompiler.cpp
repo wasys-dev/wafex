@@ -3268,6 +3268,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Context.Op_CondJump(CodeNode, IROp);
         }
         break;
+      case IR::IROps::OP_WASMSYSCALL:
       case IR::IROps::OP_SYSCALL: Context.Op_Syscall(CodeNode, IROp); break;
       case IR::IROps::OP_CALLBACKRETURN: EmitCallbackReturn(Context, CodeNode, IROp); break;
       case IR::IROps::OP_COPY: Context.Op_Copy(CodeNode, IROp); break;
