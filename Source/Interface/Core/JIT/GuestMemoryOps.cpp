@@ -29,6 +29,11 @@ namespace {
 
 void EmitMemoryFaultIfOnStack(LoweringContext& Context, bool MaterializeGuestState, GuestMemoryFaultEmitter EmitFaultState) {
   Context.Function.If();
+  // This arm exits. The success path still has a pending marker and may
+  // encounter another faulting access before the next guest instruction.
+  if (MaterializeGuestState && Context.PendingGuestRIP) {
+    Context.EmitPendingGuestRIP();
+  }
 
   // The helper has already recorded the precise signal, trap, and faulting
   // address. Materialize guest state and return that record without replacing it.

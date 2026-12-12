@@ -33,6 +33,7 @@ _start:
   # A user-mode read from address zero should deliver #PF, error=4, CR2=0.
   movl $1, stage(%rip)
   xor %eax, %eax
+.Lfaulting_load:
   mov (%rax), %rax
 .Lrecover_page_fault:
   cmpl $1, handler_count(%rip)
@@ -48,6 +49,7 @@ _start:
   xor %edx, %edx
   xor %ebx, %ebx
   xor %ecx, %ecx
+.Lfaulting_cmpxchg:
   cmpxchg16b (%rsi)
 .Lrecover_general_protection:
   cmpl $2, handler_count(%rip)
@@ -87,6 +89,9 @@ sigsegv_handler:
   jmp .Lhandler_bad
 
 .Lcheck_page_fault:
+  lea .Lfaulting_load(%rip), %rax
+  cmp %rax, UCONTEXT_RIP(%rdx)
+  jne .Lhandler_bad
   cmpl $1, 8(%rsi)                 # si_code == SEGV_MAPERR
   jne .Lhandler_bad
   cmpq $0, 16(%rsi)                # si_addr == 0
@@ -102,6 +107,9 @@ sigsegv_handler:
   ret
 
 .Lcheck_general_protection:
+  lea .Lfaulting_cmpxchg(%rip), %rax
+  cmp %rax, UCONTEXT_RIP(%rdx)
+  jne .Lhandler_bad
   cmpl $128, 8(%rsi)               # si_code == SI_KERNEL
   jne .Lhandler_bad
   cmpq $0, 16(%rsi)                # kernel reports no userspace address for #GP

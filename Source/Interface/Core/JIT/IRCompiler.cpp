@@ -2596,6 +2596,66 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   WasmFastMemTracker FastMem;
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals)};
 
+  // These operations have no exit edge and cannot observe the active RIP.
+  const auto IsRegisterOnlyOp = [](IR::IROps Op) noexcept -> bool {
+    switch (Op) {
+    case IR::IROps::OP_CONSTANT:
+    case IR::IROps::OP_INLINECONSTANT:
+    case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+    case IR::IROps::OP_ENTRYPOINTOFFSET:
+    case IR::IROps::OP_ADD:
+    case IR::IROps::OP_SUB:
+    case IR::IROps::OP_ADDWITHFLAGS:
+    case IR::IROps::OP_SUBWITHFLAGS:
+    case IR::IROps::OP_ADDNZCV:
+    case IR::IROps::OP_SUBNZCV:
+    case IR::IROps::OP_ADDSHIFT:
+    case IR::IROps::OP_SUBSHIFT:
+    case IR::IROps::OP_AND:
+    case IR::IROps::OP_OR:
+    case IR::IROps::OP_XOR:
+    case IR::IROps::OP_ANDN:
+    case IR::IROps::OP_ANDWITHFLAGS:
+    case IR::IROps::OP_TESTNZ:
+    case IR::IROps::OP_TESTZ:
+    case IR::IROps::OP_LSHL:
+    case IR::IROps::OP_LSHR:
+    case IR::IROps::OP_ASHR:
+    case IR::IROps::OP_ROR:
+    case IR::IROps::OP_NEG:
+    case IR::IROps::OP_NOT:
+    case IR::IROps::OP_MUL:
+    case IR::IROps::OP_UMUL:
+    case IR::IROps::OP_BFE:
+    case IR::IROps::OP_SBFE:
+    case IR::IROps::OP_BFI:
+    case IR::IROps::OP_SELECT:
+    case IR::IROps::OP_NZCVSELECT:
+    case IR::IROps::OP_LOADREGISTER:
+    case IR::IROps::OP_STOREREGISTER:
+    case IR::IROps::OP_LOADPF:
+    case IR::IROps::OP_STOREPF:
+    case IR::IROps::OP_LOADAF:
+    case IR::IROps::OP_STOREAF:
+    case IR::IROps::OP_LOADNZCV:
+    case IR::IROps::OP_STORENZCV:
+    case IR::IROps::OP_ADC:
+    case IR::IROps::OP_SBB:
+    case IR::IROps::OP_ADCZERO:
+    case IR::IROps::OP_ADCWITHFLAGS:
+    case IR::IROps::OP_SBBWITHFLAGS:
+    case IR::IROps::OP_ADCZEROWITHFLAGS:
+    case IR::IROps::OP_ADCNZCV:
+    case IR::IROps::OP_SBBNZCV:
+    case IR::IROps::OP_SHIFTFLAGS:
+    case IR::IROps::OP_ROTATEFLAGS:
+    case IR::IROps::OP_RMWHANDLE:
+      return true;
+    default:
+      return false;
+    }
+  };
+
   // Prune dead prologue loads for single-entry functions: any register or flag
   // unconditionally defined in the entry block before any read and before any
   // instruction that can fault, branch, or access memory/context does not need
@@ -2604,64 +2664,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (GuestEntries.size() == 1) {
     GuestRegisterMask SeenRead {0u, false, false, false, 0u};
     GuestRegisterMask DefBeforeUse {0u, false, false, false, 0u};
-    auto IsPurePrologueOp = [](IR::IROps Op) noexcept -> bool {
-      switch (Op) {
-      case IR::IROps::OP_CONSTANT:
-      case IR::IROps::OP_INLINECONSTANT:
-      case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
-      case IR::IROps::OP_ENTRYPOINTOFFSET:
-      case IR::IROps::OP_ADD:
-      case IR::IROps::OP_SUB:
-      case IR::IROps::OP_ADDWITHFLAGS:
-      case IR::IROps::OP_SUBWITHFLAGS:
-      case IR::IROps::OP_ADDNZCV:
-      case IR::IROps::OP_SUBNZCV:
-      case IR::IROps::OP_ADDSHIFT:
-      case IR::IROps::OP_SUBSHIFT:
-      case IR::IROps::OP_AND:
-      case IR::IROps::OP_OR:
-      case IR::IROps::OP_XOR:
-      case IR::IROps::OP_ANDN:
-      case IR::IROps::OP_ANDWITHFLAGS:
-      case IR::IROps::OP_TESTNZ:
-      case IR::IROps::OP_TESTZ:
-      case IR::IROps::OP_LSHL:
-      case IR::IROps::OP_LSHR:
-      case IR::IROps::OP_ASHR:
-      case IR::IROps::OP_ROR:
-      case IR::IROps::OP_NEG:
-      case IR::IROps::OP_NOT:
-      case IR::IROps::OP_MUL:
-      case IR::IROps::OP_UMUL:
-      case IR::IROps::OP_BFE:
-      case IR::IROps::OP_SBFE:
-      case IR::IROps::OP_BFI:
-      case IR::IROps::OP_SELECT:
-      case IR::IROps::OP_NZCVSELECT:
-      case IR::IROps::OP_LOADREGISTER:
-      case IR::IROps::OP_STOREREGISTER:
-      case IR::IROps::OP_LOADPF:
-      case IR::IROps::OP_STOREPF:
-      case IR::IROps::OP_LOADAF:
-      case IR::IROps::OP_STOREAF:
-      case IR::IROps::OP_LOADNZCV:
-      case IR::IROps::OP_STORENZCV:
-      case IR::IROps::OP_ADC:
-      case IR::IROps::OP_SBB:
-      case IR::IROps::OP_ADCZERO:
-      case IR::IROps::OP_ADCWITHFLAGS:
-      case IR::IROps::OP_SBBWITHFLAGS:
-      case IR::IROps::OP_ADCZEROWITHFLAGS:
-      case IR::IROps::OP_ADCNZCV:
-      case IR::IROps::OP_SBBNZCV:
-      case IR::IROps::OP_SHIFTFLAGS:
-      case IR::IROps::OP_ROTATEFLAGS:
-      case IR::IROps::OP_RMWHANDLE:
-        return true;
-      default:
-        return false;
-      }
-    };
     auto MarkDefIfUnread = [&](IR::PhysicalRegister Reg) {
       if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < GuestGPRCount) {
         const uint32_t Bit = 1u << Reg.Reg;
@@ -2676,7 +2678,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     };
     for (auto [CodeNode, IROp] : IR.GetCode(Blocks[EntryBlockIndex].Node)) {
-      if (!IsPurePrologueOp(IROp->Op)) {
+      if (!IsRegisterOnlyOp(IROp->Op)) {
         break;
       }
       // First mark all inputs read by this op.
@@ -2895,6 +2897,27 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
 
+      // Keep only the last marker across register-only work. Ordinary loads
+      // and stores materialize the marker in their fault arm. Flush before
+      // every other operation, including all branches into internal blocks
+      // that may inherit the active instruction from an earlier block.
+      if (Context.PendingGuestRIP && !IsRegisterOnlyOp(IROp->Op)) {
+        switch (IROp->Op) {
+        case IR::IROps::OP_GUESTOPCODE:
+        case IR::IROps::OP_INVALIDATEFLAGS:
+        case IR::IROps::OP_LOADMEM:
+        case IR::IROps::OP_LOADMEMTSO:
+        case IR::IROps::OP_WASMLOADMEM:
+        case IR::IROps::OP_WASMLOADMEMTSO:
+        case IR::IROps::OP_STOREMEM:
+        case IR::IROps::OP_STOREMEMTSO: break;
+        default:
+          Context.EmitPendingGuestRIP();
+          Context.PendingGuestRIP = false;
+          break;
+        }
+      }
+
       switch (IROp->Op) {
       case IR::IROps::OP_BEGINBLOCK:
       case IR::IROps::OP_ENDBLOCK:
@@ -2906,8 +2929,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
         Require(Marker->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - GuestEntry, "Wasm64 instruction RIP overflows");
         Context.CurrentGuestRIP = GuestEntry + Marker->GuestEntryOffset;
-        Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
-        Function.LocalSet(WasmActiveGuestRIPLocal);
+        Context.PendingGuestRIP = true;
         break;
       }
       case IR::IROps::OP_INLINECONSTANT:

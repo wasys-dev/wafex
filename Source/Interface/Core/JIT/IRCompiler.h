@@ -280,6 +280,11 @@ namespace Wasm64 {
     const SpillLocalMap* SpillLocals = nullptr;
     const WasmSystemImports* SystemImports = nullptr;
     uint64_t CurrentGuestRIP = 0;
+    bool PendingGuestRIP = false;
+    void EmitPendingGuestRIP() {
+      Function.I64Const(std::bit_cast<int64_t>(CurrentGuestRIP));
+      Function.LocalSet(WasmActiveGuestRIPLocal);
+    }
     uint32_t SharedColdExitDepth = 0;
     uint32_t SharedInvalidateExitDepth = 0;
     uint32_t SharedTailExitDepth = 0;
