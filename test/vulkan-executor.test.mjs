@@ -944,6 +944,7 @@ test("Vulkan 0x11B..0x11F sampler/image/viewport/scissor, combined-image-sampler
 
 test("Vulkan 0x120 push constants, blend/topology/frontFace flags, and attribMask bit3/bit4", () => {
   const writes = [];
+  const draws = [];
   const createdPipelines = [];
   const createdBuffers = [];
   const mockDevice = {
@@ -961,7 +962,14 @@ test("Vulkan 0x120 push constants, blend/topology/frontFace flags, and attribMas
       createdPipelines.push(desc);
       return { kind: "graphics", desc };
     },
-    createCommandEncoder: () => ({ finish: () => ({}) }),
+    createCommandEncoder: () => ({
+      beginRenderPass: () => ({
+        setPipeline() {},
+        draw(vertices) { draws.push([vertices, writes.length]); },
+        end() {},
+      }),
+      finish: () => ({}),
+    }),
   };
 
   const exec = createVulkanWebGPUExecutor({
@@ -1021,9 +1029,23 @@ test("Vulkan 0x120 push constants, blend/topology/frontFace flags, and attribMas
     v.setUint32(o + 20, 16, true);
     v.setUint32(o + 24, 128, true);
   });
+  // Push writes are coalesced until a draw consumes the current slot.
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 40, 0, (o) => {
+    v.setUint32(o + 16, 64, true);
+    v.setUint32(o + 20, 64, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_BIND_PIPELINE, 16, 0, (o) => {
+    v.setUint32(o + 12, 10, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_DRAW, 24, 0, (o) => {
+    v.setUint32(o + 8, 3, true);
+    v.setUint32(o + 12, 1, true);
+  });
+  pushPkt(FexGpuVulkanOpcode.VK_CMD_END_RENDER_PASS, 8, 0, () => {});
 
   exec.executeBatch(packets);
 
+  assert.deepEqual(draws, [[3, 1]]);
   assert.equal(createdPipelines[0].fragment.targets[0].blend.color.srcFactor, "src-alpha");
   assert.equal(createdPipelines[0].primitive.topology, "triangle-strip");
   assert.equal(createdPipelines[0].primitive.frontFace, "cw");
@@ -1861,6 +1883,11 @@ test("vkFormatToWebGpu, 0x12B/0x12C ext image/view, and 0x12D extended dynamic s
   assert.equal(vkFormatToWebGpu(131, bcDevice), "bc1-rgba-unorm");
   assert.equal(vkFormatToWebGpu(145, bcDevice), "bc7-rgba-unorm");
 
+  verifyDynamicPipelineVariants(false);
+  verifyDynamicPipelineVariants(true);
+});
+
+function verifyDynamicPipelineVariants(withDepth) {
   const createdTextures = [];
   const createdViews = [];
   const createdPipelines = [];
@@ -1983,6 +2010,8 @@ test("vkFormatToWebGpu, 0x12B/0x12C ext image/view, and 0x12D extended dynamic s
   });
   push(FexGpuVulkanOpcode.VK_CREATE_GRAPHICS_PIPELINE, 40, 0, (o) => {
     v.setUint32(o + 8, 50, true); v.setUint32(o + 16, 1, true); v.setUint32(o + 20, 2, true);
+    // This legacy pass infers its depth attachment from the bound pipeline.
+    v.setUint32(o + 32, withDepth ? 1 : 0, true);
   });
   push(FexGpuVulkanOpcode.VK_CMD_BEGIN_RENDER_PASS, 40, 0, (o) => {
     v.setUint32(o + 8, 1, true); v.setUint32(o + 16, 64, true); v.setUint32(o + 20, 64, true);
@@ -2038,10 +2067,15 @@ test("vkFormatToWebGpu, 0x12B/0x12C ext image/view, and 0x12D extended dynamic s
   assert.equal(createdPipelines[1].desc.primitive.cullMode, "front");
   assert.equal(createdPipelines[1].desc.primitive.frontFace, "cw");
   assert.equal(createdPipelines[1].desc.primitive.topology, "triangle-strip");
-  assert.equal(createdPipelines[1].desc.depthStencil.depthCompare, "greater");
+  if (withDepth) {
+    assert.equal(createdPipelines[0].desc.depthStencil.format, "depth24plus");
+    assert.equal(createdPipelines[1].desc.depthStencil.depthCompare, "greater");
+  } else {
+    for (const { desc } of createdPipelines) assert.equal(desc.depthStencil, undefined);
+  }
   assert.deepEqual(setPipelines, [1, 2, 3, 2]);
   exec.destroy();
-});
+}
 
 test("Vulkan 0x11C/0x11F mip/layer/compressed uploads and unaligned bufferShadow writeTexture ordering", () => {
   const ops = [];
