@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { FEX_GPU_ABI_VERSION, FEX_GPU_RING_MAGIC } from "../runtime/private-gpu/GpuImports.js";
+import { FexGpuVulkanOpcode } from "../runtime/private-gpu/VulkanWebGPUExecutor.js";
 
 test("GpuServiceWorker requests BCn/timestamp features, sRGB viewFormats, tracks uncapturederror & device.lost, and cleans up on shutdown", async () => {
   const origSelf = globalThis.self;
@@ -1170,7 +1171,6 @@ test("GpuServiceWorker onSwapBuffers emits [fex-gpu-trace] for first 5 presents 
   assert.match(src, /swapPresentTraceCount\s*<\s*5/);
   assert.match(src, /\[fex-gpu-trace\] present#\$\{swapPresentTraceCount\} backend=\$\{backendLabel\} canvasSize=\$\{canvasSize\} bitmapSize=\$\{bitmapSize\} bitmapValid=\$\{bitmapValid\} uncapturedErrorCount=\$\{uncapturedErrorCount\} lastUncapturedError=/);
   assert.match(src, /typeof bridge\?\.backend\?\.readBuffer === "function"/);
-  assert.match(src, /Number\.isSafeInteger\(dstAddr\) &&/);
   assert.match(src, /isSwiftShader = Boolean\(webgpuCtx && \/swiftshader\/i\.test\(prewarmedAdapterDetail \|\| ""\)\)/);
   assert.match(src, /presentMode=swiftshader-readback/);
 });
@@ -1394,6 +1394,8 @@ test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.read
   const posted = [];
   const copyBufCalls = [];
   const expected = new Uint8Array([0x33, 0x66, 0x99, 0xff]);
+  let onMap;
+  let onUnmap;
   globalThis.fetch = async () => ({ ok: false });
   globalThis.OffscreenCanvas = class MockOffscreenCanvas {
     constructor(w, h) { this.width = w; this.height = h; }
@@ -1413,9 +1415,9 @@ test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.read
       if ((desc.usage & 0x0001) !== 0) {
         return {
           ...desc,
-          mapAsync: async () => {},
+          mapAsync: async () => { onMap?.(); },
           getMappedRange: (off, len) => expected.buffer.slice(off, off + len),
-          unmap() {},
+          unmap() { onUnmap?.(); },
           destroy() {},
         };
       }
@@ -1459,7 +1461,7 @@ test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.read
     const port = { onmessage: null, start() {}, close() {} };
     await globalThis.self.onmessage({ data: { type: "attach_client", port } });
 
-    const mem = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+    const mem = new WebAssembly.Memory({ initial: 2, maximum: 3, shared: true });
     const hdr = new DataView(mem.buffer, 1024, 32);
     hdr.setUint32(0, FEX_GPU_RING_MAGIC, true);
     hdr.setUint32(4, FEX_GPU_ABI_VERSION, true);
@@ -1472,19 +1474,49 @@ test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.read
     const ctxHandle = Atomics.load(new Int32Array(ctrl), 1);
     assert.ok(ctxHandle > 0);
 
-    // Create bufferId=9 (size 16) via VULKAN_BATCH (opcode 23) with VK_CREATE_BUFFER (0x1013)
-    // Simpler: verify source wiring + call buffer_readback 6 times (first 5 emit [fex-gpu-trace])
-    for (let i = 0; i < 6; i++) {
+    const cmd = new DataView(mem.buffer, 1024 + 32, 32);
+    cmd.setUint16(0, FexGpuVulkanOpcode.VK_CREATE_BUFFER, true);
+    cmd.setUint32(4, 32, true);
+    cmd.setUint32(8, 9, true);
+    cmd.setUint32(12, 1, true);
+    cmd.setBigUint64(16, 16n, true);
+    hdr.setUint32(20, 32, true);
+    const submit = new Int32Array(new SharedArrayBuffer(16));
+    port.onmessage({ data: { op: "submit", ctxHandle, writeOffset: 32, flags: 0, ctrl: submit.buffer } });
+    assert.equal(Atomics.load(submit, 0), 1);
+    assert.equal(Atomics.load(submit, 1), 0);
+
+    async function read(dstPtr, offset = 0n, size = 4) {
       const rbCtrl = new SharedArrayBuffer(16);
       port.onmessage({
-        data: { op: "buffer_readback", ctxHandle, bufferId: 9, offset: 0n, size: 4, dstPtr: 16384n, memory: mem, ctrl: rbCtrl },
+        data: { op: "buffer_readback", ctxHandle, bufferId: 9, offset, size, dstPtr, memory: mem, ctrl: rbCtrl },
       });
-      await new Promise((r) => setTimeout(r, 15));
+      await new Promise((r) => setImmediate(r));
       assert.equal(Atomics.load(new Int32Array(rbCtrl), 0), 1);
+      return Atomics.load(new Int32Array(rbCtrl), 1);
     }
+    const dst = new Uint8Array(mem.buffer, 16384, 4);
+    let atUnmap;
+    onUnmap = () => { atUnmap = dst.slice(); };
+    assert.equal(await read(16384n), 4);
+    assert.deepEqual(atUnmap, expected);
+    onUnmap = undefined;
+    dst.fill(0);
+    assert.equal(await read(16385n, 1n, 2), 2);
+    assert.deepEqual([...dst], [0, 0x66, 0x99, 0]);
+    const end = BigInt(mem.buffer.byteLength);
+    assert.equal(await read(end - 1n), -22);
+    assert.equal(await read(0n), -22);
+    assert.equal(await read(1n << 60n), -22);
+    onMap = () => { mem.grow(1); };
+    assert.equal(await read(end), 4);
+    assert.deepEqual(new Uint8Array(mem.buffer, Number(end), 4), expected);
+    onMap = undefined;
+    assert.equal(await read(16384n), 4);
+    assert.equal(copyBufCalls.length, 6);
     const traces = posted.filter((m) => m.type === "gpu_trace" && String(m.line).includes("buffer_readback#"));
     assert.equal(traces.length, 5);
-    assert.match(traces[0].line, /buffer_readback#1 buf=9 off=0 size=4 bytes=0 dstAddr=16384/);
+    assert.match(traces[0].line, /buffer_readback#1 buf=9 off=0 size=4 bytes=4 dstAddr=16384/);
 
     await globalThis.self.onmessage({ data: { type: "shutdown" } });
   } finally {

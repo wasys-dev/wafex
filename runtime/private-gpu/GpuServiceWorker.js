@@ -753,9 +753,21 @@ function handleRpc(bridge, req, port) {
           rc = -22;
           break;
         }
+        // Reacquire the buffer after mapAsync, since Wasm memory may grow
+        // while the GPU copy is in flight. Never retain the mapped view.
+        const store = req.memory && req.dstPtr !== undefined
+          ? (bytes) => {
+              const buf = req.memory.buffer;
+              if (!buf || dstAddr <= 0 || dstAddr > buf.byteLength || bytes.byteLength > buf.byteLength - dstAddr) {
+                return -22;
+              }
+              new Uint8Array(buf, dstAddr, bytes.byteLength).set(bytes);
+              return bytes.byteLength;
+            }
+          : undefined;
         const readbackFn =
           typeof bridge?.backend?.readBuffer === "function"
-            ? () => bridge.backend.readBuffer(req.bufferId, readOffset, readSize, req.ctxHandle)
+            ? () => bridge.backend.readBuffer(req.bufferId, readOffset, readSize, req.ctxHandle, store)
             : typeof bridge?.readBuffer === "function"
               ? () => bridge.readBuffer(req.bufferId, readOffset, readSize, dstAddr, req.memory)
               : typeof fns?.buffer_readback === "function" && req.dstPtr !== undefined
@@ -784,20 +796,9 @@ function handleRpc(bridge, req, port) {
               notifyCtrl(ctrl, result);
               return;
             }
-            if (result instanceof Uint8Array && req.memory?.buffer && req.dstPtr !== undefined) {
-              const buf = req.memory.buffer;
-              if (
-                Number.isSafeInteger(dstAddr) &&
-                dstAddr > 0 &&
-                dstAddr <= buf.byteLength &&
-                result.byteLength <= buf.byteLength - dstAddr
-              ) {
-                const dst = new Uint8Array(buf, dstAddr, result.byteLength);
-                dst.set(result);
-                notifyCtrl(ctrl, result.byteLength);
-              } else {
-                notifyCtrl(ctrl, -22);
-              }
+            if (result instanceof Uint8Array && store) {
+              // Backends without a mapped-view callback return an owned copy.
+              notifyCtrl(ctrl, store(result));
               return;
             }
             if (result instanceof Uint8Array && port) {

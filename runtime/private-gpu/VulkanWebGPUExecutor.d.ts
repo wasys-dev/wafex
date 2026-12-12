@@ -82,6 +82,13 @@ export function createVulkanWebGPUExecutor(options?: {
   shaderCompiler: "naga" | "builtin";
   executeBatch(commands: Array<Record<string, unknown>>): void;
   readBuffer(bufferId: number, offset?: number | bigint, size?: number | bigint): Promise<Uint8Array | null>;
+  /** Consume synchronously. The mapped view is valid only during this call. */
+  readBuffer(
+    bufferId: number,
+    offset: number | bigint,
+    size: number | bigint,
+    consume: (bytes: Uint8Array) => number,
+  ): Promise<number | null>;
   getStats(): VulkanWebGPUExecutorStats;
   destroy(): void;
 };

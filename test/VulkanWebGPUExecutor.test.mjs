@@ -159,6 +159,19 @@ test("readBuffer releases failed staging allocations and temporary buffers and m
   assert.equal(executor.state.readbackBusy, false);
   assert.deepEqual([...(await executor.readBuffer(7, 0, 4))], [0, 1, 2, 3]);
   assert.equal(executor.state.readbackBusy, false);
+  deferNextMap = true;
+  const direct = executor.readBuffer(7, 1, 3, (bytes) => {
+    assert.deepEqual([...bytes], [1, 2, 3]);
+    assert.equal(executor.state.readbackBusy, true);
+    return bytes.length;
+  });
+  assert.deepEqual([...(await executor.readBuffer(7, 0, 4))], [0, 1, 2, 3]);
+  assert.equal(createdBuffers.at(-1).destroyed, true);
+  resolveDeferredMap();
+  assert.equal(await direct, 3);
+  await assert.rejects(executor.readBuffer(7, 0, 4, () => { throw new Error("sink failed"); }), /sink failed/);
+  assert.equal(executor.state.readbackBusy, false);
+  assert.deepEqual([...(await executor.readBuffer(7, 0, 4))], [0, 1, 2, 3]);
   executor.destroy();
 });
 

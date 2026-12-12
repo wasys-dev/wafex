@@ -7693,7 +7693,7 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     };
   }
 
-  async function readBuffer(bufferId, offset = 0, size = 0) {
+  async function readBuffer(bufferId, offset = 0, size = 0, consume) {
     if (!device || typeof device.createBuffer !== "function") return null;
     const srcBuf = state.buffers.get(bufferId);
     if (!srcBuf) return null;
@@ -7705,11 +7705,11 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       rawSize > 0
         ? Math.min(rawSize, Math.max(0, bufSize - readOffset))
         : Math.max(0, bufSize - readOffset);
-    if (reqSize <= 0) return EMPTY_U8;
+    if (reqSize <= 0) return consume ? consume(EMPTY_U8) : EMPTY_U8;
     const alignedOffset = Math.floor(readOffset / 4) * 4;
     const delta = readOffset - alignedOffset;
     const copySize = Math.min(bufSize - alignedOffset, Math.ceil((reqSize + delta) / 4) * 4);
-    if (copySize <= 0) return EMPTY_U8;
+    if (copySize <= 0) return consume ? consume(EMPTY_U8) : EMPTY_U8;
     const MAP_READ = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.MAP_READ : 0x0001;
     const COPY_DST = typeof GPUBufferUsage !== "undefined" ? GPUBufferUsage.COPY_DST : 0x0008;
     const usePersistent = !state.readbackBusy;
@@ -7746,7 +7746,10 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       const READ_MODE = typeof GPUMapMode !== "undefined" ? GPUMapMode.READ : 1;
       await staging.mapAsync(READ_MODE);
       const mapped = staging.getMappedRange(0, copySize);
-      return new Uint8Array(mapped, delta, reqSize).slice();
+      const bytes = new Uint8Array(mapped, delta, reqSize);
+      // The service can copy straight into shared memory while mapped.
+      // Callers taking ownership still need storage that outlives unmap().
+      return consume ? consume(bytes) : bytes.slice();
     } finally {
       try { staging?.unmap?.(); } catch {}
       if (usePersistent) {
