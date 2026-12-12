@@ -128,13 +128,7 @@ export function createStagingSlab(initialBytes = 65536) {
   };
 }
 
-export function copyStagingRange(
-  slab,
-  stagingView,
-  offset,
-  bytes,
-  isShared = HAS_SAB && stagingView.buffer instanceof SharedArrayBuffer,
-) {
+function checkStagingRange(stagingView, offset, bytes) {
   if (
     !Number.isSafeInteger(offset) ||
     !Number.isSafeInteger(bytes) ||
@@ -147,6 +141,16 @@ export function copyStagingRange(
       `copyStagingRange out of bounds: offset=${offset} bytes=${bytes} stagingLen=${stagingView.byteLength}`,
     );
   }
+}
+
+export function copyStagingRange(
+  slab,
+  stagingView,
+  offset,
+  bytes,
+  isShared = HAS_SAB && stagingView.buffer instanceof SharedArrayBuffer,
+) {
+  checkStagingRange(stagingView, offset, bytes);
   if (bytes === 0) return slab.empty ?? (slab.empty = slab.buffer.subarray(0, 0));
   if (!isShared) {
     return stagingView.subarray(offset, offset + bytes);
@@ -1845,7 +1849,8 @@ export function createGpuImports({
     shaderCompiler: typeof nagaCompile === "function" ? "naga" : "builtin",
   };
 
-  const stagingSlab = createStagingSlab();
+  const capture = activeBackend.kind === "capture";
+  const stagingSlab = createStagingSlab(capture ? 0 : undefined);
   const contexts = new Map();
   let nextHandle = 1;
   let retired = false;
@@ -2032,9 +2037,15 @@ export function createGpuImports({
     }
 
     const commands = [];
-    const sliceStagingFn =
-      ctx.sliceStagingFn ??
-      (ctx.sliceStagingFn = (off, len) => copyStagingRange(stagingSlab, ctx.stagingView, off, len, ctx.isSharedBuffer));
+    // postMessage clones a typed array's entire backing store. Keep the reusable
+    // slab local to synchronous backends and snapshot just the requested range
+    // when a captured batch crosses the Worker boundary.
+    const sliceStagingFn = ctx.sliceStagingFn ??= capture
+      ? (off, len) => {
+          checkStagingRange(ctx.stagingView, off, len);
+          return ctx.stagingView.slice(off, off + len);
+        }
+      : (off, len) => copyStagingRange(stagingSlab, ctx.stagingView, off, len, ctx.isSharedBuffer);
     stagingSlab.cursor = 0;
     try {
       if (wOff >= readOffset) {
