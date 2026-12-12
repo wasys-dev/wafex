@@ -48,6 +48,7 @@ public:
 
 private:
   friend class WasmGuestSharedFileBacking;
+  friend class WasmGuestAddressSpace;
 
   struct PageState {
     bool Initialized {};
@@ -57,6 +58,12 @@ private:
   };
 
   WasmGuestSharedFileChunk(std::uint64_t BaseFileOffset, std::uint64_t HostPageSize, std::shared_ptr<WasmGuestBacking> Backing);
+  // The address space holds a guest memory reader through validation and
+  // commit. Serialize competing stores and the clean-to-dirty transition
+  // with the chunk mutex. Never perform file I/O under either lock.
+  bool TryStorePage(std::uint64_t FileOffset, std::uint64_t HostAddress, std::span<const std::uint8_t> Bytes,
+                    std::atomic<std::uint64_t>& DirtyChunkCount) noexcept;
+  bool MarkPageDirtyLocked(PageState& Page, std::uint64_t Begin, std::uint64_t End) noexcept;
   void UpdateDirtyPageCountOnClearLocked(bool WasDirty, const PageState& Page) noexcept;
 
   const std::uint64_t BaseFileOffset;

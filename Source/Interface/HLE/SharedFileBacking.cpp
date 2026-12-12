@@ -76,6 +76,48 @@ std::shared_ptr<const WasmGuestFileSource> WasmGuestSharedFileChunk::GetWritable
   return Pages[PageIndex].WritableFileSource;
 }
 
+bool WasmGuestSharedFileChunk::MarkPageDirtyLocked(PageState& Page, std::uint64_t Begin, std::uint64_t End) noexcept {
+  const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
+  SetBitmapRange(Page.DirtyBytes, Begin, End);
+  // A snapshot may be in flight even when every affected byte is already dirty.
+  BumpGeneration(Page.DirtyGeneration);
+  return !WasDirty && DirtyPageCount.fetch_add(1, std::memory_order_release) == 0;
+}
+
+bool WasmGuestSharedFileChunk::TryStorePage(std::uint64_t FileOffset, std::uint64_t HostAddress,
+                                           std::span<const std::uint8_t> Bytes,
+                                           std::atomic<std::uint64_t>& DirtyChunkCount) noexcept {
+  if (FileOffset < BaseFileOffset || !Backing) {
+    return false;
+  }
+  const auto Delta = FileOffset - BaseFileOffset;
+  const auto InPage = Delta % GuestPageSize;
+  const auto Index = static_cast<std::size_t>(Delta / GuestPageSize);
+  if (Index >= Pages.size() || Bytes.size() > GuestPageSize - InPage ||
+      HostAddress < Backing->HostBase() || HostAddress - Backing->HostBase() != Delta) {
+    return false;
+  }
+
+  std::lock_guard Lock {Mutex};
+  auto& Page = Pages[Index];
+  if (!Page.Initialized || !Page.WritableFileSource) {
+    return false;
+  }
+  auto* Dest = reinterpret_cast<void*>(static_cast<std::uintptr_t>(HostAddress));
+  switch (Bytes.size()) {
+  case 1: std::memcpy(Dest, Bytes.data(), 1); break;
+  case 2: std::memcpy(Dest, Bytes.data(), 2); break;
+  case 4: std::memcpy(Dest, Bytes.data(), 4); break;
+  case 8: std::memcpy(Dest, Bytes.data(), 8); break;
+  case 16: std::memcpy(Dest, Bytes.data(), 16); break;
+  default: return false;
+  }
+  if (MarkPageDirtyLocked(Page, InPage, InPage + Bytes.size())) {
+    DirtyChunkCount.fetch_add(1, std::memory_order_release);
+  }
+  return true;
+}
+
 void WasmGuestSharedFileChunk::MarkDirtyRange(std::uint64_t FileOffset, std::uint64_t Length) noexcept {
   if (Length == 0 || Length > std::numeric_limits<std::uint64_t>::max() - FileOffset || FileOffset < BaseFileOffset ||
       FileOffset - BaseFileOffset >= HostPageSize) {
@@ -104,12 +146,7 @@ void WasmGuestSharedFileChunk::MarkDirtyRange(std::uint64_t FileOffset, std::uin
       const std::uint64_t ByteBegin = Cursor - PageFileOffset;
       const std::uint64_t ByteEnd = DirtyEnd - PageFileOffset;
       if (ByteBegin < ByteEnd && ByteEnd <= GuestPageSize) {
-        const bool WasDirty = AnyBitmapBits(Page.DirtyBytes);
-        SetBitmapRange(Page.DirtyBytes, ByteBegin, ByteEnd);
-        BumpGeneration(Page.DirtyGeneration);
-        if (!WasDirty) {
-          DirtyPageCount.fetch_add(1, std::memory_order_release);
-        }
+        MarkPageDirtyLocked(Page, ByteBegin, ByteEnd);
       }
     }
     Cursor = DirtyEnd;

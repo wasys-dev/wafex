@@ -602,6 +602,23 @@ namespace {
     return Contiguous ? ReadContiguousScalar(Contiguous, Width) : ReadLittleEndian(BytePointers, Width);
   }
 
+#if defined(ARCHITECTURE_wasm64)
+  // Only ordinary stores with a complete, contiguous translation can avoid
+  // dropping the JIT reader and quiescing other threads for file bookkeeping.
+  bool TryStoreSharedFile(FEXCore::Core::CpuStateFrame* Frame, const WasmGuestMemoryReadGuard& Guard,
+                          uint64_t Address, const uint8_t* Contiguous, const void* Value, uint32_t Width) noexcept {
+    auto* Space = Frame->WasmAddressSpace;
+    if (!Contiguous || !Space ||
+        !Space->TryStoreSharedFileLocked(Address, reinterpret_cast<uintptr_t>(Contiguous),
+                                         {static_cast<const uint8_t*>(Value), Width}, Guard)) {
+      return false;
+    }
+    bool WasTracked {};
+    (void)MarkGuestDirtyRangeUnderReadLock(Address, Width, Space->GetIdentity(), WasTracked);
+    return true;
+  }
+#endif
+
   [[gnu::noinline]] bool AccessWasmGuestIntegerStoreSlow(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame,
                                                          uint32_t Width, bool Write) noexcept {
     {
@@ -612,6 +629,11 @@ namespace {
       bool RequiresWriteTracking = false;
       if (CheckGuestMemoryAccess(Frame, ReadGuard, Address, Width, true, BytePointers, ContiguousResult, nullptr, nullptr,
                                  nullptr, false, &RequiresWriteTracking)) {
+#if defined(ARCHITECTURE_wasm64)
+        if (RequiresWriteTracking && Write && TryStoreSharedFile(Frame, ReadGuard, Address, Contiguous, &Value, Width)) {
+          return true;
+        }
+#endif
         if (!RequiresWriteTracking) {
           if (!Write) {
             return true;
@@ -753,6 +775,11 @@ namespace {
       bool RequiresWriteTracking = false;
       if (CheckGuestMemoryAccess(Frame, ReadGuard, Address, Width, true, BytePointers, ContiguousResult, nullptr, nullptr,
                                  nullptr, false, &RequiresWriteTracking)) {
+#if defined(ARCHITECTURE_wasm64)
+        if (RequiresWriteTracking && TryStoreSharedFile(Frame, ReadGuard, Address, Contiguous, &Value, Width)) {
+          return;
+        }
+#endif
         if (!RequiresWriteTracking) {
           const auto Bytes = std::bit_cast<std::array<uint8_t, 16>>(Value);
           if (Contiguous != nullptr) {

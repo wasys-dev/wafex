@@ -23,6 +23,7 @@
 #include <limits>
 #include <mutex>
 #include <span>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -732,6 +733,67 @@ int main() {
     uint32_t ObservedCodeWord = 0;
     std::memcpy(&ObservedCodeWord, reinterpret_cast<const void*>(static_cast<uintptr_t>(Page->HostAddress)), sizeof(ObservedCodeWord));
     CHECK(ObservedCodeWord == UpdatedCodeWord);
+
+    // Warm the translation as a normal store does. Keep RX and RW aliases
+    // of the same file page so software code tracking must revoke the shortcut.
+    auto Writable = ExecMap;
+    Writable.Base += 4096;
+    Writable.Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write;
+    const std::array Aliases {ExecMap, Writable};
+    WasmGuestAddressSpace::PreparedMappings Pair;
+    CHECK(Space.PrepareMappings(Aliases, Pair) == 0);
+    CHECK(Space.PublishMappings(std::move(Pair)) == 0);
+    auto Store = [&](uint64_t Offset, uint8_t Value) {
+      WasmGuestMemoryReadGuard Guard;
+      const uint64_t Address = Writable.Base + Offset;
+      const auto Span = Space.TranslateWriteLocked(Address, 2, Guard);
+      CHECK(Span.Kind == WasmGuestAddressSpace::CheckKind::None && Span.RequiresWriteTracking);
+      const std::array<uint8_t, 2> Bytes {Value, 0x45};
+      CHECK(!Space.TryStoreSharedFileLocked(Address, Span.HostAddress + 1, Bytes, Guard));
+      return Space.TryStoreSharedFileLocked(Address, Span.HostAddress, Bytes, Guard);
+    };
+    CHECK(!Store(4095, 0xab));
+    CHECK(!Space.HasDirtySharedFileChunksFast());
+    CHECK(Store(63, 0x12));
+    CHECK(Space.HasDirtySharedFileChunksFast());
+    WasmGuestSharedFileChunk::DirtyPageSnapshot Old {};
+    {
+      WasmGuestMemoryGuard Guard;
+      CHECK(Page->Owner->SnapshotDirtyRange(0, 0, 4096, Old));
+      CHECK(Old.DirtyBytes[0] == (uint64_t {1} << 63) && Old.DirtyBytes[1] == 1);
+    }
+    CHECK(Store(63, 0x34));
+    {
+      WasmGuestMemoryGuard Guard;
+      Page->Owner->CompleteDirtyWriteback(0, Old, 63, 2);
+      CHECK(Page->Owner->SnapshotDirtyRange(0, 0, 4096, DirtySnap));
+      CHECK(DirtySnap.Bytes[63] == std::byte {0x34} && DirtySnap.Bytes[64] == std::byte {0x45});
+      CHECK(DirtySnap.Generation != Old.Generation && DirtySnap.DirtyBytes == Old.DirtyBytes);
+      Page->Owner->CompleteDirtyWriteback(0, DirtySnap, 63, 2);
+      CHECK(!Page->Owner->HasDirtyPages());
+      Space.DecrementDirtySharedFileChunkCountLocked(Guard);
+      CHECK(!Space.HasDirtySharedFileChunksFast());
+    }
+    // Concurrent readers can now commit distinct stores to a shared chunk.
+    // Only the first clean-to-dirty transition may increment its count.
+    std::array<std::thread, 4> Writers;
+    for (size_t I = 0; I < Writers.size(); ++I) {
+      Writers[I] = std::thread {[&, I] { CHECK(Store(2 * I, static_cast<uint8_t>(I + 1))); }};
+    }
+    for (auto& Writer : Writers) {
+      Writer.join();
+    }
+    {
+      WasmGuestMemoryGuard Guard;
+      CHECK(Page->Owner->SnapshotDirtyRange(0, 0, 4096, DirtySnap));
+      CHECK(DirtySnap.DirtyBytes[0] == 0xff && Page->Owner->GetDirtyPageCount() == 1);
+      Page->Owner->CompleteDirtyWriteback(0, DirtySnap, 0, 8);
+      Space.DecrementDirtySharedFileChunkCountLocked(Guard);
+      CHECK(!Space.HasDirtySharedFileChunksFast());
+    }
+    CHECK(Space.MarkCodePagesAndCheckGeneration({&ExecMap.Base, 1}, Space.GetCodeWriteGeneration()));
+    CHECK(!Store(63, 0x56));
+    CHECK(!Page->Owner->HasDirtyPages());
   }
 
   return 0;

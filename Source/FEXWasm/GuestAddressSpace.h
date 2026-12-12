@@ -306,6 +306,12 @@ public:
   // after the guest bytes have actually been stored, while Guard is held.
   void MarkSharedFileWriteLocked(uint64_t Address, uint64_t Length, const WasmGuestMemoryGuard& Guard) noexcept;
 
+  // Commit a preflighted ordinary store while the mapping is still read-locked.
+  // On failure no bytes or dirty state have changed. Atomic operations and
+  // code invalidation continue to use the exclusive path.
+  bool TryStoreSharedFileLocked(uint64_t Address, uint64_t HostAddress, std::span<const uint8_t> Bytes,
+                                const WasmGuestMemoryReadGuard& Guard) noexcept;
+
   struct FastPathPageInfo {
     uint64_t HostPage {};
     uint32_t Perms {};
