@@ -709,10 +709,10 @@ bool FoldDeadCompareBranch(IR::IREmitter *IREmit, IR::IRListView &CurrentIR,
 
   auto PrevNode = SkipFlagNeutral(CurrentIR.GetNode(PrevWrap));
   CarryNormalization Carry {};
-  if (PrevNode && IsSignTestBranchCondition(Op->Cond) && CurrentIR.GetOp<IR::IROp_Header>(PrevNode)->Op == IR::OP_STORENZCV) {
-    // The common frontend can invert its carry representation before a
-    // branch. The exact one-use chain preserves the sign and writes only
-    // dead flags, so it can go with TEST once the direct bit test is built.
+  if (PrevNode && (IsSignTestBranchCondition(Op->Cond) || IsZeroTestBranchCondition(Op->Cond)) &&
+      CurrentIR.GetOp<IR::IROp_Header>(PrevNode)->Op == IR::OP_STORENZCV) {
+    // The frontend's carry inversion changes neither ZF nor SF. Fold only
+    // the exact one-use chain when both successors have dead flags.
     Carry = MatchCarryNormalization(CurrentIR, PrevNode);
     if (!Carry.Store) {
       return false;

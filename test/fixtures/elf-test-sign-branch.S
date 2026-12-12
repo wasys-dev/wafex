@@ -37,6 +37,35 @@ _start:
   jmp .Lfail
 .Lqword_ok:
   xorl %edi, %edi
+  # Only the low byte participates. The high bits must not hide a zero.
+  movq .Lword_right(%rip), %rax
+  testb %al, %al
+  jz .Lzero_byte
+  xorl %edi, %edi
+  jmp .Lfail
+.Lzero_byte:
+  xorl %edi, %edi
+  movq .Lword_left(%rip), %rax
+  movq .Lword_right(%rip), %rcx
+  testw %cx, %ax
+  jnz .Lnonzero_word
+  xorl %edi, %edi
+  jmp .Lfail
+.Lnonzero_word:
+  xorl %edi, %edi
+  # The taken edge reads live flags. TEST must have cleared carry and
+  # set both parity and zero, even though the branch only consumes ZF.
+  stc
+  movq .Lword_right(%rip), %rax
+  testb %al, %al
+  jz .Lobserve_zero
+  jmp .Lfail
+.Lobserve_zero:
+  lahf
+  andl $0xc500, %eax
+  cmpl $0x4400, %eax
+  jne .Lfail
+
   # LAHF observes SF/PF and the cleared CF before the branch.
   stc
   movq .Llive_flags(%rip), %rax
