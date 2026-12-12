@@ -791,7 +791,37 @@ int main() {
       Space.DecrementDirtySharedFileChunkCountLocked(Guard);
       CHECK(!Space.HasDirtySharedFileChunksFast());
     }
+    auto Fill = [&](uint64_t Offset, uint32_t Length) {
+      WasmGuestMemoryReadGuard Guard;
+      const auto Address = Writable.Base + Offset;
+      const auto Span = Space.TranslateWriteLocked(Address, Length, Guard);
+      const std::array<uint8_t, 4> Element {0x10, 0x20, 0x30, 0x40};
+      return Space.TryStoreFileLocked(Address, Span.HostAddress, Element, Guard, Length);
+    };
+    // Validate the whole REP span, not only the first element. A partial
+    // last element or a new page must return to the precise scalar path.
+    CHECK(!Fill(4088, 12));
+    CHECK(!Fill(63, 9));
+    {
+      WasmGuestMemoryReadGuard Guard;
+      const auto Span = Space.TranslateWriteLocked(Writable.Base, 128, Guard);
+      const auto* Source = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Span.HostAddress));
+      CHECK(!Space.TryStoreFileLocked(Writable.Base + 4, Span.HostAddress + 4, {Source, 64}, Guard, 64));
+    }
+    CHECK(!Page->Owner->HasDirtyPages());
+    CHECK(Fill(61, 72));
+    {
+      WasmGuestMemoryGuard Guard;
+      CHECK(Page->Owner->SnapshotDirtyRange(0, 0, 4096, DirtySnap));
+      CHECK(DirtySnap.DirtyBytes[0] == (uint64_t {7} << 61));
+      CHECK(DirtySnap.DirtyBytes[1] == ~uint64_t {0} && DirtySnap.DirtyBytes[2] == 31);
+      CHECK(DirtySnap.Bytes[61] == std::byte {0x10} && DirtySnap.Bytes[132] == std::byte {0x40});
+      Page->Owner->CompleteDirtyWriteback(0, DirtySnap, 61, 72);
+      Space.DecrementDirtySharedFileChunkCountLocked(Guard);
+      CHECK(!Space.HasDirtySharedFileChunksFast());
+    }
     CHECK(Space.MarkCodePagesAndCheckGeneration({&ExecMap.Base, 1}, Space.GetCodeWriteGeneration()));
+    CHECK(!Fill(61, 72));
     CHECK(!Store(63, 0x56));
     CHECK(!Page->Owner->HasDirtyPages());
 

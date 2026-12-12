@@ -85,7 +85,7 @@ bool WasmGuestSharedFileChunk::MarkPageDirtyLocked(PageState& Page, std::uint64_
 }
 
 bool WasmGuestSharedFileChunk::TryStorePage(std::uint64_t FileOffset, std::uint64_t HostAddress,
-                                           std::span<const std::uint8_t> Bytes,
+                                           const FileBackingDetail::PageStore& Store,
                                            std::atomic<std::uint64_t>& DirtyChunkCount) noexcept {
   if (FileOffset < BaseFileOffset || !Backing) {
     return false;
@@ -93,17 +93,17 @@ bool WasmGuestSharedFileChunk::TryStorePage(std::uint64_t FileOffset, std::uint6
   const auto Delta = FileOffset - BaseFileOffset;
   const auto InPage = Delta % GuestPageSize;
   const auto Index = static_cast<std::size_t>(Delta / GuestPageSize);
-  if (Index >= Pages.size() || Bytes.size() > GuestPageSize - InPage ||
+  if (Index >= Pages.size() || Store.Size() > GuestPageSize - InPage ||
       HostAddress < Backing->HostBase() || HostAddress - Backing->HostBase() != Delta) {
     return false;
   }
 
   std::lock_guard Lock {Mutex};
   auto& Page = Pages[Index];
-  if (!Page.Initialized || !Page.WritableFileSource || !FileBackingDetail::StoreValue(HostAddress, Bytes)) {
+  if (!Page.Initialized || !Page.WritableFileSource || !Store.Commit(HostAddress)) {
     return false;
   }
-  if (MarkPageDirtyLocked(Page, InPage, InPage + Bytes.size())) {
+  if (MarkPageDirtyLocked(Page, InPage, InPage + Store.Size())) {
     DirtyChunkCount.fetch_add(1, std::memory_order_release);
   }
   return true;

@@ -61,7 +61,7 @@ private:
   // The address space holds a guest memory reader through validation and
   // commit. Serialize competing stores and the clean-to-dirty transition
   // with the chunk mutex. Never perform file I/O under either lock.
-  bool TryStorePage(std::uint64_t FileOffset, std::uint64_t HostAddress, std::span<const std::uint8_t> Bytes,
+  bool TryStorePage(std::uint64_t FileOffset, std::uint64_t HostAddress, const FileBackingDetail::PageStore& Store,
                     std::atomic<std::uint64_t>& DirtyChunkCount) noexcept;
   bool MarkPageDirtyLocked(PageState& Page, std::uint64_t Begin, std::uint64_t End) noexcept;
   void UpdateDirtyPageCountOnClearLocked(bool WasDirty, const PageState& Page) noexcept;

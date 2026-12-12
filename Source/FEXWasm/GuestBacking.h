@@ -29,6 +29,55 @@ inline bool StoreValue(std::uint64_t HostAddress, std::span<const std::uint8_t> 
   }
   return true;
 }
+
+// A nonzero bulk length requests a page-local MOVS span or a repeated
+// STOS element. Ordinary stores retain their fixed-width contract.
+struct PageStore {
+  std::span<const std::uint8_t> Bytes;
+  std::uint32_t BulkLength {};
+
+  std::size_t Size() const noexcept {
+    return BulkLength ? BulkLength : Bytes.size();
+  }
+
+  bool Commit(std::uint64_t HostAddress) const noexcept {
+    if (!BulkLength) {
+      return StoreValue(HostAddress, Bytes);
+    }
+    auto* Dest = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(HostAddress));
+    if (Bytes.size() == BulkLength) {
+      // Different guest mappings can point at the same bytes. A forward
+      // copy into its own unread input must run element by element.
+      const auto Src = reinterpret_cast<std::uintptr_t>(Bytes.data());
+      if (HostAddress > Src && HostAddress - Src < BulkLength) {
+        return false;
+      }
+      std::memmove(Dest, Bytes.data(), BulkLength);
+      return true;
+    }
+    const auto Width = Bytes.size();
+    if (Width == 1) {
+      std::memset(Dest, Bytes.front(), BulkLength);
+      return true;
+    }
+    if ((Width != 2 && Width != 4 && Width != 8) || BulkLength % Width != 0) {
+      return false;
+    }
+    // STOS repeats the register value. Never reread guest bytes another
+    // thread could have changed while this instruction is in progress.
+    auto Fill = [&]<std::size_t N>() {
+      for (std::size_t Offset = 0; Offset < BulkLength; Offset += N) {
+        std::memcpy(Dest + Offset, Bytes.data(), N);
+      }
+    };
+    switch (Width) {
+    case 2: Fill.operator()<2>(); break;
+    case 4: Fill.operator()<4>(); break;
+    case 8: Fill.operator()<8>(); break;
+    }
+    return true;
+  }
+};
 } // namespace FileBackingDetail
 
 // Stable reference to the file object behind a guest file mapping. Mappings

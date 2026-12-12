@@ -2284,15 +2284,16 @@ void WasmGuestAddressSpace::MarkPrivateFileCowLocked(uint64_t Address, uint64_t 
 }
 
 bool WasmGuestAddressSpace::TryStoreFileLocked(uint64_t Address, uint64_t HostAddress, std::span<const uint8_t> Bytes,
-                                               const WasmGuestMemoryReadGuard& Guard) noexcept {
-  if (!PermissionsEnabledLocked(Guard) || Bytes.empty() || Bytes.size() > GuestPageSize - (Address & WasmMemoryPageMask) ||
-      Address > std::numeric_limits<uint64_t>::max() - Bytes.size()) {
+                                               const WasmGuestMemoryReadGuard& Guard, uint32_t BulkLength) noexcept {
+  const FileBackingDetail::PageStore Store {Bytes, BulkLength};
+  if (!PermissionsEnabledLocked(Guard) || Bytes.empty() || Store.Size() > GuestPageSize - (Address & WasmMemoryPageMask) ||
+      Address > std::numeric_limits<uint64_t>::max() - Store.Size()) {
     return false;
   }
   // The just-completed translation normally populated the region cache. Do
   // not cache a writable host page. File mutations can clear COW bits
   // without replacing a mapping, and shared stores need exact dirty bytes.
-  const auto* Cached = FindCachedMapping(Identity, SnapshotSeq.load(std::memory_order_relaxed), Address, Address + Bytes.size(), true);
+  const auto* Cached = FindCachedMapping(Identity, SnapshotSeq.load(std::memory_order_relaxed), Address, Address + Store.Size(), true);
   if (!Cached || (!Cached->SharedChunk && !Cached->PrivateImage) || Cached->BusError || Cached->LazyUnbacked ||
       !HasEffectiveProtection(Cached->Protection, Write) || IsTrackedCodePageLocked(Address)) {
     return false;
@@ -2309,9 +2310,9 @@ bool WasmGuestAddressSpace::TryStoreFileLocked(uint64_t Address, uint64_t HostAd
     if (!Cached->PrivateImage->IsCowPage(BackingOffset)) {
       return false;
     }
-    return FileBackingDetail::StoreValue(HostAddress, Bytes);
+    return Store.Commit(HostAddress);
   }
-  return Cached->SharedChunk->TryStorePage(BackingOffset, HostAddress, Bytes, DirtySharedFileChunkCount);
+  return Cached->SharedChunk->TryStorePage(BackingOffset, HostAddress, Store, DirtySharedFileChunkCount);
 }
 
 void WasmGuestAddressSpace::MarkSharedFileWriteLocked(uint64_t Address, uint64_t Length,

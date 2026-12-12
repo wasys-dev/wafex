@@ -312,7 +312,7 @@ public:
   // On failure no bytes or dirty state have changed. Atomic operations and
   // code invalidation continue to use the exclusive path.
   bool TryStoreFileLocked(uint64_t Address, uint64_t HostAddress, std::span<const uint8_t> Bytes,
-                          const WasmGuestMemoryReadGuard& Guard) noexcept;
+                          const WasmGuestMemoryReadGuard& Guard, uint32_t BulkLength = 0) noexcept;
 
   struct FastPathPageInfo {
     uint64_t HostPage {};

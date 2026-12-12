@@ -621,6 +621,27 @@ namespace {
     (void)MarkGuestDirtyRangeUnderReadLock(Address, Width, Space->GetIdentity(), WasTracked);
     return true;
   }
+
+  // A speculative page translation never reports a fault. On a partial
+  // span the scalar loop must still commit the accessible prefix and leave
+  // the precise restart address and remaining count in the guest state.
+  bool CanUseBulkSpan(const WasmGuestAddressSpace::TranslationResult& Span, uint32_t Length) noexcept {
+    uint64_t Fault {};
+    return Span.Kind == WasmGuestAddressSpace::CheckKind::None && Span.Length == Length &&
+           !Span.AuxiliaryReadBacking && IsValidRange(Span.HostAddress, Length, Fault);
+  }
+
+  bool TryBulkFileStore(WasmGuestAddressSpace& Space, const WasmGuestMemoryReadGuard& Guard, uint64_t Dst,
+                        uint32_t Length, std::span<const uint8_t> Source) noexcept {
+    const auto Span = Space.TranslateLocked(Dst, Length, WasmGuestAddressSpace::Write, Guard);
+    if (!Span.RequiresWriteTracking || !CanUseBulkSpan(Span, Length) ||
+        !Space.TryStoreFileLocked(Dst, Span.HostAddress, Source, Guard, Length)) {
+      return false;
+    }
+    bool WasTracked {};
+    (void)MarkGuestDirtyRangeUnderReadLock(Dst, Length, Space.GetIdentity(), WasTracked);
+    return true;
+  }
 #endif
 
   [[gnu::noinline]] bool AccessWasmGuestIntegerStoreSlow(uint64_t Address, uint64_t Value, FEXCore::Core::CpuStateFrame* Frame,
@@ -1511,6 +1532,14 @@ FEXWasmMemoryBulkSet(uint64_t DstAddr, uint64_t Value, uint64_t Count, uint32_t 
           Remaining -= ChunkElems;
           continue;
         }
+        const auto Elems = std::min(Remaining, MaxElemsOnPage);
+        const auto Length = static_cast<uint32_t>(Elems * ElemWidth);
+        if (Elems > 1 && TryBulkFileStore(*Frame->WasmAddressSpace, ReadGuard, CurDst, Length,
+                                         {reinterpret_cast<const uint8_t*>(&Value), UniformBytes ? 1u : ElemWidth})) {
+          CurDst += Length;
+          Remaining -= Elems;
+          continue;
+        }
       }
     }
 #endif
@@ -1575,16 +1604,28 @@ FEXWasmMemoryBulkCopy(uint64_t DstAddr, uint64_t SrcAddr, uint64_t Count, uint32
       if (ChunkElems > 0) {
         const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
         const uint64_t Identity = Frame->WasmAddressSpace->GetIdentity();
-        const uint64_t FastSrcHost = ((Seq & 1ULL) == 0)
+        uint64_t FastSrcHost = ((Seq & 1ULL) == 0)
           ? ThreadGuestMemoryPageCache.Lookup(CurSrc, ElemWidth, WasmGuestAddressSpace::Read, Identity, Seq)
           : 0;
-        const uint64_t FastDstHost = (FastSrcHost != 0)
+        const auto ChunkBytes = static_cast<uint32_t>(ChunkElems * ElemWidth);
+        if (!FastSrcHost && ChunkElems > 1) {
+          const auto Span = Frame->WasmAddressSpace->TranslateReadLocked(CurSrc, ChunkBytes, ReadGuard);
+          if (CanUseBulkSpan(Span, ChunkBytes)) {
+            FastSrcHost = Span.HostAddress;
+          }
+        }
+        const uint64_t FastDstHost = (FastSrcHost && (Seq & 1ULL) == 0)
           ? ThreadGuestMemoryPageCache.Lookup(CurDst, ElemWidth, WasmGuestAddressSpace::Write, Identity, Seq)
           : 0;
-        if (__builtin_expect(FastSrcHost != 0 && FastDstHost != 0, 1)) {
-          const uint64_t ChunkBytes = ChunkElems * ElemWidth;
-          std::memcpy(GuestBytes(FastDstHost), GuestBytes(FastSrcHost), static_cast<size_t>(ChunkBytes));
+        bool Copied = false;
+        if (FastDstHost && (FastDstHost <= FastSrcHost || FastDstHost - FastSrcHost >= ChunkBytes)) {
+          std::memmove(GuestBytes(FastDstHost), GuestBytes(FastSrcHost), ChunkBytes);
           MarkFrameDirtyRange(Frame, CurDst, ChunkBytes);
+          Copied = true;
+        } else if (!FastDstHost && FastSrcHost && ChunkElems > 1) {
+          Copied = TryBulkFileStore(*Frame->WasmAddressSpace, ReadGuard, CurDst, ChunkBytes, {GuestBytes(FastSrcHost), ChunkBytes});
+        }
+        if (Copied) {
           CurSrc += ChunkBytes;
           CurDst += ChunkBytes;
           Remaining -= ChunkElems;
