@@ -577,6 +577,40 @@ void TestLocalDeclarationRuns() {
   assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
 }
 
+void TestFirstUseLocals() {
+  using namespace CodeEmitter;
+  using Layout = FunctionEmitter::LocalLayout;
+  fextl::vector<ValType> Locals(160, ValType::I64);
+  Locals[158] = ValType::V128;
+  FunctionEmitter Fn{{ValType::I32, ValType::I64}, std::move(Locals), Layout::FirstUse};
+  Fn.LocalGet(1);
+  Fn.LocalSet(161);
+  Fn.LocalGet(161); // Peephole must compare logical indices.
+  Fn.LocalTee(2);   // Logical 2 differs from physical 2.
+  Fn.Drop();
+  Fn.LocalGet(160);
+  Fn.Drop();
+  const auto Patch = Fn.CallPlaceholder1Byte();
+  Fn.LocalGet(2);
+  Fn.Return();
+  assert(Fn.PatchCall1Byte(Patch, 37));
+  const auto Body = Fn.FinishAndTake();
+  const uint8_t Expected[] = {
+    2, 2, 0x7e, 1, 0x7b, // Two i64 and one v128. All other slots are unused.
+    0x20, 1, 0x22, 2, 0x22, 3, 0x1a, 0x20, 4, 0x1a,
+    0x10, 37, 0x20, 3, 0x0f, 0x0b,
+  };
+  assert(Body.size() == sizeof(Expected));
+  assert(memcmp(Body.data(), Expected, sizeof(Expected)) == 0);
+
+  FunctionEmitter NoUse{{ValType::I64}, {ValType::V128}, Layout::FirstUse};
+  NoUse.LocalGet(0);
+  const auto Identity = NoUse.Finish();
+  const uint8_t NoLocals[] = {0, 0x20, 0, 0x0b};
+  assert(Identity.Size == sizeof(NoLocals));
+  assert(memcmp(Identity.Data, NoLocals, sizeof(NoLocals)) == 0);
+}
+
 void TestSimdV128AndLocalTeePeephole() {
   using namespace CodeEmitter;
 
@@ -1508,6 +1542,7 @@ int main() {
   TestSelectOpcode();
   TestFunctionImportsAndAbsoluteIndices();
   TestLocalDeclarationRuns();
+  TestFirstUseLocals();
   TestSimdV128AndLocalTeePeephole();
   TestZeroConstPeepholes();
   TestRedundantMaskAndBitfieldElision();

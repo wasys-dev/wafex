@@ -107,27 +107,61 @@ struct WasmName {
  */
 class FunctionEmitter {
 public:
-  FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {}) {
+  enum class LocalLayout { Declared, FirstUse };
+
+  FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {},
+                  LocalLayout Layout = LocalLayout::Declared) {
     NumParams = Params.size();
     Body.Reserve(Locals.size() * 2 + 256);
+    if (Layout == LocalLayout::FirstUse && !Locals.empty()) {
+      // The IR allocator names the whole register file. Keep its numbering
+      // outside the emitter, but allocate only referenced Wasm locals.
+      LocalMap.reserve(Locals.size());
+      for (const auto Type : Locals) {
+        LocalMap.push_back({Type, UINT32_MAX});
+      }
+      Locals.clear();
+      UsedTypes = std::move(Locals);
+      return;
+    }
+    EmitLocalDeclarations(Body, Locals);
+  }
+
+private:
+  static void EmitLocalDeclarations(CodeBuffer& Out, std::span<const ValType> Locals) {
     // The prefix counts runs, not locals. Coalesce adjacent types only so
     // all register and spill indices retain their original meaning.
     size_t Runs = Locals.empty() ? 0 : 1;
     for (size_t I = 1; I < Locals.size(); ++I) {
       Runs += Locals[I] != Locals[I - 1];
     }
-    Body.EmitULEB128(Runs);
+    Out.EmitULEB128(Runs);
     for (size_t Begin = 0; Begin < Locals.size();) {
       size_t End = Begin + 1;
       while (End < Locals.size() && Locals[End] == Locals[Begin]) {
         ++End;
       }
-      Body.EmitULEB128(End - Begin);
-      Body.Emit8(static_cast<uint8_t>(Locals[Begin]));
+      Out.EmitULEB128(End - Begin);
+      Out.Emit8(static_cast<uint8_t>(Locals[Begin]));
       Begin = End;
     }
   }
 
+  uint32_t LocalIndex(uint32_t Index) {
+    // Parameters are part of the ABI. Out-of-range indices must remain
+    // invalid, even when the declared register file is compacted.
+    if (Index < NumParams || Index - NumParams >= LocalMap.size()) {
+      return Index;
+    }
+    auto& Local = LocalMap[Index - NumParams];
+    if (Local.Index == UINT32_MAX) {
+      Local.Index = NumParams + static_cast<uint32_t>(UsedTypes.size());
+      UsedTypes.push_back(Local.Type);
+    }
+    return Local.Index;
+  }
+
+public:
   // -- Operand stack helpers ------------------------------------------------
   void LocalGet(uint32_t Index) {
     LastZeroConstKind = ZeroConstKind::None;
@@ -140,7 +174,7 @@ public:
     }
     LastLocalSetOffset = SIZE_MAX;
     Body.Emit8(Wasm::LocalGet);
-    Body.EmitULEB128(Index);
+    Body.EmitULEB128(LocalIndex(Index));
   }
   void LocalSet(uint32_t Index) {
     LastZeroConstKind = ZeroConstKind::None;
@@ -148,13 +182,13 @@ public:
     LastLocalSetOffset = Body.Size();
     LastLocalSetIndex = Index;
     Body.Emit8(Wasm::LocalSet);
-    Body.EmitULEB128(Index);
+    Body.EmitULEB128(LocalIndex(Index));
     LastLocalSetEnd = Body.Size();
   }
   void LocalTee(uint32_t Index) {
     ResetPeepholeTrackers();
     Body.Emit8(Wasm::LocalTee);
-    Body.EmitULEB128(Index);
+    Body.EmitULEB128(LocalIndex(Index));
   }
   void I32Const(int32_t V) {
     LastLocalSetOffset = SIZE_MAX;
@@ -1284,7 +1318,20 @@ public:
   WasmFunctionBody Finish() {
     ResetPeepholeTrackers();
     Body.Emit8(Wasm::End);
+    if (!LocalMap.empty()) {
+      // All call placeholders are patched before prepending the local runs.
+      CodeBuffer Complete;
+      Complete.Reserve(Body.Size() + 5 + 2 * UsedTypes.size());
+      EmitLocalDeclarations(Complete, UsedTypes);
+      Complete.Append(Body);
+      Body = std::move(Complete);
+    }
     return WasmFunctionBody {Body.Ptr(), Body.Size()};
+  }
+
+  fextl::vector<uint8_t> FinishAndTake() {
+    Finish();
+    return Body.TakeData();
   }
 
 private:
@@ -1370,6 +1417,12 @@ private:
     Body.Emit8(Opcode);
   }
 
+  struct LocalMapping {
+    ValType Type;
+    uint32_t Index;
+  };
+  fextl::vector<LocalMapping> LocalMap;
+  fextl::vector<ValType> UsedTypes;
   CodeBuffer Body;
   uint32_t NumParams = 0;
   uint32_t ControlDepth = 0;

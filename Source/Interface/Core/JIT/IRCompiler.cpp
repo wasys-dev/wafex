@@ -2580,7 +2580,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   WasmImportTracker ImportTracker;
   WasmFastMemTracker FastMem;
-  CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals)};
+  CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals),
+                                         CodeEmitter::FunctionEmitter::LocalLayout::FirstUse};
 
   // These operations have no exit edge and cannot observe the active RIP.
   const auto IsRegisterOnlyOp = [](IR::IROps Op) noexcept -> bool {
@@ -3437,10 +3438,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       InternalHelpers.push_back(BuildFastMemHelper(Spec.Kind, Spec.FallbackLocalImport, GuestAddressSize == IR::OpSize::i32Bit));
     }
   }
-  const CodeEmitter::WasmFunctionBody Body = Function.Finish();
-  Require(Body.Data != nullptr && Body.Size > 0, "Wasm64 IR compilation produced an empty function body");
+  auto Body = Function.FinishAndTake();
+  Require(!Body.empty(), "Wasm64 IR compilation produced an empty function body");
   return Wasm64IRCompileResult {
-    .FunctionBody = fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size),
+    .FunctionBody = std::move(Body),
     .GuestEntry = GuestEntry,
     .GuestEntries = std::move(GuestEntries),
     .UsedImports = std::move(ImportTracker.UsedImports),
