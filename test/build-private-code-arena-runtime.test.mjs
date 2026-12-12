@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createPersistentCodeCache } from "../Source/Interface/Utils/PersistentCodeCache.mjs";
 import {
   FexDispPixelFormat,
@@ -148,6 +148,62 @@ test("private browser runner opts into the staged public Worker provider", () =>
   assert.match(html, /privateCodeCacheHost\.handleCodeCacheHostMessage\(message, \{ round \}\)/);
   assert.match(html, /private-code-arena\/CodeCacheHost\.js/);
   assert.match(html, /globalThis\.__fexCodeCacheSink = \(message, roundNum\)/);
+});
+
+test("private Node entry wires the provider and isolates compiled modules by machine", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "node-code-arena-"));
+  try {
+    const arena = path.join(tmp, "private-code-arena");
+    fs.mkdirSync(arena);
+    fs.writeFileSync(path.join(tmp, "package.json"), '{"type":"module"}');
+    fs.writeFileSync(path.join(tmp, "index.js"), `
+      export function bootMachine(options) {
+        const { promise: closed, resolve: close } = Promise.withResolvers();
+        return { options, closed, close };
+      }
+      export const device = 12;
+    `);
+    const source = path.join(REPO_ROOT, "runtime/private-code-arena");
+    const entry = path.join(tmp, "node-code-arena.js");
+    fs.copyFileSync(path.join(source, "NodeKernel.mjs"), entry);
+    fs.copyFileSync(path.join(source, "CodeCacheHost.mjs"), path.join(arena, "CodeCacheHost.js"));
+    const kernel = await import(pathToFileURL(entry));
+    assert.equal(kernel.device, 12);
+    const events = [];
+    const options = {
+      workerImportProviders: [{ id: "other", module: "file:///other.js" }],
+      onWorkerMessage(id, msg) { events.push([id, msg]); },
+    };
+    const a = await kernel.bootMachine(options);
+    const b = await kernel.bootMachine(options);
+    const provider = { id: "code-arena", module: pathToFileURL(path.join(arena, "WorkerImportProvider.js")).href };
+    assert.deepEqual(a.options.workerImportProviders, [...options.workerImportProviders, provider]);
+    a.options.onWorkerMessage("other", "hello");
+    const module = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+    a.options.onWorkerMessage(provider.id, { type: "code_cache_module_share", hash: "k", module });
+    function request(machine) {
+      const replies = [];
+      machine.options.onWorkerMessage(provider.id, {
+        type: "code_cache_hydrate_req", supportsPacked: true, supportsCompiledModules: true,
+        port: { postMessage(reply) { replies.push(reply); } },
+      });
+      return replies;
+    }
+    assert.deepEqual(request(a), [{ rows: null, compiledModules: [["k", module]] }]);
+    assert.deepEqual(request(b), [{ rows: null }]);
+    assert.deepEqual(events, [["other", "hello"]]);
+    a.close();
+    b.close();
+    await Promise.all([a.closed, b.closed]);
+    assert.deepEqual(request(a), []);
+    const explicit = { workerImportProviders: [provider] };
+    const c = await kernel.bootMachine(explicit);
+    assert.equal(c.options, explicit);
+    c.close();
+    await c.closed;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("private CodeCacheHost routes provider cache messages, transferred ports, and round-scoped stats", async () => {
@@ -932,6 +988,18 @@ const active_generated_code_retires = new Set();
     assert.deepEqual(okOut.syntaxErrors, []);
     assert.ok(okOut.checkedFiles > 0);
     assert.ok(okOut.jsSyntaxChecked > 0);
+
+    // An older embedded responder is valid JavaScript but drops Node hydration requests.
+    const indexPath = path.join(kernelDist, "index.js");
+    const current = fs.readFileSync(indexPath, "utf8");
+    const old = 'switch(message.type) { case "code_cache_hydrate_req": break; }';
+    fs.writeFileSync(indexPath, old);
+    assert.throws(
+      () => execFileSync("python3", [BUILD_SCRIPT, "--check-sync", runtimeDir], { stdio: "pipe" }),
+      error => JSON.parse(error.stdout).mismatches.some(m => m.reason === "stale-cache-dispatch"),
+    );
+    assert.equal(fs.readFileSync(indexPath, "utf8"), old);
+    fs.writeFileSync(indexPath, current);
 
     // 2. Content mismatch in private-display fails --check-sync without modifying file
     const dispPath = path.join(kernelDist, "private-display", "DisplayImports.js");

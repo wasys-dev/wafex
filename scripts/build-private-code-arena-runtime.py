@@ -504,6 +504,10 @@ def worker_import_provider_module_source():
     return source.read_text(encoding="utf-8")
 
 
+def node_kernel_source():
+    return (PROJECT / "runtime/private-code-arena/NodeKernel.mjs").read_text(encoding="utf-8")
+
+
 def stage_arena(
     source,
     output,
@@ -3068,6 +3072,12 @@ def sync_runtime_dir(args):
                 dest.write_text(content, encoding="utf-8")
             synced_files.append(str(dest))
 
+    node_entry = kernel_dist / "node-code-arena.js"
+    if manifest.get("genericWorkerImportProviders"):
+        if not args.dry_run:
+            _atomic_write_text(node_entry, node_kernel_source())
+        synced_files.append(str(node_entry))
+
     worker_text = worker_js.read_text(encoding="utf-8")
     patched_worker, worker_patched = patch_compiled_worker_js(worker_text)
     if worker_patched:
@@ -3123,6 +3133,7 @@ def sync_runtime_dir(args):
         if node_exe:
             check_targets = [
                 worker_js,
+                *([node_entry] if manifest.get("genericWorkerImportProviders") else []),
                 *([index_js] if index_patched else []),
                 *(code_arena_dir / f"{name}.js" for name in arena_modules),
                 *runtime_check_targets,
@@ -3172,6 +3183,42 @@ def check_sync_runtime_dir(args):
     )
     mismatches = []
     checked_files = []
+
+    def check_asset(asset, expected=None):
+        if not asset.is_file():
+            mismatches.append({"path": str(asset), "reason": "missing"})
+        elif expected is not None and asset.read_bytes() != expected:
+            mismatches.append({"path": str(asset), "reason": "content-mismatch"})
+        else:
+            checked_files.append(str(asset))
+
+    # Syntax checks miss older inline cache responders. They can drop a
+    # request when persistent storage is unavailable, stalling every child.
+    manifest_path = resolved / "private-code-arena-build.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    if not isinstance(manifest, dict):
+        raise ValueError(f"invalid runtime manifest: {manifest_path}")
+    index_js = kernel_dist / "index.js"
+    check_asset(index_js)
+    index = index_js.read_text(encoding="utf-8") if index_js.is_file() else ""
+    generic = 'case "worker_extension":' in index
+    check_asset(code_arena_dir / "CodeCacheHost.js", code_cache_host_module_source().encode())
+    if generic != bool(manifest.get("genericWorkerImportProviders")):
+        mismatches.append({"path": str(index_js), "reason": "provider-manifest-mismatch"})
+    if generic:
+        check_asset(kernel_dist / "node-code-arena.js", node_kernel_source().encode())
+        check_asset(code_arena_dir / "WorkerImports.js")
+        check_asset(code_arena_dir / "WorkerImportProvider.js", worker_import_provider_module_source().encode())
+        options = manifest.get("helpers")
+        check_asset(code_arena_dir / "WorkerImportProviderOptions.js",
+                    worker_import_provider_options_module_source(options).encode() if options is not None else None)
+    elif index and not (
+        'from "./private-code-arena/CodeCacheHost.js"' in index
+        and 'case "code_cache_hydrate_req":' in index
+        and "handleCodeCacheHostMessage(message);" in index
+    ):
+        mismatches.append({"path": str(index_js), "reason": "stale-cache-dispatch"})
+
     for subdir, names in runtime_groups:
         src_dir = PROJECT / "runtime" / subdir
         for base_dir in (kernel_dist / subdir, resolved / "runtime" / subdir):
@@ -3182,12 +3229,7 @@ def check_sync_runtime_dir(args):
                 if not src_file.is_file():
                     continue
                 dst_file = base_dir / f"{name}.js"
-                if not dst_file.is_file():
-                    mismatches.append({"path": str(dst_file), "reason": "missing"})
-                elif dst_file.read_bytes() != src_file.read_bytes():
-                    mismatches.append({"path": str(dst_file), "reason": "content-mismatch"})
-                else:
-                    checked_files.append(str(dst_file))
+                check_asset(dst_file, src_file.read_bytes())
 
     js_files = sorted(
         {
@@ -3268,6 +3310,14 @@ def patch_runtime_dir(args):
 
     copied_files = []
     check_targets = [index_js, worker_js]
+
+    if manifest.get("genericWorkerImportProviders"):
+        node_entry = kernel_dist / "node-code-arena.js"
+        node_source = node_kernel_source()
+        if not node_entry.is_file() or node_entry.read_text(encoding="utf-8") != node_source:
+            _atomic_write_text(node_entry, node_source)
+            copied_files.append(str(node_entry))
+        check_targets.append(node_entry)
 
     code_cache_content = arena_contents["PersistentCodeCache"]
     code_cache_targets = [arena_dist / "PersistentCodeCache.js"]
@@ -3491,6 +3541,8 @@ def build(args):
         subprocess.run([tsc, "-p", "tsconfig.json"], cwd=kernel, check=True)
         if not (kernel / "dist/index.js").is_file():
             raise ValueError("TypeScript did not emit the runtime")
+        if generic_worker_imports:
+            (kernel / "dist/node-code-arena.js").write_text(node_kernel_source(), encoding="utf-8")
         (node_modules / "@types").unlink()
         (kernel / "vmlinux.wasm").symlink_to(vmlinux)
         shutil.rmtree(kernel / "src")
@@ -3540,7 +3592,7 @@ def main():
     parser.add_argument(
         "--check-sync",
         type=Path,
-        help="Verify synced private-display/private-audio/private-gpu files match runtime/private-* byte-for-byte and all .js files pass node --check without modifying the directory.",
+        help="Verify cache dispatch, Worker and Node entry points, display/audio/GPU assets and JavaScript syntax without modifying the runtime.",
     )
     parser.add_argument(
         "--update-code-arena-only",

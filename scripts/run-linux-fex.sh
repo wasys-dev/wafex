@@ -572,6 +572,12 @@ runner_command=("$runtime_assets/node" "$runtime_assets/runner/run-test.js" --cp
 if [[ -n $disk_image && $data_ext4 == 0 ]]; then
   runner_command+=(--snapshot-first-disk)
 fi
+# Only provider-enabled private packages stage this Node entry. Browser
+# manifests continue to use index.js and the browser's own provider options.
+if [[ $kernel_js == */dist/index.js && -f ${kernel_js%/*}/node-code-arena.js ]]; then
+  kernel_js="${kernel_js%/*}/node-code-arena.js"
+  [[ ! -L $kernel_js && -s $kernel_js && -r $kernel_js ]] || fail 'invalid private Node kernel entry'
+fi
 runner_command+=("$kernel_js" "$initramfs")
 if [[ -n $disk_image ]]; then
   runner_command+=("$runner_disk_image")

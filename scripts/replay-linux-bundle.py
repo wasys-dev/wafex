@@ -84,6 +84,11 @@ def main():
         kernel = readable_asset(kernel_dist / "index.js")
         if kernel.parent != kernel_dist:
             raise ValueError("kernel entry must resolve to a file directly in kernelDist")
+        node_entry = kernel_dist / "node-code-arena.js"
+        if node_entry.is_file():
+            if node_entry.is_symlink():
+                raise ValueError("private Node kernel entry must not be a symlink")
+            kernel = readable_asset(node_entry)
         package = kernel_dist.parent
         if (
             readable_asset(vmlinux) != (package / "vmlinux.wasm").resolve(strict=True)
