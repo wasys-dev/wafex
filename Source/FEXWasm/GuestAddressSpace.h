@@ -215,6 +215,9 @@ public:
   // Returns sorted, non-overlapping shared file mappings only (avoiding
   // allocation/copy of private and anonymous regions on IPC sync hot paths).
   int CaptureSharedFileMappings(std::vector<Mapping>& Output, bool* PermissionsEnabled = nullptr) const noexcept;
+  // Pins just the published shared-file list. A null result means no mappings.
+  // The caller can drop the memory guard before issuing blocking file I/O.
+  [[nodiscard]] std::shared_ptr<const std::vector<Mapping>> AcquireSharedFileMappings() const noexcept;
   // Prepares a protection-only snapshot from the currently published full map.
   // Returns -EOPNOTSUPP until a full mapping snapshot has enabled permissions.
   int PrepareProtect(uint64_t Base, uint64_t Length, uint32_t Protection, PreparedMappings& Prepared) const noexcept;
@@ -396,8 +399,26 @@ private:
   };
 
   struct Snapshot {
+    Snapshot() = default;
+    // Writers rebuild the derived list before publication. Reserve its old
+    // size without copying mapping owners or mutating a list held by readers.
+    Snapshot(const Snapshot& Other)
+      : Regions {Other.Regions}, PermissionsEnabled {Other.PermissionsEnabled} {
+      if (Other.HasSharedFileMappings) {
+        MutableSharedFiles().reserve(Other.SharedFileMappings->size());
+      }
+    }
+    Snapshot& operator=(const Snapshot&) = delete;
+
+    std::vector<Mapping>& MutableSharedFiles() {
+      if (!SharedFileMappings) {
+        SharedFileMappings = std::make_shared<std::vector<Mapping>>();
+      }
+      return *SharedFileMappings;
+    }
+
     std::map<uint64_t, Region> Regions;
-    std::vector<Mapping> SharedFileMappings;
+    std::shared_ptr<std::vector<Mapping>> SharedFileMappings;
     bool PermissionsEnabled {};
     bool HasSharedFileMappings {};
     bool HasWritableAuxiliaryBackings {};

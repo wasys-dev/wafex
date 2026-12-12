@@ -979,14 +979,16 @@ int WasmGuestAddressSpace::ProtectSnapshot(Snapshot& State, uint64_t Base, uint6
 }
 
 void WasmGuestAddressSpace::RebuildSharedFileMappings(Snapshot& State) {
-  State.SharedFileMappings.clear();
+  if (State.SharedFileMappings) {
+    State.SharedFileMappings->clear();
+  }
   State.HasWritableAuxiliaryBackings = false;
   for (const auto& [Base, Region] : State.Regions) {
     if (!Region.Shared || Region.BusError || !Region.FileSource) {
       continue;
     }
     const uint64_t Length = Region.End - Base;
-    State.SharedFileMappings.push_back(
+    State.MutableSharedFiles().push_back(
       {Base, Length, Region.Protection, Region.LazyUnbacked ? std::nullopt : std::optional<uint64_t> {Region.HostBase}, Region.BackingOwner,
        Region.BusError, Region.MaximumProtection, Region.Shared, Region.FileSource, Region.FileOffset, Region.PrivateFileState,
        Region.PrivateFileImageOffset, Region.SharedFileChunk, Region.GrowDown, Region.SharedAnonymousSource, Region.SharedAnonymousOffset,
@@ -995,7 +997,7 @@ void WasmGuestAddressSpace::RebuildSharedFileMappings(Snapshot& State) {
       State.HasWritableAuxiliaryBackings = true;
     }
   }
-  State.HasSharedFileMappings = !State.SharedFileMappings.empty();
+  State.HasSharedFileMappings = State.SharedFileMappings && !State.SharedFileMappings->empty();
 }
 
 template<typename Mutator>
@@ -1587,7 +1589,7 @@ int WasmGuestAddressSpace::PrepareCurrentOverlaysInternal(std::span<const Mappin
         return -ENOMEM;
       }
       GrowthStorage->RetiredOwners.reserve(Updated->Regions.size() + SpareCount);
-      Updated->SharedFileMappings.reserve(Updated->Regions.size() + SpareCount);
+      Updated->MutableSharedFiles().reserve(Updated->Regions.size() + SpareCount);
 
       std::map<uint64_t, Region> SpareMap;
       for (std::size_t Index = 0; Index < SpareCount; ++Index) {
@@ -1746,7 +1748,7 @@ int WasmGuestAddressSpace::CaptureMappingsImpl(std::vector<Mapping>& Output, boo
       if (!Current->HasSharedFileMappings) {
         Output.clear();
       } else {
-        Output = Current->SharedFileMappings;
+        Output = *Current->SharedFileMappings;
       }
       if (PermissionsEnabled != nullptr) {
         *PermissionsEnabled = CapturedPermissionsEnabled;
@@ -1781,6 +1783,11 @@ int WasmGuestAddressSpace::CaptureMappings(std::vector<Mapping>& Output, bool* P
 
 int WasmGuestAddressSpace::CaptureSharedFileMappings(std::vector<Mapping>& Output, bool* PermissionsEnabled) const noexcept {
   return CaptureMappingsImpl(Output, PermissionsEnabled, true);
+}
+
+std::shared_ptr<const std::vector<WasmGuestAddressSpace::Mapping>> WasmGuestAddressSpace::AcquireSharedFileMappings() const noexcept {
+  WasmGuestMemoryReadGuard Guard;
+  return State->HasSharedFileMappings ? State->SharedFileMappings : nullptr;
 }
 
 int WasmGuestAddressSpace::PrepareProtect(uint64_t Base, uint64_t Length, uint32_t Protection, PreparedMappings& Prepared) const noexcept {
@@ -2059,9 +2066,11 @@ void WasmGuestAddressSpace::DecrementDirtySharedFileChunkCountLocked(const WasmG
 void WasmGuestAddressSpace::ResetDirtySharedFileChunkCountLocked(const WasmGuestMemoryGuard& Guard) noexcept {
   (void)Guard;
   uint64_t DirtyCount = 0;
-  for (const auto& Mapping : State->SharedFileMappings) {
-    if (Mapping.SharedFileChunk && Mapping.SharedFileChunk->HasDirtyPages()) {
-      ++DirtyCount;
+  if (State->HasSharedFileMappings) {
+    for (const auto& Mapping : *State->SharedFileMappings) {
+      if (Mapping.SharedFileChunk && Mapping.SharedFileChunk->HasDirtyPages()) {
+        ++DirtyCount;
+      }
     }
   }
   DirtySharedFileChunkCount.store(DirtyCount, std::memory_order_release);
@@ -2073,7 +2082,7 @@ bool WasmGuestAddressSpace::HasSharedFileMappingForInodeLocked(uint64_t Device, 
   if (!State->HasSharedFileMappings) {
     return false;
   }
-  for (const auto& Mapping : State->SharedFileMappings) {
+  for (const auto& Mapping : *State->SharedFileMappings) {
     if (Mapping.FileSource && Mapping.FileSource->GetDevice() == Device && Mapping.FileSource->GetInode() == Inode) {
       return true;
     }
@@ -2087,7 +2096,7 @@ bool WasmGuestAddressSpace::HasSharedFileMappingForInodeLocked(uint64_t Device, 
   if (!State->HasSharedFileMappings) {
     return false;
   }
-  for (const auto& Mapping : State->SharedFileMappings) {
+  for (const auto& Mapping : *State->SharedFileMappings) {
     if (Mapping.FileSource && Mapping.FileSource->GetDevice() == Device && Mapping.FileSource->GetInode() == Inode) {
       return true;
     }

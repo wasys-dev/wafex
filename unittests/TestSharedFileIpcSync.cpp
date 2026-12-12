@@ -136,6 +136,28 @@ int main() {
     CHECK(ProcB.PrepareMappings({&MapB, 1}, PrepB) == 0);
     CHECK(ProcB.PublishMappings(std::move(PrepB)) == 0);
 
+    // A read acquires one list owner, even when the next publish changes
+    // permissions or drops the mapping while a reader is still doing I/O.
+    {
+      WasmGuestAddressSpace Space;
+      CHECK(!Space.AcquireSharedFileMappings());
+      WasmGuestAddressSpace::PreparedMappings Prepared;
+      CHECK(Space.PrepareMappings({&MapA, 1}, Prepared) == 0);
+      CHECK(Space.PublishMappings(std::move(Prepared)) == 0);
+      const auto Before = SourceA.use_count();
+      const auto Old = Space.AcquireSharedFileMappings();
+      CHECK(Old && Old->size() == 1 && Space.AcquireSharedFileMappings() == Old);
+      CHECK(SourceA.use_count() == Before);
+      CHECK(Space.Protect(GuestBase, 4096, WasmGuestAddressSpace::Read) == 0);
+      const auto New = Space.AcquireSharedFileMappings();
+      CHECK(New && New != Old && New->size() == 1);
+      CHECK(Space.Unmap(GuestBase, 4096) == 0);
+      CHECK(!Space.AcquireSharedFileMappings());
+      CHECK(Old->front().Protection == MapA.Protection && Old->front().FileSource == SourceA);
+      CHECK(New->front().Protection == WasmGuestAddressSpace::Read);
+      CHECK(New->front().SharedFileChunk == PageA->Owner);
+    }
+
     // Unrelated VMA changes can keep this observation. Neither another alias
     // nor another chunk or descriptor for the same inode can inherit it.
     const auto Sources = SourceA.use_count();

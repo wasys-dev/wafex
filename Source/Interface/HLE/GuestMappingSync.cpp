@@ -600,13 +600,13 @@ void FEXWasmSyncSharedMappingsForIpcSend(FEXCore::Core::CpuStateFrame* Frame) no
 
   FEXCore::CPU::WasmGuestExecutionScope GuestScope {Frame};
   auto MappingLock = FEXCore::GuardSignalDeferringSectionWithFallback(Handler->VMATracking.Mutex, Frame->Thread);
-  std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
-  if (AddressSpace.CaptureSharedFileMappings(Mappings) != 0) {
+  const auto Mappings = AddressSpace.AcquireSharedFileMappings();
+  if (!Mappings) {
     return;
   }
 
   bool SawDirtyChunk = false;
-  for (const auto& Mapping : Mappings) {
+  for (const auto& Mapping : *Mappings) {
     if (!Mapping.Shared || Mapping.BusError || !Mapping.FileSource ||
         (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Write) == 0) {
       continue;
@@ -664,6 +664,8 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   // map/snapshot/sequence atomics before this lock can observe a mixed tuple
   // while another address space or refresh scope is publishing.
   std::uint64_t EffectiveVfsSeq = CurrentVfsSeq;
+  // Keep the list alive through publication and drop it after the dedup lock.
+  std::shared_ptr<const std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>> SharedFiles;
   std::unique_lock<std::mutex> RefreshDedupLock;
   if (CurrentVfsSeq != 0) {
     RefreshDedupLock = std::unique_lock<std::mutex>(SharedRefreshDedupMutex);
@@ -676,14 +678,11 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       return;
     }
   }
-  thread_local std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping> Mappings;
-  struct MappingsClearGuard {
-    std::vector<FEXCore::CPU::WasmGuestAddressSpace::Mapping>& Vec;
-    ~MappingsClearGuard() noexcept { Vec.clear(); }
-  } ClearGuard {Mappings};
-  if (AddressSpace.CaptureSharedFileMappings(Mappings) != 0 || Mappings.empty()) {
+  SharedFiles = AddressSpace.AcquireSharedFileMappings();
+  if (!SharedFiles) {
     return;
   }
+  const auto& Mappings = *SharedFiles;
   if (AddressSpace.GetSnapshotSeq() != CurrentSnapSeq) {
     return;
   }
