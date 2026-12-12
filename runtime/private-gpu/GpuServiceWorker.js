@@ -796,8 +796,10 @@ function handleRpc(bridge, req, port) {
                 result.byteOffset === 0 &&
                 result.byteLength === result.buffer.byteLength;
               const copy = isExactNonSab ? result : result.slice();
+              // Transferring the buffer detaches this view before postMessage returns.
+              const transferredBytes = copy.byteLength;
               port.postMessage({ type: "buffer_readback_done", id: req.id, data: copy }, [copy.buffer]);
-              notifyCtrl(ctrl, copy.byteLength);
+              notifyCtrl(ctrl, transferredBytes);
               return;
             }
             notifyCtrl(ctrl, result ? 0 : -2);

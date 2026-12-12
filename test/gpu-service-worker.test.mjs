@@ -1514,6 +1514,17 @@ test("GpuServiceWorker buffer_readback forwards ctxHandle to bridge.backend.read
     onMap = undefined;
     assert.equal(await read(16384n), 4);
     assert.equal(copyBufCalls.length, 6);
+    // Transferring the owned copy detaches the sender's buffer synchronously.
+    let reply;
+    port.postMessage = (message, transfer) => { reply = structuredClone(message, { transfer }); };
+    const transferCtrl = new Int32Array(new SharedArrayBuffer(16));
+    port.onmessage({
+      data: { op: "buffer_readback", id: 27, ctxHandle, bufferId: 9, offset: 1n, size: 2, ctrl: transferCtrl.buffer },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(reply, { type: "buffer_readback_done", id: 27, data: expected.slice(1, 3) });
+    assert.equal(Atomics.load(transferCtrl, 0), 1);
+    assert.equal(Atomics.load(transferCtrl, 1), reply.data.byteLength);
     const traces = posted.filter((m) => m.type === "gpu_trace" && String(m.line).includes("buffer_readback#"));
     assert.equal(traces.length, 5);
     assert.match(traces[0].line, /buffer_readback#1 buf=9 off=0 size=4 bytes=4 dstAddr=16384/);
