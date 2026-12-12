@@ -559,6 +559,24 @@ void TestFunctionImportsAndAbsoluteIndices() {
   assert(LateImport.NumFunctions() == 1);
 }
 
+void TestLocalDeclarationRuns() {
+  using namespace CodeEmitter;
+  fextl::vector<ValType> Locals(128, ValType::I64);
+  Locals.push_back(ValType::V128);
+  Locals.push_back(ValType::V128);
+  Locals.push_back(ValType::I64);
+  FunctionEmitter Fn{{ValType::I32}, std::move(Locals)};
+  Fn.LocalGet(131);
+  Fn.Return();
+  const auto Body = Fn.Finish();
+  const uint8_t Expected[] = {
+    3, 0x80, 1, 0x7e, 2, 0x7b, 1, 0x7e, // 128 i64, two v128, one i64.
+    0x20, 0x83, 1, 0x0f, 0x0b,           // Last local after one parameter.
+  };
+  assert(Body.Size == sizeof(Expected));
+  assert(memcmp(Body.Data, Expected, sizeof(Expected)) == 0);
+}
+
 void TestSimdV128AndLocalTeePeephole() {
   using namespace CodeEmitter;
 
@@ -1489,6 +1507,7 @@ int main() {
   TestScalarOpcodeEncoding();
   TestSelectOpcode();
   TestFunctionImportsAndAbsoluteIndices();
+  TestLocalDeclarationRuns();
   TestSimdV128AndLocalTeePeephole();
   TestZeroConstPeepholes();
   TestRedundantMaskAndBitfieldElision();

@@ -108,14 +108,23 @@ struct WasmName {
 class FunctionEmitter {
 public:
   FunctionEmitter(fextl::vector<ValType> Params, fextl::vector<ValType> Locals = {}) {
-    // Local *entries* are (count, type) runs; prototype keeps one run per
-    // local for simplicity -- compaction is a non-goal until sizes matter.
     NumParams = Params.size();
     Body.Reserve(Locals.size() * 2 + 256);
-    Body.EmitULEB128(Locals.size());
-    for (auto Type : Locals) {
-      Body.EmitULEB128(1);
-      Body.Emit8(static_cast<uint8_t>(Type));
+    // The prefix counts runs, not locals. Coalesce adjacent types only so
+    // all register and spill indices retain their original meaning.
+    size_t Runs = Locals.empty() ? 0 : 1;
+    for (size_t I = 1; I < Locals.size(); ++I) {
+      Runs += Locals[I] != Locals[I - 1];
+    }
+    Body.EmitULEB128(Runs);
+    for (size_t Begin = 0; Begin < Locals.size();) {
+      size_t End = Begin + 1;
+      while (End < Locals.size() && Locals[End] == Locals[Begin]) {
+        ++End;
+      }
+      Body.EmitULEB128(End - Begin);
+      Body.Emit8(static_cast<uint8_t>(Locals[Begin]));
+      Begin = End;
     }
   }
 

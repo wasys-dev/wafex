@@ -2216,28 +2216,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   const uint64_t GuestEntry = Entry;
 
-  fextl::vector<CodeEmitter::ValType> Locals;
-  Locals.reserve(WasmGPRLocalCount + GuestFixedRegisterCount + WasmScratchLocalCount +
-                 WasmFPRLocalCount + Wasm64FixedFPRCount + 3u + WasmFPRHighLocalCount + 4u);
-  for (uint32_t Index = 0; Index < WasmGPRLocalCount + GuestFixedRegisterCount + WasmScratchLocalCount; ++Index) {
-    Locals.push_back(CodeEmitter::ValType::I64);
-  }
-  for (uint32_t Index = 0; Index < WasmFPRLocalCount + Wasm64FixedFPRCount; ++Index) {
-    Locals.push_back(CodeEmitter::ValType::V128);
-  }
-  Locals.push_back(CodeEmitter::ValType::V128); // Guest-memory helper result.
-  // Lowering helpers share two dedicated vector temporaries. Keep their local
-  // indices valid for every opcode, including newly added lowering paths.
-  Locals.push_back(CodeEmitter::ValType::V128);
-  Locals.push_back(CodeEmitter::ValType::V128);
-  for (uint32_t Index = 0; Index < WasmFPRHighLocalCount; ++Index) {
-    Locals.push_back(CodeEmitter::ValType::V128);
-  }
-  Locals.push_back(CodeEmitter::ValType::I64);  // WasmMemFastAddrLocal
-  Locals.push_back(CodeEmitter::ValType::I64);  // WasmMemFastValLocal
-  Locals.push_back(CodeEmitter::ValType::I64);  // WasmMemFastPtrLocal
-  Locals.push_back(CodeEmitter::ValType::V128); // WasmMemFastVecLocal
-  Locals.push_back(CodeEmitter::ValType::I32);  // WasmNZCVLocal
+  // Local zero is the frame parameter. Size the fixed part once, including
+  // the last flag local. Spills are appended below in allocation order.
+  using CodeEmitter::ValType;
+  fextl::vector<ValType> Locals(WasmNZCVLocal - WasmGPRLocalBase + 1, ValType::I64);
+  std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
+            Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
+  Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
+  Locals[WasmNZCVLocal - WasmGPRLocalBase] = ValType::I32;
   SpillLocalMap SpillLocals;
   GuestRegisterMask UsedRegisters {0u, false, false, false, 0u};
   GuestRegisterMask DirtyRegisters {0u, false, false, false, 0u};
