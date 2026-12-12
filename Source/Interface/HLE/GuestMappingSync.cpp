@@ -921,7 +921,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
             const auto* ExistingBytes =
               reinterpret_cast<const std::byte*>(static_cast<std::uintptr_t>(*Part.BackingBase + BackingOffset));
             FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
-            Unchanged = std::memcmp(ExistingBytes, Bytes, Length) == 0;
+            Unchanged = FEX::HLE::Detail::SharedMappingBytesEqual(ExistingBytes, Bytes, Length);
           }
         }
         if (!Unchanged) {

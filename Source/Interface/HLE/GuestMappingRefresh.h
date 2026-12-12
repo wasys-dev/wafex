@@ -3,11 +3,44 @@
 
 #include "FEXWasm/GuestAddressSpace.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 namespace FEX::HLE::Detail {
+// Refresh needs only equality. Keep every vector within both ranges,
+// including when the final file page ends in a partial vector.
+inline bool SharedMappingBytesEqual(const std::byte* Left, const std::byte* Right, std::size_t Size) noexcept {
+#if defined(__wasm_simd128__)
+  while (Size >= 64) {
+    const auto Diff = [&](std::size_t Offset) {
+      return wasm_v128_xor(wasm_v128_load(Left + Offset), wasm_v128_load(Right + Offset));
+    };
+    if (wasm_v128_any_true(wasm_v128_or(wasm_v128_or(Diff(0), Diff(16)), wasm_v128_or(Diff(32), Diff(48))))) {
+      return false;
+    }
+    Left += 64;
+    Right += 64;
+    Size -= 64;
+  }
+  while (Size >= 16) {
+    if (wasm_v128_any_true(wasm_v128_xor(wasm_v128_load(Left), wasm_v128_load(Right)))) {
+      return false;
+    }
+    Left += 16;
+    Right += 16;
+    Size -= 16;
+  }
+#endif
+  return Size == 0 || std::memcmp(Left, Right, Size) == 0;
+}
+
 // Reuse only an observation of this exact range and backing. Weak references
 // prevent pointer reuse after unmap without keeping file descriptors open.
 struct SharedMappingObservation final {
