@@ -121,11 +121,11 @@ struct ScopedHostFD {
     : FD {FD} {}
 
   ~ScopedHostFD() noexcept {
-    const int SavedErrno = errno;
     if (FD >= 0) {
+      const int SavedErrno = errno;
       (void)::close(FD);
+      errno = SavedErrno;
     }
-    errno = SavedErrno;
   }
 
   ScopedHostFD(const ScopedHostFD&) = delete;
@@ -362,11 +362,21 @@ std::byte* AllocateBounceBuffer(std::size_t Amount, uint64_t GuestAddress, int F
   const int HostPageSize = CachedHostPageSize > 0 ? CachedHostPageSize : ::getpagesize();
   if (HostPageSize > 0) {
     const std::size_t Alignment = static_cast<std::size_t>(HostPageSize);
-    if (StackBuffer != nullptr && std::has_single_bit(Alignment) && Alignment >= sizeof(void*) &&
-        (reinterpret_cast<uintptr_t>(StackBuffer) & (Alignment - 1)) == 0) {
-      const std::size_t Offset = static_cast<std::size_t>(GuestAddress & (Alignment - 1));
+    if (StackBuffer != nullptr && std::has_single_bit(Alignment) && Alignment >= sizeof(void*)) {
+      // Match the guest's low bits even when the host page is larger than
+      // the alignment of the stack buffer. Subtraction wraps modulo a page.
+      const std::size_t Offset = static_cast<std::size_t>((GuestAddress - reinterpret_cast<uintptr_t>(StackBuffer)) & (Alignment - 1));
       if (Offset <= StackCapacity && Amount <= StackCapacity - Offset) {
         return StackBuffer + Offset;
+      }
+      // An aligned lease works for either value of O_DIRECT. Avoid a separate
+      // F_GETFL on short transfers without caching mutable descriptor flags.
+      // Reentry or allocation failure still uses the normal descriptor probe.
+      if (KnownDirectIO == nullptr && Amount <= StackCapacity) {
+        const auto PageOffset = static_cast<std::size_t>(GuestAddress & (Alignment - 1));
+        if (std::byte* Reused = TryAcquireThreadLocalBounce(Amount, PageOffset, Alignment, Lease)) {
+          return Reused;
+        }
       }
     }
   }
