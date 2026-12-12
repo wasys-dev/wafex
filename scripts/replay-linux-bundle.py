@@ -15,7 +15,12 @@ from tempfile import TemporaryDirectory
 from bundle_manifest import read_bundle_manifest, valid_disk_size
 
 
-RUNTIME_ASSETS = re.compile(r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-linux-wasm-runtime-assets-wasm64")
+STORE_OUTPUT = r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-"
+RUNTIME_ASSETS = re.compile(STORE_OUTPUT + "linux-wasm-runtime-assets-wasm64")
+# The runtime derivation links these two dependencies from separate outputs.
+# Check the final target as well as the fixed path in the selected package.
+NODE_OUTPUT = re.compile(STORE_OUTPUT + r"nodejs(?:-slim)?-[0-9]+(?:\.[0-9]+){2}/bin/node")
+RUNNER_OUTPUT = re.compile(STORE_OUTPUT + r"vm-test-runner/run-test\.js")
 
 
 def positive_decimal(value):
@@ -65,11 +70,14 @@ def main():
         if not runtime.is_dir() or not RUNTIME_ASSETS.fullmatch(str(runtime)):
             raise ValueError("runtime assets must be the public wasm64 runtime-assets output")
         node = (runtime / "node").resolve(strict=True)
-        if not node.is_relative_to(runtime) or not node.is_file() or not os.access(node, os.X_OK):
+        if (
+            not (node.is_relative_to(runtime) or NODE_OUTPUT.fullmatch(str(node)))
+            or not node.is_file() or not os.access(node, os.X_OK)
+        ):
             raise ValueError("runtime assets must provide executable node")
         runner = readable_asset(runtime / "runner/run-test.js")
-        if not runner.is_relative_to(runtime):
-            raise ValueError("runtime assets runner must stay inside runtime assets")
+        if not (runner.is_relative_to(runtime) or RUNNER_OUTPUT.fullmatch(str(runner))):
+            raise ValueError("runtime assets runner must resolve inside the package or its vm-test-runner dependency")
         (initramfs, vmlinux, kernel_dist, bytes_module), disk, disk_mode = read_bundle_manifest(args.bundle_manifest)
         initramfs = readable_asset(initramfs)
         kernel_dist = kernel_dist.resolve(strict=True)

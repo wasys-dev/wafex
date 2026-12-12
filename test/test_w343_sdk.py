@@ -51,6 +51,18 @@ class Wave343SdkTest(unittest.TestCase):
         with self.assertRaises(argparse.ArgumentTypeError):
             mod.timeout_seconds("86401")
 
+    def test_replay_accepts_the_node_and_runner_outputs_used_by_the_sdk(self) -> None:
+        mod = _load_module("replay_linux_bundle", "scripts/replay-linux-bundle.py")
+        prefix = "/nix/store/" + "1" * 32 + "-"
+        node = prefix + "nodejs-slim-24.18.0/bin/node"
+        runner = prefix + "vm-test-runner/run-test.js"
+        self.assertTrue(mod.NODE_OUTPUT.fullmatch(node))
+        self.assertTrue(mod.RUNNER_OUTPUT.fullmatch(runner))
+        for wrong in ("/tmp/bin/node", prefix + "other/bin/node", node + ".old", runner):
+            self.assertFalse(mod.NODE_OUTPUT.fullmatch(wrong))
+        for wrong in ("/tmp/run-test.js", runner + ".old", prefix + "other/run-test.js", node):
+            self.assertFalse(mod.RUNNER_OUTPUT.fullmatch(wrong))
+
 
 if __name__ == "__main__":
     unittest.main()
