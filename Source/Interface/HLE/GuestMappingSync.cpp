@@ -722,6 +722,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   SharedMappingStatKey LastQuery {};
   std::uint64_t LastQuerySeq {};
   std::int64_t LastSpan {};
+  const FEXCore::CPU::WasmGuestFileSource* LinkedExecutable = nullptr;
   constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
   for (std::size_t Index = 0; Index < Mappings.size(); ++Index) {
     const auto& Mapping = Mappings[Index];
@@ -779,6 +780,13 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       continue;
     }
 
+    // A split executable may have many chunks backed by one owned fd. Use
+    // its link classification for this scan only. The captured mappings keep
+    // the exact owner alive. Never skip data aliases or remember link counts
+    // across IPC boundaries (unlink need not change the VFS data sequence).
+    if (IsExecutable && Mapping.FileSource.get() == LinkedExecutable) {
+      continue;
+    }
     const int SourceFD = Mapping.FileSource->GetFileDescriptor();
     if (SourceFD < 0) {
       RefreshIncomplete = true;
@@ -790,6 +798,7 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       continue;
     }
     if (IsExecutable && FileStatus.st_nlink != 0) {
+      LinkedExecutable = Mapping.FileSource.get();
       continue;
     }
     const bool SmallOrUnlinked = Mapping.Length <= SmallShmRefreshThreshold || FileStatus.st_nlink == 0;
