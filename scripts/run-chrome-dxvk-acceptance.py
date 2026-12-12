@@ -1168,6 +1168,14 @@ def _evaluate_single_round(
         failures.append(f"{prefix}app_exit is {r.get('app_exit')!r}, expected 0")
     if r.get("machine_closed") is not True:
         failures.append(f"{prefix}machine_closed is {r.get('machine_closed')!r}, expected True")
+    # Older recordings lack both fields. A current runner publishes the
+    # device results before reporting an application failure.
+    if "devices_closed" in r or "devices_count" in r:
+        if r.get("devices_closed") is not True:
+            failures.append(f"{prefix}devices_closed is {r.get('devices_closed')!r}, expected True")
+        count = r.get("devices_count")
+        if type(count) is not int or count < 1:
+            failures.append(f"{prefix}invalid devices_count {count!r}")
     if bool(r.get("timed_out", False)):
         failures.append(f"{prefix}timed out")
     if bool(r.get("stalled", False)):
@@ -1549,6 +1557,8 @@ def evaluate_acceptance(
                 "gpu_presents": r.get("gpu_presents_delta"),
                 "gpu_trace_count": r_trace_count,
                 "machine_closed": r.get("machine_closed") is True,
+                "devices_closed": r.get("devices_closed") if isinstance(r.get("devices_closed"), bool) else None,
+                "devices_count": r.get("devices_count") if type(r.get("devices_count")) is int else None,
                 "png_path": r.get("png_path") if isinstance(r.get("png_path"), str) else None,
                 "nonBgCount": non_bg_count,
                 "nonBgBBox": non_bg_bbox,

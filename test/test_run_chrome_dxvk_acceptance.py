@@ -18,6 +18,25 @@ SPEC.loader.exec_module(MOD)
 
 
 class RunChromeDxvkAcceptanceTests(unittest.TestCase):
+    def test_device_outcome_survives_failed_application_and_rejects_incomplete_close(self) -> None:
+        for devices, closed, count, bad in [
+            ({"devices_closed": True, "devices_count": 3}, True, 3, False),
+            ({"devices_closed": False, "devices_count": 3}, False, 3, True),
+            ({"devices_closed": True, "devices_count": True}, True, None, True),
+            ({"devices_count": 3}, None, 3, True),
+            ({}, None, None, False),
+        ]:
+            with self.subTest(devices=devices):
+                row = {"round": 1, "result": "FAIL", "app_exit": 5, "machine_closed": True, **devices}
+                ok, failures, summary = MOD.evaluate_acceptance(
+                    {"result": "FAIL", "rounds": [row]}, [], mode="diag", profile="custom-app"
+                )
+                self.assertFalse(ok)
+                self.assertTrue(any("app_exit" in msg for msg in failures))
+                self.assertEqual(any("devices_" in msg for msg in failures), bad)
+                self.assertIs(summary["rounds"][0]["devices_closed"], closed)
+                self.assertEqual(summary["rounds"][0]["devices_count"], count)
+
     def test_only_versioned_module_responses_are_cacheable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
