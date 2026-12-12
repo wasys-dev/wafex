@@ -5,6 +5,7 @@
 #include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/SharedAnonymousBacking.h"
 #include "FEXWasm/SharedFileBacking.h"
+#include "Interface/HLE/GuestMappingRefresh.h"
 
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -134,6 +135,35 @@ int main() {
     WasmGuestAddressSpace::PreparedMappings PrepB;
     CHECK(ProcB.PrepareMappings({&MapB, 1}, PrepB) == 0);
     CHECK(ProcB.PublishMappings(std::move(PrepB)) == 0);
+
+    // Unrelated VMA changes can keep this observation. Neither another alias
+    // nor another chunk or descriptor for the same inode can inherit it.
+    const auto Sources = SourceA.use_count();
+    const auto Chunks = PageA->Owner.use_count();
+    const FEX::HLE::Detail::SharedMappingObservation Seen {MapA};
+    CHECK(Seen.Matches(MapA));
+    CHECK(SourceA.use_count() == Sources && PageA->Owner.use_count() == Chunks);
+    auto Other = MapA;
+    Other.Base += 4096;
+    CHECK(!Seen.Matches(Other));
+    Other = MapA;
+    Other.FileOffset += 4096;
+    CHECK(!Seen.Matches(Other));
+    Other = MapA;
+    Other.Length += 4096;
+    CHECK(!Seen.Matches(Other));
+    Other = MapA;
+    Other.Protection = WasmGuestAddressSpace::Read;
+    CHECK(!Seen.Matches(Other));
+    Other = MapA;
+    Other.FileSource = MapB.FileSource;
+    CHECK(!Seen.Matches(Other));
+    Other = MapA;
+    Other.SharedFileChunk = MapB.SharedFileChunk;
+    CHECK(!Seen.Matches(Other));
+    Other = MapA;
+    Other.BackingBase = MapB.BackingBase;
+    CHECK(!Seen.Matches(Other));
   }
 
   // ProcB reads offset 0x308 initially -> 0.
@@ -504,13 +534,14 @@ int main() {
     CHECK(RefreshImpl.find("MatchesMetadata") == std::string::npos);
     CHECK(RefreshImpl.find("LastSmallVfsSeq = EffectiveVfsSeq") != std::string::npos);
     CHECK(RefreshImpl.find("LastVfsSeq = EffectiveVfsSeq") != std::string::npos);
-    CHECK(RefreshImpl.find("It->second.AddressSpaceIdentity == CurrentIdentity") != std::string::npos);
-    CHECK(RefreshImpl.find("It->second.SnapshotSeq == CurrentSnapSeq") != std::string::npos);
+    CHECK(RefreshImpl.find("LastRefreshedMapIdentity.load(std::memory_order_relaxed) == CurrentIdentity") != std::string::npos);
+    CHECK(RefreshImpl.find("LastRefreshedSnapshotSeq.load(std::memory_order_relaxed) == CurrentSnapSeq") != std::string::npos);
     CHECK(RefreshImpl.find("if (StatKey != FileKey)") != std::string::npos);
     CHECK(RefreshImpl.find("if (!MappingReadComplete)") != std::string::npos);
     CHECK(RefreshImpl.find("RefreshIncomplete = true") != std::string::npos);
-    CHECK(RefreshImpl.find("if (!RefreshIncomplete && EffectiveVfsSeq != 0 && !ObservedStats.empty())") != std::string::npos);
-    CHECK(RefreshImpl.find("if (!RefreshIncomplete && EffectiveVfsSeq != 0)") != std::string::npos);
+    const auto Complete = RefreshImpl.find("if (!RefreshIncomplete && EffectiveVfsSeq != 0)");
+    const auto PublishMappings = RefreshImpl.find("CompletedMappings.swap(Rebased)");
+    CHECK(Complete != std::string::npos && PublishMappings != std::string::npos && PublishMappings > Complete);
     const auto DedupLockPos = RefreshImpl.find("RefreshDedupLock = std::unique_lock<std::mutex>(SharedRefreshDedupMutex)");
     const auto RefreshedCheckPos = RefreshImpl.find("if (IsAlreadyRefreshed(EffectiveVfsSeq))");
     CHECK(DedupLockPos != std::string::npos && RefreshedCheckPos != std::string::npos && DedupLockPos < RefreshedCheckPos);
