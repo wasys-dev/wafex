@@ -80,56 +80,47 @@ void EmitNZCVCondition(CodeEmitter::FunctionEmitter& Function, IR::CondClass Con
   default: break;
   }
 
-  Function.LocalGet(WasmNZCVLocal);
-  Function.I64ExtendI32U();
-  Function.LocalSet(WasmScratchLocal0);
-  const auto EmitBitFromTop = [&](uint32_t Shift, bool Invert = false) {
-    Function.I64Const(Shift);
-    Function.I64ShrU();
-    Function.I64Const(1);
-    Function.I64And();
-    if (Invert) {
-      Function.I64Const(1);
-      Function.I64Xor();
-    }
-  };
-  const auto Bit = [&](uint32_t Shift, bool Invert = false) {
-    Function.LocalGet(WasmScratchLocal0);
-    EmitBitFromTop(Shift, Invert);
-  };
+  // Compound predicates consume the packed i32 directly. Keep a canonical
+  // boolean result for select, conditional arithmetic and branch users.
+  constexpr int32_t Carry = 1 << 29;
+  constexpr int32_t Zero = 1 << 30;
   switch (Condition) {
   case IR::CondClass::UGT:
   case IR::CondClass::ULE:
-    Bit(29, Condition == IR::CondClass::ULE);
-    Bit(30, Condition == IR::CondClass::UGT);
-    if (Condition == IR::CondClass::UGT) {
-      Function.I64And();
-    } else {
-      Function.I64Or();
-    }
-    break;
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(Carry | Zero);
+    Function.I32And();
+    Function.I32Const(Carry);
+    Condition == IR::CondClass::UGT ? Function.I32Eq() : Function.I32Ne();
+    return;
   case IR::CondClass::SGE:
   case IR::CondClass::SLT:
   case IR::CondClass::SGT:
   case IR::CondClass::SLE:
-    Bit(31);
-    Bit(28);
-    Function.I64Xor();
-    if (Condition == IR::CondClass::SGE || Condition == IR::CondClass::SGT) {
-      Function.I64Const(1);
-      Function.I64Xor();
+    // Fold overflow into the sign bit. Preserve Z for the two predicates
+    // that need it, regardless of the unused low bits in the flag word.
+    Function.LocalGet(WasmNZCVLocal);
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(3);
+    Function.I32Shl();
+    if (Condition == IR::CondClass::SGE || Condition == IR::CondClass::SLT) {
+      Function.I32Xor();
+      Function.I32Const(0);
+      Condition == IR::CondClass::SGE ? Function.I32GeS() : Function.I32LtS();
+      return;
     }
-    if (Condition == IR::CondClass::SGT) {
-      Bit(30, true);
-      Function.I64And();
-    } else if (Condition == IR::CondClass::SLE) {
-      Bit(30);
-      Function.I64Or();
+    Function.I32Const(INT32_MIN);
+    Function.I32And();
+    Function.I32Xor();
+    Function.I32Const(INT32_MIN | Zero);
+    Function.I32And();
+    Function.I32Eqz();
+    if (Condition == IR::CondClass::SLE) {
+      Function.I32Eqz();
     }
-    break;
+    return;
   default: ERROR_AND_DIE_FMT("Wasm64 does not implement NZCV condition {}", static_cast<uint32_t>(Condition));
   }
-  Function.I32WrapI64();
 }
 
 uint64_t RequireInlineConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, const char* Description) {
