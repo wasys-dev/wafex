@@ -15,12 +15,12 @@ namespace {
     int32_t High {};
     unsigned Count {};
 
-    bool Extend(unsigned Reg, int32_t Offset) {
+    bool Extend(unsigned Reg, int32_t Offset, int32_t Width) {
       if (Count && Base != Reg) {
         return false;
       }
       const int32_t Begin = Count ? std::min(Low, Offset) : Offset;
-      const int32_t End = Count ? std::max(High, Offset + 4) : Offset + 4;
+      const int32_t End = Count ? std::max(High, Offset + Width) : Offset + Width;
       if (End - Begin > static_cast<int32_t>(WasmMemoryPageSize)) {
         return false;
       }
@@ -89,6 +89,7 @@ void BeginFlatSpan(LoweringContext& Context, IR::Ref First) {
   struct Address {
     int Base {-1};
     int32_t Offset {};
+    bool Narrowed {};
   };
   // Initial architectural values are available at the first access.
   // A temporary only becomes usable after a proven constant addition.
@@ -105,19 +106,65 @@ void BeginFlatSpan(LoweringContext& Context, IR::Ref First) {
   for (int I = 0; I < 8; ++I) {
     Values[I].Base = I;
   }
+  auto Derive = [&](IR::Ref Node, Address& Dest) {
+    const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
+    const auto* Base = Add->Src1.IsImmediate() ? Binding(IR::PhysicalRegister {Add->Src1}) : nullptr;
+    if (Base && Base->Base >= 0) {
+      if (const auto Delta = ReadSpanDisplacement(IR, Add->Src2)) {
+        Dest = {Base->Base, Base->Offset + *Delta, true};
+        return true;
+      }
+    }
+    return false;
+  };
   FlatRange Reads, Writes;
   uint32_t WriteMask {};
   unsigned Count {};
-  auto AddField = [&](const auto* Op, bool Write) {
-    if (Op->Class != IR::RegClass::GPR || !Op->Addr.IsImmediate() || !Op->Offset.IsInvalid()) {
+  auto AddField = [&](const auto* Op, bool Write, IR::OpSize Size) {
+    if (Op->Class != IR::RegClass::GPR || !Op->Addr.IsImmediate() ||
+        (Size != IR::OpSize::i8Bit && Size != IR::OpSize::i16Bit && Size != IR::OpSize::i32Bit)) {
       return false;
     }
-    const auto* A = Binding(IR::PhysicalRegister {Op->Addr});
-    if (!A || A->Base < 0 || !(Write ? Writes : Reads).Extend(A->Base, A->Offset)) {
+    const IR::PhysicalRegister Reg {Op->Addr};
+    auto* A = Binding(Reg);
+    if (!A) {
+      return false;
+    }
+    // A run can begin in the middle of an unrolled loop. Recover only
+    // the immediately preceding definition of this address temporary.
+    if (!Count && Reg.AsRegClass() == IR::RegClass::GPR) {
+      auto Prev = IR.at(First);
+      --Prev;
+      if (Prev == IR.end()) {
+        return false;
+      }
+      const auto [Node, Header] = *Prev;
+      if (Header->Op != IR::OP_ADD || Header->Size != IR::OpSize::i32Bit ||
+          IR::PhysicalRegister {Node} != Reg || !Derive(Node, *A)) {
+        return false;
+      }
+    }
+    if (A->Base < 0) {
+      return false;
+    }
+    int32_t Offset = A->Offset;
+    if (!Op->Offset.IsInvalid()) {
+      // The memory op adds this displacement in i64. Folding it across
+      // an i32 wrap could make an out-of-range access appear in bounds.
+      if (A->Narrowed || Op->OffsetScale != 1 || Op->OffsetType != IR::MemOffsetType::SXTX) {
+        return false;
+      }
+      const auto Delta = ReadSpanDisplacement(IR, Op->Offset);
+      if (!Delta) {
+        return false;
+      }
+      Offset += *Delta;
+    }
+    if (!(Write ? Writes : Reads).Extend(A->Base, Offset, static_cast<int32_t>(ScalarSize(Size)))) {
       return false;
     }
     WriteMask |= static_cast<unsigned>(Write) << Count;
-    Span.Offsets[Count++] = A->Offset;
+    Span.Offsets[Count++] = Offset;
     return true;
   };
 
@@ -131,9 +178,8 @@ void BeginFlatSpan(LoweringContext& Context, IR::Ref First) {
       continue;
     }
     if (Op->Op == IR::OP_STOREMEM || Op->Op == IR::OP_STOREMEMTSO) {
-      if (Op->Size != IR::OpSize::i32Bit ||
-          !(Op->Op == IR::OP_STOREMEM ? AddField(IR.GetOp<IR::IROp_StoreMem>(Node), true)
-                                      : AddField(IR.GetOp<IR::IROp_StoreMemTSO>(Node), true))) {
+      if (!(Op->Op == IR::OP_STOREMEM ? AddField(IR.GetOp<IR::IROp_StoreMem>(Node), true, Op->Size)
+                                      : AddField(IR.GetOp<IR::IROp_StoreMemTSO>(Node), true, Op->Size))) {
         break;
       }
       continue;
@@ -143,21 +189,15 @@ void BeginFlatSpan(LoweringContext& Context, IR::Ref First) {
       break;
     }
     if (Op->Op == IR::OP_WASMLOADMEM || Op->Op == IR::OP_WASMLOADMEMTSO) {
-      if (Op->Size != IR::OpSize::i32Bit ||
-          !(Op->Op == IR::OP_WASMLOADMEM ? AddField(IR.GetOp<IR::IROp_WasmLoadMem>(Node), false)
-                                         : AddField(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node), false))) {
+      if (!(Op->Op == IR::OP_WASMLOADMEM ? AddField(IR.GetOp<IR::IROp_WasmLoadMem>(Node), false, Op->Size)
+                                         : AddField(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node), false, Op->Size))) {
         break;
       }
     } else if (Op->Op == IR::OP_ADD && Op->Size == IR::OpSize::i32Bit) {
-      const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
-      const auto* Base = Add->Src1.IsImmediate() ? Binding(IR::PhysicalRegister {Add->Src1}) : nullptr;
-      if (Base && Base->Base >= 0) {
-        if (const auto Delta = ReadSpanDisplacement(IR, Add->Src2)) {
-          *Dest = {Base->Base, Base->Offset + *Delta};
-          continue;
-        }
+      if (Derive(Node, *Dest)) {
+        continue;
       }
-    } else if (Op->Op != IR::OP_CONSTANT && Op->Op != IR::OP_MUL && Op->Op != IR::OP_ROR &&
+    } else if (Op->Op != IR::OP_STOREREGISTER && Op->Op != IR::OP_CONSTANT && Op->Op != IR::OP_MUL && Op->Op != IR::OP_ROR &&
                Op->Op != IR::OP_SUB && Op->Op != IR::OP_XOR && Op->Op != IR::OP_AND && Op->Op != IR::OP_OR) {
       break;
     }

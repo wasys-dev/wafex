@@ -496,7 +496,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Class == IR::RegClass::GPR && Destination && (IROp->Op == IR::OP_WASMLOADMEM || IROp->Op == IR::OP_WASMLOADMEMTSO)) {
     if (GuestAddressSize == IR::OpSize::i64Bit) {
       BeginReadSpan(*this, CodeNode, Addr);
-    } else if (IROp->Size == IR::OpSize::i32Bit && IR::PhysicalRegister {Addr}.AsRegClass() == IR::RegClass::GPRFixed) {
+    } else if (IROp->Size == IR::OpSize::i8Bit || IROp->Size == IR::OpSize::i16Bit || IROp->Size == IR::OpSize::i32Bit) {
       BeginFlatSpan(*this, CodeNode);
     }
   }
@@ -565,7 +565,7 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   Require(Class == IR::RegClass::GPR, "Wasm64 only lowers scalar GPR memory stores");
   const bool InSpan = Span.Next < Span.Count;
   if (InSpan) {
-    Require(Span.NextIsStore() && IROp->Size == IR::OpSize::i32Bit, "Wasm64 Flat32 span lost its dword store");
+    Require(Span.NextIsStore(), "Wasm64 Flat32 span lost its scalar store");
     Function.LocalGet(WasmMemFastPtrLocal);
     Function.I64Eqz();
     Function.If();
@@ -577,7 +577,13 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     Function.Else();
     Function.LocalGet(WasmMemFastValLocal);
     EmitValue(Function, IR, Value, GuestEntry);
-    Require(Function.I64Store32(Span.Offsets[Span.Next++], 0), "Wasm64 Flat32 span store32");
+    const uint32_t Displacement = Span.Offsets[Span.Next++];
+    switch (IROp->Size) {
+    case IR::OpSize::i8Bit: Require(Function.I64Store8(Displacement, 0), "Wasm64 Flat32 span store8"); break;
+    case IR::OpSize::i16Bit: Require(Function.I64Store16(Displacement, 0), "Wasm64 Flat32 span store16"); break;
+    case IR::OpSize::i32Bit: Require(Function.I64Store32(Displacement, 0), "Wasm64 Flat32 span store32"); break;
+    default: ERROR_AND_DIE_FMT("Wasm64 Flat32 span has unsupported store size");
+    }
     Function.End();
   }
   return;

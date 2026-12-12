@@ -86,6 +86,41 @@ _start:
   check $44,dst+12
   check $0xabbacafe,dst
 
+  # Interleaved byte and word accesses. Aliasing must preserve instruction
+  # order, and narrow stores must leave the byte following the range alone.
+  movl $40,stage
+  movl $0xd3e2f180,src
+  movl $0x97a6b5c4,src+4
+  mov $src,%ecx
+  mov $src+1,%edx
+  call mixed
+  check $0xb5e2,%eax
+  check $0xe2808080,src
+  check $0x97b5e2e2,src+4
+
+  # The final word ends exactly at a page boundary, then straddles it.
+  # Only the second invocation may fault, at its last load.
+  movl $41,stage
+  movl $0x43322110,src+4090
+  movl $0x87766554,src+4094
+  movl $0xfedcba98,dst+4
+  protect src+4096,0
+  mov $src+4090,%ecx
+  mov $dst,%edx
+  call mixed
+  check $2,seen
+  check $0x6554,%eax
+  check $0x43322110,dst
+  check $0xfedc6554,dst+4
+  movl $42,stage
+  mov $src+4091,%ecx
+  mov $dst,%edx
+  call mixed
+  check $3,seen
+  check $0x7665,%eax
+  check $0x10203040,dst
+  check $0xfedc7665,dst+4
+
   mov $4,%eax
   mov $1,%ebx
   mov $message,%ecx
@@ -116,6 +151,18 @@ changed:
   add %edi,%ecx
   mov (%ecx),%eax
   ret
+.p2align 4
+mixed:
+  movzbl (%ecx),%eax
+  movb %al,(%edx)
+  movzwl 1(%ecx),%eax
+  movw %ax,1(%edx)
+  movzbl 3(%ecx),%eax
+  movb %al,3(%edx)
+mixed_last:
+  movzwl 4(%ecx),%eax
+  movw %ax,4(%edx)
+  ret
 handler:
   mov 8(%esp),%edi
   mov 12(%esp),%esi
@@ -138,6 +185,8 @@ handler:
   protect dst+4096,3
   ret
 read_fault:
+  cmpl $3,seen
+  je mixed_fault
   check $2,seen
   check $src+4096,12(%edi)
   check $third_load,UC_EIP(%esi)
@@ -149,6 +198,18 @@ read_fault:
   check $0x76543210,dst+8
   # Resumption must not replay stores that already retired.
   movl $0xabbacafe,dst
+  protect src+4096,3
+  ret
+mixed_fault:
+  check $43,stage
+  check $src+4096,12(%edi)
+  check $mixed_last,UC_EIP(%esi)
+  check $0x54,UC_EAX(%esi)
+  check $src+4091,UC_ECX(%esi)
+  check $0x54433221,dst
+  check $0xfedc6554,dst+4
+  # The resumed load must not replay the already committed stores.
+  movl $0x10203040,dst
   protect src+4096,3
   ret
 restore:
