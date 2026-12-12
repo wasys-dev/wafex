@@ -723,6 +723,8 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
   std::int64_t LastSpan {};
   const FEXCore::CPU::WasmGuestFileSource* LinkedExecutable = nullptr;
   constexpr std::uint64_t SmallShmRefreshThreshold = 65536;
+  constexpr std::size_t LargeReadBufferBytes = 512 * 1024;
+  bool AllowBatch = !SmallOrUnlinkedOnly && EffectiveVfsSeq != 0;
   for (std::size_t Index = 0; Index < Mappings.size(); ++Index) {
     const auto& Mapping = Mappings[Index];
     const bool IsExecutable = (Mapping.Protection & FEXCore::CPU::WasmGuestAddressSpace::Execute) != 0;
@@ -832,24 +834,57 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       continue;
     }
 
-    FileChunks.clear();
-    if (AddressSpace.GetSharedFileBacking().CollectFileChunks(
-          Mapping.FileSource->GetDevice(), Mapping.FileSource->GetInode(), FileChunks) != 0 ||
-        FileChunks.empty()) {
+    // A full refresh can span hundreds of host chunks of a single file.
+    // Only join consecutive file offsets on the same owned descriptor with
+    // the same dirty-query history. Guest backing addresses need not be adjacent.
+    auto Last = Index;
+    auto ReadEnd = RangeEnd;
+    if (AllowBatch && !HasDirtySpan && !IsExecutable && ReadEnd == Mapping.FileOffset + Mapping.Length) {
+      while (Last + 1 < Mappings.size() && ReadEnd - RangeStart < LargeReadBufferBytes) {
+        const auto& Next = Mappings[Last + 1];
+        if (!Next.Shared || Next.BusError || !Next.SharedFileChunk || Next.FileSource != Mapping.FileSource ||
+            (Next.Protection & FEXCore::CPU::WasmGuestAddressSpace::Execute) != 0 ||
+            Next.FileOffset != ReadEnd || !Next.Length || Next.Length > FileSize - ReadEnd ||
+            Next.Length > LargeReadBufferBytes - (ReadEnd - RangeStart) ||
+            Entries[Last + 1].LastVfsSeq != Entries[Index].LastVfsSeq) {
+          break;
+        }
+        ReadEnd += Next.Length;
+        ++Last;
+      }
+    }
+
+    const auto Collect = [&](std::uint64_t End) {
+      return AddressSpace.GetSharedFileBacking().CollectFileChunksInRange(
+               FileKey.Device, FileKey.Inode, RangeStart, End, FileChunks) == 0 && !FileChunks.empty();
+    };
+    bool Collected = Collect(ReadEnd);
+    if (Last != Index) {
+      // A partially populated cache cannot certify the entire run.
+      for (auto I = Index; Collected && I <= Last; ++I) {
+        Collected = std::find(FileChunks.begin(), FileChunks.end(), Mappings[I].SharedFileChunk) != FileChunks.end();
+      }
+      if (!Collected) {
+        AllowBatch = false;
+        Last = Index;
+        ReadEnd = RangeEnd;
+        Collected = Collect(ReadEnd);
+      }
+    }
+    if (!Collected) {
       RefreshIncomplete = true;
       continue;
     }
 
-    constexpr std::size_t LargeReadBufferBytes = 512 * 1024;
     const std::size_t DesiredBufferBytes =
-      (RangeEnd - RangeStart) > 65536 ? LargeReadBufferBytes : std::size_t {65536};
+      (ReadEnd - RangeStart) > 65536 ? LargeReadBufferBytes : std::size_t {65536};
     if (ReadBuffer.size() < DesiredBufferBytes) {
       ReadBuffer.resize(DesiredBufferBytes);
     }
     std::uint64_t Cursor = RangeStart;
     bool MappingReadComplete = true;
-    while (Cursor < RangeEnd) {
-      const std::size_t ChunkBytes = static_cast<std::size_t>(std::min<std::uint64_t>(ReadBuffer.size(), RangeEnd - Cursor));
+    while (Cursor < ReadEnd) {
+      const std::size_t ChunkBytes = static_cast<std::size_t>(std::min<std::uint64_t>(ReadBuffer.size(), ReadEnd - Cursor));
       std::size_t TotalRead = 0;
       while (TotalRead < ChunkBytes) {
         if (Cursor + TotalRead > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) {
@@ -866,21 +901,33 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
           break;
         }
       }
-      if (TotalRead > 0) {
+      if (TotalRead < ChunkBytes && Last != Index) {
+        // Nothing has been merged yet. Retry each mapping separately on
+        // truncation or a short transfer, preserving the ordinary failure path.
+        AllowBatch = false;
+        Last = Index;
+        ReadEnd = RangeEnd;
+        continue;
+      }
+      for (auto I = Index; TotalRead && I <= Last; ++I) {
+        const auto& Part = Mappings[I];
+        const auto Offset = std::max(Cursor, Part.FileOffset);
+        const auto Length = std::min(Cursor + TotalRead, Part.FileOffset + Part.Length) - Offset;
+        const auto* Bytes = ReadBuffer.data() + (Offset - Cursor);
         bool Unchanged = false;
-        if (Mapping.BackingBase) {
-          const std::uint64_t BackingOffset = Cursor - Mapping.FileOffset;
-          if (*Mapping.BackingBase <= std::numeric_limits<std::uintptr_t>::max() - BackingOffset) {
+        if (Part.BackingBase) {
+          const std::uint64_t BackingOffset = Offset - Part.FileOffset;
+          if (*Part.BackingBase <= std::numeric_limits<std::uintptr_t>::max() - BackingOffset) {
             const auto* ExistingBytes =
-              reinterpret_cast<const std::byte*>(static_cast<std::uintptr_t>(*Mapping.BackingBase + BackingOffset));
+              reinterpret_cast<const std::byte*>(static_cast<std::uintptr_t>(*Part.BackingBase + BackingOffset));
             FEXCore::CPU::WasmGuestMemoryReadGuard ReadGuard;
-            Unchanged = std::memcmp(ExistingBytes, ReadBuffer.data(), TotalRead) == 0;
+            Unchanged = std::memcmp(ExistingBytes, Bytes, Length) == 0;
           }
         }
         if (!Unchanged) {
           FEXCore::CPU::WasmGuestMemoryGuard Guard;
           AddressSpace.GetSharedFileBacking().MergeInitializedBytesPreservingDirty(
-            FileChunks, Cursor, std::span<const std::byte>(ReadBuffer.data(), TotalRead));
+            FileChunks, Offset, std::span<const std::byte>(Bytes, Length));
         }
       }
       if (TotalRead < ChunkBytes) {
@@ -894,8 +941,11 @@ void RefreshSharedFileMappings(FEXCore::Core::CpuStateFrame* Frame, bool SmallOr
       continue;
     }
     if (EffectiveVfsSeq != 0) {
-      Observed.push_back(Index);
+      for (auto I = Index; I <= Last; ++I) {
+        Observed.push_back(I);
+      }
     }
+    Index = Last;
   }
   if (AddressSpace.GetSnapshotSeq() != CurrentSnapSeq) {
     RefreshIncomplete = true;

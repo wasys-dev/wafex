@@ -96,6 +96,11 @@ public:
   int CollectFileChunks(std::uint64_t Device, std::uint64_t Inode,
                         std::vector<std::shared_ptr<WasmGuestSharedFileChunk>>& Out) noexcept;
 
+  // Retain just the host chunks intersecting the half-open file byte range.
+  // As for full-file collection, perform the lookup before starting file I/O.
+  int CollectFileChunksInRange(std::uint64_t Device, std::uint64_t Inode, std::uint64_t Begin, std::uint64_t End,
+                               std::vector<std::shared_ptr<WasmGuestSharedFileChunk>>& Out) noexcept;
+
   // Update only pages that have already been populated in the retained chunks.
   // Callers must hold WasmGuestMemoryGuard so mmap writes, truncate commits,
   // and cache updates cannot race the byte copies.

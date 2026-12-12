@@ -427,13 +427,27 @@ std::optional<WasmGuestSharedFileBacking::PageView> WasmGuestSharedFileBacking::
 int WasmGuestSharedFileBacking::CollectFileChunks(
   std::uint64_t Device, std::uint64_t Inode,
   std::vector<std::shared_ptr<WasmGuestSharedFileChunk>>& Out) noexcept {
+  return CollectFileChunksInRange(Device, Inode, 0, std::numeric_limits<std::uint64_t>::max(), Out);
+}
+
+int WasmGuestSharedFileBacking::CollectFileChunksInRange(
+  std::uint64_t Device, std::uint64_t Inode, std::uint64_t Begin, std::uint64_t End,
+  std::vector<std::shared_ptr<WasmGuestSharedFileChunk>>& Out) noexcept {
   Out.clear();
+  if (Begin >= End) {
+    return 0;
+  }
   try {
     std::lock_guard CacheLock {Mutex};
-    for (auto It = Chunks.begin(); It != Chunks.end();) {
-      if (It->first.Device != Device || It->first.Inode != Inode) {
-        ++It;
-        continue;
+    if (HostPageSize == 0) {
+      return 0;
+    }
+    // AcquirePage keys the ordered cache by device, inode and host-aligned
+    // offset. A partial first page must also be retained through the merge.
+    const auto First = Begin - Begin % HostPageSize;
+    for (auto It = Chunks.lower_bound(CacheKey {Device, Inode, First}); It != Chunks.end();) {
+      if (It->first.Device != Device || It->first.Inode != Inode || It->first.BaseFileOffset >= End) {
+        break;
       }
 
       auto Chunk = It->second.lock();

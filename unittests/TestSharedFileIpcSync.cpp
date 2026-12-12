@@ -200,6 +200,29 @@ int main() {
     PageA->Owner->MarkDirtyRange(KUserOffset, sizeof(uint32_t));
   }
 
+  // Refresh uses file offsets, including split VMAs that start inside a host
+  // chunk. Size changes still pin all live chunks in file order.
+  {
+    FEXCore::CPU::WasmGuestSharedFileBacking Cache;
+    const auto HostPage = static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE));
+    CHECK(HostPage >= 4096 && HostPage % 4096 == 0);
+    const auto First = Cache.AcquirePage(SourceA, 0, 0);
+    const auto Second = Cache.AcquirePage(SourceA, HostPage, 0);
+    const auto Third = Cache.AcquirePage(SourceA, HostPage * 2, 0);
+    CHECK(First && Second && Third);
+    std::vector<std::shared_ptr<WasmGuestSharedFileChunk>> Chunks;
+    const auto Device = SourceA->GetDevice();
+    const auto Inode = SourceA->GetInode();
+    CHECK(Cache.CollectFileChunksInRange(Device, Inode, HostPage - 1, HostPage + 1, Chunks) == 0);
+    CHECK(Chunks.size() == 2 && Chunks[0] == First->Owner && Chunks[1] == Second->Owner);
+    CHECK(Cache.CollectFileChunksInRange(Device, Inode, HostPage + 1, 2 * HostPage, Chunks) == 0);
+    CHECK(Chunks.size() == 1 && Chunks[0] == Second->Owner);
+    CHECK(Cache.CollectFileChunksInRange(Device, Inode, HostPage, HostPage, Chunks) == 0 && Chunks.empty());
+    CHECK(Cache.CollectFileChunksInRange(Device, Inode + 1, 0, HostPage, Chunks) == 0 && Chunks.empty());
+    CHECK(Cache.CollectFileChunks(Device, Inode, Chunks) == 0);
+    CHECK(Chunks.size() == 3 && Chunks[0] == First->Owner && Chunks[1] == Second->Owner && Chunks[2] == Third->Owner);
+  }
+
   // ProcA sends IPC notification over socketpair -> flushes dirty MAP_SHARED range before send.
   int SockPair[2] {-1, -1};
   CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, SockPair) == 0);
