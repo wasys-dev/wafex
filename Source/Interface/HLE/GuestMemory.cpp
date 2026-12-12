@@ -318,13 +318,17 @@ namespace {
 #if defined(ARCHITECTURE_wasm64)
     if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
       const uint32_t RequiredProtection = IsWrite ? WasmGuestAddressSpace::Write : WasmGuestAddressSpace::Read;
-      // A complete read translation proves that the whole range has passed
-      // the guest checks. CheckLocked uses an exclusive end, so preserve its
-      // wrap handling before trying the single-region shortcut.
-      const bool TranslateReadFirst = !IsWrite && Width != 0 && Width <= std::numeric_limits<uint64_t>::max() - Address;
-      const auto FirstSpan = TranslateReadFirst ? AddressSpace->TranslateReadLocked(Address, Width, Guard)
-                                                : WasmGuestAddressSpace::TranslationResult {};
-      if (!TranslateReadFirst || FirstSpan.Kind != WasmGuestAddressSpace::CheckKind::None || FirstSpan.Length != Width) {
+      // A full translation already proves the permissions for this span.
+      // Keep the range walk for incomplete accesses, exclusive stores and
+      // wraparound. No writes or dirty tracking take place during translation.
+      const bool OrdinaryStore = IsWrite && RequiresWriteTracking && !AuxiliaryWrites;
+      const bool TranslateFirst = (!IsWrite || OrdinaryStore) && Width != 0 && Width <= std::numeric_limits<uint64_t>::max() - Address;
+      WasmGuestAddressSpace::TranslationResult FirstSpan {};
+      if (TranslateFirst) {
+        FirstSpan = IsWrite ? AddressSpace->TranslateLocked(Address, Width, RequiredProtection, Guard)
+                            : AddressSpace->TranslateReadLocked(Address, Width, Guard);
+      }
+      if (!TranslateFirst || FirstSpan.Kind != WasmGuestAddressSpace::CheckKind::None || FirstSpan.Length != Width) {
         const auto Result = AddressSpace->CheckLocked(Address, Width, RequiredProtection, Guard);
         if (Result.Kind != WasmGuestAddressSpace::CheckKind::None) {
           if (Result.Kind == WasmGuestAddressSpace::CheckKind::BusError) {
@@ -345,7 +349,7 @@ namespace {
       while (TranslatedBytes < Width) {
         const uint32_t Remaining = Width - TranslatedBytes;
         WasmGuestAddressSpace::TranslationResult Translation {};
-        if (TranslatedBytes == 0 && TranslateReadFirst) {
+        if (TranslatedBytes == 0 && TranslateFirst) {
           Translation = FirstSpan;
         } else if (IsWrite && AuxiliaryWrites != nullptr) {
           Translation = AddressSpace->TranslateWriteLocked(GuestCursor, Remaining, Guard);

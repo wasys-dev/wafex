@@ -276,8 +276,10 @@ public:
   bool HasOtherFutexAliasLocked(uint64_t GuestAddress, uint64_t HostAddress, uint64_t Length,
                                 const WasmGuestMemoryGuard& Guard) const noexcept;
 
-  // Caller must first validate the complete access with CheckLocked. This
-  // returns only the contiguous backing span within the current region.
+  // Returns only the contiguous backing span within the current region.
+  // A successful full-length span proves guest permissions for a non-wrapping
+  // range under this guard. Otherwise check the entire range with CheckLocked
+  // before accessing any span. Backing bounds and write tracking still apply.
   TranslationResult TranslateLocked(uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection,
                                     const WasmGuestMemoryGuard& Guard) const noexcept;
   TranslationResult TranslateLocked(uint64_t GuestAddress, uint64_t RequestedLength, uint32_t RequiredProtection,
