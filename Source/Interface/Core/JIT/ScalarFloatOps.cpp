@@ -122,21 +122,17 @@ namespace {
 
   void EmitScalarFloatLaneValue(CodeEmitter::FunctionEmitter& Function, bool IsF32) {
     if (IsF32) {
-      Require(Function.I32x4ExtractLane(0), "Wasm64 could not extract scalar f32 operand");
-      Function.F32ReinterpretI32();
+      Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract scalar f32 operand");
     } else {
-      Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar f64 operand");
-      Function.F64ReinterpretI64();
+      Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract scalar f64 operand");
     }
   }
 
   void EmitInsertScalarFloatResult(CodeEmitter::FunctionEmitter& Function, bool IsF32) {
     if (IsF32) {
-      Function.I32ReinterpretF32();
-      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert native scalar f32 result");
+      Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert native scalar f32 result");
     } else {
-      Function.I64ReinterpretF64();
-      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert native scalar f64 result");
+      Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert native scalar f64 result");
     }
   }
 

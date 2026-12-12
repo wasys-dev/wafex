@@ -723,8 +723,8 @@ public:
     EmitSIMDOpcode(Wasm::SIMD::I64x2Splat);
   }
 
-  // Lane access consumes a v128 and returns a scalar: i32 for 8/16/32-bit
-  // lanes, i64 for 64-bit lanes. Invalid lane immediates emit nothing.
+  // Integer lanes narrower than 32 bits use i32. Floating-point lanes
+  // keep their scalar type. Invalid lane immediates emit nothing.
   bool I8x16ExtractLaneU(uint8_t Lane) {
     return EmitSIMDLaneOpcode(Wasm::SIMD::I8x16ExtractLaneU, Lane, 16);
   }
@@ -737,9 +737,14 @@ public:
   bool I64x2ExtractLane(uint8_t Lane) {
     return EmitSIMDLaneOpcode(Wasm::SIMD::I64x2ExtractLane, Lane, 2);
   }
+  bool F32x4ExtractLane(uint8_t Lane) {
+    return EmitSIMDLaneOpcode(Wasm::SIMD::F32x4ExtractLane, Lane, 4);
+  }
+  bool F64x2ExtractLane(uint8_t Lane) {
+    return EmitSIMDLaneOpcode(Wasm::SIMD::F64x2ExtractLane, Lane, 2);
+  }
 
-  // Replace consumes v128 followed by a scalar (i32 for 8/16/32-bit lanes,
-  // i64 for 64-bit lanes) and returns the updated v128.
+  // Replace consumes v128 followed by the corresponding scalar.
   bool I8x16ReplaceLane(uint8_t Lane) {
     return EmitSIMDLaneOpcode(Wasm::SIMD::I8x16ReplaceLane, Lane, 16);
   }
@@ -751,6 +756,12 @@ public:
   }
   bool I64x2ReplaceLane(uint8_t Lane) {
     return EmitSIMDLaneOpcode(Wasm::SIMD::I64x2ReplaceLane, Lane, 2);
+  }
+  bool F32x4ReplaceLane(uint8_t Lane) {
+    return EmitSIMDLaneOpcode(Wasm::SIMD::F32x4ReplaceLane, Lane, 4);
+  }
+  bool F64x2ReplaceLane(uint8_t Lane) {
+    return EmitSIMDLaneOpcode(Wasm::SIMD::F64x2ReplaceLane, Lane, 2);
   }
   void I32Add() {
     if (TryFoldZeroConst(ZeroConstKind::I32)) {
