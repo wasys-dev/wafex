@@ -100,17 +100,8 @@ bool WasmGuestSharedFileChunk::TryStorePage(std::uint64_t FileOffset, std::uint6
 
   std::lock_guard Lock {Mutex};
   auto& Page = Pages[Index];
-  if (!Page.Initialized || !Page.WritableFileSource) {
+  if (!Page.Initialized || !Page.WritableFileSource || !FileBackingDetail::StoreValue(HostAddress, Bytes)) {
     return false;
-  }
-  auto* Dest = reinterpret_cast<void*>(static_cast<std::uintptr_t>(HostAddress));
-  switch (Bytes.size()) {
-  case 1: std::memcpy(Dest, Bytes.data(), 1); break;
-  case 2: std::memcpy(Dest, Bytes.data(), 2); break;
-  case 4: std::memcpy(Dest, Bytes.data(), 4); break;
-  case 8: std::memcpy(Dest, Bytes.data(), 8); break;
-  case 16: std::memcpy(Dest, Bytes.data(), 16); break;
-  default: return false;
   }
   if (MarkPageDirtyLocked(Page, InPage, InPage + Bytes.size())) {
     DirtyChunkCount.fetch_add(1, std::memory_order_release);

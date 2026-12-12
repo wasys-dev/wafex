@@ -5,12 +5,31 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace FEXCore::CPU {
 class WasmGuestBacking;
+
+namespace FileBackingDetail {
+// Keep each supported width visible to the compiler, including unaligned
+// scalar stores. The caller has already validated the complete translation.
+inline bool StoreValue(std::uint64_t HostAddress, std::span<const std::uint8_t> Bytes) noexcept {
+  auto* Dest = reinterpret_cast<void*>(static_cast<std::uintptr_t>(HostAddress));
+  switch (Bytes.size()) {
+  case 1: std::memcpy(Dest, Bytes.data(), 1); break;
+  case 2: std::memcpy(Dest, Bytes.data(), 2); break;
+  case 4: std::memcpy(Dest, Bytes.data(), 4); break;
+  case 8: std::memcpy(Dest, Bytes.data(), 8); break;
+  case 16: std::memcpy(Dest, Bytes.data(), 16); break;
+  default: return false;
+  }
+  return true;
+}
+} // namespace FileBackingDetail
 
 // Stable reference to the file object behind a guest file mapping. Mappings
 // retain this independently of the original guest descriptor so they can
@@ -78,8 +97,9 @@ public:
     FileSizeAtLastSync = NewSize;
   }
 
-  // Callers must hold WasmGuestMemoryGuard while querying or mutating this
-  // bitmap. Ranges are byte offsets within this mapping image, not file offsets.
+  // Mutations require WasmGuestMemoryGuard. A reader may query a bit while
+  // holding WasmGuestMemoryReadGuard through the store that depends on it.
+  // Offsets are relative to this mapping image.
   void MarkCowRange(std::uint64_t ImageOffset, std::uint64_t Length) noexcept;
   [[nodiscard]] bool IsCowPage(std::uint64_t ImagePageOffset) const noexcept;
   void ClearCowRange(std::uint64_t ImageOffset, std::uint64_t Length) noexcept;

@@ -76,8 +76,8 @@ public:
     // Non-null only when HostAddress is an auxiliary byte offset rather than
     // a primary-memory pointer returned by an auxiliary-aware translation.
     const WasmGuestAuxiliaryReadBacking* AuxiliaryReadBacking {};
-    // True when a write to this span requires COW, shared-file dirty tracking,
-    // or auxiliary backing handling under WasmGuestMemoryGuard.
+    // True when a write needs file bookkeeping, code invalidation, or
+    // auxiliary backing handling. Never publish an unrestricted write entry.
     bool RequiresWriteTracking {};
   };
 
@@ -309,8 +309,8 @@ public:
   // Commit a preflighted ordinary store while the mapping is still read-locked.
   // On failure no bytes or dirty state have changed. Atomic operations and
   // code invalidation continue to use the exclusive path.
-  bool TryStoreSharedFileLocked(uint64_t Address, uint64_t HostAddress, std::span<const uint8_t> Bytes,
-                                const WasmGuestMemoryReadGuard& Guard) noexcept;
+  bool TryStoreFileLocked(uint64_t Address, uint64_t HostAddress, std::span<const uint8_t> Bytes,
+                          const WasmGuestMemoryReadGuard& Guard) noexcept;
 
   struct FastPathPageInfo {
     uint64_t HostPage {};

@@ -2124,7 +2124,8 @@ struct LastMappingCacheEntry {
   // Borrowed from the published snapshot. Use only under a memory guard
   // after FindCachedMapping has matched both address space and snapshot.
   WasmGuestSharedFileChunk* SharedChunk {};
-  uint64_t FileOffset {};
+  const WasmGuestPrivateFileState* PrivateImage {};
+  uint64_t BackingOffset {};
 };
 
 inline thread_local std::array<LastMappingCacheEntry, 2> g_LastMappingCache {};
@@ -2164,7 +2165,8 @@ void RecordCachedMapping(uint64_t Identity, uint64_t Seq, uint64_t Base, const R
   const LastMappingCacheEntry Entry {
     Identity, Seq, Base, R.End, R.HostBase, R.Protection,
     FpPerms, R.LazyUnbacked, R.BusError, static_cast<bool>(R.AuxiliaryReadBacking),
-    R.Shared && !R.PrivateFileState ? R.SharedFileChunk.get() : nullptr, R.FileOffset,
+    R.Shared ? R.SharedFileChunk.get() : nullptr, R.PrivateFileState.get(),
+    R.PrivateFileState ? R.PrivateFileImageOffset : R.FileOffset,
   };
   if (g_LastMappingCache[0].OwnerIdentity != Identity || g_LastMappingCache[0].Seq != Seq ||
       g_LastMappingCache[0].Base != Base) {
@@ -2281,25 +2283,35 @@ void WasmGuestAddressSpace::MarkPrivateFileCowLocked(uint64_t Address, uint64_t 
   }
 }
 
-bool WasmGuestAddressSpace::TryStoreSharedFileLocked(uint64_t Address, uint64_t HostAddress, std::span<const uint8_t> Bytes,
-                                                     const WasmGuestMemoryReadGuard& Guard) noexcept {
+bool WasmGuestAddressSpace::TryStoreFileLocked(uint64_t Address, uint64_t HostAddress, std::span<const uint8_t> Bytes,
+                                               const WasmGuestMemoryReadGuard& Guard) noexcept {
   if (!PermissionsEnabledLocked(Guard) || Bytes.empty() || Bytes.size() > GuestPageSize - (Address & WasmMemoryPageMask) ||
       Address > std::numeric_limits<uint64_t>::max() - Bytes.size()) {
     return false;
   }
   // The just-completed translation normally populated the region cache. Do
-  // not cache a writable host page: every store needs exact dirty bytes.
+  // not cache a writable host page. File mutations can clear COW bits
+  // without replacing a mapping, and shared stores need exact dirty bytes.
   const auto* Cached = FindCachedMapping(Identity, SnapshotSeq.load(std::memory_order_relaxed), Address, Address + Bytes.size(), true);
-  if (!Cached || !Cached->SharedChunk || Cached->BusError || Cached->LazyUnbacked ||
+  if (!Cached || (!Cached->SharedChunk && !Cached->PrivateImage) || Cached->BusError || Cached->LazyUnbacked ||
       !HasEffectiveProtection(Cached->Protection, Write) || IsTrackedCodePageLocked(Address)) {
     return false;
   }
   const auto Offset = Address - Cached->Base;
   if (HostAddress < Cached->HostBase || HostAddress - Cached->HostBase != Offset ||
-      Offset > std::numeric_limits<uint64_t>::max() - Cached->FileOffset) {
+      Offset > std::numeric_limits<uint64_t>::max() - Cached->BackingOffset) {
     return false;
   }
-  return Cached->SharedChunk->TryStorePage(Cached->FileOffset + Offset, HostAddress, Bytes, DirtySharedFileChunkCount);
+  const auto BackingOffset = Cached->BackingOffset + Offset;
+  if (Cached->PrivateImage) {
+    // Mapping and image offsets are page aligned. The first write still
+    // needs the exclusive guard to detach this page from file updates.
+    if (!Cached->PrivateImage->IsCowPage(BackingOffset)) {
+      return false;
+    }
+    return FileBackingDetail::StoreValue(HostAddress, Bytes);
+  }
+  return Cached->SharedChunk->TryStorePage(BackingOffset, HostAddress, Bytes, DirtySharedFileChunkCount);
 }
 
 void WasmGuestAddressSpace::MarkSharedFileWriteLocked(uint64_t Address, uint64_t Length,

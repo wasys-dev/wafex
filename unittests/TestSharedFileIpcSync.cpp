@@ -749,8 +749,8 @@ int main() {
       const auto Span = Space.TranslateWriteLocked(Address, 2, Guard);
       CHECK(Span.Kind == WasmGuestAddressSpace::CheckKind::None && Span.RequiresWriteTracking);
       const std::array<uint8_t, 2> Bytes {Value, 0x45};
-      CHECK(!Space.TryStoreSharedFileLocked(Address, Span.HostAddress + 1, Bytes, Guard));
-      return Space.TryStoreSharedFileLocked(Address, Span.HostAddress, Bytes, Guard);
+      CHECK(!Space.TryStoreFileLocked(Address, Span.HostAddress + 1, Bytes, Guard));
+      return Space.TryStoreFileLocked(Address, Span.HostAddress, Bytes, Guard);
     };
     CHECK(!Store(4095, 0xab));
     CHECK(!Space.HasDirtySharedFileChunksFast());
@@ -794,6 +794,48 @@ int main() {
     CHECK(Space.MarkCodePagesAndCheckGeneration({&ExecMap.Base, 1}, Space.GetCodeWriteGeneration()));
     CHECK(!Store(63, 0x56));
     CHECK(!Page->Owner->HasDirtyPages());
+
+    // Replace the same guest address with a slice of a private image.
+    // A COW reset can occur without a new mapping or a new cache entry.
+    auto Private = WasmGuestBacking::Allocate(4096);
+    auto Image = WasmGuestPrivateFileState::Create(8192, 4096);
+    CHECK(Private && Image);
+    WasmGuestAddressSpace::Mapping Slice {
+      .Base = GuestBase,
+      .Length = 4096,
+      .Protection = WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write,
+      .BackingBase = Private->HostBase(),
+      .BackingOwner = Private,
+      .FileSource = Info->FileSource,
+      .PrivateFileState = Image,
+      .PrivateFileImageOffset = 4096,
+    };
+    WasmGuestAddressSpace::PreparedMappings Single;
+    CHECK(Space.PrepareMappings({&Slice, 1}, Single) == 0);
+    CHECK(Space.PublishMappings(std::move(Single)) == 0);
+    auto TryPrivate = [&](uint8_t Value) {
+      WasmGuestMemoryReadGuard Guard;
+      const auto Span = Space.TranslateWriteLocked(Slice.Base, 1, Guard);
+      CHECK(Span.Kind == WasmGuestAddressSpace::CheckKind::None && Span.RequiresWriteTracking);
+      return Space.TryStoreFileLocked(Slice.Base, Span.HostAddress, {&Value, 1}, Guard);
+    };
+    {
+      WasmGuestMemoryGuard Guard;
+      Image->MarkCowRange(0, 1);
+    }
+    CHECK(!TryPrivate(0x22));
+    {
+      WasmGuestMemoryGuard Guard;
+      Space.MarkPrivateFileCowLocked(Slice.Base, 1, Guard);
+    }
+    CHECK(TryPrivate(0x33));
+    {
+      WasmGuestMemoryGuard Guard;
+      Image->ClearCowRange(4096, 1);
+    }
+    CHECK(!TryPrivate(0x44));
+    CHECK(*reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(Private->HostBase())) == 0x33);
+    CHECK(!Space.HasDirtySharedFileChunksFast());
   }
 
   return 0;
