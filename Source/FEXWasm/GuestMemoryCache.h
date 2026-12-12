@@ -795,9 +795,10 @@ struct WasmMemoryPageCache {
   WasmMemoryPageCache(WasmMemoryPageCache&&) = delete;
   WasmMemoryPageCache& operator=(WasmMemoryPageCache&&) = delete;
 
+  static constexpr unsigned MixShift = 14;
   static constexpr size_t Index(uint64_t GuestPage) noexcept {
     const uint64_t PageNum = GuestPage >> WasmMemoryPageShift;
-    return static_cast<size_t>((PageNum ^ (PageNum >> 14)) & (WasmMemoryPageCacheSize - 1));
+    return static_cast<size_t>((PageNum ^ (PageNum >> MixShift)) & (WasmMemoryPageCacheSize - 1));
   }
 
   void Clear() noexcept {

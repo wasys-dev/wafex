@@ -3,6 +3,7 @@
 #include "FEXWasm/SoftFloatUnary.h"
 #include "SingleStepOps.h"
 #include "VectorState.h"
+#include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestMemoryCache.h"
 #include "FEXWasm/TailCache.h"
 
@@ -1811,27 +1812,90 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
   }
 
-  // 64-bit PageCache fast path (zero atomics under WasmGuestMemoryJitReadScope).
-  auto EmitComputeMixedEntryPtr = [](CodeEmitter::FunctionEmitter& Fn, uint32_t AddrLocal, uint32_t CacheOrEntryLocal,
-                                     uint32_t TempLocal) {
-    // PageNum = Addr >> 12; Index = (PageNum ^ (PageNum >> 14)) & (WasmMemoryPageCacheSize - 1)
-    Fn.LocalGet(CacheOrEntryLocal);
-    Fn.I64Const(static_cast<int64_t>(offsetof(WasmMemoryPageCache, Entries)));
-    Fn.I64Add();
-    Fn.LocalGet(AddrLocal);
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageShift));
+  // The 64-bit helpers take the address first and the frame last, followed
+  // by three i64 locals. Leave the host address on the stack on a hit and
+  // preserve the original operands for the existing miss path.
+  auto EmitPageCacheAddress = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t Frame) {
+    constexpr uint32_t Addr = 0;
+    const uint32_t CacheOrEntry = Frame + 1;
+    const uint32_t SeqPtr = Frame + 2;
+    const uint32_t Seq = Frame + 3;
+    Fn.LocalGet(Frame);
+    Require(Fn.I64Load(PageCachePtrOffset), "Wasm64 FastMem could not load the page cache");
+    Fn.LocalTee(CacheOrEntry);
+    Fn.I64Eqz();
+    BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on missing cache");
+    Fn.LocalGet(Frame);
+    Require(Fn.I64Load(SeqPtrOffset), "Wasm64 FastMem could not load the sequence pointer");
+    Fn.LocalTee(SeqPtr);
+    Fn.I64Eqz();
+    BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on missing sequence pointer");
+    Fn.LocalGet(Addr);
+    Fn.I64Const(WasmMemoryPageSize);
+    Fn.I64LtU();
+    BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on null page");
+
+    Fn.LocalGet(SeqPtr);
+    Require(Fn.I64Load(0), "Wasm64 FastMem could not load the mapping sequence");
+    Fn.LocalTee(Seq);
+    Fn.LocalGet(CacheOrEntry);
+    Require(Fn.I64Load(offsetof(WasmMemoryPageCache, LocalEpoch)), "Wasm64 FastMem could not load LocalEpoch");
+    Fn.I64Ne();
+    BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on epoch mismatch");
+
+    // WasmMemoryPageCache::Index, scaled by 8 before multiplying by 3.
+    // Both shifts depend only on Addr. Fold the table base into memarg offsets.
+    constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+    constexpr uint32_t Scale = 3;
+    constexpr uint32_t Unit = 1u << Scale;
+    static_assert(sizeof(WasmMemoryPageCacheEntry) % Unit == 0);
+    Fn.LocalGet(CacheOrEntry);
+    Fn.LocalGet(Addr);
+    Fn.I64Const(WasmMemoryPageShift - Scale);
     Fn.I64ShrU();
-    Fn.LocalTee(TempLocal);
-    Fn.LocalGet(TempLocal);
-    Fn.I64Const(14);
+    Fn.LocalGet(Addr);
+    Fn.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
     Fn.I64ShrU();
     Fn.I64Xor();
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageCacheSize - 1));
+    Fn.I64Const((WasmMemoryPageCacheSize - 1) * Unit);
     Fn.I64And();
-    Fn.I64Const(static_cast<int64_t>(sizeof(WasmMemoryPageCacheEntry)));
+    Fn.I64Const(sizeof(WasmMemoryPageCacheEntry) / Unit);
     Fn.I64Mul();
     Fn.I64Add();
-    Fn.LocalTee(CacheOrEntryLocal);
+    Fn.LocalTee(CacheOrEntry);
+
+    // Wasm loads are little-endian. Check the entry epoch and the one
+    // required permission with a single load under the JIT read scope.
+    static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) == offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
+    const uint32_t RequiredPerm = IsLoad ? WasmGuestAddressSpace::Read : WasmGuestAddressSpace::Write;
+    constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
+    Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)), "Wasm64 FastMem could not load permission and epoch");
+    Fn.I64Const(std::bit_cast<int64_t>(EpochMask | RequiredPerm));
+    Fn.I64And();
+    Fn.LocalGet(Seq);
+    Fn.I64Const(32);
+    Fn.I64Shl();
+    Fn.I64Const(RequiredPerm);
+    Fn.I64Or();
+    Fn.I64Ne();
+    BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on permission or epoch mismatch");
+
+    // The tag is page-aligned. One unsigned distance check rejects a
+    // different page, a straddling access and wraparound at the last page.
+    Fn.LocalGet(Addr);
+    Fn.LocalGet(CacheOrEntry);
+    Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage)), "Wasm64 FastMem could not load GuestPage");
+    Fn.I64Sub();
+    Fn.I64Const(WasmMemoryPageSize - Width);
+    Fn.I64GtU();
+    BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on page or width mismatch");
+
+    Fn.LocalGet(CacheOrEntry);
+    Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostPage)), "Wasm64 FastMem could not load HostPage");
+    Fn.LocalGet(Addr);
+    Fn.I64Const(WasmMemoryPageMask);
+    Fn.I64And();
+    Fn.I64Add();
   };
 
   if (IsLoad) {
@@ -1844,85 +1908,8 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
     constexpr uint32_t Addr = 0;
     constexpr uint32_t Frame = 1;
-    constexpr uint32_t CacheOrEntry = 2;
-    constexpr uint32_t SeqPtrOrTemp = 3;
-    constexpr uint32_t Seq1 = 4;
-
     Require(Fn.Block(), "Wasm64 FastMem load could not open miss block");
-
-    Fn.LocalGet(Frame);
-    Require(Fn.I64Load(PageCachePtrOffset), "Wasm64 FastMem load could not load PageCache pointer");
-    Fn.LocalTee(CacheOrEntry);
-    Fn.I64Eqz();
-    Fn.I32Eqz();
-
-    Fn.LocalGet(Frame);
-    Require(Fn.I64Load(SeqPtrOffset), "Wasm64 FastMem load could not load Seq pointer");
-    Fn.LocalTee(SeqPtrOrTemp);
-    Fn.I64Eqz();
-    Fn.I32Eqz();
-    Fn.I32And();
-
-    Fn.LocalGet(Addr);
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
-    Fn.I64GeU();
-    Fn.I32And();
-
-    if (Width > 1) {
-      Fn.LocalGet(Addr);
-      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-      Fn.I64And();
-      Fn.I64Const(static_cast<int64_t>(Width));
-      Fn.I64Add();
-      Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
-      Fn.I64LeU();
-      Fn.I32And();
-    }
-
-    Fn.I32Eqz();
-    BranchIfMiss(Fn, 0, "Wasm64 FastMem load could not branch on precondition miss");
-
-    // Non-atomic load of GlobalGuestMemorySeq (stable while JIT read scope is held).
-    Fn.LocalGet(SeqPtrOrTemp);
-    Require(Fn.I64Load(0), "Wasm64 FastMem load could not load seq1");
-    Fn.LocalTee(Seq1);
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I64Load(offsetof(WasmMemoryPageCache, LocalEpoch)), "Wasm64 FastMem load could not load LocalEpoch");
-    Fn.I64Ne();
-    BranchIfMiss(Fn, 0, "Wasm64 FastMem load could not branch on seq1/epoch mismatch");
-
-    EmitComputeMixedEntryPtr(Fn, Addr, CacheOrEntry, SeqPtrOrTemp);
-
-    Require(Fn.I32Load(offsetof(WasmMemoryPageCacheEntry, EntryEpoch)), "Wasm64 FastMem load could not load EntryEpoch");
-    Fn.LocalGet(Seq1);
-    Fn.I32WrapI64();
-    Fn.I32Eq();
-
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I64Load(offsetof(WasmMemoryPageCacheEntry, GuestPage)), "Wasm64 FastMem load could not load GuestPage");
-    Fn.LocalGet(Addr);
-    Fn.I64Const(~static_cast<int64_t>(WasmMemoryPageMask));
-    Fn.I64And();
-    Fn.I64Eq();
-    Fn.I32And();
-
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I32Load(offsetof(WasmMemoryPageCacheEntry, Perms)), "Wasm64 FastMem load could not load Perms");
-    Fn.I32Const(1);
-    Fn.I32And();
-    Fn.I32Eqz();
-    Fn.I32Eqz();
-    Fn.I32And();
-
-    Fn.I32Eqz();
-    BranchIfMiss(Fn, 0, "Wasm64 FastMem load could not branch on entry miss");
-
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I64Load(offsetof(WasmMemoryPageCacheEntry, HostPage)), "Wasm64 FastMem load could not load HostPage");
-    Fn.LocalGet(Addr);
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-    Fn.I64And();
-    Fn.I64Add();
+    EmitPageCacheAddress(Fn, Frame);
     switch (Width) {
     case 1: Require(Fn.I64Load8U(0, 0), "Wasm64 FastMem load8"); break;
     case 2: Require(Fn.I64Load16U(0, 0), "Wasm64 FastMem load16"); break;
@@ -1955,84 +1942,8 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   constexpr uint32_t Addr = 0;
   constexpr uint32_t Val = 1;
   constexpr uint32_t Frame = 2;
-  constexpr uint32_t CacheOrEntry = 3;
-  constexpr uint32_t SeqPtrOrTemp = 4;
-  constexpr uint32_t Seq1 = 5;
-
   Require(Fn.Block(), "Wasm64 FastMem store could not open miss block");
-
-  Fn.LocalGet(Frame);
-  Require(Fn.I64Load(PageCachePtrOffset), "Wasm64 FastMem store could not load PageCache pointer");
-  Fn.LocalTee(CacheOrEntry);
-  Fn.I64Eqz();
-  Fn.I32Eqz();
-
-  Fn.LocalGet(Frame);
-  Require(Fn.I64Load(SeqPtrOffset), "Wasm64 FastMem store could not load Seq pointer");
-  Fn.LocalTee(SeqPtrOrTemp);
-  Fn.I64Eqz();
-  Fn.I32Eqz();
-  Fn.I32And();
-
-  Fn.LocalGet(Addr);
-  Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
-  Fn.I64GeU();
-  Fn.I32And();
-
-  if (Width > 1) {
-    Fn.LocalGet(Addr);
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-    Fn.I64And();
-    Fn.I64Const(static_cast<int64_t>(Width));
-    Fn.I64Add();
-    Fn.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
-    Fn.I64LeU();
-    Fn.I32And();
-  }
-
-  Fn.I32Eqz();
-  BranchIfMiss(Fn, 0, "Wasm64 FastMem store could not branch on precondition miss");
-
-  Fn.LocalGet(SeqPtrOrTemp);
-  Require(Fn.I64Load(0), "Wasm64 FastMem store could not load seq1");
-  Fn.LocalTee(Seq1);
-  Fn.LocalGet(CacheOrEntry);
-  Require(Fn.I64Load(offsetof(WasmMemoryPageCache, LocalEpoch)), "Wasm64 FastMem store could not load LocalEpoch");
-  Fn.I64Ne();
-  BranchIfMiss(Fn, 0, "Wasm64 FastMem store could not branch on seq1/epoch miss");
-
-  EmitComputeMixedEntryPtr(Fn, Addr, CacheOrEntry, SeqPtrOrTemp);
-
-  Require(Fn.I32Load(offsetof(WasmMemoryPageCacheEntry, EntryEpoch)), "Wasm64 FastMem store could not load EntryEpoch");
-  Fn.LocalGet(Seq1);
-  Fn.I32WrapI64();
-  Fn.I32Eq();
-
-  Fn.LocalGet(CacheOrEntry);
-  Require(Fn.I64Load(offsetof(WasmMemoryPageCacheEntry, GuestPage)), "Wasm64 FastMem store could not load GuestPage");
-  Fn.LocalGet(Addr);
-  Fn.I64Const(~static_cast<int64_t>(WasmMemoryPageMask));
-  Fn.I64And();
-  Fn.I64Eq();
-  Fn.I32And();
-
-  Fn.LocalGet(CacheOrEntry);
-  Require(Fn.I32Load(offsetof(WasmMemoryPageCacheEntry, Perms)), "Wasm64 FastMem store could not load Perms");
-  Fn.I32Const(2); // Write
-  Fn.I32And();
-  Fn.I32Eqz();
-  Fn.I32Eqz();
-  Fn.I32And();
-
-  Fn.I32Eqz();
-  BranchIfMiss(Fn, 0, "Wasm64 FastMem store could not branch on entry miss");
-
-  Fn.LocalGet(CacheOrEntry);
-  Require(Fn.I64Load(offsetof(WasmMemoryPageCacheEntry, HostPage)), "Wasm64 FastMem store could not load HostPage");
-  Fn.LocalGet(Addr);
-  Fn.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-  Fn.I64And();
-  Fn.I64Add();
+  EmitPageCacheAddress(Fn, Frame);
   Fn.LocalGet(Val);
   switch (Width) {
   case 1: Require(Fn.I64Store8(0, 0), "Wasm64 FastMem store8"); break;
