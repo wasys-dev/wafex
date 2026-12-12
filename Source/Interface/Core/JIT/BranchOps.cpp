@@ -364,17 +364,44 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   return;
 }
 
+namespace {
+uint32_t DepthToDispatchLoop(const LoweringContext& Context) {
+  const uint32_t ControlDepth = Context.Function.CurrentControlDepth();
+  const uint32_t DispatchLoopDepth = Context.DispatchLoopDepth;
+  Require(DispatchLoopDepth != 0 && ControlDepth >= DispatchLoopDepth, "Wasm64 IR jump requires an open dispatch loop");
+  return ControlDepth - DispatchLoopDepth;
+}
+
+std::optional<uint32_t> DirectBranchDepth(const LoweringContext& Context, uint32_t Target) {
+  if (Context.NextBlockIndex && Target >= *Context.NextBlockIndex) {
+    return Target - *Context.NextBlockIndex;
+  }
+  if (Context.LoopStartsAtEntry) {
+    Require(Target == 0, "Wasm64 unexpected interior backedge to IR block {}", Target);
+    return DepthToDispatchLoop(Context);
+  }
+  return std::nullopt;
+}
+
+void EmitBlockJump(LoweringContext& Context, uint32_t Target) {
+  if (Target == Context.NextBlockIndex) {
+    return; // The next body follows the enclosing block's end.
+  }
+  if (const auto Depth = DirectBranchDepth(Context, Target)) {
+    Require(Context.Function.Br(*Depth), "Wasm64 could not branch directly to IR block {}", Target);
+    return;
+  }
+  Context.Function.I64Const(Target);
+  Context.Function.LocalSet(WasmBlockIndexLocal);
+  Require(Context.Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not jump back to the dispatcher");
+}
+} // namespace
+
 void LoweringContext::Op_Jump(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)IROp;
   const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
-  const uint32_t TargetIndex = GetBlockIndex(Jump->TargetBlock, "jump");
-  Function.I64Const(TargetIndex);
-  Function.LocalSet(WasmBlockIndexLocal);
-  const uint32_t ControlDepth = Function.CurrentControlDepth();
-  Require(DispatchLoopDepth != 0 && ControlDepth >= DispatchLoopDepth, "Wasm64 IR jump requires an open dispatch loop");
-  Require(Function.Br(ControlDepth - DispatchLoopDepth), "Wasm64 could not branch from an IR block back to its dispatch loop");
+  EmitBlockJump(*this, GetBlockIndex(Jump->TargetBlock, "jump"));
   SawTerminator = true;
-  return;
 }
 
 void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -382,21 +409,29 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
   const uint32_t TrueTargetIndex = GetBlockIndex(Jump->TrueBlock, "conditional true branch");
   const uint32_t FalseTargetIndex = GetBlockIndex(Jump->FalseBlock, "conditional false branch");
+  const auto TrueDepth = DirectBranchDepth(*this, TrueTargetIndex);
+  const auto FalseDepth = DirectBranchDepth(*this, FalseTargetIndex);
   if (TrueTargetIndex == FalseTargetIndex) {
-    Function.I64Const(TrueTargetIndex);
-    Function.LocalSet(WasmBlockIndexLocal);
+    EmitBlockJump(*this, TrueTargetIndex);
+  } else if (TrueDepth || FalseDepth) {
+    // Prefer to leave the adjacent body on the fallthrough path. A mixed
+    // edge can still branch forward past an indexed backward transfer.
+    const bool Invert = !TrueDepth || (FalseDepth && TrueTargetIndex == NextBlockIndex);
+    EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
+    if (Invert) {
+      Function.I32Eqz();
+    }
+    Require(Function.BrIf(Invert ? *FalseDepth : *TrueDepth), "Wasm64 could not encode a direct conditional jump");
+    EmitBlockJump(*this, Invert ? TrueTargetIndex : FalseTargetIndex);
   } else {
     Function.I64Const(TrueTargetIndex);
     Function.I64Const(FalseTargetIndex);
     EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
     Function.Select();
     Function.LocalSet(WasmBlockIndexLocal);
+    Require(Function.Br(DepthToDispatchLoop(*this)), "Wasm64 could not branch from an IR conditional back to its dispatch loop");
   }
-  const uint32_t ControlDepth = Function.CurrentControlDepth();
-  Require(DispatchLoopDepth != 0 && ControlDepth >= DispatchLoopDepth, "Wasm64 IR conditional requires an open dispatch loop");
-  Require(Function.Br(ControlDepth - DispatchLoopDepth), "Wasm64 could not branch from an IR conditional back to its dispatch loop");
   SawTerminator = true;
-  return;
 }
 
 void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) {

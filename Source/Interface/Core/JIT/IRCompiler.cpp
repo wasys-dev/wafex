@@ -2826,11 +2826,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   EmitRestoreGuestRegisters(Function, RestoreRegisters);
 
+  // The initial entry and every backedge select block zero in this case.
+  // Keep the block labels for forward jumps but drop the index and switch.
+  constexpr uint32_t MaxTableBlocks = 512;
+  const bool UseBlockLabels = Blocks.size() > 1 && Blocks.size() <= MaxTableBlocks;
+  const bool LoopStartsAtEntry = UseBlockLabels && GuestEntries.size() == 1 && EntryBlockIndex == 0 &&
+                                 std::none_of(NeedsLoopBudgetCheck.begin() + 1, NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
+  const bool UseDispatchTable = UseBlockLabels && !LoopStartsAtEntry;
   if (GuestEntries.size() == 1) {
     Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
     Function.LocalSet(WasmActiveGuestRIPLocal);
-    Function.I64Const(EntryBlockIndex);
-    Function.LocalSet(WasmBlockIndexLocal);
+    if (!LoopStartsAtEntry) {
+      Function.I64Const(EntryBlockIndex);
+      Function.LocalSet(WasmBlockIndexLocal);
+    }
   } else {
     std::sort(GuestEntries.begin(), GuestEntries.end());
     Require(std::adjacent_find(GuestEntries.begin(), GuestEntries.end()) == GuestEntries.end(),
@@ -2880,11 +2889,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Function.Loop();
   const auto DispatchLoopDepth = Function.CurrentControlDepth();
 
-  // Bound structured nesting for large translations. Each table target exits
-  // to the corresponding IR body, and only the default reaches the trap.
-  constexpr uint32_t MaxTableBlocks = 512;
-  const bool UseDispatchTable = Blocks.size() > 1 && Blocks.size() <= MaxTableBlocks;
-  if (UseDispatchTable) {
+  if (LoopStartsAtEntry) {
+    for (size_t I = 1; I < Blocks.size(); ++I) {
+      Function.Block();
+    }
+  } else if (UseDispatchTable) {
+    // Each table target exits to the corresponding IR body. Only the
+    // default reaches the trap.
     Function.Block();
     fextl::vector<uint32_t> Depths;
     Depths.reserve(Blocks.size());
@@ -2900,8 +2911,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
     const auto& Block = Blocks[BlockIndex];
-    if (UseDispatchTable) {
-      Function.End();
+    if (UseBlockLabels) {
+      if (UseDispatchTable || BlockIndex != 0) {
+        Function.End();
+      }
     } else {
       Function.LocalGet(WasmBlockIndexLocal);
       Function.I64Const(BlockIndex);
@@ -2909,8 +2922,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.If();
     }
 
-    // In the table layout the next body immediately follows this one. Keep
-    // the guest RIP, dispatch budget and entry checks inside the loop.
+    // An interior self-loop in the indexed layout still needs its own loop.
+    // The direct layout already has a label for its only possible backedge.
     const auto* SelfLoopBranch = UseDispatchTable ? Block.SelfLoopBranch : nullptr;
     if (SelfLoopBranch) {
       Function.Loop();
@@ -2923,6 +2936,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SharedInvalidateExitDepth = SharedInvalidateExitDepth;
     Context.SharedTailExitDepth = SharedTailExitDepth;
     Context.DispatchLoopDepth = DispatchLoopDepth;
+    if (UseBlockLabels && !SelfLoopBranch) {
+      Context.NextBlockIndex = BlockIndex + 1;
+    }
+    Context.LoopStartsAtEntry = LoopStartsAtEntry;
     Context.GuestAddressSize = GuestAddressSize;
     Context.WritesCsIdx = WritesCsIdx;
     Context.UsedRegisters = UsedRegisters;
@@ -3431,7 +3448,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     if (SelfLoopBranch) {
       Function.End();
     }
-    if (!UseDispatchTable) {
+    if (!UseBlockLabels) {
       Function.End();
     }
   }

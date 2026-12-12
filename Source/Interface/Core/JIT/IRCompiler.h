@@ -278,6 +278,10 @@ namespace Wasm64 {
     uint32_t SharedInvalidateExitDepth = 0;
     uint32_t SharedTailExitDepth = 0;
     uint32_t DispatchLoopDepth = 0;
+    // In the nested block layout, label zero leads to the next IR body.
+    // The linear search layout has no such labels.
+    std::optional<uint32_t> NextBlockIndex {};
+    bool LoopStartsAtEntry = false;
     IR::OpSize GuestAddressSize = IR::OpSize::i64Bit;
     bool WritesCsIdx = true;
     GuestRegisterMask UsedRegisters = GuestRegisterMask::All();

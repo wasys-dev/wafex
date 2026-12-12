@@ -27,6 +27,15 @@ loop:
   jnc fail
   jnz fail
 
+  # Exercise both sides of a diamond across budget exits. The merge must
+  # see the carry from the arm taken, and RET must preserve the final ZF.
+  mov $100001, %ecx
+  xor %eax, %eax
+  call .Ldiamond
+  jnz fail
+  cmp $50001, %eax
+  jne fail
+
   mov $1, %edi
   lea message(%rip), %rsi
   mov $(message_end-message), %edx
@@ -41,6 +50,19 @@ fail:
   mov $1, %edi
   mov $60, %eax
   syscall
+
+.Ldiamond:
+  test $1, %cl
+  jnz .Lodd
+  clc
+  jmp .Lmerge
+.Lodd:
+  stc
+.Lmerge:
+  adc $0, %eax
+  sub $1, %ecx
+  jnz .Ldiamond
+  ret
 
 .section .rodata
 message:
