@@ -314,7 +314,8 @@ int main() {
     assert(IoVecSrc.find("static const long PageSize = ::sysconf(_SC_PAGESIZE);") != std::string::npos);
   }
 
-  // 18. FEXWasmGuestWrite gates pre-write fstat and IPC sync behind MayHaveSharedFileMappings(Frame).
+  // 18. Reuse a known non-regular mode. Probe unknown descriptors only when
+  // a non-empty write may need IPC synchronization.
   {
     const auto RepoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
     std::ifstream In(RepoRoot / "Source/Interface/HLE/GuestIO.cpp");
@@ -322,9 +323,13 @@ int main() {
     const std::string GuestIOSrc((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     const auto WritePos = GuestIOSrc.find("FEXWasmGuestWrite(");
     assert(WritePos != std::string::npos);
-    const auto WriteBody = GuestIOSrc.substr(WritePos, 600);
-    assert(WriteBody.find("(Count != 0 && MayHaveSharedFileMappings(Frame)) && (::fstat(static_cast<int>(FD), &St) == 0)") !=
-           std::string::npos);
+    const auto WriteEnd = GuestIOSrc.find("FEXWasmGuestPread(", WritePos);
+    assert(WriteEnd != std::string::npos);
+    const auto WriteBody = GuestIOSrc.substr(WritePos, WriteEnd - WritePos);
+    const auto Cached = WriteBody.find("if (CachedMode != 0)");
+    const auto Sync = WriteBody.find("Count != 0 && NeedsSharedWriteSyncForIpcSend(Frame) && FEX::HLE::IsGuestIpcMode");
+    const auto Probe = WriteBody.find("else if (Count != 0 && NeedsSharedWriteSyncForIpcSend(Frame) && ::fstat(Descriptor, &St) == 0)");
+    assert(Cached < Sync && Sync < Probe && Probe != std::string::npos);
     assert(WriteBody.find("HavePreStatus ? &St : nullptr") != std::string::npos);
   }
 
