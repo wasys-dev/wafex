@@ -2566,6 +2566,465 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
   }
   return Result;
 }
+
+enum FlagLiveBits : uint8_t {
+  FlagBit_NZCV = 1 << 0,
+  FlagBit_PF = 1 << 1,
+  FlagBit_AF = 1 << 2,
+  FlagBit_All = FlagBit_NZCV | FlagBit_PF | FlagBit_AF,
+};
+
+struct DeferredCondJumpTail {
+  size_t TriggerIdx {};
+  size_t CondJumpIdx {};
+  IR::Ref CondJumpNode {};
+  IR::OpSize CompareSize {};
+  IR::OrderedNodeWrapper Cmp1 {};
+  IR::OrderedNodeWrapper Cmp2 {};
+  IR::CondClass EffectiveCond {};
+  fextl::vector<size_t> SkipIndices;
+  fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> ReplayNodes;
+
+  [[nodiscard]] bool ShouldSkip(size_t Idx) const {
+    for (size_t SkipIdx : SkipIndices) {
+      if (SkipIdx == Idx) {
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+template<typename BlockVec>
+fextl::vector<uint8_t> ComputeFlagsLiveIn(const IR::IRListView& IR, const BlockVec& Blocks,
+                                          const fextl::unordered_map<uint32_t, uint32_t>& BlockIndexByNode,
+                                          const fextl::vector<int32_t>& InternalExitTarget) {
+  const size_t N = Blocks.size();
+  fextl::vector<uint8_t> Gen(N, 0);
+  fextl::vector<uint8_t> Kill(N, 0);
+  fextl::vector<uint8_t> FixedLiveOut(N, 0);
+  fextl::vector<std::pair<int32_t, int32_t>> Succs(N, {-1, -1});
+
+  auto LookupBlock = [&](IR::OrderedNodeWrapper Target) -> int32_t {
+    if (Target.IsInvalid()) {
+      return -1;
+    }
+    auto It = BlockIndexByNode.find(Target.ID().Value);
+    if (It == BlockIndexByNode.end()) {
+      return -1;
+    }
+    return static_cast<int32_t>(It->second);
+  };
+
+  for (size_t Bi = 0; Bi < N; ++Bi) {
+    fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> Ops;
+    for (auto [Node, Header] : IR.GetCode(Blocks[Bi].Node)) {
+      Ops.emplace_back(Node, Header);
+      if (Header->Op == IR::IROps::OP_JUMP || Header->Op == IR::IROps::OP_CONDJUMP ||
+          Header->Op == IR::IROps::OP_EXITFUNCTION || Header->Op == IR::IROps::OP_BREAK ||
+          Header->Op == IR::IROps::OP_CALLBACKRETURN || Header->Op == IR::IROps::OP_SYSCALL ||
+          Header->Op == IR::IROps::OP_WASMSYSCALL) {
+        break;
+      }
+    }
+    uint8_t BlockGen = 0;
+    uint8_t BlockKill = 0;
+    bool SawTerminator = false;
+    for (size_t Rev = Ops.size(); Rev-- > 0;) {
+      const auto [Node, Header] = Ops[Rev];
+      uint8_t ReadMask = 0;
+      uint8_t DefMask = 0;
+      switch (Header->Op) {
+      case IR::IROps::OP_JUMP: {
+        const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
+        int32_t Target = LookupBlock(Jump->TargetBlock);
+        Succs[Bi] = {Target, -1};
+        if (Target < 0) {
+          FixedLiveOut[Bi] = FlagBit_All;
+        }
+        SawTerminator = true;
+        break;
+      }
+      case IR::IROps::OP_CONDJUMP: {
+        const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Node);
+        int32_t T = LookupBlock(Jump->TrueBlock);
+        int32_t F = LookupBlock(Jump->FalseBlock);
+        Succs[Bi] = {T, F};
+        if (T < 0 || F < 0) {
+          FixedLiveOut[Bi] = FlagBit_All;
+        }
+        if (Jump->FromNZCV) {
+          ReadMask = FlagBit_NZCV;
+        }
+        SawTerminator = true;
+        break;
+      }
+      case IR::IROps::OP_EXITFUNCTION:
+        if (InternalExitTarget[Bi] >= 0) {
+          Succs[Bi] = {InternalExitTarget[Bi], -1};
+        } else {
+          FixedLiveOut[Bi] = FlagBit_All;
+          ReadMask = FlagBit_All;
+        }
+        SawTerminator = true;
+        break;
+      case IR::IROps::OP_BREAK:
+      case IR::IROps::OP_CALLBACKRETURN:
+      case IR::IROps::OP_SYSCALL:
+      case IR::IROps::OP_WASMSYSCALL:
+      case IR::IROps::OP_THUNK:
+        FixedLiveOut[Bi] = FlagBit_All;
+        ReadMask = FlagBit_All;
+        SawTerminator = true;
+        break;
+      case IR::IROps::OP_SUBNZCV:
+      case IR::IROps::OP_ADDNZCV:
+      case IR::IROps::OP_TESTNZ:
+      case IR::IROps::OP_SUBWITHFLAGS:
+      case IR::IROps::OP_ADDWITHFLAGS:
+      case IR::IROps::OP_STORENZCV:
+      case IR::IROps::OP_AXFLAG:
+        DefMask = FlagBit_NZCV;
+        break;
+      case IR::IROps::OP_STOREPF:
+        DefMask = FlagBit_PF;
+        break;
+      case IR::IROps::OP_STOREAF:
+        DefMask = FlagBit_AF;
+        break;
+      case IR::IROps::OP_CARRYINVERT:
+      case IR::IROps::OP_ADCNZCV:
+      case IR::IROps::OP_SBBNZCV:
+      case IR::IROps::OP_ADCWITHFLAGS:
+      case IR::IROps::OP_SBBWITHFLAGS:
+      case IR::IROps::OP_CONDSUBNZCV:
+      case IR::IROps::OP_CONDADDNZCV:
+      case IR::IROps::OP_RMIFNZCV:
+        ReadMask = FlagBit_NZCV;
+        DefMask = FlagBit_NZCV;
+        break;
+      case IR::IROps::OP_LOADNZCV:
+      case IR::IROps::OP_SELECT:
+      case IR::IROps::OP_NZCVSELECT:
+      case IR::IROps::OP_NZCVSELECTINCREMENT:
+      case IR::IROps::OP_NZCVSELECTV:
+      case IR::IROps::OP_NEG:
+      case IR::IROps::OP_ADC:
+      case IR::IROps::OP_SBB:
+      case IR::IROps::OP_ADCZERO:
+      case IR::IROps::OP_ADCZEROWITHFLAGS:
+      case IR::IROps::OP_SHIFTFLAGS:
+      case IR::IROps::OP_ROTATEFLAGS:
+        ReadMask = FlagBit_NZCV;
+        break;
+      case IR::IROps::OP_LOADPF:
+      case IR::IROps::OP_PARITY:
+        ReadMask = FlagBit_PF;
+        break;
+      case IR::IROps::OP_LOADAF:
+        ReadMask = FlagBit_AF;
+        break;
+      case IR::IROps::OP_LOADCONTEXTINDEXED:
+      case IR::IROps::OP_STORECONTEXTINDEXED:
+      case IR::IROps::OP_CONTEXTCLEAR:
+        ReadMask = FlagBit_All;
+        break;
+      case IR::IROps::OP_LOADCONTEXT: {
+        const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
+        if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size))) {
+          ReadMask = FlagBit_All;
+        }
+        break;
+      }
+      case IR::IROps::OP_LOADCONTEXTPAIR: {
+        const auto* Load = IR.GetOp<IR::IROp_LoadContextPair>(Node);
+        if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size) * 2)) {
+          ReadMask = FlagBit_All;
+        }
+        break;
+      }
+      default:
+        break;
+      }
+      if (DefMask) {
+        BlockGen = static_cast<uint8_t>(BlockGen & ~DefMask);
+        BlockKill = static_cast<uint8_t>(BlockKill | DefMask);
+      }
+      if (ReadMask) {
+        BlockGen = static_cast<uint8_t>(BlockGen | ReadMask);
+        BlockKill = static_cast<uint8_t>(BlockKill & ~ReadMask);
+      }
+    }
+    if (!SawTerminator) {
+      FixedLiveOut[Bi] = FlagBit_All;
+    }
+    Gen[Bi] = BlockGen;
+    Kill[Bi] = BlockKill;
+  }
+
+  fextl::vector<uint8_t> LiveIn(N, 0);
+  bool Changed = true;
+  while (Changed) {
+    Changed = false;
+    for (size_t Bi = N; Bi-- > 0;) {
+      uint8_t LiveOut = FixedLiveOut[Bi];
+      if (Succs[Bi].first >= 0) {
+        LiveOut = static_cast<uint8_t>(LiveOut | LiveIn[Succs[Bi].first]);
+      }
+      if (Succs[Bi].second >= 0) {
+        LiveOut = static_cast<uint8_t>(LiveOut | LiveIn[Succs[Bi].second]);
+      }
+      const uint8_t NewIn = static_cast<uint8_t>(Gen[Bi] | (LiveOut & ~Kill[Bi]));
+      if (NewIn != LiveIn[Bi]) {
+        LiveIn[Bi] = NewIn;
+        Changed = true;
+      }
+    }
+  }
+  return LiveIn;
+}
+
+std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTail(const IR::IRListView& IR, IR::Ref BlockNode) {
+  fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> Ops;
+  for (auto [CodeNode, Header] : IR.GetCode(BlockNode)) {
+    Ops.emplace_back(CodeNode, Header);
+  }
+  if (Ops.empty()) {
+    return std::nullopt;
+  }
+
+  ssize_t CondJumpIdx = -1;
+  for (size_t Idx = 0; Idx < Ops.size(); ++Idx) {
+    const auto Op = Ops[Idx].second->Op;
+    if (Op == IR::IROps::OP_CONDJUMP) {
+      CondJumpIdx = static_cast<ssize_t>(Idx);
+      break;
+    }
+    if (Op == IR::IROps::OP_JUMP || Op == IR::IROps::OP_EXITFUNCTION || Op == IR::IROps::OP_SYSCALL ||
+        Op == IR::IROps::OP_WASMSYSCALL || Op == IR::IROps::OP_BREAK || Op == IR::IROps::OP_CALLBACKRETURN) {
+      return std::nullopt;
+    }
+  }
+  if (CondJumpIdx <= 0) {
+    return std::nullopt;
+  }
+  const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Ops[CondJumpIdx].first);
+  if (!Jump->FromNZCV || Jump->TrueBlock == Jump->FalseBlock) {
+    return std::nullopt;
+  }
+
+  auto IsIgnorableMeta = [](IR::IROps Op) {
+    return Op == IR::IROps::OP_GUESTOPCODE || Op == IR::IROps::OP_INVALIDATEFLAGS || Op == IR::IROps::OP_BEGINBLOCK ||
+           Op == IR::IROps::OP_ENDBLOCK || Op == IR::IROps::OP_INLINECONSTANT ||
+           Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET;
+  };
+
+  ssize_t CompareIdx = -1;
+  ssize_t StorePFIdx = -1;
+  ssize_t StoreAFIdx = -1;
+  uint32_t CarryInvertCount = 0;
+  fextl::vector<size_t> CarryInvertIndices;
+
+  for (ssize_t Idx = CondJumpIdx - 1; Idx >= 0; --Idx) {
+    const auto Op = Ops[Idx].second->Op;
+    if (IsIgnorableMeta(Op) || Op == IR::IROps::OP_STOREREGISTER) {
+      continue;
+    }
+    if (Op == IR::IROps::OP_CARRYINVERT) {
+      ++CarryInvertCount;
+      CarryInvertIndices.push_back(static_cast<size_t>(Idx));
+      continue;
+    }
+    if (Op == IR::IROps::OP_STOREPF && StorePFIdx < 0) {
+      StorePFIdx = Idx;
+      continue;
+    }
+    if (Op == IR::IROps::OP_STOREAF && StoreAFIdx < 0) {
+      StoreAFIdx = Idx;
+      continue;
+    }
+    if (Op == IR::IROps::OP_SUBWITHFLAGS || Op == IR::IROps::OP_SUBNZCV) {
+      CompareIdx = Idx;
+      break;
+    }
+    return std::nullopt;
+  }
+  if (CompareIdx < 0) {
+    return std::nullopt;
+  }
+
+  const auto EffectiveCond = NormalizeDeferredSelfLoopCond(Jump->Cond, CarryInvertCount);
+  if (!EffectiveCond.has_value()) {
+    return std::nullopt;
+  }
+
+  const auto [CompareNode, CompareHeader] = Ops[CompareIdx];
+  if (CompareHeader->Size != IR::OpSize::i32Bit && CompareHeader->Size != IR::OpSize::i64Bit) {
+    return std::nullopt;
+  }
+  IR::OrderedNodeWrapper Cmp1 {};
+  IR::OrderedNodeWrapper Cmp2 {};
+  std::optional<IR::PhysicalRegister> CompareDest;
+  if (CompareHeader->Op == IR::IROps::OP_SUBWITHFLAGS) {
+    const IR::PhysicalRegister Dest(CompareNode);
+    if (Dest.IsInvalid() ||
+        !(Dest.AsRegClass() == IR::RegClass::GPR ||
+          (Dest.AsRegClass() == IR::RegClass::GPRFixed && Dest.Reg == GuestPFRegister))) {
+      return std::nullopt;
+    }
+    CompareDest = Dest;
+    const auto* Sub = IR.GetOp<IR::IROp_SubWithFlags>(CompareNode);
+    Cmp1 = Sub->Src1;
+    Cmp2 = Sub->Src2;
+  } else {
+    const auto* Sub = IR.GetOp<IR::IROp_SubNZCV>(CompareNode);
+    Cmp1 = Sub->Src1;
+    Cmp2 = Sub->Src2;
+  }
+  if (Cmp1.IsInvalid() || Cmp2.IsInvalid()) {
+    return std::nullopt;
+  }
+
+  if (StoreAFIdx < 0) {
+    ssize_t ScanIdx = CompareIdx - 1;
+    while (ScanIdx >= 0 && IsIgnorableMeta(Ops[ScanIdx].second->Op)) {
+      --ScanIdx;
+    }
+    if (ScanIdx >= 0 && Ops[ScanIdx].second->Op == IR::IROps::OP_STOREAF) {
+      StoreAFIdx = ScanIdx;
+    }
+  }
+  ssize_t AfHelperIdx = -1;
+  std::optional<IR::PhysicalRegister> AfHelperDest;
+  if (StoreAFIdx >= 0) {
+    const ssize_t FirstFlagIdx = (StoreAFIdx < CompareIdx) ? StoreAFIdx : CompareIdx;
+    ssize_t ScanIdx = FirstFlagIdx - 1;
+    while (ScanIdx >= 0 && IsIgnorableMeta(Ops[ScanIdx].second->Op)) {
+      --ScanIdx;
+    }
+    if (ScanIdx >= 0 &&
+        (Ops[ScanIdx].second->Op == IR::IROps::OP_XOR || Ops[ScanIdx].second->Op == IR::IROps::OP_NOT) &&
+        Ops[ScanIdx].second->Size <= IR::OpSize::i64Bit) {
+      const IR::PhysicalRegister HelperDest(Ops[ScanIdx].first);
+      const auto* StoreAF = IR.GetOp<IR::IROp_StoreAF>(Ops[StoreAFIdx].first);
+      const auto StoreAFValReg = PhysicalRegForValue(IR, StoreAF->Value);
+      if (!HelperDest.IsInvalid() &&
+          (HelperDest.AsRegClass() == IR::RegClass::GPR ||
+           (HelperDest.AsRegClass() == IR::RegClass::GPRFixed && HelperDest.Reg == GuestAFRegister)) &&
+          StoreAFValReg.has_value() && *StoreAFValReg == HelperDest) {
+        AfHelperIdx = ScanIdx;
+        AfHelperDest = HelperDest;
+      }
+    }
+  }
+
+  fextl::vector<size_t> DeferredIndices;
+  if (AfHelperIdx >= 0) {
+    DeferredIndices.push_back(static_cast<size_t>(AfHelperIdx));
+  }
+  if (StoreAFIdx >= 0) {
+    DeferredIndices.push_back(static_cast<size_t>(StoreAFIdx));
+  }
+  DeferredIndices.push_back(static_cast<size_t>(CompareIdx));
+  if (StorePFIdx >= 0) {
+    DeferredIndices.push_back(static_cast<size_t>(StorePFIdx));
+  }
+  for (auto It = CarryInvertIndices.rbegin(); It != CarryInvertIndices.rend(); ++It) {
+    DeferredIndices.push_back(*It);
+  }
+  std::sort(DeferredIndices.begin(), DeferredIndices.end());
+
+  const size_t StartIdx = DeferredIndices.front();
+  auto IsDeferredIdx = [&](size_t Idx) {
+    for (size_t DIdx : DeferredIndices) {
+      if (DIdx == Idx) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const auto Cmp1Reg = PhysicalRegForValue(IR, Cmp1);
+  const auto Cmp2Reg = PhysicalRegForValue(IR, Cmp2);
+  std::optional<IR::PhysicalRegister> StoreAFValReg;
+  if (StoreAFIdx >= 0) {
+    StoreAFValReg = PhysicalRegForValue(IR, IR.GetOp<IR::IROp_StoreAF>(Ops[StoreAFIdx].first)->Value);
+  }
+  std::optional<IR::PhysicalRegister> StorePFValReg;
+  if (StorePFIdx >= 0) {
+    StorePFValReg = PhysicalRegForValue(IR, IR.GetOp<IR::IROp_StorePF>(Ops[StorePFIdx].first)->Value);
+  }
+
+  fextl::vector<IR::PhysicalRegister> DeferredWrittenRegs;
+  if (CompareDest.has_value()) {
+    DeferredWrittenRegs.push_back(*CompareDest);
+  }
+  if (AfHelperDest.has_value()) {
+    DeferredWrittenRegs.push_back(*AfHelperDest);
+    if ((Cmp1Reg.has_value() && *Cmp1Reg == *AfHelperDest) ||
+        (Cmp2Reg.has_value() && *Cmp2Reg == *AfHelperDest)) {
+      return std::nullopt;
+    }
+    if (StorePFValReg.has_value() && *StorePFValReg == *AfHelperDest) {
+      return std::nullopt;
+    }
+  }
+
+  auto RegInList = [](const fextl::vector<IR::PhysicalRegister>& List, IR::PhysicalRegister Reg) {
+    for (const auto& Item : List) {
+      if (Item == Reg) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (size_t Idx = StartIdx; Idx < static_cast<size_t>(CondJumpIdx); ++Idx) {
+    if (IsDeferredIdx(Idx)) {
+      continue;
+    }
+    const auto [Node, Header] = Ops[Idx];
+    if (IsIgnorableMeta(Header->Op)) {
+      continue;
+    }
+    if (Header->Op != IR::IROps::OP_STOREREGISTER) {
+      return std::nullopt;
+    }
+    const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(Node);
+    const auto SrcReg = PhysicalRegForValue(IR, Store->Value);
+    const IR::PhysicalRegister DstReg(Node);
+    if (SrcReg.has_value() && RegInList(DeferredWrittenRegs, *SrcReg)) {
+      return std::nullopt;
+    }
+    if (RegInList(DeferredWrittenRegs, DstReg)) {
+      return std::nullopt;
+    }
+    if (Idx < static_cast<size_t>(CompareIdx) &&
+        ((Cmp1Reg.has_value() && *Cmp1Reg == DstReg) || (Cmp2Reg.has_value() && *Cmp2Reg == DstReg))) {
+      return std::nullopt;
+    }
+    if (StoreAFIdx >= 0 && Idx < static_cast<size_t>(StoreAFIdx) && StoreAFValReg.has_value() && *StoreAFValReg == DstReg) {
+      return std::nullopt;
+    }
+    if (StorePFIdx >= 0 && Idx < static_cast<size_t>(StorePFIdx) && StorePFValReg.has_value() && *StorePFValReg == DstReg) {
+      return std::nullopt;
+    }
+  }
+
+  DeferredCondJumpTail Result;
+  Result.TriggerIdx = static_cast<size_t>(CompareIdx);
+  Result.CondJumpIdx = static_cast<size_t>(CondJumpIdx);
+  Result.CondJumpNode = Ops[CondJumpIdx].first;
+  Result.CompareSize = CompareHeader->Size;
+  Result.Cmp1 = Cmp1;
+  Result.Cmp2 = Cmp2;
+  Result.EffectiveCond = *EffectiveCond;
+  Result.SkipIndices = std::move(DeferredIndices);
+  for (size_t Idx : Result.SkipIndices) {
+    Result.ReplayNodes.push_back(Ops[Idx]);
+  }
+  return Result;
+}
 } // namespace FEXCore::CPU::Wasm64
 
 namespace FEXCore::CPU {
@@ -2995,10 +3454,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool EntryBlockHasStackPageOp = false;
   constexpr uint32_t Flags8Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[8]);
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
+  fextl::vector<std::optional<uint32_t>> UncondSucc(Blocks.size());
   fextl::vector<std::optional<uint64_t>> ExitConstRIPs;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
     ConstTracker.Reset();
+    bool HasComplexExitOrString = false;
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       if (!IsNonMemoryOp(IROp->Op)) {
         HasPotentialGuestMem = true;
@@ -3083,14 +3544,26 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                  IROp->Op == IR::IROps::OP_THUNK) {
         WritesSystemFlags = true;
       }
+      if (IROp->Op == IR::IROps::OP_SYSCALL || IROp->Op == IR::IROps::OP_WASMSYSCALL ||
+          IROp->Op == IR::IROps::OP_THUNK || IROp->Op == IR::IROps::OP_MEMCPY ||
+          IROp->Op == IR::IROps::OP_MEMSET || IROp->Op == IR::IROps::OP_WASMREPMEMCPY32 ||
+          IROp->Op == IR::IROps::OP_WASMREPMEMSET32 || IROp->Op == IR::IROps::OP_BREAK ||
+          IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+        HasComplexExitOrString = true;
+      }
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
         const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
         uint64_t ConstRIP = 0;
         if (ConstTracker.Resolve(Exit->NewRIP, ConstRIP)) {
           ExitConstRIPs.push_back(ConstRIP);
           for (const auto& Target : EntryPointTargets) {
-            if (Target.GuestRIP == ConstRIP && Target.BlockIndex <= BlockIdx) {
-              NeedsLoopBudgetCheck[Target.BlockIndex] = true;
+            if (Target.GuestRIP == ConstRIP) {
+              if (Target.BlockIndex <= BlockIdx) {
+                NeedsLoopBudgetCheck[Target.BlockIndex] = true;
+              }
+              if (!HasComplexExitOrString && !CheckTF && !WritesCsIdx && Target.BlockIndex != BlockIdx) {
+                UncondSucc[BlockIdx] = Target.BlockIndex;
+              }
               break;
             }
           }
@@ -3107,8 +3580,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       } else if (IROp->Op == IR::IROps::OP_JUMP) {
         const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
-        if (auto It = BlockIndexByNode.find(Jump->TargetBlock.ID().Value); It != BlockIndexByNode.end() && It->second <= BlockIdx) {
-          NeedsLoopBudgetCheck[It->second] = true;
+        if (auto It = BlockIndexByNode.find(Jump->TargetBlock.ID().Value); It != BlockIndexByNode.end()) {
+          if (It->second <= BlockIdx) {
+            NeedsLoopBudgetCheck[It->second] = true;
+          }
+          if (!HasComplexExitOrString && It->second != BlockIdx) {
+            UncondSucc[BlockIdx] = It->second;
+          }
         }
       } else if (IROp->Op == IR::IROps::OP_CONDJUMP) {
         const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
@@ -3352,6 +3830,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       default: break;
       }
       ConstTracker.Observe(CodeNode, IROp);
+      if (IROp->Op == IR::IROps::OP_JUMP || IROp->Op == IR::IROps::OP_CONDJUMP ||
+          IROp->Op == IR::IROps::OP_EXITFUNCTION || IROp->Op == IR::IROps::OP_SYSCALL ||
+          IROp->Op == IR::IROps::OP_WASMSYSCALL || IROp->Op == IR::IROps::OP_BREAK ||
+          IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+        break;
+      }
 
       if (IROp->Op == IR::IROps::OP_WASMSHA256RNDS2 && !SHA256LocalBase) {
         // Allocate only for functions that use SHA. Spill slots keep their own indices.
@@ -3386,7 +3870,33 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
   }
+  if (EntryPointTargets.size() <= 4) {
+    for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+      if (Bi == EntryBlockIndex || !NeedsLoopBudgetCheck[Bi] || !UncondSucc[Bi].has_value()) {
+        continue;
+      }
+      uint32_t Cur = *UncondSucc[Bi];
+      bool ReachesKeptCheck = false;
+      for (uint32_t Steps = 0; Steps < Blocks.size(); ++Steps) {
+        if (Cur == Bi) {
+          break;
+        }
+        if (NeedsLoopBudgetCheck[Cur]) {
+          ReachesKeptCheck = true;
+          break;
+        }
+        if (!UncondSucc[Cur].has_value()) {
+          break;
+        }
+        Cur = *UncondSucc[Cur];
+      }
+      if (ReachesKeptCheck) {
+        NeedsLoopBudgetCheck[Bi] = false;
+      }
+    }
+  }
   fextl::vector<fextl::vector<Wasm64::LoweringContext::EntryPointTarget>> BlockReturnTargets(Blocks.size());
+  fextl::vector<int32_t> InternalExitTarget(Blocks.size(), -1);
   if (!CheckTF && !WritesCsIdx) {
     fextl::vector<fextl::vector<uint32_t>> NonCallSuccs(Blocks.size());
     fextl::vector<fextl::vector<Wasm64::LoweringContext::EntryPointTarget>> CalleeReturnSites(Blocks.size());
@@ -3427,6 +3937,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
           uint64_t ConstRIP = 0;
           const bool HasConstRIP = ConstTracker.Resolve(Exit->NewRIP, ConstRIP);
+          if (HasConstRIP && InternalExitTarget[BlockIdx] < 0) {
+            for (const auto& Target : EntryPointTargets) {
+              if (Target.GuestRIP == ConstRIP) {
+                InternalExitTarget[BlockIdx] = static_cast<int32_t>(Target.BlockIndex);
+                break;
+              }
+            }
+          }
           if (Exit->Hint == IR::BranchHint::Call) {
             std::optional<uint32_t> RetBlockIdx;
             if (!Exit->CallReturnBlock.IsInvalid()) {
@@ -3872,6 +4390,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   // The initial entry and every backedge select block zero in this case.
   // Keep the block labels for forward jumps but drop the index and switch.
+  fextl::vector<uint8_t> FlagsLiveIn;
+  if (HasLocalBudget && !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 4) {
+    FlagsLiveIn = ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget);
+  }
   constexpr uint32_t MaxTableBlocks = 512;
   const bool UseBlockLabels = Blocks.size() > 1 && Blocks.size() <= MaxTableBlocks;
   const bool LoopStartsAtEntry = UseBlockLabels && GuestEntries.size() == 1 && EntryBlockIndex == 0 &&
@@ -3976,6 +4498,21 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         EntryPointTargets.size() <= 4) {
       DeferredTail = MatchDeferredSelfLoopTail(IR, Block.Node, Block.SelfLoopBranch);
     }
+    std::optional<DeferredCondJumpTail> DeferredCondTail;
+    if (!DeferredTail && !SelfLoopBranch && !FlagsLiveIn.empty()) {
+      for (auto [Node, Header] : IR.GetCode(Block.Node)) {
+        if (Header->Op == IR::IROps::OP_CONDJUMP) {
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Node);
+          const auto TIt = BlockIndexByNode.find(Jump->TrueBlock.ID().Value);
+          const auto FIt = BlockIndexByNode.find(Jump->FalseBlock.ID().Value);
+          if (TIt != BlockIndexByNode.end() && FIt != BlockIndexByNode.end() &&
+              FlagsLiveIn[TIt->second] == 0 && FlagsLiveIn[FIt->second] == 0) {
+            DeferredCondTail = MatchDeferredCondJumpTail(IR, Block.Node);
+          }
+          break;
+        }
+      }
+    }
     if (SelfLoopBranch && !DeferredTail) {
       Function.Loop();
     }
@@ -4041,6 +4578,39 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
       if (DeferredTail && DeferredTail->ShouldSkip(CurOpIndex)) {
+        continue;
+      }
+      if (DeferredCondTail && CurOpIndex == DeferredCondTail->TriggerIdx) {
+        Function.LocalGet(WasmBudgetLocal);
+        Function.I64Const(4);
+        Function.I64LeU();
+        Function.If();
+        for (const auto& [ReplayNode, ReplayOp] : DeferredCondTail->ReplayNodes) {
+          switch (ReplayOp->Op) {
+          case IR::IROps::OP_XOR: Context.Op_Bitwise(ReplayNode, ReplayOp); break;
+          case IR::IROps::OP_NOT: Context.Op_Not(ReplayNode, ReplayOp); break;
+          case IR::IROps::OP_STOREAF:
+          case IR::IROps::OP_STOREPF: Context.Op_StoreFlag(ReplayNode, ReplayOp); break;
+          case IR::IROps::OP_SUBWITHFLAGS:
+          case IR::IROps::OP_SUBNZCV: Context.Op_AddSubFlags(ReplayNode, ReplayOp); break;
+          case IR::IROps::OP_CARRYINVERT: Context.Op_CarryArithmetic(ReplayNode, ReplayOp); break;
+          default: Require(false, "Wasm64 unexpected deferred condjump replay op {}", IR::GetName(ReplayOp->Op));
+          }
+        }
+        Function.End();
+
+        IR::IROp_CondJump Synthetic = *IR.GetOp<IR::IROp_CondJump>(DeferredCondTail->CondJumpNode);
+        Synthetic.FromNZCV = false;
+        Synthetic.CompareSize = DeferredCondTail->CompareSize;
+        Synthetic.Cmp1 = DeferredCondTail->Cmp1;
+        Synthetic.Cmp2 = DeferredCondTail->Cmp2;
+        Synthetic.Cond = DeferredCondTail->EffectiveCond;
+        EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry);
+        Function.I64ExtendI32U();
+        Function.LocalSet(WasmMemoryResultLocal);
+        continue;
+      }
+      if (DeferredCondTail && DeferredCondTail->ShouldSkip(CurOpIndex)) {
         continue;
       }
       if (Context.SkipStackPushUntil != nullptr) {
@@ -4526,6 +5096,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
           Require(Function.BrIf(0), "Wasm64 could not branch to the current guest loop header");
           Context.SawTerminator = true;
+        } else if (DeferredCondTail && CurOpIndex == DeferredCondTail->CondJumpIdx) {
+          EmitCondJumpFromLocal(Context, CodeNode, WasmMemoryResultLocal);
         } else {
           Context.Op_CondJump(CodeNode, IROp);
         }

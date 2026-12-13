@@ -562,6 +562,36 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   SawTerminator = true;
 }
 
+void EmitCondJumpFromLocal(LoweringContext& Context, IR::Ref CodeNode, uint32_t CondLocal) {
+  auto& Function = Context.Function;
+  const auto* Jump = Context.IR.GetOp<IR::IROp_CondJump>(CodeNode);
+  const uint32_t TrueTargetIndex = Context.GetBlockIndex(Jump->TrueBlock, "conditional true branch");
+  const uint32_t FalseTargetIndex = Context.GetBlockIndex(Jump->FalseBlock, "conditional false branch");
+  const auto TrueDepth = DirectBranchDepth(Context, TrueTargetIndex);
+  const auto FalseDepth = DirectBranchDepth(Context, FalseTargetIndex);
+  if (TrueTargetIndex == FalseTargetIndex) {
+    EmitBlockJump(Context, TrueTargetIndex);
+  } else if (TrueDepth || FalseDepth) {
+    const bool Invert = !TrueDepth || (FalseDepth && TrueTargetIndex == Context.NextBlockIndex);
+    Function.LocalGet(CondLocal);
+    Function.I32WrapI64();
+    if (Invert) {
+      Function.I32Eqz();
+    }
+    Require(Function.BrIf(Invert ? *FalseDepth : *TrueDepth), "Wasm64 could not encode a direct conditional jump");
+    EmitBlockJump(Context, Invert ? TrueTargetIndex : FalseTargetIndex);
+  } else {
+    Function.I64Const(TrueTargetIndex);
+    Function.I64Const(FalseTargetIndex);
+    Function.LocalGet(CondLocal);
+    Function.I32WrapI64();
+    Function.Select();
+    Function.LocalSet(WasmBlockIndexLocal);
+    Require(Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not branch from an IR conditional back to its dispatch loop");
+  }
+  Context.SawTerminator = true;
+}
+
 void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   auto Reason = WasmExitReason::Syscall;
   const bool IsDecodedSyscall =

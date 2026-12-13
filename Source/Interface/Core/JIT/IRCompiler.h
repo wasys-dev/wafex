@@ -568,6 +568,7 @@ namespace Wasm64 {
   void EmitVectorNarrowShift(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitScalarFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
+  void EmitCondJumpFromLocal(LoweringContext& Context, IR::Ref CodeNode, uint32_t CondLocal);
 
   [[nodiscard]] inline bool IsSameOperand(IR::OrderedNodeWrapper A, IR::OrderedNodeWrapper B) {
     if (A.IsInvalid() || B.IsInvalid()) {
