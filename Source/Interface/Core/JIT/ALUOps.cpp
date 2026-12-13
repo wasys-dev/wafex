@@ -565,6 +565,30 @@ void LoweringContext::Op_AddSubFlags(IR::Ref CodeNode, const IR::IROp_Header* IR
                   HasResult ? std::optional {LocalForRegister(IR::PhysicalRegister(CodeNode))} : std::nullopt);
 }
 
+void LoweringContext::Op_AddSubNoFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  const bool IsAdd = IROp->Op == IR::IROps::OP_ADDWITHFLAGS;
+  IR::OrderedNodeWrapper Src1;
+  IR::OrderedNodeWrapper Src2;
+  if (IsAdd) {
+    const auto* Op = IR.GetOp<IR::IROp_AddWithFlags>(CodeNode);
+    Src1 = Op->Src1;
+    Src2 = Op->Src2;
+  } else {
+    const auto* Op = IR.GetOp<IR::IROp_SubWithFlags>(CodeNode);
+    Src1 = Op->Src1;
+    Src2 = Op->Src2;
+  }
+  EmitValue(Function, IR, Src1, GuestEntry);
+  EmitValue(Function, IR, Src2, GuestEntry);
+  if (IsAdd) {
+    Function.I64Add();
+  } else {
+    Function.I64Sub();
+  }
+  NormalizeIntegerTop(Function, IROp->Size);
+  Function.LocalSet(LocalForRegister(IR::PhysicalRegister(CodeNode)));
+}
+
 void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNodeWrapper Right, uint32_t Width, bool Subtract,
                                       std::optional<uint32_t> Destination) {
   if (Width == 32) {

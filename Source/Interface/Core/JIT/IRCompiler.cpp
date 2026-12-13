@@ -4569,6 +4569,168 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
     Context.BlockBodyDepth = Function.CurrentControlDepth();
+    fextl::vector<uint8_t> DeadFlagSkip;
+    fextl::vector<uint8_t> DeadFlagDowngrade;
+    if (!CheckTF) {
+      fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> BlockOps;
+      for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
+        BlockOps.emplace_back(CodeNode, IROp);
+        if (IROp->Op == IR::IROps::OP_JUMP || IROp->Op == IR::IROps::OP_CONDJUMP ||
+            IROp->Op == IR::IROps::OP_EXITFUNCTION || IROp->Op == IR::IROps::OP_BREAK ||
+            IROp->Op == IR::IROps::OP_CALLBACKRETURN || IROp->Op == IR::IROps::OP_SYSCALL ||
+            IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+          break;
+        }
+      }
+      DeadFlagSkip.assign(BlockOps.size(), 0);
+      DeadFlagDowngrade.assign(BlockOps.size(), 0);
+      uint8_t Live = FlagBit_All;
+      for (size_t Rev = BlockOps.size(); Rev-- > 0;) {
+        const auto [Node, Header] = BlockOps[Rev];
+        const bool IsDeferred = (DeferredTail && DeferredTail->ShouldSkip(Rev)) ||
+                                (DeferredCondTail && (Rev == DeferredCondTail->TriggerIdx || DeferredCondTail->ShouldSkip(Rev)));
+        switch (Header->Op) {
+        case IR::IROps::OP_JUMP: {
+          if (!FlagsLiveIn.empty()) {
+            const auto* Jump = IR.GetOp<IR::IROp_Jump>(Node);
+            auto It = BlockIndexByNode.find(Jump->TargetBlock.ID().Value);
+            Live = (It != BlockIndexByNode.end()) ? FlagsLiveIn[It->second] : FlagBit_All;
+          } else {
+            Live = FlagBit_All;
+          }
+          break;
+        }
+        case IR::IROps::OP_CONDJUMP: {
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Node);
+          if (!FlagsLiveIn.empty()) {
+            auto TIt = BlockIndexByNode.find(Jump->TrueBlock.ID().Value);
+            auto FIt = BlockIndexByNode.find(Jump->FalseBlock.ID().Value);
+            const uint8_t TLive = (TIt != BlockIndexByNode.end()) ? FlagsLiveIn[TIt->second] : FlagBit_All;
+            const uint8_t FLive = (FIt != BlockIndexByNode.end()) ? FlagsLiveIn[FIt->second] : FlagBit_All;
+            Live = static_cast<uint8_t>(TLive | FLive);
+          } else {
+            Live = FlagBit_All;
+          }
+          if (Jump->FromNZCV) {
+            Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
+          }
+          break;
+        }
+        case IR::IROps::OP_EXITFUNCTION:
+          if (!FlagsLiveIn.empty() && InternalExitTarget[BlockIndex] >= 0) {
+            Live = FlagsLiveIn[InternalExitTarget[BlockIndex]];
+          } else {
+            Live = FlagBit_All;
+          }
+          break;
+        case IR::IROps::OP_BREAK:
+        case IR::IROps::OP_CALLBACKRETURN:
+        case IR::IROps::OP_SYSCALL:
+        case IR::IROps::OP_WASMSYSCALL:
+        case IR::IROps::OP_THUNK:
+        case IR::IROps::OP_LOADMEM:
+        case IR::IROps::OP_LOADMEMTSO:
+        case IR::IROps::OP_WASMLOADMEM:
+        case IR::IROps::OP_WASMLOADMEMTSO:
+        case IR::IROps::OP_STOREMEM:
+        case IR::IROps::OP_STOREMEMTSO:
+        case IR::IROps::OP_MEMSET:
+        case IR::IROps::OP_MEMCPY:
+        case IR::IROps::OP_WASMREPMEMSET32:
+        case IR::IROps::OP_WASMREPMEMCPY32:
+        case IR::IROps::OP_PUSH:
+        case IR::IROps::OP_POP:
+        case IR::IROps::OP_PUSHTWO:
+        case IR::IROps::OP_POPTWO:
+        case IR::IROps::OP_DIV:
+        case IR::IROps::OP_UDIV:
+        case IR::IROps::OP_RMWHANDLE:
+        case IR::IROps::OP_LOADCONTEXTINDEXED:
+        case IR::IROps::OP_STORECONTEXTINDEXED:
+        case IR::IROps::OP_CONTEXTCLEAR:
+          Live = FlagBit_All;
+          break;
+        case IR::IROps::OP_LOADCONTEXT: {
+          const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
+          if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size))) {
+            Live = FlagBit_All;
+          }
+          break;
+        }
+        case IR::IROps::OP_LOADCONTEXTPAIR: {
+          const auto* Load = IR.GetOp<IR::IROp_LoadContextPair>(Node);
+          if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size) * 2)) {
+            Live = FlagBit_All;
+          }
+          break;
+        }
+        case IR::IROps::OP_STOREAF:
+          if (!IsDeferred && (Live & FlagBit_AF) == 0) {
+            DeadFlagSkip[Rev] = 1;
+          }
+          Live = static_cast<uint8_t>(Live & ~FlagBit_AF);
+          break;
+        case IR::IROps::OP_STOREPF:
+          if (!IsDeferred && (Live & FlagBit_PF) == 0) {
+            DeadFlagSkip[Rev] = 1;
+          }
+          Live = static_cast<uint8_t>(Live & ~FlagBit_PF);
+          break;
+        case IR::IROps::OP_ADDNZCV:
+        case IR::IROps::OP_SUBNZCV:
+        case IR::IROps::OP_TESTNZ:
+        case IR::IROps::OP_TESTZ:
+        case IR::IROps::OP_STORENZCV:
+        case IR::IROps::OP_AXFLAG:
+          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+            DeadFlagSkip[Rev] = 1;
+          }
+          Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
+          break;
+        case IR::IROps::OP_ADDWITHFLAGS:
+        case IR::IROps::OP_SUBWITHFLAGS:
+          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+            DeadFlagDowngrade[Rev] = 1;
+          }
+          Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
+          break;
+        case IR::IROps::OP_ANDWITHFLAGS:
+          Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
+          break;
+        case IR::IROps::OP_CARRYINVERT:
+        case IR::IROps::OP_ADCNZCV:
+        case IR::IROps::OP_SBBNZCV:
+        case IR::IROps::OP_ADCWITHFLAGS:
+        case IR::IROps::OP_SBBWITHFLAGS:
+        case IR::IROps::OP_CONDSUBNZCV:
+        case IR::IROps::OP_CONDADDNZCV:
+        case IR::IROps::OP_RMIFNZCV:
+        case IR::IROps::OP_LOADNZCV:
+        case IR::IROps::OP_SELECT:
+        case IR::IROps::OP_NZCVSELECT:
+        case IR::IROps::OP_NZCVSELECTINCREMENT:
+        case IR::IROps::OP_NZCVSELECTV:
+        case IR::IROps::OP_NEG:
+        case IR::IROps::OP_ADC:
+        case IR::IROps::OP_SBB:
+        case IR::IROps::OP_ADCZERO:
+        case IR::IROps::OP_ADCZEROWITHFLAGS:
+        case IR::IROps::OP_SHIFTFLAGS:
+        case IR::IROps::OP_ROTATEFLAGS:
+          Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
+          break;
+        case IR::IROps::OP_LOADPF:
+        case IR::IROps::OP_PARITY:
+          Live = static_cast<uint8_t>(Live | FlagBit_PF);
+          break;
+        case IR::IROps::OP_LOADAF:
+          Live = static_cast<uint8_t>(Live | FlagBit_AF);
+          break;
+        default:
+          break;
+        }
+      }
+    }
     size_t BlockOpIndex = 0;
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       const size_t CurOpIndex = BlockOpIndex++;
@@ -4611,6 +4773,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         continue;
       }
       if (DeferredCondTail && DeferredCondTail->ShouldSkip(CurOpIndex)) {
+        continue;
+      }
+      if (CurOpIndex < DeadFlagSkip.size() && DeadFlagSkip[CurOpIndex]) {
         continue;
       }
       if (Context.SkipStackPushUntil != nullptr) {
@@ -5190,6 +5355,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ANDWITHFLAGS: Context.Op_AndWithFlags(CodeNode, IROp); break;
       case IR::IROps::OP_ADDWITHFLAGS:
       case IR::IROps::OP_SUBWITHFLAGS:
+        if (CurOpIndex < DeadFlagDowngrade.size() && DeadFlagDowngrade[CurOpIndex]) {
+          Context.Op_AddSubNoFlags(CodeNode, IROp);
+        } else {
+          Context.Op_AddSubFlags(CodeNode, IROp);
+        }
+        break;
       case IR::IROps::OP_ADDNZCV:
       case IR::IROps::OP_SUBNZCV: Context.Op_AddSubFlags(CodeNode, IROp); break;
       case IR::IROps::OP_NOT: Context.Op_Not(CodeNode, IROp); break;
