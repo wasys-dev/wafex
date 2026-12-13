@@ -2040,142 +2040,107 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
       Require(Function.BrIf(0), "Wasm64 could not branch on cs_idx mismatch");
     }
 
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
-    Function.LocalSet(WasmScratchLocal2);
-
-    // Check *(u64*)(TailCachePtr + LocalEpoch) == *(u64*)GlobalTailEpochPtr
-    Function.LocalGet(WasmScratchLocal0);
-    Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load TailCache LocalEpoch");
-    Function.LocalTee(WasmForeignGenerationLocal);
-    Function.LocalGet(WasmScratchLocal2);
-    Require(Function.I64Load(0), "Wasm64 could not load global TailCache epoch");
-    Function.I64Ne();
-    Require(Function.BrIf(0), "Wasm64 could not branch on TailCache epoch mismatch");
-
     const bool Pure64Bit = Is64BitGuest && !CheckCsIdx;
+    constexpr uint32_t Entries = offsetof(WasmTailCache, Entries);
     if (Pure64Bit && ConstNewRIP && *ConstNewRIP == GuestEntry && SelfReturnCallRelocs != nullptr) {
-      // Self-call fast path: directly tail-call the current function.
+      // Self-call fast path: check full 64-bit LocalEpoch == *GlobalTailEpochPtr, then tail-call self directly.
+      Function.LocalGet(WasmScratchLocal0);
+      Require(Function.I64Load(offsetof(WasmTailCache, LocalEpoch)), "Wasm64 could not load TailCache LocalEpoch");
       Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I32WrapI64();
-      Function.I32Const(1);
-      Function.I32Sub();
-      Require(Function.I32Store(BudgetOffset), "Wasm64 could not store decremented cooperative dispatch budget");
+      Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
+      Require(Function.I64Load(0), "Wasm64 could not load global TailCache epoch");
+      Function.I64Ne();
+      Require(Function.BrIf(0), "Wasm64 could not branch on TailCache epoch mismatch");
+
       Function.LocalGet(WasmStateParameter);
       SelfReturnCallRelocs->push_back(Function.ReturnCallPlaceholder1Byte());
-    } else if (Pure64Bit && ConstNewRIP) {
-      // Constant-RIP TailCache probe: skip Compat32Tag and runtime hash math.
-      const uint32_t EntryByteOff = static_cast<uint32_t>(
-        offsetof(WasmTailCache, Entries) + WasmTailCache::Index(*ConstNewRIP) * sizeof(WasmTailCacheEntry));
-      Function.LocalGet(WasmScratchLocal0);
-      Require(Function.I64Load(EntryByteOff + offsetof(WasmTailCacheEntry, GuestRIP)),
-              "Wasm64 could not load constant-RIP TailCache entry GuestRIP");
-      Function.I64Const(std::bit_cast<int64_t>(*ConstNewRIP));
-      Function.I64Ne();
-      Require(Function.BrIf(0), "Wasm64 could not branch on constant-RIP TailCache GuestRIP miss");
-
-      Function.LocalGet(WasmScratchLocal0);
-      Require(Function.I64Load(EntryByteOff + offsetof(WasmTailCacheEntry, Slot)),
-              "Wasm64 could not load constant-RIP TailCache packed Slot/Epoch");
-      Function.LocalTee(WasmScratchLocal0);
-      Function.I64Const(32);
-      Function.I64ShrU();
-      Function.I32WrapI64();
-      Function.LocalGet(WasmForeignGenerationLocal);
-      Function.I32WrapI64();
-      Function.I32Ne();
-      Require(Function.BrIf(0), "Wasm64 could not branch on constant-RIP TailCache entry epoch miss");
-
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Const(static_cast<int64_t>(UINT64_C(0xFFFFFFFF)));
-      Function.I64And();
-      Function.LocalTee(WasmScratchLocal0);
-      Function.I64Eqz();
-      Require(Function.BrIf(0), "Wasm64 could not branch on constant-RIP TailCache null slot");
-
-      // HIT: decrement CooperativeDispatchBudget and return_call_indirect directly to Slot.
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I32WrapI64();
-      Function.I32Const(1);
-      Function.I32Sub();
-      Require(Function.I32Store(BudgetOffset), "Wasm64 could not store decremented cooperative dispatch budget");
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmScratchLocal0);
-      Function.ReturnCallIndirect(*SystemImports->TailBlockType);
     } else {
-      if (!Pure64Bit) {
-        // CacheKey = NewRIP | Compat32Tag
-        Function.LocalGet(WasmScratchLocal1);
+      // Load low-32 bits of global epoch directly into WasmForeignGenerationLocal (never 0).
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(GlobalTailEpochPtrOffset), "Wasm64 could not load global TailCache epoch pointer");
+      Require(Function.I64Load32U(0), "Wasm64 could not load global TailCache epoch");
+      Function.LocalSet(WasmForeignGenerationLocal);
+
+      if (Pure64Bit && ConstNewRIP) {
+        // Constant-RIP TailCache probe: skip Compat32Tag and runtime hash math.
+        const uint32_t EntryByteOff = static_cast<uint32_t>(
+          Entries + WasmTailCache::Index(*ConstNewRIP) * sizeof(WasmTailCacheEntry));
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I64Load(EntryByteOff + offsetof(WasmTailCacheEntry, GuestRIP)),
+                "Wasm64 could not load constant-RIP TailCache entry GuestRIP");
+        Function.I64Const(std::bit_cast<int64_t>(*ConstNewRIP));
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 could not branch on constant-RIP TailCache GuestRIP miss");
+
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I64Load32U(EntryByteOff + offsetof(WasmTailCacheEntry, Epoch)),
+                "Wasm64 could not load constant-RIP TailCache entry epoch");
+        Function.LocalGet(WasmForeignGenerationLocal);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 could not branch on constant-RIP TailCache entry epoch miss");
+
         Function.LocalGet(WasmStateParameter);
-        Require(Function.I64Load(CompatTagOffset), "Wasm64 could not load compat32 tag at tail exit");
-        Function.I64Or();
-        Function.LocalTee(WasmScratchLocal1);
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I64Load32U(EntryByteOff + offsetof(WasmTailCacheEntry, Slot)),
+                "Wasm64 could not load constant-RIP TailCache slot");
+        Function.ReturnCallIndirect(*SystemImports->TailBlockType);
       } else {
+        if (!Pure64Bit) {
+          // CacheKey = NewRIP | Compat32Tag
+          Function.LocalGet(WasmScratchLocal1);
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I64Load(CompatTagOffset), "Wasm64 could not load compat32 tag at tail exit");
+          Function.I64Or();
+          Function.LocalTee(WasmScratchLocal1);
+
+          // Mixed = CacheKey ^ (CacheKey >> 16) ^ (CacheKey >> 48)
+          Function.LocalGet(WasmScratchLocal1);
+          Function.I64Const(16);
+          Function.I64ShrU();
+          Function.I64Xor();
+          Function.LocalGet(WasmScratchLocal1);
+          Function.I64Const(48);
+          Function.I64ShrU();
+          Function.I64Xor();
+          Function.I64Const(static_cast<int64_t>(WasmTailCacheSize - 1));
+          Function.I64And();
+          Function.I64Const(4);
+          Function.I64Shl();
+        } else {
+          // Shift-only pure-64 hash: ((NewRIP << 4) ^ (NewRIP >> 12)) & ((Size - 1) << 4)
+          Function.LocalGet(WasmScratchLocal1);
+          Function.I64Const(4);
+          Function.I64Shl();
+          Function.LocalGet(WasmScratchLocal1);
+          Function.I64Const(12);
+          Function.I64ShrU();
+          Function.I64Xor();
+          Function.I64Const(static_cast<int64_t>((WasmTailCacheSize - 1) << 4));
+          Function.I64And();
+        }
+        Function.LocalGet(WasmScratchLocal0);
+        Function.I64Add();
+        Function.LocalTee(WasmScratchLocal2);
+
+        Require(Function.I64Load(Entries + offsetof(WasmTailCacheEntry, GuestRIP)),
+                "Wasm64 could not load TailCache entry GuestRIP");
         Function.LocalGet(WasmScratchLocal1);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 could not branch on TailCache GuestRIP miss");
+
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Load32U(Entries + offsetof(WasmTailCacheEntry, Epoch)),
+                "Wasm64 could not load TailCache entry epoch");
+        Function.LocalGet(WasmForeignGenerationLocal);
+        Function.I64Ne();
+        Require(Function.BrIf(0), "Wasm64 could not branch on TailCache entry epoch miss");
+
+        Function.LocalGet(WasmStateParameter);
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Load32U(Entries + offsetof(WasmTailCacheEntry, Slot)),
+                "Wasm64 could not load TailCache slot");
+        Function.ReturnCallIndirect(*SystemImports->TailBlockType);
       }
-
-      // Mixed = CacheKey ^ (CacheKey >> 12) ^ (CacheKey >> 24) ^ (CacheKey >> 52)
-      // EntryPtr = TailCachePtr + offsetof(Entries) + ((Mixed & (Size - 1)) << 4)
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Const(12);
-      Function.I64ShrU();
-      Function.I64Xor();
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Const(24);
-      Function.I64ShrU();
-      Function.I64Xor();
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Const(52);
-      Function.I64ShrU();
-      Function.I64Xor();
-      Function.I64Const(static_cast<int64_t>(WasmTailCacheSize - 1));
-      Function.I64And();
-      Function.I64Const(4);
-      Function.I64Shl();
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Add();
-      Function.I64Const(static_cast<int64_t>(offsetof(WasmTailCache, Entries)));
-      Function.I64Add();
-      Function.LocalTee(WasmScratchLocal2);
-
-      // Check Entry.GuestRIP == CacheKey
-      Require(Function.I64Load(offsetof(WasmTailCacheEntry, GuestRIP)), "Wasm64 could not load TailCache entry GuestRIP");
-      Function.LocalGet(WasmScratchLocal1);
-      Function.I64Ne();
-      Require(Function.BrIf(0), "Wasm64 could not branch on TailCache GuestRIP miss");
-
-      // Single 64-bit load of packed {u32 Slot (lo), u32 Epoch (hi)}:
-      // Check Epoch == (u32)LocalEpoch && Slot != 0.
-      Function.LocalGet(WasmScratchLocal2);
-      Require(Function.I64Load(offsetof(WasmTailCacheEntry, Slot)), "Wasm64 could not load TailCache packed Slot/Epoch");
-      Function.LocalTee(WasmScratchLocal0);
-      Function.I64Const(32);
-      Function.I64ShrU();
-      Function.I32WrapI64();
-      Function.LocalGet(WasmForeignGenerationLocal);
-      Function.I32WrapI64();
-      Function.I32Ne();
-      Require(Function.BrIf(0), "Wasm64 could not branch on TailCache entry epoch miss");
-
-      Function.LocalGet(WasmScratchLocal0);
-      Function.I64Const(static_cast<int64_t>(UINT64_C(0xFFFFFFFF)));
-      Function.I64And();
-      Function.LocalTee(WasmScratchLocal0);
-      Function.I64Eqz();
-      Require(Function.BrIf(0), "Wasm64 could not branch on TailCache null slot");
-
-      // HIT: decrement CooperativeDispatchBudget and return_call_indirect directly to Slot.
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I32WrapI64();
-      Function.I32Const(1);
-      Function.I32Sub();
-      Require(Function.I32Store(BudgetOffset), "Wasm64 could not store decremented cooperative dispatch budget");
-      Function.LocalGet(WasmStateParameter);
-      Function.LocalGet(WasmScratchLocal0);
-      Function.ReturnCallIndirect(*SystemImports->TailBlockType);
     }
 
     Function.End(); // TailCache miss

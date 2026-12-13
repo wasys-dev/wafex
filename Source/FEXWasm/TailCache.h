@@ -25,18 +25,28 @@ static_assert(offsetof(WasmTailCacheEntry, Slot) == 8 && offsetof(WasmTailCacheE
 inline std::atomic<uint64_t> GlobalWasmTailCacheEpoch {1};
 
 inline void FEXWasmBumpTailCacheEpoch() noexcept {
-  GlobalWasmTailCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
+  uint64_t Cur = GlobalWasmTailCacheEpoch.load(std::memory_order_relaxed);
+  for (;;) {
+    uint64_t Next = Cur + 1;
+    if (__builtin_expect(static_cast<uint32_t>(Next) == 0, 0)) {
+      ++Next;
+    }
+    if (GlobalWasmTailCacheEpoch.compare_exchange_weak(
+          Cur, Next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+      return;
+    }
+  }
 }
 
-struct WasmTailCache {
+struct alignas(64) WasmTailCache {
   uint64_t LocalEpoch {};
   uint64_t FastHits {};
   WasmTailCacheEntry LastEntry0 {};
   WasmTailCacheEntry LastEntry1 {};
-  std::array<WasmTailCacheEntry, WasmTailCacheSize> Entries {};
+  alignas(64) std::array<WasmTailCacheEntry, WasmTailCacheSize> Entries {};
 
   static constexpr size_t Index(uint64_t GuestRIP) noexcept {
-    const uint64_t Mixed = GuestRIP ^ (GuestRIP >> 12) ^ (GuestRIP >> 24) ^ (GuestRIP >> 52);
+    const uint64_t Mixed = GuestRIP ^ (GuestRIP >> 16) ^ (GuestRIP >> 48);
     return static_cast<size_t>(Mixed & (WasmTailCacheSize - 1));
   }
 
@@ -108,5 +118,7 @@ struct WasmTailCache {
     }
   }
 };
+static_assert(offsetof(WasmTailCache, Entries) % 64 == 0,
+              "WasmTailCache::Entries must be 64-byte aligned");
 
 } // namespace FEXCore::CPU

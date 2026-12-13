@@ -151,5 +151,11 @@ int main() {
     assert(IrSrc.find("Block->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - Entry") != std::string::npos);
   }
 
+  static_assert(offsetof(WasmTailCache, Entries) % 64 == 0);
+  GlobalWasmTailCacheEpoch.store(0xFFFFFFFFULL, std::memory_order_release);
+  FEXWasmBumpTailCacheEpoch();
+  assert(GlobalWasmTailCacheEpoch.load(std::memory_order_acquire) == 0x100000001ULL);
+  GlobalWasmTailCacheEpoch.store(1, std::memory_order_release);
+
   return 0;
 }
