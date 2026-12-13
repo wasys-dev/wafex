@@ -17,6 +17,7 @@ void FEXWasmInvalidateCodeRange(FEXCore::Core::CpuStateFrame* Frame, std::uint64
   if (Frame == nullptr || Frame->Thread == nullptr || Frame->Thread->CTX == nullptr || Length == 0) {
     return;
   }
+  Frame->CooperativeDispatchBudget = 0;
   WasmGuestMemorySuspendJitReadScope SuspendJitRead;
   FEXWasmBumpTailCacheEpoch();
   auto* Context = static_cast<FEXCore::Context::ContextImpl*>(Frame->Thread->CTX);

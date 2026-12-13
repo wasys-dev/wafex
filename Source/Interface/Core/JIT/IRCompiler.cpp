@@ -1968,24 +1968,24 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
                           uint64_t GuestEntry, fextl::vector<size_t>* SelfReturnCallRelocs) {
   EmitMaterializeGuestRegisters(Function, Mask);
   if (SystemImports && SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
-    // Skip FEXWasmResolveTailTarget when the cooperative dispatch budget is
-    // exhausted; the outer dispatcher will handle signals and re-arm budget.
+    // Poll Budget == 0 and WriterStatePtr together every 64 blocks (~2us) so
+    // GlobalGuestMemoryRWLock writers never wait long while removing 2 loads +
+    // 2 branches from 98.4% of block transitions. Budget == 0 implies (Budget & 63) == 0.
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at tail exit");
     Function.LocalTee(WasmArithmeticResultLocal);
-    Function.I64Eqz();
-    Function.I32Eqz();
-    Function.If();
-
-    // Poll WriterStatePtr every 64 blocks (~2us) so GlobalGuestMemoryRWLock
-    // writers never wait long while removing 2 loads + 2 branches from 98.4%
-    // of block transitions.
-    Function.LocalGet(WasmArithmeticResultLocal);
     Function.I64Const(63);
     Function.I64And();
     Function.I64Eqz();
     Function.If();
+      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.I64Eqz();
+      Function.If();
+        Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+        Function.Return();
+      Function.End();
+
       constexpr uint32_t WriterStatePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker);
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load(WriterStatePtrOffset), "Wasm64 could not load WriterStatePtr at tail exit");
@@ -2061,16 +2061,19 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Require(Function.BrIf(0), "Wasm64 could not branch on constant-RIP TailCache GuestRIP miss");
 
         Function.LocalGet(WasmScratchLocal0);
-        Require(Function.I64Load32U(EntryByteOff + offsetof(WasmTailCacheEntry, Epoch)),
-                "Wasm64 could not load constant-RIP TailCache entry epoch");
+        Require(Function.I64Load(EntryByteOff + offsetof(WasmTailCacheEntry, Slot)),
+                "Wasm64 could not load constant-RIP TailCache slot/epoch");
+        Function.LocalTee(WasmScratchLocal1);
+        Function.I64Const(32);
+        Function.I64ShrU();
         Function.LocalGet(WasmForeignGenerationLocal);
         Function.I64Ne();
         Require(Function.BrIf(0), "Wasm64 could not branch on constant-RIP TailCache entry epoch miss");
 
         Function.LocalGet(WasmStateParameter);
-        Function.LocalGet(WasmScratchLocal0);
-        Require(Function.I64Load32U(EntryByteOff + offsetof(WasmTailCacheEntry, Slot)),
-                "Wasm64 could not load constant-RIP TailCache slot");
+        Function.LocalGet(WasmScratchLocal1);
+        Function.I32WrapI64();
+        Function.I64ExtendI32U();
         Function.ReturnCallIndirect(*SystemImports->TailBlockType);
       } else {
         if (!Pure64Bit) {
@@ -2117,16 +2120,19 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
         Require(Function.BrIf(0), "Wasm64 could not branch on TailCache GuestRIP miss");
 
         Function.LocalGet(WasmScratchLocal2);
-        Require(Function.I64Load32U(Entries + offsetof(WasmTailCacheEntry, Epoch)),
-                "Wasm64 could not load TailCache entry epoch");
+        Require(Function.I64Load(Entries + offsetof(WasmTailCacheEntry, Slot)),
+                "Wasm64 could not load TailCache slot/epoch");
+        Function.LocalTee(WasmScratchLocal1);
+        Function.I64Const(32);
+        Function.I64ShrU();
         Function.LocalGet(WasmForeignGenerationLocal);
         Function.I64Ne();
         Require(Function.BrIf(0), "Wasm64 could not branch on TailCache entry epoch miss");
 
         Function.LocalGet(WasmStateParameter);
-        Function.LocalGet(WasmScratchLocal2);
-        Require(Function.I64Load32U(Entries + offsetof(WasmTailCacheEntry, Slot)),
-                "Wasm64 could not load TailCache slot");
+        Function.LocalGet(WasmScratchLocal1);
+        Function.I32WrapI64();
+        Function.I64ExtendI32U();
         Function.ReturnCallIndirect(*SystemImports->TailBlockType);
       }
     }
@@ -2146,8 +2152,6 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     Function.LocalGet(WasmStateParameter);
     Function.LocalGet(WasmScratchLocal0);
     Function.ReturnCallIndirect(*SystemImports->TailBlockType);
-    Function.End();
-
     Function.End();
   }
   Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
@@ -2179,6 +2183,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   BlockIndexByNode.reserve(ExpectedBlockCount);
   fextl::vector<uint64_t> GuestEntries;
   GuestEntries.reserve(ExpectedBlockCount);
+  fextl::vector<Wasm64::LoweringContext::EntryPointTarget> EntryPointTargets;
+  EntryPointTargets.reserve(ExpectedBlockCount);
   uint32_t EntryBlockIndex = std::numeric_limits<uint32_t>::max();
   for (auto [Node, Header] : IR.GetBlocks()) {
     (void)Header;
@@ -2198,7 +2204,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     // This is the same externally callable entry set published by the native
     // JIT. GuestBlockBoundary alone does not make a block a valid entry.
     if (Block->EntryPoint) {
-      GuestEntries.push_back(Entry + Block->GuestEntryOffset);
+      const uint64_t EntryRIP = Entry + Block->GuestEntryOffset;
+      GuestEntries.push_back(EntryRIP);
+      EntryPointTargets.push_back({EntryRIP, Index});
       if (Block->GuestEntryOffset == 0) {
         Require(EntryBlockIndex == std::numeric_limits<uint32_t>::max(), "Wasm64 IR contains multiple blocks at the original Compile Entry");
         EntryBlockIndex = Index;
@@ -2377,7 +2385,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   };
   bool HasPotentialGuestMem = false;
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
-  uint32_t ExitFunctionCount = 0;
+  fextl::vector<std::optional<uint64_t>> ExitConstRIPs;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
@@ -2385,7 +2393,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         HasPotentialGuestMem = true;
       }
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
-        ++ExitFunctionCount;
+        const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
+        uint64_t ConstRIP = 0;
+        if (TryGetIntegerConstant(IR, Exit->NewRIP, ConstRIP)) {
+          ExitConstRIPs.push_back(ConstRIP);
+        } else {
+          ExitConstRIPs.push_back(std::nullopt);
+        }
       } else if (IROp->Op == IR::IROps::OP_JUMP) {
         const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
         if (auto It = BlockIndexByNode.find(Jump->TargetBlock.ID().Value); It != BlockIndexByNode.end() && It->second <= BlockIdx) {
@@ -2663,6 +2677,31 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
   }
+  uint32_t ExternalExitFunctionCount = 0;
+  bool AllExternalSameConst = true;
+  std::optional<uint64_t> SharedConstExitRIP;
+  auto IsInternalEntryRIP = [&](uint64_t RIP) noexcept -> bool {
+    return std::any_of(EntryPointTargets.begin(), EntryPointTargets.end(),
+                       [RIP](const auto& Target) { return Target.GuestRIP == RIP; });
+  };
+  for (const auto& OptRIP : ExitConstRIPs) {
+    if (!CheckTF && !WritesCsIdx && OptRIP.has_value() && IsInternalEntryRIP(*OptRIP)) {
+      continue;
+    }
+    ++ExternalExitFunctionCount;
+    if (OptRIP.has_value()) {
+      if (!SharedConstExitRIP.has_value()) {
+        SharedConstExitRIP = *OptRIP;
+      } else if (*SharedConstExitRIP != *OptRIP) {
+        AllExternalSameConst = false;
+      }
+    } else {
+      AllExternalSameConst = false;
+    }
+  }
+  if (!AllExternalSameConst) {
+    SharedConstExitRIP.reset();
+  }
   WasmImportTracker ImportTracker;
   WasmFastMemTracker FastMem;
   CodeEmitter::FunctionEmitter Function {{CodeEmitter::ValType::I64}, std::move(Locals),
@@ -2887,7 +2926,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Multi-exit functions share one materialize + budget-check + tail-resolve
   // epilogue; each Op_ExitFunction stores NewRIP and branches here.
   uint32_t SharedTailExitDepth = 0;
-  if (ExitFunctionCount >= 2) {
+  if (ExternalExitFunctionCount >= 2) {
     Function.Block();
     SharedTailExitDepth = Function.CurrentControlDepth();
   }
@@ -2964,6 +3003,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.DirtyRegisters = DirtyRegisters;
     Context.ImportTracker = &ImportTracker;
     Context.FastMem = &FastMem;
+    Context.EntryPointTargets = &EntryPointTargets;
+    Context.CheckTF = CheckTF;
     Context.SelfReturnCallRelocs = &SelfReturnCallRelocs;
     Context.HasHoistedPageCache = HasHoistedPageCache;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
@@ -3527,7 +3568,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   if (SharedTailExitDepth != 0) {
     Function.End();
     EmitTailExitSequence(Function, DirtyRegisters, &SystemImports, &ImportTracker, WritesCsIdx,
-                         GuestAddressSize == IR::OpSize::i64Bit);
+                         GuestAddressSize == IR::OpSize::i64Bit, SharedConstExitRIP,
+                         GuestEntry, &SelfReturnCallRelocs);
   }
   if (!SelfReturnCallRelocs.empty()) {
     const uint32_t SelfFuncIdx = static_cast<uint32_t>(ImportTracker.UsedImports.size());

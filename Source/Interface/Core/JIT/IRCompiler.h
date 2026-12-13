@@ -310,6 +310,12 @@ namespace Wasm64 {
     WasmImportTracker* ImportTracker = nullptr;
     WasmFastMemTracker* FastMem = nullptr;
     std::optional<uint64_t> LastConstantRIP {};
+    struct EntryPointTarget {
+      uint64_t GuestRIP;
+      uint32_t BlockIndex;
+    };
+    const fextl::vector<EntryPointTarget>* EntryPointTargets = nullptr;
+    bool CheckTF = false;
     fextl::vector<size_t>* SelfReturnCallRelocs = nullptr;
     bool HasHoistedPageCache = false;
 

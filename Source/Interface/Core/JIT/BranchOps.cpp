@@ -377,6 +377,18 @@ void EmitBlockJump(LoweringContext& Context, uint32_t Target) {
   Context.Function.LocalSet(WasmBlockIndexLocal);
   Require(Context.Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not jump back to the dispatcher");
 }
+
+void EmitConditionalBlockJump(LoweringContext& Context, uint32_t Target) {
+  if (const auto Depth = DirectBranchDepth(Context, Target)) {
+    Require(Context.Function.BrIf(*Depth), "Wasm64 could not emit conditional direct block jump to {}", Target);
+    return;
+  }
+  Context.Function.If();
+  Context.Function.I64Const(Target);
+  Context.Function.LocalSet(WasmBlockIndexLocal);
+  Require(Context.Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not emit conditional dispatch jump to {}", Target);
+  Context.Function.End();
+}
 } // namespace
 
 void LoweringContext::Op_Jump(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -826,20 +838,63 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   Require(!HasCallReturnBlock || HasCallReturnAddress, "Wasm64 JIT requires a call return address when a call-return block is provided");
   Require(Exit->PatchSiteAddress == 0 && Exit->PatchSiteSize == 0, "Wasm64 JIT does not implement patchable guest exits");
 
-  // The x86 frontend has already pushed the guest return address for CALL (and popped it for RET)
-  // before emitting ExitFunction. CallReturnAddress and CallReturnBlock only seed native shadow-call
-  // stack optimizations; the Wasm dispatcher follows NewRIP from the materialized guest frame.
-  // Evaluate and store NewRIP before materializing guest registers or branching to SharedTailExit.
-  // Also keep NewRIP in WasmScratchLocal1 so EmitTailExitSequence avoids reloading State.rip.
-  Function.LocalGet(WasmStateParameter);
+  uint64_t ConstRIP = 0;
+  const bool HasConstRIP = TryGetIntegerConstant(IR, Exit->NewRIP, ConstRIP);
+
+  if (!CheckTF && !WritesCsIdx && HasConstRIP && EntryPointTargets != nullptr) {
+    for (const auto& Target : *EntryPointTargets) {
+      if (Target.GuestRIP == ConstRIP) {
+        EmitBlockJump(*this, Target.BlockIndex);
+        SawTerminator = true;
+        return;
+      }
+    }
+  }
+
+  // Evaluate NewRIP into WasmScratchLocal1 before short-circuit checks or storing
+  // to State.rip, so internal entrypoint hits skip State.rip / register spills.
   EmitValue(Function, IR, Exit->NewRIP, GuestEntry);
   if (!Exit->NewRIP.IsImmediate() && IR.GetOp<IR::IROp_Header>(Exit->NewRIP)->Size == IR::OpSize::i32Bit) {
     NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
   }
-  Function.LocalTee(WasmScratchLocal1);
+  Function.LocalSet(WasmScratchLocal1);
+
+  if (!CheckTF && !WritesCsIdx && !HasConstRIP && EntryPointTargets != nullptr && !EntryPointTargets->empty()) {
+    const size_t Limit = Exit->Hint == IR::BranchHint::Return ? 8u : 4u;
+    if (EntryPointTargets->size() <= Limit) {
+      if (Exit->Hint == IR::BranchHint::Return) {
+        for (const auto& Target : *EntryPointTargets) {
+          if (Target.GuestRIP != GuestEntry) {
+            Function.LocalGet(WasmScratchLocal1);
+            Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+            Function.I64Eq();
+            EmitConditionalBlockJump(*this, Target.BlockIndex);
+          }
+        }
+        if (EntryPointTargets->size() <= 4u) {
+          for (const auto& Target : *EntryPointTargets) {
+            if (Target.GuestRIP == GuestEntry) {
+              Function.LocalGet(WasmScratchLocal1);
+              Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+              Function.I64Eq();
+              EmitConditionalBlockJump(*this, Target.BlockIndex);
+            }
+          }
+        }
+      } else {
+        for (const auto& Target : *EntryPointTargets) {
+          Function.LocalGet(WasmScratchLocal1);
+          Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+          Function.I64Eq();
+          EmitConditionalBlockJump(*this, Target.BlockIndex);
+        }
+      }
+    }
+  }
+
+  Function.LocalGet(WasmStateParameter);
+  Function.LocalGet(WasmScratchLocal1);
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
-  uint64_t ConstRIP = 0;
-  const bool HasConstRIP = TryGetIntegerConstant(IR, Exit->NewRIP, ConstRIP);
   const bool IsSelfCall = HasConstRIP && ConstRIP == GuestEntry && GuestAddressSize == IR::OpSize::i64Bit &&
                           !WritesCsIdx && SystemImports && SystemImports->ResolveTailTarget &&
                           SystemImports->TailBlockType && SelfReturnCallRelocs != nullptr;

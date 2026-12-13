@@ -538,6 +538,125 @@ void TestRepMovsMaterializesDirectionFlag() {
   assert(CountPattern(Res.FunctionBody, StoreDF) >= 1);
 }
 
+void TestIntraFunctionExitShortCircuit() {
+  // Case 1: Single-EntryPoint self-call block (B0 -> OP_EXITFUNCTION(0x100000)).
+  {
+    SyntheticIR Builder;
+    Builder.InitHeader();
+
+    FEXCore::IR::IROp_CodeBlock* B0 = nullptr;
+    auto B0W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B0);
+    B0->EntryPoint = true;
+    B0->GuestBlockBoundary = true;
+    B0->GuestEntryOffset = 0;
+
+    FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+    auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin0);
+    B0->Begin = Begin0W;
+
+    FEXCore::IR::IROp_InlineConstant* SelfRIP = nullptr;
+    auto SelfRIPW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, 0, &SelfRIP);
+    SelfRIP->Constant = 0x100000ULL;
+
+    FEXCore::IR::IROp_ExitFunction* Exit0 = nullptr;
+    auto Exit0W = Builder.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, 1, &Exit0);
+    Exit0->NewRIP = SelfRIPW;
+    Exit0->Hint = FEXCore::IR::BranchHint::Call;
+
+    FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+    auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+    End0->BlockHeader = B0W;
+
+    Builder.LinkNext(Begin0W, SelfRIPW);
+    Builder.LinkNext(SelfRIPW, Exit0W);
+    Builder.LinkNext(Exit0W, End0W);
+    Builder.LinkBlock(B0W, End0W);
+
+    FEXCore::CPU::WasmSystemImports Imports;
+    Imports.ResolveTailTarget = 0;
+    Imports.TailBlockType = 0;
+
+    const auto Res = FEXCore::CPU::CompileWasm64IR(Builder.View(1, B0W), 0x100000ULL, false, std::nullopt, Imports);
+    assert(CountPattern(Res.FunctionBody, {0x10, 0x00}) == 0);
+
+    const uint32_t BudgetOffset = static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget));
+    std::vector<uint8_t> LoadBudget = {0x35, 0x02};
+    auto EncOff = EncodeULEB128(BudgetOffset);
+    LoadBudget.insert(LoadBudget.end(), EncOff.begin(), EncOff.end());
+    assert(CountPattern(Res.FunctionBody, LoadBudget) == 1);
+
+    const auto ModuleBytes = BuildValidatableModule(Res.FunctionBody);
+    assert(!ModuleBytes.empty());
+  }
+
+  // Case 2: 2-EntryPoint recursive pattern (B0 -> constant call 0x100000, B1 -> dynamic Return).
+  {
+    SyntheticIR Builder;
+    Builder.InitHeader();
+
+    FEXCore::IR::IROp_CodeBlock* B0 = nullptr;
+    auto B0W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B0);
+    B0->EntryPoint = true;
+    B0->GuestBlockBoundary = true;
+    B0->GuestEntryOffset = 0;
+
+    FEXCore::IR::IROp_CodeBlock* B1 = nullptr;
+    auto B1W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B1);
+    B1->EntryPoint = true;
+    B1->GuestBlockBoundary = true;
+    B1->GuestEntryOffset = 0x20;
+
+    FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+    auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin0);
+    B0->Begin = Begin0W;
+    FEXCore::IR::IROp_InlineConstant* SelfRIP = nullptr;
+    auto SelfRIPW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, 0, &SelfRIP);
+    SelfRIP->Constant = 0x100000ULL;
+    FEXCore::IR::IROp_ExitFunction* Exit0 = nullptr;
+    auto Exit0W = Builder.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, 1, &Exit0);
+    Exit0->NewRIP = SelfRIPW;
+    Exit0->Hint = FEXCore::IR::BranchHint::Call;
+    FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+    auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+    End0->BlockHeader = B0W;
+
+    FEXCore::IR::IROp_BeginBlock* Begin1 = nullptr;
+    auto Begin1W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin1);
+    B1->Begin = Begin1W;
+    FEXCore::IR::IROp_LoadContext* RetRIP = nullptr;
+    auto RetRIPW = Builder.AppendOp(FEXCore::IR::IROps::OP_LOADCONTEXT, FEXCore::IR::OpSize::i64Bit, 0, &RetRIP);
+    RetRIP->Offset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RAX]);
+    RetRIP->Class = FEXCore::IR::RegClass::GPR;
+    FEXCore::IR::IROp_ExitFunction* Exit1 = nullptr;
+    auto Exit1W = Builder.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, 1, &Exit1);
+    Exit1->NewRIP = RetRIPW;
+    Exit1->Hint = FEXCore::IR::BranchHint::Return;
+    FEXCore::IR::IROp_EndBlock* End1 = nullptr;
+    auto End1W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End1);
+    End1->BlockHeader = B1W;
+
+    Builder.LinkNext(B0W, B1W);
+    Builder.LinkNext(Begin0W, SelfRIPW);
+    Builder.LinkNext(SelfRIPW, Exit0W);
+    Builder.LinkNext(Exit0W, End0W);
+    Builder.LinkNext(Begin1W, RetRIPW);
+    Builder.LinkNext(RetRIPW, Exit1W);
+    Builder.LinkNext(Exit1W, End1W);
+    Builder.LinkBlock(B0W, End0W);
+    Builder.LinkBlock(B1W, End1W);
+
+    FEXCore::CPU::WasmSystemImports Imports;
+    Imports.ResolveTailTarget = 0;
+    Imports.TailBlockType = 0;
+
+    const auto Res = FEXCore::CPU::CompileWasm64IR(Builder.View(2, B0W), 0x100000ULL, false, std::nullopt, Imports);
+    assert(CountPattern(Res.FunctionBody, {0x10, 0x00}) == 1);
+
+    const auto ModuleBytes = BuildValidatableModule(Res.FunctionBody);
+    assert(!ModuleBytes.empty());
+  }
+}
+
 } // namespace
 
 int main(int Argc, char** Argv) {
@@ -552,6 +671,7 @@ int main(int Argc, char** Argv) {
   TestMultiExitSharedTailExit(Argc >= 2 ? Argv[1] : nullptr);
   TestCompat32AddressSizeBlock();
   TestRepMovsMaterializesDirectionFlag();
+  TestIntraFunctionExitShortCircuit();
   std::puts("TestStepAIR: all pass");
   return 0;
 }
