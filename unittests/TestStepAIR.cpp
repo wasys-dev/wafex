@@ -840,6 +840,93 @@ void TestConstantRaxSyscallSpecialization() {
   }
 }
 
+void TestLocalBudgetInLoop() {
+  // 4-block dispatch-table function where B1 is targeted by backward edges.
+  SyntheticIR Builder;
+  Builder.InitHeader();
+
+  auto MakeBlock = [&](bool Entry, uint64_t Offset) {
+    FEXCore::IR::IROp_CodeBlock* B = nullptr;
+    auto BW = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B);
+    B->EntryPoint = Entry;
+    B->GuestBlockBoundary = true;
+    B->GuestEntryOffset = Offset;
+    return std::pair{BW, B};
+  };
+
+  auto [B0W, B0] = MakeBlock(true, 0);
+  auto [B1W, B1] = MakeBlock(false, 0x10);
+  auto [B2W, B2] = MakeBlock(false, 0x20);
+  auto [B3W, B3] = MakeBlock(false, 0x30);
+
+  FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+  auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin0);
+  B0->Begin = Begin0W;
+  FEXCore::IR::IROp_Jump* Jmp0 = nullptr;
+  auto Jmp0W = Builder.AppendOp(FEXCore::IR::IROps::OP_JUMP, FEXCore::IR::OpSize::iInvalid, 1, &Jmp0);
+  Jmp0->TargetBlock = B1W;
+  FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+  auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+  End0->BlockHeader = B0W;
+
+  FEXCore::IR::IROp_BeginBlock* Begin1 = nullptr;
+  auto Begin1W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin1);
+  B1->Begin = Begin1W;
+  FEXCore::IR::IROp_Jump* Jmp1 = nullptr;
+  auto Jmp1W = Builder.AppendOp(FEXCore::IR::IROps::OP_JUMP, FEXCore::IR::OpSize::iInvalid, 1, &Jmp1);
+  Jmp1->TargetBlock = B1W;
+  FEXCore::IR::IROp_EndBlock* End1 = nullptr;
+  auto End1W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End1);
+  End1->BlockHeader = B1W;
+
+  FEXCore::IR::IROp_BeginBlock* Begin2 = nullptr;
+  auto Begin2W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin2);
+  B2->Begin = Begin2W;
+  FEXCore::IR::IROp_Jump* Jmp2 = nullptr;
+  auto Jmp2W = Builder.AppendOp(FEXCore::IR::IROps::OP_JUMP, FEXCore::IR::OpSize::iInvalid, 1, &Jmp2);
+  Jmp2->TargetBlock = B1W;
+  FEXCore::IR::IROp_EndBlock* End2 = nullptr;
+  auto End2W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End2);
+  End2->BlockHeader = B2W;
+
+  FEXCore::IR::IROp_BeginBlock* Begin3 = nullptr;
+  auto Begin3W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin3);
+  B3->Begin = Begin3W;
+  FEXCore::IR::IROp_Jump* Jmp3 = nullptr;
+  auto Jmp3W = Builder.AppendOp(FEXCore::IR::IROps::OP_JUMP, FEXCore::IR::OpSize::iInvalid, 1, &Jmp3);
+  Jmp3->TargetBlock = B1W;
+  FEXCore::IR::IROp_EndBlock* End3 = nullptr;
+  auto End3W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End3);
+  End3->BlockHeader = B3W;
+
+  Builder.LinkNext(B0W, B1W);
+  Builder.LinkNext(B1W, B2W);
+  Builder.LinkNext(B2W, B3W);
+  Builder.LinkNext(Begin0W, Jmp0W);
+  Builder.LinkNext(Jmp0W, End0W);
+  Builder.LinkNext(Begin1W, Jmp1W);
+  Builder.LinkNext(Jmp1W, End1W);
+  Builder.LinkNext(Begin2W, Jmp2W);
+  Builder.LinkNext(Jmp2W, End2W);
+  Builder.LinkNext(Begin3W, Jmp3W);
+  Builder.LinkNext(Jmp3W, End3W);
+  Builder.LinkBlock(B0W, End0W);
+  Builder.LinkBlock(B1W, End1W);
+  Builder.LinkBlock(B2W, End2W);
+  Builder.LinkBlock(B3W, End3W);
+
+  const auto Res = FEXCore::CPU::CompileWasm64IR(Builder.View(4, B0W), 0x100000ULL, false);
+  const uint32_t BudgetOffset = static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget));
+  std::vector<uint8_t> LoadBudget = {0x35, 0x02};
+  auto EncOff = EncodeULEB128(BudgetOffset);
+  LoadBudget.insert(LoadBudget.end(), EncOff.begin(), EncOff.end());
+  // Only 1 prologue load of CooperativeDispatchBudget (no per-block loads in the loop).
+  assert(CountPattern(Res.FunctionBody, LoadBudget) == 1);
+
+  const auto ModuleBytes = BuildValidatableModule(Res.FunctionBody);
+  assert(!ModuleBytes.empty());
+}
+
 } // namespace
 
 int main(int Argc, char** Argv) {
@@ -856,6 +943,7 @@ int main(int Argc, char** Argv) {
   TestRepMovsMaterializesDirectionFlag();
   TestIntraFunctionExitShortCircuit();
   TestConstantRaxSyscallSpecialization();
+  TestLocalBudgetInLoop();
   std::puts("TestStepAIR: all pass");
   return 0;
 }

@@ -309,6 +309,9 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   (void)IROp;
   Require(ThunkImport.has_value(), "Wasm thunk helper is unavailable");
   const auto* Thunk = IR.GetOp<IR::IROp_Thunk>(CodeNode);
+  if (HasLocalBudget) {
+    EmitFlushLocalBudget(Function);
+  }
   EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   EmitPublishGuestRIP(Function);
   constexpr uint32_t SignalRestoreGenerationOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
@@ -343,6 +346,12 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   Function.End();
 
   EmitRestoreGuestRegisters(Function, UsedRegisters);
+  if (HasLocalBudget) {
+    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not reload cooperative dispatch budget after thunk");
+    Function.LocalSet(WasmBudgetLocal);
+  }
   if (HasHoistedStackPage) {
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmStackGuestPageLocal);
@@ -870,9 +879,12 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
             Require(Function.I64Store(RipOffset), "Wasm64 could not store next RIP after inline syscall");
           }
           EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
-                               ConstNextRIP, GuestEntry, SelfReturnCallRelocs);
+                               ConstNextRIP, GuestEntry, SelfReturnCallRelocs, HasLocalBudget);
         }
         Function.End();
+        if (HasLocalBudget) {
+          EmitFlushLocalBudget(Function);
+        }
         Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
         Function.Return();
       };
@@ -1225,6 +1237,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     if (LazyMaterialize) {
       EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     }
+    if (HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
 
     // Fallback to C++ FEXWasmFastSyscall(Frame) when cooperative dispatch budget remains.
     Function.LocalGet(WasmStateParameter);
@@ -1240,6 +1255,8 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
                          std::nullopt, GuestEntry, SelfReturnCallRelocs);
     Function.End();
     Function.End();
+  } else if (HasLocalBudget) {
+    EmitFlushLocalBudget(Function);
   }
   Function.I64Const(static_cast<int64_t>(Reason));
   Function.Return();
@@ -1340,7 +1357,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   EmitTailExitSequence(Function, DirtyRegisters, SystemImports, ImportTracker, WritesCsIdx,
                        GuestAddressSize == IR::OpSize::i64Bit,
                        HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
-                       GuestEntry, SelfReturnCallRelocs);
+                       GuestEntry, SelfReturnCallRelocs, HasLocalBudget);
   SawTerminator = true;
   return;
 }

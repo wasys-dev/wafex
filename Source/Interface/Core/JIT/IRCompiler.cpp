@@ -2001,18 +2001,33 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
 }
 } // namespace
 
+void EmitFlushLocalBudget(CodeEmitter::FunctionEmitter& Function) {
+  constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+  Function.LocalGet(WasmStateParameter);
+  Function.LocalGet(WasmBudgetLocal);
+  Require(Function.I64Store32(BudgetOffset), "Wasm64 could not flush local cooperative dispatch budget");
+}
+
 void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
                           const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
                           bool CheckCsIdx, bool Is64BitGuest, std::optional<uint64_t> ConstNewRIP,
-                          uint64_t GuestEntry, fextl::vector<size_t>* SelfReturnCallRelocs) {
+                          uint64_t GuestEntry, fextl::vector<size_t>* SelfReturnCallRelocs,
+                          bool HasLocalBudget) {
   EmitMaterializeGuestRegisters(Function, Mask);
+  if (HasLocalBudget) {
+    EmitFlushLocalBudget(Function);
+  }
   if (SystemImports && SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
     // Poll Budget == 0 and WriterStatePtr together every 64 blocks (~2us) so
     // GlobalGuestMemoryRWLock writers never wait long while removing 2 loads +
     // 2 branches from 98.4% of block transitions. Budget == 0 implies (Budget & 63) == 0.
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at tail exit");
+    if (HasLocalBudget) {
+      Function.LocalGet(WasmBudgetLocal);
+    } else {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at tail exit");
+    }
     Function.LocalTee(WasmArithmeticResultLocal);
     Function.I64Const(63);
     Function.I64And();
@@ -2260,7 +2275,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmMruWriteDeltaLocal - WasmGPRLocalBase + 1, ValType::I64);
+  fextl::vector<ValType> Locals(WasmBudgetLocal - WasmGPRLocalBase + 1, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
@@ -2619,6 +2634,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool HasPotentialGuestMem = false;
   bool HasDecodedSyscall = false;
   bool HasInlineableSyscall = false;
+  bool HasStringMemOp = false;
   bool WritesSystemFlags = false;
   uint32_t StackPageOpCount = 0;
   bool EntryBlockHasStackPageOp = false;
@@ -2903,6 +2919,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         DirtyRegisters.NZCV = true;
         break;
       case IR::IROps::OP_MEMCPY: {
+        HasStringMemOp = true;
         const auto* Op = IR.GetOp<IR::IROp_MemCpy>(CodeNode);
         MarkDirtyWrapper(Op->OutDstAddress);
         MarkDirtyWrapper(Op->OutSrcAddress);
@@ -2913,6 +2930,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
       case IR::IROps::OP_WASMREPMEMCPY32: {
+        HasStringMemOp = true;
         const auto* Op = IR.GetOp<IR::IROp_WasmRepMemCpy32>(CodeNode);
         MarkDirtyWrapper(Op->OutDstAddress);
         MarkDirtyWrapper(Op->OutSrcAddress);
@@ -2924,6 +2942,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       case IR::IROps::OP_MEMSET:
       case IR::IROps::OP_WASMREPMEMSET32: {
+        HasStringMemOp = true;
         constexpr uint32_t MemsetRegs = (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_RDI);
         UsedRegisters.GPRMask |= MemsetRegs;
         DirtyRegisters.GPRMask |= MemsetRegs;
@@ -3321,7 +3340,37 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     if (DefBeforeUse.NZCV) RestoreRegisters.NZCV = false;
   }
 
-  if (!(GuestEntries.size() == 1 && NeedsLoopBudgetCheck[EntryBlockIndex])) {
+  const bool HasInternalLoop =
+    std::any_of(NeedsLoopBudgetCheck.begin(), NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
+  const bool HasLocalBudget =
+    HasInternalLoop && !HasStringMemOp && !HasInlineableSyscall && EntryPointTargets.size() <= 4;
+
+  if (HasLocalBudget) {
+    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+    constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(BudgetOffset), "Wasm64 prologue could not load cooperative dispatch budget");
+    if (!(GuestEntries.size() == 1 && NeedsLoopBudgetCheck[EntryBlockIndex])) {
+      Function.LocalTee(WasmBudgetLocal);
+      Function.I64Eqz();
+      Function.If();
+      if (GuestEntries.size() == 1) {
+        Function.LocalGet(WasmStateParameter);
+        Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
+        Require(Function.I64Store(RIPOffset, 3), "Wasm64 prologue could not store dispatch-budget guest RIP");
+      }
+      Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+      Function.Return();
+      Function.Else();
+      Function.LocalGet(WasmBudgetLocal);
+      Function.I64Const(1);
+      Function.I64Sub();
+      Function.LocalSet(WasmBudgetLocal);
+      Function.End();
+    } else {
+      Function.LocalSet(WasmBudgetLocal);
+    }
+  } else if (!(GuestEntries.size() == 1 && NeedsLoopBudgetCheck[EntryBlockIndex])) {
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
     constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
     Function.LocalGet(WasmStateParameter);
@@ -3417,8 +3466,6 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalSet(WasmStackHostDeltaLocal);
     Function.End();
   }
-  const bool HasInternalLoop =
-    std::any_of(NeedsLoopBudgetCheck.begin(), NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
   const bool HasMruPageCache = HasHoistedPageCache && HasInternalLoop && !HasInlineableSyscall;
   if (HasMruPageCache) {
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
@@ -3580,6 +3627,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasHoistedSysFlags = HasHoistedSysFlags;
     Context.HasHoistedStackPage = HasHoistedStackPage;
     Context.HasMruPageCache = HasMruPageCache;
+    Context.HasLocalBudget = HasLocalBudget;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
@@ -4199,12 +4247,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // non-void block ABI well-typed if the loop structure itself falls through.
   Function.Unreachable();
   Function.End();
+  if (HasLocalBudget) {
+    EmitFlushLocalBudget(Function);
+  }
   EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   EmitPublishGuestRIP(Function);
   Function.Return();
   if (SharedInvalidateExitDepth != 0) {
     Function.End();
     Function.LocalSet(WasmScratchLocal0);
+    if (HasLocalBudget) {
+      EmitFlushLocalBudget(Function);
+    }
     EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     EmitPublishGuestRIP(Function);
     Function.LocalGet(WasmStateParameter);
@@ -4217,7 +4271,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.End();
     EmitTailExitSequence(Function, DirtyRegisters, &SystemImports, &ImportTracker, WritesCsIdx,
                          GuestAddressSize == IR::OpSize::i64Bit, SharedConstExitRIP,
-                         GuestEntry, &SelfReturnCallRelocs);
+                         GuestEntry, &SelfReturnCallRelocs, HasLocalBudget);
   }
   if (!SelfReturnCallRelocs.empty()) {
     const uint32_t SelfFuncIdx = static_cast<uint32_t>(ImportTracker.UsedImports.size());

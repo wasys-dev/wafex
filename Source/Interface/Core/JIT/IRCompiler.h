@@ -194,6 +194,7 @@ namespace Wasm64 {
   constexpr uint32_t WasmMruReadDeltaLocal = WasmNZCVLocal + 7;
   constexpr uint32_t WasmMruWritePageLocal = WasmNZCVLocal + 8;
   constexpr uint32_t WasmMruWriteDeltaLocal = WasmNZCVLocal + 9;
+  constexpr uint32_t WasmBudgetLocal = WasmNZCVLocal + 10;
   constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
 
 
@@ -241,13 +242,15 @@ namespace Wasm64 {
   void EmitFinishPureForeignCall(CodeEmitter::FunctionEmitter& Function);
   void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
+  void EmitFlushLocalBudget(CodeEmitter::FunctionEmitter& Function);
   bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out);
   bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out);
   void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
                             const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
                             bool CheckCsIdx = true, bool Is64BitGuest = false,
                             std::optional<uint64_t> ConstNewRIP = std::nullopt, uint64_t GuestEntry = 0,
-                            fextl::vector<size_t>* SelfReturnCallRelocs = nullptr);
+                            fextl::vector<size_t>* SelfReturnCallRelocs = nullptr,
+                            bool HasLocalBudget = false);
 
   using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
   using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;
@@ -338,6 +341,7 @@ namespace Wasm64 {
     bool HasHoistedSysFlags = false;
     bool HasHoistedStackPage = false;
     bool HasMruPageCache = false;
+    bool HasLocalBudget = false;
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.
