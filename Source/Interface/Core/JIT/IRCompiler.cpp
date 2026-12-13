@@ -3456,9 +3456,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
   fextl::vector<std::optional<uint32_t>> UncondSucc(Blocks.size());
   fextl::vector<std::optional<uint64_t>> ExitConstRIPs;
+  fextl::vector<GuestRegisterMask> BlockDirtyRegisters(Blocks.size());
+  GuestRegisterMask AllDirtyRegisters = DirtyRegisters;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
     ConstTracker.Reset();
+    DirtyRegisters = GuestRegisterMask {};
     bool HasComplexExitOrString = false;
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       if (!IsNonMemoryOp(IROp->Op)) {
@@ -3869,7 +3872,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         Locals.push_back(Vector ? CodeEmitter::ValType::V128 : CodeEmitter::ValType::I64);
       }
     }
+    BlockDirtyRegisters[BlockIdx] = DirtyRegisters;
+    AllDirtyRegisters.GPRMask |= DirtyRegisters.GPRMask;
+    AllDirtyRegisters.XMMMask |= DirtyRegisters.XMMMask;
+    AllDirtyRegisters.NZCV = AllDirtyRegisters.NZCV || DirtyRegisters.NZCV;
+    AllDirtyRegisters.PF = AllDirtyRegisters.PF || DirtyRegisters.PF;
+    AllDirtyRegisters.AF = AllDirtyRegisters.AF || DirtyRegisters.AF;
   }
+  DirtyRegisters = AllDirtyRegisters;
   if (EntryPointTargets.size() <= 4) {
     for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
       if (Bi == EntryBlockIndex || !NeedsLoopBudgetCheck[Bi] || !UncondSucc[Bi].has_value()) {
@@ -4018,6 +4028,106 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           if (!Visited[Succ]) {
             Visited[Succ] = 1;
             Queue.push_back(Succ);
+          }
+        }
+      }
+    }
+  }
+
+  fextl::vector<GuestRegisterMask> ReachDirtyRegisters(Blocks.size(), DirtyRegisters);
+  if (!CheckTF && !WritesCsIdx) {
+    fextl::vector<fextl::vector<uint32_t>> ForwardSuccs(Blocks.size());
+    for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
+      ReachDirtyRegisters[BlockIdx] = BlockDirtyRegisters[BlockIdx];
+      ConstTracker.Reset();
+      for (auto [CodeNode, IROp] : IR.GetCode(Blocks[BlockIdx].Node)) {
+        if (IROp->Op == IR::IROps::OP_JUMP) {
+          const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
+          if (auto It = BlockIndexByNode.find(Jump->TargetBlock.ID().Value); It != BlockIndexByNode.end()) {
+            ForwardSuccs[BlockIdx].push_back(It->second);
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_CONDJUMP) {
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+          if (auto It = BlockIndexByNode.find(Jump->TrueBlock.ID().Value); It != BlockIndexByNode.end()) {
+            ForwardSuccs[BlockIdx].push_back(It->second);
+          }
+          if (auto It = BlockIndexByNode.find(Jump->FalseBlock.ID().Value); It != BlockIndexByNode.end()) {
+            ForwardSuccs[BlockIdx].push_back(It->second);
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+          std::optional<uint32_t> NextBlockIdx;
+          if (ConstTracker.LastConstantRIP.has_value()) {
+            const uint64_t NextRIP = *ConstTracker.LastConstantRIP + 2;
+            for (const auto& Target : EntryPointTargets) {
+              if (Target.GuestRIP == NextRIP) {
+                NextBlockIdx = Target.BlockIndex;
+                break;
+              }
+            }
+          }
+          if (!NextBlockIdx.has_value() && BlockIdx + 1 < Blocks.size() && Blocks[BlockIdx + 1].Header->EntryPoint) {
+            NextBlockIdx = BlockIdx + 1;
+          }
+          if (NextBlockIdx.has_value()) {
+            ForwardSuccs[BlockIdx].push_back(*NextBlockIdx);
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
+          const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
+          uint64_t ConstRIP = 0;
+          const bool HasConstRIP = ConstTracker.Resolve(Exit->NewRIP, ConstRIP);
+          if (InternalExitTarget[BlockIdx] >= 0) {
+            ForwardSuccs[BlockIdx].push_back(static_cast<uint32_t>(InternalExitTarget[BlockIdx]));
+          } else if (Exit->Hint == IR::BranchHint::Return) {
+            for (const auto& Site : BlockReturnTargets[BlockIdx]) {
+              ForwardSuccs[BlockIdx].push_back(Site.BlockIndex);
+            }
+            if (!HasConstRIP && BlockReturnTargets[BlockIdx].empty() && EntryPointTargets.size() <= 4) {
+              for (const auto& Target : EntryPointTargets) {
+                ForwardSuccs[BlockIdx].push_back(Target.BlockIndex);
+              }
+            }
+          } else if (!HasConstRIP &&
+                     (EntryPointTargets.size() <= 4 ||
+                      (Exit->Hint == IR::BranchHint::None && EntryPointTargets.size() <= 64))) {
+            for (const auto& Target : EntryPointTargets) {
+              ForwardSuccs[BlockIdx].push_back(Target.BlockIndex);
+            }
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_SYSCALL || IROp->Op == IR::IROps::OP_BREAK ||
+            IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+          break;
+        }
+        ConstTracker.Observe(CodeNode, IROp);
+      }
+    }
+    bool Changed = true;
+    while (Changed) {
+      Changed = false;
+      for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
+        const auto& Src = ReachDirtyRegisters[Bi];
+        for (const uint32_t Succ : ForwardSuccs[Bi]) {
+          auto& Dst = ReachDirtyRegisters[Succ];
+          const uint32_t OldGPR = Dst.GPRMask;
+          const uint32_t OldXMM = Dst.XMMMask;
+          const bool OldNZCV = Dst.NZCV;
+          const bool OldPF = Dst.PF;
+          const bool OldAF = Dst.AF;
+          Dst.GPRMask |= Src.GPRMask;
+          Dst.XMMMask |= Src.XMMMask;
+          Dst.NZCV = Dst.NZCV || Src.NZCV;
+          Dst.PF = Dst.PF || Src.PF;
+          Dst.AF = Dst.AF || Src.AF;
+          if (Dst.GPRMask != OldGPR || Dst.XMMMask != OldXMM ||
+              Dst.NZCV != OldNZCV || Dst.PF != OldPF || Dst.AF != OldAF) {
+            Changed = true;
           }
         }
       }
@@ -4414,25 +4524,117 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 could not load the saved guest RIP");
     Function.LocalSet(WasmActiveGuestRIPLocal);
-    Function.Block();
-    for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
-      const auto* Header = Blocks[BlockIndex].Header;
-      if (!Header->EntryPoint) {
-        continue;
+
+    bool EmittedPrologueTable = false;
+    if (EntryPointTargets.size() >= 5 && EntryPointTargets.size() <= 64) {
+      const size_t K = EntryPointTargets.size();
+      size_t MinPow2 = 1;
+      while (MinPow2 < K) {
+        MinPow2 <<= 1;
       }
-      Function.LocalGet(WasmActiveGuestRIPLocal);
-      Function.I64Const(std::bit_cast<int64_t>(GuestEntry + Header->GuestEntryOffset));
-      Function.I64Eq();
-      Function.If();
-      Function.I64Const(BlockIndex);
-      Function.LocalSet(WasmBlockIndexLocal);
-      Require(Function.Br(1), "Wasm64 could not select guest entry block {}", BlockIndex);
+      constexpr uint64_t Multipliers[] = {
+        1ULL, 3ULL, 5ULL, 7ULL, 11ULL, 13ULL, 17ULL, 31ULL, 65537ULL,
+        0x9E3779B97F4A7C15ULL, 0xBF58476D1CE4E5B9ULL, 0x94D049BB133111EBULL,
+      };
+      constexpr uint32_t Shifts[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 28, 32, 48, 56};
+      size_t ChosenTableSize = 0;
+      uint64_t ChosenMult = 0;
+      uint32_t ChosenShift = 0;
+      std::array<int16_t, 128> BucketToTarget {};
+      auto FindPerfectHash = [&]() {
+        for (size_t TableSize = MinPow2; TableSize <= 128 && TableSize <= MinPow2 * 4; TableSize <<= 1) {
+          const uint64_t Mask = static_cast<uint64_t>(TableSize - 1);
+          for (uint64_t Mult : Multipliers) {
+            for (uint32_t Shift : Shifts) {
+              BucketToTarget.fill(-1);
+              bool Collision = false;
+              for (size_t i = 0; i < K; ++i) {
+                const uint32_t Bucket = static_cast<uint32_t>(((EntryPointTargets[i].GuestRIP * Mult) >> Shift) & Mask);
+                if (BucketToTarget[Bucket] >= 0) {
+                  Collision = true;
+                  break;
+                }
+                BucketToTarget[Bucket] = static_cast<int16_t>(i);
+              }
+              if (!Collision) {
+                ChosenTableSize = TableSize;
+                ChosenMult = Mult;
+                ChosenShift = Shift;
+                return true;
+              }
+            }
+          }
+        }
+        return false;
+      };
+      if (FindPerfectHash()) {
+        Function.Block(); // $Done
+        const uint32_t DoneDepth = Function.CurrentControlDepth();
+        Function.Block(); // $Miss
+        const uint32_t MissDepth = Function.CurrentControlDepth();
+        for (size_t t = 0; t < K; ++t) {
+          Function.Block();
+        }
+        fextl::vector<uint32_t> TableDepths(ChosenTableSize, static_cast<uint32_t>(K));
+        for (size_t b = 0; b < ChosenTableSize; ++b) {
+          if (BucketToTarget[b] >= 0) {
+            TableDepths[b] = static_cast<uint32_t>(BucketToTarget[b]);
+          }
+        }
+        Function.LocalGet(WasmActiveGuestRIPLocal);
+        if (ChosenMult != 1) {
+          Function.I64Const(std::bit_cast<int64_t>(ChosenMult));
+          Function.I64Mul();
+        }
+        if (ChosenShift != 0) {
+          Function.I64Const(static_cast<int64_t>(ChosenShift));
+          Function.I64ShrU();
+        }
+        Function.I32WrapI64();
+        Function.I32Const(static_cast<int32_t>(ChosenTableSize - 1));
+        Function.I32And();
+        Require(Function.BrTable(std::span<const uint32_t> {TableDepths}, static_cast<uint32_t>(K)),
+                "Wasm64 could not encode prologue entrypoint br_table");
+        for (size_t t = 0; t < K; ++t) {
+          Function.End();
+          Function.LocalGet(WasmActiveGuestRIPLocal);
+          Function.I64Const(std::bit_cast<int64_t>(EntryPointTargets[t].GuestRIP));
+          Function.I64Ne();
+          const uint32_t CurDepth = Function.CurrentControlDepth();
+          Require(CurDepth >= MissDepth, "Wasm64 prologue table dispatch depth underflow");
+          Require(Function.BrIf(CurDepth - MissDepth), "Wasm64 could not branch to prologue table miss");
+          Function.I64Const(EntryPointTargets[t].BlockIndex);
+          Function.LocalSet(WasmBlockIndexLocal);
+          Require(Function.Br(CurDepth - DoneDepth), "Wasm64 could not branch to prologue table done");
+        }
+        Function.End(); // $Miss
+        Function.Unreachable();
+        Function.End(); // $Done
+        EmittedPrologueTable = true;
+      }
+    }
+
+    if (!EmittedPrologueTable) {
+      Function.Block();
+      for (uint32_t BlockIndex = 0; BlockIndex < Blocks.size(); ++BlockIndex) {
+        const auto* Header = Blocks[BlockIndex].Header;
+        if (!Header->EntryPoint) {
+          continue;
+        }
+        Function.LocalGet(WasmActiveGuestRIPLocal);
+        Function.I64Const(std::bit_cast<int64_t>(GuestEntry + Header->GuestEntryOffset));
+        Function.I64Eq();
+        Function.If();
+        Function.I64Const(BlockIndex);
+        Function.LocalSet(WasmBlockIndexLocal);
+        Require(Function.Br(1), "Wasm64 could not select guest entry block {}", BlockIndex);
+        Function.End();
+      }
+      // Do not dispatch internal IR blocks, or default to the original entry
+      // when a stale caller supplies an address outside this compilation.
+      Function.Unreachable();
       Function.End();
     }
-    // Do not dispatch internal IR blocks, or default to the original entry
-    // when a stale caller supplies an address outside this compilation.
-    Function.Unreachable();
-    Function.End();
   }
   // Multi-exit functions share one materialize + budget-check + tail-resolve
   // epilogue; each Op_ExitFunction stores NewRIP and branches here.
@@ -4533,6 +4735,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.WritesCsIdx = WritesCsIdx;
     Context.UsedRegisters = UsedRegisters;
     Context.DirtyRegisters = DirtyRegisters;
+    Context.ExitDirtyRegisters = ReachDirtyRegisters[BlockIndex];
+    Context.ExternalExitFunctionCount = ExternalExitFunctionCount;
     Context.ImportTracker = &ImportTracker;
     Context.FastMem = &FastMem;
     Context.EntryPointTargets = &EntryPointTargets;

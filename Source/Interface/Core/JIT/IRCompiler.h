@@ -321,6 +321,8 @@ namespace Wasm64 {
     bool WritesCsIdx = true;
     GuestRegisterMask UsedRegisters = GuestRegisterMask::All();
     GuestRegisterMask DirtyRegisters = GuestRegisterMask::All();
+    GuestRegisterMask ExitDirtyRegisters = GuestRegisterMask::All();
+    uint32_t ExternalExitFunctionCount = 0;
     WasmImportTracker* ImportTracker = nullptr;
     WasmFastMemTracker* FastMem = nullptr;
     std::optional<uint64_t> LastConstantRIP {};

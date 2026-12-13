@@ -1365,14 +1365,24 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   const bool IsSelfCall = HasConstRIP && ConstRIP == GuestEntry && GuestAddressSize == IR::OpSize::i64Bit &&
                           !WritesCsIdx && SystemImports && SystemImports->ResolveTailTarget &&
                           SystemImports->TailBlockType && SelfReturnCallRelocs != nullptr;
-  if (SharedTailExitDepth != 0 && !IsSelfCall) {
+  const bool HasSmallerExitDirty =
+    ExitDirtyRegisters.GPRMask != DirtyRegisters.GPRMask ||
+    ExitDirtyRegisters.XMMMask != DirtyRegisters.XMMMask ||
+    ExitDirtyRegisters.NZCV != DirtyRegisters.NZCV ||
+    ExitDirtyRegisters.PF != DirtyRegisters.PF ||
+    ExitDirtyRegisters.AF != DirtyRegisters.AF;
+  const bool PreferInlineTailExit =
+    !IsSelfCall && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx &&
+    ExternalExitFunctionCount <= 8 && (HasConstRIP || HasSmallerExitDirty);
+  if (SharedTailExitDepth != 0 && !IsSelfCall && !PreferInlineTailExit) {
     const auto Depth = Function.CurrentControlDepth();
     Require(Depth >= SharedTailExitDepth, "Wasm64 shared tail exit block is not open");
     Require(Function.Br(Depth - SharedTailExitDepth), "Wasm64 could not branch to shared tail exit");
     SawTerminator = true;
     return;
   }
-  EmitTailExitSequence(Function, DirtyRegisters, SystemImports, ImportTracker, WritesCsIdx,
+  EmitTailExitSequence(Function, PreferInlineTailExit ? ExitDirtyRegisters : DirtyRegisters,
+                       SystemImports, ImportTracker, WritesCsIdx,
                        GuestAddressSize == IR::OpSize::i64Bit,
                        HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
                        GuestEntry, SelfReturnCallRelocs, HasLocalBudget);
