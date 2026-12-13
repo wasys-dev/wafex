@@ -2867,6 +2867,26 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(const IR::IRListView& IR, const BlockV
         ReadMask = FlagBit_All;
         SawTerminator = true;
         break;
+      case IR::IROps::OP_LOADMEM:
+      case IR::IROps::OP_LOADMEMTSO:
+      case IR::IROps::OP_WASMLOADMEM:
+      case IR::IROps::OP_WASMLOADMEMTSO:
+      case IR::IROps::OP_STOREMEM:
+      case IR::IROps::OP_STOREMEMTSO:
+      case IR::IROps::OP_LOADMEMPAIR:
+      case IR::IROps::OP_STOREMEMPAIR:
+      case IR::IROps::OP_ATOMICSWAP:
+      case IR::IROps::OP_ATOMICFETCHADD:
+      case IR::IROps::OP_ATOMICFETCHSUB:
+      case IR::IROps::OP_ATOMICFETCHAND:
+      case IR::IROps::OP_ATOMICFETCHCLR:
+      case IR::IROps::OP_ATOMICFETCHOR:
+      case IR::IROps::OP_ATOMICFETCHXOR:
+      case IR::IROps::OP_ATOMICFETCHNEG:
+      case IR::IROps::OP_DIV:
+      case IR::IROps::OP_UDIV:
+        ReadMask = FlagBit_All;
+        break;
       case IR::IROps::OP_SUBNZCV:
       case IR::IROps::OP_ADDNZCV:
       case IR::IROps::OP_TESTNZ:
@@ -3410,6 +3430,281 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 if (Blocks[Idx].Header->GuestEntryOffset == 0) {
                   EntryBlockIndex = Idx;
                 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Place small contiguous single-caller callee chains right after their call
+  // block (before RetBlock = B + 1) so call, body, and ret become forward jumps.
+  if (Blocks.size() >= 3 && Blocks.size() <= 512 && GuestEntries.size() >= 2 && !CheckTF) {
+    const size_t N = Blocks.size();
+    enum class TermKind : uint8_t { Other, JumpNext, WasmSyscall, Call, Return };
+    struct BlockEdgeInfo {
+      TermKind Kind {TermKind::Other};
+      int32_t CalleeStart {-1};
+      int32_t RetBlock {-1};
+      std::optional<uint64_t> SyscallNextRIP;
+    };
+    fextl::vector<BlockEdgeInfo> Info(N);
+    fextl::vector<uint32_t> InDegree(N, 0);
+    if (EntryBlockIndex < N) {
+      ++InDegree[EntryBlockIndex];
+    }
+
+    auto ResolveEntryTarget = [&](uint64_t RIP) -> int32_t {
+      for (const auto& Target : EntryPointTargets) {
+        if (Target.GuestRIP == RIP) {
+          return static_cast<int32_t>(Target.BlockIndex);
+        }
+      }
+      return -1;
+    };
+
+    for (size_t Bi = 0; Bi < N; ++Bi) {
+      fextl::unordered_map<uint32_t, uint64_t> NodeConst;
+      std::array<std::optional<uint64_t>, 32> RegConst {};
+      auto ResolveVal = [&](IR::OrderedNodeWrapper W, uint64_t& Out) -> bool {
+        if (TryGetIntegerConstant(IR, W, Out)) {
+          return true;
+        }
+        if (W.IsInvalid() || W.IsImmediate()) {
+          return false;
+        }
+        if (auto It = NodeConst.find(W.ID().Value); It != NodeConst.end()) {
+          Out = It->second;
+          return true;
+        }
+        const auto Phys = IR::PhysicalRegister(IR.GetNode(W));
+        if (Phys.AsRegClass() == IR::RegClass::GPR && Phys.Reg < RegConst.size() && RegConst[Phys.Reg].has_value()) {
+          Out = *RegConst[Phys.Reg];
+          return true;
+        }
+        return false;
+      };
+
+      for (auto [CodeNode, IROp] : IR.GetCode(Blocks[Bi].Node)) {
+        const uint32_t NodeID = IR.WrapNode(CodeNode).ID().Value;
+        std::optional<uint64_t> DefVal;
+        if (IROp->Op == IR::IROps::OP_CONSTANT) {
+          DefVal = IR.GetOp<IR::IROp_Constant>(CodeNode)->Constant;
+        } else if (IROp->Op == IR::IROps::OP_ENTRYPOINTOFFSET) {
+          const auto* EO = IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode);
+          if (EO->Offset <= std::numeric_limits<uint64_t>::max() - Entry) {
+            DefVal = Entry + EO->Offset;
+          }
+        } else if (IROp->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+          const auto* EO = IR.GetOp<IR::IROp_InlineEntrypointOffset>(CodeNode);
+          if (EO->Offset <= std::numeric_limits<uint64_t>::max() - Entry) {
+            DefVal = Entry + EO->Offset;
+          }
+        } else if (IROp->Op == IR::IROps::OP_COPY) {
+          uint64_t V = 0;
+          if (ResolveVal(IR.GetOp<IR::IROp_Copy>(CodeNode)->Source, V)) {
+            DefVal = V;
+          }
+        } else if (IROp->Op == IR::IROps::OP_STOREREGISTER) {
+          uint64_t V = 0;
+          if (ResolveVal(IR.GetOp<IR::IROp_StoreRegister>(CodeNode)->Value, V)) {
+            DefVal = V;
+          }
+        } else if (IROp->Op == IR::IROps::OP_STORECONTEXT) {
+          const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
+          if (Store->Class == IR::RegClass::GPR && IROp->Size == IR::OpSize::i64Bit &&
+              Store->Offset == offsetof(FEXCore::Core::CpuStateFrame, State.rip)) {
+            uint64_t V = 0;
+            if (ResolveVal(Store->Value, V)) {
+              Info[Bi].SyscallNextRIP = V;
+            }
+          }
+        }
+        if (DefVal.has_value()) {
+          NodeConst[NodeID] = *DefVal;
+        }
+        if (IR::GetHasDest(IROp->Op) || IROp->Op == IR::IROps::OP_STOREREGISTER) {
+          const auto Phys = IR::PhysicalRegister(CodeNode);
+          if (Phys.AsRegClass() == IR::RegClass::GPR && Phys.Reg < RegConst.size()) {
+            RegConst[Phys.Reg] = DefVal;
+          }
+        }
+
+        if (IROp->Op == IR::IROps::OP_JUMP) {
+          const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
+          if (auto It = BlockIndexByNode.find(Jump->TargetBlock.ID().Value); It != BlockIndexByNode.end()) {
+            ++InDegree[It->second];
+            if (It->second == Bi + 1) {
+              Info[Bi].Kind = TermKind::JumpNext;
+            }
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_CONDJUMP) {
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+          if (auto It = BlockIndexByNode.find(Jump->TrueBlock.ID().Value); It != BlockIndexByNode.end()) {
+            ++InDegree[It->second];
+          }
+          if (auto It = BlockIndexByNode.find(Jump->FalseBlock.ID().Value); It != BlockIndexByNode.end()) {
+            ++InDegree[It->second];
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+          Info[Bi].Kind = TermKind::WasmSyscall;
+          int32_t NextIdx = -1;
+          if (Info[Bi].SyscallNextRIP.has_value() && *Info[Bi].SyscallNextRIP <= std::numeric_limits<uint64_t>::max() - 2) {
+            NextIdx = ResolveEntryTarget(*Info[Bi].SyscallNextRIP + 2);
+          }
+          if (NextIdx < 0 && Bi + 1 < N && Blocks[Bi + 1].Header->EntryPoint) {
+            NextIdx = static_cast<int32_t>(Bi + 1);
+          }
+          if (NextIdx >= 0) {
+            ++InDegree[NextIdx];
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
+          const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
+          uint64_t ConstRIP = 0;
+          const bool HasConstRIP = ResolveVal(Exit->NewRIP, ConstRIP);
+          const int32_t TargetIdx = HasConstRIP ? ResolveEntryTarget(ConstRIP) : -1;
+          if (Exit->Hint == IR::BranchHint::Call) {
+            Info[Bi].Kind = TermKind::Call;
+            Info[Bi].CalleeStart = TargetIdx;
+            if (!Exit->CallReturnBlock.IsInvalid()) {
+              if (auto RetIt = BlockIndexByNode.find(Exit->CallReturnBlock.ID().Value); RetIt != BlockIndexByNode.end()) {
+                Info[Bi].RetBlock = static_cast<int32_t>(RetIt->second);
+              }
+            }
+            if (Info[Bi].RetBlock < 0 && !Exit->CallReturnAddress.IsInvalid()) {
+              uint64_t RetRIP = 0;
+              if (ResolveVal(Exit->CallReturnAddress, RetRIP)) {
+                Info[Bi].RetBlock = ResolveEntryTarget(RetRIP);
+              }
+            }
+            if (TargetIdx >= 0) {
+              ++InDegree[TargetIdx];
+            }
+            if (Info[Bi].RetBlock >= 0) {
+              ++InDegree[Info[Bi].RetBlock];
+            }
+          } else if (Exit->Hint == IR::BranchHint::Return) {
+            Info[Bi].Kind = TermKind::Return;
+          } else if (TargetIdx >= 0) {
+            ++InDegree[TargetIdx];
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_SYSCALL || IROp->Op == IR::IROps::OP_BREAK ||
+            IROp->Op == IR::IROps::OP_CALLBACKRETURN) {
+          break;
+        }
+      }
+    }
+
+    {
+      struct CalleeChain {
+        uint32_t Caller;
+        uint32_t Start;
+        uint32_t End;
+      };
+      fextl::vector<CalleeChain> Chains;
+      fextl::vector<uint8_t> Claimed(N, 0);
+      for (uint32_t B = 0; B < N; ++B) {
+        if (Info[B].Kind != TermKind::Call || Info[B].RetBlock != static_cast<int32_t>(B + 1)) {
+          continue;
+        }
+        const int32_t Start = Info[B].CalleeStart;
+        if (Start <= static_cast<int32_t>(B + 1) || static_cast<uint32_t>(Start) == EntryBlockIndex ||
+            InDegree[Start] != 1 || Claimed[B]) {
+          continue;
+        }
+        uint32_t Cur = static_cast<uint32_t>(Start);
+        bool Valid = false;
+        while (Cur < N && (Cur - static_cast<uint32_t>(Start)) < 8 && !Claimed[Cur]) {
+          if (Cur != static_cast<uint32_t>(Start) && (Cur == EntryBlockIndex || InDegree[Cur] != 1)) {
+            break;
+          }
+          if (Info[Cur].Kind == TermKind::Return) {
+            Valid = true;
+            break;
+          }
+          if (Info[Cur].Kind == TermKind::JumpNext) {
+            ++Cur;
+            continue;
+          }
+          if (Info[Cur].Kind == TermKind::WasmSyscall && Cur + 1 < N) {
+            const uint64_t NextEntryRIP = Entry + Blocks[Cur + 1].Header->GuestEntryOffset;
+            const bool MatchesNext =
+              (Info[Cur].SyscallNextRIP.has_value() && *Info[Cur].SyscallNextRIP + 2 == NextEntryRIP) ||
+              (!Info[Cur].SyscallNextRIP.has_value() && Blocks[Cur + 1].Header->EntryPoint);
+            if (MatchesNext) {
+              ++Cur;
+              continue;
+            }
+          }
+          break;
+        }
+        if (Valid && Cur < N) {
+          bool Overlap = false;
+          for (uint32_t k = static_cast<uint32_t>(Start); k <= Cur; ++k) {
+            if (Claimed[k]) {
+              Overlap = true;
+              break;
+            }
+          }
+          if (!Overlap) {
+            Claimed[B] = 1;
+            for (uint32_t k = static_cast<uint32_t>(Start); k <= Cur; ++k) {
+              Claimed[k] = 1;
+            }
+            Chains.push_back({B, static_cast<uint32_t>(Start), Cur});
+          }
+        }
+      }
+
+      if (!Chains.empty()) {
+        fextl::vector<uint8_t> IsMoved(N, 0);
+        fextl::vector<int32_t> ChainAfterCaller(N, -1);
+        for (size_t c = 0; c < Chains.size(); ++c) {
+          ChainAfterCaller[Chains[c].Caller] = static_cast<int32_t>(c);
+          for (uint32_t k = Chains[c].Start; k <= Chains[c].End; ++k) {
+            IsMoved[k] = 1;
+          }
+        }
+        fextl::vector<uint32_t> Sorted;
+        Sorted.reserve(N);
+        for (uint32_t i = 0; i < N; ++i) {
+          if (IsMoved[i]) {
+            continue;
+          }
+          Sorted.push_back(i);
+          if (ChainAfterCaller[i] >= 0) {
+            const auto& C = Chains[ChainAfterCaller[i]];
+            for (uint32_t k = C.Start; k <= C.End; ++k) {
+              Sorted.push_back(k);
+            }
+          }
+        }
+        if (Sorted.size() == N) {
+          fextl::vector<CompileBlock> Reordered;
+          Reordered.reserve(N);
+          for (const uint32_t OldIdx : Sorted) {
+            Reordered.push_back(Blocks[OldIdx]);
+          }
+          Blocks = std::move(Reordered);
+          BlockIndexByNode.clear();
+          EntryPointTargets.clear();
+          EntryBlockIndex = std::numeric_limits<uint32_t>::max();
+          for (uint32_t Idx = 0; Idx < Blocks.size(); ++Idx) {
+            BlockIndexByNode.emplace(Blocks[Idx].NodeID.Value, Idx);
+            if (Blocks[Idx].Header->EntryPoint) {
+              const uint64_t EntryRIP = Entry + Blocks[Idx].Header->GuestEntryOffset;
+              EntryPointTargets.push_back({EntryRIP, Idx});
+              if (Blocks[Idx].Header->GuestEntryOffset == 0) {
+                EntryBlockIndex = Idx;
               }
             }
           }
@@ -4945,7 +5240,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // The initial entry and every backedge select block zero in this case.
   // Keep the block labels for forward jumps but drop the index and switch.
   fextl::vector<uint8_t> FlagsLiveIn;
-  if (HasLocalBudget && !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 4) {
+  if (HasLocalBudget && !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit && EntryPointTargets.size() <= 96) {
     FlagsLiveIn = ComputeFlagsLiveIn(IR, Blocks, BlockIndexByNode, InternalExitTarget);
   }
   constexpr uint32_t MaxTableBlocks = 512;
