@@ -458,6 +458,118 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   // dispatcher; it advances it after handling the syscall.
   EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   const std::optional<uint64_t> LastConstantRAX = KnownFixedGPRConstants[FEXCore::X86State::REG_RAX];
+  const std::optional<uint64_t> ConstNextRIP =
+    LastConstantRIP ? std::optional<uint64_t> {*LastConstantRIP + 2} : std::nullopt;
+  if (IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit) {
+    constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+    constexpr uint32_t RcxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RCX]);
+    constexpr uint32_t R11Offset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_R11]);
+    constexpr uint32_t Flags8Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[8]);
+    constexpr uint32_t PFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.pf_raw);
+    constexpr uint32_t AFOffset = offsetof(FEXCore::Core::CpuStateFrame, State.af_raw);
+    constexpr uint32_t NZCVOffset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[FEXCore::X86State::RFLAG_NZCV_LOC]);
+    static_assert(Flags8Offset % 8 == 0 && FEXCore::X86State::RFLAG_TF_RAW_LOC == 8 &&
+                  FEXCore::X86State::RFLAG_DF_RAW_LOC == 10 && FEXCore::X86State::RFLAG_ID_LOC == 21);
+
+    // Store RCX = RIP + 2.
+    Function.LocalGet(WasmStateParameter);
+    if (ConstNextRIP) {
+      Function.I64Const(std::bit_cast<int64_t>(*ConstNextRIP));
+    } else {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(RipOffset), "Wasm64 could not load RIP for syscall RCX");
+      Function.I64Const(2);
+      Function.I64Add();
+    }
+    if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RCX)) != 0) {
+      Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RCX);
+    }
+    Require(Function.I64Store(RcxOffset), "Wasm64 could not store syscall RCX");
+
+    // Store R11 = PackRFLAG (SIMD flags[8..23] + NZCV + PF + AF).
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.V128Load(Flags8Offset, 3), "Wasm64 could not load flags[8..23] for syscall R11");
+    Function.LocalTee(WasmMemFastVecLocal);
+    Function.I32Const(7);
+    Function.I8x16Shl();
+    Function.I8x16Bitmask();
+    Function.I32Const(0x3F53);
+    Function.I32And();
+    Function.LocalGet(WasmMemFastVecLocal);
+    Function.I8x16Bitmask();
+    Function.I32Const(0x0004);
+    Function.I32And();
+    Function.I32Or();
+    Function.I32Const(8);
+    Function.I32Shl();
+    Function.I64ExtendI32U();
+    Function.I64Const(2);
+    Function.I64Or();
+
+    if (UsedRegisters.NZCV) {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I64ExtendI32U();
+    } else {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for syscall R11");
+    }
+    Function.LocalTee(WasmScratchLocal0);
+    Function.I64Const(0xC0000000LL);
+    Function.I64And();
+    Function.I64Const(24);
+    Function.I64ShrU();
+    Function.I64Or();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(0x10000000LL);
+    Function.I64And();
+    Function.I64Const(17);
+    Function.I64ShrU();
+    Function.I64Or();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(29);
+    Function.I64ShrU();
+    Function.I64Const(1);
+    Function.I64Xor();
+    Function.I64Const(1);
+    Function.I64And();
+    Function.I64Or();
+
+    if (UsedRegisters.PF) {
+      Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
+    } else {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load32U(PFOffset), "Wasm64 could not load pf_raw for syscall R11");
+    }
+    Function.LocalTee(WasmScratchLocal0);
+    Function.I64Const(0xFF);
+    Function.I64And();
+    Function.I64Popcnt();
+    Function.I64Const(1);
+    Function.I64Xor();
+    Function.I64Const(1);
+    Function.I64And();
+    Function.I64Const(2);
+    Function.I64Shl();
+    Function.I64Or();
+
+    if (UsedRegisters.AF) {
+      Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
+    } else {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load32U(AFOffset), "Wasm64 could not load af_raw for syscall R11");
+    }
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Xor();
+    Function.I64Const(16);
+    Function.I64And();
+    Function.I64Or();
+
+    if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_R11)) != 0) {
+      Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_R11);
+    }
+    Require(Function.I64Store(R11Offset), "Wasm64 could not store syscall R11");
+  }
   auto IsFastInlineSyscall = [](uint64_t NR) noexcept {
     switch (NR) {
     case 0:
@@ -484,8 +596,6 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     constexpr uint32_t GenOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
     constexpr uint32_t FastCtxPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
     constexpr uint32_t CsIdxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.cs_idx);
-    const std::optional<uint64_t> ConstNextRIP =
-      LastConstantRIP ? std::optional<uint64_t> {*LastConstantRIP + 2} : std::nullopt;
     std::optional<uint32_t> NextEntryBlockIndex;
     if (!CheckTF && !WritesCsIdx && ConstNextRIP && EntryPointTargets != nullptr) {
       for (const auto& Target : *EntryPointTargets) {
@@ -956,6 +1066,10 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   if (!CheckTF && !WritesCsIdx && HasConstRIP && EntryPointTargets != nullptr) {
     for (const auto& Target : *EntryPointTargets) {
       if (Target.GuestRIP == ConstRIP) {
+        uint64_t PreRIP = 0;
+        if (!TryGetRIPConstant(IR, Exit->NewRIP, GuestEntry, PreRIP)) {
+          EmitDispatchBudgetCheck(*this, ConstRIP);
+        }
         EmitBlockJump(*this, Target.BlockIndex);
         SawTerminator = true;
         return;

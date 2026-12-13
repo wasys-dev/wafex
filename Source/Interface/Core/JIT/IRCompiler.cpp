@@ -2434,6 +2434,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         uint64_t ConstRIP = 0;
         if (TryGetRIPConstant(IR, Exit->NewRIP, Entry, ConstRIP)) {
           ExitConstRIPs.push_back(ConstRIP);
+          for (const auto& Target : EntryPointTargets) {
+            if (Target.GuestRIP == ConstRIP && Target.BlockIndex <= BlockIdx) {
+              NeedsLoopBudgetCheck[Target.BlockIndex] = true;
+              break;
+            }
+          }
         } else {
           ExitConstRIPs.push_back(std::nullopt);
         }
@@ -2903,6 +2909,30 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     if (DefBeforeUse.NZCV) RestoreRegisters.NZCV = false;
   }
 
+  if (!(GuestEntries.size() == 1 && NeedsLoopBudgetCheck[EntryBlockIndex])) {
+    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+    constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(BudgetOffset), "Wasm64 prologue could not load cooperative dispatch budget");
+    Function.LocalTee(WasmScratchLocal0);
+    Function.I64Eqz();
+    Function.If();
+    if (GuestEntries.size() == 1) {
+      Function.LocalGet(WasmStateParameter);
+      Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
+      Require(Function.I64Store(RIPOffset, 3), "Wasm64 prologue could not store dispatch-budget guest RIP");
+    }
+    Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+    Function.Return();
+    Function.Else();
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(1);
+    Function.I64Sub();
+    Require(Function.I64Store32(BudgetOffset), "Wasm64 prologue could not decrement cooperative dispatch budget");
+    Function.End();
+  }
+
   EmitRestoreGuestRegisters(Function, RestoreRegisters);
   const bool HasHoistedPageCache =
     GuestAddressSize == IR::OpSize::i64Bit && HasPotentialGuestMem &&
@@ -3047,7 +3077,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
-      if (Block.Header->EntryPoint || NeedsLoopBudgetCheck[BlockIndex]) {
+      if (NeedsLoopBudgetCheck[BlockIndex]) {
         EmitDispatchBudgetCheck(Context, Context.CurrentGuestRIP);
       }
       if (CheckTF && Block.Header->EntryPoint) {
