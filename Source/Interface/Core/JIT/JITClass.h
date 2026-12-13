@@ -36,12 +36,15 @@ public:
   // Caller has removed every RIP alias and excluded active generated frames.
   void RetireSlots(std::span<const uint64_t> SortedSlots);
 
+  [[nodiscard]] fextl::vector<uint64_t> TakeExtraCodePages();
+
 private:
   CodeManager& Manager;
   WasmSystemImports CachedSystemImports {};
   std::optional<uint32_t> CachedThunkImport {};
   bool ImportsCached = false;
   fextl::unordered_map<uint64_t, CodeHandle> SlotToHandle;
+  fextl::vector<uint64_t> LastExtraCodePages;
 };
 
 } // namespace FEXCore::CPU

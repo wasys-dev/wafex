@@ -2,6 +2,7 @@
 #include "JITClass.h"
 #include <FEXWasm/Backend.h>
 #include <FEXWasm/GuestThreadSegments.h>
+#include <FEXWasm/InstructionFetch.h>
 #include <FEXWasm/Passes.h>
 #include <FEXWasm/TailCache.h>
 
@@ -79,12 +80,19 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
     CachedThunkImport = Manager.FindFunctionImport("env", "FEXWasmThunk");
     ImportsCached = true;
   }
+  LastExtraCodePages.clear();
   const auto* GuestContext = static_cast<const Context::ContextImpl*>(ThreadState->CTX);
   const bool EffectiveIs64BitMode =
     FEX::HLE::FEXWasmIs64BitCodeSegment(ThreadState->CurrentFrame, GuestContext->Config.Is64BitMode);
   const auto GuestAddressSize = EffectiveIs64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
-  const Wasm64IRCompileResult Compilation =
-    CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, CachedSystemImports, GuestAddressSize);
+  const WasmReadOnlyMemoryReader ReadOnlyReader {
+    .Read = [](void* Ud, uint64_t Addr, void* Dst, size_t Len) noexcept {
+      return FEXWasmReadGuestReadOnlyData(static_cast<FEXCore::Core::InternalThreadState*>(Ud), Addr, Dst, Len);
+    },
+    .UserData = ThreadState,
+  };
+  Wasm64IRCompileResult Compilation =
+    CompileWasm64IR(*IR, Entry, CheckTF, CachedThunkImport, CachedSystemImports, GuestAddressSize, ReadOnlyReader);
   static const CodeEmitter::FunctionType BlockType = CodeEmitter::BlockABIType();
   const CodeEmitter::WasmFunctionBody Body {Compilation.FunctionBody.data(), Compilation.FunctionBody.size()};
   fextl::vector<WasmInternalHelper> InternalHelpers;
@@ -113,6 +121,7 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
   }
   Result.WasmStatus = WasmArtifactStatus::Ready;
   SlotToHandle.insert_or_assign(*Slot, Handle);
+  LastExtraCodePages = std::move(Compilation.ExtraCodePages);
   return Result;
 }
 
@@ -150,6 +159,16 @@ void Wasm64JITCore::RetireSlots(std::span<const uint64_t> SortedSlots) {
 
 void RetireWasm64Slots(CPUBackend& Backend, std::span<const uint64_t> SortedSlots) {
   static_cast<Wasm64JITCore&>(Backend).RetireSlots(SortedSlots);
+}
+
+fextl::vector<uint64_t> Wasm64JITCore::TakeExtraCodePages() {
+  fextl::vector<uint64_t> Result = std::move(LastExtraCodePages);
+  LastExtraCodePages.clear();
+  return Result;
+}
+
+fextl::vector<uint64_t> TakeWasm64ExtraCodePages(CPUBackend& Backend) {
+  return static_cast<Wasm64JITCore&>(Backend).TakeExtraCodePages();
 }
 
 fextl::unique_ptr<CPUBackend>

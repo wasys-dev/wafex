@@ -57,12 +57,18 @@ struct WasmCompiledInternalHelper {
   fextl::vector<uint8_t> Body;
 };
 
+struct WasmReadOnlyMemoryReader {
+  bool (*Read)(void* UserData, uint64_t GuestAddress, void* HostDestination, size_t Length) noexcept = nullptr;
+  void* UserData = nullptr;
+};
+
 struct Wasm64IRCompileResult {
   fextl::vector<uint8_t> FunctionBody;
   uint64_t GuestEntry {};
   fextl::vector<uint64_t> GuestEntries;
   fextl::vector<uint32_t> UsedImports;
   fextl::vector<WasmCompiledInternalHelper> InternalHelpers;
+  fextl::vector<uint64_t> ExtraCodePages;
 };
 
 struct WasmImportTracker {
@@ -136,7 +142,8 @@ struct WasmSystemImports {
 [[nodiscard]] Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF,
                                                     std::optional<uint32_t> ThunkImport = std::nullopt,
                                                     const WasmSystemImports& SystemImports = {},
-                                                    IR::OpSize GuestAddressSize = IR::OpSize::i64Bit);
+                                                    IR::OpSize GuestAddressSize = IR::OpSize::i64Bit,
+                                                    WasmReadOnlyMemoryReader ReadOnlyMemory = {});
 
 namespace Wasm64 {
   // These checks guard unsupported IR and ABI boundaries in release builds too.

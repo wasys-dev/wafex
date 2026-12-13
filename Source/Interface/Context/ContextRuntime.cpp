@@ -4,9 +4,7 @@
 #if defined(ARCHITECTURE_wasm64)
 #include "Interface/Core/Frontend.h"
 #include "Interface/Core/JIT/DebugData.h"
-#if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
 #include "FEXWasm/Backend.h"
-#endif
 #include "Interface/Core/LookupCache.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #include "FEXWasm/GuestMemory.h"
@@ -275,6 +273,12 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
       if (BlockInfo != nullptr) {
         CodePages.assign(BlockInfo->CodePages.begin(), BlockInfo->CodePages.end());
       }
+      const auto ExtraCodePages = CPU::TakeWasm64ExtraCodePages(*Thread->CPUBackend);
+      for (const uint64_t ExtraPage : ExtraCodePages) {
+        if (std::find(CodePages.begin(), CodePages.end(), ExtraPage) == CodePages.end()) {
+          CodePages.push_back(ExtraPage);
+        }
+      }
 
       if (UseSoftwareMTrack && !CodePages.empty()) {
         if (!Frame->WasmAddressSpace->MarkCodePagesAndCheckGeneration(CodePages, GenBefore)) {
@@ -314,7 +318,7 @@ std::optional<CPU::CodeHandle> ContextImpl::CompileWasmBlock(Core::CpuStateFrame
         for (const uint64_t EntryPoint : BlockInfo->EntryPoints) {
           CacheEntryPoints.push_back(FEX::HLE::FEXWasmCodeCacheKey(Frame, Config.Is64BitMode, EntryPoint));
         }
-        for (auto CodePage : BlockInfo->CodePages) {
+        for (auto CodePage : CodePages) {
           (void)Thread->LookupCache->AddBlockExecutableRange(Thread, CacheEntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
         }
       }

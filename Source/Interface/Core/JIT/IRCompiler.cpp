@@ -3097,7 +3097,8 @@ std::optional<DeferredCondJumpTail> MatchDeferredCondJumpTail(const IR::IRListVi
 
 namespace FEXCore::CPU {
 Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, bool CheckTF, std::optional<uint32_t> ThunkImport,
-                                      const WasmSystemImports& SystemImports, IR::OpSize GuestAddressSize) {
+                                      const WasmSystemImports& SystemImports, IR::OpSize GuestAddressSize,
+                                      WasmReadOnlyMemoryReader ReadOnlyMemory) {
   using namespace Wasm64;
   Require(IR.PostRA(), "Wasm64 JIT requires register-allocated IR");
   Require(GuestAddressSize == IR::OpSize::i32Bit || GuestAddressSize == IR::OpSize::i64Bit,
@@ -3121,6 +3122,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   GuestEntries.reserve(ExpectedBlockCount);
   fextl::vector<Wasm64::LoweringContext::EntryPointTarget> EntryPointTargets;
   EntryPointTargets.reserve(ExpectedBlockCount);
+  fextl::vector<uint64_t> ExtraCodePages;
   uint32_t EntryBlockIndex = std::numeric_limits<uint32_t>::max();
   for (auto [Node, Header] : IR.GetBlocks()) {
     (void)Header;
@@ -5083,6 +5085,174 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
       }
     }
+    struct DirectJumpTableInfo {
+      size_t TriggerIdx = 0;
+      IR::OrderedNodeWrapper IndexWrapper {};
+      fextl::vector<uint32_t> TargetBlocks;
+    };
+    std::optional<DirectJumpTableInfo> DirectJumpTable;
+    if (ReadOnlyMemory.Read != nullptr && !CheckTF && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
+        UseBlockLabels && !SelfLoopBranch && !DeferredTail && Context.NextBlockIndex.has_value() &&
+        EntryPointTargets.size() >= 2 && EntryPointTargets.size() <= 64) {
+      fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> JTOps;
+      for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
+        JTOps.emplace_back(CodeNode, IROp);
+        if (IROp->Op == IR::IROps::OP_JUMP || IROp->Op == IR::IROps::OP_CONDJUMP ||
+            IROp->Op == IR::IROps::OP_EXITFUNCTION || IROp->Op == IR::IROps::OP_BREAK ||
+            IROp->Op == IR::IROps::OP_CALLBACKRETURN || IROp->Op == IR::IROps::OP_SYSCALL ||
+            IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+          break;
+        }
+      }
+      if (JTOps.size() >= 2 && JTOps.back().second->Op == IR::IROps::OP_EXITFUNCTION) {
+        auto ExtractReg = [&](IR::OrderedNodeWrapper W) noexcept -> std::optional<IR::PhysicalRegister> {
+          if (W.IsInvalid()) {
+            return std::nullopt;
+          }
+          if (!W.IsImmediate()) {
+            const auto OpKind = IR.GetOp<IR::IROp_Header>(W)->Op;
+            if (OpKind == IR::IROps::OP_INLINECONSTANT || OpKind == IR::IROps::OP_INLINEENTRYPOINTOFFSET ||
+                OpKind == IR::IROps::OP_CONSTANT) {
+              return std::nullopt;
+            }
+          }
+          return W.IsImmediate() ? IR::PhysicalRegister(W) : IR::PhysicalRegister(IR.GetNode(W));
+        };
+        const size_t IdxExit = JTOps.size() - 1;
+        const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(JTOps[IdxExit].first);
+        const auto TReg = Exit->Hint == IR::BranchHint::None ? ExtractReg(Exit->NewRIP) : std::nullopt;
+        if (TReg && TReg->AsRegClass() == IR::RegClass::GPR) {
+          const size_t IdxLoad = IdxExit - 1;
+          const auto [LoadNode, LoadHeader] = JTOps[IdxLoad];
+          const bool IsSupportedLoad =
+            LoadHeader->Op == IR::IROps::OP_LOADMEM || LoadHeader->Op == IR::IROps::OP_LOADMEMTSO ||
+            LoadHeader->Op == IR::IROps::OP_WASMLOADMEM || LoadHeader->Op == IR::IROps::OP_WASMLOADMEMTSO;
+          if (IsSupportedLoad && LoadHeader->Size == IR::OpSize::i64Bit && IR::PhysicalRegister(LoadNode) == *TReg) {
+            IR::RegClass LoadClass = IR::RegClass::GPR;
+            IR::OrderedNodeWrapper LoadAddr {};
+            IR::OrderedNodeWrapper LoadOffset {};
+            IR::MemOffsetType LoadOffsetType = IR::MemOffsetType::SXTX;
+            uint8_t LoadOffsetScale = 1;
+            if (LoadHeader->Op == IR::IROps::OP_LOADMEMTSO) {
+              const auto* LM = IR.GetOp<IR::IROp_LoadMemTSO>(LoadNode);
+              LoadClass = LM->Class;
+              LoadAddr = LM->Addr;
+              LoadOffset = LM->Offset;
+              LoadOffsetType = LM->OffsetType;
+              LoadOffsetScale = LM->OffsetScale;
+            } else if (LoadHeader->Op == IR::IROps::OP_LOADMEM) {
+              const auto* LM = IR.GetOp<IR::IROp_LoadMem>(LoadNode);
+              LoadClass = LM->Class;
+              LoadAddr = LM->Addr;
+              LoadOffset = LM->Offset;
+              LoadOffsetType = LM->OffsetType;
+              LoadOffsetScale = LM->OffsetScale;
+            } else if (LoadHeader->Op == IR::IROps::OP_WASMLOADMEMTSO) {
+              const auto* LM = IR.GetOp<IR::IROp_WasmLoadMemTSO>(LoadNode);
+              LoadClass = LM->Class;
+              LoadAddr = LM->Addr;
+              LoadOffset = LM->Offset;
+              LoadOffsetType = LM->OffsetType;
+              LoadOffsetScale = LM->OffsetScale;
+            } else {
+              const auto* LM = IR.GetOp<IR::IROp_WasmLoadMem>(LoadNode);
+              LoadClass = LM->Class;
+              LoadAddr = LM->Addr;
+              LoadOffset = LM->Offset;
+              LoadOffsetType = LM->OffsetType;
+              LoadOffsetScale = LM->OffsetScale;
+            }
+            if (LoadClass == IR::RegClass::GPR) {
+              auto IsValidIndexWrapper = [&](IR::OrderedNodeWrapper W) noexcept -> bool {
+                const auto R = ExtractReg(W);
+                return R && (R->AsRegClass() == IR::RegClass::GPR || R->AsRegClass() == IR::RegClass::GPRFixed);
+              };
+              PreScanConstTracker JTConsts {IR, GuestEntry};
+              JTConsts.Reset();
+              bool Matched = false;
+              uint64_t TableAddr = 0;
+              size_t TriggerIdx = 0;
+              IR::OrderedNodeWrapper IndexWrapper {};
+              const auto AReg = LoadOffset.IsInvalid() ? ExtractReg(LoadAddr) : std::nullopt;
+              if (LoadOffset.IsInvalid() && IdxLoad >= 1 && AReg && AReg->AsRegClass() == IR::RegClass::GPR) {
+                const size_t IdxAdd = IdxLoad - 1;
+                const auto [AddNode, AddHeader] = JTOps[IdxAdd];
+                if (AddHeader->Op == IR::IROps::OP_ADDSHIFT &&
+                    AddHeader->Size == IR::OpSize::i64Bit &&
+                    IR::PhysicalRegister(AddNode) == *AReg) {
+                  const auto* AddShift = IR.GetOp<IR::IROp_AddShift>(AddNode);
+                  if (AddShift->Shift == IR::ShiftType::LSL && AddShift->ShiftAmount == 3 &&
+                      IsValidIndexWrapper(AddShift->Src2)) {
+                    for (size_t k = 0; k < IdxAdd; ++k) {
+                      JTConsts.Observe(JTOps[k].first, JTOps[k].second);
+                    }
+                    if (JTConsts.Resolve(AddShift->Src1, TableAddr)) {
+                      IndexWrapper = AddShift->Src2;
+                      TriggerIdx = IdxAdd;
+                      const auto Src1Reg = ExtractReg(AddShift->Src1);
+                      const auto IdxReg = ExtractReg(IndexWrapper);
+                      if (IdxAdd >= 1 && JTOps[IdxAdd - 1].second->Op == IR::IROps::OP_CONSTANT &&
+                          Src1Reg && IdxReg && Src1Reg->AsRegClass() == IR::RegClass::GPR &&
+                          IR::PhysicalRegister(JTOps[IdxAdd - 1].first) == *Src1Reg &&
+                          !(*Src1Reg == *IdxReg)) {
+                        TriggerIdx = IdxAdd - 1;
+                      }
+                      Matched = true;
+                    }
+                  }
+                }
+              } else if (!LoadOffset.IsInvalid() && LoadOffsetScale == 8 &&
+                         LoadOffsetType == IR::MemOffsetType::SXTX &&
+                         IsValidIndexWrapper(LoadOffset)) {
+                for (size_t k = 0; k < IdxLoad; ++k) {
+                  JTConsts.Observe(JTOps[k].first, JTOps[k].second);
+                }
+                if (JTConsts.Resolve(LoadAddr, TableAddr)) {
+                  IndexWrapper = LoadOffset;
+                  TriggerIdx = IdxLoad;
+                  Matched = true;
+                }
+              }
+              if (Matched && TableAddr >= WasmMemoryPageSize) {
+                fextl::vector<uint32_t> TargetBlocks;
+                for (uint64_t i = 0; i < 32; ++i) {
+                  uint64_t CandidateRIP = 0;
+                  if (!ReadOnlyMemory.Read(ReadOnlyMemory.UserData, TableAddr + i * sizeof(uint64_t),
+                                           &CandidateRIP, sizeof(CandidateRIP))) {
+                    break;
+                  }
+                  std::optional<uint32_t> FoundBlock;
+                  for (const auto& Target : EntryPointTargets) {
+                    if (Target.GuestRIP == CandidateRIP) {
+                      FoundBlock = Target.BlockIndex;
+                      break;
+                    }
+                  }
+                  if (!FoundBlock.has_value()) {
+                    break;
+                  }
+                  TargetBlocks.push_back(*FoundBlock);
+                }
+                if (TargetBlocks.size() >= 2) {
+                  const uint64_t FirstPage = TableAddr & ~WasmMemoryPageMask;
+                  const uint64_t LastPage = (TableAddr + TargetBlocks.size() * sizeof(uint64_t) - 1) & ~WasmMemoryPageMask;
+                  for (uint64_t Page = FirstPage; Page <= LastPage; Page += WasmMemoryPageSize) {
+                    if (std::find(ExtraCodePages.begin(), ExtraCodePages.end(), Page) == ExtraCodePages.end()) {
+                      ExtraCodePages.push_back(Page);
+                    }
+                  }
+                  DirectJumpTable = DirectJumpTableInfo {
+                    .TriggerIdx = TriggerIdx,
+                    .IndexWrapper = IndexWrapper,
+                    .TargetBlocks = std::move(TargetBlocks),
+                  };
+                }
+              }
+            }
+          }
+        }
+      }
+    }
     size_t BlockOpIndex = 0;
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       const size_t CurOpIndex = BlockOpIndex++;
@@ -5129,6 +5299,57 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
       if (CurOpIndex < DeadFlagSkip.size() && DeadFlagSkip[CurOpIndex]) {
         continue;
+      }
+      if (DirectJumpTable && CurOpIndex == DirectJumpTable->TriggerIdx && Context.Span.Next == Context.Span.Count) {
+        if (Context.PendingGuestRIP) {
+          Context.EmitPendingGuestRIP();
+          Context.PendingGuestRIP = false;
+        }
+        auto EmitNormalizedJTIndex = [&]() {
+          EmitValue(Function, IR, DirectJumpTable->IndexWrapper, GuestEntry);
+          if (!DirectJumpTable->IndexWrapper.IsImmediate() &&
+              IR.GetOp<IR::IROp_Header>(DirectJumpTable->IndexWrapper)->Size == IR::OpSize::i32Bit) {
+            NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
+          }
+        };
+        fextl::vector<uint32_t> BackwardTargets;
+        for (const uint32_t TargetBlock : DirectJumpTable->TargetBlocks) {
+          if (TargetBlock < *Context.NextBlockIndex &&
+              std::find(BackwardTargets.begin(), BackwardTargets.end(), TargetBlock) == BackwardTargets.end()) {
+            BackwardTargets.push_back(TargetBlock);
+          }
+        }
+        EmitNormalizedJTIndex();
+        Function.I64Const(static_cast<int64_t>(DirectJumpTable->TargetBlocks.size()));
+        Function.I64LtU();
+        Function.If();
+        for (size_t b = 0; b < BackwardTargets.size(); ++b) {
+          Function.Block();
+        }
+        const uint32_t TopDepth = Function.CurrentControlDepth();
+        const uint32_t BaseForwardDepth = TopDepth - Context.BlockBodyDepth;
+        fextl::vector<uint32_t> TableDepths;
+        TableDepths.reserve(DirectJumpTable->TargetBlocks.size());
+        for (const uint32_t TargetBlock : DirectJumpTable->TargetBlocks) {
+          if (TargetBlock >= *Context.NextBlockIndex) {
+            TableDepths.push_back(BaseForwardDepth + (TargetBlock - *Context.NextBlockIndex));
+          } else {
+            const auto It = std::find(BackwardTargets.begin(), BackwardTargets.end(), TargetBlock);
+            TableDepths.push_back(static_cast<uint32_t>(It - BackwardTargets.begin()));
+          }
+        }
+        EmitNormalizedJTIndex();
+        Function.I32WrapI64();
+        Require(Function.BrTable(std::span<const uint32_t> {TableDepths}, TableDepths[0]),
+                "Wasm64 could not encode direct jump-table br_table");
+        for (size_t b = 0; b < BackwardTargets.size(); ++b) {
+          Function.End();
+          Function.I64Const(BackwardTargets[b]);
+          Function.LocalSet(WasmBlockIndexLocal);
+          Require(Function.Br(Function.CurrentControlDepth() - Context.DispatchLoopDepth),
+                  "Wasm64 could not branch from direct jump-table trampoline to dispatcher");
+        }
+        Function.End();
       }
       if (Context.SkipStackPushUntil != nullptr) {
         if (CodeNode == Context.SkipStackPushUntil) {
@@ -5918,6 +6139,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     .GuestEntries = std::move(GuestEntries),
     .UsedImports = std::move(ImportTracker.UsedImports),
     .InternalHelpers = std::move(InternalHelpers),
+    .ExtraCodePages = std::move(ExtraCodePages),
   };
 }
 

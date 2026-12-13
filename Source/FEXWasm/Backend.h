@@ -19,6 +19,8 @@ class CodeManager;
 // Only the Wasm dispatch owner's backend reaches this quiescent operation.
 void RetireWasm64Slots(CPUBackend& Backend, std::span<const uint64_t> SortedSlots);
 
+[[nodiscard]] fextl::vector<uint64_t> TakeWasm64ExtraCodePages(CPUBackend& Backend);
+
 [[nodiscard]] fextl::unique_ptr<CPUBackend> CreateWasm64JITCore(FEXCore::Context::ContextImpl* Context,
                                                                  FEXCore::Core::InternalThreadState* Thread,
                                                                  CodeManager& CodeManager);
