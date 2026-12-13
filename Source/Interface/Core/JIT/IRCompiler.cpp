@@ -3154,6 +3154,147 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Require(Blocks.size() == ExpectedBlockCount, "Wasm64 IR block count mismatch: header={}, iterated={}", ExpectedBlockCount, Blocks.size());
   Require(EntryBlockIndex != std::numeric_limits<uint32_t>::max(), "Wasm64 IR has no block at the original Compile Entry");
 
+  // Reorder multi-entrypoint functions around a dominant loop header so the
+  // header sits at block 0 and all non-header blocks form a forward DAG.
+  if (Blocks.size() >= 3 && Blocks.size() <= 128 && GuestEntries.size() >= 2 && !CheckTF) {
+    const size_t N = Blocks.size();
+    fextl::vector<uint32_t> JumpInDegree(N, 0);
+    fextl::vector<std::pair<int32_t, int32_t>> DirectSuccs(N, {-1, -1});
+    fextl::vector<uint8_t> HasIndirectNoneExit(N, 0);
+    bool HasAnySyscall = false;
+    for (size_t Bi = 0; Bi < N && !HasAnySyscall; ++Bi) {
+      for (auto [CodeNode, IROp] : IR.GetCode(Blocks[Bi].Node)) {
+        if (IROp->Op == IR::IROps::OP_SYSCALL || IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+          HasAnySyscall = true;
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_JUMP) {
+          const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
+          if (auto It = BlockIndexByNode.find(Jump->TargetBlock.ID().Value); It != BlockIndexByNode.end()) {
+            DirectSuccs[Bi].first = static_cast<int32_t>(It->second);
+            ++JumpInDegree[It->second];
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_CONDJUMP) {
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+          if (auto It = BlockIndexByNode.find(Jump->TrueBlock.ID().Value); It != BlockIndexByNode.end()) {
+            DirectSuccs[Bi].first = static_cast<int32_t>(It->second);
+            ++JumpInDegree[It->second];
+          }
+          if (auto It = BlockIndexByNode.find(Jump->FalseBlock.ID().Value); It != BlockIndexByNode.end()) {
+            DirectSuccs[Bi].second = static_cast<int32_t>(It->second);
+            ++JumpInDegree[It->second];
+          }
+          break;
+        }
+        if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
+          const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
+          if (Exit->Hint == IR::BranchHint::None) {
+            HasIndirectNoneExit[Bi] = 1;
+          }
+          break;
+        }
+      }
+    }
+    if (!HasAnySyscall) {
+      int32_t BestH = -1;
+      uint32_t BestDeg = 1;
+      for (size_t Bi = 0; Bi < N; ++Bi) {
+        if ((Blocks[Bi].Header->EntryPoint || Blocks[Bi].Header->GuestBlockBoundary) && JumpInDegree[Bi] > BestDeg) {
+          BestDeg = JumpInDegree[Bi];
+          BestH = static_cast<int32_t>(Bi);
+        }
+      }
+      if (BestH >= 0) {
+        const uint32_t H = static_cast<uint32_t>(BestH);
+        fextl::vector<fextl::vector<uint32_t>> DagSuccs(N);
+        fextl::vector<uint32_t> DagInDeg(N, 0);
+        auto AddDagEdge = [&](uint32_t U, uint32_t V) {
+          if (V == H) {
+            return;
+          }
+          DagSuccs[U].push_back(V);
+          ++DagInDeg[V];
+        };
+        for (size_t Bi = 0; Bi < N; ++Bi) {
+          if (DirectSuccs[Bi].first >= 0) {
+            AddDagEdge(static_cast<uint32_t>(Bi), static_cast<uint32_t>(DirectSuccs[Bi].first));
+          }
+          if (DirectSuccs[Bi].second >= 0 && DirectSuccs[Bi].second != DirectSuccs[Bi].first) {
+            AddDagEdge(static_cast<uint32_t>(Bi), static_cast<uint32_t>(DirectSuccs[Bi].second));
+          }
+          if (HasIndirectNoneExit[Bi] && EntryPointTargets.size() <= 64) {
+            for (const auto& Target : EntryPointTargets) {
+              AddDagEdge(static_cast<uint32_t>(Bi), Target.BlockIndex);
+            }
+          }
+        }
+        fextl::vector<uint32_t> Sorted;
+        Sorted.reserve(N);
+        fextl::vector<uint32_t> Queue;
+        Queue.reserve(N);
+        fextl::vector<uint8_t> Emitted(N, 0);
+        Sorted.push_back(H);
+        Emitted[H] = 1;
+        for (const uint32_t V : DagSuccs[H]) {
+          if (--DagInDeg[V] == 0 && !Emitted[V]) {
+            Queue.push_back(V);
+          }
+        }
+        for (uint32_t Bi = 0; Bi < N; ++Bi) {
+          if (!Emitted[Bi] && DagInDeg[Bi] == 0 &&
+              std::find(Queue.begin(), Queue.end(), Bi) == Queue.end()) {
+            Queue.push_back(Bi);
+          }
+        }
+        for (size_t QHead = 0; QHead < Queue.size(); ++QHead) {
+          const uint32_t U = Queue[QHead];
+          if (Emitted[U]) {
+            continue;
+          }
+          Emitted[U] = 1;
+          Sorted.push_back(U);
+          for (const uint32_t V : DagSuccs[U]) {
+            if (--DagInDeg[V] == 0 && !Emitted[V]) {
+              Queue.push_back(V);
+            }
+          }
+        }
+        if (Sorted.size() == N && Sorted[0] == H) {
+          bool Changed = false;
+          for (size_t I = 0; I < N; ++I) {
+            if (Sorted[I] != I) {
+              Changed = true;
+              break;
+            }
+          }
+          if (Changed) {
+            fextl::vector<CompileBlock> Reordered;
+            Reordered.reserve(N);
+            for (const uint32_t OldIdx : Sorted) {
+              Reordered.push_back(Blocks[OldIdx]);
+            }
+            Blocks = std::move(Reordered);
+            BlockIndexByNode.clear();
+            EntryPointTargets.clear();
+            EntryBlockIndex = std::numeric_limits<uint32_t>::max();
+            for (uint32_t Idx = 0; Idx < Blocks.size(); ++Idx) {
+              BlockIndexByNode.emplace(Blocks[Idx].NodeID.Value, Idx);
+              if (Blocks[Idx].Header->EntryPoint) {
+                const uint64_t EntryRIP = Entry + Blocks[Idx].Header->GuestEntryOffset;
+                EntryPointTargets.push_back({EntryRIP, Idx});
+                if (Blocks[Idx].Header->GuestEntryOffset == 0) {
+                  EntryBlockIndex = Idx;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   const uint64_t GuestEntry = Entry;
 
   // Local zero is the frame parameter. Size the fixed part once, including
@@ -3996,6 +4137,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     AllDirtyRegisters.AF = AllDirtyRegisters.AF || DirtyRegisters.AF;
   }
   DirtyRegisters = AllDirtyRegisters;
+  const bool AnyRawInteriorBackedge =
+    std::any_of(NeedsLoopBudgetCheck.begin() + 1, NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
   if (EntryPointTargets.size() <= 4) {
     for (uint32_t Bi = 0; Bi < Blocks.size(); ++Bi) {
       if (Bi == EntryBlockIndex || !NeedsLoopBudgetCheck[Bi] || !UncondSucc[Bi].has_value()) {
@@ -4653,9 +4796,43 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
   constexpr uint32_t MaxTableBlocks = 512;
   const bool UseBlockLabels = Blocks.size() > 1 && Blocks.size() <= MaxTableBlocks;
-  const bool LoopStartsAtEntry = UseBlockLabels && GuestEntries.size() == 1 && EntryBlockIndex == 0 &&
-                                 std::none_of(NeedsLoopBudgetCheck.begin() + 1, NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
-  const bool UseDispatchTable = UseBlockLabels && !LoopStartsAtEntry;
+  bool HasInteriorBackedge = HasDecodedSyscall || AnyRawInteriorBackedge;
+  if (!HasInteriorBackedge && UseBlockLabels && !CheckTF && !WritesCsIdx) {
+    for (uint32_t Bi = 0; Bi < Blocks.size() && !HasInteriorBackedge; ++Bi) {
+      for (auto [CodeNode, IROp] : IR.GetCode(Blocks[Bi].Node)) {
+        if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
+          const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
+          uint64_t DirectConstRIP = 0;
+          if (!TryGetRIPConstant(IR, Exit->NewRIP, GuestEntry, DirectConstRIP)) {
+            auto CheckTargetList = [&](const auto& Targets, bool FilterGuestEntry) {
+              for (const auto& Target : Targets) {
+                if (FilterGuestEntry && Target.GuestRIP == GuestEntry && EntryPointTargets.size() > 4) {
+                  continue;
+                }
+                if (Target.BlockIndex > 0 && Target.BlockIndex <= Bi) {
+                  HasInteriorBackedge = true;
+                  return;
+                }
+              }
+            };
+            if (Exit->Hint == IR::BranchHint::Return && !BlockReturnTargets[Bi].empty()) {
+              CheckTargetList(BlockReturnTargets[Bi], false);
+            } else if (Exit->Hint == IR::BranchHint::Return && EntryPointTargets.size() <= 8) {
+              CheckTargetList(EntryPointTargets, true);
+            } else if (Exit->Hint != IR::BranchHint::Return && EntryPointTargets.size() <= 4) {
+              CheckTargetList(EntryPointTargets, false);
+            } else if (Exit->Hint == IR::BranchHint::None && EntryPointTargets.size() <= 64) {
+              CheckTargetList(EntryPointTargets, false);
+            }
+          }
+        }
+      }
+    }
+  }
+  const bool LoopStartsAtEntry = UseBlockLabels && GuestEntries.size() == 1 && EntryBlockIndex == 0 && !AnyRawInteriorBackedge;
+  const bool SingleLoopHeaderMultiEntry =
+    UseBlockLabels && !LoopStartsAtEntry && GuestEntries.size() > 1 && NeedsLoopBudgetCheck[0] && !HasInteriorBackedge;
+  const bool UseDispatchTable = UseBlockLabels && !LoopStartsAtEntry && !SingleLoopHeaderMultiEntry;
   if (GuestEntries.size() == 1) {
     Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
     Function.LocalSet(WasmActiveGuestRIPLocal);
@@ -4808,6 +4985,26 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     for (size_t I = 1; I < Blocks.size(); ++I) {
       Function.Block();
     }
+  } else if (SingleLoopHeaderMultiEntry) {
+    Function.Block(); // $Trap
+    fextl::vector<uint32_t> Depths;
+    Depths.reserve(Blocks.size() - 1);
+    for (size_t I = 1; I < Blocks.size(); ++I) {
+      Function.Block();
+      Depths.push_back(static_cast<uint32_t>(I));
+    }
+    Function.LocalGet(WasmBlockIndexLocal);
+    Function.I32WrapI64();
+    Function.If();
+      Function.LocalGet(WasmBlockIndexLocal);
+      Function.I32WrapI64();
+      Function.I64Const(0);
+      Function.LocalSet(WasmBlockIndexLocal);
+      Function.I32Const(1);
+      Function.I32Sub();
+      Require(Function.BrTable(std::span<const uint32_t>{Depths}, static_cast<uint32_t>(Blocks.size())),
+              "Wasm64 could not encode the single-header multi-entry dispatch table");
+    Function.End();
   } else if (UseDispatchTable) {
     // Each table target exits to the corresponding IR body. Only the
     // default reaches the trap.
@@ -4878,7 +5075,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     if (UseBlockLabels && !SelfLoopBranch && !DeferredTail) {
       Context.NextBlockIndex = BlockIndex + 1;
     }
-    Context.LoopStartsAtEntry = LoopStartsAtEntry;
+    Context.LoopStartsAtEntry = LoopStartsAtEntry || SingleLoopHeaderMultiEntry;
     Context.GuestAddressSize = GuestAddressSize;
     Context.WritesCsIdx = WritesCsIdx;
     Context.UsedRegisters = UsedRegisters;
@@ -6080,7 +6277,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       Function.End();
     }
   }
-  if (UseDispatchTable) {
+  if (UseDispatchTable || SingleLoopHeaderMultiEntry) {
     Function.End();
   }
 
