@@ -638,6 +638,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   // register stores before this terminator. Keep that RIP for the HLE
   // dispatcher; it advances it after handling the syscall.
   if (!LazyMaterialize) {
+    if (HasDeferredSyscallR11) {
+      EmitFlushDeferredSyscallR11(Function);
+    }
     EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   }
   if (IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit) {
@@ -673,97 +676,137 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     }
 
     // Store R11 = PackRFLAG (SIMD flags[8..23] + NZCV + PF + AF).
-    if (!LazyMaterialize) {
-      Function.LocalGet(WasmStateParameter);
-    }
-    if (HasHoistedSysFlags) {
-      Function.LocalGet(WasmPackedSysFlagsLocal);
-    } else {
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.V128Load(Flags8Offset, 3), "Wasm64 could not load flags[8..23] for syscall R11");
-      Function.LocalTee(WasmMemFastVecLocal);
-      Function.I32Const(7);
-      Function.I8x16Shl();
-      Function.I8x16Bitmask();
-      Function.I32Const(0x3F53);
-      Function.I32And();
-      Function.LocalGet(WasmMemFastVecLocal);
-      Function.I8x16Bitmask();
-      Function.I32Const(0x0004);
-      Function.I32And();
-      Function.I32Or();
-      Function.I32Const(8);
-      Function.I32Shl();
-      Function.I64ExtendI32U();
-      Function.I64Const(2);
-      Function.I64Or();
-    }
-
-    if (UsedRegisters.NZCV) {
-      Function.LocalGet(WasmNZCVLocal);
-      Function.I64ExtendI32U();
-    } else {
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for syscall R11");
-    }
-    Function.LocalTee(WasmScratchLocal0);
-    Function.I64Const(0xC0000000LL);
-    Function.I64And();
-    Function.I64Const(24);
-    Function.I64ShrU();
-    Function.I64Or();
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(0x10000000LL);
-    Function.I64And();
-    Function.I64Const(17);
-    Function.I64ShrU();
-    Function.I64Or();
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Const(29);
-    Function.I64ShrU();
-    Function.I64Const(1);
-    Function.I64Xor();
-    Function.I64Const(1);
-    Function.I64And();
-    Function.I64Or();
-
-    if (UsedRegisters.PF) {
-      Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
-    } else {
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load32U(PFOffset), "Wasm64 could not load pf_raw for syscall R11");
-    }
-    Function.LocalTee(WasmScratchLocal0);
-    Function.I64Const(0xFF);
-    Function.I64And();
-    Function.I64Popcnt();
-    Function.I64Const(1);
-    Function.I64Xor();
-    Function.I64Const(1);
-    Function.I64And();
-    Function.I64Const(2);
-    Function.I64Shl();
-    Function.I64Or();
-
-    if (UsedRegisters.AF) {
-      Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
-    } else {
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load32U(AFOffset), "Wasm64 could not load af_raw for syscall R11");
-    }
-    Function.LocalGet(WasmScratchLocal0);
-    Function.I64Xor();
-    Function.I64Const(16);
-    Function.I64And();
-    Function.I64Or();
-
-    if (LazyMaterialize) {
-      Function.LocalSet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_R11);
-    } else {
-      if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_R11)) != 0) {
-        Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_R11);
+    if (LazyMaterialize && HasDeferredSyscallR11) {
+      Function.I64Const(1);
+      if (UsedRegisters.NZCV) {
+        Function.LocalGet(WasmNZCVLocal);
+        Function.I64ExtendI32U();
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for deferred syscall R11");
       }
-      Require(Function.I64Store(R11Offset), "Wasm64 could not store syscall R11");
+      Function.I64Const(32);
+      Function.I64Shl();
+      Function.I64Or();
+
+      if (UsedRegisters.PF) {
+        Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load32U(PFOffset), "Wasm64 could not load pf_raw for deferred syscall R11");
+      }
+      Function.LocalTee(WasmScratchLocal0);
+      Function.I64Const(0xFF);
+      Function.I64And();
+      Function.I64Const(8);
+      Function.I64Shl();
+      Function.I64Or();
+
+      if (UsedRegisters.AF) {
+        Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load32U(AFOffset), "Wasm64 could not load af_raw for deferred syscall R11");
+      }
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Xor();
+      Function.I64Const(16);
+      Function.I64And();
+      Function.I64Or();
+      Function.LocalSet(WasmMruWriteDeltaLocal);
+    } else {
+      if (!LazyMaterialize) {
+        Function.LocalGet(WasmStateParameter);
+      }
+      if (HasHoistedSysFlags) {
+        Function.LocalGet(WasmPackedSysFlagsLocal);
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.V128Load(Flags8Offset, 3), "Wasm64 could not load flags[8..23] for syscall R11");
+        Function.LocalTee(WasmMemFastVecLocal);
+        Function.I32Const(7);
+        Function.I8x16Shl();
+        Function.I8x16Bitmask();
+        Function.I32Const(0x3F53);
+        Function.I32And();
+        Function.LocalGet(WasmMemFastVecLocal);
+        Function.I8x16Bitmask();
+        Function.I32Const(0x0004);
+        Function.I32And();
+        Function.I32Or();
+        Function.I32Const(8);
+        Function.I32Shl();
+        Function.I64ExtendI32U();
+        Function.I64Const(2);
+        Function.I64Or();
+      }
+
+      if (UsedRegisters.NZCV) {
+        Function.LocalGet(WasmNZCVLocal);
+        Function.I64ExtendI32U();
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load32U(NZCVOffset), "Wasm64 could not load NZCV for syscall R11");
+      }
+      Function.LocalTee(WasmScratchLocal0);
+      Function.I64Const(0xC0000000LL);
+      Function.I64And();
+      Function.I64Const(24);
+      Function.I64ShrU();
+      Function.I64Or();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(0x10000000LL);
+      Function.I64And();
+      Function.I64Const(17);
+      Function.I64ShrU();
+      Function.I64Or();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(29);
+      Function.I64ShrU();
+      Function.I64Const(1);
+      Function.I64Xor();
+      Function.I64Const(1);
+      Function.I64And();
+      Function.I64Or();
+
+      if (UsedRegisters.PF) {
+        Function.LocalGet(WasmFixedRegisterLocalBase + GuestPFRegister);
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load32U(PFOffset), "Wasm64 could not load pf_raw for syscall R11");
+      }
+      Function.LocalTee(WasmScratchLocal0);
+      Function.I64Const(0xFF);
+      Function.I64And();
+      Function.I64Popcnt();
+      Function.I64Const(1);
+      Function.I64Xor();
+      Function.I64Const(1);
+      Function.I64And();
+      Function.I64Const(2);
+      Function.I64Shl();
+      Function.I64Or();
+
+      if (UsedRegisters.AF) {
+        Function.LocalGet(WasmFixedRegisterLocalBase + GuestAFRegister);
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load32U(AFOffset), "Wasm64 could not load af_raw for syscall R11");
+      }
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Xor();
+      Function.I64Const(16);
+      Function.I64And();
+      Function.I64Or();
+
+      if (LazyMaterialize) {
+        Function.LocalSet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_R11);
+      } else {
+        if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_R11)) != 0) {
+          Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_R11);
+        }
+        Require(Function.I64Store(R11Offset), "Wasm64 could not store syscall R11");
+      }
     }
   }
   if (CanInlineFast) {
@@ -832,9 +875,14 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       };
 
       // Load FastCtx pointer; null means fast syscall or SUD-free fast path is disabled.
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(FastCtxPtrOffset), "Wasm64 could not load FastSyscallContext pointer");
-      Function.LocalTee(WasmMemFastPtrLocal);
+      if (HasHoistedFastSyscall) {
+        Function.LocalGet(WasmMruReadPageLocal);
+        Function.LocalTee(WasmMemFastPtrLocal);
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(FastCtxPtrOffset), "Wasm64 could not load FastSyscallContext pointer");
+        Function.LocalTee(WasmMemFastPtrLocal);
+      }
       Function.I64Eqz();
       BranchMiss("Wasm64 could not branch on null FastSyscallContext");
 
@@ -848,9 +896,13 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         BranchMiss("Wasm64 could not branch on cs_idx mismatch at inline syscall");
       }
 
-      Function.LocalGet(WasmMemFastPtrLocal);
-      Require(Function.I64Load32U(offsetof(WasmFastSyscallContext, FastFlags)),
-              "Wasm64 could not load FastFlags at inline syscall");
+      if (HasHoistedFastSyscall) {
+        Function.LocalGet(WasmMruReadDeltaLocal);
+      } else {
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Require(Function.I64Load32U(offsetof(WasmFastSyscallContext, FastFlags)),
+                "Wasm64 could not load FastFlags at inline syscall");
+      }
       Function.LocalSet(WasmArithmeticResultLocal);
 
       Function.LocalGet(WasmArithmeticResultLocal);
@@ -859,6 +911,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Eqz();
       Function.If();
       if (LazyMaterialize) {
+        if (HasDeferredSyscallR11) {
+          EmitFlushDeferredSyscallR11(Function);
+        }
         EmitMaterializeGuestRegisters(Function, DirtyRegisters);
       }
       // Snapshot signal-restore generation before issuing host syscall.
@@ -1144,8 +1199,12 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.I64GeU();
         BranchMiss("Wasm64 could not branch on out-of-range FD");
 
-        Function.LocalGet(WasmMemFastPtrLocal);
-        Require(Function.I64Load(offsetof(WasmFastSyscallContext, FdModeTable)), "Wasm64 could not load FdModeTable");
+        if (HasHoistedFastSyscall) {
+          Function.LocalGet(WasmMruWritePageLocal);
+        } else {
+          Function.LocalGet(WasmMemFastPtrLocal);
+          Require(Function.I64Load(offsetof(WasmFastSyscallContext, FdModeTable)), "Wasm64 could not load FdModeTable");
+        }
         Function.LocalGet(WasmScratchLocal1);
         Function.I64Const(2);
         Function.I64Shl();
@@ -1175,6 +1234,55 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
 
         if (ConstIsRead.has_value()) {
           EmitReadWriteArm(*ConstIsRead);
+        } else if (HasHoistedStackPage && SystemImports->RawSyscallV2) {
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.LocalGet(WasmStackGuestPageLocal);
+          Function.I64Sub();
+          Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+          Function.LocalGet(WasmMemFastValLocal);
+          Function.I64Sub();
+          Function.I64LeU();
+          Function.If();
+            Function.I64Const(Wasm64SysRead);
+            Function.LocalGet(WasmScratchLocal0);
+            Function.I64Add();
+            Function.LocalGet(WasmScratchLocal1);
+            Function.LocalGet(WasmMemFastAddrLocal);
+            Function.LocalGet(WasmStackHostDeltaLocal);
+            Function.I64Add();
+            Function.LocalGet(WasmMemFastValLocal);
+            Function.I64Const(0);
+            Function.I64Const(0);
+            Function.I64Const(0);
+            CallImport(*SystemImports->RawSyscallV2);
+            Function.LocalTee(WasmScratchLocal2);
+            Function.I64Const(-static_cast<int64_t>(EBADF));
+            Function.I64Eq();
+            Function.If();
+              if (HasHoistedFastSyscall) {
+                Function.LocalGet(WasmMruWritePageLocal);
+              } else {
+                Function.LocalGet(WasmMemFastPtrLocal);
+                Require(Function.I64Load(offsetof(WasmFastSyscallContext, FdModeTable)), "Wasm64 could not load FdModeTable on EBADF");
+              }
+              Function.LocalGet(WasmScratchLocal1);
+              Function.I64Const(2);
+              Function.I64Shl();
+              Function.I64Add();
+              Function.I32Const(0);
+              Require(Function.I32Store(0), "Wasm64 could not clear FdModeTable on EBADF");
+            Function.End();
+            Function.LocalGet(WasmScratchLocal2);
+            EmitFinishInlineSyscall();
+          Function.Else();
+            Function.LocalGet(WasmScratchLocal0);
+            Function.I64Eqz();
+            Function.If();
+            EmitReadWriteArm(true);
+            Function.Else();
+            EmitReadWriteArm(false);
+            Function.End();
+          Function.End();
         } else {
           Function.LocalGet(WasmScratchLocal0);
           Function.I64Eqz();
@@ -1253,6 +1361,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.End(); // InlineMiss
     }
     if (LazyMaterialize) {
+      if (HasDeferredSyscallR11) {
+        EmitFlushDeferredSyscallR11(Function);
+      }
       EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     }
     if (HasLocalBudget) {
@@ -1385,7 +1496,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
                        SystemImports, ImportTracker, WritesCsIdx,
                        GuestAddressSize == IR::OpSize::i64Bit,
                        HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
-                       GuestEntry, SelfReturnCallRelocs, HasLocalBudget);
+                       GuestEntry, SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11);
   SawTerminator = true;
   return;
 }

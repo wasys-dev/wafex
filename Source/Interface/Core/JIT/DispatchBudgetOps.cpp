@@ -16,6 +16,9 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
     Function.I64Eqz();
     Function.If();
     if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
+      if (Context.HasDeferredSyscallR11) {
+        EmitFlushDeferredSyscallR11(Function);
+      }
       EmitFlushLocalBudget(Function);
       EmitMaterializeGuestRegisters(Function, Context.DirtyRegisters);
       Function.LocalGet(WasmStateParameter);
@@ -42,6 +45,9 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
   // This exit is at a guest block boundary, where the local register cache can
   // be fully materialized before returning to the dispatcher.
   if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
+    if (Context.HasDeferredSyscallR11) {
+      EmitFlushDeferredSyscallR11(Function);
+    }
     EmitMaterializeGuestRegisters(Function, Context.DirtyRegisters);
     Function.LocalGet(WasmStateParameter);
     Function.I64Const(std::bit_cast<int64_t>(GuestRIP));

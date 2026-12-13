@@ -243,6 +243,7 @@ namespace Wasm64 {
   void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
   void EmitFlushLocalBudget(CodeEmitter::FunctionEmitter& Function);
+  void EmitFlushDeferredSyscallR11(CodeEmitter::FunctionEmitter& Function);
   bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out);
   bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out);
   void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
@@ -250,7 +251,7 @@ namespace Wasm64 {
                             bool CheckCsIdx = true, bool Is64BitGuest = false,
                             std::optional<uint64_t> ConstNewRIP = std::nullopt, uint64_t GuestEntry = 0,
                             fextl::vector<size_t>* SelfReturnCallRelocs = nullptr,
-                            bool HasLocalBudget = false);
+                            bool HasLocalBudget = false, bool HasDeferredSyscallR11 = false);
 
   using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
   using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;
@@ -344,6 +345,8 @@ namespace Wasm64 {
     bool HasHoistedStackPage = false;
     bool HasMruPageCache = false;
     bool HasLocalBudget = false;
+    bool HasHoistedFastSyscall = false;
+    bool HasDeferredSyscallR11 = false;
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.
