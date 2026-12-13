@@ -565,16 +565,12 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.I64Ne();
         BranchMiss("Wasm64 could not branch on PageCache LocalEpoch mismatch");
 
-        // Check GuestAddr >= 4096.
-        Function.LocalGet(WasmMemFastAddrLocal);
-        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
-        Function.I64LtU();
-        BranchMiss("Wasm64 could not branch on null guest page");
-
-        // EntryPtr = PageCache + (((GuestAddr >> 9) ^ (GuestAddr >> 23)) & ((Size - 1) * 8)) * 3.
+        // EntryPtr = PageCache + (((GuestAddr >> 7) ^ (GuestAddr >> 21)) & ((Size - 1) << 5)).
+        // Every valid entry has GuestPage >= 4096, so unsigned subtraction also rejects GuestAddr < 4096.
         constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
-        constexpr uint32_t Scale = 3;
+        constexpr uint32_t Scale = 5;
         constexpr uint32_t Unit = 1u << Scale;
+        static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
         Function.LocalGet(WasmScratchLocal0);
         Function.LocalGet(WasmMemFastAddrLocal);
         Function.I64Const(WasmMemoryPageShift - Scale);
@@ -585,8 +581,6 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.I64Xor();
         Function.I64Const(static_cast<int64_t>((WasmMemoryPageCacheSize - 1) * Unit));
         Function.I64And();
-        Function.I64Const(static_cast<int64_t>(sizeof(WasmMemoryPageCacheEntry) / Unit));
-        Function.I64Mul();
         Function.I64Add();
         Function.LocalTee(WasmScratchLocal0);
 
@@ -620,13 +614,11 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.I64GtU();
         BranchMiss("Wasm64 could not branch on PageCache page/width miss");
 
-        // HostAddr = Entry.HostPage + (GuestAddr & 4095).
-        Function.LocalGet(WasmScratchLocal0);
-        Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostPage)),
-                "Wasm64 could not load PageCache HostPage");
+        // HostAddr = GuestAddr + Entry.HostDelta.
         Function.LocalGet(WasmMemFastAddrLocal);
-        Function.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
-        Function.I64And();
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta)),
+                "Wasm64 could not load PageCache HostDelta");
         Function.I64Add();
       };
 

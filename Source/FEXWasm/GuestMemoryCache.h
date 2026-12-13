@@ -775,18 +775,19 @@ struct WasmMemoryPageCacheEntry {
   uint64_t HostPage {};
   uint32_t Perms {};
   uint32_t EntryEpoch {};
+  uint64_t HostDelta {};
 };
-static_assert(sizeof(WasmMemoryPageCacheEntry) == 24,
-              "WasmMemoryPageCacheEntry must remain 24 bytes");
+static_assert(sizeof(WasmMemoryPageCacheEntry) == 32,
+              "WasmMemoryPageCacheEntry must remain 32 bytes");
 
-struct WasmMemoryPageCache {
+struct alignas(64) WasmMemoryPageCache {
   uint64_t LocalEpoch {};
   uint64_t BoundIdentity {};
   uint64_t MicroTlbHits {};
   WasmMemoryPageCacheEntry LastEntry0 {};
   WasmMemoryPageCacheEntry LastEntry1 {};
   WasmMemoryPageCacheEntry LastEntry2 {};
-  std::array<WasmMemoryPageCacheEntry, WasmMemoryPageCacheSize> Entries {};
+  alignas(64) std::array<WasmMemoryPageCacheEntry, WasmMemoryPageCacheSize> Entries {};
 
   constexpr WasmMemoryPageCache() noexcept = default;
 
@@ -890,7 +891,8 @@ struct WasmMemoryPageCache {
     (void)RequiredPerm;
     auto CommitEntry = [&](uint32_t FinalPerms) noexcept {
       Sync(Epoch, AddressSpaceIdentity);
-      const WasmMemoryPageCacheEntry Entry {GuestPage, HostPage, FinalPerms, static_cast<uint32_t>(Epoch)};
+      const WasmMemoryPageCacheEntry Entry {
+        GuestPage, HostPage, FinalPerms, static_cast<uint32_t>(Epoch), HostPage - GuestPage};
       Entries[Index(GuestPage)] = Entry;
       if (LastEntry0.GuestPage != GuestPage) {
         if (LastEntry1.GuestPage == GuestPage) {
@@ -919,5 +921,7 @@ struct WasmMemoryPageCache {
     CommitEntry(Perms);
   }
 };
+static_assert(offsetof(WasmMemoryPageCache, Entries) % 64 == 0,
+              "WasmMemoryPageCache::Entries must be 64-byte aligned");
 
 } // namespace FEXCore::CPU

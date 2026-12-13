@@ -1811,13 +1811,12 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   }
 
   // The 64-bit helpers take the address first and the frame last, followed
-  // by three i64 locals. Leave the host address on the stack on a hit and
+  // by two i64 locals. Leave the host address on the stack on a hit and
   // preserve the original operands for the existing miss path.
   auto EmitPageCacheAddress = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t Frame) {
     constexpr uint32_t Addr = 0;
     const uint32_t CacheOrEntry = Frame + 1;
-    const uint32_t SeqPtr = Frame + 2;
-    const uint32_t Seq = Frame + 3;
+    const uint32_t Seq = Frame + 2;
     Fn.LocalGet(Frame);
     Require(Fn.I64Load(PageCachePtrOffset), "Wasm64 FastMem could not load the page cache");
     Fn.LocalTee(CacheOrEntry);
@@ -1825,15 +1824,6 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on missing cache");
     Fn.LocalGet(Frame);
     Require(Fn.I64Load(SeqPtrOffset), "Wasm64 FastMem could not load the sequence pointer");
-    Fn.LocalTee(SeqPtr);
-    Fn.I64Eqz();
-    BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on missing sequence pointer");
-    Fn.LocalGet(Addr);
-    Fn.I64Const(WasmMemoryPageSize);
-    Fn.I64LtU();
-    BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on null page");
-
-    Fn.LocalGet(SeqPtr);
     Require(Fn.I64Load(0), "Wasm64 FastMem could not load the mapping sequence");
     Fn.LocalTee(Seq);
     Fn.LocalGet(CacheOrEntry);
@@ -1841,12 +1831,12 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Ne();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on epoch mismatch");
 
-    // WasmMemoryPageCache::Index, scaled by 8 before multiplying by 3.
+    // WasmMemoryPageCache::Index scaled by 32 bytes directly via shifts (zero multiply).
     // Both shifts depend only on Addr. Fold the table base into memarg offsets.
     constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
-    constexpr uint32_t Scale = 3;
+    constexpr uint32_t Scale = 5;
     constexpr uint32_t Unit = 1u << Scale;
-    static_assert(sizeof(WasmMemoryPageCacheEntry) % Unit == 0);
+    static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
     Fn.LocalGet(CacheOrEntry);
     Fn.LocalGet(Addr);
     Fn.I64Const(WasmMemoryPageShift - Scale);
@@ -1857,8 +1847,6 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Xor();
     Fn.I64Const((WasmMemoryPageCacheSize - 1) * Unit);
     Fn.I64And();
-    Fn.I64Const(sizeof(WasmMemoryPageCacheEntry) / Unit);
-    Fn.I64Mul();
     Fn.I64Add();
     Fn.LocalTee(CacheOrEntry);
 
@@ -1878,8 +1866,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64Ne();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on permission or epoch mismatch");
 
-    // The tag is page-aligned. One unsigned distance check rejects a
-    // different page, a straddling access and wraparound at the last page.
+    // Every valid entry has GuestPage >= 4096, so unsigned subtraction also rejects Addr < 4096.
     Fn.LocalGet(Addr);
     Fn.LocalGet(CacheOrEntry);
     Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage)), "Wasm64 FastMem could not load GuestPage");
@@ -1892,11 +1879,9 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     Fn.I64GtU();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on page or width mismatch");
 
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostPage)), "Wasm64 FastMem could not load HostPage");
     Fn.LocalGet(Addr);
-    Fn.I64Const(WasmMemoryPageMask);
-    Fn.I64And();
+    Fn.LocalGet(CacheOrEntry);
+    Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta)), "Wasm64 FastMem could not load HostDelta");
     Fn.I64Add();
   };
 
@@ -1905,7 +1890,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     // cache or raise a speculative fault. Misses execute the original loads.
     using VT = CodeEmitter::ValType;
     CodeEmitter::FunctionType Type {{VT::I64, VT::I64, VT::I64}, {VT::I64}};
-    CodeEmitter::FunctionEmitter Fn {{VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I64, VT::I64}};
+    CodeEmitter::FunctionEmitter Fn {{VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I64}};
     Require(Fn.Block(), "Wasm64 read span could not open miss block");
     EmitPageCacheAddress(Fn, 2);
     Fn.Return();
@@ -1923,7 +1908,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
       {ValType, CodeEmitter::ValType::I32}};
     CodeEmitter::FunctionEmitter Fn {
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
-      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
     constexpr uint32_t Addr = 0;
     constexpr uint32_t Frame = 1;
     Require(Fn.Block(), "Wasm64 FastMem load could not open miss block");
@@ -1956,7 +1941,7 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64}, {CodeEmitter::ValType::I32}};
   CodeEmitter::FunctionEmitter Fn {
     {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64},
-    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
   constexpr uint32_t Addr = 0;
   constexpr uint32_t Val = 1;
   constexpr uint32_t Frame = 2;
