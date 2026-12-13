@@ -188,6 +188,9 @@ namespace Wasm64 {
   constexpr uint32_t WasmPageCacheLocal = WasmNZCVLocal + 1;
   constexpr uint32_t WasmMemorySeqReadTagLocal = WasmNZCVLocal + 2;
   constexpr uint32_t WasmPackedSysFlagsLocal = WasmNZCVLocal + 3;
+  constexpr uint32_t WasmStackGuestPageLocal = WasmNZCVLocal + 4;
+  constexpr uint32_t WasmStackHostDeltaLocal = WasmNZCVLocal + 5;
+  constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
 
 
   uint32_t LocalForRegister(IR::PhysicalRegister Register);
@@ -329,6 +332,7 @@ namespace Wasm64 {
     fextl::vector<size_t>* SelfReturnCallRelocs = nullptr;
     bool HasHoistedPageCache = false;
     bool HasHoistedSysFlags = false;
+    bool HasHoistedStackPage = false;
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.

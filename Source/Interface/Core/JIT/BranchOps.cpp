@@ -343,6 +343,10 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   Function.End();
 
   EmitRestoreGuestRegisters(Function, UsedRegisters);
+  if (HasHoistedStackPage) {
+    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+    Function.LocalSet(WasmStackGuestPageLocal);
+  }
   return;
 }
 
@@ -779,6 +783,26 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
         constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
 
+        if (HasHoistedStackPage) {
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.LocalGet(WasmStackGuestPageLocal);
+          Function.I64Sub();
+          Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+          if (ConstWidth) {
+            Function.I64Const(static_cast<int64_t>(*ConstWidth));
+          } else {
+            Function.LocalGet(WasmMemFastValLocal);
+          }
+          Function.I64Sub();
+          Function.I64LeU();
+          Function.If();
+          Function.LocalGet(WasmMemFastAddrLocal);
+          Function.LocalGet(WasmStackHostDeltaLocal);
+          Function.I64Add();
+          Function.LocalSet(WasmScratchLocal2);
+          Function.Else();
+        }
+
         if (HasHoistedPageCache) {
           // Fast path: reuse prologue-hoisted WasmPageCacheLocal and WasmMemorySeqReadTagLocal.
           Function.LocalGet(WasmPageCacheLocal);
@@ -885,6 +909,11 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta)),
                 "Wasm64 could not load PageCache HostDelta");
         Function.I64Add();
+        if (HasHoistedStackPage) {
+          Function.LocalSet(WasmScratchLocal2);
+          Function.End();
+          Function.LocalGet(WasmScratchLocal2);
+        }
       };
 
       auto EmitLeaf0Syscall = [&](int64_t HostNR) {

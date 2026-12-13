@@ -2254,7 +2254,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmPackedSysFlagsLocal - WasmGPRLocalBase + 1, ValType::I64);
+  fextl::vector<ValType> Locals(WasmStackHostDeltaLocal - WasmGPRLocalBase + 1, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
@@ -2613,6 +2613,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool HasPotentialGuestMem = false;
   bool HasDecodedSyscall = false;
   bool WritesSystemFlags = false;
+  uint32_t StackPageOpCount = 0;
+  bool EntryBlockHasStackPageOp = false;
   constexpr uint32_t Flags8Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[8]);
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
   fextl::vector<std::optional<uint64_t>> ExitConstRIPs;
@@ -2622,6 +2624,56 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       if (!IsNonMemoryOp(IROp->Op)) {
         HasPotentialGuestMem = true;
+      }
+      auto IsRSPBase = [&](IR::OrderedNodeWrapper Addr) {
+        if (Addr.IsInvalid()) {
+          return false;
+        }
+        const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
+        return Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg == FEXCore::X86State::REG_RSP;
+      };
+      bool IsStackPageOp = false;
+      switch (IROp->Op) {
+      case IR::IROps::OP_PUSH:
+      case IR::IROps::OP_POP:
+      case IR::IROps::OP_PUSHTWO:
+      case IR::IROps::OP_POPTWO:
+        IsStackPageOp = true;
+        break;
+      case IR::IROps::OP_LOADMEM: {
+        const auto* Load = IR.GetOp<IR::IROp_LoadMem>(CodeNode);
+        if (Load->Class == IR::RegClass::GPR && IsRSPBase(Load->Addr)) {
+          IsStackPageOp = true;
+        }
+        break;
+      }
+      case IR::IROps::OP_WASMLOADMEM: {
+        const auto* Load = IR.GetOp<IR::IROp_WasmLoadMem>(CodeNode);
+        if (Load->Class == IR::RegClass::GPR && IsRSPBase(Load->Addr)) {
+          IsStackPageOp = true;
+        }
+        break;
+      }
+      case IR::IROps::OP_STOREMEM: {
+        const auto* Store = IR.GetOp<IR::IROp_StoreMem>(CodeNode);
+        if (Store->Class == IR::RegClass::GPR && IsRSPBase(Store->Addr)) {
+          IsStackPageOp = true;
+        }
+        break;
+      }
+      case IR::IROps::OP_WASMSYSCALL:
+        if (IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst) {
+          IsStackPageOp = true;
+        }
+        break;
+      default:
+        break;
+      }
+      if (IsStackPageOp) {
+        ++StackPageOpCount;
+        if (BlockIdx == EntryBlockIndex) {
+          EntryBlockHasStackPageOp = true;
+        }
       }
       if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
         if (IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst) {
@@ -3273,10 +3325,18 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.End();
   }
 
-  EmitRestoreGuestRegisters(Function, RestoreRegisters);
   const bool HasHoistedPageCache =
     GuestAddressSize == IR::OpSize::i64Bit && HasPotentialGuestMem &&
     (SystemImports.MemoryLoad.has_value() || SystemImports.MemoryStore.has_value());
+  const bool HasHoistedStackPage =
+    HasHoistedPageCache &&
+    (UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RSP)) != 0 &&
+    EntryBlockHasStackPageOp &&
+    StackPageOpCount >= 2;
+  if (HasHoistedStackPage) {
+    RestoreRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RSP);
+  }
+  EmitRestoreGuestRegisters(Function, RestoreRegisters);
   if (HasHoistedPageCache) {
     constexpr uint32_t PageCachePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterEC);
     constexpr uint32_t SeqReadTagOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA);
@@ -3286,6 +3346,56 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load(SeqReadTagOffset), "Wasm64 prologue could not load MemorySeqReadTag");
     Function.LocalSet(WasmMemorySeqReadTagLocal);
+  }
+  if (HasHoistedStackPage) {
+    constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+    constexpr uint32_t Scale = 5;
+    constexpr uint32_t Unit = 1u << Scale;
+    static_assert(sizeof(WasmMemoryPageCacheEntry) == Unit);
+    constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
+    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+    Function.LocalSet(WasmStackGuestPageLocal);
+    Function.Block();
+    Function.LocalGet(WasmPageCacheLocal);
+    Function.I64Eqz();
+    Require(Function.BrIf(0), "Wasm64 prologue could not branch on null PageCache for stack page");
+    Function.LocalGet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP);
+    Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+    Function.I64And();
+    Function.LocalTee(WasmScratchLocal0);
+    Function.I64Const(WasmMemoryPageShift - Scale);
+    Function.I64ShrU();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+    Function.I64ShrU();
+    Function.I64Xor();
+    Function.I64Const(static_cast<int64_t>((WasmMemoryPageCacheSize - 1) * Unit));
+    Function.I64And();
+    Function.LocalGet(WasmPageCacheLocal);
+    Function.I64Add();
+    Function.LocalTee(WasmScratchLocal1);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)),
+            "Wasm64 prologue could not load stack page cache Perms");
+    Function.I64Const(std::bit_cast<int64_t>(EpochMask | WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write));
+    Function.I64And();
+    Function.LocalGet(WasmMemorySeqReadTagLocal);
+    Function.I64Const(static_cast<int64_t>(WasmGuestAddressSpace::Write));
+    Function.I64Or();
+    Function.I64Ne();
+    Require(Function.BrIf(0), "Wasm64 prologue could not branch on stack page perms");
+    Function.LocalGet(WasmScratchLocal1);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage)),
+            "Wasm64 prologue could not load stack page GuestPage");
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Ne();
+    Require(Function.BrIf(0), "Wasm64 prologue could not branch on stack page GuestPage");
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalSet(WasmStackGuestPageLocal);
+    Function.LocalGet(WasmScratchLocal1);
+    Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostDelta)),
+            "Wasm64 prologue could not load stack page HostDelta");
+    Function.LocalSet(WasmStackHostDeltaLocal);
+    Function.End();
   }
   const bool HasHoistedSysFlags = HasDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && !WritesSystemFlags;
   if (HasHoistedSysFlags) {
@@ -3439,6 +3549,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SelfReturnCallRelocs = &SelfReturnCallRelocs;
     Context.HasHoistedPageCache = HasHoistedPageCache;
     Context.HasHoistedSysFlags = HasHoistedSysFlags;
+    Context.HasHoistedStackPage = HasHoistedStackPage;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);

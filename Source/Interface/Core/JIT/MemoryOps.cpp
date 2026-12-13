@@ -903,6 +903,42 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
   if (Class == IR::RegClass::GPR) {
+    if (HasHoistedStackPage && !IsTSO && GuestAddressSize == IR::OpSize::i64Bit) {
+      bool IsStackBase = false;
+      if (!Addr.IsInvalid()) {
+        const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
+        IsStackBase = Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg == FEXCore::X86State::REG_RSP;
+      }
+      if (IsStackBase) {
+        const uint32_t AccessBytes = ScalarSize(IROp->Size);
+        Function.LocalTee(WasmMemFastAddrLocal);
+        Function.LocalGet(WasmStackGuestPageLocal);
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+        Function.I64LeU();
+        Function.If();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(WasmStackHostDeltaLocal);
+        Function.I64Add();
+        Function.LocalSet(WasmMemFastPtrLocal);
+        EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, IROp->Size);
+        if (Destination) {
+          Function.LocalSet(*Destination);
+        } else {
+          Function.Drop();
+        }
+        Function.Else();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        EmitGuestMemoryLoad(*this, IROp->Size);
+        if (Destination) {
+          Function.LocalSet(*Destination);
+        } else {
+          Function.Drop();
+        }
+        Function.End();
+        return;
+      }
+    }
     EmitGuestMemoryLoad(*this, IROp->Size);
     if (Destination) {
       Function.LocalSet(*Destination);
@@ -972,6 +1008,33 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     return;
   }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+  if (HasHoistedStackPage && !IsTSO && GuestAddressSize == IR::OpSize::i64Bit) {
+    bool IsStackBase = false;
+    if (!Addr.IsInvalid()) {
+      const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
+      IsStackBase = Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg == FEXCore::X86State::REG_RSP;
+    }
+    if (IsStackBase) {
+      const uint32_t AccessBytes = ScalarSize(IROp->Size);
+      Function.LocalTee(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmStackGuestPageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.I64LeU();
+      Function.If();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmStackHostDeltaLocal);
+      Function.I64Add();
+      EmitValue(Function, IR, Value, GuestEntry);
+      EmitSpanStoreOp(Function, 0, IROp->Size);
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      EmitValue(Function, IR, Value, GuestEntry);
+      EmitGuestMemoryStore(*this, IROp->Size);
+      Function.End();
+      return;
+    }
+  }
   EmitValue(Function, IR, Value, GuestEntry);
   EmitGuestMemoryStore(*this, IROp->Size);
   return;
@@ -1012,8 +1075,26 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalTee(WasmScratchLocal2);
 
-    Function.LocalGet(WasmScratchLocal0);
-    EmitGuestMemoryStore(*this, Push->ValueSize);
+    if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit && ValueBytes == 8) {
+      Function.LocalGet(WasmStackGuestPageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 8));
+      Function.I64LeU();
+      Function.If();
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmStackHostDeltaLocal);
+      Function.I64Add();
+      Function.LocalGet(WasmScratchLocal0);
+      Require(Function.I64Store(0, 0), "Wasm64 stack-page push store");
+      Function.Else();
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal0);
+      EmitGuestMemoryStore(*this, Push->ValueSize);
+      Function.End();
+    } else {
+      Function.LocalGet(WasmScratchLocal0);
+      EmitGuestMemoryStore(*this, Push->ValueSize);
+    }
 
     Function.LocalGet(WasmScratchLocal2);
     const IR::PhysicalRegister Destination(CodeNode);
@@ -1047,31 +1128,77 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     // The earlier push writes first at the higher address; the later push is
     // then stored at the final stack pointer.
     if (GuestAddressSize == IR::OpSize::i64Bit && FastMem && HasHoistedPageCache && (ValueBytes == 4 || ValueBytes == 8)) {
-      Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
-      Function.LocalGet(WasmPageCacheLocal);
-      Function.LocalGet(WasmMemorySeqReadTagLocal);
-      FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
-      Function.LocalTee(WasmMemFastPtrLocal);
-      Function.I64Eqz();
-      Function.If();
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64Const(ValueBytes);
-      Function.I64Add();
-      Function.LocalGet(WasmScratchLocal1);
-      EmitGuestMemoryStore(*this, Push->ValueSize);
+      if (HasHoistedStackPage) {
+        Function.LocalGet(WasmStackGuestPageLocal);
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 2 * ValueBytes));
+        Function.I64LeU();
+        Function.If();
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.LocalGet(WasmStackHostDeltaLocal);
+        Function.I64Add();
+        Function.LocalTee(WasmMemFastPtrLocal);
+        Function.LocalGet(WasmScratchLocal1);
+        EmitSpanStoreOp(Function, ValueBytes, Push->ValueSize);
 
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.LocalGet(WasmScratchLocal0);
-      EmitGuestMemoryStore(*this, Push->ValueSize);
-      Function.Else();
-      Function.LocalGet(WasmMemFastPtrLocal);
-      Function.LocalGet(WasmScratchLocal1);
-      EmitSpanStoreOp(Function, ValueBytes, Push->ValueSize);
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Function.LocalGet(WasmScratchLocal0);
+        EmitSpanStoreOp(Function, 0, Push->ValueSize);
+        Function.Else();
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
+        Function.LocalGet(WasmPageCacheLocal);
+        Function.LocalGet(WasmMemorySeqReadTagLocal);
+        FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+        Function.LocalTee(WasmMemFastPtrLocal);
+        Function.I64Eqz();
+        Function.If();
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Const(ValueBytes);
+        Function.I64Add();
+        Function.LocalGet(WasmScratchLocal1);
+        EmitGuestMemoryStore(*this, Push->ValueSize);
 
-      Function.LocalGet(WasmMemFastPtrLocal);
-      Function.LocalGet(WasmScratchLocal0);
-      EmitSpanStoreOp(Function, 0, Push->ValueSize);
-      Function.End();
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.LocalGet(WasmScratchLocal0);
+        EmitGuestMemoryStore(*this, Push->ValueSize);
+        Function.Else();
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Function.LocalGet(WasmScratchLocal1);
+        EmitSpanStoreOp(Function, ValueBytes, Push->ValueSize);
+
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Function.LocalGet(WasmScratchLocal0);
+        EmitSpanStoreOp(Function, 0, Push->ValueSize);
+        Function.End();
+        Function.End();
+      } else {
+        Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
+        Function.LocalGet(WasmPageCacheLocal);
+        Function.LocalGet(WasmMemorySeqReadTagLocal);
+        FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+        Function.LocalTee(WasmMemFastPtrLocal);
+        Function.I64Eqz();
+        Function.If();
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Const(ValueBytes);
+        Function.I64Add();
+        Function.LocalGet(WasmScratchLocal1);
+        EmitGuestMemoryStore(*this, Push->ValueSize);
+
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.LocalGet(WasmScratchLocal0);
+        EmitGuestMemoryStore(*this, Push->ValueSize);
+        Function.Else();
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Function.LocalGet(WasmScratchLocal1);
+        EmitSpanStoreOp(Function, ValueBytes, Push->ValueSize);
+
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Function.LocalGet(WasmScratchLocal0);
+        EmitSpanStoreOp(Function, 0, Push->ValueSize);
+        Function.End();
+      }
     } else {
       Function.I64Const(ValueBytes);
       Function.I64Add();
@@ -1099,8 +1226,26 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalTee(WasmScratchLocal0);
 
-    EmitGuestMemoryLoad(*this, Pop->Size);
-    Function.LocalSet(WasmScratchLocal1);
+    if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit && ValueBytes == 8) {
+      Function.LocalGet(WasmStackGuestPageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 8));
+      Function.I64LeU();
+      Function.If();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmStackHostDeltaLocal);
+      Function.I64Add();
+      Require(Function.I64Load(0, 0), "Wasm64 stack-page pop load");
+      Function.LocalSet(WasmScratchLocal1);
+      Function.Else();
+      Function.LocalGet(WasmScratchLocal0);
+      EmitGuestMemoryLoad(*this, Pop->Size);
+      Function.LocalSet(WasmScratchLocal1);
+      Function.End();
+    } else {
+      EmitGuestMemoryLoad(*this, Pop->Size);
+      Function.LocalSet(WasmScratchLocal1);
+    }
 
     // Update AddressLocal before ValueLocal so `pop rsp` (ValueLocal == AddressLocal)
     // leaves the popped value in RSP, matching x86 architectural semantics.
@@ -1126,27 +1271,67 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
 
     if (Value1Local != AddressLocal && GuestAddressSize == IR::OpSize::i64Bit &&
         FastMem && HasHoistedPageCache && (ValueBytes == 4 || ValueBytes == 8)) {
-      Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
-      Function.LocalGet(WasmPageCacheLocal);
-      Function.LocalGet(WasmMemorySeqReadTagLocal);
-      FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
-      Function.LocalTee(WasmMemFastPtrLocal);
-      Function.I64Eqz();
-      Function.If();
-      Function.LocalGet(WasmScratchLocal0);
-      EmitGuestMemoryLoad(*this, Pop->Size);
-      Function.LocalSet(WasmScratchLocal1);
+      if (HasHoistedStackPage) {
+        Function.LocalGet(WasmStackGuestPageLocal);
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - 2 * ValueBytes));
+        Function.I64LeU();
+        Function.If();
+        Function.LocalGet(WasmScratchLocal0);
+        Function.LocalGet(WasmStackHostDeltaLocal);
+        Function.I64Add();
+        Function.LocalSet(WasmMemFastPtrLocal);
+        EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, Pop->Size);
+        Function.LocalSet(WasmScratchLocal1);
+        EmitSpanLoad(Function, WasmMemFastPtrLocal, ValueBytes, Pop->Size);
+        Function.LocalSet(WasmScratchLocal2);
+        Function.Else();
+        Function.LocalGet(WasmScratchLocal0);
+        Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
+        Function.LocalGet(WasmPageCacheLocal);
+        Function.LocalGet(WasmMemorySeqReadTagLocal);
+        FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+        Function.LocalTee(WasmMemFastPtrLocal);
+        Function.I64Eqz();
+        Function.If();
+        Function.LocalGet(WasmScratchLocal0);
+        EmitGuestMemoryLoad(*this, Pop->Size);
+        Function.LocalSet(WasmScratchLocal1);
 
-      Function.LocalGet(WasmScratchLocal0);
-      EmitStackPointerAdd(Function, ValueBytes);
-      EmitGuestMemoryLoad(*this, Pop->Size);
-      Function.LocalSet(WasmScratchLocal2);
-      Function.Else();
-      EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, Pop->Size);
-      Function.LocalSet(WasmScratchLocal1);
-      EmitSpanLoad(Function, WasmMemFastPtrLocal, ValueBytes, Pop->Size);
-      Function.LocalSet(WasmScratchLocal2);
-      Function.End();
+        Function.LocalGet(WasmScratchLocal0);
+        EmitStackPointerAdd(Function, ValueBytes);
+        EmitGuestMemoryLoad(*this, Pop->Size);
+        Function.LocalSet(WasmScratchLocal2);
+        Function.Else();
+        EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, Pop->Size);
+        Function.LocalSet(WasmScratchLocal1);
+        EmitSpanLoad(Function, WasmMemFastPtrLocal, ValueBytes, Pop->Size);
+        Function.LocalSet(WasmScratchLocal2);
+        Function.End();
+        Function.End();
+      } else {
+        Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
+        Function.LocalGet(WasmPageCacheLocal);
+        Function.LocalGet(WasmMemorySeqReadTagLocal);
+        FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+        Function.LocalTee(WasmMemFastPtrLocal);
+        Function.I64Eqz();
+        Function.If();
+        Function.LocalGet(WasmScratchLocal0);
+        EmitGuestMemoryLoad(*this, Pop->Size);
+        Function.LocalSet(WasmScratchLocal1);
+
+        Function.LocalGet(WasmScratchLocal0);
+        EmitStackPointerAdd(Function, ValueBytes);
+        EmitGuestMemoryLoad(*this, Pop->Size);
+        Function.LocalSet(WasmScratchLocal2);
+        Function.Else();
+        EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, Pop->Size);
+        Function.LocalSet(WasmScratchLocal1);
+        EmitSpanLoad(Function, WasmMemFastPtrLocal, ValueBytes, Pop->Size);
+        Function.LocalSet(WasmScratchLocal2);
+        Function.End();
+      }
     } else {
       EmitGuestMemoryLoad(*this, Pop->Size);
       Function.LocalSet(WasmScratchLocal1);
