@@ -5214,7 +5214,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                 }
               }
               if (Matched && TableAddr >= WasmMemoryPageSize) {
+                constexpr uint32_t kJumpTableMissBlock = std::numeric_limits<uint32_t>::max();
+                constexpr uint64_t MaxJumpDist = WasmMemoryPageSize * 4;
                 fextl::vector<uint32_t> TargetBlocks;
+                size_t FoundCount = 0;
+                size_t LastFoundLen = 0;
                 for (uint64_t i = 0; i < 32; ++i) {
                   uint64_t CandidateRIP = 0;
                   if (!ReadOnlyMemory.Read(ReadOnlyMemory.UserData, TableAddr + i * sizeof(uint64_t),
@@ -5228,12 +5232,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
                       break;
                     }
                   }
-                  if (!FoundBlock.has_value()) {
+                  if (FoundBlock.has_value()) {
+                    TargetBlocks.push_back(*FoundBlock);
+                    ++FoundCount;
+                    LastFoundLen = TargetBlocks.size();
+                  } else if ((CandidateRIP < Entry && Entry - CandidateRIP < MaxJumpDist) ||
+                             (CandidateRIP >= Entry && CandidateRIP - Entry < MaxJumpDist)) {
+                    TargetBlocks.push_back(kJumpTableMissBlock);
+                  } else {
                     break;
                   }
-                  TargetBlocks.push_back(*FoundBlock);
                 }
-                if (TargetBlocks.size() >= 2) {
+                TargetBlocks.resize(LastFoundLen);
+                if (FoundCount >= 2) {
                   const uint64_t FirstPage = TableAddr & ~WasmMemoryPageMask;
                   const uint64_t LastPage = (TableAddr + TargetBlocks.size() * sizeof(uint64_t) - 1) & ~WasmMemoryPageMask;
                   for (uint64_t Page = FirstPage; Page <= LastPage; Page += WasmMemoryPageSize) {
@@ -5301,6 +5312,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         continue;
       }
       if (DirectJumpTable && CurOpIndex == DirectJumpTable->TriggerIdx && Context.Span.Next == Context.Span.Count) {
+        constexpr uint32_t kJumpTableMissBlock = std::numeric_limits<uint32_t>::max();
         if (Context.PendingGuestRIP) {
           Context.EmitPendingGuestRIP();
           Context.PendingGuestRIP = false;
@@ -5314,7 +5326,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         };
         fextl::vector<uint32_t> BackwardTargets;
         for (const uint32_t TargetBlock : DirectJumpTable->TargetBlocks) {
-          if (TargetBlock < *Context.NextBlockIndex &&
+          if (TargetBlock != kJumpTableMissBlock && TargetBlock < *Context.NextBlockIndex &&
               std::find(BackwardTargets.begin(), BackwardTargets.end(), TargetBlock) == BackwardTargets.end()) {
             BackwardTargets.push_back(TargetBlock);
           }
@@ -5323,15 +5335,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         Function.I64Const(static_cast<int64_t>(DirectJumpTable->TargetBlocks.size()));
         Function.I64LtU();
         Function.If();
+        const uint32_t IfDepth = Function.CurrentControlDepth();
         for (size_t b = 0; b < BackwardTargets.size(); ++b) {
           Function.Block();
         }
         const uint32_t TopDepth = Function.CurrentControlDepth();
+        const uint32_t MissIfExitDepth = TopDepth - IfDepth;
         const uint32_t BaseForwardDepth = TopDepth - Context.BlockBodyDepth;
         fextl::vector<uint32_t> TableDepths;
         TableDepths.reserve(DirectJumpTable->TargetBlocks.size());
         for (const uint32_t TargetBlock : DirectJumpTable->TargetBlocks) {
-          if (TargetBlock >= *Context.NextBlockIndex) {
+          if (TargetBlock == kJumpTableMissBlock) {
+            TableDepths.push_back(MissIfExitDepth);
+          } else if (TargetBlock >= *Context.NextBlockIndex) {
             TableDepths.push_back(BaseForwardDepth + (TargetBlock - *Context.NextBlockIndex));
           } else {
             const auto It = std::find(BackwardTargets.begin(), BackwardTargets.end(), TargetBlock);
@@ -5340,7 +5356,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         EmitNormalizedJTIndex();
         Function.I32WrapI64();
-        Require(Function.BrTable(std::span<const uint32_t> {TableDepths}, TableDepths[0]),
+        Require(Function.BrTable(std::span<const uint32_t> {TableDepths}, MissIfExitDepth),
                 "Wasm64 could not encode direct jump-table br_table");
         for (size_t b = 0; b < BackwardTargets.size(); ++b) {
           Function.End();
