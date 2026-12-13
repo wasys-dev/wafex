@@ -903,7 +903,7 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
   if (Class == IR::RegClass::GPR) {
-    if (HasHoistedStackPage && !IsTSO && GuestAddressSize == IR::OpSize::i64Bit) {
+    if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit) {
       bool IsStackBase = false;
       if (!Addr.IsInvalid()) {
         const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
@@ -938,6 +938,77 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.End();
         return;
       }
+    }
+    if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
+      const uint32_t AccessBytes = ScalarSize(IROp->Size);
+      Function.LocalTee(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmMruReadPageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.I64LeU();
+      Function.If();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmMruReadDeltaLocal);
+      Function.I64Add();
+      Function.LocalSet(WasmMemFastPtrLocal);
+      EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, IROp->Size);
+      if (Destination) {
+        Function.LocalSet(*Destination);
+      } else {
+        Function.Drop();
+      }
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmMruWritePageLocal);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.I64LeU();
+      Function.If();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.LocalGet(WasmMruWriteDeltaLocal);
+      Function.I64Add();
+      Function.LocalSet(WasmMemFastPtrLocal);
+      EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, IROp->Size);
+      if (Destination) {
+        Function.LocalSet(*Destination);
+      } else {
+        Function.Drop();
+      }
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+      Function.LocalTee(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      Function.If();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      EmitGuestMemoryLoad(*this, IROp->Size);
+      if (Destination) {
+        Function.LocalSet(*Destination);
+      } else {
+        Function.Drop();
+      }
+      Function.Else();
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+      Function.I64And();
+      Function.LocalSet(WasmMruReadPageLocal);
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.LocalGet(WasmMemFastAddrLocal);
+      Function.I64Sub();
+      Function.LocalSet(WasmMruReadDeltaLocal);
+      EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, IROp->Size);
+      if (Destination) {
+        Function.LocalSet(*Destination);
+      } else {
+        Function.Drop();
+      }
+      Function.End();
+      Function.End();
+      Function.End();
+      return;
     }
     EmitGuestMemoryLoad(*this, IROp->Size);
     if (Destination) {
@@ -1008,7 +1079,7 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     return;
   }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
-  if (HasHoistedStackPage && !IsTSO && GuestAddressSize == IR::OpSize::i64Bit) {
+  if (HasHoistedStackPage && GuestAddressSize == IR::OpSize::i64Bit) {
     bool IsStackBase = false;
     if (!Addr.IsInvalid()) {
       const IR::PhysicalRegister Reg = Addr.IsImmediate() ? IR::PhysicalRegister(Addr) : IR::PhysicalRegister(IR.GetNode(Addr));
@@ -1034,6 +1105,47 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
       Function.End();
       return;
     }
+  }
+  if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
+    const uint32_t AccessBytes = ScalarSize(IROp->Size);
+    Function.LocalTee(WasmMemFastAddrLocal);
+    Function.LocalGet(WasmMruWritePageLocal);
+    Function.I64Sub();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+    Function.I64LeU();
+    Function.If();
+    Function.LocalGet(WasmMemFastAddrLocal);
+    Function.LocalGet(WasmMruWriteDeltaLocal);
+    Function.I64Add();
+    EmitValue(Function, IR, Value, GuestEntry);
+    EmitSpanStoreOp(Function, 0, IROp->Size);
+    Function.Else();
+    Function.LocalGet(WasmMemFastAddrLocal);
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+    Function.LocalGet(WasmPageCacheLocal);
+    Function.LocalGet(WasmMemorySeqReadTagLocal);
+    FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+    Function.LocalTee(WasmMemFastPtrLocal);
+    Function.I64Eqz();
+    Function.If();
+    Function.LocalGet(WasmMemFastAddrLocal);
+    EmitValue(Function, IR, Value, GuestEntry);
+    EmitGuestMemoryStore(*this, IROp->Size);
+    Function.Else();
+    Function.LocalGet(WasmMemFastAddrLocal);
+    Function.I64Const(std::bit_cast<int64_t>(~WasmMemoryPageMask));
+    Function.I64And();
+    Function.LocalSet(WasmMruWritePageLocal);
+    Function.LocalGet(WasmMemFastPtrLocal);
+    Function.LocalGet(WasmMemFastAddrLocal);
+    Function.I64Sub();
+    Function.LocalSet(WasmMruWriteDeltaLocal);
+    Function.LocalGet(WasmMemFastPtrLocal);
+    EmitValue(Function, IR, Value, GuestEntry);
+    EmitSpanStoreOp(Function, 0, IROp->Size);
+    Function.End();
+    Function.End();
+    return;
   }
   EmitValue(Function, IR, Value, GuestEntry);
   EmitGuestMemoryStore(*this, IROp->Size);

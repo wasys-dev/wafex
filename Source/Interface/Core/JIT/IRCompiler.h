@@ -190,6 +190,10 @@ namespace Wasm64 {
   constexpr uint32_t WasmPackedSysFlagsLocal = WasmNZCVLocal + 3;
   constexpr uint32_t WasmStackGuestPageLocal = WasmNZCVLocal + 4;
   constexpr uint32_t WasmStackHostDeltaLocal = WasmNZCVLocal + 5;
+  constexpr uint32_t WasmMruReadPageLocal = WasmNZCVLocal + 6;
+  constexpr uint32_t WasmMruReadDeltaLocal = WasmNZCVLocal + 7;
+  constexpr uint32_t WasmMruWritePageLocal = WasmNZCVLocal + 8;
+  constexpr uint32_t WasmMruWriteDeltaLocal = WasmNZCVLocal + 9;
   constexpr uint64_t WasmInvalidStackPageSentinel = UINT64_C(0x5A5A5A5A5A5A5001);
 
 
@@ -333,6 +337,7 @@ namespace Wasm64 {
     bool HasHoistedPageCache = false;
     bool HasHoistedSysFlags = false;
     bool HasHoistedStackPage = false;
+    bool HasMruPageCache = false;
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.

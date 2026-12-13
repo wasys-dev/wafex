@@ -347,6 +347,12 @@ void LoweringContext::Op_Thunk(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
     Function.LocalSet(WasmStackGuestPageLocal);
   }
+  if (HasMruPageCache) {
+    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+    Function.LocalSet(WasmMruReadPageLocal);
+    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+    Function.LocalSet(WasmMruWritePageLocal);
+  }
   return;
 }
 

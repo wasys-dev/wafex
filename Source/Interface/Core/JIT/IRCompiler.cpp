@@ -1872,13 +1872,19 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     // required permission with a single load under the JIT read scope.
     static_assert(WasmGuestAddressSpace::Read == 1 && WasmGuestAddressSpace::Write == 2);
     static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) == offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
-    const uint32_t RequiredPerm = IsLoad ? WasmGuestAddressSpace::Read : WasmGuestAddressSpace::Write;
+    const bool RequireReadAndWrite = (Kind == WasmFastMemKind::ProbeWriteSpan);
+    const uint32_t RequiredPerm =
+      RequireReadAndWrite ? (WasmGuestAddressSpace::Read | WasmGuestAddressSpace::Write) :
+                            (IsLoad ? WasmGuestAddressSpace::Read : WasmGuestAddressSpace::Write);
     constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
     Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)), "Wasm64 FastMem could not load permission and epoch");
     Fn.I64Const(std::bit_cast<int64_t>(EpochMask | RequiredPerm));
     Fn.I64And();
     Fn.LocalGet(SeqReadTag);
-    if (!IsLoad) {
+    if (RequireReadAndWrite) {
+      Fn.I64Const(static_cast<int64_t>(WasmGuestAddressSpace::Write));
+      Fn.I64Or();
+    } else if (!IsLoad) {
       Fn.I64Const(static_cast<int64_t>(WasmGuestAddressSpace::Read ^ WasmGuestAddressSpace::Write));
       Fn.I64Xor();
     }
@@ -2254,7 +2260,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmStackHostDeltaLocal - WasmGPRLocalBase + 1, ValType::I64);
+  fextl::vector<ValType> Locals(WasmMruWriteDeltaLocal - WasmGPRLocalBase + 1, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
@@ -2612,6 +2618,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
 
   bool HasPotentialGuestMem = false;
   bool HasDecodedSyscall = false;
+  bool HasInlineableSyscall = false;
   bool WritesSystemFlags = false;
   uint32_t StackPageOpCount = 0;
   bool EntryBlockHasStackPageOp = false;
@@ -2678,6 +2685,11 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
         if (IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst) {
           HasDecodedSyscall = true;
+          const auto KnownRAX = ConstTracker.KnownFixed[FEXCore::X86State::REG_RAX];
+          if (!KnownRAX.has_value() || *KnownRAX == 0 || *KnownRAX == 1 || *KnownRAX == 24 ||
+              *KnownRAX == 39 || *KnownRAX == 110 || *KnownRAX == 186 || *KnownRAX == 228) {
+            HasInlineableSyscall = true;
+          }
           if (GuestAddressSize == IR::OpSize::i64Bit) {
             UsedRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_R11);
             DirtyRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_R11);
@@ -3405,6 +3417,15 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.LocalSet(WasmStackHostDeltaLocal);
     Function.End();
   }
+  const bool HasInternalLoop =
+    std::any_of(NeedsLoopBudgetCheck.begin(), NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
+  const bool HasMruPageCache = HasHoistedPageCache && HasInternalLoop && !HasInlineableSyscall;
+  if (HasMruPageCache) {
+    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+    Function.LocalSet(WasmMruReadPageLocal);
+    Function.I64Const(std::bit_cast<int64_t>(WasmInvalidStackPageSentinel));
+    Function.LocalSet(WasmMruWritePageLocal);
+  }
   const bool HasHoistedSysFlags = HasDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && !WritesSystemFlags;
   if (HasHoistedSysFlags) {
     static_assert(Flags8Offset % 8 == 0);
@@ -3558,6 +3579,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasHoistedPageCache = HasHoistedPageCache;
     Context.HasHoistedSysFlags = HasHoistedSysFlags;
     Context.HasHoistedStackPage = HasHoistedStackPage;
+    Context.HasMruPageCache = HasMruPageCache;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
