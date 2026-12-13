@@ -210,6 +210,8 @@ void BeginFlatSpan(LoweringContext& Context, IR::Ref First) {
     Span.Offsets[I] -= (WriteMask & (1u << I)) ? Writes.Low : Reads.Low;
   }
   Span.WriteMask = WriteMask;
+  Span.StreamMask = WriteMask;
+  Span.VectorMask = 0;
   Span.Count = Count;
   Span.Next = 0;
   auto& Fn = Context.Function;

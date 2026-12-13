@@ -1604,10 +1604,10 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   if (IsFastX87Kind(Kind)) {
     return BuildFastX87Helper(Kind, FallbackLocalImport);
   }
-  const bool ProbeSpan = Kind == WasmFastMemKind::ProbeReadSpan;
-  Require(!ProbeSpan || !Is32BitFlat, "Wasm64 read spans require the 64-bit page cache");
+  const bool ProbeSpan = Kind == WasmFastMemKind::ProbeReadSpan || Kind == WasmFastMemKind::ProbeWriteSpan;
+  Require(!ProbeSpan || !Is32BitFlat, "Wasm64 memory spans require the 64-bit page cache");
   const uint32_t Width = ProbeSpan ? 0 : FastMemWidth(Kind);
-  const bool IsLoad = ProbeSpan || FastMemIsLoad(Kind);
+  const bool IsLoad = Kind == WasmFastMemKind::ProbeReadSpan || (!ProbeSpan && FastMemIsLoad(Kind));
   const bool IsVector = (Width == 16);
   const CodeEmitter::ValType ValType = IsVector ? CodeEmitter::ValType::V128 : CodeEmitter::ValType::I64;
 

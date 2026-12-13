@@ -38,6 +38,7 @@ enum class WasmFastMemKind : uint8_t {
   Store64,
   Store128,
   ProbeReadSpan,
+  ProbeWriteSpan,
   F80FromF32,
   F80FromF64,
   F80ToF32,
@@ -315,13 +316,21 @@ namespace Wasm64 {
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.
     struct MemorySpan {
-      std::array<int32_t, 8> Offsets {};
+      std::array<int32_t, 16> Offsets {};
       uint32_t WriteMask {};
+      uint32_t StreamMask {};
+      uint32_t VectorMask {};
       uint32_t Next {};
       uint32_t Count {};
 
       bool NextIsStore() const {
         return (WriteMask & (1U << Next)) != 0;
+      }
+      bool NextUsesSecondStream() const {
+        return (StreamMask & (1U << Next)) != 0;
+      }
+      bool NextIsVector() const {
+        return (VectorMask & (1U << Next)) != 0;
       }
     } Span {};
 
@@ -415,6 +424,7 @@ namespace Wasm64 {
   void EmitProcessorInfo(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   std::optional<int32_t> ReadSpanDisplacement(const IR::IRListView& IR, IR::OrderedNodeWrapper Value);
   void BeginFlatSpan(LoweringContext& Context, IR::Ref First);
+  void Begin64BitSpan(LoweringContext& Context, IR::Ref First);
   void EmitScalarCompound(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitMemoryPair(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);
   void EmitVectorShuffle(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp);

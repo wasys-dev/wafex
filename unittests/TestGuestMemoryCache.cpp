@@ -776,6 +776,32 @@ int main() {
     assert(GlobalGuestMemoryRWLock.IsIdle());
   }
 
+  // D2-v2: WasmGuestMemorySuspendJitReadScope clears ActivePageCache and
+  // updates FrameSeqReadTagSlot if GlobalGuestMemorySeq changes while suspended.
+  {
+    WasmMemoryPageCache Cache {};
+    const uint64_t Seq0 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    Cache.Insert(0x10000ULL, 0x500000ULL, 3, 777, Seq0, 1);
+    assert(Cache.LocalEpoch == Seq0);
+    uint64_t FrameSeqReadTag = (Seq0 << 32) | 1ULL;
+    {
+      WasmGuestMemoryJitReadScope JitRead;
+      ThreadJitReaderLockState.ActivePageCache = &Cache;
+      ThreadJitReaderLockState.FrameSeqReadTagSlot = &FrameSeqReadTag;
+      {
+        WasmGuestMemorySuspendJitReadScope Suspend;
+        FEXWasmBumpGuestMemoryEpoch();
+      }
+      const uint64_t Seq1 = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+      assert(Seq1 == Seq0 + 2);
+      assert(Cache.LocalEpoch == 0);
+      assert(Cache.Entries[WasmMemoryPageCache::Index(0x10000ULL)].GuestPage == 0);
+      assert(FrameSeqReadTag == ((Seq1 << 32) | 1ULL));
+      ThreadJitReaderLockState.ActivePageCache = nullptr;
+      ThreadJitReaderLockState.FrameSeqReadTagSlot = nullptr;
+    }
+  }
+
   // Bit-0 FlatWritePages + FlatDirtyFlags inline dirty tracking:
   // SnapshotAndClear consumes FlatDirtyFlags while preserving the tagged
   // FlatWritePages entry; adding a second observer or untracking flushes

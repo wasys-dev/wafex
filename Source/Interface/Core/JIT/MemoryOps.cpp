@@ -302,10 +302,12 @@ std::optional<int32_t> ReadSpanDisplacement(const IR::IRListView& IR, IR::Ordere
     return std::nullopt;
   }
   const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
-  if (Header->Op != IR::OP_INLINECONSTANT || Header->Size != IR::OpSize::i64Bit) {
+  if ((Header->Op != IR::OP_INLINECONSTANT && Header->Op != IR::OP_CONSTANT) || Header->Size != IR::OpSize::i64Bit) {
     return std::nullopt;
   }
-  const int64_t Offset = std::bit_cast<int64_t>(IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant);
+  const int64_t Offset = Header->Op == IR::OP_INLINECONSTANT
+                           ? std::bit_cast<int64_t>(IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant)
+                           : std::bit_cast<int64_t>(IR.GetOp<IR::IROp_Constant>(Value)->Constant);
   constexpr int64_t Page = WasmMemoryPageSize;
   if (Offset < -Page || Offset > Page) {
     return std::nullopt;
@@ -313,147 +315,496 @@ std::optional<int32_t> ReadSpanDisplacement(const IR::IRListView& IR, IR::Ordere
   return static_cast<int32_t>(Offset);
 }
 
-// Find a run of loads relative to one register at the first load. The
-// allocated IR may use a temporary for each field and advance the base
-// between reads. Only 64-bit constant additions preserve a known address.
-static void BeginReadSpan(LoweringContext& Context, IR::Ref First, IR::OrderedNodeWrapper Addr) {
+void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
   const auto& IR = Context.IR;
   auto& Span = Context.Span;
-  IR::PhysicalRegister Base {Addr};
-  auto Derived = IR::PhysicalRegister::Invalid();
-  int32_t BaseOffset = 0;
-  int32_t DerivedOffset = 0;
-  uint32_t Count = 0;
-  int32_t Low = 0;
-  int32_t High = 0;
 
-  auto AddressAdd = [&](IR::Ref Node, const IR::IROp_Header* Op) -> const IR::IROp_Add* {
-    if (Op->Op != IR::OP_ADD || Op->Size != IR::OpSize::i64Bit) {
-      return nullptr;
+  constexpr size_t FixedSlots = 16;
+  constexpr size_t TotalSlots = FixedSlots + WasmGPRLocalCount;
+  static_assert(TotalSlots <= 64);
+
+  auto SlotForReg = [&](IR::PhysicalRegister Reg) -> int {
+    if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < FixedSlots) {
+      return static_cast<int>(Reg.Reg);
     }
-    const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
-    return Add->Src1.IsImmediate() ? Add : nullptr;
+    if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < WasmGPRLocalCount) {
+      return static_cast<int>(FixedSlots + Reg.Reg);
+    }
+    return -1;
+  };
+  auto RegForSlot = [&](size_t Slot) -> IR::PhysicalRegister {
+    if (Slot < FixedSlots) {
+      return IR::PhysicalRegister {IR::RegClass::GPRFixed, static_cast<uint8_t>(Slot)};
+    }
+    return IR::PhysicalRegister {IR::RegClass::GPR, static_cast<uint8_t>(Slot - FixedSlots)};
   };
 
-  // Recover the original base only when its value is still available.
-  // BeginBlock always precedes the first instruction of an IR block.
+  struct AddrExpr {
+    IR::PhysicalRegister Base = IR::PhysicalRegister::Invalid();
+    IR::PhysicalRegister Index = IR::PhysicalRegister::Invalid();
+    uint8_t Shift {0};
+    int32_t Offset {0};
+
+    bool Valid() const {
+      return !Base.IsInvalid();
+    }
+    void Canonicalize() {
+      if (!Index.IsInvalid() && Shift == 0 && Base.Raw > Index.Raw) {
+        std::swap(Base, Index);
+      }
+    }
+    bool SameStream(const AddrExpr& Other) const {
+      return Base == Other.Base && Index == Other.Index && Shift == Other.Shift;
+    }
+  };
+
+  std::array<AddrExpr, TotalSlots> Exprs {};
+  for (size_t S = 0; S < TotalSlots; ++S) {
+    Exprs[S].Base = RegForSlot(S);
+  }
+
+  auto DeriveFromOp = [&](const std::array<AddrExpr, TotalSlots>& State, IR::Ref Node, const IR::IROp_Header* Op)
+    -> std::optional<AddrExpr> {
+    if (Op->Size != IR::OpSize::i64Bit) {
+      return std::nullopt;
+    }
+    if (Op->Op == IR::OP_ADD) {
+      const auto* Add = IR.GetOp<IR::IROp_Add>(Node);
+      auto TryRegPlusDisp = [&](IR::OrderedNodeWrapper RegW, IR::OrderedNodeWrapper DispW) -> std::optional<AddrExpr> {
+        if (!RegW.IsImmediate()) {
+          return std::nullopt;
+        }
+        const int S = SlotForReg(IR::PhysicalRegister {RegW});
+        if (S < 0 || !State[S].Valid()) {
+          return std::nullopt;
+        }
+        if (const auto D = ReadSpanDisplacement(IR, DispW)) {
+          AddrExpr R = State[S];
+          const int64_t Sum = static_cast<int64_t>(R.Offset) + *D;
+          if (Sum < -16384 || Sum > 16384) {
+            return std::nullopt;
+          }
+          R.Offset = static_cast<int32_t>(Sum);
+          return R;
+        }
+        return std::nullopt;
+      };
+      if (auto R = TryRegPlusDisp(Add->Src1, Add->Src2)) {
+        return R;
+      }
+      if (auto R = TryRegPlusDisp(Add->Src2, Add->Src1)) {
+        return R;
+      }
+      if (Add->Src1.IsImmediate() && Add->Src2.IsImmediate()) {
+        const int S1 = SlotForReg(IR::PhysicalRegister {Add->Src1});
+        const int S2 = SlotForReg(IR::PhysicalRegister {Add->Src2});
+        if (S1 >= 0 && S2 >= 0 && State[S1].Valid() && State[S2].Valid() &&
+            State[S1].Index.IsInvalid() && State[S2].Index.IsInvalid()) {
+          const int64_t Sum = static_cast<int64_t>(State[S1].Offset) + State[S2].Offset;
+          if (Sum >= -16384 && Sum <= 16384) {
+            AddrExpr R {State[S1].Base, State[S2].Base, 0, static_cast<int32_t>(Sum)};
+            R.Canonicalize();
+            return R;
+          }
+        }
+      }
+      return std::nullopt;
+    }
+    if (Op->Op == IR::OP_ADDSHIFT) {
+      const auto* Add = IR.GetOp<IR::IROp_AddShift>(Node);
+      if (Add->Shift != IR::ShiftType::LSL || Add->ShiftAmount > 3 ||
+          !Add->Src1.IsImmediate() || !Add->Src2.IsImmediate()) {
+        return std::nullopt;
+      }
+      const int S1 = SlotForReg(IR::PhysicalRegister {Add->Src1});
+      const int S2 = SlotForReg(IR::PhysicalRegister {Add->Src2});
+      if (S1 >= 0 && S2 >= 0 && State[S1].Valid() && State[S2].Valid() &&
+          State[S1].Index.IsInvalid() && State[S2].Index.IsInvalid() && State[S2].Offset == 0) {
+        AddrExpr R {State[S1].Base, State[S2].Base, Add->ShiftAmount, State[S1].Offset};
+        R.Canonicalize();
+        return R;
+      }
+      return std::nullopt;
+    }
+    if (Op->Op == IR::OP_STOREREGISTER) {
+      const auto* Move = IR.GetOp<IR::IROp_StoreRegister>(Node);
+      if (Move->Value.IsImmediate()) {
+        const int S = SlotForReg(IR::PhysicalRegister {Move->Value});
+        if (S >= 0 && State[S].Valid()) {
+          return State[S];
+        }
+      }
+      return std::nullopt;
+    }
+    return std::nullopt;
+  };
+
+  // Look back up to 4 instructions before First in the same block to recover
+  // affine base/index expressions whose source registers are still live.
+  struct LookbackItem {
+    IR::Ref Node;
+    const IR::IROp_Header* Op;
+  };
+  std::array<LookbackItem, 4> Lookback {};
+  size_t LookbackCount = 0;
   auto Prev = IR.at(First);
-  --Prev;
-  if (Prev != IR.end()) {
-    const auto [Node, Op] = *Prev;
-    if (const auto* Add = AddressAdd(Node, Op); Add && IR::PhysicalRegister {Node} == Base &&
-        IR::PhysicalRegister {Add->Src1} != Base) {
-      if (const auto Offset = ReadSpanDisplacement(IR, Add->Src2)) {
-        Derived = Base;
-        DerivedOffset = *Offset;
-        Base = IR::PhysicalRegister {Add->Src1};
+  while (Prev != IR.begin() && LookbackCount < Lookback.size()) {
+    --Prev;
+    const auto [PNode, POp] = *Prev;
+    if (POp->Op == IR::OP_BEGINBLOCK) {
+      break;
+    }
+    if (POp->Op == IR::OP_GUESTOPCODE || POp->Op == IR::OP_INLINECONSTANT ||
+        POp->Op == IR::OP_CONSTANT || POp->Op == IR::OP_INVALIDATEFLAGS) {
+      continue;
+    }
+    if (POp->Size == IR::OpSize::i64Bit &&
+        (POp->Op == IR::OP_ADD || POp->Op == IR::OP_ADDSHIFT || POp->Op == IR::OP_STOREREGISTER)) {
+      Lookback[LookbackCount++] = {PNode, POp};
+      continue;
+    }
+    break;
+  }
+  if (LookbackCount > 0) {
+    auto TempExprs = Exprs;
+    uint64_t WrittenMask = 0;
+    for (size_t I = LookbackCount; I-- > 0;) {
+      const int DestSlot = SlotForReg(IR::PhysicalRegister {Lookback[I].Node});
+      if (DestSlot < 0) {
+        continue;
+      }
+      WrittenMask |= (uint64_t {1} << DestSlot);
+      if (auto Derived = DeriveFromOp(TempExprs, Lookback[I].Node, Lookback[I].Op)) {
+        TempExprs[DestSlot] = *Derived;
+      } else {
+        TempExprs[DestSlot] = {};
+      }
+    }
+    for (size_t S = 0; S < TotalSlots; ++S) {
+      if ((WrittenMask & (uint64_t {1} << S)) == 0) {
+        continue;
+      }
+      const auto& E = TempExprs[S];
+      if (!E.Valid()) {
+        Exprs[S] = {};
+        continue;
+      }
+      const int B = SlotForReg(E.Base);
+      const int Idx = E.Index.IsInvalid() ? -1 : SlotForReg(E.Index);
+      if ((B >= 0 && (WrittenMask & (uint64_t {1} << B)) != 0) ||
+          (Idx >= 0 && (WrittenMask & (uint64_t {1} << Idx)) != 0)) {
+        Exprs[S] = {};
+      } else {
+        Exprs[S] = E;
       }
     }
   }
 
-  auto FieldOffset = [&](const auto* Load) -> std::optional<int32_t> {
-    if (Load->Class != IR::RegClass::GPR || !Load->Addr.IsImmediate()) {
+  auto ResolveMemExpr = [&](IR::OrderedNodeWrapper AddrW, IR::OrderedNodeWrapper OffsetW,
+                            IR::MemOffsetType OffsetType, uint8_t OffsetScale) -> std::optional<AddrExpr> {
+    if (!AddrW.IsImmediate()) {
       return std::nullopt;
     }
-    const IR::PhysicalRegister Source {Load->Addr};
-    if (Source != Base && (Derived.IsInvalid() || Source != Derived)) {
+    const int BaseSlot = SlotForReg(IR::PhysicalRegister {AddrW});
+    if (BaseSlot < 0 || !Exprs[BaseSlot].Valid()) {
       return std::nullopt;
     }
-    const int32_t Delta = Source == Base ? BaseOffset : DerivedOffset;
-    if (Load->Offset.IsInvalid()) {
-      return Delta;
+    AddrExpr BaseExpr = Exprs[BaseSlot];
+    if (OffsetW.IsInvalid()) {
+      return BaseExpr;
     }
-    if (Load->OffsetScale == 1 && Load->OffsetType == IR::MemOffsetType::SXTX) {
-      if (auto Offset = ReadSpanDisplacement(IR, Load->Offset)) {
-        return Delta + *Offset;
+    if (OffsetType != IR::MemOffsetType::SXTX) {
+      return std::nullopt;
+    }
+    if (OffsetScale == 1) {
+      if (const auto D = ReadSpanDisplacement(IR, OffsetW)) {
+        const int64_t Sum = static_cast<int64_t>(BaseExpr.Offset) + *D;
+        if (Sum < -16384 || Sum > 16384) {
+          return std::nullopt;
+        }
+        BaseExpr.Offset = static_cast<int32_t>(Sum);
+        return BaseExpr;
+      }
+    }
+    if (OffsetW.IsImmediate() && std::has_single_bit(OffsetScale) && OffsetScale <= 8) {
+      const int IdxSlot = SlotForReg(IR::PhysicalRegister {OffsetW});
+      if (IdxSlot >= 0 && Exprs[IdxSlot].Valid() &&
+          BaseExpr.Index.IsInvalid() && Exprs[IdxSlot].Index.IsInvalid() && Exprs[IdxSlot].Offset == 0) {
+        BaseExpr.Index = Exprs[IdxSlot].Base;
+        BaseExpr.Shift = static_cast<uint8_t>(std::countr_zero(OffsetScale));
+        BaseExpr.Canonicalize();
+        return BaseExpr;
       }
     }
     return std::nullopt;
   };
 
-  // Only local arithmetic and markers may intervene. No other memory
-  // operation, call, branch or suspension of the JIT read lock is allowed.
+  struct SpanStream {
+    IR::PhysicalRegister Base = IR::PhysicalRegister::Invalid();
+    IR::PhysicalRegister Index = IR::PhysicalRegister::Invalid();
+    uint8_t Shift {0};
+    int32_t Low {0};
+    int32_t High {0};
+    uint32_t Count {0};
+    bool HasWrite {false};
+
+    bool TryAdd(const AddrExpr& Expr, uint32_t Width, bool IsWrite) {
+      if (Count == 0) {
+        Base = Expr.Base;
+        Index = Expr.Index;
+        Shift = Expr.Shift;
+        Low = Expr.Offset;
+        High = Expr.Offset + static_cast<int32_t>(Width);
+        Count = 1;
+        HasWrite = IsWrite;
+        return true;
+      }
+      if (Base != Expr.Base || Index != Expr.Index || Shift != Expr.Shift) {
+        return false;
+      }
+      const int32_t NewLow = std::min(Low, Expr.Offset);
+      const int32_t NewHigh = std::max(High, Expr.Offset + static_cast<int32_t>(Width));
+      if (static_cast<uint32_t>(NewHigh - NewLow) > WasmMemoryPageSize) {
+        return false;
+      }
+      Low = NewLow;
+      High = NewHigh;
+      ++Count;
+      HasWrite = HasWrite || IsWrite;
+      return true;
+    }
+  };
+
+  SpanStream Stream0, Stream1;
+  uint32_t Count = 0;
+  uint32_t WriteMask = 0;
+  uint32_t StreamMask = 0;
+  uint32_t VectorMask = 0;
+
+  auto AddMemOp = [&](const AddrExpr& Expr, uint32_t Width, bool IsWrite, bool IsVector) -> bool {
+    uint32_t StreamIdx = 0;
+    if (!Stream0.TryAdd(Expr, Width, IsWrite)) {
+      if (Stream0.Count > 0 && Stream0.Base == Expr.Base && Stream0.Index == Expr.Index && Stream0.Shift == Expr.Shift) {
+        return false;
+      }
+      if (!Stream1.TryAdd(Expr, Width, IsWrite)) {
+        return false;
+      }
+      StreamIdx = 1;
+    }
+    Span.Offsets[Count] = Expr.Offset;
+    if (IsWrite) {
+      WriteMask |= (1U << Count);
+    }
+    if (StreamIdx != 0) {
+      StreamMask |= (1U << Count);
+    }
+    if (IsVector) {
+      VectorMask |= (1U << Count);
+    }
+    ++Count;
+    return true;
+  };
+
   auto It = IR.at(First);
-  for (unsigned Steps = 0; Steps < 48 && It != IR.end() && Count < Span.Offsets.size(); ++Steps, ++It) {
+  for (unsigned Steps = 0; Steps < 96 && It != IR.end() && Count < Span.Offsets.size(); ++Steps, ++It) {
     const auto [Node, Op] = *It;
-    if (Op->Op == IR::OP_GUESTOPCODE || Op->Op == IR::OP_INLINECONSTANT || Op->Op == IR::OP_INVALIDATEFLAGS) {
+    if (Op->Op == IR::OP_GUESTOPCODE || Op->Op == IR::OP_INLINECONSTANT || Op->Op == IR::OP_INVALIDATEFLAGS ||
+        Op->Op == IR::OP_STOREPF || Op->Op == IR::OP_STOREAF || Op->Op == IR::OP_STORENZCV) {
       continue;
     }
-    const IR::PhysicalRegister Dest {Node};
-    if (Op->Op == IR::OP_ADD || Op->Op == IR::OP_SUB || Op->Op == IR::OP_XOR || Op->Op == IR::OP_AND || Op->Op == IR::OP_OR) {
-      Derived = IR::PhysicalRegister::Invalid();
-      if (const auto* Add = AddressAdd(Node, Op); Add && IR::PhysicalRegister {Add->Src1} == Base) {
-        if (const auto Offset = ReadSpanDisplacement(IR, Add->Src2)) {
-          if (Dest == Base) {
-            BaseOffset += *Offset;
-          } else {
-            Derived = Dest;
-            DerivedOffset = BaseOffset + *Offset;
-          }
-          continue;
+
+    auto HandleLoad = [&](const auto* Load, bool AllowVector128) -> bool {
+      const IR::PhysicalRegister Dest {Node};
+      if (Dest.IsInvalid()) {
+        return false;
+      }
+      uint32_t Width = 0;
+      bool IsVector = false;
+      if (Load->Class == IR::RegClass::GPR) {
+        if (Op->Size != IR::OpSize::i8Bit && Op->Size != IR::OpSize::i16Bit &&
+            Op->Size != IR::OpSize::i32Bit && Op->Size != IR::OpSize::i64Bit) {
+          return false;
+        }
+        Width = ScalarSize(Op->Size);
+      } else if (AllowVector128 && Load->Class == IR::RegClass::FPR && Op->Size == IR::OpSize::i128Bit) {
+        Width = 16;
+        IsVector = true;
+      } else {
+        return false;
+      }
+      const auto Expr = ResolveMemExpr(Load->Addr, Load->Offset, Load->OffsetType, Load->OffsetScale);
+      if (!Expr || !AddMemOp(*Expr, Width, false, IsVector)) {
+        return false;
+      }
+      if (!IsVector) {
+        if (const int DestSlot = SlotForReg(Dest); DestSlot >= 0) {
+          Exprs[DestSlot] = {};
         }
       }
-      if (Dest == Base) {
-        break;
+      return true;
+    };
+
+    auto HandleStore = [&](const auto* Store, bool AllowVector128) -> bool {
+      uint32_t Width = 0;
+      bool IsVector = false;
+      if (Store->Class == IR::RegClass::GPR) {
+        if (Op->Size != IR::OpSize::i8Bit && Op->Size != IR::OpSize::i16Bit &&
+            Op->Size != IR::OpSize::i32Bit && Op->Size != IR::OpSize::i64Bit) {
+          return false;
+        }
+        Width = ScalarSize(Op->Size);
+      } else if (AllowVector128 && Store->Class == IR::RegClass::FPR && Op->Size == IR::OpSize::i128Bit) {
+        Width = 16;
+        IsVector = true;
+      } else {
+        return false;
+      }
+      const auto Expr = ResolveMemExpr(Store->Addr, Store->Offset, Store->OffsetType, Store->OffsetScale);
+      return Expr && AddMemOp(*Expr, Width, true, IsVector);
+    };
+
+    if (Op->Op == IR::OP_WASMLOADMEM) {
+      if (!HandleLoad(IR.GetOp<IR::IROp_WasmLoadMem>(Node), true)) break;
+      continue;
+    }
+    if (Op->Op == IR::OP_WASMLOADMEMTSO) {
+      if (!HandleLoad(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node), false)) break;
+      continue;
+    }
+    if (Op->Op == IR::OP_LOADMEM) {
+      if (!HandleLoad(IR.GetOp<IR::IROp_LoadMem>(Node), true)) break;
+      continue;
+    }
+    if (Op->Op == IR::OP_LOADMEMTSO) {
+      if (!HandleLoad(IR.GetOp<IR::IROp_LoadMemTSO>(Node), false)) break;
+      continue;
+    }
+    if (Op->Op == IR::OP_STOREMEM) {
+      if (!HandleStore(IR.GetOp<IR::IROp_StoreMem>(Node), true)) break;
+      continue;
+    }
+    if (Op->Op == IR::OP_STOREMEMTSO) {
+      if (!HandleStore(IR.GetOp<IR::IROp_StoreMemTSO>(Node), false)) break;
+      continue;
+    }
+
+    if (Op->Op == IR::OP_ADD || Op->Op == IR::OP_ADDSHIFT || Op->Op == IR::OP_STOREREGISTER) {
+      const int DestSlot = SlotForReg(IR::PhysicalRegister {Node});
+      if (DestSlot >= 0) {
+        if (auto Derived = DeriveFromOp(Exprs, Node, Op)) {
+          Exprs[DestSlot] = *Derived;
+        } else {
+          Exprs[DestSlot] = {};
+        }
       }
       continue;
     }
 
-    std::optional<int32_t> Offset;
-    if (Op->Op == IR::OP_WASMLOADMEM) {
-      Offset = FieldOffset(IR.GetOp<IR::IROp_WasmLoadMem>(Node));
-    } else if (Op->Op == IR::OP_WASMLOADMEMTSO) {
-      Offset = FieldOffset(IR.GetOp<IR::IROp_WasmLoadMemTSO>(Node));
+    switch (Op->Op) {
+    case IR::OP_SUB:
+    case IR::OP_ADDWITHFLAGS:
+    case IR::OP_SUBWITHFLAGS:
+    case IR::OP_ADDNZCV:
+    case IR::OP_SUBNZCV:
+    case IR::OP_SUBSHIFT:
+    case IR::OP_AND:
+    case IR::OP_OR:
+    case IR::OP_XOR:
+    case IR::OP_ANDWITHFLAGS:
+    case IR::OP_NOT:
+    case IR::OP_NEG:
+    case IR::OP_LSHL:
+    case IR::OP_LSHR:
+    case IR::OP_ASHR:
+    case IR::OP_ROR:
+    case IR::OP_EXTR:
+    case IR::OP_BFE:
+    case IR::OP_SBFE:
+    case IR::OP_BFI:
+    case IR::OP_MUL:
+    case IR::OP_CONSTANT:
+    case IR::OP_VMOV: {
+      if (const int DestSlot = SlotForReg(IR::PhysicalRegister {Node}); DestSlot >= 0) {
+        Exprs[DestSlot] = {};
+      }
+      continue;
     }
-    if (!Offset || Dest.IsInvalid()) {
+    default:
       break;
     }
-    const int32_t End = *Offset + static_cast<int32_t>(ScalarSize(Op->Size));
-    const int32_t NewLow = Count ? std::min(Low, *Offset) : *Offset;
-    const int32_t NewHigh = Count ? std::max(High, End) : End;
-    if (static_cast<uint32_t>(NewHigh - NewLow) > WasmMemoryPageSize) {
-      break;
-    }
-    Low = NewLow;
-    High = NewHigh;
-    Span.Offsets[Count++] = *Offset;
-    // A load may reuse its own address register for the result.
-    Derived = IR::PhysicalRegister::Invalid();
-    if (Dest == Base) {
-      break;
-    }
+    break;
   }
-  // Amortize the span probe and the per-field slow arms.
-  if (Count < 3) {
+
+  if (Stream1.Count == 0 ? (Stream0.Count < 3) : (Stream0.Count < 2 || Stream1.Count < 2)) {
     return;
   }
+
   Span.Next = 0;
   Span.Count = Count;
+  Span.WriteMask = WriteMask;
+  Span.StreamMask = StreamMask;
+  Span.VectorMask = VectorMask;
   for (uint32_t I = 0; I < Count; ++I) {
-    Span.Offsets[I] -= Low;
+    Span.Offsets[I] -= (StreamMask & (1U << I)) ? Stream1.Low : Stream0.Low;
   }
-  // Guard the union of the fields, but leave each load in program order.
+
   auto& Fn = Context.Function;
-  Fn.LocalGet(LocalForRegister(Base));
-  if (Low) {
-    Fn.I64Const(Low);
-    Fn.I64Add();
+  Require(Context.HasHoistedPageCache, "Wasm64 memory span requires hoisted PageCache locals");
+  auto EmitStreamProbe = [&](const SpanStream& S, uint32_t DestLocal) {
+    Fn.LocalGet(LocalForRegister(S.Base));
+    if (!S.Index.IsInvalid()) {
+      Fn.LocalGet(LocalForRegister(S.Index));
+      if (S.Shift != 0) {
+        Fn.I64Const(S.Shift);
+        Fn.I64Shl();
+      }
+      Fn.I64Add();
+    }
+    if (S.Low != 0) {
+      Fn.I64Const(S.Low);
+      Fn.I64Add();
+    }
+    Fn.I64Const(WasmMemoryPageSize - static_cast<uint32_t>(S.High - S.Low));
+    Fn.LocalGet(WasmPageCacheLocal);
+    Fn.LocalGet(WasmMemorySeqReadTagLocal);
+    Context.FastMem->EmitCall(Fn, S.HasWrite ? WasmFastMemKind::ProbeWriteSpan : WasmFastMemKind::ProbeReadSpan, 0);
+    Fn.LocalSet(DestLocal);
+  };
+
+  EmitStreamProbe(Stream0, WasmMemFastPtrLocal);
+  if (Stream1.Count > 0) {
+    Fn.LocalGet(WasmMemFastPtrLocal);
+    Fn.I64Eqz();
+    Fn.I32Eqz();
+    Fn.If();
+      EmitStreamProbe(Stream1, WasmMemFastValLocal);
+      Fn.LocalGet(WasmMemFastValLocal);
+      Fn.I64Eqz();
+      Fn.If();
+        Fn.I64Const(0);
+        Fn.LocalSet(WasmMemFastPtrLocal);
+      Fn.End();
+    Fn.End();
   }
-  Fn.I64Const(WasmMemoryPageSize - static_cast<uint32_t>(High - Low));
-  Require(Context.HasHoistedPageCache, "Wasm64 read span requires hoisted PageCache locals");
-  Fn.LocalGet(WasmPageCacheLocal);
-  Fn.LocalGet(WasmMemorySeqReadTagLocal);
-  Context.FastMem->EmitCall(Fn, WasmFastMemKind::ProbeReadSpan, 0);
-  Fn.LocalSet(WasmMemFastPtrLocal);
 }
 
-static void EmitSpanLoad(CodeEmitter::FunctionEmitter& Fn, uint32_t Offset, IR::OpSize Size) {
-  Fn.LocalGet(WasmMemFastPtrLocal);
+static void EmitSpanLoad(CodeEmitter::FunctionEmitter& Fn, uint32_t HostPtrLocal, uint32_t Offset, IR::OpSize Size) {
+  Fn.LocalGet(HostPtrLocal);
   switch (ScalarSize(Size)) {
   case 1: Require(Fn.I64Load8U(Offset, 0), "Wasm64 span load8"); break;
   case 2: Require(Fn.I64Load16U(Offset, 0), "Wasm64 span load16"); break;
   case 4: Require(Fn.I64Load32U(Offset, 0), "Wasm64 span load32"); break;
   case 8: Require(Fn.I64Load(Offset, 0), "Wasm64 span load64"); break;
+  }
+}
+
+static void EmitSpanStoreOp(CodeEmitter::FunctionEmitter& Fn, uint32_t Offset, IR::OpSize Size) {
+  switch (ScalarSize(Size)) {
+  case 1: Require(Fn.I64Store8(Offset, 0), "Wasm64 span store8"); break;
+  case 2: Require(Fn.I64Store16(Offset, 0), "Wasm64 span store16"); break;
+  case 4: Require(Fn.I64Store32(Offset, 0), "Wasm64 span store32"); break;
+  case 8: Require(Fn.I64Store(Offset, 0), "Wasm64 span store64"); break;
   }
 }
 
@@ -506,25 +857,46 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   Require(Class == IR::RegClass::GPR || Class == IR::RegClass::FPR, "Wasm64 guest load supports only GPR and FPR register classes");
   const std::optional<uint32_t> Destination = MemoryLoadDestinationLocal(CodeNode, Class);
   if (Span.Next == Span.Count && FastMem && Addr.IsImmediate() &&
-      Class == IR::RegClass::GPR && Destination && (IROp->Op == IR::OP_WASMLOADMEM || IROp->Op == IR::OP_WASMLOADMEMTSO)) {
+      ((GuestAddressSize == IR::OpSize::i64Bit && HasHoistedPageCache && Destination &&
+        (Class == IR::RegClass::GPR ||
+         (Class == IR::RegClass::FPR && IROp->Size == IR::OpSize::i128Bit &&
+          (IROp->Op == IR::OP_LOADMEM || IROp->Op == IR::OP_WASMLOADMEM)))) ||
+       (GuestAddressSize != IR::OpSize::i64Bit && Class == IR::RegClass::GPR && Destination &&
+        (IROp->Op == IR::OP_WASMLOADMEM || IROp->Op == IR::OP_WASMLOADMEMTSO) &&
+        (IROp->Size == IR::OpSize::i8Bit || IROp->Size == IR::OpSize::i16Bit || IROp->Size == IR::OpSize::i32Bit)))) {
     if (GuestAddressSize == IR::OpSize::i64Bit) {
-      BeginReadSpan(*this, CodeNode, Addr);
-    } else if (IROp->Size == IR::OpSize::i8Bit || IROp->Size == IR::OpSize::i16Bit || IROp->Size == IR::OpSize::i32Bit) {
+      Begin64BitSpan(*this, CodeNode);
+    } else {
       BeginFlatSpan(*this, CodeNode);
     }
   }
   if (Span.Next < Span.Count) {
-    Require(!Span.NextIsStore() && Class == IR::RegClass::GPR && Destination.has_value(), "Wasm64 span lost its scalar load");
+    Require(!Span.NextIsStore() && Destination.has_value(), "Wasm64 span lost its load");
+    const bool IsVec = Span.NextIsVector();
+    Require(IsVec ? (Class == IR::RegClass::FPR && IROp->Size == IR::OpSize::i128Bit)
+                  : (Class == IR::RegClass::GPR),
+            "Wasm64 span load class/width mismatch");
+    const uint32_t HostPtrLocal = Span.NextUsesSecondStream() ? WasmMemFastValLocal : WasmMemFastPtrLocal;
+    const uint32_t Disp = Span.Offsets[Span.Next++];
     // Keep loads at their original RIP. A zero result stays zero throughout
     // the group, even if a miss callback refills the cache or remaps a page.
     Function.LocalGet(WasmMemFastPtrLocal);
     Function.I64Eqz();
     Function.If();
     EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
-    EmitGuestMemoryLoad(*this, IROp->Size);
+    if (IsVec) {
+      EmitGuestMemoryVectorLoad(*this, IROp->Size);
+    } else {
+      EmitGuestMemoryLoad(*this, IROp->Size);
+    }
     Function.LocalSet(*Destination);
     Function.Else();
-    EmitSpanLoad(Function, Span.Offsets[Span.Next++], IROp->Size);
+    if (IsVec) {
+      Function.LocalGet(HostPtrLocal);
+      Require(Function.V128Load(Disp, 0), "Wasm64 span vector load128");
+    } else {
+      EmitSpanLoad(Function, HostPtrLocal, Disp, IROp->Size);
+    }
     Function.LocalSet(*Destination);
     Function.End();
     return;
@@ -576,29 +948,32 @@ void LoweringContext::Op_StoreMem(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     OffsetScale = Store->OffsetScale;
   }
   Require(Class == IR::RegClass::GPR, "Wasm64 only lowers scalar GPR memory stores");
+  if (Span.Next == Span.Count && FastMem && GuestAddressSize == IR::OpSize::i64Bit &&
+      HasHoistedPageCache && Addr.IsImmediate()) {
+    Begin64BitSpan(*this, CodeNode);
+  }
   const bool InSpan = Span.Next < Span.Count;
   if (InSpan) {
-    Require(Span.NextIsStore(), "Wasm64 Flat32 span lost its scalar store");
+    Require(Span.NextIsStore() && !Span.NextIsVector(), "Wasm64 span lost its scalar store");
+    const uint32_t HostPtrLocal =
+      (GuestAddressSize == IR::OpSize::i64Bit && !Span.NextUsesSecondStream()) ? WasmMemFastPtrLocal : WasmMemFastValLocal;
+    const uint32_t Displacement = Span.Offsets[Span.Next++];
     Function.LocalGet(WasmMemFastPtrLocal);
     Function.I64Eqz();
     Function.If();
+    EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
+    EmitValue(Function, IR, Value, GuestEntry);
+    EmitGuestMemoryStore(*this, IROp->Size);
+    Function.Else();
+    Function.LocalGet(HostPtrLocal);
+    EmitValue(Function, IR, Value, GuestEntry);
+    EmitSpanStoreOp(Function, Displacement, IROp->Size);
+    Function.End();
+    return;
   }
   EmitMemoryAddress(Function, IR, Addr, Offset, OffsetType, OffsetScale, GuestEntry);
   EmitValue(Function, IR, Value, GuestEntry);
   EmitGuestMemoryStore(*this, IROp->Size);
-  if (InSpan) {
-    Function.Else();
-    Function.LocalGet(WasmMemFastValLocal);
-    EmitValue(Function, IR, Value, GuestEntry);
-    const uint32_t Displacement = Span.Offsets[Span.Next++];
-    switch (IROp->Size) {
-    case IR::OpSize::i8Bit: Require(Function.I64Store8(Displacement, 0), "Wasm64 Flat32 span store8"); break;
-    case IR::OpSize::i16Bit: Require(Function.I64Store16(Displacement, 0), "Wasm64 Flat32 span store16"); break;
-    case IR::OpSize::i32Bit: Require(Function.I64Store32(Displacement, 0), "Wasm64 Flat32 span store32"); break;
-    default: ERROR_AND_DIE_FMT("Wasm64 Flat32 span has unsupported store size");
-    }
-    Function.End();
-  }
   return;
 }
 
@@ -671,15 +1046,43 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
 
     // The earlier push writes first at the higher address; the later push is
     // then stored at the final stack pointer.
-    Function.I64Const(ValueBytes);
-    Function.I64Add();
-    NormalizeIntegerTop(Function, AddrSize);
-    Function.LocalGet(WasmScratchLocal1);
-    EmitGuestMemoryStore(*this, Push->ValueSize);
+    if (GuestAddressSize == IR::OpSize::i64Bit && FastMem && HasHoistedPageCache && (ValueBytes == 4 || ValueBytes == 8)) {
+      Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+      Function.LocalTee(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      Function.If();
+      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.I64Const(ValueBytes);
+      Function.I64Add();
+      Function.LocalGet(WasmScratchLocal1);
+      EmitGuestMemoryStore(*this, Push->ValueSize);
 
-    Function.LocalGet(WasmArithmeticResultLocal);
-    Function.LocalGet(WasmScratchLocal0);
-    EmitGuestMemoryStore(*this, Push->ValueSize);
+      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.LocalGet(WasmScratchLocal0);
+      EmitGuestMemoryStore(*this, Push->ValueSize);
+      Function.Else();
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.LocalGet(WasmScratchLocal1);
+      EmitSpanStoreOp(Function, ValueBytes, Push->ValueSize);
+
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Function.LocalGet(WasmScratchLocal0);
+      EmitSpanStoreOp(Function, 0, Push->ValueSize);
+      Function.End();
+    } else {
+      Function.I64Const(ValueBytes);
+      Function.I64Add();
+      NormalizeIntegerTop(Function, AddrSize);
+      Function.LocalGet(WasmScratchLocal1);
+      EmitGuestMemoryStore(*this, Push->ValueSize);
+
+      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.LocalGet(WasmScratchLocal0);
+      EmitGuestMemoryStore(*this, Push->ValueSize);
+    }
 
     Function.LocalGet(WasmArithmeticResultLocal);
     Function.LocalSet(StackOutputLocal(IR, Push->Addr, "push-two address"));
@@ -721,31 +1124,56 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     NormalizeIntegerTop(Function, IROp->Size);
     Function.LocalTee(WasmScratchLocal0);
 
-    EmitGuestMemoryLoad(*this, Pop->Size);
-    Function.LocalSet(WasmScratchLocal1);
+    if (Value1Local != AddressLocal && GuestAddressSize == IR::OpSize::i64Bit &&
+        FastMem && HasHoistedPageCache && (ValueBytes == 4 || ValueBytes == 8)) {
+      Function.I64Const(WasmMemoryPageSize - 2 * ValueBytes);
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      FastMem->EmitCall(Function, WasmFastMemKind::ProbeReadSpan, 0);
+      Function.LocalTee(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      Function.If();
+      Function.LocalGet(WasmScratchLocal0);
+      EmitGuestMemoryLoad(*this, Pop->Size);
+      Function.LocalSet(WasmScratchLocal1);
 
-    if (Value1Local == AddressLocal) {
-      // First pop overwrote RSP, so the second pop reads from the newly loaded RSP.
-      Function.LocalGet(WasmScratchLocal1);
-      NormalizeIntegerTop(Function, IROp->Size);
-      Function.LocalTee(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal0);
+      EmitStackPointerAdd(Function, ValueBytes);
       EmitGuestMemoryLoad(*this, Pop->Size);
       Function.LocalSet(WasmScratchLocal2);
+      Function.Else();
+      EmitSpanLoad(Function, WasmMemFastPtrLocal, 0, Pop->Size);
+      Function.LocalSet(WasmScratchLocal1);
+      EmitSpanLoad(Function, WasmMemFastPtrLocal, ValueBytes, Pop->Size);
+      Function.LocalSet(WasmScratchLocal2);
+      Function.End();
+    } else {
+      EmitGuestMemoryLoad(*this, Pop->Size);
+      Function.LocalSet(WasmScratchLocal1);
+
+      if (Value1Local == AddressLocal) {
+        // First pop overwrote RSP, so the second pop reads from the newly loaded RSP.
+        Function.LocalGet(WasmScratchLocal1);
+        NormalizeIntegerTop(Function, IROp->Size);
+        Function.LocalTee(WasmScratchLocal0);
+        EmitGuestMemoryLoad(*this, Pop->Size);
+        Function.LocalSet(WasmScratchLocal2);
+
+        Function.LocalGet(WasmScratchLocal0);
+        EmitStackPointerAdd(Function, ValueBytes);
+        NormalizeIntegerTop(Function, IROp->Size);
+        Function.LocalSet(AddressLocal);
+        Function.LocalGet(WasmScratchLocal2);
+        Function.LocalSet(Value2Local);
+        return;
+      }
 
       Function.LocalGet(WasmScratchLocal0);
       EmitStackPointerAdd(Function, ValueBytes);
       NormalizeIntegerTop(Function, IROp->Size);
-      Function.LocalSet(AddressLocal);
-      Function.LocalGet(WasmScratchLocal2);
-      Function.LocalSet(Value2Local);
-      return;
+      EmitGuestMemoryLoad(*this, Pop->Size);
+      Function.LocalSet(WasmScratchLocal2);
     }
-
-    Function.LocalGet(WasmScratchLocal0);
-    EmitStackPointerAdd(Function, ValueBytes);
-    NormalizeIntegerTop(Function, IROp->Size);
-    EmitGuestMemoryLoad(*this, Pop->Size);
-    Function.LocalSet(WasmScratchLocal2);
 
     // Write AddressLocal before Value1Local/Value2Local so `pop reg; pop rsp`
     // and `pop reg; pop reg` preserve exact x86 sequential semantics.
