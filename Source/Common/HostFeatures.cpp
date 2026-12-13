@@ -74,7 +74,7 @@ void ApplyWasmHostFeatures(FEXCore::HostFeatures& HostFeatures) {
   HostFeatures.SupportsPMULL_128Bit = true;
   HostFeatures.SupportsCSSC = false;
   HostFeatures.SupportsFCMA = false;
-  HostFeatures.SupportsFlagM = false;
+  HostFeatures.SupportsFlagM = true;
   HostFeatures.SupportsFlagM2 = false;
   HostFeatures.SupportsRPRES = false;
   HostFeatures.SupportsAES256 = false;

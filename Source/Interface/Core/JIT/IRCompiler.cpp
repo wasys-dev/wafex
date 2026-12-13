@@ -2583,6 +2583,7 @@ static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::I
     case IR::IROps::OP_CONDSUBNZCV:
     case IR::IROps::OP_CONDADDNZCV:
     case IR::IROps::OP_RMIFNZCV:
+    case IR::IROps::OP_SETSMALLNZV:
     case IR::IROps::OP_AXFLAG:
     case IR::IROps::OP_PARITY:
     case IR::IROps::OP_SYSCALL:
@@ -2768,6 +2769,7 @@ fextl::vector<uint8_t> ComputeFlagsLiveIn(const IR::IRListView& IR, const BlockV
       case IR::IROps::OP_CONDSUBNZCV:
       case IR::IROps::OP_CONDADDNZCV:
       case IR::IROps::OP_RMIFNZCV:
+      case IR::IROps::OP_SETSMALLNZV:
         ReadMask = FlagBit_NZCV;
         DefMask = FlagBit_NZCV;
         break;
@@ -3448,6 +3450,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     case IR::IROps::OP_ADCNZCV:
     case IR::IROps::OP_SBBNZCV:
     case IR::IROps::OP_CARRYINVERT:
+    case IR::IROps::OP_RMIFNZCV:
+    case IR::IROps::OP_SETSMALLNZV:
     case IR::IROps::OP_SHIFTFLAGS:
     case IR::IROps::OP_ROTATEFLAGS:
     case IR::IROps::OP_CONDADDNZCV:
@@ -3958,6 +3962,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ADCNZCV:
       case IR::IROps::OP_SBBNZCV:
       case IR::IROps::OP_CARRYINVERT:
+      case IR::IROps::OP_RMIFNZCV:
+      case IR::IROps::OP_SETSMALLNZV:
       case IR::IROps::OP_TESTNZ:
       case IR::IROps::OP_TESTZ:
       case IR::IROps::OP_CMPPAIRZ:
@@ -5297,13 +5303,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           Live = static_cast<uint8_t>(Live & ~FlagBit_NZCV);
           break;
         case IR::IROps::OP_CARRYINVERT:
+        case IR::IROps::OP_RMIFNZCV:
+        case IR::IROps::OP_SETSMALLNZV:
+          if (!IsDeferred && (Live & FlagBit_NZCV) == 0) {
+            DeadFlagSkip[Rev] = 1;
+          } else {
+            Live = static_cast<uint8_t>(Live | FlagBit_NZCV);
+          }
+          break;
         case IR::IROps::OP_ADCNZCV:
         case IR::IROps::OP_SBBNZCV:
         case IR::IROps::OP_ADCWITHFLAGS:
         case IR::IROps::OP_SBBWITHFLAGS:
         case IR::IROps::OP_CONDSUBNZCV:
         case IR::IROps::OP_CONDADDNZCV:
-        case IR::IROps::OP_RMIFNZCV:
         case IR::IROps::OP_LOADNZCV:
         case IR::IROps::OP_SELECT:
         case IR::IROps::OP_NZCVSELECT:
@@ -6191,6 +6204,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ADCNZCV:
       case IR::IROps::OP_SBBNZCV:
       case IR::IROps::OP_CARRYINVERT: Context.Op_CarryArithmetic(CodeNode, IROp); break;
+      case IR::IROps::OP_RMIFNZCV: Context.Op_RmifNZCV(CodeNode, IROp); break;
+      case IR::IROps::OP_SETSMALLNZV: Context.Op_SetSmallNZV(CodeNode, IROp); break;
       case IR::IROps::OP_TESTNZ:
       case IR::IROps::OP_TESTZ: Context.Op_TestFlags(CodeNode, IROp); break;
       case IR::IROps::OP_CMPPAIRZ: EmitCmpPairZ(Context, CodeNode, IROp); break;

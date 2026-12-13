@@ -432,4 +432,102 @@ void LoweringContext::Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp
   return;
 }
 
+void LoweringContext::Op_RmifNZCV(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp->Op == IR::IROps::OP_RMIFNZCV, "Wasm64 RmifNZCV received unsupported IR op {}", IR::GetName(IROp->Op));
+  const auto* Op = IR.GetOp<IR::IROp_RmifNZCV>(CodeNode);
+  const uint32_t Mask4 = static_cast<uint32_t>(Op->Mask) & 0xFu;
+  if (Mask4 == 0) {
+    return;
+  }
+  const uint32_t Mask32 = Mask4 << 28;
+  const uint32_t Rotate = static_cast<uint32_t>(Op->Rotate) & 63u;
+
+  if (Op->Src.IsInvalid()) {
+    if (Mask4 == 0xFu) {
+      Function.I32Const(0);
+    } else {
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Const(static_cast<int32_t>(~Mask32));
+      Function.I32And();
+    }
+    Function.LocalSet(WasmNZCVLocal);
+    return;
+  }
+
+  if (Mask4 != 0xFu) {
+    Function.LocalGet(WasmNZCVLocal);
+    Function.I32Const(static_cast<int32_t>(~Mask32));
+    Function.I32And();
+  }
+
+  EmitValue(Function, IR, Op->Src, GuestEntry);
+  if (Rotate != 0) {
+    Function.I64Const(static_cast<int64_t>(Rotate));
+    Function.I64Rotr();
+  }
+  Function.I32WrapI64();
+  Function.I32Const(28);
+  Function.I32Shl();
+  if (Mask4 != 0xFu) {
+    Function.I32Const(static_cast<int32_t>(Mask32));
+    Function.I32And();
+    Function.I32Or();
+  }
+  Function.LocalSet(WasmNZCVLocal);
+}
+
+void LoweringContext::Op_SetSmallNZV(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+  Require(IROp->Op == IR::IROps::OP_SETSMALLNZV, "Wasm64 SetSmallNZV received unsupported IR op {}", IR::GetName(IROp->Op));
+  Require(IROp->Size == IR::OpSize::i8Bit || IROp->Size == IR::OpSize::i16Bit,
+          "Wasm64 SetSmallNZV requires 8-bit or 16-bit size");
+  const auto* Op = IR.GetOp<IR::IROp_SetSmallNZV>(CodeNode);
+  const uint32_t Width = IROp->Size == IR::OpSize::i8Bit ? 8u : 16u;
+  const uint32_t LowMask = (1u << Width) - 1u;
+
+  EmitValue(Function, IR, Op->Src, GuestEntry);
+  Function.LocalSet(WasmScratchLocal0);
+
+  // Preserve C (bit 29).
+  Function.LocalGet(WasmNZCVLocal);
+  Function.I32Const(static_cast<int32_t>(1u << 29));
+  Function.I32And();
+
+  // N = bit (Width - 1) -> bit 31.
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I32WrapI64();
+  Function.I32Const(static_cast<int32_t>(32u - Width));
+  Function.I32Shl();
+  Function.I32Const(static_cast<int32_t>(0x80000000u));
+  Function.I32And();
+  Function.I32Or();
+
+  // Z = ((Src & LowMask) == 0) -> bit 30.
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I32WrapI64();
+  Function.I32Const(static_cast<int32_t>(LowMask));
+  Function.I32And();
+  Function.I32Eqz();
+  Function.I32Const(30);
+  Function.I32Shl();
+  Function.I32Or();
+
+  // V = (bit Width ^ bit (Width - 1)) -> bit 28.
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I32WrapI64();
+  Function.I32Const(static_cast<int32_t>(Width));
+  Function.I32ShrU();
+  Function.LocalGet(WasmScratchLocal0);
+  Function.I32WrapI64();
+  Function.I32Const(static_cast<int32_t>(Width - 1u));
+  Function.I32ShrU();
+  Function.I32Xor();
+  Function.I32Const(1);
+  Function.I32And();
+  Function.I32Const(28);
+  Function.I32Shl();
+  Function.I32Or();
+
+  Function.LocalSet(WasmNZCVLocal);
+}
+
 } // namespace FEXCore::CPU::Wasm64

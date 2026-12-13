@@ -447,6 +447,8 @@ namespace Wasm64 {
     void Op_Vector(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_CarryArithmetic(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_TestFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_RmifNZCV(IR::Ref CodeNode, const IR::IROp_Header* IROp);
+    void Op_SetSmallNZV(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_AndWithFlags(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp);
     void Op_Neg(IR::Ref CodeNode, const IR::IROp_Header* IROp);
