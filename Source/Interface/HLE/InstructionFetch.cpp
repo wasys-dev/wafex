@@ -145,4 +145,85 @@ bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread
   std::memcpy(HostDestination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Length);
   return true;
 }
+
+bool FEXWasmReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
+                                  size_t Length) noexcept {
+  if (Length == 0) {
+    return true;
+  }
+  if (Thread == nullptr || Thread->CurrentFrame == nullptr || HostDestination == nullptr || GuestAddress == 0) {
+    return false;
+  }
+
+  const uint64_t RequestedLength = static_cast<uint64_t>(Length);
+  FEXCore::CPU::WasmGuestMemoryReadGuard Guard;
+  auto* Frame = Thread->CurrentFrame;
+
+  if (auto* AddressSpace = Frame->WasmAddressSpace; AddressSpace != nullptr && AddressSpace->PermissionsEnabledLocked(Guard)) {
+    const auto ReadAccess = AddressSpace->CheckLocked(GuestAddress, RequestedLength, WasmGuestAddressSpace::Read, Guard);
+    if (ReadAccess.Kind != WasmGuestAddressSpace::CheckKind::None) {
+      return false;
+    }
+    const auto WriteAccess = AddressSpace->CheckLocked(GuestAddress, RequestedLength, WasmGuestAddressSpace::Write, Guard);
+    if (WriteAccess.Kind != WasmGuestAddressSpace::CheckKind::Protection) {
+      return false;
+    }
+
+    const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+    auto* Destination = static_cast<uint8_t*>(HostDestination);
+    const auto ValidateTranslation = [&](const auto& Translation, uint64_t Remaining) noexcept {
+      if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length == 0 ||
+          Translation.Length > Remaining) {
+        return false;
+      }
+      uint64_t InvalidOffset {};
+      return IsInLinearMemory(Translation.HostAddress, Translation.Length, PageCount, InvalidOffset);
+    };
+
+    uint64_t CurrentGuestAddress = GuestAddress;
+    uint64_t Remaining = RequestedLength;
+    auto Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Read, Guard);
+    if (!ValidateTranslation(Translation, Remaining)) {
+      return false;
+    }
+    const bool WithinGuestPage =
+      (GuestAddress >> GuestPageShift) == ((GuestAddress + RequestedLength - 1) >> GuestPageShift);
+    if (Translation.Length == RequestedLength && WithinGuestPage) {
+      std::memcpy(Destination, reinterpret_cast<const void*>(static_cast<uintptr_t>(Translation.HostAddress)), Length);
+      return true;
+    }
+
+    CurrentGuestAddress += Translation.Length;
+    Remaining -= Translation.Length;
+    while (Remaining != 0) {
+      Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Read, Guard);
+      if (!ValidateTranslation(Translation, Remaining)) {
+        return false;
+      }
+      CurrentGuestAddress += Translation.Length;
+      Remaining -= Translation.Length;
+    }
+
+    CurrentGuestAddress = GuestAddress;
+    Remaining = RequestedLength;
+    size_t Copied = 0;
+    while (Remaining != 0) {
+      Translation = AddressSpace->TranslateLocked(CurrentGuestAddress, Remaining, WasmGuestAddressSpace::Read, Guard);
+      std::memcpy(Destination + Copied, reinterpret_cast<const void*>(static_cast<uintptr_t>(Translation.HostAddress)),
+                  static_cast<size_t>(Translation.Length));
+      CurrentGuestAddress += Translation.Length;
+      Remaining -= Translation.Length;
+      Copied += static_cast<size_t>(Translation.Length);
+    }
+    return true;
+  }
+
+  const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+  uint64_t InvalidOffset {};
+  if (!IsInLinearMemory(GuestAddress, RequestedLength, PageCount, InvalidOffset)) {
+    return false;
+  }
+  std::memcpy(HostDestination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Length);
+  return true;
+}
 } // namespace FEXCore::CPU

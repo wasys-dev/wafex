@@ -11,4 +11,7 @@ struct InternalThreadState;
 namespace FEXCore::CPU {
 bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
                                       size_t Length, uint64_t* FaultAddress) noexcept;
+
+bool FEXWasmReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
+                                  size_t Length) noexcept;
 } // namespace FEXCore::CPU

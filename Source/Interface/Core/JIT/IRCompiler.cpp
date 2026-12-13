@@ -2713,6 +2713,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           }
         } else {
           ExitConstRIPs.push_back(std::nullopt);
+          if (Exit->Hint == IR::BranchHint::None &&
+              EntryPointTargets.size() >= 2 && EntryPointTargets.size() <= 64) {
+            for (const auto& Target : EntryPointTargets) {
+              if (Target.BlockIndex <= BlockIdx) {
+                NeedsLoopBudgetCheck[Target.BlockIndex] = true;
+              }
+            }
+          }
         }
       } else if (IROp->Op == IR::IROps::OP_JUMP) {
         const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);

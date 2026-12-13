@@ -411,6 +411,103 @@ void EmitNestedBlockJump(LoweringContext& Context, uint32_t Target) {
   Context.Function.LocalSet(WasmBlockIndexLocal);
   Require(Context.Function.Br(DepthToDispatchLoop(Context)), "Wasm64 could not branch from nested block to dispatcher");
 }
+
+bool EmitIndirectEntryTableDispatch(LoweringContext& Context,
+                                    const fextl::vector<LoweringContext::EntryPointTarget>& Targets) {
+  const size_t K = Targets.size();
+  if (K < 5 || K > 64) {
+    return false;
+  }
+
+  size_t MinPow2 = 1;
+  while (MinPow2 < K) {
+    MinPow2 <<= 1;
+  }
+  constexpr uint64_t Multipliers[] = {
+    1ULL, 3ULL, 5ULL, 7ULL, 11ULL, 13ULL, 17ULL, 31ULL, 65537ULL,
+    0x9E3779B97F4A7C15ULL, 0xBF58476D1CE4E5B9ULL, 0x94D049BB133111EBULL,
+  };
+  constexpr uint32_t Shifts[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 28, 32, 48, 56};
+
+  size_t ChosenTableSize = 0;
+  uint64_t ChosenMult = 0;
+  uint32_t ChosenShift = 0;
+  std::array<int16_t, 128> BucketToTarget {};
+
+  auto FindPerfectHash = [&]() {
+    for (size_t TableSize = MinPow2; TableSize <= 128 && TableSize <= MinPow2 * 4; TableSize <<= 1) {
+      const uint64_t Mask = static_cast<uint64_t>(TableSize - 1);
+      for (uint64_t Mult : Multipliers) {
+        for (uint32_t Shift : Shifts) {
+          BucketToTarget.fill(-1);
+          bool Collision = false;
+          for (size_t i = 0; i < K; ++i) {
+            const uint32_t Bucket = static_cast<uint32_t>(((Targets[i].GuestRIP * Mult) >> Shift) & Mask);
+            if (BucketToTarget[Bucket] >= 0) {
+              Collision = true;
+              break;
+            }
+            BucketToTarget[Bucket] = static_cast<int16_t>(i);
+          }
+          if (!Collision) {
+            ChosenTableSize = TableSize;
+            ChosenMult = Mult;
+            ChosenShift = Shift;
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  if (!FindPerfectHash()) {
+    return false;
+  }
+
+  auto& Function = Context.Function;
+  Function.Block(); // $Miss
+  const uint32_t MissDepth = Function.CurrentControlDepth();
+  for (size_t t = 0; t < K; ++t) {
+    Function.Block();
+  }
+
+  fextl::vector<uint32_t> TableDepths(ChosenTableSize, static_cast<uint32_t>(K));
+  for (size_t b = 0; b < ChosenTableSize; ++b) {
+    if (BucketToTarget[b] >= 0) {
+      TableDepths[b] = static_cast<uint32_t>(BucketToTarget[b]);
+    }
+  }
+
+  Function.LocalGet(WasmScratchLocal1);
+  if (ChosenMult != 1) {
+    Function.I64Const(std::bit_cast<int64_t>(ChosenMult));
+    Function.I64Mul();
+  }
+  if (ChosenShift != 0) {
+    Function.I64Const(static_cast<int64_t>(ChosenShift));
+    Function.I64ShrU();
+  }
+  Function.I32WrapI64();
+  Function.I32Const(static_cast<int32_t>(ChosenTableSize - 1));
+  Function.I32And();
+  Require(Function.BrTable(std::span<const uint32_t> {TableDepths}, static_cast<uint32_t>(K)),
+          "Wasm64 could not encode indirect entrypoint br_table");
+
+  for (size_t t = 0; t < K; ++t) {
+    Function.End();
+    Function.LocalGet(WasmScratchLocal1);
+    Function.I64Const(std::bit_cast<int64_t>(Targets[t].GuestRIP));
+    Function.I64Ne();
+    const uint32_t CurDepth = Function.CurrentControlDepth();
+    Require(CurDepth >= MissDepth, "Wasm64 indirect table dispatch depth underflow");
+    Require(Function.BrIf(CurDepth - MissDepth), "Wasm64 could not branch to indirect table miss");
+    EmitNestedBlockJump(Context, Targets[t].BlockIndex);
+  }
+
+  Function.End(); // $Miss
+  return true;
+}
 } // namespace
 
 void LoweringContext::Op_Jump(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -1184,7 +1281,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
         EmitConditionalBlockJump(*this, Target.BlockIndex);
       }
     } else if (EntryPointTargets != nullptr && !EntryPointTargets->empty()) {
-      const size_t Limit = Exit->Hint == IR::BranchHint::Return ? 8u : 4u;
+      const size_t Limit = Exit->Hint == IR::BranchHint::Return ? 8u : (Exit->Hint == IR::BranchHint::None ? 64u : 4u);
       if (EntryPointTargets->size() <= Limit) {
         if (Exit->Hint == IR::BranchHint::Return) {
           for (const auto& Target : *EntryPointTargets) {
@@ -1206,11 +1303,15 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
             }
           }
         } else {
-          for (const auto& Target : *EntryPointTargets) {
-            Function.LocalGet(WasmScratchLocal1);
-            Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
-            Function.I64Eq();
-            EmitConditionalBlockJump(*this, Target.BlockIndex);
+          if (EntryPointTargets->size() <= 4u) {
+            for (const auto& Target : *EntryPointTargets) {
+              Function.LocalGet(WasmScratchLocal1);
+              Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+              Function.I64Eq();
+              EmitConditionalBlockJump(*this, Target.BlockIndex);
+            }
+          } else if (Exit->Hint == IR::BranchHint::None && EntryPointTargets->size() <= 64u) {
+            (void)EmitIndirectEntryTableDispatch(*this, *EntryPointTargets);
           }
         }
       }
