@@ -3654,19 +3654,23 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       // every other operation, including all branches into internal blocks
       // that may inherit the active instruction from an earlier block.
       if (Context.PendingGuestRIP && !IsRegisterOnlyOp(IROp->Op)) {
-        switch (IROp->Op) {
-        case IR::IROps::OP_GUESTOPCODE:
-        case IR::IROps::OP_INVALIDATEFLAGS:
-        case IR::IROps::OP_LOADMEM:
-        case IR::IROps::OP_LOADMEMTSO:
-        case IR::IROps::OP_WASMLOADMEM:
-        case IR::IROps::OP_WASMLOADMEMTSO:
-        case IR::IROps::OP_STOREMEM:
-        case IR::IROps::OP_STOREMEMTSO: break;
-        default:
-          Context.EmitPendingGuestRIP();
-          Context.PendingGuestRIP = false;
-          break;
+        const bool SkippingPop =
+          Context.SkipStackPopOps > 0 && (IROp->Op == IR::IROps::OP_POP || IROp->Op == IR::IROps::OP_POPTWO);
+        if (!SkippingPop) {
+          switch (IROp->Op) {
+          case IR::IROps::OP_GUESTOPCODE:
+          case IR::IROps::OP_INVALIDATEFLAGS:
+          case IR::IROps::OP_LOADMEM:
+          case IR::IROps::OP_LOADMEMTSO:
+          case IR::IROps::OP_WASMLOADMEM:
+          case IR::IROps::OP_WASMLOADMEMTSO:
+          case IR::IROps::OP_STOREMEM:
+          case IR::IROps::OP_STOREMEMTSO: break;
+          default:
+            Context.EmitPendingGuestRIP();
+            Context.PendingGuestRIP = false;
+            break;
+          }
         }
       }
 

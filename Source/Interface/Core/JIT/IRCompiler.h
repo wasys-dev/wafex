@@ -363,6 +363,7 @@ namespace Wasm64 {
         return (VectorMask & (1U << Next)) != 0;
       }
     } Span {};
+    uint32_t SkipStackPopOps = 0;
 
     void CallImport(uint32_t GlobalIndex) const {
       Function.Call(ImportTracker != nullptr ? ImportTracker->Map(GlobalIndex) : GlobalIndex);

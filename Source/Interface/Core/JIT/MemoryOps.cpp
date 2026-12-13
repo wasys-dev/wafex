@@ -1267,6 +1267,130 @@ namespace {
     Function.I64Const(Increment);
     Function.I64Add();
   }
+
+  bool TryEmitBatchedStackPops(LoweringContext& Context, IR::Ref FirstNode) {
+    if (!Context.HasHoistedStackPage || Context.GuestAddressSize != IR::OpSize::i64Bit) {
+      return false;
+    }
+    const auto& IR = Context.IR;
+    constexpr uint32_t RSPLocal = WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP;
+    std::array<uint32_t, 8> Dests {};
+    std::array<uint64_t, 8> OpRIPs {};
+    uint32_t TotalQwords = 0;
+    uint32_t OpCount = 0;
+    uint64_t ScanRIP = Context.CurrentGuestRIP;
+
+    auto TryAppendPop = [&](IR::Ref Node, const IR::IROp_Header* Op) -> bool {
+      if (Op->Op == IR::IROps::OP_POP) {
+        const auto* Pop = IR.GetOp<IR::IROp_Pop>(Node);
+        if (Op->Size != IR::OpSize::i64Bit || ScalarSize(Pop->Size) != 8 || TotalQwords + 1 > 8) {
+          return false;
+        }
+        const uint32_t AddrLocal = StackOutputLocal(IR, Pop->InoutAddr, "batched pop address");
+        const uint32_t ValLocal = StackOutputLocal(IR, Pop->OutValue, "batched pop value");
+        if (AddrLocal != RSPLocal || ValLocal == RSPLocal) {
+          return false;
+        }
+        Dests[TotalQwords] = ValLocal;
+        OpRIPs[TotalQwords] = ScanRIP;
+        ++TotalQwords;
+        ++OpCount;
+        return true;
+      }
+      if (Op->Op == IR::IROps::OP_POPTWO) {
+        const auto* Pop = IR.GetOp<IR::IROp_PopTwo>(Node);
+        if (Op->Size != IR::OpSize::i64Bit || ScalarSize(Pop->Size) != 8 || TotalQwords + 2 > 8) {
+          return false;
+        }
+        const uint32_t AddrLocal = StackOutputLocal(IR, Pop->InoutAddr, "batched pop-two address");
+        const uint32_t Val1Local = StackOutputLocal(IR, Pop->OutValue1, "batched pop-two first value");
+        const uint32_t Val2Local = StackOutputLocal(IR, Pop->OutValue2, "batched pop-two second value");
+        if (AddrLocal != RSPLocal || Val1Local == RSPLocal || Val2Local == RSPLocal) {
+          return false;
+        }
+        Dests[TotalQwords] = Val1Local;
+        OpRIPs[TotalQwords] = ScanRIP;
+        Dests[TotalQwords + 1] = Val2Local;
+        OpRIPs[TotalQwords + 1] = ScanRIP;
+        TotalQwords += 2;
+        ++OpCount;
+        return true;
+      }
+      return false;
+    };
+
+    auto It = IR.at(FirstNode);
+    const auto [FirstRef, FirstOp] = *It;
+    if (!TryAppendPop(FirstRef, FirstOp)) {
+      return false;
+    }
+    ++It;
+    while (It != IR.end() && TotalQwords < 8) {
+      const auto [Node, Op] = *It;
+      if (Op->Op == IR::IROps::OP_GUESTOPCODE) {
+        const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(Node);
+        ScanRIP = Context.GuestEntry + Marker->GuestEntryOffset;
+        ++It;
+        continue;
+      }
+      if (Op->Op == IR::IROps::OP_INVALIDATEFLAGS) {
+        ++It;
+        continue;
+      }
+      if (!TryAppendPop(Node, Op)) {
+        break;
+      }
+      ++It;
+    }
+
+    if (OpCount < 2) {
+      return false;
+    }
+
+    Context.SkipStackPopOps = OpCount - 1;
+    auto& Function = Context.Function;
+    const uint32_t TotalBytes = TotalQwords * 8u;
+    Function.LocalGet(RSPLocal);
+    Function.LocalTee(WasmScratchLocal0);
+    Function.LocalGet(WasmStackGuestPageLocal);
+    Function.I64Sub();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - TotalBytes));
+    Function.I64LeU();
+    Function.If();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmStackHostDeltaLocal);
+    Function.I64Add();
+    Function.LocalSet(WasmMemFastPtrLocal);
+    for (uint32_t i = 0; i < TotalQwords; ++i) {
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Require(Function.I64Load(i * 8u, 0), "Wasm64 batched stack pop load");
+      Function.LocalSet(Dests[i]);
+    }
+    Function.LocalGet(WasmScratchLocal0);
+    Function.I64Const(static_cast<int64_t>(TotalBytes));
+    Function.I64Add();
+    Function.LocalSet(RSPLocal);
+    Function.Else();
+    uint64_t LastEmittedRIP = Context.CurrentGuestRIP;
+    for (uint32_t i = 0; i < TotalQwords; ++i) {
+      if (OpRIPs[i] != LastEmittedRIP) {
+        Function.I64Const(std::bit_cast<int64_t>(OpRIPs[i]));
+        Function.LocalSet(WasmActiveGuestRIPLocal);
+        LastEmittedRIP = OpRIPs[i];
+      }
+      Function.LocalGet(RSPLocal);
+      EmitGuestMemoryLoad(Context, IR::OpSize::i64Bit);
+      Function.LocalSet(WasmScratchLocal1);
+      Function.LocalGet(RSPLocal);
+      Function.I64Const(8);
+      Function.I64Add();
+      Function.LocalSet(RSPLocal);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.LocalSet(Dests[i]);
+    }
+    Function.End();
+    return true;
+  }
 } // namespace
 
 void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -1430,6 +1554,13 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     return;
   }
   case IR::IROps::OP_POP: {
+    if (SkipStackPopOps > 0) {
+      --SkipStackPopOps;
+      return;
+    }
+    if (TryEmitBatchedStackPops(*this, CodeNode)) {
+      return;
+    }
     const auto* Pop = IR.GetOp<IR::IROp_Pop>(CodeNode);
     const uint32_t ValueBytes = ScalarSize(Pop->Size);
     (void)RequireIntegerBitWidth(IROp->Size);
@@ -1472,6 +1603,13 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     return;
   }
   case IR::IROps::OP_POPTWO: {
+    if (SkipStackPopOps > 0) {
+      --SkipStackPopOps;
+      return;
+    }
+    if (TryEmitBatchedStackPops(*this, CodeNode)) {
+      return;
+    }
     const auto* Pop = IR.GetOp<IR::IROp_PopTwo>(CodeNode);
     const uint32_t ValueBytes = ScalarSize(Pop->Size);
     (void)RequireIntegerBitWidth(IROp->Size);

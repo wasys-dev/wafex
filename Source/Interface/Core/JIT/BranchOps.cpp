@@ -801,18 +801,12 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Require(Function.BrIf(CurDepth - MissDepth), Msg);
       };
 
-      // Load FastCtx pointer; null means fast syscall is disabled.
+      // Load FastCtx pointer; null means fast syscall or SUD-free fast path is disabled.
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load(FastCtxPtrOffset), "Wasm64 could not load FastSyscallContext pointer");
       Function.LocalTee(WasmMemFastPtrLocal);
       Function.I64Eqz();
       BranchMiss("Wasm64 could not branch on null FastSyscallContext");
-
-      // Check *SudEnabledPtr == 0.
-      Function.LocalGet(WasmMemFastPtrLocal);
-      Require(Function.I64Load(offsetof(WasmFastSyscallContext, SudEnabledPtr)), "Wasm64 could not load SudEnabledPtr");
-      Require(Function.I32Load(0), "Wasm64 could not load SudEnabled flag");
-      BranchMiss("Wasm64 could not branch on active SyscallUserDispatch");
 
       if (WritesCsIdx) {
         Function.LocalGet(WasmStateParameter);
@@ -824,22 +818,19 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         BranchMiss("Wasm64 could not branch on cs_idx mismatch at inline syscall");
       }
 
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Require(Function.I64Load32U(offsetof(WasmFastSyscallContext, FastFlags)),
+              "Wasm64 could not load FastFlags at inline syscall");
+      Function.LocalSet(WasmArithmeticResultLocal);
+
       if (LazyMaterialize) {
-        // Materialize dirty registers only when a custom guest signal handler is installed
-        // (or pointer is null in synthetic tests).
-        Function.LocalGet(WasmMemFastPtrLocal);
-        Require(Function.I64Load(offsetof(WasmFastSyscallContext, HasCustomSignalHandlerPtr)),
-                "Wasm64 could not load HasCustomSignalHandlerPtr");
-        Function.LocalTee(WasmScratchLocal0);
+        // Materialize dirty registers only when not single-threaded without custom guest signal handler.
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
+        Function.I64And();
         Function.I64Eqz();
         Function.If();
         EmitMaterializeGuestRegisters(Function, DirtyRegisters);
-        Function.Else();
-        Function.LocalGet(WasmScratchLocal0);
-        Require(Function.I32Load(0), "Wasm64 could not load HasCustomSignalHandler");
-        Function.If();
-        EmitMaterializeGuestRegisters(Function, DirtyRegisters);
-        Function.End();
         Function.End();
       }
 
@@ -1103,20 +1094,12 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       };
 
       auto EmitReadWriteSyscall = [&](std::optional<bool> ConstIsRead) {
-        // Single-threaded & no shared file mappings check.
-        Function.LocalGet(WasmMemFastPtrLocal);
-        Require(Function.I64Load(offsetof(WasmFastSyscallContext, ActiveThreadCountPtr)),
-                "Wasm64 could not load ActiveThreadCountPtr");
-        Require(Function.I32Load(0), "Wasm64 could not load ActiveThreadCount");
-        Function.I32Const(1);
-        Function.I32GtU();
-        BranchMiss("Wasm64 could not branch on multithreaded inline read/write");
-
-        Function.LocalGet(WasmMemFastPtrLocal);
-        Require(Function.I64Load(offsetof(WasmFastSyscallContext, HasSharedMappingsPtr)),
-                "Wasm64 could not load HasSharedMappingsPtr");
-        Require(Function.I32Load8U(0, 0), "Wasm64 could not load HasSharedMappings");
-        BranchMiss("Wasm64 could not branch on shared mappings at inline read/write");
+        // Single-threaded & no shared file mappings check via precomputed FastFlags.
+        Function.LocalGet(WasmArithmeticResultLocal);
+        Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoSharedMap));
+        Function.I64And();
+        Function.I64Eqz();
+        BranchMiss("Wasm64 could not branch on multithreaded or shared-mapping inline read/write");
 
         // Check 0 <= FD < 1024 and cached mode is S_IFCHR or S_IFIFO.
         EmitReadGuestGPR32U64(FEXCore::X86State::REG_RDI, RdiOffset,

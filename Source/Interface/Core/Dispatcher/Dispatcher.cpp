@@ -668,19 +668,34 @@ namespace {
               Frame->Pointers.DispatcherLoopTop = 0;
             }
           }
-          if (AllowFastSyscall && Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->PermissionsEnabledFast() &&
-              FastPageCache != nullptr) {
+          const auto* SudPtr = FEXWasmGetSyscallUserDispatchFlagPtr();
+          const bool SudActive = SudPtr != nullptr && SudPtr->load(std::memory_order_acquire) != 0;
+          if (AllowFastSyscall && !SudActive && Frame->WasmAddressSpace != nullptr &&
+              Frame->WasmAddressSpace->PermissionsEnabledFast() && FastPageCache != nullptr) {
+            const auto* HasSharedPtr = Frame->WasmAddressSpace->GetHasSharedFileMappingsPtr();
+            const auto* HasCustomSigPtr = FEXWasmGetHasCustomGuestSignalHandlerPtr();
+            const bool SingleThreaded = GlobalWasmActiveThreadCount.load(std::memory_order_acquire) <= 1;
+            uint32_t FastFlags = 0;
+            if (SingleThreaded && HasCustomSigPtr != nullptr &&
+                HasCustomSigPtr->load(std::memory_order_acquire) == 0) {
+              FastFlags |= WasmFastSyscallContext::FlagSingleThreadedNoCustomSig;
+            }
+            if (SingleThreaded && HasSharedPtr != nullptr &&
+                !HasSharedPtr->load(std::memory_order_acquire)) {
+              FastFlags |= WasmFastSyscallContext::FlagSingleThreadedNoSharedMap;
+            }
             ThreadFastSyscallContext = {
-              .SudEnabledPtr = FEXWasmGetSyscallUserDispatchFlagPtr(),
+              .SudEnabledPtr = SudPtr,
               .ActiveThreadCountPtr = &GlobalWasmActiveThreadCount,
-              .HasSharedMappingsPtr = Frame->WasmAddressSpace->GetHasSharedFileMappingsPtr(),
+              .HasSharedMappingsPtr = HasSharedPtr,
               .FdModeTable = FEXWasmGetFdModeCacheTable(),
               .PageCache = FastPageCache,
               .MemorySeqPtr = &GlobalGuestMemorySeq,
               .WriterStatePtr = &GlobalGuestMemoryRWLock.WriterState,
               .AddressSpaceIdentity = Frame->WasmAddressSpace->GetIdentity(),
               .ExpectedCsIdx = static_cast<uint64_t>(Frame->State.cs_idx),
-              .HasCustomSignalHandlerPtr = FEXWasmGetHasCustomGuestSignalHandlerPtr(),
+              .HasCustomSignalHandlerPtr = HasCustomSigPtr,
+              .FastFlags = FastFlags,
             };
             Frame->Pointers.ThreadDispatchRemoveCodeEntry = reinterpret_cast<uint64_t>(&ThreadFastSyscallContext);
           } else {
