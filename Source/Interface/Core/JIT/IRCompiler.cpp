@@ -2254,7 +2254,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmMemorySeqReadTagLocal - WasmGPRLocalBase + 1, ValType::I64);
+  fextl::vector<ValType> Locals(WasmPackedSysFlagsLocal - WasmGPRLocalBase + 1, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
@@ -2611,6 +2611,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   PreScanConstTracker ConstTracker {IR, Entry};
 
   bool HasPotentialGuestMem = false;
+  bool HasDecodedSyscall = false;
+  bool WritesSystemFlags = false;
+  constexpr uint32_t Flags8Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[8]);
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
   fextl::vector<std::optional<uint64_t>> ExitConstRIPs;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
@@ -2621,8 +2624,29 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         HasPotentialGuestMem = true;
       }
       if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+        if (IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst) {
+          HasDecodedSyscall = true;
+          if (GuestAddressSize == IR::OpSize::i64Bit) {
+            UsedRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_R11);
+            DirtyRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RCX) | (1u << FEXCore::X86State::REG_R11);
+          }
+        }
         UsedRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RAX);
         DirtyRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RAX);
+      }
+      if (IROp->Op == IR::IROps::OP_STORECONTEXT) {
+        const uint32_t Off = IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset;
+        if (Off < Flags8Offset + 16 && Flags8Offset < Off + 32) {
+          WritesSystemFlags = true;
+        }
+      } else if (IROp->Op == IR::IROps::OP_STORECONTEXTPAIR) {
+        const uint32_t Off = IR.GetOp<IR::IROp_StoreContextPair>(CodeNode)->Offset;
+        if (Off < Flags8Offset + 16 && Flags8Offset < Off + 32) {
+          WritesSystemFlags = true;
+        }
+      } else if (IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED || IROp->Op == IR::IROps::OP_CONTEXTCLEAR ||
+                 IROp->Op == IR::IROps::OP_THUNK) {
+        WritesSystemFlags = true;
       }
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
         const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
@@ -3263,6 +3287,29 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Require(Function.I64Load(SeqReadTagOffset), "Wasm64 prologue could not load MemorySeqReadTag");
     Function.LocalSet(WasmMemorySeqReadTagLocal);
   }
+  const bool HasHoistedSysFlags = HasDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && !WritesSystemFlags;
+  if (HasHoistedSysFlags) {
+    static_assert(Flags8Offset % 8 == 0);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.V128Load(Flags8Offset, 3), "Wasm64 prologue could not load flags[8..23]");
+    Function.LocalTee(WasmMemFastVecLocal);
+    Function.I32Const(7);
+    Function.I8x16Shl();
+    Function.I8x16Bitmask();
+    Function.I32Const(0x3F53);
+    Function.I32And();
+    Function.LocalGet(WasmMemFastVecLocal);
+    Function.I8x16Bitmask();
+    Function.I32Const(0x0004);
+    Function.I32And();
+    Function.I32Or();
+    Function.I32Const(8);
+    Function.I32Shl();
+    Function.I64ExtendI32U();
+    Function.I64Const(2);
+    Function.I64Or();
+    Function.LocalSet(WasmPackedSysFlagsLocal);
+  }
 
   // The initial entry and every backedge select block zero in this case.
   // Keep the block labels for forward jumps but drop the index and switch.
@@ -3391,6 +3438,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.CheckTF = CheckTF;
     Context.SelfReturnCallRelocs = &SelfReturnCallRelocs;
     Context.HasHoistedPageCache = HasHoistedPageCache;
+    Context.HasHoistedSysFlags = HasHoistedSysFlags;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);

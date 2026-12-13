@@ -73,6 +73,7 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
       .FastSyscall = Manager.FindFunctionImport("env", "FEXWasmFastSyscall"),
       .RawSyscall0 = Manager.FindFunctionImport("env", "FEXWasmRawSyscall0"),
       .RawSyscall3 = Manager.FindFunctionImport("env", "FEXWasmRawSyscall3"),
+      .RawSyscallV2 = Manager.FindFunctionImport("env", "FEXWasmRawSyscallV2"),
       .TailBlockType = Manager.TailBlockTypeIndex(),
     };
     CachedThunkImport = Manager.FindFunctionImport("env", "FEXWasmThunk");

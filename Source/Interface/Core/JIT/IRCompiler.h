@@ -129,6 +129,7 @@ struct WasmSystemImports {
   std::optional<uint32_t> FastSyscall;
   std::optional<uint32_t> RawSyscall0;
   std::optional<uint32_t> RawSyscall3;
+  std::optional<uint32_t> RawSyscallV2;
   std::optional<uint32_t> TailBlockType;
 };
 
@@ -186,6 +187,7 @@ namespace Wasm64 {
   constexpr uint32_t WasmNZCVLocal = WasmMemFastAddrLocal + 4;
   constexpr uint32_t WasmPageCacheLocal = WasmNZCVLocal + 1;
   constexpr uint32_t WasmMemorySeqReadTagLocal = WasmNZCVLocal + 2;
+  constexpr uint32_t WasmPackedSysFlagsLocal = WasmNZCVLocal + 3;
 
 
   uint32_t LocalForRegister(IR::PhysicalRegister Register);
@@ -326,6 +328,7 @@ namespace Wasm64 {
     bool CheckTF = false;
     fextl::vector<size_t>* SelfReturnCallRelocs = nullptr;
     bool HasHoistedPageCache = false;
+    bool HasHoistedSysFlags = false;
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.

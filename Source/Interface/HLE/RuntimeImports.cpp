@@ -13,6 +13,9 @@ void AddWasmRuntimeImports(BatchModuleCodeManager::Config& Config) {
                                     {{ValType::I64}, {ValType::I64}}});
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmRawSyscall3"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64}, {ValType::I64}}});
+  Config.FunctionImports.push_back(
+    {CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmRawSyscallV2"},
+     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64}, {ValType::I64}}});
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmValidateCodeBytes"},
                                     {{ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I32}, {ValType::I64}}});
   Config.FunctionImports.push_back({CodeEmitter::WasmName {"env"}, CodeEmitter::WasmName {"FEXWasmMemoryLoad"},

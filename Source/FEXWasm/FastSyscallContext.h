@@ -18,7 +18,10 @@ struct WasmFastSyscallContext {
   const std::atomic<uint32_t>* WriterStatePtr {};       // offset 48
   uint64_t AddressSpaceIdentity {};                     // offset 56
   uint64_t ExpectedCsIdx {};                            // offset 64
+  const std::atomic<uint32_t>* HasCustomSignalHandlerPtr {}; // offset 72
 };
 static_assert(sizeof(std::atomic<uint32_t>) == 4);
 static_assert(sizeof(std::atomic<bool>) == 1);
 } // namespace FEXCore::CPU
+
+extern "C" const std::atomic<uint32_t>* FEXWasmGetHasCustomGuestSignalHandlerPtr() noexcept;

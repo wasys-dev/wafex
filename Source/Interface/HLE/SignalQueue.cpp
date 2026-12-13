@@ -49,6 +49,8 @@ namespace {
 
   std::atomic<uint64_t> CachedRequiredHostSignals {
     SignalBit(SIGSEGV) | SignalBit(SIGBUS) | SignalBit(SIGILL) | SignalBit(SIGFPE) | SignalBit(SIGTRAP)};
+  std::atomic<uint64_t> GlobalWasmCustomGuestSignalMask {0};
+  std::atomic<uint32_t> GlobalWasmHasCustomGuestSignalHandler {0};
   thread_local SignalMaskCache CachedAppliedHostSignalMask {};
 
   bool IsSigmaskTraceEnabled() noexcept {
@@ -232,6 +234,21 @@ void FEXWasmNoteAppliedHostSignalMask(uint64_t Mask) noexcept {
 
 void FEXWasmInvalidateHostSignalMaskCache() noexcept {
   CachedAppliedHostSignalMask.Invalidate();
+}
+
+void FEXWasmNoteGuestSignalAction(int Signal, bool HasCustomHandler) noexcept {
+  if (Signal < 1 || Signal > 64) {
+    return;
+  }
+  const uint64_t Bit = SignalBit(Signal);
+  const uint64_t NewMask = HasCustomHandler
+    ? (GlobalWasmCustomGuestSignalMask.fetch_or(Bit, std::memory_order_acq_rel) | Bit)
+    : (GlobalWasmCustomGuestSignalMask.fetch_and(~Bit, std::memory_order_acq_rel) & ~Bit);
+  GlobalWasmHasCustomGuestSignalHandler.store(NewMask != 0 ? 1u : 0u, std::memory_order_release);
+}
+
+extern "C" const std::atomic<uint32_t>* FEXWasmGetHasCustomGuestSignalHandlerPtr() noexcept {
+  return &GlobalWasmHasCustomGuestSignalHandler;
 }
 
 void SignalDelegator::HandleGuestSignal(ThreadStateObject* Thread, int Signal, void* Info, void* UContext) {

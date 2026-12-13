@@ -680,6 +680,7 @@ namespace {
               .WriterStatePtr = &GlobalGuestMemoryRWLock.WriterState,
               .AddressSpaceIdentity = Frame->WasmAddressSpace->GetIdentity(),
               .ExpectedCsIdx = static_cast<uint64_t>(Frame->State.cs_idx),
+              .HasCustomSignalHandlerPtr = FEXWasmGetHasCustomGuestSignalHandlerPtr(),
             };
             Frame->Pointers.ThreadDispatchRemoveCodeEntry = reinterpret_cast<uint64_t>(&ThreadFastSyscallContext);
           } else {
@@ -1252,6 +1253,22 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmRawSyscall3(long Number, long 
   (void)A0;
   (void)A1;
   (void)A2;
+  return static_cast<uint64_t>(-ENOSYS);
+#endif
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmRawSyscallV2(
+  long Number, long A0, long A1, long A2, long A3, long A4, long A5) noexcept {
+#if defined(ARCHITECTURE_wasm64)
+  return static_cast<uint64_t>(FEXWasmRawLinuxSyscallV2(Number, A0, A1, A2, A3, A4, A5));
+#else
+  (void)Number;
+  (void)A0;
+  (void)A1;
+  (void)A2;
+  (void)A3;
+  (void)A4;
+  (void)A5;
   return static_cast<uint64_t>(-ENOSYS);
 #endif
 }

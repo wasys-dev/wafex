@@ -49,10 +49,17 @@ export function createGeneratedCodeImports({
     return record;
   }
 
+  const arenaHelpers =
+    helpers &&
+    typeof helpers === "object" &&
+    Object.hasOwn(helpers, "FEXWasmRawSyscallV2") &&
+    typeof globalThis.__fexRawSyscallV2 === "function"
+      ? { ...helpers, FEXWasmRawSyscallV2: globalThis.__fexRawSyscallV2 }
+      : helpers;
   function create() {
     if (retired || arenas.size >= maxArenas || nextId > maxArenaId) return 0;
     try {
-      const arena = new GeneratedCodeArena({ memory, helpers, maxSlots, maxBytes, codeCache });
+      const arena = new GeneratedCodeArena({ memory, helpers: arenaHelpers, maxSlots, maxBytes, codeCache });
       const id = nextId;
       const record = {
         arena,

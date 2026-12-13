@@ -389,6 +389,11 @@ const stop_worker = () => {
     anchor = "    created = new WebAssembly.Instance(context.module, {\n"
     replace_once(
         worker,
+        '          syscall_v2: syscall("flags-v2"),',
+        '          syscall_v2: ((globalThis as { __fexRawSyscallV2?: unknown }).__fexRawSyscallV2 = syscall("flags-v2")),',
+    )
+    replace_once(
+        worker,
         anchor,
         f'''    let generatedCode: ReturnType<typeof createGeneratedCodeImports> | undefined;
     const generatedImports = () => {{
@@ -2054,6 +2059,12 @@ const maybe_rehydrate_shared_code_cache = (cache) => {
         )
     if "maxSlots: 16384," in patched:
         patched = patched.replace("maxSlots: 16384,", "maxSlots: 32768,", 1)
+    if 'syscall_v2: syscall("flags-v2"),' in patched:
+        patched = patched.replace(
+            'syscall_v2: syscall("flags-v2"),',
+            'syscall_v2: (globalThis.__fexRawSyscallV2 = syscall("flags-v2")),',
+            1,
+        )
     if "maxBytes: 128 * 1024 * 1024," in patched:
         patched = patched.replace("maxBytes: 128 * 1024 * 1024,", "maxBytes: 192 * 1024 * 1024,", 1)
 
@@ -3521,6 +3532,12 @@ def build(args):
         (node_modules / "@lowland/bytes").symlink_to(bytes_package)
         if not generic_worker_imports:
             patch_kernel(kernel / "src", helpers)
+        else:
+            replace_once(
+                kernel / "src/worker.ts",
+                '          syscall_v2: syscall("flags-v2"),',
+                '          syscall_v2: ((globalThis as { __fexRawSyscallV2?: unknown }).__fexRawSyscallV2 = syscall("flags-v2")),',
+            )
         patch_termination_reason_compatibility(kernel / "src")
         arena_manifest = stage_arena(
             kernel / "src",
@@ -3529,6 +3546,16 @@ def build(args):
             helper_names=helpers,
             generic_worker_imports=generic_worker_imports,
         )
+        gen_imports_js = kernel / "dist/private-code-arena/GeneratedCodeImports.js"
+        if gen_imports_js.is_file():
+            gen_text = gen_imports_js.read_text(encoding="utf-8")
+            if "__fexRawSyscallV2" not in gen_text and "const arena = new GeneratedCodeArena({ memory, helpers," in gen_text:
+                gen_text = gen_text.replace(
+                    "const arena = new GeneratedCodeArena({ memory, helpers,",
+                    'const arenaHelpers = helpers && typeof helpers === "object" && Object.hasOwn(helpers, "FEXWasmRawSyscallV2") && typeof globalThis.__fexRawSyscallV2 === "function" ? { ...helpers, FEXWasmRawSyscallV2: globalThis.__fexRawSyscallV2 } : helpers;\n      const arena = new GeneratedCodeArena({ memory, helpers: arenaHelpers,',
+                    1,
+                )
+                gen_imports_js.write_text(gen_text, encoding="utf-8")
         if args.enable_display:
             patch_display_kernel(kernel / "src")
             stage_display(kernel / "src", kernel / "dist/private-display")

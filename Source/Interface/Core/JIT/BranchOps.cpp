@@ -453,13 +453,47 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
     Reason = IsDecodedSyscall ? WasmExitReason::DecodedSyscall : WasmExitReason::DecodedInt80;
   }
-  // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
-  // register stores before this terminator. Keep that RIP for the HLE
-  // dispatcher; it advances it after handling the syscall.
-  EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   const std::optional<uint64_t> LastConstantRAX = KnownFixedGPRConstants[FEXCore::X86State::REG_RAX];
   const std::optional<uint64_t> ConstNextRIP =
     LastConstantRIP ? std::optional<uint64_t> {*LastConstantRIP + 2} : std::nullopt;
+  auto IsFastInlineSyscall = [](uint64_t NR) noexcept {
+    switch (NR) {
+    case 0:
+    case 1:
+    case 24:
+    case 39:
+    case 110:
+    case 186:
+    case 228:
+      return true;
+    default:
+      return false;
+    }
+  };
+  std::optional<uint32_t> NextEntryBlockIndex;
+  if (!CheckTF && !WritesCsIdx && ConstNextRIP && EntryPointTargets != nullptr) {
+    for (const auto& Target : *EntryPointTargets) {
+      if (Target.GuestRIP == *ConstNextRIP) {
+        NextEntryBlockIndex = Target.BlockIndex;
+        break;
+      }
+    }
+  }
+  const bool HasRawSyscall =
+    SystemImports && (SystemImports->RawSyscallV2.has_value() ||
+                      (SystemImports->RawSyscall0.has_value() && SystemImports->RawSyscall3.has_value()));
+  const bool CanInlineFast =
+    IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && SystemImports && SystemImports->FastSyscall &&
+    SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
+    (!LastConstantRAX.has_value() || IsFastInlineSyscall(*LastConstantRAX));
+  const bool LazyMaterialize = CanInlineFast && HasRawSyscall && NextEntryBlockIndex.has_value();
+
+  // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
+  // register stores before this terminator. Keep that RIP for the HLE
+  // dispatcher; it advances it after handling the syscall.
+  if (!LazyMaterialize) {
+    EmitMaterializeGuestRegisters(Function, DirtyRegisters);
+  }
   if (IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit) {
     constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
     constexpr uint32_t RcxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RCX]);
@@ -472,7 +506,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
                   FEXCore::X86State::RFLAG_DF_RAW_LOC == 10 && FEXCore::X86State::RFLAG_ID_LOC == 21);
 
     // Store RCX = RIP + 2.
-    Function.LocalGet(WasmStateParameter);
+    if (!LazyMaterialize) {
+      Function.LocalGet(WasmStateParameter);
+    }
     if (ConstNextRIP) {
       Function.I64Const(std::bit_cast<int64_t>(*ConstNextRIP));
     } else {
@@ -481,31 +517,41 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.I64Const(2);
       Function.I64Add();
     }
-    if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RCX)) != 0) {
-      Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RCX);
+    if (LazyMaterialize) {
+      Function.LocalSet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RCX);
+    } else {
+      if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_RCX)) != 0) {
+        Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RCX);
+      }
+      Require(Function.I64Store(RcxOffset), "Wasm64 could not store syscall RCX");
     }
-    Require(Function.I64Store(RcxOffset), "Wasm64 could not store syscall RCX");
 
     // Store R11 = PackRFLAG (SIMD flags[8..23] + NZCV + PF + AF).
-    Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.V128Load(Flags8Offset, 3), "Wasm64 could not load flags[8..23] for syscall R11");
-    Function.LocalTee(WasmMemFastVecLocal);
-    Function.I32Const(7);
-    Function.I8x16Shl();
-    Function.I8x16Bitmask();
-    Function.I32Const(0x3F53);
-    Function.I32And();
-    Function.LocalGet(WasmMemFastVecLocal);
-    Function.I8x16Bitmask();
-    Function.I32Const(0x0004);
-    Function.I32And();
-    Function.I32Or();
-    Function.I32Const(8);
-    Function.I32Shl();
-    Function.I64ExtendI32U();
-    Function.I64Const(2);
-    Function.I64Or();
+    if (!LazyMaterialize) {
+      Function.LocalGet(WasmStateParameter);
+    }
+    if (HasHoistedSysFlags) {
+      Function.LocalGet(WasmPackedSysFlagsLocal);
+    } else {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.V128Load(Flags8Offset, 3), "Wasm64 could not load flags[8..23] for syscall R11");
+      Function.LocalTee(WasmMemFastVecLocal);
+      Function.I32Const(7);
+      Function.I8x16Shl();
+      Function.I8x16Bitmask();
+      Function.I32Const(0x3F53);
+      Function.I32And();
+      Function.LocalGet(WasmMemFastVecLocal);
+      Function.I8x16Bitmask();
+      Function.I32Const(0x0004);
+      Function.I32And();
+      Function.I32Or();
+      Function.I32Const(8);
+      Function.I32Shl();
+      Function.I64ExtendI32U();
+      Function.I64Const(2);
+      Function.I64Or();
+    }
 
     if (UsedRegisters.NZCV) {
       Function.LocalGet(WasmNZCVLocal);
@@ -565,28 +611,16 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     Function.I64And();
     Function.I64Or();
 
-    if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_R11)) != 0) {
-      Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_R11);
+    if (LazyMaterialize) {
+      Function.LocalSet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_R11);
+    } else {
+      if ((UsedRegisters.GPRMask & (1u << FEXCore::X86State::REG_R11)) != 0) {
+        Function.LocalTee(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_R11);
+      }
+      Require(Function.I64Store(R11Offset), "Wasm64 could not store syscall R11");
     }
-    Require(Function.I64Store(R11Offset), "Wasm64 could not store syscall R11");
   }
-  auto IsFastInlineSyscall = [](uint64_t NR) noexcept {
-    switch (NR) {
-    case 0:
-    case 1:
-    case 24:
-    case 39:
-    case 110:
-    case 186:
-    case 228:
-      return true;
-    default:
-      return false;
-    }
-  };
-  if (IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && SystemImports && SystemImports->FastSyscall &&
-      SystemImports->ResolveTailTarget && SystemImports->TailBlockType &&
-      (!LastConstantRAX.has_value() || IsFastInlineSyscall(*LastConstantRAX))) {
+  if (CanInlineFast) {
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
     constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
     constexpr uint32_t RaxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RAX]);
@@ -596,15 +630,6 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     constexpr uint32_t GenOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
     constexpr uint32_t FastCtxPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
     constexpr uint32_t CsIdxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.cs_idx);
-    std::optional<uint32_t> NextEntryBlockIndex;
-    if (!CheckTF && !WritesCsIdx && ConstNextRIP && EntryPointTargets != nullptr) {
-      for (const auto& Target : *EntryPointTargets) {
-        if (Target.GuestRIP == *ConstNextRIP) {
-          NextEntryBlockIndex = Target.BlockIndex;
-          break;
-        }
-      }
-    }
 
     auto EmitReadGuestGPR64 = [&](uint32_t Reg, uint32_t FrameOffset, const char* Msg) {
       if ((UsedRegisters.GPRMask & (1u << Reg)) != 0) {
@@ -634,7 +659,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       }
     };
 
-    if (SystemImports->RawSyscall0 && SystemImports->RawSyscall3) {
+    if (HasRawSyscall) {
       constexpr int64_t Wasm64SysRead = 63;
       constexpr int64_t Wasm64SysWrite = 64;
       constexpr int64_t Wasm64SysClockGettime = 113;
@@ -681,6 +706,25 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
                 "Wasm64 could not load ExpectedCsIdx at inline syscall");
         Function.I64Ne();
         BranchMiss("Wasm64 could not branch on cs_idx mismatch at inline syscall");
+      }
+
+      if (LazyMaterialize) {
+        // Materialize dirty registers only when a custom guest signal handler is installed
+        // (or pointer is null in synthetic tests).
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Require(Function.I64Load(offsetof(WasmFastSyscallContext, HasCustomSignalHandlerPtr)),
+                "Wasm64 could not load HasCustomSignalHandlerPtr");
+        Function.LocalTee(WasmScratchLocal0);
+        Function.I64Eqz();
+        Function.If();
+        EmitMaterializeGuestRegisters(Function, DirtyRegisters);
+        Function.Else();
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I32Load(0), "Wasm64 could not load HasCustomSignalHandler");
+        Function.If();
+        EmitMaterializeGuestRegisters(Function, DirtyRegisters);
+        Function.End();
+        Function.End();
       }
 
       // Snapshot signal-restore generation before issuing host syscall.
@@ -845,7 +889,14 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
 
       auto EmitLeaf0Syscall = [&](int64_t HostNR) {
         Function.I64Const(HostNR);
-        CallImport(*SystemImports->RawSyscall0);
+        if (SystemImports->RawSyscallV2) {
+          for (int i = 0; i < 6; ++i) {
+            Function.I64Const(0);
+          }
+          CallImport(*SystemImports->RawSyscallV2);
+        } else {
+          CallImport(*SystemImports->RawSyscall0);
+        }
         EmitFinishInlineSyscall();
       };
 
@@ -864,7 +915,14 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.I64Const(1);
         Function.LocalGet(WasmScratchLocal2);
         Function.I64Const(0);
-        CallImport(*SystemImports->RawSyscall3);
+        if (SystemImports->RawSyscallV2) {
+          Function.I64Const(0);
+          Function.I64Const(0);
+          Function.I64Const(0);
+          CallImport(*SystemImports->RawSyscallV2);
+        } else {
+          CallImport(*SystemImports->RawSyscall3);
+        }
         EmitFinishInlineSyscall();
       };
 
@@ -875,7 +933,14 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Function.LocalGet(WasmScratchLocal1);
         Function.LocalGet(WasmScratchLocal2);
         Function.LocalGet(WasmMemFastValLocal);
-        CallImport(*SystemImports->RawSyscall3);
+        if (SystemImports->RawSyscallV2) {
+          Function.I64Const(0);
+          Function.I64Const(0);
+          Function.I64Const(0);
+          CallImport(*SystemImports->RawSyscallV2);
+        } else {
+          CallImport(*SystemImports->RawSyscall3);
+        }
         Function.LocalTee(WasmScratchLocal2);
         Function.I64Const(-static_cast<int64_t>(EBADF));
         Function.I64Eq();
@@ -926,13 +991,10 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         Require(Function.I64Load32U(0), "Wasm64 could not load cached FD mode");
         Function.I64Const(0xF000);
         Function.I64And();
-        Function.LocalTee(WasmScratchLocal2);
-        Function.I64Const(0x2000); // S_IFCHR
-        Function.I64Ne();
-        Function.LocalGet(WasmScratchLocal2);
         Function.I64Const(0x1000); // S_IFIFO
-        Function.I64Ne();
-        Function.I32And();
+        Function.I64Sub();
+        Function.I64Const(0x1000); // S_IFCHR - S_IFIFO
+        Function.I64GtU();
         BranchMiss("Wasm64 could not branch on uncached/regular FD mode");
 
         // Check 1 <= Count <= WasmMemoryPageSize.
@@ -1027,6 +1089,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       }
 
       Function.End(); // InlineMiss
+    }
+    if (LazyMaterialize) {
+      EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     }
 
     // Fallback to C++ FEXWasmFastSyscall(Frame) when cooperative dispatch budget remains.
