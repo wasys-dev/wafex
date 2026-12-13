@@ -629,6 +629,56 @@ void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNo
     }
     return;
   }
+  if (Width == 32 && TryGetIntegerConstant(IR, Right, RightConst)) {
+    const uint32_t C32 = static_cast<uint32_t>(RightConst);
+    const bool IsDec1 = (!Subtract && C32 == 0xFFFFFFFFu) || (Subtract && C32 == 1u);
+    const bool IsInc1 = (!Subtract && C32 == 1u) || (Subtract && C32 == 0xFFFFFFFFu);
+    if (IsDec1 || IsInc1) {
+      EmitValue(Function, IR, Left, GuestEntry);
+      Function.I32WrapI64();
+      Function.I32Const(IsDec1 ? -1 : 1);
+      Function.I32Add();
+      Function.LocalTee(WasmNZCVLocal);
+      if (Destination) {
+        Function.I64ExtendI32U();
+        Function.LocalSet(*Destination);
+        Function.LocalGet(WasmNZCVLocal);
+      }
+      Function.I32Const(INT32_MIN);
+      Function.I32And();
+      if (IsDec1) {
+        Function.LocalGet(WasmNZCVLocal);
+        Function.I32Eqz();
+        Function.I32Const(30);
+        Function.I32Shl();
+        Function.I32Or();
+        Function.LocalGet(WasmNZCVLocal);
+        Function.I32Const(-1);
+        Function.I32Ne();
+        Function.I32Const(29);
+        Function.I32Shl();
+        Function.I32Or();
+        Function.LocalGet(WasmNZCVLocal);
+        Function.I32Const(INT32_MAX);
+        Function.I32Eq();
+      } else {
+        Function.I32Const((1 << 30) | (1 << 29));
+        Function.I32Const(0);
+        Function.LocalGet(WasmNZCVLocal);
+        Function.I32Eqz();
+        Function.Select();
+        Function.I32Or();
+        Function.LocalGet(WasmNZCVLocal);
+        Function.I32Const(INT32_MIN);
+        Function.I32Eq();
+      }
+      Function.I32Const(28);
+      Function.I32Shl();
+      Function.I32Or();
+      Function.LocalSet(WasmNZCVLocal);
+      return;
+    }
+  }
   if (Width == 32) {
     // EmitValue reads only register locals and constants. Keep the i32
     // result in the dead incoming flags slot while forming the new flags.
