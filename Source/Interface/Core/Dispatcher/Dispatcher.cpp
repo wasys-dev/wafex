@@ -604,6 +604,10 @@ namespace {
         uint64_t PrevThreadStopHandlerSpillSRA {0};
         uint64_t PrevThreadDispatchSyscallHandler {0};
         uint64_t PrevThreadDispatchRemoveCodeEntry {0};
+#if defined(ARCHITECTURE_wasm64)
+        WasmMemoryPageCache* PrevActivePageCache {nullptr};
+        uint64_t* PrevFrameSeqReadTagSlot {nullptr};
+#endif
         WasmFastPathPointersScope(Core::CpuStateFrame* F, DispatchMode Mode, bool SingleStep, bool ProcessIs64Bit,
                                   bool AllowFastSyscall) noexcept
           : Frame(F)
@@ -618,7 +622,12 @@ namespace {
           , PrevDispatcherLoopTopFillSRA(F->Pointers.DispatcherLoopTopFillSRA)
           , PrevThreadStopHandlerSpillSRA(F->Pointers.ThreadStopHandlerSpillSRA)
           , PrevThreadDispatchSyscallHandler(F->Pointers.ThreadDispatchSyscallHandler)
-          , PrevThreadDispatchRemoveCodeEntry(F->Pointers.ThreadDispatchRemoveCodeEntry) {
+          , PrevThreadDispatchRemoveCodeEntry(F->Pointers.ThreadDispatchRemoveCodeEntry)
+#if defined(ARCHITECTURE_wasm64)
+          , PrevActivePageCache(ThreadJitReaderLockState.ActivePageCache)
+          , PrevFrameSeqReadTagSlot(ThreadJitReaderLockState.FrameSeqReadTagSlot)
+#endif
+        {
 #if defined(ARCHITECTURE_wasm64)
           WasmMemoryPageCache* FastPageCache = nullptr;
           if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->PermissionsEnabledFast()) {
@@ -627,10 +636,17 @@ namespace {
               const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
               if ((Seq & 1ULL) == 0) {
                 PageCache->Sync(Seq, Frame->WasmAddressSpace->GetIdentity());
+                Frame->Pointers.DispatcherLoopTopEnterEC = reinterpret_cast<uint64_t>(PageCache);
+                Frame->Pointers.DispatcherLoopTopEnterECFillSRA = (Seq << 32) | WasmGuestAddressSpace::Read;
+                ThreadJitReaderLockState.ActivePageCache = PageCache;
+                ThreadJitReaderLockState.FrameSeqReadTagSlot = &Frame->Pointers.DispatcherLoopTopEnterECFillSRA;
+              } else {
+                Frame->Pointers.DispatcherLoopTopEnterEC = 0;
+                Frame->Pointers.DispatcherLoopTopEnterECFillSRA = 0;
+                ThreadJitReaderLockState.ActivePageCache = nullptr;
+                ThreadJitReaderLockState.FrameSeqReadTagSlot = nullptr;
               }
               const size_t StripeIdx = WasmGuestMemoryRWSpinLock::ThreadStripeIndex();
-              Frame->Pointers.DispatcherLoopTopEnterEC = reinterpret_cast<uint64_t>(PageCache);
-              Frame->Pointers.DispatcherLoopTopEnterECFillSRA = reinterpret_cast<uint64_t>(&GlobalGuestMemorySeq);
               Frame->Pointers.ExitFunctionEC = reinterpret_cast<uint64_t>(&GlobalWasmActiveThreadCount);
               Frame->Pointers.DispatcherLoopTop = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.ReaderStripes[StripeIdx].Readers);
               Frame->Pointers.ExitFunctionLinker = reinterpret_cast<uint64_t>(&GlobalGuestMemoryRWLock.WriterState);
@@ -703,6 +719,10 @@ namespace {
           Frame->Pointers.ThreadStopHandlerSpillSRA = PrevThreadStopHandlerSpillSRA;
           Frame->Pointers.ThreadDispatchSyscallHandler = PrevThreadDispatchSyscallHandler;
           Frame->Pointers.ThreadDispatchRemoveCodeEntry = PrevThreadDispatchRemoveCodeEntry;
+#if defined(ARCHITECTURE_wasm64)
+          ThreadJitReaderLockState.ActivePageCache = PrevActivePageCache;
+          ThreadJitReaderLockState.FrameSeqReadTagSlot = PrevFrameSeqReadTagSlot;
+#endif
         }
         WasmFastPathPointersScope(const WasmFastPathPointersScope&) = delete;
         WasmFastPathPointersScope& operator=(const WasmFastPathPointersScope&) = delete;

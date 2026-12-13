@@ -442,7 +442,7 @@ static void BeginReadSpan(LoweringContext& Context, IR::Ref First, IR::OrderedNo
   Fn.I64Const(WasmMemoryPageSize - static_cast<uint32_t>(High - Low));
   Require(Context.HasHoistedPageCache, "Wasm64 read span requires hoisted PageCache locals");
   Fn.LocalGet(WasmPageCacheLocal);
-  Fn.LocalGet(WasmMemorySeqPtrLocal);
+  Fn.LocalGet(WasmMemorySeqReadTagLocal);
   Context.FastMem->EmitCall(Fn, WasmFastMemKind::ProbeReadSpan, 0);
   Fn.LocalSet(WasmMemFastPtrLocal);
 }

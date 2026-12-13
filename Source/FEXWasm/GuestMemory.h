@@ -44,6 +44,7 @@ public:
 
 private:
   size_t SuspendedStripe {0};
+  uint64_t SeqBeforeSuspend {0};
   bool SuspendedJitRead {false};
 };
 

@@ -1248,6 +1248,7 @@ WasmGuestMemoryGuard::WasmGuestMemoryGuard() noexcept {
   if (__builtin_expect(ThreadJitReaderLockState.Depth != 0, 0)) {
     SuspendedJitRead = true;
     SuspendedStripe = ThreadJitReaderLockState.Stripe;
+    SeqBeforeSuspend = GlobalGuestMemorySeq.load(std::memory_order_relaxed);
     ThreadJitReaderLockState.Depth = 0;
     GlobalGuestMemoryRWLock.UnlockRead(SuspendedStripe);
   }
@@ -1260,6 +1261,15 @@ WasmGuestMemoryGuard::~WasmGuestMemoryGuard() {
     GlobalGuestMemoryRWLock.LockRead(SuspendedStripe);
     ThreadJitReaderLockState.Stripe = SuspendedStripe;
     ThreadJitReaderLockState.Depth = 1;
+    const uint64_t SeqAfterResume = GlobalGuestMemorySeq.load(std::memory_order_relaxed);
+    if (__builtin_expect(SeqAfterResume != SeqBeforeSuspend, 0)) {
+      if (ThreadJitReaderLockState.ActivePageCache != nullptr) {
+        ThreadJitReaderLockState.ActivePageCache->Clear();
+      }
+      if (ThreadJitReaderLockState.FrameSeqReadTagSlot != nullptr) {
+        *ThreadJitReaderLockState.FrameSeqReadTagSlot = (SeqAfterResume << 32) | 1ULL;
+      }
+    }
   }
 }
 

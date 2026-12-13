@@ -184,7 +184,7 @@ namespace Wasm64 {
   constexpr uint32_t WasmMemFastVecLocal = WasmMemFastAddrLocal + 3;
   constexpr uint32_t WasmNZCVLocal = WasmMemFastAddrLocal + 4;
   constexpr uint32_t WasmPageCacheLocal = WasmNZCVLocal + 1;
-  constexpr uint32_t WasmMemorySeqPtrLocal = WasmNZCVLocal + 2;
+  constexpr uint32_t WasmMemorySeqReadTagLocal = WasmNZCVLocal + 2;
 
 
   uint32_t LocalForRegister(IR::PhysicalRegister Register);
@@ -346,7 +346,7 @@ namespace Wasm64 {
       if (GuestAddressSize == IR::OpSize::i64Bit) {
         Require(HasHoistedPageCache, "Wasm64 FastMem memory helper requires hoisted PageCache locals");
         Function.LocalGet(WasmPageCacheLocal);
-        Function.LocalGet(WasmMemorySeqPtrLocal);
+        Function.LocalGet(WasmMemorySeqReadTagLocal);
       }
       return EmitFastMemCall(Kind, FallbackGlobalImport);
     }

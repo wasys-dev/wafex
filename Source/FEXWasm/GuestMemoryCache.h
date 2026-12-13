@@ -152,9 +152,13 @@ struct WasmGuestMemoryRWSpinLock {
 
 inline WasmGuestMemoryRWSpinLock GlobalGuestMemoryRWLock {};
 
+struct WasmMemoryPageCache;
+
 struct WasmJitReaderLockState {
   uint32_t Depth {0};
   size_t Stripe {0};
+  WasmMemoryPageCache* ActivePageCache {nullptr};
+  uint64_t* FrameSeqReadTagSlot {nullptr};
 };
 
 inline constinit thread_local WasmJitReaderLockState ThreadJitReaderLockState {};
@@ -189,22 +193,18 @@ public:
     if (__builtin_expect(ThreadJitReaderLockState.Depth != 0, 0)) {
       Suspended = true;
       Stripe = ThreadJitReaderLockState.Stripe;
+      SeqBeforeSuspend = GlobalGuestMemorySeq.load(std::memory_order_relaxed);
       ThreadJitReaderLockState.Depth = 0;
       GlobalGuestMemoryRWLock.UnlockRead(Stripe);
     }
   }
-  ~WasmGuestMemorySuspendJitReadScope() {
-    if (__builtin_expect(Suspended, 0)) {
-      GlobalGuestMemoryRWLock.LockRead(Stripe);
-      ThreadJitReaderLockState.Stripe = Stripe;
-      ThreadJitReaderLockState.Depth = 1;
-    }
-  }
+  inline ~WasmGuestMemorySuspendJitReadScope();
   WasmGuestMemorySuspendJitReadScope(const WasmGuestMemorySuspendJitReadScope&) = delete;
   WasmGuestMemorySuspendJitReadScope& operator=(const WasmGuestMemorySuspendJitReadScope&) = delete;
 
 private:
   size_t Stripe {0};
+  uint64_t SeqBeforeSuspend {0};
   bool Suspended {false};
 };
 
@@ -923,5 +923,22 @@ struct alignas(64) WasmMemoryPageCache {
 };
 static_assert(offsetof(WasmMemoryPageCache, Entries) % 64 == 0,
               "WasmMemoryPageCache::Entries must be 64-byte aligned");
+
+inline WasmGuestMemorySuspendJitReadScope::~WasmGuestMemorySuspendJitReadScope() {
+  if (__builtin_expect(Suspended, 0)) {
+    GlobalGuestMemoryRWLock.LockRead(Stripe);
+    ThreadJitReaderLockState.Stripe = Stripe;
+    ThreadJitReaderLockState.Depth = 1;
+    const uint64_t SeqAfterResume = GlobalGuestMemorySeq.load(std::memory_order_relaxed);
+    if (__builtin_expect(SeqAfterResume != SeqBeforeSuspend, 0)) {
+      if (ThreadJitReaderLockState.ActivePageCache != nullptr) {
+        ThreadJitReaderLockState.ActivePageCache->Clear();
+      }
+      if (ThreadJitReaderLockState.FrameSeqReadTagSlot != nullptr) {
+        *ThreadJitReaderLockState.FrameSeqReadTagSlot = (SeqAfterResume << 32) | 1ULL;
+      }
+    }
+  }
+}
 
 } // namespace FEXCore::CPU

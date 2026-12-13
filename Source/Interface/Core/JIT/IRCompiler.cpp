@@ -1808,17 +1808,13 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
   }
 
-  // The 64-bit helpers receive hoisted PageCachePtr and SeqPtr, followed
-  // by one extra i64 local for Seq. Leave the host address on the stack on a
-  // hit and preserve the original operands for the existing miss path.
-  auto EmitPageCacheAddress = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t CacheOrEntry, uint32_t SeqPtr, uint32_t Seq) {
+  // The 64-bit helpers receive hoisted PageCachePtr and SeqReadTag = ((*SeqPtr) << 32) | Read.
+  // Leave the host address on the stack on a hit and preserve the original operands for the miss path.
+  auto EmitPageCacheAddress = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t CacheOrEntry, uint32_t SeqReadTag) {
     constexpr uint32_t Addr = 0;
     Fn.LocalGet(CacheOrEntry);
     Fn.I64Eqz();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on missing cache");
-    Fn.LocalGet(SeqPtr);
-    Require(Fn.I64Load(0), "Wasm64 FastMem could not load the mapping sequence");
-    Fn.LocalSet(Seq);
 
     // WasmMemoryPageCache::Index scaled by 32 bytes directly via shifts (zero multiply).
     // Both shifts depend only on Addr. Fold the table base into memarg offsets.
@@ -1841,17 +1837,18 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
 
     // Wasm loads are little-endian. Check the entry epoch and the one
     // required permission with a single load under the JIT read scope.
+    static_assert(WasmGuestAddressSpace::Read == 1 && WasmGuestAddressSpace::Write == 2);
     static_assert(offsetof(WasmMemoryPageCacheEntry, EntryEpoch) == offsetof(WasmMemoryPageCacheEntry, Perms) + sizeof(uint32_t));
     const uint32_t RequiredPerm = IsLoad ? WasmGuestAddressSpace::Read : WasmGuestAddressSpace::Write;
     constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
     Require(Fn.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)), "Wasm64 FastMem could not load permission and epoch");
     Fn.I64Const(std::bit_cast<int64_t>(EpochMask | RequiredPerm));
     Fn.I64And();
-    Fn.LocalGet(Seq);
-    Fn.I64Const(32);
-    Fn.I64Shl();
-    Fn.I64Const(RequiredPerm);
-    Fn.I64Or();
+    Fn.LocalGet(SeqReadTag);
+    if (!IsLoad) {
+      Fn.I64Const(static_cast<int64_t>(WasmGuestAddressSpace::Read ^ WasmGuestAddressSpace::Write));
+      Fn.I64Xor();
+    }
     Fn.I64Ne();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on permission or epoch mismatch");
 
@@ -1875,13 +1872,13 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   };
 
   if (ProbeSpan) {
-    // (addr, lastOffset, cachePtr, seqPtr) -> translated address or zero. Never fill the
+    // (addr, lastOffset, cachePtr, seqReadTag) -> translated address or zero. Never fill the
     // cache or raise a speculative fault. Misses execute the original loads.
     using VT = CodeEmitter::ValType;
     CodeEmitter::FunctionType Type {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64}};
-    CodeEmitter::FunctionEmitter Fn {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64}};
+    CodeEmitter::FunctionEmitter Fn {{VT::I64, VT::I64, VT::I64, VT::I64}, {}};
     Require(Fn.Block(), "Wasm64 read span could not open miss block");
-    EmitPageCacheAddress(Fn, 2, 3, 4);
+    EmitPageCacheAddress(Fn, 2, 3);
     Fn.Return();
     Fn.End();
     Fn.I64Const(0);
@@ -1891,17 +1888,17 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   }
 
   if (IsLoad) {
-    // (param 0: i64 addr, param 1: i64 frame, param 2: i64 cachePtr, param 3: i64 seqPtr) -> (result i64|v128 val, i32 fault)
+    // (param 0: i64 addr, param 1: i64 frame, param 2: i64 cachePtr, param 3: i64 seqReadTag) -> (result i64|v128 val, i32 fault)
     CodeEmitter::FunctionType Type {
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
       {ValType, CodeEmitter::ValType::I32}};
     CodeEmitter::FunctionEmitter Fn {
       {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
-      {CodeEmitter::ValType::I64}};
+      {}};
     constexpr uint32_t Addr = 0;
     constexpr uint32_t Frame = 1;
     Require(Fn.Block(), "Wasm64 FastMem load could not open miss block");
-    EmitPageCacheAddress(Fn, 2, 3, 4);
+    EmitPageCacheAddress(Fn, 2, 3);
     switch (Width) {
     case 1: Require(Fn.I64Load8U(0, 0), "Wasm64 FastMem load8"); break;
     case 2: Require(Fn.I64Load16U(0, 0), "Wasm64 FastMem load16"); break;
@@ -1926,18 +1923,18 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
   }
 
-  // 64-bit PageCache Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame, param 3: i64 cachePtr, param 4: i64 seqPtr) -> (result i32 fault)
+  // 64-bit PageCache Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame, param 3: i64 cachePtr, param 4: i64 seqReadTag) -> (result i32 fault)
   CodeEmitter::FunctionType Type {
     {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
     {CodeEmitter::ValType::I32}};
   CodeEmitter::FunctionEmitter Fn {
     {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
-    {CodeEmitter::ValType::I64}};
+    {}};
   constexpr uint32_t Addr = 0;
   constexpr uint32_t Val = 1;
   constexpr uint32_t Frame = 2;
   Require(Fn.Block(), "Wasm64 FastMem store could not open miss block");
-  EmitPageCacheAddress(Fn, 3, 4, 5);
+  EmitPageCacheAddress(Fn, 3, 4);
   Fn.LocalGet(Val);
   switch (Width) {
   case 1: Require(Fn.I64Store8(0, 0), "Wasm64 FastMem store8"); break;
@@ -2216,7 +2213,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmMemorySeqPtrLocal - WasmGPRLocalBase + 1, ValType::I64);
+  fextl::vector<ValType> Locals(WasmMemorySeqReadTagLocal - WasmGPRLocalBase + 1, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
@@ -2836,13 +2833,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     (SystemImports.MemoryLoad.has_value() || SystemImports.MemoryStore.has_value());
   if (HasHoistedPageCache) {
     constexpr uint32_t PageCachePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterEC);
-    constexpr uint32_t SeqPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA);
+    constexpr uint32_t SeqReadTagOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA);
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load(PageCachePtrOffset), "Wasm64 prologue could not load PageCache pointer");
     Function.LocalSet(WasmPageCacheLocal);
     Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load(SeqPtrOffset), "Wasm64 prologue could not load MemorySeq pointer");
-    Function.LocalSet(WasmMemorySeqPtrLocal);
+    Require(Function.I64Load(SeqReadTagOffset), "Wasm64 prologue could not load MemorySeqReadTag");
+    Function.LocalSet(WasmMemorySeqReadTagLocal);
   }
 
   // The initial entry and every backedge select block zero in this case.
