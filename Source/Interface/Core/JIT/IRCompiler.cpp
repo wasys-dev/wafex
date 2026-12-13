@@ -4440,7 +4440,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const bool HasInternalLoop =
     std::any_of(NeedsLoopBudgetCheck.begin(), NeedsLoopBudgetCheck.end(), [](bool Needed) { return Needed; });
   const bool HasLocalBudget =
-    HasInternalLoop && !HasStringMemOp && (EntryPointTargets.size() <= 4 || (HasInlineableSyscall && EntryPointTargets.size() <= 16));
+    HasInternalLoop && !HasStringMemOp && (EntryPointTargets.size() <= 4 || (HasInlineableSyscall && EntryPointTargets.size() <= 96));
 
   auto EmitPrologueBudgetYield = [&]() {
     constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
