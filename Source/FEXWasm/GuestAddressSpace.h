@@ -252,6 +252,9 @@ public:
   [[nodiscard]] bool HasSharedFileMappingsFast() const noexcept {
     return HasSharedFileMappingsMirror.load(std::memory_order_acquire);
   }
+  [[nodiscard]] const std::atomic<bool>* GetHasSharedFileMappingsPtr() const noexcept {
+    return &HasSharedFileMappingsMirror;
+  }
   [[nodiscard]] bool HasDirtySharedFileChunksFast() const noexcept {
     return DirtySharedFileChunkCount.load(std::memory_order_acquire) != 0;
   }

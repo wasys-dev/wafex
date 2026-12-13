@@ -6,6 +6,7 @@
 #include "FEXWasm/GuestDisplayGpuBridge.h"
 #endif
 #if defined(ARCHITECTURE_wasm64)
+#include "FEXWasm/FastSyscallContext.h"
 #include "FEXWasm/GuestAddressSpace.h"
 #if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
 #include "FEXWasm/GuestFork.h"
@@ -103,6 +104,9 @@ namespace {
 
   constinit thread_local TailDispatchState ActiveTailDispatch {};
   constinit thread_local WasmTailCache ThreadWasmTailCache {};
+#if defined(ARCHITECTURE_wasm64)
+  constinit thread_local WasmFastSyscallContext ThreadFastSyscallContext {};
+#endif
 
   struct DeferredSignalExitState {
     bool Active {};
@@ -599,7 +603,9 @@ namespace {
         uint64_t PrevDispatcherLoopTopFillSRA {0};
         uint64_t PrevThreadStopHandlerSpillSRA {0};
         uint64_t PrevThreadDispatchSyscallHandler {0};
-        WasmFastPathPointersScope(Core::CpuStateFrame* F, DispatchMode Mode, bool SingleStep, bool ProcessIs64Bit) noexcept
+        uint64_t PrevThreadDispatchRemoveCodeEntry {0};
+        WasmFastPathPointersScope(Core::CpuStateFrame* F, DispatchMode Mode, bool SingleStep, bool ProcessIs64Bit,
+                                  bool AllowFastSyscall) noexcept
           : Frame(F)
           , PrevEnterEC(F->Pointers.DispatcherLoopTopEnterEC)
           , PrevEnterECFillSRA(F->Pointers.DispatcherLoopTopEnterECFillSRA)
@@ -611,10 +617,13 @@ namespace {
           , PrevThreadPauseHandlerSpillSRA(F->Pointers.ThreadPauseHandlerSpillSRA)
           , PrevDispatcherLoopTopFillSRA(F->Pointers.DispatcherLoopTopFillSRA)
           , PrevThreadStopHandlerSpillSRA(F->Pointers.ThreadStopHandlerSpillSRA)
-          , PrevThreadDispatchSyscallHandler(F->Pointers.ThreadDispatchSyscallHandler) {
+          , PrevThreadDispatchSyscallHandler(F->Pointers.ThreadDispatchSyscallHandler)
+          , PrevThreadDispatchRemoveCodeEntry(F->Pointers.ThreadDispatchRemoveCodeEntry) {
 #if defined(ARCHITECTURE_wasm64)
+          WasmMemoryPageCache* FastPageCache = nullptr;
           if (Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->PermissionsEnabledFast()) {
             if (auto* PageCache = FEXWasmGetThreadGuestMemoryPageCache()) {
+              FastPageCache = PageCache;
               const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
               if ((Seq & 1ULL) == 0) {
                 PageCache->Sync(Seq, Frame->WasmAddressSpace->GetIdentity());
@@ -643,6 +652,25 @@ namespace {
               Frame->Pointers.DispatcherLoopTop = 0;
             }
           }
+          if (AllowFastSyscall && Frame->WasmAddressSpace != nullptr && Frame->WasmAddressSpace->PermissionsEnabledFast() &&
+              FastPageCache != nullptr) {
+            ThreadFastSyscallContext = {
+              .SudEnabledPtr = FEXWasmGetSyscallUserDispatchFlagPtr(),
+              .ActiveThreadCountPtr = &GlobalWasmActiveThreadCount,
+              .HasSharedMappingsPtr = Frame->WasmAddressSpace->GetHasSharedFileMappingsPtr(),
+              .FdModeTable = FEXWasmGetFdModeCacheTable(),
+              .PageCache = FastPageCache,
+              .MemorySeqPtr = &GlobalGuestMemorySeq,
+              .WriterStatePtr = &GlobalGuestMemoryRWLock.WriterState,
+              .AddressSpaceIdentity = Frame->WasmAddressSpace->GetIdentity(),
+              .ExpectedCsIdx = static_cast<uint64_t>(Frame->State.cs_idx),
+            };
+            Frame->Pointers.ThreadDispatchRemoveCodeEntry = reinterpret_cast<uint64_t>(&ThreadFastSyscallContext);
+          } else {
+            Frame->Pointers.ThreadDispatchRemoveCodeEntry = 0;
+          }
+#else
+          (void)AllowFastSyscall;
 #endif
           if (Mode == DispatchMode::Normal && !SingleStep &&
               Frame->WasmSyscallDepth == 0 && Frame->WasmSignalHandlerDepth == 0 &&
@@ -674,6 +702,7 @@ namespace {
           Frame->Pointers.DispatcherLoopTopFillSRA = PrevDispatcherLoopTopFillSRA;
           Frame->Pointers.ThreadStopHandlerSpillSRA = PrevThreadStopHandlerSpillSRA;
           Frame->Pointers.ThreadDispatchSyscallHandler = PrevThreadDispatchSyscallHandler;
+          Frame->Pointers.ThreadDispatchRemoveCodeEntry = PrevThreadDispatchRemoveCodeEntry;
         }
         WasmFastPathPointersScope(const WasmFastPathPointersScope&) = delete;
         WasmFastPathPointersScope& operator=(const WasmFastPathPointersScope&) = delete;
@@ -701,7 +730,7 @@ namespace {
 #if defined(ARCHITECTURE_wasm64)
         WasmGuestMemoryJitReadScope JitReadScope;
 #endif
-        WasmFastPathPointersScope FastPathPointersScope {Frame, Mode, SingleStep, CTX->Config.Is64BitMode};
+        WasmFastPathPointersScope FastPathPointersScope {Frame, Mode, SingleStep, CTX->Config.Is64BitMode, Normal.AllowFastSyscall};
         WasmJitExecutionStateScope JitExecScope {true, SingleStep};
 #if defined(FEX_WASM_PRIVATE_CODE_ARENA) && FEX_WASM_PRIVATE_CODE_ARENA
         return Transport->Invoke(ResolvedSlot, reinterpret_cast<uint64_t>(Frame));
@@ -1186,13 +1215,36 @@ extern "C" long FEXWasmRawLinuxSyscallV2(long Number, long Arg0, long Arg1, long
   __attribute__((import_module("linux"), import_name("syscall_v2")));
 #endif
 
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmRawSyscall0(long Number) noexcept {
+#if defined(ARCHITECTURE_wasm64)
+  return static_cast<uint64_t>(FEXWasmRawLinuxSyscallV2(Number, 0L, 0L, 0L, 0L, 0L, 0L));
+#else
+  (void)Number;
+  return static_cast<uint64_t>(-ENOSYS);
+#endif
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmRawSyscall3(long Number, long A0, long A1, long A2) noexcept {
+#if defined(ARCHITECTURE_wasm64)
+  return static_cast<uint64_t>(FEXWasmRawLinuxSyscallV2(Number, A0, A1, A2, 0L, 0L, 0L));
+#else
+  (void)Number;
+  (void)A0;
+  (void)A1;
+  (void)A2;
+  return static_cast<uint64_t>(-ENOSYS);
+#endif
+}
+
 extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame* Frame) {
 #if !defined(ARCHITECTURE_wasm64)
   (void)Frame;
   return 0;
 #else
+  const auto* FastCtx = Frame ? reinterpret_cast<const WasmFastSyscallContext*>(Frame->Pointers.ThreadDispatchRemoveCodeEntry) : nullptr;
   if (__builtin_expect(!Frame || Frame != ActiveTailDispatch.Frame || !ActiveTailDispatch.AllowFastSyscall ||
-                       FEXWasmHasSyscallUserDispatchEnabled() != 0 ||
+                       (FastCtx ? FastCtx->SudEnabledPtr->load(std::memory_order_acquire) != 0
+                                : FEXWasmHasSyscallUserDispatchEnabled() != 0) ||
                        static_cast<uint64_t>(Frame->State.cs_idx) != Frame->Pointers.DispatcherLoopTopFillSRA, 0)) {
     return 0;
   }

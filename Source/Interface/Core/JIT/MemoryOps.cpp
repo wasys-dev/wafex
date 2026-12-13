@@ -233,6 +233,17 @@ void LoweringContext::Op_StoreContext(IR::Ref CodeNode, const IR::IROp_Header* I
   Function.LocalGet(WasmStateParameter);
   EmitValue(Function, IR, Store->Value, GuestEntry);
   EmitContextStore(Function, Store->Offset, IROp->Size);
+  constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CPUState, rip);
+  if (Store->Offset == RipOffset && IROp->Size == IR::OpSize::i64Bit) {
+    uint64_t ConstRIP = 0;
+    if (TryGetIntegerConstant(IR, Store->Value, ConstRIP)) {
+      LastConstantRIP = ConstRIP;
+    } else {
+      LastConstantRIP.reset();
+    }
+  } else if (Store->Offset < RipOffset + sizeof(uint64_t) && Store->Offset + ScalarSize(IROp->Size) > RipOffset) {
+    LastConstantRIP.reset();
+  }
   if (OverlapsRawFlags) {
     EmitReloadContextRawFlags(Function);
   }

@@ -149,3 +149,7 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearSyscallUserDispatchForThread(
   FEXCore::Core::CpuStateFrame* Frame) {
   SetStateForFrame(Frame, SyscallUserDispatchState {});
 }
+
+FEX_DEFAULT_VISIBILITY const std::atomic<std::uint32_t>* FEXWasmGetSyscallUserDispatchFlagPtr() noexcept {
+  return &g_sud_enabled_frames;
+}

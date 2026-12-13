@@ -1313,6 +1313,13 @@ public:
     Body.Emit8(0);
     return Offset;
   }
+  size_t ReturnCallPlaceholder1Byte() {
+    ResetPeepholeTrackers();
+    Body.Emit8(Wasm::ReturnCall);
+    const size_t Offset = Body.Size();
+    Body.Emit8(0);
+    return Offset;
+  }
   bool PatchCall1Byte(size_t Offset, uint8_t FuncIndex) {
     if (FuncIndex >= 128 || Offset >= Body.Size()) {
       return false;

@@ -126,6 +126,8 @@ struct WasmSystemImports {
   std::optional<uint32_t> SSEHalfConvert;
   std::optional<uint32_t> ResolveTailTarget;
   std::optional<uint32_t> FastSyscall;
+  std::optional<uint32_t> RawSyscall0;
+  std::optional<uint32_t> RawSyscall3;
   std::optional<uint32_t> TailBlockType;
 };
 
@@ -227,9 +229,12 @@ namespace Wasm64 {
   void EmitFinishPureForeignCall(CodeEmitter::FunctionEmitter& Function);
   void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
+  bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out);
   void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
                             const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
-                            bool CheckCsIdx = true);
+                            bool CheckCsIdx = true, bool Is64BitGuest = false,
+                            std::optional<uint64_t> ConstNewRIP = std::nullopt, uint64_t GuestEntry = 0,
+                            fextl::vector<size_t>* SelfReturnCallRelocs = nullptr);
 
   using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
   using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;
@@ -301,6 +306,8 @@ namespace Wasm64 {
     GuestRegisterMask DirtyRegisters = GuestRegisterMask::All();
     WasmImportTracker* ImportTracker = nullptr;
     WasmFastMemTracker* FastMem = nullptr;
+    std::optional<uint64_t> LastConstantRIP {};
+    fextl::vector<size_t>* SelfReturnCallRelocs = nullptr;
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.

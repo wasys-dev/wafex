@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+namespace FEXCore::CPU {
+struct WasmMemoryPageCache;
+
+struct WasmFastSyscallContext {
+  const std::atomic<uint32_t>* SudEnabledPtr {};        // offset 0
+  const std::atomic<uint32_t>* ActiveThreadCountPtr {}; // offset 8
+  const std::atomic<bool>* HasSharedMappingsPtr {};     // offset 16
+  std::atomic<uint32_t>* FdModeTable {};                // offset 24
+  WasmMemoryPageCache* PageCache {};                    // offset 32
+  const std::atomic<uint64_t>* MemorySeqPtr {};         // offset 40
+  const std::atomic<uint32_t>* WriterStatePtr {};       // offset 48
+  uint64_t AddressSpaceIdentity {};                     // offset 56
+  uint64_t ExpectedCsIdx {};                            // offset 64
+};
+static_assert(sizeof(std::atomic<uint32_t>) == 4);
+static_assert(sizeof(std::atomic<bool>) == 1);
+} // namespace FEXCore::CPU

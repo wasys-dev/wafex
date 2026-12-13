@@ -981,6 +981,10 @@ extern "C" FEX_DEFAULT_VISIBILITY uint32_t FEXWasmGetFastNonRegularFdMode(FEXCor
   return TryGetCachedNonRegularFdMode(FD);
 }
 
+FEX_DEFAULT_VISIBILITY std::atomic<uint32_t>* FEXWasmGetFdModeCacheTable() noexcept {
+  return CachedNonRegularFdModes.data();
+}
+
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,
                                                              uint64_t Count, int64_t Offset) {
   return GuestPread(Frame, FD, Buffer, Count, Offset, [Offset](int HostFDValue, void* HostBuffer, std::size_t Amount) {

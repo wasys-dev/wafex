@@ -3,6 +3,7 @@
 
 #include <FEXCore/Utils/CompilerDefs.h>
 
+#include <atomic>
 #include <cstdint>
 
 namespace FEXCore::Core {
@@ -18,3 +19,4 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPwrite(FEXCore::Core::Cpu
 extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmInvalidateFdModeCache(int FD) noexcept;
 extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearFdModeCache() noexcept;
 extern "C" FEX_DEFAULT_VISIBILITY uint32_t FEXWasmGetFastNonRegularFdMode(FEXCore::Core::CpuStateFrame* Frame, int FD) noexcept;
+FEX_DEFAULT_VISIBILITY std::atomic<uint32_t>* FEXWasmGetFdModeCacheTable() noexcept;

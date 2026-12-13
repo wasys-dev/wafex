@@ -3,6 +3,7 @@
 
 #include <FEXCore/Utils/CompilerDefs.h>
 
+#include <atomic>
 #include <cstdint>
 
 namespace FEXCore::Core {
@@ -22,3 +23,4 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearSyscallUserDispatchForThread(
   FEXCore::Core::CpuStateFrame* Frame);
 
 extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmHasSyscallUserDispatchEnabled() noexcept;
+FEX_DEFAULT_VISIBILITY const std::atomic<std::uint32_t>* FEXWasmGetSyscallUserDispatchFlagPtr() noexcept;

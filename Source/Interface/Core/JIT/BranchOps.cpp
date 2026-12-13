@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "IRCompiler.h"
+#include "FEXWasm/FastSyscallContext.h"
+#include "FEXWasm/GuestAddressSpace.h"
+#include "FEXWasm/GuestMemoryCache.h"
 
 #include <bit>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#if defined(ARCHITECTURE_wasm64)
+#include <sys/syscall.h>
+#endif
 
 namespace FEXCore::CPU::Wasm64 {
 namespace {
@@ -19,22 +26,6 @@ namespace {
     case IR::CondClass::FNU: return IR::CondClass::VC;
     default: return Condition;
     }
-  }
-
-  bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out) {
-    if (Value.IsInvalid() || Value.IsImmediate()) {
-      return false;
-    }
-    const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
-    if (Header->Op == IR::IROps::OP_INLINECONSTANT) {
-      Out = IR.GetOp<IR::IROp_InlineConstant>(Value)->Constant;
-      return true;
-    }
-    if (Header->Op == IR::IROps::OP_CONSTANT) {
-      Out = IR.GetOp<IR::IROp_Constant>(Value)->Constant;
-      return true;
-    }
-    return false;
   }
 } // namespace
 
@@ -439,17 +430,391 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   if (IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && SystemImports && SystemImports->FastSyscall &&
       SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
     constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+    constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+    constexpr uint32_t RaxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RAX]);
+    constexpr uint32_t RdiOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RDI]);
+    constexpr uint32_t RsiOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RSI]);
+    constexpr uint32_t RdxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_RDX]);
+    constexpr uint32_t GenOffset = offsetof(FEXCore::Core::CpuStateFrame, WasmSignalRestoreGeneration);
+    constexpr uint32_t FastCtxPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchRemoveCodeEntry);
+    constexpr uint32_t CsIdxOffset = offsetof(FEXCore::Core::CpuStateFrame, State.cs_idx);
+    const std::optional<uint64_t> ConstNextRIP =
+      LastConstantRIP ? std::optional<uint64_t> {*LastConstantRIP + 2} : std::nullopt;
+
     Function.LocalGet(WasmStateParameter);
     Require(Function.I32Load(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at syscall");
     Function.If();
+
+    if (SystemImports->RawSyscall0 && SystemImports->RawSyscall3) {
+      constexpr int64_t Wasm64SysRead = 63;
+      constexpr int64_t Wasm64SysWrite = 64;
+      constexpr int64_t Wasm64SysClockGettime = 113;
+      constexpr int64_t Wasm64SysSchedYield = 124;
+      constexpr int64_t Wasm64SysGetpid = 172;
+      constexpr int64_t Wasm64SysGetppid = 173;
+      constexpr int64_t Wasm64SysGettid = 178;
+#if defined(ARCHITECTURE_wasm64)
+      static_assert(SYS_read == Wasm64SysRead);
+      static_assert(SYS_write == Wasm64SysWrite);
+      static_assert(SYS_clock_gettime == Wasm64SysClockGettime);
+      static_assert(SYS_sched_yield == Wasm64SysSchedYield);
+      static_assert(SYS_getpid == Wasm64SysGetpid);
+      static_assert(SYS_getppid == Wasm64SysGetppid);
+      static_assert(SYS_gettid == Wasm64SysGettid);
+#endif
+
+      Function.Block();
+      const uint32_t MissDepth = Function.CurrentControlDepth();
+      auto BranchMiss = [&](const char* Msg) {
+        const uint32_t CurDepth = Function.CurrentControlDepth();
+        Require(CurDepth >= MissDepth, "Wasm64 inline syscall miss depth underflow");
+        Require(Function.BrIf(CurDepth - MissDepth), Msg);
+      };
+
+      // Load FastCtx pointer; null means fast syscall is disabled.
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(FastCtxPtrOffset), "Wasm64 could not load FastSyscallContext pointer");
+      Function.LocalTee(WasmMemFastPtrLocal);
+      Function.I64Eqz();
+      BranchMiss("Wasm64 could not branch on null FastSyscallContext");
+
+      // Check *SudEnabledPtr == 0.
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Require(Function.I64Load(offsetof(WasmFastSyscallContext, SudEnabledPtr)), "Wasm64 could not load SudEnabledPtr");
+      Require(Function.I32Load(0), "Wasm64 could not load SudEnabled flag");
+      BranchMiss("Wasm64 could not branch on active SyscallUserDispatch");
+
+      if (WritesCsIdx) {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load16U(CsIdxOffset), "Wasm64 could not load cs_idx at inline syscall");
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Require(Function.I64Load(offsetof(WasmFastSyscallContext, ExpectedCsIdx)),
+                "Wasm64 could not load ExpectedCsIdx at inline syscall");
+        Function.I64Ne();
+        BranchMiss("Wasm64 could not branch on cs_idx mismatch at inline syscall");
+      }
+
+      // Snapshot signal-restore generation before issuing host syscall.
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(GenOffset), "Wasm64 could not load SignalRestoreGeneration");
+      Function.LocalSet(WasmForeignGenerationLocal);
+
+      // Load x86-64 syscall number (RAX).
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(RaxOffset), "Wasm64 could not load RAX at inline syscall");
+      Function.LocalSet(WasmScratchLocal0);
+
+      // Consumes i64 syscall result on top of stack and tail-exits to RIP + 2.
+      auto EmitFinishInlineSyscall = [&]() {
+        Function.LocalSet(WasmScratchLocal2);
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load(GenOffset), "Wasm64 could not reload SignalRestoreGeneration");
+        Function.LocalGet(WasmForeignGenerationLocal);
+        Function.I64Eq();
+        Function.If();
+        Function.LocalGet(WasmStateParameter);
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64Store(RaxOffset), "Wasm64 could not store inline syscall RAX");
+        if (ConstNextRIP) {
+          Function.LocalGet(WasmStateParameter);
+          Function.I64Const(std::bit_cast<int64_t>(*ConstNextRIP));
+          Function.LocalTee(WasmScratchLocal1);
+          Require(Function.I64Store(RipOffset), "Wasm64 could not store constant next RIP after inline syscall");
+        } else {
+          Function.LocalGet(WasmStateParameter);
+          Function.LocalGet(WasmStateParameter);
+          Require(Function.I64Load(RipOffset), "Wasm64 could not load RIP after inline syscall");
+          Function.I64Const(2);
+          Function.I64Add();
+          Function.LocalTee(WasmScratchLocal1);
+          Require(Function.I64Store(RipOffset), "Wasm64 could not store next RIP after inline syscall");
+        }
+        EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
+                             ConstNextRIP, GuestEntry, SelfReturnCallRelocs);
+        Function.End();
+        Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+        Function.Return();
+      };
+
+      // Translates WasmMemFastAddrLocal (GuestAddr) with Width (either constant or WasmMemFastValLocal)
+      // and leaves HostAddr (i64) on the stack, or branches to MissDepth.
+      auto EmitInlinePageTranslate = [&](uint32_t RequiredPerm, std::optional<uint32_t> ConstWidth) {
+        // Check *WriterStatePtr == 0.
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Require(Function.I64Load(offsetof(WasmFastSyscallContext, WriterStatePtr)), "Wasm64 could not load WriterStatePtr");
+        Require(Function.I32Load(0), "Wasm64 could not load WriterState");
+        BranchMiss("Wasm64 could not branch on active memory writer");
+
+        // Load Seq = *MemorySeqPtr; miss if (Seq & 1) != 0.
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Require(Function.I64Load(offsetof(WasmFastSyscallContext, MemorySeqPtr)), "Wasm64 could not load MemorySeqPtr");
+        Require(Function.I64Load(0), "Wasm64 could not load MemorySeq");
+        Function.LocalTee(WasmScratchLocal2);
+        Function.I64Const(1);
+        Function.I64And();
+        Function.I64Eqz();
+        Function.I32Eqz();
+        BranchMiss("Wasm64 could not branch on odd MemorySeq");
+
+        // Load PageCache; check PageCache->LocalEpoch == Seq.
+        Function.LocalGet(WasmMemFastPtrLocal);
+        Require(Function.I64Load(offsetof(WasmFastSyscallContext, PageCache)), "Wasm64 could not load PageCache");
+        Function.LocalTee(WasmScratchLocal0);
+        Require(Function.I64Load(offsetof(WasmMemoryPageCache, LocalEpoch)), "Wasm64 could not load PageCache LocalEpoch");
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Ne();
+        BranchMiss("Wasm64 could not branch on PageCache LocalEpoch mismatch");
+
+        // Check GuestAddr >= 4096.
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+        Function.I64LtU();
+        BranchMiss("Wasm64 could not branch on null guest page");
+
+        // EntryPtr = PageCache + (((GuestAddr >> 9) ^ (GuestAddr >> 23)) & ((Size - 1) * 8)) * 3.
+        constexpr uint32_t Entries = offsetof(WasmMemoryPageCache, Entries);
+        constexpr uint32_t Scale = 3;
+        constexpr uint32_t Unit = 1u << Scale;
+        Function.LocalGet(WasmScratchLocal0);
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Const(WasmMemoryPageShift - Scale);
+        Function.I64ShrU();
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Const(WasmMemoryPageShift + WasmMemoryPageCache::MixShift - Scale);
+        Function.I64ShrU();
+        Function.I64Xor();
+        Function.I64Const(static_cast<int64_t>((WasmMemoryPageCacheSize - 1) * Unit));
+        Function.I64And();
+        Function.I64Const(static_cast<int64_t>(sizeof(WasmMemoryPageCacheEntry) / Unit));
+        Function.I64Mul();
+        Function.I64Add();
+        Function.LocalTee(WasmScratchLocal0);
+
+        // Check (PermsAndEpoch & (EpochMask | RequiredPerm)) == ((Seq << 32) | RequiredPerm).
+        constexpr uint64_t EpochMask = UINT64_C(0xffffffff00000000);
+        Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, Perms)),
+                "Wasm64 could not load PageCache entry Perms/Epoch");
+        Function.I64Const(std::bit_cast<int64_t>(EpochMask | RequiredPerm));
+        Function.I64And();
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I64Const(32);
+        Function.I64Shl();
+        Function.I64Const(RequiredPerm);
+        Function.I64Or();
+        Function.I64Ne();
+        BranchMiss("Wasm64 could not branch on PageCache perm/epoch mismatch");
+
+        // Check (GuestAddr - Entry.GuestPage) > (WasmMemoryPageSize - Width).
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, GuestPage)),
+                "Wasm64 could not load PageCache GuestPage");
+        Function.I64Sub();
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+        if (ConstWidth) {
+          Function.I64Const(static_cast<int64_t>(*ConstWidth));
+        } else {
+          Function.LocalGet(WasmMemFastValLocal);
+        }
+        Function.I64Sub();
+        Function.I64GtU();
+        BranchMiss("Wasm64 could not branch on PageCache page/width miss");
+
+        // HostAddr = Entry.HostPage + (GuestAddr & 4095).
+        Function.LocalGet(WasmScratchLocal0);
+        Require(Function.I64Load(Entries + offsetof(WasmMemoryPageCacheEntry, HostPage)),
+                "Wasm64 could not load PageCache HostPage");
+        Function.LocalGet(WasmMemFastAddrLocal);
+        Function.I64Const(static_cast<int64_t>(WasmMemoryPageMask));
+        Function.I64And();
+        Function.I64Add();
+      };
+
+      // Case 110: getppid
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(110);
+      Function.I64Eq();
+      Function.If();
+      Function.I64Const(Wasm64SysGetppid);
+      CallImport(*SystemImports->RawSyscall0);
+      EmitFinishInlineSyscall();
+      Function.End();
+
+      // Case 228: clock_gettime
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(228);
+      Function.I64Eq();
+      Function.If();
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I32Load(RdiOffset), "Wasm64 could not load clockid at inline clock_gettime");
+      Function.I32Const(1); // CLOCK_MONOTONIC
+      Function.I32Ne();
+      BranchMiss("Wasm64 could not branch on non-monotonic clockid");
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(RsiOffset), "Wasm64 could not load timespec ptr at inline clock_gettime");
+      Function.LocalSet(WasmMemFastAddrLocal);
+      EmitInlinePageTranslate(WasmGuestAddressSpace::Write, 16);
+      Function.LocalSet(WasmScratchLocal2);
+      Function.I64Const(Wasm64SysClockGettime);
+      Function.I64Const(1);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(0);
+      CallImport(*SystemImports->RawSyscall3);
+      EmitFinishInlineSyscall();
+      Function.End();
+
+      // Case 0 (read) or 1 (write)
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(1);
+      Function.I64LeU();
+      Function.If();
+      // Single-threaded & no shared file mappings check.
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Require(Function.I64Load(offsetof(WasmFastSyscallContext, ActiveThreadCountPtr)),
+              "Wasm64 could not load ActiveThreadCountPtr");
+      Require(Function.I32Load(0), "Wasm64 could not load ActiveThreadCount");
+      Function.I32Const(1);
+      Function.I32GtU();
+      BranchMiss("Wasm64 could not branch on multithreaded inline read/write");
+
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Require(Function.I64Load(offsetof(WasmFastSyscallContext, HasSharedMappingsPtr)),
+              "Wasm64 could not load HasSharedMappingsPtr");
+      Require(Function.I32Load8U(0, 0), "Wasm64 could not load HasSharedMappings");
+      BranchMiss("Wasm64 could not branch on shared mappings at inline read/write");
+
+      // Check 0 <= FD < 1024 and cached mode is S_IFCHR or S_IFIFO.
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load32U(RdiOffset), "Wasm64 could not load FD at inline read/write");
+      Function.LocalTee(WasmScratchLocal1);
+      Function.I64Const(1024);
+      Function.I64GeU();
+      BranchMiss("Wasm64 could not branch on out-of-range FD");
+
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Require(Function.I64Load(offsetof(WasmFastSyscallContext, FdModeTable)), "Wasm64 could not load FdModeTable");
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(2);
+      Function.I64Shl();
+      Function.I64Add();
+      Require(Function.I64Load32U(0), "Wasm64 could not load cached FD mode");
+      Function.I64Const(0xF000);
+      Function.I64And();
+      Function.LocalTee(WasmScratchLocal2);
+      Function.I64Const(0x2000); // S_IFCHR
+      Function.I64Ne();
+      Function.LocalGet(WasmScratchLocal2);
+      Function.I64Const(0x1000); // S_IFIFO
+      Function.I64Ne();
+      Function.I32And();
+      BranchMiss("Wasm64 could not branch on uncached/regular FD mode");
+
+      // Check 1 <= Count <= WasmMemoryPageSize.
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(RdxOffset), "Wasm64 could not load Count at inline read/write");
+      Function.LocalTee(WasmMemFastValLocal);
+      Function.I64Const(1);
+      Function.I64Sub();
+      Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize));
+      Function.I64GeU();
+      BranchMiss("Wasm64 could not branch on out-of-range Count");
+
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(RsiOffset), "Wasm64 could not load Buffer at inline read/write");
+      Function.LocalSet(WasmMemFastAddrLocal);
+
+      // Branch on read (0) vs write (1) for PageCache permission and host syscall number.
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Eqz();
+      Function.If();
+      EmitInlinePageTranslate(WasmGuestAddressSpace::Write, std::nullopt);
+      Function.LocalSet(WasmScratchLocal2);
+      Function.I64Const(Wasm64SysRead);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmMemFastValLocal);
+      CallImport(*SystemImports->RawSyscall3);
+      Function.LocalTee(WasmScratchLocal2);
+      Function.I64Const(-static_cast<int64_t>(EBADF));
+      Function.I64Eq();
+      Function.If();
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Require(Function.I64Load(offsetof(WasmFastSyscallContext, FdModeTable)), "Wasm64 could not load FdModeTable on EBADF");
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(2);
+      Function.I64Shl();
+      Function.I64Add();
+      Function.I32Const(0);
+      Require(Function.I32Store(0), "Wasm64 could not clear FdModeTable on EBADF");
+      Function.End();
+      Function.LocalGet(WasmScratchLocal2);
+      EmitFinishInlineSyscall();
+      Function.Else();
+      EmitInlinePageTranslate(WasmGuestAddressSpace::Read, std::nullopt);
+      Function.LocalSet(WasmScratchLocal2);
+      Function.I64Const(Wasm64SysWrite);
+      Function.LocalGet(WasmScratchLocal1);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmMemFastValLocal);
+      CallImport(*SystemImports->RawSyscall3);
+      Function.LocalTee(WasmScratchLocal2);
+      Function.I64Const(-static_cast<int64_t>(EBADF));
+      Function.I64Eq();
+      Function.If();
+      Function.LocalGet(WasmMemFastPtrLocal);
+      Require(Function.I64Load(offsetof(WasmFastSyscallContext, FdModeTable)), "Wasm64 could not load FdModeTable on EBADF");
+      Function.LocalGet(WasmScratchLocal1);
+      Function.I64Const(2);
+      Function.I64Shl();
+      Function.I64Add();
+      Function.I32Const(0);
+      Require(Function.I32Store(0), "Wasm64 could not clear FdModeTable on EBADF");
+      Function.End();
+      Function.LocalGet(WasmScratchLocal2);
+      EmitFinishInlineSyscall();
+      Function.End();
+      Function.End();
+
+      // Case 39: getpid, 186: gettid, 24: sched_yield
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(39);
+      Function.I64Eq();
+      Function.If();
+      Function.I64Const(Wasm64SysGetpid);
+      CallImport(*SystemImports->RawSyscall0);
+      EmitFinishInlineSyscall();
+      Function.End();
+
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(186);
+      Function.I64Eq();
+      Function.If();
+      Function.I64Const(Wasm64SysGettid);
+      CallImport(*SystemImports->RawSyscall0);
+      EmitFinishInlineSyscall();
+      Function.End();
+
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(24);
+      Function.I64Eq();
+      Function.If();
+      Function.I64Const(Wasm64SysSchedYield);
+      CallImport(*SystemImports->RawSyscall0);
+      EmitFinishInlineSyscall();
+      Function.End();
+
+      Function.End(); // InlineMiss
+    }
+
+    // Fallback to C++ FEXWasmFastSyscall(Frame)
     Function.LocalGet(WasmStateParameter);
     CallImport(*SystemImports->FastSyscall);
     Function.If();
     Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3),
-            "Wasm64 could not load guest RIP after fast syscall");
+    Require(Function.I64Load(RipOffset, 3), "Wasm64 could not load guest RIP after fast syscall");
     Function.LocalSet(WasmScratchLocal1);
-    EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx);
+    EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
+                         std::nullopt, GuestEntry, SelfReturnCallRelocs);
     Function.End();
     Function.End();
   }
@@ -481,14 +846,22 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   }
   Function.LocalTee(WasmScratchLocal1);
   Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3), "Wasm64 JIT could not encode the guest RIP store");
-  if (SharedTailExitDepth != 0) {
+  uint64_t ConstRIP = 0;
+  const bool HasConstRIP = TryGetIntegerConstant(IR, Exit->NewRIP, ConstRIP);
+  const bool IsSelfCall = HasConstRIP && ConstRIP == GuestEntry && GuestAddressSize == IR::OpSize::i64Bit &&
+                          !WritesCsIdx && SystemImports && SystemImports->ResolveTailTarget &&
+                          SystemImports->TailBlockType && SelfReturnCallRelocs != nullptr;
+  if (SharedTailExitDepth != 0 && !IsSelfCall) {
     const auto Depth = Function.CurrentControlDepth();
     Require(Depth >= SharedTailExitDepth, "Wasm64 shared tail exit block is not open");
     Require(Function.Br(Depth - SharedTailExitDepth), "Wasm64 could not branch to shared tail exit");
     SawTerminator = true;
     return;
   }
-  EmitTailExitSequence(Function, DirtyRegisters, SystemImports, ImportTracker, WritesCsIdx);
+  EmitTailExitSequence(Function, DirtyRegisters, SystemImports, ImportTracker, WritesCsIdx,
+                       GuestAddressSize == IR::OpSize::i64Bit,
+                       HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
+                       GuestEntry, SelfReturnCallRelocs);
   SawTerminator = true;
   return;
 }
