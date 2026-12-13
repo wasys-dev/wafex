@@ -183,6 +183,8 @@ namespace Wasm64 {
   constexpr uint32_t WasmMemFastPtrLocal = WasmMemFastAddrLocal + 2;
   constexpr uint32_t WasmMemFastVecLocal = WasmMemFastAddrLocal + 3;
   constexpr uint32_t WasmNZCVLocal = WasmMemFastAddrLocal + 4;
+  constexpr uint32_t WasmPageCacheLocal = WasmNZCVLocal + 1;
+  constexpr uint32_t WasmMemorySeqPtrLocal = WasmNZCVLocal + 2;
 
 
   uint32_t LocalForRegister(IR::PhysicalRegister Register);
@@ -308,6 +310,7 @@ namespace Wasm64 {
     WasmFastMemTracker* FastMem = nullptr;
     std::optional<uint64_t> LastConstantRIP {};
     fextl::vector<size_t>* SelfReturnCallRelocs = nullptr;
+    bool HasHoistedPageCache = false;
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.
@@ -334,6 +337,18 @@ namespace Wasm64 {
         ImportTracker != nullptr ? ImportTracker->Map(FallbackGlobalImport) : FallbackGlobalImport;
       FastMem->EmitCall(Function, Kind, LocalImport);
       return true;
+    }
+
+    bool EmitFastMemMemoryCall(WasmFastMemKind Kind, uint32_t FallbackGlobalImport) const {
+      if (FastMem == nullptr) {
+        return false;
+      }
+      if (GuestAddressSize == IR::OpSize::i64Bit) {
+        Require(HasHoistedPageCache, "Wasm64 FastMem memory helper requires hoisted PageCache locals");
+        Function.LocalGet(WasmPageCacheLocal);
+        Function.LocalGet(WasmMemorySeqPtrLocal);
+      }
+      return EmitFastMemCall(Kind, FallbackGlobalImport);
     }
 
     uint32_t GetBlockIndex(IR::OrderedNodeWrapper Target, const char* BranchKind) const;

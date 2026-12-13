@@ -1611,8 +1611,6 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   const bool IsVector = (Width == 16);
   const CodeEmitter::ValType ValType = IsVector ? CodeEmitter::ValType::V128 : CodeEmitter::ValType::I64;
 
-  constexpr uint32_t PageCachePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterEC);
-  constexpr uint32_t SeqPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA);
   constexpr uint32_t FlatReadPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadStopHandlerSpillSRA);
   constexpr uint32_t FlatWritePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchSyscallHandler);
   constexpr uint32_t FlatDirtyFlagsPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop);
@@ -1810,26 +1808,17 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
   }
 
-  // The 64-bit helpers take the address first and the frame last, followed
-  // by two i64 locals. Leave the host address on the stack on a hit and
-  // preserve the original operands for the existing miss path.
-  auto EmitPageCacheAddress = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t Frame) {
+  // The 64-bit helpers receive hoisted PageCachePtr and SeqPtr, followed
+  // by one extra i64 local for Seq. Leave the host address on the stack on a
+  // hit and preserve the original operands for the existing miss path.
+  auto EmitPageCacheAddress = [&](CodeEmitter::FunctionEmitter& Fn, uint32_t CacheOrEntry, uint32_t SeqPtr, uint32_t Seq) {
     constexpr uint32_t Addr = 0;
-    const uint32_t CacheOrEntry = Frame + 1;
-    const uint32_t Seq = Frame + 2;
-    Fn.LocalGet(Frame);
-    Require(Fn.I64Load(PageCachePtrOffset), "Wasm64 FastMem could not load the page cache");
-    Fn.LocalTee(CacheOrEntry);
+    Fn.LocalGet(CacheOrEntry);
     Fn.I64Eqz();
     BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on missing cache");
-    Fn.LocalGet(Frame);
-    Require(Fn.I64Load(SeqPtrOffset), "Wasm64 FastMem could not load the sequence pointer");
+    Fn.LocalGet(SeqPtr);
     Require(Fn.I64Load(0), "Wasm64 FastMem could not load the mapping sequence");
-    Fn.LocalTee(Seq);
-    Fn.LocalGet(CacheOrEntry);
-    Require(Fn.I64Load(offsetof(WasmMemoryPageCache, LocalEpoch)), "Wasm64 FastMem could not load LocalEpoch");
-    Fn.I64Ne();
-    BranchIfMiss(Fn, 0, "Wasm64 FastMem could not branch on epoch mismatch");
+    Fn.LocalSet(Seq);
 
     // WasmMemoryPageCache::Index scaled by 32 bytes directly via shifts (zero multiply).
     // Both shifts depend only on Addr. Fold the table base into memarg offsets.
@@ -1886,13 +1875,13 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   };
 
   if (ProbeSpan) {
-    // (addr, lastOffset, frame) -> translated address or zero. Never fill the
+    // (addr, lastOffset, cachePtr, seqPtr) -> translated address or zero. Never fill the
     // cache or raise a speculative fault. Misses execute the original loads.
     using VT = CodeEmitter::ValType;
-    CodeEmitter::FunctionType Type {{VT::I64, VT::I64, VT::I64}, {VT::I64}};
-    CodeEmitter::FunctionEmitter Fn {{VT::I64, VT::I64, VT::I64}, {VT::I64, VT::I64}};
+    CodeEmitter::FunctionType Type {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64}};
+    CodeEmitter::FunctionEmitter Fn {{VT::I64, VT::I64, VT::I64, VT::I64}, {VT::I64}};
     Require(Fn.Block(), "Wasm64 read span could not open miss block");
-    EmitPageCacheAddress(Fn, 2);
+    EmitPageCacheAddress(Fn, 2, 3, 4);
     Fn.Return();
     Fn.End();
     Fn.I64Const(0);
@@ -1902,17 +1891,17 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
   }
 
   if (IsLoad) {
-    // (param 0: i64 addr, param 1: i64 frame) -> (result i64|v128 val, i32 fault)
+    // (param 0: i64 addr, param 1: i64 frame, param 2: i64 cachePtr, param 3: i64 seqPtr) -> (result i64|v128 val, i32 fault)
     CodeEmitter::FunctionType Type {
-      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
       {ValType, CodeEmitter::ValType::I32}};
     CodeEmitter::FunctionEmitter Fn {
-      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
-      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+      {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
+      {CodeEmitter::ValType::I64}};
     constexpr uint32_t Addr = 0;
     constexpr uint32_t Frame = 1;
     Require(Fn.Block(), "Wasm64 FastMem load could not open miss block");
-    EmitPageCacheAddress(Fn, Frame);
+    EmitPageCacheAddress(Fn, 2, 3, 4);
     switch (Width) {
     case 1: Require(Fn.I64Load8U(0, 0), "Wasm64 FastMem load8"); break;
     case 2: Require(Fn.I64Load16U(0, 0), "Wasm64 FastMem load16"); break;
@@ -1937,16 +1926,18 @@ WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t Fal
     return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
   }
 
-  // 64-bit PageCache Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame) -> (result i32 fault)
-  CodeEmitter::FunctionType Type {{CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64}, {CodeEmitter::ValType::I32}};
+  // 64-bit PageCache Store: (param 0: i64 addr, param 1: i64|v128 val, param 2: i64 frame, param 3: i64 cachePtr, param 4: i64 seqPtr) -> (result i32 fault)
+  CodeEmitter::FunctionType Type {
+    {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
+    {CodeEmitter::ValType::I32}};
   CodeEmitter::FunctionEmitter Fn {
-    {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64},
-    {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64}};
+    {CodeEmitter::ValType::I64, ValType, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64},
+    {CodeEmitter::ValType::I64}};
   constexpr uint32_t Addr = 0;
   constexpr uint32_t Val = 1;
   constexpr uint32_t Frame = 2;
   Require(Fn.Block(), "Wasm64 FastMem store could not open miss block");
-  EmitPageCacheAddress(Fn, Frame);
+  EmitPageCacheAddress(Fn, 3, 4, 5);
   Fn.LocalGet(Val);
   switch (Width) {
   case 1: Require(Fn.I64Store8(0, 0), "Wasm64 FastMem store8"); break;
@@ -2225,7 +2216,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   // Local zero is the frame parameter. Size the fixed part once, including
   // the last flag local. Spills are appended below in allocation order.
   using CodeEmitter::ValType;
-  fextl::vector<ValType> Locals(WasmNZCVLocal - WasmGPRLocalBase + 1, ValType::I64);
+  fextl::vector<ValType> Locals(WasmMemorySeqPtrLocal - WasmGPRLocalBase + 1, ValType::I64);
   std::fill(Locals.begin() + (WasmFPRLocalBase - WasmGPRLocalBase),
             Locals.begin() + (WasmMemFastAddrLocal - WasmGPRLocalBase), ValType::V128);
   Locals[WasmMemFastVecLocal - WasmGPRLocalBase] = ValType::V128;
@@ -2307,11 +2298,95 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
   };
+  auto IsNonMemoryOp = [](IR::IROps Op) noexcept -> bool {
+    switch (Op) {
+    case IR::IROps::OP_BEGINBLOCK:
+    case IR::IROps::OP_ENDBLOCK:
+    case IR::IROps::OP_CODEBLOCK:
+    case IR::IROps::OP_GUESTOPCODE:
+    case IR::IROps::OP_INVALIDATEFLAGS:
+    case IR::IROps::OP_JUMP:
+    case IR::IROps::OP_CONDJUMP:
+    case IR::IROps::OP_EXITFUNCTION:
+    case IR::IROps::OP_LOADCONTEXT:
+    case IR::IROps::OP_STORECONTEXT:
+    case IR::IROps::OP_LOADCONTEXTPAIR:
+    case IR::IROps::OP_STORECONTEXTPAIR:
+    case IR::IROps::OP_SPILLREGISTER:
+    case IR::IROps::OP_FILLREGISTER:
+    case IR::IROps::OP_CONSTANT:
+    case IR::IROps::OP_INLINECONSTANT:
+    case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+    case IR::IROps::OP_ENTRYPOINTOFFSET:
+    case IR::IROps::OP_COPY:
+    case IR::IROps::OP_LOADREGISTER:
+    case IR::IROps::OP_STOREREGISTER:
+    case IR::IROps::OP_LOADPF:
+    case IR::IROps::OP_STOREPF:
+    case IR::IROps::OP_LOADAF:
+    case IR::IROps::OP_STOREAF:
+    case IR::IROps::OP_LOADNZCV:
+    case IR::IROps::OP_STORENZCV:
+    case IR::IROps::OP_ADD:
+    case IR::IROps::OP_SUB:
+    case IR::IROps::OP_ADDWITHFLAGS:
+    case IR::IROps::OP_SUBWITHFLAGS:
+    case IR::IROps::OP_ADDNZCV:
+    case IR::IROps::OP_SUBNZCV:
+    case IR::IROps::OP_ADDSHIFT:
+    case IR::IROps::OP_SUBSHIFT:
+    case IR::IROps::OP_AND:
+    case IR::IROps::OP_OR:
+    case IR::IROps::OP_XOR:
+    case IR::IROps::OP_ANDN:
+    case IR::IROps::OP_ANDWITHFLAGS:
+    case IR::IROps::OP_TESTNZ:
+    case IR::IROps::OP_TESTZ:
+    case IR::IROps::OP_LSHL:
+    case IR::IROps::OP_LSHR:
+    case IR::IROps::OP_ASHR:
+    case IR::IROps::OP_ROR:
+    case IR::IROps::OP_NEG:
+    case IR::IROps::OP_NOT:
+    case IR::IROps::OP_MUL:
+    case IR::IROps::OP_UMUL:
+    case IR::IROps::OP_BFE:
+    case IR::IROps::OP_SBFE:
+    case IR::IROps::OP_BFI:
+    case IR::IROps::OP_SELECT:
+    case IR::IROps::OP_NZCVSELECT:
+    case IR::IROps::OP_ADC:
+    case IR::IROps::OP_SBB:
+    case IR::IROps::OP_ADCZERO:
+    case IR::IROps::OP_ADCWITHFLAGS:
+    case IR::IROps::OP_SBBWITHFLAGS:
+    case IR::IROps::OP_ADCZEROWITHFLAGS:
+    case IR::IROps::OP_ADCNZCV:
+    case IR::IROps::OP_SBBNZCV:
+    case IR::IROps::OP_CARRYINVERT:
+    case IR::IROps::OP_SHIFTFLAGS:
+    case IR::IROps::OP_ROTATEFLAGS:
+    case IR::IROps::OP_CONDADDNZCV:
+    case IR::IROps::OP_CONDSUBNZCV:
+    case IR::IROps::OP_CMPPAIRZ:
+    case IR::IROps::OP_NZCVSELECTINCREMENT:
+    case IR::IROps::OP_NZCVSELECTV:
+    case IR::IROps::OP_SYSCALL:
+    case IR::IROps::OP_WASMSYSCALL:
+      return true;
+    default:
+      return false;
+    }
+  };
+  bool HasPotentialGuestMem = false;
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
   uint32_t ExitFunctionCount = 0;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
+      if (!IsNonMemoryOp(IROp->Op)) {
+        HasPotentialGuestMem = true;
+      }
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
         ++ExitFunctionCount;
       } else if (IROp->Op == IR::IROps::OP_JUMP) {
@@ -2756,6 +2831,19 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   }
 
   EmitRestoreGuestRegisters(Function, RestoreRegisters);
+  const bool HasHoistedPageCache =
+    GuestAddressSize == IR::OpSize::i64Bit && HasPotentialGuestMem &&
+    (SystemImports.MemoryLoad.has_value() || SystemImports.MemoryStore.has_value());
+  if (HasHoistedPageCache) {
+    constexpr uint32_t PageCachePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterEC);
+    constexpr uint32_t SeqPtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTopEnterECFillSRA);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load(PageCachePtrOffset), "Wasm64 prologue could not load PageCache pointer");
+    Function.LocalSet(WasmPageCacheLocal);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load(SeqPtrOffset), "Wasm64 prologue could not load MemorySeq pointer");
+    Function.LocalSet(WasmMemorySeqPtrLocal);
+  }
 
   // The initial entry and every backedge select block zero in this case.
   // Keep the block labels for forward jumps but drop the index and switch.
@@ -2880,6 +2968,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.ImportTracker = &ImportTracker;
     Context.FastMem = &FastMem;
     Context.SelfReturnCallRelocs = &SelfReturnCallRelocs;
+    Context.HasHoistedPageCache = HasHoistedPageCache;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
