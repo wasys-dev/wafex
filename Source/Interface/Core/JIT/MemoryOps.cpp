@@ -183,10 +183,8 @@ void EmitMemoryAddress(CodeEmitter::FunctionEmitter& Function, const IR::IRListV
     Function.I64ExtendI32U();
     break;
   case IR::MemOffsetType::SXTW:
-    Function.I64Const(32);
-    Function.I64Shl();
-    Function.I64Const(32);
-    Function.I64ShrS();
+    Function.I32WrapI64();
+    Function.I64ExtendI32S();
     break;
   default: ERROR_AND_DIE_FMT("Wasm64 memory address has an unknown offset extension");
   }

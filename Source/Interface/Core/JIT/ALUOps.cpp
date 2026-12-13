@@ -465,13 +465,11 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
     for (const IR::OrderedNodeWrapper Operand : {Src1, Src2}) {
       EmitValue(Function, IR, Operand, GuestEntry);
       if (IsSigned) {
-        Function.I64Const(32);
-        Function.I64Shl();
-        Function.I64Const(32);
-        Function.I64ShrS();
+        Function.I32WrapI64();
+        Function.I64ExtendI32S();
       } else {
-        Function.I64Const(MultiplyLow32Mask);
-        Function.I64And();
+        Function.I32WrapI64();
+        Function.I64ExtendI32U();
       }
     }
     Function.I64Mul();
@@ -482,19 +480,15 @@ void LoweringContext::Op_Multiply(IR::Ref CodeNode, const IR::IROp_Header* IROp)
   if (Width == 32) {
     EmitValue(Function, IR, Src1, GuestEntry);
     if (IsSigned) {
-      Function.I64Const(32);
-      Function.I64Shl();
-      Function.I64Const(32);
-      Function.I64ShrS();
+      Function.I32WrapI64();
+      Function.I64ExtendI32S();
     } else {
       NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     }
     EmitValue(Function, IR, Src2, GuestEntry);
     if (IsSigned) {
-      Function.I64Const(32);
-      Function.I64Shl();
-      Function.I64Const(32);
-      Function.I64ShrS();
+      Function.I32WrapI64();
+      Function.I64ExtendI32S();
     } else {
       NormalizeIntegerTop(Function, IR::OpSize::i32Bit);
     }
@@ -591,6 +585,50 @@ void LoweringContext::Op_AddSubNoFlags(IR::Ref CodeNode, const IR::IROp_Header* 
 
 void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNodeWrapper Right, uint32_t Width, bool Subtract,
                                       std::optional<uint32_t> Destination) {
+  uint64_t RightConst = 0;
+  if (Subtract && (Width == 32 || Width == 64) && TryGetIntegerConstant(IR, Right, RightConst) &&
+      (RightConst & LowBitsMask(Width)) == 0) {
+    EmitValue(Function, IR, Left, GuestEntry);
+    if (Width == 32) {
+      Function.I32WrapI64();
+      Function.LocalTee(WasmNZCVLocal);
+      if (Destination) {
+        Function.I64ExtendI32U();
+        Function.LocalSet(*Destination);
+        Function.LocalGet(WasmNZCVLocal);
+      }
+      Function.I32Const(INT32_MIN);
+      Function.I32And();
+      Function.LocalGet(WasmNZCVLocal);
+      Function.I32Eqz();
+      Function.I32Const(30);
+      Function.I32Shl();
+      Function.I32Or();
+      Function.I32Const(1 << 29);
+      Function.I32Or();
+      Function.LocalSet(WasmNZCVLocal);
+    } else {
+      Function.LocalTee(WasmArithmeticResultLocal);
+      if (Destination) {
+        Function.LocalSet(*Destination);
+        Function.LocalGet(WasmArithmeticResultLocal);
+      }
+      Function.I64Const(32);
+      Function.I64ShrU();
+      Function.I32WrapI64();
+      Function.I32Const(INT32_MIN);
+      Function.I32And();
+      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.I64Eqz();
+      Function.I32Const(30);
+      Function.I32Shl();
+      Function.I32Or();
+      Function.I32Const(1 << 29);
+      Function.I32Or();
+      Function.LocalSet(WasmNZCVLocal);
+    }
+    return;
+  }
   if (Width == 32) {
     // EmitValue reads only register locals and constants. Keep the i32
     // result in the dead incoming flags slot while forming the new flags.
@@ -624,8 +662,7 @@ void LoweringContext::EmitAddSubFlags(IR::OrderedNodeWrapper Left, IR::OrderedNo
     Save(Right, RightLocal);
   }
 
-  EmitAddSubNZCV(Function, Width, Subtract, WasmScratchLocal0, RightLocal, WasmArithmeticResultLocal);
-  Function.I32WrapI64();
+  EmitAddSubNZCVI32(Function, Width, Subtract, WasmScratchLocal0, RightLocal, WasmArithmeticResultLocal);
   Function.LocalSet(WasmNZCVLocal);
   if (Destination) {
     Function.LocalGet(WasmArithmeticResultLocal);
@@ -1000,17 +1037,27 @@ void LoweringContext::Op_ExtractBits(IR::Ref CodeNode, const IR::IROp_Header* IR
     Function.I64ShrU();
   }
   if (IROp->Op == IR::IROps::OP_SBFE && Width != BitWidth) {
-    // Values live in i64 locals even for i32 IR. Move the extracted sign
-    // bit to bit 63 before the arithmetic shift, then normalize the result.
-    const uint32_t Shift = 64 - Width;
-    Function.I64Const(Shift);
-    Function.I64Shl();
-    Function.I64Const(Shift);
-    Function.I64ShrS();
-    NormalizeIntegerTop(Function, IROp->Size);
+    if (Width == 32 && BitWidth == 64) {
+      Function.I32WrapI64();
+      Function.I64ExtendI32S();
+    } else {
+      // Values live in i64 locals even for i32 IR. Move the extracted sign
+      // bit to bit 63 before the arithmetic shift, then normalize the result.
+      const uint32_t Shift = 64 - Width;
+      Function.I64Const(Shift);
+      Function.I64Shl();
+      Function.I64Const(Shift);
+      Function.I64ShrS();
+      NormalizeIntegerTop(Function, IROp->Size);
+    }
   } else if (Width != BitWidth) {
-    Function.I64Const(std::bit_cast<int64_t>(LowBitsMask(Width)));
-    Function.I64And();
+    if (Width == 32 && BitWidth == 64) {
+      Function.I32WrapI64();
+      Function.I64ExtendI32U();
+    } else {
+      Function.I64Const(std::bit_cast<int64_t>(LowBitsMask(Width)));
+      Function.I64And();
+    }
   } else {
     NormalizeIntegerTop(Function, IROp->Size);
   }

@@ -144,6 +144,94 @@ inline void EmitAddSubNZCV(CodeEmitter::FunctionEmitter& Function, uint32_t Widt
   Function.I64Or();
 }
 
+// Same semantics as EmitAddSubNZCV, but packs NZCV directly as an i32 on top of the stack.
+inline void EmitAddSubNZCVI32(CodeEmitter::FunctionEmitter& Function, uint32_t Width, bool Subtract,
+                              uint32_t LeftLocal, uint32_t RightLocal, uint32_t ResultLocal) {
+  if (Width != 8 && Width != 16 && Width != 32 && Width != 64) {
+    ERROR_AND_DIE_FMT("Wasm64 add/sub flags require width 8, 16, 32, or 64, got {}", Width);
+  }
+  if (ResultLocal == LeftLocal || ResultLocal == RightLocal) {
+    ERROR_AND_DIE_FMT("Wasm64 add/sub result local must not alias either input local");
+  }
+
+  Function.LocalGet(LeftLocal);
+  Function.LocalGet(RightLocal);
+  if (Subtract) {
+    Function.I64Sub();
+  } else {
+    Function.I64Add();
+  }
+  if (Width < 64) {
+    const uint64_t WidthMask = (uint64_t {1} << Width) - 1;
+    Function.I64Const(static_cast<int64_t>(WidthMask));
+    Function.I64And();
+  }
+  Function.LocalSet(ResultLocal);
+
+  // N = result[Width - 1] in bit 31.
+  Function.LocalGet(ResultLocal);
+  if (Width == 64) {
+    Function.I64Const(32);
+    Function.I64ShrU();
+    Function.I32WrapI64();
+  } else {
+    Function.I32WrapI64();
+    if (Width < 32) {
+      Function.I32Const(static_cast<int32_t>(32 - Width));
+      Function.I32Shl();
+    }
+  }
+  Function.I32Const(INT32_MIN);
+  Function.I32And();
+
+  // Z = (result == 0) in bit 30.
+  Function.LocalGet(ResultLocal);
+  Function.I64Eqz();
+  Function.I32Const(30);
+  Function.I32Shl();
+  Function.I32Or();
+
+  // C is ARM's no-borrow bit for subtraction and carry-out for addition in bit 29.
+  if (Subtract) {
+    Function.LocalGet(LeftLocal);
+    Function.LocalGet(RightLocal);
+    Function.I64GeU();
+  } else {
+    Function.LocalGet(ResultLocal);
+    Function.LocalGet(LeftLocal);
+    Function.I64LtU();
+  }
+  Function.I32Const(29);
+  Function.I32Shl();
+  Function.I32Or();
+
+  // V in bit 28: ((L ^ R) & (L ^ Res))[sign] for SUB, ((L ^ Res) & (R ^ Res))[sign] for ADD.
+  Function.LocalGet(LeftLocal);
+  Function.LocalGet(ResultLocal);
+  Function.I64Xor();
+  Function.LocalGet(Subtract ? LeftLocal : ResultLocal);
+  Function.LocalGet(RightLocal);
+  Function.I64Xor();
+  Function.I64And();
+  if (Width == 64) {
+    Function.I64Const(35);
+    Function.I64ShrU();
+    Function.I32WrapI64();
+  } else {
+    Function.I32WrapI64();
+    if (Width < 29) {
+      Function.I32Const(static_cast<int32_t>(29 - Width));
+      Function.I32Shl();
+    } else {
+      Function.I32Const(static_cast<int32_t>(Width - 29));
+      Function.I32ShrU();
+    }
+  }
+  Function.I32Const(1 << 28);
+  Function.I32And();
+  Function.I32Or();
+}
+
 enum class FusedCompareCond : uint8_t {
   EQ = 0,
   NEQ = 1,
