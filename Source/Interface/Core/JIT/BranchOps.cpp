@@ -634,6 +634,15 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     (!LastConstantRAX.has_value() || IsFastInlineSyscall(*LastConstantRAX));
   const bool LazyMaterialize = CanInlineFast && HasRawSyscall && NextEntryBlockIndex.has_value();
 
+  auto EmitFlushDeferredSyscallRip = [&]() {
+    if (DeferredSyscallRipStore) {
+      Function.LocalGet(WasmStateParameter);
+      Function.I64Const(std::bit_cast<int64_t>(*DeferredSyscallRipStore));
+      Require(Function.I64Store(offsetof(FEXCore::Core::CpuStateFrame, State.rip)),
+              "Wasm64 could not store deferred syscall RIP");
+    }
+  };
+
   // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
   // register stores before this terminator. Keep that RIP for the HLE
   // dispatcher; it advances it after handling the syscall.
@@ -641,6 +650,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     if (HasDeferredSyscallR11) {
       EmitFlushDeferredSyscallR11(Function);
     }
+    EmitFlushDeferredSyscallRip();
     EmitMaterializeGuestRegisters(Function, DirtyRegisters);
   }
   if (IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit) {
@@ -866,9 +876,11 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       static_assert(SYS_gettid == Wasm64SysGettid);
 #endif
 
+      bool SkipDuplicateInlineBlock = false;
       if (HasHoistedFastSyscall && !WritesCsIdx && LazyMaterialize && SystemImports->RawSyscallV2) {
         if (LastConstantRAX.has_value() &&
             (*LastConstantRAX == 110 || *LastConstantRAX == 39 || *LastConstantRAX == 186 || *LastConstantRAX == 24)) {
+          SkipDuplicateInlineBlock = true;
           const int64_t FastHostNR =
             *LastConstantRAX == 110 ? Wasm64SysGetppid :
             *LastConstantRAX == 39  ? Wasm64SysGetpid :
@@ -1022,8 +1034,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         }
       }
 
-      Function.Block();
-      const uint32_t MissDepth = Function.CurrentControlDepth();
+      if (!SkipDuplicateInlineBlock) {
+        Function.Block();
+        const uint32_t MissDepth = Function.CurrentControlDepth();
       auto BranchMiss = [&](const char* Msg) {
         const uint32_t CurDepth = Function.CurrentControlDepth();
         Require(CurDepth >= MissDepth, "Wasm64 inline syscall miss depth underflow");
@@ -1070,6 +1083,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         if (HasDeferredSyscallR11) {
           EmitFlushDeferredSyscallR11(Function);
         }
+        EmitFlushDeferredSyscallRip();
         EmitMaterializeGuestRegisters(Function, DirtyRegisters);
       }
       // Snapshot signal-restore generation before issuing host syscall.
@@ -1515,11 +1529,13 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       }
 
       Function.End(); // InlineMiss
+      }
     }
     if (LazyMaterialize) {
       if (HasDeferredSyscallR11) {
         EmitFlushDeferredSyscallR11(Function);
       }
+      EmitFlushDeferredSyscallRip();
       EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     }
     if (HasLocalBudget) {

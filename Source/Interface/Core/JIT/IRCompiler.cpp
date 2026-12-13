@@ -3662,7 +3662,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   bool HasStringMemOp = false;
   bool WritesSystemFlags = false;
   bool HasUnexpectedMaterializeOp = false;
-  bool AnyBlockReadsIncomingR11 = false;
+  fextl::vector<bool> BlockReadsIncomingR11(Blocks.size(), false);
   uint32_t StackPageOpCount = 0;
   bool EntryBlockHasStackPageOp = false;
   constexpr uint32_t Flags8Offset = offsetof(FEXCore::Core::CpuStateFrame, State.flags[8]);
@@ -4065,7 +4065,31 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         if (IROp->Op == IR::IROps::OP_LOADREGISTER) {
           const auto* Load = IR.GetOp<IR::IROp_LoadRegister>(CodeNode);
           if (Load->Class == IR::RegClass::GPR && Load->Reg == FEXCore::X86State::REG_R11) {
-            AnyBlockReadsIncomingR11 = true;
+            BlockReadsIncomingR11[BlockIdx] = true;
+          }
+        }
+        constexpr uint32_t R11ContextOffset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_R11]);
+        auto ContextOverlapsR11 = [&](uint32_t Offset, uint32_t Bytes) {
+          return Offset < R11ContextOffset + sizeof(uint64_t) && R11ContextOffset < Offset + Bytes;
+        };
+        if (IROp->Op == IR::IROps::OP_LOADCONTEXTINDEXED || IROp->Op == IR::IROps::OP_STORECONTEXTINDEXED ||
+            IROp->Op == IR::IROps::OP_CONTEXTCLEAR) {
+          BlockReadsIncomingR11[BlockIdx] = true;
+        } else if (IROp->Op == IR::IROps::OP_LOADCONTEXT) {
+          if (ContextOverlapsR11(IR.GetOp<IR::IROp_LoadContext>(CodeNode)->Offset, ScalarSize(IROp->Size))) {
+            BlockReadsIncomingR11[BlockIdx] = true;
+          }
+        } else if (IROp->Op == IR::IROps::OP_STORECONTEXT) {
+          if (ContextOverlapsR11(IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Offset, ScalarSize(IROp->Size))) {
+            BlockReadsIncomingR11[BlockIdx] = true;
+          }
+        } else if (IROp->Op == IR::IROps::OP_LOADCONTEXTPAIR) {
+          if (ContextOverlapsR11(IR.GetOp<IR::IROp_LoadContextPair>(CodeNode)->Offset, ScalarSize(IROp->Size) * 2)) {
+            BlockReadsIncomingR11[BlockIdx] = true;
+          }
+        } else if (IROp->Op == IR::IROps::OP_STORECONTEXTPAIR) {
+          if (ContextOverlapsR11(IR.GetOp<IR::IROp_StoreContextPair>(CodeNode)->Offset, ScalarSize(IROp->Size) * 2)) {
+            BlockReadsIncomingR11[BlockIdx] = true;
           }
         }
         for (uint8_t ArgIdx = 0; ArgIdx < NumArgs; ++ArgIdx) {
@@ -4073,13 +4097,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           if (Arg.IsInvalid()) continue;
           if (Arg.IsImmediate()) {
             if (IsR11Reg(IR::PhysicalRegister(Arg))) {
-              AnyBlockReadsIncomingR11 = true;
+              BlockReadsIncomingR11[BlockIdx] = true;
             }
           } else {
             const auto* ArgHeader = IR.GetOp<IR::IROp_Header>(Arg);
             if (ArgHeader->Op != IR::IROps::OP_INLINECONSTANT && ArgHeader->Op != IR::IROps::OP_INLINEENTRYPOINTOFFSET &&
                 IsR11Reg(IR::PhysicalRegister(IR.GetNode(Arg)))) {
-              AnyBlockReadsIncomingR11 = true;
+              BlockReadsIncomingR11[BlockIdx] = true;
             }
           }
         }
@@ -4738,7 +4762,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     HasInlineableSyscall && HasInternalLoop && GuestAddressSize == IR::OpSize::i64Bit && !WritesCsIdx;
   const bool HasDeferredSyscallR11 =
     HasHoistedFastSyscall && HasHoistedSysFlags && !HasStringMemOp &&
-    !HasUnexpectedMaterializeOp && !AnyBlockReadsIncomingR11 && !CheckTF;
+    !HasUnexpectedMaterializeOp && !CheckTF;
   if (HasHoistedSysFlags) {
     static_assert(Flags8Offset % 8 == 0);
     Function.LocalGet(WasmStateParameter);
@@ -5120,6 +5144,10 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
     Context.BlockBodyDepth = Function.CurrentControlDepth();
+    if (HasDeferredSyscallR11 && BlockReadsIncomingR11[BlockIndex]) {
+      EmitFlushDeferredSyscallR11(Function);
+    }
+    std::optional<size_t> DeferredSyscallRipStoreIdx;
     fextl::vector<uint8_t> DeadFlagSkip;
     fextl::vector<uint8_t> DeadFlagDowngrade;
     if (!CheckTF) {
@@ -5131,6 +5159,26 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             IROp->Op == IR::IROps::OP_CALLBACKRETURN || IROp->Op == IR::IROps::OP_SYSCALL ||
             IROp->Op == IR::IROps::OP_WASMSYSCALL) {
           break;
+        }
+      }
+      if (HasHoistedFastSyscall && !WritesCsIdx && GuestAddressSize == IR::OpSize::i64Bit &&
+          BlockOps.size() >= 2 && BlockOps.back().second->Op == IR::IROps::OP_WASMSYSCALL &&
+          IR.GetOp<IR::IROp_WasmSyscall>(BlockOps.back().first)->IsSyscallInst) {
+        auto IsIgnorableMetaOp = [](IR::IROps Op) noexcept {
+          return Op == IR::IROps::OP_GUESTOPCODE || Op == IR::IROps::OP_INLINECONSTANT ||
+                 Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET || Op == IR::IROps::OP_INVALIDATEFLAGS ||
+                 Op == IR::IROps::OP_BEGINBLOCK || Op == IR::IROps::OP_ENDBLOCK;
+        };
+        ssize_t ScanIdx = static_cast<ssize_t>(BlockOps.size()) - 2;
+        while (ScanIdx >= 0 && IsIgnorableMetaOp(BlockOps[ScanIdx].second->Op)) {
+          --ScanIdx;
+        }
+        if (ScanIdx >= 0 && BlockOps[ScanIdx].second->Op == IR::IROps::OP_STORECONTEXT) {
+          const auto* Store = IR.GetOp<IR::IROp_StoreContext>(BlockOps[ScanIdx].first);
+          if (Store->Class == IR::RegClass::GPR && BlockOps[ScanIdx].second->Size == IR::OpSize::i64Bit &&
+              Store->Offset == offsetof(FEXCore::Core::CpuStateFrame, State.rip)) {
+            DeferredSyscallRipStoreIdx = static_cast<size_t>(ScanIdx);
+          }
         }
       }
       DeadFlagSkip.assign(BlockOps.size(), 0);
@@ -5658,6 +5706,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_STORECONTEXT:
         if (IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Class == IR::RegClass::FPR) {
           Context.Op_Vector(CodeNode, IROp);
+        } else if (DeferredSyscallRipStoreIdx && CurOpIndex == *DeferredSyscallRipStoreIdx) {
+          uint64_t RipVal = 0;
+          if (Context.TryResolveConstantValue(IR.GetOp<IR::IROp_StoreContext>(CodeNode)->Value, RipVal)) {
+            Context.LastConstantRIP = RipVal;
+            Context.DeferredSyscallRipStore = RipVal;
+          } else {
+            Context.Op_StoreContext(CodeNode, IROp);
+          }
         } else {
           Context.Op_StoreContext(CodeNode, IROp);
         }

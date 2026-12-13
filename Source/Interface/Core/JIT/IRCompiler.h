@@ -354,6 +354,7 @@ namespace Wasm64 {
     bool HasLocalBudget = false;
     bool HasHoistedFastSyscall = false;
     bool HasDeferredSyscallR11 = false;
+    std::optional<uint64_t> DeferredSyscallRipStore {};
 
     // Per-block, in emission order. A Flat32 group can also contain stores.
     // The host addresses are valid only on the successful arm of the probe.
