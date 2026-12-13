@@ -216,8 +216,8 @@ void TestSingleExitBudgetSingleLoadAndShortCircuit() {
   auto EncOff = EncodeULEB128(BudgetOffset);
   LoadBudget.insert(LoadBudget.end(), EncOff.begin(), EncOff.end());
 
-  // 1 load in EmitDispatchBudgetCheck + 1 load in EmitTailExitSequence = 2 total.
-  assert(CountPattern(Res.FunctionBody, LoadBudget) == 2);
+  // 1 load in EmitDispatchBudgetCheck (no reload in EmitTailExitSequence).
+  assert(CountPattern(Res.FunctionBody, LoadBudget) == 1);
 
   // First load must be followed immediately by local.tee <WasmScratchLocal0> (0x22, non-zero local).
   const size_t FirstLoad = FindPattern(Res.FunctionBody, LoadBudget);
@@ -226,12 +226,8 @@ void TestSingleExitBudgetSingleLoadAndShortCircuit() {
   assert(Res.FunctionBody[FirstLoad + LoadBudget.size()] == 0x22);
   assert(Res.FunctionBody[FirstLoad + LoadBudget.size() + 1] != 0x00);
 
-  // Second load (Budget==0 short-circuit) must precede call 0 (0x10, 0x00).
-  const size_t SecondLoad = FindPattern(Res.FunctionBody, LoadBudget, FirstLoad + 1);
   const size_t CallResolve = FindPattern(Res.FunctionBody, {0x10, 0x00});
-  assert(SecondLoad != static_cast<size_t>(-1));
   assert(CallResolve != static_cast<size_t>(-1));
-  assert(SecondLoad < CallResolve);
   assert(CountPattern(Res.FunctionBody, {0x10, 0x00}) == 1);
 }
 
@@ -335,12 +331,12 @@ void TestMultiExitSharedTailExit(const char* OutWasmPath) {
   // Both ExitFunctions share one SharedTailExit: ResolveTailTarget is called ONCE!
   assert(CountPattern(Res.FunctionBody, {0x10, 0x00}) == 1);
 
-  // Only 2 budget loads total (1 at entry B0, 1 in SharedTailExit).
+  // Only 1 budget load total (at entry B0; SharedTailExit does not reload budget).
   const uint32_t BudgetOffset = static_cast<uint32_t>(offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget));
   std::vector<uint8_t> LoadBudget = {0x35, 0x02};
   auto EncOff = EncodeULEB128(BudgetOffset);
   LoadBudget.insert(LoadBudget.end(), EncOff.begin(), EncOff.end());
-  assert(CountPattern(Res.FunctionBody, LoadBudget) == 2);
+  assert(CountPattern(Res.FunctionBody, LoadBudget) == 1);
 
   if (OutWasmPath != nullptr) {
     const auto ModuleBytes = BuildValidatableModule(Res.FunctionBody);

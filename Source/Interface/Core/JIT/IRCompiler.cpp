@@ -2018,44 +2018,6 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
     EmitFlushLocalBudget(Function);
   }
   if (SystemImports && SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
-    // Poll Budget == 0 and WriterStatePtr together every 64 blocks (~2us) so
-    // GlobalGuestMemoryRWLock writers never wait long while removing 2 loads +
-    // 2 branches from 98.4% of block transitions. Budget == 0 implies (Budget & 63) == 0.
-    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
-    if (HasLocalBudget) {
-      Function.LocalGet(WasmBudgetLocal);
-    } else {
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at tail exit");
-    }
-    Function.LocalTee(WasmArithmeticResultLocal);
-    Function.I64Const(63);
-    Function.I64And();
-    Function.I64Eqz();
-    Function.If();
-      Function.LocalGet(WasmArithmeticResultLocal);
-      Function.I64Eqz();
-      Function.If();
-        Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
-        Function.Return();
-      Function.End();
-
-      constexpr uint32_t WriterStatePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker);
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(WriterStatePtrOffset), "Wasm64 could not load WriterStatePtr at tail exit");
-      Function.LocalTee(WasmScratchLocal0);
-      Function.I64Eqz();
-      Function.I32Eqz();
-      Function.If();
-        Function.LocalGet(WasmScratchLocal0);
-        Require(Function.I32Load(0), "Wasm64 could not load WriterState at tail exit");
-        Function.If();
-          Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
-          Function.Return();
-        Function.End();
-      Function.End();
-    Function.End();
-
     // Inline WasmTailCache probe (WasmScratchLocal1 already holds NewRIP from Op_ExitFunction):
     //   WasmScratchLocal0 = TailCachePtr (Pointers.L2Pointer), then Slot on hit
     //   WasmScratchLocal1 = NewRIP -> CacheKey
@@ -3738,39 +3700,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   const bool HasLocalBudget =
     HasInternalLoop && !HasStringMemOp && !HasInlineableSyscall && EntryPointTargets.size() <= 4;
 
-  if (HasLocalBudget) {
-    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+  auto EmitPrologueBudgetYield = [&]() {
     constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(BudgetOffset), "Wasm64 prologue could not load cooperative dispatch budget");
-    if (!(GuestEntries.size() == 1 && NeedsLoopBudgetCheck[EntryBlockIndex])) {
-      Function.LocalTee(WasmBudgetLocal);
-      Function.I64Eqz();
-      Function.If();
-      if (GuestEntries.size() == 1) {
-        Function.LocalGet(WasmStateParameter);
-        Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
-        Require(Function.I64Store(RIPOffset, 3), "Wasm64 prologue could not store dispatch-budget guest RIP");
-      }
-      Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
-      Function.Return();
-      Function.Else();
-      Function.LocalGet(WasmBudgetLocal);
-      Function.I64Const(1);
-      Function.I64Sub();
-      Function.LocalSet(WasmBudgetLocal);
-      Function.End();
-    } else {
-      Function.LocalSet(WasmBudgetLocal);
-    }
-  } else if (!(GuestEntries.size() == 1 && NeedsLoopBudgetCheck[EntryBlockIndex])) {
-    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
-    constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
-    Function.LocalGet(WasmStateParameter);
-    Require(Function.I64Load32U(BudgetOffset), "Wasm64 prologue could not load cooperative dispatch budget");
-    Function.LocalTee(WasmScratchLocal0);
-    Function.I64Eqz();
-    Function.If();
     if (GuestEntries.size() == 1) {
       Function.LocalGet(WasmStateParameter);
       Function.I64Const(std::bit_cast<int64_t>(GuestEntry));
@@ -3778,13 +3709,62 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
     Function.Return();
-    Function.Else();
+  };
+  auto EmitPrologueWriterPoll = [&](uint32_t BudgetValLocal) {
+    // Poll Budget == 0 and WriterStatePtr together once every 64 block entries.
+    // Budget == 0 implies (Budget & 63) == 0, so the common 63/64 path skips both checks.
+    Function.LocalGet(BudgetValLocal);
+    Function.I64Const(63);
+    Function.I64And();
+    Function.I64Eqz();
+    Function.If();
+      Function.LocalGet(BudgetValLocal);
+      Function.I64Eqz();
+      Function.If();
+        EmitPrologueBudgetYield();
+      Function.End();
+
+      constexpr uint32_t WriterStatePtrOffset = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker);
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(WriterStatePtrOffset), "Wasm64 prologue could not load WriterStatePtr");
+      Function.LocalTee(WasmScratchLocal1);
+      Function.I64Eqz();
+      Function.I32Eqz();
+      Function.If();
+        Function.LocalGet(WasmScratchLocal1);
+        Require(Function.I32Load(0), "Wasm64 prologue could not load WriterState");
+        Function.If();
+          EmitPrologueBudgetYield();
+        Function.End();
+      Function.End();
+    Function.End();
+  };
+
+  if (HasLocalBudget) {
+    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(BudgetOffset), "Wasm64 prologue could not load cooperative dispatch budget");
+    if (!(GuestEntries.size() == 1 && NeedsLoopBudgetCheck[EntryBlockIndex])) {
+      Function.LocalSet(WasmBudgetLocal);
+      EmitPrologueWriterPoll(WasmBudgetLocal);
+      Function.LocalGet(WasmBudgetLocal);
+      Function.I64Const(1);
+      Function.I64Sub();
+      Function.LocalSet(WasmBudgetLocal);
+    } else {
+      Function.LocalSet(WasmBudgetLocal);
+    }
+  } else if (!(GuestEntries.size() == 1 && NeedsLoopBudgetCheck[EntryBlockIndex])) {
+    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(BudgetOffset), "Wasm64 prologue could not load cooperative dispatch budget");
+    Function.LocalSet(WasmScratchLocal0);
+    EmitPrologueWriterPoll(WasmScratchLocal0);
     Function.LocalGet(WasmStateParameter);
     Function.LocalGet(WasmScratchLocal0);
     Function.I64Const(1);
     Function.I64Sub();
     Require(Function.I64Store32(BudgetOffset), "Wasm64 prologue could not decrement cooperative dispatch budget");
-    Function.End();
   }
 
   const bool HasHoistedPageCache =
@@ -4061,6 +4041,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       }
       if (DeferredTail && DeferredTail->ShouldSkip(CurOpIndex)) {
+        continue;
+      }
+      if (Context.SkipStackPushUntil != nullptr) {
+        if (CodeNode == Context.SkipStackPushUntil) {
+          Context.SkipStackPushUntil = nullptr;
+        }
+        if (IROp->Op == IR::IROps::OP_GUESTOPCODE) {
+          const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(CodeNode);
+          Require(Marker != nullptr, "Wasm64 GuestOpcode marker missing payload");
+          Require(Marker->GuestEntryOffset <= std::numeric_limits<uint64_t>::max() - GuestEntry,
+                  "Wasm64 instruction RIP overflows");
+          Context.CurrentGuestRIP = GuestEntry + Marker->GuestEntryOffset;
+          Context.PendingGuestRIP = true;
+        }
         continue;
       }
 

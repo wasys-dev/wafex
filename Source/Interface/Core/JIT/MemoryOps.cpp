@@ -1391,11 +1391,224 @@ namespace {
     Function.End();
     return true;
   }
+
+  bool TryEmitBatchedStackPushes(LoweringContext& Context, IR::Ref FirstNode) {
+    if (!Context.HasHoistedStackPage || Context.GuestAddressSize != IR::OpSize::i64Bit) {
+      return false;
+    }
+    const auto& IR = Context.IR;
+    constexpr uint32_t RSPLocal = WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RSP;
+    std::array<IR::OrderedNodeWrapper, 8> Values;
+    std::array<uint64_t, 8> OpRIPs {};
+    uint32_t TotalQwords = 0;
+    uint32_t PushOpCount = 0;
+    uint64_t ScanRIP = Context.CurrentGuestRIP;
+    std::optional<uint32_t> FramePtrLocal;
+    uint32_t FramePtrAfterQwords = 0;
+    std::optional<uint32_t> PendingFramePtrLocal;
+    uint32_t PendingFramePtrAfterQwords = 0;
+    IR::Ref LastConsumedNode = nullptr;
+
+    auto IsSafePushValue = [&](IR::OrderedNodeWrapper Val) -> bool {
+      if (Val.IsInvalid()) {
+        return false;
+      }
+      if (!Val.IsImmediate()) {
+        const auto Op = IR.GetOp<IR::IROp_Header>(Val)->Op;
+        if (Op == IR::IROps::OP_INLINECONSTANT || Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+          return true;
+        }
+      }
+      const IR::PhysicalRegister Reg = Val.IsImmediate() ? IR::PhysicalRegister(Val) : IR::PhysicalRegister(IR.GetNode(Val));
+      if (Reg.IsInvalid() || (Reg.AsRegClass() != IR::RegClass::GPR && Reg.AsRegClass() != IR::RegClass::GPRFixed)) {
+        return false;
+      }
+      const uint32_t ValLocal = LocalForRegister(Reg);
+      if (ValLocal == RSPLocal) {
+        return false;
+      }
+      if (FramePtrLocal && ValLocal == *FramePtrLocal) {
+        return false;
+      }
+      if (PendingFramePtrLocal && ValLocal == *PendingFramePtrLocal) {
+        return false;
+      }
+      return true;
+    };
+
+    auto TryAppendPush = [&](IR::Ref Node, const IR::IROp_Header* Op) -> bool {
+      if (Op->Op == IR::IROps::OP_PUSH) {
+        const auto* Push = IR.GetOp<IR::IROp_Push>(Node);
+        if (Op->Size != IR::OpSize::i64Bit || ScalarSize(Push->ValueSize) != 8 || TotalQwords + 1 > 8) {
+          return false;
+        }
+        const uint32_t AddrLocal = StackOutputLocal(IR, Push->Addr, "batched push address");
+        const IR::PhysicalRegister Dest(Node);
+        if (Dest.IsInvalid() || LocalForRegister(Dest) != RSPLocal || AddrLocal != RSPLocal || !IsSafePushValue(Push->Value)) {
+          return false;
+        }
+        if (PendingFramePtrLocal && !FramePtrLocal) {
+          FramePtrLocal = PendingFramePtrLocal;
+          FramePtrAfterQwords = PendingFramePtrAfterQwords;
+          PendingFramePtrLocal.reset();
+        }
+        Values[TotalQwords] = Push->Value;
+        OpRIPs[TotalQwords] = ScanRIP;
+        ++TotalQwords;
+        ++PushOpCount;
+        LastConsumedNode = Node;
+        return true;
+      }
+      if (Op->Op == IR::IROps::OP_PUSHTWO) {
+        const auto* Push = IR.GetOp<IR::IROp_PushTwo>(Node);
+        if (ScalarSize(Push->ValueSize) != 8 || TotalQwords + 2 > 8) {
+          return false;
+        }
+        const uint32_t AddrLocal = StackOutputLocal(IR, Push->Addr, "batched push-two address");
+        if (AddrLocal != RSPLocal || !IsSafePushValue(Push->Value2) || !IsSafePushValue(Push->Value1)) {
+          return false;
+        }
+        if (PendingFramePtrLocal && !FramePtrLocal) {
+          FramePtrLocal = PendingFramePtrLocal;
+          FramePtrAfterQwords = PendingFramePtrAfterQwords;
+          PendingFramePtrLocal.reset();
+        }
+        Values[TotalQwords] = Push->Value2;
+        OpRIPs[TotalQwords] = ScanRIP;
+        Values[TotalQwords + 1] = Push->Value1;
+        OpRIPs[TotalQwords + 1] = ScanRIP;
+        TotalQwords += 2;
+        ++PushOpCount;
+        LastConsumedNode = Node;
+        return true;
+      }
+      if ((Op->Op == IR::IROps::OP_STOREREGISTER || Op->Op == IR::IROps::OP_COPY) &&
+          !FramePtrLocal && !PendingFramePtrLocal && TotalQwords >= 1 && Op->Size == IR::OpSize::i64Bit) {
+        const IR::OrderedNodeWrapper Src =
+          Op->Op == IR::IROps::OP_STOREREGISTER ? IR.GetOp<IR::IROp_StoreRegister>(Node)->Value
+                                                : IR.GetOp<IR::IROp_Copy>(Node)->Source;
+        if (Src.IsInvalid() || !Src.IsImmediate()) {
+          if (Src.IsInvalid()) {
+            return false;
+          }
+          const auto SrcOp = IR.GetOp<IR::IROp_Header>(Src)->Op;
+          if (SrcOp == IR::IROps::OP_INLINECONSTANT || SrcOp == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+            return false;
+          }
+        }
+        const IR::PhysicalRegister SrcReg = Src.IsImmediate() ? IR::PhysicalRegister(Src) : IR::PhysicalRegister(IR.GetNode(Src));
+        const IR::PhysicalRegister DestReg(Node);
+        if (SrcReg.IsInvalid() || DestReg.IsInvalid() ||
+            (SrcReg.AsRegClass() != IR::RegClass::GPR && SrcReg.AsRegClass() != IR::RegClass::GPRFixed) ||
+            (DestReg.AsRegClass() != IR::RegClass::GPR && DestReg.AsRegClass() != IR::RegClass::GPRFixed)) {
+          return false;
+        }
+        const uint32_t SrcLocal = LocalForRegister(SrcReg);
+        const uint32_t DestLocal = LocalForRegister(DestReg);
+        if (SrcLocal != RSPLocal || DestLocal == RSPLocal) {
+          return false;
+        }
+        PendingFramePtrLocal = DestLocal;
+        PendingFramePtrAfterQwords = TotalQwords;
+        return true;
+      }
+      return false;
+    };
+
+    auto It = IR.at(FirstNode);
+    const auto [FirstRef, FirstOp] = *It;
+    if (!TryAppendPush(FirstRef, FirstOp)) {
+      return false;
+    }
+    ++It;
+    while (It != IR.end() && TotalQwords < 8) {
+      const auto [Node, Op] = *It;
+      if (Op->Op == IR::IROps::OP_GUESTOPCODE) {
+        const auto* Marker = IR.GetOp<IR::IROp_GuestOpcode>(Node);
+        ScanRIP = Context.GuestEntry + Marker->GuestEntryOffset;
+        ++It;
+        continue;
+      }
+      if (Op->Op == IR::IROps::OP_INVALIDATEFLAGS) {
+        ++It;
+        continue;
+      }
+      if (!TryAppendPush(Node, Op)) {
+        break;
+      }
+      ++It;
+    }
+
+    if (PushOpCount < 2 || TotalQwords < 2 || LastConsumedNode == nullptr || LastConsumedNode == FirstNode) {
+      return false;
+    }
+
+    Context.SkipStackPushUntil = LastConsumedNode;
+    auto& Function = Context.Function;
+    const uint32_t TotalBytes = TotalQwords * 8u;
+    Function.LocalGet(RSPLocal);
+    Function.I64Const(static_cast<int64_t>(TotalBytes));
+    Function.I64Sub();
+    Function.LocalTee(WasmScratchLocal2);
+    Function.LocalGet(WasmStackGuestPageLocal);
+    Function.I64Sub();
+    Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - TotalBytes));
+    Function.I64LeU();
+    Function.If();
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmStackHostDeltaLocal);
+    Function.I64Add();
+    Function.LocalSet(WasmMemFastPtrLocal);
+    for (uint32_t i = 0; i < TotalQwords; ++i) {
+      Function.LocalGet(WasmMemFastPtrLocal);
+      EmitValue(Function, IR, Values[i], Context.GuestEntry);
+      Require(Function.I64Store((TotalQwords - 1u - i) * 8u, 0), "Wasm64 batched stack push store");
+    }
+    if (FramePtrLocal.has_value()) {
+      Function.LocalGet(WasmScratchLocal2);
+      const uint32_t FrameOff = (TotalQwords - FramePtrAfterQwords) * 8u;
+      if (FrameOff != 0) {
+        Function.I64Const(static_cast<int64_t>(FrameOff));
+        Function.I64Add();
+      }
+      Function.LocalSet(*FramePtrLocal);
+    }
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalSet(RSPLocal);
+    Function.Else();
+    uint64_t LastEmittedRIP = Context.CurrentGuestRIP;
+    for (uint32_t i = 0; i < TotalQwords; ++i) {
+      if (OpRIPs[i] != LastEmittedRIP) {
+        Function.I64Const(std::bit_cast<int64_t>(OpRIPs[i]));
+        Function.LocalSet(WasmActiveGuestRIPLocal);
+        LastEmittedRIP = OpRIPs[i];
+      }
+      EmitValue(Function, IR, Values[i], Context.GuestEntry);
+      Function.LocalSet(WasmScratchLocal0);
+      Function.LocalGet(RSPLocal);
+      Function.I64Const(8);
+      Function.I64Sub();
+      Function.LocalTee(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal0);
+      EmitGuestMemoryStore(Context, IR::OpSize::i64Bit);
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalSet(RSPLocal);
+      if (FramePtrLocal.has_value() && i + 1 == FramePtrAfterQwords) {
+        Function.LocalGet(RSPLocal);
+        Function.LocalSet(*FramePtrLocal);
+      }
+    }
+    Function.End();
+    return true;
+  }
 } // namespace
 
 void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   switch (IROp->Op) {
   case IR::IROps::OP_PUSH: {
+    if (TryEmitBatchedStackPushes(*this, CodeNode)) {
+      return;
+    }
     const auto* Push = IR.GetOp<IR::IROp_Push>(CodeNode);
     const uint32_t ValueBytes = ScalarSize(Push->ValueSize);
     (void)RequireIntegerBitWidth(IROp->Size); // Push HeaderSize carries the address mode width.
@@ -1441,6 +1654,9 @@ void LoweringContext::Op_Stack(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
     return;
   }
   case IR::IROps::OP_PUSHTWO: {
+    if (TryEmitBatchedStackPushes(*this, CodeNode)) {
+      return;
+    }
     const auto* Push = IR.GetOp<IR::IROp_PushTwo>(CodeNode);
     const uint32_t ValueBytes = ScalarSize(Push->ValueSize);
     // IROp_PushTwo has no DestSize in IR.json, so IROp->Size is uninitialized;

@@ -823,30 +823,41 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
               "Wasm64 could not load FastFlags at inline syscall");
       Function.LocalSet(WasmArithmeticResultLocal);
 
+      Function.LocalGet(WasmArithmeticResultLocal);
+      Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
+      Function.I64And();
+      Function.I64Eqz();
+      Function.If();
       if (LazyMaterialize) {
-        // Materialize dirty registers only when not single-threaded without custom guest signal handler.
+        EmitMaterializeGuestRegisters(Function, DirtyRegisters);
+      }
+      // Snapshot signal-restore generation before issuing host syscall.
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load(GenOffset), "Wasm64 could not load SignalRestoreGeneration");
+      Function.LocalSet(WasmForeignGenerationLocal);
+      Function.End();
+
+      // Consumes i64 syscall result on top of stack and tail-exits to RIP + 2.
+      auto EmitFinishInlineSyscall = [&]() {
+        Function.LocalSet(WasmScratchLocal2);
         Function.LocalGet(WasmArithmeticResultLocal);
         Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
         Function.I64And();
         Function.I64Eqz();
         Function.If();
-        EmitMaterializeGuestRegisters(Function, DirtyRegisters);
-        Function.End();
-      }
-
-      // Snapshot signal-restore generation before issuing host syscall.
-      Function.LocalGet(WasmStateParameter);
-      Require(Function.I64Load(GenOffset), "Wasm64 could not load SignalRestoreGeneration");
-      Function.LocalSet(WasmForeignGenerationLocal);
-
-      // Consumes i64 syscall result on top of stack and tail-exits to RIP + 2.
-      auto EmitFinishInlineSyscall = [&]() {
-        Function.LocalSet(WasmScratchLocal2);
         Function.LocalGet(WasmStateParameter);
         Require(Function.I64Load(GenOffset), "Wasm64 could not reload SignalRestoreGeneration");
         Function.LocalGet(WasmForeignGenerationLocal);
-        Function.I64Eq();
+        Function.I64Ne();
         Function.If();
+        if (HasLocalBudget) {
+          EmitFlushLocalBudget(Function);
+        }
+        Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+        Function.Return();
+        Function.End();
+        Function.End();
+
         if (NextEntryBlockIndex.has_value()) {
           Function.LocalGet(WasmScratchLocal2);
           Function.LocalSet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_RAX);
@@ -872,12 +883,6 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
           EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
                                ConstNextRIP, GuestEntry, SelfReturnCallRelocs, HasLocalBudget);
         }
-        Function.End();
-        if (HasLocalBudget) {
-          EmitFlushLocalBudget(Function);
-        }
-        Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
-        Function.Return();
       };
 
       // Translates WasmMemFastAddrLocal (GuestAddr) with Width (either constant or WasmMemFastValLocal)

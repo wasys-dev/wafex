@@ -364,6 +364,7 @@ namespace Wasm64 {
       }
     } Span {};
     uint32_t SkipStackPopOps = 0;
+    IR::Ref SkipStackPushUntil = nullptr;
 
     void CallImport(uint32_t GlobalIndex) const {
       Function.Call(ImportTracker != nullptr ? ImportTracker->Map(GlobalIndex) : GlobalIndex);
