@@ -79,6 +79,10 @@ void SetStateForFrame(const FEXCore::Core::CpuStateFrame* Frame, const SyscallUs
 
 } // namespace
 
+extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmHasSyscallUserDispatchEnabled() noexcept {
+  return g_sud_enabled_frames.load(std::memory_order_acquire) != 0 ? 1 : 0;
+}
+
 extern "C" FEX_DEFAULT_VISIBILITY std::uint64_t FEXWasmSetSyscallUserDispatch64(
   FEXCore::Core::CpuStateFrame* Frame, std::uint64_t Mode, std::uint64_t Offset,
   std::uint64_t Length, std::uint64_t SelectorGuestAddr) {

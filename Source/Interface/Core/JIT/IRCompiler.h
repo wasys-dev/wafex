@@ -125,6 +125,7 @@ struct WasmSystemImports {
   std::optional<uint32_t> SSEFMA64;
   std::optional<uint32_t> SSEHalfConvert;
   std::optional<uint32_t> ResolveTailTarget;
+  std::optional<uint32_t> FastSyscall;
   std::optional<uint32_t> TailBlockType;
 };
 

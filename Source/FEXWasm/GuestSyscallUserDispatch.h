@@ -20,3 +20,5 @@ extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmTrySyscallUserDispatch(
 
 extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearSyscallUserDispatchForThread(
   FEXCore::Core::CpuStateFrame* Frame);
+
+extern "C" FEX_DEFAULT_VISIBILITY int FEXWasmHasSyscallUserDispatchEnabled() noexcept;

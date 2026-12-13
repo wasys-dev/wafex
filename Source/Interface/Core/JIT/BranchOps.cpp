@@ -427,13 +427,32 @@ void LoweringContext::Op_CondJump(IR::Ref CodeNode, const IR::IROp_Header* IROp)
 
 void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
   auto Reason = WasmExitReason::Syscall;
+  const bool IsDecodedSyscall =
+    IROp->Op == IR::IROps::OP_WASMSYSCALL && IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst;
   if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
-    Reason = IR.GetOp<IR::IROp_WasmSyscall>(CodeNode)->IsSyscallInst ? WasmExitReason::DecodedSyscall : WasmExitReason::DecodedInt80;
+    Reason = IsDecodedSyscall ? WasmExitReason::DecodedSyscall : WasmExitReason::DecodedInt80;
   }
   // SyscallOp emits the syscall RIP, RCX/R11 updates and all dirty guest
   // register stores before this terminator. Keep that RIP for the HLE
   // dispatcher; it advances it after handling the syscall.
   EmitMaterializeGuestRegisters(Function, DirtyRegisters);
+  if (IsDecodedSyscall && GuestAddressSize == IR::OpSize::i64Bit && SystemImports && SystemImports->FastSyscall &&
+      SystemImports->ResolveTailTarget && SystemImports->TailBlockType) {
+    constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I32Load(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at syscall");
+    Function.If();
+    Function.LocalGet(WasmStateParameter);
+    CallImport(*SystemImports->FastSyscall);
+    Function.If();
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load(offsetof(FEXCore::Core::CpuStateFrame, State.rip), 3),
+            "Wasm64 could not load guest RIP after fast syscall");
+    Function.LocalSet(WasmScratchLocal1);
+    EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx);
+    Function.End();
+    Function.End();
+  }
   Function.I64Const(static_cast<int64_t>(Reason));
   Function.Return();
   SawTerminator = true;

@@ -7,7 +7,12 @@
 #endif
 #if defined(ARCHITECTURE_wasm64)
 #include "FEXWasm/GuestAddressSpace.h"
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+#include "FEXWasm/GuestFork.h"
+#endif
 #include "FEXWasm/GuestIO.h"
+#include "FEXWasm/GuestSyscallUserDispatch.h"
+#include "FEXWasm/HostSyscall.h"
 #endif
 #include "FEXWasm/GuestMemory.h"
 #include "FEXWasm/GuestMemoryCache.h"
@@ -34,12 +39,14 @@
 
 #include <atomic>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <shared_mutex>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -91,6 +98,7 @@ namespace {
     GeneratedCodeTransport* Transport {};
 #endif
     bool ProcessIs64Bit {};
+    bool AllowFastSyscall {};
   };
 
   constinit thread_local TailDispatchState ActiveTailDispatch {};
@@ -678,6 +686,17 @@ namespace {
         Normal.Transport = Transport.get();
 #endif
         Normal.ProcessIs64Bit = CTX->Config.Is64BitMode;
+#if defined(ARCHITECTURE_wasm64)
+        Normal.AllowFastSyscall =
+          Mode == DispatchMode::Normal && !SingleStep && CTX->Config.Is64BitMode && !TraceSpin && !ProfEnabled &&
+          Frame->WasmSyscallDepth == 0 && Frame->WasmSignalHandlerDepth == 0 &&
+          Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] == 0 && FEX::HLE::FEXWasmIs64BitCodeSegment(Frame, true) &&
+          CTX->SyscallHandler && !CTX->SyscallHandler->HasWasmSeccompFilter(Frame)
+#if defined(FEX_WASM_SHARED_GUEST_VFORK) && FEX_WASM_SHARED_GUEST_VFORK
+          && !FEX::HLE::IsWasmBorrowedForkFrame(Frame)
+#endif
+          ;
+#endif
         TailDispatchScope Scope {Mode == DispatchMode::Normal ? Normal : TailDispatchState {}};
 #if defined(ARCHITECTURE_wasm64)
         WasmGuestMemoryJitReadScope JitReadScope;
@@ -1161,6 +1180,145 @@ namespace {
     uint64_t OriginalRSP;
   };
 } // namespace
+
+#if defined(ARCHITECTURE_wasm64)
+extern "C" long FEXWasmRawLinuxSyscallV2(long Number, long Arg0, long Arg1, long Arg2, long Arg3, long Arg4, long Arg5)
+  __attribute__((import_module("linux"), import_name("syscall_v2")));
+#endif
+
+extern "C" FEX_DEFAULT_VISIBILITY int32_t FEXWasmFastSyscall(Core::CpuStateFrame* Frame) {
+#if !defined(ARCHITECTURE_wasm64)
+  (void)Frame;
+  return 0;
+#else
+  if (__builtin_expect(!Frame || Frame != ActiveTailDispatch.Frame || !ActiveTailDispatch.AllowFastSyscall ||
+                       FEXWasmHasSyscallUserDispatchEnabled() != 0 ||
+                       static_cast<uint64_t>(Frame->State.cs_idx) != Frame->Pointers.DispatcherLoopTopFillSRA, 0)) {
+    return 0;
+  }
+
+  const uint64_t SyscallNum = Frame->State.gregs[FEXCore::X86State::REG_RAX];
+  const uint64_t SignalRestoreGeneration = Frame->WasmSignalRestoreGeneration;
+  uint64_t Result = 0;
+
+  auto InvokeHost = [](long Number, long A0 = 0, long A1 = 0, long A2 = 0) noexcept -> uint64_t {
+    return static_cast<uint64_t>(FEXWasmRawLinuxSyscallV2(Number, A0, A1, A2, 0L, 0L, 0L));
+  };
+
+  auto TranslateFastGuest = [&](uint64_t GuestAddr, uint32_t Width, uint32_t RequiredPerm) noexcept -> void* {
+    if (Frame->WasmAddressSpace == nullptr || !Frame->WasmAddressSpace->PermissionsEnabledFast()) {
+      return nullptr;
+    }
+    auto* PageCache = FEXWasmGetThreadGuestMemoryPageCache();
+    if (__builtin_expect(!PageCache, 0)) {
+      return nullptr;
+    }
+    if (__builtin_expect(GlobalGuestMemoryRWLock.WriterState.load(std::memory_order_acquire) != 0, 0)) {
+      return nullptr;
+    }
+    const uint64_t Seq = GlobalGuestMemorySeq.load(std::memory_order_acquire);
+    if (__builtin_expect((Seq & 1ULL) != 0, 0)) {
+      return nullptr;
+    }
+    const uint64_t Identity = Frame->WasmAddressSpace->GetIdentity();
+    const uint64_t HostAddr = PageCache->Lookup(GuestAddr, Width, RequiredPerm, Identity, Seq);
+    if (__builtin_expect(HostAddr != 0 && HostAddr <= UINTPTR_MAX, 1)) {
+      return reinterpret_cast<void*>(static_cast<uintptr_t>(HostAddr));
+    }
+    if (GuestAddr < WasmMemoryPageSize || Width == 0) {
+      return nullptr;
+    }
+    const uint64_t PageOffset = GuestAddr & WasmMemoryPageMask;
+    if ((PageOffset + Width) > WasmMemoryPageSize) {
+      return nullptr;
+    }
+    if (RequiredPerm == WasmGuestAddressSpace::Write &&
+        ActiveTrackedDirtyRangeCount.load(std::memory_order_relaxed) != 0) {
+      return nullptr;
+    }
+    const uint64_t GuestPage = GuestAddr - PageOffset;
+    WasmGuestMemoryReadGuard ReadGuard;
+    const auto Info = Frame->WasmAddressSpace->TryGetFastPathPageLocked(GuestPage, ReadGuard);
+    if (!Info || (Info->Perms & RequiredPerm) != RequiredPerm || Info->HostPage == 0 ||
+        Info->HostPage > UINTPTR_MAX - WasmMemoryPageSize) {
+      return nullptr;
+    }
+    const uint64_t LinearBytes = static_cast<uint64_t>(__builtin_wasm_memory_size(0)) << 16;
+    if (Info->HostPage > LinearBytes || WasmMemoryPageSize > LinearBytes - Info->HostPage) {
+      return nullptr;
+    }
+    PageCache->Insert(GuestPage, Info->HostPage, Info->Perms, Identity, Seq, RequiredPerm);
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(Info->HostPage + PageOffset));
+  };
+
+  switch (SyscallNum) {
+  case 110: // getppid
+    Result = InvokeHost(SYS_getppid);
+    break;
+  case 39: // getpid
+    Result = InvokeHost(SYS_getpid);
+    break;
+  case 186: // gettid
+    Result = InvokeHost(SYS_gettid);
+    break;
+  case 24: // sched_yield
+    Result = InvokeHost(SYS_sched_yield);
+    break;
+  case 228: { // clock_gettime
+    const clockid_t Clock = static_cast<clockid_t>(static_cast<int32_t>(Frame->State.gregs[FEXCore::X86State::REG_RDI]));
+    if (Clock != CLOCK_MONOTONIC && Clock != CLOCK_REALTIME && Clock != CLOCK_BOOTTIME &&
+        Clock != CLOCK_MONOTONIC_COARSE && Clock != CLOCK_REALTIME_COARSE) {
+      return 0;
+    }
+    const uint64_t GuestOut = Frame->State.gregs[FEXCore::X86State::REG_RSI];
+    void* HostOut = TranslateFastGuest(GuestOut, 16, WasmGuestAddressSpace::Write);
+    if (!HostOut) {
+      return 0;
+    }
+    Result = InvokeHost(SYS_clock_gettime, static_cast<long>(Clock), reinterpret_cast<long>(HostOut));
+    break;
+  }
+  case 0: // read
+  case 1: { // write
+    if (GlobalWasmActiveThreadCount.load(std::memory_order_relaxed) > 1) {
+      return 0;
+    }
+    const int FD = static_cast<int>(static_cast<int32_t>(Frame->State.gregs[FEXCore::X86State::REG_RDI]));
+    if (FD < 0) {
+      return 0;
+    }
+    const uint32_t Mode = FEXWasmGetFastNonRegularFdMode(Frame, FD);
+    if (!S_ISCHR(Mode) && !S_ISFIFO(Mode)) {
+      return 0;
+    }
+    const uint64_t Count = Frame->State.gregs[FEXCore::X86State::REG_RDX];
+    if (Count == 0 || Count > WasmMemoryPageSize) {
+      return 0;
+    }
+    const uint64_t GuestBuf = Frame->State.gregs[FEXCore::X86State::REG_RSI];
+    const uint32_t Perm = (SyscallNum == 0) ? WasmGuestAddressSpace::Write : WasmGuestAddressSpace::Read;
+    void* HostBuf = TranslateFastGuest(GuestBuf, static_cast<uint32_t>(Count), Perm);
+    if (!HostBuf) {
+      return 0;
+    }
+    Result = InvokeHost(SyscallNum == 0 ? SYS_read : SYS_write, static_cast<long>(FD),
+                        reinterpret_cast<long>(HostBuf), static_cast<long>(Count));
+    if (__builtin_expect(Result == static_cast<uint64_t>(-EBADF), 0)) {
+      FEXWasmInvalidateFdModeCache(FD);
+    }
+    break;
+  }
+  default:
+    return 0;
+  }
+
+  if (__builtin_expect(Frame->WasmSignalRestoreGeneration == SignalRestoreGeneration, 1)) {
+    Frame->State.gregs[FEXCore::X86State::REG_RAX] = Result;
+    Frame->State.rip += 2;
+  }
+  return 1;
+#endif
+}
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmResolveTailTarget(Core::CpuStateFrame* Frame) {
   if (__builtin_expect(FEXWasmFrameProfileEnabled(), 0)) {

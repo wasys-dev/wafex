@@ -159,15 +159,20 @@ int DuplicateHostFD(int FD) noexcept {
 constexpr std::size_t kNonRegularFdModeCacheSize = 1024;
 std::array<std::atomic<uint32_t>, kNonRegularFdModeCacheSize> CachedNonRegularFdModes {};
 
-uint32_t TryGetCachedNonRegularFdMode(int FD) noexcept {
+uint32_t TryGetCachedFdMode(int FD) noexcept {
   if (FD < 0 || static_cast<std::size_t>(FD) >= kNonRegularFdModeCacheSize) {
     return 0;
   }
   return CachedNonRegularFdModes[static_cast<std::size_t>(FD)].load(std::memory_order_acquire);
 }
 
-void RecordNonRegularFdMode(int FD, mode_t Mode) noexcept {
-  if (FD < 0 || static_cast<std::size_t>(FD) >= kNonRegularFdModeCacheSize || Mode == 0 || S_ISREG(Mode)) {
+uint32_t TryGetCachedNonRegularFdMode(int FD) noexcept {
+  const uint32_t Mode = TryGetCachedFdMode(FD);
+  return (Mode != 0 && !S_ISREG(Mode)) ? Mode : 0;
+}
+
+void RecordFdMode(int FD, mode_t Mode) noexcept {
+  if (FD < 0 || static_cast<std::size_t>(FD) >= kNonRegularFdModeCacheSize || Mode == 0) {
     return;
   }
   CachedNonRegularFdModes[static_cast<std::size_t>(FD)].store(static_cast<uint32_t>(Mode), std::memory_order_release);
@@ -668,7 +673,7 @@ uint64_t GuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t A
       HasKnownDirectIO = true;
       KnownDirectIO = DuplicatedDirectIO;
     } else if (NonRegularMode != 0) {
-      RecordNonRegularFdMode(Descriptor, NonRegularMode);
+      RecordFdMode(Descriptor, NonRegularMode);
       if (!FEX::HLE::ShouldProbeDirectIOForMode(NonRegularMode)) {
         HasKnownDirectIO = true;
         KnownDirectIO = false;
@@ -899,30 +904,35 @@ extern "C" FEX_DEFAULT_VISIBILITY void FEXWasmClearFdModeCache() noexcept {
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
   const int Descriptor = HostFD(FD);
-  const uint32_t CachedMode = TryGetCachedNonRegularFdMode(Descriptor);
+  const uint32_t RawMode = TryGetCachedFdMode(Descriptor);
+  const uint32_t CachedMode = (RawMode != 0 && !S_ISREG(RawMode)) ? RawMode : 0;
   FEX::HLE::GuestReadFileClassification Classification {};
   const uint64_t Res = GuestRead(
     Frame, FD, Buffer, Count,
     [](int HostFDValue, void* HostBuffer, std::size_t Amount) { return ::read(HostFDValue, HostBuffer, Amount); },
     CachedMode == 0, CachedMode == 0 ? &Classification : nullptr);
-  if (Res == ErrorResult(EBADF) && CachedMode != 0) {
+  if (Res == ErrorResult(EBADF) && RawMode != 0) {
     FEXWasmInvalidateFdModeCache(Descriptor);
   }
-  if (CachedMode == 0 && Classification.HasMode && !S_ISREG(Classification.Mode)) {
-    RecordNonRegularFdMode(Descriptor, Classification.Mode);
+  uint32_t KnownMode = RawMode;
+  if (KnownMode == 0 && Classification.HasMode) {
+    RecordFdMode(Descriptor, Classification.Mode);
+    KnownMode = static_cast<uint32_t>(Classification.Mode);
+  } else if (KnownMode == 0 && static_cast<int64_t>(Res) >= 0) {
+    struct stat St {};
+    if (::fstat(Descriptor, &St) == 0) {
+      RecordFdMode(Descriptor, St.st_mode);
+      KnownMode = static_cast<uint32_t>(St.st_mode);
+    }
   }
   if (static_cast<int64_t>(Res) >= 0 && Count != 0 && MayHaveSharedFileMappings(Frame)) {
     bool IsIpcFD = false;
-    if (CachedMode != 0) {
-      IsIpcFD = FEX::HLE::IsGuestIpcMode(static_cast<mode_t>(CachedMode));
-    } else if (Classification.HasMode) {
-      IsIpcFD = FEX::HLE::IsGuestIpcMode(Classification.Mode);
+    if (KnownMode != 0) {
+      IsIpcFD = FEX::HLE::IsGuestIpcMode(static_cast<mode_t>(KnownMode));
     } else {
       struct stat St {};
       if (::fstat(Descriptor, &St) == 0) {
-        if (!S_ISREG(St.st_mode)) {
-          RecordNonRegularFdMode(Descriptor, St.st_mode);
-        }
+        RecordFdMode(Descriptor, St.st_mode);
         IsIpcFD = FEX::HLE::IsGuestIpcMode(St.st_mode);
       }
     }
@@ -935,7 +945,8 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestRead(FEXCore::Core::CpuSt
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer, uint64_t Count) {
   const int Descriptor = HostFD(FD);
-  const uint32_t CachedMode = TryGetCachedNonRegularFdMode(Descriptor);
+  const uint32_t RawMode = TryGetCachedFdMode(Descriptor);
+  const uint32_t CachedMode = (RawMode != 0 && !S_ISREG(RawMode)) ? RawMode : 0;
   struct stat St {};
   bool HavePreStatus = false;
   if (CachedMode != 0) {
@@ -946,9 +957,7 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuS
     }
   } else if (Count != 0 && NeedsSharedWriteSyncForIpcSend(Frame) && ::fstat(Descriptor, &St) == 0) {
     HavePreStatus = true;
-    if (!S_ISREG(St.st_mode)) {
-      RecordNonRegularFdMode(Descriptor, St.st_mode);
-    }
+    RecordFdMode(Descriptor, St.st_mode);
     if (FEX::HLE::IsGuestIpcMode(St.st_mode)) {
       FEXWasmSyncSharedMappingsForIpcSend(Frame);
     }
@@ -957,10 +966,19 @@ extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestWrite(FEXCore::Core::CpuS
     Frame, FD, Buffer, Count,
     [](int HostFDValue, const void* HostBuffer, std::size_t Amount) { return ::write(HostFDValue, HostBuffer, Amount); },
     HavePreStatus ? &St : nullptr);
-  if (Res == ErrorResult(EBADF) && CachedMode != 0) {
+  if (Res == ErrorResult(EBADF) && RawMode != 0) {
     FEXWasmInvalidateFdModeCache(Descriptor);
+  } else if (RawMode == 0 && !HavePreStatus && static_cast<int64_t>(Res) >= 0 && ::fstat(Descriptor, &St) == 0) {
+    RecordFdMode(Descriptor, St.st_mode);
   }
   return Res;
+}
+
+extern "C" FEX_DEFAULT_VISIBILITY uint32_t FEXWasmGetFastNonRegularFdMode(FEXCore::Core::CpuStateFrame* Frame, int FD) noexcept {
+  if (MayHaveSharedFileMappings(Frame)) {
+    return 0;
+  }
+  return TryGetCachedNonRegularFdMode(FD);
 }
 
 extern "C" FEX_DEFAULT_VISIBILITY uint64_t FEXWasmGuestPread(FEXCore::Core::CpuStateFrame* Frame, uint64_t FD, uint64_t Buffer,
