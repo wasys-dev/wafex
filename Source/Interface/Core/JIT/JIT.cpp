@@ -89,6 +89,9 @@ CPUBackend::CompiledCode Wasm64JITCore::CompileCode(uint64_t Entry, uint64_t Siz
     .Read = [](void* Ud, uint64_t Addr, void* Dst, size_t Len) noexcept {
       return FEXWasmReadGuestReadOnlyData(static_cast<FEXCore::Core::InternalThreadState*>(Ud), Addr, Dst, Len);
     },
+    .TranslatePage = [](void* Ud, uint64_t GuestPage, uint64_t* HostPageOut) noexcept {
+      return FEXWasmTranslateGuestReadOnlyPage(static_cast<FEXCore::Core::InternalThreadState*>(Ud), GuestPage, HostPageOut);
+    },
     .UserData = ThreadState,
   };
   Wasm64IRCompileResult Compilation =

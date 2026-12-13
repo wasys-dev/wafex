@@ -59,6 +59,7 @@ struct WasmCompiledInternalHelper {
 
 struct WasmReadOnlyMemoryReader {
   bool (*Read)(void* UserData, uint64_t GuestAddress, void* HostDestination, size_t Length) noexcept = nullptr;
+  bool (*TranslatePage)(void* UserData, uint64_t GuestPage, uint64_t* HostPageOut) noexcept = nullptr;
   void* UserData = nullptr;
 };
 
@@ -336,9 +337,16 @@ namespace Wasm64 {
     std::optional<uint64_t> LastConstantRIP {};
     std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownGPRConstants {};
     std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixedGPRConstants {};
+    WasmReadOnlyMemoryReader ReadOnlyMemory {};
+    fextl::vector<uint64_t>* ExtraCodePages = nullptr;
+    std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownReadOnlyBasePage {};
+    std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixedReadOnlyBasePage {};
     bool TryResolveConstantValue(IR::OrderedNodeWrapper Value, uint64_t& Out) const;
     void SetKnownGPRConstant(IR::PhysicalRegister Reg, std::optional<uint64_t> Value);
     void ClearKnownGPRConstants();
+    std::optional<uint64_t> TryResolveReadOnlyBasePage(IR::OrderedNodeWrapper Value) const;
+    void SetKnownReadOnlyBasePage(IR::PhysicalRegister Reg, std::optional<uint64_t> Page);
+    void ClearKnownReadOnlyBasePages();
     struct EntryPointTarget {
       uint64_t GuestRIP;
       uint32_t BlockIndex;

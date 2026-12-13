@@ -226,4 +226,43 @@ bool FEXWasmReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, ui
   std::memcpy(HostDestination, reinterpret_cast<const void*>(static_cast<uintptr_t>(GuestAddress)), Length);
   return true;
 }
+
+bool FEXWasmTranslateGuestReadOnlyPage(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestPage,
+                                       uint64_t* HostPageOut) noexcept {
+  constexpr uint64_t GuestPageSize = uint64_t {1} << GuestPageShift;
+  if (Thread == nullptr || Thread->CurrentFrame == nullptr || HostPageOut == nullptr ||
+      GuestPage == 0 || (GuestPage & (GuestPageSize - 1)) != 0) {
+    return false;
+  }
+
+  FEXCore::CPU::WasmGuestMemoryReadGuard Guard;
+  auto* Frame = Thread->CurrentFrame;
+  auto* AddressSpace = Frame->WasmAddressSpace;
+  if (AddressSpace == nullptr || !AddressSpace->PermissionsEnabledLocked(Guard)) {
+    return false;
+  }
+
+  const auto ReadAccess = AddressSpace->CheckLocked(GuestPage, GuestPageSize, WasmGuestAddressSpace::Read, Guard);
+  if (ReadAccess.Kind != WasmGuestAddressSpace::CheckKind::None) {
+    return false;
+  }
+  const auto WriteAccess = AddressSpace->CheckLocked(GuestPage, GuestPageSize, WasmGuestAddressSpace::Write, Guard);
+  if (WriteAccess.Kind != WasmGuestAddressSpace::CheckKind::Protection) {
+    return false;
+  }
+
+  const auto Translation = AddressSpace->TranslateLocked(GuestPage, GuestPageSize, WasmGuestAddressSpace::Read, Guard);
+  if (Translation.Kind != WasmGuestAddressSpace::CheckKind::None || Translation.Length != GuestPageSize) {
+    return false;
+  }
+
+  const uint64_t PageCount = static_cast<uint64_t>(__builtin_wasm_memory_size(0));
+  uint64_t InvalidOffset {};
+  if (!IsInLinearMemory(Translation.HostAddress, GuestPageSize, PageCount, InvalidOffset)) {
+    return false;
+  }
+
+  *HostPageOut = Translation.HostAddress;
+  return true;
+}
 } // namespace FEXCore::CPU

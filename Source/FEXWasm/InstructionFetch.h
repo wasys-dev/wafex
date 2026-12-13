@@ -14,4 +14,7 @@ bool FEXWasmReadGuestInstructionBytes(FEXCore::Core::InternalThreadState* Thread
 
 bool FEXWasmReadGuestReadOnlyData(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestAddress, void* HostDestination,
                                   size_t Length) noexcept;
+
+bool FEXWasmTranslateGuestReadOnlyPage(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestPage,
+                                       uint64_t* HostPageOut) noexcept;
 } // namespace FEXCore::CPU

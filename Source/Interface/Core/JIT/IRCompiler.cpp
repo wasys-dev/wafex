@@ -108,14 +108,51 @@ bool LoweringContext::TryResolveConstantValue(IR::OrderedNodeWrapper Value, uint
 void LoweringContext::SetKnownGPRConstant(IR::PhysicalRegister Reg, std::optional<uint64_t> Value) {
   if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
     KnownGPRConstants[Reg.Reg] = Value;
+    KnownReadOnlyBasePage[Reg.Reg].reset();
   } else if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
     KnownFixedGPRConstants[Reg.Reg] = Value;
+    KnownFixedReadOnlyBasePage[Reg.Reg].reset();
   }
 }
 
 void LoweringContext::ClearKnownGPRConstants() {
   KnownGPRConstants.fill(std::nullopt);
   KnownFixedGPRConstants.fill(std::nullopt);
+  ClearKnownReadOnlyBasePages();
+}
+
+std::optional<uint64_t> LoweringContext::TryResolveReadOnlyBasePage(IR::OrderedNodeWrapper Value) const {
+  uint64_t Val = 0;
+  if (TryResolveConstantValue(Value, Val)) {
+    if (Val >= 0x10000ULL) {
+      return Val & ~uint64_t {WasmMemoryPageMask};
+    }
+    return std::nullopt;
+  }
+  if (Value.IsInvalid()) {
+    return std::nullopt;
+  }
+  const IR::PhysicalRegister Reg = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+  if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
+    return KnownReadOnlyBasePage[Reg.Reg];
+  }
+  if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
+    return KnownFixedReadOnlyBasePage[Reg.Reg];
+  }
+  return std::nullopt;
+}
+
+void LoweringContext::SetKnownReadOnlyBasePage(IR::PhysicalRegister Reg, std::optional<uint64_t> Page) {
+  if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
+    KnownReadOnlyBasePage[Reg.Reg] = Page;
+  } else if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
+    KnownFixedReadOnlyBasePage[Reg.Reg] = Page;
+  }
+}
+
+void LoweringContext::ClearKnownReadOnlyBasePages() {
+  KnownReadOnlyBasePage.fill(std::nullopt);
+  KnownFixedReadOnlyBasePage.fill(std::nullopt);
 }
 
 bool TryEmitSharedColdExit(LoweringContext& Context, WasmExitReason Reason) {
@@ -5114,6 +5151,8 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.ExternalExitFunctionCount = ExternalExitFunctionCount;
     Context.ImportTracker = &ImportTracker;
     Context.FastMem = &FastMem;
+    Context.ReadOnlyMemory = ReadOnlyMemory;
+    Context.ExtraCodePages = &ExtraCodePages;
     Context.EntryPointTargets = &EntryPointTargets;
     Context.ReturnTargets = &BlockReturnTargets[BlockIndex];
     Context.CheckTF = CheckTF;
@@ -6286,19 +6325,38 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         }
         case IR::IROps::OP_STOREREGISTER: {
           uint64_t Val = 0;
-          if (Context.TryResolveConstantValue(IR.GetOp<IR::IROp_StoreRegister>(CodeNode)->Value, Val)) {
+          const auto ValueWrapper = IR.GetOp<IR::IROp_StoreRegister>(CodeNode)->Value;
+          if (Context.TryResolveConstantValue(ValueWrapper, Val)) {
             Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), Val & BitMask());
           } else {
+            const auto BasePage = Context.TryResolveReadOnlyBasePage(ValueWrapper);
             Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), std::nullopt);
+            Context.SetKnownReadOnlyBasePage(IR::PhysicalRegister(CodeNode), BasePage);
           }
           break;
         }
         case IR::IROps::OP_COPY: {
           uint64_t Val = 0;
-          if (Context.TryResolveConstantValue(IR.GetOp<IR::IROp_Copy>(CodeNode)->Source, Val)) {
+          const auto SourceWrapper = IR.GetOp<IR::IROp_Copy>(CodeNode)->Source;
+          if (Context.TryResolveConstantValue(SourceWrapper, Val)) {
             Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), Val & BitMask());
           } else {
+            const auto BasePage = Context.TryResolveReadOnlyBasePage(SourceWrapper);
             Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), std::nullopt);
+            Context.SetKnownReadOnlyBasePage(IR::PhysicalRegister(CodeNode), BasePage);
+          }
+          break;
+        }
+        case IR::IROps::OP_ADDSHIFT: {
+          const auto* AS = IR.GetOp<IR::IROp_AddShift>(CodeNode);
+          std::optional<uint64_t> BasePage;
+          if (IROp->Size == IR::OpSize::i64Bit && AS->Shift == IR::ShiftType::LSL) {
+            BasePage = Context.TryResolveReadOnlyBasePage(AS->Src1);
+          }
+          const IR::PhysicalRegister Dst(CodeNode);
+          Context.SetKnownGPRConstant(Dst, std::nullopt);
+          if (BasePage) {
+            Context.SetKnownReadOnlyBasePage(Dst, BasePage);
           }
           break;
         }
@@ -6309,6 +6367,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
             const uint32_t RegOff = offsetof(FEXCore::Core::CPUState, gregs[0]) + i * sizeof(uint64_t);
             if (Store->Offset < RegOff + sizeof(uint64_t) && Store->Offset + Bytes > RegOff) {
               Context.KnownFixedGPRConstants[i].reset();
+              Context.KnownFixedReadOnlyBasePage[i].reset();
             }
           }
           break;

@@ -1028,6 +1028,47 @@ void LoweringContext::Op_LoadMem(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
         return;
       }
     }
+    if (ReadOnlyMemory.TranslatePage != nullptr && ExtraCodePages != nullptr &&
+        !CheckTF && GuestAddressSize == IR::OpSize::i64Bit) {
+      if (const auto GuestPageOpt = TryResolveReadOnlyBasePage(Addr)) {
+        uint64_t HostPage = 0;
+        if (ReadOnlyMemory.TranslatePage(ReadOnlyMemory.UserData, *GuestPageOpt, &HostPage)) {
+          if (std::find(ExtraCodePages->begin(), ExtraCodePages->end(), *GuestPageOpt) == ExtraCodePages->end()) {
+            ExtraCodePages->push_back(*GuestPageOpt);
+          }
+          const uint32_t AccessBytes = ScalarSize(IROp->Size);
+          Function.LocalTee(WasmMemFastAddrLocal);
+          Function.I64Const(std::bit_cast<int64_t>(*GuestPageOpt));
+          Function.I64Sub();
+          Function.LocalTee(WasmMemFastPtrLocal);
+          Function.I64Const(static_cast<int64_t>(WasmMemoryPageSize - AccessBytes));
+          Function.I64LeU();
+          Function.If();
+          Function.LocalGet(WasmMemFastPtrLocal);
+          switch (AccessBytes) {
+          case 1: Require(Function.I64Load8U(HostPage, 0), "Wasm64 ro-page load8"); break;
+          case 2: Require(Function.I64Load16U(HostPage, 0), "Wasm64 ro-page load16"); break;
+          case 4: Require(Function.I64Load32U(HostPage, 0), "Wasm64 ro-page load32"); break;
+          case 8: Require(Function.I64Load(HostPage, 0), "Wasm64 ro-page load64"); break;
+          }
+          if (Destination) {
+            Function.LocalSet(*Destination);
+          } else {
+            Function.Drop();
+          }
+          Function.Else();
+          Function.LocalGet(WasmMemFastAddrLocal);
+          EmitGuestMemoryLoad(*this, IROp->Size);
+          if (Destination) {
+            Function.LocalSet(*Destination);
+          } else {
+            Function.Drop();
+          }
+          Function.End();
+          return;
+        }
+      }
+    }
     if (HasMruPageCache && FastMem && GuestAddressSize == IR::OpSize::i64Bit) {
       bool PreferWriteMru = false;
       if (!Addr.IsInvalid()) {
