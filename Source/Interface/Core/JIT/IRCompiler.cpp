@@ -2772,6 +2772,8 @@ struct DeferredCondJumpTail {
   IR::OrderedNodeWrapper Cmp1 {};
   IR::OrderedNodeWrapper Cmp2 {};
   IR::CondClass EffectiveCond {};
+  bool ReplayOnTrue {false};
+  bool ReplayOnFalse {false};
   fextl::vector<size_t> SkipIndices;
   fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> ReplayNodes;
 
@@ -5494,16 +5496,25 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       DeferredTail = MatchDeferredSelfLoopTail(IR, Block.Node, Block.SelfLoopBranch);
     }
     std::optional<DeferredCondJumpTail> DeferredCondTail;
-    if (!DeferredTail && !SelfLoopBranch && HasLocalBudget && !HasInlineableSyscall &&
-        EntryPointTargets.size() <= 4 && !FlagsLiveIn.empty()) {
+    if (!DeferredTail && !SelfLoopBranch && HasLocalBudget &&
+        EntryPointTargets.size() <= 96 && !FlagsLiveIn.empty()) {
       for (auto [Node, Header] : IR.GetCode(Block.Node)) {
         if (Header->Op == IR::IROps::OP_CONDJUMP) {
           const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Node);
           const auto TIt = BlockIndexByNode.find(Jump->TrueBlock.ID().Value);
           const auto FIt = BlockIndexByNode.find(Jump->FalseBlock.ID().Value);
-          if (TIt != BlockIndexByNode.end() && FIt != BlockIndexByNode.end() &&
-              FlagsLiveIn[TIt->second] == 0 && FlagsLiveIn[FIt->second] == 0) {
-            DeferredCondTail = MatchDeferredCondJumpTail(IR, Block.Node);
+          if (TIt != BlockIndexByNode.end() && FIt != BlockIndexByNode.end()) {
+            const uint8_t TLive = FlagsLiveIn[TIt->second];
+            const uint8_t FLive = FlagsLiveIn[FIt->second];
+            const bool BothDead = !HasInlineableSyscall && EntryPointTargets.size() <= 4 && TLive == 0 && FLive == 0;
+            const bool OneSided = (TLive == 0) != (FLive == 0);
+            if (BothDead || OneSided) {
+              DeferredCondTail = MatchDeferredCondJumpTail(IR, Block.Node);
+              if (DeferredCondTail) {
+                DeferredCondTail->ReplayOnTrue = (TLive != 0);
+                DeferredCondTail->ReplayOnFalse = (FLive != 0);
+              }
+            }
           }
           break;
         }
@@ -5955,23 +5966,20 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         continue;
       }
       if (DeferredCondTail && CurOpIndex == DeferredCondTail->TriggerIdx) {
-        Function.LocalGet(WasmBudgetLocal);
-        Function.I64Const(4);
-        Function.I64LeU();
-        Function.If();
-        for (const auto& [ReplayNode, ReplayOp] : DeferredCondTail->ReplayNodes) {
-          switch (ReplayOp->Op) {
-          case IR::IROps::OP_XOR: Context.Op_Bitwise(ReplayNode, ReplayOp); break;
-          case IR::IROps::OP_NOT: Context.Op_Not(ReplayNode, ReplayOp); break;
-          case IR::IROps::OP_STOREAF:
-          case IR::IROps::OP_STOREPF: Context.Op_StoreFlag(ReplayNode, ReplayOp); break;
-          case IR::IROps::OP_SUBWITHFLAGS:
-          case IR::IROps::OP_SUBNZCV: Context.Op_AddSubFlags(ReplayNode, ReplayOp); break;
-          case IR::IROps::OP_CARRYINVERT: Context.Op_CarryArithmetic(ReplayNode, ReplayOp); break;
-          default: Require(false, "Wasm64 unexpected deferred condjump replay op {}", IR::GetName(ReplayOp->Op));
+        auto EmitReplayLoop = [&]() {
+          for (const auto& [ReplayNode, ReplayOp] : DeferredCondTail->ReplayNodes) {
+            switch (ReplayOp->Op) {
+            case IR::IROps::OP_XOR: Context.Op_Bitwise(ReplayNode, ReplayOp); break;
+            case IR::IROps::OP_NOT: Context.Op_Not(ReplayNode, ReplayOp); break;
+            case IR::IROps::OP_STOREAF:
+            case IR::IROps::OP_STOREPF: Context.Op_StoreFlag(ReplayNode, ReplayOp); break;
+            case IR::IROps::OP_SUBWITHFLAGS:
+            case IR::IROps::OP_SUBNZCV: Context.Op_AddSubFlags(ReplayNode, ReplayOp); break;
+            case IR::IROps::OP_CARRYINVERT: Context.Op_CarryArithmetic(ReplayNode, ReplayOp); break;
+            default: Require(false, "Wasm64 unexpected deferred condjump replay op {}", IR::GetName(ReplayOp->Op));
+            }
           }
-        }
-        Function.End();
+        };
 
         IR::IROp_CondJump Synthetic = *IR.GetOp<IR::IROp_CondJump>(DeferredCondTail->CondJumpNode);
         Synthetic.FromNZCV = false;
@@ -5979,9 +5987,36 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         Synthetic.Cmp1 = DeferredCondTail->Cmp1;
         Synthetic.Cmp2 = DeferredCondTail->Cmp2;
         Synthetic.Cond = DeferredCondTail->EffectiveCond;
-        EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry);
-        Function.I64ExtendI32U();
-        Function.LocalSet(WasmMemoryResultLocal);
+
+        if (!DeferredCondTail->ReplayOnTrue && !DeferredCondTail->ReplayOnFalse) {
+          Function.LocalGet(WasmBudgetLocal);
+          Function.I64Const(4);
+          Function.I64LeU();
+          Function.If();
+          EmitReplayLoop();
+          Function.End();
+
+          EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry);
+          Function.I64ExtendI32U();
+          Function.LocalSet(WasmMemoryResultLocal);
+        } else {
+          EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry);
+          Function.I64ExtendI32U();
+          Function.LocalSet(WasmMemoryResultLocal);
+
+          Function.LocalGet(WasmBudgetLocal);
+          Function.I64Const(4);
+          Function.I64LeU();
+          Function.LocalGet(WasmMemoryResultLocal);
+          Function.I32WrapI64();
+          if (DeferredCondTail->ReplayOnFalse) {
+            Function.I32Eqz();
+          }
+          Function.I32Or();
+          Function.If();
+          EmitReplayLoop();
+          Function.End();
+        }
         continue;
       }
       if (DeferredCondTail && DeferredCondTail->ShouldSkip(CurOpIndex)) {
