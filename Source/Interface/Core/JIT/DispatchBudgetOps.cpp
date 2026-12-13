@@ -17,7 +17,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
     Function.If();
     if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
       if (Context.HasDeferredSyscallR11) {
-        EmitFlushDeferredSyscallR11(Function);
+        EmitFlushDeferredSyscallR11(Function, Context.FastMem);
       }
       EmitFlushLocalBudget(Function);
       EmitMaterializeGuestRegisters(Function, Context.DirtyRegisters);
@@ -46,7 +46,7 @@ void EmitDispatchBudgetCheck(LoweringContext& Context, uint64_t GuestRIP) {
   // be fully materialized before returning to the dispatcher.
   if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
     if (Context.HasDeferredSyscallR11) {
-      EmitFlushDeferredSyscallR11(Function);
+      EmitFlushDeferredSyscallR11(Function, Context.FastMem);
     }
     EmitMaterializeGuestRegisters(Function, Context.DirtyRegisters);
     Function.LocalGet(WasmStateParameter);

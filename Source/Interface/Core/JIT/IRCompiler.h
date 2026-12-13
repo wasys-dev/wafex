@@ -49,6 +49,7 @@ enum class WasmFastMemKind : uint8_t {
   F80Div,
   F80Cmp,
   X87BinaryStack,
+  FlushDeferredR11,
   Count,
 };
 
@@ -250,8 +251,9 @@ namespace Wasm64 {
   void EmitFinishPureForeignCall(CodeEmitter::FunctionEmitter& Function);
   void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
+  struct WasmFastMemTracker;
   void EmitFlushLocalBudget(CodeEmitter::FunctionEmitter& Function);
-  void EmitFlushDeferredSyscallR11(CodeEmitter::FunctionEmitter& Function);
+  void EmitFlushDeferredSyscallR11(CodeEmitter::FunctionEmitter& Function, WasmFastMemTracker* FastMem = nullptr);
   bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out);
   bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out);
   void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
@@ -259,7 +261,8 @@ namespace Wasm64 {
                             bool CheckCsIdx = true, bool Is64BitGuest = false,
                             std::optional<uint64_t> ConstNewRIP = std::nullopt, uint64_t GuestEntry = 0,
                             fextl::vector<size_t>* SelfReturnCallRelocs = nullptr,
-                            bool HasLocalBudget = false, bool HasDeferredSyscallR11 = false);
+                            bool HasLocalBudget = false, bool HasDeferredSyscallR11 = false,
+                            WasmFastMemTracker* FastMem = nullptr);
 
   using BlockIndexMap = fextl::unordered_map<uint32_t, uint32_t>;
   using SpillLocalMap = fextl::unordered_map<uint64_t, uint32_t>;

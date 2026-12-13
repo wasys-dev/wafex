@@ -1671,7 +1671,80 @@ WasmCompiledInternalHelper BuildFastX87Helper(WasmFastMemKind Kind, uint32_t Fal
   return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
 }
 
+WasmCompiledInternalHelper BuildFlushDeferredR11Helper() {
+  CodeEmitter::FunctionType Type;
+  Type.Params = {CodeEmitter::ValType::I64, CodeEmitter::ValType::I64, CodeEmitter::ValType::I64};
+  Type.Results = {CodeEmitter::ValType::I64};
+
+  CodeEmitter::FunctionEmitter Fn(Type.Params, {CodeEmitter::ValType::I64});
+  constexpr uint32_t State = 0;
+  constexpr uint32_t PackedSysFlags = 1;
+  constexpr uint32_t RawDeferred = 2;
+  constexpr uint32_t Tmp = 3;
+  constexpr uint32_t R11Offset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_R11]);
+
+  Fn.LocalGet(PackedSysFlags);
+
+  // Extract NZCV (bits 32..63).
+  Fn.LocalGet(RawDeferred);
+  Fn.I64Const(32);
+  Fn.I64ShrU();
+  Fn.LocalTee(Tmp);
+  Fn.I64Const(0xC0000000LL);
+  Fn.I64And();
+  Fn.I64Const(24);
+  Fn.I64ShrU();
+  Fn.I64Or();
+  Fn.LocalGet(Tmp);
+  Fn.I64Const(0x10000000LL);
+  Fn.I64And();
+  Fn.I64Const(17);
+  Fn.I64ShrU();
+  Fn.I64Or();
+  Fn.LocalGet(Tmp);
+  Fn.I64Const(29);
+  Fn.I64ShrU();
+  Fn.I64Const(1);
+  Fn.I64Xor();
+  Fn.I64Const(1);
+  Fn.I64And();
+  Fn.I64Or();
+
+  // Extract PF (bits 8..15).
+  Fn.LocalGet(RawDeferred);
+  Fn.I64Const(8);
+  Fn.I64ShrU();
+  Fn.I64Const(0xFF);
+  Fn.I64And();
+  Fn.I64Popcnt();
+  Fn.I64Const(1);
+  Fn.I64Xor();
+  Fn.I64Const(1);
+  Fn.I64And();
+  Fn.I64Const(2);
+  Fn.I64Shl();
+  Fn.I64Or();
+
+  // Extract AF (bit 4).
+  Fn.LocalGet(RawDeferred);
+  Fn.I64Const(16);
+  Fn.I64And();
+  Fn.I64Or();
+
+  Fn.LocalSet(Tmp);
+  Fn.LocalGet(State);
+  Fn.LocalGet(Tmp);
+  Require(Fn.I64Store(R11Offset), "Wasm64 helper could not store deferred syscall R11");
+  Fn.LocalGet(Tmp);
+  Fn.Return();
+  const CodeEmitter::WasmFunctionBody Body = Fn.Finish();
+  return WasmCompiledInternalHelper {std::move(Type), fextl::vector<uint8_t>(Body.Data, Body.Data + Body.Size)};
+}
+
 WasmCompiledInternalHelper BuildFastMemHelper(WasmFastMemKind Kind, uint32_t FallbackLocalImport, bool Is32BitFlat) {
+  if (Kind == WasmFastMemKind::FlushDeferredR11) {
+    return BuildFlushDeferredR11Helper();
+  }
   if (IsFastX87Kind(Kind)) {
     return BuildFastX87Helper(Kind, FallbackLocalImport);
   }
@@ -2046,12 +2119,23 @@ void EmitFlushLocalBudget(CodeEmitter::FunctionEmitter& Function) {
   Require(Function.I64Store32(BudgetOffset), "Wasm64 could not flush local cooperative dispatch budget");
 }
 
-void EmitFlushDeferredSyscallR11(CodeEmitter::FunctionEmitter& Function) {
+void EmitFlushDeferredSyscallR11(CodeEmitter::FunctionEmitter& Function, WasmFastMemTracker* FastMem) {
   constexpr uint32_t R11Offset = offsetof(FEXCore::Core::CpuStateFrame, State.gregs[FEXCore::X86State::REG_R11]);
   Function.LocalGet(WasmMruWriteDeltaLocal);
   Function.I64Eqz();
   Function.I32Eqz();
   Function.If();
+  if (FastMem != nullptr) {
+    Function.LocalGet(WasmStateParameter);
+    Function.LocalGet(WasmPackedSysFlagsLocal);
+    Function.LocalGet(WasmMruWriteDeltaLocal);
+    FastMem->EmitCall(Function, WasmFastMemKind::FlushDeferredR11, 0);
+    Function.LocalSet(WasmFixedRegisterLocalBase + FEXCore::X86State::REG_R11);
+    Function.I64Const(0);
+    Function.LocalSet(WasmMruWriteDeltaLocal);
+    Function.End();
+    return;
+  }
   Function.LocalGet(WasmPackedSysFlagsLocal);
 
   // Extract NZCV (bits 32..63).
@@ -2114,9 +2198,9 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
                           const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
                           bool CheckCsIdx, bool Is64BitGuest, std::optional<uint64_t> ConstNewRIP,
                           uint64_t GuestEntry, fextl::vector<size_t>* SelfReturnCallRelocs,
-                          bool HasLocalBudget, bool HasDeferredSyscallR11) {
+                          bool HasLocalBudget, bool HasDeferredSyscallR11, WasmFastMemTracker* FastMem) {
   if (HasDeferredSyscallR11) {
-    EmitFlushDeferredSyscallR11(Function);
+    EmitFlushDeferredSyscallR11(Function, FastMem);
   }
   EmitMaterializeGuestRegisters(Function, Mask);
   if (HasLocalBudget) {
@@ -4009,6 +4093,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_ROTATEFLAGS:
       case IR::IROps::OP_FCMP:
       case IR::IROps::OP_AXFLAG:
+        UsedRegisters.NZCV = true;
+        DirtyRegisters.NZCV = true;
+        break;
       case IR::IROps::OP_RDRAND:
         HasUnexpectedMaterializeOp = true;
         UsedRegisters.NZCV = true;
@@ -5190,7 +5277,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
     Context.BlockBodyDepth = Function.CurrentControlDepth();
     if (HasDeferredSyscallR11 && BlockReadsIncomingR11[BlockIndex]) {
-      EmitFlushDeferredSyscallR11(Function);
+      EmitFlushDeferredSyscallR11(Function, &FastMem);
     }
     std::optional<size_t> DeferredSyscallRipStoreIdx;
     fextl::vector<uint8_t> DeadFlagSkip;
@@ -6421,7 +6508,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Function.Unreachable();
   Function.End();
   if (HasDeferredSyscallR11) {
-    EmitFlushDeferredSyscallR11(Function);
+    EmitFlushDeferredSyscallR11(Function, &FastMem);
   }
   if (HasLocalBudget) {
     EmitFlushLocalBudget(Function);
@@ -6431,9 +6518,9 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
   Function.Return();
   if (SharedInvalidateExitDepth != 0) {
     Function.End();
-    Function.LocalSet(WasmScratchLocal0);
+    Function.LocalSet(WasmScratchLocal1);
     if (HasDeferredSyscallR11) {
-      EmitFlushDeferredSyscallR11(Function);
+      EmitFlushDeferredSyscallR11(Function, &FastMem);
     }
     if (HasLocalBudget) {
       EmitFlushLocalBudget(Function);
@@ -6441,7 +6528,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     EmitMaterializeGuestRegisters(Function, DirtyRegisters);
     EmitPublishGuestRIP(Function);
     Function.LocalGet(WasmStateParameter);
-    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
     Function.Call(ImportTracker.Map(*SystemImports.InvalidateCode));
     Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
     Function.Return();
@@ -6450,7 +6537,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Function.End();
     EmitTailExitSequence(Function, DirtyRegisters, &SystemImports, &ImportTracker, WritesCsIdx,
                          GuestAddressSize == IR::OpSize::i64Bit, SharedConstExitRIP,
-                         GuestEntry, &SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11);
+                         GuestEntry, &SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, &FastMem);
   }
   if (!SelfReturnCallRelocs.empty()) {
     const uint32_t SelfFuncIdx = static_cast<uint32_t>(ImportTracker.UsedImports.size());

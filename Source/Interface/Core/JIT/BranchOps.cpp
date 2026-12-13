@@ -648,7 +648,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
   // dispatcher; it advances it after handling the syscall.
   if (!LazyMaterialize) {
     if (HasDeferredSyscallR11) {
-      EmitFlushDeferredSyscallR11(Function);
+      EmitFlushDeferredSyscallR11(Function, FastMem);
     }
     EmitFlushDeferredSyscallRip();
     EmitMaterializeGuestRegisters(Function, DirtyRegisters);
@@ -887,10 +887,9 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
             *LastConstantRAX == 186 ? Wasm64SysGettid :
                                       Wasm64SysSchedYield;
           Function.LocalGet(WasmMruReadDeltaLocal);
-          Function.I64Const(static_cast<int64_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
-          Function.I64And();
-          Function.I64Eqz();
-          Function.I32Eqz();
+          Function.I32WrapI64();
+          Function.I32Const(static_cast<int32_t>(WasmFastSyscallContext::FlagSingleThreadedNoCustomSig));
+          Function.I32And();
           Function.If();
           Function.I64Const(FastHostNR);
           for (int i = 0; i < 6; ++i) {
@@ -1081,7 +1080,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
       Function.If();
       if (LazyMaterialize) {
         if (HasDeferredSyscallR11) {
-          EmitFlushDeferredSyscallR11(Function);
+          EmitFlushDeferredSyscallR11(Function, FastMem);
         }
         EmitFlushDeferredSyscallRip();
         EmitMaterializeGuestRegisters(Function, DirtyRegisters);
@@ -1136,7 +1135,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
             Require(Function.I64Store(RipOffset), "Wasm64 could not store next RIP after inline syscall");
           }
           EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
-                               ConstNextRIP, GuestEntry, SelfReturnCallRelocs, HasLocalBudget);
+                               ConstNextRIP, GuestEntry, SelfReturnCallRelocs, HasLocalBudget, false, FastMem);
         }
       };
 
@@ -1533,7 +1532,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     }
     if (LazyMaterialize) {
       if (HasDeferredSyscallR11) {
-        EmitFlushDeferredSyscallR11(Function);
+        EmitFlushDeferredSyscallR11(Function, FastMem);
       }
       EmitFlushDeferredSyscallRip();
       EmitMaterializeGuestRegisters(Function, DirtyRegisters);
@@ -1553,7 +1552,7 @@ void LoweringContext::Op_Syscall(IR::Ref CodeNode, const IR::IROp_Header* IROp) 
     Require(Function.I64Load(RipOffset, 3), "Wasm64 could not load guest RIP after fast syscall");
     Function.LocalSet(WasmScratchLocal1);
     EmitTailExitSequence(Function, GuestRegisterMask {}, SystemImports, ImportTracker, WritesCsIdx, true,
-                         std::nullopt, GuestEntry, SelfReturnCallRelocs);
+                         std::nullopt, GuestEntry, SelfReturnCallRelocs, false, false, FastMem);
     Function.End();
     Function.End();
   } else if (HasLocalBudget) {
@@ -1668,7 +1667,7 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
                        SystemImports, ImportTracker, WritesCsIdx,
                        GuestAddressSize == IR::OpSize::i64Bit,
                        HasConstRIP ? std::optional<uint64_t> {ConstRIP} : std::nullopt,
-                       GuestEntry, SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11);
+                       GuestEntry, SelfReturnCallRelocs, HasLocalBudget, HasDeferredSyscallR11, FastMem);
   SawTerminator = true;
   return;
 }
