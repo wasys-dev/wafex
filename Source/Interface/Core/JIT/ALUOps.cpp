@@ -46,6 +46,33 @@ bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Valu
   return false;
 }
 
+bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out) {
+  if (TryGetIntegerConstant(IR, Value, Out)) {
+    return true;
+  }
+  if (Value.IsInvalid() || Value.IsImmediate()) {
+    return false;
+  }
+  const auto* Header = IR.GetOp<IR::IROp_Header>(Value);
+  if (Header->Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+    const auto* Offset = IR.GetOp<IR::IROp_InlineEntrypointOffset>(Value);
+    Out = GuestEntry + static_cast<uint64_t>(Offset->Offset);
+    if (Header->Size == IR::OpSize::i32Bit) {
+      Out &= 0xFFFFFFFFULL;
+    }
+    return true;
+  }
+  if (Header->Op == IR::IROps::OP_ENTRYPOINTOFFSET) {
+    const auto* Offset = IR.GetOp<IR::IROp_EntrypointOffset>(Value);
+    Out = GuestEntry + static_cast<uint64_t>(Offset->Offset);
+    if (Header->Size == IR::OpSize::i32Bit) {
+      Out &= 0xFFFFFFFFULL;
+    }
+    return true;
+  }
+  return false;
+}
+
 void EmitShiftCount(CodeEmitter::FunctionEmitter& Function, const IR::IRListView& IR, IR::OrderedNodeWrapper Count, uint32_t BitWidth,
                     uint64_t GuestEntry) {
   EmitValue(Function, IR, Count, GuestEntry);

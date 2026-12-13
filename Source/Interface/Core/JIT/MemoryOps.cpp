@@ -236,7 +236,7 @@ void LoweringContext::Op_StoreContext(IR::Ref CodeNode, const IR::IROp_Header* I
   constexpr uint32_t RipOffset = offsetof(FEXCore::Core::CPUState, rip);
   if (Store->Offset == RipOffset && IROp->Size == IR::OpSize::i64Bit) {
     uint64_t ConstRIP = 0;
-    if (TryGetIntegerConstant(IR, Store->Value, ConstRIP)) {
+    if (TryResolveConstantValue(Store->Value, ConstRIP)) {
       LastConstantRIP = ConstRIP;
     } else {
       LastConstantRIP.reset();

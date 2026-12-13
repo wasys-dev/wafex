@@ -233,6 +233,7 @@ namespace Wasm64 {
   void EmitFinishForeignCall(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask);
   void EmitPublishGuestRIP(CodeEmitter::FunctionEmitter& Function);
   bool TryGetIntegerConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t& Out);
+  bool TryGetRIPConstant(const IR::IRListView& IR, IR::OrderedNodeWrapper Value, uint64_t GuestEntry, uint64_t& Out);
   void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestRegisterMask& Mask,
                             const WasmSystemImports* SystemImports, WasmImportTracker* ImportTracker,
                             bool CheckCsIdx = true, bool Is64BitGuest = false,
@@ -299,6 +300,7 @@ namespace Wasm64 {
     uint32_t SharedInvalidateExitDepth = 0;
     uint32_t SharedTailExitDepth = 0;
     uint32_t DispatchLoopDepth = 0;
+    uint32_t BlockBodyDepth = 0;
     // In the nested block layout, label zero leads to the next IR body.
     // The linear search layout has no such labels.
     std::optional<uint32_t> NextBlockIndex {};
@@ -310,6 +312,11 @@ namespace Wasm64 {
     WasmImportTracker* ImportTracker = nullptr;
     WasmFastMemTracker* FastMem = nullptr;
     std::optional<uint64_t> LastConstantRIP {};
+    std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownGPRConstants {};
+    std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixedGPRConstants {};
+    bool TryResolveConstantValue(IR::OrderedNodeWrapper Value, uint64_t& Out) const;
+    void SetKnownGPRConstant(IR::PhysicalRegister Reg, std::optional<uint64_t> Value);
+    void ClearKnownGPRConstants();
     struct EntryPointTarget {
       uint64_t GuestRIP;
       uint32_t BlockIndex;

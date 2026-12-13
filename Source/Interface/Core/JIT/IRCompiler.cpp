@@ -84,6 +84,39 @@ void EmitUnsupported(const IR::IROp_Header* IROp) {
   Require(false, "Wasm64 JIT does not implement IR opcode {}", IR::GetName(IROp->Op));
 }
 
+bool LoweringContext::TryResolveConstantValue(IR::OrderedNodeWrapper Value, uint64_t& Out) const {
+  if (TryGetRIPConstant(IR, Value, GuestEntry, Out)) {
+    return true;
+  }
+  if (Value.IsInvalid()) {
+    return false;
+  }
+  const IR::PhysicalRegister Reg = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+  if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount && KnownGPRConstants[Reg.Reg].has_value()) {
+    Out = *KnownGPRConstants[Reg.Reg];
+    return true;
+  }
+  if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount &&
+      KnownFixedGPRConstants[Reg.Reg].has_value()) {
+    Out = *KnownFixedGPRConstants[Reg.Reg];
+    return true;
+  }
+  return false;
+}
+
+void LoweringContext::SetKnownGPRConstant(IR::PhysicalRegister Reg, std::optional<uint64_t> Value) {
+  if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
+    KnownGPRConstants[Reg.Reg] = Value;
+  } else if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
+    KnownFixedGPRConstants[Reg.Reg] = Value;
+  }
+}
+
+void LoweringContext::ClearKnownGPRConstants() {
+  KnownGPRConstants.fill(std::nullopt);
+  KnownFixedGPRConstants.fill(std::nullopt);
+}
+
 bool TryEmitSharedColdExit(LoweringContext& Context, WasmExitReason Reason) {
   if (Context.SharedColdExitDepth == 0) {
     return false;
@@ -2392,10 +2425,14 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (!IsNonMemoryOp(IROp->Op)) {
         HasPotentialGuestMem = true;
       }
+      if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+        UsedRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RAX);
+        DirtyRegisters.GPRMask |= (1u << FEXCore::X86State::REG_RAX);
+      }
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
         const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
         uint64_t ConstRIP = 0;
-        if (TryGetIntegerConstant(IR, Exit->NewRIP, ConstRIP)) {
+        if (TryGetRIPConstant(IR, Exit->NewRIP, Entry, ConstRIP)) {
           ExitConstRIPs.push_back(ConstRIP);
         } else {
           ExitConstRIPs.push_back(std::nullopt);
@@ -3020,6 +3057,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         EmitScalarLoopPrefix(Context, Block.Node);
       }
     }
+    Context.BlockBodyDepth = Function.CurrentControlDepth();
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       if (Context.SawTerminator) {
         // FEX may append unreachable fallback operations after a terminator.
@@ -3527,6 +3565,80 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_VSDOT: EmitVectorDot(Context, CodeNode, IROp); break;
       case IR::IROps::OP_VFCVTL2: EmitVectorFloatWidenHigh(Context, CodeNode, IROp); break;
       default: EmitUnsupported(IROp);
+      }
+
+      if (!Context.SawTerminator) {
+        const auto BitMask = [IROp]() noexcept {
+          const uint32_t BitWidth = RequireIntegerBitWidth(IROp->Size);
+          return BitWidth == 64 ? ~uint64_t {0} : ((uint64_t {1} << BitWidth) - 1);
+        };
+        switch (IROp->Op) {
+        case IR::IROps::OP_BEGINBLOCK:
+        case IR::IROps::OP_ENDBLOCK:
+        case IR::IROps::OP_INVALIDATEFLAGS:
+        case IR::IROps::OP_GUESTOPCODE:
+        case IR::IROps::OP_INLINECONSTANT:
+        case IR::IROps::OP_INLINEENTRYPOINTOFFSET:
+        case IR::IROps::OP_STOREPF:
+        case IR::IROps::OP_STOREAF:
+        case IR::IROps::OP_STORENZCV:
+        case IR::IROps::OP_STOREMEM:
+        case IR::IROps::OP_STOREMEMTSO:
+          break;
+        case IR::IROps::OP_CONSTANT:
+          Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode),
+                                      IR.GetOp<IR::IROp_Constant>(CodeNode)->Constant & BitMask());
+          break;
+        case IR::IROps::OP_ENTRYPOINTOFFSET: {
+          const uint64_t Target =
+            GuestEntry + static_cast<uint64_t>(IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode)->Offset);
+          Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), Target & BitMask());
+          break;
+        }
+        case IR::IROps::OP_STOREREGISTER: {
+          uint64_t Val = 0;
+          if (Context.TryResolveConstantValue(IR.GetOp<IR::IROp_StoreRegister>(CodeNode)->Value, Val)) {
+            Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), Val & BitMask());
+          } else {
+            Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), std::nullopt);
+          }
+          break;
+        }
+        case IR::IROps::OP_COPY: {
+          uint64_t Val = 0;
+          if (Context.TryResolveConstantValue(IR.GetOp<IR::IROp_Copy>(CodeNode)->Source, Val)) {
+            Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), Val & BitMask());
+          } else {
+            Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), std::nullopt);
+          }
+          break;
+        }
+        case IR::IROps::OP_STORECONTEXT: {
+          const auto* Store = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
+          const uint64_t Bytes = ScalarSize(IROp->Size);
+          for (uint32_t i = 0; i < 16; ++i) {
+            const uint32_t RegOff = offsetof(FEXCore::Core::CPUState, gregs[0]) + i * sizeof(uint64_t);
+            if (Store->Offset < RegOff + sizeof(uint64_t) && Store->Offset + Bytes > RegOff) {
+              Context.KnownFixedGPRConstants[i].reset();
+            }
+          }
+          break;
+        }
+        default:
+          if (IR::GetHasDest(IROp->Op) &&
+              IROp->Op != IR::IROps::OP_POP && IROp->Op != IR::IROps::OP_POPTWO &&
+              IROp->Op != IR::IROps::OP_DIV && IROp->Op != IR::IROps::OP_UDIV &&
+              IROp->Op != IR::IROps::OP_CPUID && IROp->Op != IR::IROps::OP_XGETBV &&
+              IROp->Op != IR::IROps::OP_CASPAIR && IROp->Op != IR::IROps::OP_LOADMEMPAIR &&
+              IROp->Op != IR::IROps::OP_LOADCONTEXTPAIR && IROp->Op != IR::IROps::OP_STORECONTEXTPAIR &&
+              IROp->Op != IR::IROps::OP_THUNK && IROp->Op != IR::IROps::OP_MEMCPY &&
+              IROp->Op != IR::IROps::OP_MEMSET && IROp->Op != IR::IROps::OP_PUSHTWO) {
+            Context.SetKnownGPRConstant(IR::PhysicalRegister(CodeNode), std::nullopt);
+          } else {
+            Context.ClearKnownGPRConstants();
+          }
+          break;
+        }
       }
     }
 

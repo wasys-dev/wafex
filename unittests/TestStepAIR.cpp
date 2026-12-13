@@ -657,6 +657,189 @@ void TestIntraFunctionExitShortCircuit() {
   }
 }
 
+void TestConstantRaxSyscallSpecialization() {
+  // Case 1: Constant RAX = 110 (getppid) emits RawSyscall0 and omits RawSyscall3.
+  {
+    SyntheticIR Builder;
+    Builder.InitHeader();
+
+    FEXCore::IR::IROp_CodeBlock* B0 = nullptr;
+    auto B0W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B0);
+    B0->EntryPoint = true;
+    B0->GuestBlockBoundary = true;
+    B0->GuestEntryOffset = 0;
+
+    FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+    auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin0);
+    B0->Begin = Begin0W;
+
+    FEXCore::IR::IROp_Constant* RaxConst = nullptr;
+    auto RaxConstW = Builder.AppendOp(FEXCore::IR::IROps::OP_CONSTANT, FEXCore::IR::OpSize::i64Bit, 0, &RaxConst);
+    RaxConst->Constant = 110;
+    reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + RaxConstW.NodeOffset)->Reg =
+      FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RAX).Raw;
+
+    FEXCore::IR::IROp_WasmSyscall* Sys = nullptr;
+    auto SysW = Builder.AppendOp(FEXCore::IR::IROps::OP_WASMSYSCALL, FEXCore::IR::OpSize::iInvalid, 0, &Sys);
+    Sys->IsSyscallInst = true;
+
+    FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+    auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+    End0->BlockHeader = B0W;
+
+    Builder.LinkNext(Begin0W, RaxConstW);
+    Builder.LinkNext(RaxConstW, SysW);
+    Builder.LinkNext(SysW, End0W);
+    Builder.LinkBlock(B0W, End0W);
+
+    FEXCore::CPU::WasmSystemImports Imports;
+    Imports.ResolveTailTarget = 0;
+    Imports.TailBlockType = 0;
+    Imports.FastSyscall = 1;
+    Imports.RawSyscall0 = 2;
+    Imports.RawSyscall3 = 3;
+
+    const auto Res = FEXCore::CPU::CompileWasm64IR(Builder.View(1, B0W), 0x100000ULL, false, std::nullopt, Imports);
+    const auto IsImport = [&](uint32_t GlobalIdx) {
+      for (uint32_t LocalIdx = 0; LocalIdx < Res.UsedImports.size(); ++LocalIdx) {
+        if (Res.UsedImports[LocalIdx] == GlobalIdx) {
+          return CountPattern(Res.FunctionBody, {0x10, static_cast<uint8_t>(LocalIdx)});
+        }
+      }
+      return size_t {0};
+    };
+    assert(IsImport(2) == 1);
+    assert(IsImport(3) == 0);
+    assert(!BuildValidatableModule(Res.FunctionBody).empty());
+  }
+
+  // Case 2: Constant RAX = 257 (openat, non-fast) skips all inline/fast syscall imports.
+  {
+    SyntheticIR Builder;
+    Builder.InitHeader();
+
+    FEXCore::IR::IROp_CodeBlock* B0 = nullptr;
+    auto B0W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B0);
+    B0->EntryPoint = true;
+    B0->GuestBlockBoundary = true;
+    B0->GuestEntryOffset = 0;
+
+    FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+    auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin0);
+    B0->Begin = Begin0W;
+
+    FEXCore::IR::IROp_Constant* RaxConst = nullptr;
+    auto RaxConstW = Builder.AppendOp(FEXCore::IR::IROps::OP_CONSTANT, FEXCore::IR::OpSize::i64Bit, 0, &RaxConst);
+    RaxConst->Constant = 257;
+    reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + RaxConstW.NodeOffset)->Reg =
+      FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RAX).Raw;
+
+    FEXCore::IR::IROp_WasmSyscall* Sys = nullptr;
+    auto SysW = Builder.AppendOp(FEXCore::IR::IROps::OP_WASMSYSCALL, FEXCore::IR::OpSize::iInvalid, 0, &Sys);
+    Sys->IsSyscallInst = true;
+
+    FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+    auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+    End0->BlockHeader = B0W;
+
+    Builder.LinkNext(Begin0W, RaxConstW);
+    Builder.LinkNext(RaxConstW, SysW);
+    Builder.LinkNext(SysW, End0W);
+    Builder.LinkBlock(B0W, End0W);
+
+    FEXCore::CPU::WasmSystemImports Imports;
+    Imports.ResolveTailTarget = 0;
+    Imports.TailBlockType = 0;
+    Imports.FastSyscall = 1;
+    Imports.RawSyscall0 = 2;
+    Imports.RawSyscall3 = 3;
+
+    const auto Res = FEXCore::CPU::CompileWasm64IR(Builder.View(1, B0W), 0x100000ULL, false, std::nullopt, Imports);
+    assert(Res.UsedImports.empty());
+  }
+
+  // Case 3: Intra-function syscall continuation via OP_INLINEENTRYPOINTOFFSET
+  // in both OP_STORECONTEXT(State.rip) and OP_EXITFUNCTION(NewRIP).
+  {
+    IRBuilder Builder;
+
+    FEXCore::IR::IROp_CodeBlock* B0 = nullptr;
+    auto B0W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B0);
+    B0->GuestEntryOffset = 0;
+
+    FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+    auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin0);
+    B0->Begin = Begin0W;
+
+    FEXCore::IR::IROp_InlineEntrypointOffset* SyscallRIP = nullptr;
+    auto SyscallRIPW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET, FEXCore::IR::OpSize::i64Bit, 0, &SyscallRIP);
+    SyscallRIP->Offset = 0x9;
+
+    FEXCore::IR::IROp_StoreContext* StoreRIP = nullptr;
+    auto StoreRIPW = Builder.AppendOp(FEXCore::IR::IROps::OP_STORECONTEXT, FEXCore::IR::OpSize::i64Bit, 1, &StoreRIP);
+    StoreRIP->Offset = offsetof(FEXCore::Core::CPUState, rip);
+    StoreRIP->Class = FEXCore::IR::RegClass::Invalid;
+    StoreRIP->Value = SyscallRIPW;
+
+    FEXCore::IR::IROp_Constant* RaxConst = nullptr;
+    auto RaxConstW = Builder.AppendOp(FEXCore::IR::IROps::OP_CONSTANT, FEXCore::IR::OpSize::i64Bit, 0, &RaxConst);
+    RaxConst->Constant = 110;
+    reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + RaxConstW.NodeOffset)->Reg =
+      FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RAX).Raw;
+
+    FEXCore::IR::IROp_WasmSyscall* Sys = nullptr;
+    auto SysW = Builder.AppendOp(FEXCore::IR::IROps::OP_WASMSYSCALL, FEXCore::IR::OpSize::iInvalid, 0, &Sys);
+    Sys->IsSyscallInst = true;
+
+    FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+    auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+    End0->BlockHeader = B0W;
+
+    FEXCore::IR::IROp_CodeBlock* B1 = nullptr;
+    auto B1W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B1);
+    B1->GuestEntryOffset = 0xb;
+
+    FEXCore::IR::IROp_BeginBlock* Begin1 = nullptr;
+    auto Begin1W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin1);
+    B1->Begin = Begin1W;
+
+    FEXCore::IR::IROp_InlineEntrypointOffset* NextRIP = nullptr;
+    auto NextRIPW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINEENTRYPOINTOFFSET, FEXCore::IR::OpSize::i64Bit, 0, &NextRIP);
+    NextRIP->Offset = 0x200;
+
+    FEXCore::IR::IROp_ExitFunction* Exit1 = nullptr;
+    auto Exit1W = Builder.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, 1, &Exit1);
+    Exit1->NewRIP = NextRIPW;
+    Exit1->Hint = FEXCore::IR::BranchHint::None;
+
+    FEXCore::IR::IROp_EndBlock* End1 = nullptr;
+    auto End1W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End1);
+    End1->BlockHeader = B1W;
+
+    Builder.LinkNext(B0W, B1W);
+    Builder.LinkNext(Begin0W, SyscallRIPW);
+    Builder.LinkNext(SyscallRIPW, StoreRIPW);
+    Builder.LinkNext(StoreRIPW, RaxConstW);
+    Builder.LinkNext(RaxConstW, SysW);
+    Builder.LinkNext(SysW, End0W);
+    Builder.LinkNext(Begin1W, NextRIPW);
+    Builder.LinkNext(NextRIPW, Exit1W);
+    Builder.LinkNext(Exit1W, End1W);
+    Builder.LinkBlock(B0W, End0W);
+    Builder.LinkBlock(B1W, End1W);
+
+    FEXCore::CPU::WasmSystemImports Imports;
+    Imports.ResolveTailTarget = 0;
+    Imports.TailBlockType = 0;
+    Imports.FastSyscall = 1;
+    Imports.RawSyscall0 = 2;
+    Imports.RawSyscall3 = 3;
+
+    const auto Res = FEXCore::CPU::CompileWasm64IR(Builder.View(2, B0W), 0x100000ULL, false, std::nullopt, Imports);
+    assert(Res.UsedImports.size() == 1 && Res.UsedImports[0] == 2);
+  }
+}
+
 } // namespace
 
 int main(int Argc, char** Argv) {
@@ -672,6 +855,7 @@ int main(int Argc, char** Argv) {
   TestCompat32AddressSizeBlock();
   TestRepMovsMaterializesDirectionFlag();
   TestIntraFunctionExitShortCircuit();
+  TestConstantRaxSyscallSpecialization();
   std::puts("TestStepAIR: all pass");
   return 0;
 }
