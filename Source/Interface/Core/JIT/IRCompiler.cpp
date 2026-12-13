@@ -2211,6 +2211,399 @@ void EmitTailExitSequence(CodeEmitter::FunctionEmitter& Function, const GuestReg
   Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
   Function.Return();
 }
+
+struct DeferredSelfLoopTail {
+  size_t CondJumpIdx = 0;
+  IR::OpSize CompareSize = IR::OpSize::i64Bit;
+  IR::OrderedNodeWrapper Cmp1 {};
+  IR::OrderedNodeWrapper Cmp2 {};
+  IR::CondClass EffectiveCond = IR::CondClass::AL;
+  bool FirstOpIsGuestOpcode = false;
+  fextl::vector<size_t> SkipIndices;
+  fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> ReplayNodes;
+
+  bool ShouldSkip(size_t Idx) const {
+    for (size_t Skip : SkipIndices) {
+      if (Skip == Idx) {
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+static std::optional<IR::CondClass> NormalizeDeferredSelfLoopCond(IR::CondClass Cond, uint32_t CarryInvertCount) {
+  switch (Cond) {
+  case IR::CondClass::FLU: Cond = IR::CondClass::SLT; break;
+  case IR::CondClass::FGE: Cond = IR::CondClass::SGE; break;
+  case IR::CondClass::FLEU: Cond = IR::CondClass::SLE; break;
+  case IR::CondClass::FGT: Cond = IR::CondClass::SGT; break;
+  case IR::CondClass::FU:
+  case IR::CondClass::FNU:
+  case IR::CondClass::AL:
+  case IR::CondClass::VS:
+  case IR::CondClass::VC:
+    return std::nullopt;
+  default:
+    break;
+  }
+  switch (Cond) {
+  case IR::CondClass::EQ:
+  case IR::CondClass::NEQ:
+  case IR::CondClass::SGE:
+  case IR::CondClass::SLT:
+  case IR::CondClass::SGT:
+  case IR::CondClass::SLE:
+  case IR::CondClass::MI:
+  case IR::CondClass::PL:
+    return Cond;
+  case IR::CondClass::UGE:
+  case IR::CondClass::ULT:
+  case IR::CondClass::UGT:
+  case IR::CondClass::ULE:
+    if ((CarryInvertCount & 1u) != 0) {
+      switch (Cond) {
+      case IR::CondClass::UGE: return IR::CondClass::ULT;
+      case IR::CondClass::ULT: return IR::CondClass::UGE;
+      case IR::CondClass::UGT: return IR::CondClass::ULT;
+      case IR::CondClass::ULE: return IR::CondClass::UGE;
+      default: break;
+      }
+    }
+    return Cond;
+  default:
+    return std::nullopt;
+  }
+}
+
+static bool IsInlineValueWrapper(const IR::IRListView& IR, IR::OrderedNodeWrapper Value) {
+  if (Value.IsInvalid() || Value.IsImmediate()) {
+    return false;
+  }
+  const auto Op = IR.GetOp<IR::IROp_Header>(Value)->Op;
+  return Op == IR::IROps::OP_INLINECONSTANT || Op == IR::IROps::OP_INLINEENTRYPOINTOFFSET;
+}
+
+static std::optional<IR::PhysicalRegister> PhysicalRegForValue(const IR::IRListView& IR, IR::OrderedNodeWrapper Value) {
+  if (Value.IsInvalid() || IsInlineValueWrapper(IR, Value)) {
+    return std::nullopt;
+  }
+  return Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+}
+
+static std::optional<DeferredSelfLoopTail> MatchDeferredSelfLoopTail(const IR::IRListView& IR, IR::Ref BlockNode,
+                                                                     const IR::IROp_Header* SelfLoopBranch) {
+  if (!SelfLoopBranch) {
+    return std::nullopt;
+  }
+  fextl::vector<std::pair<IR::Ref, const IR::IROp_Header*>> Ops;
+  std::optional<size_t> CondJumpIdxOpt;
+  for (auto [CodeNode, IROp] : IR.GetCode(BlockNode)) {
+    Ops.push_back({CodeNode, IROp});
+    if (IROp == SelfLoopBranch) {
+      CondJumpIdxOpt = Ops.size() - 1;
+      break;
+    }
+  }
+  if (!CondJumpIdxOpt.has_value() || *CondJumpIdxOpt == 0) {
+    return std::nullopt;
+  }
+  const size_t CondJumpIdx = *CondJumpIdxOpt;
+  const auto* Jump = IR.GetOp<IR::IROp_CondJump>(Ops[CondJumpIdx].first);
+  if (!Jump || !Jump->FromNZCV) {
+    return std::nullopt;
+  }
+
+  auto IsIgnorableMeta = [](IR::IROps Op) {
+    return Op == IR::IROps::OP_GUESTOPCODE || Op == IR::IROps::OP_INVALIDATEFLAGS ||
+           Op == IR::IROps::OP_INLINECONSTANT;
+  };
+
+  uint32_t CarryInvertCount = 0;
+  fextl::vector<size_t> CarryInvertIndices;
+  ssize_t StorePFIdx = -1;
+  ssize_t StoreAFIdx = -1;
+  ssize_t CompareIdx = -1;
+
+  for (ssize_t Idx = static_cast<ssize_t>(CondJumpIdx) - 1; Idx >= 0; --Idx) {
+    const auto Op = Ops[Idx].second->Op;
+    if (IsIgnorableMeta(Op) || Op == IR::IROps::OP_STOREREGISTER) {
+      continue;
+    }
+    if (Op == IR::IROps::OP_CARRYINVERT) {
+      ++CarryInvertCount;
+      CarryInvertIndices.push_back(static_cast<size_t>(Idx));
+      continue;
+    }
+    if (Op == IR::IROps::OP_STOREPF && StorePFIdx < 0) {
+      StorePFIdx = Idx;
+      continue;
+    }
+    if (Op == IR::IROps::OP_STOREAF && StoreAFIdx < 0) {
+      StoreAFIdx = Idx;
+      continue;
+    }
+    if (Op == IR::IROps::OP_SUBWITHFLAGS || Op == IR::IROps::OP_SUBNZCV) {
+      CompareIdx = Idx;
+      break;
+    }
+    return std::nullopt;
+  }
+  if (CompareIdx < 0) {
+    return std::nullopt;
+  }
+
+  const auto EffectiveCond = NormalizeDeferredSelfLoopCond(Jump->Cond, CarryInvertCount);
+  if (!EffectiveCond.has_value()) {
+    return std::nullopt;
+  }
+
+  const auto [CompareNode, CompareHeader] = Ops[CompareIdx];
+  if (CompareHeader->Size != IR::OpSize::i32Bit && CompareHeader->Size != IR::OpSize::i64Bit) {
+    return std::nullopt;
+  }
+  IR::OrderedNodeWrapper Cmp1 {};
+  IR::OrderedNodeWrapper Cmp2 {};
+  std::optional<IR::PhysicalRegister> CompareDest;
+  if (CompareHeader->Op == IR::IROps::OP_SUBWITHFLAGS) {
+    const IR::PhysicalRegister Dest(CompareNode);
+    if (Dest.IsInvalid() ||
+        !(Dest.AsRegClass() == IR::RegClass::GPR ||
+          (Dest.AsRegClass() == IR::RegClass::GPRFixed && Dest.Reg == GuestPFRegister))) {
+      return std::nullopt;
+    }
+    CompareDest = Dest;
+    const auto* Sub = IR.GetOp<IR::IROp_SubWithFlags>(CompareNode);
+    Cmp1 = Sub->Src1;
+    Cmp2 = Sub->Src2;
+  } else {
+    const auto* Sub = IR.GetOp<IR::IROp_SubNZCV>(CompareNode);
+    Cmp1 = Sub->Src1;
+    Cmp2 = Sub->Src2;
+  }
+  if (Cmp1.IsInvalid() || Cmp2.IsInvalid()) {
+    return std::nullopt;
+  }
+
+  if (StoreAFIdx < 0) {
+    ssize_t ScanIdx = CompareIdx - 1;
+    while (ScanIdx >= 0 && IsIgnorableMeta(Ops[ScanIdx].second->Op)) {
+      --ScanIdx;
+    }
+    if (ScanIdx >= 0 && Ops[ScanIdx].second->Op == IR::IROps::OP_STOREAF) {
+      StoreAFIdx = ScanIdx;
+    }
+  }
+  ssize_t AfHelperIdx = -1;
+  std::optional<IR::PhysicalRegister> AfHelperDest;
+  if (StoreAFIdx >= 0) {
+    const ssize_t FirstFlagIdx = (StoreAFIdx < CompareIdx) ? StoreAFIdx : CompareIdx;
+    ssize_t ScanIdx = FirstFlagIdx - 1;
+    while (ScanIdx >= 0 && IsIgnorableMeta(Ops[ScanIdx].second->Op)) {
+      --ScanIdx;
+    }
+    if (ScanIdx >= 0 &&
+        (Ops[ScanIdx].second->Op == IR::IROps::OP_XOR || Ops[ScanIdx].second->Op == IR::IROps::OP_NOT) &&
+        Ops[ScanIdx].second->Size <= IR::OpSize::i64Bit) {
+      const IR::PhysicalRegister HelperDest(Ops[ScanIdx].first);
+      const auto* StoreAF = IR.GetOp<IR::IROp_StoreAF>(Ops[StoreAFIdx].first);
+      const auto StoreAFValReg = PhysicalRegForValue(IR, StoreAF->Value);
+      if (!HelperDest.IsInvalid() &&
+          (HelperDest.AsRegClass() == IR::RegClass::GPR ||
+           (HelperDest.AsRegClass() == IR::RegClass::GPRFixed && HelperDest.Reg == GuestAFRegister)) &&
+          StoreAFValReg.has_value() && *StoreAFValReg == HelperDest) {
+        AfHelperIdx = ScanIdx;
+        AfHelperDest = HelperDest;
+      }
+    }
+  }
+
+  fextl::vector<size_t> DeferredIndices;
+  if (AfHelperIdx >= 0) {
+    DeferredIndices.push_back(static_cast<size_t>(AfHelperIdx));
+  }
+  DeferredIndices.push_back(static_cast<size_t>(CompareIdx));
+  if (StoreAFIdx >= 0) {
+    DeferredIndices.push_back(static_cast<size_t>(StoreAFIdx));
+  }
+  if (StorePFIdx >= 0) {
+    DeferredIndices.push_back(static_cast<size_t>(StorePFIdx));
+  }
+  for (size_t Idx : CarryInvertIndices) {
+    DeferredIndices.push_back(Idx);
+  }
+  std::sort(DeferredIndices.begin(), DeferredIndices.end());
+  const size_t StartIdx = DeferredIndices.front();
+
+  auto IsDeferredIdx = [&](size_t Idx) {
+    for (size_t D : DeferredIndices) {
+      if (D == Idx) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Collect all input registers read by deferred ops and fused compare.
+  fextl::vector<IR::PhysicalRegister> DeferredInputRegs;
+  auto AddInputReg = [&](IR::OrderedNodeWrapper Val) {
+    if (auto R = PhysicalRegForValue(IR, Val)) {
+      DeferredInputRegs.push_back(*R);
+    }
+  };
+  AddInputReg(Cmp1);
+  AddInputReg(Cmp2);
+  if (AfHelperIdx >= 0) {
+    const auto [HNode, HOp] = Ops[AfHelperIdx];
+    if (HOp->Op == IR::IROps::OP_XOR) {
+      const auto* Xor = IR.GetOp<IR::IROp_Xor>(HNode);
+      AddInputReg(Xor->Src1);
+      AddInputReg(Xor->Src2);
+    } else {
+      const auto* Not = IR.GetOp<IR::IROp_Not>(HNode);
+      AddInputReg(Not->Src);
+    }
+  } else if (StoreAFIdx >= 0) {
+    AddInputReg(IR.GetOp<IR::IROp_StoreAF>(Ops[StoreAFIdx].first)->Value);
+  }
+  if (StorePFIdx >= 0) {
+    const auto PFVal = IR.GetOp<IR::IROp_StorePF>(Ops[StorePFIdx].first)->Value;
+    const auto PFReg = PhysicalRegForValue(IR, PFVal);
+    if (!CompareDest.has_value() || !PFReg.has_value() || *PFReg != *CompareDest) {
+      AddInputReg(PFVal);
+    }
+  }
+
+  fextl::vector<IR::PhysicalRegister> DeferredWrittenRegs;
+  if (CompareDest.has_value()) {
+    DeferredWrittenRegs.push_back(*CompareDest);
+  }
+  if (AfHelperDest.has_value()) {
+    DeferredWrittenRegs.push_back(*AfHelperDest);
+    const auto Cmp1Reg = PhysicalRegForValue(IR, Cmp1);
+    const auto Cmp2Reg = PhysicalRegForValue(IR, Cmp2);
+    if ((Cmp1Reg.has_value() && *Cmp1Reg == *AfHelperDest) ||
+        (Cmp2Reg.has_value() && *Cmp2Reg == *AfHelperDest)) {
+      return std::nullopt;
+    }
+    if (StorePFIdx >= 0) {
+      const auto PFReg = PhysicalRegForValue(IR, IR.GetOp<IR::IROp_StorePF>(Ops[StorePFIdx].first)->Value);
+      if (PFReg.has_value() && *PFReg == *AfHelperDest) {
+        return std::nullopt;
+      }
+    }
+  }
+
+  auto RegInList = [](const fextl::vector<IR::PhysicalRegister>& List, IR::PhysicalRegister Reg) {
+    for (const auto& Item : List) {
+      if (Item == Reg) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Verify Cmp1/Cmp2 are not defined/clobbered inside [StartIdx, CompareIdx - 1]
+  // and that all non-deferred ops in [StartIdx, CondJumpIdx) have no data hazards.
+  for (size_t Idx = StartIdx; Idx < CondJumpIdx; ++Idx) {
+    if (IsDeferredIdx(Idx)) {
+      continue;
+    }
+    const auto [Node, Header] = Ops[Idx];
+    if (IsIgnorableMeta(Header->Op)) {
+      continue;
+    }
+    if (Header->Op != IR::IROps::OP_STOREREGISTER) {
+      return std::nullopt;
+    }
+    const auto* Store = IR.GetOp<IR::IROp_StoreRegister>(Node);
+    const auto SrcReg = PhysicalRegForValue(IR, Store->Value);
+    const IR::PhysicalRegister DstReg(Node);
+    if (SrcReg.has_value() && RegInList(DeferredWrittenRegs, *SrcReg)) {
+      return std::nullopt;
+    }
+    if (RegInList(DeferredInputRegs, DstReg) || RegInList(DeferredWrittenRegs, DstReg)) {
+      return std::nullopt;
+    }
+  }
+
+  // Verify no instruction in [0, StartIdx - 1] reads or observes guest flags.
+  for (size_t Idx = 0; Idx < StartIdx; ++Idx) {
+    const auto [Node, Header] = Ops[Idx];
+    switch (Header->Op) {
+    case IR::IROps::OP_LOADNZCV:
+    case IR::IROps::OP_LOADPF:
+    case IR::IROps::OP_LOADAF:
+    case IR::IROps::OP_SELECT:
+    case IR::IROps::OP_NZCVSELECT:
+    case IR::IROps::OP_NZCVSELECTINCREMENT:
+    case IR::IROps::OP_NZCVSELECTV:
+    case IR::IROps::OP_NEG:
+    case IR::IROps::OP_ADC:
+    case IR::IROps::OP_SBB:
+    case IR::IROps::OP_ADCZERO:
+    case IR::IROps::OP_ADCWITHFLAGS:
+    case IR::IROps::OP_SBBWITHFLAGS:
+    case IR::IROps::OP_ADCZEROWITHFLAGS:
+    case IR::IROps::OP_ADCNZCV:
+    case IR::IROps::OP_SBBNZCV:
+    case IR::IROps::OP_SHIFTFLAGS:
+    case IR::IROps::OP_ROTATEFLAGS:
+    case IR::IROps::OP_CARRYINVERT:
+    case IR::IROps::OP_CONDSUBNZCV:
+    case IR::IROps::OP_CONDADDNZCV:
+    case IR::IROps::OP_RMIFNZCV:
+    case IR::IROps::OP_AXFLAG:
+    case IR::IROps::OP_PARITY:
+    case IR::IROps::OP_SYSCALL:
+    case IR::IROps::OP_WASMSYSCALL:
+    case IR::IROps::OP_THUNK:
+    case IR::IROps::OP_BREAK:
+    case IR::IROps::OP_EXITFUNCTION:
+    case IR::IROps::OP_CALLBACKRETURN:
+    case IR::IROps::OP_JUMP:
+    case IR::IROps::OP_CONDJUMP:
+    case IR::IROps::OP_LOADCONTEXTINDEXED:
+    case IR::IROps::OP_STORECONTEXTINDEXED:
+    case IR::IROps::OP_CONTEXTCLEAR:
+      return std::nullopt;
+    case IR::IROps::OP_LOADCONTEXT: {
+      const auto* Load = IR.GetOp<IR::IROp_LoadContext>(Node);
+      if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size))) {
+        return std::nullopt;
+      }
+      break;
+    }
+    case IR::IROps::OP_LOADCONTEXTPAIR: {
+      const auto* Load = IR.GetOp<IR::IROp_LoadContextPair>(Node);
+      if (ContextAccessOverlapsRawFlags(Load->Offset, ScalarSize(Header->Size) * 2)) {
+        return std::nullopt;
+      }
+      break;
+    }
+    default:
+      break;
+    }
+  }
+
+  DeferredSelfLoopTail Result;
+  Result.CondJumpIdx = CondJumpIdx;
+  Result.CompareSize = CompareHeader->Size;
+  Result.Cmp1 = Cmp1;
+  Result.Cmp2 = Cmp2;
+  Result.EffectiveCond = *EffectiveCond;
+  Result.SkipIndices = std::move(DeferredIndices);
+  for (size_t Idx = 0; Idx < Ops.size(); ++Idx) {
+    if (Ops[Idx].second->Op != IR::IROps::OP_BEGINBLOCK) {
+      Result.FirstOpIsGuestOpcode = (Ops[Idx].second->Op == IR::IROps::OP_GUESTOPCODE);
+      break;
+    }
+  }
+  for (size_t Idx : Result.SkipIndices) {
+    Result.ReplayNodes.push_back(Ops[Idx]);
+  }
+  return Result;
+}
 } // namespace FEXCore::CPU::Wasm64
 
 namespace FEXCore::CPU {
@@ -3597,7 +3990,13 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     // An interior self-loop in the indexed layout still needs its own loop.
     // The direct layout already has a label for its only possible backedge.
     const auto* SelfLoopBranch = UseDispatchTable ? Block.SelfLoopBranch : nullptr;
-    if (SelfLoopBranch) {
+    std::optional<DeferredSelfLoopTail> DeferredTail;
+    if (Block.SelfLoopBranch && (UseDispatchTable || (LoopStartsAtEntry && BlockIndex == 0)) &&
+        NeedsLoopBudgetCheck[BlockIndex] && !CheckTF && GuestAddressSize == IR::OpSize::i64Bit &&
+        EntryPointTargets.size() <= 4) {
+      DeferredTail = MatchDeferredSelfLoopTail(IR, Block.Node, Block.SelfLoopBranch);
+    }
+    if (SelfLoopBranch && !DeferredTail) {
       Function.Loop();
     }
     LoweringContext Context {Function, IR, GuestEntry, ThunkImport, BlockIndexByNode};
@@ -3609,7 +4008,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.SharedInvalidateExitDepth = SharedInvalidateExitDepth;
     Context.SharedTailExitDepth = SharedTailExitDepth;
     Context.DispatchLoopDepth = DispatchLoopDepth;
-    if (UseBlockLabels && !SelfLoopBranch) {
+    if (UseBlockLabels && !SelfLoopBranch && !DeferredTail) {
       Context.NextBlockIndex = BlockIndex + 1;
     }
     Context.LoopStartsAtEntry = LoopStartsAtEntry;
@@ -3628,11 +4027,22 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.HasHoistedStackPage = HasHoistedStackPage;
     Context.HasMruPageCache = HasMruPageCache;
     Context.HasLocalBudget = HasLocalBudget;
+    const uint64_t LoopHeaderRIP = Context.CurrentGuestRIP;
+    uint32_t SelfLoopDepth = 0;
+    bool DeferredLoopClosed = false;
     if (Block.Header->EntryPoint || Block.Header->GuestBlockBoundary) {
       Function.I64Const(std::bit_cast<int64_t>(Context.CurrentGuestRIP));
       Function.LocalSet(WasmActiveGuestRIPLocal);
       if (NeedsLoopBudgetCheck[BlockIndex]) {
         EmitDispatchBudgetCheck(Context, Context.CurrentGuestRIP);
+      }
+      if (DeferredTail) {
+        Function.Loop();
+        SelfLoopDepth = Function.CurrentControlDepth();
+        if (!DeferredTail->FirstOpIsGuestOpcode) {
+          Function.I64Const(std::bit_cast<int64_t>(LoopHeaderRIP));
+          Function.LocalSet(WasmActiveGuestRIPLocal);
+        }
       }
       if (CheckTF && Block.Header->EntryPoint) {
         EmitSingleStepEntryCheck(Context);
@@ -3642,11 +4052,16 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
     Context.BlockBodyDepth = Function.CurrentControlDepth();
+    size_t BlockOpIndex = 0;
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
+      const size_t CurOpIndex = BlockOpIndex++;
       if (Context.SawTerminator) {
         // FEX may append unreachable fallback operations after a terminator.
         // Ignore only the tail of this block; later blocks still compile.
         break;
+      }
+      if (DeferredTail && DeferredTail->ShouldSkip(CurOpIndex)) {
+        continue;
       }
 
       // Keep only the last marker across register-only work. Ordinary loads
@@ -4017,7 +4432,99 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       case IR::IROps::OP_THUNK: Context.Op_Thunk(CodeNode, IROp); break;
       case IR::IROps::OP_JUMP: Context.Op_Jump(CodeNode, IROp); break;
       case IR::IROps::OP_CONDJUMP:
-        if (IROp == SelfLoopBranch) {
+        if (DeferredTail && CurOpIndex == DeferredTail->CondJumpIdx) {
+          Require(Context.Span.Next == Context.Span.Count, "Wasm64 deferred self-loop cannot span across loop exit");
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+          auto EmitDeferredFlags = [&]() {
+            for (const auto& [ReplayNode, ReplayOp] : DeferredTail->ReplayNodes) {
+              switch (ReplayOp->Op) {
+              case IR::IROps::OP_XOR: Context.Op_Bitwise(ReplayNode, ReplayOp); break;
+              case IR::IROps::OP_NOT: Context.Op_Not(ReplayNode, ReplayOp); break;
+              case IR::IROps::OP_STOREAF:
+              case IR::IROps::OP_STOREPF: Context.Op_StoreFlag(ReplayNode, ReplayOp); break;
+              case IR::IROps::OP_SUBWITHFLAGS:
+              case IR::IROps::OP_SUBNZCV: Context.Op_AddSubFlags(ReplayNode, ReplayOp); break;
+              case IR::IROps::OP_CARRYINVERT: Context.Op_CarryArithmetic(ReplayNode, ReplayOp); break;
+              default: Require(false, "Wasm64 unexpected deferred self-loop replay op {}", IR::GetName(ReplayOp->Op));
+              }
+            }
+          };
+
+          IR::IROp_CondJump Synthetic = *Jump;
+          Synthetic.FromNZCV = false;
+          Synthetic.CompareSize = DeferredTail->CompareSize;
+          Synthetic.Cmp1 = DeferredTail->Cmp1;
+          Synthetic.Cmp2 = DeferredTail->Cmp2;
+          Synthetic.Cond = DeferredTail->EffectiveCond;
+          EmitCondJumpCondition(Function, IR, &Synthetic, GuestEntry);
+          if (Jump->FalseBlock.ID().Value == Block.NodeID.Value) {
+            Function.I32Eqz();
+          }
+          Function.If();
+          constexpr uint32_t BudgetOffset = offsetof(FEXCore::Core::CpuStateFrame, CooperativeDispatchBudget);
+          constexpr uint32_t RIPOffset = offsetof(FEXCore::Core::CpuStateFrame, State.rip);
+          if (HasLocalBudget) {
+            Function.LocalGet(WasmBudgetLocal);
+            Function.I64Eqz();
+          } else {
+            Function.LocalGet(WasmStateParameter);
+            Require(Function.I64Load32U(BudgetOffset), "Wasm64 could not load cooperative dispatch budget at self-loop backedge");
+            Function.LocalTee(WasmScratchLocal0);
+            Function.I64Eqz();
+          }
+          Function.If();
+          Function.I64Const(1);
+          Function.LocalSet(WasmMemoryResultLocal);
+          Function.Else();
+          if (HasLocalBudget) {
+            Function.LocalGet(WasmBudgetLocal);
+            Function.I64Const(1);
+            Function.I64Sub();
+            Function.LocalSet(WasmBudgetLocal);
+          } else {
+            Function.LocalGet(WasmStateParameter);
+            Function.LocalGet(WasmScratchLocal0);
+            Function.I64Const(1);
+            Function.I64Sub();
+            Require(Function.I64Store32(BudgetOffset), "Wasm64 could not decrement cooperative dispatch budget at self-loop backedge");
+          }
+          Require(Function.Br(Function.CurrentControlDepth() - SelfLoopDepth),
+                  "Wasm64 could not branch to the deferred self-loop header");
+          Function.End();
+          Function.Else();
+          Function.I64Const(0);
+          Function.LocalSet(WasmMemoryResultLocal);
+          Function.End();
+
+          // Close Function.Loop() so the single flag-materialization epilogue sits outside the loop.
+          Function.End();
+          DeferredLoopClosed = true;
+
+          if (Context.PendingGuestRIP) {
+            Context.EmitPendingGuestRIP();
+            Context.PendingGuestRIP = false;
+          }
+          EmitDeferredFlags();
+          Function.LocalGet(WasmMemoryResultLocal);
+          Function.I64Eqz();
+          Function.I32Eqz();
+          Function.If();
+          Function.I64Const(std::bit_cast<int64_t>(LoopHeaderRIP));
+          Function.LocalSet(WasmActiveGuestRIPLocal);
+          if (!TryEmitSharedColdExit(Context, WasmExitReason::Continue)) {
+            if (HasLocalBudget) {
+              EmitFlushLocalBudget(Function);
+            }
+            EmitMaterializeGuestRegisters(Function, Context.DirtyRegisters);
+            Function.LocalGet(WasmStateParameter);
+            Function.I64Const(std::bit_cast<int64_t>(LoopHeaderRIP));
+            Require(Function.I64Store(RIPOffset, 3), "Wasm64 could not store self-loop dispatch-budget guest RIP");
+            Function.I64Const(static_cast<int64_t>(WasmExitReason::Continue));
+            Function.Return();
+          }
+          Function.End();
+          Context.SawTerminator = true;
+        } else if (IROp == SelfLoopBranch) {
           const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
           EmitCondJumpCondition(Function, IR, Jump, GuestEntry);
           if (Jump->FalseBlock.ID().Value == Block.NodeID.Value) {
@@ -4231,7 +4738,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     }
 
     Require(Context.SawTerminator, "Wasm64 IR block {} has no supported terminator", Block.Header->ID);
-    if (SelfLoopBranch) {
+    if ((SelfLoopBranch && !DeferredTail) || (DeferredTail && !DeferredLoopClosed)) {
       Function.End();
     }
     if (!UseBlockLabels) {

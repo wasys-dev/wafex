@@ -927,6 +927,155 @@ void TestLocalBudgetInLoop() {
   assert(!ModuleBytes.empty());
 }
 
+void TestDeferredSelfLoopTailFolding() {
+  IRBuilder Builder;
+
+  FEXCore::IR::IROp_CodeBlock* B0 = nullptr;
+  auto B0W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B0);
+  B0->GuestEntryOffset = 0;
+  B0->EntryPoint = true;
+
+  FEXCore::IR::IROp_CodeBlock* B1 = nullptr;
+  auto B1W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B1);
+  B1->GuestEntryOffset = 0x10;
+  B1->GuestBlockBoundary = true;
+
+  FEXCore::IR::IROp_CodeBlock* B2 = nullptr;
+  auto B2W = Builder.AppendOp(FEXCore::IR::IROps::OP_CODEBLOCK, FEXCore::IR::OpSize::iInvalid, 0, &B2);
+  B2->GuestEntryOffset = 0x20;
+
+  FEXCore::IR::IROp_BeginBlock* Begin0 = nullptr;
+  auto Begin0W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin0);
+  B0->Begin = Begin0W;
+  FEXCore::IR::IROp_Jump* Jmp0 = nullptr;
+  auto Jmp0W = Builder.AppendOp(FEXCore::IR::IROps::OP_JUMP, FEXCore::IR::OpSize::iInvalid, 1, &Jmp0);
+  Jmp0->TargetBlock = B1W;
+  FEXCore::IR::IROp_EndBlock* End0 = nullptr;
+  auto End0W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End0);
+  End0->BlockHeader = B0W;
+
+  FEXCore::IR::IROp_BeginBlock* Begin1 = nullptr;
+  auto Begin1W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin1);
+  B1->Begin = Begin1W;
+
+  FEXCore::IR::IROp_LoadRegister* Rax = nullptr;
+  auto RaxW = Builder.AppendOp(FEXCore::IR::IROps::OP_LOADREGISTER, FEXCore::IR::OpSize::i64Bit, 0, &Rax);
+  Rax->Reg = FEXCore::X86State::REG_RAX;
+  Rax->Class = FEXCore::IR::RegClass::GPRFixed;
+  Rax->StaticOffset = 0;
+  Rax->FlagOffset = 0;
+  reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + RaxW.NodeOffset)->Reg =
+    FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RAX).Raw;
+
+  FEXCore::IR::IROp_InlineConstant* Limit = nullptr;
+  auto LimitW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, 0, &Limit);
+  Limit->Constant = 64;
+
+  FEXCore::IR::IROp_LoadRegister* Rcx = nullptr;
+  auto RcxW = Builder.AppendOp(FEXCore::IR::IROps::OP_LOADREGISTER, FEXCore::IR::OpSize::i64Bit, 0, &Rcx);
+  Rcx->Reg = FEXCore::X86State::REG_RCX;
+  Rcx->Class = FEXCore::IR::RegClass::GPRFixed;
+  Rcx->StaticOffset = 0;
+  Rcx->FlagOffset = 0;
+  reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + RcxW.NodeOffset)->Reg =
+    FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RCX).Raw;
+
+  FEXCore::IR::IROp_Xor* AfXor = nullptr;
+  auto AfXorW = Builder.AppendOp(FEXCore::IR::IROps::OP_XOR, FEXCore::IR::OpSize::i64Bit, 2, &AfXor);
+  AfXor->Src1 = RaxW;
+  AfXor->Src2 = LimitW;
+  reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + AfXorW.NodeOffset)->Reg =
+    FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::AF_AS_GREG).Raw;
+
+  FEXCore::IR::IROp_SubWithFlags* Sub = nullptr;
+  auto SubW = Builder.AppendOp(FEXCore::IR::IROps::OP_SUBWITHFLAGS, FEXCore::IR::OpSize::i64Bit, 2, &Sub);
+  Sub->Src1 = RaxW;
+  Sub->Src2 = LimitW;
+  reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + SubW.NodeOffset)->Reg =
+    FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::PF_AS_GREG).Raw;
+
+  FEXCore::IR::IROp_StoreRegister* FlushRbx = nullptr;
+  auto FlushRbxW = Builder.AppendOp(FEXCore::IR::IROps::OP_STOREREGISTER, FEXCore::IR::OpSize::i64Bit, 1, &FlushRbx);
+  FlushRbx->Value = RcxW;
+  FlushRbx->Reg = FEXCore::X86State::REG_RBX;
+  FlushRbx->Class = FEXCore::IR::RegClass::GPRFixed;
+  FlushRbx->StaticOffset = 0;
+  FlushRbx->FlagOffset = 0;
+  reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + FlushRbxW.NodeOffset)->Reg =
+    FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::REG_RBX).Raw;
+
+  FEXCore::IR::IROp_StoreAF* StoreAF = nullptr;
+  auto StoreAFW = Builder.AppendOp(FEXCore::IR::IROps::OP_STOREAF, FEXCore::IR::OpSize::i32Bit, 1, &StoreAF);
+  StoreAF->Value = AfXorW;
+  reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + StoreAFW.NodeOffset)->Reg =
+    FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::AF_AS_GREG).Raw;
+
+  FEXCore::IR::IROp_StorePF* StorePF = nullptr;
+  auto StorePFW = Builder.AppendOp(FEXCore::IR::IROps::OP_STOREPF, FEXCore::IR::OpSize::i32Bit, 1, &StorePF);
+  StorePF->Value = SubW;
+  reinterpret_cast<FEXCore::IR::OrderedNode*>(Builder.List.data() + StorePFW.NodeOffset)->Reg =
+    FEXCore::IR::PhysicalRegister(FEXCore::IR::RegClass::GPRFixed, FEXCore::X86State::PF_AS_GREG).Raw;
+
+  FEXCore::IR::IROp_CarryInvert* CarryInv = nullptr;
+  auto CarryInvW = Builder.AppendOp(FEXCore::IR::IROps::OP_CARRYINVERT, FEXCore::IR::OpSize::iInvalid, 0, &CarryInv);
+
+  FEXCore::IR::IROp_CondJump* Cond = nullptr;
+  auto CondW = Builder.AppendOp(FEXCore::IR::IROps::OP_CONDJUMP, FEXCore::IR::OpSize::iInvalid, 4, &Cond);
+  Cond->Cond = FEXCore::IR::CondClass::UGE;
+  Cond->FromNZCV = true;
+  Cond->CompareSize = FEXCore::IR::OpSize::iInvalid;
+  Cond->TrueBlock = B1W;
+  Cond->FalseBlock = B2W;
+
+  FEXCore::IR::IROp_EndBlock* End1 = nullptr;
+  auto End1W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End1);
+  End1->BlockHeader = B1W;
+
+  FEXCore::IR::IROp_BeginBlock* Begin2 = nullptr;
+  auto Begin2W = Builder.AppendOp(FEXCore::IR::IROps::OP_BEGINBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &Begin2);
+  B2->Begin = Begin2W;
+  FEXCore::IR::IROp_InlineConstant* ExitRIP = nullptr;
+  auto ExitRIPW = Builder.AppendOp(FEXCore::IR::IROps::OP_INLINECONSTANT, FEXCore::IR::OpSize::i64Bit, 0, &ExitRIP);
+  ExitRIP->Constant = 0x200000ULL;
+  FEXCore::IR::IROp_ExitFunction* Exit2 = nullptr;
+  auto Exit2W = Builder.AppendOp(FEXCore::IR::IROps::OP_EXITFUNCTION, FEXCore::IR::OpSize::i64Bit, 1, &Exit2);
+  Exit2->NewRIP = ExitRIPW;
+  Exit2->Hint = FEXCore::IR::BranchHint::None;
+  FEXCore::IR::IROp_EndBlock* End2 = nullptr;
+  auto End2W = Builder.AppendOp(FEXCore::IR::IROps::OP_ENDBLOCK, FEXCore::IR::OpSize::iInvalid, 1, &End2);
+  End2->BlockHeader = B2W;
+
+  Builder.LinkNext(B0W, B1W);
+  Builder.LinkNext(B1W, B2W);
+  Builder.LinkNext(Begin0W, Jmp0W);
+  Builder.LinkNext(Jmp0W, End0W);
+  Builder.LinkNext(Begin1W, RaxW);
+  Builder.LinkNext(RaxW, LimitW);
+  Builder.LinkNext(LimitW, RcxW);
+  Builder.LinkNext(RcxW, AfXorW);
+  Builder.LinkNext(AfXorW, SubW);
+  Builder.LinkNext(SubW, FlushRbxW);
+  Builder.LinkNext(FlushRbxW, StoreAFW);
+  Builder.LinkNext(StoreAFW, StorePFW);
+  Builder.LinkNext(StorePFW, CarryInvW);
+  Builder.LinkNext(CarryInvW, CondW);
+  Builder.LinkNext(CondW, End1W);
+  Builder.LinkNext(Begin2W, ExitRIPW);
+  Builder.LinkNext(ExitRIPW, Exit2W);
+  Builder.LinkNext(Exit2W, End2W);
+  Builder.LinkBlock(B0W, End0W);
+  Builder.LinkBlock(B1W, End1W);
+  Builder.LinkBlock(B2W, End2W);
+
+  const auto Res = FEXCore::CPU::CompileWasm64IR(Builder.View(3, B0W), 0x100000ULL, false);
+  const auto ModuleBytes = BuildValidatableModule(Res.FunctionBody);
+  assert(!ModuleBytes.empty());
+
+  // With CarryInvert + UGE, the hot loop branch must emit I64LtU (0x54) rather than only NZCV extraction.
+  const std::vector<uint8_t> I64Const64LtU = {0x42, 0xC0, 0x00, 0x54}; // i64.const 64 (SLEB128 0xC0 0x00); i64.lt_u
+  assert(CountPattern(Res.FunctionBody, I64Const64LtU) == 1);
+}
+
 } // namespace
 
 int main(int Argc, char** Argv) {
@@ -944,6 +1093,7 @@ int main(int Argc, char** Argv) {
   TestIntraFunctionExitShortCircuit();
   TestConstantRaxSyscallSpecialization();
   TestLocalBudgetInLoop();
+  TestDeferredSelfLoopTailFolding();
   std::puts("TestStepAIR: all pass");
   return 0;
 }
