@@ -322,6 +322,7 @@ namespace Wasm64 {
       uint32_t BlockIndex;
     };
     const fextl::vector<EntryPointTarget>* EntryPointTargets = nullptr;
+    const fextl::vector<EntryPointTarget>* ReturnTargets = nullptr;
     bool CheckTF = false;
     fextl::vector<size_t>* SelfReturnCallRelocs = nullptr;
     bool HasHoistedPageCache = false;

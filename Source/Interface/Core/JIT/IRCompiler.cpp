@@ -2416,11 +2416,206 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       return false;
     }
   };
+  struct PreScanConstTracker {
+    const IR::IRListView& IR;
+    uint64_t Entry;
+    std::array<std::optional<uint64_t>, Wasm64AllocatedGPRCount> KnownGPR {};
+    std::array<std::optional<uint64_t>, Wasm64FixedGPRCount> KnownFixed {};
+    std::optional<uint64_t> LastConstantRIP;
+
+    void Reset() {
+      KnownGPR.fill(std::nullopt);
+      KnownFixed.fill(std::nullopt);
+      LastConstantRIP.reset();
+    }
+
+    bool Resolve(IR::OrderedNodeWrapper Value, uint64_t& Out) const {
+      if (TryGetRIPConstant(IR, Value, Entry, Out)) {
+        return true;
+      }
+      if (Value.IsInvalid()) {
+        return false;
+      }
+      const IR::PhysicalRegister Reg = Value.IsImmediate() ? IR::PhysicalRegister(Value) : IR::PhysicalRegister(IR.GetNode(Value));
+      if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount && KnownGPR[Reg.Reg].has_value()) {
+        Out = *KnownGPR[Reg.Reg];
+        return true;
+      }
+      if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount && KnownFixed[Reg.Reg].has_value()) {
+        Out = *KnownFixed[Reg.Reg];
+        return true;
+      }
+      return false;
+    }
+
+    void ClearReg(IR::PhysicalRegister Reg) {
+      if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
+        KnownGPR[Reg.Reg].reset();
+      } else if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
+        KnownFixed[Reg.Reg].reset();
+      }
+    }
+
+    void ClearWrapper(IR::OrderedNodeWrapper Wrapper) {
+      if (Wrapper.IsInvalid()) {
+        return;
+      }
+      if (Wrapper.IsImmediate()) {
+        ClearReg(IR::PhysicalRegister(Wrapper));
+      } else {
+        const auto* Header = IR.GetOp<IR::IROp_Header>(Wrapper);
+        if (Header->Op != IR::IROps::OP_INLINECONSTANT && Header->Op != IR::IROps::OP_INLINEENTRYPOINTOFFSET) {
+          ClearReg(IR::PhysicalRegister(IR.GetNode(Wrapper)));
+        }
+      }
+    }
+
+    void SetDest(IR::Ref CodeNode, uint64_t Value) {
+      const IR::PhysicalRegister Reg(CodeNode);
+      if (Reg.AsRegClass() == IR::RegClass::GPR && Reg.Reg < Wasm64AllocatedGPRCount) {
+        KnownGPR[Reg.Reg] = Value;
+      } else if (Reg.AsRegClass() == IR::RegClass::GPRFixed && Reg.Reg < Wasm64FixedGPRCount) {
+        KnownFixed[Reg.Reg] = Value;
+      }
+    }
+
+    void Observe(IR::Ref CodeNode, const IR::IROp_Header* IROp) {
+      if (IR::GetHasDest(IROp->Op)) {
+        ClearReg(IR::PhysicalRegister(CodeNode));
+      }
+      switch (IROp->Op) {
+      case IR::IROps::OP_STOREREGISTER:
+        ClearReg(IR::PhysicalRegister(CodeNode));
+        break;
+      case IR::IROps::OP_PUSHTWO:
+        ClearWrapper(IR.GetOp<IR::IROp_PushTwo>(CodeNode)->Addr);
+        break;
+      case IR::IROps::OP_POP: {
+        const auto* Op = IR.GetOp<IR::IROp_Pop>(CodeNode);
+        ClearWrapper(Op->InoutAddr);
+        ClearWrapper(Op->OutValue);
+        break;
+      }
+      case IR::IROps::OP_POPTWO: {
+        const auto* Op = IR.GetOp<IR::IROp_PopTwo>(CodeNode);
+        ClearWrapper(Op->InoutAddr);
+        ClearWrapper(Op->OutValue1);
+        ClearWrapper(Op->OutValue2);
+        break;
+      }
+      case IR::IROps::OP_CASPAIR: {
+        const auto* Op = IR.GetOp<IR::IROp_CASPair>(CodeNode);
+        ClearWrapper(Op->OutLo);
+        ClearWrapper(Op->OutHi);
+        break;
+      }
+      case IR::IROps::OP_LOADMEMPAIR: {
+        const auto* Op = IR.GetOp<IR::IROp_LoadMemPair>(CodeNode);
+        ClearWrapper(Op->OutValue1);
+        ClearWrapper(Op->OutValue2);
+        break;
+      }
+      case IR::IROps::OP_DIV: {
+        const auto* Op = IR.GetOp<IR::IROp_Div>(CodeNode);
+        ClearWrapper(Op->OutQuotient);
+        ClearWrapper(Op->OutRemainder);
+        break;
+      }
+      case IR::IROps::OP_UDIV: {
+        const auto* Op = IR.GetOp<IR::IROp_UDiv>(CodeNode);
+        ClearWrapper(Op->OutQuotient);
+        ClearWrapper(Op->OutRemainder);
+        break;
+      }
+      case IR::IROps::OP_CPUID: {
+        const auto* Op = IR.GetOp<IR::IROp_CPUID>(CodeNode);
+        ClearWrapper(Op->OutEAX);
+        ClearWrapper(Op->OutEBX);
+        ClearWrapper(Op->OutECX);
+        ClearWrapper(Op->OutEDX);
+        break;
+      }
+      case IR::IROps::OP_XGETBV: {
+        const auto* Op = IR.GetOp<IR::IROp_XGetBV>(CodeNode);
+        ClearWrapper(Op->OutEAX);
+        ClearWrapper(Op->OutEDX);
+        break;
+      }
+      case IR::IROps::OP_MEMCPY: {
+        const auto* Op = IR.GetOp<IR::IROp_MemCpy>(CodeNode);
+        ClearWrapper(Op->OutDstAddress);
+        ClearWrapper(Op->OutSrcAddress);
+        KnownFixed[FEXCore::X86State::REG_RCX].reset();
+        KnownFixed[FEXCore::X86State::REG_RSI].reset();
+        KnownFixed[FEXCore::X86State::REG_RDI].reset();
+        break;
+      }
+      case IR::IROps::OP_WASMREPMEMCPY32: {
+        const auto* Op = IR.GetOp<IR::IROp_WasmRepMemCpy32>(CodeNode);
+        ClearWrapper(Op->OutDstAddress);
+        ClearWrapper(Op->OutSrcAddress);
+        KnownFixed[FEXCore::X86State::REG_RCX].reset();
+        KnownFixed[FEXCore::X86State::REG_RSI].reset();
+        KnownFixed[FEXCore::X86State::REG_RDI].reset();
+        break;
+      }
+      case IR::IROps::OP_MEMSET:
+      case IR::IROps::OP_WASMREPMEMSET32:
+        KnownFixed[FEXCore::X86State::REG_RCX].reset();
+        KnownFixed[FEXCore::X86State::REG_RDI].reset();
+        break;
+      case IR::IROps::OP_LOADCONTEXTPAIR: {
+        const auto* Op = IR.GetOp<IR::IROp_LoadContextPair>(CodeNode);
+        ClearWrapper(Op->OutValue1);
+        ClearWrapper(Op->OutValue2);
+        break;
+      }
+      case IR::IROps::OP_LOADCONTEXTINDEXED:
+      case IR::IROps::OP_CONTEXTCLEAR:
+      case IR::IROps::OP_THUNK:
+        KnownGPR.fill(std::nullopt);
+        KnownFixed.fill(std::nullopt);
+        LastConstantRIP.reset();
+        break;
+      case IR::IROps::OP_CONSTANT:
+        SetDest(CodeNode, IR.GetOp<IR::IROp_Constant>(CodeNode)->Constant);
+        break;
+      case IR::IROps::OP_ENTRYPOINTOFFSET:
+        SetDest(CodeNode, Entry + IR.GetOp<IR::IROp_EntrypointOffset>(CodeNode)->Offset);
+        break;
+      case IR::IROps::OP_COPY: {
+        const auto* Op = IR.GetOp<IR::IROp_Copy>(CodeNode);
+        uint64_t Val = 0;
+        if (Resolve(Op->Source, Val)) {
+          SetDest(CodeNode, Val);
+        }
+        break;
+      }
+      case IR::IROps::OP_STORECONTEXT: {
+        const auto* Op = IR.GetOp<IR::IROp_StoreContext>(CodeNode);
+        if (Op->Offset == offsetof(FEXCore::Core::CpuStateFrame, State.rip)) {
+          uint64_t Val = 0;
+          if (Resolve(Op->Value, Val)) {
+            LastConstantRIP = Val;
+          } else {
+            LastConstantRIP.reset();
+          }
+        }
+        break;
+      }
+      default:
+        break;
+      }
+    }
+  };
+  PreScanConstTracker ConstTracker {IR, Entry};
+
   bool HasPotentialGuestMem = false;
   fextl::vector<bool> NeedsLoopBudgetCheck(Blocks.size(), false);
   fextl::vector<std::optional<uint64_t>> ExitConstRIPs;
   for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
     auto& Block = Blocks[BlockIdx];
+    ConstTracker.Reset();
     for (auto [CodeNode, IROp] : IR.GetCode(Block.Node)) {
       if (!IsNonMemoryOp(IROp->Op)) {
         HasPotentialGuestMem = true;
@@ -2432,7 +2627,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
         const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
         uint64_t ConstRIP = 0;
-        if (TryGetRIPConstant(IR, Exit->NewRIP, Entry, ConstRIP)) {
+        if (ConstTracker.Resolve(Exit->NewRIP, ConstRIP)) {
           ExitConstRIPs.push_back(ConstRIP);
           for (const auto& Target : EntryPointTargets) {
             if (Target.GuestRIP == ConstRIP && Target.BlockIndex <= BlockIdx) {
@@ -2686,6 +2881,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
         break;
       default: break;
       }
+      ConstTracker.Observe(CodeNode, IROp);
 
       if (IROp->Op == IR::IROps::OP_WASMSHA256RNDS2 && !SHA256LocalBase) {
         // Allocate only for functions that use SHA. Spill slots keep their own indices.
@@ -2720,6 +2916,126 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
       }
     }
   }
+  fextl::vector<fextl::vector<Wasm64::LoweringContext::EntryPointTarget>> BlockReturnTargets(Blocks.size());
+  if (!CheckTF && !WritesCsIdx) {
+    fextl::vector<fextl::vector<uint32_t>> NonCallSuccs(Blocks.size());
+    fextl::vector<fextl::vector<Wasm64::LoweringContext::EntryPointTarget>> CalleeReturnSites(Blocks.size());
+    for (uint32_t BlockIdx = 0; BlockIdx < Blocks.size(); ++BlockIdx) {
+      ConstTracker.Reset();
+      for (auto [CodeNode, IROp] : IR.GetCode(Blocks[BlockIdx].Node)) {
+        if (IROp->Op == IR::IROps::OP_JUMP) {
+          const auto* Jump = IR.GetOp<IR::IROp_Jump>(CodeNode);
+          if (auto It = BlockIndexByNode.find(Jump->TargetBlock.ID().Value); It != BlockIndexByNode.end()) {
+            NonCallSuccs[BlockIdx].push_back(It->second);
+          }
+        } else if (IROp->Op == IR::IROps::OP_CONDJUMP) {
+          const auto* Jump = IR.GetOp<IR::IROp_CondJump>(CodeNode);
+          if (auto It = BlockIndexByNode.find(Jump->TrueBlock.ID().Value); It != BlockIndexByNode.end()) {
+            NonCallSuccs[BlockIdx].push_back(It->second);
+          }
+          if (auto It = BlockIndexByNode.find(Jump->FalseBlock.ID().Value); It != BlockIndexByNode.end()) {
+            NonCallSuccs[BlockIdx].push_back(It->second);
+          }
+        } else if (IROp->Op == IR::IROps::OP_WASMSYSCALL) {
+          std::optional<uint32_t> NextBlockIdx;
+          if (ConstTracker.LastConstantRIP.has_value()) {
+            const uint64_t NextRIP = *ConstTracker.LastConstantRIP + 2;
+            for (const auto& Target : EntryPointTargets) {
+              if (Target.GuestRIP == NextRIP) {
+                NextBlockIdx = Target.BlockIndex;
+                break;
+              }
+            }
+          }
+          if (!NextBlockIdx.has_value() && BlockIdx + 1 < Blocks.size() && Blocks[BlockIdx + 1].Header->EntryPoint) {
+            NextBlockIdx = BlockIdx + 1;
+          }
+          if (NextBlockIdx.has_value()) {
+            NonCallSuccs[BlockIdx].push_back(*NextBlockIdx);
+          }
+        } else if (IROp->Op == IR::IROps::OP_EXITFUNCTION) {
+          const auto* Exit = IR.GetOp<IR::IROp_ExitFunction>(CodeNode);
+          uint64_t ConstRIP = 0;
+          const bool HasConstRIP = ConstTracker.Resolve(Exit->NewRIP, ConstRIP);
+          if (Exit->Hint == IR::BranchHint::Call) {
+            std::optional<uint32_t> RetBlockIdx;
+            if (!Exit->CallReturnBlock.IsInvalid()) {
+              if (auto RetIt = BlockIndexByNode.find(Exit->CallReturnBlock.ID().Value); RetIt != BlockIndexByNode.end()) {
+                RetBlockIdx = RetIt->second;
+              }
+            }
+            if (!RetBlockIdx.has_value() && !Exit->CallReturnAddress.IsInvalid()) {
+              uint64_t RetRIP = 0;
+              if (ConstTracker.Resolve(Exit->CallReturnAddress, RetRIP)) {
+                for (const auto& Target : EntryPointTargets) {
+                  if (Target.GuestRIP == RetRIP) {
+                    RetBlockIdx = Target.BlockIndex;
+                    break;
+                  }
+                }
+              }
+            }
+            if (RetBlockIdx.has_value()) {
+              NonCallSuccs[BlockIdx].push_back(*RetBlockIdx);
+              if (HasConstRIP) {
+                for (const auto& Target : EntryPointTargets) {
+                  if (Target.GuestRIP == ConstRIP) {
+                    auto& Sites = CalleeReturnSites[Target.BlockIndex];
+                    const bool Exists = std::any_of(Sites.begin(), Sites.end(),
+                                                    [Idx = *RetBlockIdx](const auto& S) { return S.BlockIndex == Idx; });
+                    if (!Exists) {
+                      Sites.push_back({GuestEntry + Blocks[*RetBlockIdx].Header->GuestEntryOffset, *RetBlockIdx});
+                    }
+                    break;
+                  }
+                }
+              }
+            }
+          } else if (HasConstRIP) {
+            for (const auto& Target : EntryPointTargets) {
+              if (Target.GuestRIP == ConstRIP) {
+                NonCallSuccs[BlockIdx].push_back(Target.BlockIndex);
+                break;
+              }
+            }
+          }
+        }
+        ConstTracker.Observe(CodeNode, IROp);
+      }
+    }
+    fextl::vector<uint8_t> Visited(Blocks.size(), 0);
+    fextl::vector<uint32_t> Queue;
+    for (uint32_t CalleeIdx = 0; CalleeIdx < Blocks.size(); ++CalleeIdx) {
+      if (CalleeReturnSites[CalleeIdx].empty()) {
+        continue;
+      }
+      std::fill(Visited.begin(), Visited.end(), 0);
+      Queue.clear();
+      Visited[CalleeIdx] = 1;
+      Queue.push_back(CalleeIdx);
+      for (size_t QHead = 0; QHead < Queue.size(); ++QHead) {
+        const uint32_t B = Queue[QHead];
+        auto& Dest = BlockReturnTargets[B];
+        for (const auto& Site : CalleeReturnSites[CalleeIdx]) {
+          if (Dest.size() >= 16) {
+            break;
+          }
+          const bool Exists = std::any_of(Dest.begin(), Dest.end(),
+                                          [Idx = Site.BlockIndex](const auto& S) { return S.BlockIndex == Idx; });
+          if (!Exists) {
+            Dest.push_back(Site);
+          }
+        }
+        for (const uint32_t Succ : NonCallSuccs[B]) {
+          if (!Visited[Succ]) {
+            Visited[Succ] = 1;
+            Queue.push_back(Succ);
+          }
+        }
+      }
+    }
+  }
+
   uint32_t ExternalExitFunctionCount = 0;
   bool AllExternalSameConst = true;
   std::optional<uint64_t> SharedConstExitRIP;
@@ -3071,6 +3387,7 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
     Context.ImportTracker = &ImportTracker;
     Context.FastMem = &FastMem;
     Context.EntryPointTargets = &EntryPointTargets;
+    Context.ReturnTargets = &BlockReturnTargets[BlockIndex];
     Context.CheckTF = CheckTF;
     Context.SelfReturnCallRelocs = &SelfReturnCallRelocs;
     Context.HasHoistedPageCache = HasHoistedPageCache;

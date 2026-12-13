@@ -1066,10 +1066,6 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   if (!CheckTF && !WritesCsIdx && HasConstRIP && EntryPointTargets != nullptr) {
     for (const auto& Target : *EntryPointTargets) {
       if (Target.GuestRIP == ConstRIP) {
-        uint64_t PreRIP = 0;
-        if (!TryGetRIPConstant(IR, Exit->NewRIP, GuestEntry, PreRIP)) {
-          EmitDispatchBudgetCheck(*this, ConstRIP);
-        }
         EmitBlockJump(*this, Target.BlockIndex);
         SawTerminator = true;
         return;
@@ -1085,34 +1081,43 @@ void LoweringContext::Op_ExitFunction(IR::Ref CodeNode, const IR::IROp_Header* I
   }
   Function.LocalSet(WasmScratchLocal1);
 
-  if (!CheckTF && !WritesCsIdx && !HasConstRIP && EntryPointTargets != nullptr && !EntryPointTargets->empty()) {
-    const size_t Limit = Exit->Hint == IR::BranchHint::Return ? 8u : 4u;
-    if (EntryPointTargets->size() <= Limit) {
-      if (Exit->Hint == IR::BranchHint::Return) {
-        for (const auto& Target : *EntryPointTargets) {
-          if (Target.GuestRIP != GuestEntry) {
-            Function.LocalGet(WasmScratchLocal1);
-            Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
-            Function.I64Eq();
-            EmitConditionalBlockJump(*this, Target.BlockIndex);
-          }
-        }
-        if (EntryPointTargets->size() <= 4u) {
+  if (!CheckTF && !WritesCsIdx && !HasConstRIP) {
+    if (Exit->Hint == IR::BranchHint::Return && ReturnTargets != nullptr && !ReturnTargets->empty()) {
+      for (const auto& Target : *ReturnTargets) {
+        Function.LocalGet(WasmScratchLocal1);
+        Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+        Function.I64Eq();
+        EmitConditionalBlockJump(*this, Target.BlockIndex);
+      }
+    } else if (EntryPointTargets != nullptr && !EntryPointTargets->empty()) {
+      const size_t Limit = Exit->Hint == IR::BranchHint::Return ? 8u : 4u;
+      if (EntryPointTargets->size() <= Limit) {
+        if (Exit->Hint == IR::BranchHint::Return) {
           for (const auto& Target : *EntryPointTargets) {
-            if (Target.GuestRIP == GuestEntry) {
+            if (Target.GuestRIP != GuestEntry) {
               Function.LocalGet(WasmScratchLocal1);
               Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
               Function.I64Eq();
               EmitConditionalBlockJump(*this, Target.BlockIndex);
             }
           }
-        }
-      } else {
-        for (const auto& Target : *EntryPointTargets) {
-          Function.LocalGet(WasmScratchLocal1);
-          Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
-          Function.I64Eq();
-          EmitConditionalBlockJump(*this, Target.BlockIndex);
+          if (EntryPointTargets->size() <= 4u) {
+            for (const auto& Target : *EntryPointTargets) {
+              if (Target.GuestRIP == GuestEntry) {
+                Function.LocalGet(WasmScratchLocal1);
+                Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+                Function.I64Eq();
+                EmitConditionalBlockJump(*this, Target.BlockIndex);
+              }
+            }
+          }
+        } else {
+          for (const auto& Target : *EntryPointTargets) {
+            Function.LocalGet(WasmScratchLocal1);
+            Function.I64Const(std::bit_cast<int64_t>(Target.GuestRIP));
+            Function.I64Eq();
+            EmitConditionalBlockJump(*this, Target.BlockIndex);
+          }
         }
       }
     }
