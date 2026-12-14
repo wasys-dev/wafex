@@ -665,6 +665,21 @@ namespace {
     Function.LocalSet(WasmArithmeticResultLocal);
   }
 
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for float convert fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
+
   void EmitF64ToF32(LoweringContext& Context, IR::Ref CodeNode, IR::OrderedNodeWrapper Source) {
     auto& Function = Context.Function;
     constexpr uint32_t ResultLocal = WasmSecondaryVectorLocal;
@@ -675,6 +690,15 @@ namespace {
     EmitFPRValue(Function, Context.IR, Source);
     Function.LocalSet(WasmSystemVectorLocal);
 
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.F32x4DemoteF64x2Zero();
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
+    Function.Else();
+
     EmitLoadPackedMXCSRControl(Function);
     Function.I64Const(0);
     Function.LocalSet(WasmArithmeticResultLocal);
@@ -684,26 +708,26 @@ namespace {
         EmitF64ToF32Lane(Function, Lane);
       }
       EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
-      return;
-    }
+    } else {
+      Function.V128Const(std::array<uint8_t, 16> {});
+      for (uint8_t Lane = 0; Lane < 2; ++Lane) {
+        EmitF64ToF32Lane(Function, Lane);
+        Function.LocalGet(WasmScratchLocal2);
+        Function.I32WrapI64();
+        Require(Function.I32x4ReplaceLane(Lane), "Wasm64 could not replace narrowed f32 lane {}", Lane);
+      }
+      Function.LocalSet(ResultLocal);
 
-    Function.V128Const(std::array<uint8_t, 16> {});
-    for (uint8_t Lane = 0; Lane < 2; ++Lane) {
-      EmitF64ToF32Lane(Function, Lane);
-      Function.LocalGet(WasmScratchLocal2);
-      Function.I32WrapI64();
-      Require(Function.I32x4ReplaceLane(Lane), "Wasm64 could not replace narrowed f32 lane {}", Lane);
+      // Merge newly raised status with pre-existing sticky bits without
+      // disturbing MXCSR controls (including RC).
+      // Keep the architectural destination unchanged if this conversion raises
+      // an unmasked SIMD exception. The result is committed only after the fault
+      // check returns normally.
+      EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
+      Function.LocalGet(ResultLocal);
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
-    Function.LocalSet(ResultLocal);
-
-    // Merge newly raised status with pre-existing sticky bits without
-    // disturbing MXCSR controls (including RC).
-    // Keep the architectural destination unchanged if this conversion raises
-    // an unmasked SIMD exception. The result is committed only after the fault
-    // check returns normally.
-    EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
-    Function.LocalGet(ResultLocal);
-    Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    Function.End();
   }
 
   void EmitF32Promote(CodeEmitter::FunctionEmitter& Function) {
@@ -819,6 +843,15 @@ namespace {
     EmitFPRValue(Function, Context.IR, Source);
     Function.LocalSet(WasmSystemVectorLocal);
 
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.F64x2PromoteLowF32x4();
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
+    Function.Else();
+
     Function.LocalGet(WasmStateParameter);
     Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for packed f32-to-f64 conversion");
     Function.I64Const(6);
@@ -834,21 +867,21 @@ namespace {
         EmitF32ToF64Lane(Function, Lane);
       }
       EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
-      return;
-    }
+    } else {
+      Function.V128Const(std::array<uint8_t, 16> {});
+      for (uint8_t Lane = 0; Lane < 2; ++Lane) {
+        EmitF32ToF64Lane(Function, Lane);
+        Function.LocalGet(WasmScratchLocal2);
+        Require(Function.I64x2ReplaceLane(Lane), "Wasm64 could not replace widened f64 lane {}", Lane);
+      }
+      Function.LocalSet(ResultLocal);
 
-    Function.V128Const(std::array<uint8_t, 16> {});
-    for (uint8_t Lane = 0; Lane < 2; ++Lane) {
-      EmitF32ToF64Lane(Function, Lane);
-      Function.LocalGet(WasmScratchLocal2);
-      Require(Function.I64x2ReplaceLane(Lane), "Wasm64 could not replace widened f64 lane {}", Lane);
+      // Only sticky exception bits are changed; control bits are retained.
+      EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
+      Function.LocalGet(ResultLocal);
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
-    Function.LocalSet(ResultLocal);
-
-    // Only sticky exception bits are changed; control bits are retained.
-    EmitSSEConversionStatusAndExceptionIf(Context, WasmArithmeticResultLocal);
-    Function.LocalGet(ResultLocal);
-    Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    Function.End();
   }
 
   void EmitScalarFloatWidthConversionImpl(LoweringContext& Context, IR::Ref CodeNode, IR::OpSize DestinationElementSize, IR::OpSize SourceElementSize,
@@ -914,6 +947,24 @@ namespace {
       return;
     }
 
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      Function.LocalGet(WasmSecondaryVectorLocal);
+      Function.LocalGet(WasmSystemVectorLocal);
+      if (SourceElementSize == IR::OpSize::i64Bit) {
+        Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64->f32 source");
+        Function.F32DemoteF64();
+        Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert fast scalar f64->f32 result");
+      } else {
+        Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32->f64 source");
+        Function.F64PromoteF32();
+        Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast scalar f32->f64 result");
+      }
+      Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
+    }
+    Function.Else();
+
     Function.I64Const(0);
     Function.LocalSet(WasmArithmeticResultLocal);
 
@@ -950,6 +1001,7 @@ namespace {
       }
       Function.LocalSet(VectorFloatConvertDestinationLocal(CodeNode));
     }
+    Function.End();
   }
 
   void EmitScalarSoftFloatWidthConversion(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Float_FToF* Op) {

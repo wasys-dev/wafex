@@ -44,17 +44,6 @@ namespace {
     Function.F64ReinterpretI64();
   }
 
-  void EmitScalarF32Bits(LoweringContext& Context, IR::OrderedNodeWrapper Vector) {
-    EmitFPRValue(Context.Function, Context.IR, Vector);
-    Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar f32 bits");
-    Context.Function.I32WrapI64();
-  }
-
-  void EmitScalarF64Bits(LoweringContext& Context, IR::OrderedNodeWrapper Vector) {
-    EmitFPRValue(Context.Function, Context.IR, Vector);
-    Require(Context.Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar f64 bits");
-  }
-
   void EmitIsDenormal(CodeEmitter::FunctionEmitter& Function, uint32_t BitsLocal, bool IsF32) {
     const uint64_t ExponentMask = IsF32 ? 0x7f80'0000ULL : 0x7ff0'0000'0000'0000ULL;
     const uint64_t FractionMask = IsF32 ? 0x007f'ffffULL : 0x000f'ffff'ffff'ffffULL;
@@ -151,6 +140,21 @@ namespace {
     Require(Function.I64Store32(MXCSROffset), "Wasm64 could not store scalar min/max MXCSR exception flags");
   }
 
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar float min/max fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
+
   void EmitScalarFloatMinMax(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp, IR::OrderedNodeWrapper Vector1,
                              IR::OrderedNodeWrapper Vector2, bool IsMin, bool ZeroUpperBits) {
     Require(IROp->Size == IR::OpSize::i128Bit, "Wasm64 scalar float min/max currently supports only 128-bit vectors (got {} bits)",
@@ -161,32 +165,86 @@ namespace {
     const uint32_t DestinationLocal = DeadResult ? 0 : ScalarFloatMinMaxDestinationLocal(CodeNode);
     const bool SameOperand = IsSameOperand(Vector1, Vector2);
     auto& Function = Context.Function;
+    const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
+    Require(IsF32 || IROp->ElementSize == IR::OpSize::i64Bit, "Wasm64 scalar float min/max supports only f32/f64 elements (got {} bits)",
+            static_cast<uint8_t>(IROp->ElementSize) * 8);
+
+    EmitFPRValue(Function, Context.IR, Vector1);
+    Function.LocalSet(WasmSystemVectorLocal);
+    if (!SameOperand) {
+      EmitFPRValue(Function, Context.IR, Vector2);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+    }
+
+    EmitCheckDefaultMXCSR(Context);
+    Function.If();
+    if (!DeadResult) {
+      if (SameOperand) {
+        Function.LocalGet(WasmSystemVectorLocal);
+      } else {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        if (IsF32) {
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
+          Function.LocalGet(WasmSecondaryVectorLocal);
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
+          Function.LocalGet(WasmSystemVectorLocal);
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
+          Function.LocalGet(WasmSecondaryVectorLocal);
+          Require(Function.F32x4ExtractLane(0), "Wasm64 could not extract fast scalar f32 min/max lane");
+          if (IsMin) {
+            Function.F32Lt();
+          } else {
+            Function.F32Gt();
+          }
+          Function.Select();
+          Require(Function.F32x4ReplaceLane(0), "Wasm64 could not insert fast scalar f32 min/max result lane");
+        } else {
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
+          Function.LocalGet(WasmSecondaryVectorLocal);
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
+          Function.LocalGet(WasmSystemVectorLocal);
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
+          Function.LocalGet(WasmSecondaryVectorLocal);
+          Require(Function.F64x2ExtractLane(0), "Wasm64 could not extract fast scalar f64 min/max lane");
+          if (IsMin) {
+            Function.F64Lt();
+          } else {
+            Function.F64Gt();
+          }
+          Function.Select();
+          Require(Function.F64x2ReplaceLane(0), "Wasm64 could not insert fast scalar f64 min/max result lane");
+        }
+      }
+      Function.LocalSet(DestinationLocal);
+    }
+    Function.Else();
 
     // Keep Vector1 on the operand stack as the upper-lane snapshot when live
     // until scalar inputs are captured. Safe when destination aliases inputs.
     if (!DeadResult) {
-      EmitFPRValue(Function, Context.IR, Vector1);
+      Function.LocalGet(WasmSystemVectorLocal);
     }
-    const bool IsF32 = IROp->ElementSize == IR::OpSize::i32Bit;
     if (IsF32) {
-      EmitScalarF32Bits(Context, Vector1);
+      Function.LocalGet(WasmSystemVectorLocal);
+      Require(Function.I32x4ExtractLane(0), "Wasm64 could not extract scalar f32 bits");
       Function.I64ExtendI32U();
       Function.LocalSet(WasmScratchLocal0);
       if (!SameOperand) {
-        EmitScalarF32Bits(Context, Vector2);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        Require(Function.I32x4ExtractLane(0), "Wasm64 could not extract scalar f32 bits");
         Function.I64ExtendI32U();
         Function.LocalSet(WasmScratchLocal1);
       }
-    } else if (IROp->ElementSize == IR::OpSize::i64Bit) {
-      EmitScalarF64Bits(Context, Vector1);
+    } else {
+      Function.LocalGet(WasmSystemVectorLocal);
+      Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar f64 bits");
       Function.LocalSet(WasmScratchLocal0);
       if (!SameOperand) {
-        EmitScalarF64Bits(Context, Vector2);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        Require(Function.I64x2ExtractLane(0), "Wasm64 could not extract scalar f64 bits");
         Function.LocalSet(WasmScratchLocal1);
       }
-    } else {
-      Require(false, "Wasm64 scalar float min/max supports only f32/f64 elements (got {} bits)", static_cast<uint8_t>(IROp->ElementSize) * 8);
-      return;
     }
 
     Function.LocalGet(WasmStateParameter);
@@ -196,10 +254,8 @@ namespace {
     EmitSSEArithmeticExceptionIf(Context, WasmArithmeticResultLocal);
 
     if (DeadResult) {
-      return;
-    }
-
-    if (SameOperand) {
+      // Nothing to write; exit Else block cleanly.
+    } else if (SameOperand) {
       EmitDAZNormalizedBits(Function, WasmScratchLocal0, IsF32);
       if (IsF32) {
         Function.I32WrapI64();
@@ -208,40 +264,40 @@ namespace {
         Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert scalar f64 min/max result lane");
       }
       Function.LocalSet(DestinationLocal);
-      return;
-    }
-
-    EmitDAZNormalizedBits(Function, WasmScratchLocal0, IsF32);
-    Function.LocalSet(WasmScratchLocal0);
-    EmitDAZNormalizedBits(Function, WasmScratchLocal1, IsF32);
-    Function.LocalSet(WasmScratchLocal1);
-
-    Function.LocalGet(WasmScratchLocal0);
-    Function.LocalGet(WasmScratchLocal1);
-    if (IsF32) {
-      EmitScalarF32Value(Function, WasmScratchLocal0);
-      EmitScalarF32Value(Function, WasmScratchLocal1);
-      if (IsMin) {
-        Function.F32Lt();
-      } else {
-        Function.F32Gt();
-      }
-      Function.Select();
-      Function.I32WrapI64();
-      Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert scalar f32 min/max result lane");
     } else {
-      EmitScalarF64Value(Function, WasmScratchLocal0);
-      EmitScalarF64Value(Function, WasmScratchLocal1);
-      if (IsMin) {
-        Function.F64Lt();
-      } else {
-        Function.F64Gt();
-      }
-      Function.Select();
-      Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert scalar f64 min/max result lane");
-    }
+      EmitDAZNormalizedBits(Function, WasmScratchLocal0, IsF32);
+      Function.LocalSet(WasmScratchLocal0);
+      EmitDAZNormalizedBits(Function, WasmScratchLocal1, IsF32);
+      Function.LocalSet(WasmScratchLocal1);
 
-    Function.LocalSet(DestinationLocal);
+      Function.LocalGet(WasmScratchLocal0);
+      Function.LocalGet(WasmScratchLocal1);
+      if (IsF32) {
+        EmitScalarF32Value(Function, WasmScratchLocal0);
+        EmitScalarF32Value(Function, WasmScratchLocal1);
+        if (IsMin) {
+          Function.F32Lt();
+        } else {
+          Function.F32Gt();
+        }
+        Function.Select();
+        Function.I32WrapI64();
+        Require(Function.I32x4ReplaceLane(0), "Wasm64 could not insert scalar f32 min/max result lane");
+      } else {
+        EmitScalarF64Value(Function, WasmScratchLocal0);
+        EmitScalarF64Value(Function, WasmScratchLocal1);
+        if (IsMin) {
+          Function.F64Lt();
+        } else {
+          Function.F64Gt();
+        }
+        Function.Select();
+        Require(Function.I64x2ReplaceLane(0), "Wasm64 could not insert scalar f64 min/max result lane");
+      }
+
+      Function.LocalSet(DestinationLocal);
+    }
+    Function.End();
   }
 } // namespace
 

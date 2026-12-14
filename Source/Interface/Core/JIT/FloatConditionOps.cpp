@@ -202,6 +202,21 @@ namespace {
     return ElementBytes;
   }
 
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for FCmp fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
+
   void EmitFCmp(LoweringContext& Context, IR::Ref CodeNode) {
     const auto* Op = Context.IR.GetOp<IR::IROp_FCmp>(CodeNode);
     const uint32_t ElementBytes = ValidateFCmpElementSize(Op->ElementSize);
@@ -215,6 +230,9 @@ namespace {
       EmitScalarBits(Context, Op->Scalar2, ElementBytes, WasmScratchLocal1);
     }
     if (Op->SSECompare) {
+      EmitCheckDefaultMXCSR(Context);
+      Function.If();
+      Function.Else();
       Function.LocalGet(WasmStateParameter);
       Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for FCmp DAZ");
       Function.I64Const(MXCSRDAZBit);
@@ -228,6 +246,7 @@ namespace {
       if (!SameOperand) {
         EmitApplyDAZ(Function, WasmScratchLocal1, WasmForeignGenerationLocal, ElementBytes);
       }
+      Function.End();
     }
 
     // Arm FCMP-compatible packed word: N=less, Z=equal, C=not-less, V=unordered.

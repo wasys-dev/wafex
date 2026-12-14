@@ -251,6 +251,20 @@ namespace {
     default: Require(false, "Wasm64 scalar {} compare received unsupported predicate {}", IsF32 ? "f32" : "f64", static_cast<uint8_t>(Compare)); return;
     }
   }
+  void EmitCheckDefaultMXCSR(LoweringContext& Context) {
+    auto& Function = Context.Function;
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+      return;
+    }
+    Function.LocalGet(WasmStateParameter);
+    Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 could not load MXCSR for scalar float compare fast-path");
+    Function.I64Const(0xFFC0);
+    Function.I64And();
+    Function.I64Const(0x1F80);
+    Function.I64Eq();
+  }
 } // namespace
 
 void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR::IROp_Header* IROp) {
@@ -269,6 +283,9 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
     EmitScalarBits(Context, Op->Vector2, IsF32, WasmScratchLocal1);
   }
 
+  EmitCheckDefaultMXCSR(Context);
+  Function.If();
+  Function.Else();
   Function.LocalGet(WasmStateParameter);
   Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for scalar compare DAZ");
   Function.I64Const(MXCSRDAZBit);
@@ -281,13 +298,16 @@ void EmitScalarFloatCompare(LoweringContext& Context, IR::Ref CodeNode, const IR
   EmitMergeCompareFlags(Function);
   EmitSSEArithmeticExceptionIf(Context, WasmScratchLocal2);
 
+  if (!IsDeadScalarFloatCompareResult(CodeNode)) {
+    EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
+    if (!SameOperand) {
+      EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
+    }
+  }
+  Function.End();
+
   if (IsDeadScalarFloatCompareResult(CodeNode)) {
     return;
-  }
-
-  EmitApplyDAZ(Function, WasmScratchLocal0, IsF32);
-  if (!SameOperand) {
-    EmitApplyDAZ(Function, WasmScratchLocal1, IsF32);
   }
 
   EmitFPRValue(Function, Context.IR, Op->Vector1);
