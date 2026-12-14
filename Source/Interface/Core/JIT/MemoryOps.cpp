@@ -408,6 +408,23 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
       }
       return std::nullopt;
     }
+    if (Op->Op == IR::OP_SUB) {
+      const auto* Sub = IR.GetOp<IR::IROp_Sub>(Node);
+      if (Sub->Src1.IsImmediate()) {
+        const int S = SlotForReg(IR::PhysicalRegister {Sub->Src1});
+        if (S >= 0 && State[S].Valid()) {
+          if (const auto D = ReadSpanDisplacement(IR, Sub->Src2)) {
+            AddrExpr R = State[S];
+            const int64_t Diff = static_cast<int64_t>(R.Offset) - *D;
+            if (Diff >= -16384 && Diff <= 16384) {
+              R.Offset = static_cast<int32_t>(Diff);
+              return R;
+            }
+          }
+        }
+      }
+      return std::nullopt;
+    }
     if (Op->Op == IR::OP_ADDSHIFT) {
       const auto* Add = IR.GetOp<IR::IROp_AddShift>(Node);
       if (Add->Shift != IR::ShiftType::LSL || Add->ShiftAmount > 3 ||
@@ -457,7 +474,7 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
       continue;
     }
     if (POp->Size == IR::OpSize::i64Bit &&
-        (POp->Op == IR::OP_ADD || POp->Op == IR::OP_ADDSHIFT || POp->Op == IR::OP_STOREREGISTER)) {
+        (POp->Op == IR::OP_ADD || POp->Op == IR::OP_SUB || POp->Op == IR::OP_ADDSHIFT || POp->Op == IR::OP_STOREREGISTER)) {
       Lookback[LookbackCount++] = {PNode, POp};
       continue;
     }
@@ -694,7 +711,7 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
       continue;
     }
 
-    if (Op->Op == IR::OP_ADD || Op->Op == IR::OP_ADDSHIFT || Op->Op == IR::OP_STOREREGISTER) {
+    if (Op->Op == IR::OP_ADD || Op->Op == IR::OP_SUB || Op->Op == IR::OP_ADDSHIFT || Op->Op == IR::OP_STOREREGISTER) {
       const int DestSlot = SlotForReg(IR::PhysicalRegister {Node});
       if (DestSlot >= 0) {
         if (auto Derived = DeriveFromOp(Exprs, Node, Op)) {
@@ -707,7 +724,6 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
     }
 
     switch (Op->Op) {
-    case IR::OP_SUB:
     case IR::OP_ADDWITHFLAGS:
     case IR::OP_SUBWITHFLAGS:
     case IR::OP_ADDNZCV:
@@ -741,7 +757,8 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
     break;
   }
 
-  if (Stream1.Count == 0 ? (Stream0.Count < 3) : (Stream0.Count < 2 || Stream1.Count < 2)) {
+  if (Stream1.Count == 0 ? (Stream0.Count < (Stream0.HasWrite ? 2u : 3u))
+                         : (Stream0.Count < 2 || Stream1.Count < 2)) {
     return;
   }
 
@@ -859,6 +876,30 @@ void Begin64BitSpan(LoweringContext& Context, IR::Ref First) {
           Fn.End();
         Fn.End();
       }
+      return;
+    }
+
+    if (Context.HasHoistedStackPage && S.Base.AsRegClass() == IR::RegClass::GPRFixed &&
+        S.Base.Reg == FEXCore::X86State::REG_RSP && S.Index.IsInvalid()) {
+      EmitSpanAddr();
+      Fn.LocalTee(WasmMemFastAddrLocal);
+      Fn.LocalGet(WasmStackGuestPageLocal);
+      Fn.I64Sub();
+      Fn.I64Const(static_cast<int64_t>(MaxOffset));
+      Fn.I64LeU();
+      Fn.If();
+        Fn.LocalGet(WasmMemFastAddrLocal);
+        Fn.LocalGet(WasmStackHostDeltaLocal);
+        Fn.I64Add();
+        Fn.LocalSet(DestLocal);
+      Fn.Else();
+        Fn.LocalGet(WasmMemFastAddrLocal);
+        Fn.I64Const(static_cast<int64_t>(MaxOffset));
+        Fn.LocalGet(WasmPageCacheLocal);
+        Fn.LocalGet(WasmMemorySeqReadTagLocal);
+        Context.FastMem->EmitCall(Fn, S.HasWrite ? WasmFastMemKind::ProbeWriteSpan : WasmFastMemKind::ProbeReadSpan, 0);
+        Fn.LocalSet(DestLocal);
+      Fn.End();
       return;
     }
 
