@@ -3,13 +3,18 @@
 #include "FEXWasm/GuestAddressSpace.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
+#include <pthread.h>
 #include <stdexcept>
+#include <vector>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -21,6 +26,91 @@
 namespace FEXCore::CPU {
 namespace {
   constexpr std::uint64_t GuestPageSize = 4096;
+  constexpr std::size_t kMaxPooledPages = 16;
+  constexpr std::size_t kMaxEntriesPerBucket = 64;
+  constexpr std::size_t kMaxTotalPoolBytes = 2 * 1024 * 1024;
+
+  struct SmallAnonymousPagePool final {
+    std::mutex Mutex;
+    std::array<std::vector<void*>, kMaxPooledPages> Buckets {};
+    std::size_t TotalBytes {};
+    std::size_t CachedPageSize {};
+  };
+
+  SmallAnonymousPagePool& GetSmallAnonymousPagePool() noexcept {
+    static SmallAnonymousPagePool Pool {};
+    static std::once_flag ForkHookOnce {};
+    std::call_once(ForkHookOnce, []() noexcept {
+      (void)::pthread_atfork(
+        []() noexcept { GetSmallAnonymousPagePool().Mutex.lock(); },
+        []() noexcept { GetSmallAnonymousPagePool().Mutex.unlock(); },
+        []() noexcept { GetSmallAnonymousPagePool().Mutex.unlock(); });
+    });
+    return Pool;
+  }
+
+  std::size_t GetHostPageSizeCached() noexcept {
+    static const long CachedPageSize = []() noexcept -> long {
+      const long Value = ::sysconf(_SC_PAGESIZE);
+      return Value > 0 ? Value : 0;
+    }();
+    const long RawPageSize = CachedPageSize > 0 ? CachedPageSize : ::sysconf(_SC_PAGESIZE);
+    return RawPageSize > 0 ? static_cast<std::size_t>(RawPageSize) : 0;
+  }
+
+  void* TryPopPooledAnonymousMapping(std::size_t MappingLength, std::size_t PageSize) noexcept {
+    if (PageSize == 0 || MappingLength == 0 || (MappingLength % PageSize) != 0) {
+      return nullptr;
+    }
+    const std::size_t PageCount = MappingLength / PageSize;
+    if (PageCount == 0 || PageCount > kMaxPooledPages) {
+      return nullptr;
+    }
+    auto& Pool = GetSmallAnonymousPagePool();
+    std::lock_guard<std::mutex> Lock {Pool.Mutex};
+    if (Pool.CachedPageSize == 0) {
+      Pool.CachedPageSize = PageSize;
+    } else if (Pool.CachedPageSize != PageSize) {
+      return nullptr;
+    }
+    auto& Bucket = Pool.Buckets[PageCount - 1];
+    if (Bucket.empty()) {
+      return nullptr;
+    }
+    void* Mapping = Bucket.back();
+    Bucket.pop_back();
+    Pool.TotalBytes -= MappingLength;
+    return Mapping;
+  }
+
+  bool TryPushPooledAnonymousMapping(void* Base, std::size_t MappingLength) noexcept {
+    const std::size_t PageSize = GetHostPageSizeCached();
+    if (Base == nullptr || PageSize == 0 || MappingLength == 0 || (MappingLength % PageSize) != 0) {
+      return false;
+    }
+    const std::size_t PageCount = MappingLength / PageSize;
+    if (PageCount == 0 || PageCount > kMaxPooledPages) {
+      return false;
+    }
+    auto& Pool = GetSmallAnonymousPagePool();
+    std::lock_guard<std::mutex> Lock {Pool.Mutex};
+    if (Pool.CachedPageSize == 0) {
+      Pool.CachedPageSize = PageSize;
+    } else if (Pool.CachedPageSize != PageSize) {
+      return false;
+    }
+    auto& Bucket = Pool.Buckets[PageCount - 1];
+    if (Bucket.size() >= kMaxEntriesPerBucket || Pool.TotalBytes > kMaxTotalPoolBytes - MappingLength) {
+      return false;
+    }
+    try {
+      Bucket.push_back(Base);
+      Pool.TotalBytes += MappingLength;
+      return true;
+    } catch (const std::bad_alloc&) {
+      return false;
+    }
+  }
 
   class ScopedFileDescriptor final {
   public:
@@ -176,15 +266,18 @@ void WasmGuestPrivateFileState::ClearCowRange(std::uint64_t ImageOffset, std::ui
   }
 }
 
-WasmGuestBacking::WasmGuestBacking(void* Base, std::size_t Length, std::shared_ptr<const WasmGuestFileSource> FileSource) noexcept
+WasmGuestBacking::WasmGuestBacking(void* Base, std::size_t Length, std::shared_ptr<const WasmGuestFileSource> FileSource, bool Pooled) noexcept
   : Base {Base}
   , MappingLength {Length}
-  , FileSource {std::move(FileSource)} {}
+  , FileSource {std::move(FileSource)}
+  , Pooled {Pooled} {}
 
 WasmGuestBacking::~WasmGuestBacking() noexcept {
   const int SavedErrno = errno;
   if (MappingLength != 0) {
-    (void)::munmap(Base, MappingLength);
+    if (!(Pooled && FileSource == nullptr && TryPushPooledAnonymousMapping(Base, MappingLength))) {
+      (void)::munmap(Base, MappingLength);
+    }
   }
   errno = SavedErrno;
 }
@@ -235,20 +328,26 @@ std::shared_ptr<WasmGuestBacking> WasmGuestBacking::Allocate(std::uint64_t Lengt
   }
 
   const std::size_t MappingLength = static_cast<std::size_t>(RoundedLength);
-  // Keep the requested host mapping type. In particular, do not emulate
-  // MAP_SHARED with a copied/private buffer. NOMMU kernels may themselves
-  // downgrade anonymous sharing because they do not support fork; this
-  // backing only promises the host kernel's behavior and same-AS aliases.
-  const int MappingFlags = MAP_ANONYMOUS | (Shared ? MAP_SHARED : MAP_PRIVATE);
-  errno = 0;
-  void* Mapping = ::mmap(nullptr, MappingLength, PROT_READ | PROT_WRITE, MappingFlags, -1, 0);
-  if (Mapping == MAP_FAILED) {
-    const int Error = errno;
-    errno = Error != 0 ? Error : ENOMEM;
-    return {};
+  const bool CanPool = !Shared && MappingLength <= kMaxPooledPages * static_cast<std::size_t>(PageSize);
+  void* Mapping = CanPool ? TryPopPooledAnonymousMapping(MappingLength, static_cast<std::size_t>(PageSize)) : nullptr;
+  if (Mapping != nullptr) {
+    std::memset(Mapping, 0, MappingLength);
+  } else {
+    // Keep the requested host mapping type. In particular, do not emulate
+    // MAP_SHARED with a copied/private buffer. NOMMU kernels may themselves
+    // downgrade anonymous sharing because they do not support fork; this
+    // backing only promises the host kernel's behavior and same-AS aliases.
+    const int MappingFlags = MAP_ANONYMOUS | (Shared ? MAP_SHARED : MAP_PRIVATE);
+    errno = 0;
+    Mapping = ::mmap(nullptr, MappingLength, PROT_READ | PROT_WRITE, MappingFlags, -1, 0);
+    if (Mapping == MAP_FAILED) {
+      const int Error = errno;
+      errno = Error != 0 ? Error : ENOMEM;
+      return {};
+    }
   }
 
-  WasmGuestBacking* Object = new (std::nothrow) WasmGuestBacking {Mapping, MappingLength};
+  WasmGuestBacking* Object = new (std::nothrow) WasmGuestBacking {Mapping, MappingLength, {}, CanPool};
   if (Object == nullptr) {
     (void)::munmap(Mapping, MappingLength);
     errno = ENOMEM;

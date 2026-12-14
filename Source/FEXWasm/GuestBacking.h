@@ -253,10 +253,11 @@ public:
   [[nodiscard]] std::uint64_t Length() const noexcept;
 
 private:
-  WasmGuestBacking(void* Base, std::size_t Length, std::shared_ptr<const WasmGuestFileSource> FileSource = {}) noexcept;
+  WasmGuestBacking(void* Base, std::size_t Length, std::shared_ptr<const WasmGuestFileSource> FileSource = {}, bool Pooled = false) noexcept;
 
   void* Base;
   std::size_t MappingLength;
   std::shared_ptr<const WasmGuestFileSource> FileSource;
+  bool Pooled {false};
 };
 } // namespace FEXCore::CPU
