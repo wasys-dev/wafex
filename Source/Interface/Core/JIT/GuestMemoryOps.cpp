@@ -171,6 +171,130 @@ void EmitGuestMemoryAtomic(LoweringContext& Context, IR::OpSize Size, WasmGuestA
   const uint32_t Width = ScalarSize(Size);
   const uint32_t Import = RequireImport(Context.SystemImports, &WasmSystemImports::MemoryAtomic, "guest scalar atomic");
 
+  if (Context.GuestAddressSize == IR::OpSize::i64Bit && Context.HasHoistedPageCache &&
+      Context.FastMem != nullptr && Operation != WasmGuestAtomicOperation::Negate) {
+    auto& Function = Context.Function;
+    // The stack holds (address, value, expected). Save into scratch locals so
+    // the inline PageCache fast path can execute native Wasm atomics directly.
+    Function.LocalSet(WasmScratchLocal2);
+    Function.LocalSet(WasmScratchLocal1);
+    Function.LocalSet(WasmScratchLocal0);
+
+    constexpr uint64_t GuestPageSize = FEXCore::Utils::FEX_PAGE_SIZE;
+    Function.I64Const(0);
+    Function.LocalSet(WasmArithmeticResultLocal);
+    if (Width > 1) {
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(static_cast<int64_t>(Width - 1));
+      Function.I64And();
+      Function.I64Eqz();
+      Function.If();
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(static_cast<int64_t>(GuestPageSize - Width));
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+      Function.LocalSet(WasmArithmeticResultLocal);
+      Function.End();
+    } else {
+      Function.LocalGet(WasmScratchLocal0);
+      Function.I64Const(static_cast<int64_t>(GuestPageSize - 1));
+      Function.LocalGet(WasmPageCacheLocal);
+      Function.LocalGet(WasmMemorySeqReadTagLocal);
+      Context.FastMem->EmitCall(Function, WasmFastMemKind::ProbeWriteSpan, 0);
+      Function.LocalSet(WasmArithmeticResultLocal);
+    }
+
+    Function.LocalGet(WasmArithmeticResultLocal);
+    Function.I64Eqz();
+    Function.I32Eqz();
+    Function.If();
+    Function.LocalGet(WasmArithmeticResultLocal);
+    if (Operation == WasmGuestAtomicOperation::CompareExchange) {
+      Function.LocalGet(WasmScratchLocal2);
+      Function.LocalGet(WasmScratchLocal1);
+      switch (Width) {
+      case 1: Require(Function.I64AtomicRmw8CmpxchgU(0), "Wasm64 atomic cmpxchg8"); break;
+      case 2: Require(Function.I64AtomicRmw16CmpxchgU(0), "Wasm64 atomic cmpxchg16"); break;
+      case 4: Require(Function.I64AtomicRmw32CmpxchgU(0), "Wasm64 atomic cmpxchg32"); break;
+      case 8: Require(Function.I64AtomicRmwCmpxchg(0), "Wasm64 atomic cmpxchg64"); break;
+      }
+    } else {
+      Function.LocalGet(WasmScratchLocal1);
+      if (Operation == WasmGuestAtomicOperation::Clear) {
+        Function.I64Const(-1);
+        Function.I64Xor();
+      }
+      switch (Operation) {
+      case WasmGuestAtomicOperation::Swap:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8SwapU(0), "Wasm64 atomic swap8"); break;
+        case 2: Require(Function.I64AtomicRmw16SwapU(0), "Wasm64 atomic swap16"); break;
+        case 4: Require(Function.I64AtomicRmw32SwapU(0), "Wasm64 atomic swap32"); break;
+        case 8: Require(Function.I64AtomicRmwSwap(0), "Wasm64 atomic swap64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::Add:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8AddU(0), "Wasm64 atomic add8"); break;
+        case 2: Require(Function.I64AtomicRmw16AddU(0), "Wasm64 atomic add16"); break;
+        case 4: Require(Function.I64AtomicRmw32AddU(0), "Wasm64 atomic add32"); break;
+        case 8: Require(Function.I64AtomicRmwAdd(0), "Wasm64 atomic add64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::Subtract:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8SubU(0), "Wasm64 atomic sub8"); break;
+        case 2: Require(Function.I64AtomicRmw16SubU(0), "Wasm64 atomic sub16"); break;
+        case 4: Require(Function.I64AtomicRmw32SubU(0), "Wasm64 atomic sub32"); break;
+        case 8: Require(Function.I64AtomicRmwSub(0), "Wasm64 atomic sub64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::And:
+      case WasmGuestAtomicOperation::Clear:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8AndU(0), "Wasm64 atomic and8"); break;
+        case 2: Require(Function.I64AtomicRmw16AndU(0), "Wasm64 atomic and16"); break;
+        case 4: Require(Function.I64AtomicRmw32AndU(0), "Wasm64 atomic and32"); break;
+        case 8: Require(Function.I64AtomicRmwAnd(0), "Wasm64 atomic and64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::Or:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8OrU(0), "Wasm64 atomic or8"); break;
+        case 2: Require(Function.I64AtomicRmw16OrU(0), "Wasm64 atomic or16"); break;
+        case 4: Require(Function.I64AtomicRmw32OrU(0), "Wasm64 atomic or32"); break;
+        case 8: Require(Function.I64AtomicRmwOr(0), "Wasm64 atomic or64"); break;
+        }
+        break;
+      case WasmGuestAtomicOperation::Xor:
+        switch (Width) {
+        case 1: Require(Function.I64AtomicRmw8XorU(0), "Wasm64 atomic xor8"); break;
+        case 2: Require(Function.I64AtomicRmw16XorU(0), "Wasm64 atomic xor16"); break;
+        case 4: Require(Function.I64AtomicRmw32XorU(0), "Wasm64 atomic xor32"); break;
+        case 8: Require(Function.I64AtomicRmwXor(0), "Wasm64 atomic xor64"); break;
+        }
+        break;
+      default:
+        break;
+      }
+    }
+    Function.LocalSet(WasmMemoryResultLocal);
+    Function.Else();
+    Function.LocalGet(WasmScratchLocal0);
+    Function.LocalGet(WasmScratchLocal1);
+    Function.LocalGet(WasmScratchLocal2);
+    Function.LocalGet(WasmStateParameter);
+    Function.I32Const(static_cast<int32_t>(Width));
+    Function.I32Const(static_cast<int32_t>(Operation));
+    Context.CallImport(Import);
+    Function.LocalSet(WasmMemoryResultLocal);
+    EmitGuestMemoryFaultCheck(Context);
+    Function.End();
+    Function.LocalGet(WasmMemoryResultLocal);
+    return;
+  }
+
   // The stack holds (address, value, expected). The helper accepts those
   // operands followed by (frame, byte width, operation).
   Context.Function.LocalGet(WasmStateParameter);
