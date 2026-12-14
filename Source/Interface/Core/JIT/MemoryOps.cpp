@@ -451,6 +451,23 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       }
       return std::nullopt;
     }
+    if (Op->Op == IR::OP_COPY) {
+      const auto* Copy = IR.GetOp<IR::IROp_Copy>(Node);
+      if (Copy->Source.IsImmediate()) {
+        const int S = SlotForReg(IR::PhysicalRegister {Copy->Source});
+        if (S >= 0 && State[S].Valid()) {
+          return State[S];
+        }
+      }
+      return std::nullopt;
+    }
+    if (Op->Op == IR::OP_LOADREGISTER) {
+      const auto* Load = IR.GetOp<IR::IROp_LoadRegister>(Node);
+      if (Load->Class == IR::RegClass::GPR && Load->Reg < FixedSlots && State[Load->Reg].Valid()) {
+        return State[Load->Reg];
+      }
+      return std::nullopt;
+    }
     return std::nullopt;
   };
 
@@ -474,7 +491,9 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       continue;
     }
     if (POp->Size == IR::OpSize::i64Bit &&
-        (POp->Op == IR::OP_ADD || POp->Op == IR::OP_SUB || POp->Op == IR::OP_ADDSHIFT || POp->Op == IR::OP_STOREREGISTER)) {
+        (POp->Op == IR::OP_ADD || POp->Op == IR::OP_SUB || POp->Op == IR::OP_ADDSHIFT ||
+         POp->Op == IR::OP_STOREREGISTER || POp->Op == IR::OP_COPY ||
+         (POp->Op == IR::OP_LOADREGISTER && IR.GetOp<IR::IROp_LoadRegister>(PNode)->Class == IR::RegClass::GPR))) {
       Lookback[LookbackCount++] = {PNode, POp};
       continue;
     }
@@ -618,7 +637,8 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
   for (unsigned Steps = 0; Steps < 96 && It != IR.end() && Count < Span.Offsets.size(); ++Steps, ++It) {
     const auto [Node, Op] = *It;
     if (Op->Op == IR::OP_GUESTOPCODE || Op->Op == IR::OP_INLINECONSTANT || Op->Op == IR::OP_INVALIDATEFLAGS ||
-        Op->Op == IR::OP_STOREPF || Op->Op == IR::OP_STOREAF || Op->Op == IR::OP_STORENZCV) {
+        Op->Op == IR::OP_STOREPF || Op->Op == IR::OP_STOREAF || Op->Op == IR::OP_STORENZCV ||
+        Op->Op == IR::OP_CARRYINVERT) {
       continue;
     }
 
@@ -703,7 +723,8 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
       continue;
     }
 
-    if (Op->Op == IR::OP_ADD || Op->Op == IR::OP_SUB || Op->Op == IR::OP_ADDSHIFT || Op->Op == IR::OP_STOREREGISTER) {
+    if (Op->Op == IR::OP_ADD || Op->Op == IR::OP_SUB || Op->Op == IR::OP_ADDSHIFT ||
+        Op->Op == IR::OP_STOREREGISTER || Op->Op == IR::OP_COPY || Op->Op == IR::OP_LOADREGISTER) {
       const int DestSlot = SlotForReg(IR::PhysicalRegister {Node});
       if (DestSlot >= 0) {
         if (auto Derived = DeriveFromOp(Exprs, Node, Op)) {
@@ -724,9 +745,14 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     case IR::OP_AND:
     case IR::OP_OR:
     case IR::OP_XOR:
+    case IR::OP_ANDN:
+    case IR::OP_ORLSHL:
+    case IR::OP_ORLSHR:
+    case IR::OP_ORNROR:
     case IR::OP_ANDWITHFLAGS:
     case IR::OP_NOT:
     case IR::OP_NEG:
+    case IR::OP_PARITY:
     case IR::OP_LSHL:
     case IR::OP_LSHR:
     case IR::OP_ASHR:
@@ -735,7 +761,13 @@ std::optional<Planned64BitSpan> Plan64BitSpan(LoweringContext& Context, IR::Ref 
     case IR::OP_BFE:
     case IR::OP_SBFE:
     case IR::OP_BFI:
+    case IR::OP_BFXIL:
     case IR::OP_MUL:
+    case IR::OP_UMUL:
+    case IR::OP_UMULL:
+    case IR::OP_SMULL:
+    case IR::OP_MULH:
+    case IR::OP_UMULH:
     case IR::OP_CONSTANT:
     case IR::OP_VMOV: {
       if (const int DestSlot = SlotForReg(IR::PhysicalRegister {Node}); DestSlot >= 0) {
