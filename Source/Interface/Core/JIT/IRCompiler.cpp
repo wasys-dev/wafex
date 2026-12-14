@@ -4516,7 +4516,12 @@ Wasm64IRCompileResult CompileWasm64IR(const IR::IRListView& IR, uint64_t Entry, 
           IROp->Op == IR::IROps::OP_VFMULSCALARINSERT || IROp->Op == IR::IROps::OP_VFDIVSCALARINSERT ||
           IROp->Op == IR::IROps::OP_VFSQRTSCALARINSERT || IROp->Op == IR::IROps::OP_VFADD ||
           IROp->Op == IR::IROps::OP_VFSUB || IROp->Op == IR::IROps::OP_VFMUL ||
-          IROp->Op == IR::IROps::OP_VFDIV || IROp->Op == IR::IROps::OP_VFSQRT) {
+          IROp->Op == IR::IROps::OP_VFDIV || IROp->Op == IR::IROps::OP_VFSQRT ||
+          IROp->Op == IR::IROps::OP_VFMIN || IROp->Op == IR::IROps::OP_VFMAX ||
+          IROp->Op == IR::IROps::OP_VFCMPEQ || IROp->Op == IR::IROps::OP_VFCMPNEQ ||
+          IROp->Op == IR::IROps::OP_VFCMPLT || IROp->Op == IR::IROps::OP_VFCMPGT ||
+          IROp->Op == IR::IROps::OP_VFCMPLE || IROp->Op == IR::IROps::OP_VFCMPORD ||
+          IROp->Op == IR::IROps::OP_VFCMPUNO || IROp->Op == IR::IROps::OP_VECTOR_STOF) {
         HasSSEFloatFastPathOp = true;
       }
       if (IROp->Op == IR::IROps::OP_SETROUNDINGMODE || IROp->Op == IR::IROps::OP_PUSHROUNDINGMODE ||

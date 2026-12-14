@@ -163,6 +163,22 @@ namespace {
     Function.LocalSet(WasmForeignGenerationLocal);
 
     if (IROp->ElementSize == IR::OpSize::i32Bit) {
+      if (Context.HasHoistedDefaultMxcsr) {
+        Function.LocalGet(WasmDefaultMxcsrLocal);
+        Function.I32WrapI64();
+      } else {
+        Function.LocalGet(WasmStateParameter);
+        Require(Function.I64Load32U(MXCSROffset), "Wasm64 could not load MXCSR for fast-path");
+        Function.I64Const(0xFFC0);
+        Function.I64And();
+        Function.I64Const(0x1F80);
+        Function.I64Eq();
+      }
+      Function.If();
+      Function.LocalGet(WasmSystemVectorLocal);
+      Function.F32x4ConvertI32x4S();
+      Function.LocalSet(DestinationLocal);
+      Function.Else();
       for (uint8_t Lane = 0; Lane < LaneCount; ++Lane) {
         EmitSignedI32Lane(Function, Lane, WasmSystemVectorLocal);
         EmitSignedI32ToF32Bits(Function, WasmScratchLocal0, WasmScratchLocal1, WasmArithmeticResultLocal);
@@ -178,6 +194,7 @@ namespace {
       EmitSSEConversionExceptionIf(Context, WasmForeignGenerationLocal);
       Function.LocalGet(WasmSecondaryVectorLocal);
       Function.LocalSet(DestinationLocal);
+      Function.End();
       return;
     }
 

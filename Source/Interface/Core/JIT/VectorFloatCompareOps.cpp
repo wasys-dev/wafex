@@ -320,6 +320,67 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
           Operation, RegisterBytes, ElementBytes);
   const uint32_t LaneCount = RegisterBytes / ElementBytes;
 
+  if (RegisterSize == IR::OpSize::i128Bit) {
+    if (Context.HasHoistedDefaultMxcsr) {
+      Function.LocalGet(WasmDefaultMxcsrLocal);
+      Function.I32WrapI64();
+    } else {
+      Function.LocalGet(WasmStateParameter);
+      Require(Function.I64Load32U(MXCSROffset, 2), "Wasm64 {} could not load MXCSR for fast-path", Operation);
+      Function.I64Const(0xFFC0);
+      Function.I64And();
+      Function.I64Const(0x1F80);
+      Function.I64Eq();
+    }
+    Function.If();
+    if (!IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
+      EmitVectorValue(Function, Context.IR, Vector1, Context.GuestEntry);
+      Function.LocalSet(WasmSystemVectorLocal);
+      EmitVectorValue(Function, Context.IR, Vector2, Context.GuestEntry);
+      Function.LocalSet(WasmSecondaryVectorLocal);
+      if (Kind == FloatCompareKind::Ordered || Kind == FloatCompareKind::Unordered) {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSystemVectorLocal);
+        if (IsF32) {
+          if (Kind == FloatCompareKind::Ordered) Function.F32x4Eq(); else Function.F32x4Ne();
+        } else {
+          if (Kind == FloatCompareKind::Ordered) Function.F64x2Eq(); else Function.F64x2Ne();
+        }
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        if (IsF32) {
+          if (Kind == FloatCompareKind::Ordered) Function.F32x4Eq(); else Function.F32x4Ne();
+        } else {
+          if (Kind == FloatCompareKind::Ordered) Function.F64x2Eq(); else Function.F64x2Ne();
+        }
+        if (Kind == FloatCompareKind::Ordered) Function.V128And(); else Function.V128Or();
+      } else {
+        Function.LocalGet(WasmSystemVectorLocal);
+        Function.LocalGet(WasmSecondaryVectorLocal);
+        switch (Kind) {
+        case FloatCompareKind::Equal:
+          if (IsF32) Function.F32x4Eq(); else Function.F64x2Eq();
+          break;
+        case FloatCompareKind::NotEqual:
+          if (IsF32) Function.F32x4Ne(); else Function.F64x2Ne();
+          break;
+        case FloatCompareKind::LessThan:
+          if (IsF32) Function.F32x4Lt(); else Function.F64x2Lt();
+          break;
+        case FloatCompareKind::GreaterThan:
+          if (IsF32) Function.F32x4Gt(); else Function.F64x2Gt();
+          break;
+        case FloatCompareKind::LessThanOrEqual:
+          if (IsF32) Function.F32x4Le(); else Function.F64x2Le();
+          break;
+        default: break;
+        }
+      }
+      Function.LocalSet(VectorFloatCompareDestinationLocal(CodeNode));
+    }
+    Function.Else();
+  }
+
   Function.LocalGet(WasmStateParameter);
   Require(Function.I64Load32U(MXCSROffset, 2),
           "Wasm64 {} could not load MXCSR DAZ control", Operation);
@@ -347,14 +408,15 @@ void EmitSSEVectorFloatComparison(LoweringContext &Context, IR::Ref CodeNode,
           "Wasm64 {} could not publish MXCSR exception flags", Operation);
   EmitSSEArithmeticExceptionIf(Context, WasmArithmeticResultLocal);
 
-  if (IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
-    return;
+  if (!IsDeadVectorFloatCompareResult(CodeNode, Operation)) {
+    // Compute each result lane from DAZ-normalized raw operands only after the
+    // exception guard, keeping the destination unchanged on an unmasked exception.
+    EmitLaneCompareResult(Context, CodeNode, Vector1, Vector2, RegisterSize, Kind,
+                          LaneCount, IsF32, true, Operation);
   }
-
-  // Compute each result lane from DAZ-normalized raw operands only after the
-  // exception guard, keeping the destination unchanged on an unmasked exception.
-  EmitLaneCompareResult(Context, CodeNode, Vector1, Vector2, RegisterSize, Kind,
-                        LaneCount, IsF32, true, Operation);
+  if (RegisterSize == IR::OpSize::i128Bit) {
+    Function.End();
+  }
 }
 
 void EmitFloatCompareInstruction(CodeEmitter::FunctionEmitter &Function,
